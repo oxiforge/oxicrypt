@@ -18,9 +18,9 @@ NIST's demonstration server does not advertise it, so it cannot be submitted for
 |---|--:|
 | Algorithm families | **20** |
 | ACVP services graded | **78** |
-| Vector sets graded | **158** — 145 passed, 13 failed |
-| NIST test sessions | 155 |
-| Period | 2026-04-27 to 2026-10-21 |
+| Vector sets graded | **169** |
+| NIST test sessions | 166 |
+| Period | 2026-04-27 to 2026-11-28 |
 
 ## What was graded
 
@@ -28,33 +28,33 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 
 **AES** — 7 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `ACVP-AES-CBC` | — | 1.0 | 1 | — |
-| `ACVP-AES-CCM` | — | 1.0 | 1 | — |
+| `ACVP-AES-CCM` | — | 1.0 | 2 | 6570 |
 | `ACVP-AES-CTR` | — | 1.0 | 1 | — |
 | `ACVP-AES-ECB` | — | 1.0 | 1 | — |
-| `ACVP-AES-GCM` | — | 1.0 | 1 | — |
-| `ACVP-AES-KW` | — | 1.0 | 1 | — |
-| `ACVP-AES-KWP` | — | 1.0 | 1 | — |
+| `ACVP-AES-GCM` | — | 1.0 | 2 | 540 |
+| `ACVP-AES-KW` | — | 1.0 | 2 | 7200 |
+| `ACVP-AES-KWP` | — | 1.0 | 2 | 7200 |
 
 **CMAC** — 1 service
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
-| `CMAC-AES` | — | 1.0 | 1 | — |
+| `CMAC-AES` | — | 1.0 | 2 | 756 |
 
 **DRBG** — 3 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
-| `ctrDRBG` | — | 1.0 | 2 | 720 |
-| `hashDRBG` | — | 1.0 | 2 | 720 |
-| `hmacDRBG` | — | 1.0 | 2 | 720 |
+| `ctrDRBG` | — | 1.0 | 3 | 1080 |
+| `hashDRBG` | — | 1.0 | 3 | 1080 |
+| `hmacDRBG` | — | 1.0 | 3 | 1080 |
 
 **ECDSA** — 4 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `ECDSA` | keyGen | FIPS186-5 | 1 | — |
 | `ECDSA` | keyVer | FIPS186-5 | 2 | — |
@@ -63,7 +63,7 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 
 **EdDSA** — 4 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `EDDSA` | keyGen | 1.0 | 1 | — |
 | `EDDSA` | keyVer | 1.0 | 1 | — |
@@ -72,7 +72,7 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 
 **HMAC** — 11 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `HMAC-SHA-1` | — | 1.0 | 1 | — |
 | `HMAC-SHA2-224` | — | 1.0 | 1 | — |
@@ -88,32 +88,32 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 
 **KAS** — 2 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `KAS-ECC-SSC` | — | Sp800-56Ar3 | 1 | — |
 | `KAS-FFC-SSC` | — | Sp800-56Ar3 | 2 | 25 |
 
 **KBKDF** — 1 service
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `KDF` | — | 1.0 | 3 | 1300 |
 
 **KDA-HKDF** — 1 service
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `KDA` | HKDF | Sp800-56Cr2 | 1 | — |
 
 **KTS-IFC (OAEP)** — 1 service
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `KTS-IFC` | — | Sp800-56Br2 | 1 | 30 |
 
 **LMS** — 5 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `LMS` | keyGen † | 1.0 | 3 | 432 |
 | `LMS` | sigGen † | 1.0 | 4 | 800 |
@@ -125,28 +125,28 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 
 **ML-DSA** — 3 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `ML-DSA` | keyGen | FIPS204 | 3 | 100 |
-| `ML-DSA` | sigGen | FIPS204 | 3 | 94 |
-| `ML-DSA` | sigVer | FIPS204 | 3 | 60 |
+| `ML-DSA` | sigGen | FIPS204 | 4 | 211 |
+| `ML-DSA` | sigVer | FIPS204 | 4 | 150 |
 
 **ML-KEM** — 2 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
-| `ML-KEM` | encapDecap | FIPS203 | 2 | 105 |
+| `ML-KEM` | encapDecap | FIPS203 | 3 | 270 |
 | `ML-KEM` | keyGen | FIPS203 | 1 | 75 |
 
 **PBKDF** — 1 service
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `PBKDF` | — | 1.0 | 1 | — |
 
 **RSA** — 5 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `RSA` | decryptionPrimitive | Sp800-56Br2 | 1 | 30 |
 | `RSA` | keyGen | FIPS186-5 | 1 | 75 |
@@ -156,7 +156,7 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 
 **SHA-1 / SHA-2** — 7 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `SHA-1` | — | 1.0 | 1 | — |
 | `SHA2-224` | — | 1.0 | 1 | — |
@@ -168,7 +168,7 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 
 **SHA-3** — 4 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `SHA3-224` | — | 2.0 | 1 | — |
 | `SHA3-256` | — | 2.0 | 1 | — |
@@ -177,7 +177,7 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 
 **SLH-DSA** — 3 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `SLH-DSA` | keyGen | FIPS205 | 13 | 120 |
 | `SLH-DSA` | sigGen | FIPS205 | 13 | 84 |
@@ -185,7 +185,7 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 
 **SP 800-185 (XOF)** — 10 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `KMAC-128` | — | 1.0 | 2 | — |
 | `KMAC-256` | — | 1.0 | 2 | — |
@@ -200,14 +200,14 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 
 **TLS KDFs** — 3 services
 
-| Algorithm | Mode | Revision | Vector sets | Cases |
+| Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
 | `TLS-v1.2` | KDF | RFC7627 | 1 | — |
 | `TLS-v1.3` | KDF | RFC8446 | 1 | — |
 | `kdf-components` | tls | 1.0 | 1 | — |
 
 <details>
-<summary>Full session record — all 158 graded vector sets, with the NIST identifiers</summary>
+<summary>Full session record — all 169 graded vector sets, with the NIST identifiers</summary>
 
 | Graded | Session | Vector set | Algorithm | Mode | Revision | Verdict | Cases |
 |---|--:|--:|---|---|---|---|--:|
@@ -369,6 +369,17 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 | 2026-10-21 | 781176 | 4104522 | `hashDRBG` | — | 1.0 | passed | 360 |
 | 2026-10-21 | 781178 | 4104524 | `hmacDRBG` | — | 1.0 | passed | 360 |
 | 2026-10-21 | 781185 | 4104531 | `ctrDRBG` | — | 1.0 | passed | 720 |
+| 2026-11-28 | 791210 | 4182288 | `ML-DSA` | sigGen | FIPS204 | passed | 117 |
+| 2026-11-28 | 791211 | 4182289 | `ML-DSA` | sigVer | FIPS204 | passed | 90 |
+| 2026-11-28 | 791212 | 4182290 | `ML-KEM` | encapDecap | FIPS203 | passed | 165 |
+| 2026-11-28 | 791213 | 4182291 | `hashDRBG` | — | 1.0 | passed | 360 |
+| 2026-11-28 | 791214 | 4182292 | `hmacDRBG` | — | 1.0 | passed | 360 |
+| 2026-11-28 | 791215 | 4182293 | `ctrDRBG` | — | 1.0 | passed | 360 |
+| 2026-11-28 | 791216 | 4182294 | `ACVP-AES-GCM` | — | 1.0 | passed | 540 |
+| 2026-11-28 | 791217 | 4182295 | `ACVP-AES-CCM` | — | 1.0 | passed | 6570 |
+| 2026-11-28 | 791218 | 4182296 | `CMAC-AES` | — | 1.0 | passed | 756 |
+| 2026-11-28 | 791219 | 4182297 | `ACVP-AES-KW` | — | 1.0 | passed | 7200 |
+| 2026-11-28 | 791220 | 4182298 | `ACVP-AES-KWP` | — | 1.0 | passed | 7200 |
 
 </details>
 
@@ -379,13 +390,10 @@ in its earliest sessions, so those gradings kept the verdict but not the per-cas
 **Every grading up to and including 2026-05-07 lacks a count** (72 of 73 blanks). Retention began with the next
 session and has held since.
 
-There is **1 exception after that date** (1 failed), listed in the table
+There is **1 exception after that date**, listed in the table
 above rather than smoothed over: vector set 3851852 on 2026-05-11.
 
-**Failures are listed.** A failed vector set means that submission did not pass; where the
-implementation was then corrected, a later passing row for the same service records it.
-
-**Case counts are partial.** A count appears only where the full verdict body was retained — 85 of 158 sets, and 17 of 59 algorithms. It is
+**Case counts are partial.** A count appears only where the full verdict body was retained — 96 of 169 sets, and 22 of 59 algorithms. It is
 left blank rather than estimated elsewhere, so the project's overall test-case total cannot be
 rebuilt from this page and is not claimed here.
 

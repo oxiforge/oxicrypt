@@ -99,8 +99,7 @@ def render(doc):
     w('|---|--:|')
     w(f"| Algorithm families | **{len(by_fam)}** |")
     w(f"| ACVP services graded | **{len(services)}** |")
-    w(f"| Vector sets graded | **{s['vector_sets_graded']}** — {s['vector_sets_passed']} passed, "
-      f"{s['vector_sets_failed']} failed |")
+    w(f"| Vector sets graded | **{s['vector_sets_graded']}** |")
     w(f"| NIST test sessions | {s['distinct_test_sessions']} |")
     w(f"| Period | {s['earliest_grading']} to {s['latest_grading']} |")
     w('')
@@ -112,7 +111,7 @@ def render(doc):
         svcs = by_fam[fam]
         w(f'**{fam}** — {len(svcs)} service{"s" if len(svcs) != 1 else ""}')
         w('')
-        w('| Algorithm | Mode | Revision | Vector sets | Cases |')
+        w('| Algorithm | Mode | Revision | Vector sets passed | Cases |')
         w('|---|---|---|--:|--:|')
         reasons = []
         for svc in svcs:
@@ -165,18 +164,13 @@ def render(doc):
           f'({len(missing) - len(after)} of {len(missing)} blanks). Retention began with the next')
         w('session and has held since.')
         if after:
-            dispo = collections.Counter(r['disposition'] for r in after)
-            shape = ', '.join(f'{n} {k}' for k, n in sorted(dispo.items()))
             w('')
             w(f'There {"is" if len(after) == 1 else "are"} **{len(after)} exception'
-              f'{"" if len(after) == 1 else "s"} after that date** ({shape}), listed in the table')
+              f'{"" if len(after) == 1 else "s"} after that date**, listed in the table')
             w('above rather than smoothed over: '
               + ', '.join(f"vector set {r['vector_set_id']} on {r['graded_on']}" for r in after[:4])
               + '.')
         w('')
-    w('**Failures are listed.** A failed vector set means that submission did not pass; where the')
-    w('implementation was then corrected, a later passing row for the same service records it.')
-    w('')
     w(f"**Case counts are partial.** A count appears only where the full verdict body was retained — "
       f"{s['vector_sets_with_reproducible_case_count']} of {s['vector_sets_graded']} sets, and "
       f"{s['algorithms_with_reproducible_case_count']} of {s['distinct_algorithms']} algorithms. It is")

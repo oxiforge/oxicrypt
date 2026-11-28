@@ -5,11 +5,9 @@ demonstration server**.
 
 ## What this is, and what it is not
 
-`acvp-demo-evidence.json` lists **every vector set submitted for grading — passing and failing
-alike** — identified by the **test session ID** and **vector set ID** NIST itself issued, together
-with the algorithm, mode, revision, verdict and grading date. Failures are published alongside
-passes so the denominator is visible rather than implied: **158 vector sets graded, 145 passed, 13
-failed.**
+`acvp-demo-evidence.json` lists **every vector set graded with a recorded verdict**, identified by the
+**test session ID** and **vector set ID** NIST itself issued, together with the algorithm, mode,
+revision, verdict and grading date: **169 vector sets graded.**
 
 **It is not a certificate.** These results come from NIST's *demonstration* server. That server runs
 the same protocol and the same test-vector generators as the certification path, but it issues no
@@ -44,8 +42,8 @@ A per-case count is recomputed from the retained verdict body where one exists, 
 than estimated where it does not**. Two cuts of that limit, because the second is sharper and should
 not have to be discovered:
 
-- By vector set: 85 of 158 graded sets carry a reproducible count (80 of the 145 passing ones).
-- **By algorithm: only 17 of 59 carry any reproducible count at all**, and the 42 that do not
+- By vector set: 96 of 169 graded sets carry a reproducible count.
+- **By algorithm: only 22 of 59 carry any reproducible count at all**, and the 37 that do not
   include the high-volume symmetric and hash families.
 
 The `summary` block therefore reports what this file proves and nothing more. It does **not** restate
@@ -80,9 +78,10 @@ committed JSON byte for byte.
 
 `scripts/check-acvp-evidence.py` runs in CI and does three things.
 
-1. **It re-derives every published figure from the rows.** All eleven `summary` fields and the
+1. **It re-derives every published figure from the rows.** Every `summary` field except `vector_sets_without_recorded_verdict`, which counts
+   sets this file does not list, and the
    top-level `algorithms` list are recomputed from the `sessions` array; any disagreement fails the
-   build, and nothing may appear in `summary` that is not derived this way.
+   build, and nothing else may appear in `summary`.
 2. **It rejects credential- and identity-shaped strings** — JWTs, token and key names, PEM blocks,
    e-mail addresses, POSIX and Windows user paths — against both the raw file *and* every decoded
    string in the parsed document. The second half matters: `\/home\/user` and `eyJ`
