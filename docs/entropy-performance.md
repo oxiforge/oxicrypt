@@ -80,6 +80,31 @@ Unlike the conditioned-output row, the sample count does not follow the claim:
 it is fixed at 1024 by SP 800-90B rather than derived from H. Criterion flagged
 1 outlier in 10 samples on the second row.
 
+## First DRBG instantiation in a fresh process
+
+`HmacDrbgSha256::instantiate_from_module`, the first call in a new process,
+which selects the seed path and seeds from it. `cargo bench -p oxicrypt-bench
+--bench drbg_first_instantiate` runs it in 20 fresh processes and fails when
+the median exceeds 2000 ms, the maximum exceeds 4000 ms, or the seed path's
+2^24-iteration lock spin bound lasts less than sixteen times the longest
+instantiation. The desktop legs other than OE-1 run in the
+`first-instantiate-latency` workflow.
+
+| Platform | Seed path | Median | Maximum | Spin 2^24 median | Spin / maximum |
+|---|---|---|---|---|---|
+| Linux x86_64, OE-1 | assessed | 6.268 ms | 7.851 ms | 265.134 ms | 33.77 |
+| Linux aarch64 (`ubuntu-24.04-arm`) | operating-system | 0.018 ms | 0.023 ms | 252.289 ms | 10908.87 |
+| macOS aarch64 (`macos-15`) | operating-system | 0.021 ms | 0.034 ms | 294.853 ms | 8608.85 |
+| macOS x86_64 (`macos-15-intel`) | operating-system | 0.028 ms | 0.044 ms | 773.016 ms | 17755.79 |
+| Windows x86_64 (`windows-latest`) | operating-system | 0.030 ms | 0.037 ms | 302.849 ms | 8097.56 |
+
+Measured on `v0.27.0`. The OE-1 row ran on the assessed operational
+environment; the others ran on hosted CI runners. The assessed path builds and
+starts the entropy source, which is where its 6 ms goes. The operating-system
+path reads the platform generator, and is labelled an untested operational
+environment under IG 9.3.A AC2. Android is covered by
+`scripts/android-device-check.sh` on a device rather than by this bench.
+
 ## Conditioned-output throughput
 
 The pipeline's sole vetted output path, `EntropyPipeline::conditioned_block` —

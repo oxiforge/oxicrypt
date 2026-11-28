@@ -1,0 +1,90 @@
+# Measures the first DRBG instantiation in a fresh process on the desktop
+# release platforms the Linux x86_64 operational environment does not cover.
+#
+# The first `instantiate_from_module` in a process selects the seed path and
+# seeds from it, so its cost is a startup cost every caller pays once. The
+# `drbg_first_instantiate` bench runs 20 fresh processes and fails when the
+# median exceeds 2 s, the maximum exceeds 4 s, or the seed path's lock spin
+# bound lasts less than sixteen times the longest instantiation.
+#
+# Linux x86_64 is the assessed operational environment and is measured on the
+# assessed hardware, not on a hosted runner, so it has no leg here. Android is
+# covered by `scripts/android-device-check.sh` on a device.
+
+name: first-instantiate latency
+
+on:
+  pull_request:
+    paths: &measured
+      - 'crates/oxicrypt-drbg/**'
+      - 'crates/oxicrypt-entropy/**'
+      - 'crates/oxicrypt-platform/**'
+      - 'benches/Cargo.toml'
+      - 'benches/benches/drbg_first_instantiate.rs'
+      - 'benches/src/bin/drbg_first_instantiate_probe.rs'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/first-instantiate-latency.yml'
+  push:
+    branches: [main]
+    paths: *measured
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  bench:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      # Each platform's figure stands on its own; one failure must not hide
+      # the others.
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-aarch64
+            runner: ubuntu-24.04-arm
+          - name: macos-x86_64
+            runner: macos-15-intel
+          - name: macos-aarch64
+            runner: macos-15
+          - name: windows-x86_64
+            runner: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+
+      - name: cargo bench -p oxicrypt-bench --bench drbg_first_instantiate
+        shell: bash
+        run: |
+          set -uo pipefail
+          log="$RUNNER_TEMP/first-instantiate-${{ matrix.name }}.log"
+          {
+            echo "commit $GITHUB_SHA"
+            echo "runner ${{ matrix.runner }} ($RUNNER_OS $RUNNER_ARCH)"
+            cargo bench -p oxicrypt-bench --bench drbg_first_instantiate
+            status=$?
+            echo "bench_exit=$status"
+          } 2>&1 | tee "$log"
+          status="$(sed -n 's/^bench_exit=//p' "$log")"
+          # A bench that exits 0 without printing its summary measured nothing.
+          grep -q '^  instantiate median ' "$log" \
+            || { echo "::error::the bench printed no summary"; exit 1; }
+          [ "$status" = 0 ] || { echo "::error::the bench exited $status"; exit 1; }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: first-instantiate-${{ matrix.name }}
+          path: ${{ runner.temp }}/first-instantiate-${{ matrix.name }}.log
+          if-no-files-found: error
