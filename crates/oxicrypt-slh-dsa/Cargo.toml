@@ -35,6 +35,9 @@ oxicrypt-sha = { workspace = true }
 oxicrypt-xof = { workspace = true }
 rayon = { version = "1", optional = true }
 
+[dev-dependencies]
+oxicrypt-drbg = { path = "../oxicrypt-drbg" }
+
 [package.metadata.lama]
 # Registry discovery (LAMA SPEC.md, "Package registry discovery"). Must be a
 # per-crate table: cargo strips [workspace] when it packages a member, so a

@@ -63,6 +63,14 @@
 //! These are `#[doc(hidden)]` and intended for FIPS 205 CAVP / ACVP
 //! test harnesses that exercise the internal primitive.
 //!
+//! # Key generation
+//!
+//! Each set's [`keygen`] is `slh_keygen` (FIPS 205 §10.1 Algorithm 21):
+//! it takes a module RBG of at least `8n` bits of security strength and
+//! draws `SK.seed`, `SK.prf` and `PK.seed` from it. The deprecated
+//! [`keygen_from_seed`] takes the three seeds from the caller and runs
+//! `slh_keygen_internal` (§9.1 Algorithm 18).
+//!
 //! # Self-tests
 //!
 //! [`KATS`] holds the power-up self-tests: separate key generation,
@@ -143,13 +151,83 @@ pub mod slh_dsa_shake_256s;
 // resolving `oxicrypt_slh_dsa::keygen` et al. to SHA2-256s. New
 // callers should reach for the variant module they need explicitly
 // (`slh_dsa_sha2_128s`, `slh_dsa_sha2_256f`, etc.) to disambiguate.
+#[allow(deprecated)]
+pub use slh_dsa_sha2_256s::keygen_from_seed;
 pub use slh_dsa_sha2_256s::{
     PK_LEN, SIG_LEN, SK_LEN, keygen, keygen_internal, sign, sign_internal, verify, verify_internal,
 };
 
 #[cfg(test)]
+mod keygen_tests;
+
+#[cfg(test)]
 pub(crate) mod test_support {
-    use oxicrypt_module::{KatEntry, initialize_with_tests, require_self_test_started};
+    use oxicrypt_module::{
+        KatEntry, Rbg, RbgError, initialize_with_tests, require_self_test_started,
+    };
+
+    /// An RBG that reports a chosen strength, records the length of each
+    /// request, fills request `i` with [`ScriptedRbg::byte`]`(i, j)` at
+    /// offset `j`, and fails the request `fail_on` names with its error.
+    pub(crate) struct ScriptedRbg {
+        strength: u32,
+        fail_on: Option<(usize, RbgError)>,
+        /// The length of each of the first eight requests.
+        pub(crate) lens: [usize; 8],
+        /// The number of requests made.
+        pub(crate) calls: usize,
+    }
+
+    impl ScriptedRbg {
+        /// An RBG of `strength` bits whose every request succeeds.
+        pub(crate) fn new(strength: u32) -> Self {
+            Self {
+                strength,
+                fail_on: None,
+                lens: [0; 8],
+                calls: 0,
+            }
+        }
+
+        /// An RBG of `strength` bits whose request numbered `request`,
+        /// counted from 0, fails with `error`.
+        pub(crate) fn failing(strength: u32, request: usize, error: RbgError) -> Self {
+            Self {
+                fail_on: Some((request, error)),
+                ..Self::new(strength)
+            }
+        }
+
+        /// Byte `j` of request `i`. Requests 0, 1 and 2 differ at every
+        /// offset.
+        pub(crate) fn byte(i: usize, j: usize) -> u8 {
+            (0x11 * (i as u8 + 1)) ^ (j as u8)
+        }
+    }
+
+    impl Rbg for ScriptedRbg {
+        fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
+            let i = self.calls;
+            if let Some(len) = self.lens.get_mut(i) {
+                *len = out.len();
+            }
+            self.calls += 1;
+            if let Some((request, error)) = self.fail_on
+                && request == i
+            {
+                out.fill(0);
+                return Err(error);
+            }
+            for (j, b) in out.iter_mut().enumerate() {
+                *b = Self::byte(i, j);
+            }
+            Ok(())
+        }
+
+        fn strength_bits(&self) -> u32 {
+            self.strength
+        }
+    }
 
     /// Stands in for the pre-operational integrity test, which cannot pass
     /// in an unsigned test binary.

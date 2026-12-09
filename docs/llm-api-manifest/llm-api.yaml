@@ -10009,12 +10009,47 @@ functions:
       - Migration
 
   # ── SLH-DSA (FIPS 205) ───────────────────────────────────────────
-  # SHA2-256s surface; the crate root re-exports it as oxicrypt_slh_dsa::{keygen, sign, verify}.
+  # SHA2-256s surface; the crate root re-exports it as oxicrypt_slh_dsa::{keygen, keygen_from_seed, sign, verify}.
 
   - name: keygen
     module: oxicrypt-slh-dsa
     family: slh-dsa-keygen
-    description: "Generate an SLH-DSA-SHA2-256s key pair (stateless). xi must be 96 bytes of fresh randomness (SK.seed || SK.prf || PK.seed)."
+    signature: >-
+      pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
+      -> Result<([u8; 64], [u8; 128]), Error>
+    description: slh_keygen for SLH-DSA-SHA2-256s (FIPS 205 §10.1 Algorithm 21); refuses an rbg below 256-bit strength, draws SK.seed, SK.prf and PK.seed inside the module as three 32-byte requests in that order, and builds the pair with Algorithm 18, whose private key carries the three seeds; no seed is returned separately.
+    parameters:
+      - name: rbg
+        type: "&mut R where R: oxicrypt_module::Rbg"
+        direction: inout
+        description: An instantiated oxicrypt-drbg DRBG of at least 256-bit strength.
+    returns:
+      type: "Result<([u8; 64], [u8; 128]), Error>"
+      description: "Public key (64 B) and secret key (128 B)."
+      error_variants:
+        - name: NotOperational
+          condition: Module not operational.
+        - name: AlgorithmRestricted
+          condition: SLH-DSA blocked by active profile.
+        - name: RbgTooWeak
+          condition: rbg.strength_bits() is below 256; returned before any draw.
+        - name: Rbg
+          condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    profiles: [Unrestricted]
+
+  - name: keygen_from_seed
+    module: oxicrypt-slh-dsa
+    family: slh-dsa-keygen
+    signature: "pub fn keygen_from_seed(xi: &[u8]) -> Result<([u8; 64], [u8; 128]), Error>"
+    description: "Generates an SLH-DSA-SHA2-256s key pair from a caller-supplied 96-byte seed SK.seed || SK.prf || PK.seed with slh_keygen_internal (FIPS 205 §9.1 Algorithm 18); deprecated in favour of keygen in the same module, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     parameters:
       - name: xi
         type: "&[u8]"
@@ -10036,7 +10071,7 @@ functions:
     security:
       constant_time: true
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
     profiles: [Unrestricted]
 
@@ -10127,8 +10162,40 @@ functions:
   - name: "slh_dsa_sha2_128s::keygen"
     module: oxicrypt-slh-dsa
     family: slh-dsa-keygen
-    signature: "pub fn keygen(xi: &[u8]) -> Result<([u8; 32], [u8; 64]), Error>"
-    description: "Generate an SLH-DSA-SHA2-128s key pair (stateless, Unrestricted profile only). xi must be 48 bytes (SK.seed || SK.prf || PK.seed)."
+    signature: >-
+      pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
+      -> Result<([u8; 32], [u8; 64]), Error>
+    description: slh_keygen for SLH-DSA-SHA2-128s (FIPS 205 §10.1 Algorithm 21); refuses an rbg below 128-bit strength, draws SK.seed, SK.prf and PK.seed inside the module as three 16-byte requests in that order, and builds the pair with Algorithm 18, whose private key carries the three seeds; no seed is returned separately.
+    parameters:
+      - name: rbg
+        type: "&mut R where R: oxicrypt_module::Rbg"
+        direction: inout
+        description: An instantiated oxicrypt-drbg DRBG of at least 128-bit strength.
+    returns:
+      type: "Result<([u8; 32], [u8; 64]), Error>"
+      description: "Public key (32 B) and secret key (64 B)."
+      error_variants:
+        - name: NotOperational
+          condition: Module not operational.
+        - name: AlgorithmRestricted
+          condition: SLH-DSA blocked by active profile.
+        - name: RbgTooWeak
+          condition: rbg.strength_bits() is below 128; returned before any draw.
+        - name: Rbg
+          condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    profiles: [Unrestricted]
+
+  - name: "slh_dsa_sha2_128s::keygen_from_seed"
+    module: oxicrypt-slh-dsa
+    family: slh-dsa-keygen
+    signature: "pub fn keygen_from_seed(xi: &[u8]) -> Result<([u8; 32], [u8; 64]), Error>"
+    description: "Generates an SLH-DSA-SHA2-128s key pair from a caller-supplied 48-byte seed SK.seed || SK.prf || PK.seed with slh_keygen_internal (FIPS 205 §9.1 Algorithm 18); deprecated in favour of keygen in the same module, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     parameters:
       - name: xi
         type: "&[u8]"
@@ -10148,7 +10215,7 @@ functions:
     security:
       constant_time: true
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
     profiles: [Unrestricted]
 
@@ -10233,8 +10300,40 @@ functions:
   - name: "slh_dsa_sha2_128f::keygen"
     module: oxicrypt-slh-dsa
     family: slh-dsa-keygen
-    signature: "pub fn keygen(xi: &[u8]) -> Result<([u8; 32], [u8; 64]), Error>"
-    description: "Generate an SLH-DSA-SHA2-128f (fast) key pair: shorter tree depth, larger signatures. xi must be 48 bytes (SK.seed || SK.prf || PK.seed)."
+    signature: >-
+      pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
+      -> Result<([u8; 32], [u8; 64]), Error>
+    description: slh_keygen for SLH-DSA-SHA2-128f (FIPS 205 §10.1 Algorithm 21); refuses an rbg below 128-bit strength, draws SK.seed, SK.prf and PK.seed inside the module as three 16-byte requests in that order, and builds the pair with Algorithm 18, whose private key carries the three seeds; no seed is returned separately.
+    parameters:
+      - name: rbg
+        type: "&mut R where R: oxicrypt_module::Rbg"
+        direction: inout
+        description: An instantiated oxicrypt-drbg DRBG of at least 128-bit strength.
+    returns:
+      type: "Result<([u8; 32], [u8; 64]), Error>"
+      description: "Public key (32 B) and secret key (64 B)."
+      error_variants:
+        - name: NotOperational
+          condition: Module not operational.
+        - name: AlgorithmRestricted
+          condition: SLH-DSA blocked by active profile.
+        - name: RbgTooWeak
+          condition: rbg.strength_bits() is below 128; returned before any draw.
+        - name: Rbg
+          condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    profiles: [Unrestricted]
+
+  - name: "slh_dsa_sha2_128f::keygen_from_seed"
+    module: oxicrypt-slh-dsa
+    family: slh-dsa-keygen
+    signature: "pub fn keygen_from_seed(xi: &[u8]) -> Result<([u8; 32], [u8; 64]), Error>"
+    description: "Generates an SLH-DSA-SHA2-128f key pair from a caller-supplied 48-byte seed SK.seed || SK.prf || PK.seed with slh_keygen_internal (FIPS 205 §9.1 Algorithm 18); deprecated in favour of keygen in the same module, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     parameters:
       - name: xi
         type: "&[u8]"
@@ -10254,7 +10353,7 @@ functions:
     security:
       constant_time: true
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
     profiles: [Unrestricted]
 
@@ -10339,8 +10438,40 @@ functions:
   - name: "slh_dsa_sha2_192s::keygen"
     module: oxicrypt-slh-dsa
     family: slh-dsa-keygen
-    signature: "pub fn keygen(xi: &[u8]) -> Result<([u8; 48], [u8; 96]), Error>"
-    description: "Generate an SLH-DSA-SHA2-192s (slow, 192-bit security) key pair. xi must be 72 bytes."
+    signature: >-
+      pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
+      -> Result<([u8; 48], [u8; 96]), Error>
+    description: slh_keygen for SLH-DSA-SHA2-192s (FIPS 205 §10.1 Algorithm 21); refuses an rbg below 192-bit strength, draws SK.seed, SK.prf and PK.seed inside the module as three 24-byte requests in that order, and builds the pair with Algorithm 18, whose private key carries the three seeds; no seed is returned separately.
+    parameters:
+      - name: rbg
+        type: "&mut R where R: oxicrypt_module::Rbg"
+        direction: inout
+        description: An instantiated oxicrypt-drbg DRBG of at least 192-bit strength.
+    returns:
+      type: "Result<([u8; 48], [u8; 96]), Error>"
+      description: "Public key (48 B) and secret key (96 B)."
+      error_variants:
+        - name: NotOperational
+          condition: Module not operational.
+        - name: AlgorithmRestricted
+          condition: SLH-DSA blocked by active profile.
+        - name: RbgTooWeak
+          condition: rbg.strength_bits() is below 192; returned before any draw.
+        - name: Rbg
+          condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    profiles: [Unrestricted]
+
+  - name: "slh_dsa_sha2_192s::keygen_from_seed"
+    module: oxicrypt-slh-dsa
+    family: slh-dsa-keygen
+    signature: "pub fn keygen_from_seed(xi: &[u8]) -> Result<([u8; 48], [u8; 96]), Error>"
+    description: "Generates an SLH-DSA-SHA2-192s key pair from a caller-supplied 72-byte seed SK.seed || SK.prf || PK.seed with slh_keygen_internal (FIPS 205 §9.1 Algorithm 18); deprecated in favour of keygen in the same module, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     parameters:
       - name: xi
         type: "&[u8]"
@@ -10360,7 +10491,7 @@ functions:
     security:
       constant_time: true
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
     profiles: [Unrestricted]
 
@@ -10445,8 +10576,40 @@ functions:
   - name: "slh_dsa_sha2_192f::keygen"
     module: oxicrypt-slh-dsa
     family: slh-dsa-keygen
-    signature: "pub fn keygen(xi: &[u8]) -> Result<([u8; 48], [u8; 96]), Error>"
-    description: "Generate an SLH-DSA-SHA2-192f (fast) key pair. xi must be 72 bytes."
+    signature: >-
+      pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
+      -> Result<([u8; 48], [u8; 96]), Error>
+    description: slh_keygen for SLH-DSA-SHA2-192f (FIPS 205 §10.1 Algorithm 21); refuses an rbg below 192-bit strength, draws SK.seed, SK.prf and PK.seed inside the module as three 24-byte requests in that order, and builds the pair with Algorithm 18, whose private key carries the three seeds; no seed is returned separately.
+    parameters:
+      - name: rbg
+        type: "&mut R where R: oxicrypt_module::Rbg"
+        direction: inout
+        description: An instantiated oxicrypt-drbg DRBG of at least 192-bit strength.
+    returns:
+      type: "Result<([u8; 48], [u8; 96]), Error>"
+      description: "Public key (48 B) and secret key (96 B)."
+      error_variants:
+        - name: NotOperational
+          condition: Module not operational.
+        - name: AlgorithmRestricted
+          condition: SLH-DSA blocked by active profile.
+        - name: RbgTooWeak
+          condition: rbg.strength_bits() is below 192; returned before any draw.
+        - name: Rbg
+          condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    profiles: [Unrestricted]
+
+  - name: "slh_dsa_sha2_192f::keygen_from_seed"
+    module: oxicrypt-slh-dsa
+    family: slh-dsa-keygen
+    signature: "pub fn keygen_from_seed(xi: &[u8]) -> Result<([u8; 48], [u8; 96]), Error>"
+    description: "Generates an SLH-DSA-SHA2-192f key pair from a caller-supplied 72-byte seed SK.seed || SK.prf || PK.seed with slh_keygen_internal (FIPS 205 §9.1 Algorithm 18); deprecated in favour of keygen in the same module, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     parameters:
       - name: xi
         type: "&[u8]"
@@ -10466,7 +10629,7 @@ functions:
     security:
       constant_time: true
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
     profiles: [Unrestricted]
 
@@ -10551,8 +10714,40 @@ functions:
   - name: "slh_dsa_sha2_256f::keygen"
     module: oxicrypt-slh-dsa
     family: slh-dsa-keygen
-    signature: "pub fn keygen(xi: &[u8]) -> Result<([u8; 64], [u8; 128]), Error>"
-    description: "Generate an SLH-DSA-SHA2-256f (fast, 256-bit security) key pair: larger and faster signatures. xi must be 96 bytes."
+    signature: >-
+      pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
+      -> Result<([u8; 64], [u8; 128]), Error>
+    description: slh_keygen for SLH-DSA-SHA2-256f (FIPS 205 §10.1 Algorithm 21); refuses an rbg below 256-bit strength, draws SK.seed, SK.prf and PK.seed inside the module as three 32-byte requests in that order, and builds the pair with Algorithm 18, whose private key carries the three seeds; no seed is returned separately.
+    parameters:
+      - name: rbg
+        type: "&mut R where R: oxicrypt_module::Rbg"
+        direction: inout
+        description: An instantiated oxicrypt-drbg DRBG of at least 256-bit strength.
+    returns:
+      type: "Result<([u8; 64], [u8; 128]), Error>"
+      description: "Public key (64 B) and secret key (128 B)."
+      error_variants:
+        - name: NotOperational
+          condition: Module not operational.
+        - name: AlgorithmRestricted
+          condition: SLH-DSA blocked by active profile.
+        - name: RbgTooWeak
+          condition: rbg.strength_bits() is below 256; returned before any draw.
+        - name: Rbg
+          condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    profiles: [Unrestricted]
+
+  - name: "slh_dsa_sha2_256f::keygen_from_seed"
+    module: oxicrypt-slh-dsa
+    family: slh-dsa-keygen
+    signature: "pub fn keygen_from_seed(xi: &[u8]) -> Result<([u8; 64], [u8; 128]), Error>"
+    description: "Generates an SLH-DSA-SHA2-256f key pair from a caller-supplied 96-byte seed SK.seed || SK.prf || PK.seed with slh_keygen_internal (FIPS 205 §9.1 Algorithm 18); deprecated in favour of keygen in the same module, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     parameters:
       - name: xi
         type: "&[u8]"
@@ -10572,7 +10767,7 @@ functions:
     security:
       constant_time: true
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
     profiles: [Unrestricted]
 
@@ -10657,8 +10852,40 @@ functions:
   - name: "slh_dsa_shake_128s::keygen"
     module: oxicrypt-slh-dsa
     family: slh-dsa-keygen
-    signature: "pub fn keygen(xi: &[u8]) -> Result<([u8; 32], [u8; 64]), Error>"
-    description: "Generate an SLH-DSA-SHAKE-128s key pair: 7856-byte signatures. xi must be 48 bytes (SK.seed || SK.prf || PK.seed)."
+    signature: >-
+      pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
+      -> Result<([u8; 32], [u8; 64]), Error>
+    description: slh_keygen for SLH-DSA-SHAKE-128s (FIPS 205 §10.1 Algorithm 21); refuses an rbg below 128-bit strength, draws SK.seed, SK.prf and PK.seed inside the module as three 16-byte requests in that order, and builds the pair with Algorithm 18, whose private key carries the three seeds; no seed is returned separately.
+    parameters:
+      - name: rbg
+        type: "&mut R where R: oxicrypt_module::Rbg"
+        direction: inout
+        description: An instantiated oxicrypt-drbg DRBG of at least 128-bit strength.
+    returns:
+      type: "Result<([u8; 32], [u8; 64]), Error>"
+      description: "Public key (32 B) and secret key (64 B)."
+      error_variants:
+        - name: NotOperational
+          condition: Module not operational.
+        - name: AlgorithmRestricted
+          condition: SLH-DSA blocked by active profile.
+        - name: RbgTooWeak
+          condition: rbg.strength_bits() is below 128; returned before any draw.
+        - name: Rbg
+          condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    profiles: [Unrestricted]
+
+  - name: "slh_dsa_shake_128s::keygen_from_seed"
+    module: oxicrypt-slh-dsa
+    family: slh-dsa-keygen
+    signature: "pub fn keygen_from_seed(xi: &[u8]) -> Result<([u8; 32], [u8; 64]), Error>"
+    description: "Generates an SLH-DSA-SHAKE-128s key pair from a caller-supplied 48-byte seed SK.seed || SK.prf || PK.seed with slh_keygen_internal (FIPS 205 §9.1 Algorithm 18); deprecated in favour of keygen in the same module, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     parameters:
       - name: xi
         type: "&[u8]"
@@ -10678,7 +10905,7 @@ functions:
     security:
       constant_time: true
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
     profiles: [Unrestricted]
 
@@ -10763,8 +10990,40 @@ functions:
   - name: "slh_dsa_shake_128f::keygen"
     module: oxicrypt-slh-dsa
     family: slh-dsa-keygen
-    signature: "pub fn keygen(xi: &[u8]) -> Result<([u8; 32], [u8; 64]), Error>"
-    description: "Generate an SLH-DSA-SHAKE-128f (fast, 128-bit security) key pair: 17088-byte signatures. xi must be 48 bytes."
+    signature: >-
+      pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
+      -> Result<([u8; 32], [u8; 64]), Error>
+    description: slh_keygen for SLH-DSA-SHAKE-128f (FIPS 205 §10.1 Algorithm 21); refuses an rbg below 128-bit strength, draws SK.seed, SK.prf and PK.seed inside the module as three 16-byte requests in that order, and builds the pair with Algorithm 18, whose private key carries the three seeds; no seed is returned separately.
+    parameters:
+      - name: rbg
+        type: "&mut R where R: oxicrypt_module::Rbg"
+        direction: inout
+        description: An instantiated oxicrypt-drbg DRBG of at least 128-bit strength.
+    returns:
+      type: "Result<([u8; 32], [u8; 64]), Error>"
+      description: "Public key (32 B) and secret key (64 B)."
+      error_variants:
+        - name: NotOperational
+          condition: Module not operational.
+        - name: AlgorithmRestricted
+          condition: SLH-DSA blocked by active profile.
+        - name: RbgTooWeak
+          condition: rbg.strength_bits() is below 128; returned before any draw.
+        - name: Rbg
+          condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    profiles: [Unrestricted]
+
+  - name: "slh_dsa_shake_128f::keygen_from_seed"
+    module: oxicrypt-slh-dsa
+    family: slh-dsa-keygen
+    signature: "pub fn keygen_from_seed(xi: &[u8]) -> Result<([u8; 32], [u8; 64]), Error>"
+    description: "Generates an SLH-DSA-SHAKE-128f key pair from a caller-supplied 48-byte seed SK.seed || SK.prf || PK.seed with slh_keygen_internal (FIPS 205 §9.1 Algorithm 18); deprecated in favour of keygen in the same module, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     parameters:
       - name: xi
         type: "&[u8]"
@@ -10784,7 +11043,7 @@ functions:
     security:
       constant_time: true
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
     profiles: [Unrestricted]
 
@@ -10869,8 +11128,40 @@ functions:
   - name: "slh_dsa_shake_192s::keygen"
     module: oxicrypt-slh-dsa
     family: slh-dsa-keygen
-    signature: "pub fn keygen(xi: &[u8]) -> Result<([u8; 48], [u8; 96]), Error>"
-    description: "Generate an SLH-DSA-SHAKE-192s (192-bit security) key pair: 16224-byte signatures. xi must be 72 bytes."
+    signature: >-
+      pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
+      -> Result<([u8; 48], [u8; 96]), Error>
+    description: slh_keygen for SLH-DSA-SHAKE-192s (FIPS 205 §10.1 Algorithm 21); refuses an rbg below 192-bit strength, draws SK.seed, SK.prf and PK.seed inside the module as three 24-byte requests in that order, and builds the pair with Algorithm 18, whose private key carries the three seeds; no seed is returned separately.
+    parameters:
+      - name: rbg
+        type: "&mut R where R: oxicrypt_module::Rbg"
+        direction: inout
+        description: An instantiated oxicrypt-drbg DRBG of at least 192-bit strength.
+    returns:
+      type: "Result<([u8; 48], [u8; 96]), Error>"
+      description: "Public key (48 B) and secret key (96 B)."
+      error_variants:
+        - name: NotOperational
+          condition: Module not operational.
+        - name: AlgorithmRestricted
+          condition: SLH-DSA blocked by active profile.
+        - name: RbgTooWeak
+          condition: rbg.strength_bits() is below 192; returned before any draw.
+        - name: Rbg
+          condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    profiles: [Unrestricted]
+
+  - name: "slh_dsa_shake_192s::keygen_from_seed"
+    module: oxicrypt-slh-dsa
+    family: slh-dsa-keygen
+    signature: "pub fn keygen_from_seed(xi: &[u8]) -> Result<([u8; 48], [u8; 96]), Error>"
+    description: "Generates an SLH-DSA-SHAKE-192s key pair from a caller-supplied 72-byte seed SK.seed || SK.prf || PK.seed with slh_keygen_internal (FIPS 205 §9.1 Algorithm 18); deprecated in favour of keygen in the same module, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     parameters:
       - name: xi
         type: "&[u8]"
@@ -10890,7 +11181,7 @@ functions:
     security:
       constant_time: true
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
     profiles: [Unrestricted]
 
@@ -10975,8 +11266,40 @@ functions:
   - name: "slh_dsa_shake_192f::keygen"
     module: oxicrypt-slh-dsa
     family: slh-dsa-keygen
-    signature: "pub fn keygen(xi: &[u8]) -> Result<([u8; 48], [u8; 96]), Error>"
-    description: "Generate an SLH-DSA-SHAKE-192f (fast, 192-bit security) key pair: 35664-byte signatures. xi must be 72 bytes."
+    signature: >-
+      pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
+      -> Result<([u8; 48], [u8; 96]), Error>
+    description: slh_keygen for SLH-DSA-SHAKE-192f (FIPS 205 §10.1 Algorithm 21); refuses an rbg below 192-bit strength, draws SK.seed, SK.prf and PK.seed inside the module as three 24-byte requests in that order, and builds the pair with Algorithm 18, whose private key carries the three seeds; no seed is returned separately.
+    parameters:
+      - name: rbg
+        type: "&mut R where R: oxicrypt_module::Rbg"
+        direction: inout
+        description: An instantiated oxicrypt-drbg DRBG of at least 192-bit strength.
+    returns:
+      type: "Result<([u8; 48], [u8; 96]), Error>"
+      description: "Public key (48 B) and secret key (96 B)."
+      error_variants:
+        - name: NotOperational
+          condition: Module not operational.
+        - name: AlgorithmRestricted
+          condition: SLH-DSA blocked by active profile.
+        - name: RbgTooWeak
+          condition: rbg.strength_bits() is below 192; returned before any draw.
+        - name: Rbg
+          condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    profiles: [Unrestricted]
+
+  - name: "slh_dsa_shake_192f::keygen_from_seed"
+    module: oxicrypt-slh-dsa
+    family: slh-dsa-keygen
+    signature: "pub fn keygen_from_seed(xi: &[u8]) -> Result<([u8; 48], [u8; 96]), Error>"
+    description: "Generates an SLH-DSA-SHAKE-192f key pair from a caller-supplied 72-byte seed SK.seed || SK.prf || PK.seed with slh_keygen_internal (FIPS 205 §9.1 Algorithm 18); deprecated in favour of keygen in the same module, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     parameters:
       - name: xi
         type: "&[u8]"
@@ -10996,7 +11319,7 @@ functions:
     security:
       constant_time: true
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
     profiles: [Unrestricted]
 
@@ -11081,8 +11404,40 @@ functions:
   - name: "slh_dsa_shake_256s::keygen"
     module: oxicrypt-slh-dsa
     family: slh-dsa-keygen
-    signature: "pub fn keygen(xi: &[u8]) -> Result<([u8; 64], [u8; 128]), Error>"
-    description: "Generate an SLH-DSA-SHAKE-256s (256-bit security) key pair: 29792-byte signatures. xi must be 96 bytes."
+    signature: >-
+      pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
+      -> Result<([u8; 64], [u8; 128]), Error>
+    description: slh_keygen for SLH-DSA-SHAKE-256s (FIPS 205 §10.1 Algorithm 21); refuses an rbg below 256-bit strength, draws SK.seed, SK.prf and PK.seed inside the module as three 32-byte requests in that order, and builds the pair with Algorithm 18, whose private key carries the three seeds; no seed is returned separately.
+    parameters:
+      - name: rbg
+        type: "&mut R where R: oxicrypt_module::Rbg"
+        direction: inout
+        description: An instantiated oxicrypt-drbg DRBG of at least 256-bit strength.
+    returns:
+      type: "Result<([u8; 64], [u8; 128]), Error>"
+      description: "Public key (64 B) and secret key (128 B)."
+      error_variants:
+        - name: NotOperational
+          condition: Module not operational.
+        - name: AlgorithmRestricted
+          condition: SLH-DSA blocked by active profile.
+        - name: RbgTooWeak
+          condition: rbg.strength_bits() is below 256; returned before any draw.
+        - name: Rbg
+          condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    profiles: [Unrestricted]
+
+  - name: "slh_dsa_shake_256s::keygen_from_seed"
+    module: oxicrypt-slh-dsa
+    family: slh-dsa-keygen
+    signature: "pub fn keygen_from_seed(xi: &[u8]) -> Result<([u8; 64], [u8; 128]), Error>"
+    description: "Generates an SLH-DSA-SHAKE-256s key pair from a caller-supplied 96-byte seed SK.seed || SK.prf || PK.seed with slh_keygen_internal (FIPS 205 §9.1 Algorithm 18); deprecated in favour of keygen in the same module, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     parameters:
       - name: xi
         type: "&[u8]"
@@ -11102,7 +11457,7 @@ functions:
     security:
       constant_time: true
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
     profiles: [Unrestricted]
 
@@ -11187,8 +11542,40 @@ functions:
   - name: "slh_dsa_shake_256f::keygen"
     module: oxicrypt-slh-dsa
     family: slh-dsa-keygen
-    signature: "pub fn keygen(xi: &[u8]) -> Result<([u8; 64], [u8; 128]), Error>"
-    description: "Generate an SLH-DSA-SHAKE-256f (fast, 256-bit security) key pair: 49856-byte signatures. xi must be 96 bytes."
+    signature: >-
+      pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
+      -> Result<([u8; 64], [u8; 128]), Error>
+    description: slh_keygen for SLH-DSA-SHAKE-256f (FIPS 205 §10.1 Algorithm 21); refuses an rbg below 256-bit strength, draws SK.seed, SK.prf and PK.seed inside the module as three 32-byte requests in that order, and builds the pair with Algorithm 18, whose private key carries the three seeds; no seed is returned separately.
+    parameters:
+      - name: rbg
+        type: "&mut R where R: oxicrypt_module::Rbg"
+        direction: inout
+        description: An instantiated oxicrypt-drbg DRBG of at least 256-bit strength.
+    returns:
+      type: "Result<([u8; 64], [u8; 128]), Error>"
+      description: "Public key (64 B) and secret key (128 B)."
+      error_variants:
+        - name: NotOperational
+          condition: Module not operational.
+        - name: AlgorithmRestricted
+          condition: SLH-DSA blocked by active profile.
+        - name: RbgTooWeak
+          condition: rbg.strength_bits() is below 256; returned before any draw.
+        - name: Rbg
+          condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    profiles: [Unrestricted]
+
+  - name: "slh_dsa_shake_256f::keygen_from_seed"
+    module: oxicrypt-slh-dsa
+    family: slh-dsa-keygen
+    signature: "pub fn keygen_from_seed(xi: &[u8]) -> Result<([u8; 64], [u8; 128]), Error>"
+    description: "Generates an SLH-DSA-SHAKE-256f key pair from a caller-supplied 96-byte seed SK.seed || SK.prf || PK.seed with slh_keygen_internal (FIPS 205 §9.1 Algorithm 18); deprecated in favour of keygen in the same module, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     parameters:
       - name: xi
         type: "&[u8]"
@@ -11208,7 +11595,7 @@ functions:
     security:
       constant_time: true
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
     profiles: [Unrestricted]
 

@@ -10,8 +10,8 @@
 //! verify. The SHAKE family is deliberately OUT of scope to bound suite
 //! runtime — add it later if a SHAKE measurement is actually needed.
 //!
-//! `keygen` takes a `3*N`-byte seed (`SK.seed || SK.prf || PK.seed`,
-//! FIPS 205 §10.1 Algorithm 21); `N` is the per-variant hash-output
+//! `keygen_from_seed` takes a `3*N`-byte seed (`SK.seed || SK.prf || PK.seed`,
+//! FIPS 205 §9.1 Algorithm 18); `N` is the per-variant hash-output
 //! length (16/24/32),
 //! so the seed array length is computed from each module's `N` const.
 //! The external `sign`/`verify` take a context string `ctx` (empty
@@ -49,8 +49,9 @@ macro_rules! slh_keygen_bench {
             let seed = [SEED_BYTE; 3 * $variant::N];
 
             let mut group = c.benchmark_group("SLH-DSA keygen");
+            #[allow(deprecated)]
             group.bench_function($label, |b| {
-                b.iter(|| $variant::keygen(black_box(&seed)).expect("keygen"));
+                b.iter(|| $variant::keygen_from_seed(black_box(&seed)).expect("keygen"));
             });
             group.finish();
         }
@@ -65,7 +66,8 @@ macro_rules! slh_sign_bench_fast {
             oxicrypt_bench::init_module();
 
             let seed = [SEED_BYTE; 3 * $variant::N];
-            let (_pk, sk) = $variant::keygen(&seed).expect("keygen");
+            #[allow(deprecated)]
+            let (_pk, sk) = $variant::keygen_from_seed(&seed).expect("keygen");
 
             let mut group = c.benchmark_group("SLH-DSA sign");
             group.bench_function($label, |b| {
@@ -85,7 +87,8 @@ macro_rules! slh_sign_bench_slow {
             oxicrypt_bench::init_module();
 
             let seed = [SEED_BYTE; 3 * $variant::N];
-            let (_pk, sk) = $variant::keygen(&seed).expect("keygen");
+            #[allow(deprecated)]
+            let (_pk, sk) = $variant::keygen_from_seed(&seed).expect("keygen");
 
             let mut group = c.benchmark_group("SLH-DSA sign (slow)");
             group.sample_size(10);
@@ -106,7 +109,8 @@ macro_rules! slh_verify_bench {
             oxicrypt_bench::init_module();
 
             let seed = [SEED_BYTE; 3 * $variant::N];
-            let (pk, sk) = $variant::keygen(&seed).expect("keygen");
+            #[allow(deprecated)]
+            let (pk, sk) = $variant::keygen_from_seed(&seed).expect("keygen");
             let sig = $variant::sign(&sk, MSG, CTX).expect("sign");
 
             let mut group = c.benchmark_group("SLH-DSA verify");

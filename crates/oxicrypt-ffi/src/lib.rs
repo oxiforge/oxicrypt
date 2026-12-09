@@ -4132,7 +4132,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_keygen(
     if pk_out.is_null() || sk_out.is_null() {
         return R::NullPointer as c_int;
     }
-    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_256s::keygen(xi) {
+    #[allow(deprecated)]
+    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_256s::keygen_from_seed(xi) {
         Ok(pair) => pair,
         Err(e) => return R::from(e) as c_int,
     };
@@ -4278,7 +4279,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_keygen(
     if pk_out.is_null() || sk_out.is_null() {
         return R::NullPointer as c_int;
     }
-    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_128s::keygen(xi) {
+    #[allow(deprecated)]
+    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_128s::keygen_from_seed(xi) {
         Ok(pair) => pair,
         Err(e) => return R::from(e) as c_int,
     };
@@ -4400,7 +4402,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_keygen(
     if pk_out.is_null() || sk_out.is_null() {
         return R::NullPointer as c_int;
     }
-    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_128f::keygen(xi) {
+    #[allow(deprecated)]
+    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_128f::keygen_from_seed(xi) {
         Ok(pair) => pair,
         Err(e) => return R::from(e) as c_int,
     };
@@ -4525,7 +4528,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_keygen(
     if pk_out.is_null() || sk_out.is_null() {
         return R::NullPointer as c_int;
     }
-    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_192s::keygen(xi) {
+    #[allow(deprecated)]
+    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_192s::keygen_from_seed(xi) {
         Ok(pair) => pair,
         Err(e) => return R::from(e) as c_int,
     };
@@ -4646,7 +4650,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_keygen(
     if pk_out.is_null() || sk_out.is_null() {
         return R::NullPointer as c_int;
     }
-    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_192f::keygen(xi) {
+    #[allow(deprecated)]
+    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_192f::keygen_from_seed(xi) {
         Ok(pair) => pair,
         Err(e) => return R::from(e) as c_int,
     };
@@ -4767,7 +4772,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_keygen(
     if pk_out.is_null() || sk_out.is_null() {
         return R::NullPointer as c_int;
     }
-    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_256f::keygen(xi) {
+    #[allow(deprecated)]
+    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_256f::keygen_from_seed(xi) {
         Ok(pair) => pair,
         Err(e) => return R::from(e) as c_int,
     };
@@ -4890,7 +4896,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_keygen(
     if pk_out.is_null() || sk_out.is_null() {
         return R::NullPointer as c_int;
     }
-    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_128s::keygen(xi) {
+    #[allow(deprecated)]
+    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_128s::keygen_from_seed(xi) {
         Ok(pair) => pair,
         Err(e) => return R::from(e) as c_int,
     };
@@ -5010,7 +5017,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_keygen(
     if pk_out.is_null() || sk_out.is_null() {
         return R::NullPointer as c_int;
     }
-    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_128f::keygen(xi) {
+    #[allow(deprecated)]
+    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_128f::keygen_from_seed(xi) {
         Ok(pair) => pair,
         Err(e) => return R::from(e) as c_int,
     };
@@ -5130,7 +5138,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_keygen(
     if pk_out.is_null() || sk_out.is_null() {
         return R::NullPointer as c_int;
     }
-    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_192s::keygen(xi) {
+    #[allow(deprecated)]
+    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_192s::keygen_from_seed(xi) {
         Ok(pair) => pair,
         Err(e) => return R::from(e) as c_int,
     };
@@ -5250,7 +5259,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_keygen(
     if pk_out.is_null() || sk_out.is_null() {
         return R::NullPointer as c_int;
     }
-    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_192f::keygen(xi) {
+    #[allow(deprecated)]
+    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_192f::keygen_from_seed(xi) {
         Ok(pair) => pair,
         Err(e) => return R::from(e) as c_int,
     };
@@ -5370,7 +5380,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_keygen(
     if pk_out.is_null() || sk_out.is_null() {
         return R::NullPointer as c_int;
     }
-    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_256s::keygen(xi) {
+    #[allow(deprecated)]
+    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_256s::keygen_from_seed(xi) {
         Ok(pair) => pair,
         Err(e) => return R::from(e) as c_int,
     };
@@ -5490,7 +5501,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_keygen(
     if pk_out.is_null() || sk_out.is_null() {
         return R::NullPointer as c_int;
     }
-    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_256f::keygen(xi) {
+    #[allow(deprecated)]
+    let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_256f::keygen_from_seed(xi) {
         Ok(pair) => pair,
         Err(e) => return R::from(e) as c_int,
     };

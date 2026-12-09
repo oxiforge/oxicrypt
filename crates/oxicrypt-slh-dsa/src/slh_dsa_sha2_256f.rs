@@ -22,9 +22,9 @@
 //!
 //! [`sign`] and [`verify`] implement the FIPS 205 §10.2 / §10.3
 //! external API with `ctx` framing (`M' = 0x00 || |ctx| || ctx || M`).
-//! [`keygen`] takes a caller-supplied seed, so it is a module-gated
-//! wrapper over §9.1 Algorithm 18 rather than §10.1 Algorithm 21,
-//! which samples its own randomness.
+//! [`keygen`] is §10.1 Algorithm 21: it draws its seeds from a module
+//! RBG. The deprecated [`keygen_from_seed`] takes a caller-supplied
+//! seed and runs §9.1 Algorithm 18.
 //! [`keygen_internal`], [`sign_internal`], [`verify_internal`] expose
 //! Algorithms 18, 19, 20 directly for CAVP / ACVP harnesses.
 

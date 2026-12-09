@@ -863,6 +863,7 @@ version = "0.27.0"
 name = "oxicrypt-slh-dsa"
 version = "0.27.0"
 dependencies = [
+ "oxicrypt-drbg",
  "oxicrypt-module",
  "oxicrypt-sha",
  "oxicrypt-xof",

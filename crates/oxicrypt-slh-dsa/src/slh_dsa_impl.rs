@@ -53,7 +53,8 @@
 //! | `wots_pkgen`, `wots_sign`, `wots_pk_from_sig` | `pub(crate)` | WOTS+ (FIPS 205 §5) |
 //! | `fors_sign`, `fors_pk_from_sig` | `pub(crate)` | FORS (FIPS 205 §8) |
 //! | `xmss_node` | `pub(crate)` | XMSS subtree (FIPS 205 §6.1) |
-//! | `keygen`, `sign`, `verify` | `pub` | Module-gated: `sign`/`verify` per FIPS 205 §10.2/§10.3, `keygen` per §9.1 |
+//! | `keygen`, `sign`, `verify` | `pub` | Module-gated: `keygen` per FIPS 205 §10.1, `sign`/`verify` per §10.2/§10.3 |
+//! | `keygen_from_seed` | `pub` (deprecated) | Module-gated key generation from a caller-supplied seed, §9.1 |
 //! | `keygen_internal`, `sign_internal`, `verify_internal` | `pub` (hidden) | §9.1–§9.3 mirrors without the operational gate, for CAVP/ACVP |
 //!
 //! # Architectural note
@@ -1460,8 +1461,68 @@ macro_rules! slh_dsa_impl {
             })
         }
 
-        /// Generate a key pair from a supplied seed (FIPS 205 §9.1 Algorithm 18).
-        pub fn keygen(xi: &[u8]) -> Result<([u8; PK_LEN], [u8; SK_LEN]), Error> {
+        /// The RBG security strength key generation requires, in bits:
+        /// `8n` (FIPS 205 §10.1).
+        const RBG_STRENGTH_BITS: u32 = (8 * N) as u32;
+
+        /// `slh_keygen` (FIPS 205 §10.1 Algorithm 21): checks the strength
+        /// of `rbg`, draws `SK.seed`, `SK.prf` and `PK.seed` from it as
+        /// three requests of `n` bytes each, in that order, and builds the
+        /// pair with Algorithm 18. The private key carries the three
+        /// seeds; nothing else of them is returned.
+        ///
+        /// # Errors
+        ///
+        /// - [`Error::NotOperational`] unless the module is operational.
+        /// - [`Error::AlgorithmRestricted`] when the active profile does not
+        ///   admit this parameter set's key generation.
+        /// - [`Error::RbgTooWeak`] when `rbg.strength_bits()` is below `8n`
+        ///   bits (128, 192 or 256 by `n`), before any draw.
+        /// - [`Error::Rbg`] when a draw fails, carrying the DRBG's error; no
+        ///   later draw is made.
+        pub fn keygen<R: oxicrypt_module::Rbg>(
+            rbg: &mut R,
+        ) -> Result<([u8; PK_LEN], [u8; SK_LEN]), Error> {
+            oxicrypt_module::require_operational()?;
+            oxicrypt_module::require_allowed($svc_keygen)?;
+            let started = &oxicrypt_module::require_self_test_started_token()?;
+            let seed = draw_seeds(rbg)?;
+            keygen_internal_unguarded(&seed, started)
+        }
+
+        /// Checks the strength of `rbg` against [`RBG_STRENGTH_BITS`], then
+        /// draws `SK.seed`, `SK.prf` and `PK.seed` (FIPS 205 Algorithm 21
+        /// lines 1 to 3) into `SK.seed ‖ SK.prf ‖ PK.seed`, the layout
+        /// Algorithm 18 takes.
+        fn draw_seeds<R: oxicrypt_module::Rbg>(rbg: &mut R) -> Result<[u8; 3 * N], Error> {
+            if rbg.strength_bits() < RBG_STRENGTH_BITS {
+                return Err(Error::RbgTooWeak);
+            }
+            let mut seed = [0u8; 3 * N];
+            let (sk_seed, rest) = seed.split_at_mut(N);
+            let (sk_prf, pk_seed) = rest.split_at_mut(N);
+            rbg.fill(sk_seed).map_err(Error::Rbg)?;
+            rbg.fill(sk_prf).map_err(Error::Rbg)?;
+            rbg.fill(pk_seed).map_err(Error::Rbg)?;
+            Ok(seed)
+        }
+
+        /// Generates a key pair from a caller-supplied seed
+        /// `SK.seed ‖ SK.prf ‖ PK.seed` of `3n` bytes, with
+        /// `slh_keygen_internal` (FIPS 205 §9.1 Algorithm 18). FIPS 205 §9
+        /// requires the module to generate these random values, so this is
+        /// not the approved key generation service; [`keygen`] is.
+        ///
+        /// # Errors
+        ///
+        /// - [`Error::NotOperational`] unless the module is operational.
+        /// - [`Error::AlgorithmRestricted`] when the active profile does not
+        ///   admit this parameter set's key generation.
+        /// - [`Error::InvalidInput`] when `xi` is not `3n` bytes.
+        #[deprecated(
+            note = "use `keygen`, which draws the seeds from a module RBG (FIPS 205 §10.1 Algorithm 21)"
+        )]
+        pub fn keygen_from_seed(xi: &[u8]) -> Result<([u8; PK_LEN], [u8; SK_LEN]), Error> {
             oxicrypt_module::require_operational()?;
             oxicrypt_module::require_allowed($svc_keygen)?;
             let started = &oxicrypt_module::require_self_test_started_token()?;
@@ -1739,6 +1800,33 @@ macro_rules! slh_dsa_impl {
                 assert_eq!(sig.len(), SIG_LEN);
                 assert!(verify_internal(&pk, msg, &sig).unwrap());
                 assert!(!verify_internal(&pk, b"wrong", &sig).unwrap());
+            }
+
+            /// `keygen` makes three requests of `n` bytes, places them as
+            /// `SK.seed`, `SK.prf` and `PK.seed` in that order, and returns
+            /// what Algorithm 18 gives for that seed.
+            #[test]
+            fn keygen_draws_three_seeds_in_order() {
+                use crate::test_support::ScriptedRbg;
+
+                crate::test_support::start_module();
+                let mut rbg = ScriptedRbg::new(RBG_STRENGTH_BITS);
+                let (pk, sk) = keygen(&mut rbg).unwrap();
+                assert_eq!(rbg.calls, 3);
+                assert_eq!(rbg.lens[..3], [N; 3]);
+
+                let value = |i: usize| -> [u8; N] { core::array::from_fn(|j| ScriptedRbg::byte(i, j)) };
+                assert_eq!(sk[..N], value(0), "SK.seed");
+                assert_eq!(sk[N..2 * N], value(1), "SK.prf");
+                assert_eq!(sk[2 * N..3 * N], value(2), "PK.seed in the private key");
+                assert_eq!(pk[..N], value(2), "PK.seed in the public key");
+
+                let mut seed = [0u8; 3 * N];
+                for (i, part) in seed.chunks_exact_mut(N).enumerate() {
+                    part.copy_from_slice(&value(i));
+                }
+                let started = oxicrypt_module::require_self_test_started_token().unwrap();
+                assert_eq!((pk, sk), keygen_internal_unguarded(&seed, &started).unwrap());
             }
 
             #[test]
