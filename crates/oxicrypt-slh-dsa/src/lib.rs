@@ -57,11 +57,39 @@
 //! LAMPS profile, OpenSSL 3.5, and any other spec-conformant caller —
 //! `ctx` is `b""` for those use cases.
 //!
-//! The `*_internal` surface ([`sign_internal`], [`verify_internal`])
-//! exposes Algorithms 19 and 20 directly (`slh_sign_internal` /
-//! `slh_verify_internal`) — the raw-message primitive with no framing.
-//! These are `#[doc(hidden)]` and intended for FIPS 205 CAVP / ACVP
-//! test harnesses that exercise the internal primitive.
+//! The `*_internal` surface exposes Algorithms 18, 19 and 20 directly
+//! (`slh_keygen_internal`, `slh_sign_internal`, `slh_verify_internal`):
+//! the raw-message primitives with no framing. These are
+//! `#[doc(hidden)]`.
+//!
+//! # The `testing-interfaces` feature (default OFF)
+//!
+//! FIPS 205 §9 restricts the internal key generation and signing
+//! interfaces to testing, so `keygen_internal` and `sign_internal` of
+//! every parameter set are compiled only with the `testing-interfaces`
+//! feature, which no shipped build enables. [`verify_internal`] is not
+//! restricted and is always present. Without the feature, naming any
+//! restricted function does not compile:
+//!
+//! ```compile_fail,E0425
+//! let _ = oxicrypt_slh_dsa::slh_dsa_sha2_128s::keygen_internal;
+//! ```
+//! ```compile_fail,E0425
+//! let _ = oxicrypt_slh_dsa::slh_dsa_sha2_128s::sign_internal;
+//! ```
+//! ```compile_fail,E0425
+//! let _ = oxicrypt_slh_dsa::keygen_internal;
+//! ```
+//! ```compile_fail,E0425
+//! let _ = oxicrypt_slh_dsa::sign_internal;
+//! ```
+//!
+//! [`verify_internal`] needs no feature:
+//!
+//! ```
+//! let _ = oxicrypt_slh_dsa::slh_dsa_sha2_128s::verify_internal;
+//! let _ = oxicrypt_slh_dsa::verify_internal;
+//! ```
 //!
 //! # Key generation
 //!
@@ -172,9 +200,9 @@ pub mod slh_dsa_shake_256s;
 // and so on).
 #[allow(deprecated)]
 pub use slh_dsa_sha2_256s::keygen_from_seed;
-pub use slh_dsa_sha2_256s::{
-    PK_LEN, SIG_LEN, SK_LEN, keygen, keygen_internal, sign, sign_internal, verify, verify_internal,
-};
+pub use slh_dsa_sha2_256s::{PK_LEN, SIG_LEN, SK_LEN, keygen, sign, verify, verify_internal};
+#[cfg(feature = "testing-interfaces")]
+pub use slh_dsa_sha2_256s::{keygen_internal, sign_internal};
 
 #[cfg(test)]
 mod keygen_tests;

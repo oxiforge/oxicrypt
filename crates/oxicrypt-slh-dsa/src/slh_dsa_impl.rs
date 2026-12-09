@@ -55,7 +55,9 @@
 //! | `xmss_node` | `pub(crate)` | XMSS subtree (FIPS 205 §6.1) |
 //! | `keygen`, `sign`, `verify` | `pub` | Module-gated: `keygen` per FIPS 205 §10.1, `sign`/`verify` per §10.2/§10.3 |
 //! | `keygen_from_seed` | `pub` (deprecated) | Module-gated key generation from a caller-supplied seed, §9.1 |
-//! | `keygen_internal`, `sign_internal`, `verify_internal` | `pub` (hidden) | §9.1–§9.3 mirrors without the operational gate, for CAVP/ACVP |
+//! | `keygen_internal`, `sign_internal` | `pub` (hidden), `testing-interfaces` only | §9.1–§9.2 without the operational gate, for testing (FIPS 205 §9) |
+//! | `keygen_internal_guarded`, `sign_internal_guarded` | `pub(crate)` | §9.1–§9.2 behind the self-test guard, for the self-tests and the crate's tests |
+//! | `verify_internal` | `pub` (hidden) | §9.3 without the operational gate |
 //!
 //! # Architectural note
 //!
@@ -1614,17 +1616,32 @@ macro_rules! slh_dsa_impl {
 
         /// Keygen without the operational gate, for CAVP/ACVP harnesses (FIPS 205 §9.1 Algorithm 18).
         ///
+        /// Compiled only with the `testing-interfaces` feature: FIPS 205 §9
+        /// restricts this interface to testing.
+        ///
         /// Returns [`Error::NotOperational`] unless
         /// [`oxicrypt_module::require_self_test_started`] admits the call: in
         /// `Operational`, or in `SelfTest` on the thread running the power-up
         /// self-tests.
+        #[cfg(feature = "testing-interfaces")]
         #[doc(hidden)]
         pub fn keygen_internal(xi: &[u8; 3 * N]) -> Result<([u8; PK_LEN], [u8; SK_LEN]), Error> {
+            oxicrypt_module::require_self_test_started()?;
+            keygen_internal_guarded(xi)
+        }
+
+        /// Key generation (FIPS 205 §9.1 Algorithm 18) behind the
+        /// `require_self_test_started` guard. Called by the key-generation
+        /// self-tests, the crate's unit tests and `keygen_internal`.
+        pub(crate) fn keygen_internal_guarded(
+            xi: &[u8; 3 * N],
+        ) -> Result<([u8; PK_LEN], [u8; SK_LEN]), Error> {
             let started = &oxicrypt_module::require_self_test_started_token()?;
             keygen_internal_unguarded(xi, started)
         }
 
-        /// Body of [`keygen_internal`], run once its guard has passed.
+        /// Body of [`keygen_internal_guarded`], run once its guard has
+        /// passed.
         fn keygen_internal_unguarded(
             xi: &[u8; 3 * N],
             started: &SelfTestStarted,
@@ -1659,17 +1676,34 @@ macro_rules! slh_dsa_impl {
 
         /// Signing without the operational gate, for CAVP/ACVP harnesses (FIPS 205 §9.2 Algorithm 19).
         ///
+        /// Compiled only with the `testing-interfaces` feature: FIPS 205 §9
+        /// restricts this interface to testing.
+        ///
         /// Returns [`Error::NotOperational`] unless
         /// [`oxicrypt_module::require_self_test_started`] admits the call: in
         /// `Operational`, or in `SelfTest` on the thread running the power-up
         /// self-tests.
+        #[cfg(feature = "testing-interfaces")]
         #[doc(hidden)]
         pub fn sign_internal(sk: &[u8; SK_LEN], message: &[u8]) -> Result<[u8; SIG_LEN], Error> {
+            oxicrypt_module::require_self_test_started()?;
+            sign_internal_guarded(sk, message)
+        }
+
+        /// Signing (FIPS 205 §9.2 Algorithm 19) behind the
+        /// `require_self_test_started` guard. Called by the
+        /// signature-generation self-tests, the crate's unit tests and
+        /// `sign_internal`.
+        pub(crate) fn sign_internal_guarded(
+            sk: &[u8; SK_LEN],
+            message: &[u8],
+        ) -> Result<[u8; SIG_LEN], Error> {
             let started = &oxicrypt_module::require_self_test_started_token()?;
             sign_internal_unguarded(sk, message, started)
         }
 
-        /// Body of [`sign_internal`], run once its guard has passed.
+        /// Body of [`sign_internal_guarded`], run once its guard has
+        /// passed.
         fn sign_internal_unguarded(
             sk: &[u8; SK_LEN],
             message: &[u8],
@@ -1869,11 +1903,11 @@ macro_rules! slh_dsa_impl {
             fn round_trip() {
                 crate::test_support::start_module();
                 let xi = deterministic_seed();
-                let (pk, sk) = keygen_internal(&xi).unwrap();
+                let (pk, sk) = keygen_internal_guarded(&xi).unwrap();
                 assert_eq!(pk.len(), PK_LEN);
                 assert_eq!(sk.len(), SK_LEN);
                 let msg = b"variant round-trip test";
-                let sig = sign_internal(&sk, msg).unwrap();
+                let sig = sign_internal_guarded(&sk, msg).unwrap();
                 assert_eq!(sig.len(), SIG_LEN);
                 assert!(verify_internal(&pk, msg, &sig).unwrap());
                 assert!(!verify_internal(&pk, b"wrong", &sig).unwrap());
@@ -1912,7 +1946,7 @@ macro_rules! slh_dsa_impl {
             #[test]
             fn pairwise_consistency_covers_every_byte() {
                 crate::test_support::start_module();
-                let (pk, sk) = keygen_internal(&deterministic_seed()).unwrap();
+                let (pk, sk) = keygen_internal_guarded(&deterministic_seed()).unwrap();
                 assert!(pairwise_consistency(&pk, &sk));
                 for at in 0..PK_LEN {
                     let mut bad = pk;
@@ -1930,9 +1964,9 @@ macro_rules! slh_dsa_impl {
             fn different_messages() {
                 crate::test_support::start_module();
                 let xi = deterministic_seed();
-                let (_pk, sk) = keygen_internal(&xi).unwrap();
-                let sig1 = sign_internal(&sk, b"message A").unwrap();
-                let sig2 = sign_internal(&sk, b"message B").unwrap();
+                let (_pk, sk) = keygen_internal_guarded(&xi).unwrap();
+                let sig1 = sign_internal_guarded(&sk, b"message A").unwrap();
+                let sig2 = sign_internal_guarded(&sk, b"message B").unwrap();
                 assert_ne!(sig1[..N], sig2[..N]);
             }
 
@@ -2016,7 +2050,7 @@ macro_rules! slh_dsa_impl {
             }
 
             /// Keygen under the parallel build: the feature-on
-            /// `keygen_internal` (whose `xmss_node` leaf computation drives
+            /// `keygen_internal_guarded` (whose `xmss_node` leaf computation drives
             /// `wots_pkgen` under the parallel sweep) must yield a consistent
             /// key pair. The public key's root must equal the copy in the
             /// private key, and the pair must sign and verify. This is a
@@ -2027,14 +2061,14 @@ macro_rules! slh_dsa_impl {
             fn parallel_keygen_public_key_roundtrips() {
                 crate::test_support::start_module();
                 let xi = deterministic_seed();
-                let (pk, sk) = keygen_internal(&xi).unwrap();
+                let (pk, sk) = keygen_internal_guarded(&xi).unwrap();
                 // sk carries pk_root in its last N bytes (FIPS 205 §9.1);
                 // it must equal the standalone pk's root half.
                 assert_eq!(&pk[N..], &sk[3 * N..], "pk_root mismatch in sk");
                 // A full sign/verify round-trip under the parallel build
                 // closes the loop end-to-end at this parameter set.
                 let msg = b"parallel keygen oracle";
-                let sig = sign_internal(&sk, msg).unwrap();
+                let sig = sign_internal_guarded(&sk, msg).unwrap();
                 assert!(
                     verify_internal(&pk, msg, &sig).unwrap(),
                     "parallel keygen/sign/verify round-trip failed"

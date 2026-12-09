@@ -120,7 +120,8 @@ mod tests {
         .unwrap();
         *WORKERS.lock().unwrap() = seen;
         let xi = [7u8; 48];
-        *KEYGEN_OK.lock().unwrap() = Some(crate::slh_dsa_sha2_128f::keygen_internal(&xi).is_ok());
+        *KEYGEN_OK.lock().unwrap() =
+            Some(crate::slh_dsa_sha2_128f::keygen_internal_guarded(&xi).is_ok());
         Ok(())
     }
 

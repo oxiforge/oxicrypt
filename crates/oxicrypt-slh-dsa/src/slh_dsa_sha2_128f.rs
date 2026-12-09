@@ -24,8 +24,10 @@
 //! [`keygen`] is §10.1 Algorithm 21: it draws its seeds from a module
 //! RBG. The deprecated [`keygen_from_seed`] takes a caller-supplied
 //! seed and runs §9.1 Algorithm 18.
-//! [`keygen_internal`], [`sign_internal`], [`verify_internal`] expose
-//! Algorithms 18, 19, 20 directly for CAVP / ACVP harnesses.
+//! `keygen_internal` and `sign_internal` expose Algorithms 18 and 19
+//! directly and exist only with the `testing-interfaces` feature, for
+//! testing (FIPS 205 §9); [`verify_internal`] exposes Algorithm 20 in
+//! every build.
 
 #![allow(
     clippy::arithmetic_side_effects,

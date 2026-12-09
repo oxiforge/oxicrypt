@@ -9,6 +9,7 @@
 //! externally-grounded keygen coverage. Defends against the macro_rules
 //! `:literal` hygiene bug class.
 
+#![cfg(feature = "testing-interfaces")]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::similar_names)]
 
 /// Stands in for the pre-operational integrity test, which cannot pass in an

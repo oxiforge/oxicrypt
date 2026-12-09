@@ -13,6 +13,7 @@
 //! Test cases:
 //!   - keyGen  tgId=9,  tcId=81:  (skSeed, skPrf, pkSeed) → (pk, sk)
 //!   - sigGen  tgId=23, tcId=199: (sk, M) → signature (deterministic, empty ctx)
+#![cfg(feature = "testing-interfaces")]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::similar_names)]
 
 use oxicrypt_slh_dsa::{

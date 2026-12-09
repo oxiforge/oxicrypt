@@ -230,9 +230,10 @@ jobs:
           OXICRYPT_EA_DATA: ${{ github.workspace }}/ea-reference/bin
           OXICRYPT_SECURITY_POLICY_OPTIONAL: "1"
 
-  # The ML-DSA and ML-KEM integration tests call the internal functions that
-  # FIPS 204 §6 and FIPS 203 §3.3 restrict to CAVP testing, which compile only
-  # with `testing-interfaces`; without it their binaries are empty. Each
+  # The ML-DSA, ML-KEM and SLH-DSA integration tests call the internal
+  # functions that FIPS 204 §6, FIPS 203 §3.3 and FIPS 205 §9 restrict to
+  # testing, which compile only with `testing-interfaces`; without it their
+  # binaries are empty. Each
   # package runs on its own, so the feature is enabled on that crate directly
   # rather than through another crate's features. Fail closed on a run that
   # passes no test, and on an integration binary that passes none. The output
@@ -279,9 +280,25 @@ jobs:
             grep -Eq "PASS \[.*\] .*oxicrypt-ml-kem::${bin} " "$log" \
               || { echo "the oxicrypt-ml-kem testing-interfaces run passed no test in $bin" >&2; exit 1; }
           done
+      - name: cargo nextest run -p oxicrypt-slh-dsa --features testing-interfaces
+        if: ${{ !cancelled() }}
+        run: |
+          if [ "${{ needs.scope.outputs.rust }}" != "true" ]; then
+            echo "no Rust-relevant paths in this change — skipping (scripts/gate-scope.sh)"
+            exit 0
+          fi
+          set -o pipefail
+          log="$RUNNER_TEMP/nextest-slh-dsa-testing-interfaces.log"
+          cargo nextest run -p oxicrypt-slh-dsa --features testing-interfaces --color never 2>&1 | tee "$log"
+          grep -Eq "[1-9][0-9]* tests? run: [1-9][0-9]* passed" "$log" \
+            || { echo "the oxicrypt-slh-dsa testing-interfaces run passed no tests" >&2; exit 1; }
+          for bin in nist_kat nist_keygen_all_variants siggen_128s_kat internal_state_guard; do
+            grep -Eq "PASS \[.*\] .*oxicrypt-slh-dsa::${bin} " "$log" \
+              || { echo "the oxicrypt-slh-dsa testing-interfaces run passed no test in $bin" >&2; exit 1; }
+          done
       # The control for the `compile_fail` doctests: with the feature on, every
-      # restricted name compiles, so each probe must fail, 8 for ML-DSA and 12
-      # for ML-KEM.
+      # restricted name compiles, so each probe must fail, 8 for ML-DSA, 12
+      # for ML-KEM and 4 for SLH-DSA.
       - name: compile_fail doctests fail with the feature
         if: ${{ !cancelled() }}
         run: |
@@ -289,7 +306,7 @@ jobs:
             echo "no Rust-relevant paths in this change — skipping (scripts/gate-scope.sh)"
             exit 0
           fi
-          for want in oxicrypt-ml-dsa:8 oxicrypt-ml-kem:12; do
+          for want in oxicrypt-ml-dsa:8 oxicrypt-ml-kem:12 oxicrypt-slh-dsa:4; do
             pkg="${want%%:*}"; n="${want##*:}"
             log="$RUNNER_TEMP/doctest-control-$pkg.log"
             set +e
@@ -302,14 +319,14 @@ jobs:
           done
       # Lints the feature-off configuration the module ships, which a
       # workspace clippy never sees: `acvp-harness` turns the feature on there.
-      - name: cargo clippy -p oxicrypt-ml-dsa -p oxicrypt-ml-kem (feature off)
+      - name: cargo clippy -p oxicrypt-ml-dsa -p oxicrypt-ml-kem -p oxicrypt-slh-dsa (feature off)
         if: ${{ !cancelled() }}
         run: |
           if [ "${{ needs.scope.outputs.rust }}" != "true" ]; then
             echo "no Rust-relevant paths in this change — skipping (scripts/gate-scope.sh)"
             exit 0
           fi
-          cargo clippy -p oxicrypt-ml-dsa -p oxicrypt-ml-kem --all-targets -- -D warnings
+          cargo clippy -p oxicrypt-ml-dsa -p oxicrypt-ml-kem -p oxicrypt-slh-dsa --all-targets -- -D warnings
       # Neither feature reaches a shipped package's build. The control on
       # `acvp-harness`, which enables `testing-interfaces`, must match.
       - name: shipped packages enable neither testing-interfaces nor fault-injection
@@ -399,8 +416,9 @@ jobs:
             cargo test -p "$pkg" --doc --color never 2>&1 | tee "$RUNNER_TEMP/doctest-$pkg.log"
           done
           # The post-quantum crates' `compile_fail` probes must have run: at
-          # least 1 + 8 passed doctests for ML-DSA and 12 for ML-KEM.
-          for want in oxicrypt-ml-dsa:9 oxicrypt-ml-kem:12; do
+          # least 1 + 8 passed doctests for ML-DSA, 12 for ML-KEM and 1 + 4
+          # for SLH-DSA.
+          for want in oxicrypt-ml-dsa:9 oxicrypt-ml-kem:12 oxicrypt-slh-dsa:5; do
             pkg="${want%%:*}"; min="${want##*:}"
             n="$(grep -Eo 'test result: ok\. [0-9]+ passed' "$RUNNER_TEMP/doctest-$pkg.log" \
               | awk '{s += $4} END {print s + 0}')"
@@ -1045,6 +1063,9 @@ jobs:
             kat: true
           - crate: oxicrypt-slh-dsa
             flags: --features parallel
+          - crate: oxicrypt-slh-dsa
+            flags: --features parallel,testing-interfaces --tests
+            kat: true
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain

@@ -39,7 +39,7 @@ macro_rules! slh_dsa_casts {
         $v:ident
     ) => {
         fn $keygen() -> Result<(), SelfTestFailure> {
-            $keygen_with(crate::$set::keygen_internal)
+            $keygen_with(crate::$set::keygen_internal_guarded)
         }
 
         /// The key-generation CAST, run on `keygen`.
@@ -62,7 +62,7 @@ macro_rules! slh_dsa_casts {
         }
 
         fn $sign() -> Result<(), SelfTestFailure> {
-            $sign_with(crate::$set::sign_internal)
+            $sign_with(crate::$set::sign_internal_guarded)
         }
 
         /// The signature-generation CAST, run on `sign`.
@@ -222,11 +222,11 @@ mod tests {
             }
         }
         crate::test_support::start_module();
-        assert!(keygen_sha2_128f_with(a::keygen_internal).is_ok());
-        assert!(keygen_shake_128f_with(b::keygen_internal).is_ok());
+        assert!(keygen_sha2_128f_with(a::keygen_internal_guarded).is_ok());
+        assert!(keygen_shake_128f_with(b::keygen_internal_guarded).is_ok());
         assert!(
             keygen_sha2_128f_with(|xi| {
-                let (pk, mut sk) = a::keygen_internal(xi)?;
+                let (pk, mut sk) = a::keygen_internal_guarded(xi)?;
                 flip(&mut sk);
                 Ok((pk, sk))
             })
@@ -235,7 +235,7 @@ mod tests {
         );
         assert!(
             keygen_sha2_128f_with(|xi| {
-                let (mut pk, sk) = a::keygen_internal(xi)?;
+                let (mut pk, sk) = a::keygen_internal_guarded(xi)?;
                 flip(&mut pk);
                 Ok((pk, sk))
             })
@@ -244,7 +244,7 @@ mod tests {
         );
         assert!(
             keygen_shake_128f_with(|xi| {
-                let (pk, mut sk) = b::keygen_internal(xi)?;
+                let (pk, mut sk) = b::keygen_internal_guarded(xi)?;
                 flip(&mut sk);
                 Ok((pk, sk))
             })
@@ -253,7 +253,7 @@ mod tests {
         );
         assert!(
             keygen_shake_128f_with(|xi| {
-                let (mut pk, sk) = b::keygen_internal(xi)?;
+                let (mut pk, sk) = b::keygen_internal_guarded(xi)?;
                 flip(&mut pk);
                 Ok((pk, sk))
             })
@@ -268,11 +268,11 @@ mod tests {
     fn sign_casts_reject_a_wrong_signature() {
         use crate::{slh_dsa_sha2_128f as a, slh_dsa_shake_128f as b};
         crate::test_support::start_module();
-        assert!(sign_sha2_128f_with(a::sign_internal).is_ok());
-        assert!(sign_shake_128f_with(b::sign_internal).is_ok());
+        assert!(sign_sha2_128f_with(a::sign_internal_guarded).is_ok());
+        assert!(sign_shake_128f_with(b::sign_internal_guarded).is_ok());
         assert!(
             sign_sha2_128f_with(|sk, msg| {
-                let mut sig = a::sign_internal(sk, msg)?;
+                let mut sig = a::sign_internal_guarded(sk, msg)?;
                 if let Some(x) = sig.last_mut() {
                     *x ^= 0x01;
                 }
@@ -283,7 +283,7 @@ mod tests {
         );
         assert!(
             sign_shake_128f_with(|sk, msg| {
-                let mut sig = b::sign_internal(sk, msg)?;
+                let mut sig = b::sign_internal_guarded(sk, msg)?;
                 if let Some(x) = sig.last_mut() {
                     *x ^= 0x01;
                 }

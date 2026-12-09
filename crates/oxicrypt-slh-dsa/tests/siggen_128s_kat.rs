@@ -11,6 +11,7 @@
 //! for the f-variants (H_PRIME ∈ {3,4}), but truncated the high bit
 //! of leaf_idx for the s-variants at 128 and 192 security levels.
 
+#![cfg(feature = "testing-interfaces")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 /// Stands in for the pre-operational integrity test, which cannot pass in an

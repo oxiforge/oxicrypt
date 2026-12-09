@@ -28,6 +28,10 @@ default = []
 # only: the CMVP validation-target configuration is the default single-threaded
 # build.
 parallel = ["dep:rayon"]
+# The `keygen_internal` and `sign_internal` of every parameter set, which
+# FIPS 205 §9 restricts to testing. Default OFF, and enabled by no shipped
+# build.
+testing-interfaces = []
 # The test seam `oxicrypt_slh_dsa::seam`, which corrupts the next generated
 # public key before its pairwise consistency test. Default OFF, and enabled
 # by no shipped build.
