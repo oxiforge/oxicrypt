@@ -28,15 +28,140 @@ default = []
 # only: the CMVP validation-target configuration is the default single-threaded
 # build.
 parallel = ["dep:rayon"]
+# The test seam `oxicrypt_slh_dsa::seam`, which corrupts the next generated
+# public key before its pairwise consistency test. Default OFF, and enabled
+# by no shipped build.
+fault-injection = []
 
 [dependencies]
 oxicrypt-module = { workspace = true }
 oxicrypt-sha = { workspace = true }
 oxicrypt-xof = { workspace = true }
+oxicrypt-zeroize = { workspace = true }
 rayon = { version = "1", optional = true }
 
 [dev-dependencies]
 oxicrypt-drbg = { path = "../oxicrypt-drbg" }
+
+[[test]]
+name = "pct_fault_slh_dsa_sha2_128s_seed"
+path = "tests/pct_fault_slh_dsa_sha2_128s_seed.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_sha2_128s_root"
+path = "tests/pct_fault_slh_dsa_sha2_128s_root.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_sha2_128f_seed"
+path = "tests/pct_fault_slh_dsa_sha2_128f_seed.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_sha2_128f_root"
+path = "tests/pct_fault_slh_dsa_sha2_128f_root.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_sha2_192s_seed"
+path = "tests/pct_fault_slh_dsa_sha2_192s_seed.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_sha2_192s_root"
+path = "tests/pct_fault_slh_dsa_sha2_192s_root.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_sha2_192f_seed"
+path = "tests/pct_fault_slh_dsa_sha2_192f_seed.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_sha2_192f_root"
+path = "tests/pct_fault_slh_dsa_sha2_192f_root.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_sha2_256s_seed"
+path = "tests/pct_fault_slh_dsa_sha2_256s_seed.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_sha2_256s_root"
+path = "tests/pct_fault_slh_dsa_sha2_256s_root.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_sha2_256f_seed"
+path = "tests/pct_fault_slh_dsa_sha2_256f_seed.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_sha2_256f_root"
+path = "tests/pct_fault_slh_dsa_sha2_256f_root.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_shake_128s_seed"
+path = "tests/pct_fault_slh_dsa_shake_128s_seed.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_shake_128s_root"
+path = "tests/pct_fault_slh_dsa_shake_128s_root.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_shake_128f_seed"
+path = "tests/pct_fault_slh_dsa_shake_128f_seed.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_shake_128f_root"
+path = "tests/pct_fault_slh_dsa_shake_128f_root.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_shake_192s_seed"
+path = "tests/pct_fault_slh_dsa_shake_192s_seed.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_shake_192s_root"
+path = "tests/pct_fault_slh_dsa_shake_192s_root.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_shake_192f_seed"
+path = "tests/pct_fault_slh_dsa_shake_192f_seed.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_shake_192f_root"
+path = "tests/pct_fault_slh_dsa_shake_192f_root.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_shake_256s_seed"
+path = "tests/pct_fault_slh_dsa_shake_256s_seed.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_shake_256s_root"
+path = "tests/pct_fault_slh_dsa_shake_256s_root.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_shake_256f_seed"
+path = "tests/pct_fault_slh_dsa_shake_256f_seed.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "pct_fault_slh_dsa_shake_256f_root"
+path = "tests/pct_fault_slh_dsa_shake_256f_root.rs"
+required-features = ["fault-injection"]
 
 [package.metadata.lama]
 # Registry discovery (LAMA SPEC.md, "Package registry discovery"). Must be a

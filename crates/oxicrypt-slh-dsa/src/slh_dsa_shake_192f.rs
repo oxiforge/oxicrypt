@@ -57,6 +57,7 @@ crate::slh_dsa_impl::slh_dsa_impl! {
     svc_keygen = Service::SlhDsaShake192fKeygen;
     svc_sign = Service::SlhDsaShake192fSign;
     svc_verify = Service::SlhDsaShake192fVerify;
+    pct_reason = "SLH-DSA-SHAKE-192f pairwise consistency";
 }
 
 #[cfg(test)]

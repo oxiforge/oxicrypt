@@ -665,6 +665,23 @@ macro_rules! __emit_h_msg {
 }
 pub(crate) use __emit_h_msg;
 
+/// The comparison of the pairwise consistency test. `a` and `b` have equal
+/// lengths; for unequal lengths it returns `false` without reading either.
+/// Otherwise it folds the XOR of every byte pair into one accumulator, with
+/// no early exit and no branch on the bytes, and returns `true` when the
+/// accumulator is zero, that is when `a` equals `b`.
+#[inline(never)]
+pub(crate) fn pairwise_bytes_equal(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut acc = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        acc |= x ^ y;
+    }
+    acc == 0
+}
+
 macro_rules! slh_dsa_impl {
     (
         hash_family = $hash_family:ident;
@@ -677,6 +694,7 @@ macro_rules! slh_dsa_impl {
         svc_keygen = $svc_keygen:expr;
         svc_sign = $svc_sign:expr;
         svc_verify = $svc_verify:expr;
+        pct_reason = $pct_reason:expr;
     ) => {
         use oxicrypt_module::{Error, SelfTestStarted, Service};
         crate::slh_dsa_impl::__hash_family_setup!($hash_family, $n);
@@ -1468,18 +1486,28 @@ macro_rules! slh_dsa_impl {
         /// `slh_keygen` (FIPS 205 §10.1 Algorithm 21): checks the strength
         /// of `rbg`, draws `SK.seed`, `SK.prf` and `PK.seed` from it as
         /// three requests of `n` bytes each, in that order, and builds the
-        /// pair with Algorithm 18. The private key carries the three
-        /// seeds; nothing else of them is returned.
+        /// pair with Algorithm 18. No seed is returned apart from the key
+        /// pair itself: the private key holds all three seeds, and the
+        /// public key holds `PK.seed`. The pair passes the
+        /// pairwise consistency test (FIPS 140-3 IG 10.3.A Additional
+        /// Comment 1) before either half is returned.
         ///
         /// # Errors
         ///
-        /// - [`Error::NotOperational`] unless the module is operational.
+        /// - [`Error::NotOperational`] unless the module is operational,
+        ///   checked again after the pairwise consistency test so that no
+        ///   pair is returned once another thread has put the module in its
+        ///   error state.
         /// - [`Error::AlgorithmRestricted`] when the active profile does not
         ///   admit this parameter set's key generation.
         /// - [`Error::RbgTooWeak`] when `rbg.strength_bits()` is below `8n`
         ///   bits (128, 192 or 256 by `n`), before any draw.
         /// - [`Error::Rbg`] when a draw fails, carrying the DRBG's error; no
         ///   later draw is made.
+        /// - [`Error::ConditionalTestFailed`] when the pairwise consistency
+        ///   test fails, with the parameter set's name followed by
+        ///   ` pairwise consistency` as its reason; the seeds and the pair
+        ///   are wiped and the module has entered its error state.
         pub fn keygen<R: oxicrypt_module::Rbg>(
             rbg: &mut R,
         ) -> Result<([u8; PK_LEN], [u8; SK_LEN]), Error> {
@@ -1487,18 +1515,21 @@ macro_rules! slh_dsa_impl {
             oxicrypt_module::require_allowed($svc_keygen)?;
             let started = &oxicrypt_module::require_self_test_started_token()?;
             let seed = draw_seeds(rbg)?;
-            keygen_internal_unguarded(&seed, started)
+            keygen_checked(&seed, started)
         }
 
         /// Checks the strength of `rbg` against [`RBG_STRENGTH_BITS`], then
         /// draws `SK.seed`, `SK.prf` and `PK.seed` (FIPS 205 Algorithm 21
         /// lines 1 to 3) into `SK.seed ‖ SK.prf ‖ PK.seed`, the layout
-        /// Algorithm 18 takes.
-        fn draw_seeds<R: oxicrypt_module::Rbg>(rbg: &mut R) -> Result<[u8; 3 * N], Error> {
+        /// Algorithm 18 takes. The buffer is a `Zeroizing`, dropped on
+        /// every exit, including when a draw fails.
+        fn draw_seeds<R: oxicrypt_module::Rbg>(
+            rbg: &mut R,
+        ) -> Result<oxicrypt_zeroize::Zeroizing<[u8; 3 * N]>, Error> {
             if rbg.strength_bits() < RBG_STRENGTH_BITS {
                 return Err(Error::RbgTooWeak);
             }
-            let mut seed = [0u8; 3 * N];
+            let mut seed = oxicrypt_zeroize::Zeroizing::new([0u8; 3 * N]);
             let (sk_seed, rest) = seed.split_at_mut(N);
             let (sk_prf, pk_seed) = rest.split_at_mut(N);
             rbg.fill(sk_seed).map_err(Error::Rbg)?;
@@ -1507,18 +1538,65 @@ macro_rules! slh_dsa_impl {
             Ok(seed)
         }
 
+        const PCT_REASON: &str = $pct_reason;
+
+        /// Builds the pair from `seed` with Algorithm 18 and runs the
+        /// pairwise consistency test before either half is returned; then
+        /// checks the module state again, so a pair is not returned once
+        /// another thread has put the module in its error state. Both
+        /// halves are held in `Zeroizing` buffers, dropped on every exit.
+        fn keygen_checked(
+            seed: &[u8; 3 * N],
+            started: &SelfTestStarted,
+        ) -> Result<([u8; PK_LEN], [u8; SK_LEN]), Error> {
+            let (pk, sk) = keygen_internal_unguarded(seed, started)?;
+            #[allow(unused_mut)]
+            let mut pk = oxicrypt_zeroize::Zeroizing::new(pk);
+            let sk = oxicrypt_zeroize::Zeroizing::new(sk);
+            #[cfg(any(test, feature = "fault-injection"))]
+            match $crate::seam::take_corrupt_next_pk() {
+                Some($crate::seam::PkCorruption::Seed) => pk[1] ^= 0xFF,
+                Some($crate::seam::PkCorruption::Root) => pk[N + 1] ^= 0xFF,
+                None => {}
+            }
+            if !pairwise_consistency(&pk, &sk) {
+                drop(pk);
+                drop(sk);
+                oxicrypt_module::enter_error_state(PCT_REASON);
+                return Err(Error::ConditionalTestFailed { reason: PCT_REASON });
+            }
+            oxicrypt_module::require_operational_for_output()?;
+            Ok((*pk, *sk))
+        }
+
+        /// The pairwise consistency test (FIPS 140-3 IG 10.3.A Additional
+        /// Comment 1): `PK.seed ‖ PK.root`, the last `2n` bytes of `sk`,
+        /// equals `pk`. The references to both buffers pass through
+        /// [`core::hint::black_box`] before the comparison.
+        fn pairwise_consistency(pk: &[u8; PK_LEN], sk: &[u8; SK_LEN]) -> bool {
+            $crate::slh_dsa_impl::pairwise_bytes_equal(
+                core::hint::black_box(&sk[2 * N..]),
+                core::hint::black_box(&pk[..]),
+            )
+        }
+
         /// Generates a key pair from a caller-supplied seed
         /// `SK.seed ‖ SK.prf ‖ PK.seed` of `3n` bytes, with
         /// `slh_keygen_internal` (FIPS 205 §9.1 Algorithm 18). FIPS 205 §9
         /// requires the module to generate these random values, so this is
-        /// not the approved key generation service; [`keygen`] is.
+        /// not the approved key generation service; [`keygen`] is. The pair
+        /// passes the same pairwise consistency test as [`keygen`] before
+        /// either half is returned.
         ///
         /// # Errors
         ///
-        /// - [`Error::NotOperational`] unless the module is operational.
+        /// - [`Error::NotOperational`] unless the module is operational,
+        ///   checked again after the pairwise consistency test, as for
+        ///   [`keygen`].
         /// - [`Error::AlgorithmRestricted`] when the active profile does not
         ///   admit this parameter set's key generation.
         /// - [`Error::InvalidInput`] when `xi` is not `3n` bytes.
+        /// - [`Error::ConditionalTestFailed`] as for [`keygen`].
         #[deprecated(
             note = "use `keygen`, which draws the seeds from a module RBG (FIPS 205 §10.1 Algorithm 21)"
         )]
@@ -1529,10 +1607,9 @@ macro_rules! slh_dsa_impl {
             if xi.len() != 3 * N {
                 return Err(Error::InvalidInput);
             }
-            let mut seed = [0u8; 3 * N];
+            let mut seed = oxicrypt_zeroize::Zeroizing::new([0u8; 3 * N]);
             seed.copy_from_slice(xi);
-            let (pk, sk) = keygen_internal_unguarded(&seed, started)?;
-            Ok((pk, sk))
+            keygen_checked(&seed, started)
         }
 
         /// Keygen without the operational gate, for CAVP/ACVP harnesses (FIPS 205 §9.1 Algorithm 18).
@@ -1829,6 +1906,26 @@ macro_rules! slh_dsa_impl {
                 assert_eq!((pk, sk), keygen_internal_unguarded(&seed, &started).unwrap());
             }
 
+            /// The pairwise consistency test passes a real pair and fails it
+            /// when any one byte of the public key, or of the last `2n`
+            /// bytes of the private key, is changed.
+            #[test]
+            fn pairwise_consistency_covers_every_byte() {
+                crate::test_support::start_module();
+                let (pk, sk) = keygen_internal(&deterministic_seed()).unwrap();
+                assert!(pairwise_consistency(&pk, &sk));
+                for at in 0..PK_LEN {
+                    let mut bad = pk;
+                    bad[at] ^= 0xFF;
+                    assert!(!pairwise_consistency(&bad, &sk), "public key byte {at}");
+                }
+                for at in SK_LEN - 2 * N..SK_LEN {
+                    let mut bad = sk;
+                    bad[at] ^= 0xFF;
+                    assert!(!pairwise_consistency(&pk, &bad), "private key byte {at}");
+                }
+            }
+
             #[test]
             fn different_messages() {
                 crate::test_support::start_module();
@@ -1948,3 +2045,25 @@ macro_rules! slh_dsa_impl {
 }
 
 pub(crate) use slh_dsa_impl;
+
+#[cfg(test)]
+mod tests {
+    use super::pairwise_bytes_equal;
+
+    #[test]
+    fn pairwise_bytes_equal_finds_a_difference_at_any_offset() {
+        let a: [u8; 64] = core::array::from_fn(|i| i as u8);
+        assert!(pairwise_bytes_equal(&a, &a));
+        for at in [0, 1, 31, 32, 62, 63] {
+            for bit in 0..8 {
+                let mut b = a;
+                b[at] ^= 1 << bit;
+                assert!(
+                    !pairwise_bytes_equal(&a, &b),
+                    "difference in bit {bit} of byte {at}"
+                );
+            }
+        }
+        assert!(!pairwise_bytes_equal(&a, &a[..63]));
+    }
+}

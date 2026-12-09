@@ -79,6 +79,23 @@
 //! vector (FIPS 140-3 IG 10.3.A item 16; Note 29 requires one SHA2 and
 //! one SHAKE parameter set, Note 30 allows the lowest-height trees).
 //!
+//! The conditional self-test is the pairwise consistency test, in the
+//! form FIPS 140-3 IG 10.3.A Additional Comment 1 permits for FIPS 205:
+//! the last `2n` bytes of the private key, `PK.seed ‖ PK.root`, are
+//! compared with the `2n`-byte public key. It runs on every pair
+//! [`keygen`] or [`keygen_from_seed`] generates, before either half is
+//! returned. On a mismatch the seeds and both halves are wiped, the module
+//! enters its error state, and the call returns
+//! [`Error::ConditionalTestFailed`](oxicrypt_module::Error::ConditionalTestFailed)
+//! with the parameter set's name followed by ` pairwise consistency`.
+//!
+//! # The `fault-injection` feature (default OFF)
+//!
+//! Compiles the `seam` module, whose `corrupt_next_pk_seed` and
+//! `corrupt_next_pk_root` make the next key generation's pairwise
+//! consistency test fail, for the tests of that failure path. No shipped
+//! build enables it.
+//!
 //! # Data-parallel evaluation (`parallel` feature, default OFF)
 //!
 //! The optional `parallel` feature swaps three embarrassingly-parallel
@@ -117,6 +134,10 @@ pub(crate) mod slh_dsa_impl;
 
 mod cast;
 mod cast_vectors;
+/// Test seams for the key-generation services; available with the
+/// `fault-injection` feature or in the crate's own tests.
+#[cfg(any(test, feature = "fault-injection"))]
+pub mod seam;
 #[cfg(feature = "parallel")]
 mod sweep;
 pub use cast::KATS;
@@ -146,11 +167,9 @@ pub mod slh_dsa_shake_256f;
 /// SLH-DSA-SHAKE-256s instantiation (n=32, h=64, d=8, a=14, k=22, w=16).
 pub mod slh_dsa_shake_256s;
 
-// Backwards-compat: re-export the SHA2-256s surface at crate root so
-// existing callers (acvp-harness, oxicrypt-ffi, NIST KAT tests) keep
-// resolving `oxicrypt_slh_dsa::keygen` et al. to SHA2-256s. New
-// callers should reach for the variant module they need explicitly
-// (`slh_dsa_sha2_128s`, `slh_dsa_sha2_256f`, etc.) to disambiguate.
+// The crate root re-exports the SLH-DSA-SHA2-256s set's items. Callers
+// name the set module they need (`slh_dsa_sha2_128s`, `slh_dsa_shake_256f`,
+// and so on).
 #[allow(deprecated)]
 pub use slh_dsa_sha2_256s::keygen_from_seed;
 pub use slh_dsa_sha2_256s::{

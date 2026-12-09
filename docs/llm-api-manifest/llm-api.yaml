@@ -10028,13 +10028,15 @@ functions:
       description: "Public key (64 B) and secret key (128 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not operational.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: RbgTooWeak
           condition: rbg.strength_bits() is below 256; returned before any draw.
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -10060,11 +10062,13 @@ functions:
       description: "Public key (64 B) and secret key (128 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: InvalidInput
           condition: xi is not 96 bytes.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -10176,13 +10180,15 @@ functions:
       description: "Public key (32 B) and secret key (64 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not operational.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: RbgTooWeak
           condition: rbg.strength_bits() is below 128; returned before any draw.
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10206,11 +10212,13 @@ functions:
       description: "Public key (32 B) and secret key (64 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: InvalidInput
           condition: xi is not 48 bytes.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10314,13 +10322,15 @@ functions:
       description: "Public key (32 B) and secret key (64 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not operational.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: RbgTooWeak
           condition: rbg.strength_bits() is below 128; returned before any draw.
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10344,11 +10354,13 @@ functions:
       description: "Public key (32 B) and secret key (64 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: InvalidInput
           condition: xi is not 48 bytes.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10452,13 +10464,15 @@ functions:
       description: "Public key (48 B) and secret key (96 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not operational.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: RbgTooWeak
           condition: rbg.strength_bits() is below 192; returned before any draw.
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10482,11 +10496,13 @@ functions:
       description: "Public key (48 B) and secret key (96 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: InvalidInput
           condition: xi is not 72 bytes.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10590,13 +10606,15 @@ functions:
       description: "Public key (48 B) and secret key (96 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not operational.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: RbgTooWeak
           condition: rbg.strength_bits() is below 192; returned before any draw.
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10620,11 +10638,13 @@ functions:
       description: "Public key (48 B) and secret key (96 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: InvalidInput
           condition: xi is not 72 bytes.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10728,13 +10748,15 @@ functions:
       description: "Public key (64 B) and secret key (128 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not operational.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: RbgTooWeak
           condition: rbg.strength_bits() is below 256; returned before any draw.
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10758,11 +10780,13 @@ functions:
       description: "Public key (64 B) and secret key (128 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: InvalidInput
           condition: xi is not 96 bytes.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10866,13 +10890,15 @@ functions:
       description: "Public key (32 B) and secret key (64 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not operational.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: RbgTooWeak
           condition: rbg.strength_bits() is below 128; returned before any draw.
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10896,11 +10922,13 @@ functions:
       description: Public key (32 B) and secret key (64 B).
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: InvalidInput
           condition: The supplied seed is not the length this parameter set requires.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11004,13 +11032,15 @@ functions:
       description: "Public key (32 B) and secret key (64 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not operational.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: RbgTooWeak
           condition: rbg.strength_bits() is below 128; returned before any draw.
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11034,11 +11064,13 @@ functions:
       description: Public key (32 B) and secret key (64 B).
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: InvalidInput
           condition: The supplied seed is not the length this parameter set requires.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11142,13 +11174,15 @@ functions:
       description: "Public key (48 B) and secret key (96 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not operational.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: RbgTooWeak
           condition: rbg.strength_bits() is below 192; returned before any draw.
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11172,11 +11206,13 @@ functions:
       description: Public key (48 B) and secret key (96 B).
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: InvalidInput
           condition: The supplied seed is not the length this parameter set requires.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11280,13 +11316,15 @@ functions:
       description: "Public key (48 B) and secret key (96 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not operational.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: RbgTooWeak
           condition: rbg.strength_bits() is below 192; returned before any draw.
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11310,11 +11348,13 @@ functions:
       description: Public key (48 B) and secret key (96 B).
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: InvalidInput
           condition: The supplied seed is not the length this parameter set requires.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11418,13 +11458,15 @@ functions:
       description: "Public key (64 B) and secret key (128 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not operational.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: RbgTooWeak
           condition: rbg.strength_bits() is below 256; returned before any draw.
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11448,11 +11490,13 @@ functions:
       description: Public key (64 B) and secret key (128 B).
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: InvalidInput
           condition: The supplied seed is not the length this parameter set requires.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11556,13 +11600,15 @@ functions:
       description: "Public key (64 B) and secret key (128 B)."
       error_variants:
         - name: NotOperational
-          condition: Module not operational.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: RbgTooWeak
           condition: rbg.strength_bits() is below 256; returned before any draw.
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11586,11 +11632,13 @@ functions:
       description: Public key (64 B) and secret key (128 B).
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational, checked again after the pairwise consistency test.
         - name: AlgorithmRestricted
           condition: SLH-DSA blocked by active profile.
         - name: InvalidInput
           condition: The supplied seed is not the length this parameter set requires.
+        - name: ConditionalTestFailed
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11674,6 +11722,45 @@ functions:
       fips_approved: true
       fips_gate: Operational
     profiles: [Unrestricted]
+
+  - name: "seam::corrupt_next_pk_seed"
+    module: oxicrypt-slh-dsa
+    description: "Arms the next SLH-DSA key generation in the process that reaches its pairwise consistency test, of any parameter set and through keygen or keygen_from_seed, to flip byte 1 of the public key, inside PK.seed, before that test, which then fails and puts the module in its error state; a call refused before the test leaves the seam armed, and arming disarms seam::corrupt_next_pk_root; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn corrupt_next_pk_seed()"
+    returns:
+      type: "()"
+      description: "Nothing."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "seam::corrupt_next_pk_root"
+    module: oxicrypt-slh-dsa
+    description: "Arms the next SLH-DSA key generation in the process that reaches its pairwise consistency test, of any parameter set and through keygen or keygen_from_seed, to flip byte n + 1 of the public key, inside PK.root, before that test, which then fails and puts the module in its error state; a call refused before the test leaves the seam armed, and arming disarms seam::corrupt_next_pk_seed; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn corrupt_next_pk_root()"
+    returns:
+      type: "()"
+      description: "Nothing."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "seam::disarm"
+    module: oxicrypt-slh-dsa
+    description: "Disarms seam::corrupt_next_pk_seed and seam::corrupt_next_pk_root, so the next SLH-DSA key generation that reaches its pairwise consistency test takes its production path; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn disarm()"
+    returns:
+      type: "()"
+      description: "Nothing."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
 
   # ── C ABI (oxicrypt-ffi) ──────────────────────────────────────────
   # All symbols use the `oxi_` prefix; status codes are OxiResult discriminants.

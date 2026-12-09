@@ -606,6 +606,29 @@ jobs:
       - name: cargo clippy -p oxicrypt-ml-dsa --features fault-injection
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo clippy -p oxicrypt-ml-dsa --features fault-injection --all-targets -- -D warnings
+      # The SLH-DSA pairwise consistency failure tests, one binary per
+      # parameter set and corrupted half, which compile only with the
+      # feature. They run in the release profile because that is the profile
+      # the shipped comparison is compiled in.
+      - name: cargo nextest run -p oxicrypt-slh-dsa --features fault-injection --release
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/nextest-slh-dsa-fault.log"
+          cargo nextest run -p oxicrypt-slh-dsa --features fault-injection --release --color never 2>&1 | tee "$log"
+          grep -Eq "[1-9][0-9]* tests? run: [1-9][0-9]* passed" "$log" \
+            || { echo "the oxicrypt-slh-dsa fault-injection run passed no tests" >&2; exit 1; }
+          for set in sha2_128s sha2_128f sha2_192s sha2_192f sha2_256s sha2_256f \
+                     shake_128s shake_128f shake_192s shake_192f shake_256s shake_256f; do
+            for half in seed root; do
+              t="pct_fault_slh_dsa_${set}_${half}"
+              grep -Eq "PASS \[.*\] .*oxicrypt-slh-dsa.* ${t}\$" "$log" \
+                || { echo "the oxicrypt-slh-dsa fault-injection run did not pass $t" >&2; exit 1; }
+            done
+          done
+      - name: cargo clippy -p oxicrypt-slh-dsa --features fault-injection
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo clippy -p oxicrypt-slh-dsa --features fault-injection --all-targets -- -D warnings
       # The ML-KEM pairwise consistency failure tests and the per-identity
       # wipe test, which compile only with the feature.
       - name: cargo nextest run -p oxicrypt-ml-kem --features fault-injection
