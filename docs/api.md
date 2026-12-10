@@ -492,22 +492,40 @@ pub const SIG_LEN: usize;  // 2420 / 3309 / 4627
 
 Stateless hash-based signatures (FIPS 205). Twelve parameter-set modules:
 `slh_dsa_{sha2,shake}_{128,192,256}{s,f}`. The crate root re-exports
-`slh_dsa_sha2_256s`. CNSSP-15 lists no SLH-DSA parameter set, so all twelve
-are permitted under the Unrestricted profile only.
+`keygen`, `keygen_from_seed`, `sign`, `verify`, `verify_internal` and the
+constants `PK_LEN`, `SK_LEN` and `SIG_LEN` of `slh_dsa_sha2_256s`.
+CNSSP-15 lists no SLH-DSA parameter set, so all twelve are permitted under
+the Unrestricted profile only.
 
 ### Free functions (per variant module)
 
 | Function | Signature |
 |----------|-----------|
-| `keygen` | `(xi: &[u8]) -> Result<([u8; PK_LEN], [u8; SK_LEN]), Error>` |
+| `keygen` | `<R: Rbg>(rbg: &mut R) -> Result<([u8; PK_LEN], [u8; SK_LEN]), Error>` |
+| `keygen_from_seed` (deprecated) | `(xi: &[u8]) -> Result<([u8; PK_LEN], [u8; SK_LEN]), Error>` |
 | `sign` | `(sk: &[u8], message: &[u8], ctx: &[u8]) -> Result<[u8; SIG_LEN], Error>` |
 | `verify` | `(pk: &[u8], message: &[u8], ctx: &[u8], signature: &[u8]) -> Result<(), Error>` |
 
-`keygen` returns `(pk, sk)` — public key first; `xi` must be exactly
-`3 * N` bytes (`SK_SEED || SK_PRF || PK_SEED`). `sign` / `verify`
-implement the external FIPS 205 §9.2 / §9.3 API with the same
-`M' = 0x00 || |ctx| || ctx || M` framing as ML-DSA (`ctx = b""` for the
-spec default).
+`Rbg` is `oxicrypt_module::Rbg`, which every DRBG of `oxicrypt_drbg`
+implements. `keygen` is FIPS 205 §10.1 Algorithm 21: it refuses an RBG
+below `8 * N` bits of strength (128, 192 or 256 bits) with `RbgTooWeak`
+before any draw, then draws `SK.seed`, `SK.prf` and `PK.seed` from `rbg`
+inside the module, `N` bytes each; a failed draw returns `Error::Rbg`.
+No seed is returned apart from the private key, which holds all three.
+`keygen_from_seed` is deprecated: it takes the three seeds from the caller
+as `xi`, exactly `3 * N` bytes (`SK.seed || SK.prf || PK.seed`), and is not
+the approved key generation service. Both run a pairwise consistency test
+on the pair, comparing the `PK.seed || PK.root` held in the private key
+with the public key, and return `ConditionalTestFailed`, with the module in
+its error state, if it fails. Key pairs are `(pk, sk)`, the public key
+first. `sign` / `verify` implement the external FIPS 205 §10.2.1 / §10.3
+API (Algorithms 22 and 24) with the same `M' = 0x00 || |ctx| || ctx || M`
+framing as ML-DSA (`ctx = b""` for the spec default). `sign` is the
+deterministic variant.
+
+`keygen_internal` and `sign_internal`, the FIPS 205 §9.1 and §9.2 forms
+that take their random values from the caller, compile only with the
+default-off `testing-interfaces` feature, which no shipped build enables.
 
 ### Constants (per variant module)
 

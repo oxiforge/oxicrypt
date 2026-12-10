@@ -34,3 +34,23 @@ GitHub issue and is removed from here**.
   conformance gaps; becomes an issue when scoped.
 - **Supply-chain advisory integration.** `cargo audit` / RustSec hooks with FIPS-aware triage.
 - **ARM SVE2 SIMD paths.** Lower priority; pick up when the first ARM customer asks.
+- **Key generation that writes the key pair into caller-provided storage.** `keygen` in
+  `oxicrypt-ml-kem`, `oxicrypt-ml-dsa` and `oxicrypt-slh-dsa` returns the key pair by value, so the
+  compiler may leave copies of the private key in stack slots the crate does not wipe. A form that
+  writes into zeroizing storage the caller passes removes the copies made by the return. It changes
+  the public Rust signature of all three crates, so it starts with a PRD covering the three together.
+- **Seal `oxicrypt_module::Rbg`.** The key generation, encapsulation and IV generation services take
+  their randomness through this trait, and the nine DRBG types of `oxicrypt-drbg` implement it. The
+  trait is not sealed, so code outside the workspace can implement it too. Sealed, only types in
+  this workspace's crates can, so a Rust caller passes one of the nine DRBGs, as a C caller already
+  must. It removes a public extension point, so it starts with a PRD.
+- **Report which test put the module in its error state.** `oxicrypt_module::enter_error_state`
+  receives a reason from each of its callers. Stored and exposed through a query in Rust and C, it
+  tells an operator which self-test or pairwise consistency test failed, beside the result code
+  the failing call already returns.
+- **Wipe block copies and the message schedule in `oxicrypt-sha`.** The streaming types wipe their
+  state and buffer on drop. `update` and finalization also copy each block into a local, and the
+  portable compression builds a message schedule from it. Neither is wiped. Wiping both covers the
+  hash layer under every caller that hashes a secret: HMAC, the DRBGs, ML-DSA, ML-KEM and SLH-DSA,
+  whose standard asks that intermediate data be destroyed (FIPS 205 §3.1). It sits in the inner
+  loop of every hash, so it starts with a PRD and a benchmark.

@@ -11,6 +11,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `oxi_slh_dsa_<set>_keygen_rbg(rbg, pk_out, sk_out)` for each of the twelve SLH-DSA parameter sets generates a key pair from an `OxiDrbg` handle, and returns `RbgTooWeak = 31` for a DRBG below `8n` bits of strength. `OXI_ABI_VERSION` stays 4.
+- SLH-DSA key generation runs a pairwise consistency test, checking the public half held in the private key against the public key, in Rust and in C. On failure it writes nothing, returns `ConditionalTestFailed = 3` and puts the module in its error state.
+- `oxicrypt-slh-dsa` wipes the buffers of key generation, signing and verification (FIPS 205 §3.1), which costs about 5 to 8 percent more time on SHA2-128f and SHA2-256s.
+- `oxicrypt-slh-dsa` has two cargo features, both default off and enabled by no shipped build: `testing-interfaces`, which compiles `keygen_internal` and `sign_internal`, and `fault-injection`, which compiles the `seam` module that makes the next pairwise consistency test fail.
+- `scripts/check-slh-dsa-pct-call.sh <liboxicrypt_ffi.so>` checks that each of the twelve `oxi_slh_dsa_<set>_keygen_rbg` functions in an x86-64 release library calls the pairwise consistency comparison and branches on its result.
+
+### Changed
+
+- **Breaking for Rust callers of `oxicrypt-slh-dsa`:** `keygen` takes a module DRBG, `keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)`, of at least `8n` bits of strength and draws the seeds itself (FIPS 205 §10.1 Algorithm 21). `keygen(&xi)` no longer compiles: pass a DRBG, or call the deprecated `keygen_from_seed(&xi)`.
+- **Breaking for Rust callers of `oxicrypt-slh-dsa`:** `keygen_internal` and `sign_internal` compile only with the `testing-interfaces` feature.
+- The twelve seed-taking `oxi_slh_dsa_<set>_keygen` C functions can return `ConditionalTestFailed = 3`.
+- The C header cites FIPS 205 §10.2.1 Algorithm 22 for SLH-DSA signing, §10.3 Algorithm 24 for verification, §10.2.1 and §10.3 for the 255-byte context limit on signing and verification, and §9.1 Algorithm 18 for seed-taking key generation, for all twelve parameter sets.
+- The `oxicrypt-module` crate documentation cites FIPS 140-3 IG 2.4.C for the approved security service indicator.
+
+### Deprecated
+
+- `keygen_from_seed` in `oxicrypt-slh-dsa`, which takes the seeds from the caller and is not the approved key generation service. Use `keygen` with a module DRBG.
+- The twelve seed-taking `oxi_slh_dsa_<set>_keygen(seed, pk_out, sk_out)` C functions. Use `oxi_slh_dsa_<set>_keygen_rbg`. They are removed at ABI 5.
+
 ## [0.27.0] - 2026-11-27
 
 ### Added

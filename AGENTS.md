@@ -155,7 +155,10 @@ Three surfaces, one direction of flow — speculative → designed → actionabl
 - **`prd/<slug>.md`** holds the product requirements document for a feature: user outcomes, every state
   and failure path, every number with its derivation, every platform behaviour relied on, out of scope.
   It is approved, together with the feature's acceptance criteria in `ISA.md`, by merging both in a pull
-  request that carries no feature code; no feature code is written before that merge. A gap found during
+  request that carries no feature code; no feature code is written before that merge. A PRD's status
+  line reads approved from the first push of its pull request, carries no pull-request number and no
+  date, and is never edited to record approval: the PRD is approved when that pull request is merged,
+  and a PRD whose pull request is unmerged is not approved, whatever its status line says. A gap found during
   the build is added to the PRD in its own docs commit on the feature branch and is approved with the
   feature's pull request; a new feature or new code still needs its own code-free PRD merge first. The
   document **persists** as rationale. `docs/design/*.md` holds the design records written before this

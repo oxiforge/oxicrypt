@@ -216,7 +216,7 @@ modules:
       - oxicrypt-sha
 
   - name: oxicrypt-slh-dsa
-    description: "SLH-DSA stateless hash-based signatures (FIPS 205): all 12 §11 parameter sets (SHA-2 and SHAKE, each 128/192/256 s and f), none approved under the CNSA profiles."
+    description: "SLH-DSA stateless hash-based signatures (FIPS 205): all 12 §11 parameter sets (SHA-2 and SHAKE, each 128/192/256 s and f), none approved under the CNSA profiles; key generation draws its seeds from an RBG of at least 8n bits and runs a pairwise consistency test, the seed-taking keygen_from_seed is deprecated, deterministic signing, and local copies and intermediates of key generation, signing and verification wiped (FIPS 205 §3.1); a default-off testing-interfaces feature compiles keygen_internal and sign_internal and a default-off fault-injection feature compiles the seam module."
     no_std: true
     depends_on:
       - oxicrypt-module
@@ -10083,7 +10083,7 @@ functions:
     module: oxicrypt-slh-dsa
     family: slh-dsa-sign
     signature: "pub fn sign(sk: &[u8], message: &[u8], ctx: &[u8]) -> Result<[u8; 29792], Error>"
-    description: "External slh_sign (FIPS 205 §9.2 Algorithm 22) for SLH-DSA-SHA2-256s, deterministic (opt_rand = PK.seed)."
+    description: "External slh_sign (FIPS 205 §10.2.1 Algorithm 22) for SLH-DSA-SHA2-256s, deterministic (opt_rand = PK.seed)."
     parameters:
       - name: sk
         type: "&[u8]"
@@ -10096,7 +10096,7 @@ functions:
       - name: ctx
         type: "&[u8]"
         direction: in
-        description: "Application-supplied context string, at most 255 bytes (FIPS 205 §9.2 limit)."
+        description: "Application-supplied context string, at most 255 bytes (FIPS 205 §10.2.1 limit)."
     returns:
       type: "Result<[u8; 29792], Error>"
       description: "29792-byte SLH-DSA signature (R || FORS sig || HT sig)."
@@ -10123,7 +10123,7 @@ functions:
     module: oxicrypt-slh-dsa
     family: slh-dsa-verify
     signature: "pub fn verify(pk: &[u8], message: &[u8], ctx: &[u8], signature: &[u8]) -> Result<(), Error>"
-    description: "External slh_verify (FIPS 205 §9.3 Algorithm 24) for SLH-DSA-SHA2-256s."
+    description: "External slh_verify (FIPS 205 §10.3 Algorithm 24) for SLH-DSA-SHA2-256s."
     parameters:
       - name: pk
         type: "&[u8]"
@@ -10136,7 +10136,7 @@ functions:
       - name: ctx
         type: "&[u8]"
         direction: in
-        description: "Application-supplied context string, at most 255 bytes (FIPS 205 §9.3 limit)."
+        description: "Application-supplied context string, at most 255 bytes (FIPS 205 §10.3 limit)."
       - name: signature
         type: "&[u8]"
         direction: in
@@ -10231,7 +10231,7 @@ functions:
     module: oxicrypt-slh-dsa
     family: slh-dsa-sign
     signature: "pub fn sign(sk: &[u8], message: &[u8], ctx: &[u8]) -> Result<[u8; 7856], Error>"
-    description: "External slh_sign (FIPS 205 §9.2 Algorithm 22) for SLH-DSA-SHA2-128s, deterministic."
+    description: "External slh_sign (FIPS 205 §10.2.1 Algorithm 22) for SLH-DSA-SHA2-128s, deterministic."
     parameters:
       - name: sk
         type: "&[u8]"
@@ -10267,7 +10267,7 @@ functions:
     module: oxicrypt-slh-dsa
     family: slh-dsa-verify
     signature: "pub fn verify(pk: &[u8], message: &[u8], ctx: &[u8], signature: &[u8]) -> Result<(), Error>"
-    description: "External slh_verify (FIPS 205 §9.3 Algorithm 24) for SLH-DSA-SHA2-128s."
+    description: "External slh_verify (FIPS 205 §10.3 Algorithm 24) for SLH-DSA-SHA2-128s."
     parameters:
       - name: pk
         type: "&[u8]"
@@ -16424,7 +16424,7 @@ functions:
 
   - name: oxi_slh_dsa_sha2_256s_sign
     module: oxicrypt-ffi
-    description: Sign a message with SLH-DSA-SHA2-256s (FIPS 205 §9.2 Algorithm 22, external slh_sign); reads 128 bytes from sk_ptr plus msg and ctx (ctx_len <= 255), writes the 29792-byte signature into sig_out.
+    description: Sign a message with SLH-DSA-SHA2-256s (FIPS 205 §10.2.1 Algorithm 22, external slh_sign); reads 128 bytes from sk_ptr plus msg and ctx (ctx_len <= 255), writes the 29792-byte signature into sig_out.
     signature: >-
       int oxi_slh_dsa_sha2_256s_sign(const uint8_t *sk_ptr,
       const uint8_t *msg_ptr, size_t msg_len,
@@ -16449,7 +16449,7 @@ functions:
       - name: ctx_len
         type: size_t
         direction: in
-        description: Context length in bytes (FIPS 205 §9.2 caps at 255)
+        description: Context length in bytes (FIPS 205 §10.2.1 caps at 255)
       - name: sig_out
         type: uint8_t *
         direction: out
@@ -16473,7 +16473,7 @@ functions:
 
   - name: oxi_slh_dsa_sha2_256s_verify
     module: oxicrypt-ffi
-    description: Verify an SLH-DSA-SHA2-256s signature (FIPS 205 §9.3 Algorithm 24, external slh_verify); reads 64 bytes from pk_ptr, 29792 bytes from sig_ptr, plus msg and ctx (ctx_len <= 255).
+    description: Verify an SLH-DSA-SHA2-256s signature (FIPS 205 §10.3 Algorithm 24, external slh_verify); reads 64 bytes from pk_ptr, 29792 bytes from sig_ptr, plus msg and ctx (ctx_len <= 255).
     signature: >-
       int oxi_slh_dsa_sha2_256s_verify(const uint8_t *pk_ptr,
       const uint8_t *msg_ptr, size_t msg_len,
@@ -16498,7 +16498,7 @@ functions:
       - name: ctx_len
         type: size_t
         direction: in
-        description: Context length in bytes (FIPS 205 §9.2 caps at 255)
+        description: Context length in bytes (FIPS 205 §10.3 caps at 255)
       - name: sig_ptr
         type: const uint8_t *
         direction: in
@@ -16605,7 +16605,7 @@ functions:
 
   - name: oxi_slh_dsa_sha2_128s_sign
     module: oxicrypt-ffi
-    description: "Sign with SLH-DSA-SHA2-128s (FIPS 205 §9.2 Algorithm 22)."
+    description: "Sign with SLH-DSA-SHA2-128s (FIPS 205 §10.2.1 Algorithm 22)."
     signature: "int oxi_slh_dsa_sha2_128s_sign(const uint8_t *sk_ptr, const uint8_t *msg_ptr, size_t msg_len, const uint8_t *ctx_ptr, size_t ctx_len, uint8_t *sig_out)"
     parameters:
       - name: sk_ptr
@@ -16651,7 +16651,7 @@ functions:
 
   - name: oxi_slh_dsa_sha2_128s_verify
     module: oxicrypt-ffi
-    description: "Verify an SLH-DSA-SHA2-128s signature (FIPS 205 §9.3 Algorithm 24)."
+    description: "Verify an SLH-DSA-SHA2-128s signature (FIPS 205 §10.3 Algorithm 24)."
     signature: "int oxi_slh_dsa_sha2_128s_verify(const uint8_t *pk_ptr, const uint8_t *msg_ptr, size_t msg_len, const uint8_t *ctx_ptr, size_t ctx_len, const uint8_t *sig_ptr)"
     parameters:
       - name: pk_ptr
@@ -16777,7 +16777,7 @@ functions:
 
   - name: oxi_slh_dsa_sha2_128f_sign
     module: oxicrypt-ffi
-    description: "Sign with SLH-DSA-SHA2-128f (FIPS 205 §9.2 Algorithm 22)."
+    description: "Sign with SLH-DSA-SHA2-128f (FIPS 205 §10.2.1 Algorithm 22)."
     signature: "int oxi_slh_dsa_sha2_128f_sign(const uint8_t *sk_ptr, const uint8_t *msg_ptr, size_t msg_len, const uint8_t *ctx_ptr, size_t ctx_len, uint8_t *sig_out)"
     parameters:
       - name: sk_ptr
@@ -16823,7 +16823,7 @@ functions:
 
   - name: oxi_slh_dsa_sha2_128f_verify
     module: oxicrypt-ffi
-    description: "Verify an SLH-DSA-SHA2-128f signature (FIPS 205 §9.3 Algorithm 24)."
+    description: "Verify an SLH-DSA-SHA2-128f signature (FIPS 205 §10.3 Algorithm 24)."
     signature: "int oxi_slh_dsa_sha2_128f_verify(const uint8_t *pk_ptr, const uint8_t *msg_ptr, size_t msg_len, const uint8_t *ctx_ptr, size_t ctx_len, const uint8_t *sig_ptr)"
     parameters:
       - name: pk_ptr

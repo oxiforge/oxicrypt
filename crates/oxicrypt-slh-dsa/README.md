@@ -21,6 +21,30 @@ New to oxicrypt? Start with
 [`oxicrypt-module`](https://crates.io/crates/oxicrypt-module) — it defines the
 cryptographic boundary and runs the power-up self-tests.
 
+## Key generation
+
+Each parameter set's `keygen` is FIPS 205 §10.1 Algorithm 21. It takes a module
+DRBG of at least `8n` bits of security strength, draws `SK.seed`, `SK.prf` and
+`PK.seed` from it, and runs a pairwise consistency test on the pair before
+returning it:
+
+```rust
+use oxicrypt_drbg::HmacDrbgSha256;
+use oxicrypt_slh_dsa::slh_dsa_sha2_128s::{keygen, sign, verify};
+
+let mut drbg = HmacDrbgSha256::instantiate_from_module(b"")?;
+let (pk, sk) = keygen(&mut drbg)?;
+let sig = sign(&sk, b"message", b"")?;
+verify(&pk, b"message", b"", &sig)?;
+```
+
+`keygen_from_seed`, which takes the three seeds from the caller, is deprecated
+and is not the approved key generation service. `keygen_internal` and
+`sign_internal` exist only with the default-off `testing-interfaces` feature,
+for algorithm testing. The `fault-injection` feature, also default off, compiles
+the test seam for the pairwise consistency failure path. No shipped build
+enables either.
+
 ## Validation status
 
 oxicrypt holds **no NIST certificate**. Its algorithms are graded on NIST's ACVP

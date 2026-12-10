@@ -389,19 +389,28 @@ least 192-bit strength.
 ## SLH-DSA (post-quantum stateless hash-based signatures, FIPS 205)
 
 ```rust
-use oxicrypt_slh_dsa::slh_dsa_sha2_256s::{keygen, sign, verify, N};
+use oxicrypt_drbg::HmacDrbgSha256;
+use oxicrypt_slh_dsa::slh_dsa_sha2_256s::{keygen, sign, verify};
 
-// xi is exactly 3 * N bytes (SK_SEED || SK_PRF || PK_SEED).
-let mut xi = [0u8; 3 * N];
-drbg.generate(None, &mut xi)?;
+// The module draws SK.seed, SK.prf and PK.seed from a DRBG of at least
+// 256-bit strength and runs the pairwise consistency test; returns
+// (public key, secret key). The secret key holds all three seeds.
+let mut drbg = HmacDrbgSha256::instantiate_from_module(b"")?;
+let (pk, sk) = keygen(&mut drbg)?;
 
-let (pk, sk) = keygen(&xi)?;           // (public key, secret key)
+// Deterministic signing with an empty context.
 let sig = sign(&sk, b"firmware image", b"")?;
 verify(&pk, b"firmware image", b"", &sig)?;
 ```
 
-The other 11 parameter sets live in their own
-`slh_dsa_{sha2,shake}_{128,192,256}{s,f}` modules with the same API.
+`keygen` returns `RbgTooWeak`, before any draw, for a DRBG below `8 * N`
+bits of strength: 128 bits for the 128-bit sets, 192 for the 192-bit sets,
+256 for the 256-bit sets. A failed pairwise consistency test returns
+`ConditionalTestFailed` and puts the module in its error state. The
+deprecated `keygen_from_seed` takes the three seeds from the caller and is
+not the approved key generation service. The other 11 parameter sets live
+in their own `slh_dsa_{sha2,shake}_{128,192,256}{s,f}` modules with the
+same API.
 
 ## LMS (signature verification, SP 800-208 §8.2)
 
