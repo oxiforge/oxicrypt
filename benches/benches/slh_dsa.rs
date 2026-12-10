@@ -10,12 +10,13 @@
 //! verify. The SHAKE family is deliberately OUT of scope to bound suite
 //! runtime — add it later if a SHAKE measurement is actually needed.
 //!
-//! `keygen_from_seed` takes a `3*N`-byte seed (`SK.seed || SK.prf || PK.seed`,
-//! FIPS 205 §9.1 Algorithm 18); `N` is the per-variant hash-output
-//! length (16/24/32),
-//! so the seed array length is computed from each module's `N` const.
-//! The external `sign`/`verify` take a context string `ctx` (empty
-//! here). All seeds are deterministic (`0x42`) for reproducibility.
+//! Key generation is measured through `keygen` (FIPS 205 §10.1 Algorithm
+//! 21), the module's key generation service, with an HMAC_DRBG
+//! instantiated from the module: each iteration includes the three DRBG
+//! draws of `SK.seed`, `SK.prf` and `PK.seed` and the pairwise consistency
+//! test. The sign and verify benches generate their key pair the same way,
+//! once, outside the timing loop. The external `sign`/`verify` take a
+//! context string `ctx` (empty here).
 //!
 //! Runtime guard for the `s` ("small/slow") variants: SLH-DSA `s`-variant
 //! signing is far slower than the `f` variants, so those
@@ -28,30 +29,32 @@
 use std::time::Duration;
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use oxicrypt_drbg::HmacDrbgSha256;
 use oxicrypt_slh_dsa::{
     slh_dsa_sha2_128f, slh_dsa_sha2_128s, slh_dsa_sha2_192f, slh_dsa_sha2_192s, slh_dsa_sha2_256f,
     slh_dsa_sha2_256s,
 };
 
-const SEED_BYTE: u8 = 0x42;
 const MSG: &[u8] = b"benchmark message for SLH-DSA (FIPS 205)";
 /// Empty context string (FIPS 205 §10.2 Algorithm 22, the external
 /// signing API).
 const CTX: &[u8] = b"";
 
-/// Keygen bench for one SLH-DSA-SHA2 parameter set. The `3*N`-byte seed
-/// is built from the module's own `N` const.
+fn make_drbg() -> HmacDrbgSha256 {
+    HmacDrbgSha256::instantiate_from_module(b"slh-dsa-bench").expect("instantiate")
+}
+
+/// Keygen bench for one SLH-DSA-SHA2 parameter set.
 macro_rules! slh_keygen_bench {
     ($fn_name:ident, $variant:ident, $label:literal) => {
         fn $fn_name(c: &mut Criterion) {
             oxicrypt_bench::init_module();
 
-            let seed = [SEED_BYTE; 3 * $variant::N];
+            let mut drbg = make_drbg();
 
             let mut group = c.benchmark_group("SLH-DSA keygen");
-            #[allow(deprecated)]
             group.bench_function($label, |b| {
-                b.iter(|| $variant::keygen_from_seed(black_box(&seed)).expect("keygen"));
+                b.iter(|| $variant::keygen(black_box(&mut drbg)).expect("keygen"));
             });
             group.finish();
         }
@@ -65,9 +68,7 @@ macro_rules! slh_sign_bench_fast {
         fn $fn_name(c: &mut Criterion) {
             oxicrypt_bench::init_module();
 
-            let seed = [SEED_BYTE; 3 * $variant::N];
-            #[allow(deprecated)]
-            let (_pk, sk) = $variant::keygen_from_seed(&seed).expect("keygen");
+            let (_pk, sk) = $variant::keygen(&mut make_drbg()).expect("keygen");
 
             let mut group = c.benchmark_group("SLH-DSA sign");
             group.bench_function($label, |b| {
@@ -86,9 +87,7 @@ macro_rules! slh_sign_bench_slow {
         fn $fn_name(c: &mut Criterion) {
             oxicrypt_bench::init_module();
 
-            let seed = [SEED_BYTE; 3 * $variant::N];
-            #[allow(deprecated)]
-            let (_pk, sk) = $variant::keygen_from_seed(&seed).expect("keygen");
+            let (_pk, sk) = $variant::keygen(&mut make_drbg()).expect("keygen");
 
             let mut group = c.benchmark_group("SLH-DSA sign (slow)");
             group.sample_size(10);
@@ -108,9 +107,7 @@ macro_rules! slh_verify_bench {
         fn $fn_name(c: &mut Criterion) {
             oxicrypt_bench::init_module();
 
-            let seed = [SEED_BYTE; 3 * $variant::N];
-            #[allow(deprecated)]
-            let (pk, sk) = $variant::keygen_from_seed(&seed).expect("keygen");
+            let (pk, sk) = $variant::keygen(&mut make_drbg()).expect("keygen");
             let sig = $variant::sign(&sk, MSG, CTX).expect("sign");
 
             let mut group = c.benchmark_group("SLH-DSA verify");
