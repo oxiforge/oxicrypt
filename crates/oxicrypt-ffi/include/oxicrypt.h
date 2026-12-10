@@ -1432,11 +1432,24 @@ int oxi_ecdh_p256_generate_keypair(OxiHmacDrbgSha256 *drbg,
  consistency test, and write the private/public key bytes to the
  caller-provided buffers.
 
- As [`oxi_ecdh_p256_generate_keypair`] for P-384: a 48-byte private
- scalar and a 97-byte SEC1 uncompressed public key, with the same codes
- in the same order, `ConditionalTestFailed = 3` and then
- `NotOperational = 1` on every later call included, and the same
- serialisation requirement.
+ On success, writes 48 bytes (the private scalar `d` in canonical
+ big-endian encoding, in `[1, n − 1]`) into `private_out` and 97 bytes
+ (the SEC1 uncompressed public key `0x04 || X(48) || Y(48)` of
+ `Q = d · G`) into `public_out`. Callers must serialise concurrent calls
+ on the same `drbg`.
+
+ Returns `Ok = 0` on success, otherwise, in this order:
+ `NullPointer = 10` if any pointer is NULL; `InvalidInput = 5` for a
+ DRBG handle instantiated by another process and `Uninstantiated = 8`
+ for one never instantiated, both checked before the module state;
+ `NotOperational = 1` if the module is not operational;
+ `AlgorithmRestricted = 6` if the active profile does not admit ECDH
+ P-384 key generation; the DRBG's codes when it produces no output;
+ `InvalidInput = 5` when scalar sampling exhausts its retries; and
+ `ConditionalTestFailed = 3` when the pairwise consistency test fails,
+ after which the module is in its error state and every later call
+ returns `NotOperational = 1`. On a failure nothing is written, except
+ that a refused second copy zeroes the private key already copied.
 
  # Safety
 
@@ -1461,7 +1474,7 @@ int oxi_ecdh_p384_generate_keypair(OxiHmacDrbgSha256 *drbg,
 
  The shared secret is the **raw** FFC-DH output; the caller MUST
  run an SP 800-56C Rev. 2 extractor over `Z` before using it as
- keying material — same discipline as ECDH.
+ keying material.
 
  Peer public key undergoes SP 800-56Ar3 §5.6.2.3.2 partial
  validation (`2 ≤ y ≤ p − 2`) before any modular exponentiation;
@@ -1566,9 +1579,19 @@ int oxi_rsa_pss_verify_2048_sha256(const uint8_t *n_ptr,
  Verify an RSASSA-PKCS#1-v1.5 signature with a 3072-bit RSA public
  key, SHA-256 hash (FIPS 186-5 §5.4 / RFC 8017 §8.2).
 
- Reads exactly 384 bytes from `n_ptr` and 384 bytes from `sig_ptr`.
- See the `oxi_rsa_pkcs1_v15_verify_2048_sha256` rustdoc for return
- semantics — identical except for byte sizes.
+ Reads exactly 384 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 384 bytes from `sig_ptr`.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
+   NULL with a non-zero `msg_len`.
+ - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-3072
+   PKCS#1 v1.5 verification.
+ - `TagMismatch = 22`: the signature does not verify, an invalid modulus
+   or a malformed signature included.
 
  # Safety
 
@@ -1585,9 +1608,20 @@ int oxi_rsa_pkcs1_v15_verify_3072_sha256(const uint8_t *n_ptr,
  SHA-256 as both message hash and MGF1 hash (FIPS 186-5 §5.4 /
  RFC 8017 §8.1).
 
- Reads exactly 384 bytes from `n_ptr` and 384 bytes from `sig_ptr`.
- PSS parameters per `oxicrypt_rsa::rsa3072` rustdoc:
+ Reads exactly 384 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 384 bytes from `sig_ptr`. PSS parameters:
  `emBits = 3071`, `emLen = 384`, `sLen = hLen = 32`.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
+   NULL with a non-zero `msg_len`.
+ - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-3072
+   PSS verification.
+ - `TagMismatch = 22`: the signature does not verify, an invalid modulus
+   or a malformed signature included.
 
  # Safety
 
@@ -1603,7 +1637,19 @@ int oxi_rsa_pss_verify_3072_sha256(const uint8_t *n_ptr,
  Verify an RSASSA-PKCS#1-v1.5 signature with a 4096-bit RSA public
  key, SHA-256 hash (FIPS 186-5 §5.4 / RFC 8017 §8.2).
 
- Reads exactly 512 bytes from `n_ptr` and 512 bytes from `sig_ptr`.
+ Reads exactly 512 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 512 bytes from `sig_ptr`.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
+   NULL with a non-zero `msg_len`.
+ - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-4096
+   PKCS#1 v1.5 verification.
+ - `TagMismatch = 22`: the signature does not verify, an invalid modulus
+   or a malformed signature included.
 
  # Safety
 
@@ -1620,7 +1666,20 @@ int oxi_rsa_pkcs1_v15_verify_4096_sha256(const uint8_t *n_ptr,
  SHA-256 as both message hash and MGF1 hash (FIPS 186-5 §5.4 /
  RFC 8017 §8.1).
 
- Reads exactly 512 bytes from `n_ptr` and 512 bytes from `sig_ptr`.
+ Reads exactly 512 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 512 bytes from `sig_ptr`. PSS parameters:
+ `emBits = 4095`, `emLen = 512`, `sLen = hLen = 32`.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
+   NULL with a non-zero `msg_len`.
+ - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-4096
+   PSS verification.
+ - `TagMismatch = 22`: the signature does not verify, an invalid modulus
+   or a malformed signature included.
 
  # Safety
 
@@ -1699,8 +1758,9 @@ int oxi_ml_dsa_87_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out, uin
    The module has entered its error state, and every later call returns
    `NotOperational = 1`.
 
- Outputs are written only on success, as for
- [`oxi_ml_dsa_87_keygen_rbg`].
+ Outputs are written only on success. A module that enters its error
+ state between the copies zeroes the outputs already copied and returns
+ `NotOperational = 1`.
 
  # Safety
 
@@ -1714,7 +1774,7 @@ int oxi_ml_dsa_87_expand_key(const uint8_t *seed_ptr, uint8_t *pk_out, uint8_t *
  Reads exactly 4896 bytes from `sk_ptr`, `msg_len` bytes from
  `msg_ptr`, and `ctx_len` bytes from `ctx_ptr`. Writes the
  4627-byte signature into `sig_out`. Pass `ctx_len = 0` (with any
- `ctx_ptr`) for the empty context used by X.509 / CMS / LAMPS.
+ `ctx_ptr`) for the empty context.
 
  Signing is the deterministic variant (FIPS 204 §3.4): the same
  `(sk, msg, ctx)` gives the same signature on every call. The hedged
@@ -1744,8 +1804,7 @@ int oxi_ml_dsa_87_sign(const uint8_t *sk_ptr,
 
  Reads exactly 2592 bytes from `pk_ptr`, `msg_len` bytes from
  `msg_ptr`, `ctx_len` bytes from `ctx_ptr`, and 4627 bytes from
- `sig_ptr`. Pass `ctx_len = 0` for the empty context used by
- X.509 / CMS / LAMPS.
+ `sig_ptr`. Pass `ctx_len = 0` for the empty context.
 
  Returns `OxiResult::Ok = 0` for a valid signature,
  `OxiResult::TagMismatch = 22` for any verification failure
@@ -1832,8 +1891,9 @@ int oxi_ml_dsa_44_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out, uin
    The module has entered its error state, and every later call returns
    `NotOperational = 1`.
 
- Outputs are written only on success, as for
- [`oxi_ml_dsa_44_keygen_rbg`].
+ Outputs are written only on success. A module that enters its error
+ state between the copies zeroes the outputs already copied and returns
+ `NotOperational = 1`.
 
  # Safety
 
@@ -1847,7 +1907,7 @@ int oxi_ml_dsa_44_expand_key(const uint8_t *seed_ptr, uint8_t *pk_out, uint8_t *
  Reads exactly 2560 bytes from `sk_ptr`, `msg_len` bytes from
  `msg_ptr`, and `ctx_len` bytes from `ctx_ptr`. Writes the
  2420-byte signature into `sig_out`. Pass `ctx_len = 0` (with any
- `ctx_ptr`) for the empty context used by X.509 / CMS / LAMPS.
+ `ctx_ptr`) for the empty context.
 
  Signing is the deterministic variant (FIPS 204 §3.4): the same
  `(sk, msg, ctx)` gives the same signature on every call. The hedged
@@ -1877,8 +1937,7 @@ int oxi_ml_dsa_44_sign(const uint8_t *sk_ptr,
 
  Reads exactly 1312 bytes from `pk_ptr`, `msg_len` bytes from
  `msg_ptr`, `ctx_len` bytes from `ctx_ptr`, and 2420 bytes from
- `sig_ptr`. Pass `ctx_len = 0` for the empty context used by
- X.509 / CMS / LAMPS.
+ `sig_ptr`. Pass `ctx_len = 0` for the empty context.
 
  Returns `OxiResult::Ok = 0` for a valid signature,
  `OxiResult::TagMismatch = 22` for any verification failure
@@ -1965,8 +2024,9 @@ int oxi_ml_dsa_65_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out, uin
    The module has entered its error state, and every later call returns
    `NotOperational = 1`.
 
- Outputs are written only on success, as for
- [`oxi_ml_dsa_65_keygen_rbg`].
+ Outputs are written only on success. A module that enters its error
+ state between the copies zeroes the outputs already copied and returns
+ `NotOperational = 1`.
 
  # Safety
 
@@ -1980,7 +2040,7 @@ int oxi_ml_dsa_65_expand_key(const uint8_t *seed_ptr, uint8_t *pk_out, uint8_t *
  Reads exactly 4032 bytes from `sk_ptr`, `msg_len` bytes from
  `msg_ptr`, and `ctx_len` bytes from `ctx_ptr`. Writes the
  3309-byte signature into `sig_out`. Pass `ctx_len = 0` (with any
- `ctx_ptr`) for the empty context used by X.509 / CMS / LAMPS.
+ `ctx_ptr`) for the empty context.
 
  Signing is the deterministic variant (FIPS 204 §3.4): the same
  `(sk, msg, ctx)` gives the same signature on every call. The hedged
@@ -2010,8 +2070,7 @@ int oxi_ml_dsa_65_sign(const uint8_t *sk_ptr,
 
  Reads exactly 1952 bytes from `pk_ptr`, `msg_len` bytes from
  `msg_ptr`, `ctx_len` bytes from `ctx_ptr`, and 3309 bytes from
- `sig_ptr`. Pass `ctx_len = 0` for the empty context used by
- X.509 / CMS / LAMPS.
+ `sig_ptr`. Pass `ctx_len = 0` for the empty context.
 
  Returns `OxiResult::Ok = 0` for a valid signature,
  `OxiResult::TagMismatch = 22` for any verification failure
@@ -2100,8 +2159,9 @@ int oxi_ml_kem_1024_keygen_rbg(OxiDrbg *rbg, uint8_t *ek_out, uint8_t *dk_out, u
    The module has entered its error state, and every later call returns
    `NotOperational = 1`.
 
- Outputs are written only on success, as for
- [`oxi_ml_kem_1024_keygen_rbg`].
+ Outputs are written only on success. A module that enters its error
+ state between the copies zeroes the outputs already copied and returns
+ `NotOperational = 1`.
 
  # Safety
 
@@ -2246,8 +2306,9 @@ int oxi_ml_kem_512_keygen_rbg(OxiDrbg *rbg, uint8_t *ek_out, uint8_t *dk_out, ui
    The module has entered its error state, and every later call returns
    `NotOperational = 1`.
 
- Outputs are written only on success, as for
- [`oxi_ml_kem_512_keygen_rbg`].
+ Outputs are written only on success. A module that enters its error
+ state between the copies zeroes the outputs already copied and returns
+ `NotOperational = 1`.
 
  # Safety
 
@@ -2392,8 +2453,9 @@ int oxi_ml_kem_768_keygen_rbg(OxiDrbg *rbg, uint8_t *ek_out, uint8_t *dk_out, ui
    The module has entered its error state, and every later call returns
    `NotOperational = 1`.
 
- Outputs are written only on success, as for
- [`oxi_ml_kem_768_keygen_rbg`].
+ Outputs are written only on success. A module that enters its error
+ state between the copies zeroes the outputs already copied and returns
+ `NotOperational = 1`.
 
  # Safety
 
@@ -3021,27 +3083,33 @@ int oxi_slh_dsa_shake_256f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk
 int oxi_slh_dsa_sha2_256s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
 /*
- Sign a message with SLH-DSA-SHA2-256s (FIPS 205 §10.2.1
- Algorithm 22, external `slh_sign`).
+ Sign a message with SLH-DSA-SHA2-256s (FIPS 205 §10.2.1 Algorithm 22,
+ external `slh_sign`).
 
- Reads exactly 128 bytes from `sk_ptr`, `msg_len` bytes from
- `msg_ptr`, and `ctx_len` bytes from `ctx_ptr`. Writes the
- 29 792-byte signature into `sig_out`. Pass `ctx_len = 0` (with
- any `ctx_ptr`) for the empty context used by X.509 / CMS /
- LAMPS.
+ Reads exactly 128 bytes from `sk_ptr`, `msg_len` bytes from `msg_ptr`,
+ and `ctx_len` bytes from `ctx_ptr`. Writes the 29 792-byte signature into
+ `sig_out`. Pass `ctx_len = 0` (with any `ctx_ptr`) for the empty context.
 
- Signing is the deterministic variant (opt_rand = PK.seed, FIPS 205
- Algorithm 22): the same `(sk, msg, ctx)` gives the same signature on every
- call.
+ Signing is the deterministic variant (opt_rand = PK.seed in FIPS 205
+ Algorithm 19, `slh_sign_internal`): the same `(sk, msg, ctx)` gives the
+ same signature on every call.
 
- Returns `OxiResult::Ok = 0` on success, `InvalidInput = 5` if
- `ctx_len > 255` (FIPS 205 §10.2.1 limit), or a module error
- variant (`NotOperational`, `AlgorithmRestricted`).
+ Returns `Ok = 0` on success, otherwise:
+ - `NullPointer = 10`: `sk_ptr` or `sig_out` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`, or
+   `ctx_len` exceeds 255 (FIPS 205 §10.2.1).
+ - `NotOperational = 1`: the module is not operational, or leaves the
+   operational state before the signature is copied out.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHA2-256s signing.
+
+ The signature is written only on success.
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a
- non-NULL writable pointer to ≥29 792 bytes.
+ All pointer/length pairs must be valid. `sig_out` must be a non-NULL
+ writable pointer to ≥29 792 bytes.
  */
 int oxi_slh_dsa_sha2_256s_sign(const uint8_t *sk_ptr,
                                const uint8_t *msg_ptr,
@@ -3051,18 +3119,22 @@ int oxi_slh_dsa_sha2_256s_sign(const uint8_t *sk_ptr,
                                uint8_t *sig_out);
 
 /*
- Verify an SLH-DSA-SHA2-256s signature (FIPS 205 §10.3
- Algorithm 24, external `slh_verify`).
+ Verify an SLH-DSA-SHA2-256s signature (FIPS 205 §10.3 Algorithm 24,
+ external `slh_verify`).
 
- Reads exactly 64 bytes from `pk_ptr`, `msg_len` bytes from
- `msg_ptr`, `ctx_len` bytes from `ctx_ptr`, and 29 792 bytes
- from `sig_ptr`. Pass `ctx_len = 0` for the empty context used
- by X.509 / CMS / LAMPS.
+ Reads exactly 64 bytes from `pk_ptr`, `msg_len` bytes from `msg_ptr`,
+ `ctx_len` bytes from `ctx_ptr`, and 29 792 bytes from `sig_ptr`. Pass
+ `ctx_len = 0` for the empty context.
 
- Returns `OxiResult::Ok = 0` for a valid signature,
- `OxiResult::TagMismatch = 22` for any verification failure
- (a malformed signature included), or a module error variant
- (`NotOperational`, `AlgorithmRestricted`).
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `pk_ptr` or `sig_ptr` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHA2-256s verification.
+ - `TagMismatch = 22`: the signature does not verify, or `ctx_len`
+   exceeds 255 (FIPS 205 §10.3).
 
  # Safety
 
@@ -3101,13 +3173,33 @@ int oxi_slh_dsa_sha2_256s_verify(const uint8_t *pk_ptr,
 int oxi_slh_dsa_sha2_128s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
 /*
- Sign a message with SLH-DSA-SHA2-128s (FIPS 205 §10.2.1 Algorithm
- 22). Deterministic. Reads 64-byte sk, writes 7 856-byte
- signature.
+ Sign a message with SLH-DSA-SHA2-128s (FIPS 205 §10.2.1 Algorithm 22,
+ external `slh_sign`).
+
+ Reads exactly 64 bytes from `sk_ptr`, `msg_len` bytes from `msg_ptr`,
+ and `ctx_len` bytes from `ctx_ptr`. Writes the 7 856-byte signature into
+ `sig_out`. Pass `ctx_len = 0` (with any `ctx_ptr`) for the empty context.
+
+ Signing is the deterministic variant (opt_rand = PK.seed in FIPS 205
+ Algorithm 19, `slh_sign_internal`): the same `(sk, msg, ctx)` gives the
+ same signature on every call.
+
+ Returns `Ok = 0` on success, otherwise:
+ - `NullPointer = 10`: `sk_ptr` or `sig_out` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`, or
+   `ctx_len` exceeds 255 (FIPS 205 §10.2.1).
+ - `NotOperational = 1`: the module is not operational, or leaves the
+   operational state before the signature is copied out.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHA2-128s signing.
+
+ The signature is written only on success.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ All pointer/length pairs must be valid. `sig_out` must be a non-NULL
+ writable pointer to ≥7 856 bytes.
  */
 int oxi_slh_dsa_sha2_128s_sign(const uint8_t *sk_ptr,
                                const uint8_t *msg_ptr,
@@ -3117,9 +3209,22 @@ int oxi_slh_dsa_sha2_128s_sign(const uint8_t *sk_ptr,
                                uint8_t *sig_out);
 
 /*
- Verify an SLH-DSA-SHA2-128s signature (FIPS 205 §10.3 Algorithm
- 24). Reads 32-byte pk + 7 856-byte sig. `Err(InvalidInput) →
- TagMismatch = 22` collapse.
+ Verify an SLH-DSA-SHA2-128s signature (FIPS 205 §10.3 Algorithm 24,
+ external `slh_verify`).
+
+ Reads exactly 32 bytes from `pk_ptr`, `msg_len` bytes from `msg_ptr`,
+ `ctx_len` bytes from `ctx_ptr`, and 7 856 bytes from `sig_ptr`. Pass
+ `ctx_len = 0` for the empty context.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `pk_ptr` or `sig_ptr` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHA2-128s verification.
+ - `TagMismatch = 22`: the signature does not verify, or `ctx_len`
+   exceeds 255 (FIPS 205 §10.3).
 
  # Safety
 
@@ -3158,13 +3263,34 @@ int oxi_slh_dsa_sha2_128s_verify(const uint8_t *pk_ptr,
 int oxi_slh_dsa_sha2_128f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
 /*
- Sign a message with SLH-DSA-SHA2-128f (FIPS 205 §10.2.1 Algorithm
- 22). Deterministic. Reads 64-byte sk, writes 17 088-byte
- signature.
+ Sign a message with SLH-DSA-SHA2-128f (FIPS 205 §10.2.1 Algorithm 22,
+ external `slh_sign`).
+
+ Reads exactly 64 bytes from `sk_ptr`, `msg_len` bytes from `msg_ptr`,
+ and `ctx_len` bytes from `ctx_ptr`. Writes the 17 088-byte signature
+ into `sig_out`. Pass `ctx_len = 0` (with any `ctx_ptr`) for the empty
+ context.
+
+ Signing is the deterministic variant (opt_rand = PK.seed in FIPS 205
+ Algorithm 19, `slh_sign_internal`): the same `(sk, msg, ctx)` gives the
+ same signature on every call.
+
+ Returns `Ok = 0` on success, otherwise:
+ - `NullPointer = 10`: `sk_ptr` or `sig_out` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`, or
+   `ctx_len` exceeds 255 (FIPS 205 §10.2.1).
+ - `NotOperational = 1`: the module is not operational, or leaves the
+   operational state before the signature is copied out.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHA2-128f signing.
+
+ The signature is written only on success.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ All pointer/length pairs must be valid. `sig_out` must be a non-NULL
+ writable pointer to ≥17 088 bytes.
  */
 int oxi_slh_dsa_sha2_128f_sign(const uint8_t *sk_ptr,
                                const uint8_t *msg_ptr,
@@ -3174,9 +3300,22 @@ int oxi_slh_dsa_sha2_128f_sign(const uint8_t *sk_ptr,
                                uint8_t *sig_out);
 
 /*
- Verify an SLH-DSA-SHA2-128f signature (FIPS 205 §10.3 Algorithm
- 24). Reads 32-byte pk + 17 088-byte sig. `Err(InvalidInput) →
- TagMismatch = 22` collapse.
+ Verify an SLH-DSA-SHA2-128f signature (FIPS 205 §10.3 Algorithm 24,
+ external `slh_verify`).
+
+ Reads exactly 32 bytes from `pk_ptr`, `msg_len` bytes from `msg_ptr`,
+ `ctx_len` bytes from `ctx_ptr`, and 17 088 bytes from `sig_ptr`. Pass
+ `ctx_len = 0` for the empty context.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `pk_ptr` or `sig_ptr` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHA2-128f verification.
+ - `TagMismatch = 22`: the signature does not verify, or `ctx_len`
+   exceeds 255 (FIPS 205 §10.3).
 
  # Safety
 
@@ -3219,14 +3358,34 @@ int oxi_slh_dsa_sha2_128f_verify(const uint8_t *pk_ptr,
 int oxi_slh_dsa_sha2_192s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
 /*
- Sign a message with SLH-DSA-SHA2-192s (FIPS 205 §10.2.1 Algorithm
- 22). Reads 96-byte sk, writes 16 224-byte signature.
- Deterministic.
+ Sign a message with SLH-DSA-SHA2-192s (FIPS 205 §10.2.1 Algorithm 22,
+ external `slh_sign`).
+
+ Reads exactly 96 bytes from `sk_ptr`, `msg_len` bytes from `msg_ptr`,
+ and `ctx_len` bytes from `ctx_ptr`. Writes the 16 224-byte signature
+ into `sig_out`. Pass `ctx_len = 0` (with any `ctx_ptr`) for the empty
+ context.
+
+ Signing is the deterministic variant (opt_rand = PK.seed in FIPS 205
+ Algorithm 19, `slh_sign_internal`): the same `(sk, msg, ctx)` gives the
+ same signature on every call.
+
+ Returns `Ok = 0` on success, otherwise:
+ - `NullPointer = 10`: `sk_ptr` or `sig_out` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`, or
+   `ctx_len` exceeds 255 (FIPS 205 §10.2.1).
+ - `NotOperational = 1`: the module is not operational, or leaves the
+   operational state before the signature is copied out.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHA2-192s signing.
+
+ The signature is written only on success.
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must point to
- ≥16 224 writable bytes.
+ All pointer/length pairs must be valid. `sig_out` must be a non-NULL
+ writable pointer to ≥16 224 bytes.
  */
 int oxi_slh_dsa_sha2_192s_sign(const uint8_t *sk_ptr,
                                const uint8_t *msg_ptr,
@@ -3236,8 +3395,22 @@ int oxi_slh_dsa_sha2_192s_sign(const uint8_t *sk_ptr,
                                uint8_t *sig_out);
 
 /*
- Verify an SLH-DSA-SHA2-192s signature (FIPS 205 §10.3 Algorithm
- 24). Reads 48-byte pk, 16 224-byte signature.
+ Verify an SLH-DSA-SHA2-192s signature (FIPS 205 §10.3 Algorithm 24,
+ external `slh_verify`).
+
+ Reads exactly 48 bytes from `pk_ptr`, `msg_len` bytes from `msg_ptr`,
+ `ctx_len` bytes from `ctx_ptr`, and 16 224 bytes from `sig_ptr`. Pass
+ `ctx_len = 0` for the empty context.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `pk_ptr` or `sig_ptr` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHA2-192s verification.
+ - `TagMismatch = 22`: the signature does not verify, or `ctx_len`
+   exceeds 255 (FIPS 205 §10.3).
 
  # Safety
 
@@ -3276,14 +3449,34 @@ int oxi_slh_dsa_sha2_192s_verify(const uint8_t *pk_ptr,
 int oxi_slh_dsa_sha2_192f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
 /*
- Sign a message with SLH-DSA-SHA2-192f (FIPS 205 §10.2.1 Algorithm
- 22). Reads 96-byte sk, writes 35 664-byte signature.
- Deterministic.
+ Sign a message with SLH-DSA-SHA2-192f (FIPS 205 §10.2.1 Algorithm 22,
+ external `slh_sign`).
+
+ Reads exactly 96 bytes from `sk_ptr`, `msg_len` bytes from `msg_ptr`,
+ and `ctx_len` bytes from `ctx_ptr`. Writes the 35 664-byte signature
+ into `sig_out`. Pass `ctx_len = 0` (with any `ctx_ptr`) for the empty
+ context.
+
+ Signing is the deterministic variant (opt_rand = PK.seed in FIPS 205
+ Algorithm 19, `slh_sign_internal`): the same `(sk, msg, ctx)` gives the
+ same signature on every call.
+
+ Returns `Ok = 0` on success, otherwise:
+ - `NullPointer = 10`: `sk_ptr` or `sig_out` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`, or
+   `ctx_len` exceeds 255 (FIPS 205 §10.2.1).
+ - `NotOperational = 1`: the module is not operational, or leaves the
+   operational state before the signature is copied out.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHA2-192f signing.
+
+ The signature is written only on success.
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must point to
- ≥35 664 writable bytes.
+ All pointer/length pairs must be valid. `sig_out` must be a non-NULL
+ writable pointer to ≥35 664 bytes.
  */
 int oxi_slh_dsa_sha2_192f_sign(const uint8_t *sk_ptr,
                                const uint8_t *msg_ptr,
@@ -3293,8 +3486,22 @@ int oxi_slh_dsa_sha2_192f_sign(const uint8_t *sk_ptr,
                                uint8_t *sig_out);
 
 /*
- Verify an SLH-DSA-SHA2-192f signature (FIPS 205 §10.3 Algorithm
- 24). Reads 48-byte pk, 35 664-byte signature.
+ Verify an SLH-DSA-SHA2-192f signature (FIPS 205 §10.3 Algorithm 24,
+ external `slh_verify`).
+
+ Reads exactly 48 bytes from `pk_ptr`, `msg_len` bytes from `msg_ptr`,
+ `ctx_len` bytes from `ctx_ptr`, and 35 664 bytes from `sig_ptr`. Pass
+ `ctx_len = 0` for the empty context.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `pk_ptr` or `sig_ptr` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHA2-192f verification.
+ - `TagMismatch = 22`: the signature does not verify, or `ctx_len`
+   exceeds 255 (FIPS 205 §10.3).
 
  # Safety
 
@@ -3333,14 +3540,34 @@ int oxi_slh_dsa_sha2_192f_verify(const uint8_t *pk_ptr,
 int oxi_slh_dsa_sha2_256f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
 /*
- Sign a message with SLH-DSA-SHA2-256f (FIPS 205 §10.2.1 Algorithm
- 22). Reads 128-byte sk, writes 49 856-byte signature.
- Deterministic.
+ Sign a message with SLH-DSA-SHA2-256f (FIPS 205 §10.2.1 Algorithm 22,
+ external `slh_sign`).
+
+ Reads exactly 128 bytes from `sk_ptr`, `msg_len` bytes from `msg_ptr`,
+ and `ctx_len` bytes from `ctx_ptr`. Writes the 49 856-byte signature
+ into `sig_out`. Pass `ctx_len = 0` (with any `ctx_ptr`) for the empty
+ context.
+
+ Signing is the deterministic variant (opt_rand = PK.seed in FIPS 205
+ Algorithm 19, `slh_sign_internal`): the same `(sk, msg, ctx)` gives the
+ same signature on every call.
+
+ Returns `Ok = 0` on success, otherwise:
+ - `NullPointer = 10`: `sk_ptr` or `sig_out` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`, or
+   `ctx_len` exceeds 255 (FIPS 205 §10.2.1).
+ - `NotOperational = 1`: the module is not operational, or leaves the
+   operational state before the signature is copied out.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHA2-256f signing.
+
+ The signature is written only on success.
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must point to
- ≥49 856 writable bytes.
+ All pointer/length pairs must be valid. `sig_out` must be a non-NULL
+ writable pointer to ≥49 856 bytes.
  */
 int oxi_slh_dsa_sha2_256f_sign(const uint8_t *sk_ptr,
                                const uint8_t *msg_ptr,
@@ -3350,8 +3577,22 @@ int oxi_slh_dsa_sha2_256f_sign(const uint8_t *sk_ptr,
                                uint8_t *sig_out);
 
 /*
- Verify an SLH-DSA-SHA2-256f signature (FIPS 205 §10.3 Algorithm
- 24). Reads 64-byte pk, 49 856-byte signature.
+ Verify an SLH-DSA-SHA2-256f signature (FIPS 205 §10.3 Algorithm 24,
+ external `slh_verify`).
+
+ Reads exactly 64 bytes from `pk_ptr`, `msg_len` bytes from `msg_ptr`,
+ `ctx_len` bytes from `ctx_ptr`, and 49 856 bytes from `sig_ptr`. Pass
+ `ctx_len = 0` for the empty context.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `pk_ptr` or `sig_ptr` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHA2-256f verification.
+ - `TagMismatch = 22`: the signature does not verify, or `ctx_len`
+   exceeds 255 (FIPS 205 §10.3).
 
  # Safety
 
@@ -3390,13 +3631,33 @@ int oxi_slh_dsa_sha2_256f_verify(const uint8_t *pk_ptr,
 int oxi_slh_dsa_shake_128s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
 /*
- Sign a message with SLH-DSA-SHAKE-128s (FIPS 205 §10.2.1 Algorithm
- 22). Reads 64-byte sk, writes 7 856-byte signature.
- Deterministic.
+ Sign a message with SLH-DSA-SHAKE-128s (FIPS 205 §10.2.1 Algorithm 22,
+ external `slh_sign`).
+
+ Reads exactly 64 bytes from `sk_ptr`, `msg_len` bytes from `msg_ptr`,
+ and `ctx_len` bytes from `ctx_ptr`. Writes the 7 856-byte signature into
+ `sig_out`. Pass `ctx_len = 0` (with any `ctx_ptr`) for the empty context.
+
+ Signing is the deterministic variant (opt_rand = PK.seed in FIPS 205
+ Algorithm 19, `slh_sign_internal`): the same `(sk, msg, ctx)` gives the
+ same signature on every call.
+
+ Returns `Ok = 0` on success, otherwise:
+ - `NullPointer = 10`: `sk_ptr` or `sig_out` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`, or
+   `ctx_len` exceeds 255 (FIPS 205 §10.2.1).
+ - `NotOperational = 1`: the module is not operational, or leaves the
+   operational state before the signature is copied out.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHAKE-128s signing.
+
+ The signature is written only on success.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ All pointer/length pairs must be valid. `sig_out` must be a non-NULL
+ writable pointer to ≥7 856 bytes.
  */
 int oxi_slh_dsa_shake_128s_sign(const uint8_t *sk_ptr,
                                 const uint8_t *msg_ptr,
@@ -3406,8 +3667,22 @@ int oxi_slh_dsa_shake_128s_sign(const uint8_t *sk_ptr,
                                 uint8_t *sig_out);
 
 /*
- Verify an SLH-DSA-SHAKE-128s signature (FIPS 205 §10.3 Algorithm
- 24). Reads 32-byte pk, 7 856-byte signature.
+ Verify an SLH-DSA-SHAKE-128s signature (FIPS 205 §10.3 Algorithm 24,
+ external `slh_verify`).
+
+ Reads exactly 32 bytes from `pk_ptr`, `msg_len` bytes from `msg_ptr`,
+ `ctx_len` bytes from `ctx_ptr`, and 7 856 bytes from `sig_ptr`. Pass
+ `ctx_len = 0` for the empty context.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `pk_ptr` or `sig_ptr` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHAKE-128s verification.
+ - `TagMismatch = 22`: the signature does not verify, or `ctx_len`
+   exceeds 255 (FIPS 205 §10.3).
 
  # Safety
 
@@ -3446,13 +3721,34 @@ int oxi_slh_dsa_shake_128s_verify(const uint8_t *pk_ptr,
 int oxi_slh_dsa_shake_128f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
 /*
- Sign a message with SLH-DSA-SHAKE-128f (FIPS 205 §10.2.1 Algorithm
- 22). Reads 64-byte sk, writes 17 088-byte signature.
- Deterministic.
+ Sign a message with SLH-DSA-SHAKE-128f (FIPS 205 §10.2.1 Algorithm 22,
+ external `slh_sign`).
+
+ Reads exactly 64 bytes from `sk_ptr`, `msg_len` bytes from `msg_ptr`,
+ and `ctx_len` bytes from `ctx_ptr`. Writes the 17 088-byte signature
+ into `sig_out`. Pass `ctx_len = 0` (with any `ctx_ptr`) for the empty
+ context.
+
+ Signing is the deterministic variant (opt_rand = PK.seed in FIPS 205
+ Algorithm 19, `slh_sign_internal`): the same `(sk, msg, ctx)` gives the
+ same signature on every call.
+
+ Returns `Ok = 0` on success, otherwise:
+ - `NullPointer = 10`: `sk_ptr` or `sig_out` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`, or
+   `ctx_len` exceeds 255 (FIPS 205 §10.2.1).
+ - `NotOperational = 1`: the module is not operational, or leaves the
+   operational state before the signature is copied out.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHAKE-128f signing.
+
+ The signature is written only on success.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ All pointer/length pairs must be valid. `sig_out` must be a non-NULL
+ writable pointer to ≥17 088 bytes.
  */
 int oxi_slh_dsa_shake_128f_sign(const uint8_t *sk_ptr,
                                 const uint8_t *msg_ptr,
@@ -3462,8 +3758,22 @@ int oxi_slh_dsa_shake_128f_sign(const uint8_t *sk_ptr,
                                 uint8_t *sig_out);
 
 /*
- Verify an SLH-DSA-SHAKE-128f signature (FIPS 205 §10.3 Algorithm
- 24). Reads 32-byte pk, 17 088-byte signature.
+ Verify an SLH-DSA-SHAKE-128f signature (FIPS 205 §10.3 Algorithm 24,
+ external `slh_verify`).
+
+ Reads exactly 32 bytes from `pk_ptr`, `msg_len` bytes from `msg_ptr`,
+ `ctx_len` bytes from `ctx_ptr`, and 17 088 bytes from `sig_ptr`. Pass
+ `ctx_len = 0` for the empty context.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `pk_ptr` or `sig_ptr` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHAKE-128f verification.
+ - `TagMismatch = 22`: the signature does not verify, or `ctx_len`
+   exceeds 255 (FIPS 205 §10.3).
 
  # Safety
 
@@ -3502,13 +3812,34 @@ int oxi_slh_dsa_shake_128f_verify(const uint8_t *pk_ptr,
 int oxi_slh_dsa_shake_192s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
 /*
- Sign a message with SLH-DSA-SHAKE-192s (FIPS 205 §10.2.1 Algorithm
- 22). Reads 96-byte sk, writes 16 224-byte signature.
- Deterministic.
+ Sign a message with SLH-DSA-SHAKE-192s (FIPS 205 §10.2.1 Algorithm 22,
+ external `slh_sign`).
+
+ Reads exactly 96 bytes from `sk_ptr`, `msg_len` bytes from `msg_ptr`,
+ and `ctx_len` bytes from `ctx_ptr`. Writes the 16 224-byte signature
+ into `sig_out`. Pass `ctx_len = 0` (with any `ctx_ptr`) for the empty
+ context.
+
+ Signing is the deterministic variant (opt_rand = PK.seed in FIPS 205
+ Algorithm 19, `slh_sign_internal`): the same `(sk, msg, ctx)` gives the
+ same signature on every call.
+
+ Returns `Ok = 0` on success, otherwise:
+ - `NullPointer = 10`: `sk_ptr` or `sig_out` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`, or
+   `ctx_len` exceeds 255 (FIPS 205 §10.2.1).
+ - `NotOperational = 1`: the module is not operational, or leaves the
+   operational state before the signature is copied out.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHAKE-192s signing.
+
+ The signature is written only on success.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ All pointer/length pairs must be valid. `sig_out` must be a non-NULL
+ writable pointer to ≥16 224 bytes.
  */
 int oxi_slh_dsa_shake_192s_sign(const uint8_t *sk_ptr,
                                 const uint8_t *msg_ptr,
@@ -3518,8 +3849,22 @@ int oxi_slh_dsa_shake_192s_sign(const uint8_t *sk_ptr,
                                 uint8_t *sig_out);
 
 /*
- Verify an SLH-DSA-SHAKE-192s signature (FIPS 205 §10.3 Algorithm
- 24). Reads 48-byte pk, 16 224-byte signature.
+ Verify an SLH-DSA-SHAKE-192s signature (FIPS 205 §10.3 Algorithm 24,
+ external `slh_verify`).
+
+ Reads exactly 48 bytes from `pk_ptr`, `msg_len` bytes from `msg_ptr`,
+ `ctx_len` bytes from `ctx_ptr`, and 16 224 bytes from `sig_ptr`. Pass
+ `ctx_len = 0` for the empty context.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `pk_ptr` or `sig_ptr` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHAKE-192s verification.
+ - `TagMismatch = 22`: the signature does not verify, or `ctx_len`
+   exceeds 255 (FIPS 205 §10.3).
 
  # Safety
 
@@ -3558,13 +3903,34 @@ int oxi_slh_dsa_shake_192s_verify(const uint8_t *pk_ptr,
 int oxi_slh_dsa_shake_192f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
 /*
- Sign a message with SLH-DSA-SHAKE-192f (FIPS 205 §10.2.1 Algorithm
- 22). Reads 96-byte sk, writes 35 664-byte signature.
- Deterministic.
+ Sign a message with SLH-DSA-SHAKE-192f (FIPS 205 §10.2.1 Algorithm 22,
+ external `slh_sign`).
+
+ Reads exactly 96 bytes from `sk_ptr`, `msg_len` bytes from `msg_ptr`,
+ and `ctx_len` bytes from `ctx_ptr`. Writes the 35 664-byte signature
+ into `sig_out`. Pass `ctx_len = 0` (with any `ctx_ptr`) for the empty
+ context.
+
+ Signing is the deterministic variant (opt_rand = PK.seed in FIPS 205
+ Algorithm 19, `slh_sign_internal`): the same `(sk, msg, ctx)` gives the
+ same signature on every call.
+
+ Returns `Ok = 0` on success, otherwise:
+ - `NullPointer = 10`: `sk_ptr` or `sig_out` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`, or
+   `ctx_len` exceeds 255 (FIPS 205 §10.2.1).
+ - `NotOperational = 1`: the module is not operational, or leaves the
+   operational state before the signature is copied out.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHAKE-192f signing.
+
+ The signature is written only on success.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ All pointer/length pairs must be valid. `sig_out` must be a non-NULL
+ writable pointer to ≥35 664 bytes.
  */
 int oxi_slh_dsa_shake_192f_sign(const uint8_t *sk_ptr,
                                 const uint8_t *msg_ptr,
@@ -3574,8 +3940,22 @@ int oxi_slh_dsa_shake_192f_sign(const uint8_t *sk_ptr,
                                 uint8_t *sig_out);
 
 /*
- Verify an SLH-DSA-SHAKE-192f signature (FIPS 205 §10.3 Algorithm
- 24). Reads 48-byte pk, 35 664-byte signature.
+ Verify an SLH-DSA-SHAKE-192f signature (FIPS 205 §10.3 Algorithm 24,
+ external `slh_verify`).
+
+ Reads exactly 48 bytes from `pk_ptr`, `msg_len` bytes from `msg_ptr`,
+ `ctx_len` bytes from `ctx_ptr`, and 35 664 bytes from `sig_ptr`. Pass
+ `ctx_len = 0` for the empty context.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `pk_ptr` or `sig_ptr` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHAKE-192f verification.
+ - `TagMismatch = 22`: the signature does not verify, or `ctx_len`
+   exceeds 255 (FIPS 205 §10.3).
 
  # Safety
 
@@ -3614,13 +3994,34 @@ int oxi_slh_dsa_shake_192f_verify(const uint8_t *pk_ptr,
 int oxi_slh_dsa_shake_256s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
 /*
- Sign a message with SLH-DSA-SHAKE-256s (FIPS 205 §10.2.1 Algorithm
- 22). Reads 128-byte sk, writes 29 792-byte signature.
- Deterministic.
+ Sign a message with SLH-DSA-SHAKE-256s (FIPS 205 §10.2.1 Algorithm 22,
+ external `slh_sign`).
+
+ Reads exactly 128 bytes from `sk_ptr`, `msg_len` bytes from `msg_ptr`,
+ and `ctx_len` bytes from `ctx_ptr`. Writes the 29 792-byte signature
+ into `sig_out`. Pass `ctx_len = 0` (with any `ctx_ptr`) for the empty
+ context.
+
+ Signing is the deterministic variant (opt_rand = PK.seed in FIPS 205
+ Algorithm 19, `slh_sign_internal`): the same `(sk, msg, ctx)` gives the
+ same signature on every call.
+
+ Returns `Ok = 0` on success, otherwise:
+ - `NullPointer = 10`: `sk_ptr` or `sig_out` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`, or
+   `ctx_len` exceeds 255 (FIPS 205 §10.2.1).
+ - `NotOperational = 1`: the module is not operational, or leaves the
+   operational state before the signature is copied out.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHAKE-256s signing.
+
+ The signature is written only on success.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ All pointer/length pairs must be valid. `sig_out` must be a non-NULL
+ writable pointer to ≥29 792 bytes.
  */
 int oxi_slh_dsa_shake_256s_sign(const uint8_t *sk_ptr,
                                 const uint8_t *msg_ptr,
@@ -3630,8 +4031,22 @@ int oxi_slh_dsa_shake_256s_sign(const uint8_t *sk_ptr,
                                 uint8_t *sig_out);
 
 /*
- Verify an SLH-DSA-SHAKE-256s signature (FIPS 205 §10.3 Algorithm
- 24). Reads 64-byte pk, 29 792-byte signature.
+ Verify an SLH-DSA-SHAKE-256s signature (FIPS 205 §10.3 Algorithm 24,
+ external `slh_verify`).
+
+ Reads exactly 64 bytes from `pk_ptr`, `msg_len` bytes from `msg_ptr`,
+ `ctx_len` bytes from `ctx_ptr`, and 29 792 bytes from `sig_ptr`. Pass
+ `ctx_len = 0` for the empty context.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `pk_ptr` or `sig_ptr` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHAKE-256s verification.
+ - `TagMismatch = 22`: the signature does not verify, or `ctx_len`
+   exceeds 255 (FIPS 205 §10.3).
 
  # Safety
 
@@ -3670,13 +4085,34 @@ int oxi_slh_dsa_shake_256s_verify(const uint8_t *pk_ptr,
 int oxi_slh_dsa_shake_256f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
 /*
- Sign a message with SLH-DSA-SHAKE-256f (FIPS 205 §10.2.1 Algorithm
- 22). Reads 128-byte sk, writes 49 856-byte signature.
- Deterministic.
+ Sign a message with SLH-DSA-SHAKE-256f (FIPS 205 §10.2.1 Algorithm 22,
+ external `slh_sign`).
+
+ Reads exactly 128 bytes from `sk_ptr`, `msg_len` bytes from `msg_ptr`,
+ and `ctx_len` bytes from `ctx_ptr`. Writes the 49 856-byte signature
+ into `sig_out`. Pass `ctx_len = 0` (with any `ctx_ptr`) for the empty
+ context.
+
+ Signing is the deterministic variant (opt_rand = PK.seed in FIPS 205
+ Algorithm 19, `slh_sign_internal`): the same `(sk, msg, ctx)` gives the
+ same signature on every call.
+
+ Returns `Ok = 0` on success, otherwise:
+ - `NullPointer = 10`: `sk_ptr` or `sig_out` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`, or
+   `ctx_len` exceeds 255 (FIPS 205 §10.2.1).
+ - `NotOperational = 1`: the module is not operational, or leaves the
+   operational state before the signature is copied out.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHAKE-256f signing.
+
+ The signature is written only on success.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ All pointer/length pairs must be valid. `sig_out` must be a non-NULL
+ writable pointer to ≥49 856 bytes.
  */
 int oxi_slh_dsa_shake_256f_sign(const uint8_t *sk_ptr,
                                 const uint8_t *msg_ptr,
@@ -3686,8 +4122,22 @@ int oxi_slh_dsa_shake_256f_sign(const uint8_t *sk_ptr,
                                 uint8_t *sig_out);
 
 /*
- Verify an SLH-DSA-SHAKE-256f signature (FIPS 205 §10.3 Algorithm
- 24). Reads 64-byte pk, 49 856-byte signature.
+ Verify an SLH-DSA-SHAKE-256f signature (FIPS 205 §10.3 Algorithm 24,
+ external `slh_verify`).
+
+ Reads exactly 64 bytes from `pk_ptr`, `msg_len` bytes from `msg_ptr`,
+ `ctx_len` bytes from `ctx_ptr`, and 49 856 bytes from `sig_ptr`. Pass
+ `ctx_len = 0` for the empty context.
+
+ Returns `Ok = 0` for a valid signature, otherwise:
+ - `NullPointer = 10`: `pk_ptr` or `sig_ptr` is NULL, or `msg_ptr` or
+   `ctx_ptr` is NULL with a non-zero length.
+ - `InvalidInput = 5`: `msg_len` or `ctx_len` exceeds `PTRDIFF_MAX`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   SLH-DSA-SHAKE-256f verification.
+ - `TagMismatch = 22`: the signature does not verify, or `ctx_len`
+   exceeds 255 (FIPS 205 §10.3).
 
  # Safety
 
@@ -5343,13 +5793,11 @@ void oxi_ecdsa_p256_private_key_free(OxiEcdsaP256PrivateKey *key);
  buffer.
 
  Returns `OxiResult::Ok = 0` on success;
- `OxiResult::NullPointer = 10` if either pointer is NULL;
- `OxiResult::NotOperational = 1` if the handle has been
- finalised, which cannot happen: this handle has no `_finalize`.
+ `OxiResult::NullPointer = 10` if either pointer is NULL.
 
- Returns `OxiResult::NotOperational = 1` outside the `SelfTest` and
- `Operational` states, including for a handle created before the module
- entered `Error`.
+ Returns `OxiResult::NotOperational = 1` outside the `Operational`
+ state, including for a handle created before the module entered
+ `Error`.
 
  # Safety
 
@@ -5371,9 +5819,14 @@ int oxi_ecdsa_p256_private_key_public_key(const OxiEcdsaP256PrivateKey *key,
 
  On success, writes 64 bytes (`r(32) || s(32)`) into `sig_out`.
 
- Returns `OxiResult::InvalidInput = 5` if the DRBG faults during
- nonce sampling or the bounded retry chain exhausts without a
- non-zero `(r, s)` (a faulted primitive, not bad input). Returns
+ Returns `OxiResult::InvalidInput = 5` if nonce sampling exhausts its
+ attempts or the bounded retry chain exhausts without a non-zero
+ `(r, s)` (a faulted primitive, not bad input). Returns the DRBG's codes
+ when it produces no output during nonce sampling: `Busy = 32` when its
+ reseed waits too long on a seed path another thread holds;
+ `EntropyUnavailable = 33` when the entropy source fails during that
+ reseed, which puts the module in its error state; `NotOperational = 1`
+ when the module leaves the operational state during the call. Returns
  `OxiResult::NotOperational = 1` if the FIPS module is not in the
  `Operational` state. Returns `OxiResult::AlgorithmRestricted = 6`
  if the active algorithm profile blocks ECDSA-P256 sign (a profile
@@ -5406,25 +5859,37 @@ int oxi_ecdsa_p256_private_key_sign_sha256(const OxiEcdsaP256PrivateKey *key,
  `drbg`, deriving its public key, and running the IG 10.3.A
  pairwise consistency test before returning.
 
- Returns the codes of [`oxi_ecdsa_p256_private_key_new_generate`] in
- the same order, for ECDSA P-384 key generation: `NullPointer = 10`,
- `InvalidInput = 5` and `Uninstantiated = 8` for the DRBG handle,
- `NotOperational = 1`, `AlgorithmRestricted = 6`, the DRBG's codes,
- `InvalidInput = 5` on sampling exhaustion, and
- `ConditionalTestFailed = 3` when the pairwise consistency test fails,
- after which every call returns `NotOperational = 1`.
+ On success, writes a heap-allocated handle pointer through `out_key`
+ and returns `OxiResult::Ok = 0`. The caller owns the handle and MUST
+ release it with [`oxi_ecdsa_p384_private_key_free`].
+
+ Returns, in this order: `NullPointer = 10` for a NULL `drbg` or
+ `out_key`; `InvalidInput = 5` for a DRBG handle instantiated by
+ another process and `Uninstantiated = 8` for one never instantiated,
+ both checked before the module state; `NotOperational = 1` when the
+ module is not operational; `AlgorithmRestricted = 6` when the active
+ profile does not admit ECDSA P-384 key generation; the DRBG's codes
+ when it produces no output; `InvalidInput = 5` when scalar sampling
+ exhausts its retries; and `ConditionalTestFailed = 3` when the
+ pairwise consistency test fails, after which the module is in its
+ error state and every later call returns `NotOperational = 1`. On any
+ failure `*out_key` is unchanged.
 
  # Safety
 
- `drbg` must be a live, instantiated DRBG handle. `out_key` must
- be a non-NULL writable pointer to a `*mut OxiEcdsaP384PrivateKey`.
+ `drbg` must be a live, instantiated handle from
+ [`oxi_hmac_drbg_sha256_new`] +
+ [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `out_key` must be a
+ non-NULL writable pointer to a `*mut OxiEcdsaP384PrivateKey`.
  */
 int oxi_ecdsa_p384_private_key_new_generate(OxiHmacDrbgSha256 *drbg,
                                             OxiEcdsaP384PrivateKey **out_key);
 
 /*
- Free an ECDSA P-384 private-key handle, as
- [`oxi_ecdsa_p256_private_key_free`] does. NULL is a no-op.
+ Free an ECDSA P-384 private-key handle. NULL-safe.
+
+ After this call the caller's pointer is dangling; the caller
+ SHOULD set their pointer to NULL to avoid use-after-free.
 
  # Safety
 
@@ -5439,9 +5904,12 @@ void oxi_ecdsa_p384_private_key_free(OxiEcdsaP384PrivateKey *key);
  97 bytes) from an ECDSA P-384 private-key handle into the caller
  buffer.
 
- Returns `OxiResult::NotOperational = 1` outside the `SelfTest` and
- `Operational` states, including for a handle created before the module
- entered `Error`.
+ Returns `OxiResult::Ok = 0` on success;
+ `OxiResult::NullPointer = 10` if either pointer is NULL.
+
+ Returns `OxiResult::NotOperational = 1` outside the `Operational`
+ state, including for a handle created before the module entered
+ `Error`.
 
  # Safety
 
@@ -5455,12 +5923,22 @@ int oxi_ecdsa_p384_private_key_public_key(const OxiEcdsaP384PrivateKey *key,
 /*
  Sign `msg` with ECDSA P-384 + SHA-384 under the private-key
  handle, sampling a fresh per-signature nonce `k` from `drbg` via
- the FIPS 186-5 §A.2.2 rejection sampler, as
- [`oxi_ecdsa_p256_private_key_sign_sha256`] does, with a 96-byte
- signature.
+ the FIPS 186-5 §A.2.2 rejection sampler. If the sampled `k` produces
+ `r == 0` or `s == 0`, the call draws a fresh `k`, for at most 8 draws
+ in all, before returning `OxiResult::InvalidInput = 5`.
 
- Returns `OxiResult::InvalidInput = 5` if the DRBG faults or the
- bounded retry chain exhausts. Returns `OxiResult::NotOperational
+ On success, writes 96 bytes (`r(48) || s(48)`) into `sig_out`.
+
+ Returns `OxiResult::NullPointer = 10` if `key`, `drbg` or `sig_out` is
+ NULL, or `msg_ptr` is NULL with a non-zero `msg_len`. Returns
+ `OxiResult::InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`, nonce
+ sampling exhausts its attempts, or the bounded retry chain exhausts
+ without a non-zero `(r, s)`. Returns the DRBG's codes when it produces
+ no output during nonce sampling: `Busy = 32` when its reseed waits too
+ long on a seed path another thread holds; `EntropyUnavailable = 33`
+ when the entropy source fails during that reseed, which puts the module
+ in its error state; `NotOperational = 1` when the module leaves the
+ operational state during the call. Returns `OxiResult::NotOperational
  = 1` if the FIPS module is not in the `Operational` state.
  Returns `OxiResult::AlgorithmRestricted = 6` if the active
  algorithm profile blocks ECDSA-P384 sign (a profile MAY allow
@@ -5491,8 +5969,8 @@ int oxi_ecdsa_p384_private_key_sign_sha384(const OxiEcdsaP384PrivateKey *key,
  keypair via FIPS 186-5 §A.1.1 / §B.3.1 prime sampling on `drbg`,
  then running the IG 10.3.A pairwise consistency test on the CRT
  path (sign a fixed probe, verify with the public exponent) before
- returning. `e` must be an odd prime in `[65537, 2^64)` — in
- practice, pass `65537` (F4).
+ returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
+ `65537` (F4).
 
  On success, writes a heap-allocated handle pointer through
  `out_key` and returns `OxiResult::Ok = 0`. The caller owns the
@@ -5503,9 +5981,10 @@ int oxi_ecdsa_p384_private_key_sign_sha384(const OxiEcdsaP384PrivateKey *key,
  another process and `Uninstantiated = 8` for one never instantiated,
  both checked before the module state; `NotOperational = 1` when the
  module is not operational; `AlgorithmRestricted = 6` when the active
- profile does not admit RSA-2048 key generation; the DRBG's codes when
- it produces no output; `InvalidInput = 5` when `e` fails its check or
- prime sampling exceeds its retry budget; and
+ profile does not admit RSA-2048 key generation; `InvalidInput = 5`
+ when `e` is even or below 65537, checked before any draw; the DRBG's
+ codes when it produces no output; `InvalidInput = 5` when prime
+ sampling exceeds its retry budget; and
  `ConditionalTestFailed = 3` when the pairwise consistency test fails,
  after which the module is in its error state and every later call
  returns `NotOperational = 1`. On any failure `*out_key` is unchanged.
@@ -5541,9 +6020,9 @@ void oxi_rsa_2048_private_key_free(OxiRsaPrivateKey2048 *key);
  Returns `OxiResult::Ok = 0` on success;
  `OxiResult::NullPointer = 10` if either pointer is NULL.
 
- Returns `OxiResult::NotOperational = 1` outside the `SelfTest` and
- `Operational` states, including for a handle created before the module
- entered `Error`.
+ Returns `OxiResult::NotOperational = 1` outside the `Operational`
+ state, including for a handle created before the module entered
+ `Error`.
 
  # Safety
 
@@ -5678,37 +6157,63 @@ int oxi_rsa_2048_oaep_decrypt_sha256(const OxiRsaPrivateKey2048 *key,
                                      uintptr_t *out_actual_len);
 
 /*
- Allocate a new RSA-3072 private-key handle, as
- [`oxi_rsa_2048_private_key_new_generate`] does for a 2048-bit modulus,
- with the same codes in the same order: `ConditionalTestFailed = 3`
- when the pairwise consistency test fails, and `NotOperational = 1` on
- every later call.
+ Allocate a new RSA-3072 private-key handle, generating a fresh keypair
+ via FIPS 186-5 §A.1.1 / §B.3.1 prime sampling on `drbg`, then running
+ the IG 10.3.A pairwise consistency test on the CRT path before
+ returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
+ `65537` (F4).
+
+ On success, writes a heap-allocated handle pointer through `out_key`
+ and returns `OxiResult::Ok = 0`. The caller owns the handle and MUST
+ release it with [`oxi_rsa_3072_private_key_free`].
+
+ Returns, in this order: `NullPointer = 10` for a NULL `drbg` or
+ `out_key`; `InvalidInput = 5` for a DRBG handle instantiated by
+ another process and `Uninstantiated = 8` for one never instantiated,
+ both checked before the module state; `NotOperational = 1` when the
+ module is not operational; `AlgorithmRestricted = 6` when the active
+ profile does not admit RSA-3072 key generation; `InvalidInput = 5`
+ when `e` is even or below 65537, checked before any draw; the DRBG's
+ codes when it produces no output; `InvalidInput = 5` when prime
+ sampling exceeds its retry budget; and
+ `ConditionalTestFailed = 3` when the pairwise consistency test fails,
+ after which the module is in its error state and every later call
+ returns `NotOperational = 1`. On any failure `*out_key` is unchanged.
 
  # Safety
 
- See [`oxi_rsa_2048_private_key_new_generate`].
+ `drbg` must be a live, instantiated handle from
+ [`oxi_hmac_drbg_sha256_new`] +
+ [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `out_key` must be a
+ non-NULL writable pointer to a `*mut OxiRsaPrivateKey3072`.
  */
 int oxi_rsa_3072_private_key_new_generate(OxiHmacDrbgSha256 *drbg,
                                           uint64_t e,
                                           OxiRsaPrivateKey3072 **out_key);
 
 /*
- Free an RSA-3072 private-key handle. NULL-safe. See
- [`oxi_rsa_2048_private_key_free`] for zeroization semantics.
+ Free an RSA-3072 private-key handle. NULL-safe.
+
+ After this call the caller's pointer is dangling.
 
  # Safety
 
- See [`oxi_rsa_2048_private_key_free`].
+ `key` must be either NULL or a pointer previously returned by
+ [`oxi_rsa_3072_private_key_new_generate`] that has not yet been
+ freed.
  */
 void oxi_rsa_3072_private_key_free(OxiRsaPrivateKey3072 *key);
 
 /*
- Copy the 384-byte big-endian public modulus `n` from an RSA-3072
- handle. See [`oxi_rsa_2048_modulus`].
+ Copy the public modulus `n` (384 bytes, big-endian) from an RSA-3072
+ private-key handle into the caller buffer.
 
- Returns `OxiResult::NotOperational = 1` outside the `SelfTest` and
- `Operational` states, including for a handle created before the module
- entered `Error`.
+ Returns `OxiResult::Ok = 0` on success;
+ `OxiResult::NullPointer = 10` if either pointer is NULL.
+
+ Returns `OxiResult::NotOperational = 1` outside the `Operational`
+ state, including for a handle created before the module entered
+ `Error`.
 
  # Safety
 
@@ -5718,8 +6223,11 @@ void oxi_rsa_3072_private_key_free(OxiRsaPrivateKey3072 *key);
 int oxi_rsa_3072_modulus(const OxiRsaPrivateKey3072 *key, uint8_t *modulus_out);
 
 /*
- Copy the public exponent `e` from an RSA-3072 handle. See
- [`oxi_rsa_2048_public_exponent`].
+ Copy the public exponent `e` from an RSA-3072 private-key handle into
+ the caller-supplied `uint64_t*`.
+
+ Returns `OxiResult::Ok = 0` on success;
+ `OxiResult::NullPointer = 10` if either pointer is NULL.
 
  Returns `OxiResult::NotOperational = 1` outside the `SelfTest` and
  `Operational` states, including for a handle created before the module
@@ -5734,12 +6242,22 @@ int oxi_rsa_3072_public_exponent(const OxiRsaPrivateKey3072 *key, uint64_t *e_ou
 
 /*
  Sign `msg` with RSASSA-PKCS#1-v1.5 SHA-256 under the RSA-3072
- handle. Deterministic; produces a 384-byte signature.
+ private-key handle (FIPS 186-5 §5.4 / RFC 8017 §8.2). Deterministic:
+ signing the same `(key, msg)` twice produces byte-identical signatures.
+
+ On success, writes 384 bytes into `sig_out` and returns `Ok = 0`.
+ Otherwise returns `NullPointer = 10` if `key` or `sig_out` is NULL or
+ `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5` if
+ `msg_len` exceeds `PTRDIFF_MAX` or the signing primitive rejects the
+ key; `NotOperational = 1` outside the `Operational` state, including
+ for a handle created before the module entered `Error`; or
+ `AlgorithmRestricted = 6` if the active profile does not admit RSA-3072
+ PKCS#1 v1.5 signing. The signature is written only on success.
 
  # Safety
 
- See [`oxi_rsa_2048_sign_pkcs1_v15_sha256`]. `sig_out` must be a
- non-NULL writable pointer to ≥384 bytes.
+ `key` must be a live handle. `msg_ptr` must be valid for `msg_len`
+ bytes. `sig_out` must be a non-NULL writable pointer to ≥384 bytes.
  */
 int oxi_rsa_3072_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey3072 *key,
                                        const uint8_t *msg_ptr,
@@ -5747,17 +6265,31 @@ int oxi_rsa_3072_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey3072 *key,
                                        uint8_t *sig_out);
 
 /*
- Sign `msg` with RSASSA-PSS SHA-256 under the RSA-3072 handle,
- DRBG-sampled salt. Produces a 384-byte signature.
+ Sign `msg` with RSASSA-PSS SHA-256 under the RSA-3072 private-key
+ handle, sampling a fresh 32-byte salt from `drbg` per call (FIPS 186-5
+ §5.4 / RFC 8017 §8.1). Signing the same `(key, msg)` twice produces two
+ distinct signatures.
 
- Returns `OxiResult::Uninstantiated = 8` if the DRBG handle was never
- instantiated, and `OxiResult::InvalidInput = 5` if it was instantiated
- by another process; both are checked before the module state.
+ On success, writes 384 bytes into `sig_out` and returns `Ok = 0`.
+ Otherwise returns `NullPointer = 10` if `key`, `drbg` or `sig_out` is
+ NULL or `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5`
+ if `msg_len` exceeds `PTRDIFF_MAX`; `Uninstantiated = 8` if the DRBG
+ handle was never instantiated, and `InvalidInput = 5` if it was
+ instantiated by another process, both checked before the module state;
+ `NotOperational = 1` outside the `Operational` state, including for a
+ handle created before the module entered `Error`;
+ `AlgorithmRestricted = 6` if the active profile does not admit RSA-3072
+ PSS signing; the DRBG's codes when it produces no output; or
+ `InvalidInput = 5` if the signing primitive rejects the key. The
+ signature is written only on success.
 
  # Safety
 
- See [`oxi_rsa_2048_sign_pss_sha256`]. `sig_out` must be a
- non-NULL writable pointer to ≥384 bytes.
+ `key` must be a live handle. `drbg` must be a live, instantiated DRBG
+ handle; the caller MUST serialise concurrent calls on the same `drbg`
+ pointer, because every call mutates the DRBG's state. `msg_ptr` must be
+ valid for `msg_len` bytes. `sig_out` must be a non-NULL writable
+ pointer to ≥384 bytes.
  */
 int oxi_rsa_3072_sign_pss_sha256(const OxiRsaPrivateKey3072 *key,
                                  OxiHmacDrbgSha256 *drbg,
@@ -5769,17 +6301,27 @@ int oxi_rsa_3072_sign_pss_sha256(const OxiRsaPrivateKey3072 *key,
  Encrypt `msg` with RSAES-OAEP SHA-256 against the RSA-3072
  public key `(n, e)`, DRBG-sampled seed. Maximum plaintext length
  is 318 bytes (`k − 2·hLen − 2` with `k = 384`, `hLen = 32`).
- Ciphertext is fixed at 384 bytes.
+ Ciphertext is fixed at 384 bytes (RFC 8017 §7.1).
 
- Returns `OxiResult::Uninstantiated = 8` if the DRBG handle was never
- instantiated, and `OxiResult::InvalidInput = 5` if it was instantiated
- by another process; both are checked before the module state.
+ On success, writes 384 bytes into `ct_out` and returns `Ok = 0`.
+ Otherwise returns `NullPointer = 10` if `drbg`, `n_ptr` or `ct_out` is
+ NULL, or `label_ptr` or `msg_ptr` is NULL with a non-zero length;
+ `InvalidInput = 5` if `label_len` or `msg_len` exceeds `PTRDIFF_MAX`;
+ `Uninstantiated = 8` if the DRBG handle was never instantiated, and
+ `InvalidInput = 5` if it was instantiated by another process, both
+ checked before the module state; `NotOperational = 1` if the module is
+ not operational; `AlgorithmRestricted = 6` if the active profile does
+ not admit RSA-3072 OAEP; the DRBG's codes when it produces no output;
+ or `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
+ 318. The ciphertext is written only on success.
 
  # Safety
 
- See [`oxi_rsa_2048_oaep_encrypt_sha256`]. `n_ptr` must point to
- 384 bytes; `msg_len` must be ≤ 318; `ct_out` must be a non-NULL
- writable pointer to ≥384 bytes.
+ `drbg` must be a live, instantiated DRBG handle. `n_ptr` must point to
+ a 384-byte big-endian modulus. `label_ptr` must be valid for
+ `label_len` bytes (use `NULL`/`0` for the empty label). `msg_ptr` must
+ be valid for `msg_len` bytes; `msg_len` must be ≤ 318. `ct_out` must be
+ a non-NULL writable pointer to ≥384 bytes.
  */
 int oxi_rsa_3072_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
                                      const uint8_t *n_ptr,
@@ -5792,13 +6334,33 @@ int oxi_rsa_3072_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
 
 /*
  Decrypt an RSAES-OAEP SHA-256 ciphertext under the RSA-3072
- handle. `out_max_len` must be ≥ 318. Every decode failure returns
- `InvalidInput = 5`, as for [`oxi_rsa_2048_oaep_decrypt_sha256`].
+ private-key handle (RFC 8017 §7.1). The ciphertext is fixed at 384
+ bytes; the recovered plaintext length is variable in `[0, 318]` and
+ reported through `out_actual_len`.
+
+ `out_max_len` must be ≥ 318 (the maximum possible plaintext for
+ RSA-3072 OAEP-SHA-256). On success, the recovered plaintext is written
+ into `out_ptr[0..*out_actual_len]` and `Ok = 0` is returned.
+
+ Otherwise returns `NullPointer = 10` if `key`, `ct_ptr`, `out_ptr` or
+ `out_actual_len` is NULL, or `label_ptr` is NULL with a non-zero
+ `label_len`; `InvalidInput = 5` if `out_max_len` is below 318 or
+ `label_len` exceeds `PTRDIFF_MAX`; `NotOperational = 1` outside the
+ `Operational` state, including for a handle created before the module
+ entered `Error`; or `AlgorithmRestricted = 6` if the active profile
+ does not admit RSA-3072 OAEP. All OAEP decode failures (bad `Y` byte,
+ `lHash'` mismatch, malformed `PS`, missing `0x01` delimiter, wrong
+ label) return `InvalidInput = 5` without revealing which check failed
+ (Manger-resistance contract). Nothing is written to `out_ptr` or
+ `out_actual_len` on a failure.
 
  # Safety
 
- See [`oxi_rsa_2048_oaep_decrypt_sha256`]. `ct_ptr` must point to
- exactly 384 bytes; `out_max_len` must be ≥ 318.
+ `key` must be a live handle. `label_ptr` must be valid for
+ `label_len` bytes. `ct_ptr` must point to exactly 384 bytes.
+ `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
+ bytes; `out_max_len` must be ≥ 318. `out_actual_len` must be a
+ non-NULL writable pointer to a `size_t`.
  */
 int oxi_rsa_3072_oaep_decrypt_sha256(const OxiRsaPrivateKey3072 *key,
                                      const uint8_t *label_ptr,
@@ -5809,15 +6371,35 @@ int oxi_rsa_3072_oaep_decrypt_sha256(const OxiRsaPrivateKey3072 *key,
                                      uintptr_t *out_actual_len);
 
 /*
- Allocate a new RSA-4096 private-key handle, as
- [`oxi_rsa_2048_private_key_new_generate`] does for a 2048-bit modulus,
- with the same codes in the same order: `ConditionalTestFailed = 3`
- when the pairwise consistency test fails, and `NotOperational = 1` on
- every later call.
+ Allocate a new RSA-4096 private-key handle, generating a fresh keypair
+ via FIPS 186-5 §A.1.1 / §B.3.1 prime sampling on `drbg`, then running
+ the IG 10.3.A pairwise consistency test on the CRT path before
+ returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
+ `65537` (F4).
+
+ On success, writes a heap-allocated handle pointer through `out_key`
+ and returns `OxiResult::Ok = 0`. The caller owns the handle and MUST
+ release it with [`oxi_rsa_4096_private_key_free`].
+
+ Returns, in this order: `NullPointer = 10` for a NULL `drbg` or
+ `out_key`; `InvalidInput = 5` for a DRBG handle instantiated by
+ another process and `Uninstantiated = 8` for one never instantiated,
+ both checked before the module state; `NotOperational = 1` when the
+ module is not operational; `AlgorithmRestricted = 6` when the active
+ profile does not admit RSA-4096 key generation; `InvalidInput = 5`
+ when `e` is even or below 65537, checked before any draw; the DRBG's
+ codes when it produces no output; `InvalidInput = 5` when prime
+ sampling exceeds its retry budget; and
+ `ConditionalTestFailed = 3` when the pairwise consistency test fails,
+ after which the module is in its error state and every later call
+ returns `NotOperational = 1`. On any failure `*out_key` is unchanged.
 
  # Safety
 
- See [`oxi_rsa_2048_private_key_new_generate`].
+ `drbg` must be a live, instantiated handle from
+ [`oxi_hmac_drbg_sha256_new`] +
+ [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `out_key` must be a
+ non-NULL writable pointer to a `*mut OxiRsaPrivateKey4096`.
  */
 int oxi_rsa_4096_private_key_new_generate(OxiHmacDrbgSha256 *drbg,
                                           uint64_t e,
@@ -5826,19 +6408,26 @@ int oxi_rsa_4096_private_key_new_generate(OxiHmacDrbgSha256 *drbg,
 /*
  Free an RSA-4096 private-key handle. NULL-safe.
 
+ After this call the caller's pointer is dangling.
+
  # Safety
 
- See [`oxi_rsa_2048_private_key_free`].
+ `key` must be either NULL or a pointer previously returned by
+ [`oxi_rsa_4096_private_key_new_generate`] that has not yet been
+ freed.
  */
 void oxi_rsa_4096_private_key_free(OxiRsaPrivateKey4096 *key);
 
 /*
- Copy the 512-byte big-endian public modulus `n` from an RSA-4096
- handle.
+ Copy the public modulus `n` (512 bytes, big-endian) from an RSA-4096
+ private-key handle into the caller buffer.
 
- Returns `OxiResult::NotOperational = 1` outside the `SelfTest` and
- `Operational` states, including for a handle created before the module
- entered `Error`.
+ Returns `OxiResult::Ok = 0` on success;
+ `OxiResult::NullPointer = 10` if either pointer is NULL.
+
+ Returns `OxiResult::NotOperational = 1` outside the `Operational`
+ state, including for a handle created before the module entered
+ `Error`.
 
  # Safety
 
@@ -5848,7 +6437,11 @@ void oxi_rsa_4096_private_key_free(OxiRsaPrivateKey4096 *key);
 int oxi_rsa_4096_modulus(const OxiRsaPrivateKey4096 *key, uint8_t *modulus_out);
 
 /*
- Copy the public exponent `e` from an RSA-4096 handle.
+ Copy the public exponent `e` from an RSA-4096 private-key handle into
+ the caller-supplied `uint64_t*`.
+
+ Returns `OxiResult::Ok = 0` on success;
+ `OxiResult::NullPointer = 10` if either pointer is NULL.
 
  Returns `OxiResult::NotOperational = 1` outside the `SelfTest` and
  `Operational` states, including for a handle created before the module
@@ -5863,12 +6456,22 @@ int oxi_rsa_4096_public_exponent(const OxiRsaPrivateKey4096 *key, uint64_t *e_ou
 
 /*
  Sign `msg` with RSASSA-PKCS#1-v1.5 SHA-256 under the RSA-4096
- handle. Deterministic; produces a 512-byte signature.
+ private-key handle (FIPS 186-5 §5.4 / RFC 8017 §8.2). Deterministic:
+ signing the same `(key, msg)` twice produces byte-identical signatures.
+
+ On success, writes 512 bytes into `sig_out` and returns `Ok = 0`.
+ Otherwise returns `NullPointer = 10` if `key` or `sig_out` is NULL or
+ `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5` if
+ `msg_len` exceeds `PTRDIFF_MAX` or the signing primitive rejects the
+ key; `NotOperational = 1` outside the `Operational` state, including
+ for a handle created before the module entered `Error`; or
+ `AlgorithmRestricted = 6` if the active profile does not admit RSA-4096
+ PKCS#1 v1.5 signing. The signature is written only on success.
 
  # Safety
 
- See [`oxi_rsa_2048_sign_pkcs1_v15_sha256`]. `sig_out` must be a
- non-NULL writable pointer to ≥512 bytes.
+ `key` must be a live handle. `msg_ptr` must be valid for `msg_len`
+ bytes. `sig_out` must be a non-NULL writable pointer to ≥512 bytes.
  */
 int oxi_rsa_4096_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey4096 *key,
                                        const uint8_t *msg_ptr,
@@ -5876,17 +6479,31 @@ int oxi_rsa_4096_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey4096 *key,
                                        uint8_t *sig_out);
 
 /*
- Sign `msg` with RSASSA-PSS SHA-256 under the RSA-4096 handle,
- DRBG-sampled salt. Produces a 512-byte signature.
+ Sign `msg` with RSASSA-PSS SHA-256 under the RSA-4096 private-key
+ handle, sampling a fresh 32-byte salt from `drbg` per call (FIPS 186-5
+ §5.4 / RFC 8017 §8.1). Signing the same `(key, msg)` twice produces two
+ distinct signatures.
 
- Returns `OxiResult::Uninstantiated = 8` if the DRBG handle was never
- instantiated, and `OxiResult::InvalidInput = 5` if it was instantiated
- by another process; both are checked before the module state.
+ On success, writes 512 bytes into `sig_out` and returns `Ok = 0`.
+ Otherwise returns `NullPointer = 10` if `key`, `drbg` or `sig_out` is
+ NULL or `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5`
+ if `msg_len` exceeds `PTRDIFF_MAX`; `Uninstantiated = 8` if the DRBG
+ handle was never instantiated, and `InvalidInput = 5` if it was
+ instantiated by another process, both checked before the module state;
+ `NotOperational = 1` outside the `Operational` state, including for a
+ handle created before the module entered `Error`;
+ `AlgorithmRestricted = 6` if the active profile does not admit RSA-4096
+ PSS signing; the DRBG's codes when it produces no output; or
+ `InvalidInput = 5` if the signing primitive rejects the key. The
+ signature is written only on success.
 
  # Safety
 
- See [`oxi_rsa_2048_sign_pss_sha256`]. `sig_out` must be a
- non-NULL writable pointer to ≥512 bytes.
+ `key` must be a live handle. `drbg` must be a live, instantiated DRBG
+ handle; the caller MUST serialise concurrent calls on the same `drbg`
+ pointer, because every call mutates the DRBG's state. `msg_ptr` must be
+ valid for `msg_len` bytes. `sig_out` must be a non-NULL writable
+ pointer to ≥512 bytes.
  */
 int oxi_rsa_4096_sign_pss_sha256(const OxiRsaPrivateKey4096 *key,
                                  OxiHmacDrbgSha256 *drbg,
@@ -5897,17 +6514,28 @@ int oxi_rsa_4096_sign_pss_sha256(const OxiRsaPrivateKey4096 *key,
 /*
  Encrypt `msg` with RSAES-OAEP SHA-256 against the RSA-4096
  public key `(n, e)`, DRBG-sampled seed. Maximum plaintext length
- is 446 bytes; ciphertext is 512 bytes.
+ is 446 bytes (`k − 2·hLen − 2` with `k = 512`, `hLen = 32`).
+ Ciphertext is fixed at 512 bytes (RFC 8017 §7.1).
 
- Returns `OxiResult::Uninstantiated = 8` if the DRBG handle was never
- instantiated, and `OxiResult::InvalidInput = 5` if it was instantiated
- by another process; both are checked before the module state.
+ On success, writes 512 bytes into `ct_out` and returns `Ok = 0`.
+ Otherwise returns `NullPointer = 10` if `drbg`, `n_ptr` or `ct_out` is
+ NULL, or `label_ptr` or `msg_ptr` is NULL with a non-zero length;
+ `InvalidInput = 5` if `label_len` or `msg_len` exceeds `PTRDIFF_MAX`;
+ `Uninstantiated = 8` if the DRBG handle was never instantiated, and
+ `InvalidInput = 5` if it was instantiated by another process, both
+ checked before the module state; `NotOperational = 1` if the module is
+ not operational; `AlgorithmRestricted = 6` if the active profile does
+ not admit RSA-4096 OAEP; the DRBG's codes when it produces no output;
+ or `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
+ 446. The ciphertext is written only on success.
 
  # Safety
 
- See [`oxi_rsa_2048_oaep_encrypt_sha256`]. `n_ptr` must point to
- 512 bytes; `msg_len` must be ≤ 446; `ct_out` must be a non-NULL
- writable pointer to ≥512 bytes.
+ `drbg` must be a live, instantiated DRBG handle. `n_ptr` must point to
+ a 512-byte big-endian modulus. `label_ptr` must be valid for
+ `label_len` bytes (use `NULL`/`0` for the empty label). `msg_ptr` must
+ be valid for `msg_len` bytes; `msg_len` must be ≤ 446. `ct_out` must be
+ a non-NULL writable pointer to ≥512 bytes.
  */
 int oxi_rsa_4096_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
                                      const uint8_t *n_ptr,
@@ -5920,13 +6548,33 @@ int oxi_rsa_4096_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
 
 /*
  Decrypt an RSAES-OAEP SHA-256 ciphertext under the RSA-4096
- handle. `out_max_len` must be ≥ 446. Every decode failure returns
- `InvalidInput = 5`, as for [`oxi_rsa_2048_oaep_decrypt_sha256`].
+ private-key handle (RFC 8017 §7.1). The ciphertext is fixed at 512
+ bytes; the recovered plaintext length is variable in `[0, 446]` and
+ reported through `out_actual_len`.
+
+ `out_max_len` must be ≥ 446 (the maximum possible plaintext for
+ RSA-4096 OAEP-SHA-256). On success, the recovered plaintext is written
+ into `out_ptr[0..*out_actual_len]` and `Ok = 0` is returned.
+
+ Otherwise returns `NullPointer = 10` if `key`, `ct_ptr`, `out_ptr` or
+ `out_actual_len` is NULL, or `label_ptr` is NULL with a non-zero
+ `label_len`; `InvalidInput = 5` if `out_max_len` is below 446 or
+ `label_len` exceeds `PTRDIFF_MAX`; `NotOperational = 1` outside the
+ `Operational` state, including for a handle created before the module
+ entered `Error`; or `AlgorithmRestricted = 6` if the active profile
+ does not admit RSA-4096 OAEP. All OAEP decode failures (bad `Y` byte,
+ `lHash'` mismatch, malformed `PS`, missing `0x01` delimiter, wrong
+ label) return `InvalidInput = 5` without revealing which check failed
+ (Manger-resistance contract). Nothing is written to `out_ptr` or
+ `out_actual_len` on a failure.
 
  # Safety
 
- See [`oxi_rsa_2048_oaep_decrypt_sha256`]. `ct_ptr` must point to
- exactly 512 bytes; `out_max_len` must be ≥ 446.
+ `key` must be a live handle. `label_ptr` must be valid for
+ `label_len` bytes. `ct_ptr` must point to exactly 512 bytes.
+ `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
+ bytes; `out_max_len` must be ≥ 446. `out_actual_len` must be a
+ non-NULL writable pointer to a `size_t`.
  */
 int oxi_rsa_4096_oaep_decrypt_sha256(const OxiRsaPrivateKey4096 *key,
                                      const uint8_t *label_ptr,
