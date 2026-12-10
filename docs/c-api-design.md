@@ -20,8 +20,8 @@ two staged PRs:
   (McGrew/Viega Case 15 + tag-tamper + handle lifecycle, 6 test runs
   spanning both link modes).
 
-The implementation tracks the design below; deltas during implementation
-are recorded inline in the Implementation Plan section.
+The header sketch below is an excerpt of the generated header,
+`crates/oxicrypt-ffi/include/oxicrypt.h`, which is authoritative.
 
 **Boundary note:** The C FFI shim resides *outside* the FIPS 140-3 module
 boundary, as does everything built on top of it. It is thin glue that calls
@@ -34,22 +34,30 @@ inside the boundary. Security Policy §1 states the boundary membership;
 1. **Flat C ABI.** No C++ name mangling, no templates, no exceptions.
    Every function is `extern "C"` with `#[no_mangle]`.
 
-2. **Opaque handles.** Complex types (keys, DRBG state, hashers) are
-   exposed as opaque pointers. The caller never sees the struct layout.
-   This lets the Rust side evolve internals without breaking ABI.
+2. **Opaque handles.** AES keys, ECDSA and RSA private keys, and DRBG
+   state are exposed as opaque pointers. The caller never sees the struct
+   layout. This lets the Rust side evolve internals without breaking ABI.
 
-3. **Explicit ownership.** Every `_new` / `_create` / `_generate` function
-   has a corresponding `_free`. The caller owns the handle and must free it.
+3. **Explicit ownership.** Every function that returns a handle has a
+   corresponding `_free`. The caller owns the handle and must free it.
 
-4. **Error codes, not exceptions.** Every function returns an `OxiResult`
-   enum. On error, output parameters are untouched.
+4. **Error codes, not exceptions.** A service function returns its status
+   as an `int` holding an `OxiResult` discriminant, `0` for success. The
+   queries return a value instead: `oxi_abi_version` the ABI number,
+   `oxi_active_profile` the profile, `oxi_is_operational` 1 or 0, and
+   `oxi_integrity_status` the integrity test's status indicator. The
+   `_free` functions return nothing, and `lama_manifest` returns a string. On error, output
+   parameters are untouched, except where a function's comment states
+   that it zeroes an output it had already written.
 
 5. **No global state leaks.** Module initialization is explicit.
    The caller controls when KATs run.
 
-6. **Buffer conventions.** Output buffers are caller-allocated with
-   explicit length parameters. The API never allocates on behalf of
-   the caller (no `malloc` inside the library).
+6. **Buffer conventions.** Output buffers are caller-allocated. A
+   variable-length output takes a length parameter; a fixed-size output,
+   such as a digest, key or signature, takes none, and its size is stated
+   in the function's comment. Handles are allocated by the library and
+   released only by their `_free` function.
 
 ## Header: `oxicrypt.h`
 
@@ -64,104 +72,93 @@ inside the boundary. Security Policy §1 states the boundary membership;
 extern "C" {
 #endif
 
-/* ── Error codes ──────────────────────────────────────────────────── */
+/*
+ * Every block uses the generated header's types: int for a status, which
+ * holds an OxiResult discriminant, and uintptr_t for a length.
+ */
+
+/* ── Status codes ─────────────────────────────────────────────────── */
 
 typedef enum {
-    OXI_OK                    = 0,
-    OXI_ERR_NOT_OPERATIONAL   = 1,
-    OXI_ERR_SELF_TEST_FAILED  = 2,
-    OXI_ERR_ALREADY_INIT      = 3,
-    OXI_ERR_INVALID_INPUT     = 4,
-    OXI_ERR_BUFFER_TOO_SMALL  = 5,
-    OXI_ERR_TAG_MISMATCH      = 6,
-    OXI_ERR_NOT_BLOCK_ALIGNED = 7,
-    OXI_ERR_UNINSTANTIATED    = 8,
-    OXI_ERR_RESEED_REQUIRED   = 9,
-    OXI_ERR_PCT_FAILED        = 10,
-    OXI_ERR_INTERNAL          = 255,
+  OXI_RESULT_OK = 0,
+  OXI_RESULT_NOT_OPERATIONAL = 1,
+  OXI_RESULT_SELF_TEST_FAILED = 2,
+  OXI_RESULT_CONDITIONAL_TEST_FAILED = 3,
+  OXI_RESULT_ALREADY_INITIALIZED = 4,
+  OXI_RESULT_INVALID_INPUT = 5,
+  OXI_RESULT_ALGORITHM_RESTRICTED = 6,
+  OXI_RESULT_NOT_IMPLEMENTED = 7,
+  OXI_RESULT_UNINSTANTIATED = 8,
+  OXI_RESULT_RESEED_REQUIRED = 9,
+  OXI_RESULT_NULL_POINTER = 10,
+  OXI_RESULT_BUFFER_TOO_SMALL = 11,
+  OXI_RESULT_OUTPUT_TOO_LONG = 12,
+  OXI_RESULT_NOT_BLOCK_ALIGNED = 20,
+  OXI_RESULT_INVALID_IV_LENGTH = 21,
+  OXI_RESULT_TAG_MISMATCH = 22,
+  OXI_RESULT_LENGTH_MISMATCH = 23,
+  OXI_RESULT_INVALID_NONCE_LENGTH = 24,
+  OXI_RESULT_INVALID_TAG_LENGTH = 25,
+  OXI_RESULT_INVALID_PAYLOAD_LENGTH = 26,
+  OXI_RESULT_INVALID_AAD_LENGTH = 27,
+  OXI_RESULT_INTEGRITY_UNVERIFIED = 28,
+  OXI_RESULT_ENTROPY_INPUT_TOO_SHORT = 29,
+  OXI_RESULT_NONCE_TOO_SHORT = 30,
+  OXI_RESULT_RBG_TOO_WEAK = 31,
+  OXI_RESULT_BUSY = 32,
+  OXI_RESULT_ENTROPY_UNAVAILABLE = 33,
+  OXI_RESULT_KEY_EXHAUSTED = 34,
+  OXI_RESULT_INTERNAL = 255,
 } OxiResult;
 
 /* ── Module lifecycle ─────────────────────────────────────────────── */
 
-/**
- * Initialize the module. Runs all power-up KATs and the software
- * integrity check. Must be called exactly once before any other
- * oxicrypt function.
- *
- * Returns OXI_OK on success, OXI_ERR_SELF_TEST_FAILED if any KAT
- * fails (module enters terminal error state), or
- * OXI_ERR_ALREADY_INIT if called more than once.
+/*
+ * Initialize the module under an algorithm profile (0 Unrestricted,
+ * 1 CNSA 2.0, 2 CNSA 1.0, 3 Migration), running the power-up self-tests.
+ * Must be called before any other oxi_* function. An unknown profile
+ * returns InvalidInput = 5 without initializing; a failing self-test,
+ * the integrity test included, returns SelfTestFailed = 2 and leaves the
+ * module in its error state. The first call's outcome is authoritative:
+ * a later call runs no self-test and returns 0 if the first succeeded
+ * and NotOperational = 1 if it failed.
  */
-OxiResult oxi_init(void);
+int oxi_init(int profile);
 
-/**
- * Query the module state.
- * Returns 1 if the module is operational, 0 otherwise.
- */
+/* The profile the first successful oxi_init selected. */
+int oxi_active_profile(void);
+
+/* Returns 1 if the module is operational, 0 otherwise. */
 int oxi_is_operational(void);
 
 /* ── Hashing ──────────────────────────────────────────────────────── */
 
-/**
- * One-shot SHA-256.
- *
- * @param data      Input data.
- * @param data_len  Length of input data in bytes.
- * @param out       Output buffer, must be at least 32 bytes.
- * @return          OXI_OK or OXI_ERR_NOT_OPERATIONAL.
+/*
+ * One-shot digests; out takes the digest's fixed size. The header also
+ * declares oxi_sha224, oxi_sha512_224, oxi_sha512_256, oxi_sha3_224,
+ * oxi_sha3_384 and oxi_sha3_512. There is no streaming hasher.
  */
-OxiResult oxi_sha256(const uint8_t *data, size_t data_len,
-                     uint8_t out[32]);
-
-OxiResult oxi_sha384(const uint8_t *data, size_t data_len,
-                     uint8_t out[48]);
-
-OxiResult oxi_sha512(const uint8_t *data, size_t data_len,
-                     uint8_t out[64]);
-
-OxiResult oxi_sha3_256(const uint8_t *data, size_t data_len,
-                       uint8_t out[32]);
-
-/* Streaming hasher */
-typedef struct OxiSha256Ctx OxiSha256Ctx;
-
-OxiResult oxi_sha256_new(OxiSha256Ctx **ctx);
-void      oxi_sha256_update(OxiSha256Ctx *ctx,
-                            const uint8_t *data, size_t data_len);
-OxiResult oxi_sha256_finalize(OxiSha256Ctx *ctx, uint8_t out[32]);
-/* finalize consumes the context; do not call free after finalize */
-void      oxi_sha256_free(OxiSha256Ctx *ctx);
+int oxi_sha256(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
+int oxi_sha384(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
+int oxi_sha512(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
+int oxi_sha3_256(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
 
 /* ── HMAC ─────────────────────────────────────────────────────────── */
 
-typedef struct OxiHmacSha256Ctx OxiHmacSha256Ctx;
-
-/**
- * Create an HMAC-SHA-256 context.
- *
- * @param ctx       Receives the new context pointer.
- * @param key       HMAC key (any length).
- * @param key_len   Key length in bytes.
- * @return          OXI_OK or OXI_ERR_NOT_OPERATIONAL.
+/*
+ * One-shot HMAC; out takes the tag's fixed size. The header also declares
+ * oxi_hmac_sha384, oxi_hmac_sha512 and oxi_hmac_sha3_224 to _512. There is
+ * no streaming HMAC context.
  */
-OxiResult oxi_hmac_sha256_new(OxiHmacSha256Ctx **ctx,
-                              const uint8_t *key, size_t key_len);
-
-void      oxi_hmac_sha256_update(OxiHmacSha256Ctx *ctx,
-                                 const uint8_t *data, size_t data_len);
-
-OxiResult oxi_hmac_sha256_finalize(OxiHmacSha256Ctx *ctx,
-                                   uint8_t out[32]);
-/* finalize consumes the context */
-void      oxi_hmac_sha256_free(OxiHmacSha256Ctx *ctx);
+int oxi_hmac_sha256(const uint8_t *key_ptr,
+                    uintptr_t key_len,
+                    const uint8_t *data_ptr,
+                    uintptr_t data_len,
+                    uint8_t *out);
 
 /* ── AES ──────────────────────────────────────────────────────────── */
 
 /*
- * This block uses the generated header's types, int for a status and
- * uintptr_t for a length, where the sections above use OxiResult and
- * size_t.
- *
  * One opaque key handle type per mode: OxiAesGcmKey, OxiAesCcmKey,
  * OxiAesCbcKey, OxiAesCtrKey, OxiAesKwKey (KW and KWP, forward and
  * inverse cipher) and OxiAesCmacKey. Each is built from 16, 24 or 32 key
@@ -175,9 +172,17 @@ int  oxi_aes_gcm_key_new(const uint8_t *key, uintptr_t key_len, OxiAesGcmKey **o
 void oxi_aes_gcm_key_free(OxiAesGcmKey *key);
 
 /*
+ * oxi_aes_gcm_key_new builds a key with a limit of 2^32 encryptions.
+ * oxi_aes_gcm_key_new_with_limit takes a smaller share, from 1 to 2^32,
+ * and oxi_aes_gcm_key_new_with_count preloads the count earlier instances
+ * of the same key bytes used.
+ */
+typedef struct OxiDrbg OxiDrbg;
+
+/*
  * AES-GCM authenticated encryption under a 96-bit IV the module draws from
  * the caller's DRBG handle and writes to iv_out (SP 800-38D §8.2.2). A key
- * that has reached its limit of 2^32 encryptions returns KeyExhausted = 34.
+ * that has reached its limit of encryptions returns KeyExhausted = 34.
  */
 int oxi_aes_gcm_seal(const OxiAesGcmKey *key,
                      OxiDrbg *drbg,
@@ -200,156 +205,181 @@ int oxi_aes_gcm_open(const OxiAesGcmKey *key,
 
 /* ── DRBG ─────────────────────────────────────────────────────────── */
 
-typedef struct OxiCtrDrbgAes256 OxiCtrDrbgAes256;
+/*
+ * OxiDrbg holds any of the nine SP 800-90A DRBGs, built by one of nine
+ * _new_rbg functions (oxi_hmac_drbg_sha{256,384,512}_new_rbg,
+ * oxi_hash_drbg_sha{256,384,512}_new_rbg and
+ * oxi_ctr_drbg_aes{128,192,256}_new_rbg). The module draws the entropy
+ * input and nonce itself; no function takes them from the caller. A call
+ * that finds the handle in use returns Busy = 32 and changes nothing.
+ * The header also declares a typed handle per DRBG, each with _new,
+ * _instantiate_from_module, _reseed_from_module and _free, and _generate
+ * for the HMAC and Hash DRBGs or _generate_df for the CTR DRBGs. Of
+ * these, the ECDSA, ECDH, RSA and DH-3072 functions take
+ * OxiHmacDrbgSha256 only.
+ */
+typedef struct OxiHmacDrbgSha256 OxiHmacDrbgSha256;
 
-OxiResult oxi_ctr_drbg_aes256_new(OxiCtrDrbgAes256 **drbg);
-
-OxiResult oxi_ctr_drbg_aes256_instantiate(
-    OxiCtrDrbgAes256 *drbg,
-    const uint8_t *entropy, size_t entropy_len,
-    const uint8_t *nonce, size_t nonce_len,
-    const uint8_t *personalization, size_t pers_len);
-
-OxiResult oxi_ctr_drbg_aes256_generate(
-    OxiCtrDrbgAes256 *drbg,
-    uint8_t *output, size_t output_len,
-    const uint8_t *additional, size_t additional_len);
-
-OxiResult oxi_ctr_drbg_aes256_reseed(
-    OxiCtrDrbgAes256 *drbg,
-    const uint8_t *entropy, size_t entropy_len,
-    const uint8_t *additional, size_t additional_len);
-
-void oxi_ctr_drbg_aes256_free(OxiCtrDrbgAes256 *drbg);
+int  oxi_hmac_drbg_sha256_new_rbg(OxiDrbg **out);
+int  oxi_drbg_instantiate(OxiDrbg *h, const uint8_t *perso, uintptr_t perso_len);
+int  oxi_drbg_reseed(OxiDrbg *h, const uint8_t *additional, uintptr_t additional_len);
+int  oxi_drbg_generate(OxiDrbg *h,
+                       const uint8_t *additional,
+                       uintptr_t additional_len,
+                       uint8_t *out,
+                       uintptr_t out_len);
+int  oxi_drbg_strength_bits(const OxiDrbg *h, uint32_t *out);
+void oxi_drbg_free(OxiDrbg *h);
 
 /* ── RSA-2048 ─────────────────────────────────────────────────────── */
 
-typedef struct OxiRsa2048PrivateKey OxiRsa2048PrivateKey;
-
-/**
- * Import an RSA-2048 private key.
- * Runs a pairwise consistency test on construction.
- *
- * @param key   Receives the new key handle.
- * @param n     256-byte modulus (big-endian).
- * @param e     Public exponent (typically 65537).
- * @param d     256-byte private exponent (big-endian).
- * @return      OXI_OK, OXI_ERR_PCT_FAILED, or OXI_ERR_NOT_OPERATIONAL.
+/*
+ * The private key is generated inside the module from a DRBG, with its
+ * pairwise consistency test; there is no import of private key
+ * components. The header declares the same functions for 3072 and 4096,
+ * and PSS signing and verification and OAEP encryption and decryption.
  */
-OxiResult oxi_rsa2048_from_components(
-    OxiRsa2048PrivateKey **key,
-    const uint8_t n[256], uint64_t e, const uint8_t d[256]);
+typedef struct OxiRsaPrivateKey2048 OxiRsaPrivateKey2048;
 
-OxiResult oxi_rsa2048_sign_pkcs1_sha256(
-    const OxiRsa2048PrivateKey *key,
-    const uint8_t *msg, size_t msg_len,
-    uint8_t sig[256]);
+int  oxi_rsa_2048_private_key_new_generate(OxiHmacDrbgSha256 *drbg,
+                                           uint64_t e,
+                                           OxiRsaPrivateKey2048 **out_key);
+int  oxi_rsa_2048_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey2048 *key,
+                                        const uint8_t *msg_ptr,
+                                        uintptr_t msg_len,
+                                        uint8_t *sig_out);
+int  oxi_rsa_2048_modulus(const OxiRsaPrivateKey2048 *key, uint8_t *modulus_out);
+void oxi_rsa_2048_private_key_free(OxiRsaPrivateKey2048 *key);
 
-/**
- * Verify RSA-2048 PKCS#1 v1.5 SHA-256 signature.
- *
- * @param n     256-byte modulus (big-endian).
- * @param e     Public exponent.
- * @param msg   Original message.
- * @param sig   256-byte signature.
- * @param valid Receives 1 if valid, 0 if invalid.
- * @return      OXI_OK or OXI_ERR_NOT_OPERATIONAL.
+/*
+ * Returns Ok = 0 for a valid signature and TagMismatch = 22 for any
+ * verification failure, an invalid modulus or a malformed signature
+ * included, or NotOperational = 1 or AlgorithmRestricted = 6.
  */
-OxiResult oxi_rsa2048_verify_pkcs1_sha256(
-    const uint8_t n[256], uint64_t e,
-    const uint8_t *msg, size_t msg_len,
-    const uint8_t sig[256],
-    int *valid);
-
-void oxi_rsa2048_free(OxiRsa2048PrivateKey *key);
+int  oxi_rsa_pkcs1_v15_verify_2048_sha256(const uint8_t *n_ptr,
+                                          uint64_t e,
+                                          const uint8_t *msg_ptr,
+                                          uintptr_t msg_len,
+                                          const uint8_t *sig_ptr);
 
 /* ── ECDSA P-256 ──────────────────────────────────────────────────── */
 
-typedef struct OxiEcdsaP256Key OxiEcdsaP256Key;
-
-/**
- * Generate an ECDSA P-256 key pair.
- *
- * @param key   Receives the new key handle.
- * @param drbg  Instantiated DRBG for randomness.
- * @return      OXI_OK, OXI_ERR_PCT_FAILED, or OXI_ERR_NOT_OPERATIONAL.
+/*
+ * The header declares the same functions for P-384 with SHA-384, and
+ * oxi_ecdsa_p256_sign_with_k and oxi_ecdsa_p384_sign_with_k, which take
+ * the private scalar and the per-message secret k from the caller.
  */
-OxiResult oxi_ecdsa_p256_generate(OxiEcdsaP256Key **key,
-                                  OxiCtrDrbgAes256 *drbg);
+typedef struct OxiEcdsaP256PrivateKey OxiEcdsaP256PrivateKey;
 
-OxiResult oxi_ecdsa_p256_sign_sha256(
-    const OxiEcdsaP256Key *key,
-    OxiCtrDrbgAes256 *drbg,
-    const uint8_t *msg, size_t msg_len,
-    uint8_t sig[64]);
+int  oxi_ecdsa_p256_private_key_new_generate(OxiHmacDrbgSha256 *drbg,
+                                             OxiEcdsaP256PrivateKey **out_key);
+int  oxi_ecdsa_p256_private_key_sign_sha256(const OxiEcdsaP256PrivateKey *key,
+                                            OxiHmacDrbgSha256 *drbg,
+                                            const uint8_t *msg_ptr,
+                                            uintptr_t msg_len,
+                                            uint8_t *sig_out);
+/* public_key_out takes the 65-byte uncompressed SEC1 public key. */
+int  oxi_ecdsa_p256_private_key_public_key(const OxiEcdsaP256PrivateKey *key,
+                                           uint8_t *public_key_out);
+void oxi_ecdsa_p256_private_key_free(OxiEcdsaP256PrivateKey *key);
 
-/**
- * Get the public key from a key handle.
- *
- * @param key   Key handle.
- * @param pk    Output: 65-byte SEC1 uncompressed public key.
+/*
+ * Returns Ok = 0 for a valid signature, TagMismatch = 22 for a
+ * well-formed signature that does not verify, or a module error code.
  */
-OxiResult oxi_ecdsa_p256_public_key(const OxiEcdsaP256Key *key,
-                                    uint8_t pk[65]);
-
-/**
- * Verify an ECDSA P-256 SHA-256 signature.
- *
- * @param pk    65-byte SEC1 uncompressed public key.
- * @param msg   Message to verify.
- * @param sig   64-byte signature (r || s).
- * @param valid Receives 1 if valid, 0 if invalid.
- */
-OxiResult oxi_ecdsa_p256_verify(
-    const uint8_t pk[65],
-    const uint8_t *msg, size_t msg_len,
-    const uint8_t sig[64],
-    int *valid);
-
-void oxi_ecdsa_p256_free(OxiEcdsaP256Key *key);
+int  oxi_ecdsa_p256_verify(const uint8_t *public_key_ptr,
+                           const uint8_t *msg_ptr,
+                           uintptr_t msg_len,
+                           const uint8_t *sig_ptr);
 
 /* ── Ed25519 ──────────────────────────────────────────────────────── */
 
-typedef struct OxiEd25519Key OxiEd25519Key;
-
-OxiResult oxi_ed25519_generate(OxiEd25519Key **key,
-                               OxiCtrDrbgAes256 *drbg);
-
-OxiResult oxi_ed25519_sign(const OxiEd25519Key *key,
-                           const uint8_t *msg, size_t msg_len,
-                           uint8_t sig[64]);
-
-OxiResult oxi_ed25519_public_key(const OxiEd25519Key *key,
-                                 uint8_t pk[32]);
-
-OxiResult oxi_ed25519_verify(const uint8_t pk[32],
-                             const uint8_t *msg, size_t msg_len,
-                             const uint8_t sig[64],
-                             int *valid);
-
-void oxi_ed25519_free(OxiEd25519Key *key);
+/*
+ * The private key is the caller's 32-byte seed; there is no Ed25519 key
+ * handle. oxi_ed25519_keygen derives the public key from the seed and
+ * draws nothing.
+ */
+int oxi_ed25519_keygen(const uint8_t *seed_ptr, uint8_t *public_key_out);
+int oxi_ed25519_sign(const uint8_t *seed_ptr,
+                     const uint8_t *msg_ptr,
+                     uintptr_t msg_len,
+                     uint8_t *sig_out);
+/*
+ * Returns Ok = 0 for a valid signature, TagMismatch = 22 for a
+ * well-formed signature that does not verify, or a module error code.
+ */
+int oxi_ed25519_verify(const uint8_t *public_key_ptr,
+                       const uint8_t *msg_ptr,
+                       uintptr_t msg_len,
+                       const uint8_t *sig_ptr);
 
 /* ── ECDH P-256 ───────────────────────────────────────────────────── */
 
-/**
- * Compute ECDH P-256 shared secret.
- *
- * @param d             32-byte private scalar (big-endian).
- * @param peer_pk       65-byte SEC1 uncompressed peer public key.
- * @param shared_secret Output: 32-byte x-coordinate. MUST be passed
- *                      through a KDF before use as keying material.
+/*
+ * The shared secret is the 32-byte x-coordinate (SP 800-56Ar3
+ * §5.7.1.2); pass it through a KDF before using it as keying material.
+ * The header declares the same functions for P-384.
  */
-OxiResult oxi_ecdh_p256(const uint8_t d[32],
-                        const uint8_t peer_pk[65],
-                        uint8_t shared_secret[32]);
+int oxi_ecdh_p256_generate_keypair(OxiHmacDrbgSha256 *drbg,
+                                   uint8_t *private_out,
+                                   uint8_t *public_out);
+int oxi_ecdh_p256_compute_shared_secret(const uint8_t *d_ptr,
+                                        const uint8_t *peer_public_key_ptr,
+                                        uint8_t *shared_secret_out);
+
+/* ── SLH-DSA ──────────────────────────────────────────────────────── */
+
+/*
+ * Each of the twelve FIPS 205 parameter sets, <set> one of sha2_128s,
+ * sha2_128f, sha2_192s, sha2_192f, sha2_256s, sha2_256f and the six
+ * shake_ sets of the same names, has the four functions shown here for
+ * SHA2-128s.
+ */
+
+/*
+ * Key generation (FIPS 205 §10.1 Algorithm 21). Draws SK.seed, SK.prf
+ * and PK.seed from the caller's DRBG handle, n bytes each, builds the
+ * pair and runs the pairwise consistency test before anything is
+ * written. A DRBG below 8n bits of strength returns RbgTooWeak = 31
+ * before any draw; a failed test returns ConditionalTestFailed = 3 and
+ * puts the module in its error state. pk_out takes 2n bytes, sk_out 4n.
+ */
+int oxi_slh_dsa_sha2_128s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out);
+
+/*
+ * Deprecated. Key generation from a caller-supplied 3n-byte seed
+ * SK.seed || SK.prf || PK.seed (FIPS 205 §9.1 Algorithm 18), with the
+ * same pairwise consistency test. Not the approved key generation
+ * service; removed at the next ABI number.
+ */
+int oxi_slh_dsa_sha2_128s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
+
+/* Deterministic signing (FIPS 205 §10.2.1 Algorithm 22). */
+int oxi_slh_dsa_sha2_128s_sign(const uint8_t *sk_ptr,
+                               const uint8_t *msg_ptr, uintptr_t msg_len,
+                               const uint8_t *ctx_ptr, uintptr_t ctx_len,
+                               uint8_t *sig_out);
+
+/* Verification (FIPS 205 §10.3 Algorithm 24). */
+int oxi_slh_dsa_sha2_128s_verify(const uint8_t *pk_ptr,
+                                 const uint8_t *msg_ptr, uintptr_t msg_len,
+                                 const uint8_t *ctx_ptr, uintptr_t ctx_len,
+                                 const uint8_t *sig_ptr);
 
 /* ── Version ──────────────────────────────────────────────────────── */
 
-/**
- * Returns a null-terminated version string, e.g. "0.1.0".
- * The returned pointer is valid for the lifetime of the process.
+/*
+ * The ABI number of this C interface. It changes only
+ * when the interface breaks compatibility, never when functions are
+ * added. Callable before oxi_init and in any module state.
  */
-const char *oxi_version(void);
+int oxi_abi_version(void);
+
+/*
+ * The LAMA manifest describing this interface, as a null-terminated
+ * string owned by the library; the caller must not free it.
+ */
+const char *lama_manifest(void);
 
 #ifdef __cplusplus
 }
@@ -363,29 +393,32 @@ const char *oxi_version(void);
 | Pattern | Meaning |
 |---------|---------|
 | `oxi_` | All public symbols are prefixed to avoid collisions. |
-| `_new` / `_generate` | Allocates and returns a handle via double pointer. |
+| `_new`, `_new_rbg`, `_key_new`, `_private_key_new_generate` | Allocates a handle and returns it through a double pointer. |
 | `_free` | Deallocates a handle. Safe to call with NULL. |
-| `_finalize` | Consumes the context (do not call `_free` after). |
-| Output-last | Output parameters come after all input parameters. |
-| `*valid` | Verification functions write 1/0 to an int pointer. |
+| Output-last | Output parameters come after the input parameters; a variable-length output is followed by its length or capacity. |
+| `_verify` | Returns `Ok = 0` for a valid signature and `TagMismatch = 22` for a well-formed one that does not verify; what a malformed key or signature returns differs by family and is stated in each function's comment. |
 
 ## Memory model
 
-- The library never calls `malloc` or `free`. All allocations use
-  Rust's global allocator, exposed through opaque handles.
+- Handles are allocated by the library with Rust's global allocator and
+  exposed as opaque pointers.
 - Output buffers are always caller-allocated with known sizes.
-- Handles must be freed with the corresponding `_free` function.
-- After `_finalize`, the handle is consumed — calling `_free` on it
-  is undefined behavior.
+- Handles must be freed with the corresponding `_free` function, once,
+  and not while another thread uses them.
 - Passing NULL to `_free` is a no-op (safe).
 
 ## Thread safety
 
-- `oxi_init()` is not thread-safe. Call it once from the main thread.
-- After initialization, all functions that take only `const` handles
-  are thread-safe.
-- Functions that take `*mut` handles (DRBG generate, hasher update)
-  are not thread-safe on the same handle. Use one handle per thread.
+- Call `oxi_init` from one thread before starting others. Concurrent
+  first calls are also safe: one runs the self-tests, and the others
+  wait for it to finish and return `Ok = 0` if it succeeded or
+  `NotOperational = 1` if it failed.
+- Any number of threads may use one AES key handle at once.
+- Calls on one `OxiDrbg` handle from several threads are safe: a call
+  that finds the handle in use returns `Busy = 32` and changes nothing.
+- The typed DRBG handles, such as `OxiHmacDrbgSha256`, have no such
+  check. Serialise every call on one of them, or use one handle per
+  thread.
 
 ## Implementation plan
 
@@ -421,9 +454,9 @@ const char *oxi_version(void);
 **Future work** (tracked separately):
 
 - Streaming AES-GCM exposure once `oxicrypt-aes` adds streaming Rust API.
-- SHA-3 / KMAC / SLH-DSA / ML-DSA / ML-KEM / ECDSA / ECDH / EdDSA / RSA
-  / DRBG / KDF C ABI exposures (per-algorithm chunks, each adding
-  `oxi_<alg>_*` symbols + handle types as needed).
+- KMAC, the SP 800-108 KBKDFs and PBKDF2 C ABI exposures
+  (per-algorithm chunks, each adding `oxi_<alg>_*` symbols + handle
+  types as needed).
 - Language bindings (Python, Go, Java, Node, .NET) — separate
   adoption-accessories chunks, each consuming the C ABI.
 
