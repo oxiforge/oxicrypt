@@ -106,8 +106,8 @@
 //!
 //! The SHAKE arms encode FIPS 205 §11.1: every tweakable hash is
 //! `SHAKE256(prefix || ADRS || message, 8 · n)` with the full 32-byte
-//! ADRS — `__emit_adrs_compress!(shake)` returns `self.bytes`
-//! unchanged — so `ADRS_COMPRESSED_LEN` is family-conditional (22 for
+//! ADRS — `__emit_adrs_compress!(shake)` returns a `Zeroizing` copy of
+//! all 32 address bytes — so `ADRS_COMPRESSED_LEN` is family-conditional (22 for
 //! sha2, 32 for shake). `H_msg` produces variable-length output in one
 //! `Shake256::squeeze` call; no MGF1 wrapping is required because the
 //! XOF already provides arbitrary output length.
@@ -184,15 +184,16 @@ pub(crate) use __hash_family_setup;
 /// keypair-or-hash-address (4) || chain-or-tree-height (4) ||
 /// hash-or-tree-index (4).
 ///
-/// SHAKE (`compress(shake)`) — FIPS 205 §11.1 identity: returns the full
-/// 32-byte address unchanged so the variant module's `[u8;
-/// ADRS_COMPRESSED_LEN]` callers see a 32-byte slice.
+/// SHAKE (`compress(shake)`) — FIPS 205 §11.1 identity: returns a copy of
+/// all 32 address bytes. Both arms return the bytes in a `Zeroizing`
+/// buffer of `ADRS_COMPRESSED_LEN` bytes, since the address carries the
+/// tree and leaf indices.
 macro_rules! __emit_adrs_compress {
     (sha2) => {
         /// Compress to the 22-byte `ADRSc` used by the SHA-2 family
         /// (FIPS 205 §11.2).
-        pub(crate) fn compress(&self) -> [u8; ADRS_COMPRESSED_LEN] {
-            let mut c = [0u8; ADRS_COMPRESSED_LEN];
+        pub(crate) fn compress(&self) -> Zeroizing<[u8; ADRS_COMPRESSED_LEN]> {
+            let mut c = Zeroizing::new([0u8; ADRS_COMPRESSED_LEN]);
             c[0] = self.bytes[3];
             c[1..9].copy_from_slice(&self.bytes[8..16]);
             c[9] = self.bytes[19];
@@ -205,8 +206,10 @@ macro_rules! __emit_adrs_compress {
     (shake) => {
         /// Return the full 32-byte ADRS used by the SHAKE family
         /// (FIPS 205 §11.1 — no compression).
-        pub(crate) fn compress(&self) -> [u8; ADRS_COMPRESSED_LEN] {
-            self.bytes
+        pub(crate) fn compress(&self) -> Zeroizing<[u8; ADRS_COMPRESSED_LEN]> {
+            let mut c = Zeroizing::new([0u8; ADRS_COMPRESSED_LEN]);
+            c.copy_from_slice(&self.bytes);
+            c
         }
     };
 }
@@ -224,15 +227,14 @@ macro_rules! __emit_f {
             adrs: &Adrs,
             m1: &[u8; N],
             started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let adrsc = adrs.compress();
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             let mut hasher = Sha256::new_with(started);
             hasher.update(pk_seed);
             hasher.update(&[0u8; PAD256]);
-            hasher.update(&adrsc);
+            hasher.update(&*adrs.compress());
             hasher.update(m1);
-            let full = hasher.finalize_with(started);
-            let mut out = [0u8; N];
+            let full = Zeroizing::new(hasher.finalize_with(started));
+            let mut out = Zeroizing::new([0u8; N]);
             out.copy_from_slice(&full[..N]);
             Ok(out)
         }
@@ -244,15 +246,14 @@ macro_rules! __emit_f {
             adrs: &Adrs,
             m1: &[u8; N],
             started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let adrsc = adrs.compress();
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             let mut x = Shake256::new_with(started);
             x.update(pk_seed);
-            x.update(&adrsc);
+            x.update(&*adrs.compress());
             x.update(m1);
             x.finalize();
-            let mut out = [0u8; N];
-            x.squeeze_with(started, &mut out);
+            let mut out = Zeroizing::new([0u8; N]);
+            x.squeeze_with(started, &mut *out);
             Ok(out)
         }
     };
@@ -273,16 +274,15 @@ macro_rules! __emit_h {
             m1: &[u8; N],
             m2: &[u8; N],
             started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let adrsc = adrs.compress();
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             let mut hasher = ShaLong::new_with(started);
             hasher.update(pk_seed);
             hasher.update(&[0u8; LONG_PAD]);
-            hasher.update(&adrsc);
+            hasher.update(&*adrs.compress());
             hasher.update(m1);
             hasher.update(m2);
-            let full = hasher.finalize_with(started);
-            let mut out = [0u8; N];
+            let full = Zeroizing::new(hasher.finalize_with(started));
+            let mut out = Zeroizing::new([0u8; N]);
             out.copy_from_slice(&full[..N]);
             Ok(out)
         }
@@ -295,16 +295,15 @@ macro_rules! __emit_h {
             m1: &[u8; N],
             m2: &[u8; N],
             started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let adrsc = adrs.compress();
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             let mut x = Shake256::new_with(started);
             x.update(pk_seed);
-            x.update(&adrsc);
+            x.update(&*adrs.compress());
             x.update(m1);
             x.update(m2);
             x.finalize();
-            let mut out = [0u8; N];
-            x.squeeze_with(started, &mut out);
+            let mut out = Zeroizing::new([0u8; N]);
+            x.squeeze_with(started, &mut *out);
             Ok(out)
         }
     };
@@ -326,15 +325,14 @@ macro_rules! __emit_t {
             adrs: &Adrs,
             m: &[u8],
             started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let adrsc = adrs.compress();
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             let mut hasher = ShaLong::new_with(started);
             hasher.update(pk_seed);
             hasher.update(&[0u8; LONG_PAD]);
-            hasher.update(&adrsc);
+            hasher.update(&*adrs.compress());
             hasher.update(m);
-            let full = hasher.finalize_with(started);
-            let mut out = [0u8; N];
+            let full = Zeroizing::new(hasher.finalize_with(started));
+            let mut out = Zeroizing::new([0u8; N]);
             out.copy_from_slice(&full[..N]);
             Ok(out)
         }
@@ -346,15 +344,14 @@ macro_rules! __emit_t {
             adrs: &Adrs,
             m: &[u8],
             started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let adrsc = adrs.compress();
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             let mut x = Shake256::new_with(started);
             x.update(pk_seed);
-            x.update(&adrsc);
+            x.update(&*adrs.compress());
             x.update(m);
             x.finalize();
-            let mut out = [0u8; N];
-            x.squeeze_with(started, &mut out);
+            let mut out = Zeroizing::new([0u8; N]);
+            x.squeeze_with(started, &mut *out);
             Ok(out)
         }
     };
@@ -373,15 +370,14 @@ macro_rules! __emit_prf {
             sk_seed: &[u8; N],
             adrs: &Adrs,
             started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let adrsc = adrs.compress();
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             let mut hasher = Sha256::new_with(started);
             hasher.update(pk_seed);
             hasher.update(&[0u8; PAD256]);
-            hasher.update(&adrsc);
+            hasher.update(&*adrs.compress());
             hasher.update(sk_seed);
-            let full = hasher.finalize_with(started);
-            let mut out = [0u8; N];
+            let full = Zeroizing::new(hasher.finalize_with(started));
+            let mut out = Zeroizing::new([0u8; N]);
             out.copy_from_slice(&full[..N]);
             Ok(out)
         }
@@ -394,15 +390,14 @@ macro_rules! __emit_prf {
             sk_seed: &[u8; N],
             adrs: &Adrs,
             started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let adrsc = adrs.compress();
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             let mut x = Shake256::new_with(started);
             x.update(pk_seed);
-            x.update(&adrsc);
+            x.update(&*adrs.compress());
             x.update(sk_seed);
             x.finalize();
-            let mut out = [0u8; N];
-            x.squeeze_with(started, &mut out);
+            let mut out = Zeroizing::new([0u8; N]);
+            x.squeeze_with(started, &mut *out);
             Ok(out)
         }
     };
@@ -426,34 +421,40 @@ macro_rules! __emit_prf_msg {
             opt_rand: &[u8; N],
             m_prefix: &[u8],
             msg: &[u8],
-        ) -> Result<[u8; N], Error> {
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             const IPAD: u8 = 0x36;
             const OPAD: u8 = 0x5c;
 
-            let mut ipad_key = [0u8; LONG_BLOCK];
-            let mut opad_key = [0u8; LONG_BLOCK];
-            for i in 0..N {
-                ipad_key[i] = sk_prf[i] ^ IPAD;
-                opad_key[i] = sk_prf[i] ^ OPAD;
-            }
-            for i in N..LONG_BLOCK {
-                ipad_key[i] = IPAD;
-                opad_key[i] = OPAD;
-            }
+            // Each pad block is wiped once its `update` has consumed it,
+            // and the inner digest once the outer hash has consumed it.
+            let full: Zeroizing<[u8; LONG_OUT]> = {
+                let mut inner = ShaLong::new_internal()?;
+                {
+                    let mut ipad_key = Zeroizing::new([IPAD; LONG_BLOCK]);
+                    for i in 0..N {
+                        ipad_key[i] ^= sk_prf[i];
+                    }
+                    inner.update(&*ipad_key);
+                }
+                inner.update(opt_rand);
+                inner.update(m_prefix);
+                inner.update(msg);
+                let mut outer = ShaLong::new_internal()?;
+                {
+                    let mut opad_key = Zeroizing::new([OPAD; LONG_BLOCK]);
+                    for i in 0..N {
+                        opad_key[i] ^= sk_prf[i];
+                    }
+                    outer.update(&*opad_key);
+                }
+                {
+                    let inner_hash = Zeroizing::new(inner.finalize()?);
+                    outer.update(&*inner_hash);
+                }
+                Zeroizing::new(outer.finalize()?)
+            };
 
-            let mut inner = ShaLong::new_internal()?;
-            inner.update(&ipad_key);
-            inner.update(opt_rand);
-            inner.update(m_prefix);
-            inner.update(msg);
-            let inner_hash = inner.finalize()?;
-
-            let mut outer = ShaLong::new_internal()?;
-            outer.update(&opad_key);
-            outer.update(&inner_hash);
-            let full = outer.finalize()?;
-
-            let mut out = [0u8; N];
+            let mut out = Zeroizing::new([0u8; N]);
             out.copy_from_slice(&full[..N]);
             Ok(out)
         }
@@ -466,15 +467,15 @@ macro_rules! __emit_prf_msg {
             opt_rand: &[u8; N],
             m_prefix: &[u8],
             msg: &[u8],
-        ) -> Result<[u8; N], Error> {
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             let mut x = Shake256::new_internal()?;
             x.update(sk_prf);
             x.update(opt_rand);
             x.update(m_prefix);
             x.update(msg);
             x.finalize();
-            let mut out = [0u8; N];
-            x.squeeze(&mut out)?;
+            let mut out = Zeroizing::new([0u8; N]);
+            x.squeeze(&mut *out)?;
             Ok(out)
         }
     };
@@ -492,13 +493,6 @@ pub(crate) use __emit_prf_msg;
 /// `H - H_PRIME` bits), and `leaf_idx` (masked to `H_PRIME` bits).
 macro_rules! __emit_h_msg {
     (sha2) => {
-        /// Output of `H_msg`: FORS digest, hyper-tree index, and leaf index.
-        pub(crate) struct HMsgOutput {
-            pub md: [u8; 64],
-            pub tree_idx: u64,
-            pub leaf_idx: u32,
-        }
-
         /// `H_msg(R, PK.seed, PK.root, M)` — FIPS 205 §11.2.
         ///
         /// Two-step construction: `ShaLong` produces a fixed-size seed
@@ -526,79 +520,48 @@ macro_rules! __emit_h_msg {
             const LEAF_BYTES: usize = (H_PRIME + 7) / 8;
             const REQUIRED_BYTES: usize = FORS_DIGEST_BYTES + TREE_BYTES + LEAF_BYTES;
 
-            let mut h_inner = ShaLong::new_internal()?;
-            h_inner.update(r);
-            h_inner.update(pk_seed);
-            h_inner.update(pk_root);
-            h_inner.update(m_prefix);
-            h_inner.update(msg);
-            let seed_inner = h_inner.finalize()?;
-
             // Buffer dimensioned for any FIPS 205 parameter set: max
             // REQUIRED_BYTES across all variants is well under 64.
-            let mut expanded = [0u8; 64];
-            let mut counter: u32 = 0;
-            let mut offset: usize = 0;
-            while offset < REQUIRED_BYTES {
-                let mut mgf = ShaLong::new_internal()?;
-                mgf.update(r);
-                mgf.update(pk_seed);
-                mgf.update(&seed_inner);
-                mgf.update(&counter.to_be_bytes());
-                let block = mgf.finalize()?;
-                let remaining = REQUIRED_BYTES - offset;
-                let take = if remaining < LONG_OUT {
-                    remaining
-                } else {
-                    LONG_OUT
-                };
-                expanded[offset..offset + take].copy_from_slice(&block[..take]);
-                offset += take;
-                counter += 1;
-            }
-
-            let mut md = [0u8; 64];
-            md[64 - FORS_DIGEST_BYTES..].copy_from_slice(&expanded[..FORS_DIGEST_BYTES]);
-
-            let mut tree_raw = 0u64;
-            for b in &expanded[FORS_DIGEST_BYTES..FORS_DIGEST_BYTES + TREE_BYTES] {
-                tree_raw = (tree_raw << 8) | u64::from(*b);
-            }
-            let tree_bits = H - H_PRIME;
-            let tree_mask = if tree_bits >= 64 {
-                u64::MAX
-            } else {
-                (1u64 << tree_bits) - 1
-            };
-            let tree_idx = tree_raw & tree_mask;
-
-            // Read all LEAF_BYTES (1 or 2) and pack big-endian; mask to
-            // H_PRIME bits. Reading only the final byte before this fix
-            // truncated the high bit when H_PRIME = 9.
-            let mut leaf_raw: u32 = 0;
-            for b in &expanded
-                [FORS_DIGEST_BYTES + TREE_BYTES..FORS_DIGEST_BYTES + TREE_BYTES + LEAF_BYTES]
+            let mut expanded = Zeroizing::new([0u8; 64]);
             {
-                leaf_raw = (leaf_raw << 8) | u32::from(*b);
+                let seed_inner: Zeroizing<[u8; LONG_OUT]> = {
+                    let mut h_inner = ShaLong::new_internal()?;
+                    h_inner.update(r);
+                    h_inner.update(pk_seed);
+                    h_inner.update(pk_root);
+                    h_inner.update(m_prefix);
+                    h_inner.update(msg);
+                    Zeroizing::new(h_inner.finalize()?)
+                };
+                let mut counter: u32 = 0;
+                let mut offset: usize = 0;
+                while offset < REQUIRED_BYTES {
+                    let mut mgf = ShaLong::new_internal()?;
+                    mgf.update(r);
+                    mgf.update(pk_seed);
+                    mgf.update(&*seed_inner);
+                    mgf.update(&counter.to_be_bytes());
+                    let block = Zeroizing::new(mgf.finalize()?);
+                    let remaining = REQUIRED_BYTES - offset;
+                    let take: usize = if remaining < LONG_OUT {
+                        remaining
+                    } else {
+                        LONG_OUT
+                    };
+                    expanded[offset..offset + take].copy_from_slice(&block[..take]);
+                    offset += take;
+                    counter += 1;
+                }
             }
-            let leaf_mask = (1u32 << H_PRIME) - 1;
-            let leaf_idx = leaf_raw & leaf_mask;
-
-            Ok(HMsgOutput {
-                md,
-                tree_idx,
-                leaf_idx,
-            })
+            Ok(HMsgOutput::from_expanded(
+                &expanded,
+                FORS_DIGEST_BYTES,
+                TREE_BYTES,
+                LEAF_BYTES,
+            ))
         }
     };
     (shake) => {
-        /// Output of `H_msg`: FORS digest, hyper-tree index, and leaf index.
-        pub(crate) struct HMsgOutput {
-            pub md: [u8; 64],
-            pub tree_idx: u64,
-            pub leaf_idx: u32,
-        }
-
         /// `H_msg(R, PK.seed, PK.root, M)` — FIPS 205 §11.1.
         ///
         /// Single-shot SHAKE-256 XOF stretched to `FORS_DIGEST_BYTES +
@@ -630,38 +593,14 @@ macro_rules! __emit_h_msg {
 
             // Buffer dimensioned for any FIPS 205 parameter set: max
             // REQUIRED_BYTES across all variants is well under 64.
-            let mut expanded = [0u8; 64];
+            let mut expanded = Zeroizing::new([0u8; 64]);
             x.squeeze(&mut expanded[..REQUIRED_BYTES])?;
-
-            let mut md = [0u8; 64];
-            md[64 - FORS_DIGEST_BYTES..].copy_from_slice(&expanded[..FORS_DIGEST_BYTES]);
-
-            let mut tree_raw = 0u64;
-            for b in &expanded[FORS_DIGEST_BYTES..FORS_DIGEST_BYTES + TREE_BYTES] {
-                tree_raw = (tree_raw << 8) | u64::from(*b);
-            }
-            let tree_bits = H - H_PRIME;
-            let tree_mask = if tree_bits >= 64 {
-                u64::MAX
-            } else {
-                (1u64 << tree_bits) - 1
-            };
-            let tree_idx = tree_raw & tree_mask;
-
-            let mut leaf_raw: u32 = 0;
-            for b in &expanded
-                [FORS_DIGEST_BYTES + TREE_BYTES..FORS_DIGEST_BYTES + TREE_BYTES + LEAF_BYTES]
-            {
-                leaf_raw = (leaf_raw << 8) | u32::from(*b);
-            }
-            let leaf_mask = (1u32 << H_PRIME) - 1;
-            let leaf_idx = leaf_raw & leaf_mask;
-
-            Ok(HMsgOutput {
-                md,
-                tree_idx,
-                leaf_idx,
-            })
+            Ok(HMsgOutput::from_expanded(
+                &expanded,
+                FORS_DIGEST_BYTES,
+                TREE_BYTES,
+                LEAF_BYTES,
+            ))
         }
     };
 }
@@ -699,6 +638,7 @@ macro_rules! slh_dsa_impl {
         pct_reason = $pct_reason:expr;
     ) => {
         use oxicrypt_module::{Error, SelfTestStarted, Service};
+        use oxicrypt_zeroize::Zeroizing;
         crate::slh_dsa_impl::__hash_family_setup!($hash_family, $n);
 
         // ── Parameter constants (FIPS 205 §11 Table 2) ──────────────────
@@ -784,10 +724,20 @@ macro_rules! slh_dsa_impl {
             ForsPrf = 6,
         }
 
-        /// 32-byte SLH-DSA address.
-        #[derive(Clone, Copy)]
+        /// 32-byte SLH-DSA address. It carries the hyper-tree and leaf
+        /// indices that `H_msg` derives from the message, so it is wiped
+        /// on drop (FIPS 205 §3.1) and is not `Copy`: a call site that
+        /// needs a second address clones one, and each clone is wiped
+        /// when it drops.
+        #[derive(Clone)]
         pub(crate) struct Adrs {
             bytes: [u8; 32],
+        }
+
+        impl Drop for Adrs {
+            fn drop(&mut self) {
+                oxicrypt_zeroize::zeroize(&mut self.bytes);
+            }
         }
 
         #[allow(dead_code)]
@@ -887,6 +837,57 @@ macro_rules! slh_dsa_impl {
         // MGF1 wrapping). See the module header for the dispatch
         // architecture and the const doc for `ADRS_COMPRESSED_LEN`.
 
+        /// Output of `H_msg`: the FORS message digest right-aligned in a
+        /// 64-byte buffer, the hyper-tree index and the leaf index. The
+        /// digest is `Zeroizing`, and `drop` wipes both indices
+        /// (FIPS 205 §3.1).
+        pub(crate) struct HMsgOutput {
+            pub md: Zeroizing<[u8; 64]>,
+            pub tree_idx: u64,
+            pub leaf_idx: u32,
+        }
+
+        impl Drop for HMsgOutput {
+            fn drop(&mut self) {
+                oxicrypt_zeroize::zeroize_u64(core::slice::from_mut(&mut self.tree_idx));
+                oxicrypt_zeroize::zeroize_u32(core::slice::from_mut(&mut self.leaf_idx));
+            }
+        }
+
+        impl HMsgOutput {
+            /// Splits the `H_msg` output `expanded` (FIPS 205 Algorithms 19
+            /// and 20): the first `fors_bytes` bytes are the FORS
+            /// digest, the next `tree_bytes` the big-endian tree index
+            /// masked to `H - H_PRIME` bits, and the next `leaf_bytes`
+            /// (1 or 2) the big-endian leaf index masked to `H_PRIME` bits.
+            /// The indices are accumulated in the output's own fields.
+            fn from_expanded(
+                expanded: &[u8; 64],
+                fors_bytes: usize,
+                tree_bytes: usize,
+                leaf_bytes: usize,
+            ) -> Self {
+                let mut out = HMsgOutput {
+                    md: Zeroizing::new([0u8; 64]),
+                    tree_idx: 0,
+                    leaf_idx: 0,
+                };
+                out.md[64 - fors_bytes..].copy_from_slice(&expanded[..fors_bytes]);
+                for b in &expanded[fors_bytes..fors_bytes + tree_bytes] {
+                    out.tree_idx = (out.tree_idx << 8) | u64::from(*b);
+                }
+                let tree_bits = H - H_PRIME;
+                if tree_bits < 64 {
+                    out.tree_idx &= (1u64 << tree_bits) - 1;
+                }
+                for b in &expanded[fors_bytes + tree_bytes..fors_bytes + tree_bytes + leaf_bytes] {
+                    out.leaf_idx = (out.leaf_idx << 8) | u32::from(*b);
+                }
+                out.leaf_idx &= (1u32 << H_PRIME) - 1;
+                out
+            }
+        }
+
         crate::slh_dsa_impl::__emit_f!($hash_family);
         crate::slh_dsa_impl::__emit_h!($hash_family);
         crate::slh_dsa_impl::__emit_t!($hash_family);
@@ -897,14 +898,14 @@ macro_rules! slh_dsa_impl {
         /// Extract a single `A`-bit FORS index from the message digest.
         pub(crate) fn fors_index(md: &[u8; 64], i: usize) -> u32 {
             let total_bits = K * A;
-            let fors_bytes = (total_bits + 7) / 8;
+            let fors_bytes: usize = (total_bits + 7) / 8;
             let base_offset = 64 * 8 - fors_bytes * 8;
             let bit_offset = base_offset + i * A;
             let mut val: u32 = 0;
             for b in 0..A {
-                let byte_idx = (bit_offset + b) / 8;
+                let byte_idx: usize = (bit_offset + b) / 8;
                 let bit_idx = 7 - ((bit_offset + b) % 8);
-                let bit = u32::from((md[byte_idx] >> bit_idx) & 1);
+                let bit: u32 = u32::from((md[byte_idx] >> bit_idx) & 1);
                 val = (val << 1) | bit;
             }
             val
@@ -915,21 +916,31 @@ macro_rules! slh_dsa_impl {
         fn chain(
             pk_seed: &[u8; N],
             adrs: &mut Adrs,
-            x: &[u8; N],
+            mut tmp: Zeroizing<[u8; N]>,
             start: u32,
             steps: u32, started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             debug_assert!(start + steps <= W as u32);
-            let mut tmp = *x;
+            // The chain takes its start value by value and overwrites it
+            // in place at each step, so the start value and every
+            // intermediate value share one buffer; `next` is wiped at the
+            // end of its step.
             for j in start..start + steps {
                 adrs.set_hash_address(j);
-                tmp = f(pk_seed, adrs, &tmp, started)?;
+                let next = f(pk_seed, adrs, &tmp, started)?;
+                tmp.copy_from_slice(&*next);
             }
             Ok(tmp)
         }
 
-        fn base_w_with_checksum(m: &[u8; N]) -> [u8; LEN] {
-            let mut msg = [0u8; LEN];
+        /// The base-`w` digits of `m` followed by the `LEN2` digits of
+        /// their checksum (FIPS 205 Algorithms 7 and 8, `lg_w = 4`).
+        /// The 16-bit checksum shifted left by 4 is read from its most
+        /// significant nibble down, which is `toByte` followed by
+        /// `base_2b` for `LEN2 = 3`. The checksum accumulator is wiped
+        /// before return.
+        fn base_w_with_checksum(m: &[u8; N]) -> Zeroizing<[u8; LEN]> {
+            let mut msg = Zeroizing::new([0u8; LEN]);
             for i in 0..LEN1 {
                 let byte = m[i / 2];
                 if i % 2 == 0 {
@@ -943,14 +954,11 @@ macro_rules! slh_dsa_impl {
                 csum += (W as u32) - 1 - u32::from(msg[i]);
             }
             csum <<= 4;
-            let csum_bytes = (csum as u16).to_be_bytes();
             for i in 0..LEN2 {
-                let total_idx = LEN1 + i;
-                let bit_offset = i * LG_W;
-                let byte_idx = bit_offset / 8;
-                let shift = 8 - LG_W - (bit_offset % 8);
-                msg[total_idx] = (csum_bytes[byte_idx] >> shift as u8) & ((W as u8) - 1);
+                let shift = 16 - LG_W * (i + 1);
+                msg[LEN1 + i] = ((csum >> shift) & ((W as u32) - 1)) as u8;
             }
+            oxicrypt_zeroize::zeroize_u32(core::slice::from_mut(&mut csum));
             msg
         }
 
@@ -967,17 +975,31 @@ macro_rules! slh_dsa_impl {
             adrs: &Adrs,
             i: usize,
             started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let mut sk_adrs = *adrs;
-            sk_adrs.set_type(AdrsType::WotsPrf);
-            sk_adrs.set_keypair_address(adrs.keypair_address());
-            sk_adrs.set_chain_address(i as u32);
-            let sk_i = prf(pk_seed, sk_seed, &sk_adrs, started)?;
-            let mut chain_adrs = *adrs;
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
+            let sk_i = wots_secret(pk_seed, sk_seed, adrs, i, started)?;
+            let mut chain_adrs: Adrs = adrs.clone();
             chain_adrs.set_type(AdrsType::WotsHash);
             chain_adrs.set_keypair_address(adrs.keypair_address());
             chain_adrs.set_chain_address(i as u32);
-            chain(pk_seed, &mut chain_adrs, &sk_i, 0, (W - 1) as u32, started)
+            chain(pk_seed, &mut chain_adrs, sk_i, 0, (W - 1) as u32, started)
+        }
+
+        /// The secret starting value of WOTS+ chain `i` (FIPS 205
+        /// Algorithms 6 and 7):
+        /// `PRF(PK.seed, SK.seed, ADRS)` with the address set to the
+        /// `WOTS_PRF` type, the key pair address of `adrs` and chain `i`.
+        fn wots_secret(
+            pk_seed: &[u8; N],
+            sk_seed: &[u8; N],
+            adrs: &Adrs,
+            i: usize,
+            started: &SelfTestStarted,
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
+            let mut sk_adrs: Adrs = adrs.clone();
+            sk_adrs.set_type(AdrsType::WotsPrf);
+            sk_adrs.set_keypair_address(adrs.keypair_address());
+            sk_adrs.set_chain_address(i as u32);
+            prf(pk_seed, sk_seed, &sk_adrs, started)
         }
 
         pub(crate) fn wots_pkgen(
@@ -985,8 +1007,8 @@ macro_rules! slh_dsa_impl {
             sk_seed: &[u8; N],
             adrs: &Adrs,
             started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let mut tmp = [0u8; LEN * N];
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
+            let mut tmp = Zeroizing::new([0u8; LEN * N]);
             // Chain sweep: each chain `i` is `wots_pk_chain(.., i)`, a
             // pure function of `i` and the immutable `(pk_seed, sk_seed,
             // adrs)`, written to its own disjoint `N`-byte slot. The two
@@ -997,7 +1019,7 @@ macro_rules! slh_dsa_impl {
             #[cfg(not(feature = "parallel"))]
             for i in 0..LEN {
                 let pk_i = wots_pk_chain(pk_seed, sk_seed, adrs, i, started)?;
-                tmp[i * N..(i + 1) * N].copy_from_slice(&pk_i);
+                tmp[i * N..(i + 1) * N].copy_from_slice(&pk_i[..]);
             }
             #[cfg(feature = "parallel")]
             {
@@ -1006,9 +1028,8 @@ macro_rules! slh_dsa_impl {
                 crate::sweep::run(|| {
                     tmp.par_chunks_mut(N).enumerate().try_for_each(
                         |(i, slot)| -> Result<(), Error> {
-                            slot.copy_from_slice(&wots_pk_chain(
-                                pk_seed, sk_seed, adrs, i, started,
-                            )?);
+                            let pk_i = wots_pk_chain(pk_seed, sk_seed, adrs, i, started)?;
+                            slot.copy_from_slice(&pk_i[..]);
                             Ok(())
                         },
                     )
@@ -1017,10 +1038,10 @@ macro_rules! slh_dsa_impl {
             // Compression `t(..)` reads the fully-assembled `tmp` after
             // the sweep — intentionally sequential, out of scope for
             // parallelization.
-            let mut pk_adrs = *adrs;
+            let mut pk_adrs: Adrs = adrs.clone();
             pk_adrs.set_type(AdrsType::WotsPk);
             pk_adrs.set_keypair_address(adrs.keypair_address());
-            t(pk_seed, &pk_adrs, &tmp, started)
+            t(pk_seed, &pk_adrs, &tmp[..], started)
         }
 
         /// Compute the `i`-th WOTS+ signature chain value — a pure
@@ -1035,27 +1056,28 @@ macro_rules! slh_dsa_impl {
             adrs: &Adrs,
             msg_i: u8,
             i: usize, started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let mut sk_adrs = *adrs;
-            sk_adrs.set_type(AdrsType::WotsPrf);
-            sk_adrs.set_keypair_address(adrs.keypair_address());
-            sk_adrs.set_chain_address(i as u32);
-            let sk_i = prf(pk_seed, sk_seed, &sk_adrs, started)?;
-            let mut chain_adrs = *adrs;
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
+            let sk_i = wots_secret(pk_seed, sk_seed, adrs, i, started)?;
+            let mut chain_adrs: Adrs = adrs.clone();
             chain_adrs.set_type(AdrsType::WotsHash);
             chain_adrs.set_keypair_address(adrs.keypair_address());
             chain_adrs.set_chain_address(i as u32);
-            chain(pk_seed, &mut chain_adrs, &sk_i, 0, u32::from(msg_i), started)
+            chain(pk_seed, &mut chain_adrs, sk_i, 0, u32::from(msg_i), started)
         }
 
+        /// WOTS+ signature generation (FIPS 205 Algorithm 7), written
+        /// into `out`, which is `WOTS_SIG_LEN` bytes of the caller's
+        /// staged signature.
         pub(crate) fn wots_sign(
             pk_seed: &[u8; N],
             sk_seed: &[u8; N],
             adrs: &Adrs,
-            m: &[u8; N], started: &SelfTestStarted,
-        ) -> Result<[u8; WOTS_SIG_LEN], Error> {
+            m: &[u8; N],
+            out: &mut [u8],
+            started: &SelfTestStarted,
+        ) -> Result<(), Error> {
+            debug_assert_eq!(out.len(), WOTS_SIG_LEN);
             let msg = base_w_with_checksum(m);
-            let mut sig = [0u8; WOTS_SIG_LEN];
             // Chain sweep: each chain `i` is `wots_sign_chain(.., msg[i],
             // i)`, a pure function of `i`, `msg[i]`, and the immutable
             // `(pk_seed, sk_seed, adrs)`, written to its own disjoint
@@ -1064,24 +1086,24 @@ macro_rules! slh_dsa_impl {
             #[cfg(not(feature = "parallel"))]
             for i in 0..LEN {
                 let sig_i = wots_sign_chain(pk_seed, sk_seed, adrs, msg[i], i, started)?;
-                sig[i * N..(i + 1) * N].copy_from_slice(&sig_i);
+                out[i * N..(i + 1) * N].copy_from_slice(&sig_i[..]);
             }
             #[cfg(feature = "parallel")]
             {
                 use ::rayon::iter::{IndexedParallelIterator, ParallelIterator};
                 use ::rayon::slice::ParallelSliceMut;
                 crate::sweep::run(|| {
-                    sig.par_chunks_mut(N).enumerate().try_for_each(
+                    out.par_chunks_mut(N).enumerate().try_for_each(
                         |(i, slot)| -> Result<(), Error> {
-                            slot.copy_from_slice(&wots_sign_chain(
-                                pk_seed, sk_seed, adrs, msg[i], i, started,
-                            )?);
+                            let sig_i =
+                                wots_sign_chain(pk_seed, sk_seed, adrs, msg[i], i, started)?;
+                            slot.copy_from_slice(&sig_i[..]);
                             Ok(())
                         },
                     )
                 })??;
             }
-            Ok(sig)
+            Ok(())
         }
 
         pub(crate) fn wots_pk_from_sig(
@@ -1089,31 +1111,33 @@ macro_rules! slh_dsa_impl {
             adrs: &Adrs,
             sig: &[u8],
             m: &[u8; N], started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let msg = base_w_with_checksum(m);
-            let mut tmp = [0u8; LEN * N];
-            let mut chain_adrs = *adrs;
-            chain_adrs.set_type(AdrsType::WotsHash);
-            chain_adrs.set_keypair_address(adrs.keypair_address());
-            for i in 0..LEN {
-                chain_adrs.set_chain_address(i as u32);
-                let mut sig_i = [0u8; N];
-                sig_i.copy_from_slice(&sig[i * N..(i + 1) * N]);
-                let steps = (W as u32) - 1 - u32::from(msg[i]);
-                let pk_i = chain(
-                    pk_seed,
-                    &mut chain_adrs,
-                    &sig_i,
-                    u32::from(msg[i]),
-                    steps,
-                    started,
-                )?;
-                tmp[i * N..(i + 1) * N].copy_from_slice(&pk_i);
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
+            let mut tmp = Zeroizing::new([0u8; LEN * N]);
+            {
+                let msg = base_w_with_checksum(m);
+                let mut chain_adrs: Adrs = adrs.clone();
+                chain_adrs.set_type(AdrsType::WotsHash);
+                chain_adrs.set_keypair_address(adrs.keypair_address());
+                for i in 0..LEN {
+                    chain_adrs.set_chain_address(i as u32);
+                    let mut sig_i = Zeroizing::new([0u8; N]);
+                    sig_i.copy_from_slice(&sig[i * N..(i + 1) * N]);
+                    let steps: u32 = (W as u32) - 1 - u32::from(msg[i]);
+                    let pk_i = chain(
+                        pk_seed,
+                        &mut chain_adrs,
+                        sig_i,
+                        u32::from(msg[i]),
+                        steps,
+                        started,
+                    )?;
+                    tmp[i * N..(i + 1) * N].copy_from_slice(&pk_i[..]);
+                }
             }
-            let mut pk_adrs = *adrs;
+            let mut pk_adrs: Adrs = adrs.clone();
             pk_adrs.set_type(AdrsType::WotsPk);
             pk_adrs.set_keypair_address(adrs.keypair_address());
-            t(pk_seed, &pk_adrs, &tmp, started)
+            t(pk_seed, &pk_adrs, &tmp[..], started)
         }
 
         // ── FORS (FIPS 205 §8) ──────────────────────────────────────────
@@ -1124,8 +1148,8 @@ macro_rules! slh_dsa_impl {
             adrs: &Adrs,
             idx: u32,
             started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let mut sk_adrs = *adrs;
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
+            let mut sk_adrs: Adrs = adrs.clone();
             sk_adrs.set_type(AdrsType::ForsPrf);
             sk_adrs.set_keypair_address(adrs.keypair_address());
             sk_adrs.set_tree_index(idx);
@@ -1139,10 +1163,10 @@ macro_rules! slh_dsa_impl {
             node_height: u32,
             adrs: &Adrs,
             tree_base: u32, started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             if node_height == 0 {
                 let sk = fors_sk_gen(pk_seed, sk_seed, adrs, tree_base + node_idx, started)?;
-                let mut leaf_adrs = *adrs;
+                let mut leaf_adrs: Adrs = adrs.clone();
                 leaf_adrs.set_type(AdrsType::ForsTree);
                 leaf_adrs.set_keypair_address(adrs.keypair_address());
                 leaf_adrs.set_tree_height(0);
@@ -1165,7 +1189,7 @@ macro_rules! slh_dsa_impl {
                 adrs,
                 tree_base, started,
             )?;
-            let mut node_adrs = *adrs;
+            let mut node_adrs: Adrs = adrs.clone();
             node_adrs.set_type(AdrsType::ForsTree);
             node_adrs.set_keypair_address(adrs.keypair_address());
             node_adrs.set_tree_height(node_height);
@@ -1190,11 +1214,13 @@ macro_rules! slh_dsa_impl {
             entry: &mut [u8], started: &SelfTestStarted,
         ) -> Result<(), Error> {
             let idx = fors_index(md, i);
-            let tree_base = (i as u32) * (1 << A);
-            let sk = fors_sk_gen(pk_seed, sk_seed, adrs, tree_base + idx, started)?;
-            entry[..N].copy_from_slice(&sk);
+            let tree_base: u32 = (i as u32) * (1 << A);
+            {
+                let sk = fors_sk_gen(pk_seed, sk_seed, adrs, tree_base + idx, started)?;
+                entry[..N].copy_from_slice(&sk[..]);
+            }
             for j in 0..A {
-                let sibling = (idx >> j) ^ 1;
+                let sibling: u32 = (idx >> j) ^ 1;
                 let node = fors_node(
                     pk_seed,
                     sk_seed,
@@ -1205,19 +1231,24 @@ macro_rules! slh_dsa_impl {
                     started,
                 )?;
                 let auth_offset = N + j * N;
-                entry[auth_offset..auth_offset + N].copy_from_slice(&node);
+                entry[auth_offset..auth_offset + N].copy_from_slice(&node[..]);
             }
             Ok(())
         }
 
+        /// FORS signature generation (FIPS 205 Algorithm 16), written
+        /// into `out`, which is `FORS_SIG_LEN` bytes of the caller's
+        /// staged signature.
         pub(crate) fn fors_sign(
             pk_seed: &[u8; N],
             sk_seed: &[u8; N],
             md: &[u8; 64],
-            adrs: &Adrs, started: &SelfTestStarted,
-        ) -> Result<[u8; FORS_SIG_LEN], Error> {
-            let mut sig = [0u8; FORS_SIG_LEN];
-            let entry_size = (1 + A) * N;
+            adrs: &Adrs,
+            out: &mut [u8],
+            started: &SelfTestStarted,
+        ) -> Result<(), Error> {
+            debug_assert_eq!(out.len(), FORS_SIG_LEN);
+            let entry_size: usize = (1 + A) * N;
             // Per-tree sweep: each FORS tree `i` fills its own disjoint
             // `entry_size`-byte slot via `fors_entry(.., i, ..)`, a pure
             // function of `i` and the immutable inputs. The internal
@@ -1235,7 +1266,7 @@ macro_rules! slh_dsa_impl {
                     md,
                     adrs,
                     i,
-                    &mut sig[sig_offset..sig_offset + entry_size], started,
+                    &mut out[sig_offset..sig_offset + entry_size], started,
                 )?;
             }
             #[cfg(feature = "parallel")]
@@ -1243,14 +1274,14 @@ macro_rules! slh_dsa_impl {
                 use ::rayon::iter::{IndexedParallelIterator, ParallelIterator};
                 use ::rayon::slice::ParallelSliceMut;
                 crate::sweep::run(|| {
-                    sig.par_chunks_mut(entry_size)
+                    out.par_chunks_mut(entry_size)
                         .enumerate()
                         .try_for_each(|(i, entry)| {
                             fors_entry(pk_seed, sk_seed, md, adrs, i, entry, started)
                         })
                 })??;
             }
-            Ok(sig)
+            Ok(())
         }
 
         pub(crate) fn fors_pk_from_sig(
@@ -1258,43 +1289,43 @@ macro_rules! slh_dsa_impl {
             md: &[u8; 64],
             sig: &[u8],
             adrs: &Adrs, started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
-            let entry_size = (1 + A) * N;
-            let mut roots = [0u8; K * N];
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
+            let entry_size: usize = (1 + A) * N;
+            let mut roots = Zeroizing::new([0u8; K * N]);
             for i in 0..K {
                 let idx = fors_index(md, i);
-                let tree_base = (i as u32) * (1 << A);
+                let tree_base: u32 = (i as u32) * (1 << A);
                 let sig_offset = i * entry_size;
-                let mut sk = [0u8; N];
-                sk.copy_from_slice(&sig[sig_offset..sig_offset + N]);
-                let mut leaf_adrs = *adrs;
-                leaf_adrs.set_type(AdrsType::ForsTree);
-                leaf_adrs.set_keypair_address(adrs.keypair_address());
-                leaf_adrs.set_tree_height(0);
-                leaf_adrs.set_tree_index(tree_base + idx);
-                let mut node = f(pk_seed, &leaf_adrs, &sk, started)?;
+                let sk: &[u8; N] = sig[sig_offset..sig_offset + N].try_into().unwrap();
+                let mut node: Zeroizing<[u8; N]> = {
+                    let mut leaf_adrs: Adrs = adrs.clone();
+                    leaf_adrs.set_type(AdrsType::ForsTree);
+                    leaf_adrs.set_keypair_address(adrs.keypair_address());
+                    leaf_adrs.set_tree_height(0);
+                    leaf_adrs.set_tree_index(tree_base + idx);
+                    f(pk_seed, &leaf_adrs, sk, started)?
+                };
                 for j in 0..A {
                     let auth_offset = sig_offset + N + j * N;
-                    let mut auth = [0u8; N];
-                    auth.copy_from_slice(&sig[auth_offset..auth_offset + N]);
-                    let mut tree_adrs = *adrs;
+                    let auth: &[u8; N] = sig[auth_offset..auth_offset + N].try_into().unwrap();
+                    let mut tree_adrs: Adrs = adrs.clone();
                     tree_adrs.set_type(AdrsType::ForsTree);
                     tree_adrs.set_keypair_address(adrs.keypair_address());
                     tree_adrs.set_tree_height((j + 1) as u32);
-                    if (idx >> j) & 1 == 0 {
-                        tree_adrs.set_tree_index(tree_base / (1 << (j + 1)) + (idx >> (j + 1)));
-                        node = h(pk_seed, &tree_adrs, &node, &auth, started)?;
+                    tree_adrs.set_tree_index(tree_base / (1 << (j + 1)) + (idx >> (j + 1)));
+                    let parent: Zeroizing<[u8; N]> = if (idx >> j) & 1 == 0 {
+                        h(pk_seed, &tree_adrs, &node, auth, started)?
                     } else {
-                        tree_adrs.set_tree_index(tree_base / (1 << (j + 1)) + (idx >> (j + 1)));
-                        node = h(pk_seed, &tree_adrs, &auth, &node, started)?;
-                    }
+                        h(pk_seed, &tree_adrs, auth, &node, started)?
+                    };
+                    node.copy_from_slice(&parent[..]);
                 }
-                roots[i * N..(i + 1) * N].copy_from_slice(&node);
+                roots[i * N..(i + 1) * N].copy_from_slice(&node[..]);
             }
-            let mut pk_adrs = *adrs;
+            let mut pk_adrs: Adrs = adrs.clone();
             pk_adrs.set_type(AdrsType::ForsRoots);
             pk_adrs.set_keypair_address(adrs.keypair_address());
-            t(pk_seed, &pk_adrs, &roots, started)
+            t(pk_seed, &pk_adrs, &roots[..], started)
         }
 
         // ── XMSS (FIPS 205 §6.1) ────────────────────────────────────────
@@ -1305,10 +1336,10 @@ macro_rules! slh_dsa_impl {
             target_idx: u32,
             target_height: u32,
             adrs: &Adrs, started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             debug_assert!(target_height <= H_PRIME as u32);
             if target_height == 0 {
-                let mut leaf_adrs = *adrs;
+                let mut leaf_adrs: Adrs = adrs.clone();
                 leaf_adrs.set_type(AdrsType::WotsHash);
                 leaf_adrs.set_keypair_address(target_idx);
                 return wots_pkgen(pk_seed, sk_seed, &leaf_adrs, started);
@@ -1328,33 +1359,39 @@ macro_rules! slh_dsa_impl {
                 target_height - 1,
                 adrs, started,
             )?;
-            let mut node_adrs = *adrs;
+            let mut node_adrs: Adrs = adrs.clone();
             node_adrs.set_type(AdrsType::Tree);
             node_adrs.set_tree_height(target_height);
             node_adrs.set_tree_index(target_idx);
             h(pk_seed, &node_adrs, &left, &right, started)
         }
 
+        /// XMSS signature generation (FIPS 205 Algorithm 10), written
+        /// into `out`, which is `XMSS_SIG_LEN` bytes of the caller's
+        /// staged signature.
         fn xmss_sign(
             pk_seed: &[u8; N],
             sk_seed: &[u8; N],
             idx: u32,
             m: &[u8; N],
-            adrs: &Adrs, started: &SelfTestStarted,
-        ) -> Result<[u8; XMSS_SIG_LEN], Error> {
-            let mut sig = [0u8; XMSS_SIG_LEN];
-            let mut wots_adrs = *adrs;
-            wots_adrs.set_type(AdrsType::WotsHash);
-            wots_adrs.set_keypair_address(idx);
-            let wots_sig = wots_sign(pk_seed, sk_seed, &wots_adrs, m, started)?;
-            sig[..WOTS_SIG_LEN].copy_from_slice(&wots_sig);
+            adrs: &Adrs,
+            out: &mut [u8],
+            started: &SelfTestStarted,
+        ) -> Result<(), Error> {
+            debug_assert_eq!(out.len(), XMSS_SIG_LEN);
+            {
+                let mut wots_adrs: Adrs = adrs.clone();
+                wots_adrs.set_type(AdrsType::WotsHash);
+                wots_adrs.set_keypair_address(idx);
+                wots_sign(pk_seed, sk_seed, &wots_adrs, m, &mut out[..WOTS_SIG_LEN], started)?;
+            }
             for j in 0..H_PRIME {
-                let sibling_idx = (idx >> j) ^ 1;
+                let sibling_idx: u32 = (idx >> j) ^ 1;
                 let node = xmss_node(pk_seed, sk_seed, sibling_idx, j as u32, adrs, started)?;
                 let offset = WOTS_SIG_LEN + j * N;
-                sig[offset..offset + N].copy_from_slice(&node);
+                out[offset..offset + N].copy_from_slice(&node[..]);
             }
-            Ok(sig)
+            Ok(())
         }
 
         fn xmss_pk_from_sig(
@@ -1363,59 +1400,82 @@ macro_rules! slh_dsa_impl {
             sig: &[u8],
             m: &[u8; N],
             adrs: &Adrs, started: &SelfTestStarted,
-        ) -> Result<[u8; N], Error> {
+        ) -> Result<Zeroizing<[u8; N]>, Error> {
             let wots_sig = &sig[..WOTS_SIG_LEN];
-            let mut wots_adrs = *adrs;
-            wots_adrs.set_type(AdrsType::WotsHash);
-            wots_adrs.set_keypair_address(idx);
-            let mut node = wots_pk_from_sig(pk_seed, &wots_adrs, wots_sig, m, started)?;
-            let mut tree_adrs = *adrs;
+            let mut node: Zeroizing<[u8; N]> = {
+                let mut wots_adrs: Adrs = adrs.clone();
+                wots_adrs.set_type(AdrsType::WotsHash);
+                wots_adrs.set_keypair_address(idx);
+                wots_pk_from_sig(pk_seed, &wots_adrs, wots_sig, m, started)?
+            };
+            let mut tree_adrs: Adrs = adrs.clone();
             tree_adrs.set_type(AdrsType::Tree);
             tree_adrs.set_tree_index(idx);
             for j in 0..H_PRIME {
                 let auth_offset = WOTS_SIG_LEN + j * N;
-                let mut auth_node = [0u8; N];
-                auth_node.copy_from_slice(&sig[auth_offset..auth_offset + N]);
+                let auth_node: &[u8; N] = sig[auth_offset..auth_offset + N].try_into().unwrap();
                 tree_adrs.set_tree_height((j + 1) as u32);
-                if (idx >> j) & 1 == 0 {
-                    tree_adrs.set_tree_index((idx >> (j + 1)) as u32);
-                    node = h(pk_seed, &tree_adrs, &node, &auth_node, started)?;
+                tree_adrs.set_tree_index((idx >> (j + 1)) as u32);
+                let parent: Zeroizing<[u8; N]> = if (idx >> j) & 1 == 0 {
+                    h(pk_seed, &tree_adrs, &node, auth_node, started)?
                 } else {
-                    tree_adrs.set_tree_index((idx >> (j + 1)) as u32);
-                    node = h(pk_seed, &tree_adrs, &auth_node, &node, started)?;
-                }
+                    h(pk_seed, &tree_adrs, auth_node, &node, started)?
+                };
+                node.copy_from_slice(&parent[..]);
             }
             Ok(node)
         }
 
         // ── Hyper-tree (FIPS 205 §6.2) ──────────────────────────────────
 
+        /// Hyper-tree signature generation (FIPS 205 Algorithm 12),
+        /// written into `out`, which is `HT_SIG_LEN` bytes of the
+        /// caller's staged signature. Each layer's XMSS signature is
+        /// written into its place in `out` and read back from there to
+        /// compute that layer's root.
         fn ht_sign(
             pk_seed: &[u8; N],
             sk_seed: &[u8; N],
             m: &[u8; N],
             tree_idx: u64,
-            leaf_idx: u32, started: &SelfTestStarted,
-        ) -> Result<[u8; HT_SIG_LEN], Error> {
-            let mut sig = [0u8; HT_SIG_LEN];
+            leaf_idx: u32,
+            out: &mut [u8],
+            started: &SelfTestStarted,
+        ) -> Result<(), Error> {
+            debug_assert_eq!(out.len(), HT_SIG_LEN);
             let mut adrs = Adrs::zero();
             adrs.set_layer_address(0);
             adrs.set_tree_address(tree_idx);
-            let sig_0 = xmss_sign(pk_seed, sk_seed, leaf_idx, m, &adrs, started)?;
-            sig[..XMSS_SIG_LEN].copy_from_slice(&sig_0);
-            let mut root = xmss_pk_from_sig(pk_seed, leaf_idx, &sig_0, m, &adrs, started)?;
-            let mut current_tree = tree_idx;
-            for layer in 1..D as u32 {
-                let idx = (current_tree & ((1u64 << H_PRIME) - 1)) as u32;
-                current_tree >>= H_PRIME;
-                adrs.set_layer_address(layer);
-                adrs.set_tree_address(current_tree);
-                let sig_layer = xmss_sign(pk_seed, sk_seed, idx, &root, &adrs, started)?;
-                let offset = layer as usize * XMSS_SIG_LEN;
-                sig[offset..offset + XMSS_SIG_LEN].copy_from_slice(&sig_layer);
-                root = xmss_pk_from_sig(pk_seed, idx, &sig_layer, &root, &adrs, started)?;
-            }
-            Ok(sig)
+            xmss_sign(pk_seed, sk_seed, leaf_idx, m, &adrs, &mut out[..XMSS_SIG_LEN], started)?;
+            let mut root =
+                xmss_pk_from_sig(pk_seed, leaf_idx, &out[..XMSS_SIG_LEN], m, &adrs, started)?;
+            // The tree and leaf index copies of the layer loop are wiped
+            // when it exits, on success and on error.
+            let mut current_tree: u64 = tree_idx;
+            let mut idx: u32 = 0;
+            let layers: Result<(), Error> = 'layers: {
+                for layer in 1..D as u32 {
+                    idx = (current_tree & ((1u64 << H_PRIME) - 1)) as u32;
+                    current_tree >>= H_PRIME;
+                    adrs.set_layer_address(layer);
+                    adrs.set_tree_address(current_tree);
+                    let offset = layer as usize * XMSS_SIG_LEN;
+                    let layer_sig = &mut out[offset..offset + XMSS_SIG_LEN];
+                    if let Err(e) = xmss_sign(pk_seed, sk_seed, idx, &root, &adrs, layer_sig, started) {
+                        break 'layers Err(e);
+                    }
+                    let next: Zeroizing<[u8; N]> =
+                        match xmss_pk_from_sig(pk_seed, idx, layer_sig, &root, &adrs, started) {
+                        Ok(next) => next,
+                        Err(e) => break 'layers Err(e),
+                    };
+                    root.copy_from_slice(&next[..]);
+                }
+                Ok(())
+            };
+            oxicrypt_zeroize::zeroize_u64(core::slice::from_mut(&mut current_tree));
+            oxicrypt_zeroize::zeroize_u32(core::slice::from_mut(&mut idx));
+            layers
         }
 
         fn ht_verify(
@@ -1431,17 +1491,31 @@ macro_rules! slh_dsa_impl {
             adrs.set_tree_address(tree_idx);
             let sig_0 = &sig[..XMSS_SIG_LEN];
             let mut root = xmss_pk_from_sig(pk_seed, leaf_idx, sig_0, m, &adrs, started)?;
-            let mut current_tree = tree_idx;
-            for layer in 1..D as u32 {
-                let idx = (current_tree & ((1u64 << H_PRIME) - 1)) as u32;
-                current_tree >>= H_PRIME;
-                adrs.set_layer_address(layer);
-                adrs.set_tree_address(current_tree);
-                let offset = layer as usize * XMSS_SIG_LEN;
-                let sig_layer = &sig[offset..offset + XMSS_SIG_LEN];
-                root = xmss_pk_from_sig(pk_seed, idx, sig_layer, &root, &adrs, started)?;
-            }
-            Ok(root == *pk_root)
+            // The tree and leaf index copies of the layer loop are wiped
+            // when it exits, on success and on error.
+            let mut current_tree: u64 = tree_idx;
+            let mut idx: u32 = 0;
+            let layers: Result<(), Error> = 'layers: {
+                for layer in 1..D as u32 {
+                    idx = (current_tree & ((1u64 << H_PRIME) - 1)) as u32;
+                    current_tree >>= H_PRIME;
+                    adrs.set_layer_address(layer);
+                    adrs.set_tree_address(current_tree);
+                    let offset = layer as usize * XMSS_SIG_LEN;
+                    let sig_layer = &sig[offset..offset + XMSS_SIG_LEN];
+                    let next: Zeroizing<[u8; N]> =
+                        match xmss_pk_from_sig(pk_seed, idx, sig_layer, &root, &adrs, started) {
+                        Ok(next) => next,
+                        Err(e) => break 'layers Err(e),
+                    };
+                    root.copy_from_slice(&next[..]);
+                }
+                Ok(())
+            };
+            oxicrypt_zeroize::zeroize_u64(core::slice::from_mut(&mut current_tree));
+            oxicrypt_zeroize::zeroize_u32(core::slice::from_mut(&mut idx));
+            layers?;
+            Ok(*root == *pk_root)
         }
 
         // ── External API (FIPS 205 §9) ──────────────────────────────────
@@ -1450,15 +1524,17 @@ macro_rules! slh_dsa_impl {
         /// bytes plus the 255-byte ctx cap.
         const EXT_PREFIX_MAX: usize = 2 + 255;
 
+        /// The prefix `0x00 ‖ |ctx| ‖ ctx` of FIPS 205 Algorithms 22 and
+        /// 24. Its one field holds the copy of `ctx` and is `Zeroizing`
+        /// (FIPS 205 §3.1); the prefix length is read back from byte 1.
         struct ExternalPrefix {
-            buf: [u8; EXT_PREFIX_MAX],
-            len: usize,
+            buf: Zeroizing<[u8; EXT_PREFIX_MAX]>,
         }
 
         impl ExternalPrefix {
             #[allow(clippy::indexing_slicing)]
             fn as_slice(&self) -> &[u8] {
-                &self.buf[..self.len]
+                &self.buf[..2 + usize::from(self.buf[1])]
             }
         }
 
@@ -1471,14 +1547,13 @@ macro_rules! slh_dsa_impl {
             if ctx.len() > 255 {
                 return Err(Error::InvalidInput);
             }
-            let mut buf = [0u8; EXT_PREFIX_MAX];
-            buf[0] = 0x00;
-            buf[1] = ctx.len() as u8;
-            buf[2..2 + ctx.len()].copy_from_slice(ctx);
-            Ok(ExternalPrefix {
-                buf,
-                len: 2 + ctx.len(),
-            })
+            let mut prefix = ExternalPrefix {
+                buf: Zeroizing::new([0u8; EXT_PREFIX_MAX]),
+            };
+            prefix.buf[0] = 0x00;
+            prefix.buf[1] = ctx.len() as u8;
+            prefix.buf[2..2 + ctx.len()].copy_from_slice(ctx);
+            Ok(prefix)
         }
 
         /// The RBG security strength key generation requires, in bits:
@@ -1517,7 +1592,7 @@ macro_rules! slh_dsa_impl {
             oxicrypt_module::require_allowed($svc_keygen)?;
             let started = &oxicrypt_module::require_self_test_started_token()?;
             let seed = draw_seeds(rbg)?;
-            keygen_checked(&seed, started)
+            keygen_checked(seed, started)
         }
 
         /// Checks the strength of `rbg` against [`RBG_STRENGTH_BITS`], then
@@ -1527,11 +1602,11 @@ macro_rules! slh_dsa_impl {
         /// every exit, including when a draw fails.
         fn draw_seeds<R: oxicrypt_module::Rbg>(
             rbg: &mut R,
-        ) -> Result<oxicrypt_zeroize::Zeroizing<[u8; 3 * N]>, Error> {
+        ) -> Result<Zeroizing<[u8; 3 * N]>, Error> {
             if rbg.strength_bits() < RBG_STRENGTH_BITS {
                 return Err(Error::RbgTooWeak);
             }
-            let mut seed = oxicrypt_zeroize::Zeroizing::new([0u8; 3 * N]);
+            let mut seed = Zeroizing::new([0u8; 3 * N]);
             let (sk_seed, rest) = seed.split_at_mut(N);
             let (sk_prf, pk_seed) = rest.split_at_mut(N);
             rbg.fill(sk_seed).map_err(Error::Rbg)?;
@@ -1546,15 +1621,21 @@ macro_rules! slh_dsa_impl {
         /// pairwise consistency test before either half is returned; then
         /// checks the module state again, so a pair is not returned once
         /// another thread has put the module in its error state. Both
-        /// halves are held in `Zeroizing` buffers, dropped on every exit.
+        /// halves are assembled in `Zeroizing` staging buffers, dropped on
+        /// every exit; on success they are copied into the returned arrays.
+        /// The function takes the seed by value and wipes it in place as
+        /// soon as the pair is assembled, and on a pairwise consistency
+        /// failure wipes both halves in place, so the seed and the pair are
+        /// wiped before the module enters its error state.
         fn keygen_checked(
-            seed: &[u8; 3 * N],
+            mut seed: Zeroizing<[u8; 3 * N]>,
             started: &SelfTestStarted,
         ) -> Result<([u8; PK_LEN], [u8; SK_LEN]), Error> {
-            let (pk, sk) = keygen_internal_unguarded(seed, started)?;
-            #[allow(unused_mut)]
-            let mut pk = oxicrypt_zeroize::Zeroizing::new(pk);
-            let sk = oxicrypt_zeroize::Zeroizing::new(sk);
+            let mut pk = Zeroizing::new([0u8; PK_LEN]);
+            let mut sk = Zeroizing::new([0u8; SK_LEN]);
+            keygen_internal_unguarded(&seed, &mut pk, &mut sk, started)?;
+            oxicrypt_zeroize::zeroize(&mut seed[..]);
+            drop(seed);
             #[cfg(any(test, feature = "fault-injection"))]
             match $crate::seam::take_corrupt_next_pk() {
                 Some($crate::seam::PkCorruption::Seed) => pk[1] ^= 0xFF,
@@ -1562,6 +1643,8 @@ macro_rules! slh_dsa_impl {
                 None => {}
             }
             if !pairwise_consistency(&pk, &sk) {
+                oxicrypt_zeroize::zeroize(&mut pk[..]);
+                oxicrypt_zeroize::zeroize(&mut sk[..]);
                 drop(pk);
                 drop(sk);
                 oxicrypt_module::enter_error_state(PCT_REASON);
@@ -1609,9 +1692,9 @@ macro_rules! slh_dsa_impl {
             if xi.len() != 3 * N {
                 return Err(Error::InvalidInput);
             }
-            let mut seed = oxicrypt_zeroize::Zeroizing::new([0u8; 3 * N]);
+            let mut seed = Zeroizing::new([0u8; 3 * N]);
             seed.copy_from_slice(xi);
-            keygen_checked(&seed, started)
+            keygen_checked(seed, started)
         }
 
         /// Keygen without the operational gate, for CAVP/ACVP harnesses (FIPS 205 §9.1 Algorithm 18).
@@ -1637,31 +1720,38 @@ macro_rules! slh_dsa_impl {
             xi: &[u8; 3 * N],
         ) -> Result<([u8; PK_LEN], [u8; SK_LEN]), Error> {
             let started = &oxicrypt_module::require_self_test_started_token()?;
-            keygen_internal_unguarded(xi, started)
+            let mut pk = Zeroizing::new([0u8; PK_LEN]);
+            let mut sk = Zeroizing::new([0u8; SK_LEN]);
+            keygen_internal_unguarded(xi, &mut pk, &mut sk, started)?;
+            Ok((*pk, *sk))
         }
 
         /// Body of [`keygen_internal_guarded`], run once its guard has
-        /// passed.
+        /// passed. Writes the pair directly into the caller's `Zeroizing`
+        /// staging buffers `pk` and `sk`; this function makes no other
+        /// copy of the private key. On an error their contents are
+        /// unspecified and the caller drops them.
         fn keygen_internal_unguarded(
             xi: &[u8; 3 * N],
+            pk: &mut Zeroizing<[u8; PK_LEN]>,
+            sk: &mut Zeroizing<[u8; SK_LEN]>,
             started: &SelfTestStarted,
-        ) -> Result<([u8; PK_LEN], [u8; SK_LEN]), Error> {
+        ) -> Result<(), Error> {
             let sk_seed: &[u8; N] = xi[..N].try_into().unwrap();
             let sk_prf: &[u8; N] = xi[N..2 * N].try_into().unwrap();
             let pk_seed: &[u8; N] = xi[2 * N..3 * N].try_into().unwrap();
-            let adrs = Adrs::zero();
-            let mut top_adrs = adrs;
-            top_adrs.set_layer_address((D - 1) as u32);
-            let pk_root = xmss_node(pk_seed, sk_seed, 0, H_PRIME as u32, &top_adrs, started)?;
-            let mut pk = [0u8; PK_LEN];
+            let pk_root: Zeroizing<[u8; N]> = {
+                let mut top_adrs = Adrs::zero();
+                top_adrs.set_layer_address((D - 1) as u32);
+                xmss_node(pk_seed, sk_seed, 0, H_PRIME as u32, &top_adrs, started)?
+            };
             pk[..N].copy_from_slice(pk_seed);
-            pk[N..].copy_from_slice(&pk_root);
-            let mut sk = [0u8; SK_LEN];
+            pk[N..].copy_from_slice(&pk_root[..]);
             sk[..N].copy_from_slice(sk_seed);
             sk[N..2 * N].copy_from_slice(sk_prf);
             sk[2 * N..3 * N].copy_from_slice(pk_seed);
-            sk[3 * N..].copy_from_slice(&pk_root);
-            Ok((pk, sk))
+            sk[3 * N..].copy_from_slice(&pk_root[..]);
+            Ok(())
         }
 
         /// Sign a message (FIPS 205 §10.2 Algorithm 22), deterministic mode.
@@ -1670,8 +1760,15 @@ macro_rules! slh_dsa_impl {
             oxicrypt_module::require_allowed($svc_sign)?;
             let started = &oxicrypt_module::require_self_test_started_token()?;
             let sk_arr: &[u8; SK_LEN] = sk.try_into().map_err(|_| Error::InvalidInput)?;
-            let prefix = build_external_prefix(ctx)?;
-            sign_with_prefix(sk_arr, prefix.as_slice(), message, started)
+            let mut sig = Zeroizing::new([0u8; SIG_LEN]);
+            // The context copy is wiped once `H_msg`, the last hash that
+            // reads it, has run.
+            let mut h_out: HMsgOutput = {
+                let prefix = build_external_prefix(ctx)?;
+                sign_digest(sk_arr, prefix.as_slice(), message, &mut sig)?
+            };
+            sign_from_digest(sk_arr, &mut h_out, &mut sig, started)?;
+            Ok(*sig)
         }
 
         /// Signing without the operational gate, for CAVP/ACVP harnesses (FIPS 205 §9.2 Algorithm 19).
@@ -1699,52 +1796,65 @@ macro_rules! slh_dsa_impl {
             message: &[u8],
         ) -> Result<[u8; SIG_LEN], Error> {
             let started = &oxicrypt_module::require_self_test_started_token()?;
-            sign_internal_unguarded(sk, message, started)
+            let mut sig = Zeroizing::new([0u8; SIG_LEN]);
+            let mut h_out = sign_digest(sk, &[], message, &mut sig)?;
+            sign_from_digest(sk, &mut h_out, &mut sig, started)?;
+            Ok(*sig)
         }
 
-        /// Body of [`sign_internal_guarded`], run once its guard has
-        /// passed.
-        fn sign_internal_unguarded(
-            sk: &[u8; SK_LEN],
-            message: &[u8],
-            started: &SelfTestStarted,
-        ) -> Result<[u8; SIG_LEN], Error> {
-            sign_with_prefix(sk, &[], message, started)
-        }
-
-        fn sign_with_prefix(
+        /// The first half of the signing core (FIPS 205 Algorithm 19,
+        /// deterministic: `opt_rand = PK.seed`) for the message
+        /// `m_prefix ‖ message`: writes `R` into the caller's `Zeroizing`
+        /// staging buffer `sig` and returns the `H_msg` output. These are
+        /// the only steps that read `m_prefix` and `message`.
+        fn sign_digest(
             sk: &[u8; SK_LEN],
             m_prefix: &[u8],
             message: &[u8],
-            started: &SelfTestStarted,
-        ) -> Result<[u8; SIG_LEN], Error> {
-            let sk_seed: &[u8; N] = sk[..N].try_into().unwrap();
+            sig: &mut Zeroizing<[u8; SIG_LEN]>,
+        ) -> Result<HMsgOutput, Error> {
             let sk_prf: &[u8; N] = sk[N..2 * N].try_into().unwrap();
             let pk_seed: &[u8; N] = sk[2 * N..3 * N].try_into().unwrap();
             let pk_root: &[u8; N] = sk[3 * N..4 * N].try_into().unwrap();
-            let mut sig = [0u8; SIG_LEN];
-            let opt_rand = pk_seed;
+            let opt_rand: &[u8; N] = pk_seed;
             let r = prf_msg(sk_prf, opt_rand, m_prefix, message)?;
-            sig[..N].copy_from_slice(&r);
-            let h_out = h_msg(&r, pk_seed, pk_root, m_prefix, message)?;
-            let mut fors_adrs = Adrs::zero();
-            fors_adrs.set_layer_address(0);
-            fors_adrs.set_tree_address(h_out.tree_idx);
-            fors_adrs.set_type(AdrsType::ForsTree);
-            fors_adrs.set_keypair_address(h_out.leaf_idx);
-            let fors_sig = fors_sign(pk_seed, sk_seed, &h_out.md, &fors_adrs, started)?;
-            sig[N..N + FORS_SIG_LEN].copy_from_slice(&fors_sig);
-            let fors_pk = fors_pk_from_sig(pk_seed, &h_out.md, &fors_sig, &fors_adrs, started)?;
-            let ht_sig = ht_sign(
+            sig[..N].copy_from_slice(&r[..]);
+            h_msg(&r, pk_seed, pk_root, m_prefix, message)
+        }
+
+        /// The second half of the signing core: writes the FORS signature
+        /// and then the hyper-tree signature into `sig` in place. The FORS
+        /// digest in `h_out` is wiped once the FORS step has consumed it,
+        /// before the hyper-tree step. On an error the contents of `sig`
+        /// are unspecified and the caller drops it.
+        fn sign_from_digest(
+            sk: &[u8; SK_LEN],
+            h_out: &mut HMsgOutput,
+            sig: &mut Zeroizing<[u8; SIG_LEN]>,
+            started: &SelfTestStarted,
+        ) -> Result<(), Error> {
+            let sk_seed: &[u8; N] = sk[..N].try_into().unwrap();
+            let pk_seed: &[u8; N] = sk[2 * N..3 * N].try_into().unwrap();
+            let (fors_sig, ht_sig) = sig[N..].split_at_mut(FORS_SIG_LEN);
+            let fors_pk: Zeroizing<[u8; N]> = {
+                let mut fors_adrs = Adrs::zero();
+                fors_adrs.set_layer_address(0);
+                fors_adrs.set_tree_address(h_out.tree_idx);
+                fors_adrs.set_type(AdrsType::ForsTree);
+                fors_adrs.set_keypair_address(h_out.leaf_idx);
+                fors_sign(pk_seed, sk_seed, &h_out.md, &fors_adrs, fors_sig, started)?;
+                fors_pk_from_sig(pk_seed, &h_out.md, fors_sig, &fors_adrs, started)?
+            };
+            oxicrypt_zeroize::zeroize(&mut h_out.md[..]);
+            ht_sign(
                 pk_seed,
                 sk_seed,
                 &fors_pk,
                 h_out.tree_idx,
                 h_out.leaf_idx,
+                ht_sig,
                 started,
-            )?;
-            sig[N + FORS_SIG_LEN..].copy_from_slice(&ht_sig);
-            Ok(sig)
+            )
         }
 
         /// Verify a signature (FIPS 205 §10.3 Algorithm 24).
@@ -1759,8 +1869,13 @@ macro_rules! slh_dsa_impl {
             let started = &oxicrypt_module::require_self_test_started_token()?;
             let pk_arr: &[u8; PK_LEN] = pk.try_into().map_err(|_| Error::InvalidInput)?;
             let sig_arr: &[u8; SIG_LEN] = signature.try_into().map_err(|_| Error::InvalidInput)?;
-            let prefix = build_external_prefix(ctx)?;
-            if verify_with_prefix(pk_arr, prefix.as_slice(), message, sig_arr, started)? {
+            // The context copy is wiped once `H_msg`, the last hash that
+            // reads it, has run.
+            let mut h_out: HMsgOutput = {
+                let prefix = build_external_prefix(ctx)?;
+                verify_digest(pk_arr, prefix.as_slice(), message, sig_arr)?
+            };
+            if verify_from_digest(pk_arr, sig_arr, &mut h_out, started)? {
                 Ok(())
             } else {
                 Err(Error::InvalidInput)
@@ -1786,26 +1901,46 @@ macro_rules! slh_dsa_impl {
             sig: &[u8; SIG_LEN],
             started: &SelfTestStarted,
         ) -> Result<bool, Error> {
-            verify_with_prefix(pk, &[], message, sig, started)
+            let mut h_out = verify_digest(pk, &[], message, sig)?;
+            verify_from_digest(pk, sig, &mut h_out, started)
         }
 
-        fn verify_with_prefix(
+        /// The first step of verification (FIPS 205 Algorithm 20): the
+        /// `H_msg` output for `R ‖ PK.seed ‖ PK.root ‖ m_prefix ‖ message`.
+        /// It is the only step that reads `m_prefix` and `message`.
+        fn verify_digest(
             pk: &[u8; PK_LEN],
             m_prefix: &[u8],
             message: &[u8],
-            sig: &[u8; SIG_LEN], started: &SelfTestStarted,
-        ) -> Result<bool, Error> {
+            sig: &[u8; SIG_LEN],
+        ) -> Result<HMsgOutput, Error> {
             let pk_seed: &[u8; N] = pk[..N].try_into().unwrap();
             let pk_root: &[u8; N] = pk[N..2 * N].try_into().unwrap();
             let r: &[u8; N] = sig[..N].try_into().unwrap();
-            let h_out = h_msg(r, pk_seed, pk_root, m_prefix, message)?;
-            let mut fors_adrs = Adrs::zero();
-            fors_adrs.set_layer_address(0);
-            fors_adrs.set_tree_address(h_out.tree_idx);
-            fors_adrs.set_type(AdrsType::ForsTree);
-            fors_adrs.set_keypair_address(h_out.leaf_idx);
-            let fors_sig = &sig[N..N + FORS_SIG_LEN];
-            let fors_pk = fors_pk_from_sig(pk_seed, &h_out.md, fors_sig, &fors_adrs, started)?;
+            h_msg(r, pk_seed, pk_root, m_prefix, message)
+        }
+
+        /// The rest of verification: reconstructs the FORS public key,
+        /// wipes the FORS digest in `h_out` once that step has consumed
+        /// it, and checks the hyper-tree signature against `PK.root`.
+        fn verify_from_digest(
+            pk: &[u8; PK_LEN],
+            sig: &[u8; SIG_LEN],
+            h_out: &mut HMsgOutput,
+            started: &SelfTestStarted,
+        ) -> Result<bool, Error> {
+            let pk_seed: &[u8; N] = pk[..N].try_into().unwrap();
+            let pk_root: &[u8; N] = pk[N..2 * N].try_into().unwrap();
+            let fors_pk: Zeroizing<[u8; N]> = {
+                let mut fors_adrs = Adrs::zero();
+                fors_adrs.set_layer_address(0);
+                fors_adrs.set_tree_address(h_out.tree_idx);
+                fors_adrs.set_type(AdrsType::ForsTree);
+                fors_adrs.set_keypair_address(h_out.leaf_idx);
+                let fors_sig = &sig[N..N + FORS_SIG_LEN];
+                fors_pk_from_sig(pk_seed, &h_out.md, fors_sig, &fors_adrs, started)?
+            };
+            oxicrypt_zeroize::zeroize(&mut h_out.md[..]);
             let ht_sig = &sig[N + FORS_SIG_LEN..];
             ht_verify(
                 pk_seed,
@@ -1837,12 +1972,12 @@ macro_rules! slh_dsa_impl {
             let mut tmp = [0u8; LEN * N];
             for i in 0..LEN {
                 let pk_i = wots_pk_chain(pk_seed, sk_seed, adrs, i, started).unwrap();
-                tmp[i * N..(i + 1) * N].copy_from_slice(&pk_i);
+                tmp[i * N..(i + 1) * N].copy_from_slice(&pk_i[..]);
             }
-            let mut pk_adrs = *adrs;
+            let mut pk_adrs: Adrs = adrs.clone();
             pk_adrs.set_type(AdrsType::WotsPk);
             pk_adrs.set_keypair_address(adrs.keypair_address());
-            t(pk_seed, &pk_adrs, &tmp, started).unwrap()
+            *t(pk_seed, &pk_adrs, &tmp, started).unwrap()
         }
 
         /// Sequential reference for [`wots_sign`] (determinism oracle only).
@@ -1857,7 +1992,7 @@ macro_rules! slh_dsa_impl {
             let mut sig = [0u8; WOTS_SIG_LEN];
             for i in 0..LEN {
                 let sig_i = wots_sign_chain(pk_seed, sk_seed, adrs, msg[i], i, started).unwrap();
-                sig[i * N..(i + 1) * N].copy_from_slice(&sig_i);
+                sig[i * N..(i + 1) * N].copy_from_slice(&sig_i[..]);
             }
             sig
         }
@@ -1871,7 +2006,7 @@ macro_rules! slh_dsa_impl {
             adrs: &Adrs, started: &SelfTestStarted,
         ) -> [u8; FORS_SIG_LEN] {
             let mut sig = [0u8; FORS_SIG_LEN];
-            let entry_size = (1 + A) * N;
+            let entry_size: usize = (1 + A) * N;
             for i in 0..K {
                 let sig_offset = i * entry_size;
                 fors_entry(
@@ -1937,7 +2072,11 @@ macro_rules! slh_dsa_impl {
                     part.copy_from_slice(&value(i));
                 }
                 let started = oxicrypt_module::require_self_test_started_token().unwrap();
-                assert_eq!((pk, sk), keygen_internal_unguarded(&seed, &started).unwrap());
+                let mut expected_pk = Zeroizing::new([0u8; PK_LEN]);
+                let mut expected_sk = Zeroizing::new([0u8; SK_LEN]);
+                keygen_internal_unguarded(&seed, &mut expected_pk, &mut expected_sk, &started)
+                    .unwrap();
+                assert_eq!((pk, sk), (*expected_pk, *expected_sk));
             }
 
             /// The pairwise consistency test passes a real pair and fails it
@@ -2001,7 +2140,7 @@ macro_rules! slh_dsa_impl {
                 let sk_seed: &[u8; N] = xi[..N].try_into().unwrap();
                 let adrs = oracle_adrs();
                 assert_eq!(
-                    wots_pkgen(pk_seed, sk_seed, &adrs, &started).unwrap(),
+                    *wots_pkgen(pk_seed, sk_seed, &adrs, &started).unwrap(),
                     wots_pkgen_sequential(pk_seed, sk_seed, &adrs, &started),
                     "parallel wots_pkgen diverged from sequential reference"
                 );
@@ -2020,8 +2159,10 @@ macro_rules! slh_dsa_impl {
                 for (i, b) in m.iter_mut().enumerate() {
                     *b = (i as u8).wrapping_mul(101).wrapping_add(3);
                 }
+                let mut parallel = [0u8; WOTS_SIG_LEN];
+                wots_sign(pk_seed, sk_seed, &adrs, &m, &mut parallel, &started).unwrap();
                 assert_eq!(
-                    wots_sign(pk_seed, sk_seed, &adrs, &m, &started).unwrap()[..],
+                    parallel[..],
                     wots_sign_sequential(pk_seed, sk_seed, &adrs, &m, &started)[..],
                     "parallel wots_sign diverged from sequential reference"
                 );
@@ -2042,8 +2183,10 @@ macro_rules! slh_dsa_impl {
                 let mut adrs = Adrs::zero();
                 adrs.set_type(AdrsType::ForsTree);
                 adrs.set_keypair_address(5);
+                let mut parallel = [0u8; FORS_SIG_LEN];
+                fors_sign(pk_seed, sk_seed, &md, &adrs, &mut parallel, &started).unwrap();
                 assert_eq!(
-                    fors_sign(pk_seed, sk_seed, &md, &adrs, &started).unwrap()[..],
+                    parallel[..],
                     fors_sign_sequential(pk_seed, sk_seed, &md, &adrs, &started)[..],
                     "parallel fors_sign diverged from sequential reference"
                 );

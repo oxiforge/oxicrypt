@@ -4346,4 +4346,1031 @@ documented here only for completeness:
             faults.join("\n  ")
         );
     }
+
+    // ----- SLH-DSA buffers under FIPS 205 §3.1 -----
+
+    /// The source check of FIPS 205 §3.1 over the SLH-DSA implementation.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "byte offsets into a source file held in memory, which cannot overflow usize"
+    )]
+    mod slh_dsa_buffers {
+        use super::{BTreeMap, read_doc};
+
+        /// The file that generates every SLH-DSA parameter set: key generation,
+        /// signing and verification all run through the functions it defines.
+        const SLH_DSA_IMPL: &str = "crates/oxicrypt-slh-dsa/src/slh_dsa_impl.rs";
+
+        /// The crate's own aggregates on those paths. Each field must be
+        /// `Zeroizing` or wiped by the aggregate's `Drop` impl.
+        const SLH_DSA_AGGREGATES: [&str; 3] = ["HMsgOutput", "Adrs", "ExternalPrefix"];
+
+        /// The helpers that return values derived from `SK.seed` or `SK.prf`.
+        /// Every definition of each must declare a `Zeroizing` return type.
+        const SLH_DSA_SECRET_HELPERS: [&str; 6] =
+            ["prf", "prf_msg", "chain", "f", "fors_sk_gen", "wots_secret"];
+
+        /// A buffer allowed to stay plain: the function or aggregate it is in,
+        /// its binding or field name, and one sentence saying why.
+        type Reviewed = (&'static str, &'static str, &'static str);
+
+        /// The reviewed list for `slh_dsa_impl.rs`. Empty: every array local and
+        /// aggregate field on the key generation, signing and verification paths
+        /// is zeroizing. An entry is added only with its reason, and an entry
+        /// that matches no plain buffer fails the check.
+        const SLH_DSA_REVIEWED_PLAIN: [Reviewed; 0] = [];
+
+        /// Floor on the number of zeroizing `let` bindings the scan must find in
+        /// `slh_dsa_impl.rs`, set a little below the count the scan finds, so
+        /// that a scan which skips a large part of the file fails even when
+        /// every witness function is still reached.
+        const SLH_DSA_MIN_ZEROIZING_LOCALS: usize = 65;
+
+        /// Functions spread through `slh_dsa_impl.rs`, from FORS through the
+        /// hyper-tree, key generation and signing to `verify_from_digest`,
+        /// the last function with a zeroizing binding, each of which must
+        /// hold a zeroizing binding the scan finds, so a scan that stops
+        /// part way through the file fails by name.
+        const SLH_DSA_ZEROIZING_WITNESSES: [&str; 5] = [
+            "fors_pk_from_sig",
+            "ht_sign",
+            "keygen_checked",
+            "sign",
+            "verify_from_digest",
+        ];
+
+        /// Whether a `let` binding holds an owned array, and of which kind.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum BufferKind {
+            Zeroizing,
+            Plain,
+        }
+
+        /// One owned array the scan found.
+        #[derive(Debug)]
+        struct Buffer {
+            owner: String,
+            name: String,
+            kind: BufferKind,
+            line: usize,
+        }
+
+        /// `src` with every comment and the contents of every string and char
+        /// literal replaced by spaces, newlines kept, so byte offsets and line
+        /// numbers are those of `src`. Handles nested block comments, escapes,
+        /// byte strings and raw strings; a `'` not closing a one-character
+        /// literal is taken as a lifetime.
+        fn blank_comments_and_literals(src: &str) -> String {
+            let b = src.as_bytes();
+            let mut out = b.to_vec();
+            let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
+                for c in &mut out[from..to.min(b.len())] {
+                    if *c != b'\n' {
+                        *c = b' ';
+                    }
+                }
+            };
+            let mut i = 0usize;
+            while i < b.len() {
+                let rest = &b[i..];
+                let prev_ident = i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+                if rest.starts_with(b"//") {
+                    let end = rest
+                        .iter()
+                        .position(|&c| c == b'\n')
+                        .map_or(b.len(), |p| i + p);
+                    blank(&mut out, i, end);
+                    i = end;
+                } else if rest.starts_with(b"/*") {
+                    let (mut depth, mut j) = (0usize, i);
+                    while j < b.len() {
+                        if b[j..].starts_with(b"/*") {
+                            depth = depth.saturating_add(1);
+                            j = j.saturating_add(2);
+                        } else if b[j..].starts_with(b"*/") {
+                            depth = depth.saturating_sub(1);
+                            j = j.saturating_add(2);
+                            if depth == 0 {
+                                break;
+                            }
+                        } else {
+                            j = j.saturating_add(1);
+                        }
+                    }
+                    blank(&mut out, i, j);
+                    i = j;
+                } else if !prev_ident && (rest.starts_with(b"r\"") || rest.starts_with(b"r#")) {
+                    let hashes = rest[1..].iter().take_while(|&&c| c == b'#').count();
+                    let open = i.saturating_add(1).saturating_add(hashes);
+                    if b.get(open) == Some(&b'"') {
+                        let mut close = b"\"".to_vec();
+                        close.extend(std::iter::repeat_n(b'#', hashes));
+                        let body = open.saturating_add(1);
+                        let end = b[body..]
+                            .windows(close.len())
+                            .position(|w| w == close.as_slice())
+                            .map_or(b.len(), |p| body + p + close.len());
+                        blank(&mut out, open, end);
+                        i = end;
+                    } else {
+                        i = i.saturating_add(1);
+                    }
+                } else if rest[0] == b'"' {
+                    let mut j = i.saturating_add(1);
+                    while j < b.len() && b[j] != b'"' {
+                        j = j.saturating_add(if b[j] == b'\\' { 2 } else { 1 });
+                    }
+                    let end = j.saturating_add(1).min(b.len());
+                    blank(&mut out, i, end);
+                    i = end;
+                } else if rest[0] == b'\'' {
+                    let close = if rest.get(1) == Some(&b'\\') {
+                        rest.iter().skip(2).position(|&c| c == b'\'').map(|p| p + 2)
+                    } else if rest.get(2) == Some(&b'\'') {
+                        Some(2)
+                    } else {
+                        None
+                    };
+                    if let Some(c) = close {
+                        blank(&mut out, i, i + c + 1);
+                        i += c + 1;
+                    } else {
+                        i = i.saturating_add(1);
+                    }
+                } else {
+                    i = i.saturating_add(1);
+                }
+            }
+            String::from_utf8_lossy(&out).into_owned()
+        }
+
+        /// Byte offset of the bracket closing the one opening at `open`, for
+        /// `(`, `[`, `{` and `<`; `<` nests only with `<` and `>`.
+        fn matching_close(text: &str, open: usize) -> Option<usize> {
+            let b = text.as_bytes();
+            let (o, c) = match b.get(open)? {
+                b'(' => (b'(', b')'),
+                b'[' => (b'[', b']'),
+                b'{' => (b'{', b'}'),
+                b'<' => (b'<', b'>'),
+                _ => return None,
+            };
+            let mut depth = 0usize;
+            for (j, &ch) in b.iter().enumerate().skip(open) {
+                if ch == o {
+                    depth = depth.saturating_add(1);
+                } else if ch == c {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(j);
+                    }
+                }
+            }
+            None
+        }
+
+        /// Offset of the first byte of `targets` at or after `from` that is
+        /// outside parentheses and square brackets, so the `;` of `[u8; N]`
+        /// is not taken for the end of a statement or item.
+        fn first_top_level(text: &str, from: usize, targets: &[u8]) -> Option<usize> {
+            let mut depth = 0usize;
+            for (j, &c) in text.as_bytes().iter().enumerate().skip(from) {
+                match c {
+                    b'(' | b'[' => depth = depth.saturating_add(1),
+                    b')' | b']' => depth = depth.saturating_sub(1),
+                    _ if depth == 0 && targets.contains(&c) => return Some(j),
+                    _ => {}
+                }
+            }
+            None
+        }
+
+        /// Whether `text[at..]` starts with the keyword `word` standing alone.
+        fn keyword_at(text: &str, at: usize, word: &str) -> bool {
+            let b = text.as_bytes();
+            let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+            text[at..].starts_with(word)
+                && (at == 0 || !is_ident(b[at - 1]))
+                && b.get(at + word.len()).is_none_or(|&c| !is_ident(c))
+        }
+
+        /// The identifier starting at `at`, or empty.
+        fn ident_at(text: &str, at: usize) -> &str {
+            let len = text[at..]
+                .bytes()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                .count();
+            &text[at..at + len]
+        }
+
+        /// `blanked` with every item under `#[cfg(test)]` or `#[cfg(all(test`
+        /// blanked too: test code is not on a key generation, signing or
+        /// verification path. An item ends at its first `;` or at the brace
+        /// closing its first `{`, whichever comes first.
+        fn without_test_items(blanked: &str) -> String {
+            let mut text = blanked.to_string();
+            for marker in ["#[cfg(test)]", "#[cfg(all(test"] {
+                while let Some(at) = text.find(marker) {
+                    let last = text.len().saturating_sub(1);
+                    let attr_end = text[at..].find(']').map_or(last, |p| at.saturating_add(p));
+                    let end = match first_top_level(&text, attr_end, b"{;") {
+                        Some(b) if text.as_bytes()[b] == b'{' => {
+                            matching_close(&text, b).unwrap_or(last)
+                        }
+                        Some(s) => s,
+                        None => last,
+                    };
+                    let blanked_item: String = text[at..=end]
+                        .chars()
+                        .map(|c| if c == '\n' { '\n' } else { ' ' })
+                        .collect();
+                    text.replace_range(at..=end, &blanked_item);
+                }
+            }
+            text
+        }
+
+        /// Every `fn` in `text` with its declared return type (empty for none),
+        /// and the byte range of its body.
+        fn functions(text: &str) -> Vec<(String, String, usize, usize)> {
+            let mut out = Vec::new();
+            let mut from = 0usize;
+            while let Some(p) = text[from..].find("fn ") {
+                let at = from + p;
+                from = at + 3;
+                if !keyword_at(text, at, "fn") {
+                    continue;
+                }
+                let name = ident_at(text, at + 3).to_string();
+                let Some(paren) = text[at..].find('(').map(|q| at + q) else {
+                    continue;
+                };
+                let Some(close) = matching_close(text, paren) else {
+                    continue;
+                };
+                let Some(body) = first_top_level(text, close.saturating_add(1), b"{;") else {
+                    continue;
+                };
+                if text.as_bytes()[body] == b';' {
+                    continue;
+                }
+                let sig = text[close + 1..body].trim();
+                let ret = sig
+                    .strip_prefix("->")
+                    .map(|r| r.split(" where ").next().unwrap_or(r).trim().to_string())
+                    .unwrap_or_default();
+                let end = matching_close(text, body).unwrap_or(text.len());
+                out.push((name, ret, body, end));
+            }
+            out
+        }
+
+        /// The kind of owned array a `let` binding holds, from its type
+        /// annotation if it has one ([`classify_annotation`]) and otherwise
+        /// from its initializer; `None` when it holds no owned array (a
+        /// reference, a scalar, a hash object, an aggregate). An initializer
+        /// whose value the scan cannot name (a block, an `if`, a `match`, a
+        /// parenthesized expression, a dereference, an array expression) and
+        /// a `let` with neither annotation nor initializer count as plain, so
+        /// such a binding needs an annotation to pass. A call chain is plain
+        /// if any of its calls yields an array and otherwise takes the kind
+        /// of its last call; an initializer with no call follows
+        /// [`no_call_kind`].
+        fn classify_let(
+            annotation: Option<&str>,
+            init: &str,
+            returns: &BTreeMap<String, Vec<String>>,
+        ) -> Option<BufferKind> {
+            if let Some(ty) = annotation {
+                return classify_annotation(ty);
+            }
+            let init = init.trim_start();
+            if init.is_empty() {
+                // `let x;`: neither annotation nor initializer names it.
+                return Some(BufferKind::Plain);
+            }
+            let mut depth = 0usize;
+            let end = init
+                .bytes()
+                .position(|c| {
+                    match c {
+                        b'(' | b'[' | b'{' => depth = depth.saturating_add(1),
+                        b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    c == b';' && depth == 0
+                })
+                .unwrap_or(init.len());
+            let stmt = init[..end].trim_end();
+            // A block, parenthesized, `if` or `match` value, a dereference or
+            // an array expression: the scan cannot name it, so it needs an
+            // annotation.
+            let opaque = ["{", "(", "if ", "match ", "*", "["]
+                .iter()
+                .any(|s| stmt.starts_with(s));
+            if opaque {
+                return Some(BufferKind::Plain);
+            }
+            // A struct literal is an aggregate, which `unwiped_fields` checks.
+            let head = stmt
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+                .next()
+                .unwrap_or("");
+            let after_head = stmt[head.len()..].trim_start();
+            if head.starts_with(|c: char| c.is_ascii_uppercase()) && after_head.starts_with('{') {
+                return None;
+            }
+            let calls = chain_calls(stmt);
+            if calls.is_empty() {
+                return no_call_kind(stmt);
+            }
+            let wraps = stmt.starts_with("Zeroizing::new(")
+                || stmt.starts_with("oxicrypt_zeroize::Zeroizing::new(");
+            if wraps && calls.len() == 1 {
+                return Some(BufferKind::Zeroizing);
+            }
+            // The chain is plain if any of its calls yields an array, and
+            // otherwise takes the kind of its last call.
+            if calls
+                .iter()
+                .any(|c| call_kind(c, returns) == Some(BufferKind::Plain))
+            {
+                return Some(BufferKind::Plain);
+            }
+            calls.last().and_then(|c| call_kind(c, returns))
+        }
+
+        /// Calls known to return a plain array though defined outside the
+        /// file: the SHA-2 digests and integer byte conversions.
+        const ARRAY_RETURNING: [&str; 4] =
+            ["finalize", "finalize_with", "to_be_bytes", "to_le_bytes"];
+
+        /// What one call of a chain yields: `Zeroizing` for a function of the
+        /// file returning a `Zeroizing` type, plain for one returning an array
+        /// or for an external call outside [`NON_ARRAY_EXTERNAL`], and `None`
+        /// for a non-array result.
+        fn call_kind(callee: &str, returns: &BTreeMap<String, Vec<String>>) -> Option<BufferKind> {
+            if ARRAY_RETURNING.contains(&callee) {
+                return Some(BufferKind::Plain);
+            }
+            // The value a function yields, inside a `Result` if it has one.
+            let value_kind = |ret: &str| {
+                let inner = ret
+                    .strip_prefix("Result<")
+                    .and_then(|r| r.strip_suffix('>'))
+                    .and_then(|r| split_top_level(r).first().copied())
+                    .unwrap_or(ret);
+                classify_annotation(inner)
+            };
+            match returns.get(callee) {
+                Some(rets)
+                    if rets
+                        .iter()
+                        .any(|r| value_kind(r) == Some(BufferKind::Plain)) =>
+                {
+                    Some(BufferKind::Plain)
+                }
+                Some(rets) if rets.iter().any(|r| value_kind(r).is_some()) => {
+                    Some(BufferKind::Zeroizing)
+                }
+                Some(_) => None,
+                None if NON_ARRAY_EXTERNAL.contains(&callee) => None,
+                // A callee defined elsewhere may return an array: the binding
+                // needs a type annotation that names what it holds.
+                None => Some(BufferKind::Plain),
+            }
+        }
+
+        /// The names of the calls of `stmt` outside its brackets, in order:
+        /// the method chain and the call it starts from. A turbofish
+        /// (`name::<..>(`) is dropped before the name is read.
+        fn chain_calls(stmt: &str) -> Vec<&str> {
+            let b = stmt.as_bytes();
+            let mut out = Vec::new();
+            let mut depth = 0usize;
+            for (j, &c) in b.iter().enumerate() {
+                match c {
+                    b'(' if depth == 0 => {
+                        let mut pre = stmt[..j].trim_end();
+                        if pre.ends_with('>')
+                            && let Some(open) = pre.rfind("::<")
+                        {
+                            pre = &pre[..open];
+                        }
+                        let name = pre
+                            .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                            .next()
+                            .unwrap_or("");
+                        if !name.is_empty() {
+                            out.push(name);
+                        }
+                        depth += 1;
+                    }
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            out
+        }
+
+        /// An initializer with no call passes only as a literal, a cast, an
+        /// arithmetic or an index expression; a bare path or field could be
+        /// an array, so it needs an annotation.
+        fn no_call_kind(stmt: &str) -> Option<BufferKind> {
+            let s = stmt.trim_end_matches('?').trim();
+            // A string or char literal is blanked to spaces before the scan.
+            let literal = s.is_empty()
+                || s.starts_with(|c: char| c.is_ascii_digit())
+                || s.starts_with(['\'', '"', '-'])
+                || s.starts_with("b'")
+                || s == "true"
+                || s == "false";
+            let cast = s.contains(" as ");
+            let arithmetic = [
+                " + ", " - ", " * ", " / ", " % ", " << ", " >> ", " & ", " | ", " ^ ",
+            ]
+            .iter()
+            .any(|op| s.contains(op));
+            let index = s.ends_with(']');
+            if literal || cast || arithmetic || index {
+                None
+            } else {
+                Some(BufferKind::Plain)
+            }
+        }
+
+        /// The kind a type annotation gives a binding: `Zeroizing` when it
+        /// begins with `Zeroizing<`, plain when it is `_` or contains an
+        /// array type `[T; N]` that is not behind `&`, `None` otherwise.
+        fn classify_annotation(ty: &str) -> Option<BufferKind> {
+            let ty = ty.trim();
+            if ty.starts_with("Zeroizing<") || ty.starts_with("oxicrypt_zeroize::Zeroizing<") {
+                return Some(BufferKind::Zeroizing);
+            }
+            if ty == "_" {
+                return Some(BufferKind::Plain);
+            }
+            let owned_array = ty.match_indices('[').any(|(p, _)| {
+                let is_array = ty[p..].split(']').next().is_some_and(|i| i.contains(';'));
+                let before = ty[..p].trim_end();
+                let before = before.strip_suffix("mut").unwrap_or(before).trim_end();
+                let referenced = before.ends_with('&')
+                    || before
+                        .rsplit_once('&')
+                        .is_some_and(|(_, life)| life.starts_with('\'') && !life.contains(' '));
+                is_array && !referenced
+            });
+            owned_array.then_some(BufferKind::Plain)
+        }
+
+        /// Calls defined outside `slh_dsa_impl.rs` whose results on these
+        /// paths are not arrays: the hash constructors, the self-test token,
+        /// and `split_at_mut`, which yields two borrowed slices. Any other
+        /// external call bound by `let` needs a type annotation.
+        const NON_ARRAY_EXTERNAL: [&str; 4] = [
+            "new_with",
+            "new_internal",
+            "require_self_test_started_token",
+            "split_at_mut",
+        ];
+
+        /// Every `let` binding of an owned array in `src` outside test items,
+        /// with the innermost function it is in.
+        fn array_locals(src: &str) -> Vec<Buffer> {
+            let text = without_test_items(&blank_comments_and_literals(src));
+            let fns = functions(&text);
+            let mut returns: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for (name, ret, _, _) in &fns {
+                returns.entry(name.clone()).or_default().push(ret.clone());
+            }
+            let mut out = Vec::new();
+            let mut from = 0usize;
+            while let Some(p) = text[from..].find("let ") {
+                let at = from + p;
+                from = at + 4;
+                if !keyword_at(&text, at, "let") {
+                    continue;
+                }
+                // `if let` and `while let` bind by pattern, which the scan does
+                // not follow.
+                let before = text[..at].trim_end();
+                if before.ends_with("if") || before.ends_with("while") {
+                    continue;
+                }
+                let mut rest = text[at + 4..].trim_start();
+                rest = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
+                // A `let` with no initializer ends at its `;`; its kind comes
+                // from its annotation alone.
+                let (eq, init) = match top_level_eq(rest) {
+                    Some(eq) => (eq, &rest[eq + 1..]),
+                    None => (first_top_level(rest, 0, b";").unwrap_or(rest.len()), ""),
+                };
+                let (pattern, annotation) = match rest[..eq].split_once(':') {
+                    Some((pat, ty)) => (pat.trim(), Some(ty.trim())),
+                    None => (rest[..eq].trim(), None),
+                };
+                let Some(kind) = classify_let(annotation, init, &returns) else {
+                    continue;
+                };
+                let owner = fns
+                    .iter()
+                    .filter(|(_, _, s, e)| *s < at && at < *e)
+                    .min_by_key(|(_, _, s, e)| e - s)
+                    .map_or_else(|| "<item>".to_string(), |f| f.0.clone());
+                out.push(Buffer {
+                    owner,
+                    name: pattern.to_string(),
+                    kind,
+                    line: text[..at].matches('\n').count() + 1,
+                });
+            }
+            out
+        }
+
+        /// Offset of the `=` that ends a `let` pattern and annotation: the first
+        /// lone `=` outside brackets.
+        fn top_level_eq(s: &str) -> Option<usize> {
+            let b = s.as_bytes();
+            let mut depth = 0i32;
+            for (j, &c) in b.iter().enumerate() {
+                match c {
+                    b'(' | b'[' | b'<' | b'{' => depth = depth.saturating_add(1),
+                    b')' | b']' | b'>' | b'}' => depth = depth.saturating_sub(1),
+                    b'=' if depth == 0 && b.get(j + 1) != Some(&b'=') => return Some(j),
+                    b';' if depth == 0 => return None,
+                    _ => {}
+                }
+            }
+            None
+        }
+
+        /// Fields of `struct name { .. }` in `text` that are neither `Zeroizing`
+        /// nor wiped by `impl Drop for name`, as `(name, field)`; a struct not
+        /// found or with no fields is reported as `(name, "<missing>")`. A field
+        /// passes when its type begins with `Zeroizing<`, or when a line of the
+        /// `Drop` body calls a `zeroize` function on the whole field,
+        /// `&mut self.<field>)`.
+        fn unwiped_fields(text: &str, name: &str) -> Vec<(String, String)> {
+            let missing = || vec![(name.to_string(), "<missing>".to_string())];
+            let Some(at) = text.find(&format!("struct {name} {{")) else {
+                return missing();
+            };
+            let open = at + text[at..].find('{').unwrap_or(0);
+            let Some(close) = matching_close(text, open) else {
+                return missing();
+            };
+            let drop_body = text
+                .find(&format!("impl Drop for {name} {{"))
+                .and_then(|d| {
+                    let o = d + text[d..].find('{')?;
+                    Some(&text[o..=matching_close(text, o)?])
+                })
+                .unwrap_or("");
+            let mut out = Vec::new();
+            let mut fields = 0usize;
+            for field in split_top_level(&text[open + 1..close]) {
+                let Some((lhs, ty)) = field.split_once(':') else {
+                    continue;
+                };
+                let fname = lhs.split_whitespace().last().unwrap_or("").to_string();
+                fields = fields.saturating_add(1);
+                // The whole field, closed by the call's `)`: a sub-slice
+                // such as `&mut self.bytes[..4]` does not count.
+                let whole = format!("&mut self.{fname})");
+                let wiped = drop_body
+                    .lines()
+                    .any(|l| l.contains("zeroize") && l.contains(&whole));
+                let zeroizing = ty.trim_start().starts_with("Zeroizing<");
+                if !zeroizing && !wiped {
+                    out.push((name.to_string(), fname));
+                }
+            }
+            if fields == 0 {
+                return missing();
+            }
+            out
+        }
+
+        /// `body` split at commas outside brackets, empty pieces dropped.
+        fn split_top_level(body: &str) -> Vec<&str> {
+            let mut out = Vec::new();
+            let (mut depth, mut start) = (0i32, 0usize);
+            for (j, c) in body.char_indices() {
+                match c {
+                    '(' | '[' | '<' | '{' => depth = depth.saturating_add(1),
+                    ')' | ']' | '>' | '}' => depth = depth.saturating_sub(1),
+                    ',' if depth == 0 => {
+                        out.push(&body[start..j]);
+                        start = j + 1;
+                    }
+                    _ => {}
+                }
+            }
+            out.push(&body[start..]);
+            out.into_iter().filter(|s| !s.trim().is_empty()).collect()
+        }
+
+        /// Everything the FIPS 205 §3.1 rule finds wrong in `src`: a plain array
+        /// local or an unwiped aggregate field not on `reviewed`, a helper of
+        /// `helpers` with a definition whose return type is not `Zeroizing` or
+        /// with no definition, and an entry of `reviewed` that matches nothing.
+        fn buffer_violations(
+            src: &str,
+            aggregates: &[&str],
+            helpers: &[&str],
+            reviewed: &[Reviewed],
+        ) -> Vec<String> {
+            let text = without_test_items(&blank_comments_and_literals(src));
+            let mut plain: Vec<(String, String, String)> = array_locals(src)
+                .into_iter()
+                .filter(|b| b.kind == BufferKind::Plain)
+                .map(|b| (b.owner, b.name, format!("line {}", b.line)))
+                .collect();
+            for agg in aggregates {
+                for (owner, field) in unwiped_fields(&text, agg) {
+                    plain.push((owner, field, "aggregate field".to_string()));
+                }
+            }
+            let mut faults = Vec::new();
+            for (owner, name, at) in &plain {
+                if !reviewed.iter().any(|(o, n, _)| o == owner && n == name) {
+                    faults.push(format!(
+                        "{owner}: `{name}` ({at}) is neither zeroizing nor reviewed"
+                    ));
+                }
+            }
+            for (o, n, why) in reviewed {
+                if !plain.iter().any(|(owner, name, _)| owner == o && name == n) {
+                    faults.push(format!("reviewed entry {o}: `{n}` matches no plain buffer"));
+                }
+                if why.trim().is_empty() || why.trim_end_matches('.').contains(". ") {
+                    faults.push(format!(
+                        "reviewed entry {o}: `{n}` needs one sentence of reason"
+                    ));
+                }
+            }
+            let fns = functions(&text);
+            for helper in helpers {
+                let rets: Vec<&String> = fns
+                    .iter()
+                    .filter(|f| f.0 == *helper)
+                    .map(|f| &f.1)
+                    .collect();
+                if rets.is_empty() {
+                    faults.push(format!("helper `{helper}` is not defined"));
+                }
+                for ret in rets {
+                    if !ret.contains("Zeroizing") {
+                        faults.push(format!(
+                            "helper `{helper}` returns `{ret}`, not a zeroizing type"
+                        ));
+                    }
+                }
+            }
+            faults
+        }
+
+        /// FIPS 205 §3.1: local copies of inputs and sensitive intermediate data
+        /// are destroyed as soon as they are no longer needed, in key
+        /// generation, signing and verification. In `slh_dsa_impl.rs`, outside
+        /// test items, this check lists every `let` binding of an owned array
+        /// and every field of `HMsgOutput`, `Adrs` and `ExternalPrefix`, and
+        /// fails on any that is neither `Zeroizing` (or, for a field, wiped by
+        /// its aggregate's `Drop`) nor on [`SLH_DSA_REVIEWED_PLAIN`]. A binding
+        /// whose value comes from a call defined outside the file, other than
+        /// those in [`NON_ARRAY_EXTERNAL`], counts as plain unless its type
+        /// annotation names a non-array type or `Zeroizing`. It also fails
+        /// unless every definition of `prf`, `prf_msg`, `chain`, `f`,
+        /// `fors_sk_gen` and `wots_secret` returns a `Zeroizing` type, and
+        /// unless it finds zeroizing bindings in each function of
+        /// [`SLH_DSA_ZEROIZING_WITNESSES`] and at least
+        /// [`SLH_DSA_MIN_ZEROIZING_LOCALS`] in all.
+        ///
+        /// It is a source-text check and does not see: code a macro builds from
+        /// its arguments, or a `let` inside another macro's invocation that the
+        /// text does not show; `cfg`, beyond dropping `#[cfg(test)]` and
+        /// `#[cfg(all(test, ..))]` items; temporaries that are never bound, a
+        /// value moved out of a `Zeroizing` or returned by value (a move leaves
+        /// its source unwiped); whether a scalar local holds a secret; tuple
+        /// patterns, which are classified only as a whole, and bindings
+        /// whose annotation is a type alias for an array; arrays passed by
+        /// value as parameters; bindings made by `for`, `match`, `if let` and
+        /// `while let` patterns; arrays held in a type other than the three
+        /// aggregates;
+        /// and whether a binding's block is the narrowest one that uses it.
+        /// Those are read in review. A reviewed-list entry is keyed by
+        /// function and binding name, and the same names repeat across the
+        /// SHA2 and SHAKE arms of a helper, so one entry covers both.
+        #[test]
+        fn slh_dsa_has_no_plain_intermediate_buffers() {
+            let src = read_doc(SLH_DSA_IMPL);
+            let faults = buffer_violations(
+                &src,
+                &SLH_DSA_AGGREGATES,
+                &SLH_DSA_SECRET_HELPERS,
+                &SLH_DSA_REVIEWED_PLAIN,
+            );
+            assert!(
+                faults.is_empty(),
+                "SLH-DSA buffers outside the FIPS 205 §3.1 rule:\n  {}",
+                faults.join("\n  ")
+            );
+            let (missing, count) = scan_coverage(&src);
+            assert!(
+                missing.is_empty(),
+                "the scan found no zeroizing binding in {missing:?}: it has stopped \
+                 reading {SLH_DSA_IMPL} before those functions"
+            );
+            assert!(
+                count >= SLH_DSA_MIN_ZEROIZING_LOCALS,
+                "the scan found {count} zeroizing locals in {SLH_DSA_IMPL}, fewer than \
+                 {SLH_DSA_MIN_ZEROIZING_LOCALS}: it has stopped reading the file"
+            );
+        }
+
+        /// The functions of [`SLH_DSA_ZEROIZING_WITNESSES`] in which the scan
+        /// of `src` finds no zeroizing binding, and the number of zeroizing
+        /// bindings it finds.
+        fn scan_coverage(src: &str) -> (Vec<&'static str>, usize) {
+            let zeroizing: Vec<Buffer> = array_locals(src)
+                .into_iter()
+                .filter(|b| b.kind == BufferKind::Zeroizing)
+                .collect();
+            let missing = SLH_DSA_ZEROIZING_WITNESSES
+                .into_iter()
+                .filter(|w| !zeroizing.iter().any(|b| b.owner == *w))
+                .collect();
+            (missing, zeroizing.len())
+        }
+
+        #[test]
+        fn buffer_check_coverage_fails_on_a_scan_cut_short() {
+            let src = read_doc(SLH_DSA_IMPL);
+            let cut = src.find("fn fors_pk_from_sig").unwrap();
+            let (missing, count) = scan_coverage(&src[..cut]);
+            assert_eq!(missing, SLH_DSA_ZEROIZING_WITNESSES, "{count}");
+            assert!(count < SLH_DSA_MIN_ZEROIZING_LOCALS, "{count}");
+        }
+
+        /// The fixture every control below starts from: one helper, one
+        /// aggregate wiped on drop, one zeroizing local, and text that only
+        /// looks like code.
+        const BUFFER_FIXTURE: &str = r#"
+        struct Agg { bytes: [u8; 4], idx: u32 }
+        impl Drop for Agg {
+            fn drop(&mut self) {
+                oxicrypt_zeroize::zeroize(&mut self.bytes);
+                oxicrypt_zeroize::zeroize_u32(core::slice::from_mut(&mut self.idx));
+            }
+        }
+        fn prf(k: &[u8; 4]) -> Result<Zeroizing<[u8; 4]>, Error> {
+            let mut out = Zeroizing::new([0u8; 4]);
+            let note = "let leaked = [0u8; 4]; }";
+            // let leaked = [0u8; 4];
+            out.copy_from_slice(k);
+            Ok(out)
+        }
+        #[cfg(test)]
+        mod tests {
+            fn fixture() { let plain = [0u8; 4]; }
+        }
+    "#;
+
+        #[test]
+        fn buffer_check_passes_its_clean_fixture() {
+            let faults = buffer_violations(BUFFER_FIXTURE, &["Agg"], &["prf"], &[]);
+            assert!(faults.is_empty(), "{faults:?}");
+            let locals = array_locals(BUFFER_FIXTURE);
+            assert_eq!(locals.len(), 1, "{locals:?}");
+            assert_eq!(
+                (locals[0].owner.as_str(), locals[0].name.as_str()),
+                ("prf", "out")
+            );
+            assert_eq!(locals[0].kind, BufferKind::Zeroizing);
+        }
+
+        #[test]
+        fn buffer_check_reports_a_plain_secret_local() {
+            let src = BUFFER_FIXTURE.replace(
+                "let mut out = Zeroizing::new([0u8; 4]);",
+                "let mut out = Zeroizing::new([0u8; 4]);\n let mut sk_i = [0u8; 4];",
+            );
+            let faults = buffer_violations(&src, &["Agg"], &["prf"], &[]);
+            assert_eq!(faults.len(), 1, "{faults:?}");
+            assert!(faults[0].starts_with("prf: `sk_i`"), "{faults:?}");
+            let reviewed: [Reviewed; 1] = [("prf", "sk_i", "It is a fixture.")];
+            assert!(buffer_violations(&src, &["Agg"], &["prf"], &reviewed).is_empty());
+        }
+
+        #[test]
+        fn buffer_check_reports_plain_values_it_cannot_name() {
+            for init in ["*k", "{ [0u8; 4] }", "h.finalize()", "other(k)"] {
+                let src = BUFFER_FIXTURE
+                    .replace("Ok(out)", &format!("let copy = {init};\n Ok(out)"))
+                    .replace(
+                        "#[cfg(test)]",
+                        "fn other(k: &[u8; 4]) -> [u8; 4] { *k }\n #[cfg(test)]",
+                    );
+                let faults = buffer_violations(&src, &["Agg"], &["prf"], &[]);
+                assert!(
+                    faults.iter().any(|f| f.starts_with("prf: `copy`")),
+                    "{init}: {faults:?}"
+                );
+            }
+            let annotated = BUFFER_FIXTURE
+                .replace("Ok(out)", "let copy: Zeroizing<[u8; 4]> = { x };\n Ok(out)");
+            assert!(buffer_violations(&annotated, &["Agg"], &["prf"], &[]).is_empty());
+        }
+
+        #[test]
+        fn buffer_check_reports_an_annotated_let_without_initializer() {
+            let src =
+                BUFFER_FIXTURE.replace("Ok(out)", "let mut tmp: [u8; 4];\n tmp = *k;\n Ok(out)");
+            let faults = buffer_violations(&src, &["Agg"], &["prf"], &[]);
+            assert!(
+                faults.iter().any(|f| f.starts_with("prf: `tmp`")),
+                "{faults:?}"
+            );
+            let zeroizing = BUFFER_FIXTURE.replace(
+                "Ok(out)",
+                "let mut tmp: Zeroizing<[u8; 4]>;\n tmp = Zeroizing::new(*k);\n Ok(out)",
+            );
+            assert!(buffer_violations(&zeroizing, &["Agg"], &["prf"], &[]).is_empty());
+        }
+
+        #[test]
+        fn buffer_check_reports_a_value_from_an_external_call() {
+            for init in [
+                "<[u8; 4]>::try_from(&k[..]).unwrap()",
+                "k.clone()",
+                "core::array::from_fn(|i| k[i])",
+                "oxicrypt_sha::sha256::Sha256::digest(k)",
+            ] {
+                let src =
+                    BUFFER_FIXTURE.replace("Ok(out)", &format!("let copy = {init};\n Ok(out)"));
+                let faults = buffer_violations(&src, &["Agg"], &["prf"], &[]);
+                assert!(
+                    faults.iter().any(|f| f.starts_with("prf: `copy`")),
+                    "{init}: {faults:?}"
+                );
+            }
+            for allowed in [
+                "let copy: Zeroizing<[u8; 4]> = core::array::from_fn(|i| k[i]).into();",
+                "let a: Adrs = a.clone();",
+                "let h = Sha256::new_internal()?;",
+            ] {
+                let src = BUFFER_FIXTURE.replace("Ok(out)", &format!("{allowed}\n Ok(out)"));
+                let faults = buffer_violations(&src, &["Agg"], &["prf"], &[]);
+                assert!(faults.is_empty(), "{allowed}: {faults:?}");
+            }
+        }
+
+        /// Whether the fixture with `stmt` added to `prf` reports a binding of
+        /// `prf` named `name`.
+        fn fixture_flags(stmt: &str, name: &str) -> bool {
+            let src = BUFFER_FIXTURE
+                .replace("Ok(out)", &format!("{stmt}\n Ok(out)"))
+                .replace(
+                    "#[cfg(test)]",
+                    "fn other(k: &[u8; 4]) -> [u8; 4] { *k }\n #[cfg(test)]",
+                );
+            buffer_violations(&src, &["Agg"], &["prf"], &[])
+                .iter()
+                .any(|f| f.starts_with(&format!("prf: `{name}`")))
+        }
+
+        #[test]
+        fn buffer_check_classifies_a_call_chain_by_every_call() {
+            for stmt in [
+                "let d = Sha256::new_with(s).finalize_with(s);",
+                "let s = seed.split_at_mut(N).0.try_into().unwrap();",
+                "let s = other(k).len();",
+                "let a = core::array::from_fn::<u8, 4, _>(|i| k[i]);",
+            ] {
+                assert!(
+                    fixture_flags(stmt, stmt.split(' ').nth(1).unwrap()),
+                    "{stmt}"
+                );
+            }
+            for stmt in ["let h = Sha256::new_internal()?;", "let z = prf(k)?;"] {
+                assert!(
+                    !fixture_flags(stmt, stmt.split(' ').nth(1).unwrap()),
+                    "{stmt}"
+                );
+            }
+        }
+
+        #[test]
+        fn buffer_check_reports_a_bare_path_or_field() {
+            for stmt in ["let b = self.bytes;", "let c = arr;", "let m = h_out.md;"] {
+                assert!(
+                    fixture_flags(stmt, stmt.split(' ').nth(1).unwrap()),
+                    "{stmt}"
+                );
+            }
+            for stmt in [
+                "let n = 4usize;",
+                "let n = k[0] as u32;",
+                "let n = a + b;",
+                "let n = k[0];",
+                "let n: &[u8; 4] = k;",
+            ] {
+                assert!(!fixture_flags(stmt, "n"), "{stmt}");
+            }
+        }
+
+        #[test]
+        fn buffer_check_reports_a_value_it_cannot_name() {
+            for stmt in [
+                "let c = { *k };",
+                "let c = (*k).clone();",
+                "let c = { k.clone() };",
+            ] {
+                assert!(fixture_flags(stmt, "c"), "{stmt}");
+            }
+            assert!(!fixture_flags("let c: usize = { k.len() };", "c"));
+        }
+
+        #[test]
+        fn buffer_check_reads_the_annotation() {
+            for ty in [
+                "_",
+                "Option<[u8; 4]>",
+                "Result<[u8; 4], Error>",
+                "core::mem::ManuallyDrop<[u8; 4]>",
+                "(u32, [u8; 4])",
+                "Vec<Zeroizing<[u8; 4]>>",
+            ] {
+                assert!(fixture_flags(&format!("let x: {ty} = y;"), "x"), "{ty}");
+            }
+            assert!(fixture_flags("let x;", "x"));
+            for ty in [
+                "Zeroizing<[u8; 4]>",
+                "&[u8; 4]",
+                "&mut [u8; 4]",
+                "&'a [u8; 4]",
+                "u32",
+            ] {
+                assert!(!fixture_flags(&format!("let x: {ty} = y;"), "x"), "{ty}");
+            }
+        }
+
+        #[test]
+        fn buffer_check_reports_a_partly_wiped_or_tuple_field() {
+            let partial = BUFFER_FIXTURE.replace(
+                "oxicrypt_zeroize::zeroize(&mut self.bytes);",
+                "oxicrypt_zeroize::zeroize(&mut self.bytes[..4]);",
+            );
+            assert_eq!(
+                buffer_violations(&partial, &["Agg"], &["prf"], &[]),
+                ["Agg: `bytes` (aggregate field) is neither zeroizing nor reviewed"]
+            );
+            let tuple = BUFFER_FIXTURE.replace(
+                "struct Agg { bytes: [u8; 4], idx: u32 }",
+                "struct Agg { bytes: [u8; 4], idx: u32, pair: (Zeroizing<[u8; 4]>, [u8; 64]) }",
+            );
+            assert_eq!(
+                buffer_violations(&tuple, &["Agg"], &["prf"], &[]),
+                ["Agg: `pair` (aggregate field) is neither zeroizing nor reviewed"]
+            );
+        }
+
+        #[test]
+        fn buffer_check_reports_an_unwiped_aggregate_field() {
+            let src = BUFFER_FIXTURE.replace("oxicrypt_zeroize::zeroize(&mut self.bytes);", "");
+            let faults = buffer_violations(&src, &["Agg"], &["prf"], &[]);
+            assert_eq!(
+                faults,
+                ["Agg: `bytes` (aggregate field) is neither zeroizing nor reviewed"]
+            );
+            let faults = buffer_violations(BUFFER_FIXTURE, &["Missing"], &["prf"], &[]);
+            assert_eq!(faults.len(), 1, "{faults:?}");
+        }
+
+        #[test]
+        fn buffer_check_reports_a_helper_with_a_plain_return() {
+            let src = BUFFER_FIXTURE.replace(
+                "-> Result<Zeroizing<[u8; 4]>, Error>",
+                "-> Result<[u8; 4], Error>",
+            );
+            let faults = buffer_violations(&src, &["Agg"], &["prf"], &[]);
+            assert!(
+                faults.iter().any(|f| f.starts_with("helper `prf` returns")),
+                "{faults:?}"
+            );
+            let faults = buffer_violations(BUFFER_FIXTURE, &["Agg"], &["prf", "chain"], &[]);
+            assert_eq!(faults, ["helper `chain` is not defined"]);
+        }
+
+        #[test]
+        fn buffer_check_reports_a_stale_reviewed_entry() {
+            let reviewed: [Reviewed; 1] = [("prf", "gone", "It was removed.")];
+            let faults = buffer_violations(BUFFER_FIXTURE, &["Agg"], &["prf"], &reviewed);
+            assert_eq!(
+                faults,
+                ["reviewed entry prf: `gone` matches no plain buffer"]
+            );
+        }
+    }
 }

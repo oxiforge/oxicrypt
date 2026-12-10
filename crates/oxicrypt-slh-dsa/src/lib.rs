@@ -99,6 +99,79 @@
 //! [`keygen_from_seed`] takes the three seeds from the caller and runs
 //! `slh_keygen_internal` (§9.1 Algorithm 18).
 //!
+//! # Zeroization (FIPS 205 §3.1)
+//!
+//! FIPS 205 §3.1 requires that local copies of the inputs and potentially
+//! sensitive intermediate data are destroyed as soon as they are no longer
+//! needed, in key generation, signing and verification. In `slh_dsa_impl.rs`,
+//! which implements those three paths, every array bound by `let` is
+//! [`Zeroizing`](oxicrypt_zeroize::Zeroizing) storage, wiped with volatile
+//! stores when its binding drops: the drawn seeds; every `PRF` output keyed
+//! by `SK.seed` (the WOTS+ chain starting values and the FORS secret
+//! values) and, for the SHA2 sets, the full digest each is truncated from;
+//! the HMAC pad blocks, inner digest and full outer digest of `PRF_msg` and
+//! the randomizer `R`; every WOTS+ chain value and `F` output; the WOTS+
+//! digits and checksum; the FORS, XMSS and hyper-tree nodes, roots and
+//! public-key buffers; and the `H_msg` output. Verification follows the
+//! same rule. Each buffer is bound in the block that uses it, so it is
+//! wiped when its use ends: this crate's copies of the HMAC pad blocks once
+//! the hash has been given them, the inner digest once the outer hash has
+//! read it, the `3n`-byte seed once the pair is assembled, the seed and
+//! both halves in place before a pairwise consistency failure enters the
+//! error state, the context prefix once `H_msg` has run, and the FORS
+//! digest once the FORS step has consumed it. A WOTS+ chain takes its start
+//! value by value and advances it in place. The helpers that return values
+//! derived from `SK.seed` or `SK.prf` (`prf`, `prf_msg`, `chain`, `f`,
+//! `fors_sk_gen`, `wots_secret`) return `Zeroizing` types. The crate's
+//! three aggregates on these paths wipe on
+//! drop: the address, which carries the hyper-tree and leaf indices and is
+//! cloned rather than copied, so each clone is wiped too; the `H_msg`
+//! output, whose digest is `Zeroizing` and whose two indices its `Drop`
+//! wipes; and the `0x00 ‖ |ctx| ‖ ctx` prefix of [`sign`] and [`verify`],
+//! whose buffer is `Zeroizing`.
+//!
+//! The key pair and the signature are assembled in `Zeroizing` staging
+//! buffers, and each part of the signature is written in place as it is
+//! computed. On success the result is copied into the array the function
+//! returns and the staging buffer is wiped; on an error the staging buffer
+//! is wiped and nothing is returned. The returned arrays, and buffers the
+//! caller passes by reference, are the caller's to wipe. The hash objects
+//! wipe their own state on drop.
+//!
+//! `tools/doc-guard`'s `slh_dsa_has_no_plain_intermediate_buffers` checks
+//! the source of `slh_dsa_impl.rs`: every `let` binding of an array and
+//! every field of the three aggregates is zeroizing or on a reviewed list,
+//! which is empty, and the six helpers return zeroizing types. Unproven,
+//! because no test observes freed stack memory: that each buffer is bound
+//! in the narrowest block that uses it, and that no copy outlives it.
+//!
+//! Known copies that are not wiped:
+//!
+//! - Rust moves are bitwise copies that leave their source unwiped, so a
+//!   `Zeroizing` value or one of the three aggregates (the address, the
+//!   `H_msg` output, the context prefix) returned or passed by value can
+//!   leave a copy in a stack slot the compiler did not elide.
+//! - The SHA2 digests arrive by value from `oxicrypt-sha` before they are
+//!   wrapped.
+//! - `oxicrypt-sha` does not wipe its own stack copies. `Sha256::update`
+//!   and `Sha512::update` copy each whole input block into a local
+//!   (`let mut fixed`) and each buffered block into another
+//!   (`let block = self.buffer`), as does finalization, and the portable
+//!   compression leaves its message schedule `w` on the stack. So the HMAC
+//!   blocks `SK.prf ^ ipad` and `SK.prf ^ opad` of `PRF_msg`, the final
+//!   block of `PRF`, which holds `SK.seed`, and the schedules derived from
+//!   them remain on the stack unwiped.
+//! - Unbound temporaries that carry index bytes: the `to_be_bytes()` and
+//!   `from_be_bytes([..])` values the address setters and getters build.
+//! - Scalar copies of secret-dependent values: the tree and leaf indices
+//!   passed by value into the hyper-tree, XMSS and FORS functions, the FORS
+//!   leaf indices, the WOTS+ digits and step counts, and the message bytes
+//!   read in `base_w`. The layer loops of the hyper-tree wipe their own
+//!   tree and leaf index copies, and the checksum accumulator is wiped.
+//! - The power-up self-tests in `cast.rs` hold their known-answer vectors,
+//!   which are public constants, and the pairs and signatures computed
+//!   from them in plain arrays.
+//!
 //! # Self-tests
 //!
 //! [`KATS`] holds the power-up self-tests: separate key generation,
@@ -262,7 +335,7 @@ pub(crate) mod test_support {
             if let Some((request, error)) = self.fail_on
                 && request == i
             {
-                out.fill(0);
+                oxicrypt_zeroize::zeroize(out);
                 return Err(error);
             }
             for (j, b) in out.iter_mut().enumerate() {
