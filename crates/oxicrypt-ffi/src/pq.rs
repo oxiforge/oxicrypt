@@ -1,6 +1,7 @@
 //! The bodies of the ML-DSA and ML-KEM key generation, key expansion,
-//! encapsulation and decapsulation symbols, shared by every parameter set.
-//! Each applies the check order of the shared DRBG handle:
+//! encapsulation and decapsulation symbols, and of the SLH-DSA key
+//! generation symbols that take a DRBG handle, shared by every parameter
+//! set. Each applies the check order of the shared DRBG handle:
 //!
 //! 1. Each pointer and length pair, in parameter order: a NULL required
 //!    pointer returns `NullPointer = 10`, and a range that runs past the top
@@ -15,7 +16,8 @@
 //! 5. A handle in use returns `Busy = 32`.
 //! 6. The FIPS 203 §7.2 check of an encapsulation key returns
 //!    `InvalidInput = 5`, then a DRBG weaker than the parameter set
-//!    requires returns `RbgTooWeak = 31` (FIPS 203 §3.3, FIPS 204 §3.6.1).
+//!    requires returns `RbgTooWeak = 31` (FIPS 203 §3.3, FIPS 204 §3.6.1,
+//!    FIPS 205 §10.1).
 //! 7. The operation, with the DRBG's codes and `ConditionalTestFailed = 3`
 //!    when the pairwise consistency test fails (FIPS 140-3 IG 10.3.A).
 //!
@@ -108,6 +110,42 @@ pub(crate) unsafe fn keygen_rbg<const P: usize, const S: usize, const N: usize>(
             None => write_all(&[(pk_out, &pk), (sk_out, sk.as_slice())]),
         }
     }
+}
+
+/// Key generation from the caller's DRBG handle with no seed output: writes
+/// the public key to `pk_out` and the secret key to `sk_out`. SLH-DSA uses
+/// it: its private key holds the seeds it was generated from (FIPS 205
+/// §10.1), and FIPS 205 provides no separate seed for later expansion.
+///
+/// # Safety
+///
+/// `rbg` must be NULL or a live handle from a `_new_rbg` function; `pk_out`
+/// and `sk_out` NULL or valid for writes of `P` and `S` bytes.
+pub(crate) unsafe fn keygen_pair_rbg<const P: usize, const S: usize>(
+    rbg: *mut OxiDrbg,
+    pk_out: *mut u8,
+    sk_out: *mut u8,
+    service: Service,
+    keygen: fn(&mut DrbgKind) -> Result<Pair<P, S>, Error>,
+) -> Result<(), R> {
+    disjoint(&[
+        span(rbg, size_of::<OxiDrbg>(), true)?,
+        span(pk_out, P, true)?,
+        span(sk_out, S, true)?,
+    ])?;
+    admit(service)?;
+    // SAFETY: `rbg` was checked non-NULL by `span` and shares no byte with
+    // an output, by `disjoint` above, and is a live handle by contract.
+    let (pk, sk) = unsafe {
+        with_held(rbg, |kind| {
+            keygen(kind).map(|(pk, sk)| (pk, Zeroizing::new(sk)))
+        })
+    }?
+    .map_err(R::from)?;
+    // SAFETY: `pk_out` and `sk_out` were checked by `span` and `disjoint`
+    // above, are valid for `P` and `S` bytes by contract, and overlap none of
+    // this function's buffers.
+    unsafe { write_all(&[(pk_out, &pk), (sk_out, sk.as_slice())]) }
 }
 
 /// Key expansion from a caller's seed: reads `D` bytes at `d` and `Z` at

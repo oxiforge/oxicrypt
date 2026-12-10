@@ -363,3 +363,15 @@ OXI_RESULT_BUSY = 32
 OXI_RESULT_ENTROPY_UNAVAILABLE = 33
 OXI_RESULT_KEY_EXHAUSTED = 34
 OXI_RESULT_INTERNAL = 255
+oxi_slh_dsa_sha2_128f_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
+oxi_slh_dsa_sha2_128s_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
+oxi_slh_dsa_sha2_192f_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
+oxi_slh_dsa_sha2_192s_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
+oxi_slh_dsa_sha2_256f_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
+oxi_slh_dsa_sha2_256s_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
+oxi_slh_dsa_shake_128f_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
+oxi_slh_dsa_shake_128s_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
+oxi_slh_dsa_shake_192f_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
+oxi_slh_dsa_shake_192s_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
+oxi_slh_dsa_shake_256f_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
+oxi_slh_dsa_shake_256s_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int

@@ -69,7 +69,19 @@ TESTS := test_init test_aes_gcm test_aes_modes test_handles \
          test_lms_verify test_drbg_smoke \
          test_kw_fail_writes_nothing test_ccm_decrypt_code_is_22 test_buffer_contract \
          test_gcm_key_count_ops test_key_handle_kind_checked \
-         test_pq_rbg_entry_points test_pq_input_checks test_concurrent_services
+         test_pq_rbg_entry_points test_pq_input_checks test_concurrent_services \
+         test_slh_dsa_keygen_rbg_codes test_slh_dsa_seeded_keygen_still_runs
+
+# Compiled against the previous release's oxicrypt.h, read from git at
+# $(PREVIOUS_RELEASE), and run in test-cdylib only: it checks the SONAME of
+# the library it loaded, which a static executable does not have. The
+# header is refused if it declares the SLH-DSA _keygen_rbg functions, which
+# the previous release does not have, or lacks the seed-taking function the
+# test calls.
+OLD_HEADER_TEST := test_slh_dsa_old_header_links
+PREVIOUS_RELEASE := v0.27.0
+PREVIOUS_INCLUDE_DIR := $(OUT_DIR)/previous-include
+PREVIOUS_HEADER := $(PREVIOUS_INCLUDE_DIR)/oxicrypt.h
 
 # Prints one row=<name> line per oxi_aes_* function it drives and
 # enumerated=<n>; the sorted row names are compared, as a list, with the
@@ -150,14 +162,46 @@ PQ_CONTRACT_CHECK = if [ $$t = $(PQ_CONTRACT_TEST) ]; then \
 	    rmdir "$$cmp_dir"; \
 	  fi
 
+# Prints one row=<name> line per SLH-DSA _keygen_rbg function it drives; the
+# sorted row names are compared, as a list, with the SLH-DSA _keygen_rbg
+# functions oxicrypt.h declares, in test-cdylib and test-staticlib. A
+# missing, extra or duplicated row, or a header with no such function, fails
+# the run and prints the difference.
+SLH_CONTRACT_TEST := test_slh_dsa_keygen_rbg_codes
+SLH_SYMBOL_NAME_PATTERN := '^int oxi_slh_dsa_[a-z0-9_]+_keygen_rbg\('
+# Run inside a test loop after $$t passed, with its output in $$out.
+SLH_CONTRACT_CHECK = if [ $$t = $(SLH_CONTRACT_TEST) ]; then \
+	    cmp_dir=$$(mktemp -d); \
+	    echo "$$out" | sed -n 's/^row=\(oxi_slh_dsa_[a-z0-9_]*\)$$/\1/p' | sort > "$$cmp_dir/got"; \
+	    grep -oE $(SLH_SYMBOL_NAME_PATTERN) $(INCLUDE_DIR)/oxicrypt.h | sed 's/^int //; s/($$//' | sort > "$$cmp_dir/want"; \
+	    if [ ! -s "$$cmp_dir/want" ]; then \
+	      echo "FAILED: $$t: oxicrypt.h declares no SLH-DSA _keygen_rbg function"; \
+	      failed=$$((failed + 1)); \
+	    elif ! cmp -s "$$cmp_dir/got" "$$cmp_dir/want"; then \
+	      echo "FAILED: $$t: its rows differ from the SLH-DSA _keygen_rbg functions in oxicrypt.h (< rows, > header):"; \
+	      diff "$$cmp_dir/got" "$$cmp_dir/want" | grep '^[<>]'; \
+	      failed=$$((failed + 1)); \
+	    else \
+	      echo "$$t: $$(wc -l < "$$cmp_dir/want") rows match the SLH-DSA _keygen_rbg functions oxicrypt.h declares"; \
+	    fi; \
+	    rm -f "$$cmp_dir/got" "$$cmp_dir/want"; \
+	    rmdir "$$cmp_dir"; \
+	  fi
+
 # Passes only against an artifact that was NOT signed.
 REFUSAL_TEST := test_integrity_unsigned
 
+# The SLH-DSA pairwise consistency failures, one process per function;
+# each includes slh_dsa_pct_fault.h.
+SLH_PCT_TESTS := test_slh_dsa_pct_fault_rbg_seed test_slh_dsa_pct_fault_rbg_root \
+                 test_slh_dsa_pct_fault_seeded_seed test_slh_dsa_pct_fault_seeded_root
+
 # Run against the fault-injection library, compiled with
-# OXICRYPT_FAULT_INJECTION defined. Of the three tests also in TESTS,
-# test_pq_rbg_entry_points and test_concurrent_services add fault-only
-# cases under that macro and test_pq_input_checks runs unchanged; the rest
-# run against this library only.
+# OXICRYPT_FAULT_INJECTION defined. Of the four tests also in TESTS,
+# test_pq_rbg_entry_points, test_concurrent_services and
+# test_slh_dsa_keygen_rbg_codes add fault-only cases under that macro and
+# test_pq_input_checks runs unchanged; the rest run against this library
+# only.
 FAULT_TESTS := test_pq_rbg_entry_points test_pq_input_checks test_concurrent_services \
                test_pct_failure_code_ecdsa test_pct_failure_code_ecdh test_pct_failure_code_rsa \
                test_oxi_drbg_handle test_drbg_buffer_contract \
@@ -167,7 +211,8 @@ FAULT_TESTS := test_pq_rbg_entry_points test_pq_input_checks test_concurrent_ser
                test_output_inhibited_after_failure \
                test_typed_from_module_replace test_typed_uninstantiated_codes \
                test_inherited_handle_reinstantiate test_drbg_fork_two_threads \
-               test_entropy_on_demand_codes test_drbg_generate_additional_bounds
+               test_entropy_on_demand_codes test_drbg_generate_additional_bounds \
+               test_slh_dsa_keygen_rbg_codes $(SLH_PCT_TESTS)
 # Must reach the output check through the test hold, never through a delay.
 HANDSHAKE_TEST := test_output_inhibited_after_failure
 # Prints enumerated=<n>, compared with the DRBG functions oxicrypt.h declares.
@@ -209,11 +254,11 @@ all: test-cdylib test-staticlib test-unsigned test-fault
 
 # Runs every test even after a failure, so one run reports all of them.
 # Both link modes also fail when the row names of AES_CONTRACT_TEST,
-# AES_KIND_TEST or PQ_CONTRACT_TEST differ from the oxicrypt.h functions
-# each covers.
-test-cdylib: $(addprefix $(OUT_DIR)/cdylib/,$(TESTS)) $(SIGNED_SO)
+# AES_KIND_TEST, PQ_CONTRACT_TEST or SLH_CONTRACT_TEST differ from the
+# oxicrypt.h functions each covers.
+test-cdylib: $(addprefix $(OUT_DIR)/cdylib/,$(TESTS) $(OLD_HEADER_TEST)) $(SIGNED_SO)
 	@failed=0; \
-	for t in $(TESTS); do \
+	for t in $(TESTS) $(OLD_HEADER_TEST); do \
 	  echo "Running $$t (cdylib, signed)..."; \
 	  out=$$(LD_LIBRARY_PATH=$(dir $(SIGNED_SO)) $(OUT_DIR)/cdylib/$$t); rc=$$?; \
 	  [ -n "$$out" ] && echo "$$out"; \
@@ -221,8 +266,9 @@ test-cdylib: $(addprefix $(OUT_DIR)/cdylib/,$(TESTS)) $(SIGNED_SO)
 	  $(AES_CONTRACT_CHECK); \
 	  $(AES_KIND_CHECK); \
 	  $(PQ_CONTRACT_CHECK); \
+	  $(SLH_CONTRACT_CHECK); \
 	done; \
-	echo "cdylib: $$(( $(words $(TESTS)) - failed )) passed, $$failed failed"; \
+	echo "cdylib: $$(( $(words $(TESTS) $(OLD_HEADER_TEST)) - failed )) passed, $$failed failed"; \
 	[ $$failed -eq 0 ]
 
 test-staticlib: $(STATICLIB_BINS)
@@ -235,6 +281,7 @@ test-staticlib: $(STATICLIB_BINS)
 	  $(AES_CONTRACT_CHECK); \
 	  $(AES_KIND_CHECK); \
 	  $(PQ_CONTRACT_CHECK); \
+	  $(SLH_CONTRACT_CHECK); \
 	done; \
 	echo "staticlib: $$(( $(words $(TESTS)) - failed )) passed, $$failed failed"; \
 	[ $$failed -eq 0 ]
@@ -304,6 +351,30 @@ $(FAULT_SO): fault-lib $(SIGN)
 $(OUT_DIR)/fault/bin/%: %.c fault-lib
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -DOXICRYPT_FAULT_INJECTION -o $@ $< -L$(FAULT_LIB_DIR) -loxicrypt_ffi $(LDLIBS)
+
+$(addprefix $(OUT_DIR)/fault/bin/,$(SLH_PCT_TESTS)): slh_dsa_pct_fault.h
+
+$(PREVIOUS_HEADER):
+	@mkdir -p $(dir $@)
+	@if ! git show $(PREVIOUS_RELEASE):crates/oxicrypt-ffi/include/oxicrypt.h > $@.tmp; then \
+	  rm -f $@.tmp; \
+	  echo "FAILED: cannot read oxicrypt.h at tag $(PREVIOUS_RELEASE); fetch it with git fetch origin tag $(PREVIOUS_RELEASE)"; \
+	  exit 1; \
+	fi
+	@if grep -q 'oxi_slh_dsa_[a-z0-9_]*_keygen_rbg' $@.tmp; then \
+	  echo "FAILED: the $(PREVIOUS_RELEASE) header declares an SLH-DSA _keygen_rbg function"; \
+	  exit 1; \
+	fi
+	@if ! grep -q '^int oxi_slh_dsa_sha2_128f_keygen(' $@.tmp; then \
+	  echo "FAILED: the $(PREVIOUS_RELEASE) header does not declare oxi_slh_dsa_sha2_128f_keygen"; \
+	  exit 1; \
+	fi
+	mv $@.tmp $@
+
+# Only the previous header is on the include path.
+$(OUT_DIR)/cdylib/$(OLD_HEADER_TEST): $(OLD_HEADER_TEST).c $(PREVIOUS_HEADER) $(LIB_DIR)/liboxicrypt_ffi.so
+	@mkdir -p $(dir $@)
+	$(CC) -I$(PREVIOUS_INCLUDE_DIR) -Wall -Wextra -O2 -o $@ $< -L$(LIB_DIR) -loxicrypt_ffi $(LDLIBS)
 
 $(SIGNED_SO): $(LIB_DIR)/liboxicrypt_ffi.so $(SIGN)
 	@mkdir -p $(dir $@)

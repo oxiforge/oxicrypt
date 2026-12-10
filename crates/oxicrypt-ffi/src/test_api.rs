@@ -68,7 +68,8 @@ pub unsafe extern "C" fn oxi_test_hold_busy(h: *mut OxiDrbg, on: c_int) {
 /// time: the next key generation or key expansion of each armed family
 /// returns `ConditionalTestFailed = 3` and puts the module in its error
 /// state. Ed25519 is not armed: no C function runs the Ed25519 pairwise
-/// consistency test.
+/// consistency test. SLH-DSA is not armed: [`oxi_test_corrupt_next_pk_slh_dsa`]
+/// arms it.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_test_corrupt_next_key(on: c_int) {
     if on != 0 {
@@ -124,6 +125,25 @@ pub extern "C" fn oxi_test_corrupt_next_pk_ecdh() {
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_test_corrupt_next_pk_rsa() {
     oxicrypt_rsa::seam::corrupt_next_pk();
+}
+
+/// Arm or disarm a pairwise consistency test failure in the next SLH-DSA
+/// key generation in the process, of any parameter set, through a
+/// `_keygen_rbg` or a seed-taking `_keygen` function: `which` 0 disarms, 1
+/// corrupts byte 1 of the public key (inside `PK.seed`) and 2 corrupts byte
+/// `n + 1` (inside `PK.root`) before the test, which then fails: the call
+/// returns `ConditionalTestFailed = 3` and the module enters its error
+/// state. Arming one corruption disarms the other. Returns `Ok = 0`, or
+/// `InvalidInput = 5` for any other `which`, which changes nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn oxi_test_corrupt_next_pk_slh_dsa(which: c_int) -> c_int {
+    match which {
+        0 => oxicrypt_slh_dsa::seam::disarm(),
+        1 => oxicrypt_slh_dsa::seam::corrupt_next_pk_seed(),
+        2 => oxicrypt_slh_dsa::seam::corrupt_next_pk_root(),
+        _ => return crate::error::OxiResult::InvalidInput as c_int,
+    }
+    crate::error::OxiResult::Ok as c_int
 }
 
 /// Make the entropy source fail its start-up health tests, which puts the
@@ -224,7 +244,7 @@ mod tests {
         };
         let exported = exported_names(&read("src/test_api.rs"));
         let declared = declared_names(&read("include/oxicrypt-test.h"));
-        assert_eq!(exported.len(), 15, "{exported:?}");
+        assert_eq!(exported.len(), 16, "{exported:?}");
         assert_eq!(declared, exported);
         assert!(!read("include/oxicrypt.h").contains("oxi_test_"));
 

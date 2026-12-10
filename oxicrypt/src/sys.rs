@@ -735,6 +735,66 @@ unsafe extern "C" {
         ctx_len: usize,
         sig_ptr: *const u8,
     ) -> c_int;
+    pub(crate) fn oxi_slh_dsa_sha2_128s_keygen_rbg(
+        rbg: *mut OxiDrbg,
+        pk_out: *mut u8,
+        sk_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_slh_dsa_sha2_128f_keygen_rbg(
+        rbg: *mut OxiDrbg,
+        pk_out: *mut u8,
+        sk_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_slh_dsa_sha2_192s_keygen_rbg(
+        rbg: *mut OxiDrbg,
+        pk_out: *mut u8,
+        sk_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_slh_dsa_sha2_192f_keygen_rbg(
+        rbg: *mut OxiDrbg,
+        pk_out: *mut u8,
+        sk_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_slh_dsa_sha2_256s_keygen_rbg(
+        rbg: *mut OxiDrbg,
+        pk_out: *mut u8,
+        sk_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_slh_dsa_sha2_256f_keygen_rbg(
+        rbg: *mut OxiDrbg,
+        pk_out: *mut u8,
+        sk_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_slh_dsa_shake_128s_keygen_rbg(
+        rbg: *mut OxiDrbg,
+        pk_out: *mut u8,
+        sk_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_slh_dsa_shake_128f_keygen_rbg(
+        rbg: *mut OxiDrbg,
+        pk_out: *mut u8,
+        sk_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_slh_dsa_shake_192s_keygen_rbg(
+        rbg: *mut OxiDrbg,
+        pk_out: *mut u8,
+        sk_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_slh_dsa_shake_192f_keygen_rbg(
+        rbg: *mut OxiDrbg,
+        pk_out: *mut u8,
+        sk_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_slh_dsa_shake_256s_keygen_rbg(
+        rbg: *mut OxiDrbg,
+        pk_out: *mut u8,
+        sk_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_slh_dsa_shake_256f_keygen_rbg(
+        rbg: *mut OxiDrbg,
+        pk_out: *mut u8,
+        sk_out: *mut u8,
+    ) -> c_int;
     pub(crate) fn oxi_lms_verify(
         pk_ptr: *const u8,
         msg_ptr: *const u8,

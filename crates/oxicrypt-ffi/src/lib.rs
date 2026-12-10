@@ -129,9 +129,10 @@ pub use rbg::{
 pub use test_api::{
     oxi_test_corrupt_next_dk_ml_kem, oxi_test_corrupt_next_key, oxi_test_corrupt_next_pk_ecdh,
     oxi_test_corrupt_next_pk_ecdsa, oxi_test_corrupt_next_pk_ml_dsa, oxi_test_corrupt_next_pk_rsa,
-    oxi_test_fail_next_alloc, oxi_test_fail_next_on_demand, oxi_test_hold_busy, oxi_test_is_parked,
-    oxi_test_last_freed_bytes_zero, oxi_test_park_before_output, oxi_test_poison_entropy,
-    oxi_test_release_parked, oxi_test_set_seed_stream,
+    oxi_test_corrupt_next_pk_slh_dsa, oxi_test_fail_next_alloc, oxi_test_fail_next_on_demand,
+    oxi_test_hold_busy, oxi_test_is_parked, oxi_test_last_freed_bytes_zero,
+    oxi_test_park_before_output, oxi_test_poison_entropy, oxi_test_release_parked,
+    oxi_test_set_seed_stream,
 };
 
 use crate::error::{OxiResult as R, status_kdf, status_module};
@@ -4096,23 +4097,731 @@ pub unsafe extern "C" fn oxi_ml_kem_768_decapsulate(
     })
 }
 
+// ── SLH-DSA key generation from a DRBG handle (FIPS 205) ─────────
+
+/// SLH-DSA-SHA2-128s key generation (FIPS 205 §10.1 Algorithm 21): draws
+/// `SK.seed`, `SK.prf` and `PK.seed` from the caller's DRBG handle as three
+/// requests of 16 bytes each, builds the pair with Algorithm 18 and runs the
+/// pairwise consistency test on it (FIPS 140-3 IG 10.3.A) before anything is
+/// written. The private key holds the three seeds; no other seed is output.
+///
+/// Buffers: `pk_out`, 32 writable bytes; `sk_out`, 64 writable bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `rbg`,
+///   `pk_out` or `sk_out` is NULL, `InvalidInput = 5` when a range runs
+///   past the top of the address space.
+/// - `InvalidInput = 5`: an output shares a byte with the other output or
+///   with the handle.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   SLH-DSA-SHA2-128s key generation, or the handle's DRBG.
+/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `Busy = 32`: the handle is in use by another call.
+/// - `RbgTooWeak = 31`: the DRBG's security strength is below 128 bits;
+///   nothing is drawn.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
+///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+///   path another thread holds; `EntropyUnavailable = 33` when the entropy
+///   source fails during that reseed, which puts the module in its error
+///   state; `NotOperational = 1` when the module leaves the operational
+///   state during the call.
+/// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
+///   The module has entered its error state, and every later call returns
+///   `NotOperational = 1`.
+///
+/// Outputs are written only on success. A module that enters its error
+/// state between the copies zeroes the output already copied and returns
+/// `NotOperational = 1`.
+///
+/// # Safety
+///
+/// `rbg` must be NULL or a live handle from a `_new_rbg` function, and
+/// every non-NULL buffer valid for writes of its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_keygen_rbg(
+    rbg: *mut OxiDrbg,
+    pk_out: *mut u8,
+    sk_out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `keygen_pair_rbg`'s contract, which is this
+    // function's.
+    aes::code(unsafe {
+        pq::keygen_pair_rbg(
+            rbg,
+            pk_out,
+            sk_out,
+            oxicrypt_module::Service::SlhDsaSha2128sKeygen,
+            oxicrypt_slh_dsa::slh_dsa_sha2_128s::keygen::<DrbgKind>,
+        )
+    })
+}
+
+/// SLH-DSA-SHA2-128f key generation (FIPS 205 §10.1 Algorithm 21): draws
+/// `SK.seed`, `SK.prf` and `PK.seed` from the caller's DRBG handle as three
+/// requests of 16 bytes each, builds the pair with Algorithm 18 and runs the
+/// pairwise consistency test on it (FIPS 140-3 IG 10.3.A) before anything is
+/// written. The private key holds the three seeds; no other seed is output.
+///
+/// Buffers: `pk_out`, 32 writable bytes; `sk_out`, 64 writable bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `rbg`,
+///   `pk_out` or `sk_out` is NULL, `InvalidInput = 5` when a range runs
+///   past the top of the address space.
+/// - `InvalidInput = 5`: an output shares a byte with the other output or
+///   with the handle.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   SLH-DSA-SHA2-128f key generation, or the handle's DRBG.
+/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `Busy = 32`: the handle is in use by another call.
+/// - `RbgTooWeak = 31`: the DRBG's security strength is below 128 bits;
+///   nothing is drawn.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
+///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+///   path another thread holds; `EntropyUnavailable = 33` when the entropy
+///   source fails during that reseed, which puts the module in its error
+///   state; `NotOperational = 1` when the module leaves the operational
+///   state during the call.
+/// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
+///   The module has entered its error state, and every later call returns
+///   `NotOperational = 1`.
+///
+/// Outputs are written only on success. A module that enters its error
+/// state between the copies zeroes the output already copied and returns
+/// `NotOperational = 1`.
+///
+/// # Safety
+///
+/// `rbg` must be NULL or a live handle from a `_new_rbg` function, and
+/// every non-NULL buffer valid for writes of its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_keygen_rbg(
+    rbg: *mut OxiDrbg,
+    pk_out: *mut u8,
+    sk_out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `keygen_pair_rbg`'s contract, which is this
+    // function's.
+    aes::code(unsafe {
+        pq::keygen_pair_rbg(
+            rbg,
+            pk_out,
+            sk_out,
+            oxicrypt_module::Service::SlhDsaSha2128fKeygen,
+            oxicrypt_slh_dsa::slh_dsa_sha2_128f::keygen::<DrbgKind>,
+        )
+    })
+}
+
+/// SLH-DSA-SHA2-192s key generation (FIPS 205 §10.1 Algorithm 21): draws
+/// `SK.seed`, `SK.prf` and `PK.seed` from the caller's DRBG handle as three
+/// requests of 24 bytes each, builds the pair with Algorithm 18 and runs the
+/// pairwise consistency test on it (FIPS 140-3 IG 10.3.A) before anything is
+/// written. The private key holds the three seeds; no other seed is output.
+///
+/// Buffers: `pk_out`, 48 writable bytes; `sk_out`, 96 writable bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `rbg`,
+///   `pk_out` or `sk_out` is NULL, `InvalidInput = 5` when a range runs
+///   past the top of the address space.
+/// - `InvalidInput = 5`: an output shares a byte with the other output or
+///   with the handle.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   SLH-DSA-SHA2-192s key generation, or the handle's DRBG.
+/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `Busy = 32`: the handle is in use by another call.
+/// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
+///   nothing is drawn.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
+///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+///   path another thread holds; `EntropyUnavailable = 33` when the entropy
+///   source fails during that reseed, which puts the module in its error
+///   state; `NotOperational = 1` when the module leaves the operational
+///   state during the call.
+/// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
+///   The module has entered its error state, and every later call returns
+///   `NotOperational = 1`.
+///
+/// Outputs are written only on success. A module that enters its error
+/// state between the copies zeroes the output already copied and returns
+/// `NotOperational = 1`.
+///
+/// # Safety
+///
+/// `rbg` must be NULL or a live handle from a `_new_rbg` function, and
+/// every non-NULL buffer valid for writes of its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_keygen_rbg(
+    rbg: *mut OxiDrbg,
+    pk_out: *mut u8,
+    sk_out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `keygen_pair_rbg`'s contract, which is this
+    // function's.
+    aes::code(unsafe {
+        pq::keygen_pair_rbg(
+            rbg,
+            pk_out,
+            sk_out,
+            oxicrypt_module::Service::SlhDsaSha2192sKeygen,
+            oxicrypt_slh_dsa::slh_dsa_sha2_192s::keygen::<DrbgKind>,
+        )
+    })
+}
+
+/// SLH-DSA-SHA2-192f key generation (FIPS 205 §10.1 Algorithm 21): draws
+/// `SK.seed`, `SK.prf` and `PK.seed` from the caller's DRBG handle as three
+/// requests of 24 bytes each, builds the pair with Algorithm 18 and runs the
+/// pairwise consistency test on it (FIPS 140-3 IG 10.3.A) before anything is
+/// written. The private key holds the three seeds; no other seed is output.
+///
+/// Buffers: `pk_out`, 48 writable bytes; `sk_out`, 96 writable bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `rbg`,
+///   `pk_out` or `sk_out` is NULL, `InvalidInput = 5` when a range runs
+///   past the top of the address space.
+/// - `InvalidInput = 5`: an output shares a byte with the other output or
+///   with the handle.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   SLH-DSA-SHA2-192f key generation, or the handle's DRBG.
+/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `Busy = 32`: the handle is in use by another call.
+/// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
+///   nothing is drawn.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
+///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+///   path another thread holds; `EntropyUnavailable = 33` when the entropy
+///   source fails during that reseed, which puts the module in its error
+///   state; `NotOperational = 1` when the module leaves the operational
+///   state during the call.
+/// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
+///   The module has entered its error state, and every later call returns
+///   `NotOperational = 1`.
+///
+/// Outputs are written only on success. A module that enters its error
+/// state between the copies zeroes the output already copied and returns
+/// `NotOperational = 1`.
+///
+/// # Safety
+///
+/// `rbg` must be NULL or a live handle from a `_new_rbg` function, and
+/// every non-NULL buffer valid for writes of its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_keygen_rbg(
+    rbg: *mut OxiDrbg,
+    pk_out: *mut u8,
+    sk_out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `keygen_pair_rbg`'s contract, which is this
+    // function's.
+    aes::code(unsafe {
+        pq::keygen_pair_rbg(
+            rbg,
+            pk_out,
+            sk_out,
+            oxicrypt_module::Service::SlhDsaSha2192fKeygen,
+            oxicrypt_slh_dsa::slh_dsa_sha2_192f::keygen::<DrbgKind>,
+        )
+    })
+}
+
+/// SLH-DSA-SHA2-256s key generation (FIPS 205 §10.1 Algorithm 21): draws
+/// `SK.seed`, `SK.prf` and `PK.seed` from the caller's DRBG handle as three
+/// requests of 32 bytes each, builds the pair with Algorithm 18 and runs the
+/// pairwise consistency test on it (FIPS 140-3 IG 10.3.A) before anything is
+/// written. The private key holds the three seeds; no other seed is output.
+///
+/// Buffers: `pk_out`, 64 writable bytes; `sk_out`, 128 writable bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `rbg`,
+///   `pk_out` or `sk_out` is NULL, `InvalidInput = 5` when a range runs
+///   past the top of the address space.
+/// - `InvalidInput = 5`: an output shares a byte with the other output or
+///   with the handle.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   SLH-DSA-SHA2-256s key generation, or the handle's DRBG.
+/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `Busy = 32`: the handle is in use by another call.
+/// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
+///   nothing is drawn.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
+///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+///   path another thread holds; `EntropyUnavailable = 33` when the entropy
+///   source fails during that reseed, which puts the module in its error
+///   state; `NotOperational = 1` when the module leaves the operational
+///   state during the call.
+/// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
+///   The module has entered its error state, and every later call returns
+///   `NotOperational = 1`.
+///
+/// Outputs are written only on success. A module that enters its error
+/// state between the copies zeroes the output already copied and returns
+/// `NotOperational = 1`.
+///
+/// # Safety
+///
+/// `rbg` must be NULL or a live handle from a `_new_rbg` function, and
+/// every non-NULL buffer valid for writes of its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_keygen_rbg(
+    rbg: *mut OxiDrbg,
+    pk_out: *mut u8,
+    sk_out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `keygen_pair_rbg`'s contract, which is this
+    // function's.
+    aes::code(unsafe {
+        pq::keygen_pair_rbg(
+            rbg,
+            pk_out,
+            sk_out,
+            oxicrypt_module::Service::SlhDsaSha2256sKeygen,
+            oxicrypt_slh_dsa::slh_dsa_sha2_256s::keygen::<DrbgKind>,
+        )
+    })
+}
+
+/// SLH-DSA-SHA2-256f key generation (FIPS 205 §10.1 Algorithm 21): draws
+/// `SK.seed`, `SK.prf` and `PK.seed` from the caller's DRBG handle as three
+/// requests of 32 bytes each, builds the pair with Algorithm 18 and runs the
+/// pairwise consistency test on it (FIPS 140-3 IG 10.3.A) before anything is
+/// written. The private key holds the three seeds; no other seed is output.
+///
+/// Buffers: `pk_out`, 64 writable bytes; `sk_out`, 128 writable bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `rbg`,
+///   `pk_out` or `sk_out` is NULL, `InvalidInput = 5` when a range runs
+///   past the top of the address space.
+/// - `InvalidInput = 5`: an output shares a byte with the other output or
+///   with the handle.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   SLH-DSA-SHA2-256f key generation, or the handle's DRBG.
+/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `Busy = 32`: the handle is in use by another call.
+/// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
+///   nothing is drawn.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
+///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+///   path another thread holds; `EntropyUnavailable = 33` when the entropy
+///   source fails during that reseed, which puts the module in its error
+///   state; `NotOperational = 1` when the module leaves the operational
+///   state during the call.
+/// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
+///   The module has entered its error state, and every later call returns
+///   `NotOperational = 1`.
+///
+/// Outputs are written only on success. A module that enters its error
+/// state between the copies zeroes the output already copied and returns
+/// `NotOperational = 1`.
+///
+/// # Safety
+///
+/// `rbg` must be NULL or a live handle from a `_new_rbg` function, and
+/// every non-NULL buffer valid for writes of its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_keygen_rbg(
+    rbg: *mut OxiDrbg,
+    pk_out: *mut u8,
+    sk_out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `keygen_pair_rbg`'s contract, which is this
+    // function's.
+    aes::code(unsafe {
+        pq::keygen_pair_rbg(
+            rbg,
+            pk_out,
+            sk_out,
+            oxicrypt_module::Service::SlhDsaSha2256fKeygen,
+            oxicrypt_slh_dsa::slh_dsa_sha2_256f::keygen::<DrbgKind>,
+        )
+    })
+}
+
+/// SLH-DSA-SHAKE-128s key generation (FIPS 205 §10.1 Algorithm 21): draws
+/// `SK.seed`, `SK.prf` and `PK.seed` from the caller's DRBG handle as three
+/// requests of 16 bytes each, builds the pair with Algorithm 18 and runs the
+/// pairwise consistency test on it (FIPS 140-3 IG 10.3.A) before anything is
+/// written. The private key holds the three seeds; no other seed is output.
+///
+/// Buffers: `pk_out`, 32 writable bytes; `sk_out`, 64 writable bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `rbg`,
+///   `pk_out` or `sk_out` is NULL, `InvalidInput = 5` when a range runs
+///   past the top of the address space.
+/// - `InvalidInput = 5`: an output shares a byte with the other output or
+///   with the handle.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   SLH-DSA-SHAKE-128s key generation, or the handle's DRBG.
+/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `Busy = 32`: the handle is in use by another call.
+/// - `RbgTooWeak = 31`: the DRBG's security strength is below 128 bits;
+///   nothing is drawn.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
+///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+///   path another thread holds; `EntropyUnavailable = 33` when the entropy
+///   source fails during that reseed, which puts the module in its error
+///   state; `NotOperational = 1` when the module leaves the operational
+///   state during the call.
+/// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
+///   The module has entered its error state, and every later call returns
+///   `NotOperational = 1`.
+///
+/// Outputs are written only on success. A module that enters its error
+/// state between the copies zeroes the output already copied and returns
+/// `NotOperational = 1`.
+///
+/// # Safety
+///
+/// `rbg` must be NULL or a live handle from a `_new_rbg` function, and
+/// every non-NULL buffer valid for writes of its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_keygen_rbg(
+    rbg: *mut OxiDrbg,
+    pk_out: *mut u8,
+    sk_out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `keygen_pair_rbg`'s contract, which is this
+    // function's.
+    aes::code(unsafe {
+        pq::keygen_pair_rbg(
+            rbg,
+            pk_out,
+            sk_out,
+            oxicrypt_module::Service::SlhDsaShake128sKeygen,
+            oxicrypt_slh_dsa::slh_dsa_shake_128s::keygen::<DrbgKind>,
+        )
+    })
+}
+
+/// SLH-DSA-SHAKE-128f key generation (FIPS 205 §10.1 Algorithm 21): draws
+/// `SK.seed`, `SK.prf` and `PK.seed` from the caller's DRBG handle as three
+/// requests of 16 bytes each, builds the pair with Algorithm 18 and runs the
+/// pairwise consistency test on it (FIPS 140-3 IG 10.3.A) before anything is
+/// written. The private key holds the three seeds; no other seed is output.
+///
+/// Buffers: `pk_out`, 32 writable bytes; `sk_out`, 64 writable bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `rbg`,
+///   `pk_out` or `sk_out` is NULL, `InvalidInput = 5` when a range runs
+///   past the top of the address space.
+/// - `InvalidInput = 5`: an output shares a byte with the other output or
+///   with the handle.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   SLH-DSA-SHAKE-128f key generation, or the handle's DRBG.
+/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `Busy = 32`: the handle is in use by another call.
+/// - `RbgTooWeak = 31`: the DRBG's security strength is below 128 bits;
+///   nothing is drawn.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
+///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+///   path another thread holds; `EntropyUnavailable = 33` when the entropy
+///   source fails during that reseed, which puts the module in its error
+///   state; `NotOperational = 1` when the module leaves the operational
+///   state during the call.
+/// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
+///   The module has entered its error state, and every later call returns
+///   `NotOperational = 1`.
+///
+/// Outputs are written only on success. A module that enters its error
+/// state between the copies zeroes the output already copied and returns
+/// `NotOperational = 1`.
+///
+/// # Safety
+///
+/// `rbg` must be NULL or a live handle from a `_new_rbg` function, and
+/// every non-NULL buffer valid for writes of its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_keygen_rbg(
+    rbg: *mut OxiDrbg,
+    pk_out: *mut u8,
+    sk_out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `keygen_pair_rbg`'s contract, which is this
+    // function's.
+    aes::code(unsafe {
+        pq::keygen_pair_rbg(
+            rbg,
+            pk_out,
+            sk_out,
+            oxicrypt_module::Service::SlhDsaShake128fKeygen,
+            oxicrypt_slh_dsa::slh_dsa_shake_128f::keygen::<DrbgKind>,
+        )
+    })
+}
+
+/// SLH-DSA-SHAKE-192s key generation (FIPS 205 §10.1 Algorithm 21): draws
+/// `SK.seed`, `SK.prf` and `PK.seed` from the caller's DRBG handle as three
+/// requests of 24 bytes each, builds the pair with Algorithm 18 and runs the
+/// pairwise consistency test on it (FIPS 140-3 IG 10.3.A) before anything is
+/// written. The private key holds the three seeds; no other seed is output.
+///
+/// Buffers: `pk_out`, 48 writable bytes; `sk_out`, 96 writable bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `rbg`,
+///   `pk_out` or `sk_out` is NULL, `InvalidInput = 5` when a range runs
+///   past the top of the address space.
+/// - `InvalidInput = 5`: an output shares a byte with the other output or
+///   with the handle.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   SLH-DSA-SHAKE-192s key generation, or the handle's DRBG.
+/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `Busy = 32`: the handle is in use by another call.
+/// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
+///   nothing is drawn.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
+///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+///   path another thread holds; `EntropyUnavailable = 33` when the entropy
+///   source fails during that reseed, which puts the module in its error
+///   state; `NotOperational = 1` when the module leaves the operational
+///   state during the call.
+/// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
+///   The module has entered its error state, and every later call returns
+///   `NotOperational = 1`.
+///
+/// Outputs are written only on success. A module that enters its error
+/// state between the copies zeroes the output already copied and returns
+/// `NotOperational = 1`.
+///
+/// # Safety
+///
+/// `rbg` must be NULL or a live handle from a `_new_rbg` function, and
+/// every non-NULL buffer valid for writes of its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_keygen_rbg(
+    rbg: *mut OxiDrbg,
+    pk_out: *mut u8,
+    sk_out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `keygen_pair_rbg`'s contract, which is this
+    // function's.
+    aes::code(unsafe {
+        pq::keygen_pair_rbg(
+            rbg,
+            pk_out,
+            sk_out,
+            oxicrypt_module::Service::SlhDsaShake192sKeygen,
+            oxicrypt_slh_dsa::slh_dsa_shake_192s::keygen::<DrbgKind>,
+        )
+    })
+}
+
+/// SLH-DSA-SHAKE-192f key generation (FIPS 205 §10.1 Algorithm 21): draws
+/// `SK.seed`, `SK.prf` and `PK.seed` from the caller's DRBG handle as three
+/// requests of 24 bytes each, builds the pair with Algorithm 18 and runs the
+/// pairwise consistency test on it (FIPS 140-3 IG 10.3.A) before anything is
+/// written. The private key holds the three seeds; no other seed is output.
+///
+/// Buffers: `pk_out`, 48 writable bytes; `sk_out`, 96 writable bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `rbg`,
+///   `pk_out` or `sk_out` is NULL, `InvalidInput = 5` when a range runs
+///   past the top of the address space.
+/// - `InvalidInput = 5`: an output shares a byte with the other output or
+///   with the handle.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   SLH-DSA-SHAKE-192f key generation, or the handle's DRBG.
+/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `Busy = 32`: the handle is in use by another call.
+/// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
+///   nothing is drawn.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
+///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+///   path another thread holds; `EntropyUnavailable = 33` when the entropy
+///   source fails during that reseed, which puts the module in its error
+///   state; `NotOperational = 1` when the module leaves the operational
+///   state during the call.
+/// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
+///   The module has entered its error state, and every later call returns
+///   `NotOperational = 1`.
+///
+/// Outputs are written only on success. A module that enters its error
+/// state between the copies zeroes the output already copied and returns
+/// `NotOperational = 1`.
+///
+/// # Safety
+///
+/// `rbg` must be NULL or a live handle from a `_new_rbg` function, and
+/// every non-NULL buffer valid for writes of its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_keygen_rbg(
+    rbg: *mut OxiDrbg,
+    pk_out: *mut u8,
+    sk_out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `keygen_pair_rbg`'s contract, which is this
+    // function's.
+    aes::code(unsafe {
+        pq::keygen_pair_rbg(
+            rbg,
+            pk_out,
+            sk_out,
+            oxicrypt_module::Service::SlhDsaShake192fKeygen,
+            oxicrypt_slh_dsa::slh_dsa_shake_192f::keygen::<DrbgKind>,
+        )
+    })
+}
+
+/// SLH-DSA-SHAKE-256s key generation (FIPS 205 §10.1 Algorithm 21): draws
+/// `SK.seed`, `SK.prf` and `PK.seed` from the caller's DRBG handle as three
+/// requests of 32 bytes each, builds the pair with Algorithm 18 and runs the
+/// pairwise consistency test on it (FIPS 140-3 IG 10.3.A) before anything is
+/// written. The private key holds the three seeds; no other seed is output.
+///
+/// Buffers: `pk_out`, 64 writable bytes; `sk_out`, 128 writable bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `rbg`,
+///   `pk_out` or `sk_out` is NULL, `InvalidInput = 5` when a range runs
+///   past the top of the address space.
+/// - `InvalidInput = 5`: an output shares a byte with the other output or
+///   with the handle.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   SLH-DSA-SHAKE-256s key generation, or the handle's DRBG.
+/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `Busy = 32`: the handle is in use by another call.
+/// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
+///   nothing is drawn.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
+///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+///   path another thread holds; `EntropyUnavailable = 33` when the entropy
+///   source fails during that reseed, which puts the module in its error
+///   state; `NotOperational = 1` when the module leaves the operational
+///   state during the call.
+/// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
+///   The module has entered its error state, and every later call returns
+///   `NotOperational = 1`.
+///
+/// Outputs are written only on success. A module that enters its error
+/// state between the copies zeroes the output already copied and returns
+/// `NotOperational = 1`.
+///
+/// # Safety
+///
+/// `rbg` must be NULL or a live handle from a `_new_rbg` function, and
+/// every non-NULL buffer valid for writes of its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_keygen_rbg(
+    rbg: *mut OxiDrbg,
+    pk_out: *mut u8,
+    sk_out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `keygen_pair_rbg`'s contract, which is this
+    // function's.
+    aes::code(unsafe {
+        pq::keygen_pair_rbg(
+            rbg,
+            pk_out,
+            sk_out,
+            oxicrypt_module::Service::SlhDsaShake256sKeygen,
+            oxicrypt_slh_dsa::slh_dsa_shake_256s::keygen::<DrbgKind>,
+        )
+    })
+}
+
+/// SLH-DSA-SHAKE-256f key generation (FIPS 205 §10.1 Algorithm 21): draws
+/// `SK.seed`, `SK.prf` and `PK.seed` from the caller's DRBG handle as three
+/// requests of 32 bytes each, builds the pair with Algorithm 18 and runs the
+/// pairwise consistency test on it (FIPS 140-3 IG 10.3.A) before anything is
+/// written. The private key holds the three seeds; no other seed is output.
+///
+/// Buffers: `pk_out`, 64 writable bytes; `sk_out`, 128 writable bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `rbg`,
+///   `pk_out` or `sk_out` is NULL, `InvalidInput = 5` when a range runs
+///   past the top of the address space.
+/// - `InvalidInput = 5`: an output shares a byte with the other output or
+///   with the handle.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   SLH-DSA-SHAKE-256f key generation, or the handle's DRBG.
+/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `Busy = 32`: the handle is in use by another call.
+/// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
+///   nothing is drawn.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
+///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+///   path another thread holds; `EntropyUnavailable = 33` when the entropy
+///   source fails during that reseed, which puts the module in its error
+///   state; `NotOperational = 1` when the module leaves the operational
+///   state during the call.
+/// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
+///   The module has entered its error state, and every later call returns
+///   `NotOperational = 1`.
+///
+/// Outputs are written only on success. A module that enters its error
+/// state between the copies zeroes the output already copied and returns
+/// `NotOperational = 1`.
+///
+/// # Safety
+///
+/// `rbg` must be NULL or a live handle from a `_new_rbg` function, and
+/// every non-NULL buffer valid for writes of its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_keygen_rbg(
+    rbg: *mut OxiDrbg,
+    pk_out: *mut u8,
+    sk_out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `keygen_pair_rbg`'s contract, which is this
+    // function's.
+    aes::code(unsafe {
+        pq::keygen_pair_rbg(
+            rbg,
+            pk_out,
+            sk_out,
+            oxicrypt_module::Service::SlhDsaShake256fKeygen,
+            oxicrypt_slh_dsa::slh_dsa_shake_256f::keygen::<DrbgKind>,
+        )
+    })
+}
+
 // ── SLH-DSA-SHA2-256s (FIPS 205) ─────────────────────────────────
 
 /// Generate an SLH-DSA-SHA2-256s key pair from a 96-byte
-/// caller-supplied seed (FIPS 205 §9.1 Algorithm 17).
+/// caller-supplied seed (FIPS 205 §9.1 Algorithm 18), and run the
+/// pairwise consistency test on it (FIPS 140-3 IG 10.3.A) before anything
+/// is written.
+///
+/// Deprecated: use [`oxi_slh_dsa_sha2_256s_keygen_rbg`], which draws the
+/// seeds inside the module (FIPS 205 §10.1 Algorithm 21). FIPS 205 §9
+/// requires the module to generate the seeds, so this function is not the
+/// approved key generation service. It is removed at ABI 5, the next ABI
+/// number.
 ///
 /// Reads exactly 96 bytes from `xi_ptr`, internally framed as
 /// `SK.seed ‖ SK.prf ‖ PK.seed`. Writes the 64-byte public key
-/// into `pk_out` and the 128-byte secret key into `sk_out`. The
-/// caller MUST source the 96 bytes from an approved DRBG
-/// (SP 800-90A); the module draws nothing. The three 32-byte
-/// components have distinct roles and are not interchangeable:
+/// into `pk_out` and the 128-byte secret key into `sk_out`. The three
+/// 32-byte components have distinct roles and are not interchangeable:
 /// SK.seed derives the secret values, SK.prf keys the message
 /// randomizer, and PK.seed separates the hash calls of one key pair
 /// from another's (FIPS 205 §9.1).
 ///
-/// Returns `OxiResult::Ok = 0` on success, or a module error
-/// variant (`NotOperational`, `AlgorithmRestricted`).
+/// Returns `OxiResult::Ok = 0` on success, `NullPointer = 10` for a NULL
+/// pointer, `NotOperational = 1` when the module is not operational,
+/// `AlgorithmRestricted = 6` when the active profile does not admit
+/// SLH-DSA-SHA2-256s key generation, and `ConditionalTestFailed = 3` when
+/// the pairwise consistency test fails, which puts the module in its error
+/// state. Outputs are written only on success.
 ///
 /// # Safety
 ///
@@ -4134,7 +4843,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_keygen(
     }
     #[allow(deprecated)]
     let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_256s::keygen_from_seed(xi) {
-        Ok(pair) => pair,
+        Ok((pk, sk)) => (pk, oxicrypt_zeroize::Zeroizing::new(sk)),
         Err(e) => return R::from(e) as c_int,
     };
     // SAFETY: `pk_out` is valid for writes of 64 bytes by contract,
@@ -4144,7 +4853,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_keygen(
     }
     // SAFETY: `sk_out` is valid for writes of 128 bytes by contract,
     // and the local `sk` does not overlap it.
-    if let Err(e) = unsafe { write_out(sk_out, &sk[..128]) } {
+    if let Err(e) = unsafe { write_out(sk_out, sk.as_slice()) } {
         // SAFETY: `pk_out` is valid for writes of 64 bytes by contract;
         // the output already written there does not survive the failure.
         unsafe { zero_out(pk_out, 64) };
@@ -4153,7 +4862,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_keygen(
     R::Ok as c_int
 }
 
-/// Sign a message with SLH-DSA-SHA2-256s (FIPS 205 §9.2
+/// Sign a message with SLH-DSA-SHA2-256s (FIPS 205 §10.2.1
 /// Algorithm 22, external `slh_sign`).
 ///
 /// Reads exactly 128 bytes from `sk_ptr`, `msg_len` bytes from
@@ -4167,7 +4876,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_keygen(
 /// call.
 ///
 /// Returns `OxiResult::Ok = 0` on success, `InvalidInput = 5` if
-/// `ctx_len > 255` (FIPS 205 §9.2 limit), or a module error
+/// `ctx_len > 255` (FIPS 205 §10.2.1 limit), or a module error
 /// variant (`NotOperational`, `AlgorithmRestricted`).
 ///
 /// # Safety
@@ -4210,7 +4919,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_sign(
     R::Ok as c_int
 }
 
-/// Verify an SLH-DSA-SHA2-256s signature (FIPS 205 §9.3
+/// Verify an SLH-DSA-SHA2-256s signature (FIPS 205 §10.3
 /// Algorithm 24, external `slh_verify`).
 ///
 /// Reads exactly 64 bytes from `pk_ptr`, `msg_len` bytes from
@@ -4260,8 +4969,23 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_verify(
 
 // ── SLH-DSA — the other SHA-2 parameter sets (FIPS 205) ──────────
 
-/// Generate an SLH-DSA-SHA2-128s key pair from a 48-byte seed
-/// (FIPS 205 §9.1 Algorithm 17; n=16; xi=48, pk=32, sk=64).
+/// Generate an SLH-DSA-SHA2-128s key pair from a 48-byte caller-supplied
+/// seed `SK.seed ‖ SK.prf ‖ PK.seed` (FIPS 205 §9.1 Algorithm 18; n=16;
+/// pk=32, sk=64), and run the pairwise consistency test on it (FIPS 140-3
+/// IG 10.3.A) before anything is written.
+///
+/// Deprecated: use [`oxi_slh_dsa_sha2_128s_keygen_rbg`], which draws the
+/// seeds inside the module (FIPS 205 §10.1 Algorithm 21). FIPS 205 §9
+/// requires the module to generate the seeds, so this function is not the
+/// approved key generation service. It is removed at ABI 5, the next ABI
+/// number.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
+/// `NotOperational = 1` when the module is not operational,
+/// `AlgorithmRestricted = 6` when the active profile does not admit
+/// SLH-DSA-SHA2-128s key generation, and `ConditionalTestFailed = 3` when
+/// the pairwise consistency test fails, which puts the module in its error
+/// state. Outputs are written only on success.
 ///
 /// # Safety
 ///
@@ -4281,7 +5005,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_keygen(
     }
     #[allow(deprecated)]
     let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_128s::keygen_from_seed(xi) {
-        Ok(pair) => pair,
+        Ok((pk, sk)) => (pk, oxicrypt_zeroize::Zeroizing::new(sk)),
         Err(e) => return R::from(e) as c_int,
     };
     // SAFETY: `pk_out` is valid for writes of 32 bytes by contract,
@@ -4291,7 +5015,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_keygen(
     }
     // SAFETY: `sk_out` is valid for writes of 64 bytes by contract,
     // and the local `sk` does not overlap it.
-    if let Err(e) = unsafe { write_out(sk_out, &sk[..64]) } {
+    if let Err(e) = unsafe { write_out(sk_out, sk.as_slice()) } {
         // SAFETY: `pk_out` is valid for writes of 32 bytes by contract;
         // the output already written there does not survive the failure.
         unsafe { zero_out(pk_out, 32) };
@@ -4300,7 +5024,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_keygen(
     R::Ok as c_int
 }
 
-/// Sign a message with SLH-DSA-SHA2-128s (FIPS 205 §9.2 Algorithm
+/// Sign a message with SLH-DSA-SHA2-128s (FIPS 205 §10.2.1 Algorithm
 /// 22). Deterministic. Reads 64-byte sk, writes 7 856-byte
 /// signature.
 ///
@@ -4343,7 +5067,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_sign(
     R::Ok as c_int
 }
 
-/// Verify an SLH-DSA-SHA2-128s signature (FIPS 205 §9.3 Algorithm
+/// Verify an SLH-DSA-SHA2-128s signature (FIPS 205 §10.3 Algorithm
 /// 24). Reads 32-byte pk + 7 856-byte sig. `Err(InvalidInput) →
 /// TagMismatch = 22` collapse.
 ///
@@ -4382,9 +5106,23 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_verify(
     }
 }
 
-/// Generate an SLH-DSA-SHA2-128f key pair from a 48-byte seed
-/// (FIPS 205 §9.1 Algorithm 17; n=16, fast variant; xi=48, pk=32,
-/// sk=64).
+/// Generate an SLH-DSA-SHA2-128f key pair from a 48-byte caller-supplied
+/// seed `SK.seed ‖ SK.prf ‖ PK.seed` (FIPS 205 §9.1 Algorithm 18; n=16,
+/// fast variant; pk=32, sk=64), and run the pairwise consistency test on it
+/// (FIPS 140-3 IG 10.3.A) before anything is written.
+///
+/// Deprecated: use [`oxi_slh_dsa_sha2_128f_keygen_rbg`], which draws the
+/// seeds inside the module (FIPS 205 §10.1 Algorithm 21). FIPS 205 §9
+/// requires the module to generate the seeds, so this function is not the
+/// approved key generation service. It is removed at ABI 5, the next ABI
+/// number.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
+/// `NotOperational = 1` when the module is not operational,
+/// `AlgorithmRestricted = 6` when the active profile does not admit
+/// SLH-DSA-SHA2-128f key generation, and `ConditionalTestFailed = 3` when
+/// the pairwise consistency test fails, which puts the module in its error
+/// state. Outputs are written only on success.
 ///
 /// # Safety
 ///
@@ -4404,7 +5142,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_keygen(
     }
     #[allow(deprecated)]
     let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_128f::keygen_from_seed(xi) {
-        Ok(pair) => pair,
+        Ok((pk, sk)) => (pk, oxicrypt_zeroize::Zeroizing::new(sk)),
         Err(e) => return R::from(e) as c_int,
     };
     // SAFETY: `pk_out` is valid for writes of 32 bytes by contract,
@@ -4414,7 +5152,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_keygen(
     }
     // SAFETY: `sk_out` is valid for writes of 64 bytes by contract,
     // and the local `sk` does not overlap it.
-    if let Err(e) = unsafe { write_out(sk_out, &sk[..64]) } {
+    if let Err(e) = unsafe { write_out(sk_out, sk.as_slice()) } {
         // SAFETY: `pk_out` is valid for writes of 32 bytes by contract;
         // the output already written there does not survive the failure.
         unsafe { zero_out(pk_out, 32) };
@@ -4423,7 +5161,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_keygen(
     R::Ok as c_int
 }
 
-/// Sign a message with SLH-DSA-SHA2-128f (FIPS 205 §9.2 Algorithm
+/// Sign a message with SLH-DSA-SHA2-128f (FIPS 205 §10.2.1 Algorithm
 /// 22). Deterministic. Reads 64-byte sk, writes 17 088-byte
 /// signature.
 ///
@@ -4466,7 +5204,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_sign(
     R::Ok as c_int
 }
 
-/// Verify an SLH-DSA-SHA2-128f signature (FIPS 205 §9.3 Algorithm
+/// Verify an SLH-DSA-SHA2-128f signature (FIPS 205 §10.3 Algorithm
 /// 24). Reads 32-byte pk + 17 088-byte sig. `Err(InvalidInput) →
 /// TagMismatch = 22` collapse.
 ///
@@ -4505,12 +5243,27 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_verify(
     }
 }
 
-/// Generate an SLH-DSA-SHA2-192s key pair from a 72-byte seed
-/// (FIPS 205 §9.1 Algorithm 17; n=24).
+/// Generate an SLH-DSA-SHA2-192s key pair from a 72-byte caller-supplied
+/// seed (FIPS 205 §9.1 Algorithm 18; n=24), and run the pairwise
+/// consistency test on it (FIPS 140-3 IG 10.3.A) before anything is
+/// written.
+///
+/// Deprecated: use [`oxi_slh_dsa_sha2_192s_keygen_rbg`], which draws the
+/// seeds inside the module (FIPS 205 §10.1 Algorithm 21). FIPS 205 §9
+/// requires the module to generate the seeds, so this function is not the
+/// approved key generation service. It is removed at ABI 5, the next ABI
+/// number.
 ///
 /// Reads 72 bytes from `xi_ptr` (`SK.seed ‖ SK.prf ‖ PK.seed`,
 /// 3 × 24 bytes). Writes the 48-byte pk into `pk_out` and the
 /// 96-byte sk into `sk_out`.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
+/// `NotOperational = 1` when the module is not operational,
+/// `AlgorithmRestricted = 6` when the active profile does not admit
+/// SLH-DSA-SHA2-192s key generation, and `ConditionalTestFailed = 3` when
+/// the pairwise consistency test fails, which puts the module in its error
+/// state. Outputs are written only on success.
 ///
 /// # Safety
 ///
@@ -4530,7 +5283,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_keygen(
     }
     #[allow(deprecated)]
     let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_192s::keygen_from_seed(xi) {
-        Ok(pair) => pair,
+        Ok((pk, sk)) => (pk, oxicrypt_zeroize::Zeroizing::new(sk)),
         Err(e) => return R::from(e) as c_int,
     };
     // SAFETY: `pk_out` is valid for writes of 48 bytes by contract,
@@ -4540,7 +5293,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_keygen(
     }
     // SAFETY: `sk_out` is valid for writes of 96 bytes by contract,
     // and the local `sk` does not overlap it.
-    if let Err(e) = unsafe { write_out(sk_out, &sk[..96]) } {
+    if let Err(e) = unsafe { write_out(sk_out, sk.as_slice()) } {
         // SAFETY: `pk_out` is valid for writes of 48 bytes by contract;
         // the output already written there does not survive the failure.
         unsafe { zero_out(pk_out, 48) };
@@ -4549,7 +5302,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_keygen(
     R::Ok as c_int
 }
 
-/// Sign a message with SLH-DSA-SHA2-192s (FIPS 205 §9.2 Algorithm
+/// Sign a message with SLH-DSA-SHA2-192s (FIPS 205 §10.2.1 Algorithm
 /// 22). Reads 96-byte sk, writes 16 224-byte signature.
 /// Deterministic.
 ///
@@ -4593,7 +5346,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_sign(
     R::Ok as c_int
 }
 
-/// Verify an SLH-DSA-SHA2-192s signature (FIPS 205 §9.3 Algorithm
+/// Verify an SLH-DSA-SHA2-192s signature (FIPS 205 §10.3 Algorithm
 /// 24). Reads 48-byte pk, 16 224-byte signature.
 ///
 /// # Safety
@@ -4631,8 +5384,23 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_verify(
     }
 }
 
-/// Generate an SLH-DSA-SHA2-192f key pair from a 72-byte seed
-/// (FIPS 205 §9.1 Algorithm 17; n=24, fast variant).
+/// Generate an SLH-DSA-SHA2-192f key pair from a 72-byte caller-supplied
+/// seed `SK.seed ‖ SK.prf ‖ PK.seed` (FIPS 205 §9.1 Algorithm 18; n=24,
+/// fast variant), and run the pairwise consistency test on it (FIPS 140-3
+/// IG 10.3.A) before anything is written.
+///
+/// Deprecated: use [`oxi_slh_dsa_sha2_192f_keygen_rbg`], which draws the
+/// seeds inside the module (FIPS 205 §10.1 Algorithm 21). FIPS 205 §9
+/// requires the module to generate the seeds, so this function is not the
+/// approved key generation service. It is removed at ABI 5, the next ABI
+/// number.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
+/// `NotOperational = 1` when the module is not operational,
+/// `AlgorithmRestricted = 6` when the active profile does not admit
+/// SLH-DSA-SHA2-192f key generation, and `ConditionalTestFailed = 3` when
+/// the pairwise consistency test fails, which puts the module in its error
+/// state. Outputs are written only on success.
 ///
 /// # Safety
 ///
@@ -4652,7 +5420,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_keygen(
     }
     #[allow(deprecated)]
     let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_192f::keygen_from_seed(xi) {
-        Ok(pair) => pair,
+        Ok((pk, sk)) => (pk, oxicrypt_zeroize::Zeroizing::new(sk)),
         Err(e) => return R::from(e) as c_int,
     };
     // SAFETY: `pk_out` is valid for writes of 48 bytes by contract,
@@ -4662,7 +5430,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_keygen(
     }
     // SAFETY: `sk_out` is valid for writes of 96 bytes by contract,
     // and the local `sk` does not overlap it.
-    if let Err(e) = unsafe { write_out(sk_out, &sk[..96]) } {
+    if let Err(e) = unsafe { write_out(sk_out, sk.as_slice()) } {
         // SAFETY: `pk_out` is valid for writes of 48 bytes by contract;
         // the output already written there does not survive the failure.
         unsafe { zero_out(pk_out, 48) };
@@ -4671,7 +5439,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_keygen(
     R::Ok as c_int
 }
 
-/// Sign a message with SLH-DSA-SHA2-192f (FIPS 205 §9.2 Algorithm
+/// Sign a message with SLH-DSA-SHA2-192f (FIPS 205 §10.2.1 Algorithm
 /// 22). Reads 96-byte sk, writes 35 664-byte signature.
 /// Deterministic.
 ///
@@ -4715,7 +5483,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_sign(
     R::Ok as c_int
 }
 
-/// Verify an SLH-DSA-SHA2-192f signature (FIPS 205 §9.3 Algorithm
+/// Verify an SLH-DSA-SHA2-192f signature (FIPS 205 §10.3 Algorithm
 /// 24). Reads 48-byte pk, 35 664-byte signature.
 ///
 /// # Safety
@@ -4753,8 +5521,23 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_verify(
     }
 }
 
-/// Generate an SLH-DSA-SHA2-256f key pair from a 96-byte seed
-/// (FIPS 205 §9.1 Algorithm 17; n=32, fast variant).
+/// Generate an SLH-DSA-SHA2-256f key pair from a 96-byte caller-supplied
+/// seed `SK.seed ‖ SK.prf ‖ PK.seed` (FIPS 205 §9.1 Algorithm 18; n=32,
+/// fast variant), and run the pairwise consistency test on it (FIPS 140-3
+/// IG 10.3.A) before anything is written.
+///
+/// Deprecated: use [`oxi_slh_dsa_sha2_256f_keygen_rbg`], which draws the
+/// seeds inside the module (FIPS 205 §10.1 Algorithm 21). FIPS 205 §9
+/// requires the module to generate the seeds, so this function is not the
+/// approved key generation service. It is removed at ABI 5, the next ABI
+/// number.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
+/// `NotOperational = 1` when the module is not operational,
+/// `AlgorithmRestricted = 6` when the active profile does not admit
+/// SLH-DSA-SHA2-256f key generation, and `ConditionalTestFailed = 3` when
+/// the pairwise consistency test fails, which puts the module in its error
+/// state. Outputs are written only on success.
 ///
 /// # Safety
 ///
@@ -4774,7 +5557,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_keygen(
     }
     #[allow(deprecated)]
     let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_sha2_256f::keygen_from_seed(xi) {
-        Ok(pair) => pair,
+        Ok((pk, sk)) => (pk, oxicrypt_zeroize::Zeroizing::new(sk)),
         Err(e) => return R::from(e) as c_int,
     };
     // SAFETY: `pk_out` is valid for writes of 64 bytes by contract,
@@ -4784,7 +5567,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_keygen(
     }
     // SAFETY: `sk_out` is valid for writes of 128 bytes by contract,
     // and the local `sk` does not overlap it.
-    if let Err(e) = unsafe { write_out(sk_out, &sk[..128]) } {
+    if let Err(e) = unsafe { write_out(sk_out, sk.as_slice()) } {
         // SAFETY: `pk_out` is valid for writes of 64 bytes by contract;
         // the output already written there does not survive the failure.
         unsafe { zero_out(pk_out, 64) };
@@ -4793,7 +5576,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_keygen(
     R::Ok as c_int
 }
 
-/// Sign a message with SLH-DSA-SHA2-256f (FIPS 205 §9.2 Algorithm
+/// Sign a message with SLH-DSA-SHA2-256f (FIPS 205 §10.2.1 Algorithm
 /// 22). Reads 128-byte sk, writes 49 856-byte signature.
 /// Deterministic.
 ///
@@ -4837,7 +5620,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_sign(
     R::Ok as c_int
 }
 
-/// Verify an SLH-DSA-SHA2-256f signature (FIPS 205 §9.3 Algorithm
+/// Verify an SLH-DSA-SHA2-256f signature (FIPS 205 §10.3 Algorithm
 /// 24). Reads 64-byte pk, 49 856-byte signature.
 ///
 /// # Safety
@@ -4877,8 +5660,23 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_verify(
 
 // ── SLH-DSA — the SHAKE parameter sets (FIPS 205) ────────────────
 
-/// Generate an SLH-DSA-SHAKE-128s key pair from a 48-byte seed
-/// (FIPS 205 §9.1 Algorithm 17; n=16).
+/// Generate an SLH-DSA-SHAKE-128s key pair from a 48-byte caller-supplied
+/// seed `SK.seed ‖ SK.prf ‖ PK.seed` (FIPS 205 §9.1 Algorithm 18; n=16),
+/// and run the pairwise consistency test on it (FIPS 140-3 IG 10.3.A)
+/// before anything is written.
+///
+/// Deprecated: use [`oxi_slh_dsa_shake_128s_keygen_rbg`], which draws the
+/// seeds inside the module (FIPS 205 §10.1 Algorithm 21). FIPS 205 §9
+/// requires the module to generate the seeds, so this function is not the
+/// approved key generation service. It is removed at ABI 5, the next ABI
+/// number.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
+/// `NotOperational = 1` when the module is not operational,
+/// `AlgorithmRestricted = 6` when the active profile does not admit
+/// SLH-DSA-SHAKE-128s key generation, and `ConditionalTestFailed = 3` when
+/// the pairwise consistency test fails, which puts the module in its error
+/// state. Outputs are written only on success.
 ///
 /// # Safety
 ///
@@ -4898,7 +5696,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_keygen(
     }
     #[allow(deprecated)]
     let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_128s::keygen_from_seed(xi) {
-        Ok(pair) => pair,
+        Ok((pk, sk)) => (pk, oxicrypt_zeroize::Zeroizing::new(sk)),
         Err(e) => return R::from(e) as c_int,
     };
     // SAFETY: `pk_out` is valid for writes of 32 bytes by contract,
@@ -4908,7 +5706,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_keygen(
     }
     // SAFETY: `sk_out` is valid for writes of 64 bytes by contract,
     // and the local `sk` does not overlap it.
-    if let Err(e) = unsafe { write_out(sk_out, &sk[..64]) } {
+    if let Err(e) = unsafe { write_out(sk_out, sk.as_slice()) } {
         // SAFETY: `pk_out` is valid for writes of 32 bytes by contract;
         // the output already written there does not survive the failure.
         unsafe { zero_out(pk_out, 32) };
@@ -4917,7 +5715,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_keygen(
     R::Ok as c_int
 }
 
-/// Sign a message with SLH-DSA-SHAKE-128s (FIPS 205 §9.2 Algorithm
+/// Sign a message with SLH-DSA-SHAKE-128s (FIPS 205 §10.2.1 Algorithm
 /// 22). Reads 64-byte sk, writes 7 856-byte signature.
 /// Deterministic.
 ///
@@ -4960,7 +5758,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_sign(
     R::Ok as c_int
 }
 
-/// Verify an SLH-DSA-SHAKE-128s signature (FIPS 205 §9.3 Algorithm
+/// Verify an SLH-DSA-SHAKE-128s signature (FIPS 205 §10.3 Algorithm
 /// 24). Reads 32-byte pk, 7 856-byte signature.
 ///
 /// # Safety
@@ -4998,8 +5796,23 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_verify(
     }
 }
 
-/// Generate an SLH-DSA-SHAKE-128f key pair from a 48-byte seed
-/// (FIPS 205 §9.1 Algorithm 17; n=16, fast variant).
+/// Generate an SLH-DSA-SHAKE-128f key pair from a 48-byte caller-supplied
+/// seed `SK.seed ‖ SK.prf ‖ PK.seed` (FIPS 205 §9.1 Algorithm 18; n=16,
+/// fast variant), and run the pairwise consistency test on it (FIPS 140-3
+/// IG 10.3.A) before anything is written.
+///
+/// Deprecated: use [`oxi_slh_dsa_shake_128f_keygen_rbg`], which draws the
+/// seeds inside the module (FIPS 205 §10.1 Algorithm 21). FIPS 205 §9
+/// requires the module to generate the seeds, so this function is not the
+/// approved key generation service. It is removed at ABI 5, the next ABI
+/// number.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
+/// `NotOperational = 1` when the module is not operational,
+/// `AlgorithmRestricted = 6` when the active profile does not admit
+/// SLH-DSA-SHAKE-128f key generation, and `ConditionalTestFailed = 3` when
+/// the pairwise consistency test fails, which puts the module in its error
+/// state. Outputs are written only on success.
 ///
 /// # Safety
 ///
@@ -5019,7 +5832,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_keygen(
     }
     #[allow(deprecated)]
     let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_128f::keygen_from_seed(xi) {
-        Ok(pair) => pair,
+        Ok((pk, sk)) => (pk, oxicrypt_zeroize::Zeroizing::new(sk)),
         Err(e) => return R::from(e) as c_int,
     };
     // SAFETY: `pk_out` is valid for writes of 32 bytes by contract,
@@ -5029,7 +5842,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_keygen(
     }
     // SAFETY: `sk_out` is valid for writes of 64 bytes by contract,
     // and the local `sk` does not overlap it.
-    if let Err(e) = unsafe { write_out(sk_out, &sk[..64]) } {
+    if let Err(e) = unsafe { write_out(sk_out, sk.as_slice()) } {
         // SAFETY: `pk_out` is valid for writes of 32 bytes by contract;
         // the output already written there does not survive the failure.
         unsafe { zero_out(pk_out, 32) };
@@ -5038,7 +5851,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_keygen(
     R::Ok as c_int
 }
 
-/// Sign a message with SLH-DSA-SHAKE-128f (FIPS 205 §9.2 Algorithm
+/// Sign a message with SLH-DSA-SHAKE-128f (FIPS 205 §10.2.1 Algorithm
 /// 22). Reads 64-byte sk, writes 17 088-byte signature.
 /// Deterministic.
 ///
@@ -5081,7 +5894,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_sign(
     R::Ok as c_int
 }
 
-/// Verify an SLH-DSA-SHAKE-128f signature (FIPS 205 §9.3 Algorithm
+/// Verify an SLH-DSA-SHAKE-128f signature (FIPS 205 §10.3 Algorithm
 /// 24). Reads 32-byte pk, 17 088-byte signature.
 ///
 /// # Safety
@@ -5119,8 +5932,23 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_verify(
     }
 }
 
-/// Generate an SLH-DSA-SHAKE-192s key pair from a 72-byte seed
-/// (FIPS 205 §9.1 Algorithm 17; n=24).
+/// Generate an SLH-DSA-SHAKE-192s key pair from a 72-byte caller-supplied
+/// seed `SK.seed ‖ SK.prf ‖ PK.seed` (FIPS 205 §9.1 Algorithm 18; n=24),
+/// and run the pairwise consistency test on it (FIPS 140-3 IG 10.3.A)
+/// before anything is written.
+///
+/// Deprecated: use [`oxi_slh_dsa_shake_192s_keygen_rbg`], which draws the
+/// seeds inside the module (FIPS 205 §10.1 Algorithm 21). FIPS 205 §9
+/// requires the module to generate the seeds, so this function is not the
+/// approved key generation service. It is removed at ABI 5, the next ABI
+/// number.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
+/// `NotOperational = 1` when the module is not operational,
+/// `AlgorithmRestricted = 6` when the active profile does not admit
+/// SLH-DSA-SHAKE-192s key generation, and `ConditionalTestFailed = 3` when
+/// the pairwise consistency test fails, which puts the module in its error
+/// state. Outputs are written only on success.
 ///
 /// # Safety
 ///
@@ -5140,7 +5968,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_keygen(
     }
     #[allow(deprecated)]
     let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_192s::keygen_from_seed(xi) {
-        Ok(pair) => pair,
+        Ok((pk, sk)) => (pk, oxicrypt_zeroize::Zeroizing::new(sk)),
         Err(e) => return R::from(e) as c_int,
     };
     // SAFETY: `pk_out` is valid for writes of 48 bytes by contract,
@@ -5150,7 +5978,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_keygen(
     }
     // SAFETY: `sk_out` is valid for writes of 96 bytes by contract,
     // and the local `sk` does not overlap it.
-    if let Err(e) = unsafe { write_out(sk_out, &sk[..96]) } {
+    if let Err(e) = unsafe { write_out(sk_out, sk.as_slice()) } {
         // SAFETY: `pk_out` is valid for writes of 48 bytes by contract;
         // the output already written there does not survive the failure.
         unsafe { zero_out(pk_out, 48) };
@@ -5159,7 +5987,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_keygen(
     R::Ok as c_int
 }
 
-/// Sign a message with SLH-DSA-SHAKE-192s (FIPS 205 §9.2 Algorithm
+/// Sign a message with SLH-DSA-SHAKE-192s (FIPS 205 §10.2.1 Algorithm
 /// 22). Reads 96-byte sk, writes 16 224-byte signature.
 /// Deterministic.
 ///
@@ -5202,7 +6030,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_sign(
     R::Ok as c_int
 }
 
-/// Verify an SLH-DSA-SHAKE-192s signature (FIPS 205 §9.3 Algorithm
+/// Verify an SLH-DSA-SHAKE-192s signature (FIPS 205 §10.3 Algorithm
 /// 24). Reads 48-byte pk, 16 224-byte signature.
 ///
 /// # Safety
@@ -5240,8 +6068,23 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_verify(
     }
 }
 
-/// Generate an SLH-DSA-SHAKE-192f key pair from a 72-byte seed
-/// (FIPS 205 §9.1 Algorithm 17; n=24, fast variant).
+/// Generate an SLH-DSA-SHAKE-192f key pair from a 72-byte caller-supplied
+/// seed `SK.seed ‖ SK.prf ‖ PK.seed` (FIPS 205 §9.1 Algorithm 18; n=24,
+/// fast variant), and run the pairwise consistency test on it (FIPS 140-3
+/// IG 10.3.A) before anything is written.
+///
+/// Deprecated: use [`oxi_slh_dsa_shake_192f_keygen_rbg`], which draws the
+/// seeds inside the module (FIPS 205 §10.1 Algorithm 21). FIPS 205 §9
+/// requires the module to generate the seeds, so this function is not the
+/// approved key generation service. It is removed at ABI 5, the next ABI
+/// number.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
+/// `NotOperational = 1` when the module is not operational,
+/// `AlgorithmRestricted = 6` when the active profile does not admit
+/// SLH-DSA-SHAKE-192f key generation, and `ConditionalTestFailed = 3` when
+/// the pairwise consistency test fails, which puts the module in its error
+/// state. Outputs are written only on success.
 ///
 /// # Safety
 ///
@@ -5261,7 +6104,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_keygen(
     }
     #[allow(deprecated)]
     let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_192f::keygen_from_seed(xi) {
-        Ok(pair) => pair,
+        Ok((pk, sk)) => (pk, oxicrypt_zeroize::Zeroizing::new(sk)),
         Err(e) => return R::from(e) as c_int,
     };
     // SAFETY: `pk_out` is valid for writes of 48 bytes by contract,
@@ -5271,7 +6114,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_keygen(
     }
     // SAFETY: `sk_out` is valid for writes of 96 bytes by contract,
     // and the local `sk` does not overlap it.
-    if let Err(e) = unsafe { write_out(sk_out, &sk[..96]) } {
+    if let Err(e) = unsafe { write_out(sk_out, sk.as_slice()) } {
         // SAFETY: `pk_out` is valid for writes of 48 bytes by contract;
         // the output already written there does not survive the failure.
         unsafe { zero_out(pk_out, 48) };
@@ -5280,7 +6123,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_keygen(
     R::Ok as c_int
 }
 
-/// Sign a message with SLH-DSA-SHAKE-192f (FIPS 205 §9.2 Algorithm
+/// Sign a message with SLH-DSA-SHAKE-192f (FIPS 205 §10.2.1 Algorithm
 /// 22). Reads 96-byte sk, writes 35 664-byte signature.
 /// Deterministic.
 ///
@@ -5323,7 +6166,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_sign(
     R::Ok as c_int
 }
 
-/// Verify an SLH-DSA-SHAKE-192f signature (FIPS 205 §9.3 Algorithm
+/// Verify an SLH-DSA-SHAKE-192f signature (FIPS 205 §10.3 Algorithm
 /// 24). Reads 48-byte pk, 35 664-byte signature.
 ///
 /// # Safety
@@ -5361,8 +6204,23 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_verify(
     }
 }
 
-/// Generate an SLH-DSA-SHAKE-256s key pair from a 96-byte seed
-/// (FIPS 205 §9.1 Algorithm 17; n=32).
+/// Generate an SLH-DSA-SHAKE-256s key pair from a 96-byte caller-supplied
+/// seed `SK.seed ‖ SK.prf ‖ PK.seed` (FIPS 205 §9.1 Algorithm 18; n=32),
+/// and run the pairwise consistency test on it (FIPS 140-3 IG 10.3.A)
+/// before anything is written.
+///
+/// Deprecated: use [`oxi_slh_dsa_shake_256s_keygen_rbg`], which draws the
+/// seeds inside the module (FIPS 205 §10.1 Algorithm 21). FIPS 205 §9
+/// requires the module to generate the seeds, so this function is not the
+/// approved key generation service. It is removed at ABI 5, the next ABI
+/// number.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
+/// `NotOperational = 1` when the module is not operational,
+/// `AlgorithmRestricted = 6` when the active profile does not admit
+/// SLH-DSA-SHAKE-256s key generation, and `ConditionalTestFailed = 3` when
+/// the pairwise consistency test fails, which puts the module in its error
+/// state. Outputs are written only on success.
 ///
 /// # Safety
 ///
@@ -5382,7 +6240,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_keygen(
     }
     #[allow(deprecated)]
     let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_256s::keygen_from_seed(xi) {
-        Ok(pair) => pair,
+        Ok((pk, sk)) => (pk, oxicrypt_zeroize::Zeroizing::new(sk)),
         Err(e) => return R::from(e) as c_int,
     };
     // SAFETY: `pk_out` is valid for writes of 64 bytes by contract,
@@ -5392,7 +6250,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_keygen(
     }
     // SAFETY: `sk_out` is valid for writes of 128 bytes by contract,
     // and the local `sk` does not overlap it.
-    if let Err(e) = unsafe { write_out(sk_out, &sk[..128]) } {
+    if let Err(e) = unsafe { write_out(sk_out, sk.as_slice()) } {
         // SAFETY: `pk_out` is valid for writes of 64 bytes by contract;
         // the output already written there does not survive the failure.
         unsafe { zero_out(pk_out, 64) };
@@ -5401,7 +6259,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_keygen(
     R::Ok as c_int
 }
 
-/// Sign a message with SLH-DSA-SHAKE-256s (FIPS 205 §9.2 Algorithm
+/// Sign a message with SLH-DSA-SHAKE-256s (FIPS 205 §10.2.1 Algorithm
 /// 22). Reads 128-byte sk, writes 29 792-byte signature.
 /// Deterministic.
 ///
@@ -5444,7 +6302,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_sign(
     R::Ok as c_int
 }
 
-/// Verify an SLH-DSA-SHAKE-256s signature (FIPS 205 §9.3 Algorithm
+/// Verify an SLH-DSA-SHAKE-256s signature (FIPS 205 §10.3 Algorithm
 /// 24). Reads 64-byte pk, 29 792-byte signature.
 ///
 /// # Safety
@@ -5482,8 +6340,23 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_verify(
     }
 }
 
-/// Generate an SLH-DSA-SHAKE-256f key pair from a 96-byte seed
-/// (FIPS 205 §9.1 Algorithm 17; n=32, fast variant).
+/// Generate an SLH-DSA-SHAKE-256f key pair from a 96-byte caller-supplied
+/// seed `SK.seed ‖ SK.prf ‖ PK.seed` (FIPS 205 §9.1 Algorithm 18; n=32,
+/// fast variant), and run the pairwise consistency test on it (FIPS 140-3
+/// IG 10.3.A) before anything is written.
+///
+/// Deprecated: use [`oxi_slh_dsa_shake_256f_keygen_rbg`], which draws the
+/// seeds inside the module (FIPS 205 §10.1 Algorithm 21). FIPS 205 §9
+/// requires the module to generate the seeds, so this function is not the
+/// approved key generation service. It is removed at ABI 5, the next ABI
+/// number.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
+/// `NotOperational = 1` when the module is not operational,
+/// `AlgorithmRestricted = 6` when the active profile does not admit
+/// SLH-DSA-SHAKE-256f key generation, and `ConditionalTestFailed = 3` when
+/// the pairwise consistency test fails, which puts the module in its error
+/// state. Outputs are written only on success.
 ///
 /// # Safety
 ///
@@ -5503,7 +6376,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_keygen(
     }
     #[allow(deprecated)]
     let (pk, sk) = match oxicrypt_slh_dsa::slh_dsa_shake_256f::keygen_from_seed(xi) {
-        Ok(pair) => pair,
+        Ok((pk, sk)) => (pk, oxicrypt_zeroize::Zeroizing::new(sk)),
         Err(e) => return R::from(e) as c_int,
     };
     // SAFETY: `pk_out` is valid for writes of 64 bytes by contract,
@@ -5513,7 +6386,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_keygen(
     }
     // SAFETY: `sk_out` is valid for writes of 128 bytes by contract,
     // and the local `sk` does not overlap it.
-    if let Err(e) = unsafe { write_out(sk_out, &sk[..128]) } {
+    if let Err(e) = unsafe { write_out(sk_out, sk.as_slice()) } {
         // SAFETY: `pk_out` is valid for writes of 64 bytes by contract;
         // the output already written there does not survive the failure.
         unsafe { zero_out(pk_out, 64) };
@@ -5522,7 +6395,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_keygen(
     R::Ok as c_int
 }
 
-/// Sign a message with SLH-DSA-SHAKE-256f (FIPS 205 §9.2 Algorithm
+/// Sign a message with SLH-DSA-SHAKE-256f (FIPS 205 §10.2.1 Algorithm
 /// 22). Reads 128-byte sk, writes 49 856-byte signature.
 /// Deterministic.
 ///
@@ -5565,7 +6438,7 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_sign(
     R::Ok as c_int
 }
 
-/// Verify an SLH-DSA-SHAKE-256f signature (FIPS 205 §9.3 Algorithm
+/// Verify an SLH-DSA-SHAKE-256f signature (FIPS 205 §10.3 Algorithm
 /// 24). Reads 64-byte pk, 49 856-byte signature.
 ///
 /// # Safety

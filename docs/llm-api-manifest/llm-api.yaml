@@ -16340,7 +16340,7 @@ functions:
 
   - name: oxi_slh_dsa_sha2_256s_keygen
     module: oxicrypt-ffi
-    description: Generate an SLH-DSA-SHA2-256s key pair from a 96-byte caller-supplied seed (FIPS 205 §9.1 Algorithm 17), framed as SK.seed || SK.prf || PK.seed; writes the 64-byte public key into pk_out and the 128-byte secret key into sk_out.
+    description: "Generate an SLH-DSA-SHA2-256s key pair from a 96-byte caller-supplied seed (FIPS 205 §9.1 Algorithm 18), framed as SK.seed || SK.prf || PK.seed, with the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; writes the 64-byte public key into pk_out and the 128-byte secret key into sk_out; deprecated in favour of oxi_slh_dsa_sha2_256s_keygen_rbg and removed at ABI 5, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     signature: >-
       int oxi_slh_dsa_sha2_256s_keygen(const uint8_t *xi_ptr,
       uint8_t *pk_out, uint8_t *sk_out)
@@ -16367,6 +16367,56 @@ functions:
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: oxi_slh_dsa_sha2_256s_keygen_rbg
+    module: oxicrypt-ffi
+    description: "SLH-DSA-SHA2-256s key generation (FIPS 205 §10.1 Algorithm 21): draws SK.seed, SK.prf and PK.seed from the caller's DRBG handle as three 32-byte requests, builds the pair with Algorithm 18 and runs the pairwise consistency test (FIPS 140-3 IG 10.3.A) before anything is written; writes the 64-byte public key and the 128-byte private key, which holds the three seeds; admitted under the unrestricted profile only."
+    signature: "int oxi_slh_dsa_sha2_256s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out)"
+    parameters:
+      - name: rbg
+        type: "OxiDrbg *"
+        direction: in
+        description: "Instantiated DRBG handle of at least 256 bits of security strength; the three seeds are drawn from it."
+      - name: pk_out
+        type: "uint8_t *"
+        direction: out
+        description: "64 writable bytes."
+      - name: sk_out
+        type: "uint8_t *"
+        direction: out
+        description: "128 writable bytes."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      error_variants:
+        - name: NullPointer
+          condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
+        - name: InvalidInput
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit SLH-DSA-SHA2-256s key generation or the handle's DRBG."
+        - name: Busy
+          condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
+        - name: RbgTooWeak
+          condition: "The DRBG's security strength is below 256 bits; nothing is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed while the DRBG reseeded; the module has entered its error state."
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    preconditions:
+      - description: "oxi_init has succeeded and the DRBG handle is instantiated."
+    postconditions:
+      - description: "On success the outputs hold a key pair that passed its pairwise consistency test; on any failure no output is written."
     security:
       constant_time: false
       handles_secrets: true
@@ -16473,7 +16523,7 @@ functions:
 
   - name: oxi_slh_dsa_sha2_128s_keygen
     module: oxicrypt-ffi
-    description: "Generate an SLH-DSA-SHA2-128s key pair (FIPS 205 §11 Table 2: n=16; xi=48, pk=32, sk=64)."
+    description: "Generate an SLH-DSA-SHA2-128s key pair from a 48-byte caller-supplied seed SK.seed || SK.prf || PK.seed (FIPS 205 §9.1 Algorithm 18; FIPS 205 §11 Table 2: n=16; pk=32, sk=64), with the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; deprecated in favour of oxi_slh_dsa_sha2_128s_keygen_rbg and removed at ABI 5, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     signature: "int oxi_slh_dsa_sha2_128s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out)"
     parameters:
       - name: xi_ptr
@@ -16498,6 +16548,56 @@ functions:
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: oxi_slh_dsa_sha2_128s_keygen_rbg
+    module: oxicrypt-ffi
+    description: "SLH-DSA-SHA2-128s key generation (FIPS 205 §10.1 Algorithm 21): draws SK.seed, SK.prf and PK.seed from the caller's DRBG handle as three 16-byte requests, builds the pair with Algorithm 18 and runs the pairwise consistency test (FIPS 140-3 IG 10.3.A) before anything is written; writes the 32-byte public key and the 64-byte private key, which holds the three seeds; admitted under the unrestricted profile only."
+    signature: "int oxi_slh_dsa_sha2_128s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out)"
+    parameters:
+      - name: rbg
+        type: "OxiDrbg *"
+        direction: in
+        description: "Instantiated DRBG handle of at least 128 bits of security strength; the three seeds are drawn from it."
+      - name: pk_out
+        type: "uint8_t *"
+        direction: out
+        description: "32 writable bytes."
+      - name: sk_out
+        type: "uint8_t *"
+        direction: out
+        description: "64 writable bytes."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      error_variants:
+        - name: NullPointer
+          condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
+        - name: InvalidInput
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit SLH-DSA-SHA2-128s key generation or the handle's DRBG."
+        - name: Busy
+          condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
+        - name: RbgTooWeak
+          condition: "The DRBG's security strength is below 128 bits; nothing is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed while the DRBG reseeded; the module has entered its error state."
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    preconditions:
+      - description: "oxi_init has succeeded and the DRBG handle is instantiated."
+    postconditions:
+      - description: "On success the outputs hold a key pair that passed its pairwise consistency test; on any failure no output is written."
     security:
       constant_time: false
       handles_secrets: true
@@ -16595,7 +16695,7 @@ functions:
 
   - name: oxi_slh_dsa_sha2_128f_keygen
     module: oxicrypt-ffi
-    description: "Generate an SLH-DSA-SHA2-128f key pair (n=16, fast variant; xi=48, pk=32, sk=64)."
+    description: "Generate an SLH-DSA-SHA2-128f key pair from a 48-byte caller-supplied seed SK.seed || SK.prf || PK.seed (FIPS 205 §9.1 Algorithm 18; n=16, fast variant; pk=32, sk=64), with the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; deprecated in favour of oxi_slh_dsa_sha2_128f_keygen_rbg and removed at ABI 5, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     signature: "int oxi_slh_dsa_sha2_128f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out)"
     parameters:
       - name: xi_ptr
@@ -16620,6 +16720,56 @@ functions:
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: oxi_slh_dsa_sha2_128f_keygen_rbg
+    module: oxicrypt-ffi
+    description: "SLH-DSA-SHA2-128f key generation (FIPS 205 §10.1 Algorithm 21): draws SK.seed, SK.prf and PK.seed from the caller's DRBG handle as three 16-byte requests, builds the pair with Algorithm 18 and runs the pairwise consistency test (FIPS 140-3 IG 10.3.A) before anything is written; writes the 32-byte public key and the 64-byte private key, which holds the three seeds; admitted under the unrestricted profile only."
+    signature: "int oxi_slh_dsa_sha2_128f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out)"
+    parameters:
+      - name: rbg
+        type: "OxiDrbg *"
+        direction: in
+        description: "Instantiated DRBG handle of at least 128 bits of security strength; the three seeds are drawn from it."
+      - name: pk_out
+        type: "uint8_t *"
+        direction: out
+        description: "32 writable bytes."
+      - name: sk_out
+        type: "uint8_t *"
+        direction: out
+        description: "64 writable bytes."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      error_variants:
+        - name: NullPointer
+          condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
+        - name: InvalidInput
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit SLH-DSA-SHA2-128f key generation or the handle's DRBG."
+        - name: Busy
+          condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
+        - name: RbgTooWeak
+          condition: "The DRBG's security strength is below 128 bits; nothing is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed while the DRBG reseeded; the module has entered its error state."
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    preconditions:
+      - description: "oxi_init has succeeded and the DRBG handle is instantiated."
+    postconditions:
+      - description: "On success the outputs hold a key pair that passed its pairwise consistency test; on any failure no output is written."
     security:
       constant_time: false
       handles_secrets: true
@@ -16713,7 +16863,7 @@ functions:
 
   - name: oxi_slh_dsa_sha2_192s_keygen
     module: oxicrypt-ffi
-    description: "Generate an SLH-DSA-SHA2-192s key pair (n=24; xi=72, pk=48, sk=96)."
+    description: "Generate an SLH-DSA-SHA2-192s key pair from a 72-byte caller-supplied seed SK.seed || SK.prf || PK.seed (FIPS 205 §9.1 Algorithm 18; n=24; pk=48, sk=96), with the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; deprecated in favour of oxi_slh_dsa_sha2_192s_keygen_rbg and removed at ABI 5, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     signature: "int oxi_slh_dsa_sha2_192s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out)"
     parameters:
       - name: xi_ptr
@@ -16738,6 +16888,56 @@ functions:
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: oxi_slh_dsa_sha2_192s_keygen_rbg
+    module: oxicrypt-ffi
+    description: "SLH-DSA-SHA2-192s key generation (FIPS 205 §10.1 Algorithm 21): draws SK.seed, SK.prf and PK.seed from the caller's DRBG handle as three 24-byte requests, builds the pair with Algorithm 18 and runs the pairwise consistency test (FIPS 140-3 IG 10.3.A) before anything is written; writes the 48-byte public key and the 96-byte private key, which holds the three seeds; admitted under the unrestricted profile only."
+    signature: "int oxi_slh_dsa_sha2_192s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out)"
+    parameters:
+      - name: rbg
+        type: "OxiDrbg *"
+        direction: in
+        description: "Instantiated DRBG handle of at least 192 bits of security strength; the three seeds are drawn from it."
+      - name: pk_out
+        type: "uint8_t *"
+        direction: out
+        description: "48 writable bytes."
+      - name: sk_out
+        type: "uint8_t *"
+        direction: out
+        description: "96 writable bytes."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      error_variants:
+        - name: NullPointer
+          condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
+        - name: InvalidInput
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit SLH-DSA-SHA2-192s key generation or the handle's DRBG."
+        - name: Busy
+          condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
+        - name: RbgTooWeak
+          condition: "The DRBG's security strength is below 192 bits; nothing is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed while the DRBG reseeded; the module has entered its error state."
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    preconditions:
+      - description: "oxi_init has succeeded and the DRBG handle is instantiated."
+    postconditions:
+      - description: "On success the outputs hold a key pair that passed its pairwise consistency test; on any failure no output is written."
     security:
       constant_time: false
       handles_secrets: true
@@ -16831,7 +17031,7 @@ functions:
 
   - name: oxi_slh_dsa_sha2_192f_keygen
     module: oxicrypt-ffi
-    description: "Generate an SLH-DSA-SHA2-192f key pair (n=24, fast variant; xi=72, pk=48, sk=96)."
+    description: "Generate an SLH-DSA-SHA2-192f key pair from a 72-byte caller-supplied seed SK.seed || SK.prf || PK.seed (FIPS 205 §9.1 Algorithm 18; n=24, fast variant; pk=48, sk=96), with the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; deprecated in favour of oxi_slh_dsa_sha2_192f_keygen_rbg and removed at ABI 5, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     signature: "int oxi_slh_dsa_sha2_192f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out)"
     parameters:
       - name: xi_ptr
@@ -16856,6 +17056,56 @@ functions:
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: oxi_slh_dsa_sha2_192f_keygen_rbg
+    module: oxicrypt-ffi
+    description: "SLH-DSA-SHA2-192f key generation (FIPS 205 §10.1 Algorithm 21): draws SK.seed, SK.prf and PK.seed from the caller's DRBG handle as three 24-byte requests, builds the pair with Algorithm 18 and runs the pairwise consistency test (FIPS 140-3 IG 10.3.A) before anything is written; writes the 48-byte public key and the 96-byte private key, which holds the three seeds; admitted under the unrestricted profile only."
+    signature: "int oxi_slh_dsa_sha2_192f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out)"
+    parameters:
+      - name: rbg
+        type: "OxiDrbg *"
+        direction: in
+        description: "Instantiated DRBG handle of at least 192 bits of security strength; the three seeds are drawn from it."
+      - name: pk_out
+        type: "uint8_t *"
+        direction: out
+        description: "48 writable bytes."
+      - name: sk_out
+        type: "uint8_t *"
+        direction: out
+        description: "96 writable bytes."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      error_variants:
+        - name: NullPointer
+          condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
+        - name: InvalidInput
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit SLH-DSA-SHA2-192f key generation or the handle's DRBG."
+        - name: Busy
+          condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
+        - name: RbgTooWeak
+          condition: "The DRBG's security strength is below 192 bits; nothing is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed while the DRBG reseeded; the module has entered its error state."
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    preconditions:
+      - description: "oxi_init has succeeded and the DRBG handle is instantiated."
+    postconditions:
+      - description: "On success the outputs hold a key pair that passed its pairwise consistency test; on any failure no output is written."
     security:
       constant_time: false
       handles_secrets: true
@@ -16949,7 +17199,7 @@ functions:
 
   - name: oxi_slh_dsa_sha2_256f_keygen
     module: oxicrypt-ffi
-    description: "Generate an SLH-DSA-SHA2-256f key pair (n=32, fast variant; xi=96, pk=64, sk=128)."
+    description: "Generate an SLH-DSA-SHA2-256f key pair from a 96-byte caller-supplied seed SK.seed || SK.prf || PK.seed (FIPS 205 §9.1 Algorithm 18; n=32, fast variant; pk=64, sk=128), with the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; deprecated in favour of oxi_slh_dsa_sha2_256f_keygen_rbg and removed at ABI 5, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     signature: "int oxi_slh_dsa_sha2_256f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out)"
     parameters:
       - name: xi_ptr
@@ -16974,6 +17224,56 @@ functions:
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: oxi_slh_dsa_sha2_256f_keygen_rbg
+    module: oxicrypt-ffi
+    description: "SLH-DSA-SHA2-256f key generation (FIPS 205 §10.1 Algorithm 21): draws SK.seed, SK.prf and PK.seed from the caller's DRBG handle as three 32-byte requests, builds the pair with Algorithm 18 and runs the pairwise consistency test (FIPS 140-3 IG 10.3.A) before anything is written; writes the 64-byte public key and the 128-byte private key, which holds the three seeds; admitted under the unrestricted profile only."
+    signature: "int oxi_slh_dsa_sha2_256f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out)"
+    parameters:
+      - name: rbg
+        type: "OxiDrbg *"
+        direction: in
+        description: "Instantiated DRBG handle of at least 256 bits of security strength; the three seeds are drawn from it."
+      - name: pk_out
+        type: "uint8_t *"
+        direction: out
+        description: "64 writable bytes."
+      - name: sk_out
+        type: "uint8_t *"
+        direction: out
+        description: "128 writable bytes."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      error_variants:
+        - name: NullPointer
+          condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
+        - name: InvalidInput
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit SLH-DSA-SHA2-256f key generation or the handle's DRBG."
+        - name: Busy
+          condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
+        - name: RbgTooWeak
+          condition: "The DRBG's security strength is below 256 bits; nothing is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed while the DRBG reseeded; the module has entered its error state."
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    preconditions:
+      - description: "oxi_init has succeeded and the DRBG handle is instantiated."
+    postconditions:
+      - description: "On success the outputs hold a key pair that passed its pairwise consistency test; on any failure no output is written."
     security:
       constant_time: false
       handles_secrets: true
@@ -17069,7 +17369,7 @@ functions:
 
   - name: oxi_slh_dsa_shake_128s_keygen
     module: oxicrypt-ffi
-    description: "Generate an SLH-DSA-SHAKE-128s key pair (n=16; xi=48, pk=32, sk=64)."
+    description: "Generate an SLH-DSA-SHAKE-128s key pair from a 48-byte caller-supplied seed SK.seed || SK.prf || PK.seed (FIPS 205 §9.1 Algorithm 18; n=16; pk=32, sk=64), with the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; deprecated in favour of oxi_slh_dsa_shake_128s_keygen_rbg and removed at ABI 5, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     signature: "int oxi_slh_dsa_shake_128s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out)"
     parameters:
       - name: xi_ptr
@@ -17094,6 +17394,56 @@ functions:
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: oxi_slh_dsa_shake_128s_keygen_rbg
+    module: oxicrypt-ffi
+    description: "SLH-DSA-SHAKE-128s key generation (FIPS 205 §10.1 Algorithm 21): draws SK.seed, SK.prf and PK.seed from the caller's DRBG handle as three 16-byte requests, builds the pair with Algorithm 18 and runs the pairwise consistency test (FIPS 140-3 IG 10.3.A) before anything is written; writes the 32-byte public key and the 64-byte private key, which holds the three seeds; admitted under the unrestricted profile only."
+    signature: "int oxi_slh_dsa_shake_128s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out)"
+    parameters:
+      - name: rbg
+        type: "OxiDrbg *"
+        direction: in
+        description: "Instantiated DRBG handle of at least 128 bits of security strength; the three seeds are drawn from it."
+      - name: pk_out
+        type: "uint8_t *"
+        direction: out
+        description: "32 writable bytes."
+      - name: sk_out
+        type: "uint8_t *"
+        direction: out
+        description: "64 writable bytes."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      error_variants:
+        - name: NullPointer
+          condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
+        - name: InvalidInput
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit SLH-DSA-SHAKE-128s key generation or the handle's DRBG."
+        - name: Busy
+          condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
+        - name: RbgTooWeak
+          condition: "The DRBG's security strength is below 128 bits; nothing is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed while the DRBG reseeded; the module has entered its error state."
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    preconditions:
+      - description: "oxi_init has succeeded and the DRBG handle is instantiated."
+    postconditions:
+      - description: "On success the outputs hold a key pair that passed its pairwise consistency test; on any failure no output is written."
     security:
       constant_time: false
       handles_secrets: true
@@ -17187,7 +17537,7 @@ functions:
 
   - name: oxi_slh_dsa_shake_128f_keygen
     module: oxicrypt-ffi
-    description: "Generate an SLH-DSA-SHAKE-128f key pair (n=16, fast variant; xi=48, pk=32, sk=64)."
+    description: "Generate an SLH-DSA-SHAKE-128f key pair from a 48-byte caller-supplied seed SK.seed || SK.prf || PK.seed (FIPS 205 §9.1 Algorithm 18; n=16, fast variant; pk=32, sk=64), with the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; deprecated in favour of oxi_slh_dsa_shake_128f_keygen_rbg and removed at ABI 5, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     signature: "int oxi_slh_dsa_shake_128f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out)"
     parameters:
       - name: xi_ptr
@@ -17212,6 +17562,56 @@ functions:
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: oxi_slh_dsa_shake_128f_keygen_rbg
+    module: oxicrypt-ffi
+    description: "SLH-DSA-SHAKE-128f key generation (FIPS 205 §10.1 Algorithm 21): draws SK.seed, SK.prf and PK.seed from the caller's DRBG handle as three 16-byte requests, builds the pair with Algorithm 18 and runs the pairwise consistency test (FIPS 140-3 IG 10.3.A) before anything is written; writes the 32-byte public key and the 64-byte private key, which holds the three seeds; admitted under the unrestricted profile only."
+    signature: "int oxi_slh_dsa_shake_128f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out)"
+    parameters:
+      - name: rbg
+        type: "OxiDrbg *"
+        direction: in
+        description: "Instantiated DRBG handle of at least 128 bits of security strength; the three seeds are drawn from it."
+      - name: pk_out
+        type: "uint8_t *"
+        direction: out
+        description: "32 writable bytes."
+      - name: sk_out
+        type: "uint8_t *"
+        direction: out
+        description: "64 writable bytes."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      error_variants:
+        - name: NullPointer
+          condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
+        - name: InvalidInput
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit SLH-DSA-SHAKE-128f key generation or the handle's DRBG."
+        - name: Busy
+          condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
+        - name: RbgTooWeak
+          condition: "The DRBG's security strength is below 128 bits; nothing is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed while the DRBG reseeded; the module has entered its error state."
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    preconditions:
+      - description: "oxi_init has succeeded and the DRBG handle is instantiated."
+    postconditions:
+      - description: "On success the outputs hold a key pair that passed its pairwise consistency test; on any failure no output is written."
     security:
       constant_time: false
       handles_secrets: true
@@ -17305,7 +17705,7 @@ functions:
 
   - name: oxi_slh_dsa_shake_192s_keygen
     module: oxicrypt-ffi
-    description: "Generate an SLH-DSA-SHAKE-192s key pair (n=24; xi=72, pk=48, sk=96)."
+    description: "Generate an SLH-DSA-SHAKE-192s key pair from a 72-byte caller-supplied seed SK.seed || SK.prf || PK.seed (FIPS 205 §9.1 Algorithm 18; n=24; pk=48, sk=96), with the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; deprecated in favour of oxi_slh_dsa_shake_192s_keygen_rbg and removed at ABI 5, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     signature: "int oxi_slh_dsa_shake_192s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out)"
     parameters:
       - name: xi_ptr
@@ -17330,6 +17730,56 @@ functions:
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: oxi_slh_dsa_shake_192s_keygen_rbg
+    module: oxicrypt-ffi
+    description: "SLH-DSA-SHAKE-192s key generation (FIPS 205 §10.1 Algorithm 21): draws SK.seed, SK.prf and PK.seed from the caller's DRBG handle as three 24-byte requests, builds the pair with Algorithm 18 and runs the pairwise consistency test (FIPS 140-3 IG 10.3.A) before anything is written; writes the 48-byte public key and the 96-byte private key, which holds the three seeds; admitted under the unrestricted profile only."
+    signature: "int oxi_slh_dsa_shake_192s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out)"
+    parameters:
+      - name: rbg
+        type: "OxiDrbg *"
+        direction: in
+        description: "Instantiated DRBG handle of at least 192 bits of security strength; the three seeds are drawn from it."
+      - name: pk_out
+        type: "uint8_t *"
+        direction: out
+        description: "48 writable bytes."
+      - name: sk_out
+        type: "uint8_t *"
+        direction: out
+        description: "96 writable bytes."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      error_variants:
+        - name: NullPointer
+          condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
+        - name: InvalidInput
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit SLH-DSA-SHAKE-192s key generation or the handle's DRBG."
+        - name: Busy
+          condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
+        - name: RbgTooWeak
+          condition: "The DRBG's security strength is below 192 bits; nothing is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed while the DRBG reseeded; the module has entered its error state."
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    preconditions:
+      - description: "oxi_init has succeeded and the DRBG handle is instantiated."
+    postconditions:
+      - description: "On success the outputs hold a key pair that passed its pairwise consistency test; on any failure no output is written."
     security:
       constant_time: false
       handles_secrets: true
@@ -17423,7 +17873,7 @@ functions:
 
   - name: oxi_slh_dsa_shake_192f_keygen
     module: oxicrypt-ffi
-    description: "Generate an SLH-DSA-SHAKE-192f key pair (n=24, fast variant; xi=72, pk=48, sk=96)."
+    description: "Generate an SLH-DSA-SHAKE-192f key pair from a 72-byte caller-supplied seed SK.seed || SK.prf || PK.seed (FIPS 205 §9.1 Algorithm 18; n=24, fast variant; pk=48, sk=96), with the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; deprecated in favour of oxi_slh_dsa_shake_192f_keygen_rbg and removed at ABI 5, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     signature: "int oxi_slh_dsa_shake_192f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out)"
     parameters:
       - name: xi_ptr
@@ -17448,6 +17898,56 @@ functions:
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: oxi_slh_dsa_shake_192f_keygen_rbg
+    module: oxicrypt-ffi
+    description: "SLH-DSA-SHAKE-192f key generation (FIPS 205 §10.1 Algorithm 21): draws SK.seed, SK.prf and PK.seed from the caller's DRBG handle as three 24-byte requests, builds the pair with Algorithm 18 and runs the pairwise consistency test (FIPS 140-3 IG 10.3.A) before anything is written; writes the 48-byte public key and the 96-byte private key, which holds the three seeds; admitted under the unrestricted profile only."
+    signature: "int oxi_slh_dsa_shake_192f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out)"
+    parameters:
+      - name: rbg
+        type: "OxiDrbg *"
+        direction: in
+        description: "Instantiated DRBG handle of at least 192 bits of security strength; the three seeds are drawn from it."
+      - name: pk_out
+        type: "uint8_t *"
+        direction: out
+        description: "48 writable bytes."
+      - name: sk_out
+        type: "uint8_t *"
+        direction: out
+        description: "96 writable bytes."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      error_variants:
+        - name: NullPointer
+          condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
+        - name: InvalidInput
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit SLH-DSA-SHAKE-192f key generation or the handle's DRBG."
+        - name: Busy
+          condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
+        - name: RbgTooWeak
+          condition: "The DRBG's security strength is below 192 bits; nothing is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed while the DRBG reseeded; the module has entered its error state."
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    preconditions:
+      - description: "oxi_init has succeeded and the DRBG handle is instantiated."
+    postconditions:
+      - description: "On success the outputs hold a key pair that passed its pairwise consistency test; on any failure no output is written."
     security:
       constant_time: false
       handles_secrets: true
@@ -17541,7 +18041,7 @@ functions:
 
   - name: oxi_slh_dsa_shake_256s_keygen
     module: oxicrypt-ffi
-    description: "Generate an SLH-DSA-SHAKE-256s key pair (n=32; xi=96, pk=64, sk=128)."
+    description: "Generate an SLH-DSA-SHAKE-256s key pair from a 96-byte caller-supplied seed SK.seed || SK.prf || PK.seed (FIPS 205 §9.1 Algorithm 18; n=32; pk=64, sk=128), with the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; deprecated in favour of oxi_slh_dsa_shake_256s_keygen_rbg and removed at ABI 5, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     signature: "int oxi_slh_dsa_shake_256s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out)"
     parameters:
       - name: xi_ptr
@@ -17566,6 +18066,56 @@ functions:
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: oxi_slh_dsa_shake_256s_keygen_rbg
+    module: oxicrypt-ffi
+    description: "SLH-DSA-SHAKE-256s key generation (FIPS 205 §10.1 Algorithm 21): draws SK.seed, SK.prf and PK.seed from the caller's DRBG handle as three 32-byte requests, builds the pair with Algorithm 18 and runs the pairwise consistency test (FIPS 140-3 IG 10.3.A) before anything is written; writes the 64-byte public key and the 128-byte private key, which holds the three seeds; admitted under the unrestricted profile only."
+    signature: "int oxi_slh_dsa_shake_256s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out)"
+    parameters:
+      - name: rbg
+        type: "OxiDrbg *"
+        direction: in
+        description: "Instantiated DRBG handle of at least 256 bits of security strength; the three seeds are drawn from it."
+      - name: pk_out
+        type: "uint8_t *"
+        direction: out
+        description: "64 writable bytes."
+      - name: sk_out
+        type: "uint8_t *"
+        direction: out
+        description: "128 writable bytes."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      error_variants:
+        - name: NullPointer
+          condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
+        - name: InvalidInput
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit SLH-DSA-SHAKE-256s key generation or the handle's DRBG."
+        - name: Busy
+          condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
+        - name: RbgTooWeak
+          condition: "The DRBG's security strength is below 256 bits; nothing is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed while the DRBG reseeded; the module has entered its error state."
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    preconditions:
+      - description: "oxi_init has succeeded and the DRBG handle is instantiated."
+    postconditions:
+      - description: "On success the outputs hold a key pair that passed its pairwise consistency test; on any failure no output is written."
     security:
       constant_time: false
       handles_secrets: true
@@ -17659,7 +18209,7 @@ functions:
 
   - name: oxi_slh_dsa_shake_256f_keygen
     module: oxicrypt-ffi
-    description: "Generate an SLH-DSA-SHAKE-256f key pair (n=32, fast variant; xi=96, pk=64, sk=128)."
+    description: "Generate an SLH-DSA-SHAKE-256f key pair from a 96-byte caller-supplied seed SK.seed || SK.prf || PK.seed (FIPS 205 §9.1 Algorithm 18; n=32, fast variant; pk=64, sk=128), with the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; deprecated in favour of oxi_slh_dsa_shake_256f_keygen_rbg and removed at ABI 5, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
     signature: "int oxi_slh_dsa_shake_256f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out)"
     parameters:
       - name: xi_ptr
@@ -17684,6 +18234,56 @@ functions:
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: oxi_slh_dsa_shake_256f_keygen_rbg
+    module: oxicrypt-ffi
+    description: "SLH-DSA-SHAKE-256f key generation (FIPS 205 §10.1 Algorithm 21): draws SK.seed, SK.prf and PK.seed from the caller's DRBG handle as three 32-byte requests, builds the pair with Algorithm 18 and runs the pairwise consistency test (FIPS 140-3 IG 10.3.A) before anything is written; writes the 64-byte public key and the 128-byte private key, which holds the three seeds; admitted under the unrestricted profile only."
+    signature: "int oxi_slh_dsa_shake_256f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out)"
+    parameters:
+      - name: rbg
+        type: "OxiDrbg *"
+        direction: in
+        description: "Instantiated DRBG handle of at least 256 bits of security strength; the three seeds are drawn from it."
+      - name: pk_out
+        type: "uint8_t *"
+        direction: out
+        description: "64 writable bytes."
+      - name: sk_out
+        type: "uint8_t *"
+        direction: out
+        description: "128 writable bytes."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      error_variants:
+        - name: NullPointer
+          condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
+        - name: InvalidInput
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit SLH-DSA-SHAKE-256f key generation or the handle's DRBG."
+        - name: Busy
+          condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
+        - name: RbgTooWeak
+          condition: "The DRBG's security strength is below 256 bits; nothing is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed while the DRBG reseeded; the module has entered its error state."
+        - name: ConditionalTestFailed
+          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state, and every later call returns NotOperational."
+    preconditions:
+      - description: "oxi_init has succeeded and the DRBG handle is instantiated."
+    postconditions:
+      - description: "On success the outputs hold a key pair that passed its pairwise consistency test; on any failure no output is written."
     security:
       constant_time: false
       handles_secrets: true
@@ -18642,9 +19242,30 @@ functions:
       handles_secrets: false
       fips_approved: false
 
+  - name: oxi_test_corrupt_next_pk_slh_dsa
+    module: oxicrypt-ffi
+    description: "Arm or disarm a pairwise consistency test failure in the next SLH-DSA key generation of any parameter set, through a _keygen_rbg or a seed-taking _keygen function, which then returns ConditionalTestFailed and puts the module in its error state; available with the fault-injection feature"
+    signature: "int oxi_test_corrupt_next_pk_slh_dsa(int which)"
+    parameters:
+      - name: which
+        type: "int"
+        direction: in
+        description: "0 disarms, 1 corrupts the public key inside PK.seed, 2 inside PK.root; arming one corruption disarms the other"
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok, otherwise the error variant below."
+      error_variants:
+        - name: InvalidInput
+          condition: "which is not 0, 1 or 2; nothing is armed or disarmed."
+    thread_safety: "thread-safe"
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
   - name: oxi_test_corrupt_next_key
     module: oxicrypt-ffi
-    description: "Arm or disarm a pairwise consistency test failure in the next key generation of each of ML-DSA, ML-KEM, ECDSA, ECDH and RSA, each then returning ConditionalTestFailed and putting the module in its error state; Ed25519 is not armed, since no C function runs the Ed25519 pairwise consistency test; available with the fault-injection feature"
+    description: "Arm or disarm a pairwise consistency test failure in the next key generation of each of ML-DSA, ML-KEM, ECDSA, ECDH and RSA, each then returning ConditionalTestFailed and putting the module in its error state; Ed25519 is not armed, since no C function runs the Ed25519 pairwise consistency test, and SLH-DSA is not armed, since oxi_test_corrupt_next_pk_slh_dsa arms it; available with the fault-injection feature"
     signature: "void oxi_test_corrupt_next_key(int on)"
     parameters:
       - name: on

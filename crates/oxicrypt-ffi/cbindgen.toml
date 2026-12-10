@@ -75,6 +75,7 @@ exclude = [
     "oxi_test_corrupt_next_pk_ecdsa",
     "oxi_test_corrupt_next_pk_ecdh",
     "oxi_test_corrupt_next_pk_rsa",
+    "oxi_test_corrupt_next_pk_slh_dsa",
 ]
 
 [enum]

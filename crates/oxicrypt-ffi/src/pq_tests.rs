@@ -1,5 +1,6 @@
 //! The ML-DSA and ML-KEM key generation, key expansion and encapsulation
-//! symbols, driven through the C interface. Initialising the module is
+//! symbols, and the SLH-DSA key generation symbols that take a DRBG handle,
+//! driven through the C interface. Initialising the module is
 //! process-global, so these tests rely on the test runner, nextest, running
 //! each test in its own process.
 
@@ -569,6 +570,193 @@ fn a_refused_copy_zeroes_the_outputs_already_copied() {
         assert!(untouched(&[&seed]), "{}", dsa.name);
     }
     crate::rbg::WRITES_BEFORE_REFUSAL.set(None);
+    free(h);
+}
+
+type SlhKeygenRbg = unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8) -> c_int;
+
+/// The twelve SLH-DSA `_keygen_rbg` functions, each with its set's `n`: the
+/// public key is `2n` bytes and the private key `4n` (FIPS 205 Table 2).
+const SLH_DSAS: [(&str, usize, SlhKeygenRbg); 12] = [
+    ("SLH-DSA-SHA2-128s", 16, oxi_slh_dsa_sha2_128s_keygen_rbg),
+    ("SLH-DSA-SHA2-128f", 16, oxi_slh_dsa_sha2_128f_keygen_rbg),
+    ("SLH-DSA-SHA2-192s", 24, oxi_slh_dsa_sha2_192s_keygen_rbg),
+    ("SLH-DSA-SHA2-192f", 24, oxi_slh_dsa_sha2_192f_keygen_rbg),
+    ("SLH-DSA-SHA2-256s", 32, oxi_slh_dsa_sha2_256s_keygen_rbg),
+    ("SLH-DSA-SHA2-256f", 32, oxi_slh_dsa_sha2_256f_keygen_rbg),
+    ("SLH-DSA-SHAKE-128s", 16, oxi_slh_dsa_shake_128s_keygen_rbg),
+    ("SLH-DSA-SHAKE-128f", 16, oxi_slh_dsa_shake_128f_keygen_rbg),
+    ("SLH-DSA-SHAKE-192s", 24, oxi_slh_dsa_shake_192s_keygen_rbg),
+    ("SLH-DSA-SHAKE-192f", 24, oxi_slh_dsa_shake_192f_keygen_rbg),
+    ("SLH-DSA-SHAKE-256s", 32, oxi_slh_dsa_shake_256s_keygen_rbg),
+    ("SLH-DSA-SHAKE-256f", 32, oxi_slh_dsa_shake_256f_keygen_rbg),
+];
+
+/// One SLH-DSA key generation with sentinel-filled outputs: the code and
+/// the two halves.
+fn slh_keygen(f: SlhKeygenRbg, h: *mut OxiDrbg, n: usize) -> (c_int, Vec<u8>, Vec<u8>) {
+    let mut pk = vec![SENTINEL; 2 * n];
+    let mut sk = vec![SENTINEL; 4 * n];
+    // SAFETY: both buffers are locals of their stated lengths; `h` is a
+    // live handle.
+    let rc = unsafe { f(h, pk.as_mut_ptr(), sk.as_mut_ptr()) };
+    (rc, pk, sk)
+}
+
+/// When the state check before the copy of the private key refuses it, the
+/// public key already copied is zeroed and the private key is not written,
+/// so the caller holds no part of the pair.
+#[test]
+fn slh_dsa_keygen_second_copy_refused_zeroes_first() {
+    init(AlgorithmProfile::Unrestricted);
+    let h = instantiated(oxi_hmac_drbg_sha512_new_rbg);
+    for (name, n, f) in SLH_DSAS {
+        crate::rbg::WRITES_BEFORE_REFUSAL.set(Some(1));
+        let (rc, pk, sk) = slh_keygen(f, h, n);
+        assert_eq!(rc, 1, "{name}");
+        assert!(
+            pk.iter().all(|&b| b == 0),
+            "{name}: the public key was zeroed"
+        );
+        assert!(untouched(&[&sk]), "{name}: the private key was not written");
+    }
+    // Control: with no refusal, both halves are written, and the private
+    // key ends with the public key (FIPS 205 §9.1).
+    crate::rbg::WRITES_BEFORE_REFUSAL.set(None);
+    let (name, n, f) = SLH_DSAS[1];
+    let (rc, pk, sk) = slh_keygen(f, h, n);
+    assert_eq!(rc, 0, "{name}");
+    assert!(pk.iter().any(|&b| b != 0), "{name}");
+    assert_eq!(sk[2 * n..], pk[..], "{name}");
+    free(h);
+}
+
+/// A module-seeded HMAC_DRBG-SHA-256 handle, of 256 bits and so strong
+/// enough for every SLH-DSA set, whose next generate reseeds itself first:
+/// its reseed counter is set to the reseed interval, 2^48 (SP 800-90A
+/// §10.1.2.5, Table 2).
+#[cfg(feature = "fault-injection")]
+fn due_for_reseed() -> *mut OxiDrbg {
+    let h = instantiated(oxi_hmac_drbg_sha256_new_rbg);
+    // SAFETY: `h` is a live handle no other thread uses.
+    let set = unsafe {
+        crate::rbg::with_held(h, |kind| match kind {
+            DrbgKind::HmacSha256(drbg) => {
+                drbg.set_reseed_counter(1 << 48);
+                true
+            }
+            _ => false,
+        })
+    };
+    assert!(matches!(set, Ok(true)), "the reseed counter was not set");
+    h
+}
+
+/// The operating-system generator fails during the automatic reseed of the
+/// first draw: key generation returns `EntropyUnavailable = 33`, writes
+/// nothing, and the module is in its error state, so the next call returns
+/// `NotOperational = 1`. The seed path is forced to the operating-system
+/// generator before anything draws, so the failure is the one that path
+/// reports.
+#[cfg(feature = "fault-injection")]
+fn slh_dsa_reseed_entropy_unavailable(set: usize) {
+    oxicrypt_drbg::seam::clear_all();
+    oxicrypt_drbg::seam::force_operating_system_path();
+    init(AlgorithmProfile::Unrestricted);
+    let h = due_for_reseed();
+    oxicrypt_drbg::seam::fail_next(oxicrypt_drbg::seam::FaultClass::OsGenerator);
+    let (name, n, f) = SLH_DSAS[set];
+    let (rc, pk, sk) = slh_keygen(f, h, n);
+    assert_eq!(rc, 33, "{name}");
+    assert!(untouched(&[&pk, &sk]), "{name}: an output was written");
+    let (rc, pk, sk) = slh_keygen(f, h, n);
+    assert_eq!(rc, 1, "{name}: the module is in its error state");
+    assert!(untouched(&[&pk, &sk]), "{name}: an output was written");
+    free(h);
+}
+
+/// An entropy draw that puts the module in its error state and then
+/// succeeds, as a failure on another thread during the draw would. It
+/// returns a `Result` because `oxicrypt_drbg::seam::DrawFn` does.
+#[cfg(feature = "fault-injection")]
+#[allow(clippy::unnecessary_wraps)]
+fn leave_operational_during_the_draw(out: &mut [u8]) -> Result<(), oxicrypt_module::RbgError> {
+    oxicrypt_module::enter_error_state("pq_tests: error state during a draw");
+    out.fill(0x5A);
+    Ok(())
+}
+
+/// The module leaves the operational state during the automatic reseed of
+/// the first draw, after every check key generation makes before drawing:
+/// key generation returns `NotOperational = 1` and writes nothing.
+#[cfg(feature = "fault-injection")]
+fn slh_dsa_error_state_during_the_draw(set: usize) {
+    oxicrypt_drbg::seam::clear_all();
+    init(AlgorithmProfile::Unrestricted);
+    let h = due_for_reseed();
+    oxicrypt_drbg::seam::set_get_entropy(leave_operational_during_the_draw);
+    let (name, n, f) = SLH_DSAS[set];
+    let (rc, pk, sk) = slh_keygen(f, h, n);
+    oxicrypt_drbg::seam::clear_get_entropy();
+    assert_eq!(rc, 1, "{name}");
+    assert!(untouched(&[&pk, &sk]), "{name}: an output was written");
+    free(h);
+}
+
+/// One test per set for each failure above, since each leaves the module in
+/// its error state for the rest of its process.
+macro_rules! slh_dsa_draw_failure_tests {
+    ($($set:expr => $entropy:ident, $error_state:ident;)*) => {
+        $(
+            #[cfg(feature = "fault-injection")]
+            #[test]
+            fn $entropy() {
+                slh_dsa_reseed_entropy_unavailable($set);
+            }
+
+            #[cfg(feature = "fault-injection")]
+            #[test]
+            fn $error_state() {
+                slh_dsa_error_state_during_the_draw($set);
+            }
+        )*
+    };
+}
+
+slh_dsa_draw_failure_tests! {
+    0 => slh_dsa_keygen_rbg_reseed_33_sha2_128s, slh_dsa_keygen_rbg_draw_1_sha2_128s;
+    1 => slh_dsa_keygen_rbg_reseed_33_sha2_128f, slh_dsa_keygen_rbg_draw_1_sha2_128f;
+    2 => slh_dsa_keygen_rbg_reseed_33_sha2_192s, slh_dsa_keygen_rbg_draw_1_sha2_192s;
+    3 => slh_dsa_keygen_rbg_reseed_33_sha2_192f, slh_dsa_keygen_rbg_draw_1_sha2_192f;
+    4 => slh_dsa_keygen_rbg_reseed_33_sha2_256s, slh_dsa_keygen_rbg_draw_1_sha2_256s;
+    5 => slh_dsa_keygen_rbg_reseed_33_sha2_256f, slh_dsa_keygen_rbg_draw_1_sha2_256f;
+    6 => slh_dsa_keygen_rbg_reseed_33_shake_128s, slh_dsa_keygen_rbg_draw_1_shake_128s;
+    7 => slh_dsa_keygen_rbg_reseed_33_shake_128f, slh_dsa_keygen_rbg_draw_1_shake_128f;
+    8 => slh_dsa_keygen_rbg_reseed_33_shake_192s, slh_dsa_keygen_rbg_draw_1_shake_192s;
+    9 => slh_dsa_keygen_rbg_reseed_33_shake_192f, slh_dsa_keygen_rbg_draw_1_shake_192f;
+    10 => slh_dsa_keygen_rbg_reseed_33_shake_256s, slh_dsa_keygen_rbg_draw_1_shake_256s;
+    11 => slh_dsa_keygen_rbg_reseed_33_shake_256f, slh_dsa_keygen_rbg_draw_1_shake_256f;
+}
+
+/// Another thread holds the seed path while the first draw's automatic
+/// reseed waits on it: key generation returns `Busy = 32`, writes nothing
+/// and leaves the module operational, so the twelve run in one process.
+/// Control: once the hold is released, the same handle generates a pair.
+#[cfg(feature = "fault-injection")]
+#[test]
+fn slh_dsa_keygen_rbg_reseed_busy_32() {
+    oxicrypt_drbg::seam::clear_all();
+    init(AlgorithmProfile::Unrestricted);
+    let h = due_for_reseed();
+    let hold = oxicrypt_drbg::seam::hold_seed_cell();
+    for (name, n, f) in SLH_DSAS {
+        let (rc, pk, sk) = slh_keygen(f, h, n);
+        assert_eq!(rc, 32, "{name}");
+        assert!(untouched(&[&pk, &sk]), "{name}: an output was written");
+    }
+    drop(hold);
+    let (name, n, f) = SLH_DSAS[1];
+    assert_eq!(slh_keygen(f, h, n).0, 0, "{name}");
     free(h);
 }
 

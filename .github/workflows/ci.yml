@@ -507,6 +507,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # test_slh_dsa_old_header_links compiles against oxicrypt.h as released
+      # in v0.27.0 (PREVIOUS_RELEASE in the Makefile), read with `git show`.
+      # The checkout is one commit deep with no tags, so fetch that tag alone.
+      - name: Fetch the previous release's tag
+        run: git fetch --no-tags --depth=1 origin +refs/tags/v0.27.0:refs/tags/v0.27.0
       - name: Install stable toolchain
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
@@ -540,7 +545,8 @@ jobs:
       # check, the DRBG handle wipe on free, the allocation-failure code and
       # the pairwise consistency failure of each key-generating family.
       # Fail closed on a run that passes no test, and on a run in which a
-      # named pairwise consistency test did not pass.
+      # named pairwise consistency, SLH-DSA draw failure or header test did
+      # not pass.
       - name: cargo nextest run -p oxicrypt-ffi --features fault-injection
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -557,6 +563,22 @@ jobs:
                    ecdh_pct_failure_returns_3_then_1 ecdh_pct_failure_under_the_all_families_arm \
                    rsa_pct_failure_returns_3_then_1 rsa_pct_failure_under_the_all_families_arm; do
             grep -Eq "PASS \[.*\] .*oxicrypt-ffi.* pq_tests::${t}\$" "$log" \
+              || { echo "the oxicrypt-ffi fault-injection run did not pass $t" >&2; exit 1; }
+          done
+          # SLH-DSA key generation from a DRBG handle: per parameter set, a
+          # failed entropy draw (33) and the error state entered during the
+          # draw (1).
+          for s in sha2_128s sha2_128f sha2_192s sha2_192f sha2_256s sha2_256f \
+                   shake_128s shake_128f shake_192s shake_192f shake_256s shake_256f; do
+            for t in "slh_dsa_keygen_rbg_reseed_33_$s" "slh_dsa_keygen_rbg_draw_1_$s"; do
+              grep -Eq "PASS \[.*\] .*oxicrypt-ffi.* pq_tests::${t}\$" "$log" \
+                || { echo "the oxicrypt-ffi fault-injection run did not pass $t" >&2; exit 1; }
+            done
+          done
+          for t in pq_tests::slh_dsa_keygen_rbg_reseed_busy_32 \
+                   pq_tests::slh_dsa_keygen_second_copy_refused_zeroes_first \
+                   test_api::tests::test_header_matches_exports; do
+            grep -Eq "PASS \[.*\] .*oxicrypt-ffi.* ${t}\$" "$log" \
               || { echo "the oxicrypt-ffi fault-injection run did not pass $t" >&2; exit 1; }
           done
       # The DRBG crate's seed-path tests, including the integration test

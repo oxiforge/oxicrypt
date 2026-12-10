@@ -249,6 +249,30 @@ pub(crate) struct Inventory {
         unsafe extern "C" fn(*const u8, *const u8, usize, *const u8, usize, *mut u8) -> c_int,
     pub(crate) oxi_slh_dsa_shake_256f_verify:
         unsafe extern "C" fn(*const u8, *const u8, usize, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_slh_dsa_sha2_128s_keygen_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8) -> c_int,
+    pub(crate) oxi_slh_dsa_sha2_128f_keygen_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8) -> c_int,
+    pub(crate) oxi_slh_dsa_sha2_192s_keygen_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8) -> c_int,
+    pub(crate) oxi_slh_dsa_sha2_192f_keygen_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8) -> c_int,
+    pub(crate) oxi_slh_dsa_sha2_256s_keygen_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8) -> c_int,
+    pub(crate) oxi_slh_dsa_sha2_256f_keygen_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8) -> c_int,
+    pub(crate) oxi_slh_dsa_shake_128s_keygen_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8) -> c_int,
+    pub(crate) oxi_slh_dsa_shake_128f_keygen_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8) -> c_int,
+    pub(crate) oxi_slh_dsa_shake_192s_keygen_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8) -> c_int,
+    pub(crate) oxi_slh_dsa_shake_192f_keygen_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8) -> c_int,
+    pub(crate) oxi_slh_dsa_shake_256s_keygen_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8) -> c_int,
+    pub(crate) oxi_slh_dsa_shake_256f_keygen_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8) -> c_int,
     pub(crate) oxi_lms_verify:
         unsafe extern "C" fn(*const u8, *const u8, usize, *const u8) -> c_int,
     pub(crate) oxi_lms_verify_any:
@@ -875,6 +899,18 @@ pub(crate) static INVENTORY: Inventory = Inventory {
     oxi_slh_dsa_shake_256f_keygen,
     oxi_slh_dsa_shake_256f_sign,
     oxi_slh_dsa_shake_256f_verify,
+    oxi_slh_dsa_sha2_128s_keygen_rbg,
+    oxi_slh_dsa_sha2_128f_keygen_rbg,
+    oxi_slh_dsa_sha2_192s_keygen_rbg,
+    oxi_slh_dsa_sha2_192f_keygen_rbg,
+    oxi_slh_dsa_sha2_256s_keygen_rbg,
+    oxi_slh_dsa_sha2_256f_keygen_rbg,
+    oxi_slh_dsa_shake_128s_keygen_rbg,
+    oxi_slh_dsa_shake_128f_keygen_rbg,
+    oxi_slh_dsa_shake_192s_keygen_rbg,
+    oxi_slh_dsa_shake_192f_keygen_rbg,
+    oxi_slh_dsa_shake_256s_keygen_rbg,
+    oxi_slh_dsa_shake_256f_keygen_rbg,
     oxi_lms_verify,
     oxi_lms_verify_any,
     oxi_lms_sha256_m32_h5_w1_verify,
@@ -1088,7 +1124,7 @@ pub(crate) static INVENTORY: Inventory = Inventory {
 
 impl Inventory {
     /// The address of every function in the table, in declaration order.
-    pub(crate) fn addresses(&self) -> [usize; 325] {
+    pub(crate) fn addresses(&self) -> [usize; 337] {
         [
             self.lama_manifest as usize,
             self.oxi_abi_version as usize,
@@ -1206,6 +1242,18 @@ impl Inventory {
             self.oxi_slh_dsa_shake_256f_keygen as usize,
             self.oxi_slh_dsa_shake_256f_sign as usize,
             self.oxi_slh_dsa_shake_256f_verify as usize,
+            self.oxi_slh_dsa_sha2_128s_keygen_rbg as usize,
+            self.oxi_slh_dsa_sha2_128f_keygen_rbg as usize,
+            self.oxi_slh_dsa_sha2_192s_keygen_rbg as usize,
+            self.oxi_slh_dsa_sha2_192f_keygen_rbg as usize,
+            self.oxi_slh_dsa_sha2_256s_keygen_rbg as usize,
+            self.oxi_slh_dsa_sha2_256f_keygen_rbg as usize,
+            self.oxi_slh_dsa_shake_128s_keygen_rbg as usize,
+            self.oxi_slh_dsa_shake_128f_keygen_rbg as usize,
+            self.oxi_slh_dsa_shake_192s_keygen_rbg as usize,
+            self.oxi_slh_dsa_shake_192f_keygen_rbg as usize,
+            self.oxi_slh_dsa_shake_256s_keygen_rbg as usize,
+            self.oxi_slh_dsa_shake_256f_keygen_rbg as usize,
             self.oxi_lms_verify as usize,
             self.oxi_lms_verify_any as usize,
             self.oxi_lms_sha256_m32_h5_w1_verify as usize,

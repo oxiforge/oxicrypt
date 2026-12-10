@@ -223,6 +223,103 @@ fn every_header_function_is_recorded() {
     );
 }
 
+/// The twelve SLH-DSA parameter sets, as the C function names spell them.
+const SLH_DSA_SETS: [&str; 12] = [
+    "sha2_128s",
+    "sha2_128f",
+    "sha2_192s",
+    "sha2_192f",
+    "sha2_256s",
+    "sha2_256f",
+    "shake_128s",
+    "shake_128f",
+    "shake_192s",
+    "shake_192f",
+    "shake_256s",
+    "shake_256f",
+];
+
+/// The text of the comment that immediately precedes the declaration
+/// `int <name>(` in `header`, with only whitespace between them.
+fn doc_comment<'a>(header: &'a str, name: &str) -> Option<&'a str> {
+    let decl = header.find(&format!("\nint {name}("))?;
+    let body = header[..decl].trim_end().strip_suffix("*/")?;
+    let start = body.rfind("/*")?;
+    Some(&body[start + 2..])
+}
+
+/// Whether `doc` says the function is deprecated, names `replacement` and
+/// names ABI `next` as the one that removes it.
+fn names_its_replacement(doc: &str, replacement: &str, next: i32) -> bool {
+    let words: Vec<&str> = doc
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !(c.is_alphanumeric() || c == '_')))
+        .collect();
+    let next = next.to_string();
+    words.contains(&"Deprecated")
+        && words.contains(&replacement)
+        && words.windows(2).any(|w| w == ["ABI", next.as_str()])
+}
+
+/// Each seed-taking `oxi_slh_dsa_<set>_keygen` keeps its declaration, and
+/// its header comment marks it deprecated, names the `_keygen_rbg` function
+/// of the same set and names the next ABI number as the one that removes it
+/// (FIPS 205 §9 requires the module to generate the seeds).
+#[test]
+fn slh_dsa_deprecations_name_their_replacements() {
+    let header = read("include/oxicrypt.h");
+    let next = crate::OXI_ABI_VERSION + 1;
+    let mut checked = 0;
+    for set in SLH_DSA_SETS {
+        let name = format!("oxi_slh_dsa_{set}_keygen");
+        let doc = doc_comment(&header, &name).unwrap_or_else(|| panic!("{name}: no comment"));
+        let replacement = format!("{name}_rbg");
+        assert!(
+            header.contains(&format!("\nint {replacement}(")),
+            "{replacement} is not declared"
+        );
+        assert!(
+            names_its_replacement(doc, &replacement, next),
+            "{name}: the comment must say Deprecated, name {replacement} and name ABI {next}:\n{doc}"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 12);
+
+    // Positive controls: the sibling set's replacement, a later ABI and a
+    // comment without the word are each refused.
+    let doc = doc_comment(&header, "oxi_slh_dsa_sha2_128f_keygen").expect("comment");
+    assert!(names_its_replacement(
+        doc,
+        "oxi_slh_dsa_sha2_128f_keygen_rbg",
+        next
+    ));
+    assert!(!names_its_replacement(
+        doc,
+        "oxi_slh_dsa_sha2_128s_keygen_rbg",
+        next
+    ));
+    assert!(!names_its_replacement(
+        doc,
+        "oxi_slh_dsa_sha2_128f_keygen_rbg",
+        next + 1
+    ));
+    let undeprecated = doc.replace("Deprecated", "Note");
+    assert!(!names_its_replacement(
+        &undeprecated,
+        "oxi_slh_dsa_sha2_128f_keygen_rbg",
+        next
+    ));
+    assert_eq!(
+        doc_comment("/* a */\nint oxi_x(void);", "oxi_x"),
+        Some(" a ")
+    );
+    assert_eq!(
+        doc_comment("/* a */\nint y;\nint oxi_x(void);", "oxi_x"),
+        None
+    );
+}
+
 #[test]
 fn the_signature_parser_reads_the_header_shapes() {
     let header = "extern \"C\" {\n/* doc */\nint oxi_x(OxiAes256Key **out_handle, const uint8_t *key);\n\
