@@ -11,7 +11,7 @@
 //! from this crate's source by cbindgen and checked for drift, so it is the
 //! interface the library exports. Output sizes and the meaning of each
 //! function are not in the inventory: the Rust binding's size and
-//! known-answer tests pin the sizes it uses, and the rest rests on review.
+//! known-answer tests pin the sizes it uses, and the rest is not checked.
 
 #![allow(
     clippy::panic,

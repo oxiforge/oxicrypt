@@ -72,8 +72,8 @@ mod variant_tests {
         crate::test_support::start_module();
         // FIPS 205 §11.2.1: at n=16, H/T/PRF_msg/H_msg use SHA-256
         // (not SHA-512). Macro `__sha2_long_setup!(16)` must select the
-        // Sha256 arm. A `macro_rules` `:literal`-hygiene
-        // bug once selected the wrong arm, which this assert catches.
+        // Sha256 arm. Capturing `$n` as `:literal` in the outer macro
+        // selects the wrong arm, which this assert catches.
         assert_eq!(LONG_PAD, 48, "n=16 long-hash pad must be 48 (SHA-256)");
         assert_eq!(LONG_BLOCK, 64, "n=16 long-hash block must be 64 (SHA-256)");
         assert_eq!(LONG_OUT, 32, "n=16 long-hash out must be 32 (SHA-256)");

@@ -72,14 +72,10 @@ mod variant_tests {
         crate::test_support::start_module();
         // At n=16, FIPS 205 §11.2.1 requires SHA-256 (not SHA-512)
         // for H, T, PRF_msg, H_msg. `__sha2_long_setup!(16)` emits
-        // `LONG_PAD = 64 - N = 48` and `LONG_BLOCK = 64`. A prior bug
-        // where the outer macro captured `$n` as `:literal` caused
-        // every SHA-2 variant to fall through to the SHA-512 catch-all
-        // arm (LONG_PAD = 128 - N), silently swapping the hash for
-        // SLH-DSA-SHA2-128s and -128f. The fix is `$n:tt` capture so
-        // the literal `(16)` arm matches when re-substituted. This
-        // assertion is the fast regression signal — fires at run-time
-        // BEFORE the (slower) NIST KAT path.
+        // `LONG_PAD = 64 - N = 48` and `LONG_BLOCK = 64`. The outer
+        // macro captures `$n` as `:tt` so that the literal `(16)` arm
+        // matches when re-substituted; a `:literal` capture falls
+        // through to the SHA-512 catch-all arm (LONG_PAD = 128 - N).
         assert_eq!(LONG_PAD, 48, "n=16 long-hash pad must be 48 (SHA-256)");
         assert_eq!(LONG_BLOCK, 64, "n=16 long-hash block must be 64 (SHA-256)");
         assert_eq!(LONG_OUT, 32, "n=16 long-hash out must be 32 (SHA-256)");

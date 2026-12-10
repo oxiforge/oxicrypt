@@ -3,10 +3,10 @@
 //! Vectors sourced from the NIST ACVP Server repository:
 //!   usnistgov/ACVP-Server @ 112690e8484dba7077709a05b1f3af58ddefdd5d
 //!
-//! Context wrapping: FIPS 205 §9.2 defines SLH-DSA.Sign(SK, M, ctx) as:
+//! Context wrapping: FIPS 205 §10.2 defines SLH-DSA.Sign(SK, M, ctx) as:
 //!   M' = toByte(0, 1) ‖ toByte(|ctx|, 1) ‖ ctx ‖ M
 //! followed by SLH-DSA.SignInternal(SK, M', addrnd).  The ACVP sigGen
-//! vectors record the raw message M before context wrapping.  Our
+//! vectors record the raw message M before context wrapping.
 //! `sign_internal` / `verify_internal` implement SignInternal/VerifyInternal
 //! (take M' directly), so the tests prepend `[0x00, 0x00]` for empty ctx.
 //!
@@ -63,7 +63,6 @@ fn nist_keygen_kat() {
     let expected_pk = load_arr::<PK_LEN>("slhdsa256s_nist_keygen_pk.bin");
     let expected_sk = load_arr::<SK_LEN>("slhdsa256s_nist_keygen_sk.bin");
 
-    // keygen_internal takes xi = SK.seed ‖ SK.prf ‖ PK.seed (96 bytes).
     let mut xi = [0u8; 96];
     xi[..32].copy_from_slice(&sk_seed);
     xi[32..64].copy_from_slice(&sk_prf);
@@ -116,7 +115,7 @@ fn nist_keygen_kat_2() {
 
 /// ACVP SLH-DSA-SHA2-256s sigGen: tgId=23, tcId=199 (deterministic, empty ctx).
 ///
-/// The ACVP `message` field is the raw M.  FIPS 205 §9.2 wraps it as
+/// The ACVP `message` field is the raw M.  FIPS 205 §10.2 wraps it as
 /// M' = 0x00 ‖ 0x00 ‖ M before calling SignInternal.  `sign_internal`
 /// is SignInternal and receives M' directly.
 #[test]
@@ -126,7 +125,6 @@ fn nist_siggen_kat() {
     let raw_message = load("slhdsa256s_nist_siggen_message.bin");
     let expected_sig = load_arr::<SIG_LEN>("slhdsa256s_nist_siggen_signature.bin");
 
-    // Wrap M with empty context: M' = 0x00 ‖ 0x00 ‖ M
     let mut m_prime = Vec::with_capacity(2 + raw_message.len());
     m_prime.push(0x00); // format byte
     m_prime.push(0x00); // |ctx| = 0
@@ -154,7 +152,6 @@ fn nist_siggen_kat_2() {
     let m_prime = load("slhdsa256s_nist_siggen2_message.bin");
     let expected_sig = load_arr::<SIG_LEN>("slhdsa256s_nist_siggen2_signature.bin");
 
-    // signatureInterface = "internal": the message IS M', no wrapping needed.
     let sig = sign_internal(&sk, &m_prime).unwrap();
 
     assert_eq!(

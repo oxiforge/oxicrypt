@@ -3,11 +3,10 @@
 //! Source: usnistgov/ACVP-Server @ 112690e8484dba7077709a05b1f3af58ddefdd5d
 //!         gen-val/json-files/SLH-DSA-keyGen-FIPS205/internalProjection.json
 //!
-//! One canonical (skSeed, skPrf, pkSeed) → (pk, sk) vector per variant
-//! (tcId=1 of each tgId). Together with the existing 256s vectors in
-//! `nist_kat.rs`, this gives every FIPS 205 §11 Table 2 parameter set
-//! externally-grounded keygen coverage. Defends against the macro_rules
-//! `:literal` hygiene bug class.
+//! One (skSeed, skPrf, pkSeed) → (pk, sk) vector per variant, the first
+//! test case of each tgId. With the 256s vectors in `nist_kat.rs`, every
+//! FIPS 205 §11 Table 2 parameter set has a keygen known-answer test, so
+//! a macro arm that instantiates a set with another set's hash fails here.
 
 #![cfg(feature = "testing-interfaces")]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::similar_names)]

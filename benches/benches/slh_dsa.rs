@@ -7,8 +7,7 @@
 
 //! SLH-DSA (FIPS 205) benchmarks — the SHA2 family ONLY
 //! (SHA2-128f/128s/192f/192s/256f/256s), measuring keygen, sign, and
-//! verify. The SHAKE family is deliberately OUT of scope to bound suite
-//! runtime — add it later if a SHAKE measurement is actually needed.
+//! verify. The SHAKE family is left out to bound suite runtime.
 //!
 //! Key generation is measured through `keygen` (FIPS 205 §10.1 Algorithm
 //! 21), the module's key generation service, with an HMAC_DRBG
@@ -18,13 +17,10 @@
 //! once, outside the timing loop. The external `sign`/`verify` take a
 //! context string `ctx` (empty here).
 //!
-//! Runtime guard for the `s` ("small/slow") variants: SLH-DSA `s`-variant
-//! signing is far slower than the `f` variants, so those
-//! sign benches live in their own group `SLH-DSA sign (slow)` with
-//! `sample_size(10)` (criterion's minimum) and a 100 ms warm-up. They
-//! are intended to be compiled (`cargo bench --no-run`) and single-shot
-//! smoke-tested (`cargo bench -- --test`), never full-sampled. The
-//! `s`-variant keygen and verify are fast and are benched normally.
+//! SLH-DSA `s`-variant signing is far slower than the `f` variants, so
+//! those sign benches live in their own group `SLH-DSA sign (slow)` with
+//! `sample_size(10)` (criterion's minimum) and a 100 ms warm-up. The
+//! `s`-variant keygen and verify benches use criterion's default settings.
 
 use std::time::Duration;
 
@@ -81,7 +77,7 @@ macro_rules! slh_sign_bench_fast {
 
 /// Sign bench for the SLOW (`s`) variants: same shape as the fast one
 /// but in a separate `slow` group with the minimum sample size and a
-/// short warm-up, so it is only ever compile- and smoke-tested.
+/// short warm-up.
 macro_rules! slh_sign_bench_slow {
     ($fn_name:ident, $variant:ident, $label:literal) => {
         fn $fn_name(c: &mut Criterion) {

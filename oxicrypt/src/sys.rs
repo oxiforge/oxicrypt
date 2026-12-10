@@ -15,7 +15,7 @@
 //! `unsafe` obligation and its discharge* of `docs/design/rust-bindings.md`
 //! in the repository.
 //!
-//! Most declarations are not called by the safe layer yet. They are declared
+//! Most declarations are not called by the safe layer. They are declared
 //! so that the inventory is complete and checked: the `inventory` test binary
 //! holds one function pointer per declaration (`src/sys_inventory.rs`), so
 //! loading it requires the library to export every one.

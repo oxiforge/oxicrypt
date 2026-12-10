@@ -13,7 +13,7 @@
 //! | SLH-DSA sign   | FIPS 205 | Unrestricted |
 //! | SLH-DSA verify | FIPS 205 | Unrestricted |
 //!
-//! SHA2-256f is the **fast** sibling of SHA2-256s. CNSSP 15 lists no
+//! CNSSP 15 lists no
 //! SLH-DSA parameter set, so SHA2-256f is permitted in the FIPS 140-3
 //! Unrestricted profile only. Its `Service` variants
 //! are refused under both CNSA profiles.
@@ -73,8 +73,7 @@ mod variant_tests {
         crate::test_support::start_module();
         // FIPS 205 §11.2.2: at n=24/32, H/T/PRF_msg/H_msg use
         // SHA-512 truncated. `__sha2_long_setup!($n)` must hit the
-        // catch-all arm. A `macro_rules` `:literal`-hygiene bug once
-        // selected the wrong arm, which this assert catches.
+        // catch-all arm.
         assert_eq!(LONG_PAD, 96, "long-hash pad must be 128-N (SHA-512)");
         assert_eq!(LONG_BLOCK, 128, "long-hash block must be 128 (SHA-512)");
         assert_eq!(LONG_OUT, 64, "long-hash out must be 64 (SHA-512)");

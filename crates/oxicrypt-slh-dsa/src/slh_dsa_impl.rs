@@ -3,11 +3,6 @@
 //! external `ctx`-framing wrappers + power-up KAT) from a per-variant
 //! parameter tuple.
 //!
-//! Mirrors the
-//! [`ml_dsa_impl!`](../../oxicrypt-ml-dsa/src/ml_dsa_impl.rs) macro
-//! shipped in PR #75; descends from the `define_rsa_wide!` /
-//! `ml_kem_impl!` family pattern.
-//!
 //! # Macro inputs
 //!
 //! Per-variant parameters from FIPS 205 §11 Table 2:
@@ -61,12 +56,12 @@
 //!
 //! # Architectural note
 //!
-//! The macro is the **single source of truth for every parameter-set
-//! divergence** in SLH-DSA. There is no parallel hand-written
-//! implementation per variant — every byte of `F`/`H`/`T_l`/`PRF`,
+//! The macro is the **single source of every parameter-set
+//! divergence** in SLH-DSA: every byte of `F`/`H`/`T_l`/`PRF`,
 //! the WOTS+ chain, the FORS leaf/auth-path tree-hash, the XMSS
 //! tree-hash, and the hyper-tree layered signing is generated from
-//! one macro body. The optional `parallel` feature (default OFF, see
+//! one macro body, and a per-variant divergence is a conditional
+//! branch on a macro parameter inside it. The optional `parallel` feature (default OFF, see
 //! the crate-root header) also lives entirely
 //! in this macro body: the WOTS+ chain sweep (`wots_pkgen` /
 //! `wots_sign`) and the per-FORS-tree sweep (`fors_sign`) carry a
@@ -75,13 +70,10 @@
 //! `par_chunks_mut().enumerate()` form whose output is byte-identical
 //! by construction. The per-index work is extracted into pure helpers
 //! (`wots_pk_chain`, `wots_sign_chain`, `fors_entry`) shared by both
-//! forms, so a single audit site covers both. The internal Merkle
+//! forms. The internal Merkle
 //! recursion (`fors_node`, `xmss_node`) and the hyper-tree layer chain
-//! (`ht_sign`) have genuine data dependencies and stay sequential. A bug fix in the macro body fixes every
-//! instantiating variant in lock-step, and the only way to introduce
-//! a per-variant divergence is to add a conditional branch on a macro
-//! parameter inside the macro body — visible at the single audit
-//! site. The intra-macro branches (hash family `sha2` vs `shake`;
+//! (`ht_sign`) have genuine data dependencies and stay sequential.
+//! The intra-macro branches (hash family `sha2` vs `shake`;
 //! `n = 16` vs `n ∈ {24, 32}` SHA-2 sub-variants) are evaluated at
 //! instantiation time so each variant monomorphises to one path.
 //!
@@ -94,8 +86,8 @@
 //! $n)` plus seven per-construct sub-macros — `__emit_adrs_compress!`,
 //! `__emit_f!`, `__emit_h!`, `__emit_t!`, `__emit_prf!`, `__emit_prf_msg!`,
 //! `__emit_h_msg!` — each with `(sha2)` and `(shake)` arms. Every
-//! per-family divergence lives at exactly one audit site (the arm pair
-//! inside the sub-macro), and the main `slh_dsa_impl!` body invokes the
+//! per-family divergence lives in the arm pair of one sub-macro,
+//! and the main `slh_dsa_impl!` body invokes the
 //! sub-macros parameterised by `$hash_family`.
 //!
 //! The SHA-2 arms encode FIPS 205 §11.2: `F`/`PRF` use SHA-256 at every
@@ -167,11 +159,10 @@ macro_rules! __hash_family_setup {
         // analog is needed.
         const _: usize = $n;
         /// Address length for the SHAKE instantiation (FIPS 205 §11.1
-        /// — full uncompressed 32-byte ADRS). The constant retains
-        /// the `_COMPRESSED_` name across both families to keep
-        /// downstream `[u8; ADRS_COMPRESSED_LEN]` callers single-source;
-        /// reviewers should read this as "ADRS bytes fed to the
-        /// tweakable hash" rather than literal compression.
+        /// — full uncompressed 32-byte ADRS). The constant keeps
+        /// the `_COMPRESSED_` name in both families so that
+        /// `[u8; ADRS_COMPRESSED_LEN]` callers are single-source; here it
+        /// means the ADRS bytes fed to the tweakable hash.
         pub(crate) const ADRS_COMPRESSED_LEN: usize = 32;
     };
 }
@@ -360,8 +351,11 @@ pub(crate) use __emit_t;
 
 /// `PRF(PK.seed, SK.seed, ADRS)` — FIPS 205 §11.1 / §11.2.
 ///
-/// Note FIPS 205 specifies the input order as `PK.seed ‖ ADRS ‖ SK.seed`
-/// for both families; only the hash function and the ADRS form differ.
+/// FIPS 205 specifies the input order `PK.seed`, `ADRS`, `SK.seed` for
+/// both families. SHA-2: SHA-256 of
+/// `PK.seed ‖ toByte(0, 64 − n) ‖ ADRSc ‖ SK.seed`, the 22-byte
+/// compressed address, truncated to `N`. SHAKE:
+/// `SHAKE256(PK.seed ‖ ADRS ‖ SK.seed, 8N)` with the full 32-byte address.
 macro_rules! __emit_prf {
     (sha2) => {
         /// `PRF(PK.seed, SK.seed, ADRS)` — FIPS 205 §11.2.
@@ -485,7 +479,7 @@ pub(crate) use __emit_prf_msg;
 /// `H_msg(R, PK.seed, PK.root, M)` — FIPS 205 §11.1 / §11.2.
 ///
 /// SHA-2: two-step construction with `ShaLong` seed + MGF1-`ShaLong`
-/// counter-block stretch to `FORS_DIGEST_BYTES + TREE_BYTES + 1` bytes.
+/// counter-block stretch to `FORS_DIGEST_BYTES + TREE_BYTES + LEAF_BYTES` bytes.
 /// SHAKE: single-shot XOF squeeze to the same total length — no MGF1
 /// wrapping needed because SHAKE provides arbitrary output length
 /// natively. Both paths decompose the expanded bytes identically into
@@ -497,10 +491,8 @@ macro_rules! __emit_h_msg {
         ///
         /// Two-step construction: `ShaLong` produces a fixed-size seed
         /// (`LONG_OUT` bytes), then MGF1-`ShaLong` stretches it to
-        /// `FORS_DIGEST_BYTES + TREE_BYTES + 1` bytes via a counter-block
-        /// loop. At n∈{24,32} `LONG_OUT = 64` covers every variant's
-        /// requirement in a single block; at n=16 `LONG_OUT = 32` and the
-        /// loop runs once or twice depending on `FORS` size.
+        /// `FORS_DIGEST_BYTES + TREE_BYTES + LEAF_BYTES` bytes via a counter-block
+        /// loop.
         pub(crate) fn h_msg(
             r: &[u8; N],
             pk_seed: &[u8; N],
@@ -511,12 +503,11 @@ macro_rules! __emit_h_msg {
             const FORS_DIGEST_BYTES: usize = (K * A + 7) / 8;
             const TREE_BYTES: usize = (H - H_PRIME + 7) / 8;
             // FIPS 205 §11.2: m = ⌈k·a/8⌉ + ⌈(h-h')/8⌉ + ⌈h'/8⌉.
-            // The third term is `LEAF_BYTES = (H_PRIME + 7) / 8`, NOT a
-            // hardcoded 1. For H_PRIME ∈ {3, 4, 8} (128f/192f/256f and
+            // The third term is `LEAF_BYTES = (H_PRIME + 7) / 8`, not a
+            // constant 1. For H_PRIME ∈ {3, 4, 8} (128f/192f/256f and
             // 256s) this is 1 byte; for H_PRIME = 9 (128s and 192s) this
-            // is 2 bytes. A prior hardcoded `+ 1` produced wrong leaf-idx
-            // for 128s/192s because the high bit of `leaf_idx` was
-            // truncated before masking.
+            // is 2 bytes, and a 1-byte read would truncate the high bit of
+            // `leaf_idx` before masking.
             const LEAF_BYTES: usize = (H_PRIME + 7) / 8;
             const REQUIRED_BYTES: usize = FORS_DIGEST_BYTES + TREE_BYTES + LEAF_BYTES;
 
@@ -565,7 +556,7 @@ macro_rules! __emit_h_msg {
         /// `H_msg(R, PK.seed, PK.root, M)` — FIPS 205 §11.1.
         ///
         /// Single-shot SHAKE-256 XOF stretched to `FORS_DIGEST_BYTES +
-        /// TREE_BYTES + 1` bytes in one `squeeze` call. SHAKE provides
+        /// TREE_BYTES + LEAF_BYTES` bytes in one `squeeze` call. SHAKE provides
         /// arbitrary-length output natively, so no MGF1 wrapping is
         /// needed. The downstream decomposition (md, tree_idx, leaf_idx)
         /// is byte-identical to the SHA-2 path.
@@ -703,7 +694,6 @@ macro_rules! slh_dsa_impl {
         /// Total signature length: randomness + FORS sig + hyper-tree sig.
         pub const SIG_LEN: usize = N + FORS_SIG_LEN + HT_SIG_LEN;
 
-        // Compile-time sanity check.
         const _: () = assert!(H_PRIME * D == H);
 
         // ── ADRS (FIPS 205 §4) ──────────────────────────────────────────
@@ -827,15 +817,6 @@ macro_rules! slh_dsa_impl {
         }
 
         // ── Tweakable hashes (FIPS 205 §11.1 / §11.2) ───────────────────
-        //
-        // Every per-family divergence is emitted by a per-construct
-        // sub-macro defined in this file. The `(sha2)` arms encode
-        // FIPS 205 §11.2 (with the `__sha2_long_setup!`-emitted
-        // `ShaLong` alias + `LONG_*` constants handling the n-keyed
-        // SHA-256/SHA-512 split); the `(shake)` arms encode FIPS 205
-        // §11.1 (SHAKE-256 via one-shot XOF, full 32-byte ADRS, no
-        // MGF1 wrapping). See the module header for the dispatch
-        // architecture and the const doc for `ADRS_COMPRESSED_LEN`.
 
         /// Output of `H_msg`: the FORS message digest right-aligned in a
         /// 64-byte buffer, the hyper-tree index and the leaf index. The
@@ -1035,9 +1016,6 @@ macro_rules! slh_dsa_impl {
                     )
                 })??;
             }
-            // Compression `t(..)` reads the fully-assembled `tmp` after
-            // the sweep — intentionally sequential, out of scope for
-            // parallelization.
             let mut pk_adrs: Adrs = adrs.clone();
             pk_adrs.set_type(AdrsType::WotsPk);
             pk_adrs.set_keypair_address(adrs.keypair_address());
@@ -1518,7 +1496,7 @@ macro_rules! slh_dsa_impl {
             Ok(*root == *pk_root)
         }
 
-        // ── External API (FIPS 205 §9) ──────────────────────────────────
+        // ── External API (FIPS 205 §10) and internal functions (§9) ─────
 
         /// Maximum size of the external API framing prefix: 2 header
         /// bytes plus the 255-byte ctx cap.
@@ -1956,10 +1934,8 @@ macro_rules! slh_dsa_impl {
         //
         // Always-single-threaded reference forms of the three
         // parallelized sweeps, compiled only for the `parallel`-feature
-        // determinism tests. They exist so the oracle can assert the
-        // feature-on public functions are byte-identical to a sequential
-        // build for the same inputs — never on the production path.
-        // Mirrors `oxicrypt-lms`'s `build_node_table_sequential`.
+        // determinism tests, which assert that the parallel sweeps are
+        // byte-identical to them for the same inputs.
 
         /// Sequential reference for [`wots_pkgen`] (determinism oracle only).
         #[cfg(all(test, feature = "parallel"))]
@@ -2113,9 +2089,7 @@ macro_rules! slh_dsa_impl {
             //
             // Asserts the feature-on parallel sweeps are byte-identical
             // to the always-sequential reference forms for the same
-            // inputs, and that the full public keygen/sign surface is
-            // byte-identical to the default (sequential) answer pinned by
-            // the deterministic seed. Mirrors the LMS determinism oracle.
+            // inputs.
 
             /// A representative WOTS+ address: layer 0, a non-zero tree
             /// and keypair address so the ADRS-dependent paths are
@@ -2208,8 +2182,6 @@ macro_rules! slh_dsa_impl {
                 // sk carries pk_root in its last N bytes (FIPS 205 §9.1);
                 // it must equal the standalone pk's root half.
                 assert_eq!(&pk[N..], &sk[3 * N..], "pk_root mismatch in sk");
-                // A full sign/verify round-trip under the parallel build
-                // closes the loop end-to-end at this parameter set.
                 let msg = b"parallel keygen oracle";
                 let sig = sign_internal_guarded(&sk, msg).unwrap();
                 assert!(

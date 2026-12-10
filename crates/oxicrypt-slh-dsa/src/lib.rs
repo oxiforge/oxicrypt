@@ -1,8 +1,8 @@
 //! SLH-DSA (FIPS 205) — stateless hash-based digital signature.
 //!
-//! # Status
+//! # Parameter sets implemented
 //!
-//! **12 of 12 FIPS 205 §11 parameter sets implemented** — the full
+//! All twelve FIPS 205 §11 parameter sets: the
 //! SHA-2 family (`SHA2-128s`, `SHA2-128f`, `SHA2-192s`, `SHA2-192f`,
 //! `SHA2-256s`, `SHA2-256f`) and the full SHAKE family (`SHAKE-128s`,
 //! `SHAKE-128f`, `SHAKE-192s`, `SHAKE-192f`, `SHAKE-256s`,
@@ -13,12 +13,11 @@
 //! evaluated at macro-expansion time so each variant monomorphises
 //! to one path with no runtime dispatch.
 //!
-//! The crate is structured so that each parameter set lives in its
-//! own `pub mod slh_dsa_<family>_<level><s|f>` module — mirroring the
-//! ML-DSA / ML-KEM expansion pattern (PR #74, PR #75). Shared base
+//! Each parameter set lives in its own
+//! `pub mod slh_dsa_<family>_<level><s|f>` module. Shared base
 //! modules (ADRS, tweakable hashes, WOTS+, FORS, XMSS, hyper-tree,
 //! external API, KAT) are emitted **per-variant** by the macro so
-//! every byte of parameter-set divergence has a single audit site
+//! every byte of parameter-set divergence has a single site
 //! inside the macro body.
 //!
 //! # Approved services (per FIPS 205)
@@ -53,9 +52,9 @@
 //! `slh_sign` / `slh_verify` API defined in FIPS 205 §10.2 / §10.3
 //! (Algorithms 22 and 24): they accept a `ctx` byte string and frame
 //! the message as `M' = 0x00 || |ctx| || ctx || M` before invoking the
-//! internal primitive. This is the shape consumed by X.509, CMS, the
-//! LAMPS profile, OpenSSL 3.5, and any other spec-conformant caller —
-//! `ctx` is `b""` for those use cases.
+//! internal primitive. This is the interface applications call
+//! (FIPS 205 §10); the internal functions are for testing (§9). An
+//! application with no context passes `ctx = b""`.
 //!
 //! The `*_internal` surface exposes Algorithms 18, 19 and 20 directly
 //! (`slh_keygen_internal`, `slh_sign_internal`, `slh_verify_internal`):

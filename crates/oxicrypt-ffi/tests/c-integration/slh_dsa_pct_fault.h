@@ -16,7 +16,9 @@
  *   - with SLH_PCT_WHICH armed (in the _root cases, after arming 1 first),
  *     oxi_test_corrupt_next_pk_slh_dsa(3) returns 5 and leaves it armed:
  *     the call returns ConditionalTestFailed = 3 and both outputs and the
- *     16 bytes past each keep their 0xA5 fill.
+ *     16 bytes past each keep their 0xA5 fill;
+ *   - the next call returns NotOperational = 1 with the outputs untouched,
+ *     and so does oxi_sha256.
  *
  * Which byte was corrupted cannot be seen from C: the failure writes no
  * output and both corruptions return 3. So the _root cases show that
@@ -24,8 +26,6 @@
  * PK.root; the Rust tests pct_fault_slh_dsa_<set>_root of
  * oxicrypt-slh-dsa, which fail when the PK.root half of the comparison is
  * removed, show that.
- *   - the next call returns NotOperational = 1 with the outputs untouched,
- *     and so does oxi_sha256.
  */
 
 #include "oxicrypt.h"
@@ -75,7 +75,6 @@ static int untouched(const uint8_t *b, size_t len) {
     return 1;
 }
 
-/* One call of the function under test with filled outputs. */
 static int call(const SlhSet *s, OxiDrbg *h) {
     uint8_t xi[96];
     for (size_t i = 0; i < 3 * s->n; i++) xi[i] = (uint8_t)i;

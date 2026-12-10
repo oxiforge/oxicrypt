@@ -3349,7 +3349,6 @@ mod tests {
         assert_eq!(all_80.len(), 80, "LMS enumeration drift");
 
         for svc in all_80 {
-            // Unrestricted: every LMS variant is permitted.
             assert!(
                 is_allowed(AlgorithmProfile::Unrestricted, svc),
                 "{svc} must be allowed in Unrestricted"
@@ -3486,13 +3485,11 @@ mod tests {
         assert_eq!(all_36.len(), 36, "SLH-DSA enumeration drift");
 
         for svc in all_36 {
-            // Unrestricted: every SLH-DSA variant is permitted.
             assert!(
                 is_allowed(AlgorithmProfile::Unrestricted, svc),
                 "{svc} must be allowed in Unrestricted"
             );
 
-            // CNSA 1.0: no SLH-DSA variant is permitted.
             assert!(
                 !is_allowed(AlgorithmProfile::Cnsa1, svc),
                 "{svc} must be BLOCKED in CNSA 1.0"

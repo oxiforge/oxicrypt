@@ -5,9 +5,8 @@
 # Do NOT move any job to a larger runner: larger runners are billed
 # even for public repositories.
 #
-# Runs on every pull request and on main. `workflow_dispatch` stays
-# alongside them: a full run on demand, against any ref, is worth
-# keeping, and it is also the only mode with no base ref — so
+# Runs on every pull request and on main. `workflow_dispatch` gives a full
+# run on demand against any ref: it is the only mode with no base ref, so
 # `scripts/gate-scope.sh` narrows nothing and a dispatch always runs
 # everything.
 
@@ -146,13 +145,6 @@ jobs:
         with:
           repository: usnistgov/SP800-90B_EntropyAssessment
           path: ea-reference
-      # The Security Policy is a different case and stays absent: it is withheld
-      # from this repository entirely (docs/security-policy/README.md), so the
-      # runner has no route to it and never will. The five doc-guard tests
-      # asserting its numerals against the workspace therefore skip. The flag is
-      # not strictly required — the provisioning gate fires only on a checkout
-      # that CLAIMS the document, and the runner claims nothing — but it states
-      # the gap in the workflow rather than resting it on a missing directory.
       # Fail closed on a slice that selected nothing. A `--partition` expression
       # matching no tests exits 0, which reads exactly like a pass — so a
       # mis-specified slice would silently retire a quarter of the suite.
@@ -195,6 +187,8 @@ jobs:
           cargo nextest run --workspace -E 'not package(oxicrypt-maxwell)' --partition slice:${{ matrix.slice }}/4
         env:
           OXICRYPT_EA_DATA: ${{ github.workspace }}/ea-reference/bin
+          # The Security Policy is withheld from this repository (docs/security-policy/README.md),
+          # so the tests that read it skip; there is nothing to provision.
           OXICRYPT_SECURITY_POLICY_OPTIONAL: "1"
 
   # oxicrypt-maxwell, on its own runner and gated on its own dependency closure.
@@ -228,6 +222,8 @@ jobs:
           cargo nextest run -p oxicrypt-maxwell
         env:
           OXICRYPT_EA_DATA: ${{ github.workspace }}/ea-reference/bin
+          # The Security Policy is withheld from this repository (docs/security-policy/README.md),
+          # so the tests that read it skip; there is nothing to provision.
           OXICRYPT_SECURITY_POLICY_OPTIONAL: "1"
 
   # The ML-DSA, ML-KEM and SLH-DSA integration tests call the internal
@@ -833,7 +829,7 @@ jobs:
   # hard floor of 4 that config cannot lower, so this fails on a COLLAPSE rather
   # than on a merely coarse clock. A virtualized counter clears it.
   #
-  # Known conflation, recorded rather than papered over: a host whose timer is
+  # Known conflation: a host whose timer is
   # judged inadequate panics through the same arm as a genuine collapse, so an
   # environment verdict and a defect are indistinguishable in the output. If this
   # job ever goes red on a clean tree, that is the first thing to check, and the
@@ -848,7 +844,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Fail closed on a zero-match filter: `cargo test <filter>` exits 0 with
       # "0 tests run" if the guard is renamed or feature-moved, which would
-      # silently disable this job. Same guard as `pre-push [3/4c]`.
+      # silently disable this job, so the step requires at least one passed test.
       - name: cargo test --release -p oxicrypt-entropy --features raw-counter release_guard
         run: |
           set -o pipefail
@@ -1032,11 +1028,9 @@ jobs:
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/i686.log \
             || { echo "kwp_length_arithmetic_does_not_wrap matched no passing tests" >&2; exit 1; }
 
-  # Non-default feature configs — the local pre-push hook tests
-  # default features only, so this job is cloud CI's unique
-  # coverage: the SHA-NI `accel-sha` dispatch/equivalence suites
-  # among them. Runner hardware may
-  # lack SHA-NI; the detection contract makes those tests
+  # Feature configurations that no other job tests, the SHA-NI
+  # `accel-sha` dispatch and equivalence suites among them. Runner
+  # hardware may lack SHA-NI; the detection contract makes those tests
   # fail-portable, so the suite is meaningful either way.
   features:
     name: cargo test (feature matrix)

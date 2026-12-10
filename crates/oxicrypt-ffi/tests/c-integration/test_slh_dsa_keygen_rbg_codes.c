@@ -141,7 +141,6 @@ static const SlhSet SETS[] = {
 };
 #define N_SETS (sizeof SETS / sizeof SETS[0])
 
-/* One CTR_DRBG constructor per strength: 128, 192 and 256 bits. */
 static int (*const CTR_NEW[3])(OxiDrbg **) = {
     oxi_ctr_drbg_aes128_new_rbg,
     oxi_ctr_drbg_aes192_new_rbg,
@@ -215,8 +214,6 @@ static void pointer_rows(const SlhSet *s, OxiDrbg *h) {
     expect(n, "control: disjoint outputs in the region", s->keygen(h, P, S), OXI_RESULT_OK);
 }
 
-/* The strength floor, the draw and a successful generation through the
- * CTR_DRBG of exactly 8n bits, then a signature with the pair. */
 static void strength_and_output_rows(const SlhSet *s, OxiDrbg *const ctr[3],
                                      OxiDrbg *const never[3]) {
     const char *n = s->name;

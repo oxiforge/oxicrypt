@@ -2,14 +2,12 @@
 //!
 //! Source: usnistgov/ACVP-Server @ 112690e8.../SLH-DSA-sigGen-FIPS205/
 //!         internalProjection.json
-//! Interface: internal (matches harness advertisement). Deterministic.
+//! Interface: internal. Deterministic.
 //!
-//! Defends against the H_msg LEAF_BYTES bug (B7 fix #2) — for H_PRIME=9
-//! variants (128s, 192s in both families), the leaf-idx byte count is
-//! ⌈9/8⌉=2, not the hardcoded 1 the original macro used. The hardcoded
-//! `+1` happened to be correct for the 256s (H_PRIME=8) baseline and
-//! for the f-variants (H_PRIME ∈ {3,4}), but truncated the high bit
-//! of leaf_idx for the s-variants at 128 and 192 security levels.
+//! For H_PRIME=9 variants (128s, 192s in both families), the leaf-idx
+//! byte count of H_msg is ⌈9/8⌉=2. A constant 1, which is correct for
+//! 256s (H_PRIME=8) and the f-variants (H_PRIME ∈ {3,4}), truncates the
+//! high bit of leaf_idx here, and this vector then fails.
 
 #![cfg(feature = "testing-interfaces")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]

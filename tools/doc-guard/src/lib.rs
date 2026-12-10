@@ -381,8 +381,7 @@ mod tests {
     /// file-name sweep catches a copy restored at any path; the phrase sweep
     /// catches one restored under a different name. A copy that was *reflowed*
     /// as it was moved evades both — this guard is a backstop against accident,
-    /// not an adversary. It also says nothing about git history; the document
-    /// was excised from it, so only a new commit can reintroduce it.
+    /// not an adversary. It also says nothing about git history.
     #[test]
     fn the_security_policy_is_not_in_the_public_tree() {
         /// A phrase the policy states on one line and nothing else in this tree
@@ -401,9 +400,9 @@ mod tests {
         const PHRASE_EXEMPT: [&str; 2] =
             ["scripts/git-hooks/pre-push", "tools/doc-guard/src/lib.rs"];
 
-        // `vendor/` is NOT skipped. It is tracked, committed content that ships
-        // on the public flip — unlike `target/`, which is build output. A copy
-        // landing there would be published like any other.
+        // `vendor/` is NOT skipped. It is tracked, committed content that is
+        // published with the tree, unlike `target/`, which is build output. A
+        // copy landing there would be published like any other.
         fn walk(
             dir: &Path,
             root: &Path,
@@ -735,7 +734,7 @@ mod tests {
         }
     }
 
-    // ----- claim-versus-code: ISC-125, the α parameter (#157) -----
+    // ----- claim-versus-code: ISC-125, the α parameter -----
     //
     // A group of criteria are satisfied by a sentence in the policy and by
     // nothing else. A probe can confirm the sentence is present, but nothing
@@ -1014,17 +1013,16 @@ mod tests {
         );
     }
 
-    // ----- citation-presence: the mechanism behind #158 (#157 family 2) -----
+    // ----- citation-presence -----
     //
     // Several criteria assert conformance to a specific normative resolution.
     // The claim's entire content is "we satisfy resolution X" — so if X is never
     // named in any document here, a reviewer cannot check the claim against the
     // resolution and the criterion cannot be falsified.
     //
-    // WHICH resolutions the criteria should name is a normative judgment tracked
-    // in #158, not a code change. This is only the mechanism that stops the set
-    // growing, and it makes the current gap visible instead of leaving it to be
-    // rediscovered.
+    // WHICH resolutions the criteria should name is a normative judgment, not a
+    // code change. This is only the mechanism that stops the set growing, and it
+    // makes the current gap visible.
 
     /// Resolutions cited by a criterion that are named nowhere in the
     /// repository. Listed rather than silently tolerated: the assertion below
@@ -1060,7 +1058,6 @@ mod tests {
         for line in isa.lines() {
             let bytes: Vec<char> = line.chars().collect();
             for (i, w) in bytes.windows(3).enumerate() {
-                // Shape: `X.Y ` where both are uppercase ASCII letters.
                 if w[0].is_ascii_uppercase() && w[1] == '.' && w[2].is_ascii_uppercase() {
                     let rest: String = bytes.iter().skip(i.saturating_add(3)).collect();
                     let tail = rest.trim_start_matches(' ');
@@ -1152,9 +1149,8 @@ mod tests {
         // Source text, so a resolution argued in a crate doc counts as named.
         // Recursive: a non-recursive read misses `src/bin/*.rs`.
         //
-        // `tools/` is deliberately NOT in this corpus, and the exclusion is
-        // load-bearing rather than incidental: this guard's own source names most
-        // of the resolutions it checks, so including it would let every citation
+        // `tools/` is deliberately NOT in this corpus: this guard's own source
+        // names most of the resolutions it checks, so including it would let every citation
         // resolve against the guard's own comments — a check certifying itself.
         let mut sources = String::new();
         for krate in workspace_crates() {
@@ -1226,22 +1222,18 @@ mod tests {
         );
     }
 
-    // ----- banned-phrase: the mechanism behind #159 (#157 family 3) -----
+    // ----- banned-phrase -----
     //
     // The Security Policy is the document a CST lab and a CMVP reviewer read.
     // The census below pins its drafting markers PER MARKER, so the set cannot
-    // change shape quietly. Every marker is pinned at 0 except `TODO`, whose one
-    // open occurrence, §1.5's list of vendor-affirmed operational environments,
-    // waits on the decision of which environments to affirm.
+    // change shape quietly.
 
     /// Drafting markers that must not accumulate in current-state policy prose,
     /// with the number of occurrences currently open for each.
     ///
     /// Pinned per marker, not as a total. A bare total is satisfied by
     /// substitution — delete a `TODO`, add a `[design pending]`, and the sum is
-    /// unchanged — which is the failure this crate already rejects elsewhere:
-    /// `UNSAFE_EXCEPTIONS` exists so a `forbid(unsafe_code)` swap "fails by
-    /// name, not just by count". The same standard applies here.
+    /// unchanged.
     ///
     /// `[MARK` is in the list because the policy uses a second convention for the
     /// same thing (`**[MARK: …confirm placement with the CST lab…]**`), which a
@@ -3454,9 +3446,9 @@ documented here only for completeness:
 
         // A sweep that read nothing would report a clean tree, and one that read
         // only the manifests would report a clean tree while the prose it exists
-        // to check went unread. The floor is set from the measured population —
-        // 15 distinct claims across 12 files, counted after de-duplicating the
-        // several markers that match the same statement — and the witnesses pin
+        // to check went unread. The floor counts distinct claims, after
+        // de-duplicating the several markers that match the same statement, and
+        // the witnesses pin
         // the file *kinds*, because dropping one extension leaves the aggregate
         // above any floor the others can carry.
         assert!(
@@ -4008,7 +4000,8 @@ documented here only for completeness:
              has stopped matching and the variants beneath it are being dropped",
             owner.len()
         );
-        // Measured: 256 variants.
+        // A floor rather than a pin, so a new variant does not fail here and a
+        // parser that stops early does.
         assert!(
             seen >= 256,
             "read only {seen} `Service` variants — the enum parser is broken, not the enum"
@@ -4016,7 +4009,8 @@ documented here only for completeness:
 
         let c1 = gate_services("is_cnsa1_allowed");
         let c2 = gate_services("is_cnsa2_allowed");
-        // Measured: 34 and 110 (the latter including the 80-service LMS block).
+        // Floors, so a gate scan that stops early fails. The CNSA 2.0 floor
+        // includes the 80-service LMS block.
         assert!(
             c1.len() >= 34,
             "is_cnsa1_allowed resolved only {} services — the gate scan is broken",
@@ -4082,9 +4076,6 @@ documented here only for completeness:
     }
 
     /// Check every §4.2 row against the gates, accumulating faults.
-    ///
-    /// Split out of the test purely so the test reads as its three assertions
-    /// rather than as a loop with assertions buried after it.
     fn audit_service_rows(
         rows: &[(usize, String, String, String)],
         owner: &BTreeMap<String, (String, u32)>,
@@ -4176,8 +4167,7 @@ documented here only for completeness:
     /// available under `Unrestricted`, because `is_allowed` returns `true` for
     /// it unconditionally. `Migration` appears exactly where a CNSA profile
     /// does, because it is defined as the union of the two. Where the entry
-    /// point resolves to services — measured at 69 of 114 crate-bearing rows —
-    /// the CNSA claims are checked against those services in both directions.
+    /// point resolves to services, the CNSA claims are checked against those services in both directions.
     /// Where it does not, a coarser condition applies: the row must name a crate
     /// the gate reaches at all.
     ///
