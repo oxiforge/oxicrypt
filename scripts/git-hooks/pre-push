@@ -18,7 +18,9 @@
 #      scripts/gate-scope.sh reports bindings=true or
 #      OXICRYPT_PUSH_BINDINGS=always; its fixture builds into
 #      $OXICRYPT_BINDINGS_TARGET_DIR (default target/bindings)
-#   4. cargo build --workspace --release
+#
+# The release build, `cargo build --workspace --release`, is not a gate of
+# this hook; CI's `build` job runs it.
 #
 # Requires jq, which the per-package doctest step uses to list the library
 # packages.
@@ -28,13 +30,13 @@
 # nextest does not run doctests, so a separate per-package `cargo test --doc`
 # step covers them. ci.yml runs the same pair.
 #
-# Tag-only pushes skip the four gates: ci.yml triggers on `push: branches:
+# Tag-only pushes skip the three gates: ci.yml triggers on `push: branches:
 #   [main]` and pull requests only, and the commits behind a tag were gated
 #   when they landed on a branch. When every pushed ref is under refs/tags/,
 #   the hook exits clean without the gate cycle.
 #
 # Stamp cache:
-#   After all four gates pass, the hook records a digest of the exact gated
+#   After all three gates pass, the hook records a digest of the exact gated
 #   state (HEAD's tree hash plus the staged and unstaged diff against HEAD)
 #   in .git/prepush-gated-states, which is per clone and never committed. A
 #   later push whose digest is recorded skips the gates with an explicit
@@ -44,10 +46,10 @@
 #
 # nextest is opt-in here:
 #
-#   [3/4a] cargo nextest run --workspace   <- opt-in, off by default
-#   [3/4b] cargo test -p <package> --doc   <- always runs, per library package
-#   [3/4c] the release construction guard  <- always runs
-#   [3/4d] the `oxicrypt` crate's linked tests <- when in scope, see above
+#   [3/3a] cargo nextest run --workspace   <- opt-in, off by default
+#   [3/3b] cargo test -p <package> --doc   <- always runs, per library package
+#   [3/3c] the release construction guard  <- always runs
+#   [3/3d] the `oxicrypt` crate's linked tests <- when in scope, see above
 #
 # CI runs the suite sliced four ways, isolates oxicrypt-maxwell in its own
 # job, and narrows both by what a change touches via scripts/gate-scope.sh.
@@ -400,7 +402,7 @@ fi
 # has just rewritten. Skipping it for a cached state would also mean a manifest
 # edit that changes no Rust never gets checked.
 #
-# Not part of the four gates because it is not a compile or test step; it reads
+# Not part of the three gates because it is not a compile or test step; it reads
 # the workspace's declared structure through `cargo metadata --offline`.
 # ---------------------------------------------------------------------------
 if [[ ! -x scripts/check-internal-deps.sh ]]; then
@@ -475,7 +477,7 @@ fi
 # change. It does not check that the content conforms, so a manifest could be
 # updated into narrative prose that defeats the purpose of having one.
 #
-# Not part of the four gates: it is not a compile or test step, and it runs a
+# Not part of the three gates: it is not a compile or test step, and it runs a
 # TypeScript linter rather than cargo.
 # ---------------------------------------------------------------------------
 if [[ ! -x scripts/check-lama-manifests.sh ]]; then
@@ -625,7 +627,7 @@ else
 fi
 
 if [[ "$saw_ref" == "true" && "$tag_only" == "true" ]]; then
-    echo "pre-push: tag-only push detected — skipping four-gate cycle."
+    echo "pre-push: tag-only push detected — skipping three-gate cycle."
     exit 0
 fi
 
@@ -642,7 +644,7 @@ state_digest="$(
 )"
 
 if [[ -f "$stamp_file" ]] && grep -qx "$state_digest" "$stamp_file"; then
-    echo "pre-push: state ${state_digest:0:12}… already passed all four gates — skipping (stamp cache)."
+    echo "pre-push: state ${state_digest:0:12}… already passed all three gates — skipping (stamp cache)."
     echo "pre-push: any change to tracked files re-gates fully; rm $stamp_file to force."
     exit 0
 fi
@@ -741,10 +743,10 @@ else
     echo "pre-push: the oxicrypt crate's linked tests will be SKIPPED — nothing they depend on changed (scripts/gate-scope.sh)."
 fi
 
-echo "pre-push [1/4]: cargo fmt --all -- --check"
+echo "pre-push [1/3]: cargo fmt --all -- --check"
 cargo fmt --all -- --check
 
-echo "pre-push [2/4]: cargo clippy --workspace --all-targets -- -D warnings"
+echo "pre-push [2/3]: cargo clippy --workspace --all-targets -- -D warnings"
 cargo clippy --workspace --all-targets -- -D warnings
 
 # The same lint for two of the aarch64 targets the release ships, so code
@@ -757,26 +759,26 @@ for target in aarch64-apple-darwin aarch64-unknown-linux-gnu; do
         echo "pre-push: the $target standard library is not installed; run: rustup target add $target" >&2
         exit 1
     fi
-    echo "pre-push [2/4]: cargo clippy --workspace --all-targets --target $target -- -D warnings"
+    echo "pre-push [2/3]: cargo clippy --workspace --all-targets --target $target -- -D warnings"
     cargo clippy --workspace --all-targets --target "$target" -- -D warnings
 done
 
 if [[ "$run_nextest" == "true" ]]; then
     if [[ -n "$nextest_scope" ]]; then
-        echo "pre-push [3/4a]: cargo nextest run --workspace -E 'not package(oxicrypt-maxwell)'"
+        echo "pre-push [3/3a]: cargo nextest run --workspace -E 'not package(oxicrypt-maxwell)'"
         nextest_out=$(cargo nextest run --workspace -E 'not package(oxicrypt-maxwell)' 2>&1) || {
             echo "$nextest_out" >&2; exit 1; }
         echo "$nextest_out"
         # Fail closed on a filter that selected nothing: a nextest expression
         # that matches no test exits 0, which reads exactly like a pass.
         grep -Eq "[1-9][0-9]* tests run" <<<"$nextest_out" \
-            || { echo "pre-push [3/4a] FAILED: the scoped test run selected no tests" >&2; exit 1; }
+            || { echo "pre-push [3/3a] FAILED: the scoped test run selected no tests" >&2; exit 1; }
     else
-        echo "pre-push [3/4a]: cargo nextest run --workspace"
+        echo "pre-push [3/3a]: cargo nextest run --workspace"
         cargo nextest run --workspace
     fi
 else
-    echo "pre-push [3/4a]: SKIPPED — ${skip_reason}."
+    echo "pre-push [3/3a]: SKIPPED — ${skip_reason}."
 fi
 
 # One package at a time, as the CI doctests job runs them, so a `compile_fail`
@@ -785,15 +787,15 @@ fi
 # another package enables. Only packages with a library target carry
 # doctests; a cdylib-only or bin-only package makes `cargo test --doc` an
 # error.
-echo "pre-push [3/4b]: cargo test -p <package> --doc, one library package at a time"
+echo "pre-push [3/3b]: cargo test -p <package> --doc, one library package at a time"
 if ! command -v jq >/dev/null 2>&1; then
-    echo "pre-push [3/4b]: FAILED — jq is not installed; it lists the library packages for the doctest step." >&2
+    echo "pre-push [3/3b]: FAILED — jq is not installed; it lists the library packages for the doctest step." >&2
     exit 1
 fi
 doc_pkgs="$(cargo metadata --no-deps --format-version 1 \
     | jq -r '.packages[] | select(any(.targets[]; .kind | index("lib") or index("rlib"))) | .name')"
 if [[ -z "$doc_pkgs" ]]; then
-    echo "pre-push [3/4b]: cargo metadata listed no library package" >&2
+    echo "pre-push [3/3b]: cargo metadata listed no library package" >&2
     exit 1
 fi
 for pkg in $doc_pkgs; do
@@ -808,14 +810,14 @@ done
 # the startup health tests, whose verdict on a virtualized counter's pinned
 # low bits is load-dependent — correct behavior, wrong thing to gate a push
 # on. Bare-metal hosts run the full pipeline via the collect/pilot path.
-echo "pre-push [3/4c]: cargo test --release -p oxicrypt-entropy --features raw-counter release_guard"
+echo "pre-push [3/3c]: cargo test --release -p oxicrypt-entropy --features raw-counter release_guard"
 guard_out=$(cargo test --release -p oxicrypt-entropy --features raw-counter release_guard 2>&1)
 echo "$guard_out"
 # Fail closed on a zero-match filter: `cargo test <filter>` exits 0 with
 # "0 tests run" if the guard test is renamed or feature-moved, which would
 # silently disable this gate.
 echo "$guard_out" | grep -Eq "test result: ok\. [1-9][0-9]* passed" \
-    || { echo "pre-push [3/4c] FAILED: release_guard matched no passing tests" >&2; exit 1; }
+    || { echo "pre-push [3/3c] FAILED: release_guard matched no passing tests" >&2; exit 1; }
 
 # 3d: the `oxicrypt` crate against a library built and signed with a key
 # generated for this push. Its own target directory keeps the fixture's
@@ -830,7 +832,7 @@ trap 'cleanup_check_deps_wt; cleanup_bindings_fixture' EXIT
 if [[ "$bindings" == "true" ]]; then
     bindings_target="${OXICRYPT_BINDINGS_TARGET_DIR:-$repo_root/target/bindings}"
     bindings_fixture="$(mktemp -d)"
-    echo "pre-push [3/4d]: scripts/bindings-fixture.sh, then clippy and cargo test -p oxicrypt, pinned and unpinned"
+    echo "pre-push [3/3d]: scripts/bindings-fixture.sh, then clippy and cargo test -p oxicrypt, pinned and unpinned"
     CARGO_TARGET_DIR="$bindings_target" "$repo_root/scripts/bindings-fixture.sh" "$bindings_fixture"
     (
         unset OXICRYPT_LIB_OPTIONAL
@@ -852,20 +854,17 @@ if [[ "$bindings" == "true" ]]; then
             echo "$bindings_out"
             # Fail closed on a run that tested nothing against the library.
             grep -Eq "test result: ok\. [1-9][0-9]* passed" <<<"$bindings_out" \
-                || { echo "pre-push [3/4d] FAILED: cargo test -p oxicrypt ($mode) ran no tests" >&2; exit 1; }
+                || { echo "pre-push [3/3d] FAILED: cargo test -p oxicrypt ($mode) ran no tests" >&2; exit 1; }
         done
     )
     cleanup_bindings_fixture
 else
-    echo "pre-push [3/4d]: SKIPPED — nothing the oxicrypt crate's linked tests depend on changed."
+    echo "pre-push [3/3d]: SKIPPED — nothing the oxicrypt crate's linked tests depend on changed."
 fi
-
-echo "pre-push [4/4]: cargo build --workspace --release"
-cargo build --workspace --release
 
 # Record the gated state; keep the most recent 32 digests.
 #
-# ONLY a full run stamps. The stamp is read as "all four gates passed on
+# ONLY a full run stamps. The stamp is read as "all three gates passed on
 # this exact state", and a later push that hits it skips everything — so a
 # reduced run must never be able to satisfy one. A skip or no-maxwell pass is
 # real, and it is also narrower than what the stamp claims. The same holds for
@@ -874,7 +873,7 @@ cargo build --workspace --release
 if [[ "$run_nextest" == "true" && -z "$nextest_scope" && "$bindings" == "true" ]]; then
     { [[ -f "$stamp_file" ]] && cat "$stamp_file"; echo "$state_digest"; } \
         | tail -32 > "$stamp_file.tmp" && mv "$stamp_file.tmp" "$stamp_file"
-    echo "pre-push: all four gates passed (state ${state_digest:0:12}… stamped)."
+    echo "pre-push: all three gates passed (state ${state_digest:0:12}… stamped)."
 elif [[ "$run_nextest" == "true" && -n "$nextest_scope" ]]; then
     echo "pre-push: gates passed; nextest ran without oxicrypt-maxwell (no stamp written)."
 elif [[ "$run_nextest" == "true" ]]; then

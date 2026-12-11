@@ -101,7 +101,7 @@ If a gate fails, fix the underlying issue rather than bypassing. The gate is the
 
 None of it, unless you ask.
 
-The pre-push hook always runs fmt, Clippy over all targets, **doctests**, the **release construction guard** and the release build, plus the containment, internal-dependency and LAMA checks, and builds a signed fixture library for the `oxicrypt` crate's tests when `scripts/gate-scope.sh` says the push needs them — about a minute against a warm target directory. Those catch the overwhelming majority of mistakes before a push, which is why a local hook exists at all.
+The pre-push hook always runs fmt, Clippy over all targets, **doctests**, the **release construction guard**, plus the containment, internal-dependency and LAMA checks, and builds a signed fixture library for the `oxicrypt` crate's tests when `scripts/gate-scope.sh` says the push needs them — about a minute against a warm target directory. Those catch the overwhelming majority of mistakes before a push, which is why a local hook exists at all.
 
 `cargo nextest run --workspace` is **opt-in** as of 2026-08-10. CI is the gate of record: it runs on every pull request and on `main`, it slices the suite four ways, it isolates `oxicrypt-maxwell` in its own job, and it carries the feature-matrix configurations this hook structurally cannot — the hook tests default features only. It also cannot be bypassed with `--no-verify`.
 
