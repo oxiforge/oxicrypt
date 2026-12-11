@@ -18,15 +18,19 @@ build = "build.rs"
 workspace = true
 
 # No [dependencies]: the crate reaches the module only through the shared
-# library the loader binds. The dev-dependencies below are vector data and the
-# algorithm crates whose constants the pinning tests compare against; none of
-# them reaches a consumer's build.
+# library the loader binds. The dev-dependencies below are vector data, the
+# algorithm crates whose constants and bounds the pinning tests compare
+# against, and the module-state crate those tests initialise; none of them
+# reaches a consumer's build.
 [dev-dependencies]
 oxicrypt-test-vectors = { path = "../crates/oxicrypt-test-vectors" }
 oxicrypt-sha = { path = "../crates/oxicrypt-sha" }
 oxicrypt-drbg = { path = "../crates/oxicrypt-drbg" }
 oxicrypt-ml-dsa = { path = "../crates/oxicrypt-ml-dsa" }
 oxicrypt-ml-kem = { path = "../crates/oxicrypt-ml-kem" }
+oxicrypt-tls-kdf = { path = "../crates/oxicrypt-tls-kdf" }
+oxicrypt-module = { path = "../crates/oxicrypt-module" }
+oxicrypt-hmac = { path = "../crates/oxicrypt-hmac" }
 
 [[example]]
 name = "probe"

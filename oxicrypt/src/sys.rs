@@ -10,10 +10,11 @@
 //! `*mut T`, and each opaque handle `typedef` to a zero-sized `#[repr(C)]`
 //! struct of the same name.
 //!
-//! Every `unsafe` block in the crate cites, in its `// SAFETY:` comment, the
-//! obligations it discharges, numbered U1 to U10 as in the table *Every
-//! `unsafe` obligation and its discharge* of `docs/design/rust-bindings.md`
-//! in the repository.
+//! Every `unsafe` block in the library's modules, the unit tests aside,
+//! cites in its `// SAFETY:` comment the obligations it discharges, numbered
+//! U1 to U10 as in the table *Every `unsafe` obligation and its discharge* of
+//! `docs/design/rust-bindings.md` in the repository. No test checks this
+//! convention.
 //!
 //! Most declarations are not called by the safe layer. They are declared
 //! so that the inventory is complete and checked: the `inventory` test binary
@@ -207,6 +208,45 @@ unsafe extern "C" {
         info_len: usize,
         okm_out: *mut u8,
         okm_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_tls12_extended_master_secret_sha256(
+        pre_master_secret: *const u8,
+        pre_master_secret_len: usize,
+        session_hash: *const u8,
+        master_secret_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_tls12_extended_master_secret_sha384(
+        pre_master_secret: *const u8,
+        pre_master_secret_len: usize,
+        session_hash: *const u8,
+        master_secret_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_tls12_extended_master_secret_sha512(
+        pre_master_secret: *const u8,
+        pre_master_secret_len: usize,
+        session_hash: *const u8,
+        master_secret_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_tls12_key_expansion_sha256(
+        master_secret: *const u8,
+        server_random: *const u8,
+        client_random: *const u8,
+        key_block_out: *mut u8,
+        key_block_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_tls12_key_expansion_sha384(
+        master_secret: *const u8,
+        server_random: *const u8,
+        client_random: *const u8,
+        key_block_out: *mut u8,
+        key_block_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_tls12_key_expansion_sha512(
+        master_secret: *const u8,
+        server_random: *const u8,
+        client_random: *const u8,
+        key_block_out: *mut u8,
+        key_block_len: usize,
     ) -> c_int;
     pub(crate) fn oxi_tls13_hkdf_expand_label_sha256(
         secret_ptr: *const u8,

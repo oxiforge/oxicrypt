@@ -1,7 +1,9 @@
 //! Every wrapped service against the signed library under the CNSA 2.0
 //! profile, with known answers from published vectors. Every test in this
-//! binary initialises with `Profile::Cnsa2`; tests needing another profile
-//! are in `unrestricted.rs`.
+//! binary that initialises the module does so with `Profile::Cnsa2`; tests
+//! needing another profile are in `unrestricted.rs`, except the TLS
+//! services', which CNSA 2.0 does not admit: their tests here run them in a
+//! child process of this binary initialised with `Profile::Unrestricted`.
 
 #![cfg(oxicrypt_lib)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -9,12 +11,13 @@
 
 mod common;
 
-use common::{acvp, array, init};
+use common::{acvp, array, init, unhex};
 use oxicrypt::{
-    Drbg, DrbgKind, Error, HKDF_SHA384_MAX_OKM_LEN, IntegrityStatus, MlDsa44SecretKey, MlDsa44Seed,
-    MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey,
-    MlKem512Seed, MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed,
-    Module, Profile,
+    Drbg, DrbgKind, Error, HKDF_SHA384_MAX_OKM_LEN, HkdfPrk, IntegrityStatus,
+    ML_DSA_MAX_CONTEXT_LEN, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
+    MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
+    MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Module,
+    Profile, Tls12MasterSecret,
 };
 
 fn module() -> Module {
@@ -53,6 +56,38 @@ fn init_is_idempotent_and_a_mismatch_poisons_nothing() {
     );
     assert_eq!(refused.integrity, Some(IntegrityStatus::Passed));
     module();
+}
+
+/// The release key fingerprint the crate documentation prints is the SHA-256
+/// of `keys/release-integrity-verify.pub`, the digest `--show` reports.
+#[test]
+fn the_documented_release_fingerprint_is_the_release_keys() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let key = std::fs::read(root.join("../keys/release-integrity-verify.pub")).unwrap();
+    let expected = hex(&common::sha256(&key));
+    let lib = std::fs::read_to_string(root.join("src/lib.rs")).unwrap();
+    let anchor = "`keys/release-integrity-verify.pub` of the repository, whose fingerprint\n\
+                  //! is `sha256:";
+    assert_eq!(lib.matches(anchor).count(), 1, "the anchor in src/lib.rs");
+    let at = lib.find(anchor).unwrap() + anchor.len();
+    let documented = &lib[at..at + 64];
+    assert_eq!(documented, expected);
+
+    // `--show` reports the SHA-256 of the key file: the fixture's own key.
+    let fixture_key =
+        std::fs::read(common::fixture_dir().join("keys/integrity-verify.pub")).unwrap();
+    assert_eq!(
+        common::fixture_fingerprint(),
+        format!("sha256:{}", hex(&common::sha256(&fixture_key)))
+    );
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        write!(out, "{b:02x}").unwrap();
+        out
+    })
 }
 
 // ----- SHA-384 -----
@@ -132,11 +167,524 @@ fn hkdf_sha384_output_bound() {
     );
 }
 
+// ----- TLS key derivation -----
+
+#[test]
+fn tls_services_are_refused_under_cnsa2() {
+    let m = module();
+    let ms = Tls12MasterSecret::from_bytes(&[0x11; 48]);
+    let (server, client) = ([0x22; 32], [0x33; 32]);
+    let (secret, hash) = ([0x44; 48], [0x55; 64]);
+    let results: [(&str, Result<(), Error>); 10] = [
+        (
+            "tls12_extended_master_secret_sha256",
+            m.tls12_extended_master_secret_sha256(&secret, &[0x55; 32])
+                .map(drop),
+        ),
+        (
+            "tls12_extended_master_secret_sha384",
+            m.tls12_extended_master_secret_sha384(&secret, &[0x55; 48])
+                .map(drop),
+        ),
+        (
+            "tls12_extended_master_secret_sha512",
+            m.tls12_extended_master_secret_sha512(&secret, &hash)
+                .map(drop),
+        ),
+        (
+            "tls12_key_expansion_sha256",
+            m.tls12_key_expansion_sha256(&ms, &server, &client, 64)
+                .map(drop),
+        ),
+        (
+            "tls12_key_expansion_sha384",
+            m.tls12_key_expansion_sha384(&ms, &server, &client, 64)
+                .map(drop),
+        ),
+        (
+            "tls12_key_expansion_sha512",
+            m.tls12_key_expansion_sha512(&ms, &server, &client, 64)
+                .map(drop),
+        ),
+        (
+            "tls13_hkdf_expand_label_sha256",
+            m.tls13_hkdf_expand_label_sha256(&secret[..32], b"key", b"", 16)
+                .map(drop),
+        ),
+        (
+            "tls13_hkdf_expand_label_sha384",
+            m.tls13_hkdf_expand_label_sha384(&secret, b"key", b"", 32)
+                .map(drop),
+        ),
+        (
+            "tls13_derive_secret_sha256",
+            m.tls13_derive_secret_sha256(&secret[..32], b"c hs traffic", &hash[..32], 32)
+                .map(drop),
+        ),
+        (
+            "tls13_derive_secret_sha384",
+            m.tls13_derive_secret_sha384(&secret, b"c hs traffic", &hash[..48], 48)
+                .map(drop),
+        ),
+    ];
+    for (name, result) in results {
+        assert_eq!(result, Err(Error::AlgorithmRestricted), "{name}");
+    }
+}
+
+/// Case `tc_id` of the vendored NIST ACVP sample vectors for
+/// `TLS-v1.2 / KDF / RFC7627`: the pre-master secret, the session hash, the
+/// server and client randoms, the master secret and the key block.
+fn tls12_case(tc_id: u32) -> [Vec<u8>; 6] {
+    let case = [
+        "preMasterSecret",
+        "sessionHash",
+        "serverRandom",
+        "clientRandom",
+        "masterSecret",
+        "keyBlock",
+    ]
+    .map(|field| acvp("TLS-v1.2-KDF-RFC7627", "kat-slice.json", tc_id, field));
+    assert_eq!(case[0].len(), 48, "preMasterSecret of tcId {tc_id}");
+    assert_eq!(case[4].len(), 48, "masterSecret of tcId {tc_id}");
+    assert_eq!(case[5].len(), 64, "keyBlock of tcId {tc_id}");
+    case
+}
+
+/// The vector of `crates/oxicrypt-tls-kdf/tests/data/tls12_kdf_vectors.json`
+/// for `hash` with a pre-master secret of `pms_len` bytes, in the field order
+/// of [`tls12_case`].
+fn tls12_vector(hash: &str, pms_len: usize) -> [Vec<u8>; 6] {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../crates/oxicrypt-tls-kdf/tests/data/tls12_kdf_vectors.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let key = format!("\"hash\": \"{hash}\",\n      \"pre_master_secret_len\": {pms_len},");
+    assert_eq!(text.matches(&key).count(), 1, "{hash}, {pms_len}");
+    let rest = &text[text.find(&key).unwrap()..];
+    let rest = &rest[..rest.find('}').unwrap()];
+    let vector = [
+        "pre_master_secret",
+        "session_hash",
+        "server_random",
+        "client_random",
+        "master_secret",
+        "key_block",
+    ]
+    .map(|field| {
+        let key = format!("\"{field}\": \"");
+        let at = rest.find(&key).unwrap() + key.len();
+        unhex(&rest[at..at + rest[at..].find('"').unwrap()])
+    });
+    assert_eq!(vector[0].len(), pms_len, "{hash}, {pms_len}");
+    assert_eq!(vector[4].len(), 48, "{hash}, {pms_len}");
+    assert_eq!(vector[5].len(), 256, "{hash}, {pms_len}");
+    vector
+}
+
+/// The `HkdfLabel` of RFC 8446 §7.1 for an output of `len` bytes.
+fn hkdf_label(len: u16, label: &[u8], context: &[u8]) -> Vec<u8> {
+    let mut info = len.to_be_bytes().to_vec();
+    info.push(u8::try_from(b"tls13 ".len() + label.len()).unwrap());
+    info.extend_from_slice(b"tls13 ");
+    info.extend_from_slice(label);
+    info.push(u8::try_from(context.len()).unwrap());
+    info.extend_from_slice(context);
+    info
+}
+
+// RFC 8448 §3, the simple 1-RTT handshake.
+const RFC8448_HANDSHAKE_SECRET: &str =
+    "1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac";
+const RFC8448_HELLO_HASH: &str = "860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8";
+const RFC8448_C_HS_TRAFFIC: &str =
+    "b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21";
+const RFC8448_S_HS_TRAFFIC: &str =
+    "b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38";
+
+#[test]
+fn tls_known_answers() {
+    common::run_in_child("tls_known_answers_child");
+}
+
+/// Each of the ten TLS methods by name. TLS 1.2: one case per hash from the
+/// NIST ACVP sample vectors, whose session-hash length matches the hash.
+/// TLS 1.3: the RFC 8448 §3 values for HMAC-SHA-256, and for each hash one
+/// `PSK-DHE` case of the NIST ACVP sample for `TLS-v1.3 / KDF / RFC8446`,
+/// whose client and server handshake traffic secrets both TLS 1.3 methods
+/// reproduce from the case's inputs.
+#[test]
+#[ignore = "run by tls_known_answers in a process initialised unrestricted"]
+fn tls_known_answers_child() {
+    let m = init(Profile::Unrestricted).unwrap();
+
+    let [pms, hash, server, client, expected_ms, expected_kb] = tls12_case(1);
+    let ms = m
+        .tls12_extended_master_secret_sha256(&pms, &array::<32>(&hash))
+        .unwrap();
+    assert_eq!(ms.as_bytes()[..], expected_ms[..]);
+    let kb = m
+        .tls12_key_expansion_sha256(&ms, &array(&server), &array(&client), 64)
+        .unwrap();
+    assert_eq!(kb.as_bytes(), &expected_kb[..]);
+
+    let [pms, hash, server, client, expected_ms, expected_kb] = tls12_case(21);
+    let ms = m
+        .tls12_extended_master_secret_sha384(&pms, &array::<48>(&hash))
+        .unwrap();
+    assert_eq!(ms.as_bytes()[..], expected_ms[..]);
+    let kb = m
+        .tls12_key_expansion_sha384(&ms, &array(&server), &array(&client), 64)
+        .unwrap();
+    assert_eq!(kb.as_bytes(), &expected_kb[..]);
+
+    let [pms, hash, server, client, expected_ms, expected_kb] = tls12_case(41);
+    let ms = m
+        .tls12_extended_master_secret_sha512(&pms, &array::<64>(&hash))
+        .unwrap();
+    assert_eq!(ms.as_bytes()[..], expected_ms[..]);
+    let kb = m
+        .tls12_key_expansion_sha512(&ms, &array(&server), &array(&client), 64)
+        .unwrap();
+    assert_eq!(kb.as_bytes(), &expected_kb[..]);
+
+    // {server} derive secret "tls13 c hs traffic".
+    let hello_hash = unhex(RFC8448_HELLO_HASH);
+    let c_hs = m
+        .tls13_derive_secret_sha256(
+            &unhex(RFC8448_HANDSHAKE_SECRET),
+            b"c hs traffic",
+            &hello_hash,
+            32,
+        )
+        .unwrap();
+    assert_eq!(c_hs.as_bytes(), unhex(RFC8448_C_HS_TRAFFIC));
+    // {server} derive write traffic keys for handshake data.
+    let s_hs = unhex(RFC8448_S_HS_TRAFFIC);
+    let key = m
+        .tls13_hkdf_expand_label_sha256(&s_hs, b"key", b"", 16)
+        .unwrap();
+    assert_eq!(key.as_bytes(), unhex("3fce516009c21727d0f2e4e86ee403bc"));
+    let iv = m
+        .tls13_hkdf_expand_label_sha256(&s_hs, b"iv", b"", 12)
+        .unwrap();
+    assert_eq!(iv.as_bytes(), unhex("5d313eb2671276ee13000b30"));
+
+    // The `info` RFC 8448 §3 prints for "tls13 c hs traffic".
+    assert_eq!(
+        hkdf_label(32, b"c hs traffic", &hello_hash),
+        unhex(
+            "002012746c73313320632068732074726166666963\
+             20860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8"
+        )
+    );
+    // An output shorter than the hash, with an empty context, which no NIST
+    // answer exercises: HKDF-Expand with HMAC-SHA-384 over the `HkdfLabel`
+    // pinned above.
+    let secret: [u8; 48] = core::array::from_fn(|i| u8::try_from(i).unwrap());
+    let prk = HkdfPrk::from_bytes(&secret);
+    let key = m
+        .tls13_hkdf_expand_label_sha384(&secret, b"key", b"", 32)
+        .unwrap();
+    let expected = m
+        .hkdf_sha384_expand(&prk, &hkdf_label(32, b"key", b""), 32)
+        .unwrap();
+    assert_eq!(key.as_bytes(), expected.as_bytes());
+
+    assert_eq!(tls13_nist_sha384(m, 126), 4);
+    assert_eq!(tls13_nist_sha256(m, 51), 4);
+}
+
+/// Field `field` of case `tc_id` of the vendored NIST ACVP sample for
+/// `TLS-v1.3 / KDF / RFC8446`.
+fn tls13_nist(tc_id: u32, field: &str) -> Vec<u8> {
+    acvp("TLS-v1.3-KDF-RFC8446", "kat-slice.json", tc_id, field)
+}
+
+/// HKDF-Extract of a hash with an `H`-byte output: `(salt, ikm)`.
+type Extract<'a, const H: usize> = &'a dyn Fn(&[u8], &[u8]) -> [u8; H];
+
+/// A TLS 1.3 method with the hash-length output: `(secret, label, context)`.
+type Expand<'a> = &'a dyn Fn(&[u8], &[u8], &[u8]) -> Vec<u8>;
+
+/// The `PSK-DHE` handshake secrets of RFC 8446 §7.1 for NIST case `tc_id`,
+/// given the hash's `extract(salt, ikm)`, its Derive-Secret, and the hash of
+/// ClientHello ‖ ServerHello and of the empty string. Compares
+/// `clientHandshakeTrafficSecret` and `serverHandshakeTrafficSecret` with
+/// NIST's, each through Derive-Secret and through HKDF-Expand-Label with
+/// the hash length; returns the number of comparisons.
+fn tls13_handshake_secrets<const H: usize>(
+    tc_id: u32,
+    extract: Extract<'_, H>,
+    derive: Expand<'_>,
+    expand_label: Expand<'_>,
+    hello_hash: &[u8],
+    empty_hash: &[u8],
+) -> usize {
+    let (psk, dhe) = (tls13_nist(tc_id, "psk"), tls13_nist(tc_id, "dhe"));
+    let early_secret = extract(&[0; H], &psk);
+    let salt = derive(&early_secret, b"derived", empty_hash);
+    let handshake_secret = extract(&salt, &dhe);
+    let mut compared = 0;
+    for (label, field) in [
+        (&b"c hs traffic"[..], "clientHandshakeTrafficSecret"),
+        (&b"s hs traffic"[..], "serverHandshakeTrafficSecret"),
+    ] {
+        let expected = tls13_nist(tc_id, field);
+        assert_eq!(expected.len(), H, "{field} of tcId {tc_id}");
+        assert_eq!(
+            derive(&handshake_secret, label, hello_hash),
+            expected,
+            "Derive-Secret, {field} of tcId {tc_id}"
+        );
+        assert_eq!(
+            expand_label(&handshake_secret, label, hello_hash),
+            expected,
+            "HKDF-Expand-Label, {field} of tcId {tc_id}"
+        );
+        compared += 2;
+    }
+    compared
+}
+
+/// NIST case `tc_id` (HMAC-SHA-384, `PSK-DHE`) through the crate's
+/// `sha384`, `hkdf_sha384_extract` and the two TLS 1.3 SHA-384 methods.
+fn tls13_nist_sha384(m: Module, tc_id: u32) -> usize {
+    let mut hello = tls13_nist(tc_id, "helloClientRandom");
+    hello.extend_from_slice(&tls13_nist(tc_id, "helloServerRandom"));
+    tls13_handshake_secrets::<48>(
+        tc_id,
+        &|salt, ikm| *m.hkdf_sha384_extract(Some(salt), ikm).unwrap().as_bytes(),
+        &|secret, label, context| {
+            m.tls13_derive_secret_sha384(secret, label, context, 48)
+                .unwrap()
+                .as_bytes()
+                .to_vec()
+        },
+        &|secret, label, context| {
+            m.tls13_hkdf_expand_label_sha384(secret, label, context, 48)
+                .unwrap()
+                .as_bytes()
+                .to_vec()
+        },
+        &m.sha384(&hello).unwrap(),
+        &m.sha384(&[]).unwrap(),
+    )
+}
+
+/// NIST case `tc_id` (HMAC-SHA-256, `PSK-DHE`) through the two TLS 1.3
+/// SHA-256 methods. The crate has no SHA-256 hash or HKDF-Extract, so the
+/// transcript hashes and the two extracts (`HMAC(salt, ikm)`, RFC 5869 §2.2)
+/// are computed with `oxicrypt-sha` and `oxicrypt-hmac` in this process's
+/// own module instance.
+fn tls13_nist_sha256(m: Module, tc_id: u32) -> usize {
+    use oxicrypt_hmac::HmacSha256;
+    use oxicrypt_module::{KatEntry, initialize_with_tests};
+    let unsigned_test_binary = [KatEntry {
+        name: "integrity not verifiable in an unsigned test binary",
+        run: || Ok(()),
+    }];
+    initialize_with_tests(&unsigned_test_binary, &[]).unwrap();
+    let mut hello = tls13_nist(tc_id, "helloClientRandom");
+    hello.extend_from_slice(&tls13_nist(tc_id, "helloServerRandom"));
+    tls13_handshake_secrets::<32>(
+        tc_id,
+        &|salt, ikm| {
+            let mut mac = HmacSha256::new(salt).unwrap();
+            mac.update(ikm);
+            mac.finalize().unwrap()
+        },
+        &|secret, label, context| {
+            m.tls13_derive_secret_sha256(secret, label, context, 32)
+                .unwrap()
+                .as_bytes()
+                .to_vec()
+        },
+        &|secret, label, context| {
+            m.tls13_hkdf_expand_label_sha256(secret, label, context, 32)
+                .unwrap()
+                .as_bytes()
+                .to_vec()
+        },
+        &oxicrypt_sha::sha256(&hello).unwrap(),
+        &oxicrypt_sha::sha256(&[]).unwrap(),
+    )
+}
+
+#[test]
+fn tls12_independent_vectors() {
+    common::run_in_child("tls12_independent_vectors_child");
+}
+
+/// The six TLS 1.2 methods against the independent vectors with pre-master
+/// secrets of 1, 129 and 512 bytes and a 256-byte key block.
+#[test]
+#[ignore = "run by tls12_independent_vectors in a process initialised unrestricted"]
+fn tls12_independent_vectors_child() {
+    let m = init(Profile::Unrestricted).unwrap();
+    for pms_len in [1, 129, 512] {
+        let [pms, hash, server, client, expected_ms, expected_kb] =
+            tls12_vector("SHA2-256", pms_len);
+        let ms = m
+            .tls12_extended_master_secret_sha256(&pms, &array(&hash))
+            .unwrap();
+        assert_eq!(ms.as_bytes()[..], expected_ms[..], "SHA2-256, {pms_len}");
+        let kb = m
+            .tls12_key_expansion_sha256(&ms, &array(&server), &array(&client), 256)
+            .unwrap();
+        assert_eq!(kb.as_bytes(), &expected_kb[..], "SHA2-256, {pms_len}");
+
+        let [pms, hash, server, client, expected_ms, expected_kb] =
+            tls12_vector("SHA2-384", pms_len);
+        let ms = m
+            .tls12_extended_master_secret_sha384(&pms, &array(&hash))
+            .unwrap();
+        assert_eq!(ms.as_bytes()[..], expected_ms[..], "SHA2-384, {pms_len}");
+        let kb = m
+            .tls12_key_expansion_sha384(&ms, &array(&server), &array(&client), 256)
+            .unwrap();
+        assert_eq!(kb.as_bytes(), &expected_kb[..], "SHA2-384, {pms_len}");
+
+        let [pms, hash, server, client, expected_ms, expected_kb] =
+            tls12_vector("SHA2-512", pms_len);
+        let ms = m
+            .tls12_extended_master_secret_sha512(&pms, &array(&hash))
+            .unwrap();
+        assert_eq!(ms.as_bytes()[..], expected_ms[..], "SHA2-512, {pms_len}");
+        let kb = m
+            .tls12_key_expansion_sha512(&ms, &array(&server), &array(&client), 256)
+            .unwrap();
+        assert_eq!(kb.as_bytes(), &expected_kb[..], "SHA2-512, {pms_len}");
+    }
+}
+
+#[test]
+fn tls_input_refusals() {
+    common::run_in_child("tls_input_refusals_child");
+}
+
+/// The refusals the library makes of each method's variable-length input,
+/// under a profile that admits the service: an empty pre-master secret; a
+/// TLS 1.3 label that is empty or over 249 bytes, and a context or
+/// transcript hash over 255 bytes, each beside the longest accepted.
+#[test]
+#[ignore = "run by tls_input_refusals in a process initialised unrestricted"]
+fn tls_input_refusals_child() {
+    let m = init(Profile::Unrestricted).unwrap();
+    let secret = [0x44; 48];
+    let results: [(&str, Result<(), Error>); 7] = [
+        (
+            "tls12_extended_master_secret_sha256",
+            m.tls12_extended_master_secret_sha256(&[], &[0x55; 32])
+                .map(drop),
+        ),
+        (
+            "tls12_extended_master_secret_sha384",
+            m.tls12_extended_master_secret_sha384(&[], &[0x55; 48])
+                .map(drop),
+        ),
+        (
+            "tls12_extended_master_secret_sha512",
+            m.tls12_extended_master_secret_sha512(&[], &[0x55; 64])
+                .map(drop),
+        ),
+        (
+            "tls13_hkdf_expand_label_sha256",
+            m.tls13_hkdf_expand_label_sha256(&secret[..32], b"", b"", 16)
+                .map(drop),
+        ),
+        (
+            "tls13_hkdf_expand_label_sha384",
+            m.tls13_hkdf_expand_label_sha384(&secret, b"", b"", 32)
+                .map(drop),
+        ),
+        (
+            "tls13_derive_secret_sha256",
+            m.tls13_derive_secret_sha256(&secret[..32], b"", &[0x55; 32], 32)
+                .map(drop),
+        ),
+        (
+            "tls13_derive_secret_sha384",
+            m.tls13_derive_secret_sha384(&secret, b"", &[0x55; 48], 48)
+                .map(drop),
+        ),
+    ];
+    for (name, result) in results {
+        assert_eq!(result, Err(Error::InvalidInput), "{name}");
+    }
+    // Positive control: the same calls with a pre-master secret and a label.
+    assert!(
+        m.tls12_extended_master_secret_sha256(&secret, &[0x55; 32])
+            .is_ok()
+    );
+    assert!(
+        m.tls13_hkdf_expand_label_sha256(&secret[..32], b"key", b"", 16)
+            .is_ok()
+    );
+
+    // The label and the context or transcript hash at their RFC 8446 §7.1
+    // bounds and one byte past them.
+    let tls13: [(&str, Tls13Call<'_>); 4] = [
+        ("tls13_hkdf_expand_label_sha256", &|label, context| {
+            m.tls13_hkdf_expand_label_sha256(&secret[..32], label, context, 16)
+                .map(drop)
+        }),
+        ("tls13_hkdf_expand_label_sha384", &|label, context| {
+            m.tls13_hkdf_expand_label_sha384(&secret, label, context, 32)
+                .map(drop)
+        }),
+        ("tls13_derive_secret_sha256", &|label, hash| {
+            m.tls13_derive_secret_sha256(&secret[..32], label, hash, 32)
+                .map(drop)
+        }),
+        ("tls13_derive_secret_sha384", &|label, hash| {
+            m.tls13_derive_secret_sha384(&secret, label, hash, 48)
+                .map(drop)
+        }),
+    ];
+    for (name, call) in tls13 {
+        assert_eq!(call(&[b'a'; 249], b""), Ok(()), "{name}, label 249");
+        assert_eq!(
+            call(&[b'a'; 250], b""),
+            Err(Error::InvalidInput),
+            "{name}, label 250"
+        );
+        assert_eq!(
+            call(b"key", &[0x66; 255]),
+            Ok(()),
+            "{name}, second input 255"
+        );
+        assert_eq!(
+            call(b"key", &[0x66; 256]),
+            Err(Error::InvalidInput),
+            "{name}, second input 256"
+        );
+    }
+}
+
+/// Controls for `common::run_in_child`: it fails for a name that matches no
+/// test of this binary and for a child test that fails.
+#[test]
+fn run_in_child_fails_for_a_missing_or_failing_child() {
+    let missing = std::panic::catch_unwind(|| common::run_in_child("no_test_has_this_name"));
+    assert!(missing.is_err(), "a name that matches no test");
+    let failing = std::panic::catch_unwind(|| common::run_in_child("always_fails_child"));
+    assert!(failing.is_err(), "a child test that fails");
+}
+
+#[test]
+#[ignore = "run only by run_in_child_fails_for_a_missing_or_failing_child"]
+fn always_fails_child() {
+    panic!("this child fails by design");
+}
+
+/// One TLS 1.3 method called with a label and its second input, the context
+/// or the transcript hash.
+type Tls13Call<'a> = &'a dyn Fn(&[u8], &[u8]) -> Result<(), Error>;
+
 // ----- AES-GCM -----
 
 // McGrew & Viega, "The Galois/Counter Mode of Operation", Appendix B, Test
-// Case 15 (AES-256, 64-byte plaintext, no AAD); the same values are the
-// module's GCM self-test in crates/oxicrypt-aes/src/kat.rs.
+// Case 15 (AES-256, 64-byte plaintext, no AAD).
 const GCM256_KEY: &str = "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308";
 const GCM_IV: &str = "cafebabefacedbaddecaf888";
 const GCM_PT: &str = "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72\
@@ -312,7 +860,7 @@ fn aes_gcm_tag_mismatch_wipes_the_output() {
         m.aes_gcm_open(&key, &iv, &[], &ct, &tag, &mut out),
         Err(Error::TagMismatch)
     );
-    assert!(out.iter().all(|b| *b == 0), "plaintext_out not wiped");
+    assert!(out.iter().all(|b| *b == 0), "plaintext_out not zeroized");
 }
 
 #[test]
@@ -601,8 +1149,7 @@ fn aes_ctr_known_answer_both_ways() {
 }
 
 // NIST CAVP CCMVS VPT256.rsp, [Alen = 32, Nlen = 13, Tlen = 16, Plen = 16],
-// Count = 160; CT is the ciphertext followed by the tag. The same values are
-// the module's CCM self-test in crates/oxicrypt-aes/src/kat.rs.
+// Count = 160; CT is the ciphertext followed by the tag.
 const CCM256_KEY: &str = "ee8ce187169779d13e443d6428e38b38b55dfb90f0228a8a4e62f8f535806e62";
 const CCM256_NONCE: &str = "121642c4218b391c98e6269c8a";
 const CCM256_AAD: &str = "718d13e47522ac4cdf3f828063980b6d452fcdcd6e1a1904bf87f548a5fd5a05";
@@ -782,8 +1329,7 @@ fn aes_kw_known_answer_both_ways() {
 }
 
 // NIST ACVP-Server ACVP-AES-KW-1.0, tgId 31, tcId 3001 (`kwCipher: inverse`,
-// `keyLen: 256`, `payloadLen: 832`); the same values are the module's KW
-// inverse-cipher self-test in crates/oxicrypt-aes/src/kat.rs.
+// `keyLen: 256`, `payloadLen: 832`).
 const KW_INV_KEY: &str = "e66fd4b07c5a06e1200862cc8fddd8b0ca28eba5cab639891c8ac47597a1aa36";
 const KW_INV_PT: &str = "96427f1babafdddc46125c9474757dae6896339c36185619f42730cd9c3630a4\
                          fd61bf1ce8920158d24b91747679517be721601d397133555f68adac08af28d8\
@@ -795,8 +1341,7 @@ const KW_INV_CT: &str = "ef71f30ebf5694ec2bd4bbe215ff77a0002bbb0e63b675f4ff83f3f
                          d78432232158dc58b73df36341d8d726";
 
 // NIST ACVP-Server ACVP-AES-KWP-1.0, tgId 21, tcId 2001 (`kwCipher: inverse`,
-// `keyLen: 256`, `payloadLen: 656`); the same values are the module's KWP
-// inverse-cipher self-test in crates/oxicrypt-aes/src/kat.rs.
+// `keyLen: 256`, `payloadLen: 656`).
 const KWP_INV_KEY: &str = "63a9a46618a7d6f198c772764010a6fe9e1270e2469c98a115ca8467ec8e80f0";
 const KWP_INV_PT: &str = "b5ef66688fa02bccdfa25cf273355985617bce110771056da0b57016cf3320cf\
                           6111450652154bbe210d91a2ec53517538eefcafb2dd90fbf5b97dda5f4cda71\
@@ -1067,9 +1612,14 @@ fn ml_dsa_87_context_bound_is_the_librarys() {
     let m = module();
     let (seed, _, _) = dsa_keygen_vector();
     let (_, sk) = m.ml_dsa_87_expand_key(&seed).unwrap();
-    assert!(m.ml_dsa_87_sign(&sk, b"m", &[0; 255]).is_ok());
+    assert_eq!(ML_DSA_MAX_CONTEXT_LEN, 255);
+    assert!(
+        m.ml_dsa_87_sign(&sk, b"m", &[0; ML_DSA_MAX_CONTEXT_LEN])
+            .is_ok()
+    );
     assert_eq!(
-        m.ml_dsa_87_sign(&sk, b"m", &[0; 256]).unwrap_err(),
+        m.ml_dsa_87_sign(&sk, b"m", &[0; ML_DSA_MAX_CONTEXT_LEN + 1])
+            .unwrap_err(),
         Error::InvalidInput
     );
 }

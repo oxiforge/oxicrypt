@@ -89,6 +89,17 @@ fn drbg_states_and_bounds() {
     );
 }
 
+/// The module supplies 48 of the `HMAC_DRBG_MAX_PROVIDED_LEN` bytes at
+/// instantiate, so 720 bytes of personalization string is the most accepted.
+#[test]
+fn drbg_personalization_bound_is_720_bytes() {
+    let m = module();
+    let mut drbg = m.drbg(DrbgKind::HmacSha256).unwrap();
+    assert_eq!(drbg.instantiate(&[0; 721]), Err(Error::InvalidInput));
+    assert_eq!(drbg.instantiate(&[0; 720]), Ok(()));
+    assert_eq!(drbg.strength_bits(), Ok(256));
+}
+
 /// A request over the bound is refused by the crate before the library is
 /// called: on an uninstantiated handle the library would answer
 /// `Uninstantiated` first.

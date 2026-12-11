@@ -8,7 +8,7 @@ use crate::module::{Module, check};
 use crate::secret::{
     HkdfPrk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey,
     MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed, MlKem768DecapsulationKey, MlKem768Seed,
-    MlKem1024DecapsulationKey, MlKem1024Seed, Okm, SharedSecret, wipe,
+    MlKem1024DecapsulationKey, MlKem1024Seed, Okm, SharedSecret, Tls12MasterSecret, wipe,
 };
 use crate::sys;
 use crate::{
@@ -16,6 +16,7 @@ use crate::{
     MlDsa44PublicKey, MlDsa44Signature, MlDsa65PublicKey, MlDsa65Signature, MlDsa87PublicKey,
     MlDsa87Signature, MlKem512Ciphertext, MlKem512EncapsulationKey, MlKem768Ciphertext,
     MlKem768EncapsulationKey, MlKem1024Ciphertext, MlKem1024EncapsulationKey, SHA384_LEN,
+    TLS12_KEY_BLOCK_MAX_LEN, TLS13_SHA256_MAX_OKM_LEN, TLS13_SHA384_MAX_OKM_LEN,
 };
 
 /// `Ok(())` for status 0. On any other status, zeroes `out`, which the
@@ -186,6 +187,371 @@ impl Module {
         Ok(okm)
     }
 
+    /// The TLS 1.2 extended master secret with HMAC-SHA-256 (RFC 7627 §4):
+    /// `PRF(pre_master_secret, "extended master secret", session_hash)[0..47]`,
+    /// with the PRF of RFC 5246 §5. `session_hash` is the SHA-256 hash of the
+    /// handshake messages (RFC 7627 §3).
+    ///
+    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-256)`; a profile that does
+    /// not admit it gives [`Error::AlgorithmRestricted`]. An empty
+    /// `pre_master_secret` is [`Error::InvalidInput`].
+    pub fn tls12_extended_master_secret_sha256(
+        self,
+        pre_master_secret: &[u8],
+        session_hash: &[u8; 32],
+    ) -> Result<Tls12MasterSecret, Error> {
+        let mut master_secret = Tls12MasterSecret::zeroed();
+        // SAFETY: U1; U2 for `pre_master_secret`; U3, `session_hash` is the
+        // 32 bytes the function reads and `master_secret.bytes` is
+        // TLS12_MASTER_SECRET_LEN writable bytes owned by the zeroing type.
+        let code = unsafe {
+            sys::oxi_tls12_extended_master_secret_sha256(
+                input(pre_master_secret),
+                pre_master_secret.len(),
+                session_hash.as_ptr(),
+                master_secret.bytes.as_mut_ptr(),
+            )
+        };
+        check(code)?;
+        Ok(master_secret)
+    }
+
+    /// The TLS 1.2 extended master secret with HMAC-SHA-384 (RFC 7627 §4):
+    /// `PRF(pre_master_secret, "extended master secret", session_hash)[0..47]`,
+    /// with the PRF of RFC 5246 §5. `session_hash` is the SHA-384 hash of the
+    /// handshake messages (RFC 7627 §3).
+    ///
+    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-384)`; a profile that does
+    /// not admit it gives [`Error::AlgorithmRestricted`]. An empty
+    /// `pre_master_secret` is [`Error::InvalidInput`].
+    pub fn tls12_extended_master_secret_sha384(
+        self,
+        pre_master_secret: &[u8],
+        session_hash: &[u8; 48],
+    ) -> Result<Tls12MasterSecret, Error> {
+        let mut master_secret = Tls12MasterSecret::zeroed();
+        // SAFETY: U1; U2 for `pre_master_secret`; U3, `session_hash` is the
+        // 48 bytes the function reads and `master_secret.bytes` is
+        // TLS12_MASTER_SECRET_LEN writable bytes owned by the zeroing type.
+        let code = unsafe {
+            sys::oxi_tls12_extended_master_secret_sha384(
+                input(pre_master_secret),
+                pre_master_secret.len(),
+                session_hash.as_ptr(),
+                master_secret.bytes.as_mut_ptr(),
+            )
+        };
+        check(code)?;
+        Ok(master_secret)
+    }
+
+    /// The TLS 1.2 extended master secret with HMAC-SHA-512 (RFC 7627 §4):
+    /// `PRF(pre_master_secret, "extended master secret", session_hash)[0..47]`,
+    /// with the PRF of RFC 5246 §5. `session_hash` is the SHA-512 hash of the
+    /// handshake messages (RFC 7627 §3).
+    ///
+    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-512)`; a profile that does
+    /// not admit it gives [`Error::AlgorithmRestricted`]. An empty
+    /// `pre_master_secret` is [`Error::InvalidInput`].
+    pub fn tls12_extended_master_secret_sha512(
+        self,
+        pre_master_secret: &[u8],
+        session_hash: &[u8; 64],
+    ) -> Result<Tls12MasterSecret, Error> {
+        let mut master_secret = Tls12MasterSecret::zeroed();
+        // SAFETY: U1; U2 for `pre_master_secret`; U3, `session_hash` is the
+        // 64 bytes the function reads and `master_secret.bytes` is
+        // TLS12_MASTER_SECRET_LEN writable bytes owned by the zeroing type.
+        let code = unsafe {
+            sys::oxi_tls12_extended_master_secret_sha512(
+                input(pre_master_secret),
+                pre_master_secret.len(),
+                session_hash.as_ptr(),
+                master_secret.bytes.as_mut_ptr(),
+            )
+        };
+        check(code)?;
+        Ok(master_secret)
+    }
+
+    /// The TLS 1.2 key block with HMAC-SHA-256 (RFC 5246 §6.3):
+    /// `PRF(master_secret, "key expansion", server_random || client_random)`,
+    /// cut to `len` bytes, which the caller divides into the session's MAC
+    /// keys, encryption keys and IVs.
+    ///
+    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-256)`; a profile that does
+    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`TLS12_KEY_BLOCK_MAX_LEN`] is refused with [`Error::OutputTooLong`]
+    /// before anything is allocated; a `len` of 0 is
+    /// [`Error::InvalidInput`].
+    pub fn tls12_key_expansion_sha256(
+        self,
+        master_secret: &Tls12MasterSecret,
+        server_random: &[u8; 32],
+        client_random: &[u8; 32],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        if len > TLS12_KEY_BLOCK_MAX_LEN {
+            return Err(Error::OutputTooLong);
+        }
+        let mut key_block = Okm::zeroed(len);
+        // SAFETY: U1; U3, `master_secret.bytes` is the 48 bytes and
+        // `server_random` and `client_random` the 32 bytes each the function
+        // reads; U9, `key_block.bytes` is `len` writable bytes, bounded
+        // above, owned by the zeroing type.
+        let code = unsafe {
+            sys::oxi_tls12_key_expansion_sha256(
+                master_secret.bytes.as_ptr(),
+                server_random.as_ptr(),
+                client_random.as_ptr(),
+                key_block.bytes.as_mut_ptr(),
+                key_block.bytes.len(),
+            )
+        };
+        check(code)?;
+        Ok(key_block)
+    }
+
+    /// The TLS 1.2 key block with HMAC-SHA-384 (RFC 5246 §6.3):
+    /// `PRF(master_secret, "key expansion", server_random || client_random)`,
+    /// cut to `len` bytes, which the caller divides into the session's MAC
+    /// keys, encryption keys and IVs.
+    ///
+    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-384)`; a profile that does
+    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`TLS12_KEY_BLOCK_MAX_LEN`] is refused with [`Error::OutputTooLong`]
+    /// before anything is allocated; a `len` of 0 is
+    /// [`Error::InvalidInput`].
+    pub fn tls12_key_expansion_sha384(
+        self,
+        master_secret: &Tls12MasterSecret,
+        server_random: &[u8; 32],
+        client_random: &[u8; 32],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        if len > TLS12_KEY_BLOCK_MAX_LEN {
+            return Err(Error::OutputTooLong);
+        }
+        let mut key_block = Okm::zeroed(len);
+        // SAFETY: U1; U3, `master_secret.bytes` is the 48 bytes and
+        // `server_random` and `client_random` the 32 bytes each the function
+        // reads; U9, `key_block.bytes` is `len` writable bytes, bounded
+        // above, owned by the zeroing type.
+        let code = unsafe {
+            sys::oxi_tls12_key_expansion_sha384(
+                master_secret.bytes.as_ptr(),
+                server_random.as_ptr(),
+                client_random.as_ptr(),
+                key_block.bytes.as_mut_ptr(),
+                key_block.bytes.len(),
+            )
+        };
+        check(code)?;
+        Ok(key_block)
+    }
+
+    /// The TLS 1.2 key block with HMAC-SHA-512 (RFC 5246 §6.3):
+    /// `PRF(master_secret, "key expansion", server_random || client_random)`,
+    /// cut to `len` bytes, which the caller divides into the session's MAC
+    /// keys, encryption keys and IVs.
+    ///
+    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-512)`; a profile that does
+    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`TLS12_KEY_BLOCK_MAX_LEN`] is refused with [`Error::OutputTooLong`]
+    /// before anything is allocated; a `len` of 0 is
+    /// [`Error::InvalidInput`].
+    pub fn tls12_key_expansion_sha512(
+        self,
+        master_secret: &Tls12MasterSecret,
+        server_random: &[u8; 32],
+        client_random: &[u8; 32],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        if len > TLS12_KEY_BLOCK_MAX_LEN {
+            return Err(Error::OutputTooLong);
+        }
+        let mut key_block = Okm::zeroed(len);
+        // SAFETY: U1; U3, `master_secret.bytes` is the 48 bytes and
+        // `server_random` and `client_random` the 32 bytes each the function
+        // reads; U9, `key_block.bytes` is `len` writable bytes, bounded
+        // above, owned by the zeroing type.
+        let code = unsafe {
+            sys::oxi_tls12_key_expansion_sha512(
+                master_secret.bytes.as_ptr(),
+                server_random.as_ptr(),
+                client_random.as_ptr(),
+                key_block.bytes.as_mut_ptr(),
+                key_block.bytes.len(),
+            )
+        };
+        check(code)?;
+        Ok(key_block)
+    }
+
+    /// HKDF-Expand-Label with HMAC-SHA-256 (RFC 8446 §7.1), `len` bytes.
+    /// `label` is given without the `"tls13 "` prefix, which the library
+    /// adds, and is 1 to 249 bytes; `context` is at most 255 bytes. Either
+    /// outside its range is [`Error::InvalidInput`].
+    ///
+    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`; a profile that does
+    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`TLS13_SHA256_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
+    /// before anything is allocated; a `len` of 0 returns an empty
+    /// output.
+    pub fn tls13_hkdf_expand_label_sha256(
+        self,
+        secret: &[u8],
+        label: &[u8],
+        context: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        if len > TLS13_SHA256_MAX_OKM_LEN {
+            return Err(Error::OutputTooLong);
+        }
+        let mut okm = Okm::zeroed(len);
+        // SAFETY: U1; U2 for `secret`, `label` and `context`; U9, `okm.bytes`
+        // is `len` writable bytes, bounded above, owned by the zeroing type.
+        let code = unsafe {
+            sys::oxi_tls13_hkdf_expand_label_sha256(
+                input(secret),
+                secret.len(),
+                input(label),
+                label.len(),
+                input(context),
+                context.len(),
+                okm.bytes.as_mut_ptr(),
+                okm.bytes.len(),
+            )
+        };
+        check(code)?;
+        Ok(okm)
+    }
+
+    /// HKDF-Expand-Label with HMAC-SHA-384 (RFC 8446 §7.1), `len` bytes.
+    /// `label` is given without the `"tls13 "` prefix, which the library
+    /// adds, and is 1 to 249 bytes; `context` is at most 255 bytes. Either
+    /// outside its range is [`Error::InvalidInput`].
+    ///
+    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`; a profile that does
+    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`TLS13_SHA384_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
+    /// before anything is allocated; a `len` of 0 returns an empty
+    /// output.
+    pub fn tls13_hkdf_expand_label_sha384(
+        self,
+        secret: &[u8],
+        label: &[u8],
+        context: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        if len > TLS13_SHA384_MAX_OKM_LEN {
+            return Err(Error::OutputTooLong);
+        }
+        let mut okm = Okm::zeroed(len);
+        // SAFETY: U1; U2 for `secret`, `label` and `context`; U9, `okm.bytes`
+        // is `len` writable bytes, bounded above, owned by the zeroing type.
+        let code = unsafe {
+            sys::oxi_tls13_hkdf_expand_label_sha384(
+                input(secret),
+                secret.len(),
+                input(label),
+                label.len(),
+                input(context),
+                context.len(),
+                okm.bytes.as_mut_ptr(),
+                okm.bytes.len(),
+            )
+        };
+        check(code)?;
+        Ok(okm)
+    }
+
+    /// Derive-Secret with HMAC-SHA-256 (RFC 8446 §7.1):
+    /// `HKDF-Expand-Label(secret, label, transcript_hash, len)`, where
+    /// `transcript_hash` is the caller's running SHA-256 hash of the
+    /// handshake messages and `len` is 32 in TLS 1.3 use. `label` is given
+    /// without the `"tls13 "` prefix and is 1 to 249 bytes;
+    /// `transcript_hash` is at most 255 bytes. Either outside its range is
+    /// [`Error::InvalidInput`].
+    ///
+    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`; a profile that does
+    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`TLS13_SHA256_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
+    /// before anything is allocated; a `len` of 0 returns an empty
+    /// output.
+    pub fn tls13_derive_secret_sha256(
+        self,
+        secret: &[u8],
+        label: &[u8],
+        transcript_hash: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        if len > TLS13_SHA256_MAX_OKM_LEN {
+            return Err(Error::OutputTooLong);
+        }
+        let mut okm = Okm::zeroed(len);
+        // SAFETY: U1; U2 for `secret`, `label` and `transcript_hash`; U9,
+        // `okm.bytes` is `len` writable bytes, bounded above, owned by the
+        // zeroing type.
+        let code = unsafe {
+            sys::oxi_tls13_derive_secret_sha256(
+                input(secret),
+                secret.len(),
+                input(label),
+                label.len(),
+                input(transcript_hash),
+                transcript_hash.len(),
+                okm.bytes.as_mut_ptr(),
+                okm.bytes.len(),
+            )
+        };
+        check(code)?;
+        Ok(okm)
+    }
+
+    /// Derive-Secret with HMAC-SHA-384 (RFC 8446 §7.1):
+    /// `HKDF-Expand-Label(secret, label, transcript_hash, len)`, where
+    /// `transcript_hash` is the caller's running SHA-384 hash of the
+    /// handshake messages and `len` is 48 in TLS 1.3 use. `label` is given
+    /// without the `"tls13 "` prefix and is 1 to 249 bytes;
+    /// `transcript_hash` is at most 255 bytes. Either outside its range is
+    /// [`Error::InvalidInput`].
+    ///
+    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`; a profile that does
+    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`TLS13_SHA384_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
+    /// before anything is allocated; a `len` of 0 returns an empty
+    /// output.
+    pub fn tls13_derive_secret_sha384(
+        self,
+        secret: &[u8],
+        label: &[u8],
+        transcript_hash: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        if len > TLS13_SHA384_MAX_OKM_LEN {
+            return Err(Error::OutputTooLong);
+        }
+        let mut okm = Okm::zeroed(len);
+        // SAFETY: U1; U2 for `secret`, `label` and `transcript_hash`; U9,
+        // `okm.bytes` is `len` writable bytes, bounded above, owned by the
+        // zeroing type.
+        let code = unsafe {
+            sys::oxi_tls13_derive_secret_sha384(
+                input(secret),
+                secret.len(),
+                input(label),
+                label.len(),
+                input(transcript_hash),
+                transcript_hash.len(),
+                okm.bytes.as_mut_ptr(),
+                okm.bytes.len(),
+            )
+        };
+        check(code)?;
+        Ok(okm)
+    }
+
     /// An AES-GCM key handle for a key of 16, 24 or 32 bytes, with a count of
     /// 0 and a limit of 2^32 encryptions (SP 800-38D §8.3). Calls
     /// `oxi_aes_gcm_key_new`; another key length is [`Error::InvalidInput`].
@@ -287,7 +653,7 @@ impl Module {
                 sealed.tag.as_mut_ptr(),
             )
         };
-        // The header promises no output on a refusal; the wipes cover a
+        // The header promises no output on a refusal; zeroizing covers a
         // library that writes before refusing, as the control tests provoke
         // with an overriding shared object.
         if let Err(e) = status_or_wipe(code, Site::Other, ciphertext_out) {
@@ -891,7 +1257,8 @@ macro_rules! rbg_errors_doc {
             "A DRBG never instantiated is [`Error::Uninstantiated`], with nothing drawn, ",
             "and one instantiated in another process, as a handle inherited across ",
             "`fork` is, is [`Error::InvalidInput`] until [`Drbg::instantiate`] runs in ",
-            "this process. A reseed the DRBG starts is [`Error::Busy`] when another ",
+            "this process; the library's C test `test_inherited_handle_reinstantiate` ",
+            "pins this. A reseed the DRBG starts is [`Error::Busy`] when another ",
             "thread holds the module's seed path past its wait bound, which a retry ",
             "after a pause clears, and [`Error::EntropyUnavailable`] when the entropy ",
             "source fails, after which the module is in its error state."
@@ -929,7 +1296,7 @@ macro_rules! ml_dsa_wrappers {
             #[doc = concat!(
                 "ML-DSA-", $set, " key generation (FIPS 204 Algorithm 1): the module ",
                 "draws the seed `ξ` from `rbg`, expands the key pair, runs the pairwise ",
-                "consistency test on it (FIPS 140-3 IG 10.3.A) and wipes `ξ`. Calls `oxi_ml_dsa_",
+                "consistency test on it (FIPS 140-3 IG 10.3.A) and zeroizes `ξ`. Calls `oxi_ml_dsa_",
                 $set, "_keygen_rbg`.\n\n",
                 "A DRBG below ", $bits, " bits of security strength is ",
                 "[`Error::RbgTooWeak`], with nothing drawn."
@@ -1076,7 +1443,7 @@ macro_rules! ml_kem_wrappers {
             #[doc = concat!(
                 "ML-KEM-", $set, " key generation (FIPS 203 Algorithm 19): the module ",
                 "draws the seeds `d` and `z` from `rbg`, expands the key pair, runs the ",
-                "pairwise consistency test on it (FIPS 140-3 IG 10.3.A) and wipes the ",
+                "pairwise consistency test on it (FIPS 140-3 IG 10.3.A) and zeroizes the ",
                 "seeds. Calls `oxi_ml_kem_", $set, "_keygen_rbg`.\n"
             )]
             $(#[doc = concat!(
@@ -1530,7 +1897,8 @@ pub enum DrbgKind {
 ///
 /// Created uninstantiated by [`Module::drbg`]; [`instantiate`](Self::instantiate)
 /// draws its entropy input and nonce from the module's seed path. Freed
-/// exactly once, when dropped; the library wipes the state.
+/// exactly once, when dropped; the library zeroizes the state, which its C
+/// test `test_drbg_free_zeroizes` shows.
 ///
 /// A `Drbg` can move to another thread but not be shared between threads,
 /// since every call that changes its state takes `&mut self`:
@@ -1559,7 +1927,8 @@ impl Drbg {
     /// [`Error::InvalidInput`]; a failed draw returns [`Error::Busy`] (retry
     /// after a pause) or [`Error::EntropyUnavailable`], and leaves the handle
     /// as it was. In a child process after `fork`, this is the call that
-    /// makes an inherited handle usable again.
+    /// makes an inherited handle usable again, as the library's C test
+    /// `test_inherited_handle_reinstantiate` shows.
     pub fn instantiate(&mut self, perso: &[u8]) -> Result<(), Error> {
         // SAFETY: U1; U4 for the handle; U2 for `perso`.
         let code =

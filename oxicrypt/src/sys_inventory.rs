@@ -1,6 +1,6 @@
 //! One function pointer per declaration of `sys.rs`, each with the
-//! declaration's exact type. Included only by the `inventory` test binary,
-//! next to `sys.rs` itself; never part of the library.
+//! declaration's exact type. Included by the `inventory` test binary, next
+//! to `sys.rs` itself.
 
 #![allow(clippy::struct_field_names, clippy::too_many_lines)]
 
@@ -63,6 +63,18 @@ pub(crate) struct Inventory {
         unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u8) -> c_int,
     pub(crate) oxi_hkdf_sha512_expand:
         unsafe extern "C" fn(*const u8, *const u8, usize, *mut u8, usize) -> c_int,
+    pub(crate) oxi_tls12_extended_master_secret_sha256:
+        unsafe extern "C" fn(*const u8, usize, *const u8, *mut u8) -> c_int,
+    pub(crate) oxi_tls12_extended_master_secret_sha384:
+        unsafe extern "C" fn(*const u8, usize, *const u8, *mut u8) -> c_int,
+    pub(crate) oxi_tls12_extended_master_secret_sha512:
+        unsafe extern "C" fn(*const u8, usize, *const u8, *mut u8) -> c_int,
+    pub(crate) oxi_tls12_key_expansion_sha256:
+        unsafe extern "C" fn(*const u8, *const u8, *const u8, *mut u8, usize) -> c_int,
+    pub(crate) oxi_tls12_key_expansion_sha384:
+        unsafe extern "C" fn(*const u8, *const u8, *const u8, *mut u8, usize) -> c_int,
+    pub(crate) oxi_tls12_key_expansion_sha512:
+        unsafe extern "C" fn(*const u8, *const u8, *const u8, *mut u8, usize) -> c_int,
     pub(crate) oxi_tls13_hkdf_expand_label_sha256: unsafe extern "C" fn(
         *const u8,
         usize,
@@ -820,6 +832,12 @@ pub(crate) static INVENTORY: Inventory = Inventory {
     oxi_hkdf_sha384_expand,
     oxi_hkdf_sha512_extract,
     oxi_hkdf_sha512_expand,
+    oxi_tls12_extended_master_secret_sha256,
+    oxi_tls12_extended_master_secret_sha384,
+    oxi_tls12_extended_master_secret_sha512,
+    oxi_tls12_key_expansion_sha256,
+    oxi_tls12_key_expansion_sha384,
+    oxi_tls12_key_expansion_sha512,
     oxi_tls13_hkdf_expand_label_sha256,
     oxi_tls13_hkdf_expand_label_sha384,
     oxi_tls13_derive_secret_sha256,
@@ -1123,8 +1141,8 @@ pub(crate) static INVENTORY: Inventory = Inventory {
 };
 
 impl Inventory {
-    /// The address of every function in the table, in declaration order.
-    pub(crate) fn addresses(&self) -> [usize; 337] {
+    /// The addresses of the table's 343 functions, none of them null.
+    pub(crate) fn addresses(&self) -> [usize; 343] {
         [
             self.lama_manifest as usize,
             self.oxi_abi_version as usize,
@@ -1163,6 +1181,12 @@ impl Inventory {
             self.oxi_hkdf_sha384_expand as usize,
             self.oxi_hkdf_sha512_extract as usize,
             self.oxi_hkdf_sha512_expand as usize,
+            self.oxi_tls12_extended_master_secret_sha256 as usize,
+            self.oxi_tls12_extended_master_secret_sha384 as usize,
+            self.oxi_tls12_extended_master_secret_sha512 as usize,
+            self.oxi_tls12_key_expansion_sha256 as usize,
+            self.oxi_tls12_key_expansion_sha384 as usize,
+            self.oxi_tls12_key_expansion_sha512 as usize,
             self.oxi_tls13_hkdf_expand_label_sha256 as usize,
             self.oxi_tls13_hkdf_expand_label_sha384 as usize,
             self.oxi_tls13_derive_secret_sha256 as usize,

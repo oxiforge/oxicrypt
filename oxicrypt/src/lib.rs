@@ -76,8 +76,8 @@
 //! or deploy the library where the loader looks: on Windows, the
 //! application's directory. When the library is missing, the loader refuses
 //! to start the program with its own message, before any Rust code runs: on
-//! Linux `error while loading shared libraries: liboxicrypt_ffi.so.4: cannot
-//! open shared object file`, naming the library's delivered name, exit status
+//! Linux `error while loading shared libraries: liboxicrypt_ffi.so.<ABI>:
+//! cannot open shared object file`, naming the library's delivered name, exit status
 //! 127; on macOS `dyld: Library not
 //! loaded`; on Windows a dialog or exit status `0xC0000135`
 //! (`STATUS_DLL_NOT_FOUND`).
@@ -122,6 +122,14 @@
 //! [`MlKem1024Seed`] (`d ‖ z`, 64 bytes), and `expand_key` reproduces the
 //! pair from it. A seed built with `from_bytes` is a private key imported
 //! into the module.
+//!
+//! The TLS key derivations are methods named for their TLS version and hash:
+//! the TLS 1.2 extended master secret (RFC 7627), returned as
+//! [`Tls12MasterSecret`], and the TLS 1.2 key block, with HMAC-SHA-256,
+//! HMAC-SHA-384 or HMAC-SHA-512; and TLS 1.3 HKDF-Expand-Label and
+//! Derive-Secret (RFC 8446 §7.1) with HMAC-SHA-256 or HMAC-SHA-384. Each is
+//! gated on the service of its version and hash, and is for use only within
+//! the protocol of its own TLS version.
 //! AES keys are handles of one mode each ([`AesGcmKey`], [`AesCcmKey`],
 //! [`AesCbcKey`], [`AesCtrKey`], [`AesKwKey`], [`AesCmacKey`]), built from 16,
 //! 24 or 32 key bytes. AES-GCM encryption takes a [`Drbg`], from which the
@@ -133,9 +141,9 @@
 //! source's on-demand test.
 //!
 //! Secrets the crate returns zero themselves when dropped (see [`HkdfPrk`],
-//! [`Okm`], the ML-DSA secret keys, the ML-KEM decapsulation keys,
-//! [`SharedSecret`] and the seed types); an output is exposed only when the
-//! library returned status 0.
+//! [`Okm`], [`Tls12MasterSecret`], the ML-DSA secret keys, the ML-KEM
+//! decapsulation keys, [`SharedSecret`] and the seed types); an output is
+//! exposed only when the library returned status 0.
 //!
 //! # Compile-time guarantees
 //!
@@ -263,6 +271,16 @@
 //! - `oxi_sha384`
 //! - `oxi_hkdf_sha384_extract`
 //! - `oxi_hkdf_sha384_expand`
+//! - `oxi_tls12_extended_master_secret_sha256`
+//! - `oxi_tls12_extended_master_secret_sha384`
+//! - `oxi_tls12_extended_master_secret_sha512`
+//! - `oxi_tls12_key_expansion_sha256`
+//! - `oxi_tls12_key_expansion_sha384`
+//! - `oxi_tls12_key_expansion_sha512`
+//! - `oxi_tls13_hkdf_expand_label_sha256`
+//! - `oxi_tls13_hkdf_expand_label_sha384`
+//! - `oxi_tls13_derive_secret_sha256`
+//! - `oxi_tls13_derive_secret_sha384`
 //! - `oxi_aes_gcm_key_new`
 //! - `oxi_aes_gcm_key_new_with_count`
 //! - `oxi_aes_gcm_key_new_with_limit`
@@ -382,7 +400,7 @@ pub use ops::{
 pub use secret::{
     HkdfPrk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey,
     MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed, MlKem768DecapsulationKey, MlKem768Seed,
-    MlKem1024DecapsulationKey, MlKem1024Seed, Okm, SharedSecret,
+    MlKem1024DecapsulationKey, MlKem1024Seed, Okm, SharedSecret, Tls12MasterSecret,
 };
 
 /// The ABI number of the C interface this crate was built against.
@@ -394,6 +412,17 @@ pub const SHA384_LEN: usize = 48;
 pub const HKDF_SHA384_PRK_LEN: usize = 48;
 /// The longest HKDF-SHA384 output, 255 × 48 bytes (RFC 5869 §2.3).
 pub const HKDF_SHA384_MAX_OKM_LEN: usize = 12_240;
+/// TLS 1.2 master secret length (RFC 5246 §8.1).
+pub const TLS12_MASTER_SECRET_LEN: usize = 48;
+/// The longest TLS 1.2 key block the module derives, twice the 128 bytes of
+/// the largest RFC 5246 §6.3 cipher suite.
+pub const TLS12_KEY_BLOCK_MAX_LEN: usize = 256;
+/// The longest TLS 1.3 output with HMAC-SHA-256, 255 × 32 bytes
+/// (RFC 5869 §2.3).
+pub const TLS13_SHA256_MAX_OKM_LEN: usize = 8_160;
+/// The longest TLS 1.3 output with HMAC-SHA-384, 255 × 48 bytes
+/// (RFC 5869 §2.3).
+pub const TLS13_SHA384_MAX_OKM_LEN: usize = 12_240;
 /// AES-GCM IV length, the 96 bits the module draws for each encryption
 /// (SP 800-38D §8.2.2).
 pub const AES_GCM_IV_LEN: usize = 12;

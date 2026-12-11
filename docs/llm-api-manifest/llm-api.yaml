@@ -2385,10 +2385,19 @@ types:
       zeroize_on_drop: true
       constant_time: false
 
+  - name: Tls12MasterSecret
+    module: oxicrypt
+    kind: struct
+    description: "48-byte TLS 1.2 master secret from a tls12_extended_master_secret method, read by the tls12_key_expansion method of the same hash, zeroed on drop, whose Debug prints only the type name and which implements no Clone, Copy, PartialEq or Hash."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: false
+
   - name: Okm
     module: oxicrypt
     kind: struct
-    description: "HKDF-SHA384 output key material of a chosen length, on the heap, zeroed on drop, whose Debug prints only the type name and which implements no Clone, Copy, PartialEq or Hash."
+    description: "Output key material of a chosen length from HKDF-SHA384 expansion, TLS 1.2 key expansion or a TLS 1.3 derivation, on the heap, zeroed on drop, whose Debug prints only the type name and which implements no Clone, Copy, PartialEq or Hash."
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -23595,6 +23604,220 @@ functions:
       handles_secrets: true
       fips_approved: false
 
+  - name: "Module::tls12_extended_master_secret_sha256"
+    module: oxicrypt
+    description: "The TLS 1.2 extended master secret with HMAC-SHA-256 (RFC 7627 §4), from the pre-master secret and the SHA-256 session hash; gated on the service TLS 1.2 KDF (HMAC-SHA-256); calls oxi_tls12_extended_master_secret_sha256."
+    signature: "pub fn Module::tls12_extended_master_secret_sha256(self, pre_master_secret: &[u8], session_hash: &[u8; 32]) -> Result<Tls12MasterSecret, Error>"
+    returns:
+      type: "Result<Tls12MasterSecret, Error>"
+      description: "The 48-byte master secret."
+      error_variants:
+        - name: InvalidInput
+          condition: "pre_master_secret is empty."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit TLS 1.2 KDF (HMAC-SHA-256)."
+        - name: NotOperational
+          condition: "The module is not operational, or leaves the operational state during the derivation."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::tls12_extended_master_secret_sha384"
+    module: oxicrypt
+    description: "The TLS 1.2 extended master secret with HMAC-SHA-384 (RFC 7627 §4), from the pre-master secret and the SHA-384 session hash; gated on the service TLS 1.2 KDF (HMAC-SHA-384); calls oxi_tls12_extended_master_secret_sha384."
+    signature: "pub fn Module::tls12_extended_master_secret_sha384(self, pre_master_secret: &[u8], session_hash: &[u8; 48]) -> Result<Tls12MasterSecret, Error>"
+    returns:
+      type: "Result<Tls12MasterSecret, Error>"
+      description: "The 48-byte master secret."
+      error_variants:
+        - name: InvalidInput
+          condition: "pre_master_secret is empty."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit TLS 1.2 KDF (HMAC-SHA-384)."
+        - name: NotOperational
+          condition: "The module is not operational, or leaves the operational state during the derivation."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::tls12_extended_master_secret_sha512"
+    module: oxicrypt
+    description: "The TLS 1.2 extended master secret with HMAC-SHA-512 (RFC 7627 §4), from the pre-master secret and the SHA-512 session hash; gated on the service TLS 1.2 KDF (HMAC-SHA-512); calls oxi_tls12_extended_master_secret_sha512."
+    signature: "pub fn Module::tls12_extended_master_secret_sha512(self, pre_master_secret: &[u8], session_hash: &[u8; 64]) -> Result<Tls12MasterSecret, Error>"
+    returns:
+      type: "Result<Tls12MasterSecret, Error>"
+      description: "The 48-byte master secret."
+      error_variants:
+        - name: InvalidInput
+          condition: "pre_master_secret is empty."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit TLS 1.2 KDF (HMAC-SHA-512)."
+        - name: NotOperational
+          condition: "The module is not operational, or leaves the operational state during the derivation."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::tls12_key_expansion_sha256"
+    module: oxicrypt
+    description: "The TLS 1.2 key block with HMAC-SHA-256 (RFC 5246 §6.3), len bytes from the master secret and the server and client randoms; gated on the service TLS 1.2 KDF (HMAC-SHA-256); calls oxi_tls12_key_expansion_sha256."
+    signature: "pub fn Module::tls12_key_expansion_sha256(self, master_secret: &Tls12MasterSecret, server_random: &[u8; 32], client_random: &[u8; 32], len: usize) -> Result<Okm, Error>"
+    returns:
+      type: "Result<Okm, Error>"
+      description: "len bytes of key block."
+      error_variants:
+        - name: OutputTooLong
+          condition: "len exceeds 256, refused before allocating."
+        - name: InvalidInput
+          condition: "len is 0."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit TLS 1.2 KDF (HMAC-SHA-256)."
+        - name: NotOperational
+          condition: "The module is not operational, or leaves the operational state during the derivation."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::tls12_key_expansion_sha384"
+    module: oxicrypt
+    description: "The TLS 1.2 key block with HMAC-SHA-384 (RFC 5246 §6.3), len bytes from the master secret and the server and client randoms; gated on the service TLS 1.2 KDF (HMAC-SHA-384); calls oxi_tls12_key_expansion_sha384."
+    signature: "pub fn Module::tls12_key_expansion_sha384(self, master_secret: &Tls12MasterSecret, server_random: &[u8; 32], client_random: &[u8; 32], len: usize) -> Result<Okm, Error>"
+    returns:
+      type: "Result<Okm, Error>"
+      description: "len bytes of key block."
+      error_variants:
+        - name: OutputTooLong
+          condition: "len exceeds 256, refused before allocating."
+        - name: InvalidInput
+          condition: "len is 0."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit TLS 1.2 KDF (HMAC-SHA-384)."
+        - name: NotOperational
+          condition: "The module is not operational, or leaves the operational state during the derivation."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::tls12_key_expansion_sha512"
+    module: oxicrypt
+    description: "The TLS 1.2 key block with HMAC-SHA-512 (RFC 5246 §6.3), len bytes from the master secret and the server and client randoms; gated on the service TLS 1.2 KDF (HMAC-SHA-512); calls oxi_tls12_key_expansion_sha512."
+    signature: "pub fn Module::tls12_key_expansion_sha512(self, master_secret: &Tls12MasterSecret, server_random: &[u8; 32], client_random: &[u8; 32], len: usize) -> Result<Okm, Error>"
+    returns:
+      type: "Result<Okm, Error>"
+      description: "len bytes of key block."
+      error_variants:
+        - name: OutputTooLong
+          condition: "len exceeds 256, refused before allocating."
+        - name: InvalidInput
+          condition: "len is 0."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit TLS 1.2 KDF (HMAC-SHA-512)."
+        - name: NotOperational
+          condition: "The module is not operational, or leaves the operational state during the derivation."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::tls13_hkdf_expand_label_sha256"
+    module: oxicrypt
+    description: "HKDF-Expand-Label with HMAC-SHA-256 (RFC 8446 §7.1), len bytes; label without the \"tls13 \" prefix, 1 to 249 bytes, and context at most 255 bytes; gated on the service TLS 1.3 KDF (HMAC-SHA-256); calls oxi_tls13_hkdf_expand_label_sha256."
+    signature: "pub fn Module::tls13_hkdf_expand_label_sha256(self, secret: &[u8], label: &[u8], context: &[u8], len: usize) -> Result<Okm, Error>"
+    returns:
+      type: "Result<Okm, Error>"
+      description: "len bytes of output, empty when len is 0."
+      error_variants:
+        - name: OutputTooLong
+          condition: "len exceeds 8,160, refused before allocating."
+        - name: InvalidInput
+          condition: "label is empty or longer than 249 bytes, or context is longer than 255 bytes."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit TLS 1.3 KDF (HMAC-SHA-256)."
+        - name: NotOperational
+          condition: "The module is not operational, or leaves the operational state during the derivation."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::tls13_hkdf_expand_label_sha384"
+    module: oxicrypt
+    description: "HKDF-Expand-Label with HMAC-SHA-384 (RFC 8446 §7.1), len bytes; label without the \"tls13 \" prefix, 1 to 249 bytes, and context at most 255 bytes; gated on the service TLS 1.3 KDF (HMAC-SHA-384); calls oxi_tls13_hkdf_expand_label_sha384."
+    signature: "pub fn Module::tls13_hkdf_expand_label_sha384(self, secret: &[u8], label: &[u8], context: &[u8], len: usize) -> Result<Okm, Error>"
+    returns:
+      type: "Result<Okm, Error>"
+      description: "len bytes of output, empty when len is 0."
+      error_variants:
+        - name: OutputTooLong
+          condition: "len exceeds 12,240, refused before allocating."
+        - name: InvalidInput
+          condition: "label is empty or longer than 249 bytes, or context is longer than 255 bytes."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit TLS 1.3 KDF (HMAC-SHA-384)."
+        - name: NotOperational
+          condition: "The module is not operational, or leaves the operational state during the derivation."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::tls13_derive_secret_sha256"
+    module: oxicrypt
+    description: "Derive-Secret with HMAC-SHA-256 (RFC 8446 §7.1), HKDF-Expand-Label over the caller's transcript hash, len bytes; label without the \"tls13 \" prefix, 1 to 249 bytes, and transcript_hash at most 255 bytes; gated on the service TLS 1.3 KDF (HMAC-SHA-256); calls oxi_tls13_derive_secret_sha256."
+    signature: "pub fn Module::tls13_derive_secret_sha256(self, secret: &[u8], label: &[u8], transcript_hash: &[u8], len: usize) -> Result<Okm, Error>"
+    returns:
+      type: "Result<Okm, Error>"
+      description: "len bytes of output, empty when len is 0."
+      error_variants:
+        - name: OutputTooLong
+          condition: "len exceeds 8,160, refused before allocating."
+        - name: InvalidInput
+          condition: "label is empty or longer than 249 bytes, or transcript_hash is longer than 255 bytes."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit TLS 1.3 KDF (HMAC-SHA-256)."
+        - name: NotOperational
+          condition: "The module is not operational, or leaves the operational state during the derivation."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::tls13_derive_secret_sha384"
+    module: oxicrypt
+    description: "Derive-Secret with HMAC-SHA-384 (RFC 8446 §7.1), HKDF-Expand-Label over the caller's transcript hash, len bytes; label without the \"tls13 \" prefix, 1 to 249 bytes, and transcript_hash at most 255 bytes; gated on the service TLS 1.3 KDF (HMAC-SHA-384); calls oxi_tls13_derive_secret_sha384."
+    signature: "pub fn Module::tls13_derive_secret_sha384(self, secret: &[u8], label: &[u8], transcript_hash: &[u8], len: usize) -> Result<Okm, Error>"
+    returns:
+      type: "Result<Okm, Error>"
+      description: "len bytes of output, empty when len is 0."
+      error_variants:
+        - name: OutputTooLong
+          condition: "len exceeds 12,240, refused before allocating."
+        - name: InvalidInput
+          condition: "label is empty or longer than 249 bytes, or transcript_hash is longer than 255 bytes."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit TLS 1.3 KDF (HMAC-SHA-384)."
+        - name: NotOperational
+          condition: "The module is not operational, or leaves the operational state during the derivation."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
   - name: "Module::aes_gcm_key"
     module: oxicrypt
     description: "An AES-GCM key handle with a count of 0 and a limit of 2^32 encryptions; calls oxi_aes_gcm_key_new and makes no copy of the key."
@@ -25076,6 +25299,32 @@ functions:
     module: oxicrypt
     description: "The secret bytes."
     signature: "pub fn HkdfPrk::as_bytes(&self) -> &[u8; 48]"
+    returns:
+      type: "&[u8; 48]"
+      description: "The secret bytes."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Tls12MasterSecret::from_bytes"
+    module: oxicrypt
+    description: "Take a copy of 48 bytes; the caller's array is the caller's to zero."
+    signature: "pub fn Tls12MasterSecret::from_bytes(bytes: &[u8; 48]) -> Tls12MasterSecret"
+    returns:
+      type: "Tls12MasterSecret"
+      description: "A copy, zeroed when dropped."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Tls12MasterSecret::as_bytes"
+    module: oxicrypt
+    description: "The secret bytes."
+    signature: "pub fn Tls12MasterSecret::as_bytes(&self) -> &[u8; 48]"
     returns:
       type: "&[u8; 48]"
       description: "The secret bytes."
@@ -26572,6 +26821,30 @@ constants:
     type: usize
     value: "12240"
     description: "The longest HKDF-SHA384 output, 255 × 48 bytes."
+
+  - name: TLS12_MASTER_SECRET_LEN
+    module: oxicrypt
+    type: usize
+    value: "48"
+    description: "TLS 1.2 master secret length (RFC 5246 §8.1)."
+
+  - name: TLS12_KEY_BLOCK_MAX_LEN
+    module: oxicrypt
+    type: usize
+    value: "256"
+    description: "The longest TLS 1.2 key block the module derives."
+
+  - name: TLS13_SHA256_MAX_OKM_LEN
+    module: oxicrypt
+    type: usize
+    value: "8160"
+    description: "The longest TLS 1.3 output with HMAC-SHA-256, 255 × 32 bytes."
+
+  - name: TLS13_SHA384_MAX_OKM_LEN
+    module: oxicrypt
+    type: usize
+    value: "12240"
+    description: "The longest TLS 1.3 output with HMAC-SHA-384, 255 × 48 bytes."
 
   - name: AES_GCM_IV_LEN
     module: oxicrypt

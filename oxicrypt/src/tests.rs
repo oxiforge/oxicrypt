@@ -20,7 +20,7 @@ use crate::module::{Fingerprint, IntegrityStatus, Profile, manifest_library_vers
 use crate::secret::{
     HkdfPrk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey,
     MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed, MlKem768DecapsulationKey, MlKem768Seed,
-    MlKem1024DecapsulationKey, MlKem1024Seed, Okm, SharedSecret, wipe,
+    MlKem1024DecapsulationKey, MlKem1024Seed, Okm, SharedSecret, Tls12MasterSecret, wipe,
 };
 
 #[path = "../build/select.rs"]
@@ -322,7 +322,7 @@ fn sys_functions() -> BTreeMap<String, Signature> {
 fn sys_declares_exactly_the_header() {
     let header = header_functions();
     let sys = sys_functions();
-    assert_eq!(header.len(), 337, "the header's export count changed");
+    assert_eq!(header.len(), 343, "the header's export count changed");
     assert!(header.contains_key("lama_manifest"));
     assert_eq!(
         header["oxi_aes_gcm_key_new"],
@@ -560,6 +560,52 @@ fn stack_secrets_zero_themselves_on_drop() {
     assert!(after.iter().all(|b| *b == 0));
 }
 
+#[test]
+fn tls12_master_secret_zeroes_itself_on_drop() {
+    let _serial = watch::ONE_AT_A_TIME.lock().unwrap();
+
+    // Positive control: a plain vector of non-zero bytes is freed non-zero.
+    let plain = vec![0x2Du8; 48];
+    watch::watch(plain.as_ptr());
+    drop(plain);
+    assert_eq!(
+        watch::result(),
+        Some(false),
+        "the allocator does not see frees"
+    );
+
+    let secret = Tls12MasterSecret::from_bytes(&[0x2D; 48]);
+    watch::watch(secret.bytes.as_ptr());
+    drop(secret);
+    assert_eq!(watch::result(), Some(true));
+}
+
+#[test]
+fn tls12_master_secret_moves_as_a_pointer() {
+    assert_eq!(
+        core::mem::size_of::<Tls12MasterSecret>(),
+        core::mem::size_of::<usize>()
+    );
+    let secret = Tls12MasterSecret::from_bytes(&[0x2D; 48]);
+    let at = secret.as_bytes().as_ptr();
+    let moved = core::hint::black_box(secret);
+    assert_eq!(moved.as_bytes().as_ptr(), at);
+}
+
+#[test]
+fn tls12_master_secret_holds_48_bytes_and_returns_them() {
+    let bytes: [u8; 48] = core::array::from_fn(|i| u8::try_from(i).unwrap());
+    let secret = Tls12MasterSecret::from_bytes(&bytes);
+    assert_eq!(secret.as_bytes().len(), crate::TLS12_MASTER_SECRET_LEN);
+    assert_eq!(secret.as_bytes(), &bytes);
+}
+
+#[test]
+fn tls12_master_secret_debug_prints_only_the_type_name() {
+    let shown = format!("{:?}", Tls12MasterSecret::from_bytes(&[1; 48]));
+    assert_eq!(shown, "Tls12MasterSecret");
+}
+
 /// A global allocator for the unit-test binary that, for one watched block,
 /// records whether its bytes were all zero when it was freed.
 mod watch {
@@ -731,6 +777,7 @@ mod forbidden_traits {
         HkdfPrk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey,
         MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed, MlKem768DecapsulationKey,
         MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm, SharedSecret,
+        Tls12MasterSecret,
     };
     use crate::{AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, Drbg};
     use core::hash::Hash;
@@ -742,21 +789,22 @@ mod forbidden_traits {
     assert_not_impl!(AesKwKey: Clone, Copy);
     assert_not_impl!(AesCmacKey: Clone, Copy);
     assert_not_impl!(Drbg: Clone, Copy, Sync);
-    assert_not_impl!(HkdfPrk: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(Okm: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(SharedSecret: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(MlDsa44Seed: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(MlDsa65Seed: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(MlDsa87Seed: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(MlKem512Seed: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(MlKem768Seed: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(MlKem1024Seed: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(MlDsa44SecretKey: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(MlDsa65SecretKey: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(MlDsa87SecretKey: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(MlKem512DecapsulationKey: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(MlKem768DecapsulationKey: Clone, Copy, PartialEq, Hash, core::fmt::Display);
-    assert_not_impl!(MlKem1024DecapsulationKey: Clone, Copy, PartialEq, Hash, core::fmt::Display);
+    assert_not_impl!(HkdfPrk: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(Okm: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(SharedSecret: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(Tls12MasterSecret: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(MlDsa44Seed: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(MlDsa65Seed: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(MlDsa87Seed: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(MlKem512Seed: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(MlKem768Seed: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(MlKem1024Seed: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(MlDsa44SecretKey: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(MlDsa65SecretKey: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(MlDsa87SecretKey: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(MlKem512DecapsulationKey: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(MlKem768DecapsulationKey: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(MlKem1024DecapsulationKey: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
 }
 
 // ----- the integrity detail text -----

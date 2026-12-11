@@ -1,8 +1,10 @@
 //! Types that hold secret bytes, and the primitive that zeroes them.
 //!
 //! Each type zeroes its bytes when dropped and prints only its name from
-//! `Debug`. Each parameter set has its own seed and key types, so a value of
-//! one set cannot reach another set's call. None implements `Clone`, `Copy`,
+//! `Debug`. Each ML-DSA and ML-KEM parameter set has its own seed and key
+//! types, so a value of one set cannot reach another set's call;
+//! [`Tls12MasterSecret`] is one type for all three TLS 1.2 hashes. None
+//! implements `Clone`, `Copy`,
 //! `PartialEq`, `Eq`, `Hash`, `Display`, `Deref` or `AsRef<[u8]>`: comparison
 //! is the library's. Bytes come out only through `as_bytes` and go in only
 //! through `from_bytes`.
@@ -12,10 +14,11 @@
 //! handed a pointer into it. A failed call drops the owner, which zeroes it.
 //!
 //! `Drop` zeroes the value's final resting place. Moving a value can leave an
-//! unzeroed copy in a dead stack frame or a register; the secret and
-//! decapsulation keys and [`Okm`] are boxed so that a move carries a pointer,
-//! and for the 32-, 48- and 64-byte types that is a stated limitation. Copies
-//! the application makes are the application's.
+//! unzeroed copy in a dead stack frame or a register. The secret and
+//! decapsulation keys, [`Tls12MasterSecret`] and [`Okm`] are boxed, so a
+//! move carries a pointer. [`HkdfPrk`], [`SharedSecret`] and the seed types
+//! hold their 32, 48 or 64 bytes inline, and for them that is a stated
+//! limitation. Copies the application makes are the application's.
 
 use core::fmt;
 use core::sync::atomic::{Ordering, compiler_fence};
@@ -25,7 +28,7 @@ use crate::{
     ML_DSA_65_SEED_LEN, ML_DSA_87_SECRET_KEY_LEN, ML_DSA_87_SEED_LEN,
     ML_KEM_512_DECAPSULATION_KEY_LEN, ML_KEM_512_SEED_LEN, ML_KEM_768_DECAPSULATION_KEY_LEN,
     ML_KEM_768_SEED_LEN, ML_KEM_1024_DECAPSULATION_KEY_LEN, ML_KEM_1024_SEED_LEN,
-    ML_KEM_SHARED_SECRET_LEN,
+    ML_KEM_SHARED_SECRET_LEN, TLS12_MASTER_SECRET_LEN,
 };
 
 /// Writes zero to every byte of `buf` with volatile stores, then a compiler
@@ -130,6 +133,19 @@ stack_secret!(
     /// [`Module::hkdf_sha384_extract`](crate::Module::hkdf_sha384_extract).
     HkdfPrk,
     HKDF_SHA384_PRK_LEN
+);
+
+boxed_secret!(
+    /// The 48-byte TLS 1.2 master secret (RFC 5246 §8.1), on the heap, from
+    /// [`Module::tls12_extended_master_secret_sha256`](crate::Module::tls12_extended_master_secret_sha256)
+    /// or its SHA-384 or SHA-512 form. One type serves all three hashes, so
+    /// the type does not stop a secret derived with one hash from reaching
+    /// another hash's key expansion: passing it only to the
+    /// `tls12_key_expansion_` method of the hash that derived it is the
+    /// caller's obligation (RFC 5246 §5, one PRF per session). The caller
+    /// keeps it for the session; a failed key expansion leaves it unchanged.
+    Tls12MasterSecret,
+    TLS12_MASTER_SECRET_LEN
 );
 
 stack_secret!(
@@ -238,8 +254,9 @@ boxed_secret!(
     ML_KEM_1024_DECAPSULATION_KEY_LEN
 );
 
-/// HKDF-SHA384 output key material of a length chosen at the call, on the
-/// heap. From [`Module::hkdf_sha384_expand`](crate::Module::hkdf_sha384_expand).
+/// Output key material of a length chosen at the call, on the heap. From
+/// [`Module::hkdf_sha384_expand`](crate::Module::hkdf_sha384_expand), the
+/// TLS 1.2 key expansion methods and the TLS 1.3 methods.
 pub struct Okm {
     pub(crate) bytes: Box<[u8]>,
 }

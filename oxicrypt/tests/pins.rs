@@ -1,19 +1,22 @@
 //! The crate's size constants against the algorithm crates' own constants,
-//! where those crates export one. The others are pinned by the known-answer
-//! tests in `operational.rs` and `unrestricted.rs`, which no wrong length
-//! passes. Also the DRBG functions the C header declares: the module-seeded
+//! where those crates export one. The TLS output bounds against the lengths the `oxicrypt-tls-kdf`
+//! functions accept and refuse. Also the
+//! DRBG functions the C header declares: the module-seeded
 //! ones present and no caller-seeded one; the AES functions: the per-mode
 //! key handle ones present and none of the `oxi_aes256_` family; the ML-DSA
 //! and ML-KEM functions, each one named by the safe layer; and the ABI
 //! number the crate is built against.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
 use std::collections::BTreeSet;
 
 use oxicrypt as b;
+use oxicrypt_hmac::{HmacSha256, HmacSha384, HmacSha512};
 use oxicrypt_ml_dsa::{ml_dsa_44, ml_dsa_65, ml_dsa_87};
 use oxicrypt_ml_kem::{ml_kem_512, ml_kem_768, ml_kem_1024};
+use oxicrypt_module::{Error as ModuleError, KatEntry, State, initialize_with_tests, state};
+use oxicrypt_tls_kdf::{tls12_key_expansion, tls13_derive_secret, tls13_hkdf_expand_label};
 
 #[test]
 fn sizes_match_the_algorithm_crates() {
@@ -66,6 +69,80 @@ fn sizes_match_the_algorithm_crates() {
         b::ML_KEM_SHARED_SECRET_LEN,
         oxicrypt_ml_kem::SHARED_SECRET_LEN
     );
+}
+
+#[test]
+fn tls_lengths_match_oxicrypt_tls_kdf_and_rfc_5869() {
+    assert_eq!(
+        b::TLS12_MASTER_SECRET_LEN,
+        oxicrypt_tls_kdf::MASTER_SECRET_LEN
+    );
+    // RFC 5869 §2.3: L <= 255 * HashLen.
+    assert_eq!(
+        b::TLS13_SHA256_MAX_OKM_LEN,
+        255 * oxicrypt_sha::SHA256_DIGEST_SIZE
+    );
+    assert_eq!(
+        b::TLS13_SHA384_MAX_OKM_LEN,
+        255 * oxicrypt_sha::SHA384_DIGEST_SIZE
+    );
+}
+
+/// Stands in for the pre-operational integrity test, which cannot pass in an
+/// unsigned test binary.
+const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
+    name: "integrity not verifiable in an unsigned test binary",
+    run: || Ok(()),
+}];
+
+type Fill<'a> = &'a dyn Fn(&mut [u8]) -> Result<(), ModuleError>;
+
+fn accepts_exactly(bound: usize, derive: Fill<'_>) {
+    assert_eq!(derive(&mut vec![0; bound]), Ok(()), "{bound} bytes");
+    assert_eq!(
+        derive(&mut vec![0; bound + 1]),
+        Err(ModuleError::InvalidInput),
+        "{} bytes",
+        bound + 1
+    );
+}
+
+/// The crate's TLS output bounds against those `oxicrypt-tls-kdf` enforces,
+/// through its public functions in this process's own module instance.
+#[test]
+fn tls_bounds_match_oxicrypt_tls_kdf() {
+    initialize_with_tests(UNSIGNED_TEST_BINARY, &[]).unwrap();
+    assert_eq!(state(), State::Operational);
+
+    let ms = [0x0B; oxicrypt_tls_kdf::MASTER_SECRET_LEN];
+    let (server, client) = ([0x01; 32], [0x02; 32]);
+    let tls12: [Fill<'_>; 3] = [
+        &|out| tls12_key_expansion::<HmacSha256, 32>(&ms, &server, &client, out),
+        &|out| tls12_key_expansion::<HmacSha384, 48>(&ms, &server, &client, out),
+        &|out| tls12_key_expansion::<HmacSha512, 64>(&ms, &server, &client, out),
+    ];
+    for derive in tls12 {
+        accepts_exactly(b::TLS12_KEY_BLOCK_MAX_LEN, derive);
+    }
+
+    let secret = [0x0C; 48];
+    let tls13: [(usize, Fill<'_>); 4] = [
+        (b::TLS13_SHA256_MAX_OKM_LEN, &|out| {
+            tls13_hkdf_expand_label::<HmacSha256, 32>(&secret[..32], b"key", b"", out)
+        }),
+        (b::TLS13_SHA256_MAX_OKM_LEN, &|out| {
+            tls13_derive_secret::<HmacSha256, 32>(&secret[..32], b"derived", &[0; 32], out)
+        }),
+        (b::TLS13_SHA384_MAX_OKM_LEN, &|out| {
+            tls13_hkdf_expand_label::<HmacSha384, 48>(&secret, b"key", b"", out)
+        }),
+        (b::TLS13_SHA384_MAX_OKM_LEN, &|out| {
+            tls13_derive_secret::<HmacSha384, 48>(&secret, b"derived", &[0; 48], out)
+        }),
+    ];
+    for (bound, derive) in tls13 {
+        accepts_exactly(bound, derive);
+    }
 }
 
 /// The DRBG functions of the C interface: the nine constructors and five
@@ -154,7 +231,7 @@ fn header_text() -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-const HEADER_OXI_FUNCTIONS: usize = 336;
+const HEADER_OXI_FUNCTIONS: usize = 342;
 
 const PQ_SYMBOLS: [&str; 24] = [
     "oxi_ml_dsa_44_keygen_rbg",

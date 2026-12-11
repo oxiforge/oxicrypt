@@ -38,7 +38,7 @@ fn child_does_nothing() {}
 fn the_table_holds_every_declaration() {
     let addresses = sys_inventory::INVENTORY.addresses();
     assert_eq!(addresses.len(), declared().len());
-    assert_eq!(addresses.len(), 337);
+    assert_eq!(addresses.len(), 343);
     assert!(addresses.iter().all(|a| *a != 0));
 }
 
@@ -64,7 +64,7 @@ fn this_binary_imports_every_export() {
         missing.is_empty(),
         "not imported by the final link: {missing:?}"
     );
-    assert_eq!(imported.len(), 337);
+    assert_eq!(imported.len(), 343);
 }
 
 fn spawn_with_library(dir: &Path) -> std::process::Output {
@@ -84,8 +84,8 @@ fn a_library_lacking_one_export_does_not_load() {
     fs::create_dir_all(&lacking).unwrap();
     fs::write(intact.join(common::delivered_name()), &bytes).unwrap();
 
-    // Rename one dynamic symbol the safe layer never calls, so that only the
-    // table references it.
+    // Rename one dynamic symbol, so that the library lacks one function the
+    // table references.
     let needle = b"\0oxi_sha3_512\0";
     let mut patched = bytes.clone();
     let positions: Vec<usize> = patched

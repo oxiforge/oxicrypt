@@ -1,6 +1,6 @@
 //! Shared by the integration tests: initialisation for either build mode,
-//! the fixture's directories, and reading published vectors from the
-//! repository's vendored ACVP slices.
+//! running one test in a child process, the fixture's directories, and
+//! reading published vectors from the repository's vendored ACVP slices.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
@@ -17,6 +17,27 @@ pub(crate) fn init(profile: Profile) -> Result<Module, InitError> {
     #[cfg(not(oxicrypt_pinned))]
     let result = Module::init_unpinned(profile);
     result
+}
+
+/// Runs the ignored test `name` of this test binary in a process of its own
+/// and asserts that exactly that one test ran there and passed. The module's
+/// profile is fixed for a process at its first initialisation, so a test
+/// that needs a profile other than its binary's runs this way.
+pub(crate) fn run_in_child(name: &str) {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--ignored", "--test-threads=1"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "{name} failed in its child process:\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("test result: ok. 1 passed;"),
+        "{name} did not run in its child process:\n{stdout}"
+    );
 }
 
 /// The directory the crate was linked against (the fixture's `signed/`).
@@ -119,8 +140,7 @@ pub(crate) fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
 }
 
 /// The hex field `field` of test case `tc_id` in a vendored ACVP slice,
-/// `vendor/nist/acvp-server/gen-val/json-files/<dir>/<file>`. Each slice
-/// records its upstream commit and path in its `_source` header.
+/// `vendor/nist/acvp-server/gen-val/json-files/<dir>/<file>`.
 pub(crate) fn acvp(dir: &str, file: &str, tc_id: u32, field: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../vendor/nist/acvp-server/gen-val/json-files")
@@ -158,6 +178,13 @@ pub(crate) fn fixture_fingerprint() -> String {
         .arg(lib_dir().join("liboxicrypt_ffi.so"))
         .output()
         .unwrap_or_else(|e| panic!("run {}: {e}", signer.display()));
+    assert!(
+        out.status.success(),
+        "{} --show exited with {}: {}",
+        signer.display(),
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8_lossy(&out.stdout);
     text.lines()
         .find_map(|l| l.trim().strip_prefix("verify key: "))

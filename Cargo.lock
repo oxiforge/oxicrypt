@@ -26,6 +26,7 @@ dependencies = [
  "oxicrypt-tls-kdf",
  "oxicrypt-xmss",
  "oxicrypt-xof",
+ "oxicrypt-zeroize",
 ]
 
 [[package]]
@@ -546,10 +547,13 @@ name = "oxicrypt"
 version = "0.27.0"
 dependencies = [
  "oxicrypt-drbg",
+ "oxicrypt-hmac",
  "oxicrypt-ml-dsa",
  "oxicrypt-ml-kem",
+ "oxicrypt-module",
  "oxicrypt-sha",
  "oxicrypt-test-vectors",
+ "oxicrypt-tls-kdf",
 ]
 
 [[package]]
