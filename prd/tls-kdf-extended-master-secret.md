@@ -40,8 +40,8 @@ Status: approved, with its acceptance criteria in `ISA.md`, by the merge of the 
 | `tls12_master_secret`, `tls12_master_secret_internal` | public | removed |
 | `tls12_prf` | public, any label | removed |
 | `tls12_prf_internal` | public, any label | private to the crate |
-| `tls12_extended_master_secret` | returns the master secret and fills a key block | returns the master secret |
-| `tls12_extended_master_secret_internal` | same, without the gate | returns the master secret, without the gate |
+| `tls12_extended_master_secret` | returns the master secret and fills a key block | writes the master secret to `master_secret_out` |
+| `tls12_extended_master_secret_internal` | same, without the gate | writes the master secret to `master_secret_out`, without the gate |
 | `tls12_key_expansion`, `tls12_key_expansion_internal` | none | fill a key block from a master secret and the two randoms |
 | `tls13_hkdf_expand_label`, `tls13_derive_secret` and their `_internal` forms | any HMAC | HMAC-SHA-256 or HMAC-SHA-384 |
 | every TLS 1.2 function | any HMAC | HMAC-SHA-256, HMAC-SHA-384 or HMAC-SHA-512 |
@@ -50,7 +50,8 @@ Status: approved, with its acceptance criteria in `ISA.md`, by the merge of the 
 pub fn tls12_extended_master_secret<P: Tls12Prf<L>, const L: usize>(
     pre_master_secret: &[u8],
     session_hash: &[u8; L],
-) -> Result<[u8; MASTER_SECRET_LEN], Error>;
+    master_secret_out: &mut [u8; MASTER_SECRET_LEN],
+) -> Result<(), Error>;
 
 pub fn tls12_key_expansion<P: Tls12Prf<L>, const L: usize>(
     master_secret: &[u8; MASTER_SECRET_LEN],
@@ -84,7 +85,7 @@ There is no function for the TLS 1.2 Finished value. SP 800-135 Rev. 1 §4.2.2 d
 
 ### Secrets
 
-- The master secret is derived in a zeroizing buffer and copied to the caller only on success. From then on the caller owns it: a later key expansion that fails does not erase it, and the caller zeroizes it when the session no longer needs it. In the `oxicrypt` crate it is a zeroizing type, `Tls12MasterSecret`.
+- The master secret is derived in a zeroizing buffer and copied to `master_secret_out` only on success. From then on the caller owns it: a later key expansion that fails does not erase it, and the caller zeroizes it when the session no longer needs it. In the `oxicrypt` crate it is a zeroizing type, `Tls12MasterSecret`.
 - The key block is derived in a zeroizing buffer and copied to the caller only on success.
 
 ### Service identifiers in `oxicrypt-module`
@@ -142,7 +143,7 @@ pub fn tls13_derive_secret_<hash>(self, secret: &[u8], label: &[u8], transcript_
     -> Result<Okm, Error>;
 ```
 
-`Tls12MasterSecret` holds 48 bytes and is defined the way the crate's other fixed-size secret types are, so it follows the same rules. `Okm` is the crate's existing zeroizing type for derived output.
+`Tls12MasterSecret` holds its 48 bytes on the heap, as the crate's boxed key types do, so moving it moves a pointer and not the secret. `Okm` is the crate's existing zeroizing type for derived output.
 
 ### Power-up self-test
 
@@ -160,7 +161,7 @@ The API manifest (`docs/llm-api-manifest/llm-api.yaml`) and its coverage script 
 
 ### Comments in touched files
 
-Every file this work changes leaves with its comments meeting the repository's comment rules (`AGENTS.md`, **Comments** and the code-comments step of **Documentation sync**): each comment states what is, a comment that asserts a property is backed by a test or removed, and nothing describes what the code used to be.
+Every comment this work adds or changes meets the repository's comment rules (`AGENTS.md`, **Comments** and the code-comments step of **Documentation sync**): each comment states what is, a comment that asserts a property is backed by a test or removed, and nothing describes what the code used to be.
 
 ## States
 
@@ -175,7 +176,7 @@ The functions keep no state of their own. The module is in one of five states, a
 | `Operational` | `Cnsa1`, `Cnsa2`, `Migration` | refuses, algorithm restricted | runs |
 | `Error` | any | refuses, not operational | refuses, not operational |
 | `IntegrityUnverified` | any | refuses, not operational | refuses, not operational |
-| leaves `Operational` during a call | any | fails, not operational; outputs hold zeros | same |
+| leaves `Operational` during the derivation or before the output is copied | any | fails, not operational; outputs hold zeros | same |
 
 `Error` and `IntegrityUnverified` are terminal for the process. Nothing is kept between calls or between processes. Network state, the clock and a caller abandoning a handshake do not affect these functions: each call is a function of its inputs and the module state.
 
@@ -191,7 +192,7 @@ The first check that fails decides the result. Rows 1 to 4 write nothing to the 
 | 2 | Profile does not admit the service | `Error::AlgorithmRestricted { service }` |
 | 3 | `pre_master_secret` is empty (extended master secret) | `Error::InvalidInput` |
 | 4 | `key_block_out` is empty or longer than 256 bytes (key expansion) | `Error::InvalidInput` |
-| 5 | The module leaves `Operational` during the derivation | `Error::NotOperational { current }`; `key_block_out` holds zeros for its full length; no master secret is returned |
+| 5 | The module leaves `Operational` during the derivation or before the output is copied | `Error::NotOperational { current }`; the output (`master_secret_out` or `key_block_out`) holds zeros for its full length |
 
 The lengths of the session hash, the master secret and the randoms are fixed by their types. No input makes a TLS 1.2 function panic.
 
