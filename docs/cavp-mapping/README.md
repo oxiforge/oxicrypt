@@ -12,8 +12,8 @@ Two flavors of mapping note live here:
   `AlgorithmHandler` trait; the literal strings in each table are the
   values returned by that handler's `fn algorithm()` and
   `fn mode()`.
-- **KAT vendor traceability** — [`drbg.md`](drbg.md) is the
-  pre-existing companion of a different flavor: it traces every
+- **KAT vendor traceability** — [`drbg.md`](drbg.md) is a
+  companion of a different flavor: it traces every
   power-up known-answer test in `oxicrypt-drbg` back to its exact
   vendored NIST CAVP `.rsp` source file, section, and line.
 
@@ -48,7 +48,7 @@ Two flavors of mapping note live here:
 
 ### Key derivation
 
-- [`kdf.md`](kdf.md) — KBKDF / KDA-HKDF / TLS 1.2 / TLS 1.3 / kdf-components / PBKDF2.
+- [`kdf.md`](kdf.md) — KBKDF / KDA-HKDF / TLS 1.2 / TLS 1.3 / PBKDF2.
 
 ### Post-quantum
 

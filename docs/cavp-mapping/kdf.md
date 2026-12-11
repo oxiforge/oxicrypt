@@ -1,11 +1,11 @@
 # KDF handler-dispatch map
 
 The key-derivation-function families: SP 800-108r1 KBKDF, SP 800-56Cr2
-KDA-HKDF, the TLS 1.2 / 1.3 KDFs, the TLS kdf-components KDF, and
-PBKDF2 (SP 800-132 / RFC 8018). These do **not** share a single ACVP
-algorithm string — each handler reports its own `(algorithm, mode,
-revision)` triple, and some are mode-less. All handlers are registered
-in `acvp-harness/src/dispatch.rs`.
+KDA-HKDF, the TLS 1.2 and TLS 1.3 KDFs, and PBKDF2 (SP 800-132 /
+RFC 8018). These do **not** share a single ACVP algorithm string — each
+handler reports its own `(algorithm, mode, revision)` triple, and some
+are mode-less. All handlers are registered in
+`acvp-harness/src/dispatch.rs`.
 
 | ACVP algorithm | ACVP mode | Handler struct | Source file |
 | --- | --- | --- | --- |
@@ -13,7 +13,6 @@ in `acvp-harness/src/dispatch.rs`.
 | `KDA` | `HKDF` | `KdaHkdfHandler` | `acvp-harness/src/handlers/kda_hkdf.rs` |
 | `TLS-v1.2` | `KDF` | `Tls12KdfRfc7627Handler` | `acvp-harness/src/handlers/tls12_kdf.rs` |
 | `TLS-v1.3` | `KDF` | `Tls13KdfHandler` | `acvp-harness/src/handlers/tls13_kdf.rs` |
-| `kdf-components` | `tls` | `KdfComponentsTlsHandler` | `acvp-harness/src/handlers/kdf_comp_tls.rs` |
 | `PBKDF` | — | `Pbkdf2Handler` | `acvp-harness/src/handlers/pbkdf2.rs` |
 
 The `revision` string returned by each handler:
@@ -24,5 +23,24 @@ The `revision` string returned by each handler:
 | `KdaHkdfHandler` | `Sp800-56Cr2` |
 | `Tls12KdfRfc7627Handler` | `RFC7627` |
 | `Tls13KdfHandler` | `RFC8446` |
-| `KdfComponentsTlsHandler` | `1.0` |
 | `Pbkdf2Handler` | `1.0` |
+
+The two TLS handlers:
+
+| Handler struct | Hashes answered | Functions called |
+| --- | --- | --- |
+| `Tls12KdfRfc7627Handler` | `SHA2-256`, `SHA2-384`, `SHA2-512` | `tls12_extended_master_secret_internal`, then `tls12_key_expansion_internal` on its master secret |
+| `Tls13KdfHandler` | `SHA2-256`, `SHA2-384` | `tls13_derive_secret_internal`, bound to `Tls13Prf` |
+
+Each TLS handler's answers are compared with NIST's for the vendored
+ACVP sample slice of its algorithm in `acvp-harness/tests/round_trip.rs`:
+`tls12_kdf_rfc7627_round_trip` (18 cases, `TLS-v1.2-KDF-RFC7627`) and
+`tls13_kdf_rfc8446_round_trip` (30 cases, `TLS-v1.3-KDF-RFC8446`,
+`SHA2-256` and `SHA2-384` in the `DHE`, `PSK` and `PSK-DHE` running
+modes).
+
+`Tls12KdfRfc7627Handler` answers a test case whose `sessionHash` is not
+the hash's output length, or whose randoms are not 32 bytes, with an
+error. Each handler refuses any other hash, and
+`Tls12KdfRfc7627Handler` a `keyBlockLength` outside 8 to 2048 bits, as an
+unsupported parameter before reading any test case.

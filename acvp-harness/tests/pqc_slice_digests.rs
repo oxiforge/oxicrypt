@@ -1,6 +1,8 @@
 //! Every vendored file a `[acvp_server.pqc]` row of
 //! `vendor/nist/MANIFEST.toml` names has the row's `sha256`, and every
-//! such row names one of the files compiled in here.
+//! such row names one of the files compiled in here. The
+//! `TLS_v1_3_KDF_RFC8446` row of `[acvp_server.tls]` is checked the same
+//! way.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -80,6 +82,41 @@ fn field_matches_only_whole_keys() {
     assert_eq!(field(row, "dir"), Some("D"));
     assert_eq!(field(row, "sha256"), Some("H"));
     assert_eq!(field(row, "ource"), None);
+}
+
+/// The one line of section `[section]` whose key is `key`.
+fn row(section: &str, key: &str) -> &'static str {
+    let header = format!("[{section}]");
+    let mut in_section = false;
+    let mut found = Vec::new();
+    for line in MANIFEST.lines() {
+        if line.starts_with('[') {
+            in_section = line.trim() == header;
+            continue;
+        }
+        if in_section && line.split('=').next().map(str::trim) == Some(key) {
+            found.push(line);
+        }
+    }
+    assert_eq!(found.len(), 1, "{key} rows in [{section}]");
+    found[0]
+}
+
+#[test]
+fn tls13_kdf_row_matches_its_vendored_file() {
+    acvp_harness::ensure_initialized().unwrap();
+    let row = row("acvp_server.tls", "TLS_v1_3_KDF_RFC8446");
+    assert_eq!(field(row, "dir"), Some("TLS-v1.3-KDF-RFC8446"));
+    assert_eq!(field(row, "file"), Some("kat-slice.json"));
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vendor/nist/acvp-server/gen-val/json-files/TLS-v1.3-KDF-RFC8446/kat-slice.json"
+    ));
+    let digest = oxicrypt_sha::sha256::sha256(bytes).unwrap();
+    assert_eq!(
+        digest.as_slice(),
+        acvp_harness::hex::decode(field(row, "sha256").unwrap()).unwrap()
+    );
 }
 
 #[test]

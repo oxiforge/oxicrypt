@@ -2,11 +2,10 @@
 #
 # Drives algorithm validation sessions: authentication, vector-set retrieval, response submission and verdict collection.
 #
-# Extracted from oxicrypt's manifest, which describes the cryptographic
-# module a consumer links against. This crate is a protocol client that
-# drives validation rather than part of that surface, and it is on the
-# never-published roster, so no consumer can name it in a Cargo.toml.
-# Draft: not published, and no root lama.yaml summary exists yet.
+# oxicrypt's manifest describes the cryptographic module a consumer
+# links against. This crate is a protocol client that drives validation
+# rather than part of that surface, and its Cargo.toml sets
+# `publish = false`. Draft: not published.
 
 lama: '0.1'
 library:
@@ -20,7 +19,7 @@ library:
   minimum_toolchain: rust 1.95
 modules:
 - name: acvp-harness
-  description: ACVP protocol harness and transport client; 78 handlers dispatch NIST ACVP vector sets
+  description: ACVP protocol harness and transport client; 82 handlers dispatch NIST ACVP vector sets
     offline or online against the demo server.
   no_std: false
   entry_points:

@@ -32,7 +32,7 @@ fn obj(pairs: Vec<(&str, JsonValue)>) -> JsonValue {
     JsonValue::Object(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
-/// A standard byte-aligned range domain.
+/// A one-entry ACVP range domain.
 fn range_domain(min: i64, max: i64, increment: i64) -> JsonValue {
     JsonValue::Array(vec![obj(vec![
         ("min", num(min)),
@@ -41,20 +41,11 @@ fn range_domain(min: i64, max: i64, increment: i64) -> JsonValue {
     ])])
 }
 
-/// The boolean pair `[true, false]`.
 fn bool_pair() -> JsonValue {
     JsonValue::Array(vec![JsonValue::Bool(true), JsonValue::Bool(false)])
 }
 
 /// Build an ACVP registration block for a SHA-3 hash algorithm.
-///
-/// ```json
-/// {
-///   "algorithm": "SHA3-256",
-///   "revision": "2.0",
-///   "messageLength": [{"min": 0, "max": 65536, "increment": 8}]
-/// }
-/// ```
 pub fn sha3_capability(algorithm: &str, _digest_bits: i64) -> JsonValue {
     obj(vec![
         ("algorithm", str_val(algorithm)),
@@ -64,19 +55,7 @@ pub fn sha3_capability(algorithm: &str, _digest_bits: i64) -> JsonValue {
 }
 
 /// Build an ACVP registration block for a SHA-1 or SHA-2 hash
-/// algorithm.
-///
-/// ```json
-/// {
-///   "algorithm": "SHA2-256",
-///   "revision": "1.0",
-///   "messageLength": [{"min": 0, "max": 65536, "increment": 8}]
-/// }
-/// ```
-///
-/// Mirrors [`sha3_capability`]'s message-length domain and shape; the
-/// only deltas vs SHA-3 are the algorithm name and the revision
-/// string (`"1.0"` for FIPS 180-4 vs `"2.0"` for FIPS 202).
+/// algorithm (revision `1.0`, FIPS 180-4).
 pub fn sha2_capability(algorithm: &str, _digest_bits: i64) -> JsonValue {
     obj(vec![
         ("algorithm", str_val(algorithm)),
@@ -86,9 +65,7 @@ pub fn sha2_capability(algorithm: &str, _digest_bits: i64) -> JsonValue {
 }
 
 /// Build an ACVP registration block for a SHAKE XOF algorithm.
-///
-/// Supports AFT, MCT, VOT, and LDT test types.  `outLen` declares
-/// the variable output-length range the IUT supports.
+/// `outputLen` declares the output-length range the IUT supports.
 pub fn shake_capability(algorithm: &str) -> JsonValue {
     obj(vec![
         ("algorithm", str_val(algorithm)),
@@ -99,15 +76,6 @@ pub fn shake_capability(algorithm: &str) -> JsonValue {
 }
 
 /// Build an ACVP registration block for an HMAC algorithm.
-///
-/// ```json
-/// {
-///   "algorithm": "HMAC-SHA2-256",
-///   "revision": "1.0",
-///   "keyLen": [{"min": 8, "max": 524_288, "increment": 8}],
-///   "macLen": [{"min": 32, "max": 256, "increment": 8}]
-/// }
-/// ```
 pub fn hmac_capability(algorithm: &str, mac_bits: i64) -> JsonValue {
     obj(vec![
         ("algorithm", str_val(algorithm)),
@@ -144,10 +112,7 @@ pub fn cmac_aes_capability() -> JsonValue {
 /// `KMAC-128` / `KMAC-256` algorithm IDs rather than as separate
 /// `KMACXOF-*` algorithm names; the demo server rejects the latter
 /// with HTTP 400 `Unable to map KMACXOF-*-1.0 to an internal algorithm
-/// id`. The capability advertises support for both modes
-/// (`xof: [false, true]`); the unified handler reads the per-group
-/// flag and dispatches to either the `Kmac{128,256}` or
-/// `KmacXof{128,256}` primitive accordingly.
+/// id`. The capability advertises both modes (`xof: [false, true]`).
 pub fn kmac_capability(algorithm: &str) -> JsonValue {
     obj(vec![
         ("algorithm", str_val(algorithm)),
@@ -183,11 +148,9 @@ pub fn cshake_capability(algorithm: &str) -> JsonValue {
 pub fn tuplehash_capability(algorithm: &str) -> JsonValue {
     // Required fields per `draft-celi-acvp-xof` §7.2 Table 3 and the
     // Appendix A registration example (page 22): `msgLen` and
-    // `hexCustomization` are both required for TupleHash; advertising
-    // `hexCustomization: true` exercises both ASCII and hex decode
-    // paths (the server picks per-group). Without both fields the
-    // server rejects the registration with HTTP 400 `General
-    // exception` (no specific complaint surfaced).
+    // `hexCustomization` are both required for TupleHash. Without both
+    // fields the server rejects the registration with HTTP 400 `General
+    // exception`.
     obj(vec![
         ("algorithm", str_val(algorithm)),
         ("revision", str_val("1.0")),
@@ -213,8 +176,7 @@ pub fn parallelhash_capability(algorithm: &str) -> JsonValue {
     // Appendix A registration example (page 21): `msgLen` and
     // `hexCustomization` are both required (in addition to
     // ParallelHash's `blockSize`); the server rejects a registration
-    // without msgLen and hexCustomization with HTTP 400. Same shape as
-    // `tuplehash_capability`, plus blockSize.
+    // without msgLen and hexCustomization with HTTP 400.
     obj(vec![
         ("algorithm", str_val(algorithm)),
         ("revision", str_val("1.0")),
@@ -334,9 +296,7 @@ pub fn ctr_drbg_capability() -> JsonValue {
             "capabilities",
             JsonValue::Array(vec![
                 // Only the derivation-function form is registered: the
-                // module instantiates every production CTR_DRBG through
-                // the derivation function, and the form without it is a
-                // testing interface. Entropy = seedlen (security
+                // form without it is a testing interface. Entropy = seedlen (security
                 // strength + AES blocklen) for every entry. The module
                 // refuses a nonce shorter than half the security
                 // strength, so nonceLen is that minimum: 64, 96 and 128
@@ -379,11 +339,9 @@ fn ctr_drbg_mode_entry(mode: &str, der_func: bool, entropy_len: i64, nonce_len: 
 
 /// Build an ACVP registration block for Hash_DRBG.
 ///
-/// Per-mode entropy/nonce values follow the same shape pattern as
-/// ctrDRBG. The hashDRBG values match SP 800-90A Rev 1 Table 2 minima
-/// (security_strength=256 for all SHA2-{256,384,512}, nonce =
-/// security_strength/2 = 128) and are not verified against the demo
-/// server.
+/// The hashDRBG entropy and nonce values are the SP 800-90A Rev 1
+/// Table 2 minima (security_strength=256 for all SHA2-{256,384,512},
+/// nonce = security_strength/2 = 128).
 pub fn hash_drbg_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("hashDRBG")),
@@ -423,11 +381,8 @@ fn hash_drbg_mode_entry(
     ])
 }
 
-/// Build an ACVP registration block for HMAC_DRBG.
-///
-/// Per-mode entropy/nonce values follow the same shape pattern as
-/// ctrDRBG. The HMAC_DRBG values are not verified against the demo
-/// server; see `hash_drbg_capability`.
+/// Build an ACVP registration block for HMAC_DRBG, with the entropy and
+/// nonce values of [`hash_drbg_capability`].
 pub fn hmac_drbg_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("hmacDRBG")),
@@ -488,16 +443,9 @@ pub fn kda_hkdf_capability() -> JsonValue {
 /// Build an ACVP registration block for SP 800-108r1 KBKDF.
 ///
 /// Advertises all three SP 800-108r1 modes — `counter`, `feedback`,
-/// and `double pipeline iteration` — at `counterLength = 32`,
-/// `fixedDataOrder = "before fixed data"`. Each mode's
-/// `counterLocation = "before fixed data"` placement is dispatched
-/// via the corresponding `Sp800_108*::derive_with_counter_internal`
-/// (counter mode uses the same shape via its built-in 32-bit
-/// counter). `counterLength` is intentionally narrowed to `[32]`
-/// even though the primitives accept SP 800-108r1 §5.1's full
-/// `{8, 16, 24, 32}` set — advertising 8/16/24 prompts the server
-/// to emit groups the handler doesn't dispatch, and a
-/// capability advertises only what its handler serves.
+/// and `double pipeline iteration` — at `counterLength = 32` and
+/// `fixedDataOrder = "before fixed data"`, because a capability
+/// advertises only what its handler serves.
 pub fn kbkdf_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("KDF")),
@@ -517,9 +465,8 @@ pub fn kbkdf_capability() -> JsonValue {
 ///
 /// `fixedDataOrder` is the ACVP capability field that maps to the
 /// per-prompt `counterLocation` — the position of the iterator
-/// within the data input. The handler only dispatches
-/// `counterLocation = "before fixed data"` for every mode, so only
-/// that single ordering is advertised. Demo registration without
+/// within the data input. Only `"before fixed data"` is advertised.
+/// Demo registration without
 /// this field returns HTTP 400 `KDF-1.0: No Data Orders supplied.`
 /// per mode.
 fn kbkdf_mode_entry(kdf_mode: &str) -> JsonValue {
@@ -541,24 +488,11 @@ fn kbkdf_mode_entry(kdf_mode: &str) -> JsonValue {
                 "HMAC-SHA3-512",
             ]),
         ),
-        // Handler dispatches `counterLength = 32` only — the
-        // primitives validate the full `{8, 16, 24, 32}` set per
-        // SP 800-108r1 §5.1, but caps narrow what the server prompts
-        // so the handler never sees groups it can't dispatch.
+        // SP 800-108r1 §5.1 also allows 8, 16 and 24; the handler's counter
+        // mode accepts 32 only, so only 32 is advertised for every mode.
         ("counterLength", num_array(&[32])),
         ("supportedLengths", range_domain(8, 4096, 8)),
         ("fixedDataOrder", str_array(&["before fixed data"])),
-    ])
-}
-
-/// Build an ACVP registration block for kdf-components / tls (v1.2).
-pub fn kdf_comp_tls_capability() -> JsonValue {
-    obj(vec![
-        ("algorithm", str_val("kdf-components")),
-        ("mode", str_val("tls")),
-        ("revision", str_val("1.0")),
-        ("tlsVersion", str_array(&["v1.2"])),
-        ("hashAlg", str_array(&["SHA2-256", "SHA2-384", "SHA2-512"])),
     ])
 }
 
@@ -574,16 +508,7 @@ pub fn tls12_kdf_capability() -> JsonValue {
 
 /// Build an ACVP registration block for TLS v1.3 KDF (RFC 8446).
 ///
-/// Capability shape per `draft-hammett-acvp-kdf-tls-v1.3` §7.3.2:
-/// ```json
-/// {
-///   "algorithm": "TLS-v1.3",
-///   "mode": "KDF",
-///   "revision": "RFC8446",
-///   "hmacAlg": ["SHA2-256", "SHA2-384"],
-///   "runningMode": ["DHE", "PSK", "PSK-DHE"]
-/// }
-/// ```
+/// Capability shape per `draft-hammett-acvp-kdf-tls-v1.3` §7.3.2.
 pub fn tls13_kdf_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("TLS-v1.3")),
@@ -667,8 +592,8 @@ pub fn rsa_sigver_capability() -> JsonValue {
 ///   be present for PKCS#1 v1.5. ACVP advertises it as a per-modulo
 ///   property field alongside `modulo` + `hashPair` (per the §7.7.3
 ///   example registration on page 33). Valid values are a non-empty
-///   subset of `{"mgf1", "shake-128", "shake-256"}` per Table 11;
-///   `oxicrypt-rsa` implements MGF1 only.
+///   subset of `{"mgf1", "shake-128", "shake-256"}` per Table 11; only
+///   `"mgf1"` is advertised.
 fn rsa_sigver_sigtype(sig_type: &str) -> JsonValue {
     let is_pss = sig_type == "pss";
     let hash_pair = if is_pss {
@@ -722,7 +647,7 @@ pub fn rsa_siggen_capability() -> JsonValue {
 /// - `saltLen` PSS-only (Table 8 NOTE: "SHALL only be present if the
 ///   'sigType' is 'pss'")
 /// - `maskFunction` PSS-only, valid values `{"mgf1", "shake-128",
-///   "shake-256"}`; `oxicrypt-rsa` implements MGF1 only
+///   "shake-256"}`; only `"mgf1"` is advertised
 /// - Per-modulo properties carry the maskFunction sibling field, not
 ///   the sigType-level entry (per the §7.6.2 example on page 24).
 fn rsa_siggen_sigtype(sig_type: &str) -> JsonValue {
@@ -759,32 +684,20 @@ fn rsa_siggen_sigtype(sig_type: &str) -> JsonValue {
 /// Shape per `draft-celi-acvp-rsa §7.5.1` Table 6 and the §7.5
 /// example registration (page 17):
 ///
-/// - **`randPQ`** is a per-capability required field; oxicrypt-rsa
-///   generates **probable** primes via FIPS 186-5 §A.1.4 / §B.3.1
-///   (random candidate + Miller-Rabin per Table B.1: 5 rounds at 2048,
-///   4 at 3072 and 4096) — see `crates/oxicrypt-rsa/src/keygen.rs`
-///   `gen_probable_prime_1024` and the `define_keygen` macro in
-///   `keygen_impl.rs`. The other randPQ modes (provable,
-///   *WithProvableAux, *WithProbableAux) are not implemented; only
-///   `"probable"` is advertised, because a capability advertises only
-///   what its handler serves.
+/// - **`randPQ`** is a per-capability required field. Only
+///   `"probable"` (FIPS 186-5 §A.1.4 / §B.3.1) is advertised, because a
+///   capability advertises only what its handler serves.
 /// - **`primeTest`** valid values per Table 6 are
-///   `{"2pow100", "2powSecStr"}` (the FIPS186-4 legacy
+///   `{"2pow100", "2powSecStr"}` (the FIPS186-4
 ///   `"tblC2"`/`"tblC3"` naming is NOT valid for FIPS186-5 and the
-///   server rejects it). Those round counts are the FIPS186-5
-///   Table B.1 values for error ≤ 2^-100 — sufficient to claim
-///   `"2pow100"` at all advertised moduli; insufficient for `"2powSecStr"` at
-///   3072+ where securityStrength=128 would require more rounds.
-///   Advertise `"2pow100"` honestly.
+///   server rejects it). `"2pow100"` is advertised: the FIPS 186-5
+///   Table B.1 round counts for error ≤ 2^-100.
 /// - **`capabilities`** array wraps each `(randPQ, properties)` group;
 ///   with `properties` inlined at the top level (no `capabilities`
 ///   wrapper, no `randPQ`) the server emits no prompts and
-///   registration silently produces an empty vector set.
-/// - **`keyFormat = "crt"`** — handler returns `(n, d, p, q, dP, dQ, qInv)`
-///   per the §A.1.1 / §B.3.1 reference output (see
-///   `handlers::rsa_keygen::handle_keygen_group`); the non-CRT
-///   "standard" form is reachable via the same keypair but the
-///   handler ships the CRT tuple, so advertise CRT only.
+///   registration produces an empty vector set.
+/// - **`keyFormat = "crt"`** — the handler answers with the CRT tuple
+///   `(n, d, p, q, dP, dQ, qInv)`, so only CRT is advertised.
 pub fn rsa_keygen_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("RSA")),
@@ -822,12 +735,9 @@ pub fn rsa_keygen_capability() -> JsonValue {
 
 /// Build an ACVP registration block for RSA / OAEP / RFC8017.
 ///
-/// **Not called by `RsaOaepHandler::acvp_capabilities`** —
-/// the catalog does not register `RSA / OAEP / RFC8017` as a
+/// The ACVTS catalog does not register `RSA / OAEP / RFC8017` as a
 /// standalone service; OAEP testing is filed under
-/// `KTS-IFC / — / Sp800-56Br2` (see `RsaOaepHandler`'s
-/// `acvp_capabilities` for the catalog citation). It records the
-/// RFC 8017 capability shape.
+/// `KTS-IFC / — / Sp800-56Br2` ([`kts_ifc_capability`]).
 pub fn rsa_oaep_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("RSA")),
@@ -851,10 +761,7 @@ pub fn rsa_oaep_capability() -> JsonValue {
 /// top-level array advertising supported moduli (subset of
 /// `{2048, 3072, 4096}`); the server rejects a registration without
 /// it with HTTP 400 `No modulo supplied`.
-/// `oxicrypt-rsa` implements only the 2048-bit primitive
-/// (`rsa_decryption_primitive_2048_internal` + CRT variant), so
-/// `[2048]` alone is advertised, because a capability advertises only what
-/// its handler serves.
+/// `[2048]` alone is advertised, the modulus the handler serves.
 pub fn rsa_decprim_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("RSA")),
@@ -873,10 +780,7 @@ pub fn rsa_decprim_capability() -> JsonValue {
 /// REQUIRED top-level array advertising supported moduli (subset of
 /// `{2048, 3072, 4096}`); the server rejects a registration without
 /// it with HTTP 400 `No modulo supplied`.
-/// `oxicrypt-rsa` implements only the 2048-bit primitive
-/// (`rsa_signature_primitive_2048_internal` + CRT), so `[2048]` alone
-/// is advertised, because a capability advertises only what its handler
-/// serves.
+/// `[2048]` alone is advertised, the modulus the handler serves.
 pub fn rsa_sigprim_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("RSA")),
@@ -897,8 +801,8 @@ pub fn rsa_sigprim_capability() -> JsonValue {
 /// `curve: [P-256, P-384] × hashAlg: [SHA2-256, SHA2-384]` would
 /// declare the cross product and prompt the demo server to
 /// generate test cases for all four combinations, including the
-/// cross-pairs (P-256, SHA2-384) and (P-384, SHA2-256) that
-/// `oxicrypt-ecdsa` does not implement.
+/// cross-pairs (P-256, SHA2-384) and (P-384, SHA2-256) that the
+/// handler does not serve.
 pub fn ecdsa_sigver_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("ECDSA")),
@@ -932,10 +836,8 @@ pub fn ecdsa_keyver_capability() -> JsonValue {
 
 /// Build an ACVP registration block for ECDSA / sigGen.
 ///
-/// Mirrors `ecdsa_sigver_capability`: one capability block per FIPS
-/// 186-5 strict (curve, hashAlg) pair to keep registration aligned
-/// with the (P-256, SHA2-256) and (P-384, SHA2-384) implementation
-/// surface in `oxicrypt-ecdsa`.
+/// As [`ecdsa_sigver_capability`]: one capability block per FIPS 186-5
+/// strict (curve, hashAlg) pair, (P-256, SHA2-256) and (P-384, SHA2-384).
 pub fn ecdsa_siggen_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("ECDSA")),
@@ -1063,12 +965,9 @@ pub fn kas_ecc_ssc_capability() -> JsonValue {
 /// `domainParameterGenerationMethods` advertises **`MODP-3072`**
 /// only. Per spec §7.3.2 the recognized identifiers are the fixed-
 /// prime groups (`MODP-2048..8192`, `ffdhe2048..8192`) and the
-/// per-group-supplied-primes methods (`FB`, `FC`). `oxicrypt-dh`
-/// implements RFC 3526 Group 15 (the canonical 3072-bit MODP
-/// safe-prime group), so only the matching `MODP-3072` identifier
-/// is honest. `FB`/`FC` would imply per-group `p`/`q`/`g` that the
-/// primitive cannot consume; advertising them would invite live
-/// prompts the IUT cannot satisfy.
+/// per-group-supplied-primes methods (`FB`, `FC`). The handler serves
+/// RFC 3526 Group 15, the 3072-bit MODP group, and takes no per-group
+/// `p`/`q`/`g`, so `FB`/`FC` are not advertised.
 pub fn kas_ffc_ssc_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("KAS-FFC-SSC")),
@@ -1094,8 +993,6 @@ pub fn kas_ffc_ssc_capability() -> JsonValue {
 /// mode field** under revision `Sp800-56Br2`, paralleling the
 /// `KAS-{ECC,FFC}-SSC` entries. The server's lookup key is
 /// `KTS-IFC-Sp800-56Br2`; sending a mode segment would mis-key.
-/// This is the same catalog-mapping pattern as the KMACXOF and
-/// KAS-ECC-SSC entries: the registration key carries no mode segment.
 ///
 /// Spec ground truth: `draft-hammett-acvp-kas-ifc` §7.3 Table 3
 /// (Capabilities JSON Values) — required values are `algorithm`,
@@ -1106,28 +1003,19 @@ pub fn kas_ffc_ssc_capability() -> JsonValue {
 /// `supportsNullAssociatedData` signals empty-AD support. §7.9
 /// carries the canonical KTS-IFC registration example.
 ///
-/// Scope locked to **`KTS-OAEP-basic` only** (the simpler form
-/// without Party_V-confirmation MAC) across the full FIPS-approved
-/// modulus grid 2048/3072/4096 with SHA-256 hash and empty
-/// associated data. `oxicrypt-rsa` exposes seed-deterministic OAEP
-/// at all three widths: bespoke
-/// `rsa_oaep_{encrypt,decrypt_{crt,nocrt}}_2048_sha256_internal`
-/// (lib.rs) and macro-generated
-/// `rsa{3072,4096}::oaep_{encrypt,decrypt_{nocrt,crt}}_internal`
-/// (`rsa_wide_impl.rs`). Empty label maps to
+/// Scope: **`KTS-OAEP-basic` only** (the form without
+/// Party_V-confirmation MAC), moduli 2048/3072/4096, SHA-256 and empty
+/// associated data. Empty label maps to
 /// `supportsNullAssociatedData: true` with empty
 /// `associatedDataPattern`.
 ///
-/// `l = 256` bits = 32 bytes — comfortably within OAEP-SHA256
-/// capacity (k - 2*hLen - 2 = 190 bytes at 2048-bit RSA) and
-/// satisfies the §7.7.1 Table 4 minimum of 128 bits without key
-/// confirmation. The MAC-confirmation variant
-/// (`KTS-OAEP-Party_V-confirmation`) and additional `l` widths /
-/// hash algorithms are not registered.
+/// `l = 256` bits = 32 bytes — within OAEP-SHA256 capacity
+/// (k - 2*hLen - 2 = 190 bytes at 2048-bit RSA) and at least the
+/// §7.7.1 Table 4 minimum of 128 bits without key confirmation. The
+/// MAC-confirmation variant (`KTS-OAEP-Party_V-confirmation`) and
+/// other `l` widths and hash algorithms are not registered.
 ///
-/// `prereqVals` is omitted, as in every other capability in this
-/// module (KAS-ECC-SSC, KAS-FFC-SSC and the rest); the ACVTS demo
-/// server accepts registrations without it.
+/// `prereqVals` is omitted; the ACVTS demo server accepts that.
 pub fn kts_ifc_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("KTS-IFC")),
@@ -1162,9 +1050,8 @@ pub fn kts_ifc_capability() -> JsonValue {
 ///
 /// Cap shape mirrors `draft-celi-acvp-ml-kem §7.3.1`. Advertises all
 /// three FIPS 203 parameter sets — ML-KEM-512 (k=2), ML-KEM-768 (k=3),
-/// and ML-KEM-1024 (k=4). Server tests all advertised parameter sets
-/// in a single session; per-group `parameterSet` field selects which
-/// variant a test group exercises (see handler dispatch).
+/// and ML-KEM-1024 (k=4). The per-group `parameterSet` field selects
+/// the variant a test group exercises.
 pub fn ml_kem_keygen_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("ML-KEM")),
@@ -1210,9 +1097,7 @@ pub fn ml_kem_encapdecap_capability() -> JsonValue {
 ///
 /// Cap shape mirrors `draft-celi-acvp-ml-dsa §7.3.1`. All three
 /// FIPS 204 §4 Table 1 parameter sets (`ML-DSA-44`, `ML-DSA-65`,
-/// `ML-DSA-87`) are advertised; `ML-DSA-87` is the CNSA 2.0
-/// digital-signature mandate, and the other two ship under
-/// `AlgorithmProfile::Unrestricted`.
+/// `ML-DSA-87`) are advertised.
 pub fn ml_dsa_keygen_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("ML-DSA")),
@@ -1303,8 +1188,7 @@ fn ml_dsa_signature_capabilities() -> JsonValue {
 
 /// FIPS 205 §11 Table 2 — canonical names for the 12 SLH-DSA parameter
 /// sets oxicrypt-slh-dsa builds. SHA-2 family (128/192/256, s/f
-/// variants) then SHAKE family. Order matches `oxicrypt-slh-dsa`'s
-/// per-variant module layout.
+/// variants) then SHAKE family.
 pub(crate) const SLH_DSA_PARAMSETS: &[&str] = &[
     "SLH-DSA-SHA2-128s",
     "SLH-DSA-SHA2-128f",
@@ -1323,10 +1207,6 @@ pub(crate) const SLH_DSA_PARAMSETS: &[&str] = &[
 /// Returns `true` iff `name` is one of the 12 FIPS 205 §11 Table 2
 /// SLH-DSA parameter sets the harness builds. Case-sensitive (per
 /// ACVP spec — paramSet names are exact strings).
-///
-/// Used by `main.rs` to validate `--paramset` arguments before
-/// constructing a session, so unknown names produce a clean CLI
-/// error rather than a malformed registration.
 #[must_use]
 pub fn is_slh_dsa_paramset(name: &str) -> bool {
     SLH_DSA_PARAMSETS.contains(&name)
@@ -1335,8 +1215,7 @@ pub fn is_slh_dsa_paramset(name: &str) -> bool {
 /// Build the `parameterSets` JSON array for an SLH-DSA cap.
 ///
 /// `filter` semantics:
-/// - `None` → all 12 names (used by tests and the unfiltered
-///   `acvp_capabilities()` trait fallback).
+/// - `None` → all 12 names.
 /// - `Some(name)` where `name` is in [`SLH_DSA_PARAMSETS`] → a
 ///   single-element array containing just that name: the
 ///   one-vector-set-per-session shape.
@@ -1364,11 +1243,6 @@ fn slh_dsa_paramsets_array(filter: Option<&str>) -> JsonValue {
 /// - `Some(name)` → single-paramSet advertisement, the one-vector-
 ///   set-per-session shape (must be validated via
 ///   [`is_slh_dsa_paramset`] at the CLI layer first).
-///
-/// The handler in `super::super::slh_dsa::SlhDsaKeyGenHandler`
-/// dispatches each test group to the corresponding
-/// `oxicrypt_slh_dsa::slh_dsa_*` per-variant module regardless of
-/// which subset of paramSets the cap advertises.
 pub fn slh_dsa_keygen_capability(paramset_filter: Option<&str>) -> JsonValue {
     obj(vec![
         ("algorithm", str_val("SLH-DSA")),
@@ -1381,28 +1255,23 @@ pub fn slh_dsa_keygen_capability(paramset_filter: Option<&str>) -> JsonValue {
 /// Build an ACVP registration block for SLH-DSA / sigGen / FIPS205.
 ///
 /// Cap shape mirrors `draft-livelsberger-acvp-slh-dsa §7.4.1`,
-/// constrained to oxicrypt-slh-dsa's actual handler subset:
-/// - `deterministic: [true]` — only deterministic-mode signing is
-///   exposed (FIPS 205 §9.2 Algorithm 19 `slh_sign_internal`,
-///   deterministic variant: line 2 substitutes `opt_rand ← PK.seed`
-///   for the caller's `addrnd`); the randomized variant is
-///   intentionally not built.
+/// constrained to what the handler serves:
+/// - `deterministic: [true]` — deterministic-mode signing only
+///   (FIPS 205 §9.2 Algorithm 19 `slh_sign_internal`, deterministic
+///   variant: line 2 substitutes `opt_rand ← PK.seed` for the caller's
+///   `addrnd`).
 /// - `signatureInterfaces: ["internal"]` — the harness invokes
 ///   `sign_internal`, which does not consume context bytes; the
 ///   external interface (`Sign(SK, M, ctx)`) is not advertised.
-/// - `capabilities[].messageLength: 8..=65536 step 8` — full byte-
-///   aligned arbitrary-length message range matching the spec
-///   example; oxicrypt-slh-dsa accepts arbitrary message lengths.
-/// - `preHash`, `hashAlgs`, `contextLength` deliberately omitted —
+/// - `capabilities[].messageLength: 8..=65536 step 8` — the byte-
+///   aligned message range of the spec example.
+/// - `preHash`, `hashAlgs`, `contextLength` omitted —
 ///   they apply only to the external interface (which accepts a
 ///   pre-hashed payload, a hash algorithm tag, and context bytes
 ///   respectively). Per ACVP server validation, advertising
 ///   `signatureInterfaces: ["internal"]` AND `preHash: [...]` is
 ///   a registration error: *"Expected no pre-hash options with only
-///   internal interface"* (HTTP 400). The internal interface
-///   (FIPS 205 Algorithm 19 `slh_sign_internal`) operates on raw
-///   messages; pre-
-///   hash modes are an external-interface concept by construction.
+///   internal interface"* (HTTP 400).
 pub fn slh_dsa_siggen_capability(paramset_filter: Option<&str>) -> JsonValue {
     obj(vec![
         ("algorithm", str_val("SLH-DSA")),
@@ -1449,8 +1318,7 @@ pub fn slh_dsa_sigver_capability(paramset_filter: Option<&str>) -> JsonValue {
 }
 
 /// Build the `specificCapabilities` array for the (lmsMode, lmOtsMode)
-/// pairs the harness implements — the full advertised grid, not a
-/// single pair.
+/// pairs the harness implements.
 ///
 /// Per `draft-celi-acvp-lms §7.3` Table 5, `specificCapabilities`
 /// is the explicit-pair form: an array of objects, each with
@@ -1787,7 +1655,7 @@ fn lms_specific_capabilities() -> JsonValue {
 }
 
 /// Read a string-valued field off a `JsonValue::Object`, or `None` if absent /
-/// non-object / non-string. Local helper for [`lms_specific_capabilities_filtered`].
+/// non-object / non-string.
 fn obj_str_field<'a>(v: &'a JsonValue, key: &str) -> Option<&'a str> {
     v.as_object()?
         .iter()
@@ -1838,7 +1706,7 @@ fn lms_specific_capabilities_filtered(filter: Option<&str>) -> JsonValue {
 /// Build an ACVP registration block for LMS / sigVer / 1.0.
 ///
 /// Cap shape per `draft-celi-acvp-lms §7.3.5`. The advertised grid is
-/// the LMS types and LMOTS pairings built in `oxicrypt-lms`, narrowed by
+/// every (lmsMode, lmOtsMode) pair the harness implements, narrowed by
 /// `caps_filter` when one is given.
 pub fn lms_sigver_capability(caps_filter: Option<&str>) -> JsonValue {
     obj(vec![
@@ -1854,16 +1722,11 @@ pub fn lms_sigver_capability(caps_filter: Option<&str>) -> JsonValue {
 
 /// Message lengths (bits) declared for the `SP800-208` LMS revision.
 ///
-/// 16, 128 and 1024 bytes: byte-aligned, spanning roughly two orders of
-/// magnitude so the variable-length path is exercised rather than
-/// nominally declared. Deliberately not characterised in hash-block
-/// terms — this one array serves every family in the grid, whose block
-/// or rate sizes differ (SHA-256 64 B, SHAKE256 136 B, SHAKE128 168 B),
-/// so no single value sits at the same block boundary for all of them.
-/// 16 B is sub-block everywhere and 1024 B is multi-block everywhere;
-/// 128 B straddles (multi-block for SHA-256, sub-rate for both SHAKEs).
-/// LMS hashes the message, so length is not cryptographically
-/// constrained.
+/// 16, 128 and 1024 bytes: byte-aligned, spanning two orders of
+/// magnitude. Against the block or rate sizes of the grid's families
+/// (SHA-256 64 B, SHAKE256 136 B, SHAKE128 168 B), 16 B is sub-block
+/// for all, 1024 B multi-block for all, and 128 B multi-block for
+/// SHA-256 and sub-rate for both SHAKEs.
 const LMS_SP800_208_MESSAGE_LENGTHS: &[i64] = &[128, 1024, 8192];
 
 /// Build an ACVP registration block for LMS / sigVer / `SP800-208`.
@@ -1872,10 +1735,7 @@ const LMS_SP800_208_MESSAGE_LENGTHS: &[i64] = &[128, 1024, 8192];
 /// relabel: per `draft-celi-acvp-lms §5` the `SP800-208` revision adds
 /// a top-level `messageLength` field — "The `messageLength` field is
 /// only applicable to LMS / sigGen / SP800-208, and LMS / sigVer /
-/// SP800-208" — which revision `1.0` does not carry. Verification
-/// itself is unchanged, so this shares `handle_sigver_group`; the
-/// handler already decodes `message` to a `Vec<u8>` with no fixed-size
-/// assumption.
+/// SP800-208" — which revision `1.0` does not carry.
 ///
 /// `messageLength` sits at the TOP level of the capability object, not
 /// inside `specificCapabilities`. The registration declares

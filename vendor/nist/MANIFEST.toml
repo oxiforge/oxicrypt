@@ -228,4 +228,5 @@ AES_KWP_lifecycle = { dir = "ACVP-AES-KWP-1.0", file = "lifecycle-slice.json", g
 
 [acvp_server.tls]
 TLS_v1_2_KDF_RFC7627  = { dir = "TLS-v1.2-KDF-RFC7627", groups = 6, tests = 18, hashAlgs = ["SHA2-256","SHA2-384","SHA2-512"], sha256 = "cfa08a17a16a52db158900d7d4de52cae3c10e06a93ecddd34350effa7aff1bf" }
-kdf_components_tls_1_0  = { dir = "kdf-components-tls-1.0", groups = 6, tests = 18, tlsVersion = "v1.2", hashAlgs = ["SHA2-256","SHA2-384","SHA2-512"], sha256 = "c2d79cde1d4edd337457150cfd07d24af45a08838d0e035ef53b0d41d339d2ec" }
+# The first three cases of each of the ten groups of the sample.
+TLS_v1_3_KDF_RFC8446  = { dir = "TLS-v1.3-KDF-RFC8446", file = "kat-slice.json", source = "internalProjection.json", commit = "c719d09ba78c58c8a2083f0967c23fafb2e088bc", sourceSha256 = "ebdadd55aef7fc9693173dd83bf83d0e56d02688917dbc78638c3f4590d24544", groups = 10, tests = 30, hmacAlgs = ["SHA2-256","SHA2-384"], runningModes = ["DHE","PSK","PSK-DHE"], sha256 = "7483d0302d83d5d19758188fac22c3a4ce419c10f2be01802b5ab876adc55511" }

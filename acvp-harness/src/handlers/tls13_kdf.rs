@@ -3,7 +3,7 @@
 //! Implements the ACVP test type defined by `draft-hammett-acvp-kdf-tls-v1.3`
 //! against the key schedule in RFC 8446 §7.1.
 //!
-//! The ACVP harness simplifies the TLS 1.3 transcript to four
+//! The ACVP test type simplifies the TLS 1.3 transcript to four
 //! milestone messages — ClientHello, ServerHello, Server Finished,
 //! Client Finished — supplied as opaque blobs in the per-test fields
 //! `helloClientRandom`, `helloServerRandom`, `finishedServerRandom`,
@@ -21,19 +21,25 @@
 //! - `PSK`     — PSK only (DHE substituted with zeros)
 //! - `PSK-DHE` — both PSK and DHE
 //!
-//! Output: eight derived secrets per RFC 8446 §7.1
+//! The handler computes eight secrets of the RFC 8446 §7.1 key schedule
 //! (`clientEarlyTrafficSecret`, `earlyExporterMasterSecret`,
 //! `clientHandshakeTrafficSecret`, `serverHandshakeTrafficSecret`,
 //! `clientApplicationTrafficSecret`, `serverApplicationTrafficSecret`,
-//! `exporterMasterSecret`, `resumptionMasterSecret`).
+//! `exporterMasterSecret`, `resumptionMasterSecret`). The round-trip test
+//! `tls13_kdf_rfc8446_round_trip` compares all eight with NIST's answers
+//! for 30 cases of the vendored ACVP sample, both hashes and all three
+//! running modes.
+//!
+//! Supported `hmacAlg` values: SHA2-256 and SHA2-384, the two hashes
+//! [`Tls13Prf`] is implemented for. Any other is answered with
+//! [`DispatchError::Unsupported`].
 
 use crate::dispatch::{AlgorithmHandler, DispatchError};
 use crate::hex;
 use crate::json::JsonValue;
 use oxicrypt_hmac::{HmacSha256, HmacSha384};
-use oxicrypt_kdf::PrfHmac;
 use oxicrypt_sha::{sha256, sha384};
-use oxicrypt_tls_kdf::{tls13_derive_secret_internal, tls13_hkdf_expand_label_internal};
+use oxicrypt_tls_kdf::{Tls13Prf, tls13_derive_secret_internal};
 
 /// `TLS-v1.3 / KDF / RFC8446` dispatcher.
 pub struct Tls13KdfHandler;
@@ -56,6 +62,8 @@ impl AlgorithmHandler for Tls13KdfHandler {
     }
 }
 
+type RunFn = fn(&JsonValue, &str) -> Result<JsonValue, DispatchError>;
+
 fn handle_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
     let tg_id = group
         .get("tgId")
@@ -72,6 +80,15 @@ fn handle_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
         .get("hmacAlg")
         .and_then(JsonValue::as_str)
         .ok_or(DispatchError::MissingField("hmacAlg"))?;
+    let run: RunFn = match hmac_alg {
+        "SHA2-256" => |t, mode| run_test::<HmacSha256, 32, _>(t, mode, sha256_hash),
+        "SHA2-384" => |t, mode| run_test::<HmacSha384, 48, _>(t, mode, sha384_hash),
+        _ => {
+            return Err(DispatchError::Unsupported(
+                "TLS-v1.3 KDF: unsupported hmacAlg (expected SHA2-256 or SHA2-384)",
+            ));
+        }
+    };
     let running_mode = group
         .get("runningMode")
         .and_then(JsonValue::as_str)
@@ -83,16 +100,7 @@ fn handle_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
 
     let mut results: Vec<JsonValue> = Vec::with_capacity(tests.len());
     for t in tests {
-        let resp = match hmac_alg {
-            "SHA2-256" => run_test::<HmacSha256, 32, _>(t, running_mode, sha256_hash)?,
-            "SHA2-384" => run_test::<HmacSha384, 48, _>(t, running_mode, sha384_hash)?,
-            _ => {
-                return Err(DispatchError::Crypto(
-                    "TLS-v1.3 KDF: unsupported hmacAlg (expected SHA2-256 or SHA2-384)",
-                ));
-            }
-        };
-        results.push(resp);
+        results.push(run(t, running_mode)?);
     }
     Ok(JsonValue::Object(vec![
         ("tgId".to_string(), JsonValue::Number(tg_id)),
@@ -108,9 +116,8 @@ fn sha384_hash(data: &[u8]) -> Result<[u8; 48], DispatchError> {
     sha384(data).map_err(|_| DispatchError::Crypto("TLS-v1.3 KDF: sha384 failed"))
 }
 
-/// HKDF-Extract = HMAC(salt, IKM). Returns a fresh L-byte PRK.
-/// `salt` of `None` is interpreted as `L` zero bytes per RFC 5869 §2.2.
-fn hkdf_extract<P: PrfHmac<L>, const L: usize>(
+/// HKDF-Extract (RFC 5869 §2.2): `HMAC(salt, IKM)`.
+fn hkdf_extract<P: Tls13Prf<L>, const L: usize>(
     salt: Option<&[u8]>,
     ikm: &[u8],
 ) -> Result<[u8; L], DispatchError> {
@@ -128,7 +135,7 @@ fn run_test<P, const L: usize, F>(
     hash_fn: F,
 ) -> Result<JsonValue, DispatchError>
 where
-    P: PrfHmac<L>,
+    P: Tls13Prf<L>,
     F: Fn(&[u8]) -> Result<[u8; L], DispatchError>,
 {
     let tc_id = t
@@ -136,7 +143,6 @@ where
         .and_then(JsonValue::as_i64)
         .ok_or(DispatchError::MissingField("tcId"))?;
 
-    // Decode the four transcript-message blobs.
     let hello_client = decode_hex(t, "helloClientRandom")?;
     let hello_server = decode_hex(t, "helloServerRandom")?;
     let finished_server = decode_hex(t, "finishedServerRandom")?;
@@ -299,12 +305,6 @@ where
         &mut resumption_master_secret,
     )?;
 
-    // Suppress unused tls13_hkdf_expand_label_internal warning — we
-    // route through tls13_derive_secret_internal everywhere here, but
-    // the lower-level primitive is still part of the crate's public
-    // API and could be invoked directly by future test types.
-    let _ = tls13_hkdf_expand_label_internal::<P, L>;
-
     Ok(JsonValue::Object(vec![
         ("tcId".to_string(), JsonValue::Number(tc_id)),
         (
@@ -348,4 +348,63 @@ fn decode_hex(t: &JsonValue, field: &'static str) -> Result<Vec<u8>, DispatchErr
         .and_then(JsonValue::as_str)
         .ok_or(DispatchError::MissingField(field))?;
     Ok(hex::decode(s)?)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::json;
+
+    fn group(hmac_alg: &str) -> JsonValue {
+        json::parse(&format!(
+            r#"{{
+                "tgId": 1,
+                "testType": "AFT",
+                "hmacAlg": "{hmac_alg}",
+                "runningMode": "DHE",
+                "tests": [{{
+                    "tcId": 1,
+                    "helloClientRandom": "01",
+                    "helloServerRandom": "02",
+                    "finishedServerRandom": "03",
+                    "finishedClientRandom": "04",
+                    "dhe": "05"
+                }}]
+            }}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_the_two_tested_hashes_are_answered() {
+        crate::ensure_initialized().unwrap();
+        let h = Tls13KdfHandler;
+        for hmac_alg in ["SHA2-256", "SHA2-384"] {
+            let result = h.handle_group(&group(hmac_alg));
+            assert!(result.is_ok(), "{hmac_alg}: {:?}", result.err());
+        }
+        for hmac_alg in ["SHA2-512", "SHA2-224", "SHA3-256", "SHA-1"] {
+            for g in [group(hmac_alg), empty_group(hmac_alg)] {
+                let result = h.handle_group(&g);
+                assert!(
+                    matches!(result, Err(DispatchError::Unsupported(_))),
+                    "{hmac_alg}: expected Unsupported, got {result:?}"
+                );
+            }
+        }
+    }
+
+    fn empty_group(hmac_alg: &str) -> JsonValue {
+        json::parse(&format!(
+            r#"{{
+                "tgId": 1,
+                "testType": "AFT",
+                "hmacAlg": "{hmac_alg}",
+                "runningMode": "DHE",
+                "tests": []
+            }}"#
+        ))
+        .unwrap()
+    }
 }

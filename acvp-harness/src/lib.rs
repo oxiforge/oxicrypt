@@ -4,7 +4,7 @@
 //! `src/main.rs` binary is a thin CLI wrapper, while everything of
 //! substance — the hand-rolled JSON parser, the typed envelope over
 //! ACVP vector sets, the algorithm-handler registry, and the per-
-//! algorithm AFT dispatchers — lives here so that integration tests
+//! algorithm dispatchers — lives here so that integration tests
 //! in `tests/` can exercise it directly without shelling out.
 //!
 //! # Dispatch scope
@@ -13,35 +13,31 @@
 //! **two** envelope shapes:
 //!
 //! - ACVP `internalProjection.json` — the shape `usnistgov/ACVP-Server`
-//!   publishes. It carries the entire SHA-3 hashing
-//!   family, both SHAKE XOFs, HMAC-SHA-1, and every HMAC-SHA-2 /
-//!   HMAC-SHA-3 variant). The dispatcher lives in [`dispatch`] and the
+//!   publishes, used by every handler in the registry. The dispatcher
+//!   lives in [`dispatch`] and the
 //!   per-algorithm handlers under [`handlers`].
-//! - CAVP SHS `.rsp` byte vectors — the *second envelope shape*
-//!   The reason is that upstream ACVP-Server
-//!   ships no top-level `SHA-*`, `SHA1-*`, or `SHA2-*` vector
-//!   directories at the pinned commit, so the SHA-2 family has to
-//!   ride CAVP SHS instead. The parser lives in [`rsp`], the
+//! - CAVP SHS `.rsp` byte vectors — the *second envelope shape*, for
+//!   SHA-1 and SHA-2 alongside their ACVP handlers in
+//!   [`handlers::sha2`]. The parser lives in [`rsp`], the
 //!   dispatcher in [`shs`], and the seven handlers
 //!   (SHA-1, SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224,
-//!   SHA-512/256) in [`handlers::shs`].
+//!   SHA-512/256) in [`handlers::shs`], which are not in
+//!   [`dispatch::Registry`].
 //!
-//! The registry holds 83 handlers (pinned by `dispatch::tests`), covering
-//! AES (7 modes), DRBG (3 families), KDFs (HKDF, KBKDF, TLS, PBKDF),
-//! SP 800-185 derived functions (cSHAKE, KMAC, TupleHash, ParallelHash),
-//! ECDSA, EdDSA, RSA (all modes), KAS-ECC-SSC, KAS-FFC-SSC, and
-//! post-quantum algorithms (ML-KEM-1024, ML-DSA-87, SLH-DSA-SHA2-256s,
-//! LMS, XMSS).  Registered handlers declare ACVP registration capabilities
-//! via [`handlers::caps`]; the offline-only fixture handlers return `None`
-//! and never advertise.
+//! The registry holds 82 handlers (pinned by `dispatch::tests`), covering
+//! AES (7 modes), DRBG (3 families), KDFs (HKDF, KBKDF, TLS 1.2, TLS 1.3,
+//! PBKDF), SP 800-185 derived functions (cSHAKE, KMAC, TupleHash,
+//! ParallelHash), ECDSA, EdDSA, RSA, KAS-ECC-SSC,
+//! KAS-FFC-SSC, KTS-IFC, and post-quantum and stateful hash-based
+//! signatures (ML-KEM, ML-DSA, SLH-DSA, LMS, XMSS). Registered handlers
+//! declare ACVP registration capabilities via [`handlers::caps`].
 //!
 //! # Module gating
 //!
-//! Every call to [`dispatch::process`] starts with
-//! `oxicrypt_module::require_operational()`. A prompt submitted against a
-//! module that hasn't passed its power-up self-tests is rejected with
-//! [`dispatch::DispatchError::Module`] before any crypto primitive is
-//! touched, so a failed KAT can never yield an ACVP response.
+//! [`dispatch::process`] calls `oxicrypt_module::require_operational()`
+//! before it looks up a handler and returns
+//! [`dispatch::DispatchError::Module`] when that call fails. Unproven: no
+//! test runs [`dispatch::process`] on a module that is not operational.
 //!
 //! # ACVP transport client
 //!
@@ -55,8 +51,8 @@
 //!    registry via [`dispatch::AlgorithmHandler::acvp_capabilities`]
 //! 3. Fetch, process, submit, and poll each vector set
 //!
-//! HTTPS with mutual TLS is handled by shelling out to `curl(1)`,
-//! preserving the workspace's zero-third-party-dependencies policy.
+//! HTTPS with mutual TLS is handled by shelling out to `curl(1)` or
+//! `openssl s_client`.
 //! The `demo-run` CLI subcommand in `main.rs` is the user-facing
 //! entry point.
 //!
@@ -67,22 +63,17 @@
 //!
 //! # Zero-third-party-dependencies
 //!
-//! The JSON parser in [`json`] and the hex codec in [`hex`] are
-//! deliberately in-tree instead of pulled from crates.io. This keeps
-//! the CMVP supply-chain story on the validation binary identical to
-//! the story on the module itself: no external code, period.
+//! The JSON parser in [`json`] and the hex codec in [`hex`] are in-tree
+//! rather than taken from crates.io.
 
 #![allow(
-    // The harness library is test-oriented glue, not crypto core.
-    // Clippy's crypto-hardened lints are relaxed here for the same
-    // reasons they're relaxed in `src/main.rs` and `tools/ct-validation`.
+    // The harness library is validation tooling, not module code, so
+    // the module's crypto-hardened lints are relaxed here.
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects,
     clippy::integer_division,
-    // `Sha3_256Handler` / `HmacSha2_256Handler` mirror the naming
-    // already in use in `fips-hmac` (e.g. `HmacSha512_224`), which is
-    // itself driven by NIST's own algorithm names. This matches
-    // `fips-hmac`'s crate-level allow.
+    // `Sha3_256Handler` / `HmacSha2_256Handler` mirror NIST's
+    // algorithm names, as `oxicrypt-hmac`'s `HmacSha512_224` does.
     non_camel_case_types
 )]
 
@@ -99,8 +90,8 @@ pub mod transport;
 
 /// Stands in for the pre-operational integrity test.
 ///
-/// Every caller of [`ensure_initialized`] lives in this crate's `tests/`
-/// integration binaries, and a `cargo test` binary is never signed, so the
+/// [`ensure_initialized`] is intended for this crate's tests, which run
+/// from `cargo test` binaries the build does not sign, so the
 /// real integrity test cannot pass inside one. The module requires an
 /// integrity group to initialise at all, so this stub is declared here,
 /// visibly, rather than the module offering any way to skip the
@@ -118,8 +109,7 @@ const UNSIGNED_TEST_BINARY: &[oxicrypt_module::KatEntry] = &[oxicrypt_module::Ka
 ///
 /// Integration tests share a single `oxicrypt_module` state machine
 /// across test cases within the same test binary, so the first call
-/// initializes and subsequent calls are no-ops. This helper keeps the
-/// boilerplate in tests down to a single line.
+/// initializes and subsequent calls are no-ops.
 pub fn ensure_initialized() -> Result<(), oxicrypt_module::Error> {
     match oxicrypt_module::initialize_with_tests(UNSIGNED_TEST_BINARY, &[]) {
         Ok(()) | Err(oxicrypt_module::Error::AlreadyInitialized) => Ok(()),

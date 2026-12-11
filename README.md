@@ -408,7 +408,7 @@ all test types the demo server is expected to send:
 | LDT | SHA-3 family, SHAKE family |
 | GDT | RSA SigVer, RSA SigGen |
 
-121 ACVP round-trip tests plus 7 CAVP SHS round-trip tests check that the
+120 ACVP round-trip tests plus 7 CAVP SHS round-trip tests check that the
 handlers they cover reproduce the vendored answer fields byte-for-byte, and
 1 further test in `acvp-harness/tests/round_trip.rs` checks that a response
 carries the request's `algorithm` and `revision` fields. The figures are the `#[test]` functions in
@@ -554,8 +554,8 @@ PSS, OAEP, keygen with CRT + Bellcore verify-after-sign per IG D.G),
 DH-3072 (RFC 3526 Group 15), ML-KEM-512/-768/-1024 (FIPS 203),
 ML-DSA-44/-65/-87 (FIPS 204), SLH-DSA full family — SHA2 + SHAKE — (FIPS 205), LMS — verification across the SP 800-208 §4.1–§4.4 grid (80 pairs) — and XMSS
 (SP 800-208). CNSA 2.0 / CNSA 1.0 / Migration algorithm-profile gating enforced
-across all algorithm crates and the C ABI (`oxicrypt-ffi`). 83 ACVP
-handlers, 172 power-up self-tests and 128 ACVP/CAVP round-trip tests, all
+across all algorithm crates and the C ABI (`oxicrypt-ffi`). 82 ACVP
+handlers, 172 power-up self-tests and 127 ACVP/CAVP round-trip tests, all
 green at this release.
 
 **Phase 3 (current)** — ACVP demo-server grading, gap resolution, and

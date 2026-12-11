@@ -34,6 +34,7 @@ oxicrypt-xof = { workspace = true }
 oxicrypt-hmac = { workspace = true }
 oxicrypt-kdf = { workspace = true }
 oxicrypt-tls-kdf = { workspace = true }
+oxicrypt-zeroize = { workspace = true }
 oxicrypt-integrity = { workspace = true }
 # The ML-KEM, ML-DSA and SLH-DSA CAVP vectors drive the internal functions
 # with the seeds, `m` and `rnd` they supply.

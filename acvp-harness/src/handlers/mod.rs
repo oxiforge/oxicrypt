@@ -1,7 +1,7 @@
 //! Per-algorithm ACVP dispatch handlers.
 //!
 //! Each submodule implements [`crate::dispatch::AlgorithmHandler`]
-//! for one or more ACVP `(algorithm, revision)` pairs.
+//! for one or more ACVP `(algorithm, mode, revision)` keys.
 //!
 //! # Module layout
 //!
@@ -16,7 +16,7 @@
 //! [`tuplehash`], [`parallelhash`], with the shared customization-field
 //! rule in [`xof_common`]. Block ciphers and AEAD: [`aes`]. Random bit
 //! generation: [`drbg`]. Key derivation: [`kbkdf`], [`kda_hkdf`],
-//! [`kdf_comp_tls`], [`tls12_kdf`], [`tls13_kdf`], [`pbkdf2`]. Key
+//! [`tls12_kdf`], [`tls13_kdf`], [`pbkdf2`]. Key
 //! agreement and transport: [`kas_ecc_ssc`], [`kas_ffc_ssc`],
 //! [`kts_ifc`]. RSA: [`rsa`], [`rsa_keygen`], [`rsa_siggen`],
 //! [`rsa_oaep`], [`rsa_decprim`], [`rsa_sigprim`]. Elliptic-curve
@@ -27,17 +27,11 @@
 //!
 //! Two structural facts. Most handlers consume the ACVP
 //! `internalProjection.json` envelope; the CAVP SHS handlers in
-//! [`shs`] consume a second envelope shape, because upstream publishes
-//! no plain FIPS 180-4 hashing vectors in the ACVP layout. And a
+//! [`shs`] consume CAVP SHS `.rsp` byte vectors. And a
 //! handler occupies either an `(algorithm, None, revision)` registry
 //! slot or an `(algorithm, mode, revision)` one.
 //!
-//! The SP 800-185 and PBKDF vector files under `vendor/` are
-//! self-generated.
-//!
-//! Handlers advertise through `acvp_capabilities()`. The offline-only
-//! fixture handlers — KMAC, TupleHash, ParallelHash and RSA-OAEP —
-//! return `None` and never advertise to the demo server.
+//! Handlers advertise through `acvp_capabilities()`.
 
 pub mod aes;
 pub mod caps;
@@ -52,7 +46,6 @@ pub mod kas_ecc_ssc;
 pub mod kas_ffc_ssc;
 pub mod kbkdf;
 pub mod kda_hkdf;
-pub mod kdf_comp_tls;
 pub mod kmac;
 pub mod kts_ifc;
 pub mod lms;

@@ -6,19 +6,17 @@
 //! handler for the prompt's envelope and forwards each test group to
 //! it. The `mode` slot is `Option<&str>` so that single-field families
 //! (SHA-3, SHAKE, HMAC) key on `(algorithm, None, revision)` and
-//! dual-field families (KDA-HKDF, KDA-OneStep, KDA-TwoStep) key on
+//! dual-field families (KDA-HKDF, ECDSA, ML-DSA) key on
 //! `(algorithm, Some(mode), revision)` on the same trait object and
 //! the same `find` path.
 //!
 //! # Module gating
 //!
-//! Every call to [`process`] starts with
-//! `oxicrypt_module::require_operational()`. The harness binary has
-//! already run the power-up KAT set by the time this code is reached,
-//! but a defensive re-check here means that *any* code path leading
-//! into the dispatcher — integration tests, future REST front-ends,
-//! standalone fuzz harnesses — gets the same gate without having to
-//! remember it.
+//! [`process`] calls `oxicrypt_module::require_operational()` before it
+//! looks up a handler and returns [`DispatchError::Module`] when that
+//! call fails, so the gate does not depend on the caller having run the
+//! power-up self-tests. Unproven: no test runs [`process`] on a module
+//! that is not operational.
 
 use crate::envelope::{EnvelopeError, VectorSet};
 use crate::handlers;
@@ -58,7 +56,8 @@ pub enum DispatchError {
     },
     /// The handler does not implement the requested `testType`.
     UnsupportedTestType(String),
-    /// The handler does not yet support a feature the test exercises.
+    /// The handler does not support a parameter or feature the test
+    /// exercises.
     Unsupported(&'static str),
 }
 
@@ -142,11 +141,8 @@ pub(crate) fn drbg_err(
     }
 }
 
-/// Trait implemented by every per-algorithm AFT dispatcher.
-///
-/// Handlers are stateless: the `&self` receiver lets the registry
-/// store them as `Box<dyn AlgorithmHandler>` while keeping the
-/// dispatch path branchless on the trait-object call.
+/// Trait implemented by every per-algorithm dispatcher. The registry
+/// stores handlers as `Box<dyn AlgorithmHandler>`.
 pub trait AlgorithmHandler: Send + Sync {
     /// ACVP algorithm name (e.g. `"SHA3-256"`, `"KDA"`).
     fn algorithm(&self) -> &'static str;
@@ -165,14 +161,13 @@ pub trait AlgorithmHandler: Send + Sync {
     fn handle_group(&self, group: &JsonValue) -> Result<JsonValue, DispatchError>;
 
     /// Return the ACVP registration capability block for this handler,
-    /// or `None` if the handler has not yet declared its capabilities.
+    /// or `None` for a handler that does not advertise to the server.
     ///
     /// When implemented, this should return a `JsonValue::Object` with
     /// at least `algorithm`, `revision`, and enough capability detail
     /// for the ACVP demo server to generate matching vector sets.
     ///
-    /// Default is `None` — handlers opt in one at a time as we wire
-    /// up the transport client.
+    /// Default is `None`.
     fn acvp_capabilities(&self) -> Option<JsonValue> {
         None
     }
@@ -182,9 +177,9 @@ pub trait AlgorithmHandler: Send + Sync {
     ///
     /// Default impl ignores the filter and delegates to
     /// [`Self::acvp_capabilities`]. Override only when the
-    /// underlying cap-builder supports per-paramSet filtering. Only the
-    /// SLH-DSA family does, so that a session can request one parameter
-    /// set of a new multi-variant PQ family at a time.
+    /// underlying cap-builder supports per-paramSet filtering, so that a
+    /// session can request one parameter set of a multi-variant family
+    /// at a time.
     fn acvp_capabilities_filtered(&self, _paramset_filter: Option<&str>) -> Option<JsonValue> {
         self.acvp_capabilities()
     }
@@ -205,17 +200,17 @@ impl Registry {
         }
     }
 
-    /// Register a handler. Last-write-wins is the caller's
-    /// responsibility — `find` returns the first match.
+    /// Register a handler. `find` returns the first match, so a later
+    /// registration under a key already registered is never found.
     pub fn register(&mut self, h: Box<dyn AlgorithmHandler>) {
         self.handlers.push(h);
     }
 
     /// Look up a handler by algorithm/mode/revision. `mode` is
     /// `None` for single-field families (SHA-3, SHAKE, HMAC) and
-    /// `Some(mode)` for dual-field families (KDA-HKDF, KDA-OneStep,
-    /// KDA-TwoStep). The match is exact on all three components, so
-    /// `(SHA3-256, None, 2.0)` will not collide with a future
+    /// `Some(mode)` for dual-field families (KDA-HKDF, ECDSA,
+    /// ML-DSA). The match is exact on all three components, so
+    /// `(SHA3-256, None, 2.0)` does not collide with a
     /// `(SHA3-256, Some("something"), 2.0)`.
     #[must_use]
     pub fn find(
@@ -230,7 +225,7 @@ impl Registry {
             .map(AsRef::as_ref)
     }
 
-    /// Number of registered handlers (used by the CLI banner and tests).
+    /// Number of registered handlers.
     #[must_use]
     pub fn len(&self) -> usize {
         self.handlers.len()
@@ -243,9 +238,6 @@ impl Registry {
     }
 
     /// Iterate over all registered handlers, calling `f` on each one.
-    ///
-    /// Used by the transport client to collect ACVP registration
-    /// capabilities from every handler that has declared them.
     pub fn for_each_handler(&self, mut f: impl FnMut(&dyn AlgorithmHandler)) {
         for h in &self.handlers {
             f(h.as_ref());
@@ -260,7 +252,7 @@ impl Default for Registry {
 }
 
 /// Construct a [`Registry`] populated with every algorithm handler
-/// the harness currently knows how to dispatch.
+/// the harness dispatches.
 ///
 /// The registered set is the sequence of `register` calls in this
 /// function. It is not restated here, because a second copy of the list
@@ -291,7 +283,7 @@ pub fn with_default_handlers() -> Registry {
     // SHAKE XOFs (revision FIPS202)
     r.register(Box::new(handlers::shake::Shake128Handler));
     r.register(Box::new(handlers::shake::Shake256Handler));
-    // HMAC-SHA-1 (legacy, revision 1.0)
+    // HMAC-SHA-1 (revision 1.0)
     r.register(Box::new(handlers::hmac::HmacSha1Handler));
     // HMAC-SHA-2 family (revision 1.0)
     r.register(Box::new(handlers::hmac::HmacSha2_224Handler));
@@ -311,11 +303,11 @@ pub fn with_default_handlers() -> Registry {
     r.register(Box::new(handlers::kbkdf::KbkdfHandler));
     // KDA-HKDF (SP 800-56Cr2, mode-keyed)
     r.register(Box::new(handlers::kda_hkdf::KdaHkdfHandler));
-    // AES block-cipher modes (ECB/CBC/CTR AFT)
+    // AES block-cipher modes (ECB/CBC/CTR)
     r.register(Box::new(handlers::aes::AesEcbHandler));
     r.register(Box::new(handlers::aes::AesCbcHandler));
     r.register(Box::new(handlers::aes::AesCtrHandler));
-    // AES AEAD / key-wrap modes (GCM/CCM/KW/KWP AFT)
+    // AES AEAD / key-wrap modes (GCM/CCM/KW/KWP)
     r.register(Box::new(handlers::aes::AesGcmHandler));
     r.register(Box::new(handlers::aes::AesCcmHandler));
     r.register(Box::new(handlers::aes::AesKwHandler));
@@ -324,41 +316,38 @@ pub fn with_default_handlers() -> Registry {
     r.register(Box::new(handlers::drbg::CtrDrbgHandler));
     r.register(Box::new(handlers::drbg::HashDrbgHandler));
     r.register(Box::new(handlers::drbg::HmacDrbgHandler));
-    // ECDSA sigVer + keyVer + sigGen + keyGen (P-256 / SHA2-256, FIPS186-5)
+    // ECDSA sigVer + keyVer + sigGen + keyGen (FIPS186-5)
     r.register(Box::new(handlers::ecdsa::EcdsaSigVerHandler));
     r.register(Box::new(handlers::ecdsa::EcdsaKeyVerHandler));
     r.register(Box::new(handlers::ecdsa::EcdsaSigGenHandler));
     r.register(Box::new(handlers::ecdsa::EcdsaKeyGenHandler));
-    // EdDSA sigVer + keyVer + sigGen + keyGen (ED-25519, pure, 1.0)
+    // EdDSA sigVer + keyVer + sigGen + keyGen (revision 1.0)
     r.register(Box::new(handlers::eddsa::EddsaSigVerHandler));
     r.register(Box::new(handlers::eddsa::EddsaKeyVerHandler));
     r.register(Box::new(handlers::eddsa::EddsaSigGenHandler));
     r.register(Box::new(handlers::eddsa::EddsaKeyGenHandler));
-    // RSA sigVer (RSA-2048 / PKCS#1v1.5 / SHA2-256, FIPS186-5)
+    // RSA sigVer (FIPS186-5) and decryptionPrimitive (Sp800-56Br2)
     r.register(Box::new(handlers::rsa::RsaSigVerHandler));
     r.register(Box::new(handlers::rsa_decprim::RsaDecPrimHandler));
     // TLS v1.2 KDF (RFC 7627 Extended Master Secret)
     r.register(Box::new(handlers::tls12_kdf::Tls12KdfRfc7627Handler));
-    // TLS v1.3 KDF (RFC 8446 §7.1) — first PR under feat/tls-1.3-kdf
+    // TLS v1.3 KDF (RFC 8446 §7.1)
     r.register(Box::new(handlers::tls13_kdf::Tls13KdfHandler));
-    // kdf-components / tls (standard TLS 1.2 KDF, non-EMS)
-    r.register(Box::new(handlers::kdf_comp_tls::KdfComponentsTlsHandler));
-    // RSA signaturePrimitive (RSASP1 with CRT + Bellcore)
+    // RSA signaturePrimitive (revision 2.0)
     r.register(Box::new(handlers::rsa_sigprim::RsaSigPrimHandler));
-    // RSA sigGen (PKCS#1v1.5 non-CRT + PSS CRT, FIPS186-5)
+    // RSA sigGen (FIPS186-5)
     r.register(Box::new(handlers::rsa_siggen::RsaSigGenHandler));
-    // KAS-ECC-SSC (P-256 and P-384 ECDH shared secret, Sp800-56Ar3)
+    // KAS-ECC-SSC (ECDH shared secret, Sp800-56Ar3)
     r.register(Box::new(handlers::kas_ecc_ssc::KasEccSscHandler));
-    // KAS-FFC-SSC (MODP-3072 shared secret computation, Sp800-56Ar3)
+    // KAS-FFC-SSC (FFC shared secret computation, Sp800-56Ar3)
     r.register(Box::new(handlers::kas_ffc_ssc::KasFfcSscHandler));
-    // KTS-IFC (RSAES-OAEP key transport KTS-OAEP-basic, Sp800-56Br2;
-    // full FIPS-approved modulus grid 2048/3072/4096; closes Section 12)
+    // KTS-IFC (RSAES-OAEP key transport KTS-OAEP-basic, Sp800-56Br2)
     r.register(Box::new(handlers::kts_ifc::KtsIfcHandler));
-    // RSA OAEP (encrypt/decrypt, RFC8017, RSA-2048/SHA2-256)
+    // RSA OAEP (encrypt/decrypt, RFC8017)
     r.register(Box::new(handlers::rsa_oaep::RsaOaepHandler));
-    // RSA KeyGen (FIPS186-5, RSA-2048, e=65537, DRBG-seeded)
+    // RSA KeyGen (FIPS186-5)
     r.register(Box::new(handlers::rsa_keygen::RsaKeyGenHandler));
-    // SP 800-185 derived functions (self-generated vectors)
+    // SP 800-185 derived functions
     r.register(Box::new(handlers::cshake::CShake128Handler));
     r.register(Box::new(handlers::cshake::CShake256Handler));
     r.register(Box::new(handlers::kmac::Kmac128Handler));
@@ -367,26 +356,23 @@ pub fn with_default_handlers() -> Registry {
     r.register(Box::new(handlers::tuplehash::TupleHash256Handler));
     r.register(Box::new(handlers::parallelhash::ParallelHash128Handler));
     r.register(Box::new(handlers::parallelhash::ParallelHash256Handler));
-    // SP 800-185 XOF variants (self-generated vectors)
+    // SP 800-185 XOF variants
     r.register(Box::new(handlers::kmac::KmacXof128Handler));
     r.register(Box::new(handlers::kmac::KmacXof256Handler));
     r.register(Box::new(handlers::tuplehash::TupleHashXof128Handler));
     r.register(Box::new(handlers::tuplehash::TupleHashXof256Handler));
     r.register(Box::new(handlers::parallelhash::ParallelHashXof128Handler));
     r.register(Box::new(handlers::parallelhash::ParallelHashXof256Handler));
-    // PBKDF2 (SP 800-132 / RFC 8018; vectors are self-generated)
+    // PBKDF2 (SP 800-132 / RFC 8018)
     r.register(Box::new(handlers::pbkdf2::Pbkdf2Handler));
-    // ML-KEM (keyGen / encapDecap, FIPS 203, post-quantum;
-    //         parameterSets advertise ML-KEM-1024 only)
+    // ML-KEM (keyGen / encapDecap, FIPS 203, post-quantum)
     r.register(Box::new(handlers::ml_kem::MlKemKeyGenHandler));
     r.register(Box::new(handlers::ml_kem::MlKemEncapDecapHandler));
-    // ML-DSA (keyGen / sigGen / sigVer, FIPS 204, post-quantum;
-    //         parameterSets advertise ML-DSA-44 / ML-DSA-65 / ML-DSA-87)
+    // ML-DSA (keyGen / sigGen / sigVer, FIPS 204, post-quantum)
     r.register(Box::new(handlers::ml_dsa::MlDsaKeyGenHandler));
     r.register(Box::new(handlers::ml_dsa::MlDsaSigGenHandler));
     r.register(Box::new(handlers::ml_dsa::MlDsaSigVerHandler));
-    // SLH-DSA (keyGen / sigGen / sigVer, FIPS 205, post-quantum;
-    //          parameterSets advertise SLH-DSA-SHA2-256s only)
+    // SLH-DSA (keyGen / sigGen / sigVer, FIPS 205, post-quantum)
     r.register(Box::new(handlers::slh_dsa::SlhDsaKeyGenHandler));
     r.register(Box::new(handlers::slh_dsa::SlhDsaSigGenHandler));
     r.register(Box::new(handlers::slh_dsa::SlhDsaSigVerHandler));
@@ -448,7 +434,6 @@ mod tests {
     fn registry_lookup() {
         crate::ensure_initialized().unwrap();
         let r = with_default_handlers();
-        // SHA3-256 and HMAC-SHA2-256
         assert!(r.find("SHA3-256", None, "2.0").is_some());
         assert!(r.find("HMAC-SHA2-256", None, "1.0").is_some());
         // SHA-1 + SHA-2 family (FIPS 180-4)
@@ -479,7 +464,7 @@ mod tests {
         assert!(r.find("HMAC-SHA3-512", None, "1.0").is_some());
         // KDA-HKDF (mode-keyed)
         assert!(r.find("KDA", Some("HKDF"), "Sp800-56Cr2").is_some());
-        // AES AFT modes
+        // AES ECB / CBC / CTR
         assert!(r.find("ACVP-AES-ECB", None, "1.0").is_some());
         assert!(r.find("ACVP-AES-CBC", None, "1.0").is_some());
         assert!(r.find("ACVP-AES-CTR", None, "1.0").is_some());
@@ -488,7 +473,7 @@ mod tests {
         assert!(r.find("ACVP-AES-CCM", None, "1.0").is_some());
         assert!(r.find("ACVP-AES-KW", None, "1.0").is_some());
         assert!(r.find("ACVP-AES-KWP", None, "1.0").is_some());
-        // CMAC-AES
+
         assert!(r.find("CMAC-AES", None, "1.0").is_some());
         // DRBG families
         assert!(r.find("ctrDRBG", None, "1.0").is_some());
@@ -500,12 +485,10 @@ mod tests {
         assert!(r.find("EDDSA", Some("sigVer"), "1.0").is_some());
         assert!(r.find("EDDSA", Some("keyVer"), "1.0").is_some());
         assert!(r.find("RSA", Some("sigVer"), "FIPS186-5").is_some());
-        // ECDSA / EdDSA SigGen
+        // ECDSA / EdDSA sigGen and keyGen
         assert!(r.find("ECDSA", Some("sigGen"), "FIPS186-5").is_some());
         assert!(r.find("EDDSA", Some("sigGen"), "1.0").is_some());
-        // EdDSA KeyGen
         assert!(r.find("EDDSA", Some("keyGen"), "1.0").is_some());
-        // ECDSA KeyGen
         assert!(r.find("ECDSA", Some("keyGen"), "FIPS186-5").is_some());
         // KBKDF (SP 800-108r1)
         assert!(r.find("KDF", None, "1.0").is_some());
@@ -514,26 +497,17 @@ mod tests {
             r.find("RSA", Some("decryptionPrimitive"), "Sp800-56Br2")
                 .is_some()
         );
-        // TLS v1.2 KDF (RFC 7627)
-        assert!(r.find("TLS-v1.2", Some("KDF"), "RFC7627").is_some());
-        // TLS v1.3 KDF (RFC 8446 §7.1)
-        assert!(r.find("TLS-v1.3", Some("KDF"), "RFC8446").is_some());
-        // kdf-components / tls
-        assert!(r.find("kdf-components", Some("tls"), "1.0").is_some());
-        // RSA SignaturePrimitive
+
         assert!(r.find("RSA", Some("signaturePrimitive"), "2.0").is_some());
-        // RSA SigGen
         assert!(r.find("RSA", Some("sigGen"), "FIPS186-5").is_some());
-        // KAS-ECC-SSC — registered with no mode
         assert!(r.find("KAS-ECC-SSC", None, "Sp800-56Ar3").is_some());
-        // KAS-FFC-SSC — registered with no mode
         assert!(r.find("KAS-FFC-SSC", None, "Sp800-56Ar3").is_some());
         // KTS-IFC — registered with no mode for
         // RSAES-OAEP key transport under SP 800-56Br2 §7.2.2.2.
         assert!(r.find("KTS-IFC", None, "Sp800-56Br2").is_some());
-        // RSA OAEP
+
         assert!(r.find("RSA", Some("OAEP"), "RFC8017").is_some());
-        // SP 800-185 derived functions + PBKDF2
+        // SP 800-185 derived functions
         assert!(r.find("cSHAKE-128", None, "1.0").is_some());
         assert!(r.find("cSHAKE-256", None, "1.0").is_some());
         assert!(r.find("KMAC-128", None, "1.0").is_some());
@@ -542,7 +516,7 @@ mod tests {
         assert!(r.find("TupleHash-256", None, "1.0").is_some());
         assert!(r.find("ParallelHash-128", None, "1.0").is_some());
         assert!(r.find("ParallelHash-256", None, "1.0").is_some());
-        // PBKDF2
+
         assert!(r.find("PBKDF", None, "1.0").is_some());
         // SP 800-185 XOF variants
         assert!(r.find("KMACXOF-128", None, "1.0").is_some());
@@ -551,14 +525,14 @@ mod tests {
         assert!(r.find("TupleHashXOF-256", None, "1.0").is_some());
         assert!(r.find("ParallelHashXOF-128", None, "1.0").is_some());
         assert!(r.find("ParallelHashXOF-256", None, "1.0").is_some());
-        // ML-KEM (FIPS 203, post-quantum; parameterSets advertise ML-KEM-1024 only)
+        // ML-KEM (FIPS 203, post-quantum)
         assert!(r.find("ML-KEM", Some("keyGen"), "FIPS203").is_some());
         assert!(r.find("ML-KEM", Some("encapDecap"), "FIPS203").is_some());
-        // ML-DSA (FIPS 204, post-quantum; parameterSets advertise ML-DSA-87 only)
+        // ML-DSA (FIPS 204, post-quantum)
         assert!(r.find("ML-DSA", Some("keyGen"), "FIPS204").is_some());
         assert!(r.find("ML-DSA", Some("sigGen"), "FIPS204").is_some());
         assert!(r.find("ML-DSA", Some("sigVer"), "FIPS204").is_some());
-        // SLH-DSA (FIPS 205, post-quantum; parameterSets advertise SLH-DSA-SHA2-256s only)
+        // SLH-DSA (FIPS 205, post-quantum)
         assert!(r.find("SLH-DSA", Some("keyGen"), "FIPS205").is_some());
         assert!(r.find("SLH-DSA", Some("sigGen"), "FIPS205").is_some());
         assert!(r.find("SLH-DSA", Some("sigVer"), "FIPS205").is_some());
@@ -587,8 +561,45 @@ mod tests {
         assert!(r.find("KDA", Some("HKDF"), "1.0").is_none());
         // The count is asserted so a handler cannot be added or dropped
         // unnoticed.
-        assert_eq!(r.len(), 83);
+        assert_eq!(r.len(), 82);
         assert!(!r.is_empty());
+    }
+
+    /// A handler under `(X, None, 1.0)` that answers with its number.
+    struct Tagged(i64);
+    impl AlgorithmHandler for Tagged {
+        fn algorithm(&self) -> &'static str {
+            "X"
+        }
+        fn revision(&self) -> &'static str {
+            "1.0"
+        }
+        fn handle_group(&self, _group: &JsonValue) -> Result<JsonValue, DispatchError> {
+            Ok(JsonValue::Number(self.0))
+        }
+    }
+
+    #[test]
+    fn find_returns_the_first_registration_of_a_key() {
+        let mut r = Registry::new();
+        r.register(Box::new(Tagged(1)));
+        r.register(Box::new(Tagged(2)));
+        assert_eq!(r.len(), 2);
+        let h = r.find("X", None, "1.0").unwrap();
+        let answer = h.handle_group(&JsonValue::Null).unwrap();
+        assert!(matches!(answer, JsonValue::Number(1)), "got {answer:?}");
+    }
+
+    #[test]
+    fn tls_registry() {
+        crate::ensure_initialized().unwrap();
+        let r = with_default_handlers();
+        // SP 800-135 Rev. 1 §4.2.2 TLS 1.2 KDF, extended master secret form
+        assert!(r.find("TLS-v1.2", Some("KDF"), "RFC7627").is_some());
+        // RFC 8446 §7.1 key schedule
+        assert!(r.find("TLS-v1.3", Some("KDF"), "RFC8446").is_some());
+        // The TLS 1.2 KDF without the extended master secret is not offered.
+        assert!(r.find("kdf-components", Some("tls"), "1.0").is_none());
     }
 
     #[test]
