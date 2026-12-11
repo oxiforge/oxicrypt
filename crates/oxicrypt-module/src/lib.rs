@@ -155,10 +155,6 @@
 //! word, so they do not observe the transient phase, and then receive
 //! [`Error::AlreadyInitialized`] or [`Error::AlreadyFailed`]. A self-test
 //! that unwinds out of initialisation leaves the module in `Error`.
-//!
-//! A service's check in `Operational` is one acquire load of the state
-//! word and one comparison. The thread id is asked for only by an
-//! `*_internal` call that finds `SelfTest`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -251,7 +247,7 @@ static STATE: AtomicU64 = AtomicU64::new(POWER_OFF);
 const STATE_BITS: u32 = 8;
 const POWER_OFF: u64 = State::PowerOff as u64;
 /// The one word in which the approved services run. Its owner field is
-/// zero, so the services' check is a single comparison.
+/// zero.
 const OPERATIONAL: u64 = State::Operational as u64;
 const ERROR: u64 = State::Error as u64;
 const INTEGRITY_UNVERIFIED: u64 = State::IntegrityUnverified as u64;
@@ -339,9 +335,6 @@ pub fn is_operational() -> bool {
 /// `Ok(())` only when the module is `Operational`; otherwise returns a
 /// [`Error::NotOperational`] describing the current state so callers
 /// cannot accidentally ignore it.
-///
-/// The `Operational` case costs one acquire load of the state word and one
-/// comparison.
 pub fn require_operational() -> Result<(), Error> {
     let word = STATE.load(Ordering::Acquire);
     if word == OPERATIONAL {
@@ -353,18 +346,18 @@ pub fn require_operational() -> Result<(), Error> {
     }
 }
 
-/// Guard called by a service that has computed its result, immediately
-/// before it writes any output into a caller's buffer.
+/// Guard called by a service before its result is released to the caller:
+/// after the computation, or before the step that produces the output.
 ///
 /// It performs a fresh read of the state word and has exactly the
 /// semantics of [`require_operational`]: `Ok(())` when the module is
 /// `Operational`, otherwise [`Error::NotOperational`] with the observed
-/// state. A service already running when another thread puts the module
-/// into the error state therefore zeroizes its result and returns
-/// `NotOperational` instead of writing. The property this provides is that
-/// no service begins writing output after it has observed the failure
-/// (ISO/IEC 19790 §7.3.3 and §7.10.1, output inhibition in the error
-/// state).
+/// state. A service that gets `Err` here returns `NotOperational` and
+/// releases no output: it zeroizes the result it holds, including any
+/// part already written into the caller's exclusively borrowed buffer, so
+/// that the call returns no output once the service has observed the
+/// failure (ISO/IEC 19790 §7.3.3 and §7.10.1, output inhibition in the
+/// error state).
 ///
 /// # Errors
 ///
@@ -387,11 +380,6 @@ pub fn require_operational_for_output() -> Result<(), Error> {
 /// in `SelfTest`, so a call that arrives while initialisation is running,
 /// or paused, is refused, and to every thread in [`State::PowerOff`],
 /// [`State::Error`] and [`State::IntegrityUnverified`].
-///
-/// The `Operational` case is the same comparison [`require_operational`]
-/// makes, one acquire load and one compare, so any condition that gate
-/// imposes on the approved services applies here too. Only a call that
-/// finds `SelfTest` asks the operating system for its thread id.
 pub fn require_self_test_started() -> Result<(), Error> {
     let word = STATE.load(Ordering::Acquire);
     if word == OPERATIONAL {
@@ -411,10 +399,9 @@ pub fn require_self_test_started() -> Result<(), Error> {
 /// that takes `&SelfTestStarted` lets an algorithm crate do the state check
 /// once at its own entry point and then run a per-block or per-squeeze loop,
 /// or a region whose instructions must not change such as the entropy
-/// source's timed workload, without repeating it. Each caller obtains the
-/// token per call and never stores it. Holding a token across a transition
-/// to `Error` does not matter, because the methods that accept one are
-/// hidden and outside the module's defined service interface.
+/// source's timed workload, without repeating it. Holding a token across a
+/// transition to `Error` does not matter, because the methods that accept
+/// one are hidden and outside the module's defined service interface.
 ///
 /// It is `Sync`, so a call that checked the state on its own thread can lend
 /// `&SelfTestStarted` to the worker threads it runs in parallel. A worker
@@ -445,11 +432,6 @@ pub fn require_self_test_started_token() -> Result<SelfTestStarted, Error> {
 }
 
 /// Errors surfaced by the module boundary.
-///
-/// Every variant is constructed with a `&'static str` description so
-/// that formatting is allocation-free; this lets the module report
-/// failures even from `no_std` contexts and from within the self-test
-/// runner itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -810,11 +792,10 @@ fn initialize_as(
         }
     }
 
-    // The only place in the workspace where the module becomes
-    // operational. Every entry point reaches it, so the integrity
-    // requirement is enforced once here rather than at every
-    // `require_operational` call site, and no service pays for the
-    // check on its hot path.
+    // This call moves the module to `Operational` only after the
+    // integrity test list was found non-empty and every test passed, so
+    // `require_operational` checks the state alone and does not repeat the
+    // integrity requirement.
     //
     // The profile is published here, by the call that won the CAS and
     // passed every test, before the state that makes it readable by a
@@ -1205,8 +1186,12 @@ pub enum Service {
     Ed25519Keygen = 232,
 
     // ----- oxicrypt-tls-kdf: SP 800-135r1 + RFC 8446 §7.1 -----
-    Tls12Kdf = 240,
-    Tls13Kdf = 241,
+    // Values 240 and 241 are reserved and unassigned.
+    Tls12KdfSha256 = 242,
+    Tls12KdfSha384 = 243,
+    Tls12KdfSha512 = 244,
+    Tls13KdfSha256 = 245,
+    Tls13KdfSha384 = 246,
 
     // ----- oxicrypt-ml-kem: FIPS 203 -----
     MlKem1024Encaps = 300,
@@ -1511,8 +1496,11 @@ impl fmt::Display for Service {
             Self::Ed25519Sign => "Ed25519 sign",
             Self::Ed25519Verify => "Ed25519 verify",
             Self::Ed25519Keygen => "Ed25519 keygen",
-            Self::Tls12Kdf => "TLS 1.2 KDF",
-            Self::Tls13Kdf => "TLS 1.3 KDF",
+            Self::Tls12KdfSha256 => "TLS 1.2 KDF (HMAC-SHA-256)",
+            Self::Tls12KdfSha384 => "TLS 1.2 KDF (HMAC-SHA-384)",
+            Self::Tls12KdfSha512 => "TLS 1.2 KDF (HMAC-SHA-512)",
+            Self::Tls13KdfSha256 => "TLS 1.3 KDF (HMAC-SHA-256)",
+            Self::Tls13KdfSha384 => "TLS 1.3 KDF (HMAC-SHA-384)",
             Self::MlKem1024Encaps => "ML-KEM-1024 encaps",
             Self::MlKem1024Decaps => "ML-KEM-1024 decaps",
             Self::MlKem1024Keygen => "ML-KEM-1024 keygen",
@@ -1865,7 +1853,6 @@ const fn is_cnsa2_allowed(service: Service) -> bool {
             | Service::Aes256Kw
             | Service::Aes256Kwp
             | Service::Aes256
-            // SHA-384, SHA-512
             | Service::Sha384
             | Service::Sha512
             // No Keccak-family service: Annex B allows SHA3-384/512 only
@@ -1875,7 +1862,6 @@ const fn is_cnsa2_allowed(service: Service) -> bool {
             // HMAC with allowed hashes
             | Service::HmacSha384
             | Service::HmacSha512
-            // CMAC-AES-256
             | Service::CmacAes256
             // DRBGs backed by AES-256 or SHA-384/512
             | Service::CtrDrbgAes256
@@ -1891,7 +1877,8 @@ const fn is_cnsa2_allowed(service: Service) -> bool {
             | Service::KbkdfCmacAes256
             // No TLS KDF: Annex B names no protocol-specific key derivation
             // function, and none is required in order to operate an algorithm
-            // the suite does name. Both reach the fail-safe default-block.
+            // the suite does name. Every TLS KDF service reaches the
+            // fail-safe default-block.
             // Post-quantum (CNSA 2.0 core)
             | Service::MlKem1024Encaps
             | Service::MlKem1024Decaps
@@ -2043,13 +2030,7 @@ pub(crate) mod state_lock {
     /// this is the only way to obtain a `StateGuard`, and `StateGuard` is the
     /// only way to reach a reset.
     ///
-    /// `StateGuard` is `#[must_use]`, so a bare `reset_for_test();` fails
-    /// `clippy -D warnings`, which the workspace gate runs — dropping the guard
-    /// early breaks the build rather than reintroducing the race quietly.
-    ///
-    /// `let _ = reset_for_test();` still drops the guard immediately and
-    /// does not warn. That is a deliberate act,
-    /// which is the most this construction can bound.
+    /// `#[must_use]`: dropping the guard at once releases the lock.
     ///
     /// A panicking test poisons the mutex. The poison carries no meaning here
     /// because the state it protects is unconditionally overwritten on the next
@@ -2748,7 +2729,7 @@ mod tests {
     /// of the wrong length. A variant added to `Service` but not listed here
     /// is not caught by this list; the exhaustive `Display` match is where the
     /// compiler forces every variant to be named.
-    const ALL_SERVICES: [Service; 262] = [
+    const ALL_SERVICES: [Service; 265] = [
         Service::Sha1,
         Service::Sha224,
         Service::Sha256,
@@ -2867,8 +2848,11 @@ mod tests {
         Service::Ed25519Sign,
         Service::Ed25519Verify,
         Service::Ed25519Keygen,
-        Service::Tls12Kdf,
-        Service::Tls13Kdf,
+        Service::Tls12KdfSha256,
+        Service::Tls12KdfSha384,
+        Service::Tls12KdfSha512,
+        Service::Tls13KdfSha256,
+        Service::Tls13KdfSha384,
         Service::MlKem1024Encaps,
         Service::MlKem1024Decaps,
         Service::MlKem1024Keygen,
@@ -3104,12 +3088,8 @@ mod tests {
         }
     }
 
-    /// Every profile survives the round trip through the `PROFILE` atomic.
-    ///
-    /// The membership tests call the private `is_allowed` directly, so a
-    /// mutation of `from_u8` mapping discriminant 3 to `Cnsa2` would leave
-    /// them green while every Migration deployment ran as CNSA 2.0. This test
-    /// goes through the entry point, the only place that mapping is exercised.
+    /// `from_u8` inverts `as u8` for every profile, and maps no unknown
+    /// discriminant to `Unrestricted`.
     #[test]
     fn every_profile_round_trips_through_the_active_profile() {
         for profile in [
@@ -3190,6 +3170,28 @@ mod tests {
         // everything could not have satisfied the assertions above.
         for svc in ALL_SERVICES {
             assert!(is_allowed(AlgorithmProfile::Unrestricted, svc));
+        }
+    }
+
+    /// The TLS KDF identifiers and printed names, and no service listed in
+    /// `ALL_SERVICES` has the reserved value 240 or 241.
+    #[test]
+    fn tls_service_identifiers() {
+        for (svc, value, name) in [
+            (Service::Tls12KdfSha256, 242, "TLS 1.2 KDF (HMAC-SHA-256)"),
+            (Service::Tls12KdfSha384, 243, "TLS 1.2 KDF (HMAC-SHA-384)"),
+            (Service::Tls12KdfSha512, 244, "TLS 1.2 KDF (HMAC-SHA-512)"),
+            (Service::Tls13KdfSha256, 245, "TLS 1.3 KDF (HMAC-SHA-256)"),
+            (Service::Tls13KdfSha384, 246, "TLS 1.3 KDF (HMAC-SHA-384)"),
+        ] {
+            assert_eq!(svc as u16, value, "{name}");
+            assert_eq!(svc.to_string(), name);
+        }
+        for svc in ALL_SERVICES {
+            assert!(
+                !matches!(svc as u16, 240 | 241),
+                "{svc} has a reserved value"
+            );
         }
     }
 
@@ -3609,9 +3611,7 @@ mod tests {
         assert_eq!(Service::LmsShakeM24H25W8Verify as u16, 659);
     }
 
-    /// The two CNSA profiles must be told apart at the entry point. Every other
-    /// `require_allowed` test uses a service the profiles treat alike, so a bug
-    /// wiring `Cnsa1` through as `Cnsa2` would survive them all. P-384 ECDSA is
+    /// The two CNSA profiles are told apart at the entry point. P-384 ECDSA is
     /// the discriminator: CNSA 1.0 permits it, CNSA 2.0 does not.
     #[test]
     fn require_allowed_distinguishes_cnsa1_from_cnsa2() {
