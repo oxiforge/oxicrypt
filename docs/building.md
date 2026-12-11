@@ -129,7 +129,7 @@ cargo test -p acvp-harness
 cargo test -p oxicrypt-sha
 ```
 
-The workspace test suite includes 120 ACVP round-trip tests, 7 CAVP SHS
+The workspace test suite includes 121 ACVP round-trip tests, 7 CAVP SHS
 round-trip tests, an ACVP envelope test, and unit tests across all algorithm
 crates.
 
@@ -196,7 +196,7 @@ side-channel posture.
 ## Constant-time validation
 
 ```bash
-# All fifteen CSP-touching targets (default 100k samples)
+# Every CSP-touching target (default 100k samples)
 cargo run -p ct-validation --release
 
 # Deep-dive a specific target

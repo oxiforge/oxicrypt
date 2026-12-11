@@ -18,14 +18,13 @@ GitHub issue and is removed from here**.
 
 - **AVX2/AVX-512 Keccak** — tracked in [#110](https://github.com/oxiforge/oxicrypt/issues/110); design-of-record at [`docs/design/avx2-keccak.md`](docs/design/avx2-keccak.md).
 - **ESV submission client (`esv-harness`)** — design-of-record at [`docs/design/esv-harness.md`](docs/design/esv-harness.md).
-- **TLS key derivation offers what NIST defines and tests**: [`prd/tls-kdf-extended-master-secret.md`](prd/tls-kdf-extended-master-secret.md).
 
 ## Features
 
 - **Typed Rust wrappers for every exported function in the `oxicrypt` crate.** High priority. The
   `oxicrypt` crate is the Rust interface to the signed shared library: a program that uses it runs
   the validated module instead of compiling the module's crates into itself. The crate declares all
-  337 exported C functions and offers a safe, typed Rust function for part of them. A Rust program
+  343 exported C functions and offers a safe, typed Rust function for part of them. A Rust program
   reaches the rest only by building the `oxicrypt-*` crates in, and that program is not the
   validated module. With a wrapper for each exported function, the whole module is usable from safe
   Rust through the signed library, which decides whether a Rust project that needs the validated
@@ -47,7 +46,7 @@ GitHub issue and is removed from here**.
 - **ARM SVE2 SIMD paths.** Lower priority; pick up when the first ARM customer asks.
 - **Key generation that writes the key pair into caller-provided storage.** `keygen` in
   `oxicrypt-ml-kem`, `oxicrypt-ml-dsa` and `oxicrypt-slh-dsa` returns the key pair by value, so the
-  compiler may leave copies of the private key in stack slots the crate does not wipe. A form that
+  compiler may leave copies of the private key in stack slots the crate does not zeroize. A form that
   writes into zeroizing storage the caller passes removes the copies made by the return. It changes
   the public Rust signature of all three crates, so it starts with a PRD covering the three together.
 - **Seal `oxicrypt_module::Rbg`.** The key generation, encapsulation and IV generation services take
@@ -59,9 +58,9 @@ GitHub issue and is removed from here**.
   receives a reason from each of its callers. Stored and exposed through a query in Rust and C, it
   tells an operator which self-test or pairwise consistency test failed, beside the result code
   the failing call already returns.
-- **Wipe block copies and the message schedule in `oxicrypt-sha`.** The streaming types wipe their
+- **Zeroize block copies and the message schedule in `oxicrypt-sha`.** The streaming types zeroize their
   state and buffer on drop. `update` and finalization also copy each block into a local, and the
-  portable compression builds a message schedule from it. Neither is wiped. Wiping both covers the
+  portable compression builds a message schedule from it. Neither is zeroized. Zeroizing both covers the
   hash layer under every caller that hashes a secret: HMAC, the DRBGs, ML-DSA, ML-KEM and SLH-DSA,
   whose standard asks that intermediate data be destroyed (FIPS 205 §3.1). It sits in the inner
   loop of every hash, so it starts with a PRD and a benchmark.

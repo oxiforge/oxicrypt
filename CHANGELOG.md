@@ -15,9 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `oxi_slh_dsa_<set>_keygen_rbg(rbg, pk_out, sk_out)` for each of the twelve SLH-DSA parameter sets generates a key pair from an `OxiDrbg` handle, and returns `RbgTooWeak = 31` for a DRBG below `8n` bits of strength. `OXI_ABI_VERSION` stays 4.
 - SLH-DSA key generation runs a pairwise consistency test, checking the public half held in the private key against the public key, in Rust and in C. On failure it writes nothing, returns `ConditionalTestFailed = 3` and puts the module in its error state.
-- `oxicrypt-slh-dsa` wipes the buffers of key generation, signing and verification (FIPS 205 §3.1), which costs about 5 to 8 percent more time on SHA2-128f and SHA2-256s.
+- `oxicrypt-slh-dsa` zeroizes the buffers of key generation, signing and verification (FIPS 205 §3.1), which costs about 5 to 8 percent more time on SHA2-128f and SHA2-256s.
 - `oxicrypt-slh-dsa` has two cargo features, both default off and enabled by no shipped build: `testing-interfaces`, which compiles `keygen_internal` and `sign_internal`, and `fault-injection`, which compiles the `seam` module that makes the next pairwise consistency test fail.
 - `scripts/check-slh-dsa-pct-call.sh <liboxicrypt_ffi.so>` checks that each of the twelve `oxi_slh_dsa_<set>_keygen_rbg` functions in an x86-64 release library calls the pairwise consistency comparison and branches on its result.
+- `oxi_tls12_extended_master_secret_sha{256,384,512}` and `oxi_tls12_key_expansion_sha{256,384,512}` are six new C functions for the TLS 1.2 KDF; other C functions are unchanged.
+- `Module` in the `oxicrypt` crate has ten TLS methods: `tls12_extended_master_secret_sha{256,384,512}`, `tls12_key_expansion_sha{256,384,512}`, `tls13_hkdf_expand_label_sha256` and `tls13_hkdf_expand_label_sha384`, and `tls13_derive_secret_sha256` and `tls13_derive_secret_sha384`.
+- The `oxicrypt` crate has the `Tls12MasterSecret` type and the constants `TLS12_MASTER_SECRET_LEN`, `TLS12_KEY_BLOCK_MAX_LEN`, `TLS13_SHA256_MAX_OKM_LEN` and `TLS13_SHA384_MAX_OKM_LEN`.
 
 ### Changed
 
@@ -26,11 +29,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The twelve seed-taking `oxi_slh_dsa_<set>_keygen` C functions can return `ConditionalTestFailed = 3`.
 - The C header cites FIPS 205 §10.2.1 Algorithm 22 for SLH-DSA signing, §10.3 Algorithm 24 for verification, §10.2.1 and §10.3 for the 255-byte context limit on signing and verification, and §9.1 Algorithm 18 for seed-taking key generation, for all twelve parameter sets.
 - The `oxicrypt-module` crate documentation cites FIPS 140-3 IG 2.4.C for the approved security service indicator.
+- **Breaking for Rust callers of `oxicrypt-tls-kdf`:** `tls12_extended_master_secret(pre_master_secret, session_hash: &[u8; L], master_secret_out: &mut [u8; 48])` writes the master secret to `master_secret_out`, and the new `tls12_key_expansion` derives the key block.
+- **Breaking for Rust callers of `oxicrypt-tls-kdf`:** the TLS 1.2 functions accept only HMAC-SHA-256, HMAC-SHA-384 and HMAC-SHA-512, and the TLS 1.3 functions only HMAC-SHA-256 and HMAC-SHA-384, checked at compile time. HMAC-SHA-1 is refused.
+- **Breaking for Rust code naming `Service::Tls12Kdf` or `Service::Tls13Kdf`:** both are removed, and values 240 and 241 are reserved. The services are `Tls12KdfSha256`, `Tls12KdfSha384`, `Tls12KdfSha512`, `Tls13KdfSha256` and `Tls13KdfSha384`.
+- The four TLS functions of `oxicrypt-tls-kdf` check the module state again once the derivation completes; a module that has left the operational state gets `NotOperational` and an output of zeros.
+- The power-up self-test of the TLS 1.2 KDF runs the extended master secret and key expansion on a NIST sample vector.
+- The ACVP harness answers the RFC 7627 TLS 1.2 KDF and the TLS 1.3 KDF, and no longer answers `kdf-components / tls / 1.0`.
+- The ACVP harness's TLS 1.3 KDF answers are compared with 30 cases of the NIST ACVP sample for `TLS-v1.3 / KDF / RFC8446`, vendored under `vendor/nist/`, over SHA2-256 and SHA2-384 in every running mode.
 
 ### Deprecated
 
 - `keygen_from_seed` in `oxicrypt-slh-dsa`, which takes the seeds from the caller and is not the approved key generation service. Use `keygen` with a module DRBG.
 - The twelve seed-taking `oxi_slh_dsa_<set>_keygen(seed, pk_out, sk_out)` C functions. Use `oxi_slh_dsa_<set>_keygen_rbg`. They are removed at ABI 5.
+
+### Removed
+
+- **Breaking for Rust callers of `oxicrypt-tls-kdf`:** `tls12_prf`, `tls12_master_secret` and their `_internal` forms are removed.
 
 ## [0.27.0] - 2026-11-27
 

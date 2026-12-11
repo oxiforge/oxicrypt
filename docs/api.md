@@ -17,7 +17,7 @@ build the rustdoc with `cargo doc --workspace --no-deps`.
 | `oxicrypt-aes` | AES block cipher and modes | Yes |
 | `oxicrypt-drbg` | CTR_DRBG, Hash_DRBG, HMAC_DRBG | Yes |
 | `oxicrypt-kdf` | SP 800-108 KBKDF, HKDF, PBKDF2 | Yes |
-| `oxicrypt-tls-kdf` | TLS 1.2 PRF | Yes |
+| `oxicrypt-tls-kdf` | TLS 1.2 KDF with the extended master secret (RFC 7627), TLS 1.3 KDF (RFC 8446 §7.1) | Yes |
 | `oxicrypt-rsa` | RSA-2048 sign/verify/encrypt/decrypt/keygen | Yes |
 | `oxicrypt-ecdsa` | ECDSA P-256 sign/verify/keygen | Yes |
 | `oxicrypt-ecdh` | ECDH P-256 shared secret | Yes |

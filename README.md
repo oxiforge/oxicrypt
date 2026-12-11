@@ -128,8 +128,8 @@ let module = oxicrypt::Module::init(oxicrypt::Profile::Cnsa2)?;
 let digest = module.sha384(b"abc")?;
 ```
 
-The crate wraps a CNSA 2.0 subset of the C functions (SHA-384, HKDF, AES-256-GCM,
-HMAC-DRBG, ML-KEM-1024, ML-DSA-87). See [`oxicrypt/README.md`](oxicrypt/README.md)
+The crate wraps part of the C functions, among them SHA-384, HKDF, AES-256-GCM,
+HMAC-DRBG, ML-KEM-1024, ML-DSA-87 and the TLS 1.2 and 1.3 key derivations. See [`oxicrypt/README.md`](oxicrypt/README.md)
 for the run-time search path and the build variables.
 
 **Compile the module into your binary.** Take only the algorithms you need;
@@ -240,7 +240,7 @@ sequencing.
 | MAC | HMAC over all 11 approved hashes, AES-CMAC (128/192/256) | FIPS 198-1, SP 800-38B |
 | Symmetric | AES-128/192/256 in ECB, CBC, CTR, GCM, CCM, KW, KWP modes | FIPS 197, SP 800-38A/C/D/F |
 | DRBG | CTR_DRBG (AES-128/192/256), Hash_DRBG (SHA-256/384/512), HMAC_DRBG (SHA-256/384/512) | SP 800-90A Rev. 1 |
-| KDF | SP 800-108r1 (counter/feedback/double-pipeline), SP 800-56C Rev 2 KDA-HKDF, TLS 1.2 KDF, TLS 1.3 KDF, PBKDF2 | SP 800-108, SP 800-56Cr2, SP 800-132, RFC 8446 |
+| KDF | SP 800-108r1 (counter/feedback/double-pipeline), SP 800-56C Rev 2 KDA-HKDF, TLS 1.2 KDF with the extended master secret (HMAC-SHA-256/384/512), TLS 1.3 KDF (HMAC-SHA-256/384), PBKDF2 | SP 800-108, SP 800-56Cr2, SP 800-132, SP 800-135r1, RFC 7627, RFC 8446 |
 | SP 800-185 | cSHAKE, KMAC, TupleHash, ParallelHash (+ XOF variants) | SP 800-185 |
 | RSA | RSA-2048/3072/4096 PKCS#1 v1.5 and PSS sign/verify, OAEP encrypt/decrypt, keygen with CRT + Bellcore | FIPS 186-5, SP 800-56Br2 |
 | ECDSA | P-256 and P-384 sign/verify/keygen with DRBG-backed rejection sampling | FIPS 186-5 |
@@ -279,7 +279,7 @@ crates/
   oxicrypt-aes-accel     x86_64 AES-NI block + PCLMULQDQ GCM GHASH acceleration (default-off `accel-aes` feature)
   oxicrypt-drbg          CTR_DRBG, Hash_DRBG, HMAC_DRBG, each seeded by the module from the in-boundary entropy source or the operating system's generator
   oxicrypt-kdf           SP 800-108 KBKDF, HKDF, PBKDF2
-  oxicrypt-tls-kdf       TLS 1.2 KDF (RFC 5246) + TLS 1.3 KDF (RFC 8446 §7.1)
+  oxicrypt-tls-kdf       TLS 1.2 KDF with the extended master secret (RFC 7627) over HMAC-SHA-256/384/512 + TLS 1.3 KDF (RFC 8446 §7.1) over HMAC-SHA-256/384
   oxicrypt-rsa           RSA-2048/3072/4096 sign/verify/encrypt/decrypt/keygen with CRT + Bellcore
   oxicrypt-ecdsa         ECDSA P-256 + P-384 (FIPS 186-5)
   oxicrypt-ecdh          ECDH P-256 + P-384 (SP 800-56Ar3)
@@ -299,7 +299,7 @@ crates/
   oxicrypt-maxwell       Out-of-boundary SP 800-90B entropy-assessment tool (EA-parity estimators, IID battery, restart analysis)
   oxicrypt-zeroize       Volatile zeroization for sensitive security parameters
 
-acvp-harness/           ACVP protocol handler with 83 registered algorithm handlers
+acvp-harness/           ACVP protocol handler with 82 registered algorithm handlers
 benches/                Criterion benchmarks for hot paths (SHA, AES-GCM, HMAC, ECDSA, etc.)
 tools/ct-validation/    dudect-style constant-time timing validation
 tools/acvp-gen/         KAT constant generator from vendored vectors (Python)
@@ -395,7 +395,7 @@ see the design-of-record at [`docs/design/avx2-keccak.md`](docs/design/avx2-kecc
 ## ACVP harness
 
 The ACVP harness is a zero-dependency binary that processes NIST ACVP vector
-sets end-to-end. It currently has 83 registered algorithm handlers covering
+sets end-to-end. It currently has 82 registered algorithm handlers covering
 all test types the demo server is expected to send:
 
 | Test type | Algorithms |
@@ -408,7 +408,7 @@ all test types the demo server is expected to send:
 | LDT | SHA-3 family, SHAKE family |
 | GDT | RSA SigVer, RSA SigGen |
 
-120 ACVP round-trip tests plus 7 CAVP SHS round-trip tests check that the
+121 ACVP round-trip tests plus 7 CAVP SHS round-trip tests check that the
 handlers they cover reproduce the vendored answer fields byte-for-byte, and
 1 further test in `acvp-harness/tests/round_trip.rs` checks that a response
 carries the request's `algorithm` and `revision` fields. The figures are the `#[test]` functions in
@@ -491,7 +491,7 @@ bytes verbatim, polls the verdict, and advances `submit-status.txt`.
 ### Constant-time validation
 
 ```bash
-# Run all fifteen targets (default 100k samples each)
+# Run every target (default 100k samples each)
 cargo run -p ct-validation --release
 
 # Deep-dive a specific target
@@ -535,7 +535,9 @@ vendored vector files.
 NIST `usnistgov/ACVP-Server` is vendored at pinned commit
 `3611942ea10c070dd8bc6afec5682d56c307de8a` under `vendor/nist/` using a
 slim-slice strategy — per-algorithm `kat-slice.json` files plus a
-`MANIFEST.toml` carrying SHA-256 metadata and selected tgId/tcIds. Every
+`MANIFEST.toml` carrying SHA-256 metadata and selected tgId/tcIds. A row
+of `MANIFEST.toml` that names its own `commit` was cut from that commit
+instead. Every
 KAT carries a citation to its source document (FIPS 197 Appendix C,
 SP 800-38A Appendix F, McGrew-Viega Appendix B, SP 800-38B Appendix D,
 RFC 3394 §4, RFC 5649 §6, NIST CAVP CCMVS VPT vectors, and the
@@ -555,7 +557,7 @@ DH-3072 (RFC 3526 Group 15), ML-KEM-512/-768/-1024 (FIPS 203),
 ML-DSA-44/-65/-87 (FIPS 204), SLH-DSA full family — SHA2 + SHAKE — (FIPS 205), LMS — verification across the SP 800-208 §4.1–§4.4 grid (80 pairs) — and XMSS
 (SP 800-208). CNSA 2.0 / CNSA 1.0 / Migration algorithm-profile gating enforced
 across all algorithm crates and the C ABI (`oxicrypt-ffi`). 82 ACVP
-handlers, 172 power-up self-tests and 127 ACVP/CAVP round-trip tests, all
+handlers, 172 power-up self-tests and 128 ACVP/CAVP round-trip tests, all
 green at this release.
 
 **Phase 3 (current)** — ACVP demo-server grading, gap resolution, and
@@ -684,7 +686,7 @@ The `oxicrypt-ffi` crate currently exposes:
 | Hash one-shots | SHA-2 family + SHA-3 family | FIPS 180-4, FIPS 202 |
 | HMAC one-shots | HMAC over 7 SHA-2/SHA-3 hashes | FIPS 198-1 |
 | AES-128/192/256 (one opaque key handle per mode) | GCM with a module-drawn IV, CCM, CBC, CTR, KW, KWP, CMAC — `oxi_aes_*` | FIPS 197, SP 800-38A/B/C/D/F |
-| KDF | HKDF (extract/expand) + TLS 1.3 HKDF-Expand-Label / Derive-Secret | RFC 5869, RFC 8446 §7.1 |
+| KDF | HKDF (extract/expand) + TLS 1.2 extended master secret / key expansion (SHA-256/384/512) + TLS 1.3 HKDF-Expand-Label / Derive-Secret (SHA-256/384) | RFC 5869, RFC 7627, RFC 5246 §6.3, RFC 8446 §7.1 |
 | ECDSA | P-256 / P-384 stateless (`derive_public_key`, `sign_with_k`, `verify`) + DRBG-driven handle (`new_generate`, `public_key`, `sign_sha*`, `free`) | FIPS 186-5, IG 10.3.A |
 | EdDSA | Ed25519 deterministic keygen / sign / verify | RFC 8032, FIPS 186-5 §7.8 |
 | ECDH | P-256 / P-384 raw shared secret + DRBG-driven keygen | SP 800-56Ar3, FIPS 186-5 §A.2.2, IG 10.3.A |

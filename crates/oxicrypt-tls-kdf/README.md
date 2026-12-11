@@ -1,6 +1,8 @@
 # oxicrypt-tls-kdf
 
-TLS 1.2 KDF per SP 800-135 and the TLS 1.3 KDF per RFC 8446
+The TLS 1.2 KDF with the extended master secret (SP 800-135 Rev. 1 §4.2.2, RFC 7627)
+over HMAC-SHA-256, HMAC-SHA-384 or HMAC-SHA-512, and the TLS 1.3 KDF (RFC 8446 §7.1)
+over HMAC-SHA-256 or HMAC-SHA-384
 
 Part of [oxicrypt](https://github.com/oxiforge/oxicrypt) — a cryptographic module targeting
 FIPS 140-3 Level 1, written entirely in Rust. No C, and no FFI into legacy

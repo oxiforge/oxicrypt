@@ -216,7 +216,7 @@ modules:
       - oxicrypt-sha
 
   - name: oxicrypt-slh-dsa
-    description: "SLH-DSA stateless hash-based signatures (FIPS 205): all 12 §11 parameter sets (SHA-2 and SHAKE, each 128/192/256 s and f), none approved under the CNSA profiles; key generation draws its seeds from an RBG of at least 8n bits and runs a pairwise consistency test, the seed-taking keygen_from_seed is deprecated, deterministic signing, and local copies and intermediates of key generation, signing and verification wiped (FIPS 205 §3.1); a default-off testing-interfaces feature compiles keygen_internal and sign_internal and a default-off fault-injection feature compiles the seam module."
+    description: "SLH-DSA stateless hash-based signatures (FIPS 205): all 12 §11 parameter sets (SHA-2 and SHAKE, each 128/192/256 s and f), none approved under the CNSA profiles; key generation draws its seeds from an RBG of at least 8n bits and runs a pairwise consistency test, the seed-taking keygen_from_seed is deprecated, deterministic signing, and local copies and intermediates of key generation, signing and verification zeroized (FIPS 205 §3.1); a default-off testing-interfaces feature compiles keygen_internal and sign_internal and a default-off fault-injection feature compiles the seam module."
     no_std: true
     depends_on:
       - oxicrypt-module
@@ -247,7 +247,7 @@ modules:
       - oxicrypt-sha
 
   - name: oxicrypt-zeroize
-    description: "Volatile-write zeroization for CSP buffers: zeroize() for byte slices, zeroize_u32() for u32 arrays, zeroize_i16() for i16 arrays, zeroize_i32() for i32 arrays, zeroize_u64() for u64 arrays, and the Zeroizing<T> wrapper that wipes its byte buffer on drop."
+    description: "Volatile-write zeroization for CSP buffers: zeroize() for byte slices, zeroize_u32() for u32 arrays, zeroize_i16() for i16 arrays, zeroize_i32() for i32 arrays, zeroize_u64() for u64 arrays, and the Zeroizing<T> wrapper that zeroizes its byte buffer on drop."
     no_std: true
     depends_on: []
 
@@ -267,7 +267,7 @@ modules:
     depends_on: []
 
   - name: acvp-harness
-    description: ACVP protocol harness and transport client; 78 handlers dispatch NIST ACVP vector sets offline or online against the demo server.
+    description: ACVP protocol harness and transport client; 82 handlers dispatch NIST ACVP vector sets offline or online against the demo server.
     no_std: false
     entry_points:
       - "acvp-harness dispatch <prompt.json> <response.json>"
@@ -2103,7 +2103,7 @@ types:
   - name: SigningKey
     module: oxicrypt-integrity-sign
     kind: opaque
-    description: An ML-DSA-87 signing key — the 32-byte key-generation seed, the private key it derives and its public half — read from a 32-byte seed file or derived from a seed an approved DRBG draws, checked by a pairwise consistency test, wiped on drop, and used to sign a slot's framed signature input deterministically.
+    description: An ML-DSA-87 signing key — the 32-byte key-generation seed, the private key it derives and its public half — read from a 32-byte seed file or derived from a seed an approved DRBG draws, checked by a pairwise consistency test, zeroized on drop, and used to sign a slot's framed signature input deterministically.
 
   # ── oxicrypt (the Rust interface to liboxicrypt_ffi) ──────────────
 
@@ -2388,7 +2388,7 @@ types:
   - name: Tls12MasterSecret
     module: oxicrypt
     kind: struct
-    description: "48-byte TLS 1.2 master secret from a tls12_extended_master_secret method, read by the tls12_key_expansion method of the same hash, zeroed on drop, whose Debug prints only the type name and which implements no Clone, Copy, PartialEq or Hash."
+    description: "48-byte TLS 1.2 master secret from a tls12_extended_master_secret method, read by the tls12_key_expansion method of the same hash, on the heap, zeroed on drop, whose Debug prints only the type name and which implements no Clone, Copy, PartialEq or Hash."
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -2631,7 +2631,7 @@ types:
   - name: Zeroizing
     module: oxicrypt-zeroize
     kind: struct
-    description: "Wrapper over a byte buffer T: AsMut<[u8]> whose contents are a critical security parameter; dereferences to T and wipes every byte with zeroize() when dropped."
+    description: "Wrapper over a byte buffer T: AsMut<[u8]> whose contents are a critical security parameter; dereferences to T and zeroizes every byte with zeroize() when dropped."
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -4941,7 +4941,7 @@ functions:
 
   - name: "EcbKey::new_in_place"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as EcbKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unwiped."
+    description: "Hidden constructor that builds the key as EcbKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
     signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8]) -> Result<&'a mut Self, Error>"
     parameters:
       - name: slot
@@ -4973,7 +4973,7 @@ functions:
 
   - name: "CbcKey::new_in_place"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as CbcKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unwiped."
+    description: "Hidden constructor that builds the key as CbcKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
     signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8]) -> Result<&'a mut Self, Error>"
     parameters:
       - name: slot
@@ -5009,7 +5009,7 @@ functions:
 
   - name: "CtrKey::new_in_place"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as CtrKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unwiped."
+    description: "Hidden constructor that builds the key as CtrKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
     signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8]) -> Result<&'a mut Self, Error>"
     parameters:
       - name: slot
@@ -5045,7 +5045,7 @@ functions:
 
   - name: "GcmKey::new_in_place"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as GcmKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unwiped."
+    description: "Hidden constructor that builds the key as GcmKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
     signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8]) -> Result<&'a mut Self, Error>"
     parameters:
       - name: slot
@@ -5081,7 +5081,7 @@ functions:
 
   - name: "GcmKey::new_with_count_in_place"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as GcmKey::new_with_count does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unwiped."
+    description: "Hidden constructor that builds the key as GcmKey::new_with_count does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
     signature: "pub fn new_with_count_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8], used: u64) -> Result<&'a mut Self, Error>"
     parameters:
       - name: slot
@@ -5121,7 +5121,7 @@ functions:
 
   - name: "GcmKey::new_with_limit_in_place"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as GcmKey::new_with_limit does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unwiped."
+    description: "Hidden constructor that builds the key as GcmKey::new_with_limit does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
     signature: "pub fn new_with_limit_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8], limit: u64) -> Result<&'a mut Self, Error>"
     parameters:
       - name: slot
@@ -5161,7 +5161,7 @@ functions:
 
   - name: "CcmKey::new_in_place"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as CcmKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unwiped."
+    description: "Hidden constructor that builds the key as CcmKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
     signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8], tag_len: usize) -> Result<&'a mut Self, Error>"
     parameters:
       - name: slot
@@ -5201,7 +5201,7 @@ functions:
 
   - name: "CcmKey::new_with_count_in_place"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as CcmKey::new_with_count does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unwiped."
+    description: "Hidden constructor that builds the key as CcmKey::new_with_count does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
     signature: "pub fn new_with_count_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8], tag_len: usize, used: u64) -> Result<&'a mut Self, Error>"
     parameters:
       - name: slot
@@ -5245,7 +5245,7 @@ functions:
 
   - name: "KwKey::new_in_place"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as KwKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unwiped."
+    description: "Hidden constructor that builds the key as KwKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
     signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8]) -> Result<&'a mut Self, Error>"
     parameters:
       - name: slot
@@ -5295,7 +5295,7 @@ functions:
 
   - name: "seam::schedule_wipes"
     module: oxicrypt-aes
-    description: "Hidden count of the AES round-key schedules wiped by their key's Drop in this process so far, every key type and size counted; available with the fault-injection feature."
+    description: "Hidden count of the AES round-key schedules zeroized by their key's Drop in this process so far, every key type and size counted; available with the fault-injection feature."
     signature: "pub fn schedule_wipes() -> u64"
     returns:
       type: u64
@@ -6423,11 +6423,11 @@ functions:
 
   - name: "seam::wiped_draw_count"
     module: oxicrypt-drbg
-    description: "The number of seed-draw buffers of a module-seeded instantiate or reseed that read as all zero when they were dropped, after their wipe; available with the fault-injection feature or in the crate's own tests."
+    description: "The number of seed-draw buffers of a module-seeded instantiate or reseed that read as all zero when they were dropped, after their zeroizing; available with the fault-injection feature or in the crate's own tests."
     signature: "pub fn wiped_draw_count() -> u64"
     returns:
       type: "u64"
-      description: "The count of wiped draw buffers."
+      description: "The count of zeroized draw buffers."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -6436,11 +6436,11 @@ functions:
 
   - name: "seam::unwiped_draw_count"
     module: oxicrypt-drbg
-    description: "The number of seed-draw buffers that held a non-zero byte when they were dropped, after their wipe; available with the fault-injection feature or in the crate's own tests."
+    description: "The number of seed-draw buffers that held a non-zero byte when they were dropped, after their zeroizing; available with the fault-injection feature or in the crate's own tests."
     signature: "pub fn unwiped_draw_count() -> u64"
     returns:
       type: "u64"
-      description: "The count of draw buffers not wiped."
+      description: "The count of draw buffers not zeroized."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -7090,7 +7090,7 @@ functions:
 
   - name: "CmacKey::new_in_place"
     module: oxicrypt-cmac
-    description: "Hidden constructor that builds the key as CmacKey::new does, in a MaybeUninit slot the caller provides, deriving the schedule, K1 and K2 there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is either unwritten or holds a key whose schedule and subkeys are zero, which needs no drop; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule and subkeys unwiped."
+    description: "Hidden constructor that builds the key as CmacKey::new does, in a MaybeUninit slot the caller provides, deriving the schedule, K1 and K2 there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is either unwritten or holds a key whose schedule and subkeys are zero, which needs no drop; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule and subkeys unzeroized."
     signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8], mac_len: usize) -> Result<&'a mut Self, Error>"
     parameters:
       - name: slot
@@ -7547,12 +7547,12 @@ functions:
       - name: out
         type: "&mut [u8]"
         direction: out
-        description: "Output buffer, at most 255 blocks of L bytes (8160 for SHA-256, 12240 for SHA-384); a zero-length buffer returns Ok; zeroized on InvalidInput or a refusal during derivation, untouched when an entry check refuses."
+        description: "Output buffer, at most 255 blocks of L bytes (8160 for SHA-256, 12240 for SHA-384); a zero-length buffer returns Ok; derived into directly, zeroized before the call returns on InvalidInput or on a refusal during or after the derivation, untouched when an entry check refuses."
     returns:
       type: "Result<(), Error>"
       error_variants:
         - name: NotOperational
-          condition: Module not Operational (PowerOff, SelfTest, Error or IntegrityUnverified), checked first.
+          condition: Module not Operational (PowerOff, SelfTest, Error or IntegrityUnverified), checked first; also returned when the module leaves Operational during the derivation or by the time it completes, checked again after it.
         - name: AlgorithmRestricted
           condition: Active AlgorithmProfile does not admit P::SERVICE, Service::Tls13KdfSha256 or Service::Tls13KdfSha384; carries that service.
         - name: InvalidInput
@@ -7592,7 +7592,7 @@ functions:
       type: "Result<(), Error>"
       error_variants:
         - name: NotOperational
-          condition: Module not Operational (PowerOff, SelfTest, Error or IntegrityUnverified), checked first.
+          condition: Module not Operational (PowerOff, SelfTest, Error or IntegrityUnverified), checked first; also returned when the module leaves Operational during the derivation or by the time it completes, checked again after it.
         - name: AlgorithmRestricted
           condition: Active AlgorithmProfile does not admit P::SERVICE, Service::Tls13KdfSha256 or Service::Tls13KdfSha384; carries that service.
         - name: InvalidInput
@@ -7608,8 +7608,8 @@ functions:
 
   - name: tls12_extended_master_secret
     module: oxicrypt-tls-kdf
-    description: Derive the TLS 1.2 master secret with the extended master secret of RFC 7627 §4, PRF(pre_master_secret, "extended master secret", session_hash)[0..47]; P is HmacSha256, HmacSha384 or HmacSha512, and the call is gated on P::SERVICE (Service::Tls12KdfSha256, Service::Tls12KdfSha384 or Service::Tls12KdfSha512).
-    signature: 'pub fn tls12_extended_master_secret<P: Tls12Prf<L>, const L: usize>(pre_master_secret: &[u8], session_hash: &[u8; L]) -> Result<[u8; MASTER_SECRET_LEN], Error>'
+    description: Write the TLS 1.2 master secret with the extended master secret of RFC 7627 §4, PRF(pre_master_secret, "extended master secret", session_hash)[0..47], to master_secret_out; P is HmacSha256, HmacSha384 or HmacSha512, and the call is gated on P::SERVICE (Service::Tls12KdfSha256, Service::Tls12KdfSha384 or Service::Tls12KdfSha512).
+    signature: 'pub fn tls12_extended_master_secret<P: Tls12Prf<L>, const L: usize>(pre_master_secret: &[u8], session_hash: &[u8; L], master_secret_out: &mut [u8; MASTER_SECRET_LEN]) -> Result<(), Error>'
     parameters:
     - name: pre_master_secret
       type: '&[u8]'
@@ -7621,12 +7621,15 @@ functions:
       type: '&[u8; L]'
       direction: in
       description: RFC 7627 §3 session hash over the handshake messages, under the PRF's own hash, so L bytes.
+    - name: master_secret_out
+      type: '&mut [u8; 48]'
+      direction: out
+      description: The 48-byte extended master secret, derived in a zeroizing buffer and copied here only on success; untouched when a check refuses, zeros for its full length when the module leaves Operational during the derivation or before the output is copied, and owned by the caller, who zeroizes it when the session no longer needs it.
     returns:
-      type: Result<[u8; 48], Error>
-      description: The 48-byte extended master secret, derived in a zeroizing buffer and copied out only on success; the caller owns it and zeroizes it when the session no longer needs it.
+      type: Result<(), Error>
       error_variants:
       - name: NotOperational
-        condition: Module not Operational (PowerOff, SelfTest, Error or IntegrityUnverified), checked first; also returned when the module leaves Operational during the derivation, and then no master secret is returned.
+        condition: Module not Operational (PowerOff, SelfTest, Error or IntegrityUnverified), checked first; also returned when the module leaves Operational during the derivation or before the output is copied.
       - name: AlgorithmRestricted
         condition: Active AlgorithmProfile does not admit P::SERVICE, Service::Tls12KdfSha256, Service::Tls12KdfSha384 or Service::Tls12KdfSha512; carries that service.
       - name: InvalidInput
@@ -7658,14 +7661,14 @@ functions:
     - name: key_block_out
       type: '&mut [u8]'
       direction: out
-      description: Key block, derived in a zeroizing buffer and copied here only on success; untouched when a check refuses, and zeros for its full length when the module leaves Operational during the derivation.
+      description: Key block, derived in a zeroizing buffer and copied here only on success; untouched when a check refuses, and zeros for its full length when the module leaves Operational during the derivation or before the output is copied.
       constraints:
         valid_range: 1 to 256 bytes
     returns:
       type: Result<(), Error>
       error_variants:
       - name: NotOperational
-        condition: Module not Operational (PowerOff, SelfTest, Error or IntegrityUnverified), checked first; also returned when the module leaves Operational during the derivation.
+        condition: Module not Operational (PowerOff, SelfTest, Error or IntegrityUnverified), checked first; also returned when the module leaves Operational during the derivation or before the output is copied.
       - name: AlgorithmRestricted
         condition: Active AlgorithmProfile does not admit P::SERVICE, Service::Tls12KdfSha256, Service::Tls12KdfSha384 or Service::Tls12KdfSha512; carries that service.
       - name: InvalidInput
@@ -7777,7 +7780,7 @@ functions:
         - name: NotOperational
           condition: Module not initialized.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test (sign-then-verify) failed, reason "ECDSA P-256 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test (sign-then-verify) failed, reason "ECDSA P-256 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
         - name: Rbg
           condition: The generator produced no output.
         - name: RbgTooWeak
@@ -8031,7 +8034,7 @@ functions:
         - name: InvalidInput
           condition: Rejection-sampling exhaustion; in practice only a broken DRBG.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ECDH P-256 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ECDH P-256 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
         - name: Rbg
           condition: The generator produced no output.
         - name: RbgTooWeak
@@ -8070,7 +8073,7 @@ functions:
         - name: InvalidInput
           condition: Rejection-sampling exhaustion; in practice only a broken DRBG.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ECDH P-384 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ECDH P-384 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
         - name: Rbg
           condition: The generator produced no output.
         - name: RbgTooWeak
@@ -8295,7 +8298,7 @@ functions:
     signature: >-
       pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
       -> Result<([u8; 1568], [u8; 3168]), Error>
-    description: ML-KEM.KeyGen for ML-KEM-1024 (FIPS 203 Algorithm 19); checks that rbg has at least 256-bit strength, draws d and then z from it inside the module as two 32-byte requests, expands the pair and runs an encapsulate-then-decapsulate pairwise consistency test (FIPS 140-3 IG 10.3.A) before returning it; d and z are wiped and never returned; the crate root re-exports ml_kem_1024::keygen under this name.
+    description: ML-KEM.KeyGen for ML-KEM-1024 (FIPS 203 Algorithm 19); checks that rbg has at least 256-bit strength, draws d and then z from it inside the module as two 32-byte requests, expands the pair and runs an encapsulate-then-decapsulate pairwise consistency test (FIPS 140-3 IG 10.3.A) before returning it; d and z are zeroized and never returned; the crate root re-exports ml_kem_1024::keygen under this name.
     parameters:
       - name: rbg
         type: "&mut R where R: oxicrypt_module::Rbg"
@@ -8314,12 +8317,12 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-KEM-1024 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-KEM-1024 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
       - description: rbg is instantiated and reports at least 256-bit strength.
     postconditions:
-      - description: Returns a key pair that has passed the pairwise consistency test; every module-owned copy of d, z, the intermediates and the pair is wiped on every exit.
+      - description: Returns a key pair that has passed the pairwise consistency test; every module-owned copy of d, z, the intermediates and the pair is zeroized on every exit.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -8345,7 +8348,7 @@ functions:
         description: An instantiated oxicrypt-drbg DRBG of at least 256-bit strength, whose two 32-byte fills produce d and then z.
     returns:
       type: "Result<(oxicrypt_zeroize::Zeroizing<[u8; 64]>, [u8; 1568], [u8; 3168]), Error>"
-      description: "(d ‖ z, encapsulation_key, decapsulation_key); the seed is wiped when the Zeroizing is dropped."
+      description: "(d ‖ z, encapsulation_key, decapsulation_key); the seed is zeroized when the Zeroizing is dropped."
       error_variants:
         - name: NotOperational
           condition: Module not operational, including after a failed pairwise consistency test.
@@ -8356,7 +8359,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-KEM-1024 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-KEM-1024 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
       - description: rbg is instantiated and reports at least 256-bit strength.
@@ -8384,13 +8387,13 @@ functions:
         constraints:
           size: 32
         direction: in
-        description: The stored seed d; the caller's, not modified, and the caller's to wipe.
+        description: The stored seed d; the caller's, not modified, and the caller's to zeroize.
       - name: z
         type: "&[u8; 32]"
         constraints:
           size: 32
         direction: in
-        description: The stored seed z; the caller's, not modified, and the caller's to wipe.
+        description: The stored seed z; the caller's, not modified, and the caller's to zeroize.
     returns:
       type: "Result<([u8; 1568], [u8; 3168]), Error>"
       description: "(encapsulation_key, decapsulation_key)"
@@ -8400,11 +8403,11 @@ functions:
         - name: AlgorithmRestricted
           condition: ML-KEM-1024 key expansion blocked by active profile.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-KEM-1024 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-KEM-1024 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
     postconditions:
-      - description: The same (d, z) always gives the same pair; every module-owned copy of the intermediates and the pair is wiped on every exit.
+      - description: The same (d, z) always gives the same pair; every module-owned copy of the intermediates and the pair is zeroized on every exit.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -8508,7 +8511,7 @@ functions:
     signature: >-
       pub fn encapsulate<R: oxicrypt_module::Rbg>(ek: &[u8; 1568], rbg: &mut R)
       -> Result<([u8; 32], [u8; 1568]), Error>
-    description: ML-KEM.Encaps for ML-KEM-1024 (FIPS 203 Algorithm 20); runs the FIPS 203 §7.2 encapsulation key check on ek, then checks that rbg has at least 256-bit strength, draws the 32-byte m from it inside the module and encapsulates against ek; m is wiped and never returned; the crate root re-exports ml_kem_1024::encapsulate under this name.
+    description: ML-KEM.Encaps for ML-KEM-1024 (FIPS 203 Algorithm 20); runs the FIPS 203 §7.2 encapsulation key check on ek, then checks that rbg has at least 256-bit strength, draws the 32-byte m from it inside the module and encapsulates against ek; m is zeroized and never returned; the crate root re-exports ml_kem_1024::encapsulate under this name.
     parameters:
       - name: ek
         type: "&[u8; 1568]"
@@ -8670,7 +8673,7 @@ functions:
     signature: >-
       pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
       -> Result<([u8; 800], [u8; 1632]), Error>
-    description: ML-KEM.KeyGen for ML-KEM-512 (FIPS 203 Algorithm 19, k=2); checks that rbg has at least 128-bit strength, draws d and then z from it inside the module as two 32-byte requests, expands the pair and runs an encapsulate-then-decapsulate pairwise consistency test (FIPS 140-3 IG 10.3.A) before returning it; d and z are wiped and never returned.
+    description: ML-KEM.KeyGen for ML-KEM-512 (FIPS 203 Algorithm 19, k=2); checks that rbg has at least 128-bit strength, draws d and then z from it inside the module as two 32-byte requests, expands the pair and runs an encapsulate-then-decapsulate pairwise consistency test (FIPS 140-3 IG 10.3.A) before returning it; d and z are zeroized and never returned.
     parameters:
       - name: rbg
         type: "&mut R where R: oxicrypt_module::Rbg"
@@ -8689,12 +8692,12 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-KEM-512 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-KEM-512 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
       - description: rbg is instantiated and reports at least 128-bit strength.
     postconditions:
-      - description: Returns a key pair that has passed the pairwise consistency test; every module-owned copy of d, z, the intermediates and the pair is wiped on every exit.
+      - description: Returns a key pair that has passed the pairwise consistency test; every module-owned copy of d, z, the intermediates and the pair is zeroized on every exit.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -8717,7 +8720,7 @@ functions:
         description: An instantiated oxicrypt-drbg DRBG of at least 128-bit strength, whose two 32-byte fills produce d and then z.
     returns:
       type: "Result<(oxicrypt_zeroize::Zeroizing<[u8; 64]>, [u8; 800], [u8; 1632]), Error>"
-      description: "(d ‖ z, encapsulation_key, decapsulation_key); the seed is wiped when the Zeroizing is dropped."
+      description: "(d ‖ z, encapsulation_key, decapsulation_key); the seed is zeroized when the Zeroizing is dropped."
       error_variants:
         - name: NotOperational
           condition: Module not operational, including after a failed pairwise consistency test.
@@ -8728,7 +8731,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-KEM-512 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-KEM-512 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
       - description: rbg is instantiated and reports at least 128-bit strength.
@@ -8753,13 +8756,13 @@ functions:
         constraints:
           size: 32
         direction: in
-        description: The stored seed d; the caller's, not modified, and the caller's to wipe.
+        description: The stored seed d; the caller's, not modified, and the caller's to zeroize.
       - name: z
         type: "&[u8; 32]"
         constraints:
           size: 32
         direction: in
-        description: The stored seed z; the caller's, not modified, and the caller's to wipe.
+        description: The stored seed z; the caller's, not modified, and the caller's to zeroize.
     returns:
       type: "Result<([u8; 800], [u8; 1632]), Error>"
       description: "(encapsulation_key, decapsulation_key)"
@@ -8769,11 +8772,11 @@ functions:
         - name: AlgorithmRestricted
           condition: ML-KEM-512 key expansion blocked by active profile.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-KEM-512 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-KEM-512 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
     postconditions:
-      - description: The same (d, z) always gives the same pair; every module-owned copy of the intermediates and the pair is wiped on every exit.
+      - description: The same (d, z) always gives the same pair; every module-owned copy of the intermediates and the pair is zeroized on every exit.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -8788,7 +8791,7 @@ functions:
     signature: >-
       pub fn encapsulate<R: oxicrypt_module::Rbg>(ek: &[u8; 800], rbg: &mut R)
       -> Result<([u8; 32], [u8; 768]), Error>
-    description: ML-KEM.Encaps for ML-KEM-512 (FIPS 203 Algorithm 20, k=2); runs the FIPS 203 §7.2 encapsulation key check on ek, then checks that rbg has at least 128-bit strength, draws the 32-byte m from it inside the module and encapsulates against ek; m is wiped and never returned.
+    description: ML-KEM.Encaps for ML-KEM-512 (FIPS 203 Algorithm 20, k=2); runs the FIPS 203 §7.2 encapsulation key check on ek, then checks that rbg has at least 128-bit strength, draws the 32-byte m from it inside the module and encapsulates against ek; m is zeroized and never returned.
     parameters:
       - name: ek
         type: "&[u8; 800]"
@@ -8922,7 +8925,7 @@ functions:
     signature: >-
       pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
       -> Result<([u8; 1184], [u8; 2400]), Error>
-    description: ML-KEM.KeyGen for ML-KEM-768 (FIPS 203 Algorithm 19, k=3); checks that rbg has at least 192-bit strength, draws d and then z from it inside the module as two 32-byte requests, expands the pair and runs an encapsulate-then-decapsulate pairwise consistency test (FIPS 140-3 IG 10.3.A) before returning it; d and z are wiped and never returned.
+    description: ML-KEM.KeyGen for ML-KEM-768 (FIPS 203 Algorithm 19, k=3); checks that rbg has at least 192-bit strength, draws d and then z from it inside the module as two 32-byte requests, expands the pair and runs an encapsulate-then-decapsulate pairwise consistency test (FIPS 140-3 IG 10.3.A) before returning it; d and z are zeroized and never returned.
     parameters:
       - name: rbg
         type: "&mut R where R: oxicrypt_module::Rbg"
@@ -8941,12 +8944,12 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-KEM-768 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-KEM-768 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
       - description: rbg is instantiated and reports at least 192-bit strength.
     postconditions:
-      - description: Returns a key pair that has passed the pairwise consistency test; every module-owned copy of d, z, the intermediates and the pair is wiped on every exit.
+      - description: Returns a key pair that has passed the pairwise consistency test; every module-owned copy of d, z, the intermediates and the pair is zeroized on every exit.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -8969,7 +8972,7 @@ functions:
         description: An instantiated oxicrypt-drbg DRBG of at least 192-bit strength, whose two 32-byte fills produce d and then z.
     returns:
       type: "Result<(oxicrypt_zeroize::Zeroizing<[u8; 64]>, [u8; 1184], [u8; 2400]), Error>"
-      description: "(d ‖ z, encapsulation_key, decapsulation_key); the seed is wiped when the Zeroizing is dropped."
+      description: "(d ‖ z, encapsulation_key, decapsulation_key); the seed is zeroized when the Zeroizing is dropped."
       error_variants:
         - name: NotOperational
           condition: Module not operational, including after a failed pairwise consistency test.
@@ -8980,7 +8983,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-KEM-768 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-KEM-768 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
       - description: rbg is instantiated and reports at least 192-bit strength.
@@ -9005,13 +9008,13 @@ functions:
         constraints:
           size: 32
         direction: in
-        description: The stored seed d; the caller's, not modified, and the caller's to wipe.
+        description: The stored seed d; the caller's, not modified, and the caller's to zeroize.
       - name: z
         type: "&[u8; 32]"
         constraints:
           size: 32
         direction: in
-        description: The stored seed z; the caller's, not modified, and the caller's to wipe.
+        description: The stored seed z; the caller's, not modified, and the caller's to zeroize.
     returns:
       type: "Result<([u8; 1184], [u8; 2400]), Error>"
       description: "(encapsulation_key, decapsulation_key)"
@@ -9021,11 +9024,11 @@ functions:
         - name: AlgorithmRestricted
           condition: ML-KEM-768 key expansion blocked by active profile.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-KEM-768 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-KEM-768 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
     postconditions:
-      - description: The same (d, z) always gives the same pair; every module-owned copy of the intermediates and the pair is wiped on every exit.
+      - description: The same (d, z) always gives the same pair; every module-owned copy of the intermediates and the pair is zeroized on every exit.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -9040,7 +9043,7 @@ functions:
     signature: >-
       pub fn encapsulate<R: oxicrypt_module::Rbg>(ek: &[u8; 1184], rbg: &mut R)
       -> Result<([u8; 32], [u8; 1088]), Error>
-    description: ML-KEM.Encaps for ML-KEM-768 (FIPS 203 Algorithm 20, k=3); runs the FIPS 203 §7.2 encapsulation key check on ek, then checks that rbg has at least 192-bit strength, draws the 32-byte m from it inside the module and encapsulates against ek; m is wiped and never returned.
+    description: ML-KEM.Encaps for ML-KEM-768 (FIPS 203 Algorithm 20, k=3); runs the FIPS 203 §7.2 encapsulation key check on ek, then checks that rbg has at least 192-bit strength, draws the 32-byte m from it inside the module and encapsulates against ek; m is zeroized and never returned.
     parameters:
       - name: ek
         type: "&[u8; 1184]"
@@ -9174,7 +9177,7 @@ functions:
     signature: >-
       pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
       -> Result<([u8; 2592], [u8; 4896]), Error>
-    description: ML-DSA.KeyGen for ML-DSA-87 (FIPS 204 Algorithm 1); checks that rbg has at least 256-bit strength, draws the 32-byte seed ξ from it inside the module, expands the pair and runs a sign-then-verify pairwise consistency test (FIPS 140-3 IG 10.3.A) before returning it; ξ is wiped and never returned; the crate root re-exports ml_dsa_87::keygen under this name.
+    description: ML-DSA.KeyGen for ML-DSA-87 (FIPS 204 Algorithm 1); checks that rbg has at least 256-bit strength, draws the 32-byte seed ξ from it inside the module, expands the pair and runs a sign-then-verify pairwise consistency test (FIPS 140-3 IG 10.3.A) before returning it; ξ is zeroized and never returned; the crate root re-exports ml_dsa_87::keygen under this name.
     parameters:
       - name: rbg
         type: "&mut R where R: oxicrypt_module::Rbg"
@@ -9193,12 +9196,12 @@ functions:
         - name: Rbg
           condition: The draw failed; carries its RbgError unchanged, for example Uninstantiated.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-DSA-87 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-DSA-87 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
       - description: rbg is instantiated and reports at least 256-bit strength.
     postconditions:
-      - description: Returns a key pair that has passed the pairwise consistency test; every module-owned copy of ξ, the intermediates and the pair is wiped on every exit.
+      - description: Returns a key pair that has passed the pairwise consistency test; every module-owned copy of ξ, the intermediates and the pair is zeroized on every exit.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -9224,7 +9227,7 @@ functions:
         description: An instantiated oxicrypt-drbg DRBG of at least 256-bit strength, whose one 32-byte fill produces ξ.
     returns:
       type: "Result<(oxicrypt_zeroize::Zeroizing<[u8; 32]>, [u8; 2592], [u8; 4896]), Error>"
-      description: "(xi, public_key, secret_key); xi is wiped when the Zeroizing is dropped."
+      description: "(xi, public_key, secret_key); xi is zeroized when the Zeroizing is dropped."
       error_variants:
         - name: NotOperational
           condition: Module not operational, including after a failed pairwise consistency test.
@@ -9235,7 +9238,7 @@ functions:
         - name: Rbg
           condition: The draw failed; carries its RbgError unchanged, for example Uninstantiated.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-DSA-87 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-DSA-87 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
       - description: rbg is instantiated and reports at least 256-bit strength.
@@ -9263,7 +9266,7 @@ functions:
         constraints:
           size: 32
         direction: in
-        description: The stored seed; the caller's, not modified, and the caller's to wipe.
+        description: The stored seed; the caller's, not modified, and the caller's to zeroize.
     returns:
       type: "Result<([u8; 2592], [u8; 4896]), Error>"
       description: "(public_key, secret_key)"
@@ -9273,11 +9276,11 @@ functions:
         - name: AlgorithmRestricted
           condition: ML-DSA-87 key expansion blocked by active profile.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-DSA-87 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-DSA-87 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
     postconditions:
-      - description: The same ξ always gives the same pair; every module-owned copy of the intermediates and the pair is wiped on every exit.
+      - description: The same ξ always gives the same pair; every module-owned copy of the intermediates and the pair is zeroized on every exit.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -9455,7 +9458,7 @@ functions:
     signature: >-
       pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
       -> Result<([u8; 1312], [u8; 2560]), Error>
-    description: ML-DSA.KeyGen for ML-DSA-44 (FIPS 204 Algorithm 1); checks that rbg has at least 192-bit strength (FIPS 204 §3.6.1 recommends 192 and requires 128; the module requires 192 so the category 2 claim holds), draws ξ inside the module, expands the pair and runs a sign-then-verify pairwise consistency test (FIPS 140-3 IG 10.3.A) before returning it; ξ is wiped and never returned.
+    description: ML-DSA.KeyGen for ML-DSA-44 (FIPS 204 Algorithm 1); checks that rbg has at least 192-bit strength (FIPS 204 §3.6.1 recommends 192 and requires 128; the module requires 192 so the category 2 claim holds), draws ξ inside the module, expands the pair and runs a sign-then-verify pairwise consistency test (FIPS 140-3 IG 10.3.A) before returning it; ξ is zeroized and never returned.
     parameters:
       - name: rbg
         type: "&mut R where R: oxicrypt_module::Rbg"
@@ -9474,7 +9477,7 @@ functions:
         - name: Rbg
           condition: The draw failed; carries its RbgError unchanged, for example Uninstantiated.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-DSA-44 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-DSA-44 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -9497,7 +9500,7 @@ functions:
         description: An instantiated oxicrypt-drbg DRBG of at least 192-bit strength, whose one 32-byte fill produces ξ.
     returns:
       type: "Result<(oxicrypt_zeroize::Zeroizing<[u8; 32]>, [u8; 1312], [u8; 2560]), Error>"
-      description: "(xi, public_key, secret_key); xi is wiped when the Zeroizing is dropped."
+      description: "(xi, public_key, secret_key); xi is zeroized when the Zeroizing is dropped."
       error_variants:
         - name: NotOperational
           condition: Module not operational, including after a failed pairwise consistency test.
@@ -9508,7 +9511,7 @@ functions:
         - name: Rbg
           condition: The draw failed; carries its RbgError unchanged, for example Uninstantiated.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-DSA-44 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-DSA-44 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -9528,7 +9531,7 @@ functions:
         constraints:
           size: 32
         direction: in
-        description: The stored seed; the caller's, not modified, and the caller's to wipe.
+        description: The stored seed; the caller's, not modified, and the caller's to zeroize.
     returns:
       type: "Result<([u8; 1312], [u8; 2560]), Error>"
       description: "(public_key, secret_key)"
@@ -9538,7 +9541,7 @@ functions:
         - name: AlgorithmRestricted
           condition: ML-DSA-44 key expansion blocked by active profile (not in CNSA 1.0 or CNSA 2.0).
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-DSA-44 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-DSA-44 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -9637,7 +9640,7 @@ functions:
     signature: >-
       pub fn keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)
       -> Result<([u8; 1952], [u8; 4032]), Error>
-    description: ML-DSA.KeyGen for ML-DSA-65 (FIPS 204 Algorithm 1); checks that rbg has at least 192-bit strength (FIPS 204 §3.6.1), draws ξ inside the module, expands the pair and runs a sign-then-verify pairwise consistency test (FIPS 140-3 IG 10.3.A) before returning it; ξ is wiped and never returned.
+    description: ML-DSA.KeyGen for ML-DSA-65 (FIPS 204 Algorithm 1); checks that rbg has at least 192-bit strength (FIPS 204 §3.6.1), draws ξ inside the module, expands the pair and runs a sign-then-verify pairwise consistency test (FIPS 140-3 IG 10.3.A) before returning it; ξ is zeroized and never returned.
     parameters:
       - name: rbg
         type: "&mut R where R: oxicrypt_module::Rbg"
@@ -9656,7 +9659,7 @@ functions:
         - name: Rbg
           condition: The draw failed; carries its RbgError unchanged, for example Uninstantiated.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-DSA-65 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-DSA-65 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -9679,7 +9682,7 @@ functions:
         description: An instantiated oxicrypt-drbg DRBG of at least 192-bit strength, whose one 32-byte fill produces ξ.
     returns:
       type: "Result<(oxicrypt_zeroize::Zeroizing<[u8; 32]>, [u8; 1952], [u8; 4032]), Error>"
-      description: "(xi, public_key, secret_key); xi is wiped when the Zeroizing is dropped."
+      description: "(xi, public_key, secret_key); xi is zeroized when the Zeroizing is dropped."
       error_variants:
         - name: NotOperational
           condition: Module not operational, including after a failed pairwise consistency test.
@@ -9690,7 +9693,7 @@ functions:
         - name: Rbg
           condition: The draw failed; carries its RbgError unchanged, for example Uninstantiated.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-DSA-65 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-DSA-65 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -9710,7 +9713,7 @@ functions:
         constraints:
           size: 32
         direction: in
-        description: The stored seed; the caller's, not modified, and the caller's to wipe.
+        description: The stored seed; the caller's, not modified, and the caller's to zeroize.
     returns:
       type: "Result<([u8; 1952], [u8; 4032]), Error>"
       description: "(public_key, secret_key)"
@@ -9720,7 +9723,7 @@ functions:
         - name: AlgorithmRestricted
           condition: ML-DSA-65 key expansion blocked by active profile (not in CNSA 1.0 or CNSA 2.0).
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ML-DSA-65 pairwise consistency"; the pair is wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, reason "ML-DSA-65 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -9829,7 +9832,7 @@ functions:
 
   # ── LMS (SP 800-208 / RFC 8554) ────────────────────────────────────
   # Verification only. The crate root re-exports the LMS_SHA256_M32_H10 /
-  # LMOTS_SHA256_N32_W4 pair shown here; each of the 80 per-pair modules
+  # LMOTS_SHA256_N32_W4 pair shown here; each per-pair module
   # (lms_<family>_m<N>_h<H>_w<W>) carries a verify of the same shape, sized
   # by its own PUBLIC_KEY_LEN and SIGNATURE_LEN.
 
@@ -9991,7 +9994,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -10023,7 +10026,7 @@ functions:
         - name: InvalidInput
           condition: xi is not 96 bytes.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -10143,7 +10146,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10173,7 +10176,7 @@ functions:
         - name: InvalidInput
           condition: xi is not 48 bytes.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10285,7 +10288,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10315,7 +10318,7 @@ functions:
         - name: InvalidInput
           condition: xi is not 48 bytes.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10427,7 +10430,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10457,7 +10460,7 @@ functions:
         - name: InvalidInput
           condition: xi is not 72 bytes.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10569,7 +10572,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10599,7 +10602,7 @@ functions:
         - name: InvalidInput
           condition: xi is not 72 bytes.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10711,7 +10714,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10741,7 +10744,7 @@ functions:
         - name: InvalidInput
           condition: xi is not 96 bytes.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10853,7 +10856,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10883,7 +10886,7 @@ functions:
         - name: InvalidInput
           condition: The supplied seed is not the length this parameter set requires.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -10995,7 +10998,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11025,7 +11028,7 @@ functions:
         - name: InvalidInput
           condition: The supplied seed is not the length this parameter set requires.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11137,7 +11140,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11167,7 +11170,7 @@ functions:
         - name: InvalidInput
           condition: The supplied seed is not the length this parameter set requires.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11279,7 +11282,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11309,7 +11312,7 @@ functions:
         - name: InvalidInput
           condition: The supplied seed is not the length this parameter set requires.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11421,7 +11424,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11451,7 +11454,7 @@ functions:
         - name: InvalidInput
           condition: The supplied seed is not the length this parameter set requires.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11563,7 +11566,7 @@ functions:
         - name: Rbg
           condition: A draw failed; carries its RbgError unchanged, for example Uninstantiated, and no later draw is made.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11593,7 +11596,7 @@ functions:
         - name: InvalidInput
           condition: The supplied seed is not the length this parameter set requires.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are wiped and the module has entered its error state.'
+          condition: 'The pairwise consistency test failed, with reason "<parameter set name> pairwise consistency"; the seeds and the pair are zeroized and the module has entered its error state.'
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11718,7 +11721,7 @@ functions:
       fips_approved: false
 
   # ── C ABI (oxicrypt-ffi) ──────────────────────────────────────────
-  # All symbols use the `oxi_` prefix; status codes are OxiResult discriminants.
+  # All symbols but `lama_manifest` use the `oxi_` prefix; status codes are OxiResult discriminants.
 
   - name: oxi_init
     module: oxicrypt-ffi
@@ -12016,7 +12019,7 @@ functions:
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
 
-  # SHA-3 family (FIPS 202); one-shot entry points only.
+  # SHA-3 family (FIPS 202).
 
   - name: oxi_sha3_224
     module: oxicrypt-ffi
@@ -12635,14 +12638,14 @@ functions:
         description: "At most 8160, 255 blocks of 32 bytes (RFC 5869 §2.3)."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed; the service is TLS 1.3 KDF (HMAC-SHA-256)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its length), the module state (NotOperational), the profile (AlgorithmRestricted), the label, context or transcript hash and out_len lengths (InvalidInput), and the module leaving the operational state before the output is copied (NotOperational); the service is TLS 1.3 KDF (HMAC-SHA-256)."
       error_variants:
         - name: NullPointer
           condition: "A pointer is NULL with a non-zero length; the pointers are checked in parameter order."
         - name: InvalidInput
           condition: "secret_len, label_len or context_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the context is longer than 255 bytes (RFC 8446 §7.1), or out_len exceeds 8160."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the derivation or before the output is copied."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including before the output is copied."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.3 KDF (HMAC-SHA-256)."
     postconditions:
@@ -12686,14 +12689,14 @@ functions:
         description: "At most 12240, 255 blocks of 48 bytes (RFC 5869 §2.3)."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed; the service is TLS 1.3 KDF (HMAC-SHA-384)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its length), the module state (NotOperational), the profile (AlgorithmRestricted), the label, context or transcript hash and out_len lengths (InvalidInput), and the module leaving the operational state before the output is copied (NotOperational); the service is TLS 1.3 KDF (HMAC-SHA-384)."
       error_variants:
         - name: NullPointer
           condition: "A pointer is NULL with a non-zero length; the pointers are checked in parameter order."
         - name: InvalidInput
           condition: "secret_len, label_len or context_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the context is longer than 255 bytes (RFC 8446 §7.1), or out_len exceeds 12240."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the derivation or before the output is copied."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including before the output is copied."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.3 KDF (HMAC-SHA-384)."
     postconditions:
@@ -12736,14 +12739,14 @@ functions:
         description: "At most 8160, 255 blocks of 32 bytes (RFC 5869 §2.3)."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed; the service is TLS 1.3 KDF (HMAC-SHA-256)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its length), the module state (NotOperational), the profile (AlgorithmRestricted), the label, context or transcript hash and out_len lengths (InvalidInput), and the module leaving the operational state before the output is copied (NotOperational); the service is TLS 1.3 KDF (HMAC-SHA-256)."
       error_variants:
         - name: NullPointer
           condition: "A pointer is NULL with a non-zero length; the pointers are checked in parameter order."
         - name: InvalidInput
           condition: "secret_len, label_len or transcript_hash_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the transcript hash is longer than 255 bytes (RFC 8446 §7.1), or out_len exceeds 8160."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the derivation or before the output is copied."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including before the output is copied."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.3 KDF (HMAC-SHA-256)."
     postconditions:
@@ -12786,14 +12789,14 @@ functions:
         description: "At most 12240, 255 blocks of 48 bytes (RFC 5869 §2.3)."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed; the service is TLS 1.3 KDF (HMAC-SHA-384)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its length), the module state (NotOperational), the profile (AlgorithmRestricted), the label, context or transcript hash and out_len lengths (InvalidInput), and the module leaving the operational state before the output is copied (NotOperational); the service is TLS 1.3 KDF (HMAC-SHA-384)."
       error_variants:
         - name: NullPointer
           condition: "A pointer is NULL with a non-zero length; the pointers are checked in parameter order."
         - name: InvalidInput
           condition: "secret_len, label_len or transcript_hash_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the transcript hash is longer than 255 bytes (RFC 8446 §7.1), or out_len exceeds 12240."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the derivation or before the output is copied."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including before the output is copied."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.3 KDF (HMAC-SHA-384)."
     postconditions:
@@ -12824,14 +12827,14 @@ functions:
         description: "Exactly 48 writable bytes; receives the master secret, which the caller zeroizes when the session no longer needs it."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), master_secret_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), pre_master_secret_len of 0 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
       error_variants:
         - name: NullPointer
           condition: "session_hash or master_secret_out is NULL, or pre_master_secret is NULL with a non-zero length; each pointer is checked in parameter order, and a range that runs past the top of the address space, or a pre_master_secret_len above SIZE_MAX / 2, returns InvalidInput at its position."
         - name: InvalidInput
           condition: "master_secret_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when pre_master_secret_len is 0."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the derivation or before the master secret is copied, when master_secret_out then holds zeros for its 48 bytes."
+          condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves master_secret_out untouched; or the module enters the Error state during the derivation or before the master secret is copied, which leaves master_secret_out holding zeros for its 48 bytes."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.2 KDF (HMAC-SHA-256)."
     preconditions:
@@ -12866,14 +12869,14 @@ functions:
         description: "Exactly 48 writable bytes; receives the master secret, which the caller zeroizes when the session no longer needs it."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), master_secret_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), pre_master_secret_len of 0 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
       error_variants:
         - name: NullPointer
           condition: "session_hash or master_secret_out is NULL, or pre_master_secret is NULL with a non-zero length; each pointer is checked in parameter order, and a range that runs past the top of the address space, or a pre_master_secret_len above SIZE_MAX / 2, returns InvalidInput at its position."
         - name: InvalidInput
           condition: "master_secret_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when pre_master_secret_len is 0."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the derivation or before the master secret is copied, when master_secret_out then holds zeros for its 48 bytes."
+          condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves master_secret_out untouched; or the module enters the Error state during the derivation or before the master secret is copied, which leaves master_secret_out holding zeros for its 48 bytes."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.2 KDF (HMAC-SHA-384)."
     preconditions:
@@ -12908,14 +12911,14 @@ functions:
         description: "Exactly 48 writable bytes; receives the master secret, which the caller zeroizes when the session no longer needs it."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), master_secret_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), pre_master_secret_len of 0 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
       error_variants:
         - name: NullPointer
           condition: "session_hash or master_secret_out is NULL, or pre_master_secret is NULL with a non-zero length; each pointer is checked in parameter order, and a range that runs past the top of the address space, or a pre_master_secret_len above SIZE_MAX / 2, returns InvalidInput at its position."
         - name: InvalidInput
           condition: "master_secret_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when pre_master_secret_len is 0."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the derivation or before the master secret is copied, when master_secret_out then holds zeros for its 48 bytes."
+          condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves master_secret_out untouched; or the module enters the Error state during the derivation or before the master secret is copied, which leaves master_secret_out holding zeros for its 48 bytes."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.2 KDF (HMAC-SHA-512)."
     preconditions:
@@ -12954,14 +12957,14 @@ functions:
         description: "1 to 256."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), key_block_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), key_block_len of 0 or above 256 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
       error_variants:
         - name: NullPointer
           condition: "master_secret, server_random or client_random is NULL, or key_block_out is NULL with a non-zero length; each pointer is checked in parameter order, and a range that runs past the top of the address space, or a key_block_len above SIZE_MAX / 2, returns InvalidInput at its position."
         - name: InvalidInput
           condition: "key_block_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when key_block_len is 0 or above 256."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the derivation or before the key block is copied, when key_block_out then holds zeros for its key_block_len bytes."
+          condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves key_block_out untouched; or the module enters the Error state during the derivation or before the key block is copied, which leaves key_block_out holding zeros for its key_block_len bytes."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.2 KDF (HMAC-SHA-256)."
     preconditions:
@@ -13000,14 +13003,14 @@ functions:
         description: "1 to 256."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), key_block_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), key_block_len of 0 or above 256 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
       error_variants:
         - name: NullPointer
           condition: "master_secret, server_random or client_random is NULL, or key_block_out is NULL with a non-zero length; each pointer is checked in parameter order, and a range that runs past the top of the address space, or a key_block_len above SIZE_MAX / 2, returns InvalidInput at its position."
         - name: InvalidInput
           condition: "key_block_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when key_block_len is 0 or above 256."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the derivation or before the key block is copied, when key_block_out then holds zeros for its key_block_len bytes."
+          condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves key_block_out untouched; or the module enters the Error state during the derivation or before the key block is copied, which leaves key_block_out holding zeros for its key_block_len bytes."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.2 KDF (HMAC-SHA-384)."
     preconditions:
@@ -13046,14 +13049,14 @@ functions:
         description: "1 to 256."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, in the order listed."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), key_block_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), key_block_len of 0 or above 256 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
       error_variants:
         - name: NullPointer
           condition: "master_secret, server_random or client_random is NULL, or key_block_out is NULL with a non-zero length; each pointer is checked in parameter order, and a range that runs past the top of the address space, or a key_block_len above SIZE_MAX / 2, returns InvalidInput at its position."
         - name: InvalidInput
           condition: "key_block_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when key_block_len is 0 or above 256."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the derivation or before the key block is copied, when key_block_out then holds zeros for its key_block_len bytes."
+          condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves key_block_out untouched; or the module enters the Error state during the derivation or before the key block is copied, which leaves key_block_out holding zeros for its key_block_len bytes."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.2 KDF (HMAC-SHA-512)."
     preconditions:
@@ -14396,7 +14399,7 @@ functions:
       handles_secrets: true
       fips_approved: true
 
-  # ECDSA (FIPS 186-5) — stateless surface; three entry points per curve over byte arrays.
+  # ECDSA (FIPS 186-5) — stateless surface; entry points per curve over byte arrays.
 
   - name: oxi_ecdsa_p256_derive_public_key
     module: oxicrypt-ffi
@@ -14624,7 +14627,7 @@ functions:
       handles_secrets: false
       fips_approved: true
 
-  # ECDSA DRBG-driven (FIPS 186-5 §A.2.2 + IG 10.3.A) — eight C ABI entry points plus two opaque PCT-at-construction private-key handle types.
+  # ECDSA DRBG-driven (FIPS 186-5 §A.2.2 + IG 10.3.A) — C ABI entry points and opaque PCT-at-construction private-key handle types.
 
 
   - name: oxi_ecdsa_p256_private_key_new_generate
@@ -14711,7 +14714,7 @@ functions:
 
   - name: oxi_ecdsa_p256_private_key_sign_sha256
     module: oxicrypt-ffi
-    description: Sign msg with ECDSA P-256 + SHA-256 under the handle, sampling a fresh nonce k from the caller's DRBG via the FIPS 186-5 §A.2.2 rejection sampler (retries up to 8 times on r==0 or s==0, then InvalidInput = 5), writing 64 bytes (r || s) into sig_out.
+    description: Sign msg with ECDSA P-256 + SHA-256 under the handle, sampling a fresh nonce k from the caller's DRBG via the FIPS 186-5 §A.2.2 rejection sampler (a fresh k on r==0 or s==0, at most 8 draws in all, then InvalidInput = 5), writing 64 bytes (r || s) into sig_out.
     signature: >-
       int oxi_ecdsa_p256_private_key_sign_sha256(const OxiEcdsaP256PrivateKey *key,
       OxiHmacDrbgSha256 *drbg, const uint8_t *msg_ptr, size_t msg_len,
@@ -14877,7 +14880,7 @@ functions:
       handles_secrets: true
       fips_approved: true
 
-  # EdDSA Ed25519 (RFC 8032, FIPS 186-5 §7.8) — three deterministic entry points over byte arrays.
+  # EdDSA Ed25519 (RFC 8032, FIPS 186-5 §7.8) — deterministic entry points over byte arrays.
 
   - name: oxi_ed25519_keygen
     module: oxicrypt-ffi
@@ -14985,7 +14988,7 @@ functions:
       handles_secrets: false
       fips_approved: true
 
-  # ECDH (SP 800-56Ar3 §5.7.1.2) — two stateless entry points, one per curve.
+  # ECDH (SP 800-56Ar3 §5.7.1.2) — stateless entry points, one per curve.
 
   - name: oxi_ecdh_p256_compute_shared_secret
     module: oxicrypt-ffi
@@ -15141,7 +15144,7 @@ functions:
       handles_secrets: true
       fips_approved: true
 
-  # DH-3072 (RFC 3526 Group 15, SP 800-56Ar3 §5.7.1.1) — one stateless entry point computing Z = y^x mod p over the 3072-bit safe prime.
+  # DH-3072 (RFC 3526 Group 15, SP 800-56Ar3 §5.7.1.1) — a stateless entry point computing Z = y^x mod p over the 3072-bit safe prime.
 
   - name: oxi_dh3072_compute_shared_secret
     module: oxicrypt-ffi
@@ -15216,7 +15219,7 @@ functions:
       handles_secrets: true
       fips_approved: true
 
-  # RSA verify (FIPS 186-5 §5.4 / RFC 8017 §8) — six stateless entry points across {2048, 3072, 4096} × {PKCS#1 v1.5, PSS}, hash-locked to SHA-256.
+  # RSA verify (FIPS 186-5 §5.4 / RFC 8017 §8) — stateless entry points across {2048, 3072, 4096} × {PKCS#1 v1.5, PSS}, hash-locked to SHA-256.
 
   - name: oxi_rsa_pkcs1_v15_verify_2048_sha256
     module: oxicrypt-ffi
@@ -16751,8 +16754,8 @@ functions:
       handles_secrets: false
       fips_approved: true
 
-  # ── SLH-DSA — 11 additional FIPS 205 §11 variants ─────────────
-  # Per-variant keygen/sign/verify; CNSSP-15 lists no SLH-DSA parameter set, so all 12 are Unrestricted-only.
+  # ── SLH-DSA — FIPS 205 §11 variants ─────────────
+  # Per-variant keygen/sign/verify; every parameter set is Unrestricted-only, as CNSSP-15 lists none.
 
   - name: oxi_slh_dsa_sha2_128s_keygen
     module: oxicrypt-ffi
@@ -18609,7 +18612,7 @@ functions:
       fips_approved: true
 
   # ── LMS per-pair family ─────────────────────────────────────────
-  # oxi_lms_verify covers LMS_SHA256_M32_H10 / LMOTS_SHA256_N32_W4. The 80 per-pair
+  # oxi_lms_verify covers LMS_SHA256_M32_H10 / LMOTS_SHA256_N32_W4. The per-pair
   # oxi_lms_<family>_m<N>_h<H>_w<W>_verify functions, one per SP 800-208 §4.1-§4.4 pair,
   # share its signature, sized by the pair's public-key and signature lengths.
 
@@ -19320,7 +19323,7 @@ functions:
   - name: oxi_drbg_free
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: "Free a shared DRBG handle, wiping its key material and then every byte of the handle before release; NULL is a no-op and freeing a handle another thread is using is undefined behaviour."
+    description: "Free a shared DRBG handle, zeroizing its key material and then every byte of the handle before release; NULL is a no-op and freeing a handle another thread is using is undefined behaviour."
     signature: >-
       void oxi_drbg_free(OxiDrbg *h)
     parameters:
@@ -19544,7 +19547,7 @@ functions:
 
   - name: oxi_test_last_freed_bytes_zero
     module: oxicrypt-ffi
-    description: "Report whether the last handle allocation the module wiped and released, a DRBG handle or an AES key handle, read as all zero before its memory was released; available with the fault-injection feature"
+    description: "Report whether the last handle allocation the module zeroized and released, a DRBG handle or an AES key handle, read as all zero before its memory was released; available with the fault-injection feature"
     signature: >-
       int oxi_test_last_freed_bytes_zero(void)
     returns:
@@ -19617,7 +19620,7 @@ functions:
       handles_secrets: false
       fips_approved: false
 
-  # ── HMAC-DRBG-SHA-384 / -SHA-512 — additive variants ──
+  # ── HMAC-DRBG-SHA-384 / -SHA-512 ──
 
 
   - name: oxi_hmac_drbg_sha384_new
@@ -19970,7 +19973,7 @@ functions:
       handles_secrets: true
       fips_approved: true
 
-  # ── Hash-DRBG-SHA-256 / -SHA-384 / -SHA-512 — additive variants ──
+  # ── Hash-DRBG-SHA-256 / -SHA-384 / -SHA-512 ──
 
 
   - name: oxi_hash_drbg_sha256_new
@@ -20492,7 +20495,7 @@ functions:
       handles_secrets: true
       fips_approved: true
 
-  # ── CTR-DRBG-AES-128 / -192 / -256 — additive variants ──
+  # ── CTR-DRBG-AES-128 / -192 / -256 ──
   # SP 800-90A §10.2 CTR_DRBG family; _no_df and _df modes are surfaced as distinct entry points per lifecycle stage.
 
 
@@ -22043,7 +22046,7 @@ functions:
 
   - name: Zeroizing::new
     module: oxicrypt-zeroize
-    description: Wrap a byte buffer whose contents are a critical security parameter; the wrapper wipes its bytes with a volatile store when dropped.
+    description: Wrap a byte buffer whose contents are a critical security parameter; the wrapper zeroizes its bytes with a volatile store when dropped.
     signature: 'pub fn new(value: T) -> Zeroizing<T>'
     parameters:
     - name: value
@@ -23316,16 +23319,13 @@ functions:
 # ─────────────────────────────────────────────────────────────────────
 
 # Function-level error_variants carry a name and the exact condition that
-# triggers it, and deliberately do NOT repeat user_action. The recovery advice
-# for a variant does not vary by call site, so restating it at every call site
-# would give it a place to drift at each one.
+# triggers it, and no user_action: a variant's recovery advice is stated once,
+# on its entry in this section.
 #
-# The rule a consumer relies on: every name appearing in a function's
-# returns.error_variants also appears as a variant of an entry in this section,
-# and that entry carries recoverable and user_action. Resolution is by name.
-#
-# Names are unique across error types here, so resolution needs no
-# qualification by the function's return type.
+# A name in a function's returns.error_variants resolves by name to a variant
+# of an entry in this section, which carries recoverable and user_action. That
+# every name resolves, and that names are unique across error types, is
+# unproven.
   - name: read_self
     module: oxicrypt-imageread
     description: Copy out.len() bytes beginning at addr in this process's own loaded image into out, through a kernel-mediated copy that reports an unmapped address rather than faulting.
@@ -24540,7 +24540,7 @@ functions:
 
   - name: "Module::ml_dsa_44_keygen"
     module: oxicrypt
-    description: "ML-DSA-44 key generation (FIPS 204 Algorithm 1) with the seed ξ drawn by the module from rbg; the module runs the pairwise consistency test on the pair and wipes ξ; calls oxi_ml_dsa_44_keygen_rbg."
+    description: "ML-DSA-44 key generation (FIPS 204 Algorithm 1) with the seed ξ drawn by the module from rbg; the module runs the pairwise consistency test on the pair and zeroizes ξ; calls oxi_ml_dsa_44_keygen_rbg."
     signature: "pub fn Module::ml_dsa_44_keygen(self, rbg: &mut Drbg) -> Result<(MlDsa44PublicKey, MlDsa44SecretKey), Error>"
     returns:
       type: "Result<(MlDsa44PublicKey, MlDsa44SecretKey), Error>"
@@ -24646,7 +24646,7 @@ functions:
 
   - name: "Module::ml_dsa_65_keygen"
     module: oxicrypt
-    description: "ML-DSA-65 key generation (FIPS 204 Algorithm 1) with the seed ξ drawn by the module from rbg; the module runs the pairwise consistency test on the pair and wipes ξ; calls oxi_ml_dsa_65_keygen_rbg."
+    description: "ML-DSA-65 key generation (FIPS 204 Algorithm 1) with the seed ξ drawn by the module from rbg; the module runs the pairwise consistency test on the pair and zeroizes ξ; calls oxi_ml_dsa_65_keygen_rbg."
     signature: "pub fn Module::ml_dsa_65_keygen(self, rbg: &mut Drbg) -> Result<(MlDsa65PublicKey, MlDsa65SecretKey), Error>"
     returns:
       type: "Result<(MlDsa65PublicKey, MlDsa65SecretKey), Error>"
@@ -24752,7 +24752,7 @@ functions:
 
   - name: "Module::ml_dsa_87_keygen"
     module: oxicrypt
-    description: "ML-DSA-87 key generation (FIPS 204 Algorithm 1) with the seed ξ drawn by the module from rbg; the module runs the pairwise consistency test on the pair and wipes ξ; calls oxi_ml_dsa_87_keygen_rbg."
+    description: "ML-DSA-87 key generation (FIPS 204 Algorithm 1) with the seed ξ drawn by the module from rbg; the module runs the pairwise consistency test on the pair and zeroizes ξ; calls oxi_ml_dsa_87_keygen_rbg."
     signature: "pub fn Module::ml_dsa_87_keygen(self, rbg: &mut Drbg) -> Result<(MlDsa87PublicKey, MlDsa87SecretKey), Error>"
     returns:
       type: "Result<(MlDsa87PublicKey, MlDsa87SecretKey), Error>"
@@ -24858,7 +24858,7 @@ functions:
 
   - name: "Module::ml_kem_512_keygen"
     module: oxicrypt
-    description: "ML-KEM-512 key generation (FIPS 203 Algorithm 19) with the seeds d and z drawn by the module from rbg; the module runs the pairwise consistency test on the pair and wipes the seeds; calls oxi_ml_kem_512_keygen_rbg."
+    description: "ML-KEM-512 key generation (FIPS 203 Algorithm 19) with the seeds d and z drawn by the module from rbg; the module runs the pairwise consistency test on the pair and zeroizes the seeds; calls oxi_ml_kem_512_keygen_rbg."
     signature: "pub fn Module::ml_kem_512_keygen(self, rbg: &mut Drbg) -> Result<(MlKem512EncapsulationKey, MlKem512DecapsulationKey), Error>"
     returns:
       type: "Result<(MlKem512EncapsulationKey, MlKem512DecapsulationKey), Error>"
@@ -24970,7 +24970,7 @@ functions:
 
   - name: "Module::ml_kem_768_keygen"
     module: oxicrypt
-    description: "ML-KEM-768 key generation (FIPS 203 Algorithm 19) with the seeds d and z drawn by the module from rbg; the module runs the pairwise consistency test on the pair and wipes the seeds; calls oxi_ml_kem_768_keygen_rbg."
+    description: "ML-KEM-768 key generation (FIPS 203 Algorithm 19) with the seeds d and z drawn by the module from rbg; the module runs the pairwise consistency test on the pair and zeroizes the seeds; calls oxi_ml_kem_768_keygen_rbg."
     signature: "pub fn Module::ml_kem_768_keygen(self, rbg: &mut Drbg) -> Result<(MlKem768EncapsulationKey, MlKem768DecapsulationKey), Error>"
     returns:
       type: "Result<(MlKem768EncapsulationKey, MlKem768DecapsulationKey), Error>"
@@ -25088,7 +25088,7 @@ functions:
 
   - name: "Module::ml_kem_1024_keygen"
     module: oxicrypt
-    description: "ML-KEM-1024 key generation (FIPS 203 Algorithm 19) with the seeds d and z drawn by the module from rbg; the module runs the pairwise consistency test on the pair and wipes the seeds; calls oxi_ml_kem_1024_keygen_rbg."
+    description: "ML-KEM-1024 key generation (FIPS 203 Algorithm 19) with the seeds d and z drawn by the module from rbg; the module runs the pairwise consistency test on the pair and zeroizes the seeds; calls oxi_ml_kem_1024_keygen_rbg."
     signature: "pub fn Module::ml_kem_1024_keygen(self, rbg: &mut Drbg) -> Result<(MlKem1024EncapsulationKey, MlKem1024DecapsulationKey), Error>"
     returns:
       type: "Result<(MlKem1024EncapsulationKey, MlKem1024DecapsulationKey), Error>"
@@ -26368,7 +26368,7 @@ constants:
     description: "SLH-DSA-SHA2-256s signature size: R (32) + FORS sig (10560) + HT sig (19200)."
 
   # ── RSA DRBG-driven C ABI handle surface (FIPS 186-5 / RFC 8017 §8) ──
-  # 3 opaque PCT-at-construction private-key handles plus 24 entry points: keygen, PKCS#1 v1.5 sign, PSS sign, OAEP encrypt/decrypt, and modulus/exponent accessors.
+  # Opaque PCT-at-construction private-key handles and their entry points: keygen, PKCS#1 v1.5 sign, PSS sign, OAEP encrypt/decrypt, and modulus/exponent accessors.
 
   - name: MIN_DISTINCT_DELTAS_FLOOR
     module: oxicrypt-entropy
