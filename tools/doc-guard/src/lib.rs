@@ -1,13 +1,11 @@
-//! Drift guard for the repository's boundary / `unsafe` accounting.
+//! Drift guard: the repository's documents against the workspace as built.
 //!
-//! Three documentation surfaces state numerals that restate facts about the
-//! workspace as built: the FIPS 140-3 Security Policy (§1 boundary accounting,
-//! §9.2 `forbid(unsafe_code)` accounting, §3.1 FFI surface size), `AGENTS.md`
-//! (project-context paragraph), and `README.md` (architecture header and crate
-//! tree). Hand-maintained numerals drift when crates are added; the tests here
-//! recompute every numeral from the workspace on disk and assert the documented
-//! values match, so the drift is caught by the ordinary test gate instead of a
-//! reviewer.
+//! The FIPS 140-3 Security Policy, `AGENTS.md`, `README.md`, `ISA.md`, the
+//! API manifest, the C header and other documents restate facts about the
+//! workspace: counts, crate sets, versions, service tables, contracts. The
+//! tests here recompute each fact from the workspace on disk and assert the
+//! documents state it, so a document that drifts fails the ordinary test
+//! gate.
 //!
 //! Frozen history — `CHANGELOG.md` entries, dated Appendix B rows, dated
 //! `ISA.md` decision entries — records what was true at its date and is
@@ -17,19 +15,15 @@
 //!
 //! The Security Policy is withheld from the public tree and lives in a separate
 //! private repository; `docs/security-policy/README.md` explains why and how to
-//! request access. The five guards that assert its content therefore resolve it
+//! request access. The guards that assert its content therefore resolve it
 //! at runtime and **skip** when it is unreachable, so an ordinary clone runs
 //! green with no configuration at all.
 //!
 //! A skip prints to stderr, which a passing test discards, so the skip alone
-//! cannot be the safety net. `security_policy_is_provisioned` is — but it
-//! keys on *claimed* provisioning rather than on absence, and that departure
-//! from the EA-dataset precedent this otherwise mirrors is deliberate. The EA
-//! datasets are public, so failing on absence is right there. This document is
-//! not obtainable by an outside contributor at any price, and failing on its
-//! absence would reintroduce as one failure exactly the hard failures that
-//! removing it from the tree exists to prevent. See that test for the full
-//! state table.
+//! cannot be the safety net. `security_policy_is_provisioned` is, and it keys
+//! on *claimed* provisioning rather than on absence: an outside contributor
+//! cannot obtain this document, and failing on its absence would fail every
+//! public clone. That test holds the full state table.
 
 #[cfg(test)]
 #[allow(
@@ -37,10 +31,8 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
-    // A guard that could not run announces itself on stderr, and the
-    // provisioning gate states that a run under the opt-out is not evidence —
-    // the same convention, for the same reason, as the EA parity gate in
-    // `oxicrypt-maxwell`.
+    // A guard that could not run says so on stderr, and the provisioning gate
+    // states that a run under the opt-out is not evidence.
     clippy::print_stderr
 )]
 mod tests {
@@ -127,8 +119,7 @@ mod tests {
     // ----- the withheld Security Policy -----
     //
     // The policy is not tracked here. It is resolved at runtime from a private
-    // sibling clone, exactly as `oxicrypt-maxwell` resolves the EA v1.1.8
-    // dataset bundle, and every guard that asserts its content skips when it is
+    // sibling clone, and every guard that asserts its content skips when it is
     // unreachable so a public clone runs green.
 
     /// The policy's file name inside its repository.
@@ -191,10 +182,9 @@ mod tests {
     /// Whether the caller has accepted losing the policy assertions by setting
     /// `OXICRYPT_SECURITY_POLICY_OPTIONAL=1`.
     ///
-    /// An opt-out rather than an opt-in, for the same reason as
-    /// `OXICRYPT_EA_DATA_OPTIONAL`: the default must be that an unprovisioned
-    /// checkout says so, or an environment without the document masquerades as
-    /// a passing gate.
+    /// An opt-out rather than an opt-in: the default must be that an
+    /// unprovisioned checkout says so, or an environment without the document
+    /// masquerades as a passing gate.
     fn policy_optional() -> bool {
         std::env::var("OXICRYPT_SECURITY_POLICY_OPTIONAL").is_ok_and(|v| v == "1")
     }
@@ -258,48 +248,31 @@ mod tests {
 
     /// A checkout that *claims* the Security Policy must actually have it.
     ///
-    /// This gate deliberately does **not** mirror `ea_dataset_suite_is_provisioned`
-    /// in its default, and the difference is the whole design. The EA datasets are
-    /// public and anyone can fetch them, so failing by default is right: absence is
-    /// always a fixable mistake. The Security Policy is withheld — an outside
-    /// contributor cannot obtain it at any price, and making a bare clone fail
-    /// `cargo test --workspace` would simply reintroduce, as one failure, the five
-    /// hard failures that removing the document from the tree exists to prevent.
-    ///
-    /// So the gate fires on *claimed* provisioning rather than on absence. A
-    /// checkout asserts a relationship to the policy in exactly two ways: setting
-    /// `$OXICRYPT_SECURITY_POLICY`, or having the sibling clone directory on disk.
-    /// Either one, with the document unreadable, is a misconfiguration on a machine
-    /// that is supposed to be running the full set — and that is worth failing over,
-    /// because it is the maintainer's own checkout going quiet. Neither one is an
-    /// ordinary public clone, which passes and says so.
+    /// The Security Policy is withheld: an outside contributor cannot obtain
+    /// it, and failing on its absence would fail `cargo test --workspace` on
+    /// every public clone. So the gate fires on *claimed* provisioning rather
+    /// than on absence. A checkout claims the policy in exactly two ways:
+    /// setting `$OXICRYPT_SECURITY_POLICY`, or having the sibling clone
+    /// directory on disk. Either one, with the document unreadable, fails.
+    /// Neither one is an ordinary public clone, which passes and says so.
     ///
     /// | State | Outcome |
     /// |---|---|
-    /// | policy readable | pass, all five guards assert |
+    /// | policy readable | pass, every guard asserts |
     /// | `$OXICRYPT_SECURITY_POLICY` set, unreadable | **fail** — a named path that is wrong |
     /// | env unset, clone directory present, file unreadable | **fail** — the clone is there, the document is not |
     /// | env unset, no clone directory | pass with a warning — no claim was made |
     /// | `OXICRYPT_SECURITY_POLICY_OPTIONAL=1` | pass with a warning — claim withdrawn explicitly |
     ///
-    /// The residual is stated rather than hidden: deleting the clone directory
-    /// outright silences the gate. That is the price of not failing every public
-    /// clone, and it is the maintainer's own machine, not a contributor's.
+    /// Deleting the clone directory outright silences the gate: that is the
+    /// cost of not failing every public clone.
     #[test]
     fn security_policy_is_provisioned() {
-        // Internal positive control, and it has to be stronger than "the name
-        // appears in this file". Deleting a `#[test]` attribute leaves the
-        // function present and this control satisfied; the guard then never runs
-        // while the gate reports the precondition met. So each name must carry
-        // BOTH the attribute immediately above it and the skip call that makes it
-        // a policy guard at all — a guard that stopped skipping-on-absence is no
-        // longer one of the five this gate speaks for.
-        //
-        // `#[ignore]` on a guard is NOT caught here and cannot be: it is a
-        // one-token edit that leaves the source shape intact. `cargo clippy
-        // --all-targets -- -D warnings` catches an outright removed `#[test]`
-        // via dead_code; nothing catches `#[ignore]` but review.
-        const GUARDED: [&str; 7] = [
+        // Each name must carry both the `#[test]` attribute immediately above
+        // it and the skip call that makes it a policy guard: a function whose
+        // attribute was deleted never runs, and a guard that does not skip on
+        // absence is not one this gate speaks for.
+        const GUARDED: [&str; 14] = [
             "policy_states_the_alpha_values_the_code_implements",
             "alpha_means_the_same_thing_in_the_policy_and_the_crate_doc",
             "every_cited_resolution_is_named_somewhere_a_reviewer_can_reach",
@@ -307,6 +280,13 @@ mod tests {
             "policy_states_the_as_built_accounting",
             "policy_defers_the_toolchain_versions_to_the_tree",
             "policy_service_table_matches_the_profile_definitions",
+            "policy_tls_service_rows",
+            "policy_tls12_version_statement",
+            "policy_tls_protocol_restriction",
+            "policy_tls_ssp_rows",
+            "policy_tls_self_test_row",
+            "policy_tls_crate_inventory",
+            "policy_no_kdf_components_tls",
         ];
         let own_source = read_doc("tools/doc-guard/src/lib.rs");
         for guard in GUARDED {
@@ -377,20 +357,15 @@ mod tests {
     /// into the tree is otherwise invisible until it is published, and
     /// publication is the one direction that cannot be undone.
     ///
-    /// Two detectors, and the limit of both is stated rather than implied. The
-    /// file-name sweep catches a copy restored at any path; the phrase sweep
-    /// catches one restored under a different name. A copy that was *reflowed*
-    /// as it was moved evades both — this guard is a backstop against accident,
-    /// not an adversary. It also says nothing about git history.
+    /// Two detectors: the file-name sweep catches a copy restored at any path,
+    /// the phrase sweep one restored under a different name. A copy reflowed as
+    /// it was moved evades both, and neither reads git history.
     #[test]
     fn the_security_policy_is_not_in_the_public_tree() {
         /// A phrase the policy states on one line and nothing else in this tree
-        /// does. Already present in this file (it is the clause
-        /// `alpha_means_the_same_thing_in_the_policy_and_the_crate_doc` pins),
-        /// so using it as a detector publishes nothing that was not already
-        /// here. `health.rs` carries the same clause wrapped across `///` lines,
-        /// which a literal scan does not match — deliberately, since markdown
-        /// would not wrap it.
+        /// does. It is the clause
+        /// `alpha_means_the_same_thing_in_the_policy_and_the_crate_doc` pins,
+        /// so naming it here publishes nothing that test does not.
         const POLICY_PHRASE: &str =
             "the probability that a healthy source producing exactly its claimed min-entropy H";
         /// The files legitimately carrying the phrase literally: this guard, and
@@ -507,8 +482,14 @@ mod tests {
 
     /// The ABI number `crates/oxicrypt-ffi/src/abi_version.rs` declares.
     fn abi_version() -> u32 {
-        let src = fs::read_to_string(repo_root().join("crates/oxicrypt-ffi/src/abi_version.rs"))
-            .expect("abi_version.rs readable");
+        abi_version_in(
+            &fs::read_to_string(repo_root().join("crates/oxicrypt-ffi/src/abi_version.rs"))
+                .expect("abi_version.rs readable"),
+        )
+    }
+
+    /// The ABI number the text of `abi_version.rs` declares.
+    fn abi_version_in(src: &str) -> u32 {
         src.lines()
             .find_map(|l| {
                 l.trim()
@@ -779,10 +760,9 @@ mod tests {
     /// Doc-comment markers stripped and whitespace collapsed.
     ///
     /// A claim wrapped across `///` lines is invisible to a literal `contains`,
-    /// and rustfmt rewrapping a line would silently exempt it from the check —
-    /// the same shape as a guard that parses its own source line-by-line and
-    /// stops matching when the declaration moves. Comparing normalised text
-    /// makes the assertion about the sentence, not its line breaks.
+    /// and rustfmt rewrapping a line would silently exempt it from the check.
+    /// Comparing normalised text makes the assertion about the sentence, not
+    /// its line breaks.
     fn normalized(text: &str) -> String {
         let stripped: String = text
             .lines()
@@ -800,11 +780,10 @@ mod tests {
 
     /// The paragraph of `doc` containing `marker`.
     ///
-    /// Claims must be asserted against CURRENT-STATE prose. This crate's module
-    /// docs say frozen history — dated decision rows, changelog entries — is
-    /// deliberately not checked, but a bare `policy.contains("2⁻²⁰")` is
-    /// satisfied by any occurrence, including ones inside dated decision
-    /// rows. Deleting the live sentence would then still pass.
+    /// Claims are asserted against current-state prose: a bare
+    /// `policy.contains("2⁻²⁰")` is satisfied by any occurrence, including
+    /// one inside a dated decision row, so deleting the live sentence would
+    /// still pass.
     fn paragraph_containing<'a>(doc: &'a str, marker: &str) -> &'a str {
         doc.split("\n\n")
             .find(|p| p.contains(marker))
@@ -954,10 +933,6 @@ mod tests {
     }
 
     /// ISC-125 across **every** surface that documents α.
-    ///
-    /// The ruled-out phrasing is denied repo-wide rather than corrected per
-    /// file. A criterion reported as fixed while its own defect persists one
-    /// file away is the thing this whole check family exists to prevent.
     #[test]
     fn no_source_surface_calls_alpha_a_false_positive_probability() {
         /// The ruled-out reading. The Security Policy says α is the
@@ -1019,10 +994,6 @@ mod tests {
     // The claim's entire content is "we satisfy resolution X" — so if X is never
     // named in any document here, a reviewer cannot check the claim against the
     // resolution and the criterion cannot be falsified.
-    //
-    // WHICH resolutions the criteria should name is a normative judgment, not a
-    // code change. This is only the mechanism that stops the set growing, and it
-    // makes the current gap visible.
 
     /// Resolutions cited by a criterion that are named nowhere in the
     /// repository. Listed rather than silently tolerated: the assertion below
@@ -1118,9 +1089,9 @@ mod tests {
 
         // Positive control on the extractor's SHAPE, against a synthetic fixture
         // rather than the live ISA. Asserting only "it matched something real"
-        // cannot detect narrowing: every citation in the ISA today is `D.J`/`D.K`,
-        // so restricting the parser to `D` would keep the live count identical
-        // while making every other resolution family permanently invisible.
+        // cannot detect narrowing: a parser restricted to one section letter
+        // could keep the live count while every other resolution family went
+        // unseen.
         let probe = cited_resolutions(
             "- [ ] X: per IG A.B R1 and Z.Y AC12 and D.K Resolution-7, but not D.KR5 or D.K Rx",
         );
@@ -1172,10 +1143,8 @@ mod tests {
                     .is_none_or(|c| !c.is_ascii_alphanumeric())
             })
         };
-        // The source half of the corpus resolves nothing today — every citation
-        // that resolves does so from the policy — so without this it could be
-        // permanently empty (a renamed `src`, a swallowed read error) and no
-        // assertion would notice half the stated corpus had gone inert.
+        // Without this the source half of the corpus could be empty (a renamed
+        // `src`, a swallowed read error) and no assertion would notice.
         assert!(
             sources.contains("SP 800-90B"),
             "the crate-source corpus is empty or unreadable ({} bytes) — half the \
@@ -1229,7 +1198,7 @@ mod tests {
     // change shape quietly.
 
     /// Drafting markers that must not accumulate in current-state policy prose,
-    /// with the number of occurrences currently open for each.
+    /// with the number of occurrences open for each.
     ///
     /// Pinned per marker, not as a total. A bare total is satisfied by
     /// substitution — delete a `TODO`, add a `[design pending]`, and the sum is
@@ -1239,8 +1208,6 @@ mod tests {
     /// same thing (`**[MARK: …confirm placement with the CST lab…]**`), which a
     /// `TODO`/`pending]` sweep does not see.
     const OPEN_MARKERS: &[(&str, usize)] = &[
-        // Each count is the number of markers of that kind open in the
-        // Security Policy. Lower it in the change that resolves one.
         ("TODO", 1),
         ("TBD", 0),
         ("FIXME", 0),
@@ -3105,10 +3072,9 @@ documented here only for completeness:
     /// Every assertion below that pins a line of code must run against code. A
     /// bare `contains` over a source file is satisfied by a comment quoting the
     /// text it looks for, so `// was: <the arm this check pins>` left behind by
-    /// the very edit the check exists to catch would keep it green. Neither of
-    /// the regions this is applied to contains a string literal holding `//`,
-    /// which is what makes stripping to end-of-line safe here rather than in
-    /// general.
+    /// the very edit the check exists to catch would keep it green. Stripping
+    /// to end-of-line also cuts a string literal at a `//` inside it, so this
+    /// is not a general comment stripper.
     fn code_only(src: &str) -> String {
         src.lines()
             .map(|l| l.split("//").next().unwrap_or(""))
@@ -3135,11 +3101,9 @@ documented here only for completeness:
     /// Files whose Rust-version statements are frozen history rather than
     /// current-state claims, each with the reason it is exempt.
     ///
-    /// This crate's module docs say frozen history is deliberately not checked.
-    /// `CHANGELOG.md` is the dated-entry case that rule was written for. The
-    /// benchmark page is not dated-entry shaped and so needs naming: it records
-    /// the compiler a published measurement was taken under, which does not move
-    /// when the MSRV moves, and rewriting it to track the MSRV would falsify the
+    /// `CHANGELOG.md` holds dated entries. The benchmark page records the
+    /// compiler a published measurement was taken under, which does not move
+    /// when the MSRV moves; rewriting it to track the MSRV would falsify the
     /// measurement.
     const FROZEN_RUST_VERSION_FILES: [(&str, &str); 2] = [
         (
@@ -3176,9 +3140,8 @@ documented here only for completeness:
         "MSRV",
     ];
 
-    /// `.rs` files are deliberately not swept, and the cost is stated rather
-    /// than hidden: a crate doc-comment saying "requires Rust 1.94" is invisible
-    /// here. Sweeping them would read this file's own must-match fixtures —
+    /// `.rs` files are not swept, so a crate doc-comment saying "requires Rust
+    /// 1.94" is invisible here. Sweeping them would read this file's own must-match fixtures —
     /// which contain a deliberately stale `1.94` — as claims about the tree, so
     /// the check would fail on its own test data.
     const SWEPT_EXTENSIONS: [&str; 4] = ["md", "yaml", "yml", "toml"];
@@ -3190,9 +3153,7 @@ documented here only for completeness:
     /// that safe — a second `[package]` section gaining its own `rust-version`
     /// fails here rather than silently returning whichever came first. A trailing
     /// `#` comment is removed before the quotes are stripped, because leaving it
-    /// in returns a value that is wrong rather than a parse that fails, and the
-    /// build pin is restated nowhere in the tree, so a corrupted channel would
-    /// never be contradicted.
+    /// in returns a value that is wrong rather than a parse that fails.
     fn toml_value(src: &str, key: &str) -> String {
         let mut hits: Vec<String> = Vec::new();
         for line in src.lines() {
@@ -3399,9 +3360,8 @@ documented here only for completeness:
     /// Every current-state Rust-version statement in the tree names one of the
     /// two values the authoritative files own.
     ///
-    /// The MSRV is restated across a dozen documents and manifests and the build
-    /// pin in none, and nothing else holds them in step. A stale restatement
-    /// sends a reader to a toolchain that cannot build the workspace.
+    /// A stale restatement sends a reader to a toolchain that cannot build the
+    /// workspace.
     #[test]
     fn rust_version_statements_match_the_authoritative_files() {
         let msrv = workspace_msrv();
@@ -3491,11 +3451,8 @@ documented here only for completeness:
     /// discipline is not evidence that the discipline holds.
     ///
     /// The detector reads any dotted literal, so these two paragraphs may not
-    /// cite `CNSA 2.0` or `TLS 1.3` either. That is a constraint rather than a
-    /// defect: a paragraph whose subject is where toolchain versions live has no
-    /// occasion to name a cipher suite, and the alternative — teaching the
-    /// detector which dotted numbers are innocent — is the allowlist that hides
-    /// the next real one.
+    /// cite `CNSA 2.0` or `TLS 1.3` either: teaching it which dotted numbers
+    /// are innocent would be an allowlist that could hide a real one.
     #[test]
     fn policy_defers_the_toolchain_versions_to_the_tree() {
         let Some(policy) = read_policy() else {
@@ -3568,9 +3525,8 @@ documented here only for completeness:
     ///
     /// A section reference is written `§1.4` and is not a version; a dot only
     /// continues the reference when a digit follows it, so a sentence-ending
-    /// period survives. The detector reads dotted runs only — `edition = "2024"`
-    /// is undotted and is caught by the separate restatement check above, which
-    /// is stated rather than left as a silent gap.
+    /// period survives. The detector reads dotted runs only: `edition = "2024"`
+    /// is undotted and is left to the separate restatement check above.
     fn version_literals(text: &str) -> Vec<String> {
         let chars: Vec<char> = strip_section_refs(text).chars().collect();
         let mut found = Vec::new();
@@ -3656,12 +3612,10 @@ documented here only for completeness:
 
     /// The shortest entry-point token allowed to select candidate services.
     ///
-    /// Chosen by measurement, not by taste. At four characters the module
-    /// segments `ctr`, `hash` and `hmac` select their whole crate's block —
-    /// `oxicrypt_drbg::hash::HashDrbgSha256` pulls in `HashDrbgSha384` — and six
-    /// rows are then reported as understating their profiles when they are
-    /// correct. At five, both directions of the membership check run clean over
-    /// the table as it stands.
+    /// Not four: at four characters the module segments `ctr`, `hash` and
+    /// `hmac` select their whole crate's block (`oxicrypt_drbg::hash::HashDrbgSha256`
+    /// pulls in `HashDrbgSha384`), and correct rows are reported as
+    /// understating their profiles.
     const MIN_ENTRY_TOKEN: usize = 5;
 
     /// Every `Service` variant, mapped to its owning crate and discriminant.
@@ -3867,10 +3821,9 @@ documented here only for completeness:
     /// The profile tokens named by a §4.2 `Profiles` cell.
     ///
     /// Footnote markers ride on the letters (`C1†`), so matching the letters and
-    /// ignoring what trails them is what makes the daggers harmless. The
-    /// consequence is stated rather than hidden: `M` and `M†` are
-    /// indistinguishable here, so a drift in what a dagger *means* is outside
-    /// what any of these checks can see.
+    /// ignoring what trails them is what makes the daggers harmless. `M` and
+    /// `M†` are indistinguishable here, so a drift in what a dagger *means* is
+    /// outside what any of these checks can see.
     fn profile_cell_tokens(cell: &str) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         for (abbrev, _) in PROFILE_ABBREVIATIONS {
@@ -4337,9 +4290,2278 @@ documented here only for completeness:
         );
     }
 
+    // ----- TLS key derivation: the crate, the C header and the policy -----
+
+    /// The workspace root every TLS check reads source from:
+    /// `$OXICRYPT_DOC_GUARD_ROOT` when it is set and not empty, otherwise
+    /// this checkout. The variable runs the TLS checks against another
+    /// checkout of the workspace. A run with it set to a non-empty value
+    /// fails `doc_guard_root_is_unset` by design, so it can never pass as a
+    /// whole.
+    fn source_root() -> PathBuf {
+        match std::env::var(DOC_GUARD_ROOT_VAR) {
+            Ok(root) if !root.is_empty() => PathBuf::from(root),
+            _ => repo_root(),
+        }
+    }
+
+    /// The variable [`source_root`] reads.
+    const DOC_GUARD_ROOT_VAR: &str = "OXICRYPT_DOC_GUARD_ROOT";
+
+    /// A run that reads the TLS checks' source from another tree is not a
+    /// run of this workspace, so it fails here, naming the tree. Stderr is
+    /// discarded on a pass, as `security_policy_is_provisioned` states, so a
+    /// note would not be seen.
+    #[test]
+    fn doc_guard_root_is_unset() {
+        let root = std::env::var(DOC_GUARD_ROOT_VAR).unwrap_or_default();
+        assert!(
+            root.is_empty(),
+            "{DOC_GUARD_ROOT_VAR} is set to {root:?}: the TLS checks read that tree, not this \
+             workspace, so this run is not evidence about the workspace"
+        );
+    }
+
+    fn read_source(rel: &str) -> String {
+        let path = source_root().join(rel);
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+
+    /// Every `.rs` file under `rel`, in path order, joined.
+    fn read_source_dir(rel: &str) -> String {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            let entries =
+                fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
+            for entry in entries.filter_map(Result::ok) {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&source_root().join(rel), &mut files);
+        files.sort();
+        assert!(!files.is_empty(), "no `.rs` file under {rel}");
+        files
+            .iter()
+            .map(|f| fs::read_to_string(f).unwrap_or_else(|e| panic!("read {}: {e}", f.display())))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    const TLS_KDF_SRC: &str = "crates/oxicrypt-tls-kdf/src";
+
+    const FFI_HEADER: &str = "crates/oxicrypt-ffi/include/oxicrypt.h";
+
+    /// The public functions `oxicrypt-tls-kdf` must have, and no others.
+    const TLS_KDF_PUBLIC_FNS: [&str; 10] = [
+        "tls12_extended_master_secret",
+        "tls12_extended_master_secret_internal",
+        "tls12_key_expansion",
+        "tls12_key_expansion_internal",
+        "tls13_hkdf_expand_label",
+        "tls13_hkdf_expand_label_internal",
+        "tls13_derive_secret",
+        "tls13_derive_secret_internal",
+        "self_test",
+        "tls13_self_test",
+    ];
+
+    /// A TLS service: its identifier and printed name, the HMAC type and
+    /// output length its functions are instantiated over, and the suffix of
+    /// its C functions.
+    struct TlsService {
+        id: &'static str,
+        printed: &'static str,
+        /// `12` or `13`.
+        version: &'static str,
+        hmac: &'static str,
+        len: usize,
+        suffix: &'static str,
+    }
+
+    const TLS_SERVICES: [TlsService; 5] = [
+        TlsService {
+            id: "Tls12KdfSha256",
+            printed: "TLS 1.2 KDF (HMAC-SHA-256)",
+            version: "12",
+            hmac: "HmacSha256",
+            len: 32,
+            suffix: "sha256",
+        },
+        TlsService {
+            id: "Tls12KdfSha384",
+            printed: "TLS 1.2 KDF (HMAC-SHA-384)",
+            version: "12",
+            hmac: "HmacSha384",
+            len: 48,
+            suffix: "sha384",
+        },
+        TlsService {
+            id: "Tls12KdfSha512",
+            printed: "TLS 1.2 KDF (HMAC-SHA-512)",
+            version: "12",
+            hmac: "HmacSha512",
+            len: 64,
+            suffix: "sha512",
+        },
+        TlsService {
+            id: "Tls13KdfSha256",
+            printed: "TLS 1.3 KDF (HMAC-SHA-256)",
+            version: "13",
+            hmac: "HmacSha256",
+            len: 32,
+            suffix: "sha256",
+        },
+        TlsService {
+            id: "Tls13KdfSha384",
+            printed: "TLS 1.3 KDF (HMAC-SHA-384)",
+            version: "13",
+            hmac: "HmacSha384",
+            len: 48,
+            suffix: "sha384",
+        },
+    ];
+
+    /// The discriminant and printed name `oxicrypt-module` gives the service
+    /// `id`: its `id = n,` line in `Service` and its `Self::id => "name",`
+    /// arm.
+    fn module_service(module_src: &str, id: &str) -> Option<(u32, String)> {
+        let code = code_only(module_src);
+        let discriminant = code.lines().find_map(|l| {
+            l.trim()
+                .strip_prefix(&format!("{id} = "))?
+                .strip_suffix(',')?
+                .parse()
+                .ok()
+        })?;
+        let printed = code.lines().find_map(|l| {
+            l.trim()
+                .strip_prefix(&format!("Self::{id} => \""))?
+                .strip_suffix("\",")
+                .map(str::to_string)
+        })?;
+        Some((discriminant, printed))
+    }
+
+    /// Whether `hay` contains `needle` with no identifier character on
+    /// either side of it.
+    fn names_ident(hay: &str, needle: &str) -> bool {
+        let ident = |c: char| c.is_alphanumeric() || c == '_';
+        hay.match_indices(needle).any(|(at, _)| {
+            !hay[..at].chars().next_back().is_some_and(ident)
+                && !hay[at.saturating_add(needle.len())..]
+                    .chars()
+                    .next()
+                    .is_some_and(ident)
+        })
+    }
+
+    /// `list` split at every `sep` outside brackets of any kind; the `>` of
+    /// `->` closes nothing.
+    fn split_at_top_level(list: &str, sep: u8) -> Vec<&str> {
+        let b = list.as_bytes();
+        let mut parts = Vec::new();
+        let (mut depth, mut start) = (0usize, 0usize);
+        for (i, &c) in b.iter().enumerate() {
+            match c {
+                b'(' | b'[' | b'{' | b'<' => depth = depth.saturating_add(1),
+                b'>' if i.checked_sub(1).and_then(|j| b.get(j)) == Some(&b'-') => {}
+                b')' | b']' | b'}' | b'>' => depth = depth.saturating_sub(1),
+                _ if c == sep && depth == 0 => {
+                    parts.push(&list[start..i]);
+                    start = i.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+        parts.push(&list[start..]);
+        parts
+    }
+
+    /// The parameter names of a Rust parameter list, in order: the text of
+    /// each top-level parameter before its first `:`, without `mut`, and
+    /// `self` for a parameter with no `:`. A pattern that itself holds a
+    /// `:`, such as `Foo { x: y }: Foo`, is cut at that `:`.
+    fn parameter_names(list: &str) -> Vec<String> {
+        split_at_top_level(list, b',')
+            .into_iter()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| match p.split_once(':') {
+                Some((pattern, _)) => {
+                    let pattern = pattern.trim();
+                    pattern
+                        .strip_prefix("mut ")
+                        .unwrap_or(pattern)
+                        .trim()
+                        .to_string()
+                }
+                None => "self".to_string(),
+            })
+            .collect()
+    }
+
+    /// Every `pub fn` in `src` outside items under `#[cfg(test)]`, with its
+    /// parameter names. `pub(crate)` and the other restricted visibilities
+    /// are not public and are not listed; `const`, `unsafe`, `async` and
+    /// `extern` before `fn` are.
+    ///
+    /// Limits of this text reader: a function a macro generates is not
+    /// listed; one a `cfg` other than `test` removes is listed; an item under
+    /// `#[cfg(test)]` is skipped whatever else its attributes say; and a
+    /// generic bound holding `->` ends the generics early, so the parameter
+    /// names are misread. `Err` when a `#[cfg(test)]` stands on something
+    /// other than an item.
+    fn public_fns(src: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+        use slh_dsa_buffers::{ident_at, keyword_at, matching_close};
+        let text = rust_code(src)?;
+        let b = text.as_bytes();
+        let skip_ws = |mut at: usize| {
+            while b.get(at).is_some_and(u8::is_ascii_whitespace) {
+                at = at.saturating_add(1);
+            }
+            at
+        };
+        let mut out = Vec::new();
+        let mut from = 0usize;
+        while let Some(p) = text[from..].find("pub") {
+            let at = from.saturating_add(p);
+            from = at.saturating_add(3);
+            if !keyword_at(&text, at, "pub") {
+                continue;
+            }
+            let mut cursor = skip_ws(from);
+            loop {
+                let word = ident_at(&text, cursor);
+                if matches!(word, "const" | "unsafe" | "async" | "extern") {
+                    cursor = skip_ws(cursor.saturating_add(word.len()));
+                } else {
+                    break;
+                }
+            }
+            if ident_at(&text, cursor) != "fn" {
+                continue;
+            }
+            cursor = skip_ws(cursor.saturating_add(2));
+            let name = ident_at(&text, cursor).to_string();
+            cursor = skip_ws(cursor.saturating_add(name.len()));
+            if b.get(cursor) == Some(&b'<') {
+                let Some(close) = matching_close(&text, cursor) else {
+                    continue;
+                };
+                cursor = skip_ws(close.saturating_add(1));
+            }
+            let params = (b.get(cursor) == Some(&b'('))
+                .then(|| matching_close(&text, cursor))
+                .flatten()
+                .map(|close| parameter_names(&text[cursor.saturating_add(1)..close]));
+            out.push((name, params.unwrap_or_default()));
+        }
+        Ok(out)
+    }
+
+    /// `src` with its comments and literals blanked and its items under
+    /// `#[cfg(test)]` removed; `Err` when such an attribute stands on
+    /// something other than an item.
+    fn rust_code(src: &str) -> Result<String, String> {
+        use slh_dsa_buffers::{blank_comments_and_literals, test_items_blanked};
+        test_items_blanked(&blank_comments_and_literals(src))
+    }
+
+    /// The `pub const` and `pub static` items of `text` whose type holds a
+    /// function pointer: each hands out a function under another name.
+    fn public_fn_pointers(text: &str) -> Vec<String> {
+        use slh_dsa_buffers::{first_top_level, ident_at, keyword_at};
+        let b = text.as_bytes();
+        let skip_ws = |mut at: usize| {
+            while b.get(at).is_some_and(u8::is_ascii_whitespace) {
+                at = at.saturating_add(1);
+            }
+            at
+        };
+        let mut out = Vec::new();
+        let mut from = 0usize;
+        while let Some(p) = text[from..].find("pub") {
+            let at = from.saturating_add(p);
+            from = at.saturating_add(3);
+            if !keyword_at(text, at, "pub") {
+                continue;
+            }
+            let mut cursor = skip_ws(from);
+            let kind = ident_at(text, cursor);
+            if !matches!(kind, "const" | "static") {
+                continue;
+            }
+            cursor = skip_ws(cursor.saturating_add(kind.len()));
+            if ident_at(text, cursor) == "mut" {
+                cursor = skip_ws(cursor.saturating_add(3));
+            }
+            let name = ident_at(text, cursor);
+            if matches!(name, "" | "fn" | "unsafe" | "async" | "extern") {
+                continue;
+            }
+            let Some(end) = first_top_level(text, cursor, b"=;") else {
+                continue;
+            };
+            let ty: String = text[cursor..end]
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            if ty.contains("fn(") {
+                out.push(name.to_string());
+            }
+        }
+        out
+    }
+
+    /// What the body of `pub trait <name>` in `text` holds beyond
+    /// `const SERVICE: Service;`: a provided method there would be a public
+    /// function outside [`public_fns`]'s reading.
+    fn trait_body_errors(text: &str, name: &str) -> Vec<String> {
+        use slh_dsa_buffers::matching_close;
+        let decl = format!("pub trait {name}");
+        let found: Vec<usize> = text.match_indices(&decl).map(|(at, _)| at).collect();
+        let [at] = found.as_slice() else {
+            return vec![format!(
+                "{} declarations of `{decl}`, expected 1",
+                found.len()
+            )];
+        };
+        let Some(open) = text[*at..].find('{').map(|p| at.saturating_add(p)) else {
+            return vec![format!("`{decl}` has no body")];
+        };
+        let Some(close) = matching_close(text, open) else {
+            return vec![format!("`{decl}`'s body is unterminated")];
+        };
+        let body = text[open.saturating_add(1)..close]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if body == "const SERVICE: Service;" {
+            Vec::new()
+        } else {
+            vec![format!(
+                "`{decl}` holds `{body}`, not only `const SERVICE: Service;`"
+            )]
+        }
+    }
+
+    /// Everything [`tls_kdf_public_fn_errors`] reports for `src`, and a
+    /// public function pointer or a `Tls12Prf` or `Tls13Prf` body beyond
+    /// its service constant.
+    fn tls_kdf_surface_errors(src: &str, expected: &[&str]) -> Vec<String> {
+        let (fns, text) = match public_fns(src).and_then(|f| Ok((f, rust_code(src)?))) {
+            Ok(read) => read,
+            Err(e) => return vec![e],
+        };
+        let mut errors = tls_kdf_public_fn_errors(&fns, expected);
+        for name in public_fn_pointers(&text) {
+            errors.push(format!("`{name}` is a public function pointer"));
+        }
+        for name in ["Tls12Prf", "Tls13Prf"] {
+            errors.extend(trait_body_errors(&text, name));
+        }
+        errors
+    }
+
+    /// What is wrong with a crate's public functions against the set it
+    /// must have: none found, a name missing, extra or defined twice, and a
+    /// TLS 1.2 function with a parameter whose name contains `label`.
+    fn tls_kdf_public_fn_errors(fns: &[(String, Vec<String>)], expected: &[&str]) -> Vec<String> {
+        let mut errors = Vec::new();
+        if fns.is_empty() {
+            errors.push("no public function found".to_string());
+        }
+        let mut found: BTreeMap<&str, usize> = BTreeMap::new();
+        for (name, _) in fns {
+            let n = found.entry(name.as_str()).or_insert(0);
+            *n = n.saturating_add(1);
+        }
+        for (name, n) in &found {
+            if *n > 1 {
+                errors.push(format!("`{name}` is defined {n} times"));
+            }
+            if !expected.contains(name) {
+                errors.push(format!("`{name}` is public and is not in the set"));
+            }
+        }
+        for name in expected {
+            if !found.contains_key(name) {
+                errors.push(format!("`{name}` is not a public function"));
+            }
+        }
+        for (name, params) in fns.iter().filter(|(n, _)| n.starts_with("tls12_")) {
+            for param in params.iter().filter(|p| p.contains("label")) {
+                errors.push(format!("`{name}` takes a parameter `{param}`"));
+            }
+        }
+        errors
+    }
+
+    /// ISC-289: the public functions of `oxicrypt-tls-kdf` are exactly the
+    /// ten of `TLS_KDF_PUBLIC_FNS`, no TLS 1.2 function takes a label, and no
+    /// function is
+    /// reachable through a public function pointer or a provided method of
+    /// `Tls12Prf` or `Tls13Prf`.
+    #[test]
+    fn tls_kdf_public_functions() {
+        let errors = tls_kdf_surface_errors(&read_source_dir(TLS_KDF_SRC), &TLS_KDF_PUBLIC_FNS);
+        assert!(
+            errors.is_empty(),
+            "the public functions of {TLS_KDF_SRC}:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+
+    /// The parameter reader on a receiver, a nested bracket and a `->`, and
+    /// the limits [`public_fns`] states.
+    #[test]
+    fn the_public_function_reader_has_the_limits_it_states() {
+        assert_eq!(
+            parameter_names("&self, f: fn(u8, u8) -> u8, g: [u8; 2], mut h: Vec<(u8, u8)>"),
+            ["self", "f", "g", "h"]
+        );
+        let limits = "macro_rules! make { ($n:ident) => { pub fn $n() {} } }\n\
+                      make!(generated);\n\
+                      #[cfg(feature = \"x\")]\n\
+                      pub fn gated() {}\n\
+                      pub fn bounded<F: Fn(u8) -> u8>(g: F) {}\n";
+        let read = public_fns(limits).unwrap();
+        assert!(!read.iter().any(|(n, _)| n == "generated"), "{read:?}");
+        assert!(read.iter().any(|(n, _)| n == "gated"), "{read:?}");
+        assert!(
+            read.iter()
+                .any(|(n, params)| n == "bounded" && params.is_empty()),
+            "{read:?}"
+        );
+    }
+
+    #[test]
+    fn the_public_function_reader_catches_what_it_must() {
+        const GOOD: &str = "\
+/// pub fn in_a_doc_comment(label: &[u8]) {}
+pub fn tls12_key_expansion<P: Tls12Prf<L>, const L: usize>(
+    master_secret: &[u8; 48],
+    mut key_block_out: &mut [u8],
+) -> Result<(), Error> { let s = \"pub fn in_a_string()\"; Ok(()) }
+pub fn tls13_derive_secret(secret: &[u8], label: &[u8]) {}
+fn tls12_prf_internal(secret: &[u8], label: &[u8]) {}
+pub(crate) fn helper() {}
+pub const KATS: &[u8] = &[];
+pub trait Tls12Prf<const L: usize>: PrfHmac<L> + sealed::Sealed {
+    /// The service.
+    const SERVICE: Service;
+}
+pub trait Tls13Prf<const L: usize>: PrfHmac<L> + sealed::Sealed {
+    const SERVICE: Service;
+}
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) mod tests {
+    pub fn only_in_tests() {}
+}
+#[cfg(test)]
+thread_local! { pub static ONLY_IN_TESTS: fn() = || {}; }
+";
+        let expected = ["tls12_key_expansion", "tls13_derive_secret"];
+        let fns = public_fns(GOOD).unwrap();
+        assert_eq!(fns.len(), 2, "{fns:?}");
+        assert_eq!(fns[0].1, ["master_secret", "key_block_out"]);
+        assert_eq!(
+            tls_kdf_surface_errors(GOOD, &expected),
+            Vec::<String>::new()
+        );
+
+        let reject = |src: &str, needle: &str| {
+            let errors = tls_kdf_surface_errors(src, &expected);
+            assert!(
+                errors.iter().any(|e| e.contains(needle)),
+                "expected an error containing {needle:?}, got {errors:?}"
+            );
+        };
+        reject(
+            &format!("{GOOD}pub fn tls12_prf(secret: &[u8], label: &[u8], out: &mut [u8]) {{}}"),
+            "`tls12_prf` is public",
+        );
+        reject(
+            &format!("{GOOD}pub fn tls12_prf(secret: &[u8], label: &[u8]) {{}}"),
+            "`tls12_prf` takes a parameter `label`",
+        );
+        reject(
+            &GOOD.replace("master_secret: &[u8; 48]", "tls_label: &[u8]"),
+            "takes a parameter `tls_label`",
+        );
+        reject(
+            &format!("{GOOD}pub const fn tls12_master_secret() {{}}"),
+            "`tls12_master_secret` is public",
+        );
+        reject(
+            &format!("{GOOD}pub unsafe extern \"C\" fn exported() {{}}"),
+            "`exported` is public",
+        );
+        reject(
+            &format!("{GOOD}mod inner {{ pub fn tls13_derive_secret() {{}} }}"),
+            "defined 2 times",
+        );
+        reject(
+            &GOOD.replace("pub fn tls13_derive_secret", "fn tls13_derive_secret"),
+            "`tls13_derive_secret` is not a public function",
+        );
+        reject(
+            &format!(
+                "{GOOD}struct S {{ #[cfg(test)] probe: u8 }}\n\
+                 pub fn tls12_prf(secret: &[u8], label: &[u8]) {{}}\n"
+            ),
+            "does not stand on an item",
+        );
+        reject(
+            &GOOD.replace(
+                "    const SERVICE: Service;\n}\npub trait Tls13Prf",
+                "    const SERVICE: Service;\n    fn prf(s: &[u8], label: &[u8]) {}\n}\n\
+                 pub trait Tls13Prf",
+            ),
+            "`pub trait Tls12Prf` holds",
+        );
+        reject(
+            &format!("{GOOD}pub const F: fn(&[u8], &[u8], &mut [u8]) = tls12_prf_internal;\n"),
+            "`F` is a public function pointer",
+        );
+        reject(
+            &format!("{GOOD}pub static G: Option<unsafe fn (&[u8])> = None;\n"),
+            "`G` is a public function pointer",
+        );
+        reject(
+            &GOOD.replace("pub trait Tls13Prf", "pub trait Other"),
+            "0 declarations of `pub trait Tls13Prf`",
+        );
+        reject("", "no public function found");
+    }
+
+    /// Every `impl … Trait<N> for Type` in `src` outside items under
+    /// `#[cfg(test)]`: `N`, the last path segment of `Type`, and the body.
+    /// Read from the text, with the limits [`public_fns`] states, and `Err`
+    /// as it is.
+    fn trait_impls(src: &str, trait_name: &str) -> Result<Vec<(String, String, String)>, String> {
+        use slh_dsa_buffers::{first_top_level, keyword_at, matching_close};
+        let text = rust_code(src)?;
+        let mut out = Vec::new();
+        let mut from = 0usize;
+        while let Some(p) = text[from..].find("impl") {
+            let at = from.saturating_add(p);
+            from = at.saturating_add(4);
+            if !keyword_at(&text, at, "impl") {
+                continue;
+            }
+            let Some(open) = first_top_level(&text, at, b"{;") else {
+                continue;
+            };
+            if text.as_bytes()[open] != b'{' {
+                continue;
+            }
+            let header = text[from..open]
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let Some((trait_part, ty)) = header.split_once(" for ") else {
+                continue;
+            };
+            let trait_part = trait_part.trim();
+            let trait_part = if trait_part.starts_with('<') {
+                let Some(close) = matching_close(trait_part, 0) else {
+                    continue;
+                };
+                trait_part[close.saturating_add(1)..].trim()
+            } else {
+                trait_part
+            };
+            let Some((path, arg)) = trait_part.split_once('<') else {
+                continue;
+            };
+            if path.rsplit("::").next() != Some(trait_name) {
+                continue;
+            }
+            let ty = ty.split(" where ").next().unwrap_or(ty).trim();
+            let end = matching_close(&text, open).unwrap_or(text.len().saturating_sub(1));
+            out.push((
+                arg.trim_end_matches('>').trim().to_string(),
+                ty.rsplit("::").next().unwrap_or(ty).to_string(),
+                text[open..=end].to_string(),
+            ));
+        }
+        Ok(out)
+    }
+
+    /// [`tls_impl_errors`] over the implementations [`trait_impls`] reads
+    /// from `src`, or the reason it could not read them.
+    fn tls_impl_errors_in(
+        src: &str,
+        trait_name: &str,
+        expected: &[(String, &str, &str)],
+    ) -> Vec<String> {
+        match trait_impls(src, trait_name) {
+            Ok(impls) => tls_impl_errors(&impls, trait_name, expected),
+            Err(e) => vec![e],
+        }
+    }
+
+    /// What is wrong with the implementations of `trait_name` against the
+    /// expected `(N, type, service)` triples: a count that differs, an
+    /// implementation for a type or length not expected, a body that does
+    /// not name `Service::<service>`, and an expected triple not implemented
+    /// exactly once.
+    fn tls_impl_errors(
+        impls: &[(String, String, String)],
+        trait_name: &str,
+        expected: &[(String, &str, &str)],
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        if impls.len() != expected.len() {
+            errors.push(format!(
+                "{} implementations of `{trait_name}`, expected {}",
+                impls.len(),
+                expected.len()
+            ));
+        }
+        for (len, ty, body) in impls {
+            match expected.iter().find(|(l, t, _)| l == len && t == ty) {
+                None => errors.push(format!(
+                    "`impl {trait_name}<{len}> for {ty}` is not a hash the PRD names"
+                )),
+                Some((_, _, id)) if !names_ident(body, &format!("Service::{id}")) => {
+                    errors.push(format!(
+                        "`impl {trait_name}<{len}> for {ty}` does not name `Service::{id}`"
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        for (len, ty, _) in expected {
+            let n = impls.iter().filter(|(l, t, _)| l == len && t == ty).count();
+            if n != 1 {
+                errors.push(format!(
+                    "`impl {trait_name}<{len}> for {ty}` appears {n} times, expected once"
+                ));
+            }
+        }
+        errors
+    }
+
+    /// The `(N, type, service)` triples the TLS `version` trait must be
+    /// implemented for.
+    fn expected_tls_impls(version: &str) -> Vec<(String, &'static str, &'static str)> {
+        TLS_SERVICES
+            .iter()
+            .filter(|s| s.version == version)
+            .map(|s| (s.len.to_string(), s.hmac, s.id))
+            .collect()
+    }
+
+    /// ISC-290: `Tls12Prf` is implemented for HMAC-SHA-256, -384 and -512
+    /// and `Tls13Prf` for HMAC-SHA-256 and -384, each naming its own
+    /// service, and for nothing else.
+    #[test]
+    fn tls_kdf_hash_bounds() {
+        let src = read_source_dir(TLS_KDF_SRC);
+        for (trait_name, version, count) in [("Tls12Prf", "12", 3), ("Tls13Prf", "13", 2)] {
+            let expected = expected_tls_impls(version);
+            assert_eq!(expected.len(), count, "the table of TLS {version} hashes");
+            let errors = tls_impl_errors_in(&src, trait_name, &expected);
+            assert!(
+                errors.is_empty(),
+                "{TLS_KDF_SRC}:\n  {}",
+                errors.join("\n  ")
+            );
+        }
+    }
+
+    #[test]
+    fn the_hash_bound_reader_catches_what_it_must() {
+        const GOOD: &str = "\
+/// impl Tls12Prf<32> for InADocComment { const SERVICE: Service = Service::Tls12KdfSha256; }
+impl sealed::Sealed for oxicrypt_hmac::HmacSha256 {}
+impl Tls12Prf<32> for oxicrypt_hmac::HmacSha256 {
+    const SERVICE: Service = Service::Tls12KdfSha256;
+}
+impl crate::Tls12Prf<48> for HmacSha384 {
+    const SERVICE: Service = Service::Tls12KdfSha384;
+}
+impl Tls13Prf<32> for oxicrypt_hmac::HmacSha256 {
+    const SERVICE: Service = Service::Tls13KdfSha256;
+}
+#[cfg(test)]
+mod tests {
+    impl<const L: usize> Tls12Prf<L> for FailingPrf { const SERVICE: Service = Service::Tls12KdfSha256; }
+}
+";
+        let expected: Vec<(String, &str, &str)> = vec![
+            ("32".to_string(), "HmacSha256", "Tls12KdfSha256"),
+            ("48".to_string(), "HmacSha384", "Tls12KdfSha384"),
+        ];
+        let impls = trait_impls(GOOD, "Tls12Prf").unwrap();
+        assert_eq!(impls.len(), 2, "{impls:?}");
+        assert!(tls_impl_errors(&impls, "Tls12Prf", &expected).is_empty());
+
+        let reject = |src: &str, needle: &str| {
+            let errors = tls_impl_errors_in(src, "Tls12Prf", &expected);
+            assert!(
+                errors.iter().any(|e| e.contains(needle)),
+                "expected an error containing {needle:?}, got {errors:?}"
+            );
+        };
+        reject(
+            &format!(
+                "{GOOD}impl Tls12Prf<20> for oxicrypt_hmac::HmacSha1 {{ \
+                 const SERVICE: Service = Service::Tls12KdfSha256; }}"
+            ),
+            "for HmacSha1` is not a hash the PRD names",
+        );
+        reject(
+            &format!(
+                "{GOOD}struct S {{ #[cfg(test)] probe: u8 }}\n\
+                 impl Tls12Prf<20> for oxicrypt_hmac::HmacSha1 {{ \
+                 const SERVICE: Service = Service::Tls12KdfSha256; }}"
+            ),
+            "does not stand on an item",
+        );
+        reject(
+            &format!(
+                "{GOOD}impl<T: PrfHmac<32>> Tls12Prf<32> for T {{ \
+                 const SERVICE: Service = Service::Tls12KdfSha256; }}"
+            ),
+            "for T` is not a hash the PRD names",
+        );
+        reject(
+            &GOOD.replacen("Service::Tls12KdfSha384", "Service::Tls12KdfSha256", 1),
+            "does not name `Service::Tls12KdfSha384`",
+        );
+        reject(
+            &GOOD.replace("impl crate::Tls12Prf<48>", "impl crate::Other<48>"),
+            "1 implementations of `Tls12Prf`, expected 2",
+        );
+        reject(
+            &format!(
+                "{GOOD}impl Tls12Prf<32> for HmacSha256 {{ \
+                 const SERVICE: Service = Service::Tls12KdfSha256; }}"
+            ),
+            "appears 2 times",
+        );
+    }
+
+    /// One bullet of a C function's `Returns` list: the result codes it
+    /// names, in order, and a phrase of its condition as the header states
+    /// it.
+    type ReturnsRow = (Vec<(&'static str, u32)>, String);
+
+    /// The bullets each TLS 1.2 C function's header contract must have, in
+    /// order, as `tls_contracts_name_every_code` checks them against the
+    /// header: the pointers, the overlap, not operational on entry, the
+    /// profile, the zero or excessive `length`, and leaving the operational
+    /// state.
+    fn tls12_returns(length: &str) -> Vec<ReturnsRow> {
+        vec![
+            (
+                vec![("NullPointer", 10), ("InvalidInput", 5)],
+                "in parameter order".to_string(),
+            ),
+            (vec![("InvalidInput", 5)], "shares a byte with".to_string()),
+            (
+                vec![("NotOperational", 1)],
+                "the module is not operational".to_string(),
+            ),
+            (
+                vec![("AlgorithmRestricted", 6)],
+                "the active profile does not admit".to_string(),
+            ),
+            (vec![("InvalidInput", 5)], format!("`{length}` is 0")),
+            (
+                vec![("NotOperational", 1)],
+                "leaves the operational state".to_string(),
+            ),
+        ]
+    }
+
+    /// The bullets each TLS 1.3 C function's header contract must have, in
+    /// order, as `tls_contracts_name_every_code` checks them against the
+    /// header: the pointers, not operational on entry, the profile, the
+    /// label, context and output length, and leaving the operational state.
+    fn tls13_returns() -> Vec<ReturnsRow> {
+        vec![
+            (
+                vec![("NullPointer", 10), ("InvalidInput", 5)],
+                "in parameter order".to_string(),
+            ),
+            (
+                vec![("NotOperational", 1)],
+                "the module is not operational".to_string(),
+            ),
+            (
+                vec![("AlgorithmRestricted", 6)],
+                "the active profile does not admit".to_string(),
+            ),
+            (vec![("InvalidInput", 5)], "the label is empty".to_string()),
+            (
+                vec![("NotOperational", 1)],
+                "leaves the operational state".to_string(),
+            ),
+        ]
+    }
+
+    /// What one C function's header contract must state.
+    #[derive(Debug)]
+    struct CContract {
+        name: String,
+        returns: Vec<ReturnsRow>,
+        service: &'static str,
+        /// Phrases of its `Buffers:` paragraph, each a buffer and its size.
+        sizes: Vec<String>,
+        /// The sentence saying every refusal before the last leaves the
+        /// output untouched, where the contract has one.
+        untouched: Option<String>,
+    }
+
+    /// The ten TLS C functions with the `Returns` bullets each must have,
+    /// the service it is gated on and, for the six TLS 1.2 functions, the
+    /// size of each buffer and the sentence on untouched output.
+    fn tls_c_contracts() -> Vec<CContract> {
+        let untouched = |out: &str| {
+            Some(format!(
+                "Every refusal before the last leaves `{out}` untouched."
+            ))
+        };
+        let mut table = Vec::new();
+        for s in &TLS_SERVICES {
+            let (suffix, service) = (s.suffix, s.printed);
+            if s.version == "12" {
+                table.push(CContract {
+                    name: format!("oxi_tls12_extended_master_secret_{suffix}"),
+                    returns: tls12_returns("pre_master_secret_len"),
+                    service,
+                    untouched: untouched("master_secret_out"),
+                    sizes: vec![
+                        "`pre_master_secret`, `pre_master_secret_len` readable bytes, at least 1"
+                            .to_string(),
+                        format!("`session_hash`, {} readable bytes", s.len),
+                        "`master_secret_out`, 48 writable bytes".to_string(),
+                    ],
+                });
+                table.push(CContract {
+                    name: format!("oxi_tls12_key_expansion_{suffix}"),
+                    returns: tls12_returns("key_block_len"),
+                    service,
+                    untouched: untouched("key_block_out"),
+                    sizes: vec![
+                        "`master_secret`, 48 readable bytes".to_string(),
+                        "`server_random` and `client_random`, 32 readable bytes each".to_string(),
+                        "`key_block_out`, `key_block_len` writable bytes, 1 to 256".to_string(),
+                    ],
+                });
+            } else {
+                for function in ["hkdf_expand_label", "derive_secret"] {
+                    table.push(CContract {
+                        name: format!("oxi_tls13_{function}_{suffix}"),
+                        returns: tls13_returns(),
+                        service,
+                        sizes: Vec::new(),
+                        untouched: None,
+                    });
+                }
+            }
+        }
+        table
+    }
+
+    /// The comment written immediately above the one declaration
+    /// `int name(` in `header`, and that declaration's parameter list.
+    fn header_contract<'a>(header: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+        let decl = format!("\nint {name}(");
+        let mut hits = header.match_indices(&decl);
+        let (at, _) = hits.next()?;
+        if hits.next().is_some() {
+            return None;
+        }
+        let before = header[..at].trim_end().strip_suffix("*/")?;
+        let start = before.rfind("/*")?;
+        let comment = &before[start.saturating_add(2)..];
+        let params_start = at.saturating_add(decl.len());
+        let params_end = params_start.saturating_add(header[params_start..].find(')')?);
+        Some((comment, &header[params_start..params_end]))
+    }
+
+    /// The paragraph of `comment` that starts at `marker`, its whitespace
+    /// collapsed.
+    fn contract_paragraph(comment: &str, marker: &str) -> Option<String> {
+        let at = comment.find(marker)?;
+        let rest = &comment[at..];
+        let para = rest.split("\n\n").next().unwrap_or(rest);
+        Some(para.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
+    /// The bullets of the `Returns` paragraph of `comment`, each with its
+    /// whitespace collapsed: a bullet starts at a line whose text starts
+    /// with `- ` and runs to the next.
+    fn returns_bullets(comment: &str) -> Vec<String> {
+        let Some(at) = comment.find("Returns") else {
+            return Vec::new();
+        };
+        let rest = &comment[at..];
+        let para = rest.split("\n\n").next().unwrap_or(rest);
+        let mut bullets: Vec<String> = Vec::new();
+        for line in para.lines().skip(1) {
+            let t = line.trim();
+            if let Some(start) = t.strip_prefix("- ") {
+                bullets.push(start.to_string());
+            } else if let Some(last) = bullets.last_mut() {
+                last.push(' ');
+                last.push_str(t);
+            }
+        }
+        bullets
+            .iter()
+            .map(|b| b.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect()
+    }
+
+    /// The `` `Name = n` `` result codes of `text` in order, `Ok = 0` left
+    /// out.
+    fn named_codes(text: &str) -> Vec<(String, u32)> {
+        text.split('`')
+            .skip(1)
+            .step_by(2)
+            .filter_map(|span| {
+                let (name, value) = span.split_once(" = ")?;
+                let named = name.starts_with(|c: char| c.is_ascii_uppercase())
+                    && name.chars().all(|c| c.is_ascii_alphanumeric());
+                let value: u32 = value.parse().ok()?;
+                (named && name != "Ok").then(|| (name.to_string(), value))
+            })
+            .collect()
+    }
+
+    /// What a header contract fails to state against its table entry: the
+    /// contract is missing or its declaration appears twice; it does not say
+    /// it is gated on its service by printed name, or names another of
+    /// `services`; its `Returns` bullets differ in number from the table's,
+    /// or one names other codes than its row or lacks its row's condition,
+    /// so two bullets of the same code in swapped order fail; the sentence
+    /// on untouched output is missing where the table gives one; or its
+    /// `Buffers:` paragraph leaves out a pointer parameter of the
+    /// declaration or a size the table gives.
+    ///
+    /// Read from the text: the gate sentence is matched as `Gated on the
+    /// service` followed by the name, so a contract that says it another way
+    /// fails here.
+    fn c_contract_errors(header: &str, entry: &CContract, services: &[&str]) -> Vec<String> {
+        let name = &entry.name;
+        let Some((comment, params)) = header_contract(header, name) else {
+            return vec![format!(
+                "`{name}`: no single declaration with a contract above it"
+            )];
+        };
+        let mut errors = Vec::new();
+        let flat = comment.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !flat.contains(&format!("Gated on the service `{}`", entry.service)) {
+            errors.push(format!(
+                "`{name}`: does not say it is gated on `{}`",
+                entry.service
+            ));
+        }
+        for other in services.iter().filter(|s| **s != entry.service) {
+            if flat.contains(&format!("`{other}`")) {
+                errors.push(format!("`{name}`: names the service `{other}`"));
+            }
+        }
+        let bullets = returns_bullets(comment);
+        if bullets.len() != entry.returns.len() {
+            errors.push(format!(
+                "`{name}`: `Returns` has {} bullets, the table has {}",
+                bullets.len(),
+                entry.returns.len()
+            ));
+        }
+        for (i, ((codes, condition), bullet)) in entry.returns.iter().zip(&bullets).enumerate() {
+            let want: Vec<(String, u32)> =
+                codes.iter().map(|(n, v)| ((*n).to_string(), *v)).collect();
+            let got = named_codes(bullet);
+            if got != want || !bullet.contains(condition.as_str()) {
+                errors.push(format!(
+                    "`{name}`: `Returns` bullet {} names {got:?}, the table says {want:?} \
+                     when {condition:?}: {bullet:?}",
+                    i.saturating_add(1)
+                ));
+            }
+        }
+        if let Some(sentence) = &entry.untouched
+            && !flat.contains(sentence.as_str())
+        {
+            errors.push(format!("`{name}`: does not say {sentence:?}"));
+        }
+        let buffers = contract_paragraph(comment, "Buffers:").unwrap_or_default();
+        let pointers: Vec<&str> = params
+            .split(',')
+            .filter(|p| p.contains('*'))
+            .filter_map(|p| p.split(['*', ' ', '\n']).rfind(|t| !t.is_empty()))
+            .collect();
+        if pointers.is_empty() {
+            errors.push(format!(
+                "`{name}`: the declaration has no pointer parameter"
+            ));
+        }
+        for pointer in pointers {
+            if !buffers.contains(&format!("`{pointer}`")) {
+                errors.push(format!("`{name}`: `Buffers:` does not state `{pointer}`"));
+            }
+        }
+        for size in &entry.sizes {
+            if !buffers.contains(size.as_str()) {
+                errors.push(format!("`{name}`: `Buffers:` does not state {size:?}"));
+            }
+        }
+        errors
+    }
+
+    /// ISC-302: the header contract of each of the ten TLS C functions names
+    /// every result code the function returns, in order, and the service it
+    /// is gated on; the six TLS 1.2 contracts state their buffer sizes.
+    #[test]
+    fn tls_contracts_name_every_code() {
+        let header = read_source(FFI_HEADER);
+        let table = tls_c_contracts();
+        assert_eq!(table.len(), 10, "six TLS 1.2 and four TLS 1.3 functions");
+        for entry in &table {
+            assert!(
+                entry
+                    .returns
+                    .iter()
+                    .any(|(codes, _)| codes.contains(&("NullPointer", 10))),
+                "`{}` must return `NullPointer = 10`",
+                entry.name
+            );
+        }
+        let services: Vec<&str> = TLS_SERVICES.iter().map(|s| s.printed).collect();
+        let errors: Vec<String> = table
+            .iter()
+            .flat_map(|entry| c_contract_errors(&header, entry, &services))
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "{FFI_HEADER}:\n  {}",
+            errors.join("\n  ")
+        );
+
+        let declared: BTreeSet<&str> = header
+            .lines()
+            .filter_map(|l| l.strip_prefix("int ")?.split('(').next())
+            .filter(|n| n.starts_with("oxi_tls1"))
+            .collect();
+        let tabled: BTreeSet<&str> = table.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(declared, tabled, "the TLS functions the header declares");
+
+        let result_codes = code_only(&read_source("crates/oxicrypt-ffi/src/error.rs"));
+        let codes: BTreeSet<(&str, u32)> = table
+            .iter()
+            .flat_map(|entry| {
+                entry
+                    .returns
+                    .iter()
+                    .flat_map(|(codes, _)| codes.iter().copied())
+            })
+            .collect();
+        for (code, value) in codes {
+            assert!(
+                result_codes
+                    .lines()
+                    .any(|l| l.trim() == format!("{code} = {value},")),
+                "`OxiResult` has no `{code} = {value}`"
+            );
+        }
+        let module = read_source("crates/oxicrypt-module/src/lib.rs");
+        for s in &TLS_SERVICES {
+            assert_eq!(
+                module_service(&module, s.id).map(|(_, printed)| printed),
+                Some(s.printed.to_string()),
+                "the printed name of `Service::{}`",
+                s.id
+            );
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one fixture and each variant it must reject"
+    )]
+    fn the_contract_reader_catches_what_it_must() {
+        const GOOD: &str = "\
+int other(void);
+
+/*
+ Derives.
+
+ Buffers: `a`, 32 readable bytes; `out`, 48 writable bytes.
+
+ Gated on the service `TLS 1.2 KDF (HMAC-SHA-256)`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when `a` is NULL;
+   `InvalidInput = 5` when it wraps.
+ - `NotOperational = 1`: the module is not operational.
+ - `InvalidInput = 5`: `len` is 0.
+ - `NotOperational = 1`: the module leaves the operational state.
+
+ Every refusal before the last leaves `out` untouched.
+
+ # Safety
+
+ `a` must point to 32 readable bytes.
+ */
+int oxi_f(const uint8_t *a,
+          uint8_t *out);
+";
+        let entry = CContract {
+            name: "oxi_f".to_string(),
+            returns: vec![
+                (
+                    vec![("NullPointer", 10), ("InvalidInput", 5)],
+                    "in parameter order".to_string(),
+                ),
+                (
+                    vec![("NotOperational", 1)],
+                    "the module is not operational".to_string(),
+                ),
+                (vec![("InvalidInput", 5)], "`len` is 0".to_string()),
+                (
+                    vec![("NotOperational", 1)],
+                    "leaves the operational state".to_string(),
+                ),
+            ],
+            service: "TLS 1.2 KDF (HMAC-SHA-256)",
+            sizes: vec!["`a`, 32 readable bytes".to_string()],
+            untouched: Some("Every refusal before the last leaves `out` untouched.".to_string()),
+        };
+        let services = ["TLS 1.2 KDF (HMAC-SHA-256)", "TLS 1.2 KDF (HMAC-SHA-384)"];
+        assert_eq!(
+            c_contract_errors(GOOD, &entry, &services),
+            Vec::<String>::new()
+        );
+
+        let reject = |header: &str, needle: &str| {
+            let errors = c_contract_errors(header, &entry, &services);
+            assert!(
+                errors.iter().any(|e| e.contains(needle)),
+                "expected an error containing {needle:?}, got {errors:?}"
+            );
+        };
+        reject(
+            &GOOD.replace("`NullPointer = 10` when `a` is NULL;", ""),
+            "bullet 1 names",
+        );
+        reject(
+            &GOOD.replace(
+                "`NotOperational = 1`: the module is not",
+                "`AlgorithmRestricted = 6`: the module is not",
+            ),
+            "bullet 2 names",
+        );
+        reject(
+            &GOOD
+                .replace(
+                    "`NotOperational = 1`: the module is not operational.",
+                    "SWAP",
+                )
+                .replace(
+                    "`NotOperational = 1`: the module leaves the operational state.",
+                    "`NotOperational = 1`: the module is not operational.",
+                )
+                .replace(
+                    "SWAP",
+                    "`NotOperational = 1`: the module leaves the operational state.",
+                ),
+            "bullet 2 names",
+        );
+        reject(
+            &GOOD.replace(" - `InvalidInput = 5`: `len` is 0.\n", ""),
+            "`Returns` has 3 bullets, the table has 4",
+        );
+        reject(
+            &GOOD.replace(
+                " Every refusal before the last leaves `out` untouched.\n",
+                "",
+            ),
+            "does not say \"Every refusal before the last",
+        );
+        reject(
+            &GOOD.replace("Gated on the service `TLS 1.2 KDF (HMAC-SHA-256)`.", ""),
+            "does not say it is gated",
+        );
+        reject(
+            &GOOD.replace(
+                "HMAC-SHA-256)`.",
+                "HMAC-SHA-256)`, or `TLS 1.2 KDF (HMAC-SHA-384)`.",
+            ),
+            "names the service `TLS 1.2 KDF (HMAC-SHA-384)`",
+        );
+        reject(
+            &GOOD.replace("; `out`, 48 writable bytes", ""),
+            "does not state `out`",
+        );
+        reject(
+            &GOOD.replace("`a`, 32 readable bytes", "`a`, readable bytes"),
+            "does not state \"`a`, 32 readable bytes\"",
+        );
+        reject(
+            &GOOD.replace("int oxi_f(", "int oxi_g("),
+            "no single declaration",
+        );
+        reject(
+            &format!("{GOOD}\n/* again */\nint oxi_f(void);\n"),
+            "no single declaration",
+        );
+        reject(
+            &GOOD.replace(" */\nint oxi_f", "\nint oxi_f"),
+            "no single declaration",
+        );
+    }
+
+    // ----- the Security Policy's TLS statements (ISC-308) -----
+
+    /// The text of the section whose heading line starts with `heading`
+    /// (`"### 4.2 "`), up to the next heading of the same or a higher level.
+    fn policy_section<'a>(policy: &'a str, heading: &str) -> Option<&'a str> {
+        let level = heading.chars().take_while(|c| *c == '#').count();
+        let mut offset = 0usize;
+        let mut start = None;
+        for line in policy.split_inclusive('\n') {
+            let hashes = line.chars().take_while(|c| *c == '#').count();
+            match start {
+                Some(s) if hashes > 0 && hashes <= level && line[hashes..].starts_with(' ') => {
+                    return Some(&policy[s..offset]);
+                }
+                None if line.starts_with(heading) => start = Some(offset),
+                _ => {}
+            }
+            offset = offset.saturating_add(line.len());
+        }
+        start.map(|s| &policy[s..])
+    }
+
+    /// The cells of every table row in `text`, separator rows left out. A
+    /// `|` inside a cell splits it.
+    fn table_rows(text: &str) -> Vec<Vec<String>> {
+        text.lines()
+            .filter(|l| l.starts_with('|'))
+            .map(|l| {
+                l.trim()
+                    .trim_matches('|')
+                    .split('|')
+                    .map(|c| c.trim().to_string())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|cells| {
+                !cells
+                    .iter()
+                    .all(|c| c.chars().all(|ch| ch == '-' || ch == ':'))
+            })
+            .collect()
+    }
+
+    /// The sentences of each paragraph of `text`, whitespace collapsed. A
+    /// sentence ends at `. ` before an upper-case letter, a backtick or `*`,
+    /// so `Rev. 1` and `§4.2.2` do not end one.
+    fn sentences(text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for para in text.split("\n\n") {
+            let flat = para.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut start = 0usize;
+            for (i, _) in flat.match_indices(". ") {
+                let next = flat[i.saturating_add(2)..].chars().next();
+                if next.is_some_and(|c| c.is_uppercase() || c == '`' || c == '*') {
+                    out.push(flat[start..=i].trim().to_string());
+                    start = i.saturating_add(2);
+                }
+            }
+            let rest = flat[start..].trim();
+            if !rest.is_empty() {
+                out.push(rest.to_string());
+            }
+        }
+        out
+    }
+
+    /// The approved TLS `version` functions of `oxicrypt-tls-kdf` as the
+    /// crate defines them: its public `tls<version>_` functions, the
+    /// `_internal` forms and the self-test left out.
+    fn tls_entry_points(version: &str) -> Vec<String> {
+        let prefix = format!("tls{version}_");
+        let fns: Vec<String> = public_fns(&read_source_dir(TLS_KDF_SRC))
+            .unwrap_or_else(|e| panic!("{TLS_KDF_SRC}: {e}"))
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|n| {
+                n.starts_with(&prefix) && !n.ends_with("_internal") && !n.ends_with("_self_test")
+            })
+            .collect();
+        assert!(!fns.is_empty(), "no public TLS {version} function found");
+        fns
+    }
+
+    /// The C functions of the current ABI inventory named `oxi_tls<version>_…_<suffix>`.
+    fn tls_c_functions(version: &str, suffix: &str) -> Vec<String> {
+        let abi = abi_version_in(&read_source("crates/oxicrypt-ffi/src/abi_version.rs"));
+        let inventory = read_source(&format!("crates/oxicrypt-ffi/abi/v{abi}.txt"));
+        let fns: Vec<String> = inventory
+            .lines()
+            .filter(|l| is_inventory_fn_line(l))
+            .filter_map(|l| l.split('(').next())
+            .filter(|n| n.starts_with(&format!("oxi_tls{version}_")) && n.ends_with(suffix))
+            .map(str::to_string)
+            .collect();
+        assert!(
+            !fns.is_empty(),
+            "no `oxi_tls{version}_…_{suffix}` in the inventory"
+        );
+        fns
+    }
+
+    /// One §4.2 row the policy must carry for a TLS service.
+    struct TlsServiceRow {
+        id: &'static str,
+        discriminant: u32,
+        printed: &'static str,
+        /// `12` or `13`.
+        version: &'static str,
+        rust: Vec<String>,
+        instance: String,
+        c: Vec<String>,
+        /// A citation the Standard cell must hold.
+        standard: &'static str,
+    }
+
+    /// What §4.2 fails to state for the TLS services: a TLS row count that
+    /// differs from the expected rows, a service named by no row or by more
+    /// than one, and a row whose service cell is not the printed name,
+    /// whose Standard cell lacks its citation or cites RFC 5246 §8.1, or
+    /// whose entry-point cell does not name the identifier with its
+    /// discriminant, each Rust function, the HMAC instantiation and each C
+    /// function, or names a C function or instantiation of another row or a
+    /// Rust function of the other TLS version.
+    fn tls_service_row_errors(policy: &str, expected: &[TlsServiceRow]) -> Vec<String> {
+        let rows = service_table_rows(policy);
+        let tls: Vec<&(usize, String, String, String)> = rows
+            .iter()
+            .filter(|(_, service, _, entry)| {
+                service.starts_with("TLS ") || entry.contains("oxicrypt_tls_kdf")
+            })
+            .collect();
+        let mut errors = Vec::new();
+        if tls.len() != expected.len() {
+            let lines: Vec<usize> = tls.iter().map(|r| r.0).collect();
+            errors.push(format!(
+                "§4.2 has {} TLS rows (lines {lines:?}), expected {}",
+                tls.len(),
+                expected.len()
+            ));
+        }
+        for want in expected {
+            let service = format!("Service::{}", want.id);
+            let mine: Vec<_> = tls.iter().filter(|r| names_ident(&r.3, &service)).collect();
+            let [row] = mine.as_slice() else {
+                errors.push(format!(
+                    "{} §4.2 rows name `{service}`, expected 1",
+                    mine.len()
+                ));
+                continue;
+            };
+            let (line, cell, entry) = (row.0, &row.1, &row.3);
+            if cell != want.printed {
+                errors.push(format!(
+                    "line {line}: service `{cell}`, expected `{}`",
+                    want.printed
+                ));
+            }
+            let mut wanted = vec![
+                format!("`{service}` ({})", want.discriminant),
+                want.instance.clone(),
+            ];
+            wanted.extend(want.c.iter().map(|c| format!("`{c}`")));
+            for phrase in wanted.iter().filter(|p| !entry.contains(p.as_str())) {
+                errors.push(format!("line {line}: does not name {phrase}"));
+            }
+            for f in want.rust.iter().filter(|f| !names_ident(entry, f)) {
+                errors.push(format!("line {line}: does not name `{f}`"));
+            }
+            for other in expected.iter().filter(|o| o.id != want.id) {
+                let mut foreign: Vec<String> = other.c.iter().map(|c| format!("`{c}`")).collect();
+                if other.instance != want.instance {
+                    foreign.push(other.instance.clone());
+                }
+                for phrase in foreign.iter().filter(|p| entry.contains(p.as_str())) {
+                    errors.push(format!("line {line}: also names {phrase}"));
+                }
+                if other.version != want.version {
+                    for f in other.rust.iter().filter(|f| names_ident(entry, f)) {
+                        errors.push(format!("line {line}: also names `{f}`"));
+                    }
+                }
+            }
+            let full = policy.lines().nth(line.saturating_sub(1)).unwrap_or("");
+            let standard = full
+                .trim()
+                .trim_matches('|')
+                .split('|')
+                .nth(2)
+                .unwrap_or("");
+            if !standard.contains(want.standard) || standard.contains("§8.1") {
+                errors.push(format!(
+                    "line {line}: Standard `{}` must cite {} and not RFC 5246 §8.1",
+                    standard.trim(),
+                    want.standard
+                ));
+            }
+        }
+        errors
+    }
+
+    /// ISC-308: §4.2 has one approved-service row per TLS service, each
+    /// naming its Rust and C entry points.
+    #[test]
+    fn policy_tls_service_rows() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_tls_service_rows");
+            return;
+        };
+        let module = read_source("crates/oxicrypt-module/src/lib.rs");
+        let expected: Vec<TlsServiceRow> = TLS_SERVICES
+            .iter()
+            .map(|s| {
+                let (discriminant, printed) = module_service(&module, s.id)
+                    .unwrap_or_else(|| panic!("`Service::{}` is not in oxicrypt-module", s.id));
+                assert_eq!(
+                    printed, s.printed,
+                    "the printed name of `Service::{}`",
+                    s.id
+                );
+                TlsServiceRow {
+                    id: s.id,
+                    discriminant,
+                    printed: s.printed,
+                    version: s.version,
+                    rust: tls_entry_points(s.version),
+                    instance: format!("<{}, {}>", s.hmac, s.len),
+                    c: tls_c_functions(s.version, s.suffix),
+                    standard: if s.version == "12" {
+                        "RFC 7627 §4"
+                    } else {
+                        "RFC 8446 §7.1"
+                    },
+                }
+            })
+            .collect();
+        let errors = tls_service_row_errors(&policy, &expected);
+        assert!(errors.is_empty(), "policy §4.2:\n  {}", errors.join("\n  "));
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one fixture and each variant it must reject"
+    )]
+    fn the_tls_service_row_reader_catches_what_it_must() {
+        let expected = [
+            TlsServiceRow {
+                id: "Tls12KdfSha256",
+                discriminant: 242,
+                printed: "TLS 1.2 KDF (HMAC-SHA-256)",
+                version: "12",
+                rust: vec!["tls12_a".to_string(), "tls12_b".to_string()],
+                instance: "<HmacSha256, 32>".to_string(),
+                c: vec![
+                    "oxi_tls12_a_sha256".to_string(),
+                    "oxi_tls12_b_sha256".to_string(),
+                ],
+                standard: "RFC 7627 §4",
+            },
+            TlsServiceRow {
+                id: "Tls12KdfSha384",
+                discriminant: 243,
+                printed: "TLS 1.2 KDF (HMAC-SHA-384)",
+                version: "12",
+                rust: vec!["tls12_a".to_string(), "tls12_b".to_string()],
+                instance: "<HmacSha384, 48>".to_string(),
+                c: vec![
+                    "oxi_tls12_a_sha384".to_string(),
+                    "oxi_tls12_b_sha384".to_string(),
+                ],
+                standard: "RFC 7627 §4",
+            },
+            TlsServiceRow {
+                id: "Tls13KdfSha256",
+                discriminant: 245,
+                printed: "TLS 1.3 KDF (HMAC-SHA-256)",
+                version: "13",
+                rust: vec!["tls13_c".to_string()],
+                instance: "<HmacSha256, 32>".to_string(),
+                c: vec!["oxi_tls13_c_sha256".to_string()],
+                standard: "RFC 8446 §7.1",
+            },
+        ];
+        let good = "### 4.2 Approved services\n\n\
+| Service | Description | Standard | Profiles | Entry point |\n\
+|---|---|---|---|---|\n\
+| PBKDF2 | p | SP 800-132 | U | `oxicrypt_kdf::Pbkdf2Hmac*` |\n\
+| TLS 1.2 KDF (HMAC-SHA-256) | d | RFC 7627 §4; RFC 5246 §6.3 | U | `oxicrypt_tls_kdf::{tls12_a, tls12_b}::<HmacSha256, 32>` (C: `oxi_tls12_a_sha256`, `oxi_tls12_b_sha256`); `Service::Tls12KdfSha256` (242) |\n\
+| TLS 1.2 KDF (HMAC-SHA-384) | d | RFC 7627 §4; RFC 5246 §6.3 | U | `oxicrypt_tls_kdf::{tls12_a, tls12_b}::<HmacSha384, 48>` (C: `oxi_tls12_a_sha384`, `oxi_tls12_b_sha384`); `Service::Tls12KdfSha384` (243) |\n\
+| TLS 1.3 KDF (HMAC-SHA-256) | d | RFC 8446 §7.1 | U | `oxicrypt_tls_kdf::tls13_c::<HmacSha256, 32>` (C: `oxi_tls13_c_sha256`); `Service::Tls13KdfSha256` (245) |\n\
+\n### 4.3 Non-approved services\n";
+        assert_eq!(
+            tls_service_row_errors(good, &expected),
+            Vec::<String>::new()
+        );
+
+        let reject = |policy: &str, needle: &str| {
+            let errors = tls_service_row_errors(policy, &expected);
+            assert!(
+                errors.iter().any(|e| e.contains(needle)),
+                "expected an error containing {needle:?}, got {errors:?}"
+            );
+        };
+        reject(
+            &good.replace(", `oxi_tls12_b_sha256`", ""),
+            "does not name `oxi_tls12_b_sha256`",
+        );
+        reject(
+            &good.replace("{tls12_a, tls12_b}", "tls12_a"),
+            "does not name `tls12_b`",
+        );
+        reject(
+            &good.replace("(242)", "(240)"),
+            "does not name `Service::Tls12KdfSha256` (242)",
+        );
+        reject(
+            &good.replace("<HmacSha256, 32>` (C: `oxi_tls13", "` (C: `oxi_tls13"),
+            "does not name <HmacSha256, 32>",
+        );
+        reject(
+            &good.replace("| TLS 1.3 KDF (HMAC-SHA-256) |", "| TLS 1.3 KDF |"),
+            "expected `TLS 1.3 KDF (HMAC-SHA-256)`",
+        );
+        reject(
+            &good.replace(
+                "| PBKDF2 |",
+                "| TLS 1.2 KDF | TLS 1.2 PRF | SP 800-135r1 | U | `oxicrypt_tls_kdf::tls12_prf` |\n| PBKDF2 |",
+            ),
+            "has 4 TLS rows",
+        );
+        reject(
+            &good.replace(
+                "`oxi_tls12_b_sha384`);",
+                "`oxi_tls12_b_sha384`, `oxi_tls12_a_sha256`);",
+            ),
+            "also names `oxi_tls12_a_sha256`",
+        );
+        reject(
+            &good.replace(
+                "::<HmacSha384, 48>`",
+                "::<HmacSha384, 48>`, `<HmacSha256, 32>`",
+            ),
+            "also names <HmacSha256, 32>",
+        );
+        reject(
+            &good.replace("tls13_c::<HmacSha256", "{tls13_c, tls12_a}::<HmacSha256"),
+            "also names `tls12_a`",
+        );
+        reject(
+            &good.replacen(
+                "RFC 7627 §4; RFC 5246 §6.3",
+                "RFC 7627 §4; RFC 5246 §8.1",
+                1,
+            ),
+            "and not RFC 5246 §8.1",
+        );
+        reject(
+            &good.replace("| RFC 8446 §7.1 |", "| RFC 8446 |"),
+            "must cite RFC 8446 §7.1",
+        );
+        reject(
+            &good.replace(
+                "`Service::Tls13KdfSha256` (245)",
+                "`Service::Tls12KdfSha256` (242)",
+            ),
+            "2 §4.2 rows name `Service::Tls12KdfSha256`",
+        );
+    }
+
+    /// Whether a sentence of `text` states, in the affirmative, that the
+    /// module supports the RFC 7627 form of the TLS 1.2 KDF and not the RFC
+    /// 5246 form: `The module supports the RFC 7627`, with no `no longer`,
+    /// `not support` or `never` qualifying it.
+    fn states_the_tls12_form(text: &str) -> bool {
+        sentences(text).iter().any(|s| {
+            s.contains("The module supports the RFC 7627")
+                && s.contains("TLS 1.2 KDF")
+                && s.contains("and not the RFC 5246 form")
+                && !["no longer", "not support", "never"]
+                    .iter()
+                    .any(|q| s.contains(q))
+        })
+    }
+
+    /// ISC-308: §4.2 states the IG D.Q statement: the RFC 7627 form of the
+    /// TLS 1.2 KDF, not the RFC 5246 form.
+    #[test]
+    fn policy_tls12_version_statement() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_tls12_version_statement");
+            return;
+        };
+        let section = policy_section(&policy, "### 4.2 ").expect("policy has §4.2");
+        assert!(
+            states_the_tls12_form(section),
+            "policy §4.2 does not state that the module supports the RFC 7627 form of the TLS \
+             1.2 KDF and not the RFC 5246 form"
+        );
+    }
+
+    #[test]
+    fn the_tls12_form_reader_catches_what_it_must() {
+        let good = "Intro.\n\n**Rows.** The module supports the RFC 7627 (extended master \
+                    secret) form of the TLS 1.2 KDF\nand not the RFC 5246 form. Rev. 1 applies.";
+        assert!(states_the_tls12_form(good));
+        assert_eq!(
+            sentences("See SP 800-135 Rev. 1 §4.2.2. `x` is\nnext. *Bold* last.\n\nNew."),
+            [
+                "See SP 800-135 Rev. 1 §4.2.2.",
+                "`x` is next.",
+                "*Bold* last.",
+                "New."
+            ]
+        );
+        assert!(!states_the_tls12_form(
+            "The module supports the RFC 7627 form of the TLS 1.2 KDF."
+        ));
+        assert!(!states_the_tls12_form(
+            "The module supports the RFC 5246 form of the TLS 1.2 KDF and not the RFC 7627 form."
+        ));
+        assert!(!states_the_tls12_form(
+            "The module supports the RFC 7627 form of the TLS 1.2 KDF. And not the RFC 5246 form."
+        ));
+        assert!(!states_the_tls12_form(
+            "The module supports the RFC 7627 form of the TLS 1.2 KDF\n\nand not the RFC 5246 form."
+        ));
+        assert!(!states_the_tls12_form(
+            "The module no longer supports the RFC 7627 form of the TLS 1.2 KDF and not the RFC \
+             5246 form."
+        ));
+        assert!(!states_the_tls12_form(
+            "The module supports the RFC 7627 form of the TLS 1.2 KDF no longer, and not the RFC \
+             5246 form."
+        ));
+    }
+
+    /// The sentences of `text` restricting the TLS `version` functions to
+    /// that version's protocol: each says, in the normative form the policy
+    /// uses, `shall be used only within the TLS <version> protocol`, names
+    /// every one of `fns` and none of `other`.
+    fn restriction_sentences(
+        text: &str,
+        version: &str,
+        fns: &[String],
+        other: &[String],
+    ) -> Vec<String> {
+        let marker = format!("shall be used only within the TLS {version} protocol");
+        sentences(text)
+            .into_iter()
+            .filter(|s| {
+                s.contains(&marker)
+                    && fns.iter().all(|f| names_ident(s, f))
+                    && !other.iter().any(|f| names_ident(s, f))
+            })
+            .collect()
+    }
+
+    /// ISC-308: §11.3 has one sentence per TLS version restricting that
+    /// version's functions to that version's protocol (IG 2.4.B).
+    #[test]
+    fn policy_tls_protocol_restriction() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_tls_protocol_restriction");
+            return;
+        };
+        let section = policy_section(&policy, "### 11.3 ").expect("policy has §11.3");
+        let (tls12, tls13) = (tls_entry_points("12"), tls_entry_points("13"));
+        for (version, fns, other) in [("1.2", &tls12, &tls13), ("1.3", &tls13, &tls12)] {
+            let found = restriction_sentences(section, version, fns, other);
+            assert_eq!(
+                found.len(),
+                1,
+                "policy §11.3: {} sentences restrict {fns:?} to the TLS {version} protocol, \
+                 expected one: {found:?}",
+                found.len()
+            );
+        }
+    }
+
+    #[test]
+    fn the_restriction_reader_catches_what_it_must() {
+        let (a, b) = (
+            vec!["tls12_a".to_string(), "tls12_b".to_string()],
+            vec!["tls13_c".to_string()],
+        );
+        let good = "**Restriction.** The TLS 1.2 functions (`tls12_a`, `tls12_b`) shall be used \
+                    only within the TLS 1.2 protocol. The TLS 1.3 functions (`tls13_c`) shall \
+                    be used only within the TLS 1.3 protocol.";
+        assert_eq!(restriction_sentences(good, "1.2", &a, &b).len(), 1);
+        assert_eq!(restriction_sentences(good, "1.3", &b, &a).len(), 1);
+        let one = "The TLS functions (`tls12_a`, `tls12_b`, `tls13_c`) shall be used only \
+                   within the TLS 1.2 protocol or the TLS 1.3 protocol.";
+        assert_eq!(restriction_sentences(one, "1.2", &a, &b).len(), 0);
+        assert_eq!(restriction_sentences(one, "1.3", &b, &a).len(), 0);
+        let partial = good.replace("`tls12_a`, ", "");
+        assert_eq!(restriction_sentences(&partial, "1.2", &a, &b).len(), 0);
+        let twice = format!(
+            "{good}\n\nAgain, `tls12_a` and `tls12_b` shall be used only within the TLS 1.2 \
+             protocol."
+        );
+        assert_eq!(restriction_sentences(&twice, "1.2", &a, &b).len(), 2);
+        let optional = good.replace("`tls12_b`) shall be used", "`tls12_b`) need not be used");
+        assert_eq!(restriction_sentences(&optional, "1.2", &a, &b).len(), 0);
+    }
+
+    /// One SSP row §9.1 must have for TLS key derivation: the start of the
+    /// first cell, the functions the row names, and a phrase each of its
+    /// storage and destruction cells must hold.
+    type SspRow = (
+        &'static str,
+        &'static [&'static str],
+        &'static str,
+        &'static str,
+    );
+
+    const TLS_SSP_ROWS: [SspRow; 4] = [
+        (
+            "TLS 1.2 pre-master secret",
+            &["tls12_extended_master_secret"],
+            "caller-owned buffer",
+            "the caller zeroizes its buffer",
+        ),
+        (
+            "TLS 1.2 master secret",
+            &["tls12_extended_master_secret", "tls12_key_expansion"],
+            "derived in a zeroizing buffer",
+            "the module's buffer is zeroized when dropped",
+        ),
+        (
+            "TLS 1.2 key block",
+            &["tls12_key_expansion"],
+            "derived in a zeroizing buffer",
+            "the module's buffer is zeroized when dropped",
+        ),
+        (
+            "TLS 1.3 secrets",
+            &["tls13_hkdf_expand_label", "tls13_derive_secret"],
+            "caller-owned input and output buffers",
+            "zeroize `out` when the derivation fails",
+        ),
+    ];
+
+    /// What the table rows of `section` fail to state for each of `wanted`:
+    /// exactly one row whose first cell starts with the name, seven cells,
+    /// class `CSP`, owner `oxicrypt-tls-kdf`, naming every listed function,
+    /// its storage and destruction phrases in those cells and neither `not
+    /// zeroized` nor `never zeroized` in the destruction cell; and no other
+    /// row whose first cell starts with `TLS`.
+    fn tls_ssp_row_errors(section: &str, wanted: &[SspRow]) -> Vec<String> {
+        let rows = table_rows(section);
+        let mut errors = Vec::new();
+        for row in rows.iter().filter(|r| r[0].starts_with("TLS")) {
+            if !wanted.iter().any(|(name, ..)| row[0].starts_with(name)) {
+                errors.push(format!("SSP row `{}` is not one of the TLS rows", row[0]));
+            }
+        }
+        for (name, fns, storage, destruction) in wanted {
+            let mine: Vec<&Vec<String>> = rows.iter().filter(|r| r[0].starts_with(name)).collect();
+            let [row] = mine.as_slice() else {
+                errors.push(format!("{} SSP rows for `{name}`, expected 1", mine.len()));
+                continue;
+            };
+            if row.len() != 7 {
+                errors.push(format!("`{name}` has {} cells, expected 7", row.len()));
+            }
+            let last = row.last().map_or("", String::as_str);
+            let storage_cell = row.len().checked_sub(2).and_then(|i| row.get(i));
+            if !storage_cell.is_some_and(|c| c.contains(storage)) {
+                errors.push(format!("`{name}` storage does not say {storage:?}"));
+            }
+            if !last.contains(destruction) {
+                errors.push(format!("`{name}` destruction does not say {destruction:?}"));
+            }
+            for denial in ["not zeroized", "never zeroized"] {
+                if last.contains(denial) {
+                    errors.push(format!("`{name}` destruction says {denial:?}"));
+                }
+            }
+            if row.get(1).map(String::as_str) != Some("CSP") {
+                errors.push(format!("`{name}` is not a CSP: {:?}", row.get(1)));
+            }
+            if row.get(2).map(String::as_str) != Some("`oxicrypt-tls-kdf`") {
+                errors.push(format!(
+                    "`{name}` is not owned by `oxicrypt-tls-kdf`: {:?}",
+                    row.get(2)
+                ));
+            }
+            let text = row.join(" | ");
+            for f in fns.iter().filter(|f| !names_ident(&text, f)) {
+                errors.push(format!("`{name}` does not name `{f}`"));
+            }
+        }
+        errors
+    }
+
+    /// ISC-308: §9.1 has rows for the pre-master secret, the master secret,
+    /// the key block and the TLS 1.3 secrets.
+    #[test]
+    fn policy_tls_ssp_rows() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_tls_ssp_rows");
+            return;
+        };
+        let section = policy_section(&policy, "### 9.1 ").expect("policy has §9.1");
+        let errors = tls_ssp_row_errors(section, &TLS_SSP_ROWS);
+        assert!(errors.is_empty(), "policy §9.1:\n  {}", errors.join("\n  "));
+    }
+
+    #[test]
+    fn the_ssp_row_reader_catches_what_it_must() {
+        let wanted: [SspRow; 2] = [
+            (
+                "TLS 1.2 key block",
+                &["tls12_b"],
+                "zeroizing buffer",
+                "zeroized when dropped",
+            ),
+            (
+                "TLS 1.3 secrets",
+                &["tls13_c"],
+                "caller-owned",
+                "zeroize `out`",
+            ),
+        ];
+        let good = "| SSP | Type | Crate | Source | Entry | Storage | Zeroization |\n|---|---|---|---|---|---|---|\n\
+| HMAC key | CSP | `oxicrypt-hmac` | external | x | y | z |\n\
+| TLS 1.2 key block (1 to 256 bytes) | CSP | `oxicrypt-tls-kdf` | derived in `tls12_b` | x | a zeroizing buffer | zeroized when dropped |\n\
+| TLS 1.3 secrets | CSP | `oxicrypt-tls-kdf` | `tls13_c` | x | caller-owned | the functions zeroize `out` |\n";
+        assert_eq!(tls_ssp_row_errors(good, &wanted), Vec::<String>::new());
+        assert_eq!(
+            table_rows("| a | x || y |\n|---|:-:|\ntext\n"),
+            [["a", "x", "", "y"]]
+        );
+        let reject = |text: &str, needle: &str| {
+            let errors = tls_ssp_row_errors(text, &wanted);
+            assert!(
+                errors.iter().any(|e| e.contains(needle)),
+                "expected an error containing {needle:?}, got {errors:?}"
+            );
+        };
+        reject(
+            &good.replace("| TLS 1.3 secrets |", "| HKDF secrets |"),
+            "0 SSP rows for `TLS 1.3 secrets`",
+        );
+        reject(
+            &good.replace(
+                "| CSP | `oxicrypt-tls-kdf` | `tls13_c`",
+                "| PSP | `oxicrypt-tls-kdf` | `tls13_c`",
+            ),
+            "is not a CSP",
+        );
+        reject(
+            &good.replace("derived in `tls12_b`", "derived"),
+            "does not name `tls12_b`",
+        );
+        reject(
+            &format!(
+                "{good}| TLS 1.2 key block again | CSP | `oxicrypt-tls-kdf` | `tls12_b` | x | y | z |\n"
+            ),
+            "2 SSP rows",
+        );
+        reject(
+            &good.replace(
+                "| CSP | `oxicrypt-tls-kdf` | `tls13_c`",
+                "| CSP | `oxicrypt-kdf` | `tls13_c`",
+            ),
+            "is not owned by `oxicrypt-tls-kdf`",
+        );
+        reject(
+            &good.replace(
+                "| zeroized when dropped |",
+                "| zeroized when dropped; the copy is not zeroized |",
+            ),
+            "destruction says \"not zeroized\"",
+        );
+        reject(
+            &good.replace("| zeroized when dropped |", "| kept |"),
+            "destruction does not say",
+        );
+        reject(
+            &good.replace("| a zeroizing buffer |", "| a plain buffer |"),
+            "storage does not say",
+        );
+        reject(
+            &format!(
+                "{good}| TLS 1.2 PRF output | CSP | `oxicrypt-tls-kdf` | `tls12_prf` | x | y | z |\n"
+            ),
+            "SSP row `TLS 1.2 PRF output` is not one of the TLS rows",
+        );
+        reject(
+            &good.replace(" | x | caller-owned |", " | x | caller-owned | extra |"),
+            "has 8 cells",
+        );
+    }
+
+    /// The number of `KatEntry` values in the initializer of `pub const KATS`
+    /// in `src`, outside items under `#[cfg(test)]`.
+    fn kats_len(src: &str) -> Result<usize, String> {
+        use slh_dsa_buffers::first_top_level;
+        let text = rust_code(src)?;
+        let at = text.find("pub const KATS").ok_or("no `pub const KATS`")?;
+        let end = first_top_level(&text, at, b";").ok_or("`pub const KATS` is unterminated")?;
+        Ok(text[at..end].matches("KatEntry {").count())
+    }
+
+    /// What the §10.1 table fails to state for the TLS self-tests: exactly
+    /// one row naming `oxicrypt_tls_kdf::KATS`, with `entries` entries,
+    /// describing the RFC 7627 extended master secret vector, NIST ACVP
+    /// `TLS-v1.2` `RFC7627` group 1, case 1, and naming neither a master
+    /// secret not preceded by `extended`, nor `§8.1`, nor `PRF KAT`.
+    fn tls_self_test_row_errors(section: &str, entries: usize) -> Vec<String> {
+        let rows = table_rows(section);
+        let mine: Vec<&Vec<String>> = rows
+            .iter()
+            .filter(|r| {
+                r.last()
+                    .is_some_and(|c| c.contains("`oxicrypt_tls_kdf::KATS`"))
+            })
+            .collect();
+        let [row] = mine.as_slice() else {
+            return vec![format!(
+                "{} self-test rows name `oxicrypt_tls_kdf::KATS`, expected 1",
+                mine.len()
+            )];
+        };
+        let mut errors = Vec::new();
+        let count = format!("`oxicrypt_tls_kdf::KATS` ({entries} entries)");
+        if !row.last().is_some_and(|c| c.contains(&count)) {
+            errors.push(format!("the row does not state {count}"));
+        }
+        for phrase in [
+            "RFC 7627",
+            "extended master secret",
+            "TLS-v1.2",
+            "RFC7627",
+            "group 1, case 1",
+        ] {
+            if !row[0].contains(phrase) {
+                errors.push(format!("the row does not name {phrase:?}"));
+            }
+        }
+        let text = row.join(" | ");
+        let plain_master = text
+            .match_indices("master secret")
+            .filter(|(at, _)| !text[..*at].ends_with("extended "))
+            .count();
+        if plain_master > 0 {
+            errors.push(format!(
+                "the row names a master secret that is not the extended one {plain_master} times"
+            ));
+        }
+        for retired in ["§8.1", "PRF KAT"] {
+            if text.contains(retired) {
+                errors.push(format!("the row names the retired {retired:?}"));
+            }
+        }
+        errors
+    }
+
+    /// ISC-308: the self-test table names the RFC 7627 extended master
+    /// secret vector and as many entries in `oxicrypt_tls_kdf::KATS` as the
+    /// crate defines.
+    #[test]
+    fn policy_tls_self_test_row() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_tls_self_test_row");
+            return;
+        };
+        let entries = kats_len(&read_source_dir(TLS_KDF_SRC))
+            .unwrap_or_else(|e| panic!("{TLS_KDF_SRC}: {e}"));
+        assert!(entries > 0, "`oxicrypt_tls_kdf::KATS` read as empty");
+        let section = policy_section(&policy, "### 10.1 ").expect("policy has §10.1");
+        let errors = tls_self_test_row_errors(section, entries);
+        assert!(
+            errors.is_empty(),
+            "policy §10.1:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+
+    #[test]
+    fn the_self_test_row_reader_catches_what_it_must() {
+        let src = "pub const KATS: &[KatEntry] = &[\n    KatEntry { name: \"a; b\", run: a },\n    KatEntry { name: \"c\", run: c },\n];\n#[cfg(test)]\nmod tests { const X: [KatEntry; 1] = [KatEntry { name: \"\", run: x }]; }\n";
+        assert_eq!(kats_len(src), Ok(2));
+        assert!(
+            kats_len(&format!("struct S {{ #[cfg(test)] probe: u8 }}\n{src}"))
+                .is_err_and(|e| e.contains("does not stand on an item"))
+        );
+        let good = "| Test | Standard | Source |\n|---|---|---|\n\
+| TLS 1.2 KDF KAT (RFC 7627 extended master secret; NIST ACVP TLS-v1.2 RFC7627 sample group 1, case 1) and TLS 1.3 KDF KAT | FIPS 140-3 §7.10 | `oxicrypt_tls_kdf::KATS` (2 entries) |\n";
+        assert_eq!(tls_self_test_row_errors(good, 2), Vec::<String>::new());
+        let reject = |text: &str, entries: usize, needle: &str| {
+            let errors = tls_self_test_row_errors(text, entries);
+            assert!(
+                errors.iter().any(|e| e.contains(needle)),
+                "expected an error containing {needle:?}, got {errors:?}"
+            );
+        };
+        reject(good, 3, "(3 entries)");
+        reject(
+            &good.replace("RFC 7627 extended master secret; ", ""),
+            2,
+            "\"RFC 7627\"",
+        );
+        reject(
+            &good.replace("group 1, case 1", "group 2, case 1"),
+            2,
+            "group 1, case 1",
+        );
+        reject(
+            &good.replace("`oxicrypt_tls_kdf::KATS`", "`oxicrypt_kdf::KATS`"),
+            2,
+            "0 self-test rows",
+        );
+        reject(
+            &good.replace(
+                "sample group 1, case 1)",
+                "sample group 1, case 1; and the \"master secret\" of RFC 5246 §8.1)",
+            ),
+            2,
+            "not the extended one",
+        );
+        reject(
+            &good.replace(") and TLS 1.3", "; RFC 5246 §8.1) and TLS 1.3"),
+            2,
+            "the retired \"§8.1\"",
+        );
+    }
+
+    /// The names `tls12_prf` and `tls12_master_secret` that `text` holds,
+    /// under any suffix.
+    fn removed_tls12_names(text: &str) -> Vec<&'static str> {
+        ["tls12_prf", "tls12_master_secret"]
+            .into_iter()
+            .filter(|n| text.contains(n))
+            .collect()
+    }
+
+    /// What the `oxicrypt-tls-kdf` entry of the §2.1 crate inventory fails
+    /// to state: one bullet for the crate, naming every one of `fns` and no
+    /// `tls12_…` or `tls13_…` identifier outside `known`.
+    fn crate_bullet_errors(section: &str, fns: &[String], known: &[String]) -> Vec<String> {
+        let bullets: Vec<&str> = section
+            .lines()
+            .filter(|l| l.starts_with("- `oxicrypt-tls-kdf`"))
+            .collect();
+        let [bullet] = bullets.as_slice() else {
+            return vec![format!(
+                "{} inventory bullets for `oxicrypt-tls-kdf`, expected 1",
+                bullets.len()
+            )];
+        };
+        let mut errors: Vec<String> = fns
+            .iter()
+            .filter(|f| !names_ident(bullet, f))
+            .map(|f| format!("the inventory bullet does not name `{f}`"))
+            .collect();
+        let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        for prefix in ["tls12_", "tls13_"] {
+            for (at, _) in bullet.match_indices(prefix) {
+                if bullet[..at].chars().next_back().is_some_and(ident) {
+                    continue;
+                }
+                let name: String = bullet[at..].chars().take_while(|c| ident(*c)).collect();
+                if !known.contains(&name) {
+                    errors.push(format!(
+                        "the inventory bullet names `{name}`, which the crate does not define"
+                    ));
+                }
+            }
+        }
+        errors
+    }
+
+    /// ISC-308: the policy names neither `tls12_prf` nor
+    /// `tls12_master_secret` anywhere, and its crate inventory names the
+    /// public TLS functions as built.
+    #[test]
+    fn policy_tls_crate_inventory() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_tls_crate_inventory");
+            return;
+        };
+        let removed = removed_tls12_names(&policy);
+        assert!(
+            removed.is_empty(),
+            "the policy names removed functions: {removed:?}"
+        );
+        let mut fns = tls_entry_points("12");
+        fns.extend(tls_entry_points("13"));
+        let known: Vec<String> = public_fns(&read_source_dir(TLS_KDF_SRC))
+            .unwrap_or_else(|e| panic!("{TLS_KDF_SRC}: {e}"))
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        let section = policy_section(&policy, "### 2.1 ").expect("policy has §2.1");
+        let errors = crate_bullet_errors(section, &fns, &known);
+        assert!(errors.is_empty(), "policy §2.1:\n  {}", errors.join("\n  "));
+    }
+
+    #[test]
+    fn the_crate_inventory_reader_catches_what_it_must() {
+        assert_eq!(
+            removed_tls12_names("`tls12_extended_master_secret`, `tls12_key_expansion`"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            removed_tls12_names("a public counterpart (`tls12_prf`)"),
+            ["tls12_prf"]
+        );
+        assert_eq!(removed_tls12_names("tls12_prf_internal"), ["tls12_prf"]);
+        assert_eq!(
+            removed_tls12_names("tls12_master_secret_internal"),
+            ["tls12_master_secret"]
+        );
+        let fns = ["tls12_a".to_string(), "tls13_c".to_string()];
+        let good =
+            "- `oxicrypt-hmac` — HMAC.\n- `oxicrypt-tls-kdf` — TLS (`tls12_a`; `tls13_c`).\n";
+        let known = [
+            "tls12_a".to_string(),
+            "tls12_a_internal".to_string(),
+            "tls13_c".to_string(),
+        ];
+        assert_eq!(
+            crate_bullet_errors(good, &fns, &known),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            crate_bullet_errors(&good.replace("`tls12_a`; ", ""), &fns, &known),
+            ["the inventory bullet does not name `tls12_a`"]
+        );
+        assert_eq!(
+            crate_bullet_errors("- `oxicrypt-hmac` — HMAC.\n", &fns, &known).len(),
+            1
+        );
+        assert_eq!(
+            crate_bullet_errors(
+                &good.replace("`tls13_c`)", "`tls13_c`; `tls12_finished`)"),
+                &fns,
+                &known
+            ),
+            ["the inventory bullet names `tls12_finished`, which the crate does not define"]
+        );
+    }
+
+    /// The paragraphs of `text` that mention both KDF components and TLS,
+    /// each cut to its first 80 characters. Case, spaces and punctuation are
+    /// ignored, so `kdf-components / tls`, `KDF components (TLS)` and
+    /// `kdf_components` with `TLS` all match; a spelling that splits the
+    /// words differently, such as `components of the KDF`, does not.
+    fn kdf_components_tls_paragraphs(text: &str) -> Vec<String> {
+        text.split("\n\n")
+            .filter(|p| {
+                let squeezed: String = p
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .flat_map(char::to_lowercase)
+                    .collect();
+                squeezed.contains("kdfcomponents") && squeezed.contains("tls")
+            })
+            .map(|p| p.chars().take(80).collect())
+            .collect()
+    }
+
+    /// The paragraphs of `policy` describing the `kdf-components / tls`
+    /// algorithm, or `Err` when `policy` has no §11.4 listing the
+    /// `TLS-v1.2` / `KDF` / `RFC7627` algorithm, which shows the text read
+    /// is the policy with its vendor-testing section.
+    fn kdf_components_tls_in_policy(policy: &str) -> Result<Vec<String>, String> {
+        let section = policy_section(policy, "### 11.4 ").ok_or("the text has no §11.4")?;
+        if !section.contains("| `TLS-v1.2` | `KDF` | `RFC7627` |") {
+            return Err("§11.4 does not list `TLS-v1.2` / `KDF` / `RFC7627`".to_string());
+        }
+        Ok(kdf_components_tls_paragraphs(policy))
+    }
+
+    /// ISC-308: no paragraph of the policy describes the
+    /// `kdf-components / tls` algorithm.
+    #[test]
+    fn policy_no_kdf_components_tls() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_no_kdf_components_tls");
+            return;
+        };
+        let found = kdf_components_tls_in_policy(&policy).unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            found.is_empty(),
+            "the policy describes `kdf-components / tls`: {found:?}"
+        );
+    }
+
+    #[test]
+    fn the_kdf_components_reader_catches_what_it_must() {
+        let vendor = "### 11.4 Vendor testing\n\n| `TLS-v1.2` | `KDF` | `RFC7627` | AFT |\n";
+        assert_eq!(kdf_components_tls_in_policy(vendor), Ok(Vec::new()));
+        assert!(kdf_components_tls_in_policy("# README\n\nNothing here.\n").is_err());
+        assert!(kdf_components_tls_in_policy("### 11.4 Vendor testing\n\nACVP.\n").is_err());
+        assert_eq!(
+            kdf_components_tls_paragraphs("The `kdf_components` handler for TLS 1.2 was tested."),
+            ["The `kdf_components` handler for TLS 1.2 was tested."]
+        );
+        assert_eq!(
+            kdf_components_tls_paragraphs("The components of the KDF in TLS 1.2."),
+            Vec::<String>::new()
+        );
+        let long = format!("kdf-components / tls {}", "x".repeat(100));
+        assert_eq!(
+            kdf_components_tls_paragraphs(&long),
+            [long.chars().take(80).collect::<String>()]
+        );
+        assert_eq!(
+            kdf_components_tls_in_policy(&format!("{vendor}\nKDF components (TLS) are tested."))
+                .map(|found| found.len()),
+            Ok(1)
+        );
+        assert_eq!(
+            kdf_components_tls_paragraphs("**R23 kdf-components / tls coverage.** R23 adds it.")
+                .len(),
+            1
+        );
+        assert_eq!(
+            kdf_components_tls_paragraphs("| `kdf-components` | `tls` | `1.0` | AFT |").len(),
+            1
+        );
+        assert_eq!(
+            kdf_components_tls_paragraphs(
+                "| `TLS-v1.2` | `KDF` | `RFC7627` |\n\n`kdf-components` / `ssh`"
+            )
+            .len(),
+            0
+        );
+    }
+
     // ----- SLH-DSA buffers under FIPS 205 §3.1 -----
 
-    /// The source check of FIPS 205 §3.1 over the SLH-DSA implementation.
+    /// The source check of FIPS 205 §3.1 over the SLH-DSA implementation,
+    /// and the Rust source text readers the TLS checks above also use.
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "byte offsets into a source file held in memory, which cannot overflow usize"
@@ -4352,7 +6574,7 @@ documented here only for completeness:
         const SLH_DSA_IMPL: &str = "crates/oxicrypt-slh-dsa/src/slh_dsa_impl.rs";
 
         /// The crate's own aggregates on those paths. Each field must be
-        /// `Zeroizing` or wiped by the aggregate's `Drop` impl.
+        /// `Zeroizing` or zeroized by the aggregate's `Drop` impl.
         const SLH_DSA_AGGREGATES: [&str; 3] = ["HMsgOutput", "Adrs", "ExternalPrefix"];
 
         /// The helpers that return values derived from `SK.seed` or `SK.prf`.
@@ -4371,14 +6593,13 @@ documented here only for completeness:
         const SLH_DSA_REVIEWED_PLAIN: [Reviewed; 0] = [];
 
         /// Floor on the number of zeroizing `let` bindings the scan must find in
-        /// `slh_dsa_impl.rs`, set a little below the count the scan finds, so
-        /// that a scan which skips a large part of the file fails even when
-        /// every witness function is still reached.
+        /// `slh_dsa_impl.rs`, so that a scan which skips a large part of the
+        /// file fails even when every witness function is still reached.
         const SLH_DSA_MIN_ZEROIZING_LOCALS: usize = 65;
 
         /// Functions spread through `slh_dsa_impl.rs`, from FORS through the
         /// hyper-tree, key generation and signing to `verify_from_digest`,
-        /// the last function with a zeroizing binding, each of which must
+        /// each of which must
         /// hold a zeroizing binding the scan finds, so a scan that stops
         /// part way through the file fails by name.
         const SLH_DSA_ZEROIZING_WITNESSES: [&str; 5] = [
@@ -4405,12 +6626,15 @@ documented here only for completeness:
             line: usize,
         }
 
-        /// `src` with every comment and the contents of every string and char
-        /// literal replaced by spaces, newlines kept, so byte offsets and line
-        /// numbers are those of `src`. Handles nested block comments, escapes,
-        /// byte strings and raw strings; a `'` not closing a one-character
-        /// literal is taken as a lifetime.
-        fn blank_comments_and_literals(src: &str) -> String {
+        /// `src` with comments and the contents of string and char literals
+        /// replaced by spaces, newlines kept, so byte offsets and line
+        /// numbers are those of `src`. Handles nested block comments,
+        /// escapes, byte strings and `r` raw strings. A raw byte string
+        /// (`br"…"`) is read as an ordinary string, so one containing `"`
+        /// is not blanked correctly. A char literal is recognised when it is
+        /// an escape or one byte long; any other `'`, a multi-byte
+        /// character literal included, is taken as a lifetime.
+        pub(super) fn blank_comments_and_literals(src: &str) -> String {
             let b = src.as_bytes();
             let mut out = b.to_vec();
             let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
@@ -4496,7 +6720,7 @@ documented here only for completeness:
 
         /// Byte offset of the bracket closing the one opening at `open`, for
         /// `(`, `[`, `{` and `<`; `<` nests only with `<` and `>`.
-        fn matching_close(text: &str, open: usize) -> Option<usize> {
+        pub(super) fn matching_close(text: &str, open: usize) -> Option<usize> {
             let b = text.as_bytes();
             let (o, c) = match b.get(open)? {
                 b'(' => (b'(', b')'),
@@ -4522,7 +6746,7 @@ documented here only for completeness:
         /// Offset of the first byte of `targets` at or after `from` that is
         /// outside parentheses and square brackets, so the `;` of `[u8; N]`
         /// is not taken for the end of a statement or item.
-        fn first_top_level(text: &str, from: usize, targets: &[u8]) -> Option<usize> {
+        pub(super) fn first_top_level(text: &str, from: usize, targets: &[u8]) -> Option<usize> {
             let mut depth = 0usize;
             for (j, &c) in text.as_bytes().iter().enumerate().skip(from) {
                 match c {
@@ -4536,7 +6760,7 @@ documented here only for completeness:
         }
 
         /// Whether `text[at..]` starts with the keyword `word` standing alone.
-        fn keyword_at(text: &str, at: usize, word: &str) -> bool {
+        pub(super) fn keyword_at(text: &str, at: usize, word: &str) -> bool {
             let b = text.as_bytes();
             let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
             text[at..].starts_with(word)
@@ -4545,7 +6769,7 @@ documented here only for completeness:
         }
 
         /// The identifier starting at `at`, or empty.
-        fn ident_at(text: &str, at: usize) -> &str {
+        pub(super) fn ident_at(text: &str, at: usize) -> &str {
             let len = text[at..]
                 .bytes()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
@@ -4553,16 +6777,82 @@ documented here only for completeness:
             &text[at..at + len]
         }
 
+        /// [`test_items_blanked`], failing the calling check on an attribute
+        /// that does not stand on an item.
+        pub(super) fn without_test_items(blanked: &str) -> String {
+            test_items_blanked(blanked).unwrap_or_else(|e| panic!("{e}"))
+        }
+
+        /// The first token after the attribute that ends just before `from`,
+        /// any further attributes and a visibility: an item keyword, or a
+        /// macro name followed by `!`; `unsafe` and `async` count as item
+        /// keywords, so an `unsafe { … }` or `async { … }` block is taken as
+        /// an item. `None` when any other word follows, such as a field
+        /// name or a `let`.
+        fn item_after(text: &str, from: usize) -> Option<&str> {
+            let b = text.as_bytes();
+            let skip_ws = |mut at: usize| {
+                while b.get(at).is_some_and(u8::is_ascii_whitespace) {
+                    at = at.saturating_add(1);
+                }
+                at
+            };
+            let mut at = skip_ws(from);
+            while b.get(at) == Some(&b'#') {
+                let open = skip_ws(at.saturating_add(1));
+                at = skip_ws(matching_close(text, open)?.saturating_add(1));
+            }
+            if keyword_at(text, at, "pub") {
+                at = skip_ws(at.saturating_add(3));
+                if b.get(at) == Some(&b'(') {
+                    at = skip_ws(matching_close(text, at)?.saturating_add(1));
+                }
+            }
+            let word = ident_at(text, at);
+            let is_macro = !word.is_empty() && b.get(at.saturating_add(word.len())) == Some(&b'!');
+            let is_item = matches!(
+                word,
+                "mod"
+                    | "fn"
+                    | "impl"
+                    | "struct"
+                    | "enum"
+                    | "union"
+                    | "trait"
+                    | "const"
+                    | "static"
+                    | "use"
+                    | "type"
+                    | "unsafe"
+                    | "extern"
+                    | "async"
+            );
+            (is_item || is_macro).then_some(word)
+        }
+
         /// `blanked` with every item under `#[cfg(test)]` or `#[cfg(all(test`
         /// blanked too: test code is not on a key generation, signing or
         /// verification path. An item ends at its first `;` or at the brace
         /// closing its first `{`, whichever comes first.
-        fn without_test_items(blanked: &str) -> String {
+        ///
+        /// `Err` names the line of such an attribute standing on anything but
+        /// an item (a field, a statement, an expression): its extent is not
+        /// an item's, and blanking to the next `{ … }` would hide whatever
+        /// follows it.
+        pub(super) fn test_items_blanked(blanked: &str) -> Result<String, String> {
             let mut text = blanked.to_string();
             for marker in ["#[cfg(test)]", "#[cfg(all(test"] {
                 while let Some(at) = text.find(marker) {
                     let last = text.len().saturating_sub(1);
                     let attr_end = text[at..].find(']').map_or(last, |p| at.saturating_add(p));
+                    let attr_close = matching_close(&text, at.saturating_add(1)).unwrap_or(last);
+                    if item_after(&text, attr_close.saturating_add(1)).is_none() {
+                        let line = text[..at].matches('\n').count().saturating_add(1);
+                        return Err(format!(
+                            "line {line}: `{marker}` does not stand on an item, so the test \
+                             code it marks cannot be told apart from what follows it"
+                        ));
+                    }
                     let end = match first_top_level(&text, attr_end, b"{;") {
                         Some(b) if text.as_bytes()[b] == b'{' => {
                             matching_close(&text, b).unwrap_or(last)
@@ -4577,7 +6867,7 @@ documented here only for completeness:
                     text.replace_range(at..=end, &blanked_item);
                 }
             }
-            text
+            Ok(text)
         }
 
         /// Every `fn` in `text` with its declared return type (empty for none),
@@ -4896,7 +7186,7 @@ documented here only for completeness:
         }
 
         /// Fields of `struct name { .. }` in `text` that are neither `Zeroizing`
-        /// nor wiped by `impl Drop for name`, as `(name, field)`; a struct not
+        /// nor zeroized by `impl Drop for name`, as `(name, field)`; a struct not
         /// found or with no fields is reported as `(name, "<missing>")`. A field
         /// passes when its type begins with `Zeroizing<`, or when a line of the
         /// `Drop` body calls a `zeroize` function on the whole field,
@@ -4962,7 +7252,7 @@ documented here only for completeness:
         }
 
         /// Everything the FIPS 205 §3.1 rule finds wrong in `src`: a plain array
-        /// local or an unwiped aggregate field not on `reviewed`, a helper of
+        /// local or an aggregate field not zeroized, not on `reviewed`; a helper of
         /// `helpers` with a definition whose return type is not `Zeroizing` or
         /// with no definition, and an entry of `reviewed` that matches nothing.
         fn buffer_violations(
@@ -5026,7 +7316,7 @@ documented here only for completeness:
         /// generation, signing and verification. In `slh_dsa_impl.rs`, outside
         /// test items, this check lists every `let` binding of an owned array
         /// and every field of `HMsgOutput`, `Adrs` and `ExternalPrefix`, and
-        /// fails on any that is neither `Zeroizing` (or, for a field, wiped by
+        /// fails on any that is neither `Zeroizing` (or, for a field, zeroized by
         /// its aggregate's `Drop`) nor on [`SLH_DSA_REVIEWED_PLAIN`]. A binding
         /// whose value comes from a call defined outside the file, other than
         /// those in [`NON_ARRAY_EXTERNAL`], counts as plain unless its type
@@ -5042,14 +7332,14 @@ documented here only for completeness:
         /// text does not show; `cfg`, beyond dropping `#[cfg(test)]` and
         /// `#[cfg(all(test, ..))]` items; temporaries that are never bound, a
         /// value moved out of a `Zeroizing` or returned by value (a move leaves
-        /// its source unwiped); whether a scalar local holds a secret; tuple
+        /// its source not zeroized); whether a scalar local holds a secret; tuple
         /// patterns, which are classified only as a whole, and bindings
         /// whose annotation is a type alias for an array; arrays passed by
         /// value as parameters; bindings made by `for`, `match`, `if let` and
         /// `while let` patterns; arrays held in a type other than the three
         /// aggregates;
         /// and whether a binding's block is the narrowest one that uses it.
-        /// Those are read in review. A reviewed-list entry is keyed by
+        /// A reviewed-list entry is keyed by
         /// function and binding name, and the same names repeat across the
         /// SHA2 and SHAKE arms of a helper, so one entry covers both.
         #[test]
@@ -5104,7 +7394,7 @@ documented here only for completeness:
         }
 
         /// The fixture every control below starts from: one helper, one
-        /// aggregate wiped on drop, one zeroizing local, and text that only
+        /// aggregate zeroized on drop, one zeroizing local, and text that only
         /// looks like code.
         const BUFFER_FIXTURE: &str = r#"
         struct Agg { bytes: [u8; 4], idx: u32 }
