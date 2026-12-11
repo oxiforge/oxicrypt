@@ -18,9 +18,20 @@ GitHub issue and is removed from here**.
 
 - **AVX2/AVX-512 Keccak** — tracked in [#110](https://github.com/oxiforge/oxicrypt/issues/110); design-of-record at [`docs/design/avx2-keccak.md`](docs/design/avx2-keccak.md).
 - **ESV submission client (`esv-harness`)** — design-of-record at [`docs/design/esv-harness.md`](docs/design/esv-harness.md).
+- **TLS key derivation offers what NIST defines and tests**: [`prd/tls-kdf-extended-master-secret.md`](prd/tls-kdf-extended-master-secret.md).
 
 ## Features
 
+- **Typed Rust wrappers for every exported function in the `oxicrypt` crate.** High priority. The
+  `oxicrypt` crate is the Rust interface to the signed shared library: a program that uses it runs
+  the validated module instead of compiling the module's crates into itself. The crate declares all
+  337 exported C functions and offers a safe, typed Rust function for part of them. A Rust program
+  reaches the rest only by building the `oxicrypt-*` crates in, and that program is not the
+  validated module. With a wrapper for each exported function, the whole module is usable from safe
+  Rust through the signed library, which decides whether a Rust project that needs the validated
+  module can adopt it. The work adds no symbol to the library and changes nothing inside the
+  cryptographic boundary. Wrappers arrive with each change that adds or alters an exported
+  function, family by family; this entry is the functions no such change has reached.
 - **Validate the estimator suite against real collected entropy data.** Parity for the
   SP 800-90B §6.3 estimators is proven against the reference tool's bundled datasets; before the
   suite's numbers back a live assessment it should also be exercised on real collected entropy
