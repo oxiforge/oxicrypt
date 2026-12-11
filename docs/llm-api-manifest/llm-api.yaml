@@ -305,7 +305,7 @@ modules:
       - oxicrypt-ecdh
 
   - name: oxicrypt-tls-kdf
-    description: TLS 1.2 PRF and master-secret derivation (SP 800-135r1, RFC 5246, RFC 7627) plus TLS 1.3 HKDF-Expand-Label and Derive-Secret (RFC 8446 §7.1), generic over the HMAC PRF.
+    description: TLS 1.2 KDF in its RFC 7627 form (extended master secret and key block, SP 800-135r1 §4.2.2) over HMAC-SHA-256/384/512, and TLS 1.3 HKDF-Expand-Label and Derive-Secret (RFC 8446 §7.1) over HMAC-SHA-256/384; each function is generic over a sealed per-version HMAC trait and gated on that version and hash's service.
     no_std: true
     depends_on:
     - oxicrypt-module
@@ -1448,6 +1448,16 @@ types:
     module: oxicrypt-entropy
     kind: struct
     description: "Bounded no-alloc delta-observation accumulator: new(), record(Result<u64, TimerError>), finish() -> AdequacyReport; backs measure_adequacy and the jitter source's workload-signal measurement."
+
+  - name: Tls12Prf
+    module: oxicrypt-tls-kdf
+    kind: trait
+    description: "Sealed bound of the TLS 1.2 functions (PrfHmac<L> plus const SERVICE: Service), implemented only for HmacSha256 (Service::Tls12KdfSha256), HmacSha384 (Service::Tls12KdfSha384) and HmacSha512 (Service::Tls12KdfSha512); a TLS 1.2 call over any other HMAC does not compile."
+
+  - name: Tls13Prf
+    module: oxicrypt-tls-kdf
+    kind: trait
+    description: "Sealed bound of the TLS 1.3 functions (PrfHmac<L> plus const SERVICE: Service), implemented only for HmacSha256 (Service::Tls13KdfSha256) and HmacSha384 (Service::Tls13KdfSha384); a TLS 1.3 call over any other HMAC does not compile."
 
   - name: TimerRead
     module: oxicrypt-entropy
@@ -7507,9 +7517,9 @@ functions:
 
   - name: tls13_hkdf_expand_label
     module: oxicrypt-tls-kdf
-    description: HKDF-Expand-Label (RFC 8446 §7.1), building the HkdfLabel wire structure and running HKDF-Expand to fill out; generic over the HMAC PRF.
+    description: HKDF-Expand-Label (RFC 8446 §7.1), building the HkdfLabel wire structure and running HKDF-Expand to fill out; P is HmacSha256 or HmacSha384, and the call is gated on P::SERVICE (Service::Tls13KdfSha256 or Service::Tls13KdfSha384).
     signature: >-
-      pub fn tls13_hkdf_expand_label<P: PrfHmac<L>, const L: usize>(
+      pub fn tls13_hkdf_expand_label<P: Tls13Prf<L>, const L: usize>(
       secret: &[u8], label: &[u8], context: &[u8], out: &mut [u8])
       -> Result<(), Error>
     parameters:
@@ -7528,28 +7538,28 @@ functions:
       - name: out
         type: "&mut [u8]"
         direction: out
-        description: "Output buffer, at most 65535 bytes and at most 255 blocks of L bytes; zeroized on InvalidInput or a refusal during derivation, untouched when an entry check refuses."
+        description: "Output buffer, at most 255 blocks of L bytes (8160 for SHA-256, 12240 for SHA-384); a zero-length buffer returns Ok; zeroized on InvalidInput or a refusal during derivation, untouched when an entry check refuses."
     returns:
       type: "Result<(), Error>"
       error_variants:
         - name: NotOperational
-          condition: Module not initialized, in SelfTest, or latched in Error state.
+          condition: Module not Operational (PowerOff, SelfTest, Error or IntegrityUnverified), checked first.
         - name: AlgorithmRestricted
-          condition: Active AlgorithmProfile does not allow Service::Tls13Kdf.
+          condition: Active AlgorithmProfile does not admit P::SERVICE, Service::Tls13KdfSha256 or Service::Tls13KdfSha384; carries that service.
         - name: InvalidInput
-          condition: "out exceeds 65535 bytes or 255 blocks of L bytes, label is empty or longer than 249 bytes, or the context is longer than 255 bytes (RFC 8446 §7.1)."
+          condition: "out is longer than 255 blocks of L bytes, label is empty or longer than 249 bytes, or the context is longer than 255 bytes (RFC 8446 §7.1)."
     thread_safety: thread-safe
     security:
       constant_time: true
       handles_secrets: true
       fips_approved: true
-      fips_gate: Tls13Kdf
+      fips_gate: Operational
 
   - name: tls13_derive_secret
     module: oxicrypt-tls-kdf
-    description: Derive-Secret (RFC 8446 §7.1) = HKDF-Expand-Label(secret, label, transcript_hash, Hash.length); the caller computes the running transcript hash and passes it.
+    description: Derive-Secret (RFC 8446 §7.1) = HKDF-Expand-Label(secret, label, transcript_hash, Hash.length); the caller computes the running transcript hash and passes it; P is HmacSha256 or HmacSha384, and the call is gated on P::SERVICE (Service::Tls13KdfSha256 or Service::Tls13KdfSha384).
     signature: >-
-      pub fn tls13_derive_secret<P: PrfHmac<L>, const L: usize>(
+      pub fn tls13_derive_secret<P: Tls13Prf<L>, const L: usize>(
       secret: &[u8], label: &[u8], transcript_hash: &[u8],
       out: &mut [u8]) -> Result<(), Error>
     parameters:
@@ -7573,154 +7583,90 @@ functions:
       type: "Result<(), Error>"
       error_variants:
         - name: NotOperational
-          condition: Module not initialized, in SelfTest, or latched in Error state.
+          condition: Module not Operational (PowerOff, SelfTest, Error or IntegrityUnverified), checked first.
         - name: AlgorithmRestricted
-          condition: Active AlgorithmProfile does not allow Service::Tls13Kdf.
+          condition: Active AlgorithmProfile does not admit P::SERVICE, Service::Tls13KdfSha256 or Service::Tls13KdfSha384; carries that service.
         - name: InvalidInput
-          condition: "out exceeds 65535 bytes or 255 blocks of L bytes, label is empty or longer than 249 bytes, or the context is longer than 255 bytes (RFC 8446 §7.1)."
+          condition: "out is longer than 255 blocks of L bytes, label is empty or longer than 249 bytes, or the transcript hash is longer than 255 bytes (RFC 8446 §7.1)."
     thread_safety: thread-safe
     security:
       constant_time: true
       handles_secrets: true
       fips_approved: true
-      fips_gate: Tls13Kdf
+      fips_gate: Operational
 
-  # ── TLS 1.2 KDF (RFC 5246, RFC 7627) ─────────────────────────────
+  # ── TLS 1.2 KDF (RFC 7627, RFC 5246 §6.3) ────────────────────────
 
-  - name: tls12_prf
+  - name: tls12_extended_master_secret
     module: oxicrypt-tls-kdf
-    description: TLS 1.2 PRF (RFC 5246 §5), generic over HMAC (HmacSha256 or HmacSha384 in standard TLS 1.2); fills out with PRF-derived bytes.
-    signature: 'pub fn tls12_prf<P: PrfHmac<L>, const L: usize>(secret: &[u8], label: &[u8], seed: &[u8], out: &mut [u8]) -> Result<(), Error>'
+    description: Derive the TLS 1.2 master secret with the extended master secret of RFC 7627 §4, PRF(pre_master_secret, "extended master secret", session_hash)[0..47]; P is HmacSha256, HmacSha384 or HmacSha512, and the call is gated on P::SERVICE (Service::Tls12KdfSha256, Service::Tls12KdfSha384 or Service::Tls12KdfSha512).
+    signature: 'pub fn tls12_extended_master_secret<P: Tls12Prf<L>, const L: usize>(pre_master_secret: &[u8], session_hash: &[u8; L]) -> Result<[u8; MASTER_SECRET_LEN], Error>'
     parameters:
-    - name: secret
+    - name: pre_master_secret
       type: '&[u8]'
       direction: in
-      description: TLS secret input, such as pre_master_secret or master_secret.
-    - name: label
-      type: '&[u8]'
+      description: Pre-master secret from the key-exchange step.
+      constraints:
+        valid_range: at least 1 byte
+    - name: session_hash
+      type: '&[u8; L]'
       direction: in
-      description: ASCII label string, such as b"master secret" or b"key expansion".
-    - name: seed
-      type: '&[u8]'
+      description: RFC 7627 §3 session hash over the handshake messages, under the PRF's own hash, so L bytes.
+    returns:
+      type: Result<[u8; 48], Error>
+      description: The 48-byte extended master secret, derived in a zeroizing buffer and copied out only on success; the caller owns it and zeroizes it when the session no longer needs it.
+      error_variants:
+      - name: NotOperational
+        condition: Module not Operational (PowerOff, SelfTest, Error or IntegrityUnverified), checked first; also returned when the module leaves Operational during the derivation, and then no master secret is returned.
+      - name: AlgorithmRestricted
+        condition: Active AlgorithmProfile does not admit P::SERVICE, Service::Tls12KdfSha256, Service::Tls12KdfSha384 or Service::Tls12KdfSha512; carries that service.
+      - name: InvalidInput
+        condition: pre_master_secret is empty.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: tls12_key_expansion
+    module: oxicrypt-tls-kdf
+    description: Fill key_block_out with the TLS 1.2 key block of RFC 5246 §6.3, PRF(master_secret, "key expansion", server_random + client_random); P is HmacSha256, HmacSha384 or HmacSha512, and the call is gated on P::SERVICE (Service::Tls12KdfSha256, Service::Tls12KdfSha384 or Service::Tls12KdfSha512).
+    signature: 'pub fn tls12_key_expansion<P: Tls12Prf<L>, const L: usize>(master_secret: &[u8; MASTER_SECRET_LEN], server_random: &[u8; 32], client_random: &[u8; 32], key_block_out: &mut [u8]) -> Result<(), Error>'
+    parameters:
+    - name: master_secret
+      type: '&[u8; 48]'
       direction: in
-      description: Seed, typically client_random concatenated with server_random, or the session hash.
-    - name: out
+      description: Master secret from tls12_extended_master_secret.
+    - name: server_random
+      type: '&[u8; 32]'
+      direction: in
+      description: ServerHello.random.
+    - name: client_random
+      type: '&[u8; 32]'
+      direction: in
+      description: ClientHello.random.
+    - name: key_block_out
       type: '&mut [u8]'
       direction: out
-      description: Output buffer filled with PRF bytes; any length is accepted.
+      description: Key block, derived in a zeroizing buffer and copied here only on success; untouched when a check refuses, and zeros for its full length when the module leaves Operational during the derivation.
+      constraints:
+        valid_range: 1 to 256 bytes
     returns:
       type: Result<(), Error>
       error_variants:
       - name: NotOperational
-        condition: Module not initialized, in SelfTest, or latched in Error state.
+        condition: Module not Operational (PowerOff, SelfTest, Error or IntegrityUnverified), checked first; also returned when the module leaves Operational during the derivation.
       - name: AlgorithmRestricted
-        condition: Active AlgorithmProfile does not allow Service::Tls12Kdf.
+        condition: Active AlgorithmProfile does not admit P::SERVICE, Service::Tls12KdfSha256, Service::Tls12KdfSha384 or Service::Tls12KdfSha512; carries that service.
+      - name: InvalidInput
+        condition: key_block_out is empty or longer than 256 bytes.
     thread_safety: thread-safe
     security:
       constant_time: true
       handles_secrets: true
       fips_approved: true
-      fips_gate: Tls12Kdf
-
-  - name: tls12_extended_master_secret
-    module: oxicrypt-tls-kdf
-    description: Derive the RFC 7627 extended master secret from the pre-master secret and session hash, then expand the key block from it.
-    signature: 'pub fn tls12_extended_master_secret<P: PrfHmac<L>, const L: usize>(pre_master_secret: &[u8], session_hash: &[u8], server_random: &[u8], client_random: &[u8], key_block_out: &mut [u8]) -> Result<[u8; MASTER_SECRET_LEN], Error>'
-    parameters:
-    - name: pre_master_secret
-      type: '&[u8]'
-      direction: in
-      description: Pre-master secret from the key-exchange step.
-    - name: session_hash
-      type: '&[u8]'
-      direction: in
-      description: RFC 7627 session hash over the handshake messages.
-    - name: server_random
-      type: '&[u8]'
-      direction: in
-      description: Server random for the key-expansion seed.
-      constraints:
-        valid_range: server_random.len() + client_random.len() must be <= 64
-    - name: client_random
-      type: '&[u8]'
-      direction: in
-      description: Client random for the key-expansion seed.
-      constraints:
-        valid_range: server_random.len() + client_random.len() must be <= 64
-    - name: key_block_out
-      type: '&mut [u8]'
-      direction: out
-      description: Output buffer filled with the expanded key block.
-    returns:
-      type: Result<[u8; 48], Error>
-      description: The 48-byte extended master secret.
-      error_variants:
-      - name: NotOperational
-        condition: Module not initialized, in SelfTest, or latched in Error state.
-      - name: AlgorithmRestricted
-        condition: Active AlgorithmProfile does not allow Service::Tls12Kdf.
-    preconditions:
-    - description: server_random.len() + client_random.len() must be at most 64; a violation panics on the internal assert rather than returning an error.
-    thread_safety: thread-safe
-    security:
-      constant_time: true
-      handles_secrets: true
-      fips_approved: true
-      fips_gate: Tls12Kdf
-
-  - name: tls12_master_secret
-    module: oxicrypt-tls-kdf
-    description: Derive the standard RFC 5246 §8.1 master secret from the pre-master secret and hello randoms, then expand the key block from it.
-    signature: 'pub fn tls12_master_secret<P: PrfHmac<L>, const L: usize>(pre_master_secret: &[u8], client_hello_random: &[u8], server_hello_random: &[u8], server_random: &[u8], client_random: &[u8], key_block_out: &mut [u8]) -> Result<[u8; MASTER_SECRET_LEN], Error>'
-    parameters:
-    - name: pre_master_secret
-      type: '&[u8]'
-      direction: in
-      description: Pre-master secret from the key-exchange step.
-    - name: client_hello_random
-      type: '&[u8]'
-      direction: in
-      description: Client hello random for the master-secret seed.
-      constraints:
-        valid_range: client_hello_random.len() + server_hello_random.len() must be <= 64
-    - name: server_hello_random
-      type: '&[u8]'
-      direction: in
-      description: Server hello random for the master-secret seed.
-      constraints:
-        valid_range: client_hello_random.len() + server_hello_random.len() must be <= 64
-    - name: server_random
-      type: '&[u8]'
-      direction: in
-      description: Server random for the key-expansion seed.
-      constraints:
-        valid_range: server_random.len() + client_random.len() must be <= 64
-    - name: client_random
-      type: '&[u8]'
-      direction: in
-      description: Client random for the key-expansion seed.
-      constraints:
-        valid_range: server_random.len() + client_random.len() must be <= 64
-    - name: key_block_out
-      type: '&mut [u8]'
-      direction: out
-      description: Output buffer filled with the expanded key block.
-    returns:
-      type: Result<[u8; 48], Error>
-      description: The 48-byte master secret.
-      error_variants:
-      - name: NotOperational
-        condition: Module not initialized, in SelfTest, or latched in Error state.
-      - name: AlgorithmRestricted
-        condition: Active AlgorithmProfile does not allow Service::Tls12Kdf.
-    preconditions:
-    - description: Each concatenated seed pair must be at most 64 bytes; a violation panics on the internal assert rather than returning an error.
-    thread_safety: thread-safe
-    security:
-      constant_time: true
-      handles_secrets: true
-      fips_approved: true
-      fips_gate: Tls12Kdf
+      fips_gate: Operational
 
   # ── RSA ───────────────────────────────────────────────────────────
 
@@ -26281,7 +26227,7 @@ constants:
     module: oxicrypt-tls-kdf
     type: "&[KatEntry]"
     value: "2 entries"
-    description: Power-up KAT slice for this crate, one TLS 1.2 PRF test and one TLS 1.3 key schedule test, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
+    description: Power-up KAT slice for this crate, one TLS 1.2 test (extended master secret and a 64-byte key block over HMAC-SHA-256, NIST ACVP TLS-v1.2 RFC7627 sample group 1, case 1) and one TLS 1.3 key schedule test, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
 
   - name: KATS
     module: oxicrypt-dh

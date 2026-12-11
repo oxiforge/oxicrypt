@@ -330,7 +330,7 @@ function parseModBody(toks: Tok[], i: number, mod: Mod, ctx: Ctx): number {
     const kw = toks[i]?.t;
     if (kw === undefined) return i;
 
-    if (kw === "const" && toks[i + 1]?.t === "fn") i++; // const fn
+    if (kw === "const" && toks[i + 1]?.t === "fn") i++;
     const k2 = toks[i].t;
 
     if (k2 === "mod") {
@@ -664,9 +664,9 @@ function manifestNames(text: string): Map<string, Set<string>> {
 // ── guard sweep ──────────────────────────────────────────────────────────
 
 /// Public `*_internal` functions plus the extra guarded functions below.
-const GUARDED_COUNT = 162;
+const GUARDED_COUNT = 160;
 
-/// Service entry points of the KDF, AES-mode and CMAC crates. These are
+/// Service entry points of the KDF, TLS KDF, AES-mode and CMAC crates. These are
 /// approved services, so they open with the service gate
 /// `require_operational()?`. No other function in the sweep may: an
 /// `*_internal` function, a non-service constructor and an output point a
@@ -688,9 +688,8 @@ const SERVICE_GATED: [string, string][] = [
   ["oxicrypt-kdf/src/lib.rs", "expand"],
   ["oxicrypt-kdf/src/lib.rs", "derive"],
   ...[
-    "tls12_prf",
-    "tls12_master_secret",
     "tls12_extended_master_secret",
+    "tls12_key_expansion",
     "tls13_hkdf_expand_label",
     "tls13_derive_secret",
   ].map((n): [string, string] => ["oxicrypt-tls-kdf/src/lib.rs", n]),

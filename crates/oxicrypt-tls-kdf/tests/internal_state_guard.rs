@@ -13,11 +13,6 @@ use oxicrypt_module::{Error, KatEntry, SelfTestFailure, State, initialize_with_t
 const CHILD: &str = "OXICRYPT_STATE_GUARD_CHILD";
 
 /// Runs `body` in a process of its own.
-///
-/// The module state is process-global and each transition is one-way, so
-/// each state needs a fresh process. Under a runner that shares one process
-/// between tests, the test re-executes this binary for itself alone and
-/// checks that exactly that test ran and passed there.
 fn isolated(name: &str, body: impl FnOnce()) {
     if std::env::var_os(CHILD).is_some() {
         body();
@@ -45,10 +40,10 @@ const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
 
 /// Calls a representative `*_internal` function.
 fn probe() -> Result<(), Error> {
-    oxicrypt_tls_kdf::tls12_prf_internal::<oxicrypt_hmac::HmacSha256, 32>(
-        b"secret",
-        b"label",
-        b"seed",
+    oxicrypt_tls_kdf::tls12_key_expansion_internal::<oxicrypt_hmac::HmacSha256, 32>(
+        &[0x01; 48],
+        &[0x02; 32],
+        &[0x03; 32],
         &mut [0u8; 16],
     )
 }
