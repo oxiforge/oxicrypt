@@ -5,23 +5,23 @@
   "method": {
     "verdict_map": "The vector-set-to-verdict map is built globally across all transcripts before joining to prompts. A session that failed to submit and was banked later has its verdict in a different transcript from its prompt; a per-file join silently loses those grades.",
     "case_counting": "test_cases_recounted counts entries carrying an explicit per-case result in the verdict body. It deliberately does NOT count tcId occurrences, which appear twice per transcript (prompt and response) and produce a 2x overcount.",
-    "coverage_limit": "A per-case count is reproducible for 96 of 169 graded vector sets, because the full verdict body was retained only for those. Cut by algorithm the limit is sharper and is stated plainly here rather than left to be discovered: only 22 of 59 algorithms carry any reproducible count at all, and the ones that do not include the high-volume symmetric and hash families. The project's overall test-case total is therefore NOT reconstructible from this file, and this file does not assert it.",
+    "coverage_limit": "A per-case count is reproducible for 98 of 171 graded vector sets, because the full verdict body was retained only for those. Cut by algorithm the limit is sharper and is stated plainly here rather than left to be discovered: only 24 of 59 algorithms carry any reproducible count at all, and the ones that do not include the high-volume symmetric and hash families. The project's overall test-case total is therefore NOT reconstructible from this file, and this file does not assert it.",
     "counting_unit": "The algorithm count here is distinct ACVP algorithm registrations, which is a finer unit than the algorithm-family count the project quotes elsewhere. The two are different units, not competing figures.",
     "verification": "These rows are attestable, not re-queryable by a third party, and the difference is worth stating exactly. ACVP test sessions expire 30 days after creation, and most of these are long past that; session URLs are also scoped to the account that created them, so another party's demonstration-server credentials reach their own sessions and not these. What the identifiers give a reader is the ability to put a specific, falsifiable question to NIST or to a testing laboratory about a specific session, and the ability to hold this record against any future certification submission."
   },
   "summary": {
-    "vector_sets_graded": 169,
+    "vector_sets_graded": 171,
     "vector_sets_without_recorded_verdict": 22,
-    "vector_sets_passed": 156,
+    "vector_sets_passed": 158,
     "vector_sets_failed": 13,
-    "distinct_test_sessions": 166,
+    "distinct_test_sessions": 168,
     "distinct_algorithms": 59,
-    "algorithms_with_reproducible_case_count": 22,
-    "vector_sets_with_reproducible_case_count": 96,
-    "vector_sets_passed_with_reproducible_case_count": 91,
-    "passing_test_cases_reproducible_from_this_file": 34258,
+    "algorithms_with_reproducible_case_count": 24,
+    "vector_sets_with_reproducible_case_count": 98,
+    "vector_sets_passed_with_reproducible_case_count": 93,
+    "passing_test_cases_reproducible_from_this_file": 34808,
     "earliest_grading": "2026-04-27",
-    "latest_grading": "2026-11-28"
+    "latest_grading": "2026-12-11"
   },
   "algorithms": [
     "ACVP-AES-CBC",
@@ -1798,6 +1798,28 @@
       "graded_on": "2026-11-28",
       "test_groups": 72,
       "test_cases_recounted": 7200
+    },
+    {
+      "test_session_id": "794150",
+      "vector_set_id": 4214421,
+      "algorithm": "TLS-v1.2",
+      "revision": "RFC7627",
+      "disposition": "passed",
+      "graded_on": "2026-12-11",
+      "mode": "KDF",
+      "test_groups": 3,
+      "test_cases_recounted": 300
+    },
+    {
+      "test_session_id": "794152",
+      "vector_set_id": 4214441,
+      "algorithm": "TLS-v1.3",
+      "revision": "RFC8446",
+      "disposition": "passed",
+      "graded_on": "2026-12-11",
+      "mode": "KDF",
+      "test_groups": 10,
+      "test_cases_recounted": 250
     }
   ]
 }

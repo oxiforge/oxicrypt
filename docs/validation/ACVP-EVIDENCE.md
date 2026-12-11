@@ -18,9 +18,9 @@ NIST's demonstration server does not advertise it, so it cannot be submitted for
 |---|--:|
 | Algorithm families | **20** |
 | ACVP services graded | **78** |
-| Vector sets graded | **169** |
-| NIST test sessions | 166 |
-| Period | 2026-04-27 to 2026-11-28 |
+| Vector sets graded | **171** |
+| NIST test sessions | 168 |
+| Period | 2026-04-27 to 2026-12-11 |
 
 ## What was graded
 
@@ -202,12 +202,12 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 
 | Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
-| `TLS-v1.2` | KDF | RFC7627 | 1 | — |
-| `TLS-v1.3` | KDF | RFC8446 | 1 | — |
+| `TLS-v1.2` | KDF | RFC7627 | 2 | 300 |
+| `TLS-v1.3` | KDF | RFC8446 | 2 | 250 |
 | `kdf-components` | tls | 1.0 | 1 | — |
 
 <details>
-<summary>Full session record — all 169 graded vector sets, with the NIST identifiers</summary>
+<summary>Full session record — all 171 graded vector sets, with the NIST identifiers</summary>
 
 | Graded | Session | Vector set | Algorithm | Mode | Revision | Verdict | Cases |
 |---|--:|--:|---|---|---|---|--:|
@@ -380,6 +380,8 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 | 2026-11-28 | 791218 | 4182296 | `CMAC-AES` | — | 1.0 | passed | 756 |
 | 2026-11-28 | 791219 | 4182297 | `ACVP-AES-KW` | — | 1.0 | passed | 7200 |
 | 2026-11-28 | 791220 | 4182298 | `ACVP-AES-KWP` | — | 1.0 | passed | 7200 |
+| 2026-12-11 | 794150 | 4214421 | `TLS-v1.2` | KDF | RFC7627 | passed | 300 |
+| 2026-12-11 | 794152 | 4214441 | `TLS-v1.3` | KDF | RFC8446 | passed | 250 |
 
 </details>
 
@@ -393,7 +395,7 @@ session and has held since.
 There is **1 exception after that date**, listed in the table
 above rather than smoothed over: vector set 3851852 on 2026-05-11.
 
-**Case counts are partial.** A count appears only where the full verdict body was retained — 96 of 169 sets, and 22 of 59 algorithms. It is
+**Case counts are partial.** A count appears only where the full verdict body was retained — 98 of 171 sets, and 24 of 59 algorithms. It is
 left blank rather than estimated elsewhere, so the project's overall test-case total cannot be
 rebuilt from this page and is not claimed here.
 
