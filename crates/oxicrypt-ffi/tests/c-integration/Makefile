@@ -70,7 +70,8 @@ TESTS := test_init test_aes_gcm test_aes_modes test_handles \
          test_kw_fail_writes_nothing test_ccm_decrypt_code_is_22 test_buffer_contract \
          test_gcm_key_count_ops test_key_handle_kind_checked \
          test_pq_rbg_entry_points test_pq_input_checks test_concurrent_services \
-         test_slh_dsa_keygen_rbg_codes test_slh_dsa_seeded_keygen_still_runs
+         test_slh_dsa_keygen_rbg_codes test_slh_dsa_seeded_keygen_still_runs \
+         test_tls12_kdf_codes test_tls13_kdf_codes
 
 # Compiled against the previous release's oxicrypt.h, read from git at
 # $(PREVIOUS_RELEASE), and run in test-cdylib only: it checks the SONAME of
@@ -188,6 +189,56 @@ SLH_CONTRACT_CHECK = if [ $$t = $(SLH_CONTRACT_TEST) ]; then \
 	    rmdir "$$cmp_dir"; \
 	  fi
 
+# The TLS KDF tests print row=<name> in the parent, under profile 0, and
+# state_row=<state>:<name> in a child process for each state of TLS_STATES,
+# for every function they drive. In test-cdylib and test-staticlib the
+# sorted rows are compared, as a list, with the functions of the test's
+# prefix that oxicrypt.h declares, and the sorted state rows with those
+# functions under every state. A missing, extra or duplicated row, or a
+# header with no such function, fails the run and prints the difference.
+TLS12_CONTRACT_TEST := test_tls12_kdf_codes
+TLS13_CONTRACT_TEST := test_tls13_kdf_codes
+TLS_STATES := poweroff profile1 profile2 profile3
+# $(call TLS_CONTRACT_CHECK,<test>,<prefix>), run inside a test loop after
+# $$t passed, with its output in $$out.
+TLS_CONTRACT_CHECK = if [ $$t = $(1) ]; then \
+	    cmp_dir=$$(mktemp -d); \
+	    echo "$$out" | sed -n 's/^row=\($(2)[a-z0-9_]*\)$$/\1/p' | sort > "$$cmp_dir/got"; \
+	    grep -oE '^int $(2)[a-z0-9_]+\(' $(INCLUDE_DIR)/oxicrypt.h | sed 's/^int //; s/($$//' | sort > "$$cmp_dir/want"; \
+	    echo "$$out" | sed -n 's/^state_row=\([a-z0-9]*:$(2)[a-z0-9_]*\)$$/\1/p' | sort > "$$cmp_dir/got_states"; \
+	    for s in $(TLS_STATES); do sed "s/^/$$s:/" "$$cmp_dir/want"; done | sort > "$$cmp_dir/want_states"; \
+	    if [ ! -s "$$cmp_dir/want" ]; then \
+	      echo "FAILED: $$t: oxicrypt.h declares no $(2)* function"; \
+	      failed=$$((failed + 1)); \
+	    elif ! cmp -s "$$cmp_dir/got" "$$cmp_dir/want" || ! cmp -s "$$cmp_dir/got_states" "$$cmp_dir/want_states"; then \
+	      echo "FAILED: $$t: its rows differ from the $(2)* functions in oxicrypt.h under each state (< rows, > header):"; \
+	      diff "$$cmp_dir/got" "$$cmp_dir/want" | grep '^[<>]'; \
+	      diff "$$cmp_dir/got_states" "$$cmp_dir/want_states" | grep '^[<>]'; \
+	      failed=$$((failed + 1)); \
+	    else \
+	      echo "$$t: $$(wc -l < "$$cmp_dir/want") rows and $$(wc -l < "$$cmp_dir/want_states") state rows match the $(2)* functions oxicrypt.h declares"; \
+	    fi; \
+	    rm -f "$$cmp_dir/got" "$$cmp_dir/want" "$$cmp_dir/got_states" "$$cmp_dir/want_states"; \
+	    rmdir "$$cmp_dir"; \
+	  fi
+
+# The TLS 1.2 test names each vector it compares with by its slot, a case
+# and field of TLS12_KAT_FILE or a hash, a pre-master secret length and a
+# field of TLS12_INDEPENDENT_FILE;
+# check-tls12-vectors.py fails unless every slot is defined once and each
+# value equals the slot's. Run inside a test loop after $$t passed.
+TLS12_KAT_FILE := ../../../../vendor/nist/acvp-server/gen-val/json-files/TLS-v1.2-KDF-RFC7627/kat-slice.json
+TLS12_INDEPENDENT_FILE := ../../../oxicrypt-tls-kdf/tests/data/tls12_kdf_vectors.json
+TLS12_VECTOR_CHECK = if [ $$t = $(TLS12_CONTRACT_TEST) ] && \
+	    ! python3 check-tls12-vectors.py $(TLS12_CONTRACT_TEST).c $(TLS12_KAT_FILE) $(TLS12_INDEPENDENT_FILE); then \
+	    echo "FAILED: $$t: a vector differs from the slot it names"; \
+	    failed=$$((failed + 1)); \
+	  fi
+
+# The dynamically linked builds check the name of the library they loaded.
+$(OUT_DIR)/cdylib/$(TLS12_CONTRACT_TEST): CFLAGS += -DOXICRYPT_EXPECT_SONAME
+$(OUT_DIR)/cdylib/$(TLS13_CONTRACT_TEST): CFLAGS += -DOXICRYPT_EXPECT_SONAME
+
 # Passes only against an artifact that was NOT signed.
 REFUSAL_TEST := test_integrity_unsigned
 
@@ -197,11 +248,7 @@ SLH_PCT_TESTS := test_slh_dsa_pct_fault_rbg_seed test_slh_dsa_pct_fault_rbg_root
                  test_slh_dsa_pct_fault_seeded_seed test_slh_dsa_pct_fault_seeded_root
 
 # Run against the fault-injection library, compiled with
-# OXICRYPT_FAULT_INJECTION defined. Of the four tests also in TESTS,
-# test_pq_rbg_entry_points, test_concurrent_services and
-# test_slh_dsa_keygen_rbg_codes add fault-only cases under that macro and
-# test_pq_input_checks runs unchanged; the rest run against this library
-# only.
+# OXICRYPT_FAULT_INJECTION defined.
 FAULT_TESTS := test_pq_rbg_entry_points test_pq_input_checks test_concurrent_services \
                test_pct_failure_code_ecdsa test_pct_failure_code_ecdh test_pct_failure_code_rsa \
                test_oxi_drbg_handle test_drbg_buffer_contract \
@@ -254,8 +301,10 @@ all: test-cdylib test-staticlib test-unsigned test-fault
 
 # Runs every test even after a failure, so one run reports all of them.
 # Both link modes also fail when the row names of AES_CONTRACT_TEST,
-# AES_KIND_TEST, PQ_CONTRACT_TEST or SLH_CONTRACT_TEST differ from the
-# oxicrypt.h functions each covers.
+# AES_KIND_TEST, PQ_CONTRACT_TEST, SLH_CONTRACT_TEST, TLS12_CONTRACT_TEST or
+# TLS13_CONTRACT_TEST differ from the oxicrypt.h functions each covers, and
+# when a TLS12_CONTRACT_TEST vector differs from its slot. test-cdylib also
+# fails when a TLS test did not report the library it loaded.
 test-cdylib: $(addprefix $(OUT_DIR)/cdylib/,$(TESTS) $(OLD_HEADER_TEST)) $(SIGNED_SO)
 	@failed=0; \
 	for t in $(TESTS) $(OLD_HEADER_TEST); do \
@@ -267,6 +316,13 @@ test-cdylib: $(addprefix $(OUT_DIR)/cdylib/,$(TESTS) $(OLD_HEADER_TEST)) $(SIGNE
 	  $(AES_KIND_CHECK); \
 	  $(PQ_CONTRACT_CHECK); \
 	  $(SLH_CONTRACT_CHECK); \
+	  $(call TLS_CONTRACT_CHECK,$(TLS12_CONTRACT_TEST),oxi_tls12_); \
+	  $(call TLS_CONTRACT_CHECK,$(TLS13_CONTRACT_TEST),oxi_tls13_); \
+	  $(TLS12_VECTOR_CHECK); \
+	  if { [ $$t = $(TLS12_CONTRACT_TEST) ] || [ $$t = $(TLS13_CONTRACT_TEST) ]; } && ! echo "$$out" | grep -qx 'library=liboxicrypt_ffi\.so\.[0-9][0-9]*'; then \
+	    echo "FAILED: $$t: no library=<name> line, so the loaded library's name was not checked"; \
+	    failed=$$((failed + 1)); \
+	  fi; \
 	done; \
 	echo "cdylib: $$(( $(words $(TESTS) $(OLD_HEADER_TEST)) - failed )) passed, $$failed failed"; \
 	[ $$failed -eq 0 ]
@@ -282,6 +338,9 @@ test-staticlib: $(STATICLIB_BINS)
 	  $(AES_KIND_CHECK); \
 	  $(PQ_CONTRACT_CHECK); \
 	  $(SLH_CONTRACT_CHECK); \
+	  $(call TLS_CONTRACT_CHECK,$(TLS12_CONTRACT_TEST),oxi_tls12_); \
+	  $(call TLS_CONTRACT_CHECK,$(TLS13_CONTRACT_TEST),oxi_tls13_); \
+	  $(TLS12_VECTOR_CHECK); \
 	done; \
 	echo "staticlib: $$(( $(words $(TESTS)) - failed )) passed, $$failed failed"; \
 	[ $$failed -eq 0 ]

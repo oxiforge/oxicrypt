@@ -49,12 +49,13 @@ pub(crate) type Decapsulate<const K: usize, const C: usize> =
 /// The fixed-size array a caller range of exactly `N` bytes is. Every range
 /// passed here was taken at length `N`, so the mismatch is unreachable and
 /// reports `Internal`.
-fn array<const N: usize>(bytes: &[u8]) -> Result<&[u8; N], R> {
+pub(crate) fn array<const N: usize>(bytes: &[u8]) -> Result<&[u8; N], R> {
     bytes.try_into().map_err(|_| R::Internal)
 }
 
-/// Steps 2 and 3 for the algorithm's own service.
-fn admit(service: Service) -> Result<(), R> {
+/// Steps 2 and 3 for the algorithm's own service: the module state, then the
+/// active profile.
+pub(crate) fn admit(service: Service) -> Result<(), R> {
     oxicrypt_module::require_operational().map_err(R::from)?;
     oxicrypt_module::require_allowed(service).map_err(R::from)
 }

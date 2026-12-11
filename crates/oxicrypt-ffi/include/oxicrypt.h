@@ -385,10 +385,6 @@ typedef struct OxiDrbg OxiDrbg;
  Opaque ECDSA P-256 private-key handle that has passed an IG 10.3.A
  pairwise consistency test at construction time.
 
- The internal layout (`OxiHandle<EcdsaP256PrivateKey>`) is
- implementation detail and not part of the C ABI; cbindgen renders
- this as an opaque struct.
-
  */
 typedef struct OxiEcdsaP256PrivateKey OxiEcdsaP256PrivateKey;
 
@@ -613,10 +609,9 @@ int oxi_active_profile(void);
  requests, `0` otherwise (any other state: `PowerOff`, `SelfTest`,
  `Error`).
 
- This is a query, not a gate — operational-only entry points
- already gate themselves via `oxicrypt_module::require_operational`
- and return [`OxiResult::NotOperational`] when called outside the
- operational state. The query exists so C callers can present a
+ This is a query, not a gate: each service makes its own state check,
+ which returns `NotOperational = 1` outside the operational state,
+ in the order its contract states. The query exists so C callers can present a
  clear "module ready" signal without needing to make a
  cryptographic call to discover the state.
 
@@ -1175,23 +1170,319 @@ int oxi_hkdf_sha512_expand(const uint8_t *prk_ptr,
                            uintptr_t okm_len);
 
 /*
+ The TLS 1.2 extended master secret with HMAC-SHA-256 (RFC 7627 §4):
+ `PRF(pre_master_secret, "extended master secret", session_hash)[0..47]`,
+ with the PRF of RFC 5246 §5 over HMAC-SHA-256.
+
+ Buffers: `pre_master_secret`, `pre_master_secret_len` readable bytes, at
+ least 1; `session_hash`, 32 readable bytes, the SHA-256 hash of the
+ handshake messages (RFC 7627 §3); `master_secret_out`, 48 writable bytes.
+
+ Gated on the service `TLS 1.2 KDF (HMAC-SHA-256)`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when
+   `session_hash` or `master_secret_out` is NULL, or `pre_master_secret`
+   is NULL with a non-zero length; `InvalidInput = 5` when its range runs
+   past the top of the address space or `pre_master_secret_len` exceeds
+   `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `master_secret_out` shares a byte with
+   `pre_master_secret` or `session_hash`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.2 KDF (HMAC-SHA-256)`.
+ - `InvalidInput = 5`: `pre_master_secret_len` is 0, whether or not
+   `pre_master_secret` is NULL.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the derivation or before the master secret is copied;
+   `master_secret_out` then holds zeros for its 48 bytes.
+
+ Every refusal before the last leaves `master_secret_out` untouched. The
+ master secret is written only on success; the caller then owns it and
+ zeroizes it when the session no longer needs it.
+
+ # Safety
+
+ `session_hash` must point to exactly 32 readable bytes and
+ `master_secret_out` to exactly 48 writable bytes: the function has no
+ length to check them against, so this is the caller's obligation.
+ `pre_master_secret` must be NULL or valid for reads of
+ `pre_master_secret_len` bytes.
+ */
+int oxi_tls12_extended_master_secret_sha256(const uint8_t *pre_master_secret,
+                                            uintptr_t pre_master_secret_len,
+                                            const uint8_t *session_hash,
+                                            uint8_t *master_secret_out);
+
+/*
+ The TLS 1.2 extended master secret with HMAC-SHA-384 (RFC 7627 §4):
+ `PRF(pre_master_secret, "extended master secret", session_hash)[0..47]`,
+ with the PRF of RFC 5246 §5 over HMAC-SHA-384.
+
+ Buffers: `pre_master_secret`, `pre_master_secret_len` readable bytes, at
+ least 1; `session_hash`, 48 readable bytes, the SHA-384 hash of the
+ handshake messages (RFC 7627 §3); `master_secret_out`, 48 writable bytes.
+
+ Gated on the service `TLS 1.2 KDF (HMAC-SHA-384)`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when
+   `session_hash` or `master_secret_out` is NULL, or `pre_master_secret`
+   is NULL with a non-zero length; `InvalidInput = 5` when its range runs
+   past the top of the address space or `pre_master_secret_len` exceeds
+   `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `master_secret_out` shares a byte with
+   `pre_master_secret` or `session_hash`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.2 KDF (HMAC-SHA-384)`.
+ - `InvalidInput = 5`: `pre_master_secret_len` is 0, whether or not
+   `pre_master_secret` is NULL.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the derivation or before the master secret is copied;
+   `master_secret_out` then holds zeros for its 48 bytes.
+
+ Every refusal before the last leaves `master_secret_out` untouched. The
+ master secret is written only on success; the caller then owns it and
+ zeroizes it when the session no longer needs it.
+
+ # Safety
+
+ `session_hash` must point to exactly 48 readable bytes and
+ `master_secret_out` to exactly 48 writable bytes: the function has no
+ length to check them against, so this is the caller's obligation.
+ `pre_master_secret` must be NULL or valid for reads of
+ `pre_master_secret_len` bytes.
+ */
+int oxi_tls12_extended_master_secret_sha384(const uint8_t *pre_master_secret,
+                                            uintptr_t pre_master_secret_len,
+                                            const uint8_t *session_hash,
+                                            uint8_t *master_secret_out);
+
+/*
+ The TLS 1.2 extended master secret with HMAC-SHA-512 (RFC 7627 §4):
+ `PRF(pre_master_secret, "extended master secret", session_hash)[0..47]`,
+ with the PRF of RFC 5246 §5 over HMAC-SHA-512.
+
+ Buffers: `pre_master_secret`, `pre_master_secret_len` readable bytes, at
+ least 1; `session_hash`, 64 readable bytes, the SHA-512 hash of the
+ handshake messages (RFC 7627 §3); `master_secret_out`, 48 writable bytes.
+
+ Gated on the service `TLS 1.2 KDF (HMAC-SHA-512)`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when
+   `session_hash` or `master_secret_out` is NULL, or `pre_master_secret`
+   is NULL with a non-zero length; `InvalidInput = 5` when its range runs
+   past the top of the address space or `pre_master_secret_len` exceeds
+   `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `master_secret_out` shares a byte with
+   `pre_master_secret` or `session_hash`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.2 KDF (HMAC-SHA-512)`.
+ - `InvalidInput = 5`: `pre_master_secret_len` is 0, whether or not
+   `pre_master_secret` is NULL.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the derivation or before the master secret is copied;
+   `master_secret_out` then holds zeros for its 48 bytes.
+
+ Every refusal before the last leaves `master_secret_out` untouched. The
+ master secret is written only on success; the caller then owns it and
+ zeroizes it when the session no longer needs it.
+
+ # Safety
+
+ `session_hash` must point to exactly 64 readable bytes and
+ `master_secret_out` to exactly 48 writable bytes: the function has no
+ length to check them against, so this is the caller's obligation.
+ `pre_master_secret` must be NULL or valid for reads of
+ `pre_master_secret_len` bytes.
+ */
+int oxi_tls12_extended_master_secret_sha512(const uint8_t *pre_master_secret,
+                                            uintptr_t pre_master_secret_len,
+                                            const uint8_t *session_hash,
+                                            uint8_t *master_secret_out);
+
+/*
+ The TLS 1.2 key block with HMAC-SHA-256 (RFC 5246 §6.3):
+ `PRF(master_secret, "key expansion", server_random || client_random)`,
+ with the PRF of RFC 5246 §5 over HMAC-SHA-256, cut to `key_block_len`
+ bytes, which the caller divides into the session's MAC keys, encryption
+ keys and IVs.
+
+ Buffers: `master_secret`, 48 readable bytes; `server_random` and
+ `client_random`, 32 readable bytes each; `key_block_out`,
+ `key_block_len` writable bytes, 1 to 256.
+
+ Gated on the service `TLS 1.2 KDF (HMAC-SHA-256)`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when
+   `master_secret`, `server_random` or `client_random` is NULL, or
+   `key_block_out` is NULL with a non-zero length; `InvalidInput = 5` when
+   its range runs past the top of the address space or `key_block_len`
+   exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `key_block_out` shares a byte with
+   `master_secret`, `server_random` or `client_random`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.2 KDF (HMAC-SHA-256)`.
+ - `InvalidInput = 5`: `key_block_len` is 0, whether or not
+   `key_block_out` is NULL, or above 256.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the derivation or before the key block is copied; `key_block_out` then
+   holds zeros for its `key_block_len` bytes.
+
+ Every refusal before the last leaves `key_block_out` untouched. The key
+ block is written only on success. A failed call leaves `master_secret`
+ as the caller passed it.
+
+ # Safety
+
+ `master_secret` must point to exactly 48 readable bytes, and
+ `server_random` and `client_random` to exactly 32 readable bytes each:
+ the function has no length to check them against, so this is the
+ caller's obligation. `key_block_out` must be NULL or valid for writes of
+ `key_block_len` bytes.
+ */
+int oxi_tls12_key_expansion_sha256(const uint8_t *master_secret,
+                                   const uint8_t *server_random,
+                                   const uint8_t *client_random,
+                                   uint8_t *key_block_out,
+                                   uintptr_t key_block_len);
+
+/*
+ The TLS 1.2 key block with HMAC-SHA-384 (RFC 5246 §6.3):
+ `PRF(master_secret, "key expansion", server_random || client_random)`,
+ with the PRF of RFC 5246 §5 over HMAC-SHA-384, cut to `key_block_len`
+ bytes, which the caller divides into the session's MAC keys, encryption
+ keys and IVs.
+
+ Buffers: `master_secret`, 48 readable bytes; `server_random` and
+ `client_random`, 32 readable bytes each; `key_block_out`,
+ `key_block_len` writable bytes, 1 to 256.
+
+ Gated on the service `TLS 1.2 KDF (HMAC-SHA-384)`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when
+   `master_secret`, `server_random` or `client_random` is NULL, or
+   `key_block_out` is NULL with a non-zero length; `InvalidInput = 5` when
+   its range runs past the top of the address space or `key_block_len`
+   exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `key_block_out` shares a byte with
+   `master_secret`, `server_random` or `client_random`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.2 KDF (HMAC-SHA-384)`.
+ - `InvalidInput = 5`: `key_block_len` is 0, whether or not
+   `key_block_out` is NULL, or above 256.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the derivation or before the key block is copied; `key_block_out` then
+   holds zeros for its `key_block_len` bytes.
+
+ Every refusal before the last leaves `key_block_out` untouched. The key
+ block is written only on success. A failed call leaves `master_secret`
+ as the caller passed it.
+
+ # Safety
+
+ `master_secret` must point to exactly 48 readable bytes, and
+ `server_random` and `client_random` to exactly 32 readable bytes each:
+ the function has no length to check them against, so this is the
+ caller's obligation. `key_block_out` must be NULL or valid for writes of
+ `key_block_len` bytes.
+ */
+int oxi_tls12_key_expansion_sha384(const uint8_t *master_secret,
+                                   const uint8_t *server_random,
+                                   const uint8_t *client_random,
+                                   uint8_t *key_block_out,
+                                   uintptr_t key_block_len);
+
+/*
+ The TLS 1.2 key block with HMAC-SHA-512 (RFC 5246 §6.3):
+ `PRF(master_secret, "key expansion", server_random || client_random)`,
+ with the PRF of RFC 5246 §5 over HMAC-SHA-512, cut to `key_block_len`
+ bytes, which the caller divides into the session's MAC keys, encryption
+ keys and IVs.
+
+ Buffers: `master_secret`, 48 readable bytes; `server_random` and
+ `client_random`, 32 readable bytes each; `key_block_out`,
+ `key_block_len` writable bytes, 1 to 256.
+
+ Gated on the service `TLS 1.2 KDF (HMAC-SHA-512)`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when
+   `master_secret`, `server_random` or `client_random` is NULL, or
+   `key_block_out` is NULL with a non-zero length; `InvalidInput = 5` when
+   its range runs past the top of the address space or `key_block_len`
+   exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `key_block_out` shares a byte with
+   `master_secret`, `server_random` or `client_random`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.2 KDF (HMAC-SHA-512)`.
+ - `InvalidInput = 5`: `key_block_len` is 0, whether or not
+   `key_block_out` is NULL, or above 256.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the derivation or before the key block is copied; `key_block_out` then
+   holds zeros for its `key_block_len` bytes.
+
+ Every refusal before the last leaves `key_block_out` untouched. The key
+ block is written only on success. A failed call leaves `master_secret`
+ as the caller passed it.
+
+ # Safety
+
+ `master_secret` must point to exactly 48 readable bytes, and
+ `server_random` and `client_random` to exactly 32 readable bytes each:
+ the function has no length to check them against, so this is the
+ caller's obligation. `key_block_out` must be NULL or valid for writes of
+ `key_block_len` bytes.
+ */
+int oxi_tls12_key_expansion_sha512(const uint8_t *master_secret,
+                                   const uint8_t *server_random,
+                                   const uint8_t *client_random,
+                                   uint8_t *key_block_out,
+                                   uintptr_t key_block_len);
+
+/*
  Run HKDF-Expand-Label per RFC 8446 §7.1 with HMAC-SHA-256.
 
  Builds the HkdfLabel wire structure
  `length || "tls13 " + label || context` and runs HKDF-Expand
  (RFC 5869 §2.3) to fill `out` with `out_len` bytes.
 
- Returns `OxiResult::InvalidInput = 5` if `out_len` exceeds 65535 or 255
- hash blocks, if the label is empty or longer than 249 bytes, or if the
- context is longer than 255 bytes (RFC 8446 §7.1). An `out_len` above
- 255 hash blocks is refused for its length and writes nothing to `out`.
- Otherwise a failure once the derivation has started, a refused label or
- context or a refused write, leaves `out` zeroized for `out_len` bytes.
+ Buffers: `secret_ptr`, `secret_len` readable bytes; `label_ptr`,
+ `label_len` readable bytes, 1 to 249; `context_ptr`, `context_len`
+ readable bytes, at most 255; `out`, `out_len` writable bytes, at most
+ 8,160 (255 blocks of 32 bytes). An `out_len` of 0 writes nothing.
+
+ Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL
+   with a non-zero length; `InvalidInput = 5` when `secret_len`,
+   `label_len` or `context_len` exceeds `SIZE_MAX / 2`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.3 KDF (HMAC-SHA-256)`.
+ - `InvalidInput = 5`: the label is empty or longer than 249 bytes, the
+   context is longer than 255 bytes (RFC 8446 §7.1), or `out_len` exceeds
+   8,160 (RFC 5869 §2.3).
+ - `NotOperational = 1`: the module leaves the operational state before
+   the output is copied.
+
+ The pointer refusals write nothing to `out`, and nor does any refusal
+ when `out_len` exceeds 8,160. Every other refusal leaves `out` zeroized
+ for `out_len` bytes.
 
  # Safety
 
- All pointer/length pairs must be valid. `out` must be a writable
- pointer to at least `out_len` bytes.
+ Each pointer must be NULL or valid for its length: reads of `secret_len`,
+ `label_len` and `context_len` bytes, writes of `out_len` bytes.
  */
 int oxi_tls13_hkdf_expand_label_sha256(const uint8_t *secret_ptr,
                                        uintptr_t secret_len,
@@ -1209,17 +1500,34 @@ int oxi_tls13_hkdf_expand_label_sha256(const uint8_t *secret_ptr,
  `length || "tls13 " + label || context` and runs HKDF-Expand
  (RFC 5869 §2.3) to fill `out` with `out_len` bytes.
 
- Returns `OxiResult::InvalidInput = 5` if `out_len` exceeds 65535 or 255
- hash blocks, if the label is empty or longer than 249 bytes, or if the
- context is longer than 255 bytes (RFC 8446 §7.1). An `out_len` above
- 255 hash blocks is refused for its length and writes nothing to `out`.
- Otherwise a failure once the derivation has started, a refused label or
- context or a refused write, leaves `out` zeroized for `out_len` bytes.
+ Buffers: `secret_ptr`, `secret_len` readable bytes; `label_ptr`,
+ `label_len` readable bytes, 1 to 249; `context_ptr`, `context_len`
+ readable bytes, at most 255; `out`, `out_len` writable bytes, at most
+ 12,240 (255 blocks of 48 bytes). An `out_len` of 0 writes nothing.
+
+ Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL
+   with a non-zero length; `InvalidInput = 5` when `secret_len`,
+   `label_len` or `context_len` exceeds `SIZE_MAX / 2`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.3 KDF (HMAC-SHA-384)`.
+ - `InvalidInput = 5`: the label is empty or longer than 249 bytes, the
+   context is longer than 255 bytes (RFC 8446 §7.1), or `out_len` exceeds
+   12,240 (RFC 5869 §2.3).
+ - `NotOperational = 1`: the module leaves the operational state before
+   the output is copied.
+
+ The pointer refusals write nothing to `out`, and nor does any refusal
+ when `out_len` exceeds 12,240. Every other refusal leaves `out` zeroized
+ for `out_len` bytes.
 
  # Safety
 
- All pointer/length pairs must be valid. `out` must be a writable
- pointer to at least `out_len` bytes.
+ Each pointer must be NULL or valid for its length: reads of `secret_len`,
+ `label_len` and `context_len` bytes, writes of `out_len` bytes.
  */
 int oxi_tls13_hkdf_expand_label_sha384(const uint8_t *secret_ptr,
                                        uintptr_t secret_len,
@@ -1237,17 +1545,35 @@ int oxi_tls13_hkdf_expand_label_sha384(const uint8_t *secret_ptr,
  out_len)`. The caller computes `Hash(messages)` (the running
  transcript hash) and passes it as `transcript_hash`.
 
- Returns `OxiResult::InvalidInput = 5` if `out_len` exceeds 65535 or 255
- hash blocks, if the label is empty or longer than 249 bytes, or if the
- context is longer than 255 bytes (RFC 8446 §7.1). An `out_len` above
- 255 hash blocks is refused for its length and writes nothing to `out`.
- Otherwise a failure once the derivation has started, a refused label or
- context or a refused write, leaves `out` zeroized for `out_len` bytes.
+ Buffers: `secret_ptr`, `secret_len` readable bytes; `label_ptr`,
+ `label_len` readable bytes, 1 to 249; `transcript_hash_ptr`,
+ `transcript_hash_len` readable bytes, at most 255; `out`, `out_len`
+ writable bytes, at most 8,160 (255 blocks of 32 bytes). An `out_len` of 0
+ writes nothing.
+
+ Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL
+   with a non-zero length; `InvalidInput = 5` when `secret_len`,
+   `label_len` or `transcript_hash_len` exceeds `SIZE_MAX / 2`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.3 KDF (HMAC-SHA-256)`.
+ - `InvalidInput = 5`: the label is empty or longer than 249 bytes, the
+   transcript hash is longer than 255 bytes (RFC 8446 §7.1), or `out_len`
+   exceeds 8,160 (RFC 5869 §2.3).
+ - `NotOperational = 1`: the module leaves the operational state before
+   the output is copied.
+
+ The pointer refusals write nothing to `out`, and nor does any refusal
+ when `out_len` exceeds 8,160. Every other refusal leaves `out` zeroized
+ for `out_len` bytes.
 
  # Safety
 
- All pointer/length pairs must be valid. `out` must be a writable
- pointer to at least `out_len` bytes.
+ Each pointer must be NULL or valid for its length: reads of `secret_len`,
+ `label_len` and `transcript_hash_len` bytes, writes of `out_len` bytes.
  */
 int oxi_tls13_derive_secret_sha256(const uint8_t *secret_ptr,
                                    uintptr_t secret_len,
@@ -1265,17 +1591,35 @@ int oxi_tls13_derive_secret_sha256(const uint8_t *secret_ptr,
  out_len)`. The caller computes `Hash(messages)` (the running
  transcript hash) and passes it as `transcript_hash`.
 
- Returns `OxiResult::InvalidInput = 5` if `out_len` exceeds 65535 or 255
- hash blocks, if the label is empty or longer than 249 bytes, or if the
- context is longer than 255 bytes (RFC 8446 §7.1). An `out_len` above
- 255 hash blocks is refused for its length and writes nothing to `out`.
- Otherwise a failure once the derivation has started, a refused label or
- context or a refused write, leaves `out` zeroized for `out_len` bytes.
+ Buffers: `secret_ptr`, `secret_len` readable bytes; `label_ptr`,
+ `label_len` readable bytes, 1 to 249; `transcript_hash_ptr`,
+ `transcript_hash_len` readable bytes, at most 255; `out`, `out_len`
+ writable bytes, at most 12,240 (255 blocks of 48 bytes). An `out_len` of
+ 0 writes nothing.
+
+ Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL
+   with a non-zero length; `InvalidInput = 5` when `secret_len`,
+   `label_len` or `transcript_hash_len` exceeds `SIZE_MAX / 2`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.3 KDF (HMAC-SHA-384)`.
+ - `InvalidInput = 5`: the label is empty or longer than 249 bytes, the
+   transcript hash is longer than 255 bytes (RFC 8446 §7.1), or `out_len`
+   exceeds 12,240 (RFC 5869 §2.3).
+ - `NotOperational = 1`: the module leaves the operational state before
+   the output is copied.
+
+ The pointer refusals write nothing to `out`, and nor does any refusal
+ when `out_len` exceeds 12,240. Every other refusal leaves `out` zeroized
+ for `out_len` bytes.
 
  # Safety
 
- All pointer/length pairs must be valid. `out` must be a writable
- pointer to at least `out_len` bytes.
+ Each pointer must be NULL or valid for its length: reads of `secret_len`,
+ `label_len` and `transcript_hash_len` bytes, writes of `out_len` bytes.
  */
 int oxi_tls13_derive_secret_sha384(const uint8_t *secret_ptr,
                                    uintptr_t secret_len,
@@ -1699,7 +2043,7 @@ int oxi_rsa_pss_verify_4096_sha256(const uint8_t *n_ptr,
 
  Buffers: `pk_out`, 2592 writable bytes; `sk_out`, 4896 writable bytes;
  `seed_out`, 32 writable bytes or NULL. With `seed_out` NULL the module
- wipes ξ and returns only the pair. Otherwise ξ is written to
+ zeroizes ξ and returns only the pair. Otherwise ξ is written to
  `seed_out`, and [`oxi_ml_dsa_87_expand_key`] reproduces the pair from
  it; ξ computes the secret key and needs the same protection (FIPS 204
  §3.6.3).
@@ -1777,8 +2121,7 @@ int oxi_ml_dsa_87_expand_key(const uint8_t *seed_ptr, uint8_t *pk_out, uint8_t *
  `ctx_ptr`) for the empty context.
 
  Signing is the deterministic variant (FIPS 204 §3.4): the same
- `(sk, msg, ctx)` gives the same signature on every call. The hedged
- variant is a planned addition.
+ `(sk, msg, ctx)` gives the same signature on every call.
 
  Returns `Ok = 0` on success, `NullPointer = 10` for a NULL `sk_ptr` or
  `sig_out` or a NULL pointer with a non-zero length, `NotOperational = 1`
@@ -1832,7 +2175,7 @@ int oxi_ml_dsa_87_verify(const uint8_t *pk_ptr,
 
  Buffers: `pk_out`, 1312 writable bytes; `sk_out`, 2560 writable bytes;
  `seed_out`, 32 writable bytes or NULL. With `seed_out` NULL the module
- wipes ξ and returns only the pair. Otherwise ξ is written to
+ zeroizes ξ and returns only the pair. Otherwise ξ is written to
  `seed_out`, and [`oxi_ml_dsa_44_expand_key`] reproduces the pair from
  it; ξ computes the secret key and needs the same protection (FIPS 204
  §3.6.3).
@@ -1910,8 +2253,7 @@ int oxi_ml_dsa_44_expand_key(const uint8_t *seed_ptr, uint8_t *pk_out, uint8_t *
  `ctx_ptr`) for the empty context.
 
  Signing is the deterministic variant (FIPS 204 §3.4): the same
- `(sk, msg, ctx)` gives the same signature on every call. The hedged
- variant is a planned addition.
+ `(sk, msg, ctx)` gives the same signature on every call.
 
  Returns `Ok = 0` on success, `NullPointer = 10` for a NULL `sk_ptr` or
  `sig_out` or a NULL pointer with a non-zero length, `NotOperational = 1`
@@ -1965,7 +2307,7 @@ int oxi_ml_dsa_44_verify(const uint8_t *pk_ptr,
 
  Buffers: `pk_out`, 1952 writable bytes; `sk_out`, 4032 writable bytes;
  `seed_out`, 32 writable bytes or NULL. With `seed_out` NULL the module
- wipes ξ and returns only the pair. Otherwise ξ is written to
+ zeroizes ξ and returns only the pair. Otherwise ξ is written to
  `seed_out`, and [`oxi_ml_dsa_65_expand_key`] reproduces the pair from
  it; ξ computes the secret key and needs the same protection (FIPS 204
  §3.6.3).
@@ -2043,8 +2385,7 @@ int oxi_ml_dsa_65_expand_key(const uint8_t *seed_ptr, uint8_t *pk_out, uint8_t *
  `ctx_ptr`) for the empty context.
 
  Signing is the deterministic variant (FIPS 204 §3.4): the same
- `(sk, msg, ctx)` gives the same signature on every call. The hedged
- variant is a planned addition.
+ `(sk, msg, ctx)` gives the same signature on every call.
 
  Returns `Ok = 0` on success, `NullPointer = 10` for a NULL `sk_ptr` or
  `sig_out` or a NULL pointer with a non-zero length, `NotOperational = 1`
@@ -2098,7 +2439,7 @@ int oxi_ml_dsa_65_verify(const uint8_t *pk_ptr,
 
  Buffers: `ek_out`, 1568 writable bytes; `dk_out`, 3168 writable bytes;
  `seed_out`, 64 writable bytes or NULL. With `seed_out` NULL the module
- wipes d and z and returns only the pair. Otherwise `d ‖ z` is written
+ zeroizes d and z and returns only the pair. Otherwise `d ‖ z` is written
  to `seed_out`, d first, and [`oxi_ml_kem_1024_expand_key`] reproduces
  the pair from it; the seed computes the decapsulation key and needs the
  same protection.
@@ -2245,7 +2586,7 @@ int oxi_ml_kem_1024_decapsulate(const uint8_t *dk_ptr, const uint8_t *ct_ptr, ui
 
  Buffers: `ek_out`, 800 writable bytes; `dk_out`, 1632 writable bytes;
  `seed_out`, 64 writable bytes or NULL. With `seed_out` NULL the module
- wipes d and z and returns only the pair. Otherwise `d ‖ z` is written
+ zeroizes d and z and returns only the pair. Otherwise `d ‖ z` is written
  to `seed_out`, d first, and [`oxi_ml_kem_512_expand_key`] reproduces
  the pair from it; the seed computes the decapsulation key and needs the
  same protection.
@@ -2392,7 +2733,7 @@ int oxi_ml_kem_512_decapsulate(const uint8_t *dk_ptr, const uint8_t *ct_ptr, uin
 
  Buffers: `ek_out`, 1184 writable bytes; `dk_out`, 2400 writable bytes;
  `seed_out`, 64 writable bytes or NULL. With `seed_out` NULL the module
- wipes d and z and returns only the pair. Otherwise `d ‖ z` is written
+ zeroizes d and z and returns only the pair. Otherwise `d ‖ z` is written
  to `seed_out`, d first, and [`oxi_ml_kem_768_expand_key`] reproduces
  the pair from it; the seed computes the decapsulation key and needs the
  same protection.
@@ -5814,8 +6155,9 @@ int oxi_ecdsa_p256_private_key_public_key(const OxiEcdsaP256PrivateKey *key,
  the FIPS 186-5 §A.2.2 rejection sampler. If the sampled `k`
  produces `r == 0` or `s == 0` (mathematically possible but
  astronomically unlikely; on the order of `2^(-256)` per draw),
- the call retries with a fresh draw up to 8 times before returning
- `OxiResult::InvalidInput = 5`.
+ the call draws a fresh `k`, for at most 8 draws in all, before
+ returning `OxiResult::InvalidInput = 5`. The bound and the result
+ code are unproven: no test reaches them.
 
  On success, writes 64 bytes (`r(32) || s(32)`) into `sig_out`.
 

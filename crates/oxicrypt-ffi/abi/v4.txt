@@ -375,3 +375,9 @@ oxi_slh_dsa_shake_192f_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
 oxi_slh_dsa_shake_192s_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
 oxi_slh_dsa_shake_256f_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
 oxi_slh_dsa_shake_256s_keygen_rbg(OxiDrbg *, uint8_t *, uint8_t *) -> int
+oxi_tls12_extended_master_secret_sha256(const uint8_t *, uintptr_t, const uint8_t *, uint8_t *) -> int
+oxi_tls12_extended_master_secret_sha384(const uint8_t *, uintptr_t, const uint8_t *, uint8_t *) -> int
+oxi_tls12_extended_master_secret_sha512(const uint8_t *, uintptr_t, const uint8_t *, uint8_t *) -> int
+oxi_tls12_key_expansion_sha256(const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *, uintptr_t) -> int
+oxi_tls12_key_expansion_sha384(const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *, uintptr_t) -> int
+oxi_tls12_key_expansion_sha512(const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *, uintptr_t) -> int

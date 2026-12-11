@@ -6,7 +6,10 @@
  * `oxi_init` must fail with SelfTestFailed = 2, `oxi_integrity_status`
  * must report SlotInvalid = 3, the module must not be operational, and a
  * cryptographic service must refuse. The library still reports the
- * fingerprint of the key it embeds, which the test reads.
+ * fingerprint of the key it embeds, which the test reads. In that error
+ * state each oxi_tls12_* function returns NotOperational = 1 and leaves its
+ * output as it was, and each oxi_tls13_* function returns 1 and leaves its
+ * output zeroized for its length and nothing past it written.
  *
  * Against a signed library this test fails, because `oxi_init` succeeds.
  * The Makefile runs it both ways, so a pass on the unsigned copy is known
@@ -113,6 +116,42 @@ int main(void) {
         fprintf(stderr, "oxi_lms_verify rc=%d (expected %d NotOperational)\n", rc,
                 RC_NOT_OPERATIONAL);
         return 7;
+    }
+
+    /* The TLS key derivation functions, with valid arguments. */
+    static const uint8_t in[64] = {1};
+    uint8_t out[48];
+    int (*const ems[3])(const uint8_t *, uintptr_t, const uint8_t *, uint8_t *) = {
+        oxi_tls12_extended_master_secret_sha256, oxi_tls12_extended_master_secret_sha384,
+        oxi_tls12_extended_master_secret_sha512};
+    int (*const ke[3])(const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *,
+                       uintptr_t) = {oxi_tls12_key_expansion_sha256,
+                                     oxi_tls12_key_expansion_sha384,
+                                     oxi_tls12_key_expansion_sha512};
+    int (*const tls13[4])(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t,
+                          const uint8_t *, uintptr_t, uint8_t *, uintptr_t) = {
+        oxi_tls13_hkdf_expand_label_sha256, oxi_tls13_hkdf_expand_label_sha384,
+        oxi_tls13_derive_secret_sha256, oxi_tls13_derive_secret_sha384};
+    for (int i = 0; i < 10; i++) {
+        memset(out, 0xA5, sizeof out);
+        size_t zeroed = 0;
+        if (i < 3) {
+            rc = ems[i](in, 48, in, out);
+        } else if (i < 6) {
+            rc = ke[i - 3](in, in, in, out, sizeof out);
+        } else {
+            rc = tls13[i - 6](in, 32, (const uint8_t *)"c hs traffic", 12, in, 32, out, 32);
+            zeroed = 32;
+        }
+        int ok = rc == RC_NOT_OPERATIONAL;
+        for (size_t j = 0; j < sizeof out; j++)
+            if (out[j] != (j < zeroed ? 0 : 0xA5)) ok = 0;
+        if (!ok) {
+            fprintf(stderr, "TLS function %d: rc=%d (expected %d NotOperational), or its output "
+                            "was written\n",
+                    i, rc, RC_NOT_OPERATIONAL);
+            return 14;
+        }
     }
 
     printf("test_integrity_unsigned: OK (oxi_init rc=%d, integrity status=%d)\n", RC_SELF_TEST_FAILED,
