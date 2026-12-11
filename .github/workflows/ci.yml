@@ -925,6 +925,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 scripts/check-cast-vectors.py
       - run: python3 tools/acvp-gen/test_merge_manifest.py
+      - name: TLS 1.2 KDF vectors match their generator and the NIST sample
+        run: python3 scripts/gen-tls12-kdf-vectors.py --check
 
   # The release workflow's tag check and draft attach run only on a tag push,
   # which no pull request makes. Their fixture tests run here instead, with
