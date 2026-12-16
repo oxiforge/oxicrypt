@@ -127,6 +127,10 @@ ML_DSA_sign_internal_rejection_CAST = { file = "acvp-ml-dsa-spec/sign-internal-r
 
 [acvp_server.pbkdf]
 PBKDF2_HMAC_SHA2_224_CAST = { dir = "PBKDF-1.0", file = "cast-slice.json", tgId = 1, tcId = 24, hmacAlg = "SHA2-224", iterationCount = 398, saltBits = 224, keyLen = 240, sha256 = "9df2e2dea607411faa45c8b2b85e0d22818386202cfeaa503e859fe1720d7082" }
+# Not issued by NIST and not cut from ACVP-Server: computed with Python's hashlib.pbkdf2_hmac by
+# the generator, which shares no code with the module and writes nothing unless it first
+# reproduces the CAST case above. `python3 scripts/gen-kdf-vectors.py --check` regenerates and compares it.
+PBKDF2_independent_slice = { dir = "PBKDF-1.0", file = "kat-slice.json", issuer = "independent; not NIST", generator = "scripts/gen-kdf-vectors.py", anchor = "PBKDF2_HMAC_SHA2_224_CAST", groups = 11, tests = 33, hmacAlgs = ["SHA-1","SHA2-224","SHA2-256","SHA2-384","SHA2-512","SHA2-512/224","SHA2-512/256","SHA3-224","SHA3-256","SHA3-384","SHA3-512"], sha256 = "b1ee3fa66657cd76c7c9ab3557debbdd11357c88cc1dfdefa5d0c4207232d496" }
 
 [acvp_server.pqc]
 ML_KEM_1024_keyGen     = { dir = "ML-KEM-keyGen-FIPS203",     tgId = 3,  tcIds = [51, 52],  parameterSet = "ML-KEM-1024" }

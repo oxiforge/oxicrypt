@@ -39,6 +39,13 @@ ACVP sample slice of its algorithm in `acvp-harness/tests/round_trip.rs`:
 `SHA2-256` and `SHA2-384` in the `DHE`, `PSK` and `PSK-DHE` running
 modes).
 
+`Pbkdf2Handler`'s answers are compared in `pbkdf2_aft_round_trip` with
+the 33 cases of `PBKDF-1.0/kat-slice.json`, three per hash over the
+eleven hashes. That slice is not issued by NIST: `scripts/gen-kdf-vectors.py`
+computes it with Python's `hashlib`, independently of the module, and
+refuses to write it unless its PBKDF2 reproduces NIST's answer for the
+power-up self-test case (ACVP-Server `PBKDF-1.0`, tgId 1, tcId 24).
+
 `Tls12KdfRfc7627Handler` answers a test case whose `sessionHash` is not
 the hash's output length, or whose randoms are not 32 bytes, with an
 error. Each handler refuses any other hash, and

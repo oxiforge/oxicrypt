@@ -537,7 +537,9 @@ NIST `usnistgov/ACVP-Server` is vendored at pinned commit
 slim-slice strategy — per-algorithm `kat-slice.json` files plus a
 `MANIFEST.toml` carrying SHA-256 metadata and selected tgId/tcIds. A row
 of `MANIFEST.toml` that names its own `commit` was cut from that commit
-instead. Every
+instead. `PBKDF-1.0/kat-slice.json` is not issued by NIST:
+`scripts/gen-kdf-vectors.py` computes it with Python's `hashlib`,
+independently of the module, and its `MANIFEST.toml` row says so. Every
 KAT carries a citation to its source document (FIPS 197 Appendix C,
 SP 800-38A Appendix F, McGrew-Viega Appendix B, SP 800-38B Appendix D,
 RFC 3394 §4, RFC 5649 §6, NIST CAVP CCMVS VPT vectors, and the
