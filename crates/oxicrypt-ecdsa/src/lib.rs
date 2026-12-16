@@ -6,12 +6,12 @@
 //! |---------|----------|-------------|
 //! | P-256 public-key derivation | FIPS 186-5 §6.2.1 | [`p256_ecdsa::derive_public_key`] |
 //! | P-256 ECDSA sign (caller-supplied `k`) | FIPS 186-5 §6.4.1 | [`p256_ecdsa::sign_with_k`] |
-//! | P-256 ECDSA sign (DRBG-sampled `k`) | FIPS 186-5 §6.4.1, §A.2.2 | [`p256_ecdsa::EcdsaP256PrivateKey::sign_sha256`] |
+//! | P-256 ECDSA sign (DRBG-sampled `k`) | FIPS 186-5 §6.4.1, §A.3.2 | [`p256_ecdsa::EcdsaP256PrivateKey::sign_sha256`] |
 //! | P-256 ECDSA keygen (DRBG-sampled `d`) | FIPS 186-5 §A.2.2 | [`p256_ecdsa::EcdsaP256PrivateKey::generate`] |
 //! | P-256 ECDSA verify | FIPS 186-5 §6.4.2 | [`p256_ecdsa::verify`] |
 //! | P-384 public-key derivation | FIPS 186-5 §6.2.1 | [`p384_ecdsa::derive_public_key`] |
 //! | P-384 ECDSA sign (caller-supplied `k`) | FIPS 186-5 §6.4.1 | [`p384_ecdsa::sign_with_k`] |
-//! | P-384 ECDSA sign (DRBG-sampled `k`) | FIPS 186-5 §6.4.1, §A.2.2 | [`p384_ecdsa::EcdsaP384PrivateKey::sign_sha384`] |
+//! | P-384 ECDSA sign (DRBG-sampled `k`) | FIPS 186-5 §6.4.1, §A.3.2 | [`p384_ecdsa::EcdsaP384PrivateKey::sign_sha384`] |
 //! | P-384 ECDSA keygen (DRBG-sampled `d`) | FIPS 186-5 §A.2.2 | [`p384_ecdsa::EcdsaP384PrivateKey::generate`] |
 //! | P-384 ECDSA verify | FIPS 186-5 §6.4.2 | [`p384_ecdsa::verify`] |
 //!
@@ -44,7 +44,7 @@
 //!     code; it must never be called with a reused `k`.
 //!   * `EcdsaP{256,384}PrivateKey::sign_sha{256,384}` — DRBG-backed
 //!     wrappers that sample a fresh `k` from an approved HMAC_DRBG
-//!     on every call via the FIPS 186-5 §A.2.2 rejection sampler.
+//!     on every call via the FIPS 186-5 §A.3.2 rejection sampler.
 //!     This is the path production code should use.
 //!
 //! RFC 6979 deterministic signing is deliberately **not** offered
@@ -92,7 +92,7 @@
 //!   not retained beyond the call.
 //! - **Per-signature nonce `k`** — CSP. In the DRBG-backed sign
 //!   wrapper, `k` is sampled fresh on every call by the FIPS 186-5
-//!   §A.2.2 rejection sampler; in `sign_with_k` the caller supplies
+//!   §A.3.2 rejection sampler; in `sign_with_k` the caller supplies
 //!   `k` and is responsible for unpredictability and single-use
 //!   discipline. Reuse under the same key reveals `d`.
 //! - **Public key `Q`** — public. Subject to full validation

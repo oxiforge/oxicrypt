@@ -5379,10 +5379,13 @@ pub trait PrfHmac<const L: usize>: Sized {
         );
     }
 
-    /// The body of `fn name` in `text`, without its braces, or `None`.
+    /// The body of `fn name`, generic or not, in `text`, without its braces,
+    /// or `None`.
     fn named_fn_body<'a>(text: &'a str, name: &str) -> Option<&'a str> {
         use slh_dsa_buffers::{first_top_level, matching_close};
-        let at = text.find(&format!("fn {name}("))?;
+        let at = text
+            .find(&format!("fn {name}("))
+            .or_else(|| text.find(&format!("fn {name}<")))?;
         let paren = text[at..].find('(').map(|q| at.saturating_add(q))?;
         let close = matching_close(text, paren)?;
         let open = first_top_level(text, close, b"{")?;
@@ -5390,36 +5393,118 @@ pub trait PrfHmac<const L: usize>: Sized {
         text.get(open.saturating_add(1)..end)
     }
 
-    /// What `kdf_deprecated_pair_rechecks_state` reports for `src`: each of
-    /// the two deprecated SHA-512 functions must hand its body
-    /// `require_operational_for_output` as the re-check before release.
-    fn kdf_deprecated_recheck_errors(src: &str) -> Vec<String> {
+    /// What `kdf_deprecated_pair_derives_nothing` reports for `src`: each of
+    /// the two deprecated SHA-512 functions must call only its refusal,
+    /// `deprecated_extract` or `deprecated_expand`, and each refusal must
+    /// return `AlgorithmRestricted` and call no derivation body, no
+    /// HKDF-Expand and no PRF. Neither function writes its output, `prk_out`
+    /// or `okm`, and neither names `HmacSha512` other than as the type
+    /// argument of the refusal call.
+    fn kdf_deprecated_pair_errors(src: &str) -> Vec<String> {
         let text = match rust_code(src) {
             Ok(t) => t,
             Err(e) => return vec![e],
         };
+        let derives = ["_checked(", "hkdf_expand_internal", "prf_"];
+        // Each output write, matched with whitespace removed.
+        let writes = |out: &str| -> Vec<String> {
+            [
+                "[",
+                ".fill(",
+                ".copy_from_slice(",
+                ".clone_from_slice(",
+                ".swap_with_slice(",
+                ".as_mut_ptr(",
+                ".iter_mut(",
+                ".get_mut(",
+                ".split_at_mut(",
+            ]
+            .iter()
+            .map(|op| format!("{out}{op}"))
+            .chain([
+                format!("*{out}="),
+                "ptr::write".to_string(),
+                "copy_nonoverlapping".to_string(),
+                "write_bytes".to_string(),
+            ])
+            .collect()
+        };
+        let output_errors = |fn_name: &str, body: &str, out: &str| -> Vec<String> {
+            let squeezed: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+            let mut found: Vec<String> = writes(out)
+                .into_iter()
+                .filter(|w| squeezed.contains(w.as_str()))
+                .map(|w| format!("`{fn_name}` writes its output: `{w}`"))
+                .collect();
+            if squeezed.contains("HmacSha512") {
+                found.push(format!("`{fn_name}` names `HmacSha512`"));
+            }
+            found
+        };
         let mut errors = Vec::new();
-        for (name, body_call) in [
-            ("hkdf_sha512_extract_deprecated", "extract_checked("),
-            ("hkdf_sha512_expand_deprecated", "expand_checked("),
+        for (name, refusal, out) in [
+            (
+                "hkdf_sha512_extract_deprecated",
+                "deprecated_extract",
+                "prk_out",
+            ),
+            ("hkdf_sha512_expand_deprecated", "deprecated_expand", "okm"),
         ] {
-            let Some(body) = named_fn_body(&text, name) else {
-                errors.push(format!("no `fn {name}` found"));
-                continue;
-            };
-            let compact: String = body.split_whitespace().collect();
-            if !compact.contains(&format!("{body_call}require_operational_for_output,")) {
-                errors.push(format!(
-                    "`{name}` does not pass `require_operational_for_output` to `{body_call}..)`"
-                ));
+            match named_fn_body(&text, name) {
+                None => errors.push(format!("no `fn {name}` found")),
+                Some(body) if !body.contains(&format!("{refusal}::<")) => {
+                    errors.push(format!("`{name}` does not call `{refusal}`"));
+                }
+                Some(body) => {
+                    errors.extend(
+                        derives
+                            .iter()
+                            .filter(|d| body.contains(**d))
+                            .map(|d| format!("`{name}` calls `{d}`")),
+                    );
+                    // The refusal call's type argument names the PRF; it
+                    // is cut before the `HmacSha512` search.
+                    let call = format!("{refusal}::<");
+                    let without_turbofish = body.find(&call).map_or_else(
+                        || body.to_string(),
+                        |at| {
+                            let lt = at.saturating_add(call.len()).saturating_sub(1);
+                            match slh_dsa_buffers::matching_close(body, lt) {
+                                Some(gt) => format!(
+                                    "{}{}",
+                                    &body[..lt],
+                                    body.get(gt.saturating_add(1)..).unwrap_or("")
+                                ),
+                                None => body.to_string(),
+                            }
+                        },
+                    );
+                    errors.extend(output_errors(name, &without_turbofish, out));
+                }
+            }
+            match named_fn_body(&text, refusal) {
+                None => errors.push(format!("no `fn {refusal}` found")),
+                Some(body) => {
+                    if !body.contains("Error::AlgorithmRestricted") {
+                        errors.push(format!("`{refusal}` does not return `AlgorithmRestricted`"));
+                    }
+                    errors.extend(
+                        derives
+                            .iter()
+                            .filter(|d| body.contains(**d))
+                            .map(|d| format!("`{refusal}` calls `{d}`")),
+                    );
+                    errors.extend(output_errors(refusal, body, out));
+                }
             }
         }
         errors
     }
 
+    /// ISC-365: the deprecated SHA-512 extract and expand derive nothing.
     #[test]
-    fn kdf_deprecated_pair_rechecks_state() {
-        let errors = kdf_deprecated_recheck_errors(&kdf_source());
+    fn kdf_deprecated_pair_derives_nothing() {
+        let errors = kdf_deprecated_pair_errors(&kdf_source());
         assert!(errors.is_empty(), "{KDF_SRC}:\n  {}", errors.join("\n  "));
     }
 
@@ -5564,23 +5649,30 @@ pub trait PrfHmac<const L: usize>: Sized {
     }
 
     #[test]
-    fn the_kdf_deprecated_recheck_check_catches_what_it_must() {
+    fn the_kdf_deprecated_pair_check_catches_what_it_must() {
         const GOOD: &str = "\
 pub fn hkdf_sha512_extract_deprecated(prk_out: &mut [u8; 64]) -> Result<(), KdfError> {
-    HkdfSha512::extract_checked(require_operational_for_output, salt, ikm, prk_out)
+    deprecated_extract::<HmacSha512, 64>(salt, ikm, prk_out)
 }
 pub fn hkdf_sha512_expand_deprecated(okm: &mut [u8]) -> Result<(), KdfError> {
-    HkdfSha512::expand_checked(
-        require_operational_for_output,
-        prk,
-        info,
-        okm,
-    )
+    deprecated_expand::<HmacSha512, 64>(prk, info, okm)
+}
+fn deprecated_extract<P: HkdfPrf<L>, const L: usize>(prk_out: &mut [u8; L]) -> Result<(), KdfError> {
+    require_operational()?;
+    Err(KdfError::Module(Error::AlgorithmRestricted { service: P::SERVICE }))
+}
+fn deprecated_expand<P: HkdfPrf<L>, const L: usize>(okm: &mut [u8]) -> Result<(), KdfError> {
+    require_operational()?;
+    Err(KdfError::Module(Error::AlgorithmRestricted { service: P::SERVICE }))
 }
 ";
-        assert!(kdf_deprecated_recheck_errors(GOOD).is_empty());
-        let bad = GOOD.replacen("(require_operational_for_output,", "(|| Ok(()),", 1);
-        let errors = kdf_deprecated_recheck_errors(&bad);
+        assert!(kdf_deprecated_pair_errors(GOOD).is_empty());
+        let derived = GOOD.replacen(
+            "deprecated_extract::<HmacSha512, 64>(salt, ikm, prk_out)",
+            "HkdfSha512::extract_checked(require_operational_for_output, salt, ikm, prk_out)",
+            1,
+        );
+        let errors = kdf_deprecated_pair_errors(&derived);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(
             errors
@@ -5588,6 +5680,70 @@ pub fn hkdf_sha512_expand_deprecated(okm: &mut [u8]) -> Result<(), KdfError> {
                 .is_some_and(|e| e.contains("hkdf_sha512_extract_deprecated")),
             "{errors:?}"
         );
+        let expanding = GOOD.replacen(
+            "    require_operational()?;\n    Err(KdfError::Module(Error::AlgorithmRestricted { \
+             service: P::SERVICE }))\n}\n",
+            "    hkdf_expand_internal::<P, L>(prk, info, okm)\n}\n",
+            2,
+        );
+        let errors = kdf_deprecated_pair_errors(&expanding);
+        assert_eq!(errors.len(), 4, "{errors:?}");
+        let call = "    deprecated_extract::<HmacSha512, 64>(salt, ikm, prk_out)\n";
+        let expand_call = "    deprecated_expand::<HmacSha512, 64>(prk, info, okm)\n";
+        let refusal_end =
+            "    Err(KdfError::Module(Error::AlgorithmRestricted { service: P::SERVICE }))\n";
+        assert_eq!(GOOD.matches(refusal_end).count(), 2);
+        for (from, to, expected) in [
+            (
+                call,
+                format!("    prk_out.fill(0);\n{call}"),
+                "`hkdf_sha512_extract_deprecated` writes its output: `prk_out.fill(`",
+            ),
+            (
+                call,
+                format!("    prk_out [0] = 1;\n{call}"),
+                "`hkdf_sha512_extract_deprecated` writes its output: `prk_out[`",
+            ),
+            (
+                call,
+                format!("    *prk_out = [1; 64];\n{call}"),
+                "`hkdf_sha512_extract_deprecated` writes its output: `*prk_out=`",
+            ),
+            (
+                expand_call,
+                format!(
+                    "    okm.copy_from_slice(&HmacSha512::new(prk).finalize());\n{expand_call}"
+                ),
+                "`hkdf_sha512_expand_deprecated` writes its output: `okm.copy_from_slice(`",
+            ),
+            (
+                expand_call,
+                format!("    let _ = HmacSha512::new(prk);\n{expand_call}"),
+                "`hkdf_sha512_expand_deprecated` names `HmacSha512`",
+            ),
+            (
+                refusal_end,
+                format!(
+                    "    unsafe {{ core::ptr::write(prk_out.as_ptr() as *mut u8, 1) }};\n{refusal_end}"
+                ),
+                "`deprecated_extract` writes its output: `ptr::write`",
+            ),
+            (
+                refusal_end,
+                format!(
+                    "    unsafe {{ core::ptr::copy_nonoverlapping(src, prk_out as *mut _, 1) }};\n{refusal_end}"
+                ),
+                "`deprecated_extract` writes its output: `copy_nonoverlapping`",
+            ),
+        ] {
+            let changed = GOOD.replacen(from, &to, 1);
+            assert_ne!(changed, GOOD, "the fixture changed for {expected:?}");
+            let errors = kdf_deprecated_pair_errors(&changed);
+            assert!(
+                errors.iter().any(|e| e == expected),
+                "expected {expected:?}, got {errors:?}"
+            );
+        }
     }
 
     #[test]
@@ -6015,7 +6171,8 @@ mod tests {
     /// The bullets each TLS 1.3 C function's header contract must have, in
     /// order, as `tls_contracts_name_every_code` checks them against the
     /// header: the pointers, not operational on entry, the profile, the
-    /// label, context and output length, and leaving the operational state.
+    /// label, context and output length, an empty output, and leaving the
+    /// operational state.
     fn tls13_returns() -> Vec<ReturnsRow> {
         vec![
             (
@@ -6031,6 +6188,7 @@ mod tests {
                 "the active profile does not admit".to_string(),
             ),
             (vec![("InvalidInput", 5)], "the label is empty".to_string()),
+            (vec![("InvalidInput", 5)], "`out_len` is 0.".to_string()),
             (
                 vec![("NotOperational", 1)],
                 "leaves the operational state".to_string(),
@@ -6409,8 +6567,8 @@ mod tests {
     /// (`Some` of its length parameter and maximum) header contract, in order: the
     /// pointers, the output `out` sharing a byte with `inputs`, not
     /// operational on entry, the profile, for extract an empty input keying
-    /// material, for expand the output over its maximum, and leaving the
-    /// operational state.
+    /// material, for expand an empty output and then the output over its
+    /// maximum, and leaving the operational state.
     fn extract_expand_returns(
         out: &str,
         inputs: &str,
@@ -6435,10 +6593,13 @@ mod tests {
             ),
         ];
         match expand_len {
-            Some((len, max)) => rows.push((
-                vec![("OutputTooLong", 12)],
-                format!("`{len}` exceeds {max}."),
-            )),
+            Some((len, max)) => {
+                rows.push((vec![("InvalidInput", 5)], format!("`{len}` is 0.")));
+                rows.push((
+                    vec![("OutputTooLong", 12)],
+                    format!("`{len}` exceeds {max}."),
+                ));
+            }
             None => rows.push((vec![("InvalidInput", 5)], "`ikm_len` is 0.".to_string())),
         }
         rows.push((
@@ -6551,6 +6712,11 @@ mod tests {
                 untouched: untouched("out"),
             });
             let (_, extract_expand) = h.extract_expand;
+            // The deprecated SHA-512 pair derives nothing; its contract is
+            // `deprecated_sha512_contract_errors`'s.
+            if !extract_expand.starts_with("TLS 1.3") {
+                continue;
+            }
             table.push(CContract {
                 name: format!("oxi_hkdf_{}_extract", h.suffix),
                 returns: extract_expand_returns("prk_out", "`salt_ptr` or `ikm_ptr`", None),
@@ -6571,7 +6737,7 @@ mod tests {
                 service: extract_expand,
                 sizes: vec![
                     format!("`prk_ptr`, {} readable bytes", h.len),
-                    format!("`okm_out`, `okm_len` writable bytes, 0 to {}", h.hkdf_max),
+                    format!("`okm_out`, `okm_len` writable bytes, 1 to {}", h.hkdf_max),
                 ],
                 untouched: untouched("okm_out"),
             });
@@ -6600,11 +6766,248 @@ mod tests {
         .collect()
     }
 
+    /// The deprecated SHA-512 extract and expand, each with its output.
+    const DEPRECATED_SHA512: [(&str, &str); 2] = [
+        ("oxi_hkdf_sha512_extract", "prk_out"),
+        ("oxi_hkdf_sha512_expand", "okm_out"),
+    ];
+
+    /// Whether `flat`, a contract with its whitespace collapsed, names a
+    /// success result. `named_codes` leaves `Ok = 0` out, so this looks
+    /// directly: outside one "and never `Ok = 0`", written with or without
+    /// backticks, any `Ok` as a word, any `= 0` not followed by a digit and
+    /// any `` `0` ``, backticked or not, counts.
+    ///
+    /// The functions it reads never succeed, so their contracts state what
+    /// they return without the vocabulary of success. A contract for them
+    /// must not use, in any case or sentence, the words success, successful,
+    /// successfully, succeed, succeeds or succeeded, nor "return 0" or
+    /// "returns 0" not followed by a digit. This holds even where the
+    /// sentence denies it, as in "never succeeds": describe the refusal
+    /// instead, by the result it returns.
+    fn names_success(flat: &str) -> bool {
+        let rest = ["and never `Ok = 0`", "and never Ok = 0"]
+            .iter()
+            .find(|allowed| flat.contains(**allowed))
+            .map_or_else(|| flat.to_string(), |allowed| flat.replacen(allowed, "", 1));
+        let ident = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let ok_word = rest.match_indices("Ok").any(|(at, _)| {
+            !ident(rest[..at].chars().next_back())
+                && !ident(rest[at.saturating_add(2)..].chars().next())
+        });
+        let zero = rest
+            .match_indices("= 0")
+            .any(|(at, _)| !rest[at.saturating_add(3)..].starts_with(|c: char| c.is_ascii_digit()));
+        let lower = rest.to_lowercase();
+        let success_word = lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| {
+                [
+                    "success",
+                    "successful",
+                    "successfully",
+                    "succeed",
+                    "succeeds",
+                    "succeeded",
+                ]
+                .contains(&word)
+            });
+        let returns_zero = ["return 0", "returns 0"].iter().any(|phrase| {
+            lower.match_indices(phrase).any(|(at, _)| {
+                !ident(lower[..at].chars().next_back())
+                    && !lower[at.saturating_add(phrase.len())..]
+                        .starts_with(|c: char| c.is_ascii_digit())
+            })
+        });
+        ok_word || zero || rest.contains("`0`") || success_word || returns_zero
+    }
+
+    #[test]
+    fn names_success_reads_every_spelling() {
+        for promise in [
+            "On valid inputs, Ok = 0.",
+            "returns Ok.",
+            "returns `Ok`.",
+            "result = 0 on success.",
+            "`Ok = 0`",
+            "returns `0`.",
+            "(Ok)",
+        ] {
+            assert!(names_success(promise), "{promise:?}");
+        }
+        for clean in [
+            "Returns the first of, in this order, and never `Ok = 0`:",
+            "Returns the first of, in this order, and never Ok = 0:",
+            "`NotOperational = 1`; `NullPointer = 10`; Okay; Token; `SIZE_MAX / 2`; = 05",
+        ] {
+            assert!(!names_success(clean), "{clean:?}");
+        }
+        assert!(names_success(
+            "and never `Ok = 0`: - `AlgorithmRestricted = 6`, or Ok = 0."
+        ));
+    }
+
+    #[test]
+    fn names_success_reads_a_promise_in_prose() {
+        for promise in [
+            "returns 0 on success.",
+            "Returns 0 once the derivation completes.",
+            "and never `Ok = 0`: or return 0.",
+            "The call succeeds on valid inputs.",
+            "a Successful derivation fills `okm_out`.",
+        ] {
+            assert!(names_success(promise), "{promise:?}");
+        }
+        for clean in [
+            "Returns the first of, in this order, and never `Ok = 0`:",
+            "returns 05; returns 10; return 012",
+        ] {
+            assert!(!names_success(clean), "{clean:?}");
+        }
+    }
+
+    #[test]
+    fn names_success_rejects_the_words_in_any_sentence() {
+        for promise in [
+            "returns 0 on success.",
+            "Returns 0 when it succeeds.",
+            "It never fails. It returns 0.",
+            "If no error occurs, it returns 0 on success.",
+            "This function never succeeds.",
+            "This function does not return 0.",
+            "It returns no success.",
+        ] {
+            assert!(names_success(promise), "{promise:?}");
+        }
+        for clean in ["successive calls", "the succeeding bullet"] {
+            assert!(!names_success(clean), "{clean:?}");
+        }
+    }
+
+    /// What the header contract of a deprecated SHA-512 function, whose
+    /// output is `out`, fails to state (ISC-365): that it derives nothing
+    /// and returns `AlgorithmRestricted = 6` under every profile, never
+    /// `Ok = 0`; its four `Returns` bullets, the pointers, the overlap, not
+    /// operational and `AlgorithmRestricted = 6`; and that every result
+    /// leaves `out` untouched. It names no service it is gated on.
+    fn deprecated_sha512_contract_errors(header: &str, name: &str, out: &str) -> Vec<String> {
+        let Some((comment, _)) = header_contract(header, name) else {
+            return vec![format!("`{name}`: no contract")];
+        };
+        let flat = comment.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut errors: Vec<String> = [
+            "which derives nothing and returns `AlgorithmRestricted = 6` under every profile"
+                .to_string(),
+            "Returns the first of, in this order, and never `Ok = 0`:".to_string(),
+            format!("Every result leaves `{out}` untouched and allocates nothing."),
+        ]
+        .into_iter()
+        .filter(|phrase| !flat.contains(phrase.as_str()))
+        .map(|phrase| format!("`{name}`: does not say {phrase:?}"))
+        .collect();
+        if flat.contains("Gated on the service") {
+            errors.push(format!("`{name}`: names a service it is gated on"));
+        }
+        if names_success(&flat) {
+            errors.push(format!("`{name}`: names `Ok = 0` as a result"));
+        }
+        let want: Vec<Vec<(String, u32)>> = [
+            &[("NullPointer", 10), ("InvalidInput", 5)][..],
+            &[("InvalidInput", 5)],
+            &[("NotOperational", 1)],
+            &[("AlgorithmRestricted", 6)],
+        ]
+        .iter()
+        .map(|codes| codes.iter().map(|(n, v)| ((*n).to_string(), *v)).collect())
+        .collect();
+        let got: Vec<Vec<(String, u32)>> = returns_bullets(comment)
+            .iter()
+            .map(|b| named_codes(b))
+            .collect();
+        if got != want {
+            errors.push(format!(
+                "`{name}`: `Returns` bullets name {got:?}, expected {want:?}"
+            ));
+        }
+        errors
+    }
+
+    #[test]
+    fn the_deprecated_sha512_contract_check_catches_what_it_must() {
+        let header = read_source(FFI_HEADER);
+        for (name, out) in DEPRECATED_SHA512 {
+            assert!(deprecated_sha512_contract_errors(&header, name, out).is_empty());
+        }
+        let mutations = [
+            ("which derives nothing", "which derives"),
+            (
+                "- `AlgorithmRestricted = 6`, under every profile.",
+                "- `InvalidInput = 5`.",
+            ),
+            ("and never `Ok = 0`:", ":"),
+            ("Every result leaves", "Every refusal leaves"),
+        ];
+        for (from, to) in mutations {
+            assert!(header.contains(from), "`{from}` is in the header");
+            let changed = header.replace(from, to);
+            assert!(
+                !deprecated_sha512_contract_errors(&changed, "oxi_hkdf_sha512_extract", "prk_out")
+                    .is_empty(),
+                "the check passes a header with `{to}`"
+            );
+        }
+        let returns_success = header.replacen(
+            "- `AlgorithmRestricted = 6`, under every profile.",
+            "- `AlgorithmRestricted = 6`, under every profile.\n - `OutputTooLong = 12`.",
+            1,
+        );
+        assert_eq!(
+            deprecated_sha512_contract_errors(
+                &returns_success,
+                "oxi_hkdf_sha512_extract",
+                "prk_out"
+            )
+            .len(),
+            1
+        );
+        for (name, out) in DEPRECATED_SHA512 {
+            for promise in [
+                ", or `Ok = 0` once the derivation completes",
+                ", or `Ok` when the module is operational",
+                ", or `0` on success",
+                ". On valid inputs, Ok = 0",
+                ", or Ok",
+                ", or a result = 0 on success",
+                ", and returns 0 on success",
+            ] {
+                let at = header
+                    .find(&format!("int {name}("))
+                    .expect("the declaration");
+                let (head, tail) = header.split_at(at);
+                let bullet = "- `AlgorithmRestricted = 6`, under every profile";
+                let head = head.rsplit_once(bullet).map_or_else(
+                    || panic!("`{name}` has the bullet"),
+                    |(before, after)| format!("{before}{bullet}{promise}{after}"),
+                );
+                let changed = format!("{head}{tail}");
+                assert_eq!(
+                    deprecated_sha512_contract_errors(&changed, name, out),
+                    vec![format!("`{name}`: names `Ok = 0` as a result")],
+                    "the check passes `{name}` promising {promise:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn kdf_contracts_name_every_code() {
         let header = read_source(FFI_HEADER);
         let table = kdf_c_contracts();
-        assert_eq!(table.len(), 21, "three hashes of seven functions");
+        assert_eq!(
+            table.len(),
+            19,
+            "three hashes of five functions, and extract and expand over two"
+        );
         let mut services: Vec<&str> = KDF_HASHES
             .iter()
             .flat_map(|h| h.services.iter().map(|(_, printed)| *printed))
@@ -6630,6 +7033,11 @@ mod tests {
                     .iter()
                     .flat_map(|name| tls13_restriction_errors(&header, name)),
             )
+            .chain(
+                DEPRECATED_SHA512
+                    .iter()
+                    .flat_map(|(name, out)| deprecated_sha512_contract_errors(&header, name, out)),
+            )
             .collect();
         assert!(
             errors.is_empty(),
@@ -6646,7 +7054,11 @@ mod tests {
                     || n.starts_with("oxi_hkdf_")
             })
             .collect();
-        let tabled: BTreeSet<&str> = table.iter().map(|c| c.name.as_str()).collect();
+        let tabled: BTreeSet<&str> = table
+            .iter()
+            .map(|c| c.name.as_str())
+            .chain(DEPRECATED_SHA512.iter().map(|(name, _)| *name))
+            .collect();
         assert_eq!(declared, tabled, "the KDF functions the header declares");
 
         let module = read_source("crates/oxicrypt-module/src/lib.rs");
@@ -6659,6 +7071,172 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The sentence every PBKDF2 contract carries, after FIPS 140-3 IG D.N:
+    /// "keys derived from passwords, as shown in SP 800-132, may only be
+    /// used in storage applications."
+    const PBKDF2_STORAGE_ONLY: &str =
+        "Keys derived from passwords are for storage applications only.";
+
+    const PBKDF2_IMPL: &str = "impl<P: Pbkdf2Prf<L>, const L: usize> Pbkdf2<P, L> {";
+
+    /// The `///` rustdoc written immediately above the first line whose text
+    /// starts with `item`, searching from the first line that contains
+    /// `after`, its whitespace collapsed; attribute lines between the two
+    /// are skipped.
+    fn rustdoc_above(src: &str, after: &str, item: &str) -> Option<String> {
+        let lines: Vec<&str> = src.lines().collect();
+        let from = lines.iter().position(|l| l.contains(after))?;
+        let at = from.saturating_add(
+            lines
+                .get(from..)?
+                .iter()
+                .position(|l| l.trim().starts_with(item))?,
+        );
+        let mut doc: Vec<&str> = lines[..at]
+            .iter()
+            .rev()
+            .skip_while(|l| l.trim().starts_with("#["))
+            .map_while(|l| l.trim().strip_prefix("///"))
+            .collect();
+        doc.reverse();
+        (!doc.is_empty()).then(|| {
+            doc.join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    }
+
+    const MODULE_IMPL: &str = "impl Module {";
+
+    /// The text of the `impl` block of `src` whose header is `header`, from
+    /// the header to its closing brace, or `None`. Braces in comments and
+    /// literals are not counted.
+    fn impl_block<'a>(src: &'a str, header: &str) -> Option<&'a str> {
+        use slh_dsa_buffers::{blank_comments_and_literals, matching_close};
+        let blanked = blank_comments_and_literals(src);
+        let at = blanked.find(header)?;
+        let open = blanked[at..].find('{').map(|q| at.saturating_add(q))?;
+        let close = matching_close(&blanked, open)?;
+        src.get(at..=close)
+    }
+
+    /// The PBKDF2 contracts, of `kdf` (`oxicrypt-kdf`), `header` (the C
+    /// header) and `ops` (`oxicrypt`'s `Module`), that do not state
+    /// [`PBKDF2_STORAGE_ONLY`]. `Pbkdf2::derive` is read inside the
+    /// `Pbkdf2` impl and the `Module` methods inside `impl Module`.
+    fn pbkdf2_storage_only_errors(kdf: &str, header: &str, ops: &str) -> Vec<String> {
+        let pbkdf2_impl = impl_block(kdf, PBKDF2_IMPL).unwrap_or("");
+        let module_impl = impl_block(ops, MODULE_IMPL).unwrap_or("");
+        let hashes = ["sha256", "sha384", "sha512"];
+        let mut sites: Vec<(String, Option<String>)> = vec![
+            (
+                "`Pbkdf2`".to_string(),
+                rustdoc_above(kdf, "pub struct Pbkdf2<", "pub struct Pbkdf2<"),
+            ),
+            (
+                "`Pbkdf2::derive`".to_string(),
+                rustdoc_above(pbkdf2_impl, PBKDF2_IMPL, "pub fn derive("),
+            ),
+        ];
+        for h in hashes {
+            let name = format!("oxi_pbkdf2_hmac_{h}");
+            let flat = header_contract(header, &name)
+                .map(|(c, _)| c.split_whitespace().collect::<Vec<_>>().join(" "));
+            sites.push((format!("`{name}`"), flat));
+        }
+        for h in hashes {
+            let item = format!("pub fn pbkdf2_hmac_{h}(");
+            sites.push((
+                format!("`Module::pbkdf2_hmac_{h}`"),
+                rustdoc_above(module_impl, MODULE_IMPL, &item),
+            ));
+        }
+        sites
+            .into_iter()
+            .filter_map(|(site, doc)| match doc {
+                None => Some(format!("{site}: no contract found")),
+                Some(d) if !d.contains(PBKDF2_STORAGE_ONLY) => {
+                    Some(format!("{site}: does not state {PBKDF2_STORAGE_ONLY:?}"))
+                }
+                Some(_) => None,
+            })
+            .collect()
+    }
+
+    /// ISC-368: the eight PBKDF2 contracts, two in `oxicrypt-kdf`, three in
+    /// the C header and three on `oxicrypt`'s `Module`, state that keys
+    /// derived from passwords are for storage applications only.
+    #[test]
+    fn pbkdf2_storage_only_everywhere() {
+        let kdf = read_source("crates/oxicrypt-kdf/src/lib.rs");
+        let header = read_source(FFI_HEADER);
+        let ops = read_source("oxicrypt/src/ops.rs");
+        let errors = pbkdf2_storage_only_errors(&kdf, &header, &ops);
+        assert!(
+            errors.is_empty(),
+            "PBKDF2 storage-only statement:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+
+    /// Control for `pbkdf2_storage_only_everywhere`: a copy of the
+    /// `oxicrypt-kdf` source without the sentence in `Pbkdf2::derive`'s
+    /// rustdoc fails the check, by name.
+    #[test]
+    fn the_pbkdf2_storage_only_check_catches_what_it_must() {
+        let kdf = read_source("crates/oxicrypt-kdf/src/lib.rs");
+        let header = read_source(FFI_HEADER);
+        let ops = read_source("oxicrypt/src/ops.rs");
+        let at = kdf.find(PBKDF2_IMPL).expect("the `Pbkdf2` impl");
+        let sentence = format!("    /// {PBKDF2_STORAGE_ONLY}\n    ///\n");
+        let (head, tail) = kdf.split_at(at);
+        assert!(
+            tail.contains(&sentence),
+            "`Pbkdf2::derive` states the sentence"
+        );
+        let removed = format!("{head}{}", tail.replacen(&sentence, "", 1));
+        assert_eq!(
+            pbkdf2_storage_only_errors(&removed, &header, &ops),
+            vec![format!(
+                "`Pbkdf2::derive`: does not state {PBKDF2_STORAGE_ONLY:?}"
+            )]
+        );
+    }
+
+    /// Control for `pbkdf2_storage_only_everywhere`: a `pbkdf2_hmac_sha256`
+    /// in another impl, written above `impl Module` and carrying the
+    /// sentence, does not stand in for `Module::pbkdf2_hmac_sha256`, whose
+    /// rustdoc lacks it.
+    #[test]
+    fn the_pbkdf2_storage_only_check_reads_impl_module_only() {
+        let kdf = read_source("crates/oxicrypt-kdf/src/lib.rs");
+        let header = read_source(FFI_HEADER);
+        let ops = read_source("oxicrypt/src/ops.rs");
+        assert!(pbkdf2_storage_only_errors(&kdf, &header, &ops).is_empty());
+        let module_sentence = "over `iterations` iterations. Keys\n    /// derived from passwords are for storage applications only.";
+        let sha256_doc = format!(
+            "PBKDF2 with HMAC-SHA-256 (SP 800-132 §5.3): the master key of `len`\n    /// bytes from `password` and `salt` {module_sentence}"
+        );
+        assert_eq!(ops.matches(&sha256_doc).count(), 1, "the sha256 rustdoc");
+        let decoy = format!(
+            "impl Decoy {{\n    /// {PBKDF2_STORAGE_ONLY}\n    pub fn pbkdf2_hmac_sha256(\n    ) {{}}\n}}\n\n{MODULE_IMPL}"
+        );
+        let changed = ops
+            .replacen(
+                &sha256_doc,
+                &sha256_doc.replace(module_sentence, "over `iterations` iterations."),
+                1,
+            )
+            .replacen(MODULE_IMPL, &decoy, 1);
+        assert_eq!(
+            pbkdf2_storage_only_errors(&kdf, &header, &changed),
+            vec![format!(
+                "`Module::pbkdf2_hmac_sha256`: does not state {PBKDF2_STORAGE_ONLY:?}"
+            )]
+        );
     }
 
     #[test]
@@ -7896,29 +8474,48 @@ int oxi_f(const uint8_t *a,
                 errors.push(format!("a row names {gone}"));
             }
         }
-        let marker = "HKDF-Extract and HKDF-Expand over SHA-512 are not an approved service.";
-        match section.split("\n\n").find(|p| p.contains(marker)) {
-            None => errors.push(format!("no paragraph states {marker:?}")),
-            Some(p) => errors.extend(missing_phrases(
-                p,
+        let rust = "The Rust functions `hkdf_sha512_extract_deprecated` and \
+                    `hkdf_sha512_expand_deprecated` are deprecated entry points";
+        let c = "The C functions `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`";
+        for (marker, phrases) in [
+            (
+                rust,
                 &[
-                    "`oxi_hkdf_sha512_extract`",
-                    "`oxi_hkdf_sha512_expand`",
-                    "`hkdf_sha512_extract_deprecated`",
-                    "`hkdf_sha512_expand_deprecated`",
-                    "deprecated",
-                    "`Service::HkdfSha512`",
+                    "one mode of operation, the approved mode, and no non-approved key-derivation service",
+                    "perform no cryptographic operation",
+                    "every call is refused, under every profile, `Unrestricted` included",
+                    "`AlgorithmRestricted` carrying `Service::HkdfSha512`",
                     "`OXI_ABI_VERSION` deletes them",
-                ],
-            )),
+                ][..],
+            ),
+            (
+                c,
+                &[
+                    "deprecated entry points that perform no cryptographic operation",
+                    "every call is refused, under every profile",
+                    "`AlgorithmRestricted = 6`",
+                    "`OXI_ABI_VERSION` deletes them",
+                ][..],
+            ),
+        ] {
+            match section.split("\n\n").find(|p| p.contains(marker)) {
+                None => errors.push(format!("no paragraph states {marker:?}")),
+                Some(p) => errors.extend(missing_phrases(p, phrases)),
+            }
+        }
+        for stale in ["non-conformance", "the same success", "cannot be submitted"] {
+            if section.contains(stale) {
+                errors.push(format!("§4.2 still says {stale:?} of the deprecated pair"));
+            }
         }
         errors
     }
 
     /// ISC-349: §4.2 has one row per KDF identifier, 32, naming its Rust
     /// entry point and, over SHA-256, SHA-384 and SHA-512, its C functions,
-    /// with the profiles the gates admit, and states that
-    /// HKDF-Extract and HKDF-Expand over SHA-512 are not an approved service.
+    /// with the profiles the gates admit, and states that the deprecated
+    /// HKDF-Extract and HKDF-Expand over SHA-512, in Rust and C, perform no
+    /// cryptographic operation and refuse every call under every profile.
     #[test]
     fn policy_kdf_service_rows() {
         let Some(policy) = read_policy() else {
@@ -7981,7 +8578,9 @@ int oxi_f(const uint8_t *a,
             &c2,
         );
         assert!(
-            !other_hash.iter().any(|e| e.contains("C function")),
+            !other_hash
+                .iter()
+                .any(|e| e.contains("does not name the C function")),
             "{other_hash:?}"
         );
     }
@@ -8034,8 +8633,254 @@ int oxi_f(const uint8_t *a,
         );
     }
 
-    /// ISC-349: the eight caller rules of SP 800-56C Rev. 2 and SP 800-108
-    /// Rev. 1, quoted.
+    /// Whether `line`, unindented, starts a block that CommonMark lets
+    /// interrupt a paragraph (CommonMark 0.31.2 §4.8, §5.2 and §5.3): a
+    /// bullet `-`, `*` or `+`, or an ordered item of up to nine digits and
+    /// `.` or `)`, each followed by a space or a tab; a block quote `>`; an
+    /// ATX heading of one to six `#` followed by a space, a tab or the end of
+    /// the line; a code fence of three or more tildes, or of three or more
+    /// backticks with no backtick after them on the line (§4.5; a line such as
+    /// ```` ```x``` y ```` opens with a code span, not a fence); or a
+    /// thematic break of three or more `-`, `*` or `_`, all the same, with
+    /// spaces or tabs between them.
+    fn interrupts_paragraph(line: &str) -> bool {
+        let after = |rest: &str| rest.starts_with([' ', '\t']);
+        let bullet = line.strip_prefix(['-', '*', '+']).is_some_and(after);
+        let digits = line.chars().take_while(char::is_ascii_digit).count();
+        let ordered =
+            (1..=9).contains(&digits) && line[digits..].strip_prefix(['.', ')']).is_some_and(after);
+        let hashes = line.chars().take_while(|c| *c == '#').count();
+        let heading = (1..=6).contains(&hashes) && (line.len() == hashes || after(&line[hashes..]));
+        let fence = line.starts_with("~~~")
+            || (line.starts_with("```") && !line.trim_start_matches('`').contains('`'));
+        let marks: Vec<char> = line.chars().filter(|c| !matches!(c, ' ' | '\t')).collect();
+        let thematic = marks.len() >= 3
+            && marks
+                .first()
+                .is_some_and(|m| ['-', '*', '_'].contains(m) && marks.iter().all(|c| c == m));
+        bullet || ordered || line.starts_with('>') || heading || fence || thematic
+    }
+
+    /// The numbered rules (`1. `, `2. `, …) in the paragraphs from
+    /// `**KDF caller rules.**` up to the next bold heading, or `None` when
+    /// `section` has no such heading. Each rule is whole: its opening line
+    /// and the continuation lines after it, joined by single spaces, up to
+    /// the next rule, a blank line or an unindented line that
+    /// `interrupts_paragraph` accepts. As in CommonMark, a continuation line
+    /// need not be indented.
+    fn kdf_caller_rule_items(section: &str) -> Option<Vec<String>> {
+        let (_, rest) = section.split_once("**KDF caller rules.**")?;
+        let block = rest.find("\n\n**").map_or(rest, |end| &rest[..end]);
+        let mut items: Vec<String> = Vec::new();
+        let mut open = false;
+        for line in block.lines() {
+            let numbered = line
+                .split_once(". ")
+                .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            if numbered {
+                items.push(line.trim().to_string());
+                open = true;
+            } else if open
+                && !line.trim().is_empty()
+                && (line.starts_with(char::is_whitespace) || !interrupts_paragraph(line))
+            {
+                if let Some(item) = items.last_mut() {
+                    item.push(' ');
+                    item.push_str(line.trim());
+                }
+            } else {
+                open = false;
+            }
+        }
+        Some(items)
+    }
+
+    /// The quoted caller rules, each with the number of the rule of the list
+    /// `kdf_caller_rule_items` reads that must contain it.
+    const KDF_CALLER_RULE_PHRASES: [(usize, &str); 15] = [
+        (
+            9,
+            "\"SP 800-108 KDFs may not be used to generate asymmetric keys directly.\"",
+        ),
+        (1, "\"Z – A byte string that represents the shared secret\""),
+        (2, "HKDF's `info` is the FixedInfo of the derivation"),
+        (
+            2,
+            "\"Label – A bit string that identifies the purpose for the derived keying material\"",
+        ),
+        (
+            2,
+            "\"Context – A bit string of context-specific data appropriate for the relying key-establishment scheme/protocol and the chosen PRF-based KDF\"",
+        ),
+        (2, "\"[L]2 – An agreed-upon encoding of L as a bit string\""),
+        (3, "shall be (pairwise) distinct.\""),
+        (
+            4,
+            "only if its output block length (in bits) is greater than or equal to s\"",
+        ),
+        (5, "\"shall only be used as secret keying material\""),
+        (
+            5,
+            "\"shall not be used as a key stream for a stream cipher.\"",
+        ),
+        (6, "\"a KDK shall be a cryptographic key\""),
+        (
+            6,
+            "\"those key-derivation keys shall not be used for any purpose other than key derivation.\"",
+        ),
+        (
+            7,
+            "\"they shall be selected from disjointed (i.e., non-overlapping) segments of the KDF output.\"",
+        ),
+        (
+            8,
+            "\"When keying material for multiple cryptographic keys is obtained from the output of multiple executions of a particular key-derivation function using the same value for KIN\"",
+        ),
+        (
+            8,
+            "shall be used for different executions of the KDF using the same KIN.\"",
+        ),
+    ];
+
+    /// What §4.2 fails to state about the caller rules: the lead-in naming
+    /// nine rules, exactly nine numbered rules, and each phrase of
+    /// `phrases` inside the numbered rule it is paired with. A phrase in no
+    /// rule is reported as missing from the list; one only in another rule
+    /// is reported against its own rule.
+    fn kdf_caller_rule_errors(section: &str, phrases: &[(usize, &str)]) -> Vec<String> {
+        let mut errors = missing_phrases(
+            section,
+            &["**KDF caller rules.** The module cannot check these nine rules"],
+        );
+        let Some(rules) = kdf_caller_rule_items(section) else {
+            errors.push("no **KDF caller rules.** heading".to_string());
+            return errors;
+        };
+        if rules.len() != 9 {
+            errors.push(format!(
+                "the caller rules list {} rules, expected 9",
+                rules.len()
+            ));
+        }
+        for (n, p) in phrases {
+            let prefix = format!("{n}. ");
+            let own = rules
+                .iter()
+                .find(|rule| rule.starts_with(&prefix))
+                .is_some_and(|rule| rule.contains(*p));
+            if own {
+                continue;
+            }
+            if rules.iter().any(|rule| rule.contains(*p)) {
+                errors.push(format!("caller rule {n} does not state {p:?}"));
+            } else {
+                errors.push(format!("the numbered caller rules does not state {p:?}"));
+            }
+        }
+        errors
+    }
+
+    #[test]
+    fn the_kdf_caller_rule_check_reads_the_numbered_list_only() {
+        let lead = "**KDF caller rules.** The module cannot check these nine rules:\n\n";
+        let rules = "1. Rule 1 \"q1\".\n2. Rule 2 \"q2\".\n3. Rule 3 \"q3\".\n\
+                     4. Rule 4 \"q4\".\n5. Rule 5 \"q5\".\n6. Rule 6 \"q6\".\n\
+                     7. Rule 7 \"q7\".\n8. Rule 8 \"q8\".\n9. Rule 9 \"q9\".\n";
+        let phrases = [(1, "\"q1\""), (9, "\"q9\"")];
+        let good = format!("{lead}{rules}\n**PBKDF2 (IG D.N).**\n");
+        assert_eq!(
+            kdf_caller_rule_errors(&good, &phrases),
+            Vec::<String>::new()
+        );
+        let moved = format!(
+            "{lead}{}\n**PBKDF2 (IG D.N).**\n\n\"q9\"\n",
+            rules.replace("Rule 9 \"q9\"", "Placeholder")
+        );
+        assert_eq!(
+            kdf_caller_rule_errors(&moved, &phrases),
+            ["the numbered caller rules does not state \"\\\"q9\\\"\""]
+        );
+        let unnumbered = format!(
+            "{lead}{}\nAlso \"q9\".\n",
+            rules.replace("9. Rule 9 \"q9\".\n", "")
+        );
+        assert_eq!(
+            kdf_caller_rule_errors(&unnumbered, &phrases),
+            [
+                "the caller rules list 8 rules, expected 9",
+                "the numbered caller rules does not state \"\\\"q9\\\"\""
+            ]
+        );
+        let eight = good.replace("these nine rules", "these eight rules");
+        assert_eq!(kdf_caller_rule_errors(&eight, &phrases).len(), 1);
+        assert_eq!(kdf_caller_rule_errors("1. One.\n", &phrases).len(), 2);
+        let wrapped = good.replace(
+            "9. Rule 9 \"q9\".\n",
+            "9. Rule 9, wrapped\n   onto \"q9\".\n",
+        );
+        assert_ne!(wrapped, good);
+        assert_eq!(
+            kdf_caller_rule_errors(&wrapped, &phrases),
+            Vec::<String>::new()
+        );
+        let lazy = good.replace("9. Rule 9 \"q9\".\n", "9. Rule 9, wrapped\nonto \"q9\".\n");
+        assert_ne!(lazy, good);
+        assert_eq!(
+            kdf_caller_rule_errors(&lazy, &phrases),
+            Vec::<String>::new()
+        );
+        let code_span = good.replace(
+            "9. Rule 9 \"q9\".\n",
+            "9. Rule 9, in\n```SP 800-108``` mode, \"q9\".\n",
+        );
+        assert_ne!(code_span, good);
+        assert_eq!(
+            kdf_caller_rule_errors(&code_span, &phrases),
+            Vec::<String>::new()
+        );
+        let mut joined = Vec::new();
+        for marker in [
+            "- ", "-\t", "* ", "+ ", "+\t", "> ", "1) ", "1.\t", "# ", "```\n", "~~~\n", "***\n",
+            "___\n",
+        ] {
+            let interrupted = good.replace(
+                "9. Rule 9 \"q9\".\n",
+                &format!("9. Rule 9 [quotation omitted].\n{marker}\"q9\"\n"),
+            );
+            assert_ne!(interrupted, good);
+            if kdf_caller_rule_errors(&interrupted, &phrases)
+                != ["the numbered caller rules does not state \"\\\"q9\\\"\""]
+            {
+                joined.push(marker);
+            }
+        }
+        assert_eq!(
+            joined,
+            Vec::<&str>::new(),
+            "markers whose line was joined onto the rule"
+        );
+        let split_across = good.replace(
+            "9. Rule 9 \"q9\".\n",
+            "9. Rule 9 \"q\n   9\" wrapped mid-quote.\n",
+        );
+        assert_eq!(
+            kdf_caller_rule_errors(&split_across, &phrases),
+            ["the numbered caller rules does not state \"\\\"q9\\\"\""]
+        );
+        let shifted = good.replace(
+            "8. Rule 8 \"q8\".\n9. Rule 9 \"q9\".\n",
+            "8. Rule 8 \"q8\". \"q9\"\n9. Rule 9 [quotation omitted].\n",
+        );
+        assert_ne!(shifted, good);
+        assert_eq!(
+            kdf_caller_rule_errors(&shifted, &phrases),
+            ["caller rule 9 does not state \"\\\"q9\\\"\""]
+        );
+    }
+
+    /// ISC-349: the nine caller rules of SP 800-56C Rev. 2, SP 800-108
+    /// Rev. 1 and IG D.M, quoted inside the numbered list, and their count
+    /// stated and listed as nine.
     #[test]
     fn policy_kdf_caller_rules() {
         let Some(policy) = read_policy() else {
@@ -8043,26 +8888,7 @@ int oxi_f(const uint8_t *a,
             return;
         };
         let section = policy_section(&policy, "### 4.2 ").expect("policy has §4.2");
-        let errors = missing_phrases(
-            section,
-            &[
-                "**KDF caller rules.**",
-                "\"Z – A byte string that represents the shared secret\"",
-                "HKDF's `info` is the FixedInfo of the derivation",
-                "\"Label – A bit string that identifies the purpose for the derived keying material\"",
-                "\"Context – A bit string of context-specific data appropriate for the relying key-establishment scheme/protocol and the chosen PRF-based KDF\"",
-                "\"[L]2 – An agreed-upon encoding of L as a bit string\"",
-                "shall be (pairwise) distinct.\"",
-                "only if its output block length (in bits) is greater than or equal to s\"",
-                "\"shall only be used as secret keying material\"",
-                "\"shall not be used as a key stream for a stream cipher.\"",
-                "\"a KDK shall be a cryptographic key\"",
-                "\"those key-derivation keys shall not be used for any purpose other than key derivation.\"",
-                "\"they shall be selected from disjointed (i.e., non-overlapping) segments of the KDF output.\"",
-                "\"When keying material for multiple cryptographic keys is obtained from the output of multiple executions of a particular key-derivation function using the same value for KIN\"",
-                "shall be used for different executions of the KDF using the same KIN.\"",
-            ],
-        );
+        let errors = kdf_caller_rule_errors(section, &KDF_CALLER_RULE_PHRASES);
         assert!(
             errors.is_empty(),
             "policy §4.2 caller rules:\n  {}",
@@ -8070,14 +8896,99 @@ int oxi_f(const uint8_t *a,
         );
     }
 
+    /// The names of the public `…_internal` functions declared in `src`,
+    /// one entry per declaration, sorted. A declaration is public when it
+    /// starts with `pub` and any of `const`, `async`, `unsafe` and
+    /// `extern "…"` then `fn`. `pub(crate)`, `pub(super)` and `pub(in …)`
+    /// are not exported from the crate and are left out.
+    fn pub_internal_fns(src: &str) -> Vec<String> {
+        let mut names: Vec<String> = src
+            .lines()
+            .filter_map(|l| {
+                let mut tokens = l.split_whitespace();
+                if tokens.next() != Some("pub") {
+                    return None;
+                }
+                let mut tokens = tokens.skip_while(|t| {
+                    matches!(*t, "const" | "async" | "unsafe" | "extern") || t.starts_with('"')
+                });
+                if tokens.next() != Some("fn") {
+                    return None;
+                }
+                tokens.next().map(|rest| {
+                    rest.chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect::<String>()
+                })
+            })
+            .filter(|name| name.ends_with("_internal"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn pub_internal_fns_reads_public_declarations_only() {
+        let src = "pub fn a_internal<P>(x: u8) {}\n    pub fn b_internal(\npub(crate) fn c_internal() {}\npub fn d() {}\n// pub fn e_internal\n\
+                   pub const fn f_internal() {}\npub unsafe fn g_internal() {}\npub extern \"C\" fn h_internal() {}\n\
+                   pub const unsafe fn i_internal() {}\npub async fn j_internal() {}\npub(super) fn k_internal() {}\n\
+                   pub(in crate::x) fn l_internal() {}\npub struct m_internal;\n";
+        assert_eq!(
+            pub_internal_fns(src),
+            [
+                "a_internal",
+                "b_internal",
+                "f_internal",
+                "g_internal",
+                "h_internal",
+                "i_internal",
+                "j_internal"
+            ]
+        );
+    }
+
     /// ISC-349: the KDF indicator is the success return, stated as what the
-    /// module checks, with the SHA-512 extract and expand excluded by name.
+    /// module checks, with the SHA-512 extract and expand and every public
+    /// `_internal` function of `oxicrypt-kdf` and `oxicrypt-tls-kdf` excluded
+    /// by name (IG 2.4.C Additional Comment 3), none of which the C library
+    /// calls.
     #[test]
     fn policy_kdf_indicator() {
         let Some(policy) = read_policy() else {
             skip_without_policy("policy_kdf_indicator");
             return;
         };
+        let kdf_internal = [
+            "derive_with_counter_internal",
+            "derive_with_counter_internal",
+            "derive_with_fixed_data_internal",
+            "derive_with_fixed_data_internal",
+            "derive_with_fixed_data_internal",
+            "hkdf_expand_internal",
+        ];
+        let tls_internal = [
+            "tls12_extended_master_secret_internal",
+            "tls12_key_expansion_internal",
+            "tls13_derive_secret_internal",
+            "tls13_hkdf_expand_label_internal",
+        ];
+        assert_eq!(
+            pub_internal_fns(&read_source_dir(KDF_SRC)),
+            kdf_internal,
+            "the public `_internal` functions of {KDF_SRC}"
+        );
+        assert_eq!(
+            pub_internal_fns(&read_source_dir(TLS_KDF_SRC)),
+            tls_internal,
+            "the public `_internal` functions of {TLS_KDF_SRC}"
+        );
+        let ffi = read_source_dir("crates/oxicrypt-ffi/src");
+        for name in kdf_internal.iter().chain(&tls_internal) {
+            assert!(
+                !ffi.contains(name),
+                "the C library calls `{name}`, which the policy says it does not export"
+            );
+        }
         let section = policy_section(&policy, "### 4.2 ").expect("policy has §4.2");
         let errors = match section
             .split("\n\n")
@@ -8089,7 +9000,16 @@ int oxi_f(const uint8_t *a,
                 &[
                     "success return, `Ok(())` in Rust and `0` in C",
                     "except `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`",
+                    "`hkdf_sha512_extract_deprecated` and `hkdf_sha512_expand_deprecated`, which return no success",
                     "inputs inside the bounds the module checks",
+                    "The success of a hidden `_internal` function is not an approved service indicator",
+                    "(IG 2.4.C Additional Comment 3)",
+                    "`oxicrypt_kdf::hkdf_expand_internal`",
+                    "`derive_with_fixed_data_internal` of `Sp800_108Counter`, `Sp800_108Feedback` and `Sp800_108DoublePipeline`",
+                    "`derive_with_counter_internal` of `Sp800_108Feedback` and `Sp800_108DoublePipeline`",
+                    "`oxicrypt_tls_kdf::tls12_extended_master_secret_internal`, `tls12_key_expansion_internal`, `tls13_hkdf_expand_label_internal` and `tls13_derive_secret_internal`",
+                    "exist for the power-up self-tests and algorithm testing",
+                    "None is exported by the C library, and none is for operator use",
                 ],
             ),
         };

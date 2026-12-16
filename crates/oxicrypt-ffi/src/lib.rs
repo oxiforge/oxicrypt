@@ -181,8 +181,6 @@ unsafe fn slice_from_raw<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], c_i
 const STAGE_CAP_SHA256: usize = 255 * 32 + 1;
 /// One byte over the longest HKDF-Expand output with a 48-byte hash.
 const STAGE_CAP_SHA384: usize = 255 * 48 + 1;
-/// One byte over the longest HKDF-Expand output with a 64-byte hash.
-const STAGE_CAP_SHA512: usize = 255 * 64 + 1;
 
 /// Zeroizes the caller's `len` bytes at `out` through
 /// [`oxicrypt_zeroize::zeroize`], whose volatile stores the compiler does not
@@ -1502,7 +1500,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_verify(
 // The PRK is the whole HKDF state between extract and expand
 // (RFC 5869 §2), so it crosses the interface as bytes, not a handle.
 
-/// The checks of the three HKDF-Extract symbols before any work: the span
+/// The checks of the SHA-256 and SHA-384 HKDF-Extract symbols before any work: the span
 /// of `salt`, `ikm` and the `L` bytes of `prk_out`, in that order;
 /// `prk_out` disjoint from both inputs; `admit`; then an `ikm_len` of 0,
 /// refused here so that `prk_out` is left untouched.
@@ -1526,7 +1524,7 @@ fn hkdf_extract_checks<const L: usize>(
     Ok(())
 }
 
-/// The checks of the three HKDF-Expand symbols before any work: the span
+/// The checks of the SHA-256 and SHA-384 HKDF-Expand symbols before any work: the span
 /// of the `L` bytes of `prk`, of `info` and of `okm_out`, in that order;
 /// `okm_out` disjoint from both inputs; then `admit`.
 fn hkdf_expand_checks<const L: usize>(
@@ -1545,7 +1543,7 @@ fn hkdf_expand_checks<const L: usize>(
     pq::admit(service)
 }
 
-/// The body of the three HKDF-Extract symbols: `extract` computes the
+/// The body of the SHA-256 and SHA-384 HKDF-Extract symbols: `extract` computes the
 /// `L`-byte PRK into a staging buffer of this crate, which is copied to `prk_out` through
 /// [`write_out`]. A failed `extract` or a refused copy leaves `prk_out`
 /// zeroized for its `L` bytes.
@@ -1587,9 +1585,12 @@ unsafe fn hkdf_extract_symbol<const L: usize>(
     code as c_int
 }
 
-/// The body of the three HKDF-Expand symbols: `expand` writes `okm_len`
-/// bytes into a staged buffer with a cap of `cap`, one byte over the longest
-/// output, which [`staged_output`] copies to `okm_out`. A failed `expand` or
+/// The body of the SHA-256 and SHA-384 HKDF-Expand symbols: after the checks of
+/// [`hkdf_expand_checks`], an `okm_len` of 0 is refused with
+/// `InvalidInput`, then an `okm_len` of `cap` or more with `OutputTooLong`;
+/// `expand` writes `okm_len` bytes into a staged buffer with a cap of
+/// `cap`, one byte over the longest output, which [`staged_output`] copies
+/// to `okm_out`. A failed `expand` or
 /// a refused copy leaves `okm_out` zeroized for its `okm_len` bytes.
 ///
 /// # Safety
@@ -1618,15 +1619,18 @@ unsafe fn hkdf_expand_symbol<const L: usize>(
     let Ok(prk) = <&[u8; L]>::try_from(prk) else {
         return R::Internal as c_int;
     };
+    if okm_len == 0 {
+        return R::InvalidInput as c_int;
+    }
     // Refused here, not inside staging, so a module that leaves the
     // operational state after `admit` cannot turn it into `NotOperational`
     // with `okm_out` untouched.
     if okm_len >= cap {
         return R::OutputTooLong as c_int;
     }
-    // SAFETY: `okm_out` passed `span` and `disjoint` above, so it is non-NULL
-    // unless `okm_len` is 0 and shares no byte with an input; it is valid for
-    // writes of `okm_len` bytes by contract.
+    // SAFETY: `okm_out` passed `span` and `disjoint` above with an `okm_len`
+    // that is not 0, so it is non-NULL and shares no byte with an input; it
+    // is valid for writes of `okm_len` bytes by contract.
     unsafe {
         staged_output(okm_out, okm_len, cap, |okm| {
             status_kdf(expand(prk, info, okm))
@@ -1694,11 +1698,10 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_extract(
 
 /// HKDF-Expand with HMAC-SHA-256 (RFC 5869 §2.3), for the TLS 1.3 key
 /// schedule only (RFC 8446 §7.1): `okm_len` bytes expanded from the PRK at
-/// `prk_ptr` with the `info_ptr` bytes, written to `okm_out`. An `okm_len`
-/// of 0 returns `Ok = 0` and writes nothing.
+/// `prk_ptr` with the `info_ptr` bytes, written to `okm_out`.
 ///
 /// Buffers: `prk_ptr`, 32 readable bytes; `info_ptr`, `info_len` readable
-/// bytes; `okm_out`, `okm_len` writable bytes, 0 to 8,160 (255 × 32).
+/// bytes; `okm_out`, `okm_len` writable bytes, 1 to 8,160 (255 × 32).
 ///
 /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
 /// profile refuses: HKDF over SHA-256 is refused under every CNSA profile in
@@ -1714,6 +1717,7 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_extract(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   `TLS 1.3 KDF (HMAC-SHA-256)`.
+/// - `InvalidInput = 5`: `okm_len` is 0.
 /// - `OutputTooLong = 12`: `okm_len` exceeds 8,160.
 /// - `NotOperational = 1`: the derivation fails, or the module leaves the
 ///   operational state during the derivation or before the output is copied;
@@ -1809,11 +1813,10 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_extract(
 
 /// HKDF-Expand with HMAC-SHA-384 (RFC 5869 §2.3), for the TLS 1.3 key
 /// schedule only (RFC 8446 §7.1): `okm_len` bytes expanded from the PRK at
-/// `prk_ptr` with the `info_ptr` bytes, written to `okm_out`. An `okm_len`
-/// of 0 returns `Ok = 0` and writes nothing.
+/// `prk_ptr` with the `info_ptr` bytes, written to `okm_out`.
 ///
 /// Buffers: `prk_ptr`, 48 readable bytes; `info_ptr`, `info_len` readable
-/// bytes; `okm_out`, `okm_len` writable bytes, 0 to 12,240 (255 × 48).
+/// bytes; `okm_out`, `okm_len` writable bytes, 1 to 12,240 (255 × 48).
 ///
 /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`, which every CNSA
 /// profile refuses. Under `Cnsa1`, `Cnsa2` and `Migration` call
@@ -1828,6 +1831,7 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_extract(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   `TLS 1.3 KDF (HMAC-SHA-384)`.
+/// - `InvalidInput = 5`: `okm_len` is 0.
 /// - `OutputTooLong = 12`: `okm_len` exceeds 12,240.
 /// - `NotOperational = 1`: the derivation fails, or the module leaves the
 ///   operational state during the derivation or before the output is copied;
@@ -1866,40 +1870,32 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_expand(
 
 // ── HKDF-SHA-512 ─────────────────────────────────────────────────
 
-/// HKDF-Extract with HMAC-SHA-512 (RFC 5869 §2.2): `PRK = HMAC-SHA-512(salt,
-/// ikm)`, written to `prk_out`.
+/// Deprecated HKDF-Extract with HMAC-SHA-512, which derives nothing and
+/// returns `AlgorithmRestricted = 6` under every profile, `Unrestricted`
+/// included.
 ///
 /// Deprecated: use [`oxi_hkdf_sha512`], which runs HKDF-Extract and
 /// HKDF-Expand in one call and never releases the PRK. SP 800-56C Rev. 2
 /// §5.3 says of the key-derivation key that "Its value shall not be an
 /// output of the key-derivation procedure", and the TLS 1.3 KDF component
 /// (FIPS 140-3 IG 2.4.B) runs only over SHA-256 and SHA-384, the hashes of
-/// the RFC 8446 §B.4 cipher suites, so this function is not the approved
-/// HKDF service. It is removed at ABI 5, the next ABI
-/// number.
+/// the RFC 8446 §B.4 cipher suites, so this function is not an approved
+/// service, and the module has no non-approved mode to run it in. It is
+/// removed at ABI 5, the next ABI number.
 ///
-/// Buffers: `salt_ptr`, `salt_len` readable bytes, any length, with length 0
-/// the default salt of 64 zero bytes; `ikm_ptr`, `ikm_len` readable bytes;
-/// `prk_out`, 64 writable bytes.
+/// Buffers: `salt_ptr`, `salt_len` readable bytes; `ikm_ptr`, `ikm_len`
+/// readable bytes; `prk_out`, 64 writable bytes. None is read or written.
 ///
-/// Gated on the service `HKDF-SHA-512`.
-///
-/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// Returns the first of, in this order, and never `Ok = 0`:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
 ///   `ikm_ptr` is NULL with a non-zero length or `prk_out` is NULL;
 ///   `InvalidInput = 5` when its range runs past the top of the address
 ///   space or `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
 /// - `InvalidInput = 5`: `prk_out` shares a byte with `salt_ptr` or `ikm_ptr`.
 /// - `NotOperational = 1`: the module is not operational.
-/// - `AlgorithmRestricted = 6`: the active profile does not admit
-///   `HKDF-SHA-512`.
-/// - `InvalidInput = 5`: `ikm_len` is 0.
-/// - `NotOperational = 1`: the derivation fails, or the module leaves the
-///   operational state during the derivation or before the output is copied;
-///   `prk_out` then holds zeros for its 64 bytes.
+/// - `AlgorithmRestricted = 6`, under every profile.
 ///
-/// Every refusal before the last leaves `prk_out` untouched. The output is
-/// written only on success; the caller then owns it and zeroizes it.
+/// Every result leaves `prk_out` untouched and allocates nothing.
 ///
 /// # Safety
 ///
@@ -1913,24 +1909,37 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_extract(
     ikm_len: usize,
     prk_out: *mut u8,
 ) -> c_int {
-    // SAFETY: the pointers are valid for their lengths by contract.
-    unsafe {
-        hkdf_extract_symbol::<64>(
-            salt_ptr,
-            salt_len,
-            ikm_ptr,
-            ikm_len,
-            prk_out,
-            oxicrypt_module::Service::HkdfSha512,
-            #[allow(deprecated)]
-            oxicrypt_kdf::hkdf_sha512_extract_deprecated,
-        )
+    if let Err(e) = aes::span(salt_ptr, salt_len, false).and_then(|salt| {
+        aes::disjoint(&[
+            salt,
+            aes::span(ikm_ptr, ikm_len, false)?,
+            aes::span(prk_out, 64, true)?,
+        ])
+    }) {
+        return e as c_int;
+    }
+    // SAFETY: both inputs passed `span` above, so each is non-NULL for its
+    // non-zero length; each is valid for its length by contract.
+    let (salt, ikm) = unsafe { (aes::input(salt_ptr, salt_len), aes::input(ikm_ptr, ikm_len)) };
+    let salt = if salt.is_empty() { None } else { Some(salt) };
+    #[allow(deprecated)]
+    let result = oxicrypt_kdf::hkdf_sha512_extract_deprecated(salt, ikm, &mut [0; 64]);
+    deprecated_refusal(result)
+}
+
+/// The code of a deprecated SHA-512 function from the result of the Rust
+/// function behind it, which refuses every call; `Internal` if it ever
+/// returned `Ok`, so no call of the C function returns `Ok = 0`.
+fn deprecated_refusal(result: Result<(), oxicrypt_kdf::KdfError>) -> c_int {
+    match result {
+        Err(e) => R::from(e) as c_int,
+        Ok(()) => R::Internal as c_int,
     }
 }
 
-/// HKDF-Expand with HMAC-SHA-512 (RFC 5869 §2.3): `okm_len` bytes expanded
-/// from the PRK at `prk_ptr` with the `info_ptr` bytes, written to
-/// `okm_out`. An `okm_len` of 0 returns `Ok = 0` and writes nothing.
+/// Deprecated HKDF-Expand with HMAC-SHA-512, which derives nothing and
+/// returns `AlgorithmRestricted = 6` under every profile, `Unrestricted`
+/// included.
 ///
 /// Deprecated: use [`oxi_hkdf_sha512`], which runs HKDF-Extract and
 /// HKDF-Expand in one call and never takes the PRK from the caller. Its PRK
@@ -1938,30 +1947,23 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_extract(
 /// §5.3 forbids ("Its value shall not be an output of the key-derivation
 /// procedure"), and the TLS 1.3 KDF component (FIPS 140-3 IG 2.4.B) runs
 /// only over SHA-256 and SHA-384, the hashes of the RFC 8446 §B.4 cipher
-/// suites, so this function is not the approved HKDF service. It is
-/// removed at ABI 5, the next ABI number.
+/// suites, so this function is not an approved service, and the module has
+/// no non-approved mode to run it in. It is removed at ABI 5, the next ABI
+/// number.
 ///
 /// Buffers: `prk_ptr`, 64 readable bytes; `info_ptr`, `info_len` readable
-/// bytes; `okm_out`, `okm_len` writable bytes, 0 to 16,320 (255 × 64).
+/// bytes; `okm_out`, `okm_len` writable bytes. None is read or written.
 ///
-/// Gated on the service `HKDF-SHA-512`.
-///
-/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// Returns the first of, in this order, and never `Ok = 0`:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
 ///   NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
 ///   `InvalidInput = 5` when its range runs past the top of the address
 ///   space or `info_len` exceeds `SIZE_MAX / 2`.
 /// - `InvalidInput = 5`: `okm_out` shares a byte with `prk_ptr` or `info_ptr`.
 /// - `NotOperational = 1`: the module is not operational.
-/// - `AlgorithmRestricted = 6`: the active profile does not admit
-///   `HKDF-SHA-512`.
-/// - `OutputTooLong = 12`: `okm_len` exceeds 16,320.
-/// - `NotOperational = 1`: the derivation fails, or the module leaves the
-///   operational state during the derivation or before the output is copied;
-///   `okm_out` then holds zeros for its `okm_len` bytes.
+/// - `AlgorithmRestricted = 6`, under every profile, whatever `okm_len`.
 ///
-/// Every refusal before the last leaves `okm_out` untouched. The output is
-/// written only on success; the caller then owns it and zeroizes it.
+/// Every result leaves `okm_out` untouched and allocates nothing.
 ///
 /// # Safety
 ///
@@ -1976,20 +1978,24 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_expand(
     okm_out: *mut u8,
     okm_len: usize,
 ) -> c_int {
-    // SAFETY: the pointers are valid for their lengths by contract.
-    unsafe {
-        hkdf_expand_symbol::<64>(
-            prk_ptr,
-            info_ptr,
-            info_len,
-            okm_out,
-            okm_len,
-            oxicrypt_module::Service::HkdfSha512,
-            STAGE_CAP_SHA512,
-            #[allow(deprecated)]
-            oxicrypt_kdf::hkdf_sha512_expand_deprecated,
-        )
+    if let Err(e) = aes::span(prk_ptr, 64, false).and_then(|prk| {
+        aes::disjoint(&[
+            prk,
+            aes::span(info_ptr, info_len, false)?,
+            aes::span(okm_out, okm_len, true)?,
+        ])
+    }) {
+        return e as c_int;
     }
+    // SAFETY: both inputs passed `span` above, so each is non-NULL for its
+    // non-zero length; each is valid for its length by contract.
+    let (prk, info) = unsafe { (aes::input(prk_ptr, 64), aes::input(info_ptr, info_len)) };
+    let Ok(prk) = <&[u8; 64]>::try_from(prk) else {
+        return R::Internal as c_int;
+    };
+    #[allow(deprecated)]
+    let result = oxicrypt_kdf::hkdf_sha512_expand_deprecated(prk, info, &mut []);
+    deprecated_refusal(result)
 }
 
 // ── HKDF, PBKDF2 and SP 800-108 (SP 800-56C Rev. 2 §5, SP 800-132, ──
@@ -3279,8 +3285,8 @@ pub unsafe extern "C" fn oxi_tls12_key_expansion_sha512(
 ///
 /// Buffers: `secret_ptr`, `secret_len` readable bytes; `label_ptr`,
 /// `label_len` readable bytes, 1 to 249; `context_ptr`, `context_len`
-/// readable bytes, at most 255; `out`, `out_len` writable bytes, at most
-/// 8,160 (255 blocks of 32 bytes). An `out_len` of 0 writes nothing.
+/// readable bytes, at most 255; `out`, `out_len` writable bytes, 1 to
+/// 8,160 (255 blocks of 32 bytes).
 ///
 /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`.
 ///
@@ -3294,6 +3300,7 @@ pub unsafe extern "C" fn oxi_tls12_key_expansion_sha512(
 /// - `InvalidInput = 5`: the label is empty or longer than 249 bytes, the
 ///   context is longer than 255 bytes (RFC 8446 §7.1), or `out_len` exceeds
 ///   8,160 (RFC 5869 §2.3).
+/// - `InvalidInput = 5`: `out_len` is 0.
 /// - `NotOperational = 1`: the module leaves the operational state before
 ///   the output is copied.
 ///
@@ -3351,8 +3358,8 @@ pub unsafe extern "C" fn oxi_tls13_hkdf_expand_label_sha256(
 ///
 /// Buffers: `secret_ptr`, `secret_len` readable bytes; `label_ptr`,
 /// `label_len` readable bytes, 1 to 249; `context_ptr`, `context_len`
-/// readable bytes, at most 255; `out`, `out_len` writable bytes, at most
-/// 12,240 (255 blocks of 48 bytes). An `out_len` of 0 writes nothing.
+/// readable bytes, at most 255; `out`, `out_len` writable bytes, 1 to
+/// 12,240 (255 blocks of 48 bytes).
 ///
 /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`.
 ///
@@ -3366,6 +3373,7 @@ pub unsafe extern "C" fn oxi_tls13_hkdf_expand_label_sha256(
 /// - `InvalidInput = 5`: the label is empty or longer than 249 bytes, the
 ///   context is longer than 255 bytes (RFC 8446 §7.1), or `out_len` exceeds
 ///   12,240 (RFC 5869 §2.3).
+/// - `InvalidInput = 5`: `out_len` is 0.
 /// - `NotOperational = 1`: the module leaves the operational state before
 ///   the output is copied.
 ///
@@ -3426,8 +3434,7 @@ pub unsafe extern "C" fn oxi_tls13_hkdf_expand_label_sha384(
 /// Buffers: `secret_ptr`, `secret_len` readable bytes; `label_ptr`,
 /// `label_len` readable bytes, 1 to 249; `transcript_hash_ptr`,
 /// `transcript_hash_len` readable bytes, at most 255; `out`, `out_len`
-/// writable bytes, at most 8,160 (255 blocks of 32 bytes). An `out_len` of 0
-/// writes nothing.
+/// writable bytes, 1 to 8,160 (255 blocks of 32 bytes).
 ///
 /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`.
 ///
@@ -3441,6 +3448,7 @@ pub unsafe extern "C" fn oxi_tls13_hkdf_expand_label_sha384(
 /// - `InvalidInput = 5`: the label is empty or longer than 249 bytes, the
 ///   transcript hash is longer than 255 bytes (RFC 8446 §7.1), or `out_len`
 ///   exceeds 8,160 (RFC 5869 §2.3).
+/// - `InvalidInput = 5`: `out_len` is 0.
 /// - `NotOperational = 1`: the module leaves the operational state before
 ///   the output is copied.
 ///
@@ -3500,8 +3508,7 @@ pub unsafe extern "C" fn oxi_tls13_derive_secret_sha256(
 /// Buffers: `secret_ptr`, `secret_len` readable bytes; `label_ptr`,
 /// `label_len` readable bytes, 1 to 249; `transcript_hash_ptr`,
 /// `transcript_hash_len` readable bytes, at most 255; `out`, `out_len`
-/// writable bytes, at most 12,240 (255 blocks of 48 bytes). An `out_len` of
-/// 0 writes nothing.
+/// writable bytes, 1 to 12,240 (255 blocks of 48 bytes).
 ///
 /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`.
 ///
@@ -3515,6 +3522,7 @@ pub unsafe extern "C" fn oxi_tls13_derive_secret_sha256(
 /// - `InvalidInput = 5`: the label is empty or longer than 249 bytes, the
 ///   transcript hash is longer than 255 bytes (RFC 8446 §7.1), or `out_len`
 ///   exceeds 12,240 (RFC 5869 §2.3).
+/// - `InvalidInput = 5`: `out_len` is 0.
 /// - `NotOperational = 1`: the module leaves the operational state before
 ///   the output is copied.
 ///

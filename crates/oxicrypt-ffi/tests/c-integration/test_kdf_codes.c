@@ -54,15 +54,16 @@
  *
  * The HKDF-Extract and HKDF-Expand functions of each hash: a NULL salt of
  * length 0, a non-NULL salt of length 0 and H zero bytes give one PRK, and a
- * salt of H bytes ending 01 another; expand returns 0 for okm_len 0 with a
- * NULL okm_out.
+ * salt of H bytes ending 01 another; expand returns InvalidInput = 5 for
+ * okm_len 0 with a NULL okm_out.
  *
  * Expected values: PBKDF2 at its minimums and at 16,320 bytes, HKDF at
  * 255 × H bytes and each SP 800-108 mode at 1 and 16,320 bytes equal
  * kdf_boundary_vectors.h, which scripts/gen-kdf-vectors.py computes with
- * Python's hashlib and hmac; HKDF equals the ACVP-Server KDA-HKDF-Sp800-56Cr2
- * cases tgId 35 tcId 171 (SHA2-256), tgId 41 tcId 201 (SHA2-384) and tgId 69
- * tcId 341 (SHA2-512).
+ * Python's hashlib and hmac; HKDF from 1 byte of input keying material and
+ * of 1 byte of output equal HKDF_ANSWERS, computed the same way; HKDF equals
+ * the ACVP-Server KDA-HKDF-Sp800-56Cr2 cases tgId 35 tcId 171 (SHA2-256),
+ * tgId 41 tcId 201 (SHA2-384) and tgId 69 tcId 341 (SHA2-512).
  *
  * Not produced here: NotOperational = 1 from a module that leaves the
  * operational state before the output is copied, which the library's unit
@@ -283,6 +284,15 @@ static void accept(const Function *f, const char *check, const Args *a) {
     expect_true(f->name, check, written(a->out_len));
 }
 
+/* The expected output of `len` bytes, compared with what the call wrote;
+ * every byte of the buffer past the output keeps its fill. */
+static void compare(const Function *f, const char *what, const Args *a, const uint8_t *want,
+                    size_t len) {
+    fill();
+    expect(f->name, what, call(f, a), OXI_RESULT_OK);
+    expect_true(f->name, what, memcmp(OUT, want, len) == 0 && written(len));
+}
+
 /* refuse() when `want` is not 0, accept() when it is. */
 static void outcome(const Function *f, const char *check, const Args *a, int want) {
     if (want == OXI_RESULT_OK)
@@ -420,6 +430,56 @@ static void overlap_rows(const Function *f) {
     }
 }
 
+/* HKDF over the salt and info of valid(): `ikm_1` is the 32-byte output from
+ * the first byte of the input keying material, and `out_1` the 1-byte output
+ * from all 32 bytes of it. Both computed per RFC 5869 Section 2 with Python's
+ * hashlib and hmac, which share no code with the module. */
+static const struct {
+    size_t h;
+    uint8_t ikm_1[LEN];
+    uint8_t out_1;
+} HKDF_ANSWERS[] = {
+    /* SHA-256, Python hashlib and hmac. */
+    {32,
+     {0x22, 0x70, 0x46, 0x00, 0xd1, 0xc0, 0xbd, 0x1c, 0x0e, 0x25, 0xff, 0x89, 0xbb, 0x7c, 0x46, 0x29,
+      0x7f, 0xfd, 0x80, 0xbd, 0x69, 0x43, 0xa1, 0xb1, 0x97, 0x0f, 0x13, 0x3b, 0x86, 0xf6, 0x22, 0x18},
+     0x46},
+    /* SHA-384, Python hashlib and hmac. */
+    {48,
+     {0x41, 0x60, 0x33, 0xcb, 0x79, 0x80, 0x4a, 0x96, 0x92, 0x4a, 0xea, 0x4d, 0xec, 0xbf, 0x8d, 0x28,
+      0xad, 0x17, 0x05, 0x54, 0x03, 0x2a, 0x8c, 0xe2, 0xcb, 0x40, 0xfc, 0xf1, 0xa9, 0xe1, 0x5d, 0xc9},
+     0x8d},
+    /* SHA-512, Python hashlib and hmac. */
+    {64,
+     {0x25, 0xb4, 0x6f, 0xc4, 0x7e, 0x8b, 0x3c, 0xb4, 0xae, 0xc4, 0xd0, 0x47, 0xaf, 0xf9, 0x97, 0x01,
+      0x3b, 0x95, 0xbc, 0xa7, 0x02, 0x57, 0x68, 0xf4, 0xec, 0xad, 0xdc, 0x00, 0xe4, 0x1d, 0x74, 0x43},
+     0xbe},
+};
+
+/* The index of the HKDF_ANSWERS entry for the function's hash; a hash with
+ * no entry counts a failure. */
+static size_t hkdf_answer(const Function *f) {
+    for (size_t i = 0; i < sizeof HKDF_ANSWERS / sizeof HKDF_ANSWERS[0]; i++)
+        if (HKDF_ANSWERS[i].h == f->h) return i;
+    fprintf(stderr, "%s: no HKDF answer for this hash\n", f->name);
+    failures++;
+    return 0;
+}
+
+/* The longest HKDF output over the function's hash from
+ * kdf_boundary_vectors.h, which scripts/gen-kdf-vectors.py computes with
+ * Python's hashlib and hmac, or NULL. */
+static const struct kdf_boundary_vector *longest_hkdf(const Function *f) {
+    for (size_t i = 0; i < KDF_BOUNDARY_VECTOR_COUNT; i++) {
+        const struct kdf_boundary_vector *v = &KDF_BOUNDARY_VECTORS[i];
+        if (v->function == KDF_BV_HKDF && v->hash_len == f->h && v->out_len == 255 * f->h)
+            return v;
+    }
+    fprintf(stderr, "%s: no boundary vector of the longest output\n", f->name);
+    failures++;
+    return NULL;
+}
+
 /* The input-length and output-length checks at each threshold and one
  * beyond it. */
 static void threshold_rows(const Function *f) {
@@ -457,12 +517,12 @@ static void threshold_rows(const Function *f) {
         a.n[1] = 0;
         refuse(f, "ikm of 0 bytes", &a, OXI_RESULT_INVALID_INPUT);
         a.n[1] = 1;
-        accept(f, "ikm of 1 byte", &a);
+        compare(f, "ikm of 1 byte", &a, HKDF_ANSWERS[hkdf_answer(f)].ikm_1, LEN);
         a = valid(f);
         a.out_len = 0;
         refuse(f, "output of 0 bytes", &a, OXI_RESULT_INVALID_INPUT);
         a.out_len = 1;
-        accept(f, "output of 1 byte", &a);
+        compare(f, "output of 1 byte", &a, &HKDF_ANSWERS[hkdf_answer(f)].out_1, 1);
         break;
     default:
         a = valid(f);
@@ -489,7 +549,17 @@ static void threshold_rows(const Function *f) {
     }
     a = valid(f);
     a.out_len = max;
-    accept(f, AT("output of %zu bytes", max), &a);
+    if (f->family == KDF_BV_HKDF) {
+        const struct kdf_boundary_vector *v = longest_hkdf(f);
+        if (v != NULL) {
+            slot(&a, 0, "salt", v->salt, v->salt_len);
+            slot(&a, 1, "ikm", v->secret, v->secret_len);
+            slot(&a, 2, "info", v->info, v->info_len);
+            compare(f, AT("output of %zu bytes", max), &a, v->out, max);
+        }
+    } else {
+        accept(f, AT("output of %zu bytes", max), &a);
+    }
     a.out_len = max + 1;
     refuse(f, AT("output of %zu bytes", max + 1), &a, OXI_RESULT_OUTPUT_TOO_LONG);
 }
@@ -612,7 +682,9 @@ static void salt_form_rows(const Function *f) {
 typedef int (*Extract)(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint8_t *);
 typedef int (*Expand)(const uint8_t *, const uint8_t *, uintptr_t, uint8_t *, uintptr_t);
 
-/* The same salt forms for each HKDF-Extract function, and an empty expand. */
+/* The same salt forms for the SHA-256 and SHA-384 HKDF-Extract functions,
+ * and an empty expand. The deprecated SHA-512 pair derives nothing;
+ * test_hkdf_legacy_codes covers it. */
 static void extract_expand_rows(void) {
     const struct {
         const char *name;
@@ -622,9 +694,8 @@ static void extract_expand_rows(void) {
     } pairs[] = {
         {"oxi_hkdf_sha256_extract", 32, oxi_hkdf_sha256_extract, oxi_hkdf_sha256_expand},
         {"oxi_hkdf_sha384_extract", 48, oxi_hkdf_sha384_extract, oxi_hkdf_sha384_expand},
-        {"oxi_hkdf_sha512_extract", 64, oxi_hkdf_sha512_extract, oxi_hkdf_sha512_expand},
     };
-    for (size_t i = 0; i < 3; i++) {
+    for (size_t i = 0; i < 2; i++) {
         size_t h = pairs[i].h;
         uint8_t zeros[64] = {0}, one[64] = {0}, prk[4][64];
         one[h - 1] = 0x01;
@@ -640,7 +711,7 @@ static void extract_expand_rows(void) {
         expect_true(pairs[i].name, "control: a salt ending 01 gives another PRK",
                     memcmp(prk[0], prk[3], h) != 0);
         expect(pairs[i].name, "expand of 0 bytes to a NULL okm_out",
-               pairs[i].expand(prk[0], INFO_IN, 16, NULL, 0), OXI_RESULT_OK);
+               pairs[i].expand(prk[0], INFO_IN, 16, NULL, 0), OXI_RESULT_INVALID_INPUT);
     }
 }
 
@@ -678,15 +749,6 @@ static const struct {
      "062541BE30F303EED504238FFDFA595CC04ED2C4C4818B950A01D26E23B47D74A3CA8A64E8C5BA1ADE50A24768DDF25C38A4A58E1A291AE9453F5BB3F17F07C3F2DDD1DCFD7AE1E7E828E458CA8323C2C6720B046B481A8B20BBD3D2F08ACA80B388B19E00000400",
      "05248F79514D281ABD1ADCFE7ED390565BFEB5FA1E26460C53D5FD561A1BCF49B1F4C75EB8ECA2F7681C50DF951683B70D1CC3569D1F2A600A0E94BCB336FD5915321EFD1DCF0C470640E6A4706B47934C1AAC162BA570807C663C1F7D0539A32205DEC7E154BF740ED15BEF903E501DB5A962C2FEF9884E84DEC90CB1A3B057"},
 };
-
-/* The expected output of `len` bytes, compared with what the call wrote;
- * every byte of the buffer past the output keeps its fill. */
-static void compare(const Function *f, const char *what, const Args *a, const uint8_t *want,
-                    size_t len) {
-    fill();
-    expect(f->name, what, call(f, a), OXI_RESULT_OK);
-    expect_true(f->name, what, memcmp(OUT, want, len) == 0 && written(len));
-}
 
 static void vector_rows(const Function *f) {
     size_t seen = 0;

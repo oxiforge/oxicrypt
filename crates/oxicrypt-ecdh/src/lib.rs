@@ -17,10 +17,17 @@
 //! where `d_A` is the caller's static or ephemeral private key,
 //! `Q_B` is the peer's public key, and `Z` is the big-endian
 //! x-coordinate of the resulting point (32 bytes for P-256, 48
-//! bytes for P-384). The shared secret `Z` is raw; callers that
-//! need an approved key-derivation step must feed `Z` into an
-//! SP 800-56C Rev. 2 extractor (HKDF, KDF in Counter Mode,
-//! etc.) — this crate intentionally does not bundle a KDF.
+//! bytes for P-384). This crate does not bundle a KDF, so `Z` is
+//! returned raw.
+//!
+//! `Z` is not a key: before using it as keying material, the caller MUST
+//! derive keys from it with a key-derivation method SP 800-56C Rev. 2
+//! approves. The module offers two. Its one-call HKDF is the §5 two-step
+//! KDF, with HMAC as the extraction MAC. Its TLS 1.2 KDF, an SP 800-135
+//! Rev. 1 method that SP 800-56C Rev. 2 §6 approves, takes `Z` as the
+//! pre-master secret. The SP 800-108 KBKDF does not extract from `Z`: it
+//! expands from a key-derivation key, which SP 800-108 Rev. 1 §4 requires
+//! to be a cryptographic key.
 //!
 //! # Public-key validation
 //!
@@ -71,9 +78,8 @@
 //!   P-384) — CSP. Canonicalized to a `Scalar` / `Scalar384`
 //!   in-place and not retained beyond the call.
 //! - **Shared secret `Z`** (`[u8; 32]` for P-256, `[u8; 48]`
-//!   for P-384) — CSP. Returned raw; the caller is responsible
-//!   for feeding it into an SP 800-56Cr2 extractor before use
-//!   as keying material.
+//!   for P-384) — CSP. Returned raw; the caller derives keys from
+//!   it, as stated above, before using it as keying material.
 //! - **Peer public key `Q`** — public. Subject to full validation.
 //!
 //! # Side-channel posture

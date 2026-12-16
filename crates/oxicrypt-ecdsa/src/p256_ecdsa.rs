@@ -489,7 +489,7 @@ impl EcdsaP256PrivateKey {
 
     /// Sign `msg` with SHA-256 under this private key, sampling a
     /// fresh per-signature nonce `k` from `drbg`, a random bit
-    /// generator implementing [`Rbg`], via the FIPS 186-5 §A.2.2
+    /// generator implementing [`Rbg`], via the FIPS 186-5 §A.3.2
     /// rejection sampler. If the sampled `k` produces `r == 0` or
     /// `s == 0` (mathematically possible but astronomically
     /// unlikely), the call retries with a fresh draw up to a small cap.

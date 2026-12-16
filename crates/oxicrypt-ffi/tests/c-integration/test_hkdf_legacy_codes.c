@@ -7,36 +7,48 @@
  * output and both guards hold the fill.
  *
  * In a child process before oxi_init, each function given valid inputs, and
- * expand given an okm_len of 255 × H + 1 and extract given an ikm_len of 0,
- * returns NotOperational = 1; a NULL
- * salt or info with a non-zero length returns NullPointer = 10, and each
- * pointer given a range past the top of the address space returns
+ * expand given an okm_len of 255 × H + 1 or of 0 and extract given an
+ * ikm_len of 0, returns NotOperational = 1, and so does an output next to an
+ * input; each pointer passed NULL with a non-zero length returns
+ * NullPointer = 10, and each pointer given a range past the top of the
+ * address space, and an output that shares a byte with an input, return
  * InvalidInput = 5.
  *
- * In a child process under profile 1 (CNSA 2.0), the four SHA-256 and
- * SHA-384 functions, gated on the TLS 1.3 KDF services, return
- * AlgorithmRestricted = 6 for the same calls and 10 for the same NULL
- * inputs, and the two SHA-512 functions, gated on HKDF-SHA-512, which the
- * profile admits, return the NIST answer. Extract given an ikm_len of 0,
- * with a NULL and with a non-NULL ikm_ptr, returns 6 for the two TLS 1.3
- * functions and InvalidInput = 5 for oxi_hkdf_sha512_extract. Every
- * function given an output that shares a byte with an input returns
- * InvalidInput = 5, and given the
- * output next to that input, 6 for the four and the NIST answer for the two.
+ * oxi_hkdf_sha512_extract and oxi_hkdf_sha512_expand are deprecated and
+ * derive nothing. In a child process under each of profiles 0 to 3, and in
+ * this process under profile 0, every call to either that passes the
+ * pointer checks returns AlgorithmRestricted = 6 and writes nothing: a
+ * valid call, an okm_len of 0 or of 255 × 64 + 1, an ikm_len of 0, and an
+ * output next to an input; a NULL input with a non-zero length returns 10,
+ * a range past the top of the address space and an output that shares a
+ * byte with an input return 5. Control: under profile 0 the one-call
+ * oxi_hkdf_sha512 of the same KDA inputs returns the NIST answer.
  *
- * Under profile 0, for each hash: extract and then expand return the
- * ACVP-Server KDA-HKDF-Sp800-56Cr2 answer of the hash, all 128 bytes
- * compared; and for each function each pointer passed NULL with a non-zero
+ * In a child process under each of profiles 1 to 3 (CNSA 2.0, CNSA 1.0 and
+ * Migration), none of which admits a TLS 1.3 KDF service, the four SHA-256
+ * and SHA-384 functions return AlgorithmRestricted = 6 for the same calls
+ * and 10 for each pointer passed NULL with a non-zero length. Extract given an ikm_len of 0 and expand given an okm_len of 0,
+ * each with a NULL and with a non-NULL pointer, return 6. Each given an
+ * output that shares a byte with an input returns InvalidInput = 5, and
+ * given the output next to that input, 6.
+ *
+ * Under profile 0, for the SHA-256 and SHA-384 hashes: extract and then
+ * expand return the ACVP-Server KDA-HKDF-Sp800-56Cr2 answer of the hash,
+ * all 128 bytes compared; and for each function each pointer passed NULL
+ * with a non-zero
  * length returns NullPointer = 10, a salt_len, ikm_len or info_len above
  * SIZE_MAX / 2 returns InvalidInput = 5, each pointer given a range past the
  * top of the address space returns InvalidInput = 5, an output that shares
- * its last byte, its first byte or its address with an input returns
- * InvalidInput = 5, and for expand an okm_len of 255 × H + 1 returns
+ * its last byte, its first byte or its address with an input, or covers the
+ * whole input, returns InvalidInput = 5, and for expand an okm_len of 255 × H + 1 returns
  * OutputTooLong = 12, each writing nothing. The same calls with the output
  * next to the input, sharing no byte with it, return the NIST answer.
  * Extract given an ikm_len of 0, with a NULL and with a non-NULL ikm_ptr,
  * returns InvalidInput = 5 and writes nothing; given a 1-byte ikm, extract
  * and then expand equal the one-call oxi_hkdf_<hash> of the same inputs.
+ * Expand given an okm_len of 0, with a NULL and with a non-NULL okm_out,
+ * returns InvalidInput = 5 and writes nothing; given an okm_len of 1 over
+ * the KDA PRK, it returns the first byte of the KDA answer.
  *
  * A range past the top of the address space is 16 bytes at UINTPTR_MAX - 7,
  * or for prk_out and prk_ptr, whose length is H, H bytes at
@@ -47,8 +59,9 @@
  * Not produced here: NotOperational = 1 with a zeroized output from a module
  * that leaves the operational state before the output is copied, which the
  * library's unit test kdf_copy_refused_zeroes_output covers by a refusal
- * injected into the copy, and a failed extract derivation, which
- * hkdf_extract_failure_zeroes_prk_out covers with a failing stand-in.
+ * injected into the copy for the four SHA-256 and SHA-384 functions, and a
+ * failed extract derivation, which hkdf_extract_failure_zeroes_prk_out
+ * covers with a failing stand-in.
  */
 
 #include "oxicrypt.h"
@@ -89,7 +102,8 @@ typedef struct {
     /* The one-call HKDF over the same hash. */
     OneCall one_call;
     size_t h;
-    /* Gated on a TLS 1.3 KDF service, which no CNSA profile admits. */
+    /* 1: gated on a TLS 1.3 KDF service, which no CNSA profile admits.
+     * 0: the deprecated SHA-512 pair, which refuses every call. */
     int tls13;
     /* ACVP-Server KDA-HKDF-Sp800-56Cr2: the salt, the input keying
      * material Z || T, the fixed info uPartyInfo || vPartyInfo || l and the
@@ -226,7 +240,15 @@ static void refused_rows(const Hash *h, const char *state, int code) {
            code, over);
     REFUSE(x, AT("NULL salt"), h->extract(NULL, sizeof SALT, IKM, sizeof IKM, OUT),
            OXI_RESULT_NULL_POINTER, h->h);
+    REFUSE(x, AT("NULL ikm"), h->extract(SALT, sizeof SALT, NULL, sizeof IKM, OUT),
+           OXI_RESULT_NULL_POINTER, h->h);
+    REFUSE(x, AT("NULL prk_out"), h->extract(SALT, sizeof SALT, IKM, sizeof IKM, NULL),
+           OXI_RESULT_NULL_POINTER, h->h);
+    REFUSE(e, AT("NULL prk"), h->expand(NULL, INFO, sizeof INFO, OUT, DKM_LEN),
+           OXI_RESULT_NULL_POINTER, DKM_LEN);
     REFUSE(e, AT("NULL info"), h->expand(PRK, NULL, sizeof INFO, OUT, DKM_LEN),
+           OXI_RESULT_NULL_POINTER, DKM_LEN);
+    REFUSE(e, AT("NULL okm_out"), h->expand(PRK, INFO, sizeof INFO, NULL, DKM_LEN),
            OXI_RESULT_NULL_POINTER, DKM_LEN);
 #undef AT
 }
@@ -264,6 +286,33 @@ static void empty_ikm_rows(const Hash *h, const char *state, int code) {
 #undef AT
 }
 
+/* Expand given an okm_len of 0, with a NULL and with a non-NULL okm_out,
+ * returns `code` and writes nothing. */
+static void empty_okm_rows(const Hash *h, const char *state, int code) {
+    char check[96];
+    const char *e = h->expand_name;
+#define AT(what) (snprintf(check, sizeof check, "%s: okm_len 0, %s okm_out", state, what), check)
+    REFUSE(e, AT("NULL"), h->expand(PRK, INFO, sizeof INFO, NULL, 0), code, 0);
+    REFUSE(e, AT("non-NULL"), h->expand(PRK, INFO, sizeof INFO, OUT, 0), code, 0);
+#undef AT
+}
+
+/* Expand of the KDA case's PRK to 1 byte gives the first byte of the KDA
+ * answer and writes nothing past it. */
+static void one_byte_okm_row(const Hash *h) {
+    Case c;
+    if (!decode(h, &c)) return;
+    uint8_t prk[64];
+    expect(h->extract_name, "the KDA PRK",
+           h->extract(c.salt, c.salt_len, c.ikm, c.ikm_len, prk), OXI_RESULT_OK);
+    fill();
+    expect(h->expand_name, "okm_len 1", h->expand(prk, c.info, c.info_len, OUT, 1),
+           OXI_RESULT_OK);
+    expect_true(h->expand_name, "okm_len 1: the first byte of the KDA answer",
+                OUT[0] == c.dkm[0]);
+    expect_true(h->expand_name, "okm_len 1: nothing past the output", only_output(1));
+}
+
 /* Extract of a 1-byte ikm and then expand equal the one-call HKDF of the
  * same salt, ikm and info. */
 static void one_byte_ikm_row(const Hash *h) {
@@ -280,12 +329,14 @@ static void one_byte_ikm_row(const Hash *h) {
 }
 
 /* Where the overlap calls put the output against an input: the first
- * N_SHARED share a byte with it, the rest lie next to it and share none. */
-#define N_PLACES 5
-#define N_SHARED 3
+ * N_SHARED share a byte with it, the rest lie next to it and share none.
+ * AROUND covers the whole input and one byte on each side of it. */
+#define N_PLACES 6
+#define N_SHARED 4
+#define AROUND 3
 static const char *const PLACES[N_PLACES] = {
     "over the input's last byte", "over the input's first byte", "at the input's address",
-    "just after the input", "just before the input"};
+    "around the whole input", "just after the input", "just before the input"};
 
 /* The offset of an output of `out_len` bytes from an input of `in_len`
  * bytes at place `p` of PLACES. */
@@ -294,9 +345,17 @@ static ptrdiff_t place(int p, size_t in_len, size_t out_len) {
     case 0: return (ptrdiff_t)in_len - 1;
     case 1: return 1 - (ptrdiff_t)out_len;
     case 2: return 0;
-    case 3: return (ptrdiff_t)in_len;
+    case AROUND: return -1;
+    case 4: return (ptrdiff_t)in_len;
     default: return -(ptrdiff_t)out_len;
     }
+}
+
+/* The input length the call at place `p` passes: at AROUND the input is
+ * shortened, where it is longer, to fit inside the output with a byte to
+ * spare on each side. */
+static size_t placed_len(int p, size_t in_len, size_t out_len) {
+    return p == AROUND && in_len > out_len - 2 ? out_len - 2 : in_len;
 }
 
 /* The overlap calls copy the input under test to ARENA_MID and put the
@@ -331,8 +390,9 @@ static void overlap_rows(const Hash *h, const char *state, int next_code) {
     for (int input = 0; input < 4; input++) {
         int is_expand = input >= 2;
         const char *fn = is_expand ? h->expand_name : h->extract_name;
-        size_t in_len = lens[input], out_len = is_expand ? DKM_LEN : h->h;
+        size_t out_len = is_expand ? DKM_LEN : h->h;
         for (int p = 0; p < N_PLACES; p++) {
+            size_t in_len = placed_len(p, lens[input], out_len);
             memset(arena, FILL, sizeof arena);
             uint8_t *in = arena + ARENA_MID;
             memcpy(in, srcs[input], in_len);
@@ -342,6 +402,7 @@ static void overlap_rows(const Hash *h, const char *state, int next_code) {
             switch (input) {
             case 0: rc = h->extract(in, in_len, c.ikm, c.ikm_len, out); break;
             case 1: rc = h->extract(c.salt, c.salt_len, in, in_len, out); break;
+            /* The PRK has a fixed length of H, so at AROUND it fits. */
             case 2: rc = h->expand(in, c.info, c.info_len, out, DKM_LEN); break;
             default: rc = h->expand(prk, in, in_len, out, DKM_LEN); break;
             }
@@ -373,31 +434,79 @@ static int not_operational_child(int unused) {
     for (size_t i = 0; i < N_HASHES; i++) {
         refused_rows(&HASHES[i], "before oxi_init", OXI_RESULT_NOT_OPERATIONAL);
         empty_ikm_rows(&HASHES[i], "before oxi_init", OXI_RESULT_NOT_OPERATIONAL);
+        empty_okm_rows(&HASHES[i], "before oxi_init", OXI_RESULT_NOT_OPERATIONAL);
         past_top_rows(&HASHES[i], "before oxi_init");
+        overlap_rows(&HASHES[i], "before oxi_init", OXI_RESULT_NOT_OPERATIONAL);
     }
     return failures != 0;
 }
 
-static int cnsa2_child(int unused) {
-    (void)unused;
-    if (oxi_init(1) != 0 || oxi_active_profile() != 1) {
-        fprintf(stderr, "profile 1: oxi_init did not activate it\n");
+/* Every call that passes the pointer checks returns AlgorithmRestricted = 6
+ * and writes nothing: the calls of refused_rows, an ikm_len or okm_len of 0,
+ * and an output next to an input; the pointer checks return 10 or 5 as for
+ * every function. */
+static void restricted_rows(const Hash *h, const char *state) {
+    refused_rows(h, state, OXI_RESULT_ALGORITHM_RESTRICTED);
+    empty_ikm_rows(h, state, OXI_RESULT_ALGORITHM_RESTRICTED);
+    empty_okm_rows(h, state, OXI_RESULT_ALGORITHM_RESTRICTED);
+    past_top_rows(h, state);
+    overlap_rows(h, state, OXI_RESULT_ALGORITHM_RESTRICTED);
+}
+
+/* Under `profile`, the four SHA-256 and SHA-384 functions under profiles 1
+ * to 3, none of which admits a TLS 1.3 KDF service, and the two SHA-512
+ * functions under every profile refuse every call that passes the pointer
+ * checks with AlgorithmRestricted = 6. */
+static int profile_child(int profile) {
+    char state[16];
+    snprintf(state, sizeof state, "profile %d", profile);
+    if (oxi_init(profile) != 0 || oxi_active_profile() != profile) {
+        fprintf(stderr, "%s: oxi_init did not activate it\n", state);
         return 1;
     }
+    int ran = 0;
     for (size_t i = 0; i < N_HASHES; i++) {
-        if (HASHES[i].tls13)
-            refused_rows(&HASHES[i], "profile 1", OXI_RESULT_ALGORITHM_RESTRICTED);
-        else
-            kda_rows(&HASHES[i]);
-        /* ISA.md ISC-365 sets 6 for the SHA-512 extract here. */
-        empty_ikm_rows(&HASHES[i], "profile 1",
-                       HASHES[i].tls13 ? OXI_RESULT_ALGORITHM_RESTRICTED
-                                       : OXI_RESULT_INVALID_INPUT);
-        /* ISA.md ISC-365 sets 6 for the SHA-512 pair here. */
-        overlap_rows(&HASHES[i], "profile 1",
-                     HASHES[i].tls13 ? OXI_RESULT_ALGORITHM_RESTRICTED : OXI_RESULT_OK);
+        if (!HASHES[i].tls13 || profile != 0) {
+            restricted_rows(&HASHES[i], state);
+            ran++;
+        }
     }
+    expect_true("test_hkdf_legacy_codes", state, ran == (profile == 0 ? 1 : 3));
     return failures != 0;
+}
+
+static int profile1_child(int unused) {
+    (void)unused;
+    return profile_child(1);
+}
+
+static int profile2_child(int unused) {
+    (void)unused;
+    return profile_child(2);
+}
+
+static int profile3_child(int unused) {
+    (void)unused;
+    return profile_child(3);
+}
+
+static int profile0_child(int unused) {
+    (void)unused;
+    return profile_child(0);
+}
+
+/* The one-call oxi_hkdf_sha512 over the inputs of the SHA-512 KDA case
+ * returns the NIST answer: the refusal of the deprecated pair is theirs and
+ * not the service's. */
+static void one_call_kda_row(const Hash *h) {
+    Case c;
+    if (!decode(h, &c)) return;
+    fill();
+    expect(h->extract_name, "control: the one-call HKDF of the KDA case",
+           h->one_call(c.salt, c.salt_len, c.ikm, c.ikm_len, c.info, c.info_len, OUT, DKM_LEN),
+           OXI_RESULT_OK);
+    expect_true(h->extract_name, "control: the one-call HKDF gives the 128 bytes",
+                memcmp(OUT, c.dkm, DKM_LEN) == 0);
 }
 
 /* Each pointer passed NULL with a non-zero length or a range past the top of
@@ -424,14 +533,19 @@ static int operational_rows(const Hash *h) {
            OXI_RESULT_INVALID_INPUT, h->h);
     REFUSE(e, "info_len above SIZE_MAX / 2", h->expand(PRK, INFO, TOO_LONG, OUT, DKM_LEN),
            OXI_RESULT_INVALID_INPUT, DKM_LEN);
+    if (!h->tls13) {
+        restricted_rows(h, "profile 0");
+        one_call_kda_row(h);
+        return 2;
+    }
     size_t over = 255 * h->h + 1;
     REFUSE(e, "okm_len one over 255 blocks", h->expand(PRK, INFO, sizeof INFO, OUT, over),
            OXI_RESULT_OUTPUT_TOO_LONG, over);
     past_top_rows(h, "profile 0");
-    /* ISA.md ISC-365 sets 6 for the SHA-512 extract here. */
     empty_ikm_rows(h, "profile 0", OXI_RESULT_INVALID_INPUT);
     one_byte_ikm_row(h);
-    /* ISA.md ISC-365 sets 6 for the SHA-512 pair here. */
+    empty_okm_rows(h, "profile 0", OXI_RESULT_INVALID_INPUT);
+    one_byte_okm_row(h);
     overlap_rows(h, "profile 0", OXI_RESULT_OK);
     kda_rows(h);
     return 2;
@@ -464,7 +578,10 @@ static void in_child(const char *name, int (*body)(int)) {
 int main(void) {
     /* Before oxi_init in this process, so each child's state is its own. */
     in_child("before oxi_init", not_operational_child);
-    in_child("profile 1", cnsa2_child);
+    in_child("profile 0", profile0_child);
+    in_child("profile 1", profile1_child);
+    in_child("profile 2", profile2_child);
+    in_child("profile 3", profile3_child);
 
     if (oxi_init(0) != 0) {
         fprintf(stderr, "oxi_init(Unrestricted) failed\n");

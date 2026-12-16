@@ -2177,6 +2177,10 @@ kbkdf_dp_kat_fn!(
 
 /// PBKDF2 instance, generic over the HMAC PRF.
 ///
+/// Keys derived from passwords are for storage applications only. FIPS
+/// 140-3 IG D.N: "keys derived from passwords, as shown in SP 800-132, may
+/// only be used in storage applications."
+///
 /// `P` is a [`Pbkdf2Prf`] implementation (e.g. [`oxicrypt_hmac::HmacSha256`]),
 /// `L` is the PRF output length in bytes.
 ///
@@ -2212,6 +2216,8 @@ impl<P: Pbkdf2Prf<L>, const L: usize> Pbkdf2<P, L> {
     /// Derives the SP 800-132 master key, `out.len()` bytes, from
     /// `password`, `salt` and `iterations` (SP 800-132 §5.3,
     /// RFC 8018 §5.2).
+    ///
+    /// Keys derived from passwords are for storage applications only.
     ///
     /// Gated on [`Pbkdf2Prf::SERVICE`], the PBKDF2 service of the hash,
     /// which no CNSA profile admits.

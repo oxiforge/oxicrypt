@@ -621,9 +621,10 @@ mod tests {
         };
     }
 
-    /// The six HKDF-Extract and HKDF-Expand functions, each with its output
-    /// length.
-    const EXTRACT_EXPAND_CALLS: [(&str, usize, Call); 6] = [
+    /// The four SHA-256 and SHA-384 HKDF-Extract and HKDF-Expand functions,
+    /// each with its output length. The two SHA-512 functions derive nothing
+    /// and never reach a copy.
+    const EXTRACT_EXPAND_CALLS: [(&str, usize, Call); 4] = [
         (
             "oxi_hkdf_sha256_extract",
             32,
@@ -644,21 +645,11 @@ mod tests {
             LEN,
             expand_call!(crate::oxi_hkdf_sha384_expand),
         ),
-        (
-            "oxi_hkdf_sha512_extract",
-            64,
-            extract_call!(crate::oxi_hkdf_sha512_extract),
-        ),
-        (
-            "oxi_hkdf_sha512_expand",
-            LEN,
-            expand_call!(crate::oxi_hkdf_sha512_expand),
-        ),
     ];
 
-    /// When the state check before the copy refuses it, each of the 21 KDF
-    /// functions, the fifteen of `CALLS` and the six HKDF-Extract and
-    /// HKDF-Expand functions, returns `NotOperational = 1` and its output
+    /// When the state check before the copy refuses it, each of the 19 KDF
+    /// functions, the fifteen of `CALLS` and the four SHA-256 and SHA-384
+    /// HKDF-Extract and HKDF-Expand functions, returns `NotOperational = 1` and its output
     /// holds zeros for its full length; with no refusal, the same call writes
     /// its output. Either way nothing past the output is written.
     #[test]
@@ -669,7 +660,7 @@ mod tests {
             .map(|&(name, call)| (name, LEN, call))
             .chain(EXTRACT_EXPAND_CALLS)
             .collect();
-        assert_eq!(calls.len(), 21, "CALLS and six extract and expand calls");
+        assert_eq!(calls.len(), 19, "CALLS and four extract and expand calls");
         let mut ran = 0_usize;
         for refused in [true, false] {
             for &(name, len, call) in &calls {
@@ -699,7 +690,7 @@ mod tests {
                 ran += 1;
             }
         }
-        assert_eq!(ran, 42, "not every case ran");
+        assert_eq!(ran, 38, "not every case ran");
         // The same refusal at the longest output of each function of `CALLS`
         // zeroes the whole output.
         let mut long = 0_usize;
@@ -785,14 +776,13 @@ mod tests {
                 "SHA-384",
                 run::<48>(Service::Tls13KdfSha384, not_operational()),
             ),
-            ("SHA-512", run::<64>(Service::HkdfSha512, not_operational())),
             (
                 "SHA-256, a PRF error",
                 run::<32>(Service::Tls13KdfSha256, KdfError::OutputTooLong),
             ),
         ];
         for (i, (name, (code, zeroed, guarded))) in cases.iter().enumerate() {
-            let want = if i == 3 {
+            let want = if i == 2 {
                 R::OutputTooLong
             } else {
                 R::NotOperational
@@ -801,7 +791,7 @@ mod tests {
             assert!(zeroed, "{name}: prk_out was not zeroed");
             assert!(guarded, "{name}: bytes past prk_out were written");
         }
-        assert_eq!(cases.len(), 4);
+        assert_eq!(cases.len(), 3);
     }
 
     /// The body of the function `name` in `src`, from its `fn` to the first
@@ -833,29 +823,26 @@ mod tests {
         }
     }
 
-    /// Each HKDF-Expand function refuses an over-long `okm_len` right after
-    /// `admit`, before staging, so a module that leaves the operational
-    /// state after admission returns `OutputTooLong = 12` with `okm_out`
-    /// untouched or `NotOperational = 1` with it zeroed, never 1 with it
-    /// untouched. No seam changes the module state between the two checks,
-    /// so the order is read from the source: each of the three calls
+    /// The SHA-256 and SHA-384 HKDF-Expand functions refuse an over-long
+    /// `okm_len` right after `admit`, before staging, so a module that
+    /// leaves the operational state after admission returns
+    /// `OutputTooLong = 12` with `okm_out` untouched or `NotOperational = 1`
+    /// with it zeroed, never 1 with it untouched. No seam changes the module
+    /// state between the two checks, so the order is read from the source:
+    /// each of the two calls
     /// `hkdf_expand_symbol`, whose checks end in `admit` and which refuses
     /// the length after them and before staging.
     #[test]
     fn hkdf_expand_refuses_length_after_admit() {
         let src = include_str!("lib.rs");
-        let names = [
-            "oxi_hkdf_sha256_expand",
-            "oxi_hkdf_sha384_expand",
-            "oxi_hkdf_sha512_expand",
-        ];
+        let names = ["oxi_hkdf_sha256_expand", "oxi_hkdf_sha384_expand"];
         for name in names {
             assert!(
                 fn_body(src, name).is_some_and(|b| b.contains("hkdf_expand_symbol::<")),
                 "{name}: does not call hkdf_expand_symbol"
             );
         }
-        assert_eq!(names.len(), 3);
+        assert_eq!(names.len(), 2);
         assert!(
             fn_body(src, "hkdf_expand_checks")
                 .is_some_and(|b| b.trim_end().ends_with("pq::admit(service)")),

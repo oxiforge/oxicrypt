@@ -33,7 +33,7 @@
  *   - an out_len one over 255 blocks returns 5 and writes nothing, also with
  *     an empty label; an out_len of exactly 255 blocks returns 0, writes
  *     within its last eight bytes and writes nothing past its end;
- *   - an out_len of 0 returns 0 and writes nothing, with out NULL or not.
+ *   - an out_len of 0 returns 5 and writes nothing, with out NULL or not.
  *
  * Expected values: the two SHA-256 functions return, for three RFC 8448 §3
  * derivations, the bytes that document gives: "c hs traffic" with the
@@ -238,8 +238,8 @@ static void operational_rows(const Function *fn) {
     expect_true(n, "out_len of 255 blocks: written to its end and no further",
                 !all(OUT + fn->max_out - 8, 8, FILL) && all(OUT + fn->max_out, GUARD, FILL) &&
                     all(buffer, GUARD, FILL));
-    REFUSE(n, "out_len 0", fn->f(S, L, C, OUT, 0), OXI_RESULT_OK, 0);
-    REFUSE(n, "NULL out, length 0", fn->f(S, L, C, NULL, 0), OXI_RESULT_OK, 0);
+    REFUSE(n, "out_len 0", fn->f(S, L, C, OUT, 0), OXI_RESULT_INVALID_INPUT, 0);
+    REFUSE(n, "NULL out, length 0", fn->f(S, L, C, NULL, 0), OXI_RESULT_INVALID_INPUT, 0);
 }
 
 static size_t from_hex(const char *hex, uint8_t *out, size_t cap) {

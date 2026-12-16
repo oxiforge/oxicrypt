@@ -15,7 +15,7 @@
 //!    bytes, returns `InvalidInput = 5`.
 //!
 //! None of these writes to the output. The derivation then runs into a
-//! module buffer, which is copied to the caller only on success, after the
+//! staging buffer of this crate, outside the module boundary, which is copied to the caller only on success, after the
 //! module state is checked again. A copy refused because the module left the
 //! operational state returns `NotOperational = 1` and leaves the output
 //! zeroized for its full length (`tls12_copy_refused_zeroes_output`). A

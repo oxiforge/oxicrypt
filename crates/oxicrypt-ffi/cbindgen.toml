@@ -4,7 +4,8 @@ header = """/* SPDX-License-Identifier: Apache-2.0 OR MIT */
  * oxicrypt — pure-Rust cryptographic module targeting FIPS 140-3 Level 1
  *
  * This header is GENERATED from the Rust source by cbindgen.
- * Do not edit by hand — edit the Rust signatures and rerun the build.
+ * Do not edit by hand: edit the Rust source or cbindgen.toml and rerun
+ * the build.
  *
  * The C ABI shim resides OUTSIDE the FIPS 140-3 module boundary.
  * See docs/security-policy/ for the formal CMVP Security Policy.
@@ -40,8 +41,8 @@ after_includes = """
  * - a key handle of another mode returns OXI_RESULT_INVALID_INPUT (5).
  *
  * A module not in the operational state returns OXI_RESULT_NOT_OPERATIONAL
- * (1) after the NULL key handle and NULL output-pointer checks and before
- * the other pointer checks.
+ * (1) after the NULL key handle check and the NULL `out` check of a
+ * `_key_new`, and before the other pointer checks.
  *
  * On any refusal every output buffer is left unwritten, except that when a
  * function has several outputs and a later copy is refused, the outputs
