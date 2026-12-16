@@ -312,7 +312,8 @@ carry. A comment is one of: the rustdoc contract of a public item (inputs, sizes
 `lib.rs` header sections the Security Policy and the LAMA manifest derive from; a
 citation of the standard clause a line implements; the reason for a choice a reader would otherwise
 reverse; `// SAFETY:` on an unsafe block; `TODO(#N)`; a module map. Anything else is removed. A
-comment that states something the code can contradict is covered by a test or deleted.
+comment that states something the code can contradict is covered by a test,
+marked unproven as Documentation sync step 6 requires, or deleted.
 
 ## Documentation sync
 
