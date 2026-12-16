@@ -1,5 +1,5 @@
-//! `KDA-HKDF-Sp800-56Cr2` AFT handler — SP 800-56C Rev. 2 §5 two-step
-//! KDF, §5.9.2 hybrid form, HKDF instantiation.
+//! `KDA-HKDF-Sp800-56Cr2` AFT and VAL handler — SP 800-56C Rev. 2 §5
+//! two-step KDF, HKDF instantiation, over the hybrid shared secret of §2.
 //!
 //! The ACVP `KDA` family publishes across two envelope fields rather
 //! than one: `algorithm = "KDA"`, `mode = "HKDF"`,
@@ -18,7 +18,7 @@
 //!     z,                     hex bytes — shared secret Z
 //!     t,                     hex bytes — auxiliary shared secret T
 //!     l,                     integer — output length in bits
-//!     fixedInfoPattern,      string — evaluated per §5.8
+//!     fixedInfoPattern,      string — the FixedInfo of §5.1
 //!     fixedInputEncoding,    string — must be "concatenation"
 //!     hmacAlg                string — e.g. "SHA2-256"
 //! },
@@ -27,18 +27,18 @@
 //! dkm                    hex bytes — expected output
 //! ```
 //!
-//! The handler computes
+//! The handler computes, with one call to the module's `Hkdf::derive`,
 //!
 //! ```text
 //! IKM        = Z || T
-//! PRK        = HMAC(salt, IKM)              — HKDF-Extract
 //! fixedInfo  = encode(pattern, partyU, partyV, l)
+//! PRK        = HMAC(salt, IKM)              — HKDF-Extract
 //! OKM        = HKDF-Expand(PRK, fixedInfo, l / 8)
 //! dkm        = OKM
 //! ```
 //!
-//! and emits `{ tcId, dkm }` in the response per test case, preserving
-//! `tgId` at the group level.
+//! and emits `{ tcId, dkm }` per AFT test case, or `{ tcId, testPassed }`
+//! per VAL test case, preserving `tgId` at the group level.
 //!
 //! # Supported pattern tokens
 //!
@@ -46,21 +46,20 @@
 //! groups at pinned commit `3611942ea10c070dd8bc6afec5682d56c307de8a`
 //! is `"uPartyInfo||vPartyInfo||l"`. The encoder accepts the wider
 //! set the `tools/acvp-gen/generate.py` script already validates
-//! against NIST's reference — `uPartyInfo`, `vPartyInfo`, `l` (32-bit
-//! big-endian output length in bits per §5.8), plus `algorithmId`,
-//! `context`, and `label` passthrough from `kdfConfiguration`, plus
-//! `literal[HEX]` — so any future KDA-HKDF slice that uses a
-//! different pattern will either succeed or return an
-//! `Unsupported("KDA-HKDF fixedInfoPattern token")` error without
-//! producing a silently mis-encoded response.
+//! against NIST's reference — `uPartyInfo`, `vPartyInfo`, `l` (the
+//! output length in bits as a 32-bit big-endian integer, the `[L]2`
+//! of §5.1), plus `algorithmId`, `context`, and `label` passthrough
+//! from `kdfConfiguration`, plus `literal[HEX]`. Any other token
+//! returns `Unsupported("KDA-HKDF fixedInfoPattern token")` rather
+//! than a mis-encoded response.
 //!
 //! # Hybrid shared secret
 //!
-//! Every vendored test group ships `usesHybridSharedSecret = true`
-//! and supplies both `z` and `t`, so `IKM = Z || T`. A single-secret
-//! form (`usesHybridSharedSecret = false`) would set `IKM = Z` alone
-//! — the handler supports that too, but the current slice never
-//! exercises it.
+//! SP 800-56C Rev. 2 §2 permits a hybrid shared secret `Z′ = Z || T`.
+//! Every vendored test group sets `usesHybridSharedSecret = true` and
+//! supplies both `z` and `t`, so `IKM = Z || T`. With
+//! `usesHybridSharedSecret = false` the handler sets `IKM = Z`; no
+//! vendored group exercises that form.
 
 use crate::dispatch::{AlgorithmHandler, DispatchError};
 use crate::hex;
@@ -70,7 +69,7 @@ use oxicrypt_kdf::{
     HkdfSha512, HkdfSha512_224, HkdfSha512_256,
 };
 
-/// `KDA-HKDF-Sp800-56Cr2` AFT dispatcher.
+/// `KDA-HKDF-Sp800-56Cr2` AFT and VAL dispatcher.
 pub struct KdaHkdfHandler;
 
 impl AlgorithmHandler for KdaHkdfHandler {
@@ -239,10 +238,7 @@ fn handle_kda_hkdf_test(
         let t_bytes = hex::decode(t_hex)?;
         ikm.extend_from_slice(&t_bytes);
     }
-    // `l` is allowed to be overridden per-test but in practice the
-    // vendored KDA-HKDF-Sp800-56Cr2 groups repeat the group `l` at
-    // each test. Defer to the per-test value when present so we
-    // stay faithful to any future slice that varies it.
+    // ACVP lets a test override the group `l`; the per-test value wins.
     let l_bits = kdf_param
         .get("l")
         .and_then(JsonValue::as_u64)
@@ -267,12 +263,9 @@ fn handle_kda_hkdf_test(
             ),
         ])),
         TestKind::Val => {
-            // VAL groups carry a candidate `dkm` per test; we compare
-            // our derived bytes against it and report `testPassed`. A
-            // length mismatch is not a panic — it simply fails the
-            // comparison. The compare itself is constant-time so a
-            // future caller running the harness as a service can't
-            // learn byte-by-byte alignment from response timing.
+            // VAL groups carry a candidate `dkm` per test; the handler
+            // compares the derived bytes with it and reports
+            // `testPassed`. A length mismatch fails the comparison.
             let candidate_hex = test
                 .get("dkm")
                 .and_then(JsonValue::as_str)
@@ -287,11 +280,9 @@ fn handle_kda_hkdf_test(
     }
 }
 
-/// Equal-length constant-time byte-slice equality. A length mismatch
-/// is reported as `false` without entering the byte loop — lengths
-/// are public information in the harness context (carried in the test
-/// vector itself), so leaking them via early-return adds no
-/// confidentiality risk.
+/// Byte-slice equality with no early exit on a differing byte; that it
+/// runs in constant time is unproven. A length mismatch returns `false`
+/// at once, because the lengths are public in the test vector.
 fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -304,7 +295,7 @@ fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
 }
 
 // ----------------------------------------------------------------------
-// FixedInfo encoder (SP 800-56Cr2 §5.8)
+// FixedInfo encoder (SP 800-56C Rev. 2 §5.1)
 // ----------------------------------------------------------------------
 
 fn encode_fixed_info(
@@ -330,8 +321,8 @@ fn encode_fixed_info(
                 .ok_or(DispatchError::MissingField("fixedInfoPartyV"))?;
             encode_party_info(party, &mut out)?;
         } else if token == "l" {
-            // §5.8: `l` is the derived-key length in bits encoded as a
-            // 32-bit unsigned big-endian integer.
+            // §5.1 leaves the encoding of `[L]2` to agreement; ACVP KDA
+            // encodes the length in bits as a 32-bit big-endian integer.
             let l_u32 = u32::try_from(l_bits)
                 .map_err(|_| DispatchError::Crypto("KDA-HKDF: `l` does not fit in u32"))?;
             out.extend_from_slice(&l_u32.to_be_bytes());

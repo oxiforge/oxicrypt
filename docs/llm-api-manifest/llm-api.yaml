@@ -7624,7 +7624,7 @@ functions:
       - name: out
         type: "&mut [u8]"
         direction: out
-        description: "Output buffer, at most 255 blocks of L bytes (8160 for SHA-256, 12240 for SHA-384); a zero-length buffer returns Ok; derived into directly, zeroized before the call returns on InvalidInput or on a refusal during or after the derivation, untouched when an entry check refuses."
+        description: "Output buffer, at most 255 blocks of L bytes (8160 for SHA-256, 12240 for SHA-384), and not empty; derived into directly, zeroized before the call returns on InvalidInput or on a refusal during or after the derivation, untouched when an entry check refuses."
     returns:
       type: "Result<(), Error>"
       error_variants:
@@ -7633,7 +7633,7 @@ functions:
         - name: AlgorithmRestricted
           condition: Active AlgorithmProfile does not admit P::SERVICE, Service::Tls13KdfSha256 or Service::Tls13KdfSha384; carries that service.
         - name: InvalidInput
-          condition: "out is longer than 255 blocks of L bytes, label is empty or longer than 249 bytes, or the context is longer than 255 bytes (RFC 8446 §7.1)."
+          condition: "out is empty or longer than 255 blocks of L bytes, label is empty or longer than 249 bytes, or the context is longer than 255 bytes (RFC 8446 §7.1)."
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -7673,7 +7673,7 @@ functions:
         - name: AlgorithmRestricted
           condition: Active AlgorithmProfile does not admit P::SERVICE, Service::Tls13KdfSha256 or Service::Tls13KdfSha384; carries that service.
         - name: InvalidInput
-          condition: "out is longer than 255 blocks of L bytes, label is empty or longer than 249 bytes, or the transcript hash is longer than 255 bytes (RFC 8446 §7.1)."
+          condition: "out is empty or longer than 255 blocks of L bytes, label is empty or longer than 249 bytes, or the transcript hash is longer than 255 bytes (RFC 8446 §7.1)."
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -12720,7 +12720,7 @@ functions:
         - name: NullPointer
           condition: "A pointer is NULL with a non-zero length; the pointers are checked in parameter order."
         - name: InvalidInput
-          condition: "secret_len, label_len or context_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the context is longer than 255 bytes (RFC 8446 §7.1), or out_len exceeds 8160."
+          condition: "secret_len, label_len or context_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the context is longer than 255 bytes (RFC 8446 §7.1), or out_len is 0 or exceeds 8160."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including before the output is copied."
         - name: AlgorithmRestricted
@@ -12771,7 +12771,7 @@ functions:
         - name: NullPointer
           condition: "A pointer is NULL with a non-zero length; the pointers are checked in parameter order."
         - name: InvalidInput
-          condition: "secret_len, label_len or context_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the context is longer than 255 bytes (RFC 8446 §7.1), or out_len exceeds 12240."
+          condition: "secret_len, label_len or context_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the context is longer than 255 bytes (RFC 8446 §7.1), or out_len is 0 or exceeds 12240."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including before the output is copied."
         - name: AlgorithmRestricted
@@ -12821,7 +12821,7 @@ functions:
         - name: NullPointer
           condition: "A pointer is NULL with a non-zero length; the pointers are checked in parameter order."
         - name: InvalidInput
-          condition: "secret_len, label_len or transcript_hash_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the transcript hash is longer than 255 bytes (RFC 8446 §7.1), or out_len exceeds 8160."
+          condition: "secret_len, label_len or transcript_hash_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the transcript hash is longer than 255 bytes (RFC 8446 §7.1), or out_len is 0 or exceeds 8160."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including before the output is copied."
         - name: AlgorithmRestricted
@@ -12871,7 +12871,7 @@ functions:
         - name: NullPointer
           condition: "A pointer is NULL with a non-zero length; the pointers are checked in parameter order."
         - name: InvalidInput
-          condition: "secret_len, label_len or transcript_hash_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the transcript hash is longer than 255 bytes (RFC 8446 §7.1), or out_len exceeds 12240."
+          condition: "secret_len, label_len or transcript_hash_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the transcript hash is longer than 255 bytes (RFC 8446 §7.1), or out_len is 0 or exceeds 12240."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including before the output is copied."
         - name: AlgorithmRestricted
@@ -23813,12 +23813,12 @@ functions:
     signature: "pub fn Module::tls13_hkdf_expand_label_sha256(self, secret: &[u8], label: &[u8], context: &[u8], len: usize) -> Result<Okm, Error>"
     returns:
       type: "Result<Okm, Error>"
-      description: "len bytes of output, empty when len is 0."
+      description: "len bytes of output; a len of 0 is refused with InvalidInput."
       error_variants:
         - name: OutputTooLong
           condition: "len exceeds 8,160, refused before allocating."
         - name: InvalidInput
-          condition: "label is empty or longer than 249 bytes, or context is longer than 255 bytes."
+          condition: "len is 0, label is empty or longer than 249 bytes, or context is longer than 255 bytes."
         - name: AlgorithmRestricted
           condition: "The active profile does not admit TLS 1.3 KDF (HMAC-SHA-256)."
         - name: NotOperational
@@ -23835,12 +23835,12 @@ functions:
     signature: "pub fn Module::tls13_hkdf_expand_label_sha384(self, secret: &[u8], label: &[u8], context: &[u8], len: usize) -> Result<Okm, Error>"
     returns:
       type: "Result<Okm, Error>"
-      description: "len bytes of output, empty when len is 0."
+      description: "len bytes of output; a len of 0 is refused with InvalidInput."
       error_variants:
         - name: OutputTooLong
           condition: "len exceeds 12,240, refused before allocating."
         - name: InvalidInput
-          condition: "label is empty or longer than 249 bytes, or context is longer than 255 bytes."
+          condition: "len is 0, label is empty or longer than 249 bytes, or context is longer than 255 bytes."
         - name: AlgorithmRestricted
           condition: "The active profile does not admit TLS 1.3 KDF (HMAC-SHA-384)."
         - name: NotOperational
@@ -23857,12 +23857,12 @@ functions:
     signature: "pub fn Module::tls13_derive_secret_sha256(self, secret: &[u8], label: &[u8], transcript_hash: &[u8], len: usize) -> Result<Okm, Error>"
     returns:
       type: "Result<Okm, Error>"
-      description: "len bytes of output, empty when len is 0."
+      description: "len bytes of output; a len of 0 is refused with InvalidInput."
       error_variants:
         - name: OutputTooLong
           condition: "len exceeds 8,160, refused before allocating."
         - name: InvalidInput
-          condition: "label is empty or longer than 249 bytes, or transcript_hash is longer than 255 bytes."
+          condition: "len is 0, label is empty or longer than 249 bytes, or transcript_hash is longer than 255 bytes."
         - name: AlgorithmRestricted
           condition: "The active profile does not admit TLS 1.3 KDF (HMAC-SHA-256)."
         - name: NotOperational
@@ -23879,12 +23879,12 @@ functions:
     signature: "pub fn Module::tls13_derive_secret_sha384(self, secret: &[u8], label: &[u8], transcript_hash: &[u8], len: usize) -> Result<Okm, Error>"
     returns:
       type: "Result<Okm, Error>"
-      description: "len bytes of output, empty when len is 0."
+      description: "len bytes of output; a len of 0 is refused with InvalidInput."
       error_variants:
         - name: OutputTooLong
           condition: "len exceeds 12,240, refused before allocating."
         - name: InvalidInput
-          condition: "label is empty or longer than 249 bytes, or transcript_hash is longer than 255 bytes."
+          condition: "len is 0, label is empty or longer than 249 bytes, or transcript_hash is longer than 255 bytes."
         - name: AlgorithmRestricted
           condition: "The active profile does not admit TLS 1.3 KDF (HMAC-SHA-384)."
         - name: NotOperational

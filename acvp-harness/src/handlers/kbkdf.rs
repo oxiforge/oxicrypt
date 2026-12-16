@@ -11,22 +11,23 @@
 //! Counter-mode groups use `counterLocation = "before fixed data"`
 //! and `counterLength = 32` — the only layout the oxicrypt
 //! `Sp800_108Counter` implementation supports. Feedback groups
-//! carry `zeroLengthIv`; when `false`, the IUT samples an `iv`
-//! of length equal to the PRF output and echoes it in the
-//! response. Double-pipeline groups carry no IV and no counter.
+//! carry `zeroLengthIv`; when `false`, each test carries the `iv`
+//! the server chose. Double-pipeline groups carry no IV. Feedback and
+//! double-pipeline groups carry `counterLocation = "none"` (no
+//! counter) or `"before fixed data"` with a `counterLength`.
 //!
 //! Two test shapes are supported per group:
 //!
 //! - **Deterministic** — each test carries `keyIn` and a pre-built
 //!   `fixedData` blob (and `iv` for feedback when not zeroLengthIv).
-//!   The handler dispatches the upstream
-//!   `derive_with_fixed_data_internal` and echoes only `keyOut`.
-//! - **Generative AFT** — each test carries only `keyIn`. The IUT
-//!   samples its own Label (16 bytes) and Context (16 bytes) via
+//!   The handler derives `keyOut` and echoes only `keyOut`.
+//! - **Generative AFT** — each test carries only `keyIn` (and `iv`
+//!   for feedback when not zeroLengthIv). The IUT samples its own
+//!   Label (16 bytes) and Context (16 bytes) via
 //!   `os_entropy::read_os_entropy`, assembles
 //!   `fixedData = Label || 0x00 || Context || [L]_32` per
-//!   SP 800-108 §5.2, derives `keyOut`, and echoes both `keyOut`
-//!   and `fixedData` (and `iv` for non-zeroLengthIv feedback).
+//!   SP 800-108r1 §4, derives `keyOut`, and echoes both `keyOut`
+//!   and `fixedData`.
 //!
 //! Detection is per-test (`fixedData` field present → deterministic;
 //! absent → generative). Mixed-shape groups dispatch correctly.
@@ -75,20 +76,18 @@ impl AlgorithmHandler for KbkdfHandler {
 
 // ── Internal dispatch ───────────────────────────────────────────────
 //
-// Each iteration mode keeps two parallel selector sets so the handler
-// can dispatch both the SP 800-108r1 `counterLocation = "none"` (h=0)
-// shape — used by the vendored NIST kat-slice — and the
-// `counterLocation = "before fixed data"` (h>0) shape — used by the
-// ACVTS demo prompts. Caps narrow what the server prompts to the
-// h>0 shape; the kat-slice replay test exercises the h=0 shape
-// independently.
+// Feedback and double-pipeline mode each keep two selector sets: one
+// for the SP 800-108r1 `counterLocation = "none"` (h=0) form, which
+// the public `derive` functions compute and the vendored NIST
+// kat-slice holds, and one for `counterLocation = "before fixed data"`
+// (h>0). The capability registers both.
 
 /// Derive function pointer type for counter mode
 /// (key, fixed_data, out) → Result.
 ///
 /// Counter mode's primitive has the per-iteration counter built in
 /// (always 32-bit), so the harness signature does not surface
-/// `counterLength` here — the caps gate `counterLength=32` upstream.
+/// `counterLength` here; the dispatch arm refuses any but 32.
 type CounterDeriveFn = fn(&[u8], &[u8], &mut [u8]) -> Result<(), oxicrypt_kdf::KdfError>;
 
 /// Derive function pointer for feedback mode at h=0
@@ -99,10 +98,8 @@ type FeedbackDeriveH0Fn = fn(&[u8], &[u8], &[u8], &mut [u8]) -> Result<(), oxicr
 
 /// Derive function pointer for feedback mode at h>0
 /// (key, iv, fixed_data, counter_length_bits, out) → Result. Drives
-/// `Sp800_108Feedback::derive_with_counter_internal`. The handler
-/// only dispatches `counterLength=32` at present (matching caps),
-/// but the primitive itself accepts the full SP 800-108r1 §5.1 set
-/// `{8, 16, 24, 32}`.
+/// `Sp800_108Feedback::derive_with_counter_internal`, which accepts a
+/// `counterLength` of 8, 16, 24 or 32; the capability registers 32.
 type FeedbackDeriveCounterFn =
     fn(&[u8], &[u8], &[u8], u32, &mut [u8]) -> Result<(), oxicrypt_kdf::KdfError>;
 
@@ -128,13 +125,8 @@ fn decode_hex_field(obj: &JsonValue, name: &'static str) -> Result<Vec<u8>, Disp
     Ok(hex::decode(h)?)
 }
 
-/// PRF output length in bytes for the supported HMAC modes. Used to
-/// size the IV the IUT samples in feedback-mode generative AFT when
-/// `zeroLengthIv = false`. The match is exhaustive over the same
-/// macMode strings the derive selectors handle below; reaching the
-/// fallback means the selector check that runs first failed to gate
-/// an unsupported macMode — surfaces as a recognisable derive failure
-/// downstream rather than an out-of-bounds IV length.
+/// PRF output length in bytes for the supported HMAC modes, the IV
+/// length of a feedback group with `zeroLengthIv = false`.
 fn mac_output_len(mac_mode: &str) -> Option<usize> {
     match mac_mode {
         "HMAC-SHA-1" => Some(20),
@@ -147,7 +139,7 @@ fn mac_output_len(mac_mode: &str) -> Option<usize> {
 }
 
 /// Sample a fresh `Label || 0x00 || Context || [L]_32` blob per
-/// SP 800-108 §5.2. `key_out_bits` is the encoded `[L]_32` bit-length
+/// SP 800-108r1 §4. `key_out_bits` is the encoded `[L]_32` bit-length
 /// the test group asks for. Label and context are drawn from a single
 /// 32-byte `/dev/urandom` read to halve the syscall count across the
 /// per-test loop.
@@ -275,9 +267,7 @@ fn handle_kbkdf_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
         "feedback" => {
             // counterLocation splits the dispatch: "none" → h=0
             // primitive, "before fixed data" → counter-bearing
-            // primitive. Both are valid SP 800-108r1 forms; caps
-            // advertise only the h>0 shape, but the h=0 path is
-            // exercised by the vendored kat-slice round-trip test.
+            // primitive.
             let counter_loc = require_counter_location(group)?;
             let zero_length_iv = group
                 .get("zeroLengthIv")
@@ -379,10 +369,7 @@ fn handle_kbkdf_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
     ]))
 }
 
-/// Read `counterLocation` as a borrowed string slice. Both the h=0
-/// (`"none"`) and h>0 (`"before fixed data"`) shapes are valid
-/// SP 800-108r1 forms; caps narrow what the server prompts but the
-/// handler stays capable of dispatching either.
+/// Read `counterLocation` as a borrowed string slice.
 fn require_counter_location(group: &JsonValue) -> Result<&str, DispatchError> {
     group
         .get("counterLocation")
@@ -392,9 +379,9 @@ fn require_counter_location(group: &JsonValue) -> Result<&str, DispatchError> {
 
 /// Read `counterLength` as `u32`. The mode-specific error message is
 /// supplied by the caller so the invalid path stays attributable to
-/// the dispatch arm that read the field. The primitive itself only
-/// honours `{8, 16, 24, 32}`; the harness narrows further to `32`
-/// (per caps) and rejects mismatches at the dispatch arm.
+/// the dispatch arm that read the field. The counter-mode arm refuses
+/// any length but 32; the feedback and double-pipeline primitives
+/// refuse any but 8, 16, 24 and 32.
 fn require_counter_length_u32(
     group: &JsonValue,
     overflow_msg: &'static str,

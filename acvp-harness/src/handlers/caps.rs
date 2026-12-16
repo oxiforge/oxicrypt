@@ -312,8 +312,10 @@ pub fn ctr_drbg_capability() -> JsonValue {
 }
 
 /// Build a single ctrDRBG mode entry with its per-(mode, derFunc) domain
-/// fields. Entropy / nonce values are spec-mandated per SP 800-90A Rev 1
-/// Table 3 and constrained by the demo server's per-mode validation.
+/// fields. Entropy is seedlen (SP 800-90A Rev. 1 Table 3 sets
+/// security_strength as the minimum with a derivation function); the
+/// nonce is half the security strength, the §8.6.7 minimum. Both are
+/// constrained by the demo server's per-mode validation.
 ///
 /// Only the derivation-function form is registered, so `der_func` is
 /// `true` at every call site. The parameter stays because the
@@ -325,7 +327,7 @@ fn ctr_drbg_mode_entry(mode: &str, der_func: bool, entropy_len: i64, nonce_len: 
         // the server uses in the test groups it sends back. A registration
         // carrying `derFunc` is read as derivation function disabled.
         ("derFuncEnabled", JsonValue::Bool(der_func)),
-        // Fixed (spec-mandated) values use num_array to produce `[N]`;
+        // Fixed values use num_array to produce `[N]`;
         // ranges use range_domain. The server enforces strict min < max
         // on range objects, so single-value entries must use the array
         // form.
@@ -339,9 +341,9 @@ fn ctr_drbg_mode_entry(mode: &str, der_func: bool, entropy_len: i64, nonce_len: 
 
 /// Build an ACVP registration block for Hash_DRBG.
 ///
-/// The hashDRBG entropy and nonce values are the SP 800-90A Rev 1
-/// Table 2 minima (security_strength=256 for all SHA2-{256,384,512},
-/// nonce = security_strength/2 = 128).
+/// The hashDRBG entropy is the SP 800-90A Rev. 1 Table 2 minimum,
+/// security_strength (256 for each hash), and the nonce is the §8.6.7
+/// minimum, half of it (128).
 pub fn hash_drbg_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("hashDRBG")),
@@ -407,9 +409,9 @@ pub fn hmac_drbg_capability() -> JsonValue {
 ///
 /// `macSaltMethods`, `encoding`, and (when `usesHybridSharedSecret:
 /// true`) `auxSharedSecretLen` are required by the demo server per
-/// draft-celi-acvp-kda-1.0; see SP 800-56Cr2 §4.5 (encoding /
-/// salt-method) and §5.9.2 (hybrid shared-secret form, where the
-/// auxiliary shared secret is concatenated alongside Z).
+/// draft-celi-acvp-kda-1.0. SP 800-56C Rev. 2 §5.1 specifies the salt
+/// and FixedInfo, and §2 the hybrid shared secret `Z′ = Z || T`, where
+/// `T` is the auxiliary shared secret.
 pub fn kda_hkdf_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("KDA")),
@@ -442,35 +444,46 @@ pub fn kda_hkdf_capability() -> JsonValue {
 
 /// Build an ACVP registration block for SP 800-108r1 KBKDF.
 ///
-/// Advertises all three SP 800-108r1 modes — `counter`, `feedback`,
-/// and `double pipeline iteration` — at `counterLength = 32` and
-/// `fixedDataOrder = "before fixed data"`, because a capability
-/// advertises only what its handler serves.
+/// Counter mode registers a 32-bit counter before the fixed data, the
+/// only width its dispatch arm accepts. Feedback and double-pipeline
+/// mode register that form and the counterless form (`fixedDataOrder`
+/// `"none"`, `counterLength` 0), which is the form the public `derive`
+/// functions compute. Feedback registers no empty IV, because the public
+/// feedback function refuses an IV whose length is not the PRF output
+/// length.
 pub fn kbkdf_capability() -> JsonValue {
+    let mut feedback = kbkdf_mode_fields("feedback", &["none", "before fixed data"], &[0, 32]);
+    feedback.push(("supportsEmptyIv", JsonValue::Bool(false)));
+    feedback.push(("requiresEmptyIv", JsonValue::Bool(false)));
     obj(vec![
         ("algorithm", str_val("KDF")),
         ("revision", str_val("1.0")),
         (
             "capabilities",
             JsonValue::Array(vec![
-                kbkdf_mode_entry("counter"),
-                kbkdf_mode_entry("feedback"),
-                kbkdf_mode_entry("double pipeline iteration"),
+                obj(kbkdf_mode_fields("counter", &["before fixed data"], &[32])),
+                obj(feedback),
+                obj(kbkdf_mode_fields(
+                    "double pipeline iteration",
+                    &["none", "before fixed data"],
+                    &[0, 32],
+                )),
             ]),
         ),
     ])
 }
 
-/// Build one KBKDF iteration-mode capability entry.
+/// The fields of one KBKDF iteration-mode capability entry.
 ///
-/// `fixedDataOrder` is the ACVP capability field that maps to the
-/// per-prompt `counterLocation` — the position of the iterator
-/// within the data input. Only `"before fixed data"` is advertised.
-/// Demo registration without
-/// this field returns HTTP 400 `KDF-1.0: No Data Orders supplied.`
-/// per mode.
-fn kbkdf_mode_entry(kdf_mode: &str) -> JsonValue {
-    obj(vec![
+/// `fixedDataOrder` maps to the per-prompt `counterLocation`. The demo
+/// server refuses a mode without it with HTTP 400
+/// `KDF-1.0: No Data Orders supplied.`
+fn kbkdf_mode_fields(
+    kdf_mode: &str,
+    fixed_data_orders: &[&str],
+    counter_lengths: &[i64],
+) -> Vec<(&'static str, JsonValue)> {
+    vec![
         ("kdfMode", str_val(kdf_mode)),
         (
             "macMode",
@@ -488,12 +501,10 @@ fn kbkdf_mode_entry(kdf_mode: &str) -> JsonValue {
                 "HMAC-SHA3-512",
             ]),
         ),
-        // SP 800-108r1 §5.1 also allows 8, 16 and 24; the handler's counter
-        // mode accepts 32 only, so only 32 is advertised for every mode.
-        ("counterLength", num_array(&[32])),
+        ("counterLength", num_array(counter_lengths)),
         ("supportedLengths", range_domain(8, 4096, 8)),
-        ("fixedDataOrder", str_array(&["before fixed data"])),
-    ])
+        ("fixedDataOrder", str_array(fixed_data_orders)),
+    ]
 }
 
 /// Build an ACVP registration block for TLS v1.2 KDF (RFC 7627 EMS).
@@ -526,6 +537,10 @@ pub fn tls13_kdf_capability() -> JsonValue {
 /// `kbkdf_capability` above). The top level only carries `algorithm`
 /// and `revision`; the demo server rejects a flat top-level shape
 /// with HTTP 400 `PBKDF-1.0: No Capabilities supplied.`
+///
+/// The `iterationCount` and `passwordLen` minimums are the public
+/// `derive` function's: it refuses fewer than 1,000 iterations and a
+/// password shorter than 10 bytes.
 pub fn pbkdf_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("PBKDF")),
@@ -549,9 +564,9 @@ pub fn pbkdf_capability() -> JsonValue {
                         "SHA3-512",
                     ]),
                 ),
-                ("iterationCount", range_domain(1, 10000, 1)),
+                ("iterationCount", range_domain(1000, 10000, 1)),
                 ("keyLen", range_domain(112, 4096, 8)),
-                ("passwordLen", range_domain(8, 128, 1)),
+                ("passwordLen", range_domain(10, 128, 1)),
                 ("saltLen", range_domain(128, 4096, 8)),
             ])]),
         ),
@@ -1768,6 +1783,141 @@ pub fn xmss_sigver_capability() -> JsonValue {
 #[allow(clippy::unwrap_used, clippy::panic, clippy::uninlined_format_args)]
 mod tests {
     use super::*;
+
+    /// The `(min, max, increment)` of a one-entry range domain field.
+    fn range_of(entry: &JsonValue, key: &str) -> (i64, i64, i64) {
+        let domain = entry.get(key).unwrap().as_array().unwrap();
+        assert_eq!(domain.len(), 1, "{key} is a one-entry range domain");
+        let r = domain.first().unwrap();
+        let n = |k: &str| r.get(k).unwrap().as_i64().unwrap();
+        (n("min"), n("max"), n("increment"))
+    }
+
+    /// The `capabilities` entries of a nested-capability registration.
+    fn capability_entries(cap: &JsonValue) -> &[JsonValue] {
+        cap.get("capabilities").unwrap().as_array().unwrap()
+    }
+
+    #[test]
+    fn pbkdf_caps_register_the_public_derive_domain() {
+        let cap = pbkdf_capability();
+        let entries = capability_entries(&cap);
+        assert_eq!(entries.len(), 1);
+        let entry = entries.first().unwrap();
+        assert_eq!(range_of(entry, "iterationCount"), (1000, 10000, 1));
+        assert_eq!(range_of(entry, "passwordLen"), (10, 128, 1));
+        assert_eq!(range_of(entry, "keyLen"), (112, 4096, 8));
+        assert_eq!(range_of(entry, "saltLen"), (128, 4096, 8));
+        let hashes: Vec<&str> = entry
+            .get("hmacAlg")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            hashes,
+            [
+                "SHA-1",
+                "SHA2-224",
+                "SHA2-256",
+                "SHA2-384",
+                "SHA2-512",
+                "SHA2-512/224",
+                "SHA2-512/256",
+                "SHA3-224",
+                "SHA3-256",
+                "SHA3-384",
+                "SHA3-512",
+            ]
+        );
+    }
+
+    #[test]
+    fn kbkdf_caps_register_the_counterless_forms() {
+        let cap = kbkdf_capability();
+        let entries = capability_entries(&cap);
+        assert_eq!(entries.len(), 3);
+        let strs = |e: &JsonValue, k: &str| -> Vec<String> {
+            e.get(k)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        };
+        let nums = |e: &JsonValue, k: &str| -> Vec<i64> {
+            e.get(k)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_i64().unwrap())
+                .collect()
+        };
+        let entry = |mode: &str| -> &JsonValue {
+            entries
+                .iter()
+                .find(|e| e.get("kdfMode").and_then(JsonValue::as_str) == Some(mode))
+                .unwrap()
+        };
+
+        let counter = entry("counter");
+        assert_eq!(strs(counter, "fixedDataOrder"), ["before fixed data"]);
+        assert_eq!(nums(counter, "counterLength"), [32]);
+        assert!(counter.get("supportsEmptyIv").is_none());
+
+        for mode in ["feedback", "double pipeline iteration"] {
+            let e = entry(mode);
+            assert_eq!(
+                strs(e, "fixedDataOrder"),
+                ["none", "before fixed data"],
+                "{mode} fixedDataOrder"
+            );
+            assert_eq!(nums(e, "counterLength"), [0, 32], "{mode} counterLength");
+        }
+
+        for mode in ["counter", "feedback", "double pipeline iteration"] {
+            let e = entry(mode);
+            assert_eq!(
+                strs(e, "macMode"),
+                [
+                    "HMAC-SHA-1",
+                    "HMAC-SHA2-224",
+                    "HMAC-SHA2-256",
+                    "HMAC-SHA2-384",
+                    "HMAC-SHA2-512",
+                    "HMAC-SHA2-512/224",
+                    "HMAC-SHA2-512/256",
+                    "HMAC-SHA3-224",
+                    "HMAC-SHA3-256",
+                    "HMAC-SHA3-384",
+                    "HMAC-SHA3-512",
+                ],
+                "{mode} macMode"
+            );
+            assert_eq!(
+                range_of(e, "supportedLengths"),
+                (8, 4096, 8),
+                "{mode} supportedLengths"
+            );
+        }
+
+        let feedback = entry("feedback");
+        assert_eq!(
+            feedback.get("supportsEmptyIv").and_then(JsonValue::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            feedback.get("requiresEmptyIv").and_then(JsonValue::as_bool),
+            Some(false)
+        );
+        let pipeline = entry("double pipeline iteration");
+        assert!(pipeline.get("supportsEmptyIv").is_none());
+        assert!(pipeline.get("requiresEmptyIv").is_none());
+    }
 
     /// The `parameterSets` array of a keyGen-shaped cap
     /// (top-level field).

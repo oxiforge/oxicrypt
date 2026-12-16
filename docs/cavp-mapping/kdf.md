@@ -43,6 +43,18 @@ ACVP sample slice of its algorithm in `acvp-harness/tests/round_trip.rs`:
 `SHA2-256` and `SHA2-384` in the `DHE`, `PSK` and `PSK-DHE` running
 modes).
 
+The capabilities in `acvp-harness/src/handlers/caps.rs` register what
+the public functions compute. `pbkdf_capability` registers 1,000 to
+10,000 iterations and passwords of 10 to 128 characters, the floors
+`Pbkdf2::derive` enforces. `kbkdf_capability` registers counter mode
+with a 32-bit counter before the fixed data, and feedback and double
+pipeline each with `fixedDataOrder` `"none"` and `counterLength` 0, the
+form the public `derive` functions compute, beside `"before fixed
+data"` with 32; feedback registers `supportsEmptyIv` and
+`requiresEmptyIv` false, as the public feedback function refuses an IV
+of any length but the PRF output. The `caps` tests in that file assert
+these values.
+
 `Pbkdf2Handler`'s answers are compared in `pbkdf2_aft_round_trip` with
 the 33 cases of `PBKDF-1.0/kat-slice.json`, three per hash over the
 eleven hashes. That slice is not issued by NIST: `scripts/gen-kdf-vectors.py`

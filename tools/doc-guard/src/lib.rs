@@ -5478,6 +5478,150 @@ pub trait PrfHmac<const L: usize>: Sized {
         assert!(errors.is_empty(), "{KDF_SRC}:\n  {}", errors.join("\n  "));
     }
 
+    /// Each KDF capability value `docs/cavp-mapping/kdf.md` states: the doc
+    /// phrase, the function of `acvp-harness/src/handlers/caps.rs` that
+    /// registers it, and the statements in that function's body that
+    /// register it, each compared with whitespace removed.
+    const KDF_CAPS_CLAIMS: [(&str, &str, &[&str]); 6] = [
+        (
+            "registers 1,000 to 10,000 iterations",
+            "pub fn pbkdf_capability()",
+            &["(\"iterationCount\", range_domain(1000, 10000, 1))"],
+        ),
+        (
+            "passwords of 10 to 128 characters",
+            "pub fn pbkdf_capability()",
+            &["(\"passwordLen\", range_domain(10, 128, 1))"],
+        ),
+        (
+            "registers counter mode with a 32-bit counter before the fixed data",
+            "pub fn kbkdf_capability()",
+            &["kbkdf_mode_fields(\"counter\", &[\"before fixed data\"], &[32])"],
+        ),
+        (
+            "feedback and double pipeline each with `fixedDataOrder` `\"none\"` and \
+             `counterLength` 0, the form the public `derive` functions compute, beside \
+             `\"before fixed data\"` with 32",
+            "pub fn kbkdf_capability()",
+            &[
+                "kbkdf_mode_fields(\"feedback\", &[\"none\", \"before fixed data\"], &[0, 32])",
+                "kbkdf_mode_fields(\"double pipeline iteration\", \
+                 &[\"none\", \"before fixed data\"], &[0, 32],)",
+            ],
+        ),
+        (
+            "beside `\"before fixed data\"` with 32",
+            "fn kbkdf_mode_fields(",
+            &[
+                "(\"counterLength\", num_array(counter_lengths))",
+                "(\"fixedDataOrder\", str_array(fixed_data_orders))",
+            ],
+        ),
+        (
+            "feedback registers `supportsEmptyIv` and `requiresEmptyIv` false",
+            "pub fn kbkdf_capability()",
+            &[
+                "feedback.push((\"supportsEmptyIv\", JsonValue::Bool(false)))",
+                "feedback.push((\"requiresEmptyIv\", JsonValue::Bool(false)))",
+            ],
+        ),
+    ];
+
+    /// The text of the function that opens with `signature`, up to the first
+    /// line holding only `}`.
+    fn caps_fn_body<'a>(src: &'a str, signature: &str) -> Option<&'a str> {
+        let start = src.find(signature)?;
+        let rest = src.get(start..)?;
+        let end = rest.find("\n}\n")?;
+        rest.get(..end)
+    }
+
+    /// The [`KDF_CAPS_CLAIMS`] missing from the doc (whitespace collapsed),
+    /// and each registering statement not found exactly once in its
+    /// function's body (whitespace removed).
+    fn kdf_caps_claim_errors(doc: &str, caps: &str) -> Vec<String> {
+        let flat = doc.split_whitespace().collect::<Vec<_>>().join(" ");
+        let strip = |s: &str| s.split_whitespace().collect::<String>();
+        let mut errors = Vec::new();
+        for (phrase, signature, statements) in KDF_CAPS_CLAIMS {
+            if !flat.contains(phrase) {
+                errors.push(format!("docs/cavp-mapping/kdf.md lacks `{phrase}`"));
+            }
+            let Some(body) = caps_fn_body(caps, signature) else {
+                errors.push(format!("caps.rs lacks `{signature}`"));
+                continue;
+            };
+            let body = strip(body);
+            for statement in statements {
+                let count = body.matches(&strip(statement)).count();
+                if count != 1 {
+                    errors.push(format!(
+                        "`{signature}` holds `{statement}` {count} times, for `{phrase}`"
+                    ));
+                }
+            }
+        }
+        errors
+    }
+
+    /// `docs/cavp-mapping/kdf.md`, and the capability source: the file
+    /// `$DOC_GUARD_CAPS_SOURCE` names, so that the check can be run against a
+    /// changed copy as a control, or `acvp-harness/src/handlers/caps.rs`.
+    fn kdf_caps_inputs() -> (String, String) {
+        let root = repo_root();
+        let doc = fs::read_to_string(root.join("docs/cavp-mapping/kdf.md")).expect("read kdf.md");
+        let path = match std::env::var("DOC_GUARD_CAPS_SOURCE") {
+            Ok(path) if !path.is_empty() => PathBuf::from(path),
+            _ => root.join("acvp-harness/src/handlers/caps.rs"),
+        };
+        let caps =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        (doc, caps)
+    }
+
+    #[test]
+    fn kdf_cavp_mapping_states_the_registered_caps() {
+        let (doc, caps) = kdf_caps_inputs();
+        let errors = kdf_caps_claim_errors(&doc, &caps);
+        assert!(errors.is_empty(), "\n  {}", errors.join("\n  "));
+    }
+
+    /// The capability-claim check fails each value changed on its own: the
+    /// PBKDF iteration and password floors, feedback with an empty IV,
+    /// feedback without its counterless form, counter mode at 8 bits, and a
+    /// doc that states another password floor.
+    #[test]
+    fn the_kdf_caps_claim_check_catches_what_it_must() {
+        let (doc, caps) = kdf_caps_inputs();
+        assert!(kdf_caps_claim_errors(&doc, &caps).is_empty());
+        let mutations = [
+            ("range_domain(1000, 10000, 1)", "range_domain(1, 10000, 1)"),
+            ("range_domain(10, 128, 1)", "range_domain(8, 128, 1)"),
+            (
+                "(\"supportsEmptyIv\", JsonValue::Bool(false))",
+                "(\"supportsEmptyIv\", JsonValue::Bool(true))",
+            ),
+            (
+                "kbkdf_mode_fields(\"feedback\", &[\"none\", \"before fixed data\"], &[0, 32])",
+                "kbkdf_mode_fields(\"feedback\", &[\"before fixed data\"], &[32])",
+            ),
+            (
+                "kbkdf_mode_fields(\"counter\", &[\"before fixed data\"], &[32])",
+                "kbkdf_mode_fields(\"counter\", &[\"before fixed data\"], &[8])",
+            ),
+        ];
+        for (from, to) in mutations {
+            assert_eq!(caps.matches(from).count(), 1, "`{from}` occurs once");
+            let changed = caps.replacen(from, to, 1);
+            assert!(
+                !kdf_caps_claim_errors(&doc, &changed).is_empty(),
+                "the check passes caps.rs with `{to}`"
+            );
+        }
+        let old_doc = doc.replacen("passwords of 10 to 128", "passwords of 8 to 128", 1);
+        assert_eq!(kdf_caps_claim_errors(&old_doc, &caps).len(), 1);
+    }
+
     /// The deprecated-pair check fails a body handed a check that always
     /// passes, and passes the shape the crate uses.
     #[test]

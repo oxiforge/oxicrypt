@@ -13,8 +13,12 @@
 //!
 //! Response field: `derivedKey` (hex).
 //!
-//! Since the NIST ACVP-Server at the pinned commit ships no PBKDF
-//! vector directories, all vectors are self-generated.
+//! The handler calls the public, service-gated `derive`, which
+//! refuses a password shorter than 10 bytes, a salt shorter than 16
+//! bytes, fewer than 1,000 iterations and an output shorter than 14
+//! bytes. Its round-trip slice, `PBKDF-1.0/kat-slice.json`, is computed
+//! by `scripts/gen-kdf-vectors.py` with Python's `hashlib`, not by the
+//! module and not by NIST.
 
 use crate::dispatch::{AlgorithmHandler, DispatchError};
 use crate::hex;
@@ -123,8 +127,7 @@ fn handle_pbkdf2_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
             .map_err(|_| DispatchError::Crypto("PBKDF2: iterationCount overflows u32"))?;
 
         // ACVP delivers `password` as a UTF-8 string passed byte-for-
-        // byte to PBKDF2; it is NOT hex-encoded. The vendored offline
-        // kat-slice generator emits it the same way.
+        // byte to PBKDF2; it is not hex-encoded.
         let password = t
             .get("password")
             .and_then(JsonValue::as_str)
