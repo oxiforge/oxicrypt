@@ -288,6 +288,159 @@ unsafe extern "C" {
         out: *mut u8,
         out_len: usize,
     ) -> c_int;
+    pub(crate) fn oxi_hkdf_sha256(
+        salt: *const u8,
+        salt_len: usize,
+        ikm: *const u8,
+        ikm_len: usize,
+        info: *const u8,
+        info_len: usize,
+        okm_out: *mut u8,
+        okm_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_hkdf_sha384(
+        salt: *const u8,
+        salt_len: usize,
+        ikm: *const u8,
+        ikm_len: usize,
+        info: *const u8,
+        info_len: usize,
+        okm_out: *mut u8,
+        okm_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_hkdf_sha512(
+        salt: *const u8,
+        salt_len: usize,
+        ikm: *const u8,
+        ikm_len: usize,
+        info: *const u8,
+        info_len: usize,
+        okm_out: *mut u8,
+        okm_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_pbkdf2_hmac_sha256(
+        password: *const u8,
+        password_len: usize,
+        salt: *const u8,
+        salt_len: usize,
+        iterations: u32,
+        key_out: *mut u8,
+        key_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_pbkdf2_hmac_sha384(
+        password: *const u8,
+        password_len: usize,
+        salt: *const u8,
+        salt_len: usize,
+        iterations: u32,
+        key_out: *mut u8,
+        key_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_pbkdf2_hmac_sha512(
+        password: *const u8,
+        password_len: usize,
+        salt: *const u8,
+        salt_len: usize,
+        iterations: u32,
+        key_out: *mut u8,
+        key_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_kbkdf_counter_hmac_sha256(
+        key: *const u8,
+        key_len: usize,
+        label: *const u8,
+        label_len: usize,
+        context: *const u8,
+        context_len: usize,
+        out: *mut u8,
+        out_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_kbkdf_counter_hmac_sha384(
+        key: *const u8,
+        key_len: usize,
+        label: *const u8,
+        label_len: usize,
+        context: *const u8,
+        context_len: usize,
+        out: *mut u8,
+        out_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_kbkdf_counter_hmac_sha512(
+        key: *const u8,
+        key_len: usize,
+        label: *const u8,
+        label_len: usize,
+        context: *const u8,
+        context_len: usize,
+        out: *mut u8,
+        out_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_kbkdf_feedback_hmac_sha256(
+        key: *const u8,
+        key_len: usize,
+        iv: *const u8,
+        iv_len: usize,
+        label: *const u8,
+        label_len: usize,
+        context: *const u8,
+        context_len: usize,
+        out: *mut u8,
+        out_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_kbkdf_feedback_hmac_sha384(
+        key: *const u8,
+        key_len: usize,
+        iv: *const u8,
+        iv_len: usize,
+        label: *const u8,
+        label_len: usize,
+        context: *const u8,
+        context_len: usize,
+        out: *mut u8,
+        out_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_kbkdf_feedback_hmac_sha512(
+        key: *const u8,
+        key_len: usize,
+        iv: *const u8,
+        iv_len: usize,
+        label: *const u8,
+        label_len: usize,
+        context: *const u8,
+        context_len: usize,
+        out: *mut u8,
+        out_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_kbkdf_double_pipeline_hmac_sha256(
+        key: *const u8,
+        key_len: usize,
+        label: *const u8,
+        label_len: usize,
+        context: *const u8,
+        context_len: usize,
+        out: *mut u8,
+        out_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_kbkdf_double_pipeline_hmac_sha384(
+        key: *const u8,
+        key_len: usize,
+        label: *const u8,
+        label_len: usize,
+        context: *const u8,
+        context_len: usize,
+        out: *mut u8,
+        out_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_kbkdf_double_pipeline_hmac_sha512(
+        key: *const u8,
+        key_len: usize,
+        label: *const u8,
+        label_len: usize,
+        context: *const u8,
+        context_len: usize,
+        out: *mut u8,
+        out_len: usize,
+    ) -> c_int;
     pub(crate) fn oxi_ed25519_keygen(seed_ptr: *const u8, public_key_out: *mut u8) -> c_int;
     pub(crate) fn oxi_ed25519_sign(
         seed_ptr: *const u8,

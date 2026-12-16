@@ -6384,6 +6384,215 @@ mod tests {
         }
     }
 
+    /// The bullets each KDF C function's header contract must have, in
+    /// order, as `kdf_contracts_name_every_code` checks them against the
+    /// header: the pointers, the overlap, not operational on entry, the
+    /// profile, one `InvalidInput = 5` bullet per input check in `checks`, the
+    /// output over its maximum, and leaving the operational state.
+    fn kdf_returns(checks: &[&str], out_len: &str) -> Vec<ReturnsRow> {
+        let mut rows = vec![
+            (
+                vec![("NullPointer", 10), ("InvalidInput", 5)],
+                "in parameter order".to_string(),
+            ),
+            (vec![("InvalidInput", 5)], "shares a byte with".to_string()),
+            (
+                vec![("NotOperational", 1)],
+                "the module is not operational".to_string(),
+            ),
+            (
+                vec![("AlgorithmRestricted", 6)],
+                "the active profile does not admit".to_string(),
+            ),
+        ];
+        rows.extend(
+            checks
+                .iter()
+                .map(|check| (vec![("InvalidInput", 5)], (*check).to_string())),
+        );
+        rows.push((vec![("OutputTooLong", 12)], format!("`{out_len}` exceeds")));
+        rows.push((
+            vec![("NotOperational", 1)],
+            "leaves the operational state".to_string(),
+        ));
+        rows
+    }
+
+    /// One hash of the KDF C functions: the suffix, `H`, the HKDF maximum
+    /// output as the header writes it, and the identifier and printed name of
+    /// the HKDF, PBKDF2 and SP 800-108 services.
+    struct KdfHash {
+        suffix: &'static str,
+        len: usize,
+        hkdf_max: &'static str,
+        services: [(&'static str, &'static str); 3],
+    }
+
+    const KDF_HASHES: [KdfHash; 3] = [
+        KdfHash {
+            suffix: "sha256",
+            len: 32,
+            hkdf_max: "8,160",
+            services: [
+                ("HkdfSha256", "HKDF-SHA-256"),
+                ("Pbkdf2HmacSha256", "PBKDF2-HMAC-SHA-256"),
+                ("KbkdfHmacSha256", "KBKDF-HMAC-SHA-256"),
+            ],
+        },
+        KdfHash {
+            suffix: "sha384",
+            len: 48,
+            hkdf_max: "12,240",
+            services: [
+                ("HkdfSha384", "HKDF-SHA-384"),
+                ("Pbkdf2HmacSha384", "PBKDF2-HMAC-SHA-384"),
+                ("KbkdfHmacSha384", "KBKDF-HMAC-SHA-384"),
+            ],
+        },
+        KdfHash {
+            suffix: "sha512",
+            len: 64,
+            hkdf_max: "16,320",
+            services: [
+                ("HkdfSha512", "HKDF-SHA-512"),
+                ("Pbkdf2HmacSha512", "PBKDF2-HMAC-SHA-512"),
+                ("KbkdfHmacSha512", "KBKDF-HMAC-SHA-512"),
+            ],
+        },
+    ];
+
+    /// The fifteen HKDF, PBKDF2 and SP 800-108 C functions with the
+    /// `Returns` bullets each must have, the service it is gated on, the size
+    /// of each buffer and the sentence on untouched output.
+    fn kdf_c_contracts() -> Vec<CContract> {
+        let untouched = |out: &str| {
+            Some(format!(
+                "Every refusal before the last leaves `{out}` untouched."
+            ))
+        };
+        let kbkdf_sizes = |iv: Option<usize>| {
+            let mut sizes = vec![
+                "`key`, `key_len` readable bytes, at least 14".to_string(),
+                "`label`, `label_len` readable bytes, with no 0x00 byte".to_string(),
+                "`out`, `out_len` writable bytes, 1 to 16,320".to_string(),
+            ];
+            if let Some(len) = iv {
+                sizes.push(format!("`iv`, `iv_len` readable bytes, exactly {len}"));
+            }
+            sizes
+        };
+        let mut table = Vec::new();
+        for h in &KDF_HASHES {
+            let [(_, hkdf), (_, pbkdf2), (_, kbkdf)] = h.services;
+            table.push(CContract {
+                name: format!("oxi_hkdf_{}", h.suffix),
+                returns: kdf_returns(&["`ikm_len` is 0", "`okm_len` is 0"], "okm_len"),
+                service: hkdf,
+                sizes: vec![
+                    "`ikm`, `ikm_len` readable bytes, at least 1".to_string(),
+                    format!("`okm_out`, `okm_len` writable bytes, 1 to {}", h.hkdf_max),
+                    format!("default salt of {} zero bytes", h.len),
+                ],
+                untouched: untouched("okm_out"),
+            });
+            table.push(CContract {
+                name: format!("oxi_pbkdf2_hmac_{}", h.suffix),
+                returns: kdf_returns(
+                    &[
+                        "`password_len` is below 10",
+                        "`salt_len` is below 16",
+                        "`iterations` is below 1,000",
+                        "`key_len` is below 14",
+                    ],
+                    "key_len",
+                ),
+                service: pbkdf2,
+                sizes: vec![
+                    "`password`, `password_len` readable bytes, at least 10".to_string(),
+                    "`salt`, `salt_len` readable bytes, at least 16".to_string(),
+                    "`key_out`, `key_len` writable bytes, 14 to 16,320".to_string(),
+                    "`iterations` is at least 1,000".to_string(),
+                ],
+                untouched: untouched("key_out"),
+            });
+            let label_checks = [
+                "`key_len` is below 14",
+                "`label` contains a 0x00 byte",
+                "`out_len` is 0",
+            ];
+            for mode in ["counter", "double_pipeline"] {
+                table.push(CContract {
+                    name: format!("oxi_kbkdf_{mode}_hmac_{}", h.suffix),
+                    returns: kdf_returns(&label_checks, "out_len"),
+                    service: kbkdf,
+                    sizes: kbkdf_sizes(None),
+                    untouched: untouched("out"),
+                });
+            }
+            let iv_check = format!("`iv_len` is not {}", h.len);
+            table.push(CContract {
+                name: format!("oxi_kbkdf_feedback_hmac_{}", h.suffix),
+                returns: kdf_returns(
+                    &[label_checks[0], &iv_check, label_checks[1], label_checks[2]],
+                    "out_len",
+                ),
+                service: kbkdf,
+                sizes: kbkdf_sizes(Some(h.len)),
+                untouched: untouched("out"),
+            });
+        }
+        table
+    }
+
+    /// ISC-342: the header contract of each of the fifteen HKDF, PBKDF2 and
+    /// SP 800-108 C functions states its buffer sizes, every result code of
+    /// its rows in order and the printed name of its service.
+    #[test]
+    fn kdf_contracts_name_every_code() {
+        let header = read_source(FFI_HEADER);
+        let table = kdf_c_contracts();
+        assert_eq!(table.len(), 15, "three hashes of five functions");
+        let services: Vec<&str> = KDF_HASHES
+            .iter()
+            .flat_map(|h| h.services.iter().map(|(_, printed)| *printed))
+            .collect();
+        assert_eq!(services.len(), 9, "three services per hash");
+        let errors: Vec<String> = table
+            .iter()
+            .flat_map(|entry| c_contract_errors(&header, entry, &services))
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "{FFI_HEADER}:\n  {}",
+            errors.join("\n  ")
+        );
+
+        let declared: BTreeSet<&str> = header
+            .lines()
+            .filter_map(|l| l.strip_prefix("int ")?.split('(').next())
+            .filter(|n| {
+                n.starts_with("oxi_pbkdf2_")
+                    || n.starts_with("oxi_kbkdf_")
+                    || (n.starts_with("oxi_hkdf_")
+                        && !n.ends_with("_extract")
+                        && !n.ends_with("_expand"))
+            })
+            .collect();
+        let tabled: BTreeSet<&str> = table.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(declared, tabled, "the KDF functions the header declares");
+
+        let module = read_source("crates/oxicrypt-module/src/lib.rs");
+        for h in &KDF_HASHES {
+            for (id, printed) in h.services {
+                assert_eq!(
+                    module_service(&module, id).map(|(_, name)| name),
+                    Some(printed.to_string()),
+                    "the printed name of `Service::{id}`"
+                );
+            }
+        }
+    }
+
     #[test]
     #[allow(
         clippy::too_many_lines,

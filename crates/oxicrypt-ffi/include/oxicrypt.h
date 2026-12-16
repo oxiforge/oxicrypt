@@ -1170,6 +1170,690 @@ int oxi_hkdf_sha512_expand(const uint8_t *prk_ptr,
                            uintptr_t okm_len);
 
 /*
+ HKDF with HMAC-SHA-256 in one call (SP 800-56C Rev. 2 §5, RFC 5869):
+ HKDF-Extract of `ikm` under `salt`, then HKDF-Expand of the result with
+ `info` to `okm_len` bytes. The intermediate key is zeroized before the
+ function returns and is never written to caller memory.
+
+ Buffers: `salt`, `salt_len` readable bytes, any length, with length 0 the
+ default salt of 32 zero bytes (RFC 5869 §2.2); `ikm`, `ikm_len` readable
+ bytes, at least 1; `info`, `info_len` readable bytes; `okm_out`, `okm_len`
+ writable bytes, 1 to 8,160 (255 × 32).
+
+ Gated on the service `HKDF-SHA-256`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `okm_out` shares a byte with `salt`, `ikm` or `info`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `HKDF-SHA-256`.
+ - `InvalidInput = 5`: `ikm_len` is 0.
+ - `InvalidInput = 5`: `okm_len` is 0.
+ - `OutputTooLong = 12`: `okm_len` exceeds 8,160.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `okm_out` then holds zeros for its `okm_len` bytes.
+
+ Every refusal before the last leaves `okm_out` untouched. The output is
+ written only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `salt`, `ikm` and `info` must be NULL or valid for reads of its
+ length, and `okm_out` NULL or valid for writes of `okm_len` bytes.
+ */
+int oxi_hkdf_sha256(const uint8_t *salt,
+                    uintptr_t salt_len,
+                    const uint8_t *ikm,
+                    uintptr_t ikm_len,
+                    const uint8_t *info,
+                    uintptr_t info_len,
+                    uint8_t *okm_out,
+                    uintptr_t okm_len);
+
+/*
+ HKDF with HMAC-SHA-384 in one call (SP 800-56C Rev. 2 §5, RFC 5869):
+ HKDF-Extract of `ikm` under `salt`, then HKDF-Expand of the result with
+ `info` to `okm_len` bytes. The intermediate key is zeroized before the
+ function returns and is never written to caller memory.
+
+ Buffers: `salt`, `salt_len` readable bytes, any length, with length 0 the
+ default salt of 48 zero bytes (RFC 5869 §2.2); `ikm`, `ikm_len` readable
+ bytes, at least 1; `info`, `info_len` readable bytes; `okm_out`, `okm_len`
+ writable bytes, 1 to 12,240 (255 × 48).
+
+ Gated on the service `HKDF-SHA-384`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `okm_out` shares a byte with `salt`, `ikm` or `info`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `HKDF-SHA-384`.
+ - `InvalidInput = 5`: `ikm_len` is 0.
+ - `InvalidInput = 5`: `okm_len` is 0.
+ - `OutputTooLong = 12`: `okm_len` exceeds 12,240.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `okm_out` then holds zeros for its `okm_len` bytes.
+
+ Every refusal before the last leaves `okm_out` untouched. The output is
+ written only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `salt`, `ikm` and `info` must be NULL or valid for reads of its
+ length, and `okm_out` NULL or valid for writes of `okm_len` bytes.
+ */
+int oxi_hkdf_sha384(const uint8_t *salt,
+                    uintptr_t salt_len,
+                    const uint8_t *ikm,
+                    uintptr_t ikm_len,
+                    const uint8_t *info,
+                    uintptr_t info_len,
+                    uint8_t *okm_out,
+                    uintptr_t okm_len);
+
+/*
+ HKDF with HMAC-SHA-512 in one call (SP 800-56C Rev. 2 §5, RFC 5869):
+ HKDF-Extract of `ikm` under `salt`, then HKDF-Expand of the result with
+ `info` to `okm_len` bytes. The intermediate key is zeroized before the
+ function returns and is never written to caller memory.
+
+ Buffers: `salt`, `salt_len` readable bytes, any length, with length 0 the
+ default salt of 64 zero bytes (RFC 5869 §2.2); `ikm`, `ikm_len` readable
+ bytes, at least 1; `info`, `info_len` readable bytes; `okm_out`, `okm_len`
+ writable bytes, 1 to 16,320 (255 × 64).
+
+ Gated on the service `HKDF-SHA-512`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `okm_out` shares a byte with `salt`, `ikm` or `info`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `HKDF-SHA-512`.
+ - `InvalidInput = 5`: `ikm_len` is 0.
+ - `InvalidInput = 5`: `okm_len` is 0.
+ - `OutputTooLong = 12`: `okm_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `okm_out` then holds zeros for its `okm_len` bytes.
+
+ Every refusal before the last leaves `okm_out` untouched. The output is
+ written only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `salt`, `ikm` and `info` must be NULL or valid for reads of its
+ length, and `okm_out` NULL or valid for writes of `okm_len` bytes.
+ */
+int oxi_hkdf_sha512(const uint8_t *salt,
+                    uintptr_t salt_len,
+                    const uint8_t *ikm,
+                    uintptr_t ikm_len,
+                    const uint8_t *info,
+                    uintptr_t info_len,
+                    uint8_t *okm_out,
+                    uintptr_t okm_len);
+
+/*
+ PBKDF2 with HMAC-SHA-256 (SP 800-132 §5.3): the master key of `key_len`
+ bytes from `password` and `salt` over `iterations` iterations. Keys derived
+ from passwords are for storage applications only.
+
+ Buffers: `password`, `password_len` readable bytes, at least 10; `salt`,
+ `salt_len` readable bytes, at least 16; `key_out`, `key_len` writable bytes,
+ 14 to 16,320. `iterations` is at least 1,000.
+
+ Gated on the service `PBKDF2-HMAC-SHA-256`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `key_out` shares a byte with `password` or `salt`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `PBKDF2-HMAC-SHA-256`.
+ - `InvalidInput = 5`: `password_len` is below 10.
+ - `InvalidInput = 5`: `salt_len` is below 16.
+ - `InvalidInput = 5`: `iterations` is below 1,000.
+ - `InvalidInput = 5`: `key_len` is below 14.
+ - `OutputTooLong = 12`: `key_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `key_out` then holds zeros for its `key_len` bytes.
+
+ Every refusal before the last leaves `key_out` untouched. The output is
+ written only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `password` and `salt` must be NULL or valid for reads of its length,
+ and `key_out` NULL or valid for writes of `key_len` bytes.
+ */
+int oxi_pbkdf2_hmac_sha256(const uint8_t *password,
+                           uintptr_t password_len,
+                           const uint8_t *salt,
+                           uintptr_t salt_len,
+                           uint32_t iterations,
+                           uint8_t *key_out,
+                           uintptr_t key_len);
+
+/*
+ PBKDF2 with HMAC-SHA-384 (SP 800-132 §5.3): the master key of `key_len`
+ bytes from `password` and `salt` over `iterations` iterations. Keys derived
+ from passwords are for storage applications only.
+
+ Buffers: `password`, `password_len` readable bytes, at least 10; `salt`,
+ `salt_len` readable bytes, at least 16; `key_out`, `key_len` writable bytes,
+ 14 to 16,320. `iterations` is at least 1,000.
+
+ Gated on the service `PBKDF2-HMAC-SHA-384`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `key_out` shares a byte with `password` or `salt`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `PBKDF2-HMAC-SHA-384`.
+ - `InvalidInput = 5`: `password_len` is below 10.
+ - `InvalidInput = 5`: `salt_len` is below 16.
+ - `InvalidInput = 5`: `iterations` is below 1,000.
+ - `InvalidInput = 5`: `key_len` is below 14.
+ - `OutputTooLong = 12`: `key_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `key_out` then holds zeros for its `key_len` bytes.
+
+ Every refusal before the last leaves `key_out` untouched. The output is
+ written only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `password` and `salt` must be NULL or valid for reads of its length,
+ and `key_out` NULL or valid for writes of `key_len` bytes.
+ */
+int oxi_pbkdf2_hmac_sha384(const uint8_t *password,
+                           uintptr_t password_len,
+                           const uint8_t *salt,
+                           uintptr_t salt_len,
+                           uint32_t iterations,
+                           uint8_t *key_out,
+                           uintptr_t key_len);
+
+/*
+ PBKDF2 with HMAC-SHA-512 (SP 800-132 §5.3): the master key of `key_len`
+ bytes from `password` and `salt` over `iterations` iterations. Keys derived
+ from passwords are for storage applications only.
+
+ Buffers: `password`, `password_len` readable bytes, at least 10; `salt`,
+ `salt_len` readable bytes, at least 16; `key_out`, `key_len` writable bytes,
+ 14 to 16,320. `iterations` is at least 1,000.
+
+ Gated on the service `PBKDF2-HMAC-SHA-512`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `key_out` shares a byte with `password` or `salt`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `PBKDF2-HMAC-SHA-512`.
+ - `InvalidInput = 5`: `password_len` is below 10.
+ - `InvalidInput = 5`: `salt_len` is below 16.
+ - `InvalidInput = 5`: `iterations` is below 1,000.
+ - `InvalidInput = 5`: `key_len` is below 14.
+ - `OutputTooLong = 12`: `key_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `key_out` then holds zeros for its `key_len` bytes.
+
+ Every refusal before the last leaves `key_out` untouched. The output is
+ written only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `password` and `salt` must be NULL or valid for reads of its length,
+ and `key_out` NULL or valid for writes of `key_len` bytes.
+ */
+int oxi_pbkdf2_hmac_sha512(const uint8_t *password,
+                           uintptr_t password_len,
+                           const uint8_t *salt,
+                           uintptr_t salt_len,
+                           uint32_t iterations,
+                           uint8_t *key_out,
+                           uintptr_t key_len);
+
+/*
+ The SP 800-108 Rev. 1 §4.1 KDF with HMAC-SHA-256, in counter mode, with a
+ 32-bit counter before the fixed data: `out_len` bytes derived from `key`
+ with the fixed data `label || 0x00 || context || [L]_32`, `[L]_32` the
+ output length in bits.
+
+ Buffers: `key`, `key_len` readable bytes, at least 14; `label`, `label_len`
+ readable bytes, with no 0x00 byte; `context`, `context_len` readable bytes;
+ `out`, `out_len` writable bytes, 1 to 16,320.
+
+ Gated on the service `KBKDF-HMAC-SHA-256`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `out` shares a byte with `key`, `label` or `context`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `KBKDF-HMAC-SHA-256`.
+ - `InvalidInput = 5`: `key_len` is below 14.
+ - `InvalidInput = 5`: `label` contains a 0x00 byte.
+ - `InvalidInput = 5`: `out_len` is 0.
+ - `OutputTooLong = 12`: `out_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `out` then holds zeros for its `out_len` bytes.
+
+ Every refusal before the last leaves `out` untouched. The output is written
+ only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `key`, `label` and `context` must be NULL or valid for reads of its
+ length, and `out` NULL or valid for writes of `out_len` bytes.
+ */
+int oxi_kbkdf_counter_hmac_sha256(const uint8_t *key,
+                                  uintptr_t key_len,
+                                  const uint8_t *label,
+                                  uintptr_t label_len,
+                                  const uint8_t *context,
+                                  uintptr_t context_len,
+                                  uint8_t *out,
+                                  uintptr_t out_len);
+
+/*
+ The SP 800-108 Rev. 1 §4.1 KDF with HMAC-SHA-384, in counter mode, with a
+ 32-bit counter before the fixed data: `out_len` bytes derived from `key`
+ with the fixed data `label || 0x00 || context || [L]_32`, `[L]_32` the
+ output length in bits.
+
+ Buffers: `key`, `key_len` readable bytes, at least 14; `label`, `label_len`
+ readable bytes, with no 0x00 byte; `context`, `context_len` readable bytes;
+ `out`, `out_len` writable bytes, 1 to 16,320.
+
+ Gated on the service `KBKDF-HMAC-SHA-384`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `out` shares a byte with `key`, `label` or `context`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `KBKDF-HMAC-SHA-384`.
+ - `InvalidInput = 5`: `key_len` is below 14.
+ - `InvalidInput = 5`: `label` contains a 0x00 byte.
+ - `InvalidInput = 5`: `out_len` is 0.
+ - `OutputTooLong = 12`: `out_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `out` then holds zeros for its `out_len` bytes.
+
+ Every refusal before the last leaves `out` untouched. The output is written
+ only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `key`, `label` and `context` must be NULL or valid for reads of its
+ length, and `out` NULL or valid for writes of `out_len` bytes.
+ */
+int oxi_kbkdf_counter_hmac_sha384(const uint8_t *key,
+                                  uintptr_t key_len,
+                                  const uint8_t *label,
+                                  uintptr_t label_len,
+                                  const uint8_t *context,
+                                  uintptr_t context_len,
+                                  uint8_t *out,
+                                  uintptr_t out_len);
+
+/*
+ The SP 800-108 Rev. 1 §4.1 KDF with HMAC-SHA-512, in counter mode, with a
+ 32-bit counter before the fixed data: `out_len` bytes derived from `key`
+ with the fixed data `label || 0x00 || context || [L]_32`, `[L]_32` the
+ output length in bits.
+
+ Buffers: `key`, `key_len` readable bytes, at least 14; `label`, `label_len`
+ readable bytes, with no 0x00 byte; `context`, `context_len` readable bytes;
+ `out`, `out_len` writable bytes, 1 to 16,320.
+
+ Gated on the service `KBKDF-HMAC-SHA-512`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `out` shares a byte with `key`, `label` or `context`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `KBKDF-HMAC-SHA-512`.
+ - `InvalidInput = 5`: `key_len` is below 14.
+ - `InvalidInput = 5`: `label` contains a 0x00 byte.
+ - `InvalidInput = 5`: `out_len` is 0.
+ - `OutputTooLong = 12`: `out_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `out` then holds zeros for its `out_len` bytes.
+
+ Every refusal before the last leaves `out` untouched. The output is written
+ only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `key`, `label` and `context` must be NULL or valid for reads of its
+ length, and `out` NULL or valid for writes of `out_len` bytes.
+ */
+int oxi_kbkdf_counter_hmac_sha512(const uint8_t *key,
+                                  uintptr_t key_len,
+                                  const uint8_t *label,
+                                  uintptr_t label_len,
+                                  const uint8_t *context,
+                                  uintptr_t context_len,
+                                  uint8_t *out,
+                                  uintptr_t out_len);
+
+/*
+ The SP 800-108 Rev. 1 §4.2 KDF with HMAC-SHA-256, in feedback mode, with no
+ counter and the IV `K(0)`: `out_len` bytes derived from `key` with the fixed
+ data `label || 0x00 || context || [L]_32`, `[L]_32` the output length in
+ bits.
+
+ Buffers: `key`, `key_len` readable bytes, at least 14; `iv`, `iv_len`
+ readable bytes, exactly 32; `label`, `label_len` readable bytes, with no
+ 0x00 byte; `context`, `context_len` readable bytes; `out`, `out_len`
+ writable bytes, 1 to 16,320.
+
+ Gated on the service `KBKDF-HMAC-SHA-256`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `out` shares a byte with `key`, `iv`, `label` or
+   `context`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `KBKDF-HMAC-SHA-256`.
+ - `InvalidInput = 5`: `key_len` is below 14.
+ - `InvalidInput = 5`: `iv_len` is not 32.
+ - `InvalidInput = 5`: `label` contains a 0x00 byte.
+ - `InvalidInput = 5`: `out_len` is 0.
+ - `OutputTooLong = 12`: `out_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `out` then holds zeros for its `out_len` bytes.
+
+ Every refusal before the last leaves `out` untouched. The output is written
+ only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `key`, `iv`, `label` and `context` must be NULL or valid for reads
+ of its length, and `out` NULL or valid for writes of `out_len` bytes.
+ */
+int oxi_kbkdf_feedback_hmac_sha256(const uint8_t *key,
+                                   uintptr_t key_len,
+                                   const uint8_t *iv,
+                                   uintptr_t iv_len,
+                                   const uint8_t *label,
+                                   uintptr_t label_len,
+                                   const uint8_t *context,
+                                   uintptr_t context_len,
+                                   uint8_t *out,
+                                   uintptr_t out_len);
+
+/*
+ The SP 800-108 Rev. 1 §4.2 KDF with HMAC-SHA-384, in feedback mode, with no
+ counter and the IV `K(0)`: `out_len` bytes derived from `key` with the fixed
+ data `label || 0x00 || context || [L]_32`, `[L]_32` the output length in
+ bits.
+
+ Buffers: `key`, `key_len` readable bytes, at least 14; `iv`, `iv_len`
+ readable bytes, exactly 48; `label`, `label_len` readable bytes, with no
+ 0x00 byte; `context`, `context_len` readable bytes; `out`, `out_len`
+ writable bytes, 1 to 16,320.
+
+ Gated on the service `KBKDF-HMAC-SHA-384`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `out` shares a byte with `key`, `iv`, `label` or
+   `context`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `KBKDF-HMAC-SHA-384`.
+ - `InvalidInput = 5`: `key_len` is below 14.
+ - `InvalidInput = 5`: `iv_len` is not 48.
+ - `InvalidInput = 5`: `label` contains a 0x00 byte.
+ - `InvalidInput = 5`: `out_len` is 0.
+ - `OutputTooLong = 12`: `out_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `out` then holds zeros for its `out_len` bytes.
+
+ Every refusal before the last leaves `out` untouched. The output is written
+ only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `key`, `iv`, `label` and `context` must be NULL or valid for reads
+ of its length, and `out` NULL or valid for writes of `out_len` bytes.
+ */
+int oxi_kbkdf_feedback_hmac_sha384(const uint8_t *key,
+                                   uintptr_t key_len,
+                                   const uint8_t *iv,
+                                   uintptr_t iv_len,
+                                   const uint8_t *label,
+                                   uintptr_t label_len,
+                                   const uint8_t *context,
+                                   uintptr_t context_len,
+                                   uint8_t *out,
+                                   uintptr_t out_len);
+
+/*
+ The SP 800-108 Rev. 1 §4.2 KDF with HMAC-SHA-512, in feedback mode, with no
+ counter and the IV `K(0)`: `out_len` bytes derived from `key` with the fixed
+ data `label || 0x00 || context || [L]_32`, `[L]_32` the output length in
+ bits.
+
+ Buffers: `key`, `key_len` readable bytes, at least 14; `iv`, `iv_len`
+ readable bytes, exactly 64; `label`, `label_len` readable bytes, with no
+ 0x00 byte; `context`, `context_len` readable bytes; `out`, `out_len`
+ writable bytes, 1 to 16,320.
+
+ Gated on the service `KBKDF-HMAC-SHA-512`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `out` shares a byte with `key`, `iv`, `label` or
+   `context`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `KBKDF-HMAC-SHA-512`.
+ - `InvalidInput = 5`: `key_len` is below 14.
+ - `InvalidInput = 5`: `iv_len` is not 64.
+ - `InvalidInput = 5`: `label` contains a 0x00 byte.
+ - `InvalidInput = 5`: `out_len` is 0.
+ - `OutputTooLong = 12`: `out_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `out` then holds zeros for its `out_len` bytes.
+
+ Every refusal before the last leaves `out` untouched. The output is written
+ only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `key`, `iv`, `label` and `context` must be NULL or valid for reads
+ of its length, and `out` NULL or valid for writes of `out_len` bytes.
+ */
+int oxi_kbkdf_feedback_hmac_sha512(const uint8_t *key,
+                                   uintptr_t key_len,
+                                   const uint8_t *iv,
+                                   uintptr_t iv_len,
+                                   const uint8_t *label,
+                                   uintptr_t label_len,
+                                   const uint8_t *context,
+                                   uintptr_t context_len,
+                                   uint8_t *out,
+                                   uintptr_t out_len);
+
+/*
+ The SP 800-108 Rev. 1 §4.3 KDF with HMAC-SHA-256, in double-pipeline mode,
+ with no counter: `out_len` bytes derived from `key` with the fixed data
+ `label || 0x00 || context || [L]_32`, `[L]_32` the output length in bits.
+
+ Buffers: `key`, `key_len` readable bytes, at least 14; `label`, `label_len`
+ readable bytes, with no 0x00 byte; `context`, `context_len` readable bytes;
+ `out`, `out_len` writable bytes, 1 to 16,320.
+
+ Gated on the service `KBKDF-HMAC-SHA-256`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `out` shares a byte with `key`, `label` or `context`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `KBKDF-HMAC-SHA-256`.
+ - `InvalidInput = 5`: `key_len` is below 14.
+ - `InvalidInput = 5`: `label` contains a 0x00 byte.
+ - `InvalidInput = 5`: `out_len` is 0.
+ - `OutputTooLong = 12`: `out_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `out` then holds zeros for its `out_len` bytes.
+
+ Every refusal before the last leaves `out` untouched. The output is written
+ only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `key`, `label` and `context` must be NULL or valid for reads of its
+ length, and `out` NULL or valid for writes of `out_len` bytes.
+ */
+int oxi_kbkdf_double_pipeline_hmac_sha256(const uint8_t *key,
+                                          uintptr_t key_len,
+                                          const uint8_t *label,
+                                          uintptr_t label_len,
+                                          const uint8_t *context,
+                                          uintptr_t context_len,
+                                          uint8_t *out,
+                                          uintptr_t out_len);
+
+/*
+ The SP 800-108 Rev. 1 §4.3 KDF with HMAC-SHA-384, in double-pipeline mode,
+ with no counter: `out_len` bytes derived from `key` with the fixed data
+ `label || 0x00 || context || [L]_32`, `[L]_32` the output length in bits.
+
+ Buffers: `key`, `key_len` readable bytes, at least 14; `label`, `label_len`
+ readable bytes, with no 0x00 byte; `context`, `context_len` readable bytes;
+ `out`, `out_len` writable bytes, 1 to 16,320.
+
+ Gated on the service `KBKDF-HMAC-SHA-384`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `out` shares a byte with `key`, `label` or `context`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `KBKDF-HMAC-SHA-384`.
+ - `InvalidInput = 5`: `key_len` is below 14.
+ - `InvalidInput = 5`: `label` contains a 0x00 byte.
+ - `InvalidInput = 5`: `out_len` is 0.
+ - `OutputTooLong = 12`: `out_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `out` then holds zeros for its `out_len` bytes.
+
+ Every refusal before the last leaves `out` untouched. The output is written
+ only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `key`, `label` and `context` must be NULL or valid for reads of its
+ length, and `out` NULL or valid for writes of `out_len` bytes.
+ */
+int oxi_kbkdf_double_pipeline_hmac_sha384(const uint8_t *key,
+                                          uintptr_t key_len,
+                                          const uint8_t *label,
+                                          uintptr_t label_len,
+                                          const uint8_t *context,
+                                          uintptr_t context_len,
+                                          uint8_t *out,
+                                          uintptr_t out_len);
+
+/*
+ The SP 800-108 Rev. 1 §4.3 KDF with HMAC-SHA-512, in double-pipeline mode,
+ with no counter: `out_len` bytes derived from `key` with the fixed data
+ `label || 0x00 || context || [L]_32`, `[L]_32` the output length in bits.
+
+ Buffers: `key`, `key_len` readable bytes, at least 14; `label`, `label_len`
+ readable bytes, with no 0x00 byte; `context`, `context_len` readable bytes;
+ `out`, `out_len` writable bytes, 1 to 16,320.
+
+ Gated on the service `KBKDF-HMAC-SHA-512`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when it is NULL with
+   a non-zero length; `InvalidInput = 5` when its range runs past the top of
+   the address space or its length exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `out` shares a byte with `key`, `label` or `context`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `KBKDF-HMAC-SHA-512`.
+ - `InvalidInput = 5`: `key_len` is below 14.
+ - `InvalidInput = 5`: `label` contains a 0x00 byte.
+ - `InvalidInput = 5`: `out_len` is 0.
+ - `OutputTooLong = 12`: `out_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `out` then holds zeros for its `out_len` bytes.
+
+ Every refusal before the last leaves `out` untouched. The output is written
+ only on success; the caller then owns it and zeroizes it.
+
+ # Safety
+
+ Each of `key`, `label` and `context` must be NULL or valid for reads of its
+ length, and `out` NULL or valid for writes of `out_len` bytes.
+ */
+int oxi_kbkdf_double_pipeline_hmac_sha512(const uint8_t *key,
+                                          uintptr_t key_len,
+                                          const uint8_t *label,
+                                          uintptr_t label_len,
+                                          const uint8_t *context,
+                                          uintptr_t context_len,
+                                          uint8_t *out,
+                                          uintptr_t out_len);
+
+/*
  The TLS 1.2 extended master secret with HMAC-SHA-256 (RFC 7627 §4):
  `PRF(pre_master_secret, "extended master secret", session_hash)[0..47]`,
  with the PRF of RFC 5246 §5 over HMAC-SHA-256.

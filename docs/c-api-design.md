@@ -454,9 +454,8 @@ const char *lama_manifest(void);
 **Future work** (tracked separately):
 
 - Streaming AES-GCM exposure once `oxicrypt-aes` adds streaming Rust API.
-- KMAC, the SP 800-108 KBKDFs and PBKDF2 C ABI exposures
-  (per-algorithm chunks, each adding `oxi_<alg>_*` symbols + handle
-  types as needed).
+- KMAC C ABI exposure (adding `oxi_kmac*` symbols and handle types as
+  needed).
 - Language bindings (Python, Go, Java, Node, .NET) — separate
   adoption-accessories chunks, each consuming the C ABI.
 

@@ -381,3 +381,18 @@ oxi_tls12_extended_master_secret_sha512(const uint8_t *, uintptr_t, const uint8_
 oxi_tls12_key_expansion_sha256(const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *, uintptr_t) -> int
 oxi_tls12_key_expansion_sha384(const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *, uintptr_t) -> int
 oxi_tls12_key_expansion_sha512(const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *, uintptr_t) -> int
+oxi_hkdf_sha256(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_hkdf_sha384(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_hkdf_sha512(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_kbkdf_counter_hmac_sha256(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_kbkdf_counter_hmac_sha384(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_kbkdf_counter_hmac_sha512(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_kbkdf_double_pipeline_hmac_sha256(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_kbkdf_double_pipeline_hmac_sha384(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_kbkdf_double_pipeline_hmac_sha512(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_kbkdf_feedback_hmac_sha256(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_kbkdf_feedback_hmac_sha384(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_kbkdf_feedback_hmac_sha512(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_pbkdf2_hmac_sha256(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint32_t, uint8_t *, uintptr_t) -> int
+oxi_pbkdf2_hmac_sha384(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint32_t, uint8_t *, uintptr_t) -> int
+oxi_pbkdf2_hmac_sha512(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, uint32_t, uint8_t *, uintptr_t) -> int

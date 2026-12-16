@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `oxicrypt-kdf` has `Hkdf::derive(salt, ikm, info, okm)`, the HKDF key-derivation service (SP 800-56C Rev. 2 §5.1) in one call, over the ten HKDF hashes; the PRK stays inside the call and is zeroized before it returns.
 - `oxicrypt-kdf` has the sealed traits `HkdfPrf`, `HkdfTls13Prf`, `KbkdfPrf` and `Pbkdf2Prf`, which name the service each family and hash is gated on.
 - `oxicrypt-kdf` has the deprecated, hidden `hkdf_sha512_extract_deprecated` and `hkdf_sha512_expand_deprecated`, gated on `Service::HkdfSha512`; they are not an approved service.
+- Fifteen new C functions derive keys in one call, each over HMAC-SHA-256, HMAC-SHA-384 or HMAC-SHA-512: `oxi_hkdf_sha{256,384,512}` (HKDF, SP 800-56C Rev. 2 §5), `oxi_pbkdf2_hmac_sha{256,384,512}` (SP 800-132) and `oxi_kbkdf_{counter,feedback,double_pipeline}_hmac_sha{256,384,512}` (SP 800-108 Rev. 1). Each returns `OutputTooLong = 12` above 255 hash lengths for HKDF or 16,320 bytes for the others, and leaves its output zeroed when the derivation fails or the module leaves the operational state. The library exports 358 functions, and `OXI_ABI_VERSION` stays 4.
 
 ### Changed
 
