@@ -12,13 +12,13 @@
 //! | `Service::Tls13KdfSha256` | `TLS 1.3 KDF (HMAC-SHA-256)` | SHA-256 | [`tls13_hkdf_expand_label`], [`tls13_derive_secret`] |
 //! | `Service::Tls13KdfSha384` | `TLS 1.3 KDF (HMAC-SHA-384)` | SHA-384 | [`tls13_hkdf_expand_label`], [`tls13_derive_secret`] |
 //!
-//! Each public function is generic over the HMAC `P` and gated on
+//! Each function in the table above is generic over the HMAC `P` and gated on
 //! `P::SERVICE`, the service of its TLS version and that hash. The hash is
 //! fixed at compile time: the TLS 1.2 functions take a [`Tls12Prf`], which
 //! is implemented for `HmacSha256`, `HmacSha384` and `HmacSha512` only, and
 //! the TLS 1.3 functions a [`Tls13Prf`], implemented for `HmacSha256` and
-//! `HmacSha384` only. Both traits are sealed. Each public function checks,
-//! in order, that the module is `Operational`
+//! `HmacSha384` only. Both traits are sealed. Each function in the table
+//! above checks, in order, that the module is `Operational`
 //! ([`Error::NotOperational`]), that the active algorithm profile admits
 //! `P::SERVICE` ([`Error::AlgorithmRestricted`]), and then its inputs.
 //!
@@ -58,7 +58,7 @@
 //! );
 //! ```
 //!
-//! The same call shape reaches the RFC 7627 derivation:
+//! The RFC 7627 derivation compiles:
 //!
 //! ```
 //! use oxicrypt_hmac::HmacSha256;
@@ -396,9 +396,9 @@ fn tls12_prf_internal<P: PrfHmac<L>, const L: usize>(
 /// Master-secret length per RFC 5246 §8.1 — always 48 bytes.
 pub const MASTER_SECRET_LEN: usize = 48;
 
-/// The longest key block: twice the 128 bytes RFC 5246 §6.3 names as the
-/// most any of its cipher suites requires, for suites with 48-byte MAC
-/// keys defined since.
+/// The longest key block, 256 bytes: twice the 128 bytes RFC 5246 §6.3
+/// names as the most its suites require. The SHA-384 suites defined since
+/// need 160 (two 48-byte MAC keys and two 32-byte keys).
 const KEY_BLOCK_MAX_LEN: usize = 256;
 
 /// [`tls12_extended_master_secret`] without the approved-service gate, for
@@ -648,8 +648,10 @@ fn tls13_hkdf_expand_label_checked<P: Tls13Prf<L>, const L: usize>(
     result
 }
 
-/// HKDF-Expand-Label into `out`, which [`tls13_hkdf_expand_label_checked`]
-/// zeroizes when this function returns `Err`.
+/// HKDF-Expand-Label into `out`, expanding through
+/// `oxicrypt_kdf::hkdf_expand_internal`, which zeroizes `out` on a PRF
+/// error. [`tls13_hkdf_expand_label_checked`] zeroizes `out` on every
+/// `Err`.
 #[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 fn tls13_hkdf_expand_label_no_zeroize<P: PrfHmac<L>, const L: usize>(
     secret: &[u8],
@@ -685,37 +687,15 @@ fn tls13_hkdf_expand_label_no_zeroize<P: PrfHmac<L>, const L: usize>(
     let info_len = context_off + 1 + context.len();
     let info = &scratch[..info_len];
 
-    // HKDF-Expand (RFC 5869 §2.3): OKM = T(1) || T(2) || ... truncated
-    //   T(0) = empty
-    //   T(i) = HMAC(secret, T(i-1) || info || i)
-    //
-    // The one-byte counter covers at most 255 blocks (RFC 5869 §2.3).
+    // RFC 5869 §2.3: HKDF-Expand numbers its blocks with one byte, so the
+    // output is at most 255 blocks.
     if out.len() > 255 * L {
         return Err(Error::InvalidInput);
     }
-    let mut prev_block = Zeroizing::new([0u8; L]);
-    let mut have_prev = false;
-    let mut counter: u8 = 1;
-    let mut offset = 0;
-    while offset < out.len() {
-        let mut mac = P::prf_new(secret)?;
-        if have_prev {
-            mac.prf_update(&*prev_block);
-        }
-        mac.prf_update(info);
-        mac.prf_update(&[counter]);
-        let t = Zeroizing::new(mac.prf_finalize()?);
-
-        let remaining = out.len() - offset;
-        let to_copy = if remaining < L { remaining } else { L };
-        out[offset..offset + to_copy].copy_from_slice(&t[..to_copy]);
-        offset += to_copy;
-
-        prev_block.copy_from_slice(&*t);
-        have_prev = true;
-        counter = counter.wrapping_add(1);
-    }
-    Ok(())
+    oxicrypt_kdf::hkdf_expand_internal::<P, L>(secret, info, out).map_err(|e| match e {
+        oxicrypt_kdf::KdfError::Module(e) => e,
+        oxicrypt_kdf::KdfError::OutputTooLong => Error::InvalidInput,
+    })
 }
 
 /// [`tls13_derive_secret`] without the approved-service gate, for the
@@ -746,7 +726,7 @@ pub fn tls13_derive_secret_internal<P: Tls13Prf<L>, const L: usize>(
 ///
 /// Builds the HkdfLabel wire structure
 /// `length || "tls13 " + label || context` and runs HKDF-Expand
-/// (RFC 5869 §2.3) to fill `out`. A zero-length `out` returns `Ok`.
+/// (RFC 5869 §2.3) to fill `out`.
 ///
 /// Gated on `P::SERVICE`: `TLS 1.3 KDF (HMAC-SHA-256)` or
 /// `TLS 1.3 KDF (HMAC-SHA-384)`.
@@ -762,8 +742,9 @@ pub fn tls13_derive_secret_internal<P: Tls13Prf<L>, const L: usize>(
 /// 2. [`Error::AlgorithmRestricted`] carrying `P::SERVICE` if the active
 ///    profile does not admit it.
 /// 3. [`Error::InvalidInput`] if `label` is empty or longer than 249 bytes,
-///    if `context` is longer than 255 bytes, or if `out` is longer than 255
-///    blocks of `L` bytes (RFC 8446 §7.1, RFC 5869 §2.3).
+///    if `context` is longer than 255 bytes, if `out` is longer than 255
+///    blocks of `L` bytes (RFC 8446 §7.1, RFC 5869 §2.3), or if `out` is
+///    empty.
 /// 4. [`Error::NotOperational`] if the module leaves `Operational` during
 ///    the derivation or by the time it completes, checked again after it
 ///    with [`oxicrypt_module::require_operational_for_output`].
@@ -1058,6 +1039,30 @@ mod tests {
             Err(Error::InvalidInput)
         );
         assert!(too_long.iter().all(|&b| b == 0));
+    }
+
+    /// An output of 255 × 32 + 1 bytes over SHA-256 returns
+    /// `Error::InvalidInput`, the code of the crate's own length check, from
+    /// both TLS 1.3 functions and their `_internal` forms.
+    #[test]
+    fn tls13_output_bound_code() {
+        type Call = fn(&[u8], &mut [u8]) -> Result<(), Error>;
+        start_module();
+        let secret = [0x0b; 32];
+        let mut out = std::vec![0xa5u8; 255 * 32 + 1];
+        let calls: [Call; 4] = [
+            |s, o| tls13_hkdf_expand_label::<HmacSha256, 32>(s, b"key", b"", o),
+            |s, o| tls13_hkdf_expand_label_internal::<HmacSha256, 32>(s, b"key", b"", o),
+            |s, o| tls13_derive_secret::<HmacSha256, 32>(s, b"derived", &[0x22; 32], o),
+            |s, o| tls13_derive_secret_internal::<HmacSha256, 32>(s, b"derived", &[0x22; 32], o),
+        ];
+        assert_eq!(calls.len(), 4);
+        for call in calls {
+            out.fill(0xa5);
+            assert_eq!(call(&secret, &mut out), Err(Error::InvalidInput));
+            assert_eq!(out.len(), 255 * 32 + 1);
+            assert!(out.iter().all(|&b| b == 0));
+        }
     }
 
     #[test]
@@ -1817,9 +1822,9 @@ pub(crate) mod test_support {
 
 /// The TLS functions return `NotOperational` and leave zeros in their output
 /// when the module refuses an HMAC part-way through a derivation. A stand-in
-/// PRF fails at each HMAC position in turn, the last included; the private
-/// helpers that do not zeroize, on the same inputs, are the control: they
-/// leave the blocks written before the failure in place.
+/// PRF fails at each HMAC position in turn, the last included. For TLS 1.2
+/// the private PRF helper, which does not zeroize, is the control: on the
+/// same inputs it leaves the blocks written before the failure in place.
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -1864,6 +1869,8 @@ mod zeroize_on_error_tests {
     std::thread_local! {
         /// HMAC computations started since the last reset.
         static CALLS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+        /// `prf_finalize` calls since the last reset.
+        static FINALIZES: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
         /// The HMAC computation the stand-in acts in, counted from 1; 0 for
         /// none.
         static FAIL_AT: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
@@ -1878,6 +1885,7 @@ mod zeroize_on_error_tests {
 
     fn reset(fail_at: u32, stage: Stage) {
         CALLS.with(|c| c.set(0));
+        FINALIZES.with(|c| c.set(0));
         FAIL_AT.with(|c| c.set(fail_at));
         FAIL_STAGE.with(|c| c.set(stage));
     }
@@ -1906,6 +1914,7 @@ mod zeroize_on_error_tests {
         }
         fn prf_update(&mut self, _data: &[u8]) {}
         fn prf_finalize(&mut self) -> Result<[u8; L], Error> {
+            FINALIZES.with(|c| c.set(c.get() + 1));
             if fails(self.n, Stage::EnterError) {
                 enter_error_state("output re-check test");
             }
@@ -2139,12 +2148,19 @@ mod zeroize_on_error_tests {
         );
         assert!(refused.iter().all(|&b| b == 0));
 
-        // Control: the body that does not zeroize leaves the blocks written
-        // before a failure at HMAC 2 or later.
+        // The body without the crate's zeroization writes output when no
+        // HMAC fails, and still holds zeros after a failure at HMAC 2 or
+        // later, because `oxicrypt_kdf::hkdf_expand_internal` zeroizes `out`
+        // on a PRF error.
+        let mut raw = [0u8; 128];
+        reset(0, Stage::New);
+        tls13_hkdf_expand_label_no_zeroize::<FailingPrf, L>(&secret, b"key", b"", &mut raw)
+            .unwrap();
+        assert!(raw.iter().any(|&b| b != 0));
         let mut controls = 0;
         for n in 2..=4 {
             for stage in [Stage::New, Stage::Finalize] {
-                let mut raw = [0u8; 128];
+                let mut raw = [0xa5u8; 128];
                 reset(n, stage);
                 assert_eq!(
                     tls13_hkdf_expand_label_no_zeroize::<FailingPrf, L>(
@@ -2153,13 +2169,42 @@ mod zeroize_on_error_tests {
                     Err(REFUSAL)
                 );
                 assert!(
-                    raw.iter().any(|&b| b != 0),
-                    "control wrote nothing before a failure at HMAC {n}, {stage:?}"
+                    raw.iter().all(|&b| b == 0),
+                    "output not zero after a failure at HMAC {n}, {stage:?}"
                 );
                 controls += 1;
             }
         }
         assert_eq!(controls, 6);
+    }
+
+    /// `tls13_hkdf_expand_label` makes one `prf_finalize` per output block,
+    /// and refuses an empty output with `InvalidInput` making none.
+    #[test]
+    fn tls13_expand_counts_blocks() {
+        start_module();
+        let secret = [0x01u8; L];
+        let mut out = [0u8; 4 * L];
+        reset(0, Stage::New);
+        assert_eq!(
+            tls13_hkdf_expand_label::<FailingPrf, L>(&secret, b"key", b"", &mut out[..0]),
+            Err(Error::InvalidInput)
+        );
+        assert_eq!(FINALIZES.with(core::cell::Cell::get), 0);
+        let mut runs = 0;
+        for blocks in 1..=4usize {
+            let len = blocks * L - 3;
+            reset(0, Stage::New);
+            tls13_hkdf_expand_label::<FailingPrf, L>(&secret, b"key", b"", &mut out[..len])
+                .unwrap();
+            assert_eq!(
+                FINALIZES.with(core::cell::Cell::get) as usize,
+                blocks,
+                "{len} bytes"
+            );
+            runs += 1;
+        }
+        assert_eq!(runs, 4);
     }
 
     /// Set in a child process to the function its output re-check case
