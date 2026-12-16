@@ -15,7 +15,8 @@
 //!    `OutputTooLong = 12`.
 //!
 //! None of these writes to the output or allocates. The derivation then runs
-//! into a module buffer of at most [`KDF_MAX_OUT_LEN`] bytes, which is copied
+//! into a buffer of this crate, outside the module boundary, of at most
+//! [`KDF_MAX_OUT_LEN`] bytes, which is copied
 //! to the caller only on success, after the module state is checked again. A
 //! copy refused because the module left the operational state returns
 //! `NotOperational = 1` and leaves the output zeroized for its full length
@@ -57,8 +58,9 @@ const fn hkdf_max_out_len(l: usize) -> usize {
     l.saturating_mul(255)
 }
 
-/// Check 6 against `max`, then the derivation into a buffer staged at one
-/// byte over `max`.
+/// Check 6 against `max`, then the derivation into a staged buffer of `len`
+/// bytes. The cap of `max + 1` keeps every accepted `len` below it, so a
+/// failed derivation zeroizes the output.
 ///
 /// # Safety
 ///
@@ -452,7 +454,7 @@ mod tests {
     /// Bytes past the output that must keep their fill.
     const GUARD: usize = 16;
 
-    /// The output length of every call.
+    /// The output length of the short calls.
     const LEN: usize = 64;
 
     /// Makes the module operational.
@@ -463,8 +465,9 @@ mod tests {
         }
     }
 
-    /// One call of one function into `out`, with inputs inside its domain.
-    type Call = fn(*mut u8) -> c_int;
+    /// One call of one function into `out` for the given output length, with
+    /// inputs inside its domain. The HKDF-Extract calls take no length.
+    type Call = fn(*mut u8, usize) -> c_int;
 
     const PASSWORD: [u8; 10] = [0x31; 10];
     const SALT: [u8; 16] = [0x32; 16];
@@ -475,9 +478,9 @@ mod tests {
 
     macro_rules! hkdf_call {
         ($f:path) => {
-            |out| {
+            |out, len| {
                 // SAFETY: each input is a constant of the length passed, and
-                // `out` holds `LEN` writable bytes.
+                // `out` holds `len` writable bytes.
                 unsafe {
                     $f(
                         SALT.as_ptr(),
@@ -487,7 +490,7 @@ mod tests {
                         LABEL.as_ptr(),
                         5,
                         out,
-                        LEN,
+                        len,
                     )
                 }
             }
@@ -495,15 +498,15 @@ mod tests {
     }
     macro_rules! pbkdf2_call {
         ($f:path) => {
-            |out| {
+            |out, len| {
                 // SAFETY: as for `hkdf_call`.
-                unsafe { $f(PASSWORD.as_ptr(), 10, SALT.as_ptr(), 16, 1_000, out, LEN) }
+                unsafe { $f(PASSWORD.as_ptr(), 10, SALT.as_ptr(), 16, 1_000, out, len) }
             }
         };
     }
     macro_rules! kbkdf_call {
         ($f:path) => {
-            |out| {
+            |out, len| {
                 // SAFETY: as for `hkdf_call`.
                 unsafe {
                     $f(
@@ -514,7 +517,7 @@ mod tests {
                         CONTEXT.as_ptr(),
                         7,
                         out,
-                        LEN,
+                        len,
                     )
                 }
             }
@@ -522,7 +525,7 @@ mod tests {
     }
     macro_rules! feedback_call {
         ($f:path, $h:expr) => {
-            |out| {
+            |out, len| {
                 // SAFETY: as for `hkdf_call`; `IV` holds at least `$h` bytes.
                 unsafe {
                     $f(
@@ -535,7 +538,7 @@ mod tests {
                         CONTEXT.as_ptr(),
                         7,
                         out,
-                        LEN,
+                        len,
                     )
                 }
             }
@@ -596,21 +599,85 @@ mod tests {
         ),
     ];
 
-    /// When the state check before the copy refuses it, each of the fifteen
-    /// functions returns `NotOperational = 1` and its output holds zeros for
-    /// its full length; with no refusal, the same call writes its output.
-    /// Either way nothing past the output is written.
+    /// The PRK every HKDF-Expand call reads.
+    const PRK: [u8; 64] = [0x35; 64];
+
+    macro_rules! extract_call {
+        ($f:path) => {
+            |out, _len| {
+                // SAFETY: as for `hkdf_call`; `out` holds at least the PRK's
+                // length.
+                unsafe { $f(SALT.as_ptr(), 16, KEY.as_ptr(), 14, out) }
+            }
+        };
+    }
+    macro_rules! expand_call {
+        ($f:path) => {
+            |out, len| {
+                // SAFETY: as for `hkdf_call`; `PRK` holds at least the PRK
+                // length of every hash.
+                unsafe { $f(PRK.as_ptr(), LABEL.as_ptr(), 5, out, len) }
+            }
+        };
+    }
+
+    /// The six HKDF-Extract and HKDF-Expand functions, each with its output
+    /// length.
+    const EXTRACT_EXPAND_CALLS: [(&str, usize, Call); 6] = [
+        (
+            "oxi_hkdf_sha256_extract",
+            32,
+            extract_call!(crate::oxi_hkdf_sha256_extract),
+        ),
+        (
+            "oxi_hkdf_sha256_expand",
+            LEN,
+            expand_call!(crate::oxi_hkdf_sha256_expand),
+        ),
+        (
+            "oxi_hkdf_sha384_extract",
+            48,
+            extract_call!(crate::oxi_hkdf_sha384_extract),
+        ),
+        (
+            "oxi_hkdf_sha384_expand",
+            LEN,
+            expand_call!(crate::oxi_hkdf_sha384_expand),
+        ),
+        (
+            "oxi_hkdf_sha512_extract",
+            64,
+            extract_call!(crate::oxi_hkdf_sha512_extract),
+        ),
+        (
+            "oxi_hkdf_sha512_expand",
+            LEN,
+            expand_call!(crate::oxi_hkdf_sha512_expand),
+        ),
+    ];
+
+    /// When the state check before the copy refuses it, each of the 21 KDF
+    /// functions, the fifteen of `CALLS` and the six HKDF-Extract and
+    /// HKDF-Expand functions, returns `NotOperational = 1` and its output
+    /// holds zeros for its full length; with no refusal, the same call writes
+    /// its output. Either way nothing past the output is written.
     #[test]
     fn kdf_copy_refused_zeroes_output() {
         setup();
+        let calls: Vec<(&str, usize, Call)> = CALLS
+            .iter()
+            .map(|&(name, call)| (name, LEN, call))
+            .chain(EXTRACT_EXPAND_CALLS)
+            .collect();
+        assert_eq!(calls.len(), 21, "CALLS and six extract and expand calls");
         let mut ran = 0_usize;
         for refused in [true, false] {
-            for (name, call) in CALLS {
+            for &(name, len, call) in &calls {
                 let mut buf = [FILL; LEN + GUARD];
                 WRITES_BEFORE_REFUSAL.set(refused.then_some(0));
-                let code = call(buf.as_mut_ptr());
+                let code = call(buf.as_mut_ptr(), len);
                 let left = WRITES_BEFORE_REFUSAL.replace(None);
-                let (out, guard) = buf.split_at(LEN);
+                let (out, guard) = buf.split_at(len);
                 assert!(
                     guard.iter().all(|&b| b == FILL),
                     "{name}: bytes past the output were written"
@@ -632,6 +699,348 @@ mod tests {
                 ran += 1;
             }
         }
-        assert_eq!(ran, 30, "not every case ran");
+        assert_eq!(ran, 42, "not every case ran");
+        // The same refusal at the longest output of each function of `CALLS`
+        // zeroes the whole output.
+        let mut long = 0_usize;
+        for (name, call) in CALLS {
+            let max = max_len(name);
+            let mut buf = vec![FILL; max + GUARD];
+            WRITES_BEFORE_REFUSAL.set(Some(0));
+            let code = call(buf.as_mut_ptr(), max);
+            let left = WRITES_BEFORE_REFUSAL.replace(None);
+            let (out, guard) = buf.split_at(max);
+            assert_eq!(code, R::NotOperational as c_int, "{name} at {max}");
+            assert_eq!(left, None, "{name} at {max}: the refusal was not reached");
+            assert!(
+                guard.iter().all(|&b| b == FILL),
+                "{name} at {max}: bytes past the output were written"
+            );
+            assert!(
+                out.iter().all(|&b| b == 0),
+                "{name} at {max}: the output was not zeroed for its full length"
+            );
+            long += 1;
+        }
+        assert_eq!(long, 15, "not every long case ran");
+    }
+
+    /// The longest output of the function named `name`, in bytes: 255 hash
+    /// lengths for HKDF, 16,320 for PBKDF2 and SP 800-108.
+    fn max_len(name: &str) -> usize {
+        match name {
+            "oxi_hkdf_sha256" => 255 * 32,
+            "oxi_hkdf_sha384" => 255 * 48,
+            "oxi_hkdf_sha512" => 255 * 64,
+            _ => super::KDF_MAX_OUT_LEN,
+        }
+    }
+
+    /// When the HKDF-Extract derivation fails after admission, the extract
+    /// body returns the mapped code and `prk_out` holds zeros for its `L`
+    /// bytes, whatever the derivation wrote into this crate's buffer.
+    #[test]
+    fn hkdf_extract_failure_zeroes_prk_out() {
+        use oxicrypt_kdf::KdfError;
+        use oxicrypt_module::Service;
+        /// One failing extract of `L` bytes into a filled buffer: its code,
+        /// and whether the output is all zero and the guard untouched.
+        fn run<const L: usize>(service: Service, e: KdfError) -> (c_int, bool, bool) {
+            let mut buf = [FILL; LEN + GUARD];
+            // SAFETY: each input is a constant of the length passed, and
+            // `buf` holds more than `L` writable bytes.
+            let code = unsafe {
+                crate::hkdf_extract_symbol::<L>(
+                    SALT.as_ptr(),
+                    16,
+                    KEY.as_ptr(),
+                    14,
+                    buf.as_mut_ptr(),
+                    service,
+                    |_, _, prk: &mut [u8; L]| {
+                        prk.fill(0x5A);
+                        Err(e)
+                    },
+                )
+            };
+            let (out, guard) = buf.split_at(L);
+            (
+                code,
+                out.iter().all(|&b| b == 0),
+                guard.iter().all(|&b| b == FILL),
+            )
+        }
+        setup();
+        let not_operational = || {
+            KdfError::Module(oxicrypt_module::Error::NotOperational {
+                current: oxicrypt_module::State::Error,
+            })
+        };
+        let cases = [
+            (
+                "SHA-256",
+                run::<32>(Service::Tls13KdfSha256, not_operational()),
+            ),
+            (
+                "SHA-384",
+                run::<48>(Service::Tls13KdfSha384, not_operational()),
+            ),
+            ("SHA-512", run::<64>(Service::HkdfSha512, not_operational())),
+            (
+                "SHA-256, a PRF error",
+                run::<32>(Service::Tls13KdfSha256, KdfError::OutputTooLong),
+            ),
+        ];
+        for (i, (name, (code, zeroed, guarded))) in cases.iter().enumerate() {
+            let want = if i == 3 {
+                R::OutputTooLong
+            } else {
+                R::NotOperational
+            };
+            assert_eq!(*code, want as c_int, "{name}");
+            assert!(zeroed, "{name}: prk_out was not zeroed");
+            assert!(guarded, "{name}: bytes past prk_out were written");
+        }
+        assert_eq!(cases.len(), 4);
+    }
+
+    /// Whether the body of the C function `name` in `src` refuses an
+    /// `okm_len` of its stage cap or more with `OutputTooLong` after the
+    /// `admit` call and before `staged_output`.
+    fn length_refused_after_admit(src: &str, name: &str) -> bool {
+        let Some(start) = src.find(&format!("pub unsafe extern \"C\" fn {name}(")) else {
+            return false;
+        };
+        let body = &src[start..];
+        let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
+        let at = |needle: &str| body.find(needle);
+        match (
+            at("pq::admit("),
+            at("if okm_len >= STAGE_CAP_SHA"),
+            at("return R::OutputTooLong as c_int;"),
+            at("staged_output("),
+        ) {
+            (Some(a), Some(c), Some(r), Some(s)) => a < c && c < r && r < s,
+            _ => false,
+        }
+    }
+
+    /// Each HKDF-Expand function refuses an over-long `okm_len` right after
+    /// `admit`, before staging, so a module that leaves the operational
+    /// state after admission returns `OutputTooLong = 12` with `okm_out`
+    /// untouched or `NotOperational = 1` with it zeroed, never 1 with it
+    /// untouched. No seam changes the module state between the two checks,
+    /// so the order is read from the source.
+    #[test]
+    fn hkdf_expand_refuses_length_after_admit() {
+        let src = include_str!("lib.rs");
+        let names = [
+            "oxi_hkdf_sha256_expand",
+            "oxi_hkdf_sha384_expand",
+            "oxi_hkdf_sha512_expand",
+        ];
+        for name in names {
+            assert!(
+                length_refused_after_admit(src, name),
+                "{name}: no OutputTooLong refusal between admit and staging"
+            );
+        }
+        assert_eq!(names.len(), 3);
+        // Positive controls: the refusal after staging, the refusal missing,
+        // and a missing function are each refused.
+        let late = "pub unsafe extern \"C\" fn f(\n) -> c_int {\n    pq::admit(s);\n    \
+                    staged_output(o);\n    if okm_len >= STAGE_CAP_SHA256 {\n        \
+                    return R::OutputTooLong as c_int;\n    }\n}\n";
+        assert!(!length_refused_after_admit(late, "f"));
+        let missing = "pub unsafe extern \"C\" fn f(\n) -> c_int {\n    pq::admit(s);\n    \
+                       staged_output(o);\n}\n";
+        assert!(!length_refused_after_admit(missing, "f"));
+        assert!(!length_refused_after_admit(src, "oxi_hkdf_sha1_expand"));
+        let good = "pub unsafe extern \"C\" fn f(\n) -> c_int {\n    pq::admit(s);\n    \
+                    if okm_len >= STAGE_CAP_SHA256 {\n        \
+                    return R::OutputTooLong as c_int;\n    }\n    staged_output(o);\n}\n";
+        assert!(length_refused_after_admit(good, "f"));
+    }
+
+    /// An input check (check 5) is made before the output length (check 6):
+    /// a call that fails both returns `InvalidInput = 5`, one per family.
+    #[test]
+    fn input_checks_come_before_the_output_length() {
+        setup();
+        let mut out = vec![FILL; super::KDF_MAX_OUT_LEN + 1];
+        let over = super::KDF_MAX_OUT_LEN + 1;
+        let o = out.as_mut_ptr();
+        // SAFETY: each input is a constant at least as long as the length
+        // passed, and `out` holds `over` writable bytes, more than any of
+        // these calls may write.
+        let codes = unsafe {
+            [
+                (
+                    "HKDF, ikm_len 0, okm_len 255 × 32 + 1",
+                    crate::oxi_hkdf_sha256(
+                        SALT.as_ptr(),
+                        16,
+                        KEY.as_ptr(),
+                        0,
+                        LABEL.as_ptr(),
+                        5,
+                        o,
+                        255 * 32 + 1,
+                    ),
+                ),
+                (
+                    "PBKDF2, password_len 9, key_len 16,321",
+                    crate::oxi_pbkdf2_hmac_sha256(
+                        PASSWORD.as_ptr(),
+                        9,
+                        SALT.as_ptr(),
+                        16,
+                        1_000,
+                        o,
+                        over,
+                    ),
+                ),
+                (
+                    "counter, key_len 13, out_len 16,321",
+                    crate::oxi_kbkdf_counter_hmac_sha256(
+                        KEY.as_ptr(),
+                        13,
+                        LABEL.as_ptr(),
+                        5,
+                        CONTEXT.as_ptr(),
+                        7,
+                        o,
+                        over,
+                    ),
+                ),
+                (
+                    "feedback, iv_len 31, out_len 16,321",
+                    crate::oxi_kbkdf_feedback_hmac_sha256(
+                        KEY.as_ptr(),
+                        14,
+                        IV.as_ptr(),
+                        31,
+                        LABEL.as_ptr(),
+                        5,
+                        CONTEXT.as_ptr(),
+                        7,
+                        o,
+                        over,
+                    ),
+                ),
+                (
+                    "double pipeline, label with 0x00, out_len 16,321",
+                    crate::oxi_kbkdf_double_pipeline_hmac_sha256(
+                        KEY.as_ptr(),
+                        14,
+                        b"la\0el".as_ptr(),
+                        5,
+                        CONTEXT.as_ptr(),
+                        7,
+                        o,
+                        over,
+                    ),
+                ),
+            ]
+        };
+        assert_eq!(codes.len(), 5, "one case per family");
+        for (case, code) in codes {
+            assert_eq!(code, R::InvalidInput as c_int, "{case}");
+        }
+        assert!(out.iter().all(|&b| b == FILL), "a refusal wrote the output");
+    }
+
+    /// Counts the bytes this thread allocates while armed.
+    mod counting {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        thread_local! {
+            /// The bytes allocated on this thread since [`arm`], or `None`
+            /// when not armed.
+            static ALLOCATED: Cell<Option<usize>> = const { Cell::new(None) };
+        }
+
+        pub(super) struct Counting;
+
+        fn record(layout: Layout) {
+            let _ = ALLOCATED.try_with(|a| {
+                if let Some(n) = a.get() {
+                    a.set(Some(n.saturating_add(layout.size())));
+                }
+            });
+        }
+
+        // SAFETY: forwards every call to `System` unchanged and only adds to
+        // a thread-local counter, a `Cell` with a const initialiser and no
+        // destructor, so recording never allocates.
+        unsafe impl GlobalAlloc for Counting {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                record(layout);
+                // SAFETY: forwarded with the caller's guarantees.
+                unsafe { System.alloc(layout) }
+            }
+
+            unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+                record(layout);
+                // SAFETY: forwarded with the caller's guarantees.
+                unsafe { System.alloc_zeroed(layout) }
+            }
+
+            unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+                record(Layout::from_size_align(new_size, layout.align()).unwrap_or(layout));
+                // SAFETY: forwarded with the caller's guarantees.
+                unsafe { System.realloc(ptr, layout, new_size) }
+            }
+
+            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+                // SAFETY: forwarded with the caller's guarantees.
+                unsafe { System.dealloc(ptr, layout) }
+            }
+        }
+
+        /// Starts counting on this thread.
+        pub(super) fn arm() {
+            ALLOCATED.set(Some(0));
+        }
+
+        /// Stops counting on this thread and returns the bytes allocated
+        /// since [`arm`].
+        pub(super) fn disarm() -> usize {
+            ALLOCATED.replace(None).unwrap_or(0)
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: counting::Counting = counting::Counting;
+
+    /// Each function of `CALLS` refuses an output one byte over its maximum with
+    /// `OutputTooLong = 12` before it allocates anything; at its maximum the
+    /// same call allocates at least the output.
+    #[test]
+    fn over_long_output_is_refused_before_any_allocation() {
+        setup();
+        let mut ran = 0_usize;
+        for (name, call) in CALLS {
+            let max = max_len(name);
+            let mut buf = vec![FILL; max + 1];
+            counting::arm();
+            let code = call(buf.as_mut_ptr(), max);
+            let at_max = counting::disarm();
+            assert_eq!(code, R::Ok as c_int, "{name} at {max}");
+            assert!(
+                at_max >= max,
+                "{name}: the control allocated {at_max} bytes at {max}"
+            );
+            buf.fill(FILL);
+            counting::arm();
+            let code = call(buf.as_mut_ptr(), max + 1);
+            let over = counting::disarm();
+            assert_eq!(code, R::OutputTooLong as c_int, "{name} at {}", max + 1);
+            assert_eq!(over, 0, "{name}: allocated {over} bytes before refusing");
+            assert!(buf.iter().all(|&b| b == FILL), "{name}: the refusal wrote");
+            ran += 1;
+        }
+        assert_eq!(ran, 15, "not every function ran");
     }
 }

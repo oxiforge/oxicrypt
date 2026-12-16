@@ -184,10 +184,12 @@ const STAGE_CAP_SHA384: usize = 255 * 48 + 1;
 /// One byte over the longest HKDF-Expand output with a 64-byte hash.
 const STAGE_CAP_SHA512: usize = 255 * 64 + 1;
 
-/// Overwrites the caller's `len` bytes at `out` with zeros. A function that
-/// fails calls it on a caller buffer, so no partial or earlier result
-/// survives the failure. Zeroing writes no output, so it does not go
-/// through [`write_out`]'s re-check and runs in every module state.
+/// Zeroizes the caller's `len` bytes at `out` through
+/// [`oxicrypt_zeroize::zeroize`], whose volatile stores the compiler does not
+/// remove. A function that fails calls it on a caller buffer, so no partial
+/// or earlier result survives the failure. Zeroizing writes no output, so it
+/// does not go through [`write_out`]'s re-check and runs in every module
+/// state.
 ///
 /// # Safety
 ///
@@ -196,14 +198,16 @@ const STAGE_CAP_SHA512: usize = 255 * 64 + 1;
 unsafe fn zero_out(out: *mut u8, len: usize) {
     if len > 0 && !out.is_null() {
         // SAFETY: `out` is non-NULL and valid for writes of `len` bytes by
-        // contract.
-        unsafe { core::ptr::write_bytes(out, 0, len) };
+        // contract, and the slice lives only for this call.
+        let caller = unsafe { core::slice::from_raw_parts_mut(out, len) };
+        oxicrypt_zeroize::zeroize(caller);
     }
 }
 
-/// Runs `fill` on a module-owned buffer of `len` bytes, then writes the
-/// buffer to the caller's `out` through [`write_out`] and zeroizes it
-/// (unproven: no test observes the module buffer).
+/// Runs `fill` on a staging buffer of this crate, `len` bytes, outside the
+/// module boundary, then writes the buffer to the caller's `out` through
+/// [`write_out`] and zeroizes it (unproven: no test observes the staging
+/// buffer).
 ///
 /// `fill` returns a status code, and any code but `Ok` is returned
 /// unchanged. `cap` is one byte over the longest output `fill` serves, so a
@@ -366,7 +370,7 @@ pub extern "C" fn oxi_abi_version() -> c_int {
 /// profile is in effect must call [`oxi_active_profile`] after
 /// `oxi_init` returns.
 ///
-/// Must be called before any other `oxi_*` function.
+/// Must be called before any cryptographic `oxi_*` function.
 /// Returns `0` on success or a non-zero `OxiResult` discriminant.
 ///
 /// # Safety
@@ -1264,7 +1268,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_derive_public_key(
 /// secret `k` (FIPS 186-5 §6.4.1).
 ///
 /// `d_ptr` and `k_ptr` must each point to exactly 32 bytes; `k` must
-/// be uniformly random in `[1, n-1]` per FIPS 186-5 §A.2.2 — the FFI
+/// be uniformly random in `[1, n-1]` per FIPS 186-5 §A.3 — the FFI
 /// cannot enforce uniformity, only document the requirement. On
 /// success, writes 64 bytes (`r(32) || s(32)`) into `sig_out`.
 ///
@@ -1314,7 +1318,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_sign_with_k(
 }
 
 /// Verify an ECDSA P-256 signature over `msg` against the public key
-/// `pk` (FIPS 186-5 §6.4.2).
+/// at `public_key_ptr` (FIPS 186-5 §6.4.2).
 ///
 /// `public_key_ptr` must point to exactly 65 bytes (uncompressed SEC1)
 /// and `sig_ptr` to exactly 64 bytes (`r || s`).
@@ -1401,7 +1405,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_derive_public_key(
 /// secret `k` (FIPS 186-5 §6.4.1).
 ///
 /// `d_ptr` and `k_ptr` must each point to exactly 48 bytes; `k` must
-/// be uniformly random in `[1, n-1]` per FIPS 186-5 §A.2.2. On
+/// be uniformly random in `[1, n-1]` per FIPS 186-5 §A.3. On
 /// success, writes 96 bytes (`r(48) || s(48)`) into `sig_out`.
 ///
 /// # Safety
@@ -1450,7 +1454,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_sign_with_k(
 }
 
 /// Verify an ECDSA P-384 signature over `msg` against the public key
-/// `pk` (FIPS 186-5 §6.4.2).
+/// at `public_key_ptr` (FIPS 186-5 §6.4.2).
 ///
 /// `public_key_ptr` must point to exactly 97 bytes (uncompressed SEC1)
 /// and `sig_ptr` to exactly 96 bytes (`r || s`).
@@ -1493,25 +1497,96 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_verify(
     }
 }
 
-// ── HKDF (RFC 5869, SP 800-56C Rev. 2 §4.1) ──────────────────────
+// ── HKDF-Extract and HKDF-Expand (RFC 5869 §2.2, §2.3) ───────────
 //
 // The PRK is the whole HKDF state between extract and expand
 // (RFC 5869 §2), so it crosses the interface as bytes, not a handle.
 
-// ── HKDF-SHA-256 ─────────────────────────────────────────────────
-
-/// Run HKDF-Extract per RFC 5869 §2.2 with HMAC-SHA-256.
-///
-/// Computes `PRK = HMAC-SHA-256(salt, IKM)` and writes the 32-byte
-/// PRK into `prk_out`. A NULL or zero-length salt is interpreted as
-/// 32 zero bytes per RFC 5869 §2.2.
-///
-/// `prk_out` must point to a buffer of at least 32 bytes.
+/// The body of the three HKDF-Extract symbols: `extract` computes the
+/// `L`-byte PRK into a staging buffer of this crate, which is copied to `prk_out` through
+/// [`write_out`]. A failed `extract` or a refused copy leaves `prk_out`
+/// zeroized for its `L` bytes.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `prk_out` must be a
-/// non-NULL writable pointer to ≥32 bytes.
+/// `salt` and `ikm` must each be NULL or valid for reads of their length,
+/// and `prk_out` NULL or valid for writes of `L` bytes.
+unsafe fn hkdf_extract_symbol<const L: usize>(
+    salt: *const u8,
+    salt_len: usize,
+    ikm: *const u8,
+    ikm_len: usize,
+    prk_out: *mut u8,
+    service: oxicrypt_module::Service,
+    extract: impl FnOnce(Option<&[u8]>, &[u8], &mut [u8; L]) -> Result<(), oxicrypt_kdf::KdfError>,
+) -> c_int {
+    // SAFETY: `salt` is NULL or valid for reads of `salt_len` bytes by
+    // contract.
+    let salt = match unsafe { slice_from_raw(salt, salt_len) } {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    // SAFETY: as for `salt`.
+    let ikm = match unsafe { slice_from_raw(ikm, ikm_len) } {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    if prk_out.is_null() {
+        return R::NullPointer as c_int;
+    }
+    if let Err(e) = pq::admit(service) {
+        return e as c_int;
+    }
+    let salt = if salt.is_empty() { None } else { Some(salt) };
+    let mut prk = oxicrypt_zeroize::Zeroizing::new([0u8; L]);
+    let code = match extract(salt, ikm, &mut prk) {
+        // SAFETY: `prk_out` is valid for writes of `L` bytes by contract,
+        // and the local `prk` does not overlap it.
+        Ok(()) => match unsafe { write_out(prk_out, &prk[..]) } {
+            Ok(()) => return R::Ok as c_int,
+            Err(e) => e,
+        },
+        Err(e) => R::from(e),
+    };
+    // SAFETY: `prk_out` is non-NULL and valid for writes of `L` bytes by
+    // contract.
+    unsafe { zero_out(prk_out, L) };
+    code as c_int
+}
+
+// ── HKDF-SHA-256 ─────────────────────────────────────────────────
+
+/// HKDF-Extract with HMAC-SHA-256 (RFC 5869 §2.2), for the TLS 1.3 key
+/// schedule only (RFC 8446 §7.1): `PRK = HMAC-SHA-256(salt, ikm)`, written to
+/// `prk_out`.
+///
+/// Buffers: `salt_ptr`, `salt_len` readable bytes, any length, with length 0
+/// the default salt of 32 zero bytes; `ikm_ptr`, `ikm_len` readable bytes;
+/// `prk_out`, 32 writable bytes.
+///
+/// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
+/// profile refuses: HKDF over SHA-256 is refused under every CNSA profile in
+/// every form. Under a CNSA profile the one-call HKDF the profile admits is
+/// [`oxi_hkdf_sha384`].
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
+///   `ikm_ptr` is NULL with a non-zero length or `prk_out` is NULL;
+///   `InvalidInput = 5` when `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   `TLS 1.3 KDF (HMAC-SHA-256)`.
+/// - `NotOperational = 1`: the derivation fails, or the module leaves the
+///   operational state during the derivation or before the output is copied;
+///   `prk_out` then holds zeros for its 32 bytes.
+///
+/// Every refusal before the last leaves `prk_out` untouched. The output is
+/// written only on success; the caller then owns it and zeroizes it.
+///
+/// # Safety
+///
+/// Each of `salt_ptr` and `ikm_ptr` must be NULL or valid for reads of its
+/// length, and `prk_out` NULL or valid for writes of 32 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hkdf_sha256_extract(
     salt_ptr: *const u8,
@@ -1520,45 +1595,53 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_extract(
     ikm_len: usize,
     prk_out: *mut u8,
 ) -> c_int {
-    let salt = match unsafe { slice_from_raw(salt_ptr, salt_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let ikm = match unsafe { slice_from_raw(ikm_ptr, ikm_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    if prk_out.is_null() {
-        return R::NullPointer as c_int;
+    // SAFETY: the pointers are valid for their lengths by contract.
+    unsafe {
+        hkdf_extract_symbol::<32>(
+            salt_ptr,
+            salt_len,
+            ikm_ptr,
+            ikm_len,
+            prk_out,
+            oxicrypt_module::Service::Tls13KdfSha256,
+            oxicrypt_kdf::HkdfSha256::extract,
+        )
     }
-    if let Err(e) = pq::admit(oxicrypt_module::Service::Tls13KdfSha256) {
-        return e as c_int;
-    }
-    let salt_opt = if salt.is_empty() { None } else { Some(salt) };
-    let mut prk = oxicrypt_zeroize::Zeroizing::new([0u8; 32]);
-    if let Err(e) = oxicrypt_kdf::HkdfSha256::extract(salt_opt, ikm, &mut prk) {
-        return R::from(e) as c_int;
-    }
-    // SAFETY: `prk_out` is valid for writes of 32 bytes by contract,
-    // and the local `prk` does not overlap it.
-    if let Err(e) = unsafe { write_out(prk_out, &prk[..]) } {
-        return e as c_int;
-    }
-    R::Ok as c_int
 }
 
-/// Run HKDF-Expand per RFC 5869 §2.3 with HMAC-SHA-256.
+/// HKDF-Expand with HMAC-SHA-256 (RFC 5869 §2.3), for the TLS 1.3 key
+/// schedule only (RFC 8446 §7.1): `okm_len` bytes expanded from the PRK at
+/// `prk_ptr` with the `info_ptr` bytes, written to `okm_out`. An `okm_len`
+/// of 0 returns `Ok = 0` and writes nothing.
 ///
-/// Reconstructs HKDF state from a 32-byte PRK and fills `okm_out`
-/// with `okm_len` bytes of derived key material. Returns
-/// `OxiResult::OutputTooLong` when `okm_len > 255 * 32 = 8160`.
+/// Buffers: `prk_ptr`, 32 readable bytes; `info_ptr`, `info_len` readable
+/// bytes; `okm_out`, `okm_len` writable bytes, 0 to 8,160 (255 × 32).
 ///
-/// `prk_ptr` must point to exactly 32 bytes.
+/// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
+/// profile refuses: HKDF over SHA-256 is refused under every CNSA profile in
+/// every form. Under a CNSA profile the one-call HKDF the profile admits is
+/// [`oxi_hkdf_sha384`].
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
+///   NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
+///   `InvalidInput = 5` when `info_len` exceeds `SIZE_MAX / 2`.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   `TLS 1.3 KDF (HMAC-SHA-256)`.
+/// - `OutputTooLong = 12`: `okm_len` exceeds 8,160.
+/// - `NotOperational = 1`: the derivation fails, or the module leaves the
+///   operational state during the derivation or before the output is copied;
+///   `okm_out` then holds zeros for its `okm_len` bytes.
+///
+/// Every refusal before the last leaves `okm_out` untouched. The output is
+/// written only on success; the caller then owns it and zeroizes it.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `okm_out` must be a
-/// writable pointer to at least `okm_len` bytes.
+/// `prk_ptr` must be NULL or valid for reads of 32 bytes, `info_ptr` NULL or
+/// valid for reads of `info_len` bytes, and `okm_out` NULL or valid for
+/// writes of `okm_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hkdf_sha256_expand(
     prk_ptr: *const u8,
@@ -1584,6 +1667,12 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_expand(
     if let Err(e) = pq::admit(oxicrypt_module::Service::Tls13KdfSha256) {
         return e as c_int;
     }
+    // Refused here, not inside staging, so a module that leaves the
+    // operational state after `admit` cannot turn it into `NotOperational`
+    // with `okm_out` untouched.
+    if okm_len >= STAGE_CAP_SHA256 {
+        return R::OutputTooLong as c_int;
+    }
     // SAFETY: `okm_out` is valid for writes of `okm_len` bytes by contract
     // and is non-NULL unless `okm_len` is 0.
     unsafe {
@@ -1595,18 +1684,36 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_expand(
 
 // ── HKDF-SHA-384 ─────────────────────────────────────────────────
 
-/// Run HKDF-Extract per RFC 5869 §2.2 with HMAC-SHA-384.
+/// HKDF-Extract with HMAC-SHA-384 (RFC 5869 §2.2), for the TLS 1.3 key
+/// schedule only (RFC 8446 §7.1): `PRK = HMAC-SHA-384(salt, ikm)`, written to
+/// `prk_out`.
 ///
-/// Computes `PRK = HMAC-SHA-384(salt, IKM)` and writes the 48-byte
-/// PRK into `prk_out`. A NULL or zero-length salt is interpreted as
-/// 48 zero bytes per RFC 5869 §2.2.
+/// Buffers: `salt_ptr`, `salt_len` readable bytes, any length, with length 0
+/// the default salt of 48 zero bytes; `ikm_ptr`, `ikm_len` readable bytes;
+/// `prk_out`, 48 writable bytes.
 ///
-/// `prk_out` must point to a buffer of at least 48 bytes.
+/// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`, which every CNSA
+/// profile refuses. Under `Cnsa1`, `Cnsa2` and `Migration` call
+/// [`oxi_hkdf_sha384`], the one-call HKDF.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
+///   `ikm_ptr` is NULL with a non-zero length or `prk_out` is NULL;
+///   `InvalidInput = 5` when `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   `TLS 1.3 KDF (HMAC-SHA-384)`.
+/// - `NotOperational = 1`: the derivation fails, or the module leaves the
+///   operational state during the derivation or before the output is copied;
+///   `prk_out` then holds zeros for its 48 bytes.
+///
+/// Every refusal before the last leaves `prk_out` untouched. The output is
+/// written only on success; the caller then owns it and zeroizes it.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `prk_out` must be a
-/// non-NULL writable pointer to ≥48 bytes.
+/// Each of `salt_ptr` and `ikm_ptr` must be NULL or valid for reads of its
+/// length, and `prk_out` NULL or valid for writes of 48 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hkdf_sha384_extract(
     salt_ptr: *const u8,
@@ -1615,45 +1722,52 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_extract(
     ikm_len: usize,
     prk_out: *mut u8,
 ) -> c_int {
-    let salt = match unsafe { slice_from_raw(salt_ptr, salt_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let ikm = match unsafe { slice_from_raw(ikm_ptr, ikm_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    if prk_out.is_null() {
-        return R::NullPointer as c_int;
+    // SAFETY: the pointers are valid for their lengths by contract.
+    unsafe {
+        hkdf_extract_symbol::<48>(
+            salt_ptr,
+            salt_len,
+            ikm_ptr,
+            ikm_len,
+            prk_out,
+            oxicrypt_module::Service::Tls13KdfSha384,
+            oxicrypt_kdf::HkdfSha384::extract,
+        )
     }
-    if let Err(e) = pq::admit(oxicrypt_module::Service::Tls13KdfSha384) {
-        return e as c_int;
-    }
-    let salt_opt = if salt.is_empty() { None } else { Some(salt) };
-    let mut prk = oxicrypt_zeroize::Zeroizing::new([0u8; 48]);
-    if let Err(e) = oxicrypt_kdf::HkdfSha384::extract(salt_opt, ikm, &mut prk) {
-        return R::from(e) as c_int;
-    }
-    // SAFETY: `prk_out` is valid for writes of 48 bytes by contract,
-    // and the local `prk` does not overlap it.
-    if let Err(e) = unsafe { write_out(prk_out, &prk[..]) } {
-        return e as c_int;
-    }
-    R::Ok as c_int
 }
 
-/// Run HKDF-Expand per RFC 5869 §2.3 with HMAC-SHA-384.
+/// HKDF-Expand with HMAC-SHA-384 (RFC 5869 §2.3), for the TLS 1.3 key
+/// schedule only (RFC 8446 §7.1): `okm_len` bytes expanded from the PRK at
+/// `prk_ptr` with the `info_ptr` bytes, written to `okm_out`. An `okm_len`
+/// of 0 returns `Ok = 0` and writes nothing.
 ///
-/// Reconstructs HKDF state from a 48-byte PRK and fills `okm_out`
-/// with `okm_len` bytes of derived key material. Returns
-/// `OxiResult::OutputTooLong` when `okm_len > 255 * 48 = 12240`.
+/// Buffers: `prk_ptr`, 48 readable bytes; `info_ptr`, `info_len` readable
+/// bytes; `okm_out`, `okm_len` writable bytes, 0 to 12,240 (255 × 48).
 ///
-/// `prk_ptr` must point to exactly 48 bytes.
+/// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`, which every CNSA
+/// profile refuses. Under `Cnsa1`, `Cnsa2` and `Migration` call
+/// [`oxi_hkdf_sha384`], the one-call HKDF.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
+///   NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
+///   `InvalidInput = 5` when `info_len` exceeds `SIZE_MAX / 2`.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   `TLS 1.3 KDF (HMAC-SHA-384)`.
+/// - `OutputTooLong = 12`: `okm_len` exceeds 12,240.
+/// - `NotOperational = 1`: the derivation fails, or the module leaves the
+///   operational state during the derivation or before the output is copied;
+///   `okm_out` then holds zeros for its `okm_len` bytes.
+///
+/// Every refusal before the last leaves `okm_out` untouched. The output is
+/// written only on success; the caller then owns it and zeroizes it.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `okm_out` must be a
-/// writable pointer to at least `okm_len` bytes.
+/// `prk_ptr` must be NULL or valid for reads of 48 bytes, `info_ptr` NULL or
+/// valid for reads of `info_len` bytes, and `okm_out` NULL or valid for
+/// writes of `okm_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hkdf_sha384_expand(
     prk_ptr: *const u8,
@@ -1679,6 +1793,10 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_expand(
     if let Err(e) = pq::admit(oxicrypt_module::Service::Tls13KdfSha384) {
         return e as c_int;
     }
+    // Refused here for the reason given in `oxi_hkdf_sha256_expand`.
+    if okm_len >= STAGE_CAP_SHA384 {
+        return R::OutputTooLong as c_int;
+    }
     // SAFETY: `okm_out` is valid for writes of `okm_len` bytes by contract
     // and is non-NULL unless `okm_len` is 0.
     unsafe {
@@ -1690,18 +1808,42 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_expand(
 
 // ── HKDF-SHA-512 ─────────────────────────────────────────────────
 
-/// Run HKDF-Extract per RFC 5869 §2.2 with HMAC-SHA-512.
+/// HKDF-Extract with HMAC-SHA-512 (RFC 5869 §2.2): `PRK = HMAC-SHA-512(salt,
+/// ikm)`, written to `prk_out`.
 ///
-/// Computes `PRK = HMAC-SHA-512(salt, IKM)` and writes the 64-byte
-/// PRK into `prk_out`. A NULL or zero-length salt is interpreted as
-/// 64 zero bytes per RFC 5869 §2.2.
+/// Deprecated: use [`oxi_hkdf_sha512`], which runs HKDF-Extract and
+/// HKDF-Expand in one call and never releases the PRK. SP 800-56C Rev. 2
+/// §5.3 says of the key-derivation key that "Its value shall not be an
+/// output of the key-derivation procedure", and the TLS 1.3 KDF component
+/// (FIPS 140-3 IG 2.4.B) runs only over SHA-256 and SHA-384, the hashes of
+/// the RFC 8446 §B.4 cipher suites, so this function is not the approved
+/// HKDF service. It is removed at ABI 5, the next ABI
+/// number.
 ///
-/// `prk_out` must point to a buffer of at least 64 bytes.
+/// Buffers: `salt_ptr`, `salt_len` readable bytes, any length, with length 0
+/// the default salt of 64 zero bytes; `ikm_ptr`, `ikm_len` readable bytes;
+/// `prk_out`, 64 writable bytes.
+///
+/// Gated on the service `HKDF-SHA-512`.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
+///   `ikm_ptr` is NULL with a non-zero length or `prk_out` is NULL;
+///   `InvalidInput = 5` when `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   `HKDF-SHA-512`.
+/// - `NotOperational = 1`: the derivation fails, or the module leaves the
+///   operational state during the derivation or before the output is copied;
+///   `prk_out` then holds zeros for its 64 bytes.
+///
+/// Every refusal before the last leaves `prk_out` untouched. The output is
+/// written only on success; the caller then owns it and zeroizes it.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `prk_out` must be a
-/// non-NULL writable pointer to ≥64 bytes.
+/// Each of `salt_ptr` and `ikm_ptr` must be NULL or valid for reads of its
+/// length, and `prk_out` NULL or valid for writes of 64 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hkdf_sha512_extract(
     salt_ptr: *const u8,
@@ -1710,47 +1852,59 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_extract(
     ikm_len: usize,
     prk_out: *mut u8,
 ) -> c_int {
-    let salt = match unsafe { slice_from_raw(salt_ptr, salt_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let ikm = match unsafe { slice_from_raw(ikm_ptr, ikm_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    if prk_out.is_null() {
-        return R::NullPointer as c_int;
+    // SAFETY: the pointers are valid for their lengths by contract.
+    unsafe {
+        hkdf_extract_symbol::<64>(
+            salt_ptr,
+            salt_len,
+            ikm_ptr,
+            ikm_len,
+            prk_out,
+            oxicrypt_module::Service::HkdfSha512,
+            #[allow(deprecated)]
+            oxicrypt_kdf::hkdf_sha512_extract_deprecated,
+        )
     }
-    if let Err(e) = pq::admit(oxicrypt_module::Service::HkdfSha512) {
-        return e as c_int;
-    }
-    let salt_opt = if salt.is_empty() { None } else { Some(salt) };
-    let mut prk = oxicrypt_zeroize::Zeroizing::new([0u8; 64]);
-    #[allow(deprecated)]
-    let extracted = oxicrypt_kdf::hkdf_sha512_extract_deprecated(salt_opt, ikm, &mut prk);
-    if let Err(e) = extracted {
-        return R::from(e) as c_int;
-    }
-    // SAFETY: `prk_out` is valid for writes of 64 bytes by contract,
-    // and the local `prk` does not overlap it.
-    if let Err(e) = unsafe { write_out(prk_out, &prk[..]) } {
-        return e as c_int;
-    }
-    R::Ok as c_int
 }
 
-/// Run HKDF-Expand per RFC 5869 §2.3 with HMAC-SHA-512.
+/// HKDF-Expand with HMAC-SHA-512 (RFC 5869 §2.3): `okm_len` bytes expanded
+/// from the PRK at `prk_ptr` with the `info_ptr` bytes, written to
+/// `okm_out`. An `okm_len` of 0 returns `Ok = 0` and writes nothing.
 ///
-/// Reconstructs HKDF state from a 64-byte PRK and fills `okm_out`
-/// with `okm_len` bytes of derived key material. Returns
-/// `OxiResult::OutputTooLong` when `okm_len > 255 * 64 = 16320`.
+/// Deprecated: use [`oxi_hkdf_sha512`], which runs HKDF-Extract and
+/// HKDF-Expand in one call and never takes the PRK from the caller. Its PRK
+/// is the output of [`oxi_hkdf_sha512_extract`], which SP 800-56C Rev. 2
+/// §5.3 forbids ("Its value shall not be an output of the key-derivation
+/// procedure"), and the TLS 1.3 KDF component (FIPS 140-3 IG 2.4.B) runs
+/// only over SHA-256 and SHA-384, the hashes of the RFC 8446 §B.4 cipher
+/// suites, so this function is not the approved HKDF service. It is
+/// removed at ABI 5, the next ABI number.
 ///
-/// `prk_ptr` must point to exactly 64 bytes.
+/// Buffers: `prk_ptr`, 64 readable bytes; `info_ptr`, `info_len` readable
+/// bytes; `okm_out`, `okm_len` writable bytes, 0 to 16,320 (255 × 64).
+///
+/// Gated on the service `HKDF-SHA-512`.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
+///   NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
+///   `InvalidInput = 5` when `info_len` exceeds `SIZE_MAX / 2`.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   `HKDF-SHA-512`.
+/// - `OutputTooLong = 12`: `okm_len` exceeds 16,320.
+/// - `NotOperational = 1`: the derivation fails, or the module leaves the
+///   operational state during the derivation or before the output is copied;
+///   `okm_out` then holds zeros for its `okm_len` bytes.
+///
+/// Every refusal before the last leaves `okm_out` untouched. The output is
+/// written only on success; the caller then owns it and zeroizes it.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `okm_out` must be a
-/// writable pointer to at least `okm_len` bytes.
+/// `prk_ptr` must be NULL or valid for reads of 64 bytes, `info_ptr` NULL or
+/// valid for reads of `info_len` bytes, and `okm_out` NULL or valid for
+/// writes of `okm_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hkdf_sha512_expand(
     prk_ptr: *const u8,
@@ -1775,6 +1929,10 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_expand(
     };
     if let Err(e) = pq::admit(oxicrypt_module::Service::HkdfSha512) {
         return e as c_int;
+    }
+    // Refused here for the reason given in `oxi_hkdf_sha256_expand`.
+    if okm_len >= STAGE_CAP_SHA512 {
+        return R::OutputTooLong as c_int;
     }
     // SAFETY: `okm_out` is valid for writes of `okm_len` bytes by contract
     // and is non-NULL unless `okm_len` is 0.
@@ -3360,7 +3518,7 @@ pub unsafe extern "C" fn oxi_tls13_derive_secret_sha384(
     }
 }
 
-// ── EdDSA Ed25519 (RFC 8032, FIPS 186-5 §7.8) ────────────────────
+// ── EdDSA Ed25519 (RFC 8032, FIPS 186-5 §7) ──────────────────────
 
 /// Derive the Ed25519 public key from a 32-byte seed (RFC 8032 §5.1.5).
 ///
@@ -3496,9 +3654,16 @@ pub unsafe extern "C" fn oxi_ed25519_verify(
 /// uncompressed SEC1 public key, `0x04 || X(32) || Y(32)`). Writes
 /// 32 bytes (the raw big-endian x-coordinate of `d * Q`) into
 /// `shared_secret_out`. The shared secret is the **raw** ECDH output
-/// per SP 800-56Ar3; the caller MUST run an SP 800-56C Rev. 2
-/// extractor (HKDF, KBKDF) over `Z` before using it as keying
-/// material.
+/// per SP 800-56Ar3.
+///
+/// `Z` is not a key: before using it as keying material, the caller MUST
+/// derive keys from it with a key-derivation method SP 800-56C Rev. 2
+/// approves. The module offers two. Its one-call HKDF is the §5 two-step
+/// KDF, with HMAC as the extraction MAC. Its TLS 1.2 KDF, an SP 800-135
+/// Rev. 1 method that SP 800-56C Rev. 2 §6 approves, takes `Z` as the
+/// pre-master secret. The SP 800-108 KBKDF does not extract from `Z`: it
+/// expands from a key-derivation key, which SP 800-108 Rev. 1 §4 requires
+/// to be a cryptographic key.
 ///
 /// Peer public key undergoes full SP 800-56Ar3 §5.6.2.3.3 validation
 /// (canonical encoding, coordinate canonicality, non-identity,
@@ -3553,9 +3718,16 @@ pub unsafe extern "C" fn oxi_ecdh_p256_compute_shared_secret(
 /// Reads exactly 48 bytes from `d_ptr` and exactly 97 bytes from
 /// `peer_public_key_ptr` (uncompressed SEC1, `0x04 || X(48) || Y(48)`).
 /// Writes 48 bytes (raw big-endian x-coordinate) into
-/// `shared_secret_out`. The shared secret is the raw ECDH output;
-/// the caller MUST run an SP 800-56C Rev. 2 extractor before use as
-/// keying material.
+/// `shared_secret_out`. The shared secret is the raw ECDH output.
+///
+/// `Z` is not a key: before using it as keying material, the caller MUST
+/// derive keys from it with a key-derivation method SP 800-56C Rev. 2
+/// approves. The module offers two. Its one-call HKDF is the §5 two-step
+/// KDF, with HMAC as the extraction MAC. Its TLS 1.2 KDF, an SP 800-135
+/// Rev. 1 method that SP 800-56C Rev. 2 §6 approves, takes `Z` as the
+/// pre-master secret. The SP 800-108 KBKDF does not extract from `Z`: it
+/// expands from a key-derivation key, which SP 800-108 Rev. 1 §4 requires
+/// to be a cryptographic key.
 ///
 /// Peer public key undergoes full SP 800-56Ar3 §5.6.2.3.3 validation
 /// before scalar multiplication.
@@ -3621,9 +3793,9 @@ pub unsafe extern "C" fn oxi_ecdh_p384_compute_shared_secret(
 /// P-256 key generation; the DRBG's codes when it produces no output;
 /// `InvalidInput = 5` when scalar sampling exhausts its retries; and
 /// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
-/// after which the module is in its error state and every later call
-/// returns `NotOperational = 1`. On a failure nothing is written, except
-/// that a refused second copy zeroes the private key already copied.
+/// after which the module is in its error state. On a failure nothing is
+/// written, except that a refused second copy zeroes the private key
+/// already copied.
 ///
 /// # Safety
 ///
@@ -3690,9 +3862,9 @@ pub unsafe extern "C" fn oxi_ecdh_p256_generate_keypair(
 /// P-384 key generation; the DRBG's codes when it produces no output;
 /// `InvalidInput = 5` when scalar sampling exhausts its retries; and
 /// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
-/// after which the module is in its error state and every later call
-/// returns `NotOperational = 1`. On a failure nothing is written, except
-/// that a refused second copy zeroes the private key already copied.
+/// after which the module is in its error state. On a failure nothing is
+/// written, except that a refused second copy zeroes the private key
+/// already copied.
 ///
 /// # Safety
 ///
@@ -3746,9 +3918,16 @@ pub unsafe extern "C" fn oxi_ecdh_p384_generate_keypair(
 /// endian, in `[2, p − 2]`). Writes 384 bytes (the raw shared
 /// secret `Z`) into `shared_secret_out`.
 ///
-/// The shared secret is the **raw** FFC-DH output; the caller MUST
-/// run an SP 800-56C Rev. 2 extractor over `Z` before using it as
-/// keying material.
+/// The shared secret is the **raw** FFC-DH output.
+///
+/// `Z` is not a key: before using it as keying material, the caller MUST
+/// derive keys from it with a key-derivation method SP 800-56C Rev. 2
+/// approves. The module offers two. Its one-call HKDF is the §5 two-step
+/// KDF, with HMAC as the extraction MAC. Its TLS 1.2 KDF, an SP 800-135
+/// Rev. 1 method that SP 800-56C Rev. 2 §6 approves, takes `Z` as the
+/// pre-master secret. The SP 800-108 KBKDF does not extract from `Z`: it
+/// expands from a key-derivation key, which SP 800-108 Rev. 1 §4 requires
+/// to be a cryptographic key.
 ///
 /// Peer public key undergoes SP 800-56Ar3 §5.6.2.3.2 partial
 /// validation (`2 ≤ y ≤ p − 2`) before any modular exponentiation;
@@ -3798,7 +3977,7 @@ pub unsafe extern "C" fn oxi_dh3072_compute_shared_secret(
 
 /// Generate a DH-3072 key pair `(private_key, public_key)` from the
 /// caller-supplied DRBG handle (RFC 3526 Group 15, SP 800-56Ar3
-/// §5.7.1.1).
+/// §5.6.1.1).
 ///
 /// The private key `x` is sampled from `[1, q − 1]` via HMAC-DRBG-
 /// SHA-256 rejection sampling. The public key is `y = 2^x mod p`. On
@@ -3820,7 +3999,7 @@ pub unsafe extern "C" fn oxi_dh3072_compute_shared_secret(
 /// instantiated with `_instantiate_from_module`;
 /// `OxiResult::InvalidInput = 5` if the handle was instantiated by
 /// another process, or the DRBG exhausts its rejection-sampling
-/// attempts or fails to produce output;
+/// attempts; the DRBG's codes when it produces no output;
 /// `OxiResult::NotOperational = 1` if the FIPS module is not
 /// operational; or `OxiResult::AlgorithmRestricted = 6` if the
 /// active profile blocks DH-3072.
@@ -4222,12 +4401,10 @@ pub unsafe extern "C" fn oxi_rsa_pss_verify_4096_sha256(
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused later copy
+/// zeroes the outputs already copied.
 ///
 /// # Safety
 ///
@@ -4274,12 +4451,10 @@ pub unsafe extern "C" fn oxi_ml_dsa_87_keygen_rbg(
 /// - `AlgorithmRestricted = 6`: the active profile does not admit ML-DSA-87
 ///   key expansion.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -4364,7 +4539,7 @@ pub unsafe extern "C" fn oxi_ml_dsa_87_sign(
     R::Ok as c_int
 }
 
-/// Verify an ML-DSA-87 signature (FIPS 204 §5.2 Algorithm 3).
+/// Verify an ML-DSA-87 signature (FIPS 204 §5.3 Algorithm 3).
 ///
 /// Reads exactly 2592 bytes from `pk_ptr`, `msg_len` bytes from
 /// `msg_ptr`, `ctx_len` bytes from `ctx_ptr`, and 4627 bytes from
@@ -4372,8 +4547,9 @@ pub unsafe extern "C" fn oxi_ml_dsa_87_sign(
 ///
 /// Returns `OxiResult::Ok = 0` for a valid signature,
 /// `OxiResult::TagMismatch = 22` for any verification failure
-/// (a malformed signature included), `NullPointer = 10` for a NULL
-/// pointer, `NotOperational = 1` when the module is not operational, or
+/// (a malformed signature included), `NullPointer = 10` if `pk_ptr` or
+/// `sig_ptr` is NULL or `msg_ptr` or `ctx_ptr` is NULL with a non-zero
+/// length, `NotOperational = 1` when the module is not operational, or
 /// `AlgorithmRestricted = 6` when the active profile does not admit the
 /// parameter set's verification.
 ///
@@ -4450,12 +4626,10 @@ pub unsafe extern "C" fn oxi_ml_dsa_87_verify(
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused later copy
+/// zeroes the outputs already copied.
 ///
 /// # Safety
 ///
@@ -4502,12 +4676,10 @@ pub unsafe extern "C" fn oxi_ml_dsa_44_keygen_rbg(
 /// - `AlgorithmRestricted = 6`: the active profile does not admit ML-DSA-44
 ///   key expansion.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -4592,7 +4764,7 @@ pub unsafe extern "C" fn oxi_ml_dsa_44_sign(
     R::Ok as c_int
 }
 
-/// Verify an ML-DSA-44 signature (FIPS 204 §5.2 Algorithm 3).
+/// Verify an ML-DSA-44 signature (FIPS 204 §5.3 Algorithm 3).
 ///
 /// Reads exactly 1312 bytes from `pk_ptr`, `msg_len` bytes from
 /// `msg_ptr`, `ctx_len` bytes from `ctx_ptr`, and 2420 bytes from
@@ -4600,8 +4772,9 @@ pub unsafe extern "C" fn oxi_ml_dsa_44_sign(
 ///
 /// Returns `OxiResult::Ok = 0` for a valid signature,
 /// `OxiResult::TagMismatch = 22` for any verification failure
-/// (a malformed signature included), `NullPointer = 10` for a NULL
-/// pointer, `NotOperational = 1` when the module is not operational, or
+/// (a malformed signature included), `NullPointer = 10` if `pk_ptr` or
+/// `sig_ptr` is NULL or `msg_ptr` or `ctx_ptr` is NULL with a non-zero
+/// length, `NotOperational = 1` when the module is not operational, or
 /// `AlgorithmRestricted = 6` when the active profile does not admit the
 /// parameter set's verification.
 ///
@@ -4678,12 +4851,10 @@ pub unsafe extern "C" fn oxi_ml_dsa_44_verify(
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused later copy
+/// zeroes the outputs already copied.
 ///
 /// # Safety
 ///
@@ -4730,12 +4901,10 @@ pub unsafe extern "C" fn oxi_ml_dsa_65_keygen_rbg(
 /// - `AlgorithmRestricted = 6`: the active profile does not admit ML-DSA-65
 ///   key expansion.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -4820,7 +4989,7 @@ pub unsafe extern "C" fn oxi_ml_dsa_65_sign(
     R::Ok as c_int
 }
 
-/// Verify an ML-DSA-65 signature (FIPS 204 §5.2 Algorithm 3).
+/// Verify an ML-DSA-65 signature (FIPS 204 §5.3 Algorithm 3).
 ///
 /// Reads exactly 1952 bytes from `pk_ptr`, `msg_len` bytes from
 /// `msg_ptr`, `ctx_len` bytes from `ctx_ptr`, and 3309 bytes from
@@ -4828,8 +4997,9 @@ pub unsafe extern "C" fn oxi_ml_dsa_65_sign(
 ///
 /// Returns `OxiResult::Ok = 0` for a valid signature,
 /// `OxiResult::TagMismatch = 22` for any verification failure
-/// (a malformed signature included), `NullPointer = 10` for a NULL
-/// pointer, `NotOperational = 1` when the module is not operational, or
+/// (a malformed signature included), `NullPointer = 10` if `pk_ptr` or
+/// `sig_ptr` is NULL or `msg_ptr` or `ctx_ptr` is NULL with a non-zero
+/// length, `NotOperational = 1` when the module is not operational, or
 /// `AlgorithmRestricted = 6` when the active profile does not admit the
 /// parameter set's verification.
 ///
@@ -4906,12 +5076,10 @@ pub unsafe extern "C" fn oxi_ml_dsa_65_verify(
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused later copy
+/// zeroes the outputs already copied.
 ///
 /// # Safety
 ///
@@ -4960,12 +5128,10 @@ pub unsafe extern "C" fn oxi_ml_kem_1024_keygen_rbg(
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   ML-KEM-1024 key expansion.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the encapsulation key already copied.
 ///
 /// # Safety
 ///
@@ -5018,9 +5184,8 @@ pub unsafe extern "C" fn oxi_ml_kem_1024_expand_key(
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the shared secret already copied.
 ///
 /// # Safety
 ///
@@ -5117,12 +5282,10 @@ pub unsafe extern "C" fn oxi_ml_kem_1024_decapsulate(
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused later copy
+/// zeroes the outputs already copied.
 ///
 /// # Safety
 ///
@@ -5171,12 +5334,10 @@ pub unsafe extern "C" fn oxi_ml_kem_512_keygen_rbg(
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   ML-KEM-512 key expansion.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the encapsulation key already copied.
 ///
 /// # Safety
 ///
@@ -5229,9 +5390,8 @@ pub unsafe extern "C" fn oxi_ml_kem_512_expand_key(
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the shared secret already copied.
 ///
 /// # Safety
 ///
@@ -5328,12 +5488,10 @@ pub unsafe extern "C" fn oxi_ml_kem_512_decapsulate(
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused later copy
+/// zeroes the outputs already copied.
 ///
 /// # Safety
 ///
@@ -5382,12 +5540,10 @@ pub unsafe extern "C" fn oxi_ml_kem_768_keygen_rbg(
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   ML-KEM-768 key expansion.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the encapsulation key already copied.
 ///
 /// # Safety
 ///
@@ -5440,9 +5596,8 @@ pub unsafe extern "C" fn oxi_ml_kem_768_expand_key(
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the outputs already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the shared secret already copied.
 ///
 /// # Safety
 ///
@@ -5537,12 +5692,10 @@ pub unsafe extern "C" fn oxi_ml_kem_768_decapsulate(
 ///   state; `NotOperational = 1` when the module leaves the operational
 ///   state during the call.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the output already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -5595,12 +5748,10 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_keygen_rbg(
 ///   state; `NotOperational = 1` when the module leaves the operational
 ///   state during the call.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the output already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -5653,12 +5804,10 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_keygen_rbg(
 ///   state; `NotOperational = 1` when the module leaves the operational
 ///   state during the call.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the output already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -5711,12 +5860,10 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_keygen_rbg(
 ///   state; `NotOperational = 1` when the module leaves the operational
 ///   state during the call.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the output already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -5769,12 +5916,10 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_keygen_rbg(
 ///   state; `NotOperational = 1` when the module leaves the operational
 ///   state during the call.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the output already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -5827,12 +5972,10 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_keygen_rbg(
 ///   state; `NotOperational = 1` when the module leaves the operational
 ///   state during the call.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the output already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -5885,12 +6028,10 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_keygen_rbg(
 ///   state; `NotOperational = 1` when the module leaves the operational
 ///   state during the call.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the output already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -5943,12 +6084,10 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_keygen_rbg(
 ///   state; `NotOperational = 1` when the module leaves the operational
 ///   state during the call.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the output already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -6001,12 +6140,10 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_keygen_rbg(
 ///   state; `NotOperational = 1` when the module leaves the operational
 ///   state during the call.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the output already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -6059,12 +6196,10 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_keygen_rbg(
 ///   state; `NotOperational = 1` when the module leaves the operational
 ///   state during the call.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the output already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -6117,12 +6252,10 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_keygen_rbg(
 ///   state; `NotOperational = 1` when the module leaves the operational
 ///   state during the call.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the output already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -6175,12 +6308,10 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_keygen_rbg(
 ///   state; `NotOperational = 1` when the module leaves the operational
 ///   state during the call.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
-///   The module has entered its error state, and every later call returns
-///   `NotOperational = 1`.
+///   The module has entered its error state.
 ///
-/// Outputs are written only on success. A module that enters its error
-/// state between the copies zeroes the output already copied and returns
-/// `NotOperational = 1`.
+/// On a failure nothing is written, except that a refused second copy
+/// zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -6231,7 +6362,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_keygen_rbg(
 /// `AlgorithmRestricted = 6` when the active profile does not admit
 /// SLH-DSA-SHA2-256s key generation, and `ConditionalTestFailed = 3` when
 /// the pairwise consistency test fails, which puts the module in its error
-/// state. Outputs are written only on success.
+/// state. On a failure nothing is written, except that a refused second
+/// copy zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -6405,7 +6537,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_verify(
 /// `AlgorithmRestricted = 6` when the active profile does not admit
 /// SLH-DSA-SHA2-128s key generation, and `ConditionalTestFailed = 3` when
 /// the pairwise consistency test fails, which puts the module in its error
-/// state. Outputs are written only on success.
+/// state. On a failure nothing is written, except that a refused second
+/// copy zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -6575,7 +6708,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_verify(
 /// `AlgorithmRestricted = 6` when the active profile does not admit
 /// SLH-DSA-SHA2-128f key generation, and `ConditionalTestFailed = 3` when
 /// the pairwise consistency test fails, which puts the module in its error
-/// state. Outputs are written only on success.
+/// state. On a failure nothing is written, except that a refused second
+/// copy zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -6750,7 +6884,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_verify(
 /// `AlgorithmRestricted = 6` when the active profile does not admit
 /// SLH-DSA-SHA2-192s key generation, and `ConditionalTestFailed = 3` when
 /// the pairwise consistency test fails, which puts the module in its error
-/// state. Outputs are written only on success.
+/// state. On a failure nothing is written, except that a refused second
+/// copy zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -6921,7 +7056,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_verify(
 /// `AlgorithmRestricted = 6` when the active profile does not admit
 /// SLH-DSA-SHA2-192f key generation, and `ConditionalTestFailed = 3` when
 /// the pairwise consistency test fails, which puts the module in its error
-/// state. Outputs are written only on success.
+/// state. On a failure nothing is written, except that a refused second
+/// copy zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -7092,7 +7228,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_verify(
 /// `AlgorithmRestricted = 6` when the active profile does not admit
 /// SLH-DSA-SHA2-256f key generation, and `ConditionalTestFailed = 3` when
 /// the pairwise consistency test fails, which puts the module in its error
-/// state. Outputs are written only on success.
+/// state. On a failure nothing is written, except that a refused second
+/// copy zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -7265,7 +7402,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_verify(
 /// `AlgorithmRestricted = 6` when the active profile does not admit
 /// SLH-DSA-SHAKE-128s key generation, and `ConditionalTestFailed = 3` when
 /// the pairwise consistency test fails, which puts the module in its error
-/// state. Outputs are written only on success.
+/// state. On a failure nothing is written, except that a refused second
+/// copy zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -7435,7 +7573,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_verify(
 /// `AlgorithmRestricted = 6` when the active profile does not admit
 /// SLH-DSA-SHAKE-128f key generation, and `ConditionalTestFailed = 3` when
 /// the pairwise consistency test fails, which puts the module in its error
-/// state. Outputs are written only on success.
+/// state. On a failure nothing is written, except that a refused second
+/// copy zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -7606,7 +7745,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_verify(
 /// `AlgorithmRestricted = 6` when the active profile does not admit
 /// SLH-DSA-SHAKE-192s key generation, and `ConditionalTestFailed = 3` when
 /// the pairwise consistency test fails, which puts the module in its error
-/// state. Outputs are written only on success.
+/// state. On a failure nothing is written, except that a refused second
+/// copy zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -7777,7 +7917,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_verify(
 /// `AlgorithmRestricted = 6` when the active profile does not admit
 /// SLH-DSA-SHAKE-192f key generation, and `ConditionalTestFailed = 3` when
 /// the pairwise consistency test fails, which puts the module in its error
-/// state. Outputs are written only on success.
+/// state. On a failure nothing is written, except that a refused second
+/// copy zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -7948,7 +8089,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_verify(
 /// `AlgorithmRestricted = 6` when the active profile does not admit
 /// SLH-DSA-SHAKE-256s key generation, and `ConditionalTestFailed = 3` when
 /// the pairwise consistency test fails, which puts the module in its error
-/// state. Outputs are written only on success.
+/// state. On a failure nothing is written, except that a refused second
+/// copy zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -8119,7 +8261,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_verify(
 /// `AlgorithmRestricted = 6` when the active profile does not admit
 /// SLH-DSA-SHAKE-256f key generation, and `ConditionalTestFailed = 3` when
 /// the pairwise consistency test fails, which puts the module in its error
-/// state. Outputs are written only on success.
+/// state. On a failure nothing is written, except that a refused second
+/// copy zeroes the public key already copied.
 ///
 /// # Safety
 ///
@@ -12495,8 +12638,7 @@ impl OxiEcdsaP384PrivateKey {
 /// when it produces no output; `InvalidInput = 5` when scalar sampling
 /// exhausts its retries; and `ConditionalTestFailed = 3` when the
 /// pairwise consistency test fails, after which the module is in its
-/// error state and every later call returns `NotOperational = 1`. On any
-/// failure `*out_key` is unchanged.
+/// error state. On any failure `*out_key` is unchanged.
 ///
 /// # Safety
 ///
@@ -12588,7 +12730,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_public_key(
 
 /// Sign `msg` with ECDSA P-256 + SHA-256 under the private-key
 /// handle, sampling a fresh per-signature nonce `k` from `drbg` via
-/// the FIPS 186-5 §A.2.2 rejection sampler. If the sampled `k`
+/// the FIPS 186-5 §A.3.2 rejection sampler. If the sampled `k`
 /// produces `r == 0` or `s == 0` (mathematically possible but
 /// astronomically unlikely; on the order of `2^(-256)` per draw),
 /// the call draws a fresh `k`, for at most 8 draws in all, before
@@ -12680,8 +12822,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_sign_sha256(
 /// when it produces no output; `InvalidInput = 5` when scalar sampling
 /// exhausts its retries; and `ConditionalTestFailed = 3` when the
 /// pairwise consistency test fails, after which the module is in its
-/// error state and every later call returns `NotOperational = 1`. On any
-/// failure `*out_key` is unchanged.
+/// error state. On any failure `*out_key` is unchanged.
 ///
 /// # Safety
 ///
@@ -12773,7 +12914,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_public_key(
 
 /// Sign `msg` with ECDSA P-384 + SHA-384 under the private-key
 /// handle, sampling a fresh per-signature nonce `k` from `drbg` via
-/// the FIPS 186-5 §A.2.2 rejection sampler. If the sampled `k` produces
+/// the FIPS 186-5 §A.3.2 rejection sampler. If the sampled `k` produces
 /// `r == 0` or `s == 0`, the call draws a fresh `k`, for at most 8 draws
 /// in all, before returning `OxiResult::InvalidInput = 5`.
 ///
@@ -12917,8 +13058,8 @@ impl OxiRsaPrivateKey4096 {
 /// codes when it produces no output; `InvalidInput = 5` when prime
 /// sampling exceeds its retry budget; and
 /// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
-/// after which the module is in its error state and every later call
-/// returns `NotOperational = 1`. On any failure `*out_key` is unchanged.
+/// after which the module is in its error state. On any failure
+/// `*out_key` is unchanged.
 ///
 /// # Safety
 ///
@@ -13012,9 +13153,9 @@ pub unsafe extern "C" fn oxi_rsa_2048_modulus(
 /// Returns `OxiResult::Ok = 0` on success;
 /// `OxiResult::NullPointer = 10` if either pointer is NULL.
 ///
-/// Returns `OxiResult::NotOperational = 1` outside the `SelfTest` and
-/// `Operational` states, including for a handle created before the module
-/// entered `Error`.
+/// Returns `OxiResult::NotOperational = 1` outside the `Operational`
+/// state, including for a handle created before the module entered
+/// `Error`.
 ///
 /// # Safety
 ///
@@ -13045,6 +13186,13 @@ pub unsafe extern "C" fn oxi_rsa_2048_public_exponent(
 /// byte-identical signatures.
 ///
 /// On success, writes 256 bytes into `sig_out` and returns `Ok = 0`.
+/// Otherwise returns `NullPointer = 10` if `key` or `sig_out` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5` if
+/// `msg_len` exceeds `PTRDIFF_MAX` or the signing primitive rejects the
+/// key; `NotOperational = 1` outside the `Operational` state, including
+/// for a handle created before the module entered `Error`; or
+/// `AlgorithmRestricted = 6` if the active profile does not admit RSA-2048
+/// PKCS#1 v1.5 signing. The signature is written only on success.
 ///
 /// # Safety
 ///
@@ -13086,10 +13234,17 @@ pub unsafe extern "C" fn oxi_rsa_2048_sign_pkcs1_v15_sha256(
 /// twice produces two distinct signatures.
 ///
 /// On success, writes 256 bytes into `sig_out` and returns `Ok = 0`.
-///
-/// Returns `OxiResult::Uninstantiated = 8` if the DRBG handle was never
-/// instantiated, and `OxiResult::InvalidInput = 5` if it was instantiated
-/// by another process; both are checked before the module state.
+/// Otherwise returns `NullPointer = 10` if `key`, `drbg` or `sig_out` is
+/// NULL or `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5`
+/// if `msg_len` exceeds `PTRDIFF_MAX`; `Uninstantiated = 8` if the DRBG
+/// handle was never instantiated, and `InvalidInput = 5` if it was
+/// instantiated by another process, both checked before the module state;
+/// `NotOperational = 1` outside the `Operational` state, including for a
+/// handle created before the module entered `Error`;
+/// `AlgorithmRestricted = 6` if the active profile does not admit RSA-2048
+/// PSS signing; the DRBG's codes when it produces no output; or
+/// `InvalidInput = 5` if the signing primitive rejects the key. The
+/// signature is written only on success.
 ///
 /// # Safety
 ///
@@ -13142,10 +13297,16 @@ pub unsafe extern "C" fn oxi_rsa_2048_sign_pss_sha256(
 /// bytes (`k − 2·hLen − 2` with `k = 256`, `hLen = 32`).
 ///
 /// On success, writes 256 bytes into `ct_out` and returns `Ok = 0`.
-///
-/// Returns `OxiResult::Uninstantiated = 8` if the DRBG handle was never
-/// instantiated, and `OxiResult::InvalidInput = 5` if it was instantiated
-/// by another process; both are checked before the module state.
+/// Otherwise returns `NullPointer = 10` if `drbg`, `n_ptr` or `ct_out` is
+/// NULL, or `label_ptr` or `msg_ptr` is NULL with a non-zero length;
+/// `InvalidInput = 5` if `label_len` or `msg_len` exceeds `PTRDIFF_MAX`;
+/// `Uninstantiated = 8` if the DRBG handle was never instantiated, and
+/// `InvalidInput = 5` if it was instantiated by another process, both
+/// checked before the module state; `NotOperational = 1` if the module is
+/// not operational; `AlgorithmRestricted = 6` if the active profile does
+/// not admit RSA-2048 OAEP; the DRBG's codes when it produces no output;
+/// or `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
+/// 190. The ciphertext is written only on success.
 ///
 /// # Safety
 ///
@@ -13208,12 +13369,19 @@ pub unsafe extern "C" fn oxi_rsa_2048_oaep_encrypt_sha256(
 ///
 /// `out_max_len` must be ≥ 190 (the maximum possible plaintext for
 /// RSA-2048 OAEP-SHA-256). On success, the recovered plaintext is
-/// written into `out_ptr[0..*out_actual_len]`.
+/// written into `out_ptr[0..*out_actual_len]` and `Ok = 0` is returned.
 ///
-/// All OAEP decode failures (bad `Y` byte, `lHash'` mismatch,
-/// malformed `PS`, missing `0x01` delimiter, wrong label) collapse
-/// to `OxiResult::InvalidInput = 5` without revealing which check
-/// failed (Manger-resistance contract).
+/// Otherwise returns `NullPointer = 10` if `key`, `ct_ptr`, `out_ptr` or
+/// `out_actual_len` is NULL, or `label_ptr` is NULL with a non-zero
+/// `label_len`; `InvalidInput = 5` if `out_max_len` is below 190 or
+/// `label_len` exceeds `PTRDIFF_MAX`; `NotOperational = 1` outside the
+/// `Operational` state, including for a handle created before the module
+/// entered `Error`; or `AlgorithmRestricted = 6` if the active profile
+/// does not admit RSA-2048 OAEP. All OAEP decode failures (bad `Y` byte,
+/// `lHash'` mismatch, malformed `PS`, missing `0x01` delimiter, wrong
+/// label) return `InvalidInput = 5` without revealing which check failed
+/// (Manger-resistance contract). Nothing is written to `out_ptr` or
+/// `out_actual_len` on a failure.
 ///
 /// # Safety
 ///
@@ -13297,8 +13465,8 @@ pub unsafe extern "C" fn oxi_rsa_2048_oaep_decrypt_sha256(
 /// codes when it produces no output; `InvalidInput = 5` when prime
 /// sampling exceeds its retry budget; and
 /// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
-/// after which the module is in its error state and every later call
-/// returns `NotOperational = 1`. On any failure `*out_key` is unchanged.
+/// after which the module is in its error state. On any failure
+/// `*out_key` is unchanged.
 ///
 /// # Safety
 ///
@@ -13392,9 +13560,9 @@ pub unsafe extern "C" fn oxi_rsa_3072_modulus(
 /// Returns `OxiResult::Ok = 0` on success;
 /// `OxiResult::NullPointer = 10` if either pointer is NULL.
 ///
-/// Returns `OxiResult::NotOperational = 1` outside the `SelfTest` and
-/// `Operational` states, including for a handle created before the module
-/// entered `Error`.
+/// Returns `OxiResult::NotOperational = 1` outside the `Operational`
+/// state, including for a handle created before the module entered
+/// `Error`.
 ///
 /// # Safety
 ///
@@ -13700,8 +13868,8 @@ pub unsafe extern "C" fn oxi_rsa_3072_oaep_decrypt_sha256(
 /// codes when it produces no output; `InvalidInput = 5` when prime
 /// sampling exceeds its retry budget; and
 /// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
-/// after which the module is in its error state and every later call
-/// returns `NotOperational = 1`. On any failure `*out_key` is unchanged.
+/// after which the module is in its error state. On any failure
+/// `*out_key` is unchanged.
 ///
 /// # Safety
 ///
@@ -13795,9 +13963,9 @@ pub unsafe extern "C" fn oxi_rsa_4096_modulus(
 /// Returns `OxiResult::Ok = 0` on success;
 /// `OxiResult::NullPointer = 10` if either pointer is NULL.
 ///
-/// Returns `OxiResult::NotOperational = 1` outside the `SelfTest` and
-/// `Operational` states, including for a handle created before the module
-/// entered `Error`.
+/// Returns `OxiResult::NotOperational = 1` outside the `Operational`
+/// state, including for a handle created before the module entered
+/// `Error`.
 ///
 /// # Safety
 ///

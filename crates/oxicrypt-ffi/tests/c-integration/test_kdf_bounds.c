@@ -1,14 +1,17 @@
 /* Each of the fifteen HKDF, PBKDF2 and SP 800-108 functions refuses an
- * output longer than its maximum before it allocates.
+ * output longer than its maximum.
  *
  * The inputs and a 64-byte output buffer filled with a sentinel sit in one
  * array, the output after every input, so an output range of any length
  * starting there shares no byte with an input and the overlap check cannot
- * refuse first. For each of the twelve PBKDF2 and SP 800-108 functions an
- * out_len of 2^40 returns OutputTooLong = 12 with the sentinel intact; a
- * buffer of 2^40 bytes cannot be allocated on the test hosts, so a function
- * that staged the request would abort the process before the next call. The
- * three HKDF functions are driven the same way at 255 × H + 1 bytes.
+ * refuse first. On a 64-bit target, for each of the twelve PBKDF2 and
+ * SP 800-108 functions an out_len of 2^40 returns OutputTooLong = 12 with
+ * the sentinel intact; a buffer of 2^40 bytes cannot be allocated on the
+ * test hosts, so a function that staged the request would abort the process
+ * before the next call. The three HKDF functions are refused at 255 × H + 1
+ * bytes, a length that can be allocated, so this test does not show the
+ * order for them; the unit test over_long_output_is_refused_before_any_allocation
+ * in src/kdf.rs shows it for all fifteen.
  *
  * Lengths past the address space: an out_len of SIZE_MAX, and each input
  * length at SIZE_MAX / 2 + 1, return InvalidInput = 5 from each of the

@@ -10,11 +10,9 @@
 //! `*mut T`, and each opaque handle `typedef` to a zero-sized `#[repr(C)]`
 //! struct of the same name.
 //!
-//! Every `unsafe` block in the library's modules, the unit tests aside,
-//! cites in its `// SAFETY:` comment the obligations it discharges, numbered
-//! U1 to U10 as in the table *Every `unsafe` obligation and its discharge* of
-//! `docs/design/rust-bindings.md` in the repository. No test checks this
-//! convention.
+//! The obligations U1 to U10 that `// SAFETY:` comments cite are numbered as
+//! in the table *Every `unsafe` obligation and its discharge* of
+//! `docs/design/rust-bindings.md` in the repository.
 //!
 //! Most declarations are not called by the safe layer. They are declared
 //! so that the inventory is complete and checked: the `inventory` test binary

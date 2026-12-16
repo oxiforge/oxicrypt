@@ -7,9 +7,10 @@
 //! documents state it, so a document that drifts fails the ordinary test
 //! gate.
 //!
-//! Frozen history — `CHANGELOG.md` entries, dated Appendix B rows, dated
-//! `ISA.md` decision entries — records what was true at its date and is
-//! deliberately not checked. Only current-state statements are asserted.
+//! Frozen history — `CHANGELOG.md` sections older than the newest release,
+//! dated Appendix B rows, dated `ISA.md` decision entries — records what was
+//! true at its date and is deliberately not checked. Only current-state
+//! statements are asserted.
 //!
 //! # The Security Policy is not in this repository
 //!
@@ -325,7 +326,6 @@ mod tests {
             Err(_) => {}
         }
 
-        // Did this checkout claim to have the document?
         let env_set = std::env::var("OXICRYPT_SECURITY_POLICY").is_ok_and(|v| !v.is_empty());
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
         let clone_dir_present = Path::new(&home).join(POLICY_REPO_REL).is_dir();
@@ -598,13 +598,6 @@ mod tests {
         count_in(&repo_root().join("crates/oxicrypt-ffi/src"))
     }
 
-    /// The exported-function count is the current inventory's function lines.
-    /// Pinned: the line classifier on every shape the inventory holds and on
-    /// the shapes it must refuse; the ABI version against the newest inventory
-    /// file; the `test_api.rs` symbols absent from the inventory by name and
-    /// gated behind `fault-injection` at their `mod` line; and every source
-    /// declaration accounted for as either an inventory function or a gated
-    /// test symbol.
     #[test]
     fn ffi_fn_count_is_the_shipped_inventory() {
         assert!(is_inventory_fn_line("oxi_abi_version() -> int"));
@@ -1040,7 +1033,7 @@ mod tests {
                     let rest: String = bytes.iter().skip(i.saturating_add(3)).collect();
                     let tail = rest.trim_start_matches(' ');
                     if tail.len() == rest.len() {
-                        continue; // section and token must be separated
+                        continue;
                     }
                     let token: String = tail
                         .chars()
@@ -1523,7 +1516,6 @@ mod tests {
 
     /// The crates of `sides` that `raw` names.
     fn crates_in(raw: &str, sides: &BTreeMap<String, Side>) -> Vec<String> {
-        // `oxicrypt-*` names every crate in the workspace.
         if raw.contains("oxicrypt-*") {
             return sides.keys().cloned().collect();
         }
@@ -1729,11 +1721,8 @@ mod tests {
             || (matches!(before(1), "a" | "an") && COPULAS.contains(&before(2)))
     }
 
-    /// The crates a predicate phrase starting at `start` describes: the
-    /// nearest crate named before it, and those joined to that one as a list
-    /// by `and` / `or` (with commas once a conjunction has joined the list).
-    /// The search stops at `floor` (the end of the previous phrase), at a
-    /// clause stop and at a semicolon.
+    /// The crates a predicate phrase starting at `start` describes, searching
+    /// back no further than `floor`, the end of the previous phrase.
     fn subjects_before(w: &[Word], start: usize, floor: usize) -> Vec<String> {
         let mut subjects = Vec::new();
         let mut last: Option<usize> = None;
@@ -1794,13 +1783,6 @@ mod tests {
     }
 
     /// Every (crate, stated side, sentence) in `text` that contradicts `sides`.
-    ///
-    /// A predicate phrase ("sits outside the boundary") binds to the nearest
-    /// crate named before it and to the crates listed with that one. An
-    /// adjective phrase binds forward to the crates named after it, unless a
-    /// copula makes it a predicate ("`x` is an in-boundary crate"). In a table
-    /// row every phrase binds every crate in the row, whichever cell comes
-    /// first.
     fn boundary_side_violations(
         text: &str,
         toml: bool,
@@ -2177,9 +2159,6 @@ mod tests {
         }
     }
 
-    /// The mirror of `the_boundary_side_reader_catches_what_it_must`: correct
-    /// sentences, and the reader's own clause and sentence limits, report
-    /// nothing.
     #[test]
     fn the_boundary_side_reader_stays_quiet_on_correct_prose() {
         let sides = crate_sides();
@@ -2270,8 +2249,6 @@ mod tests {
         }
     }
 
-    /// The per-file check fires on a document-shaped input: a table placing
-    /// five in-boundary crates outside the boundary.
     #[test]
     fn the_boundary_sweep_fires_on_a_wrong_real_document() {
         const WRONG_API_TABLE: &str = "\
@@ -2353,8 +2330,6 @@ documented here only for completeness:
             .collect()
     }
 
-    /// The sweep reports a wrong statement from every kind of file it reads,
-    /// and nothing for a correct one.
     #[test]
     fn the_boundary_sweep_reports_every_wrong_file() {
         let files: Vec<(String, String)> = [
@@ -2579,8 +2554,6 @@ documented here only for completeness:
         errors
     }
 
-    /// Each round-trip claim fails when its figure is wrong, including a
-    /// figure that only matches as the tail of a longer number.
     #[test]
     fn the_round_trip_claims_fail_when_wrong() {
         let acvp = "#[test]\nfn a_round_trip() {}\n#[test]\nfn b_round_trip() {}\n\
@@ -2665,8 +2638,6 @@ documented here only for completeness:
         }
     }
 
-    /// The round-trip figures the README and `docs/building.md` state match
-    /// the test sources.
     #[test]
     fn docs_state_the_round_trip_test_counts() {
         let errors = round_trip_claim_errors(
@@ -2691,8 +2662,6 @@ documented here only for completeness:
             .collect()
     }
 
-    /// The `ISA.md` Features table has a row for every crate under `crates/`,
-    /// and its boundary column agrees with `OUT_OF_BOUNDARY`.
     #[test]
     fn isa_features_table_lists_every_crate_on_its_side() {
         let sides: BTreeMap<String, Side> = [
@@ -2730,7 +2699,6 @@ documented here only for completeness:
             .collect()
     }
 
-    /// `docs/api.md` has a table row for every crate under `crates/`.
     #[test]
     fn api_md_lists_every_crate() {
         let crates: BTreeSet<String> = ["oxicrypt-aes", "oxicrypt-sha"]
@@ -2745,8 +2713,8 @@ documented here only for completeness:
         assert!(missing.is_empty(), "docs/api.md has no row for {missing:?}");
     }
 
-    /// Every `ISC-N` cited anywhere in the tree resolves to a criterion defined
-    /// in `ISA.md`.
+    /// Every `ISC-N` cited in the tree outside `vendor` and the `ISA.md` files
+    /// resolves to a criterion defined in the root `ISA.md`.
     ///
     /// A citation that resolves against the wrong file reaches an unrelated
     /// criterion with nothing to signal the mismatch, so resolution is pinned
@@ -3014,8 +2982,9 @@ documented here only for completeness:
         "crates/oxicrypt-ecdsa",
     ];
 
-    /// FIPS 140-3 IG §7.9.7 AS09.32 requires temporary SSPs to be zeroised
-    /// when they are no longer needed. Keygen scratch — rejection-sampler
+    /// ISO/IEC 19790:2012 §7.9.7 [09.32] requires temporary SSPs to be
+    /// zeroized when they are no longer needed, at security levels 2 to 4
+    /// (FIPS 140-3 IG 9.7.B). Keygen scratch — rejection-sampler
     /// buffers, pairwise-consistency-test shared secrets — is temporary SSP
     /// material, and `fill(0)` on a local that is dead afterwards is an
     /// ordinary store the compiler is free to eliminate. The clear has to go
@@ -3197,8 +3166,7 @@ documented here only for completeness:
     /// A version split into its numeric components.
     ///
     /// String ordering is not version ordering: `"1.100.0" < "1.95"`
-    /// lexicographically, so a comparison done on the text would call a healthy
-    /// tree broken three releases from now.
+    /// lexicographically.
     fn version_components(version: &str) -> Vec<u32> {
         version
             .split('.')
@@ -3258,9 +3226,9 @@ documented here only for completeness:
 
     /// Every documentation and manifest file that could carry a version claim.
     ///
-    /// Only `target` and `.git` are skipped. Skipping dot-directories wholesale
-    /// would exclude `.github/workflows`, where a pinned toolchain literal is
-    /// exactly the drift this exists to find.
+    /// Only the directories `is_outside_the_tree` names are skipped. Skipping
+    /// dot-directories wholesale would exclude `.github/workflows`, where a
+    /// pinned toolchain literal is exactly the drift this exists to find.
     fn docs_and_manifests() -> Vec<PathBuf> {
         fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             let Ok(entries) = fs::read_dir(dir) else {
@@ -3348,7 +3316,6 @@ documented here only for completeness:
             );
         }
 
-        // Version ordering is numeric, not lexicographic.
         assert!(
             version_states("1.97", "1.97.1"),
             "a less precise claim states its target"
@@ -3762,7 +3729,7 @@ documented here only for completeness:
     /// The table is written per algorithm family and `Service` is per key size
     /// and mode, so no key relates them in general. What does relate many of
     /// them is that the entry point's own identifiers prefix the variant names:
-    /// `oxicrypt_kdf::Pbkdf2Hmac*` selects the five `Pbkdf2Hmac…` variants,
+    /// `oxicrypt_kdf::Pbkdf2Hmac*` selects every `Pbkdf2Hmac…` variant,
     /// `oxicrypt_sha::sha384` selects `Sha384`. Where that resolves, membership
     /// is checked service by service; where it does not, the caller falls back to
     /// the coarser crate condition and says so.
@@ -4130,7 +4097,6 @@ documented here only for completeness:
             }
             let candidates = candidate_services(entry, &crates, owner);
             if candidates.is_empty() {
-                // Coarse fallback: the crate must be reachable by the profile.
                 for (abbrev, gate, permitted) in gates {
                     if !tokens.contains(*abbrev) {
                         continue;
@@ -4249,7 +4215,6 @@ documented here only for completeness:
         );
     }
 
-    /// The two in-tree manifests agree with the same profile definitions.
     #[test]
     fn manifest_profile_lists_match_the_profile_definitions() {
         let variants: BTreeSet<String> = PROFILE_ABBREVIATIONS
@@ -4761,11 +4726,6 @@ documented here only for completeness:
         errors
     }
 
-    /// ISC-289: the public functions of `oxicrypt-tls-kdf` are exactly the
-    /// ten of `TLS_KDF_PUBLIC_FNS`, no TLS 1.2 function takes a label, and no
-    /// function is
-    /// reachable through a public function pointer or a provided method of
-    /// `Tls12Prf` or `Tls13Prf`.
     #[test]
     fn tls_kdf_public_functions() {
         let errors = tls_kdf_surface_errors(&read_source_dir(TLS_KDF_SRC), &TLS_KDF_PUBLIC_FNS);
@@ -4993,9 +4953,6 @@ documented here only for completeness:
         );
     }
 
-    /// The public-function reader qualifies methods by their `impl` block,
-    /// reads `const` and `unsafe` functions, takes macro-generated names from
-    /// the invocations, and reports what is extra and what is missing.
     #[test]
     fn the_kdf_public_function_reader_catches_what_it_must() {
         const SRC: &str = "\
@@ -5191,11 +5148,6 @@ mod tests { pub fn helper() {} }
         );
     }
 
-    /// The detector flags a type holding a byte array inside `Result`, a
-    /// bare byte array, a `const` function returning an alias of a byte
-    /// array, an `unsafe` one returning an alias of a holding type, and
-    /// `prf_finalize` in a trait not named `PrfHmac`, and passes `PrfHmac`
-    /// itself and an alias of a type that holds no bytes.
     #[test]
     fn the_kdf_secret_return_detector_catches_what_it_must() {
         const SRC: &str = "\
@@ -5232,11 +5184,8 @@ pub trait PrfHmac<const L: usize>: Sized {
         );
     }
 
-    /// Every `prf_finalize()` call in `src` outside test items whose result
-    /// is not held in `Zeroizing`: neither the argument of a
-    /// `Zeroizing::new(` that encloses it nor the right side of an
-    /// assignment to a binding declared with `Zeroizing::new(`. Also returns
-    /// the offset of each call, held or not.
+    /// The `prf_finalize()` calls outside test items whose result is not held
+    /// in `Zeroizing`, and the offset of every call.
     fn kdf_unzeroized_finalizes(text: &str) -> (Vec<String>, Vec<usize>) {
         let mut bad = Vec::new();
         let mut sites = Vec::new();
@@ -5310,10 +5259,8 @@ pub trait PrfHmac<const L: usize>: Sized {
         out
     }
 
-    /// Every plain copy of a secret intermediate in `text`: a read `*name`
-    /// of a binding declared with `Zeroizing::new(` that is neither inside
-    /// a `Zeroizing::new(` nor the target of an assignment, and every `let`
-    /// inside one of `bodies` whose value is a dereference.
+    /// Every copy of a `Zeroizing` binding's value out of `Zeroizing` in
+    /// `text`, and every `let` in `bodies` whose value is a dereference.
     fn kdf_plain_copies(text: &str, bodies: &[(String, usize, usize)]) -> Vec<String> {
         use slh_dsa_buffers::{first_top_level, ident_at, keyword_at};
         let line_of = |at: usize| text[..at].matches('\n').count().saturating_add(1);
@@ -5470,8 +5417,6 @@ pub trait PrfHmac<const L: usize>: Sized {
         errors
     }
 
-    /// The two deprecated SHA-512 functions re-check the module state
-    /// before releasing output, as the public functions do.
     #[test]
     fn kdf_deprecated_pair_rechecks_state() {
         let errors = kdf_deprecated_recheck_errors(&kdf_source());
@@ -5586,10 +5531,6 @@ pub trait PrfHmac<const L: usize>: Sized {
         assert!(errors.is_empty(), "\n  {}", errors.join("\n  "));
     }
 
-    /// The capability-claim check fails each value changed on its own: the
-    /// PBKDF iteration and password floors, feedback with an empty IV,
-    /// feedback without its counterless form, counter mode at 8 bits, and a
-    /// doc that states another password floor.
     #[test]
     fn the_kdf_caps_claim_check_catches_what_it_must() {
         let (doc, caps) = kdf_caps_inputs();
@@ -5622,8 +5563,6 @@ pub trait PrfHmac<const L: usize>: Sized {
         assert_eq!(kdf_caps_claim_errors(&old_doc, &caps).len(), 1);
     }
 
-    /// The deprecated-pair check fails a body handed a check that always
-    /// passes, and passes the shape the crate uses.
     #[test]
     fn the_kdf_deprecated_recheck_check_catches_what_it_must() {
         const GOOD: &str = "\
@@ -5651,9 +5590,6 @@ pub fn hkdf_sha512_expand_deprecated(okm: &mut [u8]) -> Result<(), KdfError> {
         );
     }
 
-    /// The zeroizing check passes the shapes the crate uses and fails a
-    /// plain array assigned later, a body with no PRF call, and a plain copy
-    /// of a held value or of a parameter.
     #[test]
     fn the_kdf_zeroizing_check_catches_what_it_must() {
         const HELD: &str = "\
@@ -5955,9 +5891,6 @@ thread_local! { pub static ONLY_IN_TESTS: fn() = || {}; }
             .collect()
     }
 
-    /// ISC-290: `Tls12Prf` is implemented for HMAC-SHA-256, -384 and -512
-    /// and `Tls13Prf` for HMAC-SHA-256 and -384, each naming its own
-    /// service, and for nothing else.
     #[test]
     fn tls_kdf_hash_bounds() {
         let src = read_source_dir(TLS_KDF_SRC);
@@ -6236,19 +6169,7 @@ mod tests {
             .collect()
     }
 
-    /// What a header contract fails to state against its table entry: the
-    /// contract is missing or its declaration appears twice; it does not say
-    /// it is gated on its service by printed name, or names another of
-    /// `services`; its `Returns` bullets differ in number from the table's,
-    /// or one names other codes than its row or lacks its row's condition,
-    /// so two bullets of the same code in swapped order fail; the sentence
-    /// on untouched output is missing where the table gives one; or its
-    /// `Buffers:` paragraph leaves out a pointer parameter of the
-    /// declaration or a size the table gives.
-    ///
-    /// Read from the text: the gate sentence is matched as `Gated on the
-    /// service` followed by the name, so a contract that says it another way
-    /// fails here.
+    /// What a header contract fails to state against its table entry.
     fn c_contract_errors(header: &str, entry: &CContract, services: &[&str]) -> Vec<String> {
         let name = &entry.name;
         let Some((comment, params)) = header_contract(header, name) else {
@@ -6268,6 +6189,11 @@ mod tests {
             if flat.contains(&format!("`{other}`")) {
                 errors.push(format!("`{name}`: names the service `{other}`"));
             }
+        }
+        if !flat.contains("Returns `Ok = 0` on success, otherwise the first of, in this order:") {
+            errors.push(format!(
+                "`{name}`: does not say it returns `Ok = 0` on success"
+            ));
         }
         let bullets = returns_bullets(comment);
         if bullets.len() != entry.returns.len() {
@@ -6318,9 +6244,6 @@ mod tests {
         errors
     }
 
-    /// ISC-302: the header contract of each of the ten TLS C functions names
-    /// every result code the function returns, in order, and the service it
-    /// is gated on; the six TLS 1.2 contracts state their buffer sizes.
     #[test]
     fn tls_contracts_name_every_code() {
         let header = read_source(FFI_HEADER);
@@ -6389,13 +6312,22 @@ mod tests {
     /// header: the pointers, the overlap, not operational on entry, the
     /// profile, one `InvalidInput = 5` bullet per input check in `checks`, the
     /// output over its maximum, and leaving the operational state.
-    fn kdf_returns(checks: &[&str], out_len: &str) -> Vec<ReturnsRow> {
+    fn kdf_returns(
+        out: &str,
+        inputs: &str,
+        checks: &[&str],
+        out_len: &str,
+        max: &str,
+    ) -> Vec<ReturnsRow> {
         let mut rows = vec![
             (
                 vec![("NullPointer", 10), ("InvalidInput", 5)],
                 "in parameter order".to_string(),
             ),
-            (vec![("InvalidInput", 5)], "shares a byte with".to_string()),
+            (
+                vec![("InvalidInput", 5)],
+                format!("`{out}` shares a byte with {inputs}."),
+            ),
             (
                 vec![("NotOperational", 1)],
                 "the module is not operational".to_string(),
@@ -6410,22 +6342,31 @@ mod tests {
                 .iter()
                 .map(|check| (vec![("InvalidInput", 5)], (*check).to_string())),
         );
-        rows.push((vec![("OutputTooLong", 12)], format!("`{out_len}` exceeds")));
+        rows.push((
+            vec![("OutputTooLong", 12)],
+            format!("`{out_len}` exceeds {max}."),
+        ));
         rows.push((
             vec![("NotOperational", 1)],
-            "leaves the operational state".to_string(),
+            format!(
+                "the derivation fails, or the module leaves the operational state during the \
+                 derivation or before the output is copied; `{out}` then holds zeros for its \
+                 `{out_len}` bytes."
+            ),
         ));
         rows
     }
 
     /// One hash of the KDF C functions: the suffix, `H`, the HKDF maximum
-    /// output as the header writes it, and the identifier and printed name of
-    /// the HKDF, PBKDF2 and SP 800-108 services.
+    /// output as the header writes it, the identifier and printed name of
+    /// the HKDF, PBKDF2 and SP 800-108 services, and those of the service the
+    /// HKDF-Extract and HKDF-Expand functions are gated on.
     struct KdfHash {
         suffix: &'static str,
         len: usize,
         hkdf_max: &'static str,
         services: [(&'static str, &'static str); 3],
+        extract_expand: (&'static str, &'static str),
     }
 
     const KDF_HASHES: [KdfHash; 3] = [
@@ -6438,6 +6379,7 @@ mod tests {
                 ("Pbkdf2HmacSha256", "PBKDF2-HMAC-SHA-256"),
                 ("KbkdfHmacSha256", "KBKDF-HMAC-SHA-256"),
             ],
+            extract_expand: ("Tls13KdfSha256", "TLS 1.3 KDF (HMAC-SHA-256)"),
         },
         KdfHash {
             suffix: "sha384",
@@ -6448,6 +6390,7 @@ mod tests {
                 ("Pbkdf2HmacSha384", "PBKDF2-HMAC-SHA-384"),
                 ("KbkdfHmacSha384", "KBKDF-HMAC-SHA-384"),
             ],
+            extract_expand: ("Tls13KdfSha384", "TLS 1.3 KDF (HMAC-SHA-384)"),
         },
         KdfHash {
             suffix: "sha512",
@@ -6458,12 +6401,47 @@ mod tests {
                 ("Pbkdf2HmacSha512", "PBKDF2-HMAC-SHA-512"),
                 ("KbkdfHmacSha512", "KBKDF-HMAC-SHA-512"),
             ],
+            extract_expand: ("HkdfSha512", "HKDF-SHA-512"),
         },
     ];
 
-    /// The fifteen HKDF, PBKDF2 and SP 800-108 C functions with the
-    /// `Returns` bullets each must have, the service it is gated on, the size
-    /// of each buffer and the sentence on untouched output.
+    /// The bullets of an HKDF-Extract (`expand_len` `None`) or HKDF-Expand
+    /// (`Some` of its length parameter and maximum) header contract, in order: the
+    /// pointers, not operational on entry, the profile, for expand the output
+    /// over its maximum, and leaving the operational state.
+    fn extract_expand_returns(expand_len: Option<(&str, &str)>) -> Vec<ReturnsRow> {
+        let mut rows = vec![
+            (
+                vec![("NullPointer", 10), ("InvalidInput", 5)],
+                "in parameter order".to_string(),
+            ),
+            (
+                vec![("NotOperational", 1)],
+                "the module is not operational".to_string(),
+            ),
+            (
+                vec![("AlgorithmRestricted", 6)],
+                "the active profile does not admit".to_string(),
+            ),
+        ];
+        if let Some((len, max)) = expand_len {
+            rows.push((
+                vec![("OutputTooLong", 12)],
+                format!("`{len}` exceeds {max}."),
+            ));
+        }
+        rows.push((
+            vec![("NotOperational", 1)],
+            "leaves the operational state".to_string(),
+        ));
+        rows
+    }
+
+    /// The one-call HKDF, PBKDF2 and SP 800-108 C functions and the HKDF
+    /// extract and expand functions, with the `Returns` bullets each must
+    /// have, the service it is gated on, the size of each buffer and the
+    /// sentence on untouched output.
+    #[allow(clippy::too_many_lines, reason = "one table entry per function")]
     fn kdf_c_contracts() -> Vec<CContract> {
         let untouched = |out: &str| {
             Some(format!(
@@ -6474,6 +6452,7 @@ mod tests {
             let mut sizes = vec![
                 "`key`, `key_len` readable bytes, at least 14".to_string(),
                 "`label`, `label_len` readable bytes, with no 0x00 byte".to_string(),
+                "`context`, `context_len` readable bytes".to_string(),
                 "`out`, `out_len` writable bytes, 1 to 16,320".to_string(),
             ];
             if let Some(len) = iv {
@@ -6486,10 +6465,18 @@ mod tests {
             let [(_, hkdf), (_, pbkdf2), (_, kbkdf)] = h.services;
             table.push(CContract {
                 name: format!("oxi_hkdf_{}", h.suffix),
-                returns: kdf_returns(&["`ikm_len` is 0", "`okm_len` is 0"], "okm_len"),
+                returns: kdf_returns(
+                    "okm_out",
+                    "`salt`, `ikm` or `info`",
+                    &["`ikm_len` is 0", "`okm_len` is 0"],
+                    "okm_len",
+                    h.hkdf_max,
+                ),
                 service: hkdf,
                 sizes: vec![
+                    "`salt`, `salt_len` readable bytes, any length".to_string(),
                     "`ikm`, `ikm_len` readable bytes, at least 1".to_string(),
+                    "`info`, `info_len` readable bytes".to_string(),
                     format!("`okm_out`, `okm_len` writable bytes, 1 to {}", h.hkdf_max),
                     format!("default salt of {} zero bytes", h.len),
                 ],
@@ -6498,6 +6485,8 @@ mod tests {
             table.push(CContract {
                 name: format!("oxi_pbkdf2_hmac_{}", h.suffix),
                 returns: kdf_returns(
+                    "key_out",
+                    "`password` or `salt`",
                     &[
                         "`password_len` is below 10",
                         "`salt_len` is below 16",
@@ -6505,6 +6494,7 @@ mod tests {
                         "`key_len` is below 14",
                     ],
                     "key_len",
+                    "16,320",
                 ),
                 service: pbkdf2,
                 sizes: vec![
@@ -6523,7 +6513,13 @@ mod tests {
             for mode in ["counter", "double_pipeline"] {
                 table.push(CContract {
                     name: format!("oxi_kbkdf_{mode}_hmac_{}", h.suffix),
-                    returns: kdf_returns(&label_checks, "out_len"),
+                    returns: kdf_returns(
+                        "out",
+                        "`key`, `label` or `context`",
+                        &label_checks,
+                        "out_len",
+                        "16,320",
+                    ),
                     service: kbkdf,
                     sizes: kbkdf_sizes(None),
                     untouched: untouched("out"),
@@ -6533,33 +6529,92 @@ mod tests {
             table.push(CContract {
                 name: format!("oxi_kbkdf_feedback_hmac_{}", h.suffix),
                 returns: kdf_returns(
+                    "out",
+                    "`key`, `iv`, `label` or `context`",
                     &[label_checks[0], &iv_check, label_checks[1], label_checks[2]],
                     "out_len",
+                    "16,320",
                 ),
                 service: kbkdf,
                 sizes: kbkdf_sizes(Some(h.len)),
                 untouched: untouched("out"),
             });
+            let (_, extract_expand) = h.extract_expand;
+            table.push(CContract {
+                name: format!("oxi_hkdf_{}_extract", h.suffix),
+                returns: extract_expand_returns(None),
+                service: extract_expand,
+                sizes: vec![
+                    format!("default salt of {} zero bytes", h.len),
+                    format!("`prk_out`, {} writable bytes", h.len),
+                ],
+                untouched: untouched("prk_out"),
+            });
+            table.push(CContract {
+                name: format!("oxi_hkdf_{}_expand", h.suffix),
+                returns: extract_expand_returns(Some(("okm_len", h.hkdf_max))),
+                service: extract_expand,
+                sizes: vec![
+                    format!("`prk_ptr`, {} readable bytes", h.len),
+                    format!("`okm_out`, `okm_len` writable bytes, 0 to {}", h.hkdf_max),
+                ],
+                untouched: untouched("okm_out"),
+            });
         }
         table
     }
 
-    /// ISC-342: the header contract of each of the fifteen HKDF, PBKDF2 and
-    /// SP 800-108 C functions states its buffer sizes, every result code of
-    /// its rows in order and the printed name of its service.
+    /// What the contract of an HKDF-Extract or HKDF-Expand function over
+    /// SHA-256 or SHA-384 fails to state beyond its table entry: that it is
+    /// for the TLS 1.3 key schedule only, that every CNSA profile refuses
+    /// it, and the one-call HKDF to call under a CNSA profile,
+    /// `oxi_hkdf_sha384`, the only one-call HKDF every CNSA profile admits.
+    fn tls13_restriction_errors(header: &str, name: &str) -> Vec<String> {
+        let Some((comment, _)) = header_contract(header, name) else {
+            return vec![format!("`{name}`: no contract")];
+        };
+        let flat = comment.split_whitespace().collect::<Vec<_>>().join(" ");
+        [
+            "for the TLS 1.3 key schedule only",
+            "which every CNSA profile refuses",
+            "[`oxi_hkdf_sha384`]",
+        ]
+        .iter()
+        .filter(|phrase| !flat.contains(**phrase))
+        .map(|phrase| format!("`{name}`: does not say {phrase:?}"))
+        .collect()
+    }
+
     #[test]
     fn kdf_contracts_name_every_code() {
         let header = read_source(FFI_HEADER);
         let table = kdf_c_contracts();
-        assert_eq!(table.len(), 15, "three hashes of five functions");
-        let services: Vec<&str> = KDF_HASHES
+        assert_eq!(table.len(), 21, "three hashes of seven functions");
+        let mut services: Vec<&str> = KDF_HASHES
             .iter()
             .flat_map(|h| h.services.iter().map(|(_, printed)| *printed))
             .collect();
         assert_eq!(services.len(), 9, "three services per hash");
+        services.extend(
+            KDF_HASHES
+                .iter()
+                .map(|h| h.extract_expand.1)
+                .filter(|s| s.starts_with("TLS 1.3")),
+        );
+        assert_eq!(services.len(), 11, "and the two TLS 1.3 KDF services");
+        let tls13: Vec<String> = ["sha256", "sha384"]
+            .iter()
+            .flat_map(|h| ["extract", "expand"].map(|f| format!("oxi_hkdf_{h}_{f}")))
+            .collect();
+        assert_eq!(tls13.len(), 4);
         let errors: Vec<String> = table
             .iter()
             .flat_map(|entry| c_contract_errors(&header, entry, &services))
+            .chain(
+                tls13
+                    .iter()
+                    .flat_map(|name| tls13_restriction_errors(&header, name)),
+            )
             .collect();
         assert!(
             errors.is_empty(),
@@ -6573,9 +6628,7 @@ mod tests {
             .filter(|n| {
                 n.starts_with("oxi_pbkdf2_")
                     || n.starts_with("oxi_kbkdf_")
-                    || (n.starts_with("oxi_hkdf_")
-                        && !n.ends_with("_extract")
-                        && !n.ends_with("_expand"))
+                    || n.starts_with("oxi_hkdf_")
             })
             .collect();
         let tabled: BTreeSet<&str> = table.iter().map(|c| c.name.as_str()).collect();
@@ -6583,7 +6636,7 @@ mod tests {
 
         let module = read_source("crates/oxicrypt-module/src/lib.rs");
         for h in &KDF_HASHES {
-            for (id, printed) in h.services {
+            for (id, printed) in h.services.iter().chain([&h.extract_expand]) {
                 assert_eq!(
                     module_service(&module, id).map(|(_, name)| name),
                     Some(printed.to_string()),
@@ -6844,14 +6897,7 @@ int oxi_f(const uint8_t *a,
         standard: &'static str,
     }
 
-    /// What §4.2 fails to state for the TLS services: a TLS row count that
-    /// differs from the expected rows, a service named by no row or by more
-    /// than one, and a row whose service cell is not the printed name,
-    /// whose Standard cell lacks its citation or cites RFC 5246 §8.1, or
-    /// whose entry-point cell does not name the identifier with its
-    /// discriminant, each Rust function, the HMAC instantiation and each C
-    /// function, or names a C function or instantiation of another row or a
-    /// Rust function of the other TLS version.
+    /// What §4.2 fails to state for the TLS services against `expected`.
     fn tls_service_row_errors(policy: &str, expected: &[TlsServiceRow]) -> Vec<String> {
         let rows = service_table_rows(policy);
         let tls: Vec<&(usize, String, String, String)> = rows
@@ -7271,12 +7317,7 @@ int oxi_f(const uint8_t *a,
         ),
     ];
 
-    /// What the table rows of `section` fail to state for each of `wanted`:
-    /// exactly one row whose first cell starts with the name, seven cells,
-    /// class `CSP`, owner `oxicrypt-tls-kdf`, naming every listed function,
-    /// its storage and destruction phrases in those cells and neither `not
-    /// zeroized` nor `never zeroized` in the destruction cell; and no other
-    /// row whose first cell starts with `TLS`.
+    /// What the TLS SSP rows of `section` fail to state against `wanted`.
     fn tls_ssp_row_errors(section: &str, wanted: &[SspRow]) -> Vec<String> {
         let rows = table_rows(section);
         let mut errors = Vec::new();
@@ -7434,11 +7475,8 @@ int oxi_f(const uint8_t *a,
         Ok(text[at..end].matches("KatEntry {").count())
     }
 
-    /// What the §10.1 table fails to state for the TLS self-tests: exactly
-    /// one row naming `oxicrypt_tls_kdf::KATS`, with `entries` entries,
-    /// describing the RFC 7627 extended master secret vector, NIST ACVP
-    /// `TLS-v1.2` `RFC7627` group 1, case 1, and naming neither a master
-    /// secret not preceded by `extended`, nor `§8.1`, nor `PRF KAT`.
+    /// What the §10.1 table fails to state for the TLS self-tests, which hold
+    /// `entries` entries.
     fn tls_self_test_row_errors(section: &str, entries: usize) -> Vec<String> {
         let rows = table_rows(section);
         let mine: Vec<&Vec<String>> = rows
@@ -7747,6 +7785,43 @@ int oxi_f(const uint8_t *a,
         rows
     }
 
+    /// The C functions the §4.2 row of KDF identifier `id` names: the
+    /// one-call HKDF, PBKDF2 and the three SP 800-108 modes over SHA-256,
+    /// SHA-384 and SHA-512, and none for any other hash.
+    fn kdf_c_functions(id: &str) -> Vec<String> {
+        let c_hash = |h: &str| match h {
+            "Sha256" | "Sha384" | "Sha512" => Some(h.to_ascii_lowercase()),
+            _ => None,
+        };
+        if let Some(h) = id.strip_prefix("Hkdf").and_then(c_hash) {
+            vec![format!("`oxi_hkdf_{h}`")]
+        } else if let Some(h) = id.strip_prefix("KbkdfHmac").and_then(c_hash) {
+            ["counter", "feedback", "double_pipeline"]
+                .iter()
+                .map(|mode| format!("`oxi_kbkdf_{mode}_hmac_{h}`"))
+                .collect()
+        } else if let Some(h) = id.strip_prefix("Pbkdf2Hmac").and_then(c_hash) {
+            vec![format!("`oxi_pbkdf2_hmac_{h}`")]
+        } else {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn the_kdf_c_functions_are_the_exported_fifteen() {
+        let abi = read_doc("crates/oxicrypt-ffi/abi/v4.txt");
+        let names: Vec<String> = kdf_rows_expected()
+            .iter()
+            .flat_map(|(id, _)| kdf_c_functions(id))
+            .collect();
+        assert_eq!(names.len(), 15, "{names:?}");
+        for name in &names {
+            let symbol = format!("{}(", name.trim_matches('`'));
+            let count = abi.lines().filter(|l| l.starts_with(&symbol)).count();
+            assert_eq!(count, 1, "{symbol} appears {count} times in abi/v4.txt");
+        }
+    }
+
     /// The phrases `text` lacks, each reported by name.
     fn missing_phrases(text: &str, phrases: &[&str]) -> Vec<String> {
         phrases
@@ -7756,10 +7831,7 @@ int oxi_f(const uint8_t *a,
             .collect()
     }
 
-    /// What §4.2 fails to state about the 32 KDF services: one row per
-    /// identifier naming its Rust entry point, with the profiles the gates
-    /// admit, no row for HKDF over SHA-1 or a CMAC KBKDF, and the paragraph
-    /// on the deprecated SHA-512 extract and expand.
+    /// What §4.2 fails to state about the KDF services.
     fn kdf_service_row_errors(
         section: &str,
         c1: &BTreeSet<String>,
@@ -7779,6 +7851,11 @@ int oxi_f(const uint8_t *a,
             };
             if !row.last().is_some_and(|c| c.contains(&entry)) {
                 errors.push(format!("the {tag} row does not name {entry}"));
+            }
+            for c_fn in kdf_c_functions(&id) {
+                if !row.last().is_some_and(|c| c.contains(&c_fn)) {
+                    errors.push(format!("the {tag} row does not name the C function {c_fn}"));
+                }
             }
             let (a1, a2) = (c1.contains(&id), c2.contains(&id));
             let mut want = vec!["U"];
@@ -7824,7 +7901,8 @@ int oxi_f(const uint8_t *a,
     }
 
     /// ISC-349: §4.2 has one row per KDF identifier, 32, naming its Rust
-    /// entry point with the profiles the gates admit, and states that
+    /// entry point and, over SHA-256, SHA-384 and SHA-512, its C functions,
+    /// with the profiles the gates admit, and states that
     /// HKDF-Extract and HKDF-Expand over SHA-512 are not an approved service.
     #[test]
     fn policy_kdf_service_rows() {
@@ -7841,14 +7919,12 @@ int oxi_f(const uint8_t *a,
         assert!(errors.is_empty(), "policy §4.2:\n  {}", errors.join("\n  "));
     }
 
-    /// The service-row check passes a row that matches and fails a wrong
-    /// profile, a missing row and a missing entry point.
     #[test]
     fn the_kdf_service_row_check_catches_what_it_must() {
         let c1: BTreeSet<String> = ["HkdfSha384".to_string()].into();
         let c2 = c1.clone();
         let errors = kdf_service_row_errors(
-            "| A | B | C | U, C1, C2, M | `oxicrypt_kdf::HkdfSha384::derive`; `Service::HkdfSha384` |\n\
+            "| A | B | C | U, C1, C2, M | `oxicrypt_kdf::HkdfSha384::derive` (C: `oxi_hkdf_sha384`); `Service::HkdfSha384` |\n\
              | A | B | C | U | `oxicrypt_kdf::HkdfSha256`; `Service::HkdfSha256` |\n",
             &c1,
             &c2,
@@ -7878,12 +7954,28 @@ int oxi_f(const uint8_t *a,
             wrong.iter().any(|e| e.contains("profiles read")),
             "{wrong:?}"
         );
+        assert!(
+            wrong
+                .iter()
+                .any(|e| e.contains("does not name the C function `oxi_hkdf_sha384`")),
+            "{wrong:?}"
+        );
+        let other_hash = kdf_service_row_errors(
+            "| A | B | C | U | `oxicrypt_kdf::HkdfSha224::derive`; `Service::HkdfSha224` |\n",
+            &c1,
+            &c2,
+        );
+        assert!(
+            !other_hash.iter().any(|e| e.contains("C function")),
+            "{other_hash:?}"
+        );
     }
 
-    /// ISC-349: the IG D.N statements for PBKDF2: the §5.4 options with
-    /// their functions, the certificate sentence, the three §5.4 rules, the
-    /// password minimum with its guessing arithmetic and random-choice rule,
-    /// §5.2 whole, the storage-only, operator-authentication and salt rules.
+    /// The IG D.N statements for PBKDF2: the §5.4 options with their
+    /// functions, the certificate sentence, the three §5.4 rules, the password
+    /// minimum with its guessing arithmetic and random-choice rule, the
+    /// SP 800-132 §5.2 iteration-count guidance, the storage-only,
+    /// operator-authentication and salt rules.
     #[test]
     fn policy_pbkdf2_dn_statements() {
         let Some(policy) = read_policy() else {
@@ -8045,8 +8137,8 @@ int oxi_f(const uint8_t *a,
         );
     }
 
-    /// ISC-349: §9.1 has one SSP row per KDF secret, each with its
-    /// zeroization, and not the combined row they replace.
+    /// §9.1 has one SSP row per KDF secret, each with its zeroization, and no
+    /// combined HKDF / SP 800-108 row.
     #[test]
     fn policy_kdf_ssp_rows() {
         let Some(policy) = read_policy() else {
@@ -8528,16 +8620,7 @@ int oxi_f(const uint8_t *a,
         }
 
         /// The kind of owned array a `let` binding holds, from its type
-        /// annotation if it has one ([`classify_annotation`]) and otherwise
-        /// from its initializer; `None` when it holds no owned array (a
-        /// reference, a scalar, a hash object, an aggregate). An initializer
-        /// whose value the scan cannot name (a block, an `if`, a `match`, a
-        /// parenthesized expression, a dereference, an array expression) and
-        /// a `let` with neither annotation nor initializer count as plain, so
-        /// such a binding needs an annotation to pass. A call chain is plain
-        /// if any of its calls yields an array and otherwise takes the kind
-        /// of its last call; an initializer with no call follows
-        /// [`no_call_kind`].
+        /// annotation or else its initializer; `None` when it holds none.
         fn classify_let(
             annotation: Option<&str>,
             init: &str,
@@ -8548,7 +8631,6 @@ int oxi_f(const uint8_t *a,
             }
             let init = init.trim_start();
             if init.is_empty() {
-                // `let x;`: neither annotation nor initializer names it.
                 return Some(BufferKind::Plain);
             }
             let mut depth = 0usize;
@@ -8591,8 +8673,6 @@ int oxi_f(const uint8_t *a,
             if wraps && calls.len() == 1 {
                 return Some(BufferKind::Zeroizing);
             }
-            // The chain is plain if any of its calls yields an array, and
-            // otherwise takes the kind of its last call.
             if calls
                 .iter()
                 .any(|c| call_kind(c, returns) == Some(BufferKind::Plain))
@@ -8762,8 +8842,6 @@ int oxi_f(const uint8_t *a,
                 }
                 let mut rest = text[at + 4..].trim_start();
                 rest = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
-                // A `let` with no initializer ends at its `;`; its kind comes
-                // from its annotation alone.
                 let (eq, init) = match top_level_eq(rest) {
                     Some(eq) => (eq, &rest[eq + 1..]),
                     None => (first_top_level(rest, 0, b";").unwrap_or(rest.len()), ""),
@@ -8808,11 +8886,7 @@ int oxi_f(const uint8_t *a,
         }
 
         /// Fields of `struct name { .. }` in `text` that are neither `Zeroizing`
-        /// nor zeroized by `impl Drop for name`, as `(name, field)`; a struct not
-        /// found or with no fields is reported as `(name, "<missing>")`. A field
-        /// passes when its type begins with `Zeroizing<`, or when a line of the
-        /// `Drop` body calls a `zeroize` function on the whole field,
-        /// `&mut self.<field>)`.
+        /// nor zeroized whole by `impl Drop for name`, as `(name, field)`.
         fn unwiped_fields(text: &str, name: &str) -> Vec<(String, String)> {
             let missing = || vec![(name.to_string(), "<missing>".to_string())];
             let Some(at) = text.find(&format!("struct {name} {{")) else {
@@ -8873,10 +8947,7 @@ int oxi_f(const uint8_t *a,
             out.into_iter().filter(|s| !s.trim().is_empty()).collect()
         }
 
-        /// Everything the FIPS 205 §3.1 rule finds wrong in `src`: a plain array
-        /// local or an aggregate field not zeroized, not on `reviewed`; a helper of
-        /// `helpers` with a definition whose return type is not `Zeroizing` or
-        /// with no definition, and an entry of `reviewed` that matches nothing.
+        /// Everything the FIPS 205 §3.1 rule finds wrong in `src`.
         fn buffer_violations(
             src: &str,
             aggregates: &[&str],
@@ -8935,35 +9006,13 @@ int oxi_f(const uint8_t *a,
 
         /// FIPS 205 §3.1: local copies of inputs and sensitive intermediate data
         /// are destroyed as soon as they are no longer needed, in key
-        /// generation, signing and verification. In `slh_dsa_impl.rs`, outside
-        /// test items, this check lists every `let` binding of an owned array
-        /// and every field of `HMsgOutput`, `Adrs` and `ExternalPrefix`, and
-        /// fails on any that is neither `Zeroizing` (or, for a field, zeroized by
-        /// its aggregate's `Drop`) nor on [`SLH_DSA_REVIEWED_PLAIN`]. A binding
-        /// whose value comes from a call defined outside the file, other than
-        /// those in [`NON_ARRAY_EXTERNAL`], counts as plain unless its type
-        /// annotation names a non-array type or `Zeroizing`. It also fails
-        /// unless every definition of `prf`, `prf_msg`, `chain`, `f`,
-        /// `fors_sk_gen` and `wots_secret` returns a `Zeroizing` type, and
-        /// unless it finds zeroizing bindings in each function of
-        /// [`SLH_DSA_ZEROIZING_WITNESSES`] and at least
-        /// [`SLH_DSA_MIN_ZEROIZING_LOCALS`] in all.
+        /// generation, signing and verification.
         ///
-        /// It is a source-text check and does not see: code a macro builds from
-        /// its arguments, or a `let` inside another macro's invocation that the
-        /// text does not show; `cfg`, beyond dropping `#[cfg(test)]` and
-        /// `#[cfg(all(test, ..))]` items; temporaries that are never bound, a
-        /// value moved out of a `Zeroizing` or returned by value (a move leaves
-        /// its source not zeroized); whether a scalar local holds a secret; tuple
-        /// patterns, which are classified only as a whole, and bindings
-        /// whose annotation is a type alias for an array; arrays passed by
-        /// value as parameters; bindings made by `for`, `match`, `if let` and
-        /// `while let` patterns; arrays held in a type other than the three
-        /// aggregates;
-        /// and whether a binding's block is the narrowest one that uses it.
-        /// A reviewed-list entry is keyed by
-        /// function and binding name, and the same names repeat across the
-        /// SHA2 and SHAKE arms of a helper, so one entry covers both.
+        /// This is a source-text check: it does not prove that every copy of a
+        /// secret is zeroized, nor that it is zeroized as soon as it is no
+        /// longer needed. A reviewed-list entry is keyed by function and binding
+        /// name, and the same names repeat across the SHA2 and SHAKE arms of a
+        /// helper, so one entry covers both.
         #[test]
         fn slh_dsa_has_no_plain_intermediate_buffers() {
             let src = read_doc(SLH_DSA_IMPL);

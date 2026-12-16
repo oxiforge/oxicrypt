@@ -193,7 +193,8 @@ fn the_header_keeps_every_recorded_signature_at_this_abi() {
         recorded.len()
     );
 
-    // Positive control: one changed and one removed signature are found.
+    // Positive control: one changed signature, one removed signature and one
+    // renumbered status code are found.
     let mut altered = header.clone();
     assert!(altered.remove("oxi_sha384(const uint8_t *, uintptr_t, uint8_t *) -> int"));
     altered.insert("oxi_sha384(const uint8_t *, uint32_t, uint8_t *) -> int".to_owned());
@@ -318,6 +319,37 @@ fn slh_dsa_deprecations_name_their_replacements() {
         doc_comment("/* a */\nint y;\nint oxi_x(void);", "oxi_x"),
         None
     );
+}
+
+/// `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand` keep their
+/// declarations, and each header comment marks the function deprecated,
+/// names `oxi_hkdf_sha512` and names the next ABI number as the one that
+/// removes it (SP 800-56C Rev. 2 §5.3: the PRK is not an output).
+#[test]
+fn hkdf_sha512_deprecations_name_their_replacement() {
+    let header = read("include/oxicrypt.h");
+    let next = crate::OXI_ABI_VERSION + 1;
+    let replacement = "oxi_hkdf_sha512";
+    assert!(
+        header.contains(&format!("\nint {replacement}(")),
+        "{replacement} is not declared"
+    );
+    let mut checked = 0;
+    for name in ["oxi_hkdf_sha512_extract", "oxi_hkdf_sha512_expand"] {
+        let doc = doc_comment(&header, name).unwrap_or_else(|| panic!("{name}: no comment"));
+        assert!(
+            names_its_replacement(doc, replacement, next),
+            "{name}: the comment must say Deprecated, name {replacement} and name ABI {next}:\n{doc}"
+        );
+        // Positive controls: a comment without the word, another
+        // replacement and a later ABI are each refused.
+        let undeprecated = doc.replace("Deprecated", "Note");
+        assert!(!names_its_replacement(&undeprecated, replacement, next));
+        assert!(!names_its_replacement(doc, "oxi_hkdf_sha384", next));
+        assert!(!names_its_replacement(doc, replacement, next + 1));
+        checked += 1;
+    }
+    assert_eq!(checked, 2);
 }
 
 #[test]

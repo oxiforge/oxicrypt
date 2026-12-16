@@ -12452,7 +12452,7 @@ functions:
 
   - name: oxi_hkdf_sha256_extract
     module: oxicrypt-ffi
-    description: Run HKDF-Extract (RFC 5869 §2.2) with HMAC-SHA-256, writing the 32-byte PRK into prk_out; a NULL or zero-length salt is treated as 32 zero bytes.
+    description: "Run HKDF-Extract (RFC 5869 §2.2) with HMAC-SHA-256 for the TLS 1.3 key schedule only, gated on TLS 1.3 KDF (HMAC-SHA-256) and refused under every CNSA profile (where oxi_hkdf_sha384 is the one-call HKDF admitted), writing the 32-byte PRK into prk_out, with a NULL or zero-length salt treated as 32 zero bytes and prk_out zeroed when the derivation fails or the module leaves the operational state before the copy."
     signature: >-
       int oxi_hkdf_sha256_extract(const uint8_t *salt_ptr, size_t salt_len,
       const uint8_t *ikm_ptr, size_t ikm_len, uint8_t *prk_out)
@@ -12484,10 +12484,12 @@ functions:
           condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: salt_len or ikm_len exceeds SIZE_MAX / 2.
 
   - name: oxi_hkdf_sha256_expand
     module: oxicrypt-ffi
-    description: Run HKDF-Expand (RFC 5869 §2.3) with HMAC-SHA-256 from a 32-byte PRK, filling okm_out with okm_len bytes; returns OxiResult::OutputTooLong (12) when okm_len exceeds 8160.
+    description: "Run HKDF-Expand (RFC 5869 §2.3) with HMAC-SHA-256 for the TLS 1.3 key schedule only, gated on TLS 1.3 KDF (HMAC-SHA-256) and refused under every CNSA profile (where oxi_hkdf_sha384 is the one-call HKDF admitted), filling okm_out with okm_len bytes from a 32-byte PRK, returning OxiResult::OutputTooLong (12) when okm_len exceeds 8160 and leaving okm_out zeroed when the derivation fails or the module leaves the operational state before the copy."
     signature: >-
       int oxi_hkdf_sha256_expand(const uint8_t *prk_ptr,
       const uint8_t *info_ptr, size_t info_len,
@@ -12524,10 +12526,12 @@ functions:
           condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: info_len exceeds SIZE_MAX / 2.
 
   - name: oxi_hkdf_sha384_extract
     module: oxicrypt-ffi
-    description: Run HKDF-Extract (RFC 5869 §2.2) with HMAC-SHA-384, writing the 48-byte PRK into prk_out; a NULL or zero-length salt is treated as 48 zero bytes.
+    description: "Run HKDF-Extract (RFC 5869 §2.2) with HMAC-SHA-384 for the TLS 1.3 key schedule only, gated on TLS 1.3 KDF (HMAC-SHA-384) and refused under every CNSA profile (where oxi_hkdf_sha384 is the function to call), writing the 48-byte PRK into prk_out, with a NULL or zero-length salt treated as 48 zero bytes and prk_out zeroed when the derivation fails or the module leaves the operational state before the copy."
     signature: >-
       int oxi_hkdf_sha384_extract(const uint8_t *salt_ptr, size_t salt_len,
       const uint8_t *ikm_ptr, size_t ikm_len, uint8_t *prk_out)
@@ -12559,10 +12563,12 @@ functions:
           condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: salt_len or ikm_len exceeds SIZE_MAX / 2.
 
   - name: oxi_hkdf_sha384_expand
     module: oxicrypt-ffi
-    description: Run HKDF-Expand (RFC 5869 §2.3) with HMAC-SHA-384 from a 48-byte PRK, filling okm_out with okm_len bytes; returns OxiResult::OutputTooLong (12) when okm_len exceeds 12240.
+    description: "Run HKDF-Expand (RFC 5869 §2.3) with HMAC-SHA-384 for the TLS 1.3 key schedule only, gated on TLS 1.3 KDF (HMAC-SHA-384) and refused under every CNSA profile (where oxi_hkdf_sha384 is the function to call), filling okm_out with okm_len bytes from a 48-byte PRK, returning OxiResult::OutputTooLong (12) when okm_len exceeds 12240 and leaving okm_out zeroed when the derivation fails or the module leaves the operational state before the copy."
     signature: >-
       int oxi_hkdf_sha384_expand(const uint8_t *prk_ptr,
       const uint8_t *info_ptr, size_t info_len,
@@ -12599,10 +12605,12 @@ functions:
           condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: info_len exceeds SIZE_MAX / 2.
 
   - name: oxi_hkdf_sha512_extract
     module: oxicrypt-ffi
-    description: Run HKDF-Extract (RFC 5869 §2.2) with HMAC-SHA-512, writing the 64-byte PRK into prk_out; a NULL or zero-length salt is treated as 64 zero bytes.
+    description: "Run HKDF-Extract (RFC 5869 §2.2) with HMAC-SHA-512, gated on HKDF-SHA-512, deprecated in favour of oxi_hkdf_sha512, removed at ABI 5 and not the approved HKDF service, writing the 64-byte PRK into prk_out, with a NULL or zero-length salt treated as 64 zero bytes and prk_out zeroed when the derivation fails or the module leaves the operational state before the copy."
     signature: >-
       int oxi_hkdf_sha512_extract(const uint8_t *salt_ptr, size_t salt_len,
       const uint8_t *ikm_ptr, size_t ikm_len, uint8_t *prk_out)
@@ -12634,10 +12642,12 @@ functions:
           condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: salt_len or ikm_len exceeds SIZE_MAX / 2.
 
   - name: oxi_hkdf_sha512_expand
     module: oxicrypt-ffi
-    description: Run HKDF-Expand (RFC 5869 §2.3) with HMAC-SHA-512 from a 64-byte PRK, filling okm_out with okm_len bytes; returns OxiResult::OutputTooLong (12) when okm_len exceeds 16320.
+    description: "Run HKDF-Expand (RFC 5869 §2.3) with HMAC-SHA-512, gated on HKDF-SHA-512, deprecated in favour of oxi_hkdf_sha512, removed at ABI 5 and not the approved HKDF service, filling okm_out with okm_len bytes from a 64-byte PRK, returning OxiResult::OutputTooLong (12) when okm_len exceeds 16320 and leaving okm_out zeroed when the derivation fails or the module leaves the operational state before the copy."
     signature: >-
       int oxi_hkdf_sha512_expand(const uint8_t *prk_ptr,
       const uint8_t *info_ptr, size_t info_len,
@@ -12674,6 +12684,8 @@ functions:
           condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: info_len exceeds SIZE_MAX / 2.
 
   # HKDF (SP 800-56C Rev. 2 §5), PBKDF2 (SP 800-132) and the SP 800-108 Rev. 1 KDFs over HMAC-SHA-256, HMAC-SHA-384 and HMAC-SHA-512.
 

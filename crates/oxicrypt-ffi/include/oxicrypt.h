@@ -117,11 +117,12 @@ typedef enum {
    */
   OXI_RESULT_BUFFER_TOO_SMALL = 11,
   /*
-   Output bound exceeded. Reused across families: HKDF-Expand requested more than
-   `255 * HashLen` bytes (RFC 5869 §2.3); HMAC_DRBG `generate` requested more than
-   `2^19` bits (SP 800-90A Table 2 `max_number_of_bits_per_request`). Same
-   cross-family-discriminant-reuse pattern as `TagMismatch = 22`: one code, multiple
-   upstream sources, all sharing the same caller-recovery semantic ("ask for less").
+   Output bound exceeded. It is returned for an HKDF output above
+   `255 * HashLen` bytes (RFC 5869 §2.3), a PBKDF2 or SP 800-108 output above
+   the C functions' 16,320-byte maximum, and a DRBG `generate` request above
+   `2^19` bits (SP 800-90A Table 2 `max_number_of_bits_per_request`). Like
+   `TagMismatch = 22`, one code serves several sources that share one remedy,
+   which is to ask for less.
    */
   OXI_RESULT_OUTPUT_TOO_LONG = 12,
   /*
@@ -1050,18 +1051,37 @@ int oxi_ecdsa_p384_verify(const uint8_t *public_key_ptr,
                           const uint8_t *sig_ptr);
 
 /*
- Run HKDF-Extract per RFC 5869 §2.2 with HMAC-SHA-256.
+ HKDF-Extract with HMAC-SHA-256 (RFC 5869 §2.2), for the TLS 1.3 key
+ schedule only (RFC 8446 §7.1): `PRK = HMAC-SHA-256(salt, ikm)`, written to
+ `prk_out`.
 
- Computes `PRK = HMAC-SHA-256(salt, IKM)` and writes the 32-byte
- PRK into `prk_out`. A NULL or zero-length salt is interpreted as
- 32 zero bytes per RFC 5869 §2.2.
+ Buffers: `salt_ptr`, `salt_len` readable bytes, any length, with length 0
+ the default salt of 32 zero bytes; `ikm_ptr`, `ikm_len` readable bytes;
+ `prk_out`, 32 writable bytes.
 
- `prk_out` must point to a buffer of at least 32 bytes.
+ Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
+ profile refuses: HKDF over SHA-256 is refused under every CNSA profile in
+ every form. Under a CNSA profile the one-call HKDF the profile admits is
+ [`oxi_hkdf_sha384`].
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
+   `ikm_ptr` is NULL with a non-zero length or `prk_out` is NULL;
+   `InvalidInput = 5` when `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.3 KDF (HMAC-SHA-256)`.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `prk_out` then holds zeros for its 32 bytes.
+
+ Every refusal before the last leaves `prk_out` untouched. The output is
+ written only on success; the caller then owns it and zeroizes it.
 
  # Safety
 
- All pointer/length pairs must be valid. `prk_out` must be a
- non-NULL writable pointer to ≥32 bytes.
+ Each of `salt_ptr` and `ikm_ptr` must be NULL or valid for reads of its
+ length, and `prk_out` NULL or valid for writes of 32 bytes.
  */
 int oxi_hkdf_sha256_extract(const uint8_t *salt_ptr,
                             uintptr_t salt_len,
@@ -1070,18 +1090,39 @@ int oxi_hkdf_sha256_extract(const uint8_t *salt_ptr,
                             uint8_t *prk_out);
 
 /*
- Run HKDF-Expand per RFC 5869 §2.3 with HMAC-SHA-256.
+ HKDF-Expand with HMAC-SHA-256 (RFC 5869 §2.3), for the TLS 1.3 key
+ schedule only (RFC 8446 §7.1): `okm_len` bytes expanded from the PRK at
+ `prk_ptr` with the `info_ptr` bytes, written to `okm_out`. An `okm_len`
+ of 0 returns `Ok = 0` and writes nothing.
 
- Reconstructs HKDF state from a 32-byte PRK and fills `okm_out`
- with `okm_len` bytes of derived key material. Returns
- `OxiResult::OutputTooLong` when `okm_len > 255 * 32 = 8160`.
+ Buffers: `prk_ptr`, 32 readable bytes; `info_ptr`, `info_len` readable
+ bytes; `okm_out`, `okm_len` writable bytes, 0 to 8,160 (255 × 32).
 
- `prk_ptr` must point to exactly 32 bytes.
+ Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
+ profile refuses: HKDF over SHA-256 is refused under every CNSA profile in
+ every form. Under a CNSA profile the one-call HKDF the profile admits is
+ [`oxi_hkdf_sha384`].
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
+   NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
+   `InvalidInput = 5` when `info_len` exceeds `SIZE_MAX / 2`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.3 KDF (HMAC-SHA-256)`.
+ - `OutputTooLong = 12`: `okm_len` exceeds 8,160.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `okm_out` then holds zeros for its `okm_len` bytes.
+
+ Every refusal before the last leaves `okm_out` untouched. The output is
+ written only on success; the caller then owns it and zeroizes it.
 
  # Safety
 
- All pointer/length pairs must be valid. `okm_out` must be a
- writable pointer to at least `okm_len` bytes.
+ `prk_ptr` must be NULL or valid for reads of 32 bytes, `info_ptr` NULL or
+ valid for reads of `info_len` bytes, and `okm_out` NULL or valid for
+ writes of `okm_len` bytes.
  */
 int oxi_hkdf_sha256_expand(const uint8_t *prk_ptr,
                            const uint8_t *info_ptr,
@@ -1090,18 +1131,36 @@ int oxi_hkdf_sha256_expand(const uint8_t *prk_ptr,
                            uintptr_t okm_len);
 
 /*
- Run HKDF-Extract per RFC 5869 §2.2 with HMAC-SHA-384.
+ HKDF-Extract with HMAC-SHA-384 (RFC 5869 §2.2), for the TLS 1.3 key
+ schedule only (RFC 8446 §7.1): `PRK = HMAC-SHA-384(salt, ikm)`, written to
+ `prk_out`.
 
- Computes `PRK = HMAC-SHA-384(salt, IKM)` and writes the 48-byte
- PRK into `prk_out`. A NULL or zero-length salt is interpreted as
- 48 zero bytes per RFC 5869 §2.2.
+ Buffers: `salt_ptr`, `salt_len` readable bytes, any length, with length 0
+ the default salt of 48 zero bytes; `ikm_ptr`, `ikm_len` readable bytes;
+ `prk_out`, 48 writable bytes.
 
- `prk_out` must point to a buffer of at least 48 bytes.
+ Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`, which every CNSA
+ profile refuses. Under `Cnsa1`, `Cnsa2` and `Migration` call
+ [`oxi_hkdf_sha384`], the one-call HKDF.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
+   `ikm_ptr` is NULL with a non-zero length or `prk_out` is NULL;
+   `InvalidInput = 5` when `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.3 KDF (HMAC-SHA-384)`.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `prk_out` then holds zeros for its 48 bytes.
+
+ Every refusal before the last leaves `prk_out` untouched. The output is
+ written only on success; the caller then owns it and zeroizes it.
 
  # Safety
 
- All pointer/length pairs must be valid. `prk_out` must be a
- non-NULL writable pointer to ≥48 bytes.
+ Each of `salt_ptr` and `ikm_ptr` must be NULL or valid for reads of its
+ length, and `prk_out` NULL or valid for writes of 48 bytes.
  */
 int oxi_hkdf_sha384_extract(const uint8_t *salt_ptr,
                             uintptr_t salt_len,
@@ -1110,18 +1169,38 @@ int oxi_hkdf_sha384_extract(const uint8_t *salt_ptr,
                             uint8_t *prk_out);
 
 /*
- Run HKDF-Expand per RFC 5869 §2.3 with HMAC-SHA-384.
+ HKDF-Expand with HMAC-SHA-384 (RFC 5869 §2.3), for the TLS 1.3 key
+ schedule only (RFC 8446 §7.1): `okm_len` bytes expanded from the PRK at
+ `prk_ptr` with the `info_ptr` bytes, written to `okm_out`. An `okm_len`
+ of 0 returns `Ok = 0` and writes nothing.
 
- Reconstructs HKDF state from a 48-byte PRK and fills `okm_out`
- with `okm_len` bytes of derived key material. Returns
- `OxiResult::OutputTooLong` when `okm_len > 255 * 48 = 12240`.
+ Buffers: `prk_ptr`, 48 readable bytes; `info_ptr`, `info_len` readable
+ bytes; `okm_out`, `okm_len` writable bytes, 0 to 12,240 (255 × 48).
 
- `prk_ptr` must point to exactly 48 bytes.
+ Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`, which every CNSA
+ profile refuses. Under `Cnsa1`, `Cnsa2` and `Migration` call
+ [`oxi_hkdf_sha384`], the one-call HKDF.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
+   NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
+   `InvalidInput = 5` when `info_len` exceeds `SIZE_MAX / 2`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `TLS 1.3 KDF (HMAC-SHA-384)`.
+ - `OutputTooLong = 12`: `okm_len` exceeds 12,240.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `okm_out` then holds zeros for its `okm_len` bytes.
+
+ Every refusal before the last leaves `okm_out` untouched. The output is
+ written only on success; the caller then owns it and zeroizes it.
 
  # Safety
 
- All pointer/length pairs must be valid. `okm_out` must be a
- writable pointer to at least `okm_len` bytes.
+ `prk_ptr` must be NULL or valid for reads of 48 bytes, `info_ptr` NULL or
+ valid for reads of `info_len` bytes, and `okm_out` NULL or valid for
+ writes of `okm_len` bytes.
  */
 int oxi_hkdf_sha384_expand(const uint8_t *prk_ptr,
                            const uint8_t *info_ptr,
@@ -1130,18 +1209,41 @@ int oxi_hkdf_sha384_expand(const uint8_t *prk_ptr,
                            uintptr_t okm_len);
 
 /*
- Run HKDF-Extract per RFC 5869 §2.2 with HMAC-SHA-512.
+ HKDF-Extract with HMAC-SHA-512 (RFC 5869 §2.2): `PRK = HMAC-SHA-512(salt,
+ ikm)`, written to `prk_out`.
 
- Computes `PRK = HMAC-SHA-512(salt, IKM)` and writes the 64-byte
- PRK into `prk_out`. A NULL or zero-length salt is interpreted as
- 64 zero bytes per RFC 5869 §2.2.
+ Deprecated: use [`oxi_hkdf_sha512`], which runs HKDF-Extract and
+ HKDF-Expand in one call and never releases the PRK. SP 800-56C Rev. 2
+ §5.3 says of the key-derivation key that "Its value shall not be an
+ output of the key-derivation procedure", and the TLS 1.3 KDF component
+ (FIPS 140-3 IG 2.4.B) covers SHA-256 and SHA-384 only, so this function is
+ not the approved HKDF service. It is removed at ABI 5, the next ABI
+ number.
 
- `prk_out` must point to a buffer of at least 64 bytes.
+ Buffers: `salt_ptr`, `salt_len` readable bytes, any length, with length 0
+ the default salt of 64 zero bytes; `ikm_ptr`, `ikm_len` readable bytes;
+ `prk_out`, 64 writable bytes.
+
+ Gated on the service `HKDF-SHA-512`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
+   `ikm_ptr` is NULL with a non-zero length or `prk_out` is NULL;
+   `InvalidInput = 5` when `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `HKDF-SHA-512`.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `prk_out` then holds zeros for its 64 bytes.
+
+ Every refusal before the last leaves `prk_out` untouched. The output is
+ written only on success; the caller then owns it and zeroizes it.
 
  # Safety
 
- All pointer/length pairs must be valid. `prk_out` must be a
- non-NULL writable pointer to ≥64 bytes.
+ Each of `salt_ptr` and `ikm_ptr` must be NULL or valid for reads of its
+ length, and `prk_out` NULL or valid for writes of 64 bytes.
  */
 int oxi_hkdf_sha512_extract(const uint8_t *salt_ptr,
                             uintptr_t salt_len,
@@ -1150,18 +1252,43 @@ int oxi_hkdf_sha512_extract(const uint8_t *salt_ptr,
                             uint8_t *prk_out);
 
 /*
- Run HKDF-Expand per RFC 5869 §2.3 with HMAC-SHA-512.
+ HKDF-Expand with HMAC-SHA-512 (RFC 5869 §2.3): `okm_len` bytes expanded
+ from the PRK at `prk_ptr` with the `info_ptr` bytes, written to
+ `okm_out`. An `okm_len` of 0 returns `Ok = 0` and writes nothing.
 
- Reconstructs HKDF state from a 64-byte PRK and fills `okm_out`
- with `okm_len` bytes of derived key material. Returns
- `OxiResult::OutputTooLong` when `okm_len > 255 * 64 = 16320`.
+ Deprecated: use [`oxi_hkdf_sha512`], which runs HKDF-Extract and
+ HKDF-Expand in one call and never takes the PRK from the caller. Its PRK
+ is the output of [`oxi_hkdf_sha512_extract`], which SP 800-56C Rev. 2
+ §5.3 forbids ("Its value shall not be an output of the key-derivation
+ procedure"), and the TLS 1.3 KDF component (FIPS 140-3 IG 2.4.B) covers
+ SHA-256 and SHA-384 only, so this function is not the approved HKDF
+ service. It is removed at ABI 5, the next ABI number.
 
- `prk_ptr` must point to exactly 64 bytes.
+ Buffers: `prk_ptr`, 64 readable bytes; `info_ptr`, `info_len` readable
+ bytes; `okm_out`, `okm_len` writable bytes, 0 to 16,320 (255 × 64).
+
+ Gated on the service `HKDF-SHA-512`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
+   NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
+   `InvalidInput = 5` when `info_len` exceeds `SIZE_MAX / 2`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `HKDF-SHA-512`.
+ - `OutputTooLong = 12`: `okm_len` exceeds 16,320.
+ - `NotOperational = 1`: the derivation fails, or the module leaves the
+   operational state during the derivation or before the output is copied;
+   `okm_out` then holds zeros for its `okm_len` bytes.
+
+ Every refusal before the last leaves `okm_out` untouched. The output is
+ written only on success; the caller then owns it and zeroizes it.
 
  # Safety
 
- All pointer/length pairs must be valid. `okm_out` must be a
- writable pointer to at least `okm_len` bytes.
+ `prk_ptr` must be NULL or valid for reads of 64 bytes, `info_ptr` NULL or
+ valid for reads of `info_len` bytes, and `okm_out` NULL or valid for
+ writes of `okm_len` bytes.
  */
 int oxi_hkdf_sha512_expand(const uint8_t *prk_ptr,
                            const uint8_t *info_ptr,
@@ -9168,7 +9295,7 @@ int oxi_drbg_strength_bits(const OxiDrbg *h, uint32_t *out);
 /*
  Free a handle. NULL is a no-op.
 
- The held DRBG's key material is wiped, then every byte of the handle,
+ The held DRBG's key material is zeroized, then every byte of the handle,
  before its memory is released. Freeing a handle another thread is using,
  or freeing one twice, is undefined behaviour.
 

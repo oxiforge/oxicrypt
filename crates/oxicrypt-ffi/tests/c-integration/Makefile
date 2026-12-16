@@ -71,7 +71,8 @@ TESTS := test_init test_aes_gcm test_aes_modes test_handles \
          test_gcm_key_count_ops test_key_handle_kind_checked \
          test_pq_rbg_entry_points test_pq_input_checks test_concurrent_services \
          test_slh_dsa_keygen_rbg_codes test_slh_dsa_seeded_keygen_still_runs \
-         test_tls12_kdf_codes test_tls13_kdf_codes test_kdf_codes test_kdf_bounds
+         test_tls12_kdf_codes test_tls13_kdf_codes test_kdf_codes test_kdf_bounds \
+         test_hkdf_legacy_codes
 
 # Compiled against the previous release's oxicrypt.h, read from git at
 # $(PREVIOUS_RELEASE), and run in test-cdylib only: it checks the SONAME of

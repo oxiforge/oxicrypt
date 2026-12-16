@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking for Rust callers of `oxicrypt-kdf`:** the three SP 800-108 `derive` functions refuse with `InvalidInput` a key-derivation key under 14 bytes, a label containing `0x00` and an empty output, and refuse an output over 536,870,911 bytes with `OutputTooLong`; the feedback mode takes an IV of exactly the HMAC output length.
 - **Breaking for Rust callers of `oxicrypt-kdf`:** `Hkdf::derive` refuses empty input keying material and an empty output with `InvalidInput`.
 - **Breaking for C callers of HKDF under a CNSA profile:** `oxi_hkdf_sha256_extract`, `oxi_hkdf_sha256_expand`, `oxi_hkdf_sha384_extract` and `oxi_hkdf_sha384_expand` are gated on `Service::Tls13KdfSha256` or `Service::Tls13KdfSha384`, so `Cnsa1`, `Cnsa2` and `Migration`, which admitted the SHA-384 pair, now refuse it with `AlgorithmRestricted = 6`; `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand` stay gated on `Service::HkdfSha512`. All six check the profile before writing to the output buffer, so a refused call leaves it as passed.
+- `oxi_hkdf_sha256_extract`, `oxi_hkdf_sha384_extract` and `oxi_hkdf_sha512_extract` leave `prk_out` zeroed when the derivation fails or the module leaves the operational state before the PRK is copied, as the three expand functions already leave `okm_out`. The header contracts of all six name every code they return, and those of the four SHA-256 and SHA-384 functions state that they are for the TLS 1.3 key schedule only and name `oxi_hkdf_sha384` as the one-call HKDF a CNSA profile admits.
+- Every C function that zeroizes a caller's output buffer on failure does so with volatile stores through `oxicrypt_zeroize`, which the compiler does not remove; codes and outputs are unchanged.
 - Every `oxicrypt-kdf` function checks the module state again once the derivation completes, and zeroizes its output when that check or the derivation fails.
 - The power-up self-tests of `oxicrypt-kdf` run the one-call HKDF derivation; `KATS` has 44 entries.
 - The ACVP harness answers KDA-HKDF with the one-call derivation, and its TLS 1.3 KDF handler runs the module's `Hkdf::extract`.
@@ -58,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `keygen_from_seed` in `oxicrypt-slh-dsa`, which takes the seeds from the caller and is not the approved key generation service. Use `keygen` with a module DRBG.
 - The twelve seed-taking `oxi_slh_dsa_<set>_keygen(seed, pk_out, sk_out)` C functions. Use `oxi_slh_dsa_<set>_keygen_rbg`. They are removed at ABI 5.
+- `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`, which release and take back the HKDF intermediate key and are not the approved HKDF service. Use `oxi_hkdf_sha512(salt, salt_len, ikm, ikm_len, info, info_len, okm_out, okm_len)`. They are removed at ABI 5.
 
 ### Removed
 

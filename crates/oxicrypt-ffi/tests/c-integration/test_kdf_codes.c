@@ -27,6 +27,8 @@
  *     length above SIZE_MAX / 2 returns 5; for each pair of adjacent
  *     pointers, the first NULL with the second too long returns 10, and the
  *     first too long with the second NULL returns 5;
+ *   - the output, and then the first input, at UINTPTR_MAX - 3 with 32
+ *     bytes, a range past the top of the address space, returns 5;
  *   - each pointer passed NULL with length 0 is an empty input: 0 where the
  *     input may be empty (the HKDF salt and info, the SP 800-108 label and
  *     context), 5 otherwise;
@@ -325,7 +327,23 @@ static void restricted_rows(const Function *f, const char *state, int code) {
            code == OXI_RESULT_OK ? OXI_RESULT_OUTPUT_TOO_LONG : code);
 }
 
-/* Row 1 of the C failure table, for each pointer in parameter order. */
+/* The range check: a non-NULL pointer with a short length whose range
+ * runs past the top of the address space is refused with InvalidInput, for
+ * the output and for the first input. The pointers are never dereferenced. */
+static void wrap_rows(const Function *f) {
+    uint8_t *top = (uint8_t *)(UINTPTR_MAX - 3);
+    Args a = valid(f);
+    a.out = top;
+    a.out_len = LEN;
+    refuse(f, "out at UINTPTR_MAX - 3, 32 bytes", &a, OXI_RESULT_INVALID_INPUT);
+    a = valid(f);
+    a.p[0] = top;
+    a.n[0] = LEN;
+    refuse(f, AT("%s at UINTPTR_MAX - 3, 32 bytes", a.names[0]), &a, OXI_RESULT_INVALID_INPUT);
+}
+
+/* The pointer checks, for each pointer in parameter order: NULL with a
+ * non-zero length, a length above SIZE_MAX / 2, and NULL with length 0. */
 static void pointer_rows(const Function *f) {
     Args base = valid(f);
     size_t slots = base.inputs + 1;
@@ -382,7 +400,7 @@ static void pointer_rows(const Function *f) {
     }
 }
 
-/* Row 2: an output that overlaps each input by one byte at either end or
+/* The overlap check: an output that overlaps each input by one byte at either end or
  * covers it. */
 static void overlap_rows(const Function *f) {
     Args base = valid(f);
@@ -402,7 +420,8 @@ static void overlap_rows(const Function *f) {
     }
 }
 
-/* Rows 5 and 6 at each threshold and one beyond it. */
+/* The input-length and output-length checks at each threshold and one
+ * beyond it. */
 static void threshold_rows(const Function *f) {
     Args a;
     size_t max = max_out(f);
@@ -660,14 +679,13 @@ static const struct {
      "05248F79514D281ABD1ADCFE7ED390565BFEB5FA1E26460C53D5FD561A1BCF49B1F4C75EB8ECA2F7681C50DF951683B70D1CC3569D1F2A600A0E94BCB336FD5915321EFD1DCF0C470640E6A4706B47934C1AAC162BA570807C663C1F7D0539A32205DEC7E154BF740ED15BEF903E501DB5A962C2FEF9884E84DEC90CB1A3B057"},
 };
 
-/* The expected output of `len` bytes, compared with what the call wrote. */
+/* The expected output of `len` bytes, compared with what the call wrote;
+ * every byte of the buffer past the output keeps its fill. */
 static void compare(const Function *f, const char *what, const Args *a, const uint8_t *want,
                     size_t len) {
     fill();
     expect(f->name, what, call(f, a), OXI_RESULT_OK);
-    expect_true(f->name, what,
-                memcmp(OUT, want, len) == 0 && all(buffer, GUARD, FILL) &&
-                    all(OUT + len, GUARD, FILL));
+    expect_true(f->name, what, memcmp(OUT, want, len) == 0 && written(len));
 }
 
 static void vector_rows(const Function *f) {
@@ -797,6 +815,7 @@ int main(void) {
     for (size_t i = 0; i < N_FUNCTIONS; i++) {
         const Function *f = &FUNCTIONS[i];
         pointer_rows(f);
+        wrap_rows(f);
         overlap_rows(f);
         threshold_rows(f);
         if (f->family >= KDF_BV_KBKDF_COUNTER) label_rows(f);

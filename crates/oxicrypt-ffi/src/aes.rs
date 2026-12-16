@@ -32,8 +32,8 @@
 //! is refused at run time as the distinct C types refuse it at compile time.
 //! A `_key_free` given a handle of another mode frees nothing, and the
 //! handle stays live to be freed by its own mode's `_key_free`. Freeing a
-//! handle drops its Rust key, which zeroizes the key schedule, then wipes
-//! every byte of the allocation.
+//! handle drops its Rust key, which zeroizes the key schedule, then
+//! zeroizes every byte of the allocation.
 //!
 //! # Check order
 //!
@@ -47,7 +47,8 @@
 //!    returns `InvalidInput = 5`.
 //! 4. Each pointer and length pair, in parameter order: a NULL pointer with a
 //!    non-zero length, or a NULL fixed-size pointer (an IV, counter, tag,
-//!    MAC, `written`, or the DRBG handle), returns `NullPointer = 10`; a
+//!    MAC, `written`, the DRBG handle, or the `out` of a
+//!    `_key_invocations`), returns `NullPointer = 10`; a
 //!    length above `isize::MAX`, or a range that ends past the top of the
 //!    address space, returns `InvalidInput = 5`.
 //! 5. A writable range (`ct`, `pt`, `out`, `iv_out`, `tag_out`, the tag of
@@ -65,7 +66,7 @@
 //! 7. `oxi_aes_kwp_wrap` and its inverse return `BufferTooSmall = 11` when
 //!    `out_cap` is below the wrapped length of a plaintext of a length KWP
 //!    accepts.
-//! 8. Before any module buffer is allocated, a length above the mode's own
+//! 8. Before any staging buffer of this crate is allocated, a length above the mode's own
 //!    bound returns the code the mode's Rust function returns for it: a
 //!    GCM text above 2^36 − 32 bytes `InvalidPayloadLength = 26`; under a
 //!    CCM nonce of 7 to 13 bytes, a payload its length field cannot
@@ -87,14 +88,15 @@
 //!
 //! # Outputs
 //!
-//! Each operation writes its result into a buffer the module owns and
+//! Each operation writes its result into a staging buffer of this crate and
 //! copies it to the caller's memory through raw pointers only once the
 //! operation has succeeded. The module state is re-checked before each
 //! copy: a module that enters its error state between the copies of one
 //! call zeroes every output it has already copied, leaves the later ones
 //! unwritten and returns `NotOperational = 1`. On any failure, a tag or ICV
 //! that does not verify included, nothing of the call's output survives in
-//! the caller's buffers. The module buffer is wiped when the call returns.
+//! the caller's buffers. This crate's staging buffer, outside the module
+//! boundary, is zeroized when the call returns.
 
 use self::handle::{ModeKey, enter, handle_span, key_free, key_new};
 use crate::error::OxiResult as R;
@@ -395,7 +397,7 @@ mod handle {
         if let Err(e) = constructed {
             // SAFETY: on an error the key field holds either nothing or a
             // zeroed key with no key material, so no destructor needs to run
-            // before the allocation is wiped and freed. Viewed as a
+            // before the allocation is zeroized and freed. Viewed as a
             // `MaybeUninit<KeyHandle<K>>`, which has the layout of
             // `KeyHandle<K>` and is valid whatever its bytes, it is a live
             // value whose drop does nothing, in the allocation made with
@@ -505,8 +507,8 @@ unsafe fn input_array<const N: usize>(ptr: *const u8) -> [u8; N] {
     unsafe { ptr.cast::<[u8; N]>().read() }
 }
 
-/// A module buffer of `len` zero bytes for an operation's output, wiped when
-/// dropped.
+/// A staging buffer of this crate, outside the module boundary, of `len`
+/// zero bytes for an operation's output, zeroized when dropped.
 fn staged(len: usize) -> Result<Zeroizing<Vec<u8>>, R> {
     let mut v = Vec::new();
     v.try_reserve_exact(len).map_err(|_| R::Internal)?;
@@ -844,7 +846,7 @@ unsafe fn gcm_seal(
     // SAFETY: `ciphertext`, `iv_out` and `tag_out` were checked non-NULL by
     // `span` and disjoint from every other range by `disjoint` above, are
     // valid for `pt_len`, 12 and 16 bytes by contract, and overlap none of
-    // the module's buffers.
+    // this crate's staging buffers.
     unsafe {
         write_all(&[
             (ciphertext, ct.as_slice()),
@@ -931,8 +933,8 @@ unsafe fn gcm_open(
     let mut pt = staged(ct_len)?;
     gcm_decrypt(k, iv, aad, ct, &tag, &mut pt).map_err(R::from)?;
     // SAFETY: `plaintext` was checked by `span` and `disjoint` above, is
-    // valid for `ct_len` bytes by contract, and does not overlap the module
-    // buffer.
+    // valid for `ct_len` bytes by contract, and does not overlap this crate's
+    // staging buffer.
     unsafe { write_out(plaintext, &pt) }
 }
 
@@ -1122,7 +1124,7 @@ unsafe fn ccm_seal(
     // SAFETY: `ct` and `tag` were checked by `span` and are disjoint from
     // each other and every range by `disjoint` above; they are valid for
     // `pt_len` bytes and the key's tag length by contract, and overlap
-    // neither module buffer.
+    // neither staging buffer of this crate.
     unsafe { write_all(&[(ct, staged_ct.as_slice()), (tag, staged_tag.as_slice())]) }
 }
 
@@ -1211,7 +1213,8 @@ unsafe fn ccm_open(
     let mut staged_pt = staged(ct_len)?;
     ccm_decrypt(k, nonce, aad, ct, tag, &mut staged_pt).map_err(R::from)?;
     // SAFETY: `pt` was checked by `span` and `disjoint` above, is valid for
-    // `ct_len` bytes by contract, and does not overlap the module buffer.
+    // `ct_len` bytes by contract, and does not overlap this crate's staging
+    // buffer.
     unsafe { write_out(pt, &staged_pt) }
 }
 
@@ -1252,7 +1255,8 @@ unsafe fn block_mode<K: ModeKey>(
     let mut staged_out = staged(len)?;
     op(k, &iv, data, &mut staged_out).map_err(R::from)?;
     // SAFETY: `out` was checked by `span` and `disjoint` above, is valid for
-    // `len` bytes by contract, and does not overlap the module buffer.
+    // `len` bytes by contract, and does not overlap this crate's staging
+    // buffer.
     unsafe { write_out(out, &staged_out) }
 }
 
@@ -1431,7 +1435,7 @@ enum Direction {
 }
 
 /// Runs a KW wrap or unwrap through the check order. The output is staged
-/// in a module buffer and copied to `out` only on success, so a failed
+/// in a buffer of this crate and copied to `out` only on success, so a failed
 /// unwrap leaves `out` as it was (SP 800-38F §6.2 Algorithm 4 step 3).
 ///
 /// # Safety
@@ -1470,7 +1474,8 @@ unsafe fn kw(
     let mut staged_out = staged(out_len)?;
     op(k, data, &mut staged_out).map_err(R::from)?;
     // SAFETY: `out` was checked by `span` and `disjoint` above, is valid for
-    // `out_len` bytes by contract, and does not overlap the module buffer.
+    // `out_len` bytes by contract, and does not overlap this crate's staging
+    // buffer.
     unsafe { write_out(out, &staged_out) }
 }
 
@@ -1488,7 +1493,7 @@ fn kwp_wrapped_len(pt_len: usize) -> usize {
 }
 
 /// Runs a KWP wrap or unwrap through the check order. The output is staged
-/// in a module buffer; `out` and `written` are written only on success, so a
+/// in a buffer of this crate; `out` and `written` are written only on success, so a
 /// failed unwrap leaves both as they were (SP 800-38F §6.3 Algorithm 6
 /// steps 4, 7 and 8), and an `out_cap` below the result returns
 /// `BufferTooSmall` with nothing written. A refused copy of `written`
@@ -1551,7 +1556,7 @@ unsafe fn kwp(
     // `out`
     // is valid for `out_cap >= n` bytes and `written` for one `uintptr_t`
     // by contract, written bytewise so its alignment does not matter, and
-    // neither overlaps the module buffer or `n_bytes`.
+    // neither overlaps this crate's staging buffer or `n_bytes`.
     unsafe { write_all(&[(out, result), (written.cast::<u8>(), n_bytes.as_slice())]) }
 }
 
@@ -1941,8 +1946,8 @@ unsafe fn cmac_compute(
     let mut staged_mac = staged(k.mac_len())?;
     cmac(k, msg, &mut staged_mac).map_err(R::from)?;
     // SAFETY: `mac` was checked by `span` and `disjoint` above, is valid for
-    // the key's MAC length by contract, and does not overlap the module
-    // buffer.
+    // the key's MAC length by contract, and does not overlap this crate's
+    // staging buffer.
     unsafe { write_out(mac, &staged_mac) }
 }
 
@@ -2810,11 +2815,11 @@ mod tests {
     }
 
     /// A key of a length no mode accepts returns 5 from every `_key_new`,
-    /// wipes and releases the allocation the key was to be built in, and
+    /// zeroizes and releases the allocation the key was to be built in, and
     /// leaves `*out` unchanged, so no handle is written and none is freed.
     /// The release is counted inside the free path itself, and with the
     /// `fault-injection` feature each released allocation reads as all zero
-    /// after its wipe. None of these constructors writes the key field
+    /// after it is zeroized. None of these constructors writes the key field
     /// before refusing a length; the CMAC derivation failure, which does,
     /// is `cmac_key_new_derive_failure_wipes_and_releases`.
     #[test]
@@ -2887,8 +2892,8 @@ mod tests {
     }
 
     /// Builds a handle through `new`, runs `check` on it and frees it
-    /// through `free`, and requires that construction wiped no round-key
-    /// schedule and the free wiped exactly one: the free runs the
+    /// through `free`, and requires that construction zeroized no round-key
+    /// schedule and the free zeroized exactly one: the free runs the
     /// destructor of the key built in place in the allocation.
     #[cfg(feature = "fault-injection")]
     fn pin_free_wipes_schedule<H>(
@@ -2913,9 +2918,9 @@ mod tests {
     }
 
     /// Every kind of key handle, from each of its `_key_new` functions,
-    /// has its round-key schedule wiped once when its `_key_free` runs,
-    /// and the handles built with a preloaded count report it. The wipe
-    /// counter is process-global, so the test runs in a process of its own.
+    /// has its round-key schedule zeroized once when its `_key_free` runs,
+    /// and the handles built with a preloaded count report it. The
+    /// zeroization counter is process-global, so the test runs in a process of its own.
     #[cfg(feature = "fault-injection")]
     #[test]
     fn every_key_handle_free_wipes_its_schedule_once() {
@@ -2985,8 +2990,8 @@ mod tests {
     /// A CMAC derivation that fails after the schedule is expanded, here a
     /// module error injected between the expansion and the subkey
     /// derivation, returns 1 after writing the key field: the partly
-    /// derived key's schedule is wiped once when the constructor replaces
-    /// it with a zeroed key, the allocation is wiped to zero and released,
+    /// derived key's schedule is zeroized once when the constructor replaces
+    /// it with a zeroed key, the allocation is zeroized and released,
     /// and `*out` is unchanged. The error state is permanent, so the test
     /// runs in a process of its own.
     #[cfg(feature = "fault-injection")]
@@ -3016,8 +3021,8 @@ mod tests {
     }
 
     /// A CCM open whose `ct_len` the nonce's length field cannot represent
-    /// returns 22 before the Rust function runs, so no module buffer is
-    /// staged and no count is charged; one byte shorter reaches the Rust
+    /// returns 22 before the Rust function runs, so no buffer of this crate
+    /// is staged and no count is charged; one byte shorter reaches the Rust
     /// function, which charges the count.
     #[test]
     fn ccm_open_unrepresentable_length_returns_22_uncharged() {

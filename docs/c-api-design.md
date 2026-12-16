@@ -116,7 +116,7 @@ typedef enum {
 /*
  * Initialize the module under an algorithm profile (0 Unrestricted,
  * 1 CNSA 2.0, 2 CNSA 1.0, 3 Migration), running the power-up self-tests.
- * Must be called before any other oxi_* function. An unknown profile
+ * Must be called before any cryptographic oxi_* function. An unknown profile
  * returns InvalidInput = 5 without initializing; a failing self-test,
  * the integrity test included, returns SelfTestFailed = 2 and leaves the
  * module in its error state. The first call's outcome is authoritative:

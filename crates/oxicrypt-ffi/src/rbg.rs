@@ -373,7 +373,7 @@ pub(crate) unsafe fn write_out(dst: *mut u8, src: &[u8]) -> Result<(), R> {
 static FAIL_NEXT_ALLOC: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Whether the last allocation `wipe_and_free` released read as all zero
-/// after its wipe: 1 yes, 0 no, -1 when none has been released since the
+/// after it was zeroized: 1 yes, 0 no, -1 when none has been released since the
 /// last read.
 #[cfg(feature = "fault-injection")]
 static LAST_FREED_ZERO: core::sync::atomic::AtomicI8 = core::sync::atomic::AtomicI8::new(-1);
@@ -385,7 +385,7 @@ pub(crate) fn fail_next_alloc() {
 }
 
 /// 1 when the last allocation `wipe_and_free` released read as all zero
-/// after its wipe, 0 when it did not, -1 when none has been released since
+/// after it was zeroized, 0 when it did not, -1 when none has been released since
 /// the last read. Reading clears the record, so each release is observed on
 /// its own.
 #[cfg(feature = "fault-injection")]
@@ -811,7 +811,7 @@ pub unsafe extern "C" fn oxi_drbg_strength_bits(h: *const OxiDrbg, out: *mut u32
 
 /// Free a handle. NULL is a no-op.
 ///
-/// The held DRBG's key material is wiped, then every byte of the handle,
+/// The held DRBG's key material is zeroized, then every byte of the handle,
 /// before its memory is released. Freeing a handle another thread is using,
 /// or freeing one twice, is undefined behaviour.
 ///
@@ -830,8 +830,8 @@ pub unsafe extern "C" fn oxi_drbg_free(h: *mut OxiDrbg) {
     unsafe { wipe_and_free(h) };
 }
 
-/// The byte the free path writes over a dropped handle before its volatile
-/// wipe, so that every byte, padding included, is initialised. A
+/// The byte the free path writes over a dropped handle before zeroizing it
+/// with volatile stores, so that every byte, padding included, is initialised. A
 /// fault-injection build writes a non-zero byte, so the handle reads as all
 /// zero afterwards only if `oxicrypt_zeroize::zeroize` ran.
 #[cfg(not(feature = "fault-injection"))]
@@ -839,8 +839,8 @@ const FREE_FILL: u8 = 0;
 #[cfg(feature = "fault-injection")]
 const FREE_FILL: u8 = 0xA5;
 
-/// Drops the handle at `h` in place, which wipes the held DRBG's key
-/// material, then wipes every byte of its allocation and releases it.
+/// Drops the handle at `h` in place, which zeroizes the held DRBG's key
+/// material, then zeroizes every byte of its allocation and releases it.
 ///
 /// # Safety
 ///
@@ -872,7 +872,7 @@ pub(crate) unsafe fn wipe_and_free<T>(h: *mut T) {
 
 #[cfg(test)]
 thread_local! {
-    /// In a unit test, the allocations [`wipe_and_free`] has wiped and
+    /// In a unit test, the allocations [`wipe_and_free`] has zeroized and
     /// released on this thread.
     pub(crate) static WIPED_AND_FREED: core::cell::Cell<usize> =
         const { core::cell::Cell::new(0) };
@@ -1279,7 +1279,7 @@ mod tests {
             unsafe { oxi_drbg_instantiate(h, ptr::null(), 0) }
         });
         let mut spins: u64 = 0;
-        // The takeover records 0 once it has wiped the parent's state, and
+        // The takeover records 0 once it has zeroized the parent's state, and
         // the winner then waits in its draw.
         while drbg.pid.load(Ordering::SeqCst) != 0 {
             assert!(spins < 1 << 32, "no thread took the handle over");
@@ -1610,18 +1610,19 @@ mod tests {
         "oxi_integrity_status_detail",
     ];
 
-    /// The functions whose bodies may call `write_bytes`, with the reason
-    /// for each: `zero_out` clears a caller's output buffer when a call is
-    /// refused, writing no module data, and must work in the error state,
-    /// where `write_out` refuses; `wipe_and_free` overwrites the allocation
-    /// of a handle the module is releasing, which is not an output buffer.
-    const WRITE_BYTES_ALLOWED: &[&str] = &["zero_out", "wipe_and_free"];
+    /// The functions whose bodies may call `write_bytes`, with the reason:
+    /// `wipe_and_free` overwrites the allocation of a handle the module is
+    /// releasing, which is not an output buffer.
+    const WRITE_BYTES_ALLOWED: &[&str] = &["wipe_and_free"];
 
     /// The functions that may hand a slice bound from `from_raw_parts_mut`
-    /// to a call: `wipe_and_free`'s slice views the allocation of the
-    /// handle it releases, not a caller buffer, and goes only to the
-    /// volatile wipe.
-    const HANDED_ON_ALLOWED: &[&str] = &["wipe_and_free"];
+    /// to a call, with the reason for each: `wipe_and_free`'s slice views the
+    /// allocation of the handle it releases, not a caller buffer, and goes
+    /// only to `oxicrypt_zeroize::zeroize`; `zero_out`'s slice views the
+    /// caller's buffer only to zeroize it when a call fails, writing no
+    /// module data, and must work in the error state, where `write_out`
+    /// refuses.
+    const HANDED_ON_ALLOWED: &[&str] = &["wipe_and_free", "zero_out"];
 
     #[allow(
         clippy::arithmetic_side_effects,
@@ -2028,9 +2029,10 @@ mod tests {
         /// call; any `.write(` whose receiver offsets a pointer with one of
         /// [`POINTER_OFFSETS`]; any assignment through such a
         /// pointer, as in `*p.add(i) = v`; any `write_bytes(`
-        /// outside [`super::WRITE_BYTES_ALLOWED`]; and any `.copy_from_slice(` or
-        /// `.clone_from_slice(` whose receiver is a name the enclosing
-        /// function binds from `slice_from_raw_mut` or `from_raw_parts_mut`.
+        /// outside [`super::WRITE_BYTES_ALLOWED`]; and any `.copy_from_slice(`,
+        /// `.clone_from_slice(` or `.fill(` whose receiver is a name the
+        /// enclosing function binds from `slice_from_raw_mut` or
+        /// `from_raw_parts_mut`, or a call to either of them.
         /// With `slices_handed_on`, also any such name passed as an argument
         /// to a call outside [`super::HANDED_ON_ALLOWED`]: the caller's buffer
         /// handed to a library call that may write into it.
@@ -2084,8 +2086,18 @@ mod tests {
             }
             let slice_copies = occurrences(&code, ".copy_from_slice(")
                 .into_iter()
-                .chain(occurrences(&code, ".clone_from_slice("));
+                .chain(occurrences(&code, ".clone_from_slice("))
+                .chain(occurrences(&code, ".fill("));
             for pos in slice_copies {
+                let receiver = receiver_expr(&code, pos);
+                if receiver.contains("slice_from_raw_mut(")
+                    || receiver.contains("from_raw_parts_mut(")
+                {
+                    if !in_allowed(pos, &[]) {
+                        flagged.push(line(pos));
+                    }
+                    continue;
+                }
                 let Some((name, open, close)) = enclosing(pos) else {
                     continue;
                 };
@@ -2113,6 +2125,10 @@ mod tests {
     /// The scan behind [`no_raw_output_copies`] flags each pattern it
     /// names, and nothing in code that copies only into its own memory.
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one fixture and each pattern it must flag"
+    )]
     fn raw_output_copy_scan_flags_each_pattern() {
         use output_copy_scan::raw_output_copies;
 
@@ -2188,23 +2204,42 @@ fn zero_out(b: *mut u8, n: usize) {
 fn plain_write(b: *mut u8) {
     unsafe { b.write(7) };
 }
+fn fill_bound(p: *mut u8, n: usize) {
+    let out = unsafe { core::slice::from_raw_parts_mut(p, n) };
+    out.fill(7);
+}
+fn fill_inline(b: *mut u8, n: usize) {
+    unsafe { core::slice::from_raw_parts_mut(b, n).fill(7) };
+}
+fn fill_local(n: usize) {
+    let mut local = [7u8; 4];
+    local.fill(1);
+}
 ";
         assert_eq!(
             raw_output_copies(widened, DIRECT_COPY_ALLOWED, false),
-            vec![3, 6, 9, 13, 16]
+            vec![3, 6, 9, 13, 16, 19, 26, 29]
         );
-        // The handed-on exemption covers `wipe_and_free` by name only.
-        let wipe = r"
+        // The handed-on exemption covers `wipe_and_free` and `zero_out` by
+        // name only.
+        let zeroized = r"
 fn wipe_and_free(h: *mut u8, n: usize) {
     let all = unsafe { core::slice::from_raw_parts_mut(h, n) };
     zeroize(all);
 }
-fn wipe_other(h: *mut u8, n: usize) {
+fn zero_out(h: *mut u8, n: usize) {
+    let all = unsafe { core::slice::from_raw_parts_mut(h, n) };
+    zeroize(all);
+}
+fn zeroize_other(h: *mut u8, n: usize) {
     let all = unsafe { core::slice::from_raw_parts_mut(h, n) };
     zeroize(all);
 }
 ";
-        assert_eq!(raw_output_copies(wipe, DIRECT_COPY_ALLOWED, true), vec![8]);
+        assert_eq!(
+            raw_output_copies(zeroized, DIRECT_COPY_ALLOWED, true),
+            vec![12]
+        );
     }
 
     /// The scan behind [`no_raw_output_copies`] flags each pointer write it
@@ -2307,12 +2342,14 @@ fn reads_only(a: *const u8, i: usize, own: u64) -> bool {
             let src = std::fs::read_to_string(path)
                 .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
             // The handed-on rule covers the AES mode symbols in `aes.rs`, the
-            // algorithm symbols in `lib.rs` and the DRBG symbols in
-            // `drbg.rs` and `rbg.rs`.
+            // algorithm symbols in `lib.rs`, the DRBG symbols in `drbg.rs`
+            // and `rbg.rs`, and the KDF bodies in `kdf.rs` and `tls12.rs`.
             let slices_handed_on = path.ends_with("aes.rs")
                 || path.ends_with("lib.rs")
                 || path.ends_with("drbg.rs")
-                || path.ends_with("rbg.rs");
+                || path.ends_with("rbg.rs")
+                || path.ends_with("kdf.rs")
+                || path.ends_with("tls12.rs");
             unexempted += raw_output_copies(&src, &[], false).len();
             let file = path.file_name().unwrap_or_default().to_string_lossy();
             if slices_handed_on {
@@ -2338,8 +2375,10 @@ fn reads_only(a: *const u8, i: usize, own: u64) -> bool {
         let held: Vec<&str> = handed_on.iter().map(|(f, _)| f.as_str()).collect();
         assert_eq!(
             held,
-            ["aes.rs", "drbg.rs", "lib.rs", "rbg.rs"],
-            "the handed-on rule did not reach exactly its four files"
+            [
+                "aes.rs", "drbg.rs", "kdf.rs", "lib.rs", "rbg.rs", "tls12.rs"
+            ],
+            "the handed-on rule did not reach exactly its six files"
         );
         for (file, lines) in &handed_on {
             assert!(

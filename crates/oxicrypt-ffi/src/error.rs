@@ -9,8 +9,9 @@
 //!
 //! - 0:           Success
 //! - 1-7:         `oxicrypt_module::Error` variants
-//! - 8-9:         `oxicrypt_drbg::DrbgError` variants
-//! - 10-12:       FFI-layer errors (null pointer, buffer too small, output too long)
+//! - 8-9:         `oxicrypt_drbg::DrbgError` and `oxicrypt_module::RbgError` variants
+//! - 10-12:       null pointer and buffer too small (FFI layer); output too long
+//!   (FFI layer, `oxicrypt_kdf`, `oxicrypt_drbg`, `oxicrypt_module::RbgError`)
 //! - 20-27:       `oxicrypt_aes::ModeError` variants
 //! - 28-30:       `IntegrityUnverified`
 //!   (`oxicrypt_module::Error`), then the DRBG minimum-length refusals
@@ -60,13 +61,17 @@ pub enum OxiResult {
     SelfTestFailed = 2,
     /// Conditional self-test failed during operation (e.g. DRBG CRNGT, pairwise consistency).
     ConditionalTestFailed = 3,
-    /// `oxi_init` called more than once. The first init's outcome is authoritative.
+    /// Reserved for a repeated initialisation. No function of this ABI returns it: a repeated
+    /// `oxi_init` returns `Ok = 0` while the module is operational and `NotOperational = 1`
+    /// otherwise.
     AlreadyInitialized = 4,
-    /// Cryptographic input was not a valid domain element (invalid scalar, point not on curve, etc.).
+    /// An argument the function does not accept: an invalid domain element (scalar, point), a
+    /// length out of range, overlapping ranges, a range past the top of the address space, or a
+    /// key handle of another mode.
     InvalidInput = 5,
     /// Service blocked by the active algorithm profile. Requires process restart with different profile.
     AlgorithmRestricted = 6,
-    /// Service exists in the `Service` enum but its implementation is not yet built (stub crate).
+    /// A service the module names but does not provide.
     NotImplemented = 7,
 
     // DRBG errors (oxicrypt_drbg::DrbgError): state preconditions, kept
@@ -83,16 +88,17 @@ pub enum OxiResult {
     /// the interval.
     ReseedRequired = 9,
 
-    // FFI-layer errors
+    // FFI-layer errors, and the output bound shared by several crates
     /// Caller passed a NULL pointer where one is required.
     NullPointer = 10,
     /// Caller-allocated output buffer is smaller than the documented minimum.
     BufferTooSmall = 11,
-    /// Output bound exceeded. Reused across families: HKDF-Expand requested more than
-    /// `255 * HashLen` bytes (RFC 5869 §2.3); HMAC_DRBG `generate` requested more than
-    /// `2^19` bits (SP 800-90A Table 2 `max_number_of_bits_per_request`). Same
-    /// cross-family-discriminant-reuse pattern as `TagMismatch = 22`: one code, multiple
-    /// upstream sources, all sharing the same caller-recovery semantic ("ask for less").
+    /// Output bound exceeded. It is returned for an HKDF output above
+    /// `255 * HashLen` bytes (RFC 5869 §2.3), a PBKDF2 or SP 800-108 output above
+    /// the C functions' 16,320-byte maximum, and a DRBG `generate` request above
+    /// `2^19` bits (SP 800-90A Rev. 1 Tables 2 and 3, `max_number_of_bits_per_request`). Like
+    /// `TagMismatch = 22`, one code serves several sources that share one remedy,
+    /// which is to ask for less.
     OutputTooLong = 12,
 
     // AES-mode errors (oxicrypt_aes::ModeError)
