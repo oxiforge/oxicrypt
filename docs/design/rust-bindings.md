@@ -218,7 +218,7 @@ Each `unsafe` block in the crate cites one of these by number in a `// SAFETY:` 
 
 ## Coverage
 
-The crate wraps module initialisation and the operations below. The TLS rows are the ones [`prd/tls-kdf-extended-master-secret.md`](../../prd/tls-kdf-extended-master-secret.md) specifies; the others were chosen from a measured consumer workload:
+The crate wraps module initialisation and the operations below. The TLS rows are the ones [`prd/tls-kdf.md`](../../prd/tls-kdf.md) specifies; the others were chosen from a measured consumer workload:
 
 | Operation | C functions | Rust |
 |---|---|---|

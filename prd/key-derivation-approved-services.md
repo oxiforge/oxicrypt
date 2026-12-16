@@ -19,6 +19,40 @@ Status: approved, with its acceptance criteria in `ISA.md`, by the merge of the 
 - **CAVP, ACVP.** NIST's Cryptographic Algorithm Validation Program, and the Automated Cryptographic Validation Protocol it tests through. A *capability* is what the module registers for testing.
 - **Staging.** The C library's pattern of deriving into a buffer it owns and copying to the caller only on success (`staged_output` in `oxicrypt-ffi`).
 - **Deprecated.** A C function that keeps working at the current ABI, is not for approved use, and is removed at the next ABI number. Its header comment says so in the form `src/abi_tests.rs` checks for the twelve deprecated SLH-DSA key generation functions: the word "Deprecated", the replacement's name, and "ABI 5".
+- **Span check.** The check a C function makes of each pointer, in parameter order, the output included: NULL with a non-zero length gives `NullPointer = 10`; a length above `isize::MAX`, or a range that runs past the top of the address space, gives `InvalidInput = 5`. It is the check `span` in `src/aes.rs` makes.
+- **Disjointness.** The output range shares no byte with any input range. An overlap gives `InvalidInput = 5`. It is the check `disjoint` makes.
+- **Refusal.** A result decided before the derivation starts. A refusal writes nothing to the output and allocates nothing. A failure during or after the derivation is not a refusal: it zeroizes the output.
+- **Rust counterpart.** The method of the `oxicrypt` crate that offers what a C function offers, with the same service, checks and refusals.
+
+## Review scope
+
+- `crates/oxicrypt-kdf`
+- `crates/oxicrypt-ffi/src/lib.rs`: `oxi_hkdf*`
+- `crates/oxicrypt-ffi/include/oxicrypt.h`: `oxi_hkdf*`, `oxi_kbkdf*`, `oxi_pbkdf2*`
+- `oxicrypt/src/ops.rs`: `hkdf*`, `pbkdf2*`, `kbkdf*`
+- `crates/oxicrypt-ffi/src/kdf.rs` (added by this feature)
+
+The TLS key derivation functions of `oxicrypt-tls-kdf`, the C library and the `oxicrypt` crate are reviewed in `prd/tls-kdf.md`.
+
+## Standards
+
+| Design call | Document and clause | Verbatim quote | What it decides |
+|---|---|---|---|
+| A refusal writes nothing to the output | `ISO.IEC.19790-2012` 7.3.3 e) | "All output signals, indicators (e.g. error indicator), and status data (including return codes … used to indicate the status of a cryptographic module shall [03.11] exit via the "status output" interface." | A refusal is status, so it leaves by the return code alone and the data output stays as the caller passed it. This applies to the six existing HKDF C functions and to `Hkdf::extract`, `Hkdf::expand` and `hkdf_expand_internal`, as it already applies to every other KDF function. |
+| A failure after the derivation zeroizes the output | `ISO.IEC.19790-2012` 7.3.3 b) | "All data output via the “data output” interface shall [03.07] be inhibited while performing manual entry, pre-operational self-tests, software/firmware loading and zeroisation; or when the cryptographic module is in an error state." | Derived bytes already in the output when a derivation fails or the state re-check fails are zeroized. Only this case writes to the output on an error. |
+| The state and profile checks come before any work | `ISO.IEC.19790-2012` 7.10.1 | "The cryptographic module shall not [10.09] perform any cryptographic operations or output control and data via the control and data output interface while in an error state." | The six existing HKDF C functions and the fifteen new ones call `admit` before they stage or derive, and make every check before they allocate. A refused request allocates nothing. |
+| Range and overlap refusal in the C functions | `ISO.IEC.19790-2012` 7.3.3 a) and b) | "All data (except control data entered via the control input interface) that is input to and processed by a cryptographic module … shall [03.05] enter via the "data input" interface. … All data (except status data output via the status output interface and control data output via the control output interface) that is output from a cryptographic module … shall [03.06] exit via the "data output" interface." | Input and output are separate interfaces. A C function refuses an output that shares a byte with an input, and any range it cannot address. The documents say nothing more specific about caller memory; the strongest choice consistent across the surface is the check the fifteen new functions and the six TLS 1.2 functions already make, so the six existing HKDF functions make it too. |
+| HKDF-Extract refuses an empty input keying material | `NIST.SP.800-56Cr2` 5.1 | "Z – a byte string that represents the shared secret." | The input of the extraction step is a shared secret. An empty string is not one, so `Hkdf::extract`, `hkdf_sha512_extract_deprecated`, the three `oxi_hkdf_sha*_extract` functions and their Rust counterparts refuse it, as `Hkdf::derive` does. |
+| The refusal costs no TLS 1.3 caller | `RFC.8446` 7.1 | "If a given secret is not available, then the 0-value consisting of a string of Hash.length bytes set to zeros is used." | The TLS 1.3 key schedule never passes an empty input keying material to HKDF-Extract, so the refusal blocks only misuse. |
+| An empty output is refused | `NIST.SP.800-56Cr2` 5.1 | "L – A positive integer that indicates the length (in bits) of the secret keying material to be derived using the auxiliary PRF-based KDF during the execution of the key-expansion step" | The output length of the expansion step is positive. `Hkdf::expand`, `hkdf_expand_internal`, the HKDF expand C functions and their Rust counterparts refuse an empty output with `InvalidInput`, as `Hkdf::derive`, the SP 800-108 functions and PBKDF2 already do. |
+| An over-long output is its own error | `NIST.SP.800-56Cr2` 5.1 | "An error event will occur during the execution of the KDF if L is too large." | Too long an output is a distinct condition with a distinct result: `KdfError::OutputTooLong` in Rust and `OutputTooLong = 12` in C, for every HKDF, PBKDF2 and KBKDF function. |
+| The same in SP 800-108 | `NIST.SP.800-108r1-upd1` 4.1 | "If n > 2r−1, then output an error indicator and stop" | The KBKDF length check has its own error indicator, `OutputTooLong`. |
+| No asymmetric key directly from KBKDF | `NIST.FIPS-140-3-IG` D.M, Resolution | "SP 800-108 KDFs may not be used to generate asymmetric keys directly." | The module cannot see what a caller does with KBKDF output, so the rule is a caller rule in the Security Policy, beside the SP 800-108 Rev. 1 rules. |
+| The deprecated SHA-512 extract releases the PRK | `NIST.SP.800-56Cr2` 5.1, Notes | "Its value shall not be an output of the key-derivation procedure." | `oxi_hkdf_sha512_extract` writes the key-derivation key of HKDF-SHA-512 to the caller, which the standard forbids. It and `oxi_hkdf_sha512_expand` stop deriving: every call that passes the pointer and state checks returns `AlgorithmRestricted`, under every profile. |
+| No non-approved function in the approved mode | `NIST.FIPS-140-3-IG` 2.4.A | "Non-approved security functions shall not be used in the approved mode of operation" | The module has one mode, and all four profiles are approved (`crates/oxicrypt-module/src/lib.rs`, `AlgorithmProfile`). There is no mode for the deprecated pair to run in, so it runs in none. |
+| A success is only an approved service's | `NIST.FIPS-140-3-IG` 2.4.C, Additional Comment 3 | "The service indicator shall be consistent with the approved implementation of security algorithms with FIPS 140-3 requirements met" | No success return of the deprecated pair can be read as the approved HKDF-SHA-512 service, because none is returned. The success of `hkdf_expand_internal` or a hidden SP 800-108 function is not the approved indicator, and the Security Policy's indicator statement excludes them by name. |
+| PBKDF2 for storage only, in the Rust documentation | `NIST.FIPS-140-3-IG` D.N | "keys derived from passwords, as shown in SP 800-132, may only be used in storage applications." | The rustdoc of `Pbkdf2` and `Pbkdf2::derive` states it, as the C contracts and the `oxicrypt` methods already do. |
+| HKDF-Expand output bound | `RFC.5869` 2.3 | "L        length of output keying material in octets (<= 255*HashLen)" | Every HKDF-Expand, `hkdf_expand_internal` included, refuses more than 255 × `L` bytes with `OutputTooLong`. |
 
 ## What the standards require and what the module will do
 
@@ -41,7 +75,8 @@ Status: approved, with its acceptance criteria in `ISA.md`, by the merge of the 
 2. **A Rust developer using the `oxicrypt` crate**, which calls the signed library, makes the same fifteen derivations, and HKDF-Extract and HKDF-Expand over SHA-256 and SHA-384 for a TLS 1.3 key schedule, through safe methods that return zeroizing types, with no `unsafe` in their own code.
 3. **A Rust developer who builds the module's crates into a program** derives HKDF output in one call that never exposes the PRK, cannot compile HKDF over HMAC-SHA-1 or a separate extract or expand over any hash but SHA-256 and SHA-384, and gets an error, never a panic and never a result, for any PBKDF2 or KBKDF input outside the approved domain.
 4. **A caller refused by an algorithm profile** learns which service was refused. A caller of `oxicrypt-kdf` gets `AlgorithmRestricted` carrying the identifier of the family and hash it called, which prints as, for example, `PBKDF2-HMAC-SHA-384`, or for HKDF-Extract and HKDF-Expand `TLS 1.3 KDF (HMAC-SHA-384)`. A caller of the C library or the `oxicrypt` crate gets the code `6` or `Error::AlgorithmRestricted`, and the contract of the function it called names its one service.
-5. **A C caller of `oxi_hkdf_sha512_extract` or `oxi_hkdf_sha512_expand`** finds them working as before, marked Deprecated in the header with `oxi_hkdf_sha512` named as the replacement and ABI 5 as the number that removes them.
+5. **A C caller of `oxi_hkdf_sha512_extract` or `oxi_hkdf_sha512_expand`** finds them still declared, with unchanged signatures, marked Deprecated in the header with `oxi_hkdf_sha512` named as the replacement and ABI 5 as the number that removes them. They no longer derive: every call returns a refusal and leaves the output untouched.
+7. **A caller of any KDF function, existing or new, in Rust, C or the `oxicrypt` crate,** meets one set of rules: an empty secret input and an empty output are refused, an over-long output is reported as too long, a C pointer range that cannot be addressed or that overlaps another is refused, and every refusal leaves the output as passed. The HKDF extract and expand functions follow these rules as the new functions do; the TLS key derivation functions follow them under `prd/tls-kdf.md`.
 6. **An operator or auditor reading the Security Policy** finds one approved-service row per KDF identifier, the PBKDF2 statements IG D.N requires with their arithmetic, the caller rules of SP 800-56C Rev. 2 and SP 800-108 Rev. 1 the module cannot check, the restriction of extract and expand to the TLS 1.3 key schedule, and the indicator each KDF service gives.
 
 ## Interfaces
@@ -108,7 +143,7 @@ Profiles. `Unrestricted` admits all 32. `Cnsa1` admits `HkdfSha384` and `KbkdfHm
 | HKDF and KBKDF over SHA3-512 | refused → refused | runs → refused |
 | HKDF-Extract and HKDF-Expand over SHA-384, in Rust (`Hkdf::extract`, `Hkdf::expand`) and C (`oxi_hkdf_sha384_extract`, `oxi_hkdf_sha384_expand`) | runs → refused | runs → refused |
 
-`Migration` changes wherever either column does. Every other instantiation keeps its admission under every profile: HKDF-Extract and HKDF-Expand over SHA-256 were refused under every CNSA profile and stay so, now on `Tls13KdfSha256`; the deprecated SHA-512 pair keeps `HkdfSha512` and its admission under `Cnsa2` and `Migration`.
+`Migration` changes wherever either column does. Every other instantiation keeps its admission under every profile: HKDF-Extract and HKDF-Expand over SHA-256 were refused under every CNSA profile and stay so, now on `Tls13KdfSha256`; the deprecated SHA-512 pair is refused under every profile (**The deprecated SHA-512 extract and expand**).
 
 ### Rust interface of `oxicrypt-kdf`
 
@@ -193,9 +228,9 @@ impl<P: Pbkdf2Prf<L>, const L: usize> Pbkdf2<P, L> {
 
 `Hkdf::extract` and `Hkdf::expand` are for the TLS 1.3 key schedule (RFC 8446 §7.1), which needs HKDF-Extract on its own. Their rustdoc and the Security Policy confine them to it. They gate on `P::TLS13_SERVICE`, the TLS 1.3 KDF identifier of their hash, because the test that covers them is the TLS 1.3 KDF component of IG 2.4.B item 7, and a refusal carries that identifier. No CNSA profile admits a TLS KDF identifier, so both are refused under `Cnsa1`, `Cnsa2` and `Migration`, where the one-call `Hkdf::derive` serves.
 
-The two deprecated SHA-512 functions have the behaviour of `extract` and `expand` over `HmacSha512`, gated on `HkdfSha512`. They are not approved services. Their only caller is `oxicrypt-ffi`, which calls them under `#[allow(deprecated)]` as it calls the deprecated SLH-DSA seed functions. They are removed with the two C functions at ABI 5.
+The two deprecated SHA-512 functions keep their signatures and derive nothing: each returns `NotOperational` when the module is not operational and otherwise `KdfError::Module(Error::AlgorithmRestricted { service: Service::HkdfSha512 })`, under every profile, leaving its output untouched (**The deprecated SHA-512 extract and expand**). They are not approved services. Their only caller is `oxicrypt-ffi`, which calls them under `#[allow(deprecated)]` as it calls the deprecated SLH-DSA seed functions. They are removed with the two C functions at ABI 5.
 
-`hkdf_expand_internal` is the only HKDF-Expand loop in the module (RFC 5869 §2.3: `T(i) = HMAC(PRK, T(i−1) || info || i)`). Its body opens with `require_self_test_started()?;`, the guard of every public hidden function. It then refuses an `okm` longer than 255 × `L` with `KdfError::OutputTooLong`, leaving `okm` untouched; returns `Ok(())` for an empty `okm`; and otherwise fills `okm`, holding each block in `Zeroizing`. On a PRF error it zeroizes `okm` and returns the error. It makes no state re-check: its callers do. It takes the key as a slice because the TLS 1.3 functions take their secret as one. Its callers are `Hkdf::expand_checked` and `Hkdf::derive_checked` (below), and `oxicrypt_tls_kdf`'s HKDF-Expand-Label body (see **`oxicrypt-tls-kdf`**). It is not an approved service.
+`hkdf_expand_internal` is the only HKDF-Expand loop in the module (RFC 5869 §2.3: `T(i) = HMAC(PRK, T(i−1) || info || i)`). Its body opens with `require_self_test_started()?;`, the guard of every public hidden function. It then refuses an empty `okm` with `KdfError::Module(Error::InvalidInput)` and an `okm` longer than 255 × `L` with `KdfError::OutputTooLong`, in that order, each leaving `okm` untouched; and otherwise fills `okm`, holding each block in `Zeroizing`. On a PRF error it zeroizes `okm` and returns the error. It makes no state re-check: its callers do. It takes the key as a slice because the TLS 1.3 functions take their secret as one. Its callers are `Hkdf::expand_checked` and `Hkdf::derive_checked` (below), and `oxicrypt_tls_kdf`'s HKDF-Expand-Label body (`prd/tls-kdf.md`). It is not an approved service.
 
 The feedback IV is `K(0)` of SP 800-108 Rev. 1 §4.2. SP 800-108 Rev. 1 §4, item 5: its length "should be specified by the application or protocol using the key-derivation function". The module specifies it: exactly `L` bytes. The first PRF input is `IV || Label || 0x00 || Context || [L]_32`, so with an IV of variable length IV `61` with label `62 63` and IV `61 62` with label `63` would give the same input.
 
@@ -245,7 +280,7 @@ The public power-up self-test functions are generated by the crate's four KAT ma
 
 #### Private bodies and the state re-check
 
-Each derivation has one generic private body that takes the state re-check as a parameter. `oxicrypt-tls-kdf` has this shape already (`tls13_hkdf_expand_label_checked`, whose first parameter is `output_check: OutputCheck`); this crate declares its own private alias of the same name and definition, because that one is private to its crate. Every public and hidden derivation function except `hkdf_expand_internal` is its gate and input checks followed by a call to its body, the two deprecated SHA-512 functions included, so a stand-in PRF in the crate's unit tests reaches every body. The public and deprecated functions pass `require_operational_for_output`; the hidden and crate-private functions pass `require_self_test_started`. Each body derives into the caller's buffer, calls `output_check`, and on any failure zeroizes the buffer for its full length before returning the error. Bodies make no input checks. `Hkdf::expand_checked` and `Hkdf::derive_checked` expand through `hkdf_expand_internal`.
+Each derivation has one generic private body that takes the state re-check as a parameter. `oxicrypt-tls-kdf` has this shape already (`tls13_hkdf_expand_label_checked`, whose first parameter is `output_check: OutputCheck`); this crate declares its own private alias of the same name and definition, because that one is private to its crate. Every public and hidden derivation function except `hkdf_expand_internal` and the two deprecated SHA-512 functions, which call no body, is its gate and input checks followed by a call to its body, so a stand-in PRF in the crate's unit tests reaches every body. The public functions pass `require_operational_for_output`; the hidden and crate-private functions pass `require_self_test_started`. Each body derives into the caller's buffer, calls `output_check`, and on any failure zeroizes the buffer for its full length before returning the error. Bodies make no input checks. `Hkdf::expand_checked` and `Hkdf::derive_checked` expand through `hkdf_expand_internal`.
 
 ```rust
 type OutputCheck = fn() -> Result<(), Error>;
@@ -277,7 +312,7 @@ impl<P: HkdfPrf<L>, const L: usize> Hkdf<P, L> {
         -> Result<(), KdfError>;
 ```
 
-`Hkdf::derive_internal` calls `require_self_test_started`, refuses an `okm` longer than 255 × `L` with `OutputTooLong`, returns `Ok(())` for an empty `okm`, and calls `derive_checked(require_self_test_started, …)`. `Pbkdf2::derive_internal` refuses `iterations == 0` with `InvalidInput` and makes no other input check. The deprecated SHA-512 functions call `extract_checked` and `expand_checked` with `require_operational_for_output`.
+`Hkdf::derive_internal` calls `require_self_test_started`, refuses an `okm` longer than 255 × `L` with `OutputTooLong`, returns `Ok(())` for an empty `okm`, and calls `derive_checked(require_self_test_started, …)`. `Pbkdf2::derive_internal` refuses `iterations == 0` with `InvalidInput` and makes no other input check.
 
 #### Secrets returned by value
 
@@ -291,16 +326,7 @@ No public function or public trait method of this crate returns secret bytes by 
 
 ### `oxicrypt-tls-kdf`
 
-`tls13_hkdf_expand_label_no_zeroize` keeps its signature, its label and context checks, its `u16` length check and its `out.len() > 255 * L` check, in that order, each returning `Error::InvalidInput` as today. Its HKDF-Expand loop is replaced by one call:
-
-```rust
-oxicrypt_kdf::hkdf_expand_internal::<P, L>(secret, info, out).map_err(|e| match e {
-    oxicrypt_kdf::KdfError::Module(e) => e,
-    oxicrypt_kdf::KdfError::OutputTooLong => Error::InvalidInput,
-})
-```
-
-`KdfError::OutputTooLong` cannot arise there, because the crate's own length check runs first; the arm maps it to the code the crate returns for that condition. In `oxicrypt-kdf` the same condition is `KdfError::OutputTooLong`, which `oxicrypt-ffi` maps to `OutputTooLong = 12`. So every output, error and error order of `tls13_hkdf_expand_label`, `tls13_derive_secret` and their `_internal` forms is unchanged, and `tls13_hkdf_expand_label_checked` keeps its re-check and zeroization. The doc examples and the test stand-in that implement `PrfHmac` lose their `KDF_SERVICE` line. Every comment in `crates/oxicrypt-tls-kdf/src/` is read under **Comments in touched files**.
+`oxicrypt-tls-kdf` expands through `hkdf_expand_internal`, as `prd/tls-kdf.md` specifies. Its doc examples and its test stand-in that implement `PrfHmac` lose their `KDF_SERVICE` line, and every comment in `crates/oxicrypt-tls-kdf/src/` is read under **Comments in touched files**.
 
 ### C interface
 
@@ -345,8 +371,9 @@ The six existing functions:
 
 - Each of the six calls `admit` with its service before it stages or computes anything, so codes 1 and 6 leave its output untouched, as they do now; the gated Rust function then runs inside staging (expand) or into a module buffer copied through `write_out` (extract).
 - `oxi_hkdf_sha256_extract`, `oxi_hkdf_sha256_expand`, `oxi_hkdf_sha384_extract` and `oxi_hkdf_sha384_expand` call the new Rust `extract` and `expand`. Their contracts state every result code they return, that they are for the TLS 1.3 key schedule only, and that they are gated on `TLS 1.3 KDF (HMAC-SHA-256)` or `TLS 1.3 KDF (HMAC-SHA-384)` and refused under every CNSA profile. The SHA-384 contracts name `oxi_hkdf_sha384` as the function to call under `Cnsa1`, `Cnsa2` and `Migration`; HKDF over SHA-256 is refused under every CNSA profile in every form.
-- `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand` call the deprecated Rust functions. Their header comments read, in the SLH-DSA form: "Deprecated: use [`oxi_hkdf_sha512`] … so this function is not the approved HKDF service. It is removed at ABI 5, the next ABI number.", and state every result code. They are a stated non-conformance until then (Open risks, R3).
-- All six keep their signatures and their successful outputs. Two behaviours change. When the derivation fails or the module leaves `Operational` before the output is copied, the output now holds zeros for its full length; today extract returns without writing. And the four SHA-256 and SHA-384 functions gate on the TLS 1.3 KDF identifiers, so under `Cnsa1`, `Cnsa2` and `Migration` the two SHA-384 functions now return `AlgorithmRestricted = 6`, where today they run; the two SHA-256 functions return 6 there as today.
+- `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand` derive nothing and return `AlgorithmRestricted = 6` after their pointer and state checks, under every profile (**The deprecated SHA-512 extract and expand**). Their header comments read, in the SLH-DSA form: "Deprecated: use [`oxi_hkdf_sha512`] … so this function is not the approved HKDF service. It is removed at ABI 5, the next ABI number.", and state every result code.
+- All six make the span check and disjointness, refuse an empty input keying material (extract) or an empty output (expand), and leave the output untouched on every refusal, as **Changes that bring the existing functions into line** states.
+- All six keep their signatures and their successful outputs. Two further behaviours change. When the derivation fails or the module leaves `Operational` before the output is copied, the output now holds zeros for its full length; today extract returns without writing. And the four SHA-256 and SHA-384 functions gate on the TLS 1.3 KDF identifiers, so under `Cnsa1`, `Cnsa2` and `Migration` the two SHA-384 functions now return `AlgorithmRestricted = 6`, where today they run; the two SHA-256 functions return 6 there as today.
 
 `zero_out` in `crates/oxicrypt-ffi/src/lib.rs` zeroizes through `oxicrypt_zeroize::zeroize` over a slice built from the caller's pointer, in place of `core::ptr::write_bytes`. The source scan `no_raw_output_copies` in `src/rbg.rs` flags a slice from `from_raw_parts_mut` handed to a call; `zero_out` moves from its `WRITE_BYTES_ALLOWED` list to its `HANDED_ON_ALLOWED` list, with the reason that the slice views the caller's buffer only to zeroize it, as `wipe_and_free`'s entry gives for its own slice. Every C function that clears a caller's buffer goes through it: through `staged_output`, the three HKDF expand functions, the four TLS 1.3 functions, the six TLS 1.2 functions and the fifteen new functions; directly, the two ECDH and the DH-3072 key pair functions, the twelve deprecated SLH-DSA key generation functions and the AES write path in `src/aes.rs`. No code or output changes for any of them.
 
@@ -422,6 +449,32 @@ The extract and expand methods are documented as for the TLS 1.3 key schedule on
 
 Every comment in every file this work changes, `crates/oxicrypt-tls-kdf/src/` included, meets the repository's comment rules (`AGENTS.md`, **Comments** and the code-comments step of **Documentation sync**), not only the comments on changed lines. The review is bounded: one reading of every changed file by a reader who did not write the change, one pass that fixes what it reports, then one second reading of only the files that had findings, and then the review stops. What the second reading reports is fixed or recorded with a reason in `ISA.md` `## Decisions`.
 
+### Changes that bring the existing functions into line
+
+The functions below make the checks the new functions make. Each list gives the full refusal order; "untouched" means the output is as the caller passed it, "zeroized" that it holds zeros for its full length. No signature of a C function changes, no successful output changes, and `OXI_ABI_VERSION` stays 4.
+
+**`oxicrypt-kdf`.**
+
+- `Hkdf::extract`: 1 not operational, `NotOperational`; 2 profile, `AlgorithmRestricted`; 3 `ikm` empty, `KdfError::Module(Error::InvalidInput)` (new); then a PRF failure or a failed re-check, its error. Rows 1 to 3 leave `prk_out` untouched; the last zeroizes it.
+- `Hkdf::expand`: 1 `NotOperational`; 2 `AlgorithmRestricted`; 3 `okm` empty, `InvalidInput` (new; today `Ok(())`); 4 `okm` longer than 255 × `L`, `KdfError::OutputTooLong`; then a PRF failure or a failed re-check. Rows 1 to 4 leave `okm` untouched; the last zeroizes it.
+- `hkdf_expand_internal`: 1 `require_self_test_started` refuses, `NotOperational`; 2 `okm` empty, `InvalidInput` (new); 3 longer than 255 × `L`, `OutputTooLong`; then a PRF failure zeroizes `okm`. It keeps no profile check and no re-check of its own (Rulings).
+
+**C library.** Every function below makes, in this order: the span check of each pointer in parameter order, the output included; disjointness of the output from each input; `admit`, giving `NotOperational = 1` or `AlgorithmRestricted = 6`; its input checks; its output-length check; and only then stages or derives. Every refusal leaves the output untouched and allocates nothing. A failure of the derivation, or of the state re-check in `write_out`, zeroizes the output through `zero_out` or `staged_output` and returns its code.
+
+- `oxi_hkdf_sha256_extract`, `oxi_hkdf_sha384_extract`, `oxi_hkdf_sha512_extract`: spans of `salt_ptr`, `ikm_ptr` and `prk_out` (`H` bytes), new for the address-overflow case and for `prk_out`, which is today NULL-checked only; disjointness of `prk_out` from the salt and the input keying material, `InvalidInput = 5` (new); `admit`; `ikm_len` 0, `InvalidInput = 5` (new, checked here and not left to the Rust function, so that it leaves `prk_out` untouched); derivation into the module's zeroizing buffer, copied through `write_out`.
+- `oxi_hkdf_sha256_expand`, `oxi_hkdf_sha384_expand`, `oxi_hkdf_sha512_expand`: spans of `prk_ptr` (`H` bytes), `info_ptr` and `okm_out` (new for the address-overflow case); disjointness of `okm_out` from the PRK and `info`, `InvalidInput = 5` (new); `admit`; `okm_len` 0, `InvalidInput = 5` (new; today `0`, with a NULL `okm_out` allowed); `okm_len` above 255 × `H`, `OutputTooLong = 12`; staging with a cap of 255 × `H` + 1.
+- The header contract of each of these six functions lists every code in this order and states that every refusal leaves the output untouched.
+
+**The deprecated SHA-512 extract and expand.** The module has one mode of operation and no non-approved mode: `AlgorithmProfile` in `crates/oxicrypt-module/src/lib.rs` has four variants, `Unrestricted`, `Cnsa2`, `Cnsa1` and `Migration`, each a restriction of the approved services, and `Unrestricted` is documented as "All FIPS-approved algorithms are available". There is no mode in which a non-approved service may run, so the pair runs in none. Their symbols and signatures stay until the ABI 5 cutover.
+
+- `hkdf_sha512_extract_deprecated` and `hkdf_sha512_expand_deprecated`: 1 not operational, `KdfError::Module(Error::NotOperational { current })`; 2 otherwise, under every profile, `KdfError::Module(Error::AlgorithmRestricted { service: Service::HkdfSha512 })`. Both leave the output untouched. They call no PRF and no body.
+- `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`: 1 the span check of each pointer, `NullPointer = 10` or `InvalidInput = 5`; 2 disjointness, `InvalidInput = 5`; 3 not operational, `NotOperational = 1`; 4 otherwise, under every profile, `AlgorithmRestricted = 6`. Every result leaves the output untouched and allocates nothing. Their input and length checks are never reached.
+- Their header contracts state that they derive nothing and return 6 under every profile. `CHANGELOG.md` states the change as breaking.
+
+**`oxicrypt-kdf` documentation.** The rustdoc of `Pbkdf2` and of `Pbkdf2::derive` states that keys derived from passwords are for storage applications only (IG D.N).
+
+**`oxicrypt` crate.** Each method inherits the codes of the C function it calls, mapped as today: `hkdf_sha256_extract` and `hkdf_sha384_extract` return `Error::InvalidInput` for an empty `ikm`; `hkdf_sha256_expand` and `hkdf_sha384_expand` return `Error::InvalidInput` for a `len` of 0. Their rustdoc sentence "A `len` of 0 returns an empty output" goes. The length checks each method makes before calling are unchanged. No C function in the Review scope lacks a Rust counterpart except the deprecated `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand` (Rulings).
+
 ## Inputs and numbers
 
 Where the Rust crate and the C library differ, both are given. The Rust crate allocates nothing, so it keeps the maximums the standards set. The C library and the `oxicrypt` crate allocate a buffer of the requested length, so they stop the twelve PBKDF2 and KBKDF functions at 16,320 bytes, the largest output their HKDF functions already stage (255 × 64).
@@ -444,7 +497,9 @@ Where the Rust crate and the C library differ, both are given. The Rust crate al
 | HKDF one-call output | 1 to 255 × `L` bytes, in every interface | RFC 5869 §2.3. An empty output derives no key and is refused. 255 × 64 = 16,320. |
 | HKDF one-call input keying material | at least 1 byte | An empty input is not the output of any key establishment. |
 | HKDF salt | any length, empty allowed | SP 800-56C Rev. 2 §5.1: with HMAC "the length of the byte string salt can be as large as allowed for any string used as input to hash. However, if the bit length of salt is greater than the bit length specified for a single input block for hash, then the value of salt is replaced by hash(salt) as part of the HMAC computation." The module accepts a salt longer than one input block under that sentence. The note to Table 4 in §5.2 reads "no greater than the length of a single input block" and calls that freedom "somewhat illusory" because HMAC converts the salt; the module follows §5.1. An empty salt is the default salt (RFC 5869 §2.2). |
-| HKDF-Expand output | 0 to 255 × `L` bytes | RFC 5869 §2.3; an empty request returns success with nothing written, as the C function does today. |
+| HKDF-Expand output | 1 to 255 × `L` bytes, in every interface and in `hkdf_expand_internal` | RFC 5869 §2.3 for the maximum; SP 800-56C Rev. 2 §5.1 makes `L` a positive integer, so an empty request is refused with `InvalidInput`. |
+| HKDF-Extract input keying material | at least 1 byte, in every interface | SP 800-56C Rev. 2 §5.1: the input is the shared secret `Z`. RFC 8446 §7.1 never passes an empty one. |
+| C functions whose refusal order changes | 6 | The 6 existing HKDF extract and expand functions. |
 | C staging caps | HKDF 255 × `H` + 1; PBKDF2 and KBKDF 16,321 | One byte over each function's maximum. The length check precedes staging, so no request above the maximum reaches the allocation. |
 | Exported C functions | 358 (357 `oxi_*` and `lama_manifest`) | 343 + 15. |
 | Service identifiers | 282 | 265 − 4 + 21. |
@@ -472,6 +527,15 @@ The functions keep no state between calls. The module is in one of five states, 
 | leaves `Operational` during the derivation or before the output is released | any | fails, not operational; output holds zeros | same, with `require_self_test_started` as the re-check |
 
 The last row holds in Rust and in all 21 C functions of this crate, the six existing ones included. `Error` and `IntegrityUnverified` are terminal for the process. Nothing is kept between calls or processes. A clock, the network and a caller abandoning a derivation do not affect these functions: each call is a function of its inputs and the module state. A caller that drops its output buffer owns zeroizing it.
+
+The functions **Changes that bring the existing functions into line** names follow the same rows, with these results. "Untouched" and "zeroized" are as defined there.
+
+| Function | `PowerOff`, `Error`, `IntegrityUnverified`, or `SelfTest` off the self-test thread | `Operational`, profile refuses | Leaves `Operational` during the derivation or before release |
+|---|---|---|---|
+| `Hkdf::extract`, `Hkdf::expand` | `NotOperational`, first after nothing; output untouched | `AlgorithmRestricted`, second; untouched | `NotOperational`; zeroized |
+| the two deprecated SHA-512 functions, Rust and C | `NotOperational`, after the C pointer checks; untouched | `AlgorithmRestricted`, under every profile including `Unrestricted`; untouched | cannot happen: they derive nothing |
+| `hkdf_expand_internal` | `NotOperational`, first; untouched | runs (no profile check) | no re-check of its own; its caller's re-check zeroizes |
+| the six `oxi_hkdf_sha*_extract` and `_expand` | `NotOperational = 1`, after the span and disjointness checks; untouched | `AlgorithmRestricted = 6`, next; untouched | `NotOperational = 1`; zeroized |
 
 ## Failure paths
 
@@ -521,7 +585,7 @@ The hidden fixed-data and counter functions make none of rows 2 to 6: they take 
 | 6 | The PRF fails | its error; `okm` holds zeros |
 | 7 | The state re-check fails | `KdfError::Module(Error::NotOperational { current })`; `okm` holds zeros |
 
-For `Hkdf::extract` and `Hkdf::expand`, row 2 carries `Tls13KdfSha256` or `Tls13KdfSha384`; for the deprecated functions it carries `HkdfSha512`. `Hkdf::extract` and `hkdf_sha512_extract_deprecated`: rows 1 and 2, then a PRF failure or a failed re-check, each leaving `prk_out` zeroed. `Hkdf::expand` and `hkdf_sha512_expand_deprecated`: rows 1 and 2, then `okm` longer than 255 × `L` gives `OutputTooLong`, an empty `okm` gives `Ok(())`, then a PRF failure or a failed re-check, each leaving `okm` zeroed.
+For `Hkdf::extract` and `Hkdf::expand`, row 2 carries `Tls13KdfSha256` or `Tls13KdfSha384`. The deprecated functions return row 1 or `AlgorithmRestricted` carrying `HkdfSha512`, under every profile, and nothing else. `Hkdf::extract`: rows 1, 2 and 3, then a PRF failure or a failed re-check, each leaving `prk_out` zeroized. `Hkdf::expand`: rows 1 and 2, then an empty `okm` gives `InvalidInput` and an `okm` longer than 255 × `L` gives `OutputTooLong`, each leaving `okm` untouched, then a PRF failure or a failed re-check, each leaving `okm` zeroized.
 
 Every error reuses an existing variant. `InvalidInput` is accurate for an input outside the approved domain and is what the crate already returns for a counter width it does not support; a new variant would change the exhaustive `KdfError` mapping in `oxicrypt-ffi` without giving any caller a different way to recover. No input makes any function of this crate panic.
 
@@ -541,7 +605,21 @@ Rows 1 to 6 leave the output buffer untouched and allocate nothing. A NULL point
 
 ### The six existing HKDF C functions
 
-Extract returns, in order: `NullPointer = 10` or `InvalidInput = 5` for a pointer, `NotOperational = 1`, `AlgorithmRestricted = 6`, and `NotOperational = 1` with `prk_out` zeroed when the module leaves `Operational` before the copy. Expand returns those and `OutputTooLong = 12` for an `okm_len` above 255 × `H`, which leaves `okm_out` untouched. These are today's codes in today's order. Two things are new: the zeroed output on the late failure for extract (expand already zeroizes there through `staged_output`), and `AlgorithmRestricted = 6` from the SHA-384 pair under `Cnsa1`, `Cnsa2` and `Migration`, where the profile check is now made against `Tls13KdfSha384`. The SHA-256 pair checks `Tls13KdfSha256` and the SHA-512 pair `HkdfSha512`; neither changes which profiles admit it.
+| # | Condition | Extract | Expand |
+|---|---|---|---|
+| 1 | Span of each pointer, in parameter order, the output included | `NullPointer = 10` or `InvalidInput = 5`; untouched | the same |
+| 2 | The output shares a byte with an input | `InvalidInput = 5`; untouched | the same |
+| 3 | Module not operational | `NotOperational = 1`; untouched | the same |
+| 4 | Profile does not admit the service | `AlgorithmRestricted = 6`; untouched | the same |
+| 5 | Extract: `ikm_len` is 0. Expand: `okm_len` is 0 | `InvalidInput = 5`; untouched | `InvalidInput = 5`; untouched |
+| 6 | Expand: `okm_len` above 255 × `H` | n/a | `OutputTooLong = 12`; untouched |
+| 7 | The derivation fails, or the module leaves `Operational` before the copy | the mapped code or `NotOperational = 1`; `prk_out` zeroized | the same; `okm_out` zeroized |
+
+Rows 1 to 6 allocate nothing. New against today: the address-overflow case of row 1 and the span of the output, row 2, row 5 (expand returns `0` today for an `okm_len` of 0), and the zeroized output on row 7 for extract (expand already zeroizes there through `staged_output`). The profile change is under **The six existing HKDF C functions, profiles**.
+
+### The six existing HKDF C functions, profiles
+
+New against today is `AlgorithmRestricted = 6` from the SHA-384 pair under `Cnsa1`, `Cnsa2` and `Migration`, where the profile check is now made against `Tls13KdfSha384`. The SHA-256 pair checks `Tls13KdfSha256` and changes no admission. The SHA-512 pair returns `AlgorithmRestricted = 6` under every profile (**The deprecated SHA-512 extract and expand**).
 
 ### The `oxicrypt` crate
 
@@ -549,6 +627,7 @@ Extract returns, in order: `NullPointer = 10` or `InvalidInput = 5` for a pointe
 |---|---|
 | `len` above 255 × `H` (HKDF and HKDF-Expand) or above 16,320 (PBKDF2 and KBKDF) | `Error::OutputTooLong`, before anything is allocated or called |
 | Any refusal by the library | the crate's `Error` for the code: `NotOperational`, `AlgorithmRestricted`, `InvalidInput`, `OutputTooLong` |
+| `hkdf_sha256_extract` or `hkdf_sha384_extract` with an empty `ikm`; `hkdf_sha256_expand` or `hkdf_sha384_expand` with a `len` of 0 | `Error::InvalidInput`, from the library's code 5 |
 
 On any error no secret type is returned.
 
@@ -568,20 +647,54 @@ On any error no secret type is returned.
 | `core::ptr::write_bytes` is an ordinary store the compiler may remove when the memory is not read again; `oxicrypt_zeroize::zeroize` uses volatile stores and a fence | the Rust reference for `write_bytes`; `crates/oxicrypt-zeroize/src/lib.rs` |
 | A trait with a private supertrait cannot be implemented outside its crate | Rust's privacy rules (compiler error `E0277`), as the TLS crate's `compile_fail` tests show |
 | A line appended to `abi/v4.txt` does not change the ABI number | the rule in that file, enforced by `src/abi_tests.rs` |
+| `span` in `src/aes.rs` refuses a range that runs past the top of the address space; `slice_from_raw` in `src/lib.rs`, which the six HKDF functions use today, refuses NULL with a length and a length above `isize::MAX` only, and their outputs get a NULL check only | the two functions, read |
+| The ACVP TLS 1.3 handler passes HKDF-Extract an input keying material of at least 32 bytes | the 30 vendored cases of `TLS-v1.3-KDF-RFC8446/kat-slice.json` and `acvp-harness/src/handlers/tls13_kdf.rs`, read: the `psk` or `dhe` field is 32 to 48 bytes, or `L` zero bytes in its place |
 | HMAC pads a key shorter than the block with zeros, so a `None` salt, an empty salt and `L` zero bytes give the same PRK | FIPS 198-1 §4. The test `hkdf_empty_salt_is_none_equivalent_to_zero_salt` names the removed SHA-1 alias and compares two of the three; a three-way comparison over the ten HKDF hashes replaces it |
+
+## Parity with the existing surface
+
+Read against the surface this document specifies, as built on the feature branch before the changes under **Changes that bring the existing functions into line**. The columns: 1 span check of every pointer, the output included; 2 disjointness; 3 the approved-service gate, state then profile; 4 the gate and every refusal before any allocation or derivation; 5 the input bounds this document states; 6 the secret input refused when empty or below its minimum; 7 an empty output refused; 8 the output maximum checked before any allocation (C, `oxicrypt`) or derivation (Rust); 9 an over-long output reported as `OutputTooLong`; 10 every refusal leaves the output as passed; 11 staging through `staged_output` with a cap of the maximum plus one; 12 the state re-check before release; 13 the output zeroized on every failure after a write; 14 intermediates in `Zeroizing` or zeroized; 15 no secret returned by value; 16 the documented error order matches the code; 17 the Rust counterpart in the `oxicrypt` crate, for functions a C caller can reach; 18 a success return indicates only an approved service (IG 2.4.A, IG 2.4.C). A function's `oxicrypt` method inherits columns 3, 6, 12 and 13 from the C function it calls; column 10 is n/a there because the `Okm` it would return is dropped, zeroizing, on any error.
+
+| Function | 1 Span | 2 Disjoint | 3 Gate order | 4 Gate first | 5 Bounds | 6 Secret min | 7 Empty out | 8 Max first | 9 Too-long code | 10 Refusal untouched | 11 Staging | 12 Re-check | 13 Zeroize on failure | 14 Intermediates | 15 No secret by value | 16 Error order | 17 Rust counterpart | 18 Approved indicator | Disposition |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `Hkdf::derive` | n/a | n/a | Y | Y | Y | Y | Y | Y | Y | Y | n/a | Y | Y | Y | Y | Y | n/a | Y | consistent |
+| `Hkdf::extract` (SHA-256, SHA-384) | n/a | n/a | Y | Y | n/a | N | n/a | n/a | n/a | Y | n/a | Y | Y | Y | Y | Y | n/a | Y | in scope: ISC-359 |
+| `Hkdf::expand` (SHA-256, SHA-384) | n/a | n/a | Y | Y | Y | n/a | N | Y | Y | Y | n/a | Y | Y | Y | Y | Y | n/a | Y | in scope: ISC-364 |
+| `hkdf_sha512_extract_deprecated` | n/a | n/a | Y | Y | n/a | N | n/a | n/a | n/a | Y | n/a | Y | Y | Y | Y | Y | n/a | N | in scope: ISC-365, which refuses every call |
+| `hkdf_sha512_expand_deprecated` | n/a | n/a | Y | Y | Y | n/a | N | Y | Y | Y | n/a | Y | Y | Y | Y | Y | n/a | N | in scope: ISC-365, which refuses every call |
+| `hkdf_expand_internal` | n/a | n/a | N | Y | Y | n/a | N | Y | Y | Y | n/a | N | Y | Y | Y | Y | n/a | N | out of scope: the profile check (column 3), its own re-check (column 12) and the indicator (column 18), by ruling; the empty output (column 7) is in scope under ISC-364 |
+| `Sp800_108Counter::derive`, `Sp800_108Feedback::derive`, `Sp800_108DoublePipeline::derive` | n/a | n/a | Y | Y | Y | Y | Y | Y | Y | Y | n/a | Y | Y | Y | Y | Y | n/a | Y | consistent |
+| `derive_with_fixed_data_internal` (three modes), `derive_with_counter_internal` (feedback, double pipeline) | n/a | n/a | N | Y | n/a | N | N | Y | Y | N | n/a | Y | Y | Y | Y | Y | n/a | N | out of scope: hidden ACVP and self-test entry points, by ruling (issue #315) |
+| `Pbkdf2::derive` | n/a | n/a | Y | Y | Y | Y | Y | Y | Y | Y | n/a | Y | Y | Y | Y | Y | n/a | Y | consistent; its rustdoc gains the storage-only statement under ISC-368 |
+| `hkdf_self_test_<hash>`, `kbkdf_counter_self_test_<hash>`, `kbkdf_feedback_self_test_<hash>`, `kbkdf_dp_self_test_<hash>`, `pbkdf2_self_test_sha224` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | Y | n/a | n/a | consistent: fixed-vector self-tests with no caller input or output |
+| `PrfHmac`, `HkdfPrf`, `HkdfTls13Prf`, `KbkdfPrf`, `Pbkdf2Prf`, `KdfError`, the type aliases, `KATS` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | consistent: types and constants; `PrfHmac`'s return by value is issue #314 |
+| `Hkdf::from_prk`, `Hkdf::prk`, `hkdf_self_test_sha1` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | removed by this document |
+| `oxi_hkdf_sha256`, `oxi_hkdf_sha384`, `oxi_hkdf_sha512` | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | n/a | Y | Y | Y | consistent |
+| `oxi_pbkdf2_hmac_sha256`, `oxi_pbkdf2_hmac_sha384`, `oxi_pbkdf2_hmac_sha512` | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | n/a | Y | Y | Y | consistent |
+| `oxi_kbkdf_counter_hmac_sha256`, `oxi_kbkdf_counter_hmac_sha384`, `oxi_kbkdf_counter_hmac_sha512`, `oxi_kbkdf_feedback_hmac_sha256`, `oxi_kbkdf_feedback_hmac_sha384`, `oxi_kbkdf_feedback_hmac_sha512`, `oxi_kbkdf_double_pipeline_hmac_sha256`, `oxi_kbkdf_double_pipeline_hmac_sha384`, `oxi_kbkdf_double_pipeline_hmac_sha512` | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | n/a | Y | Y | Y | consistent |
+| `oxi_hkdf_sha256_extract`, `oxi_hkdf_sha384_extract` | N | N | Y | Y | n/a | N | n/a | n/a | n/a | Y | N | Y | Y | Y | n/a | Y | Y | Y | out of scope: staging (column 11) only, by ruling; columns 1, 2 and 6 are in scope under ISC-358 and ISC-359 |
+| `oxi_hkdf_sha256_expand`, `oxi_hkdf_sha384_expand` | N | N | Y | Y | Y | n/a | N | Y | Y | Y | Y | Y | Y | Y | n/a | Y | Y | Y | in scope: ISC-358, ISC-364 |
+| `oxi_hkdf_sha512_extract` (deprecated) | N | N | Y | Y | n/a | N | n/a | n/a | n/a | Y | N | Y | Y | Y | n/a | Y | N | N | out of scope: staging (column 11) and the Rust counterpart (column 17), deferred to the ABI 5 cutover by ruling; columns 1, 2 and 18 are in scope under ISC-358 and ISC-365, which also makes column 6 moot |
+| `oxi_hkdf_sha512_expand` (deprecated) | N | N | Y | Y | Y | n/a | N | Y | Y | Y | Y | Y | Y | Y | n/a | Y | N | N | out of scope: the Rust counterpart (column 17), deferred to the ABI 5 cutover by ruling; columns 1, 2 and 18 are in scope under ISC-358 and ISC-365, which also makes column 7 moot |
+| `Module::hkdf_sha256`, `Module::hkdf_sha384`, `Module::hkdf_sha512` | n/a | n/a | Y | Y | Y | Y | Y | Y | Y | n/a | n/a | Y | Y | Y | Y | Y | n/a | Y | consistent |
+| `Module::pbkdf2_hmac_sha256`, `Module::pbkdf2_hmac_sha384`, `Module::pbkdf2_hmac_sha512` | n/a | n/a | Y | Y | Y | Y | Y | Y | Y | n/a | n/a | Y | Y | Y | Y | Y | n/a | Y | consistent |
+| `Module::kbkdf_counter_hmac_<hash>`, `Module::kbkdf_feedback_hmac_<hash>`, `Module::kbkdf_double_pipeline_hmac_<hash>` (nine) | n/a | n/a | Y | Y | Y | Y | Y | Y | Y | n/a | n/a | Y | Y | Y | Y | Y | n/a | Y | consistent |
+| `Module::hkdf_sha256_extract`, `Module::hkdf_sha384_extract` | n/a | n/a | Y | Y | n/a | N | n/a | n/a | n/a | n/a | n/a | Y | Y | Y | Y | Y | n/a | Y | in scope: ISC-359 |
+| `Module::hkdf_sha256_expand`, `Module::hkdf_sha384_expand` | n/a | n/a | Y | Y | Y | n/a | N | Y | Y | n/a | n/a | Y | Y | Y | Y | Y | n/a | Y | in scope: ISC-364 |
 
 ## Security Policy
 
-The policy is kept outside this repository and changes in step.
+The policy is kept outside this repository and changes in step. Each statement names the IG clause it answers.
 
 Services and indicator:
 
-- One approved-service row per KDF identifier, 32 rows, naming the Rust entry point and, for SHA-256, SHA-384 and SHA-512, the C function. The SP 800-108 row names HMAC and not CMAC. The rows of HKDF over SHA-1 and of the CMAC KBKDF are gone. The profile column matches the gates above. The policy states that neither CNSA profile admits PBKDF2, and the PBKDF2 identifiers enforce it.
-- HKDF-Extract and HKDF-Expand over SHA-256 and SHA-384, in Rust and C, are part of the TLS 1.3 KDF rows (`Tls13KdfSha256`, `Tls13KdfSha384`), profile `U` only, and shall only be used within the TLS 1.3 protocol, in the words of IG 2.4.B item 7; the one-call HKDF is the general service.
-- In the form the policy's approved-services section uses for SLH-DSA key generation from a caller-supplied seed: "HKDF-Extract and HKDF-Expand over SHA-512 are not an approved service." The policy names `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand` and the Rust functions behind them, says they are deprecated entry points, not the approved HKDF service, gated on the `HkdfSha512` identifier of that service, and that the change that advances `OXI_ABI_VERSION` deletes them.
-- IG 2.4.C: each KDF service's indicator is its success return, `Ok(())` in Rust and `0` in C, except `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`, whose success indicates no approved service. A success means the module's approved function ran on inputs inside the bounds the module checks: the gate, the lengths and encodings of the tables above, and the state re-check. What a caller does outside the module's view is governed by the caller rules below, as IG 2.4.C provides for a service an operator can use outside its approved manner.
+- IG 2.4.C and C.B: one approved-service row per KDF identifier, 32 rows, naming the Rust entry point and, for SHA-256, SHA-384 and SHA-512, the C function. The SP 800-108 row names HMAC and not CMAC. The rows of HKDF over SHA-1 and of the CMAC KBKDF are gone. The profile column matches the gates above. The policy states that neither CNSA profile admits PBKDF2, and the PBKDF2 identifiers enforce it.
+- IG 2.4.B item 7: HKDF-Extract and HKDF-Expand over SHA-256 and SHA-384, in Rust and C, are part of the TLS 1.3 KDF rows (`Tls13KdfSha256`, `Tls13KdfSha384`), profile `U` only, and shall only be used within the TLS 1.3 protocol, in the words of that item; the one-call HKDF is the general service.
+- IG 2.4.A: the module has one mode of operation, the approved mode, and no non-approved service. `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`, and the Rust functions behind them, are named as deprecated entry points that perform no cryptographic operation: every call is refused, under every profile, and they are deleted by the change that advances `OXI_ABI_VERSION`. The policy no longer calls them a non-conformance.
+- IG 2.4.C: each KDF service's indicator is its success return, `Ok(())` in Rust and `0` in C. A success means the module's approved function ran on inputs inside the bounds the module checks: the gate, the lengths and encodings of the tables above, and the state re-check. What a caller does outside the module's view is governed by the caller rules below, as IG 2.4.C provides for a service an operator can use outside its approved manner.
+- IG 2.4.C Additional Comment 3: the indicator statement excludes by name the hidden functions that are not approved services, so that no success of theirs reads as an approved indicator: `hkdf_expand_internal` and the three `derive_with_fixed_data_internal` and two `derive_with_counter_internal` SP 800-108 functions; `prd/tls-kdf.md` adds the four TLS `_internal` functions to the same statement. The policy states that they exist for the power-up self-tests and algorithm testing, are not exported by the C library, and are not for operator use. It also excludes `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`, which return no success.
 
-Caller rules the module cannot check, eight, each quoted from its standard:
+Caller rules the module cannot check, nine, each quoted from its standard or the IG. They answer IG 2.4.C, which requires the policy to say how a service an operator can use outside its approved manner is used in an approved one:
 
 - SP 800-56C Rev. 2 §5.1: the input keying material of HKDF is "Z – A byte string that represents the shared secret", from an approved key-establishment scheme.
 - SP 800-56C Rev. 2 §5.1: HKDF's `info` is the FixedInfo of the derivation, including "Label – A bit string that identifies the purpose for the derived keying material", "Context – A bit string of context-specific data appropriate for the relying key-establishment scheme/protocol and the chosen PRF-based KDF", and "[L]2 – An agreed-upon encoding of L as a bit string"; for the format and content of Context, §5.1 refers to "the specifications of FixedInfo and/or OtherInfo in [SP 800-56A] and/or [SP 800-56B]". The module's ACVP capability registers `uPartyInfo||vPartyInfo||l`.
@@ -591,6 +704,7 @@ Caller rules the module cannot check, eight, each quoted from its standard:
 - SP 800-108 Rev. 1 §4: "a KDK shall be a cryptographic key", for example one generated by an approved random bit generator. §5: "those key-derivation keys shall not be used for any purpose other than key derivation."
 - SP 800-108 Rev. 1 §6.3: when several keys or parameters come from one output, "they shall be selected from disjointed (i.e., non-overlapping) segments of the KDF output."
 - SP 800-108 Rev. 1 §6.5, for deriving several cryptographically separate keys: "When keying material for multiple cryptographic keys is obtained from the output of multiple executions of a particular key-derivation function using the same value for KIN", "different input data strings (e.g., Label || 0x00 || Context || [L]2) shall be used for different executions of the KDF using the same KIN." Deriving the same key again, for example to reconstruct a storage key, uses the same input.
+- IG D.M, for every SP 800-108 mode the module offers: "SP 800-108 KDFs may not be used to generate asymmetric keys directly."
 
 IG D.N, for PBKDF2:
 
@@ -604,8 +718,10 @@ IG D.N, for PBKDF2:
 
 Other entries:
 
-- Sensitive security parameter rows for the PBKDF2 password and master key, the KBKDF key-derivation key and output, and the HKDF input keying material, PRK and output, each with its zeroization.
-- The self-test row reads 44 entries and drops HKDF-SHA-1. The statement that SHA-1 is outside SP 800-56C Rev. 2 is removed. The citation of HKDF reads SP 800-56C Rev. 2 §5. The C interface table gains the fifteen functions and marks the SHA-512 extract and expand deprecated, and the exported function count reads 358.
+- IG 9.5.A and 9.7.B: sensitive security parameter rows for the PBKDF2 password and master key, the KBKDF key-derivation key and output, the HKDF input keying material, PRK and output, each with its zeroization.
+- IG 2.4.C: the bounds a KDF success indicates include the ones this document adds to existing functions: a non-empty input keying material for HKDF-Extract and a non-empty output for HKDF-Expand.
+- IG 10.3.A: the self-test row reads 44 entries and drops HKDF-SHA-1. The statement that SHA-1 is outside SP 800-56C Rev. 2 is removed. The citation of HKDF reads SP 800-56C Rev. 2 §5.
+- IG 2.4.A: the C interface table gains the fifteen functions, marks the SHA-512 extract and expand deprecated and refused on every call, and the exported function count reads 358.
 
 ## Module-crate documentation
 
@@ -618,14 +734,31 @@ Other entries:
 - **Breaking for Rust code that names** `Service::HkdfSha1` or `Service::KbkdfCmacAes128`, `192` or `256`.
 - **Breaking for the `oxicrypt` crate:** `HkdfPrk` is renamed `HkdfSha384Prk`.
 - **Breaking under CNSA profiles:** the instantiations in the profile table now refuse.
-- **C callers:** fifteen functions added; `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand` deprecated, removed at ABI 5; the six existing HKDF functions zero their output on a late failure. Under `Cnsa1`, `Cnsa2` and `Migration`, `oxi_hkdf_sha384_extract` and `oxi_hkdf_sha384_expand` now return `AlgorithmRestricted = 6`; `oxi_hkdf_sha384` is the function to call there. No signature changes, and no successful output changes.
+- **C callers:** fifteen functions added; `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand` deprecated, removed at ABI 5, and from this change refused on every call with `AlgorithmRestricted = 6` (breaking: they derived before); the six existing HKDF functions zero their output on a late failure. Under `Cnsa1`, `Cnsa2` and `Migration`, `oxi_hkdf_sha384_extract` and `oxi_hkdf_sha384_expand` now return `AlgorithmRestricted = 6`; `oxi_hkdf_sha384` is the function to call there. No signature changes, and no successful output changes.
+- **Breaking for C callers, at ABI 4,** with no signature change: the six `oxi_hkdf_sha*_extract` and `_expand` functions return `InvalidInput = 5` for a range past the top of the address space, an output overlapping an input, an `ikm_len` of 0 (extract) and an `okm_len` of 0 (expand, which returned `0`). `OXI_ABI_VERSION` stays 4 and `abi/v4.txt` is not edited. `CHANGELOG.md` states each of these under `## [Unreleased]` as breaking.
+- **Breaking for Rust callers of `oxicrypt-kdf`, from the amendment:** `Hkdf::extract` refuses an empty `ikm`, and `Hkdf::expand` and `hkdf_expand_internal` refuse an empty `okm`; the deprecated pair refuses every call. In this repository the callers are the C library, the ACVP harness, `oxicrypt-tls-kdf`, the `oxicrypt` crate's tests and the crate's own tests, all changed by this work.
+- **Breaking for the `oxicrypt` crate:** the HKDF extract and expand methods return `Error::InvalidInput` for the inputs above.
 - **Moving from extract and expand to the one-call HKDF:** `Hkdf::derive`, `oxi_hkdf_<hash>` and `Module::hkdf_<hash>` with the same salt, input keying material and info give the same bytes as extract followed by expand (ISC-324 compares the two). A caller that expands one PRK under several info strings makes one one-call derivation per info string and gets the same output, with no change to any derived key.
+
+## Rulings
+
+The project's decisions on what the documents leave open, and on what leaves scope. The merge of this document approves each.
+
+- The existing HKDF functions, in scope: the six existing HKDF C functions refuse a range they cannot address and an overlapping output (ISC-358); HKDF-Extract refuses an empty input keying material at every layer (ISC-359); HKDF-Expand refuses an empty output at every layer (ISC-364). Bringing them into line with the new functions is the purpose of the review. The TLS key derivation functions are decided in `prd/tls-kdf.md`.
+- The deprecated pair and the PBKDF2 documentation, in scope, each decided by an explicit document (Standards): the deprecated SHA-512 extract and expand stop deriving and refuse every call (ISC-365); the `Pbkdf2` rustdoc states the storage-only rule (ISC-368).
+- KBKDF output used as an asymmetric key: a caller rule in the Security Policy, not a check, because the module cannot see what its output becomes (IG D.M, Standards).
+- `derive_with_fixed_data_internal` and `derive_with_counter_internal`: out of scope, with no profile check, no key minimum, an empty output returning `Ok(())` and refusals that zeroize `out`. They are the ACVP harness's entry points and must run where the profile refuses. The design question is issue #315. Their success, and that of `hkdf_expand_internal`, is not the approved service indicator: they are not approved services, and the Security Policy's indicator statement excludes each by name (IG 2.4.C Additional Comment 3).
+- `hkdf_expand_internal`: its profile check is out of scope for the same reason and under the same issue. It makes no state re-check of its own because every caller re-checks (**Rust interface of `oxicrypt-kdf`**, unchanged by this amendment).
+- `oxi_hkdf_sha256_extract`, `oxi_hkdf_sha384_extract`, `oxi_hkdf_sha512_extract`: they derive a fixed `H` bytes into the module's zeroizing buffer and copy it through `write_out`, which re-checks the state, in place of `staged_output`. This document already specifies that path; with no caller-chosen length there is nothing for a staging cap to bound, and a refusal before the copy writes nothing.
+- `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`: their removal is deferred to the ABI 5 cutover, because removing a symbol changes the ABI number and one cutover after the crate reviews changes it once. The ABI stays 4 until then, so they stay declared with unchanged signatures until then. They no longer run as an approved service or at all: every call that passes the pointer and state checks returns `AlgorithmRestricted`, under every profile, because the module has no non-approved mode to run them in (Standards; **The deprecated SHA-512 extract and expand**). Their missing Rust counterpart in the `oxicrypt` crate (parity column 17) is deferred to the ABI 5 cutover with them: a wrapper would invite new use of a function on its way out.
+- ABI number: it stays 4. One ABI 5 cutover follows the crate reviews, with no release before it. The return codes this document changes take effect under ABI 4, and `CHANGELOG.md` states each as breaking. No return code is deferred to the ABI 5 cutover.
+- Header contracts: those of the six existing HKDF C functions change to state the codes and order of **Failure paths**, because each contract names every code its function returns.
 
 ## Out of scope
 
 - The power-up self-test inventory being supplied by the caller rather than by `oxicrypt-module`. It changes how the module initialises and needs its own PRD.
 - The two independent internal actions for outputting a plaintext critical security parameter (IG 9.5.A).
-- The profile gate on the hidden `_internal` functions (issue #315).
+- The profile gate on the hidden `_internal` functions, and the key minimum, the empty-output refusal and the untouched output on refusal of the five hidden SP 800-108 functions (issue #315; Rulings).
 - The hidden `PrfHmac` trait returning a keyed HMAC and a MAC by value (issue #314).
 - A minimum key length for HMAC and KMAC, and the other items of `oxicrypt-hmac`.
 - SP 800-56C one-step KDFs and SP 800-56A ConcatKDF.
@@ -635,7 +768,7 @@ Other entries:
 - Removing the deprecated SHA-512 pair, which waits for ABI 5.
 - Admitting PBKDF2, or any SHA-224 or SHA-3 KDF, under a CNSA profile.
 - A measured PBKDF2 throughput. IG D.N asks for a justification of the iteration count, which the standard's recommendation and the selection rule give; no figure is claimed.
-- Any change to the single approved mode of operation, beyond the stated non-conformance R3.
+- Any change to the single approved mode of operation. No non-approved mode is added for the deprecated SHA-512 pair, which refuses every call instead.
 - A result code for an allocation failure in the staged C functions, a library-wide change.
 - `docs/validation/`, a record of gradings, which is not edited.
 
@@ -645,4 +778,5 @@ Other entries:
 |---|---|---|
 | R1 | ACVTS has no graded session for the feedback and double-pipeline form with no counter, which the public functions compute. The module's graded KBKDF sessions cover the form with a 32-bit counter before the fixed data. | An ACVTS demonstration session for `KDF` 1.0 with the new capability passes the `"none"` groups of both modes. |
 | R2 | The narrowed PBKDF2 capability has not been graded. | An ACVTS demonstration session for `PBKDF` 1.0 with the new capability passes. |
-| R3 | **`oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand` stay callable until the next ABI number, and that is a non-conformance.** They run HKDF-Extract and HKDF-Expand over SHA-512, which no CAVP test covers as a separate service (IG 2.4.C Additional Comment 3), and their success is indistinguishable from an approved service's. The Security Policy states one approved mode and no non-approved services, and IG 2.4.C does not accept policy text in place of the module preventing a non-approved service. They keep working so that this feature does not change the ABI number on its own, as the twelve deprecated SLH-DSA seed functions do, and the validated configuration cannot be submitted with them. Their removal is part of the change that advances `OXI_ABI_VERSION`, which is a gate on the submission snapshot. Returning `AlgorithmRestricted` from them would conform without changing a signature, and would break existing callers at run time. | The change that advances `OXI_ABI_VERSION` deletes them; `grep -c '^oxi_hkdf_sha512_ex' crates/oxicrypt-ffi/abi/v5.txt` returns 0. |
+| R3 | A C caller of `oxi_hkdf_sha512_extract` or `oxi_hkdf_sha512_expand` that relied on their output now gets `AlgorithmRestricted = 6` at the same ABI number. Accepted: they stay declared, refuse every call, and are deleted at the ABI 5 cutover. | ISC-365 shows every call refused under each profile; at the cutover `grep -c '^oxi_hkdf_sha512_ex' crates/oxicrypt-ffi/abi/v5.txt` returns 0. |
+| R4 | A C caller that passes `okm_len` 0 to an HKDF expand function, and checks for `0`, now gets 5 at the same ABI number. | Accepted by ruling; `CHANGELOG.md` names each changed code as breaking (ISC-358, ISC-359, ISC-364). |
