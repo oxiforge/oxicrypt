@@ -1306,7 +1306,27 @@ types:
       - name: Module
         description: Module state error (wraps oxicrypt_module::Error — NotOperational, AlgorithmRestricted, etc.).
       - name: OutputTooLong
-        description: "Requested OKM length exceeds the algorithm maximum: 255*HashLen for HKDF; (2^32-1)*HashLen for PBKDF2."
+        description: "Requested output length exceeds the algorithm maximum: 255*HashLen for HKDF, 536,870,911 bytes for SP 800-108, (2^32-1)*HashLen for PBKDF2."
+
+  - name: HkdfPrf
+    module: oxicrypt-kdf
+    kind: trait
+    description: Sealed trait naming the HKDF service of each of the ten HKDF hashes, implemented for HmacSha224 to HmacSha3_512 and not for HmacSha1, so Hkdf over HMAC-SHA-1 does not compile.
+
+  - name: HkdfTls13Prf
+    module: oxicrypt-kdf
+    kind: trait
+    description: Sealed trait naming the TLS 1.3 KDF service of a hash, implemented for HmacSha256 and HmacSha384 only, which bounds Hkdf::extract and Hkdf::expand.
+
+  - name: KbkdfPrf
+    module: oxicrypt-kdf
+    kind: trait
+    description: Sealed trait naming the SP 800-108 KBKDF service of each of the eleven HMAC hashes, shared by the counter, feedback and double-pipeline modes.
+
+  - name: Pbkdf2Prf
+    module: oxicrypt-kdf
+    kind: trait
+    description: Sealed trait naming the PBKDF2 service of each of the eleven HMAC hashes.
 
   - name: VerifyAnyError
     module: oxicrypt-lms
@@ -7233,25 +7253,38 @@ functions:
 
   # ── KDF — HKDF (SP 800-56Cr2 / RFC 5869) ─────────────────────────
 
-  - name: "HkdfSha256::extract"
+  - name: "HkdfSha256::derive"
     module: oxicrypt-kdf
-    description: HKDF-Extract (RFC 5869 §2.2) with SHA-256, producing a PRK from IKM and an optional salt; a None salt is treated as 32 zero bytes.
-    signature: "pub fn HkdfSha256::extract(salt: Option<&[u8]>, ikm: &[u8]) -> Result<Self, KdfError>"
+    description: "The approved HKDF key-derivation service (SP 800-56C Rev. 2 §5.1, RFC 5869), HKDF-Extract then HKDF-Expand in one call with the PRK held inside the call and zeroized before it returns, gated on Service::HkdfSha256 and offered in the same form for each of the ten HKDF hashes from HkdfSha224 to HkdfSha3_512 and for no SHA-1 hash."
+    signature: >-
+      pub fn HkdfSha256::derive(salt: Option<&[u8]>, ikm: &[u8], info: &[u8],
+      okm: &mut [u8]) -> Result<(), KdfError>
     parameters:
       - name: salt
         type: "Option<&[u8]>"
         direction: in
-        description: Optional non-secret salt; None is treated as 32 zero bytes, and a random 32-byte salt is recommended.
+        description: Optional non-secret salt; None, an empty salt and L zero bytes give the same output (RFC 5869 §2.2, FIPS 198-1 §4).
       - name: ikm
         type: "&[u8]"
         direction: in
-        description: Input keying material (e.g. raw ECDH shared secret Z).
+        description: Input keying material, such as a shared secret Z; must not be empty.
+      - name: info
+        type: "&[u8]"
+        direction: in
+        description: FixedInfo (SP 800-56C Rev. 2 §5); may be empty.
+      - name: okm
+        type: "&mut [u8]"
+        direction: out
+        description: Output key material; zeroized on any error after the entry checks, untouched when an entry check refuses.
+        constraints:
+          valid_range: "1..=8160 bytes (255 * 32)"
     returns:
-      type: "Result<HkdfSha256, KdfError>"
-      description: HKDF instance holding the 32-byte PRK, ready for expand().
+      type: "Result<(), KdfError>"
       error_variants:
         - name: Module
-          condition: Module not operational or service restricted.
+          condition: "NotOperational, also returned when the module leaves Operational before the output is released; AlgorithmRestricted carrying Service::HkdfSha256; InvalidInput for an empty ikm or an empty okm."
+        - name: OutputTooLong
+          condition: okm.len() > 255 * 32
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -7263,28 +7296,35 @@ functions:
     example:
       language: rust
       code: |
-        let hkdf = HkdfSha256::extract(Some(b"salt"), &z)?;
         let mut okm = [0u8; 32];
-        hkdf.expand(b"info", &mut okm)?;
+        HkdfSha256::derive(Some(b"salt"), &z, b"info", &mut okm)?;
 
-  - name: "HkdfSha256::from_prk"
+  - name: "HkdfSha256::extract"
     module: oxicrypt-kdf
-    description: Construct an HkdfSha256 from a pre-existing 32-byte PRK; any other length returns Err(OutputTooLong).
-    signature: "pub fn HkdfSha256::from_prk(prk: &[u8]) -> Result<Self, KdfError>"
+    description: "HKDF-Extract (RFC 5869 §2.2) with SHA-256 into a caller buffer, part of the TLS 1.3 KDF service and restricted to the TLS 1.3 key schedule (RFC 8446 §7.1): gated on Service::Tls13KdfSha256, refused under every CNSA profile, offered for SHA-256 and SHA-384 only, and not the HKDF service, which is HkdfSha256::derive."
+    signature: >-
+      pub fn HkdfSha256::extract(salt: Option<&[u8]>, ikm: &[u8],
+      prk_out: &mut [u8; 32]) -> Result<(), KdfError>
     parameters:
-      - name: prk
+      - name: salt
+        type: "Option<&[u8]>"
+        direction: in
+        description: Optional salt; None, an empty salt and 32 zero bytes give the same PRK.
+      - name: ikm
         type: "&[u8]"
         direction: in
-        description: Pre-extracted PRK.
-        constraints:
-          valid_range: "exactly 32 bytes"
+        description: Input keying material.
+      - name: prk_out
+        type: "&mut [u8; 32]"
+        direction: out
+        description: The PRK; zeroized on any error after the entry checks.
     returns:
-      type: "Result<HkdfSha256, KdfError>"
+      type: "Result<(), KdfError>"
       error_variants:
         - name: Module
-          condition: Module not operational or service restricted.
-        - name: OutputTooLong
-          condition: prk.len() != 32
+          condition: "NotOperational, also returned when the module leaves Operational before the output is released; AlgorithmRestricted carrying Service::Tls13KdfSha256."
+    preconditions:
+      - description: Module must be Operational under a profile that admits Service::Tls13KdfSha256 (Unrestricted).
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -7294,13 +7334,13 @@ functions:
 
   - name: "HkdfSha256::expand"
     module: oxicrypt-kdf
-    description: HKDF-Expand (RFC 5869 §2.3) with SHA-256, filling okm with derived key material; okm.len() must not exceed 8160 bytes.
-    signature: "pub fn expand(&self, info: &[u8], okm: &mut [u8]) -> Result<(), KdfError>"
+    description: "HKDF-Expand (RFC 5869 §2.3) with SHA-256 of a PRK into okm, part of the TLS 1.3 KDF service and restricted to the TLS 1.3 key schedule (RFC 8446 §7.1): gated on Service::Tls13KdfSha256, refused under every CNSA profile, and offered for SHA-256 and SHA-384 only."
+    signature: "pub fn HkdfSha256::expand(prk: &[u8; 32], info: &[u8], okm: &mut [u8]) -> Result<(), KdfError>"
     parameters:
-      - name: self
-        type: "&HkdfSha256"
+      - name: prk
+        type: "&[u8; 32]"
         direction: in
-        description: HKDF instance from extract() or from_prk().
+        description: PRK from HkdfSha256::extract.
       - name: info
         type: "&[u8]"
         direction: in
@@ -7308,14 +7348,14 @@ functions:
       - name: okm
         type: "&mut [u8]"
         direction: out
-        description: Output key material buffer.
+        description: Output key material; an empty okm returns Ok(()); zeroized on any error after the entry checks.
         constraints:
           valid_range: "0..=8160 bytes (255 * 32)"
     returns:
       type: "Result<(), KdfError>"
       error_variants:
         - name: Module
-          condition: Module not operational or service restricted.
+          condition: "NotOperational, also returned when the module leaves Operational before the output is released; AlgorithmRestricted carrying Service::Tls13KdfSha256."
         - name: OutputTooLong
           condition: okm.len() > 255 * 32
     thread_safety: thread-safe
@@ -7323,6 +7363,44 @@ functions:
       constant_time: true
       handles_secrets: true
       fips_approved: true
+      fips_gate: Operational
+
+  - name: hkdf_sha512_extract_deprecated
+    module: oxicrypt-kdf
+    description: "Deprecated and hidden HKDF-Extract over SHA-512 into a caller buffer, kept only for the C function oxi_hkdf_sha512_extract until the ABI version advances, gated on Service::HkdfSha512 and not an approved service."
+    signature: >-
+      pub fn hkdf_sha512_extract_deprecated(salt: Option<&[u8]>, ikm: &[u8],
+      prk_out: &mut [u8; 64]) -> Result<(), KdfError>
+    returns:
+      type: "Result<(), KdfError>"
+      error_variants:
+        - name: Module
+          condition: "NotOperational; AlgorithmRestricted carrying Service::HkdfSha512."
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: false
+      fips_gate: Operational
+
+  - name: hkdf_sha512_expand_deprecated
+    module: oxicrypt-kdf
+    description: "Deprecated and hidden HKDF-Expand over SHA-512 of a 64-byte PRK, kept only for the C function oxi_hkdf_sha512_expand until the ABI version advances, gated on Service::HkdfSha512 and not an approved service."
+    signature: >-
+      pub fn hkdf_sha512_expand_deprecated(prk: &[u8; 64], info: &[u8],
+      okm: &mut [u8]) -> Result<(), KdfError>
+    returns:
+      type: "Result<(), KdfError>"
+      error_variants:
+        - name: Module
+          condition: "NotOperational; AlgorithmRestricted carrying Service::HkdfSha512."
+        - name: OutputTooLong
+          condition: okm.len() > 255 * 64
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: false
       fips_gate: Operational
 
   # ── KDF — SP 800-108r1 KBKDF ─────────────────────────────────────
@@ -7338,11 +7416,11 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: Derivation key (KI).
+        description: Key-derivation key (KI), at least 14 bytes (112 bits).
       - name: label
         type: "&[u8]"
         direction: in
-        description: Human-readable label identifying the derived key's purpose.
+        description: Label identifying the derived key's purpose; a label containing 0x00 is refused with InvalidInput (SP 800-108 Rev. 1 §5).
       - name: context
         type: "&[u8]"
         direction: in
@@ -7359,7 +7437,7 @@ functions:
         - name: Module
           condition: Module not operational or service restricted.
         - name: OutputTooLong
-          condition: out.len() * 8 does not fit in a u32 bit-length field.
+          condition: out.len() > 536,870,911, whose bit length does not fit a u32 field.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -7375,7 +7453,7 @@ functions:
   - name: "Sp800_108FeedbackHmacSha256::derive"
     module: oxicrypt-kdf
     family: kdf-sp800108-mode
-    description: SP 800-108r1 §5.3 Feedback Mode KBKDF with HMAC-SHA-256; requires an IV (non-secret, may be empty for zero-IV mode).
+    description: SP 800-108r1 §5.3 Feedback Mode KBKDF with HMAC-SHA-256, taking an IV of exactly 32 bytes.
     signature: >-
       pub fn Sp800_108FeedbackHmacSha256::derive(key: &[u8], iv: &[u8],
       label: &[u8], context: &[u8], out: &mut [u8]) -> Result<(), KdfError>
@@ -7383,15 +7461,15 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: Derivation key.
+        description: Key-derivation key, at least 14 bytes (112 bits).
       - name: iv
         type: "&[u8]"
         direction: in
-        description: Initial chaining value.
+        description: Initial chaining value of exactly 32 bytes (the HMAC output length); any other length is refused with InvalidInput.
       - name: label
         type: "&[u8]"
         direction: in
-        description: Label identifying the derived key.
+        description: Label identifying the derived key; a label containing 0x00 is refused with InvalidInput.
       - name: context
         type: "&[u8]"
         direction: in
@@ -7406,7 +7484,7 @@ functions:
         - name: Module
           condition: Module not operational or service restricted.
         - name: OutputTooLong
-          condition: Output too large for 32-bit counter encoding.
+          condition: out.len() > 536,870,911, whose bit length does not fit a u32 field.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -7425,11 +7503,11 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: Derivation key.
+        description: Key-derivation key, at least 14 bytes (112 bits).
       - name: label
         type: "&[u8]"
         direction: in
-        description: Label.
+        description: Label; a label containing 0x00 is refused with InvalidInput.
       - name: context
         type: "&[u8]"
         direction: in
@@ -7444,7 +7522,7 @@ functions:
         - name: Module
           condition: Module not operational or service restricted.
         - name: OutputTooLong
-          condition: Output too large for 32-bit counter encoding.
+          condition: out.len() > 536,870,911, whose bit length does not fit a u32 field.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -7464,33 +7542,32 @@ functions:
       - name: password
         type: "&[u8]"
         direction: in
-        description: Password (secret).
+        description: Password (secret), at least 10 bytes.
       - name: salt
         type: "&[u8]"
         direction: in
-        description: Salt (non-secret, unique per password); SP 800-132 recommends at least 16 bytes from an approved RBG.
+        description: Salt (non-secret, unique per password), at least 16 bytes (SP 800-132 §5.1).
       - name: c
         type: u32
         direction: in
-        description: Iteration count; must be > 0 (panics if 0).
+        description: Iteration count, at least 1,000 (SP 800-132 §5.2); a smaller count is refused with InvalidInput.
         constraints:
-          valid_range: "1..=2^32-1"
+          valid_range: "1000..=2^32-1"
       - name: out
         type: "&mut [u8]"
         direction: out
-        description: Output buffer for derived key material.
+        description: Output buffer for derived key material, at least 14 bytes (112 bits).
         constraints:
-          valid_range: "1..=(2^32-1)*32 bytes"
+          valid_range: "14..=(2^32-1)*32 bytes"
     returns:
       type: "Result<(), KdfError>"
       error_variants:
         - name: Module
-          condition: Module not operational or service restricted.
+          condition: "NotOperational; AlgorithmRestricted carrying Service::Pbkdf2HmacSha256; InvalidInput for an input below its minimum."
         - name: OutputTooLong
           condition: "out.len() > (2^32-1) * 32"
     preconditions:
       - description: Module must be Operational.
-      - description: c must be > 0.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -7498,9 +7575,9 @@ functions:
       fips_approved: true
       fips_gate: Operational
     pitfalls:
-      - description: Low iteration counts make PBKDF2 vulnerable to offline dictionary attacks; SP 800-132 minimum is 1000, for password storage use >= 600000.
+      - description: Low iteration counts make PBKDF2 vulnerable to offline dictionary attacks; counts below the SP 800-132 minimum of 1000 are refused, and for password storage use >= 600000.
         wrong: |
-          Pbkdf2HmacSha256::derive(password, salt, 1, &mut key)?;  // far too few
+          Pbkdf2HmacSha256::derive(password, salt, 1_000, &mut key)?;  // accepted, far too few for storage
         right: |
           Pbkdf2HmacSha256::derive(password, salt, 600_000, &mut key)?;
 
@@ -25787,7 +25864,7 @@ error_types:
         user_action: >-
           For HKDF: reduce okm.len() to at most 255 * HashLen (e.g. 8160 for SHA-256).
           For PBKDF2: reduce to at most (2^32-1) * HashLen.
-          For SP 800-108: reduce to fit a 32-bit bit-length field.
+          For SP 800-108: reduce to at most 536,870,911 bytes, the largest whose bit length fits a 32-bit field.
 
   - name: VerifyAnyError
     module: oxicrypt-lms
@@ -26663,8 +26740,8 @@ constants:
   - name: KATS
     module: oxicrypt-kdf
     type: "&[KatEntry]"
-    value: "45 entries"
-    description: Power-up KAT slice for this crate, 11 HKDF tests and 33 SP 800-108 KBKDF tests (counter, feedback and double-pipeline mode, each over the 11 HMAC hashes) and one PBKDF2-HMAC-SHA2-224 CAST, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
+    value: "44 entries"
+    description: Power-up KAT slice for this crate, 10 HKDF tests of the one-call derivation and 33 SP 800-108 KBKDF tests (counter, feedback and double-pipeline mode, each over the 11 HMAC hashes) and one PBKDF2-HMAC-SHA2-224 CAST, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
 
   - name: KATS
     module: oxicrypt-aes

@@ -26,8 +26,8 @@ Re-run from the repo root with the working cache directories:
       --acvp-cache /tmp/acvp \\
       --cavp-shs /tmp/shs/shabytetestvectors
 
-ACVP-Server is pinned to the commit recorded in
-vendor/nist/MANIFEST.toml; update it there and re-run.
+ACVP-Server is pinned by `ACVP_COMMIT` below; the generator writes that
+commit into vendor/nist/MANIFEST.toml.
 """
 
 from __future__ import annotations
@@ -54,7 +54,6 @@ def sha256_file(path: Path) -> str:
 def rust_byte_array(name: str, data: bytes, comment: str) -> str:
     """Emit a `pub const NAME: [u8; N] = [ .. ];` Rust declaration."""
     lines = [f"/// {comment}", f"pub const {name}: [u8; {len(data)}] = ["]
-    # 12 bytes per line
     for i in range(0, len(data), 12):
         chunk = data[i : i + 12]
         lines.append("    " + ", ".join(f"0x{b:02x}" for b in chunk) + ",")
@@ -155,7 +154,8 @@ def pick_shake_vector(json_path: Path, prefer_max_out: int = 600) -> dict:
 
 
 def pick_hmac_vector(json_path: Path) -> dict:
-    """Pick the smallest byte-aligned HMAC AFT test from the first group."""
+    """Pick the byte-aligned HMAC AFT test with the smallest key and
+    message, taking the first test of each group."""
     d = json.loads(json_path.read_text())
     alg = d["algorithm"]
     best = None
@@ -206,8 +206,9 @@ def pick_hmac_vector(json_path: Path) -> dict:
 
 def pick_kbkdf_counter_vector(kdf_json: dict, mac_mode: str) -> dict:
     """Pick a counter-mode, before-fixed-data, counterLength=32 AFT test case
-    for the given macMode. Prefer groups whose keyOutLength is a multiple of
-    8 and >= 8 bits (we only need a byte-aligned output)."""
+    for the given macMode. Groups whose keyOutLength is zero or not a
+    multiple of 8 are skipped; of the rest, the one with the smallest
+    keyOutLength wins."""
     best = None
     for tg in kdf_json["testGroups"]:
         if (
@@ -340,19 +341,18 @@ def pick_kbkdf_double_pipeline_vector(kdf_json: dict, mac_mode: str) -> dict:
 #     PRK = HMAC(salt, Z || T)       (Extract)
 #     OKM = HKDF-Expand(PRK, FixedInfo, L)
 #
-# where T is an auxiliary shared secret (SP 800-56Cr2 §5.9.2) and
-# FixedInfo is assembled per the §5.8 pattern declared in the ACVP
-# test group's `kdfConfiguration.fixedInfoPattern`. The underlying
-# primitive is a standard `HKDF::extract(salt, ikm)` call with
-# `ikm = Z || T`, followed by `HKDF::expand(FixedInfo, out)`, so the
-# HKDF primitive in oxicrypt-kdf is exercised unchanged.
+# where T is an auxiliary shared secret (SP 800-56Cr2 §2) and
+# FixedInfo (§5.1) is assembled from the pattern declared in the ACVP
+# test group's `kdfConfiguration.fixedInfoPattern`. The power-up KAT
+# runs it through the one-call `Hkdf*::derive_internal` with
+# `ikm = Z || T` and `info = FixedInfo`.
 #
 # The FixedInfo encoder is evaluated here in Python so that the Rust
 # KAT can consume a single pre-encoded `FIXED_INFO` byte string.
 
 
 def _encode_party_info(party: dict) -> bytes:
-    """SP 800-56Cr2 §5.8: partyInfo = partyId || ephemeralData?."""
+    """ACVP fixedInfoPattern component: partyInfo = partyId || ephemeralData?."""
     out = bytes.fromhex(party["partyId"])
     if "ephemeralData" in party and party["ephemeralData"]:
         out += bytes.fromhex(party["ephemeralData"])
@@ -360,12 +360,12 @@ def _encode_party_info(party: dict) -> bytes:
 
 
 def encode_fixed_info(pattern: str, tc: dict, tg: dict) -> bytes:
-    """Evaluate a SP 800-56Cr2 §5.8 fixedInfoPattern into raw bytes.
+    """Evaluate an ACVP fixedInfoPattern (FixedInfo, SP 800-56Cr2 §5.1)
+    into raw bytes.
 
     Only the components we actually see in KDA-HKDF-Sp800-56Cr2 test
     groups are supported; adding a new one is a matter of extending
-    the match below. Unknown components raise, so silent mis-encoding
-    is impossible."""
+    the match below. Unknown components raise."""
     parts = [p for p in pattern.split("||") if p]
     kdf_cfg = tg["kdfConfiguration"]
     blob = b""
@@ -375,8 +375,8 @@ def encode_fixed_info(pattern: str, tc: dict, tg: dict) -> bytes:
         elif token == "vPartyInfo":
             blob += _encode_party_info(tc["fixedInfoPartyV"])
         elif token == "l":
-            # SP 800-56Cr2 §5.8: `l` encodes output length in bits as
-            # a 32-bit big-endian integer.
+            # `l` encodes the output length in bits as a 32-bit
+            # big-endian integer.
             blob += int(kdf_cfg["l"]).to_bytes(4, "big")
         elif token == "algorithmId":
             blob += bytes.fromhex(kdf_cfg.get("algorithmId", ""))
@@ -406,7 +406,7 @@ _HASH_BY_HMAC_ALG = {
 
 
 def _hkdf_reference(salt: bytes, ikm: bytes, info: bytes, length: int, alg: str) -> bytes:
-    """Python-side HKDF used only to cross-check the selected KAT."""
+    """Python-side HKDF that every candidate test case must match before selection."""
     import hashlib
     import hmac as _hmac
 
@@ -998,9 +998,7 @@ def pick_aes_kw_groups(
 
 
 KDA_HKDF_MAC_MODES = [
-    # SP 800-56Cr2 KDA-HKDF ACVP-Server coverage does *not* include
-    # HMAC-SHA-1 — SHA-1 is out of scope for SP 800-56C Rev 2 per NIST.
-    # HKDF-SHA-1 remains tested against RFC 5869 §A.1.
+    # The ten HKDF hashes the module offers; it offers no HKDF over SHA-1.
     ("HKDF_SHA2_224", "SHA2-224", "SHA-224"),
     ("HKDF_SHA2_256", "SHA2-256", "SHA-256"),
     ("HKDF_SHA2_384", "SHA2-384", "SHA-384"),
@@ -1037,7 +1035,7 @@ GENERATED_HEADER = """\
 // This file is generated from NIST-supplied test vectors and committed
 // to the repository. Regenerate with:
 //
-//     python3 tools/acvp-gen/generate.py
+//     python3 tools/acvp-gen/generate.py --acvp-cache DIR --cavp-shs DIR
 //
 // Source manifests and selected tcId values are recorded in
 // vendor/nist/MANIFEST.toml and vendor/nist/acvp-server/gen-val/
@@ -1050,8 +1048,8 @@ GENERATED_HEADER = """\
 //     SP 800-108 Rev. 1 KBKDF (Counter, Feedback, Double-Pipeline
 //     Iteration modes), SP 800-56C Rev 2 Two-Step KDA-HKDF, and
 //     (slim kat-slice only, not compiled into generated.rs)
-//     ACVP-AES-{ECB,CBC,CTR}-1.0 AFT groups for the acvp-harness
-//     round-trip dispatcher, pinned to commit
+//     ACVP-AES-{ECB,CBC,CTR,GCM,CCM,KW,KWP}-1.0 AFT groups for the
+//     acvp-harness round-trip dispatcher, pinned to commit
 //     """ + ACVP_COMMIT + """.
 """
 
@@ -1560,17 +1558,14 @@ def main() -> int:
         "(NIST ACVP-Server KDA-HKDF-Sp800-56Cr2) =====\n"
     )
     rust_parts.append(
-        "// Each entry is a hybrid SP 800-56Cr2 §5.9.2 test case where the\n"
+        "// Each entry is a hybrid (SP 800-56Cr2 §2) test case where the\n"
         "// HKDF-Extract input is `Z || T` (primary shared secret concatenated\n"
-        "// with auxiliary shared secret). The power-up KAT calls\n"
-        "// `Hkdf*::extract(Some(&SALT), &IKM)` followed by\n"
-        "// `.expand(&FIXED_INFO, &mut out)` and compares the leading\n"
-        "// `KEY_OUT.len()` bytes of the derivation against `*_KEY_OUT`.\n"
-        "// FixedInfo is pre-encoded by tools/acvp-gen/generate.py per\n"
-        "// SP 800-56Cr2 §5.8 so the Rust crypto surface is unchanged.\n"
-        "// SHA-1 is intentionally absent: the KDA-HKDF-Sp800-56Cr2 ACVP\n"
-        "// family does not publish SHA-1 vectors (SHA-1 is out of scope\n"
-        "// for SP 800-56C Rev 2).\n"
+        "// with auxiliary shared secret). The power-up KAT calls the one-call\n"
+        "// `Hkdf*::derive_internal(Some(&SALT), &IKM, &FIXED_INFO, out)`\n"
+        "// for `KEY_OUT.len()` bytes and compares them with `*_KEY_OUT`.\n"
+        "// FixedInfo (SP 800-56Cr2 §5.1) is pre-encoded by\n"
+        "// tools/acvp-gen/generate.py, so the Rust KAT needs no FixedInfo encoder.\n"
+        "// SHA-1 is absent: the module offers no HKDF over SHA-1.\n"
     )
     kda_src = args.acvp_cache / "KDA-HKDF-Sp800-56Cr2.json"
     if not kda_src.exists():
@@ -1591,7 +1586,7 @@ def main() -> int:
             f"tgId={p['tgId']} tcId={p['tcId']}\n"
             f"// hmacAlg={p['hmacAlg']}, fixedInfoPattern={p['fixedInfoPattern']}, "
             f"L={p['l_bits']} bits ({p['l_bits'] // 8} bytes)\n"
-            f"// IKM = Z || T (SP 800-56Cr2 §5.9.2 hybrid)"
+            f"// IKM = Z || T (SP 800-56Cr2 §2 hybrid)"
         )
         rust_parts.append(
             rust_byte_array(
@@ -1614,7 +1609,7 @@ def main() -> int:
                 f"{stem}_FIXED_INFO",
                 p["fixed_info_bytes"],
                 f"SP 800-56Cr2 Two-Step HKDF-{display} FixedInfo "
-                f"(pre-encoded per §5.8, pattern {p['fixedInfoPattern']}).",
+                f"(pre-encoded per §5.1, pattern {p['fixedInfoPattern']}).",
             )
         )
         rust_parts.append(

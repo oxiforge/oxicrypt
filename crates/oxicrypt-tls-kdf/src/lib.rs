@@ -212,7 +212,6 @@ mod sealed {
 /// }
 /// struct Outside;
 /// impl PrfHmac<32> for Outside {
-///     const KDF_SERVICE: Service = Service::HkdfSha256;
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
 ///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
@@ -233,7 +232,6 @@ mod sealed {
 /// }
 /// struct Outside;
 /// impl PrfHmac<32> for Outside {
-///     const KDF_SERVICE: Service = Service::HkdfSha256;
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
 ///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
@@ -289,7 +287,6 @@ pub trait Tls12Prf<const L: usize>: PrfHmac<L> + sealed::Sealed {
 /// }
 /// struct Outside;
 /// impl PrfHmac<32> for Outside {
-///     const KDF_SERVICE: Service = Service::HkdfSha256;
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
 ///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
@@ -310,7 +307,6 @@ pub trait Tls12Prf<const L: usize>: PrfHmac<L> + sealed::Sealed {
 /// }
 /// struct Outside;
 /// impl PrfHmac<32> for Outside {
-///     const KDF_SERVICE: Service = Service::HkdfSha256;
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
 ///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
@@ -1897,7 +1893,6 @@ mod zeroize_on_error_tests {
     }
 
     impl PrfHmac<L> for FailingPrf {
-        const KDF_SERVICE: Service = Service::HkdfSha256;
         fn prf_new(_key: &[u8]) -> Result<Self, Error> {
             let n = CALLS.with(|c| {
                 c.set(c.get() + 1);

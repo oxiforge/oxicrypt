@@ -26,7 +26,7 @@ GitHub issue and is removed from here**.
   - Remove the twelve deprecated seed-taking SLH-DSA key generation functions: `oxi_slh_dsa_sha2_128s_keygen`, `oxi_slh_dsa_sha2_128f_keygen`, `oxi_slh_dsa_sha2_192s_keygen`, `oxi_slh_dsa_sha2_192f_keygen`, `oxi_slh_dsa_sha2_256s_keygen`, `oxi_slh_dsa_sha2_256f_keygen`, `oxi_slh_dsa_shake_128s_keygen`, `oxi_slh_dsa_shake_128f_keygen`, `oxi_slh_dsa_shake_192s_keygen`, `oxi_slh_dsa_shake_192f_keygen`, `oxi_slh_dsa_shake_256s_keygen`, `oxi_slh_dsa_shake_256f_keygen`.
   - Remove `oxi_ed25519_keygen`.
   - Remove `oxi_ecdsa_p256_sign_with_k` and `oxi_ecdsa_p384_sign_with_k`.
-  - Remove `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`, and the Rust functions `hkdf_sha512_extract_deprecated` and `hkdf_sha512_expand_deprecated` behind them. Until then they derive nothing and return `AlgorithmRestricted` on every call.
+  - Remove `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`, and the deprecated `oxicrypt-kdf` functions behind them. Until then they derive nothing and return `AlgorithmRestricted` on every call.
   - Return codes: none deferred from the key-derivation review, whose changed codes take effect at ABI 4.
 
 - **Typed Rust wrappers for every exported function in the `oxicrypt` crate.** High priority. The

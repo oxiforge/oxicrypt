@@ -38,6 +38,7 @@ use crate::dispatch::{AlgorithmHandler, DispatchError};
 use crate::hex;
 use crate::json::JsonValue;
 use oxicrypt_hmac::{HmacSha256, HmacSha384};
+use oxicrypt_kdf::{Hkdf, HkdfTls13Prf};
 use oxicrypt_sha::{sha256, sha384};
 use oxicrypt_tls_kdf::{Tls13Prf, tls13_derive_secret_internal};
 
@@ -116,16 +117,15 @@ fn sha384_hash(data: &[u8]) -> Result<[u8; 48], DispatchError> {
     sha384(data).map_err(|_| DispatchError::Crypto("TLS-v1.3 KDF: sha384 failed"))
 }
 
-/// HKDF-Extract (RFC 5869 §2.2): `HMAC(salt, IKM)`.
-fn hkdf_extract<P: Tls13Prf<L>, const L: usize>(
+/// HKDF-Extract (RFC 5869 §2.2) through the module's TLS 1.3 extract.
+fn module_extract<P: HkdfTls13Prf<L>, const L: usize>(
     salt: Option<&[u8]>,
     ikm: &[u8],
 ) -> Result<[u8; L], DispatchError> {
-    let zero_salt = [0u8; L];
-    let salt_bytes: &[u8] = salt.unwrap_or(&zero_salt);
-    let mut mac = P::prf_new(salt_bytes)?;
-    mac.prf_update(ikm);
-    Ok(mac.prf_finalize()?)
+    let mut prk = [0u8; L];
+    Hkdf::<P, L>::extract(salt, ikm, &mut prk)
+        .map_err(|_| DispatchError::Crypto("TLS-v1.3 KDF: Hkdf::extract failed"))?;
+    Ok(prk)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -135,7 +135,7 @@ fn run_test<P, const L: usize, F>(
     hash_fn: F,
 ) -> Result<JsonValue, DispatchError>
 where
-    P: Tls13Prf<L>,
+    P: Tls13Prf<L> + HkdfTls13Prf<L>,
     F: Fn(&[u8]) -> Result<[u8; L], DispatchError>,
 {
     let tc_id = t
@@ -218,7 +218,7 @@ where
     //             +-----> Derive-Secret(., "s ap traffic", ClientHello..server Finished)
     //             +-----> Derive-Secret(., "exp master",   ClientHello..server Finished)
     //             +-----> Derive-Secret(., "res master",   ClientHello..client Finished)
-    let early_secret: [u8; L] = hkdf_extract::<P, L>(Some(&zero), psk)?;
+    let early_secret: [u8; L] = module_extract::<P, L>(Some(&zero), psk)?;
 
     let mut client_early_traffic_secret = [0u8; L];
     tls13_derive_secret_internal::<P, L>(
@@ -246,7 +246,7 @@ where
         &th_empty,
         &mut handshake_extract_salt,
     )?;
-    let handshake_secret: [u8; L] = hkdf_extract::<P, L>(Some(&handshake_extract_salt), dhe)?;
+    let handshake_secret: [u8; L] = module_extract::<P, L>(Some(&handshake_extract_salt), dhe)?;
 
     let mut client_handshake_traffic_secret = [0u8; L];
     tls13_derive_secret_internal::<P, L>(
@@ -271,7 +271,7 @@ where
         &th_empty,
         &mut master_extract_salt,
     )?;
-    let master_secret: [u8; L] = hkdf_extract::<P, L>(Some(&master_extract_salt), &zero)?;
+    let master_secret: [u8; L] = module_extract::<P, L>(Some(&master_extract_salt), &zero)?;
 
     let mut client_application_traffic_secret = [0u8; L];
     tls13_derive_secret_internal::<P, L>(

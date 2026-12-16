@@ -158,3 +158,14 @@ panic = "abort"
 [profile.dev]
 opt-level = 0
 overflow-checks = true
+
+# SP 800-108 derivations at their 536,870,911-byte maximum run in the tests;
+# unoptimised, each takes minutes.
+[profile.dev.package.oxicrypt-kdf]
+opt-level = 3
+
+[profile.dev.package.oxicrypt-hmac]
+opt-level = 3
+
+[profile.dev.package.oxicrypt-sha]
+opt-level = 3

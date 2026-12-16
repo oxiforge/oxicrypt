@@ -1,6 +1,6 @@
 # oxicrypt-kdf
 
-SP 800-108r1, SP 800-56Cr2 and HKDF key derivation functions
+SP 800-108r1 KBKDF, SP 800-56C Rev. 2 HKDF and SP 800-132 PBKDF2 key derivation functions
 
 Part of [oxicrypt](https://github.com/oxiforge/oxicrypt) — a cryptographic module targeting
 FIPS 140-3 Level 1, written entirely in Rust. No C, and no FFI into legacy

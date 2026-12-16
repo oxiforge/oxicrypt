@@ -186,11 +186,15 @@ capabilities:
 
         fn main() {
             initialize_with_tests(oxicrypt_integrity::KATS, oxicrypt_kdf::KATS).unwrap();
-            // Extract concentrates the input keying material into a pseudorandom key,
-            // then expand derives as many bytes as the caller asks for.
-            let hkdf = HkdfSha256::extract(Some(b"optional-salt"), b"input-keying-material").unwrap();
+            // One call runs extract and expand; the pseudorandom key never leaves it.
             let mut okm = [0u8; 42];
-            hkdf.expand(b"application context", &mut okm).unwrap();
+            HkdfSha256::derive(
+                Some(b"optional-salt"),
+                b"input-keying-material",
+                b"application context",
+                &mut okm,
+            )
+            .unwrap();
             assert_ne!(okm, [0u8; 42]);
         }
 

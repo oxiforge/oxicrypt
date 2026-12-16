@@ -4,8 +4,12 @@
 //!
 //! This crate ships:
 //!
-//!   - **HKDF** per RFC 5869, approved under SP 800-56C Rev. 2 §5.1
-//!     as the Two-Step KDF ([`Hkdf::extract`] / [`Hkdf::expand`]).
+//!   - **HKDF** per RFC 5869, approved under SP 800-56C Rev. 2 §5 as the
+//!     two-step KDF, in one call that never releases the PRK
+//!     ([`Hkdf::derive`]), over the ten HMAC variants other than
+//!     HMAC-SHA-1. [`Hkdf::extract`] and [`Hkdf::expand`] exist for
+//!     HMAC-SHA-256 and HMAC-SHA-384 only, for the TLS 1.3 key schedule
+//!     (RFC 8446 §7.1), and are gated on the TLS 1.3 KDF services.
 //!   - **SP 800-108 Rev. 1 KBKDF in Counter Mode** ([`Sp800_108Counter`]),
 //!     with a 32-bit big-endian counter placed before the fixed
 //!     input string and the output length encoded as a 32-bit
@@ -19,69 +23,62 @@
 //!     `A(0) = FixedData; A(i) = PRF(K_IN, A(i-1));`
 //!     `K(i) = PRF(K_IN, A(i) || FixedData)`.
 //!   - **PBKDF2** per SP 800-132 / RFC 8018 §5.2 ([`Pbkdf2`]),
-//!     password-based key derivation iterating HMAC `c` times.
+//!     password-based key derivation iterating HMAC.
 //!
-//! Every instantiation is parameterised by one of the 11 HMAC
+//! SP 800-108 and PBKDF2 are parameterised by one of the 11 HMAC
 //! variants that [`oxicrypt_hmac`] exposes (SHA-1, SHA-2 family,
-//! SHA-512/t truncated family, SHA-3 family). HMAC-SHA-1 remains
-//! approved for KDF use per SP 800-131A Rev. 2 even though SHA-1 is
-//! disallowed for digital signatures.
+//! SHA-512/t truncated family, SHA-3 family).
 //!
-//! SP 800-56A Rev. 3 ConcatKDF is a planned follow-on batch and
-//! does not appear in this crate yet.
+//! # Inputs
 //!
-//! # Design
+//! Each public derivation refuses, with an error and never a panic, an
+//! input outside its approved domain:
 //!
-//! HKDF is structurally two HMAC passes: [`Hkdf::extract`] runs
-//! `PRK = HMAC(salt, IKM)`, and [`Hkdf::expand`] iterates
-//! `T(i) = HMAC(PRK, T(i-1) || info || i)` concatenating the outputs
-//! until `okm.len()` bytes are produced. Both passes go through a
-//! [`PrfHmac`] adapter trait that is blanket-implemented for every
-//! [`oxicrypt_hmac::Hmac`] instantiation. Users talk to the public type
-//! aliases ([`HkdfSha256`], etc.) — the adapter is `#[doc(hidden)]`
-//! and not covered by semver.
+//! - [`Pbkdf2::derive`]: a password under 10 bytes, a salt under 16 bytes
+//!   (SP 800-132 §5.1), fewer than 1,000 iterations (§5.2) and an output
+//!   under 14 bytes (§5).
+//! - The SP 800-108 `derive` functions: a key-derivation key under 14 bytes
+//!   (SP 800-131A Rev. 2 §8), a label containing `0x00`, an empty output,
+//!   and in feedback mode an IV of any length but `L` (SP 800-108 Rev. 1
+//!   §4 and §6.4).
+//! - [`Hkdf::derive`]: empty input keying material and an empty output.
+//! - [`Hkdf::extract`]: empty input keying material.
 //!
 //! # Power-up self-tests
 //!
-//! Every HKDF and SP 800-108 KBKDF instantiation carries its own power-up
-//! KAT; PBKDF2 has one CAST, on HMAC-SHA2-224, for its eleven PRF
-//! instantiations. IG 10.3.A requires only one CAST per KBKDF, covering a
-//! single mode-and-PRF option, so the KBKDF set exceeds the requirement. [`KATS`] exposes
-//! 45 entries total — 11 HKDF extract+expand round-trips plus
-//! 11 SP 800-108 Counter Mode derivations plus 11 SP 800-108
-//! Feedback Mode derivations plus 11 SP 800-108 Double-Pipeline
-//! Iteration Mode derivations plus 1 PBKDF2 master-key derivation,
-//! all driven by fixed compile-time inputs for auditability. The
-//! PBKDF2 CAST meets IG 10.3.A item 8: it uses PBKDF2-HMAC-SHA2-224
-//! with a NIST ACVP-Server vector whose iteration count is 398 and
-//! whose password, salt and master-key lengths are ones this module
-//! supports in the approved mode.
+//! [`KATS`] has 44 entries: the ten HKDF variants, each running the
+//! one-call derivation; the eleven SP 800-108 variants in each of the
+//! three modes; and one PBKDF2 CAST on HMAC-SHA2-224, all driven by fixed
+//! compile-time inputs. IG 10.3.A requires only one CAST per KBKDF,
+//! covering a single mode-and-PRF option. The PBKDF2 CAST uses a NIST
+//! ACVP-Server vector whose iteration count is 398, which IG 10.3.A item 8
+//! permits.
 //!
 //! # Sensitive security parameters
 //!
-//! - **Input keying material (IKM)** to HKDF-Extract — CSP
-//!   supplied by the caller (e.g. an ECDH shared secret). The
-//!   caller retains ownership and is responsible for zeroizing
-//!   its own IKM buffer once HKDF has consumed it.
-//! - **Pseudo-random key (PRK)** produced by HKDF-Extract — CSP.
-//!   Held inside the [`Hkdf`] handle between `extract` and
-//!   `expand`; lives only as long as the handle is in scope.
-//! - **SP 800-108 key-derivation key (`K_IN`)** — CSP supplied
-//!   by the caller, not retained beyond the derivation call.
-//! - **Output keying material (OKM)** — CSP returned to the
-//!   caller. Its classification depends on downstream use.
+//! - **Input keying material (IKM)** of HKDF, supplied by the caller,
+//!   which zeroizes it.
+//! - **Pseudorandom key (PRK).** [`Hkdf::derive`] holds it in a zeroizing
+//!   local and never writes it to caller memory. [`Hkdf::extract`] writes
+//!   it to the caller's buffer, which the caller then owns and zeroizes.
+//! - **SP 800-108 key-derivation key (`K_IN`)** and **PBKDF2 password**,
+//!   supplied by the caller, not retained beyond the call.
+//! - **Output keying material**, written to a caller buffer. A refusal
+//!   before the derivation leaves the buffer as passed; a failed
+//!   derivation or a failed state re-check zeroizes it for its full
+//!   length.
 //!
 //! # FIPS module gating and algorithm profiles
 //!
-//! Every public KDF entry point calls both
-//! [`oxicrypt_module::require_operational`] for state-machine gating
-//! and [`oxicrypt_module::require_allowed`] for algorithm-profile
-//! gating. Each KDF variant (e.g., HKDF-SHA-256) maps to a
-//! [`Service`] constant through the
-//! [`PrfHmac`] adapter trait, enforcing the active profile's
-//! restrictions (e.g., CNSA 2.0 restricts some variants). The KAT
-//! runners reach into the `*_internal` surface so they can execute
-//! while the module is still in `SelfTest`.
+//! Every public KDF function calls
+//! [`oxicrypt_module::require_operational`] and
+//! [`oxicrypt_module::require_allowed`] with the service of its family and
+//! hash ([`HkdfPrf::SERVICE`], [`HkdfTls13Prf::TLS13_SERVICE`],
+//! [`KbkdfPrf::SERVICE`], [`Pbkdf2Prf::SERVICE`]), and re-checks the
+//! module state with [`oxicrypt_module::require_operational_for_output`]
+//! before its output is released. The self-tests run the hidden and
+//! crate-private `*_internal` functions, which make neither gate check
+//! and re-check the state with [`require_self_test_started`].
 #![no_std]
 #![forbid(unsafe_code)]
 #![allow(
@@ -99,51 +96,64 @@ use core::marker::PhantomData;
 
 use oxicrypt_module::{
     Error, KatEntry, SelfTestFailure, Service, require_allowed, require_operational,
-    require_self_test_started,
+    require_operational_for_output, require_self_test_started,
 };
+use oxicrypt_zeroize::Zeroizing;
 
-/// A key-derived block, zeroized when it goes out of scope on success and
-/// on an early return alike.
-struct Wiped<const N: usize>([u8; N]);
+/// The state re-check a private body makes after its derivation and before
+/// its output is released: [`require_operational_for_output`] for the
+/// public functions, [`require_self_test_started`] for the hidden and
+/// crate-private ones.
+type OutputCheck = fn() -> Result<(), Error>;
 
-impl<const N: usize> core::ops::Deref for Wiped<N> {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
-        &self.0
+/// Runs `fill` on `out` and zeroizes `out` for its full length when it
+/// fails.
+fn zeroize_on_error(
+    out: &mut [u8],
+    fill: impl FnOnce(&mut [u8]) -> Result<(), KdfError>,
+) -> Result<(), KdfError> {
+    let result = fill(out);
+    if result.is_err() {
+        oxicrypt_zeroize::zeroize(out);
     }
+    result
 }
 
-impl<const N: usize> core::ops::DerefMut for Wiped<N> {
-    fn deref_mut(&mut self) -> &mut [u8] {
-        &mut self.0
-    }
-}
-
-impl<const N: usize> Drop for Wiped<N> {
-    fn drop(&mut self) {
-        oxicrypt_zeroize::zeroize(&mut self.0);
-    }
+/// Runs `fill` on `out`, then `output_check`, and zeroizes `out` for its
+/// full length when either fails (ISO/IEC 19790 §7.3.3, output inhibited
+/// in the error state).
+fn derive_then_check(
+    output_check: OutputCheck,
+    out: &mut [u8],
+    fill: impl FnOnce(&mut [u8]) -> Result<(), KdfError>,
+) -> Result<(), KdfError> {
+    zeroize_on_error(out, |out| {
+        fill(out)?;
+        output_check()?;
+        Ok(())
+    })
 }
 
 // ----------------------------------------------------------------------
-// PrfHmac adapter trait
+// PRF traits
 // ----------------------------------------------------------------------
+
+mod sealed {
+    /// Supertrait of the four public PRF traits. It is not nameable outside
+    /// the crate, so no type outside it can implement them.
+    pub trait Sealed {}
+}
 
 /// Length-parameterised PRF view of an HMAC instantiation.
 ///
-/// `L` is the PRF output length in bytes. HKDF does not need to know
-/// the underlying hash's block size, only its MAC length, so this
-/// trait erases `B` from [`oxicrypt_hmac::Hmac<H, B, L>`]. The blanket
-/// impl below bridges every [`oxicrypt_hmac::Hmac`] instance into this
-/// trait; callers should always use the public type aliases
-/// ([`HkdfSha256`], etc.).
+/// `L` is the PRF output length in bytes. The KDFs need the MAC length,
+/// not the hash's block size, so this trait erases `B` from
+/// [`oxicrypt_hmac::Hmac<H, B, L>`].
 ///
 /// This trait is `#[doc(hidden)]` and is not part of the crate's
 /// semver commitment.
 #[doc(hidden)]
 pub trait PrfHmac<const L: usize>: Sized {
-    /// The KDF service gating this HMAC variant for profile checks.
-    const KDF_SERVICE: Service;
     /// Construct an HMAC keyed with `key`, without the operational and
     /// profile gates (used by both the public API's already-gated
     /// callers and by boot-time KATs).
@@ -168,13 +178,255 @@ pub trait PrfHmac<const L: usize>: Sized {
     fn prf_finalize(&mut self) -> Result<[u8; L], Error>;
 }
 
-// Macro to implement PrfHmac for each HMAC type with its corresponding
-// KDF service constant.
-macro_rules! impl_prf_hmac {
-    ($hmac_type:ty, $kdf_service:expr, $L:expr) => {
-        impl PrfHmac<$L> for $hmac_type {
-            const KDF_SERVICE: Service = $kdf_service;
+/// An HMAC HKDF runs over: every HMAC variant but HMAC-SHA-1, which no HKDF
+/// capability the module registers covers. Sealed.
+///
+/// ```compile_fail,E0277
+/// let _ = oxicrypt_kdf::Hkdf::<oxicrypt_hmac::HmacSha1, 20>::derive(None, b"ikm", b"", &mut [0; 20]);
+/// ```
+///
+/// The same call over HMAC-SHA-256 compiles:
+///
+/// ```
+/// let _ = oxicrypt_kdf::Hkdf::<oxicrypt_hmac::HmacSha256, 32>::derive(None, b"ikm", b"", &mut [0; 32]);
+/// ```
+///
+/// A type outside the crate cannot implement it, because it does not
+/// implement the private sealing supertrait and cannot name it to do so:
+///
+/// ```compile_fail,E0277
+/// use oxicrypt_kdf::PrfHmac;
+/// use oxicrypt_module::{Error, Service};
+/// struct Outside;
+/// impl PrfHmac<32> for Outside {
+///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
+///     fn prf_update(&mut self, _data: &[u8]) {}
+///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+/// }
+/// impl oxicrypt_kdf::HkdfPrf<32> for Outside {
+///     const SERVICE: Service = Service::HkdfSha256;
+/// }
+/// ```
+///
+/// The same type and trait shape compile against a sealing trait it can
+/// name:
+///
+/// ```
+/// use oxicrypt_kdf::PrfHmac;
+/// use oxicrypt_module::{Error, Service};
+/// mod sealed {
+///     pub trait Sealed {}
+/// }
+/// trait OwnPrf<const L: usize>: PrfHmac<L> + sealed::Sealed {
+///     const SERVICE: Service;
+/// }
+/// struct Outside;
+/// impl sealed::Sealed for Outside {}
+/// impl PrfHmac<32> for Outside {
+///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
+///     fn prf_update(&mut self, _data: &[u8]) {}
+///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+/// }
+/// impl OwnPrf<32> for Outside {
+///     const SERVICE: Service = Service::HkdfSha256;
+/// }
+/// ```
+pub trait HkdfPrf<const L: usize>: PrfHmac<L> + sealed::Sealed {
+    /// The HKDF service of this hash, the one [`Hkdf::derive`] is gated on.
+    const SERVICE: Service;
+}
 
+/// An HMAC the separate HKDF-Extract and HKDF-Expand run over: HMAC-SHA-256
+/// or HMAC-SHA-384, the hashes ACVP tests for `TLS-v1.3 / KDF / RFC8446`.
+/// Sealed through [`HkdfPrf`].
+///
+/// ```compile_fail,E0599
+/// let _ = oxicrypt_kdf::Hkdf::<oxicrypt_hmac::HmacSha512, 64>::extract(None, b"ikm", &mut [0; 64]);
+/// ```
+///
+/// The same call over HMAC-SHA-384 compiles:
+///
+/// ```
+/// let _ = oxicrypt_kdf::Hkdf::<oxicrypt_hmac::HmacSha384, 48>::extract(None, b"ikm", &mut [0; 48]);
+/// ```
+///
+/// ```compile_fail,E0599
+/// let _ = oxicrypt_kdf::Hkdf::<oxicrypt_hmac::HmacSha224, 28>::extract(None, b"ikm", &mut [0; 28]);
+/// ```
+///
+/// ```compile_fail,E0599
+/// let _ = oxicrypt_kdf::Hkdf::<oxicrypt_hmac::HmacSha3_256, 32>::extract(None, b"ikm", &mut [0; 32]);
+/// ```
+///
+/// ```compile_fail,E0599
+/// let _ = oxicrypt_kdf::Hkdf::<oxicrypt_hmac::HmacSha224, 28>::expand(&[0; 28], b"", &mut [0; 28]);
+/// ```
+///
+/// ```compile_fail,E0599
+/// let _ = oxicrypt_kdf::Hkdf::<oxicrypt_hmac::HmacSha3_256, 32>::expand(&[0; 32], b"", &mut [0; 32]);
+/// ```
+///
+/// The same call over HMAC-SHA-384 compiles:
+///
+/// ```
+/// let _ = oxicrypt_kdf::Hkdf::<oxicrypt_hmac::HmacSha384, 48>::expand(&[0; 48], b"", &mut [0; 48]);
+/// ```
+///
+/// A type outside the crate cannot implement it, because it cannot implement
+/// [`HkdfPrf`], whose private sealing supertrait it does not implement and
+/// cannot name:
+///
+/// ```compile_fail,E0277
+/// use oxicrypt_kdf::{HkdfPrf, HkdfTls13Prf, PrfHmac};
+/// use oxicrypt_module::{Error, Service};
+/// struct Outside;
+/// impl PrfHmac<64> for Outside {
+///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
+///     fn prf_update(&mut self, _data: &[u8]) {}
+///     fn prf_finalize(&mut self) -> Result<[u8; 64], Error> { Ok([0; 64]) }
+/// }
+/// impl HkdfPrf<64> for Outside {
+///     const SERVICE: Service = Service::HkdfSha512;
+/// }
+/// impl HkdfTls13Prf<64> for Outside {
+///     const TLS13_SERVICE: Service = Service::HkdfSha512;
+/// }
+/// ```
+///
+/// The same type and trait shapes compile against a sealing trait it can
+/// name:
+///
+/// ```
+/// use oxicrypt_kdf::PrfHmac;
+/// use oxicrypt_module::{Error, Service};
+/// mod sealed {
+///     pub trait Sealed {}
+/// }
+/// trait OwnPrf<const L: usize>: PrfHmac<L> + sealed::Sealed {
+///     const SERVICE: Service;
+/// }
+/// trait OwnTls13Prf<const L: usize>: OwnPrf<L> {
+///     const TLS13_SERVICE: Service;
+/// }
+/// struct Outside;
+/// impl sealed::Sealed for Outside {}
+/// impl PrfHmac<64> for Outside {
+///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
+///     fn prf_update(&mut self, _data: &[u8]) {}
+///     fn prf_finalize(&mut self) -> Result<[u8; 64], Error> { Ok([0; 64]) }
+/// }
+/// impl OwnPrf<64> for Outside {
+///     const SERVICE: Service = Service::HkdfSha512;
+/// }
+/// impl OwnTls13Prf<64> for Outside {
+///     const TLS13_SERVICE: Service = Service::HkdfSha512;
+/// }
+/// ```
+pub trait HkdfTls13Prf<const L: usize>: HkdfPrf<L> {
+    /// The TLS 1.3 KDF service of this hash, the one [`Hkdf::extract`] and
+    /// [`Hkdf::expand`] are gated on.
+    const TLS13_SERVICE: Service;
+}
+
+/// An HMAC the SP 800-108 KDFs run over: all eleven variants. Sealed.
+///
+/// A type outside the crate cannot implement it, because it does not
+/// implement the private sealing supertrait and cannot name it to do so:
+///
+/// ```compile_fail,E0277
+/// use oxicrypt_kdf::PrfHmac;
+/// use oxicrypt_module::{Error, Service};
+/// struct Outside;
+/// impl PrfHmac<32> for Outside {
+///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
+///     fn prf_update(&mut self, _data: &[u8]) {}
+///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+/// }
+/// impl oxicrypt_kdf::KbkdfPrf<32> for Outside {
+///     const SERVICE: Service = Service::KbkdfHmacSha256;
+/// }
+/// ```
+///
+/// The same type and trait shape compile against a sealing trait it can
+/// name:
+///
+/// ```
+/// use oxicrypt_kdf::PrfHmac;
+/// use oxicrypt_module::{Error, Service};
+/// mod sealed {
+///     pub trait Sealed {}
+/// }
+/// trait OwnPrf<const L: usize>: PrfHmac<L> + sealed::Sealed {
+///     const SERVICE: Service;
+/// }
+/// struct Outside;
+/// impl sealed::Sealed for Outside {}
+/// impl PrfHmac<32> for Outside {
+///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
+///     fn prf_update(&mut self, _data: &[u8]) {}
+///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+/// }
+/// impl OwnPrf<32> for Outside {
+///     const SERVICE: Service = Service::KbkdfHmacSha256;
+/// }
+/// ```
+pub trait KbkdfPrf<const L: usize>: PrfHmac<L> + sealed::Sealed {
+    /// The KBKDF service of this hash, shared by the three modes.
+    const SERVICE: Service;
+}
+
+/// An HMAC PBKDF2 runs over: all eleven variants. Sealed.
+///
+/// A type outside the crate cannot implement it, because it does not
+/// implement the private sealing supertrait and cannot name it to do so:
+///
+/// ```compile_fail,E0277
+/// use oxicrypt_kdf::PrfHmac;
+/// use oxicrypt_module::{Error, Service};
+/// struct Outside;
+/// impl PrfHmac<32> for Outside {
+///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
+///     fn prf_update(&mut self, _data: &[u8]) {}
+///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+/// }
+/// impl oxicrypt_kdf::Pbkdf2Prf<32> for Outside {
+///     const SERVICE: Service = Service::Pbkdf2HmacSha256;
+/// }
+/// ```
+///
+/// The same type and trait shape compile against a sealing trait it can
+/// name:
+///
+/// ```
+/// use oxicrypt_kdf::PrfHmac;
+/// use oxicrypt_module::{Error, Service};
+/// mod sealed {
+///     pub trait Sealed {}
+/// }
+/// trait OwnPrf<const L: usize>: PrfHmac<L> + sealed::Sealed {
+///     const SERVICE: Service;
+/// }
+/// struct Outside;
+/// impl sealed::Sealed for Outside {}
+/// impl PrfHmac<32> for Outside {
+///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
+///     fn prf_update(&mut self, _data: &[u8]) {}
+///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+/// }
+/// impl OwnPrf<32> for Outside {
+///     const SERVICE: Service = Service::Pbkdf2HmacSha256;
+/// }
+/// ```
+pub trait Pbkdf2Prf<const L: usize>: PrfHmac<L> + sealed::Sealed {
+    /// The PBKDF2 service of this hash.
+    const SERVICE: Service;
+}
+
+macro_rules! impl_prf_hmac {
+    ($hmac_type:ty, $L:expr) => {
+        impl sealed::Sealed for $hmac_type {}
+
+        impl PrfHmac<$L> for $hmac_type {
             fn prf_new(key: &[u8]) -> Result<Self, Error> {
                 <$hmac_type>::new_internal(key)
             }
@@ -188,34 +440,119 @@ macro_rules! impl_prf_hmac {
     };
 }
 
-// Implement PrfHmac for each HMAC type
-impl_prf_hmac!(oxicrypt_hmac::HmacSha1, Service::HkdfSha1, 20);
-impl_prf_hmac!(oxicrypt_hmac::HmacSha224, Service::HkdfSha256, 28);
-impl_prf_hmac!(oxicrypt_hmac::HmacSha256, Service::HkdfSha256, 32);
-impl_prf_hmac!(oxicrypt_hmac::HmacSha384, Service::HkdfSha384, 48);
-impl_prf_hmac!(oxicrypt_hmac::HmacSha512, Service::HkdfSha512, 64);
-impl_prf_hmac!(oxicrypt_hmac::HmacSha512_224, Service::HkdfSha256, 28);
-impl_prf_hmac!(oxicrypt_hmac::HmacSha512_256, Service::HkdfSha256, 32);
-impl_prf_hmac!(oxicrypt_hmac::HmacSha3_224, Service::HkdfSha256, 28);
-impl_prf_hmac!(oxicrypt_hmac::HmacSha3_256, Service::HkdfSha256, 32);
-impl_prf_hmac!(oxicrypt_hmac::HmacSha3_384, Service::HkdfSha384, 48);
-impl_prf_hmac!(oxicrypt_hmac::HmacSha3_512, Service::HkdfSha512, 64);
+/// Implements [`KbkdfPrf`] and [`Pbkdf2Prf`] for an HMAC type, and
+/// [`HkdfPrf`] when an HKDF service is given.
+macro_rules! impl_kdf_services {
+    ($hmac_type:ty, $L:expr, $kbkdf:ident, $pbkdf2:ident $(, $hkdf:ident)?) => {
+        impl_prf_hmac!($hmac_type, $L);
+        impl KbkdfPrf<$L> for $hmac_type {
+            const SERVICE: Service = Service::$kbkdf;
+        }
+        impl Pbkdf2Prf<$L> for $hmac_type {
+            const SERVICE: Service = Service::$pbkdf2;
+        }
+        $(
+            impl HkdfPrf<$L> for $hmac_type {
+                const SERVICE: Service = Service::$hkdf;
+            }
+        )?
+    };
+}
+
+impl_kdf_services!(oxicrypt_hmac::HmacSha1, 20, KbkdfHmacSha1, Pbkdf2HmacSha1);
+impl_kdf_services!(
+    oxicrypt_hmac::HmacSha224,
+    28,
+    KbkdfHmacSha224,
+    Pbkdf2HmacSha224,
+    HkdfSha224
+);
+impl_kdf_services!(
+    oxicrypt_hmac::HmacSha256,
+    32,
+    KbkdfHmacSha256,
+    Pbkdf2HmacSha256,
+    HkdfSha256
+);
+impl_kdf_services!(
+    oxicrypt_hmac::HmacSha384,
+    48,
+    KbkdfHmacSha384,
+    Pbkdf2HmacSha384,
+    HkdfSha384
+);
+impl_kdf_services!(
+    oxicrypt_hmac::HmacSha512,
+    64,
+    KbkdfHmacSha512,
+    Pbkdf2HmacSha512,
+    HkdfSha512
+);
+impl_kdf_services!(
+    oxicrypt_hmac::HmacSha512_224,
+    28,
+    KbkdfHmacSha512_224,
+    Pbkdf2HmacSha512_224,
+    HkdfSha512_224
+);
+impl_kdf_services!(
+    oxicrypt_hmac::HmacSha512_256,
+    32,
+    KbkdfHmacSha512_256,
+    Pbkdf2HmacSha512_256,
+    HkdfSha512_256
+);
+impl_kdf_services!(
+    oxicrypt_hmac::HmacSha3_224,
+    28,
+    KbkdfHmacSha3_224,
+    Pbkdf2HmacSha3_224,
+    HkdfSha3_224
+);
+impl_kdf_services!(
+    oxicrypt_hmac::HmacSha3_256,
+    32,
+    KbkdfHmacSha3_256,
+    Pbkdf2HmacSha3_256,
+    HkdfSha3_256
+);
+impl_kdf_services!(
+    oxicrypt_hmac::HmacSha3_384,
+    48,
+    KbkdfHmacSha3_384,
+    Pbkdf2HmacSha3_384,
+    HkdfSha3_384
+);
+impl_kdf_services!(
+    oxicrypt_hmac::HmacSha3_512,
+    64,
+    KbkdfHmacSha3_512,
+    Pbkdf2HmacSha3_512,
+    HkdfSha3_512
+);
+
+impl HkdfTls13Prf<32> for oxicrypt_hmac::HmacSha256 {
+    const TLS13_SERVICE: Service = Service::Tls13KdfSha256;
+}
+impl HkdfTls13Prf<48> for oxicrypt_hmac::HmacSha384 {
+    const TLS13_SERVICE: Service = Service::Tls13KdfSha384;
+}
 
 // ----------------------------------------------------------------------
 // Error type
 // ----------------------------------------------------------------------
 
-/// Errors surfaced by HKDF services.
+/// Errors surfaced by the KDF services.
 ///
-/// `Module` wraps an [`Error`] from the module boundary (typically
-/// `NotOperational`). `OutputTooLong` is returned when an expand
-/// caller asks for more than `255 * L` bytes of output — the hard
-/// upper bound from RFC 5869 §2.3.
+/// `Module` wraps an [`Error`] from the module boundary: `NotOperational`,
+/// `AlgorithmRestricted`, or `InvalidInput` for an input outside the
+/// function's approved domain. `OutputTooLong` is returned when the
+/// requested output exceeds the function's maximum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KdfError {
-    /// The module rejected the call (not operational, etc.).
+    /// The module refused the call.
     Module(Error),
-    /// Expand output length exceeded `255 * HashLen` bytes.
+    /// The requested output exceeds the function's maximum.
     OutputTooLong,
 }
 
@@ -225,8 +562,9 @@ impl core::fmt::Display for KdfError {
             Self::Module(e) => write!(f, "module error: {e}"),
             Self::OutputTooLong => write!(
                 f,
-                "requested output exceeds 255 * HashLen bytes (RFC 5869 §2.3); \
-                 reduce the output length or use a hash with a larger digest"
+                "requested output exceeds the function's maximum (for HKDF, \
+                 255 * HashLen bytes, RFC 5869 §2.3); reduce the output length \
+                 or use a hash with a larger digest"
             ),
         }
     }
@@ -242,157 +580,324 @@ impl From<Error> for KdfError {
 // Generic HKDF core
 // ----------------------------------------------------------------------
 
-/// HKDF instance holding a pseudorandom key produced by extract.
+/// The largest HKDF output in bytes: 255 blocks of `L` (RFC 5869 §2.3).
+const fn hkdf_max_okm_len(l: usize) -> usize {
+    255 * l
+}
+
+/// HKDF over the HMAC `P`, whose output length is `L` bytes.
 ///
-/// `L` is the HMAC output length in bytes; `P` is the HMAC
-/// instantiation used for both extract and expand.
-pub struct Hkdf<P: PrfHmac<L>, const L: usize> {
-    prk: [u8; L],
+/// Zero-sized: HKDF keeps no state between calls.
+pub struct Hkdf<P: HkdfPrf<L>, const L: usize> {
     _m: PhantomData<fn() -> P>,
 }
 
-impl<P: PrfHmac<L>, const L: usize> Hkdf<P, L> {
-    /// Runs HKDF-Extract: `PRK = HMAC(salt, IKM)`.
+impl<P: HkdfPrf<L>, const L: usize> Hkdf<P, L> {
+    /// One-call HKDF (SP 800-56C Rev. 2 §5, RFC 5869 §2): HKDF-Extract
+    /// `PRK = HMAC(salt, ikm)`, then HKDF-Expand of `PRK` and `info` into
+    /// `okm`. The PRK is held in a zeroizing local and is never written to
+    /// caller memory.
     ///
-    /// A `None` salt is interpreted as `L` zero bytes, per RFC 5869
-    /// §2.2. Enforces [`require_operational`] and algorithm-profile
-    /// gating via [`require_allowed`]. For boot-time KATs,
-    /// use `Hkdf::extract_internal` (counterpart without the gates, hidden
-    /// from public docs).
-    pub fn extract(salt: Option<&[u8]>, ikm: &[u8]) -> Result<Self, KdfError> {
-        require_operational()?;
-        require_allowed(P::KDF_SERVICE)?;
-        Self::extract_internal(salt, ikm)
-    }
-
-    /// HKDF-Extract without the operational and profile gates, used by
-    /// power-up KATs.
-    #[doc(hidden)]
-    pub(crate) fn extract_internal(salt: Option<&[u8]>, ikm: &[u8]) -> Result<Self, KdfError> {
-        let zero_salt = [0u8; L];
-        let salt_bytes: &[u8] = match salt {
-            Some(s) => s,
-            None => &zero_salt,
-        };
-        let mut mac = P::prf_new(salt_bytes)?;
-        mac.prf_update(ikm);
-        let prk = mac.prf_finalize()?;
-        Ok(Self {
-            prk,
-            _m: PhantomData,
-        })
-    }
-
-    /// Constructs an HKDF instance from an already-derived PRK.
+    /// A `None` salt means `L` zero bytes (RFC 5869 §2.2). An empty salt
+    /// gives the same result, because HMAC pads a short key with zeros
+    /// (FIPS 198-1 §4).
     ///
-    /// Intended for two-step KDF callers that ran extract in a
-    /// separate operation and persisted the PRK. `prk.len()` must
-    /// equal `L`; otherwise `Err(KdfError::OutputTooLong)` is
-    /// returned (the length predicate is reused rather than adding
-    /// a new error variant — RFC 5869 §2.3 requires `prk.len() == L`
-    /// anyway). Enforces [`require_operational`] and algorithm-profile
-    /// gating via [`require_allowed`].
-    pub fn from_prk(prk: &[u8]) -> Result<Self, KdfError> {
-        require_operational()?;
-        require_allowed(P::KDF_SERVICE)?;
-        if prk.len() != L {
-            return Err(KdfError::OutputTooLong);
-        }
-        let mut arr = [0u8; L];
-        arr.copy_from_slice(prk);
-        Ok(Self {
-            prk: arr,
-            _m: PhantomData,
-        })
-    }
-
-    /// Returns the derived PRK as a byte slice.
+    /// Gated on [`HkdfPrf::SERVICE`], the HKDF service of the hash.
     ///
     /// # Errors
     ///
-    /// Returns `KdfError::Module(Error::NotOperational)` unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call (in
-    /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so a CSP is not output in `PowerOff`, `Error` or
-    /// `IntegrityUnverified`.
-    pub fn prk(&self) -> Result<&[u8; L], KdfError> {
-        require_self_test_started()?;
-        Ok(&self.prk)
-    }
-
-    /// Runs HKDF-Expand, filling `okm` with derived key material.
+    /// The first of, in this order:
+    /// - `KdfError::Module(Error::NotOperational { .. })`: the module is not
+    ///   operational.
+    /// - `KdfError::Module(Error::AlgorithmRestricted { .. })`: the active
+    ///   profile does not admit the service.
+    /// - `KdfError::Module(Error::InvalidInput)`: `ikm` is empty, or `okm`
+    ///   is empty.
+    /// - [`KdfError::OutputTooLong`]: `okm` is longer than 255 × `L` bytes.
+    /// - The PRF's error, or `NotOperational` when the module leaves
+    ///   `Operational` before the output is released; `okm` then holds
+    ///   zeros.
     ///
-    /// Enforces [`require_operational`] and algorithm-profile gating
-    /// via [`require_allowed`]. Returns [`KdfError::OutputTooLong`]
-    /// if `okm.len() > 255 * L`.
-    pub fn expand(&self, info: &[u8], okm: &mut [u8]) -> Result<(), KdfError> {
+    /// Every refusal before the derivation leaves `okm` as passed.
+    pub fn derive(
+        salt: Option<&[u8]>,
+        ikm: &[u8],
+        info: &[u8],
+        okm: &mut [u8],
+    ) -> Result<(), KdfError> {
         require_operational()?;
-        require_allowed(P::KDF_SERVICE)?;
-        self.expand_internal(info, okm)
-    }
-
-    /// HKDF-Expand without the gates, used by power-up KATs.
-    #[doc(hidden)]
-    pub(crate) fn expand_internal(&self, info: &[u8], okm: &mut [u8]) -> Result<(), KdfError> {
-        let result = self.expand_internal_unwiped(info, okm);
-        if result.is_err() {
-            oxicrypt_zeroize::zeroize(okm);
+        require_allowed(P::SERVICE)?;
+        if ikm.is_empty() || okm.is_empty() {
+            return Err(KdfError::Module(Error::InvalidInput));
         }
-        result
+        if okm.len() > hkdf_max_okm_len(L) {
+            return Err(KdfError::OutputTooLong);
+        }
+        Self::derive_checked(require_operational_for_output, salt, ikm, info, okm)
     }
 
-    /// Body of [`Self::expand_internal`]. That function wipes `okm` when this one returns `Err`.
-    fn expand_internal_unwiped(&self, info: &[u8], okm: &mut [u8]) -> Result<(), KdfError> {
+    /// One-call HKDF for the power-up self-tests, without the gate.
+    pub(crate) fn derive_internal(
+        salt: Option<&[u8]>,
+        ikm: &[u8],
+        info: &[u8],
+        okm: &mut [u8],
+    ) -> Result<(), KdfError> {
+        require_self_test_started()?;
+        if okm.len() > hkdf_max_okm_len(L) {
+            return Err(KdfError::OutputTooLong);
+        }
         if okm.is_empty() {
             return Ok(());
         }
-        // n = ceil(okm.len() / L); bounded by 255 per RFC 5869 §2.3.
-        let n = okm.len().div_ceil(L);
-        if n > 255 {
+        Self::derive_checked(require_self_test_started, salt, ikm, info, okm)
+    }
+
+    /// Body of every one-call derivation.
+    fn derive_checked(
+        output_check: OutputCheck,
+        salt: Option<&[u8]>,
+        ikm: &[u8],
+        info: &[u8],
+        okm: &mut [u8],
+    ) -> Result<(), KdfError> {
+        derive_then_check(output_check, okm, |okm| {
+            let zero_salt = [0u8; L];
+            let mut mac = P::prf_new(salt.unwrap_or(&zero_salt[..]))?;
+            mac.prf_update(ikm);
+            let prk = Zeroizing::new(mac.prf_finalize()?);
+            hkdf_expand_internal::<P, L>(&prk[..], info, okm)
+        })
+    }
+
+    /// Body of every HKDF-Extract.
+    fn extract_checked(
+        output_check: OutputCheck,
+        salt: Option<&[u8]>,
+        ikm: &[u8],
+        prk_out: &mut [u8; L],
+    ) -> Result<(), KdfError> {
+        derive_then_check(output_check, prk_out, |prk_out| {
+            let zero_salt = [0u8; L];
+            let mut mac = P::prf_new(salt.unwrap_or(&zero_salt[..]))?;
+            mac.prf_update(ikm);
+            let prk = Zeroizing::new(mac.prf_finalize()?);
+            prk_out.copy_from_slice(&prk[..]);
+            Ok(())
+        })
+    }
+
+    /// Body of every HKDF-Expand.
+    fn expand_checked(
+        output_check: OutputCheck,
+        prk: &[u8; L],
+        info: &[u8],
+        okm: &mut [u8],
+    ) -> Result<(), KdfError> {
+        derive_then_check(output_check, okm, |okm| {
+            hkdf_expand_internal::<P, L>(prk, info, okm)
+        })
+    }
+}
+
+impl<P: HkdfTls13Prf<L>, const L: usize> Hkdf<P, L> {
+    /// HKDF-Extract (RFC 5869 §2.2), `PRK = HMAC(salt, ikm)`, written to
+    /// `prk_out`, for the TLS 1.3 key schedule (RFC 8446 §7.1) only. The
+    /// caller then owns the PRK and zeroizes it. For any other use,
+    /// [`Hkdf::derive`] is the approved HKDF service.
+    ///
+    /// A `None` salt means `L` zero bytes (RFC 5869 §2.2); an empty salt
+    /// gives the same result (FIPS 198-1 §4).
+    ///
+    /// Gated on [`HkdfTls13Prf::TLS13_SERVICE`], `TLS 1.3 KDF (HMAC-SHA-256)`
+    /// or `TLS 1.3 KDF (HMAC-SHA-384)`, which no CNSA profile admits.
+    ///
+    /// # Errors
+    ///
+    /// The first of, in this order:
+    /// - `KdfError::Module(Error::NotOperational { .. })`: the module is not
+    ///   operational.
+    /// - `KdfError::Module(Error::AlgorithmRestricted { .. })`: the active
+    ///   profile does not admit the service.
+    /// - `KdfError::Module(Error::InvalidInput)`: `ikm` is empty.
+    /// - The PRF's error, or `NotOperational` when the module leaves
+    ///   `Operational` before the output is released; `prk_out` then holds
+    ///   zeros.
+    ///
+    /// Every refusal before the derivation leaves `prk_out` as passed.
+    pub fn extract(salt: Option<&[u8]>, ikm: &[u8], prk_out: &mut [u8; L]) -> Result<(), KdfError> {
+        require_operational()?;
+        require_allowed(P::TLS13_SERVICE)?;
+        if ikm.is_empty() {
+            return Err(KdfError::Module(Error::InvalidInput));
+        }
+        Self::extract_checked(require_operational_for_output, salt, ikm, prk_out)
+    }
+
+    /// HKDF-Expand (RFC 5869 §2.3) of `prk` and `info` into `okm`, for the
+    /// TLS 1.3 key schedule (RFC 8446 §7.1) only. For any other use,
+    /// [`Hkdf::derive`] is the approved HKDF service.
+    ///
+    /// Gated on [`HkdfTls13Prf::TLS13_SERVICE`], `TLS 1.3 KDF (HMAC-SHA-256)`
+    /// or `TLS 1.3 KDF (HMAC-SHA-384)`, which no CNSA profile admits.
+    ///
+    /// # Errors
+    ///
+    /// The first of, in this order:
+    /// - `KdfError::Module(Error::NotOperational { .. })`: the module is not
+    ///   operational.
+    /// - `KdfError::Module(Error::AlgorithmRestricted { .. })`: the active
+    ///   profile does not admit the service.
+    /// - `KdfError::Module(Error::InvalidInput)`: `okm` is empty.
+    /// - [`KdfError::OutputTooLong`]: `okm` is longer than 255 × `L` bytes.
+    /// - The PRF's error, or `NotOperational` when the module leaves
+    ///   `Operational` before the output is released; `okm` then holds
+    ///   zeros.
+    ///
+    /// Every refusal before the derivation leaves `okm` as passed.
+    pub fn expand(prk: &[u8; L], info: &[u8], okm: &mut [u8]) -> Result<(), KdfError> {
+        require_operational()?;
+        require_allowed(P::TLS13_SERVICE)?;
+        if okm.is_empty() {
+            return Err(KdfError::Module(Error::InvalidInput));
+        }
+        if okm.len() > hkdf_max_okm_len(L) {
             return Err(KdfError::OutputTooLong);
         }
+        Self::expand_checked(require_operational_for_output, prk, info, okm)
+    }
+}
 
-        let mut t_prev = Wiped([0u8; L]);
-        let mut have_prev = false;
-        let mut written = 0usize;
+/// Deprecated HKDF-Extract over HMAC-SHA-512, which derives nothing.
+/// HKDF-Extract over SHA-512 is not an approved service and the module has
+/// no non-approved mode to run it in, so every call is refused under every
+/// profile, `Unrestricted` included. Its only caller is the deprecated C
+/// function `oxi_hkdf_sha512_extract`; both are removed at ABI 5. Use
+/// [`Hkdf::derive`] over HMAC-SHA-512.
+///
+/// # Errors
+///
+/// - `KdfError::Module(Error::NotOperational { .. })`: the module is not
+///   operational.
+/// - Otherwise `KdfError::Module(Error::AlgorithmRestricted { service:
+///   Service::HkdfSha512 })`, under every profile.
+///
+/// No PRF is called and `prk_out` is left as passed.
+#[doc(hidden)]
+#[deprecated(note = "use `HkdfSha512::derive`; serves `oxi_hkdf_sha512_extract` until ABI 5")]
+pub fn hkdf_sha512_extract_deprecated(
+    salt: Option<&[u8]>,
+    ikm: &[u8],
+    prk_out: &mut [u8; 64],
+) -> Result<(), KdfError> {
+    require_operational()?;
+    deprecated_extract::<oxicrypt_hmac::HmacSha512, 64>(salt, ikm, prk_out)
+}
 
-        // The loop index is a `usize` and the counter byte is derived from
-        // it, so the final block (i = 255) needs no increment past the
-        // byte's range. The check above bounds n by 255, so each `i` fits.
-        for i in 1..=n {
-            let Ok(counter) = u8::try_from(i) else {
-                return Err(KdfError::OutputTooLong);
-            };
-            let mut mac = P::prf_new(&self.prk)?;
-            if have_prev {
-                mac.prf_update(&t_prev);
+/// Deprecated HKDF-Expand over HMAC-SHA-512, which derives nothing.
+/// HKDF-Expand over SHA-512 is not an approved service and the module has
+/// no non-approved mode to run it in, so every call is refused under every
+/// profile, `Unrestricted` included. Its only caller is the deprecated C
+/// function `oxi_hkdf_sha512_expand`; both are removed at ABI 5. Use
+/// [`Hkdf::derive`] over HMAC-SHA-512.
+///
+/// # Errors
+///
+/// - `KdfError::Module(Error::NotOperational { .. })`: the module is not
+///   operational.
+/// - Otherwise `KdfError::Module(Error::AlgorithmRestricted { service:
+///   Service::HkdfSha512 })`, under every profile.
+///
+/// No PRF is called and `okm` is left as passed.
+#[doc(hidden)]
+#[deprecated(note = "use `HkdfSha512::derive`; serves `oxi_hkdf_sha512_expand` until ABI 5")]
+pub fn hkdf_sha512_expand_deprecated(
+    prk: &[u8; 64],
+    info: &[u8],
+    okm: &mut [u8],
+) -> Result<(), KdfError> {
+    require_operational()?;
+    deprecated_expand::<oxicrypt_hmac::HmacSha512, 64>(prk, info, okm)
+}
+
+/// What [`hkdf_sha512_extract_deprecated`] does once the module is
+/// operational, over the PRF `P`: `AlgorithmRestricted` carrying
+/// `P::SERVICE`, under every profile. It reads no input and writes no
+/// output. Generic so that a stand-in PRF shows it makes no PRF call
+/// (`deprecated_sha512_calls_no_prf`).
+fn deprecated_extract<P: HkdfPrf<L>, const L: usize>(
+    salt: Option<&[u8]>,
+    ikm: &[u8],
+    prk_out: &mut [u8; L],
+) -> Result<(), KdfError> {
+    let _ = (salt, ikm, prk_out);
+    Err(KdfError::Module(Error::AlgorithmRestricted {
+        service: P::SERVICE,
+    }))
+}
+
+/// What [`hkdf_sha512_expand_deprecated`] does once the module is
+/// operational, over the PRF `P`, as [`deprecated_extract`].
+fn deprecated_expand<P: HkdfPrf<L>, const L: usize>(
+    prk: &[u8; L],
+    info: &[u8],
+    okm: &mut [u8],
+) -> Result<(), KdfError> {
+    let _ = (prk, info, okm);
+    Err(KdfError::Module(Error::AlgorithmRestricted {
+        service: P::SERVICE,
+    }))
+}
+
+/// HKDF-Expand (RFC 5869 §2.3), `T(i) = HMAC(PRK, T(i−1) || info || i)`,
+/// the one HKDF-Expand loop of the module, shared with `oxicrypt-tls-kdf`.
+/// Not an approved service, and it makes no state re-check: its callers
+/// do.
+///
+/// # Errors
+///
+/// The first of, in this order:
+/// - `KdfError::Module(Error::NotOperational { .. })` unless
+///   [`require_self_test_started`] admits the call; `okm` untouched.
+/// - `KdfError::Module(Error::InvalidInput)`: `okm` is empty.
+/// - [`KdfError::OutputTooLong`]: `okm` is longer than 255 × `L` bytes;
+///   `okm` untouched.
+/// - The PRF's error; `okm` then holds zeros.
+#[doc(hidden)]
+pub fn hkdf_expand_internal<P: PrfHmac<L>, const L: usize>(
+    prk: &[u8],
+    info: &[u8],
+    okm: &mut [u8],
+) -> Result<(), KdfError> {
+    require_self_test_started()?;
+    if okm.is_empty() {
+        return Err(KdfError::Module(Error::InvalidInput));
+    }
+    if okm.len() > hkdf_max_okm_len(L) {
+        return Err(KdfError::OutputTooLong);
+    }
+    zeroize_on_error(okm, |okm| {
+        let mut t_prev = Zeroizing::new([0u8; L]);
+        // The length check above bounds the block count by 255, so the
+        // single-byte counter numbers every block.
+        for (counter, block_out) in (1..=u8::MAX).zip(okm.chunks_mut(L)) {
+            let mut mac = P::prf_new(prk)?;
+            if counter > 1 {
+                mac.prf_update(&t_prev[..]);
             }
             mac.prf_update(info);
             mac.prf_update(&[counter]);
-            t_prev.0 = mac.prf_finalize()?;
-            have_prev = true;
-
-            let remaining = okm.len() - written;
-            let take = if remaining < L { remaining } else { L };
-            okm[written..written + take].copy_from_slice(&t_prev[..take]);
-            written += take;
+            *t_prev = mac.prf_finalize()?;
+            block_out.copy_from_slice(&t_prev[..block_out.len()]);
         }
         Ok(())
-    }
-}
-
-impl<P: PrfHmac<L>, const L: usize> Drop for Hkdf<P, L> {
-    fn drop(&mut self) {
-        oxicrypt_zeroize::zeroize(&mut self.prk);
-    }
+    })
 }
 
 // ----------------------------------------------------------------------
-// Public type aliases — one HKDF per approved HMAC variant
+// Public type aliases — one HKDF per HMAC variant but HMAC-SHA-1
 // ----------------------------------------------------------------------
 
-/// HKDF-SHA-1 (L=20).
-pub type HkdfSha1 = Hkdf<oxicrypt_hmac::HmacSha1, 20>;
 /// HKDF-SHA-224 (L=28).
 pub type HkdfSha224 = Hkdf<oxicrypt_hmac::HmacSha224, 28>;
 /// HKDF-SHA-256 (L=32).
@@ -418,94 +923,54 @@ pub type HkdfSha3_512 = Hkdf<oxicrypt_hmac::HmacSha3_512, 64>;
 // Power-up KATs
 // ----------------------------------------------------------------------
 //
-// Ten of the eleven HKDF variants exercise NIST ACVP-Server
-// `KDA-HKDF-Sp800-56Cr2` vectors (SP 800-56C Rev 2 §5 Two-Step KDF,
-// the hybrid shared secret Z' = Z || T is permitted by §2). For each variant the KAT runs:
+// Each HKDF variant runs a NIST ACVP-Server `KDA-HKDF-Sp800-56Cr2` vector
+// (SP 800-56C Rev. 2 §5 two-step KDF; the hybrid shared secret
+// Z' = Z || T is permitted by §2) through the one-call derivation, which
+// covers HKDF-Extract and HKDF-Expand together (IG 10.3.A, a two-step KDF
+// CAST with its auxiliary function):
 //
-//     PRK = HMAC(SALT, IKM)                   (IKM = Z || T hybrid)
-//     OKM = HKDF-Expand(PRK, FIXED_INFO, L)   (L = KEY_OUT.len())
+//     OKM = HKDF(SALT, IKM = Z || T, FIXED_INFO, L = KEY_OUT.len())
 //
-// and compares the leading `KEY_OUT.len()` bytes of `OKM` against
-// the expected DKM supplied by the ACVP-Server projection. FixedInfo
-// is pre-encoded by `tools/acvp-gen/generate.py` per SP 800-56Cr2
-// so the Rust crypto surface sees a flat byte string; SP 800-56Cr2
-// defers FixedInfo format to SP 800-56A and SP 800-56B.
-//
-// HKDF-SHA-1 is *not* covered by the KDA-HKDF-Sp800-56Cr2 family
-// (SHA-1 is out of scope for SP 800-56C Rev 2). It remains on the
-// RFC 5869 §A.1 Test Case 1 vector below, which is the only NIST-
-// independent HKDF-SHA-1 KAT with broad cross-implementation
-// corroboration.
-
-// --- HKDF-SHA-1: RFC 5869 §A.1 Test Case 1 ---------------------------
-const KAT_SHA1_IKM: [u8; 22] = [0x0b; 22];
-const KAT_SHA1_SALT: [u8; 13] = [
-    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
-];
-const KAT_SHA1_INFO: [u8; 10] = [0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
-const KAT_SHA1_PRK: [u8; 20] = [
-    0x66, 0x72, 0xe1, 0x72, 0x4a, 0xdb, 0x72, 0x79, 0x81, 0x67, 0x70, 0x3e, 0xe4, 0x4d, 0x34, 0x74,
-    0x3e, 0x3b, 0x55, 0x64,
-];
-const KAT_SHA1_OKM: [u8; 42] = [
-    0xd6, 0x00, 0x0f, 0xfb, 0x5b, 0x50, 0xbd, 0x39, 0x70, 0xb2, 0x60, 0x01, 0x77, 0x98, 0xfb, 0x9c,
-    0x8d, 0xf9, 0xce, 0x2e, 0x2c, 0x16, 0xb6, 0xcd, 0x70, 0x9c, 0xca, 0x07, 0xdc, 0x3c, 0xf9, 0xcf,
-    0x26, 0xd6, 0xc6, 0xd7, 0x50, 0xd0, 0xaa, 0xf5, 0xac, 0x94,
-];
-
-/// Power-up KAT for HKDF-SHA-1 against the RFC 5869 §A.1 Test Case 1
-/// vector. SHA-1 is out of scope for SP 800-56C Rev 2 so the KDA-HKDF
-/// ACVP family does not cover it.
-pub fn hkdf_self_test_sha1() -> Result<(), SelfTestFailure> {
-    let hk = HkdfSha1::extract_internal(Some(&KAT_SHA1_SALT), &KAT_SHA1_IKM)
-        .map_err(|_| SelfTestFailure)?;
-    if hk.prk != KAT_SHA1_PRK {
-        return Err(SelfTestFailure);
-    }
-    let mut okm = [0u8; 42];
-    if hk.expand_internal(&KAT_SHA1_INFO, &mut okm).is_err() {
-        return Err(SelfTestFailure);
-    }
-    if okm != KAT_SHA1_OKM {
-        return Err(SelfTestFailure);
-    }
-    Ok(())
-}
+// and compares `OKM` with the expected DKM of the ACVP-Server projection.
+// FixedInfo is pre-encoded by `tools/acvp-gen/generate.py`; SP 800-56C
+// Rev. 2 defers its format to SP 800-56A and SP 800-56B.
 
 /// Power-up KAT macro for an HKDF variant driven by a NIST ACVP-Server
 /// `KDA-HKDF-Sp800-56Cr2` vector.
-///
-/// Runs `extract(Some(&SALT), &IKM)` followed by
-/// `expand(&FIXED_INFO, &mut out)` and compares the leading
-/// `KEY_OUT.len()` bytes of the derivation against `KEY_OUT`. The
-/// IKM constant is the hybrid `Z || T` concatenation per SP 800-56Cr2
-/// §2 hybrid form; the underlying HKDF primitive is exercised unchanged.
 macro_rules! kda_hkdf_kat_fn {
     ($name:ident, $alias:ty, $salt:path, $ikm:path, $fixed_info:path, $key_out:path) => {
         /// Power-up KAT for an HKDF variant against a NIST ACVP-Server
-        /// `KDA-HKDF-Sp800-56Cr2` (hybrid) test vector.
+        /// `KDA-HKDF-Sp800-56Cr2` (hybrid) test vector, run through the
+        /// one-call derivation.
         pub fn $name() -> Result<(), SelfTestFailure> {
-            let expected: &[u8] = &$key_out;
-            // `KEY_OUT` from the ACVP projection is the full expected
-            // DKM (1024 bits / 128 bytes at the pinned commit). The
-            // backing buffer is sized to 128 so we can accommodate any
-            // L up to that without a heap allocation.
-            let mut out = [0u8; 128];
-            let Some(slice) = out.get_mut(..expected.len()) else {
-                return Err(SelfTestFailure);
-            };
-            let hk =
-                <$alias>::extract_internal(Some(&$salt), &$ikm).map_err(|_| SelfTestFailure)?;
-            if hk.expand_internal(&$fixed_info, slice).is_err() {
-                return Err(SelfTestFailure);
-            }
-            if slice == expected {
-                Ok(())
-            } else {
-                Err(SelfTestFailure)
-            }
+            hkdf_kat_check(&$key_out, |out| {
+                <$alias>::derive_internal(Some(&$salt), &$ikm, &$fixed_info, out)
+            })
         }
     };
+}
+
+/// Body of every HKDF power-up KAT: runs `derive` into 128 bytes and
+/// compares them byte for byte with `expected`, which must be the full
+/// 128-byte answer.
+fn hkdf_kat_check(
+    expected: &[u8],
+    derive: impl FnOnce(&mut [u8]) -> Result<(), KdfError>,
+) -> Result<(), SelfTestFailure> {
+    // `KEY_OUT` is the full expected DKM, 128 bytes at the pinned commit. An
+    // `expected` of any other length, a truncated one included, fails.
+    let mut out = [0u8; 128];
+    if expected.len() != out.len() {
+        return Err(SelfTestFailure);
+    }
+    if derive(&mut out).is_err() {
+        return Err(SelfTestFailure);
+    }
+    if out[..] == *expected {
+        Ok(())
+    } else {
+        Err(SelfTestFailure)
+    }
 }
 
 kda_hkdf_kat_fn!(
@@ -602,14 +1067,48 @@ kda_hkdf_kat_fn!(
 //
 //   * [i]_32 is the 32-bit big-endian iteration counter, starting at 1
 //   * Label and Context are caller-supplied byte strings
-//   * 0x00 is the mandatory separator byte (SP 800-108r1 §4)
+//   * 0x00 is the separation indicator (SP 800-108r1 §4), which the
+//     public functions always include
 //   * [L]_32 is the output length **in bits**, 32-bit big-endian
 //
-// This crate hard-codes r = 32 (counter width) and L_r = 32 (length
-// encoding) because those are the CAVP-standard values and cover the
-// overwhelming majority of deployed profiles (TLS, SSH KEX derivation,
-// SP 800-56C Rev. 2 Option 1, etc.). Feedback and Double-Pipeline
-// modes are a follow-on batch.
+// The public counter-mode function fixes the counter width and the length
+// encoding at 32 bits.
+
+/// The shortest key-derivation key the public SP 800-108 functions accept,
+/// in bytes: SP 800-131A Rev. 2 §8, "The length of the key-derivation key
+/// shall be at least 112 bits."
+const KBKDF_MIN_KEY_LEN: usize = 14;
+
+/// The longest output the public SP 800-108 functions produce, in bytes:
+/// the largest whose bit length `[L]_32` holds, ⌊(2^32 − 1) / 8⌋.
+const KBKDF_MAX_OUT_LEN: usize = 536_870_911;
+
+/// The key check of the public SP 800-108 functions.
+fn check_kbkdf_key(key: &[u8]) -> Result<(), KdfError> {
+    if key.len() < KBKDF_MIN_KEY_LEN {
+        return Err(KdfError::Module(Error::InvalidInput));
+    }
+    Ok(())
+}
+
+/// The label and output checks of the public SP 800-108 functions, in
+/// their order; returns `[L]_32`, the output length in bits.
+///
+/// A label without `0x00` makes the fixed data one-to-one: its first
+/// `0x00` ends the label and its last four bytes are `[L]_32`
+/// (SP 800-108 Rev. 1 §6.4).
+fn check_kbkdf_label_and_output(label: &[u8], out_len: usize) -> Result<[u8; 4], KdfError> {
+    if label.contains(&0x00) || out_len == 0 {
+        return Err(KdfError::Module(Error::InvalidInput));
+    }
+    if out_len > KBKDF_MAX_OUT_LEN {
+        return Err(KdfError::OutputTooLong);
+    }
+    let Some(bits) = out_len.checked_mul(8).and_then(|b| u32::try_from(b).ok()) else {
+        return Err(KdfError::OutputTooLong);
+    };
+    Ok(bits.to_be_bytes())
+}
 
 /// Generic SP 800-108 Rev. 1 KBKDF in Counter Mode.
 ///
@@ -617,20 +1116,32 @@ kda_hkdf_kat_fn!(
 /// length in bytes. Users talk to the type aliases below
 /// ([`Sp800_108CounterHmacSha256`], etc.). The struct itself is
 /// zero-sized — KBKDF has no state to carry between calls.
-pub struct Sp800_108Counter<P: PrfHmac<L>, const L: usize> {
+pub struct Sp800_108Counter<P: KbkdfPrf<L>, const L: usize> {
     _m: PhantomData<fn() -> P>,
 }
 
-impl<P: PrfHmac<L>, const L: usize> Sp800_108Counter<P, L> {
-    /// Derives `out.len()` bytes of key material from `key`, `label`,
-    /// and `context`, writing them into `out`.
+impl<P: KbkdfPrf<L>, const L: usize> Sp800_108Counter<P, L> {
+    /// Derives `out.len()` bytes from `key`, `label` and `context`:
+    /// `K(i) = PRF(key, [i]_32 || label || 0x00 || context || [L]_32)`.
     ///
-    /// Enforces [`require_operational`] and algorithm-profile gating
-    /// via [`require_allowed`]. Returns [`KdfError::OutputTooLong`]
-    /// if the derivation would require more than `2^32 - 1` PRF
-    /// iterations (the hard upper bound set by the 32-bit counter
-    /// encoding) or if `out.len() * 8` does not fit in a 32-bit
-    /// bit-length field.
+    /// Gated on [`KbkdfPrf::SERVICE`], the KBKDF service of the hash.
+    ///
+    /// # Errors
+    ///
+    /// The first of, in this order:
+    /// - `KdfError::Module(Error::NotOperational { .. })`: the module is not
+    ///   operational.
+    /// - `KdfError::Module(Error::AlgorithmRestricted { .. })`: the active
+    ///   profile does not admit the service.
+    /// - `KdfError::Module(Error::InvalidInput)`: `key` is shorter than 14
+    ///   bytes, `label` contains a `0x00` byte, or `out` is empty.
+    /// - [`KdfError::OutputTooLong`]: `out` is longer than 536,870,911
+    ///   bytes.
+    /// - The PRF's error, or `NotOperational` when the module leaves
+    ///   `Operational` before the output is released; `out` then holds
+    ///   zeros.
+    ///
+    /// Every refusal before the derivation leaves `out` as passed.
     pub fn derive(
         key: &[u8],
         label: &[u8],
@@ -638,57 +1149,32 @@ impl<P: PrfHmac<L>, const L: usize> Sp800_108Counter<P, L> {
         out: &mut [u8],
     ) -> Result<(), KdfError> {
         require_operational()?;
-        require_allowed(P::KDF_SERVICE)?;
-        Self::derive_internal(key, label, context, out)
+        require_allowed(P::SERVICE)?;
+        check_kbkdf_key(key)?;
+        let l_bytes = check_kbkdf_label_and_output(label, out.len())?;
+        Self::derive_checked(
+            require_operational_for_output,
+            key,
+            &[label, &[0x00], context, &l_bytes],
+            out,
+        )
     }
 
-    /// Variant without the operational and profile gates, used by the boot-time KATs.
+    /// Counter-mode derivation over a pre-built `fixed_data` blob, exactly
+    /// as NIST ACVP-Server `KDF-1.0` Counter Mode vectors provide it
+    /// (counter before fixed data, counter length 32 bits). Not an approved
+    /// service: it makes none of [`Self::derive`]'s input checks.
     ///
-    /// Assembles the SP 800-108 §4.1 fixed-input blob
-    /// `Label || 0x00 || Context || [L]_32` and runs the counter-mode
-    /// PRF loop over it via [`derive_with_fixed_data_internal`].
-    #[doc(hidden)]
-    pub(crate) fn derive_internal(
-        key: &[u8],
-        label: &[u8],
-        context: &[u8],
-        out: &mut [u8],
-    ) -> Result<(), KdfError> {
-        if out.is_empty() {
-            return Ok(());
-        }
-
-        // Output length encoded as a 32-bit big-endian bit count.
-        // out.len() * 8 must fit in u32.
-        let Some(bit_len) = out.len().checked_mul(8) else {
-            return Err(KdfError::OutputTooLong);
-        };
-        let Ok(bit_len_u32) = u32::try_from(bit_len) else {
-            return Err(KdfError::OutputTooLong);
-        };
-        let l_bytes: [u8; 4] = bit_len_u32.to_be_bytes();
-
-        // PRF is called with `[i]_32 || fixed_data`, so the per-block
-        // fixed_data we assemble is `Label || 0x00 || Context || [L]_32`.
-        // To avoid allocation we feed the PRF in pieces via a closure.
-        Self::derive_with_fixed_data_pieces(key, &[label, &[0x00], context, &l_bytes], out)
-    }
-
-    /// Variant without the operational and profile gates, used by the boot-time KATs to exercise a
-    /// pre-built `fixed_data` blob exactly as NIST ACVP-Server
-    /// `KDF-1.0` Counter Mode vectors provide it (counter before
-    /// fixed data, counter length 32 bits).
+    /// # Errors
     ///
-    /// Unlike [`derive_internal`], this does **not** assemble
-    /// `Label || 0x00 || Context || [L]_32` — the caller is expected
-    /// to supply the already-encoded blob verbatim from the test
-    /// vector. Consumers should prefer [`derive`] or [`derive_internal`]
-    /// for real use so the SP 800-108 §4.1 structure is preserved.
+    /// - `KdfError::Module(Error::NotOperational { .. })` unless
+    ///   [`require_self_test_started`] admits the call; `out` untouched.
+    /// - [`KdfError::OutputTooLong`]: the block count exceeds 2^32 − 1;
+    ///   `out` holds zeros.
+    /// - The PRF's error, or `NotOperational` from the re-check; `out`
+    ///   holds zeros.
     ///
-    /// Returns `KdfError::Module(Error::NotOperational)` unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call: in
-    /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests.
+    /// An empty `out` returns `Ok(())`.
     #[doc(hidden)]
     pub fn derive_with_fixed_data_internal(
         key: &[u8],
@@ -696,64 +1182,37 @@ impl<P: PrfHmac<L>, const L: usize> Sp800_108Counter<P, L> {
         out: &mut [u8],
     ) -> Result<(), KdfError> {
         require_self_test_started()?;
-        Self::derive_with_fixed_data_pieces(key, &[fixed_data], out)
-    }
-
-    /// Shared counter-mode loop. `fixed_data_pieces` is the ordered
-    /// list of byte slices that together form the SP 800-108 §4.1
-    /// fixed-input blob that follows the 32-bit counter in each PRF
-    /// invocation.
-    fn derive_with_fixed_data_pieces(
-        key: &[u8],
-        fixed_data_pieces: &[&[u8]],
-        out: &mut [u8],
-    ) -> Result<(), KdfError> {
-        let result = Self::derive_with_fixed_data_pieces_unwiped(key, fixed_data_pieces, out);
-        if result.is_err() {
-            oxicrypt_zeroize::zeroize(out);
-        }
-        result
-    }
-
-    /// Body of [`Self::derive_with_fixed_data_pieces`]. That function wipes `out` when this one returns `Err`.
-    fn derive_with_fixed_data_pieces_unwiped(
-        key: &[u8],
-        fixed_data_pieces: &[&[u8]],
-        out: &mut [u8],
-    ) -> Result<(), KdfError> {
         if out.is_empty() {
             return Ok(());
         }
-
-        // n = ceil(out.len() / L). Must fit in the 32-bit counter.
-        let n = out.len().div_ceil(L);
-        if n > (u32::MAX as usize) {
+        if u32::try_from(out.len().div_ceil(L)).is_err() {
+            oxicrypt_zeroize::zeroize(out);
             return Err(KdfError::OutputTooLong);
         }
-        let Ok(n_u32) = u32::try_from(n) else {
-            return Err(KdfError::OutputTooLong);
-        };
+        Self::derive_checked(require_self_test_started, key, &[fixed_data], out)
+    }
 
-        let mut written = 0usize;
-        // `for` over the inclusive range: the index is never incremented
-        // past `n_u32`, which may be `u32::MAX`.
-        for i in 1..=n_u32 {
-            let i_bytes = i.to_be_bytes();
-
-            // PRF(K_IN, [i]_32 || fixed_data)
-            let mut mac = P::prf_new(key)?;
-            mac.prf_update(&i_bytes);
-            for piece in fixed_data_pieces {
-                mac.prf_update(piece);
+    /// Body of every counter-mode derivation. `fixed_data` is the ordered
+    /// list of slices that together form the fixed data following the
+    /// 32-bit counter in each PRF input.
+    fn derive_checked(
+        output_check: OutputCheck,
+        key: &[u8],
+        fixed_data: &[&[u8]],
+        out: &mut [u8],
+    ) -> Result<(), KdfError> {
+        derive_then_check(output_check, out, |out| {
+            for (i, block_out) in (1..=u32::MAX).zip(out.chunks_mut(L)) {
+                let mut mac = P::prf_new(key)?;
+                mac.prf_update(&i.to_be_bytes());
+                for piece in fixed_data {
+                    mac.prf_update(piece);
+                }
+                let block = Zeroizing::new(mac.prf_finalize()?);
+                block_out.copy_from_slice(&block[..block_out.len()]);
             }
-            let block = Wiped(mac.prf_finalize()?);
-
-            let remaining = out.len() - written;
-            let take = if remaining < L { remaining } else { L };
-            out[written..written + take].copy_from_slice(&block[..take]);
-            written += take;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -794,9 +1253,9 @@ pub type Sp800_108CounterHmacSha3_512 = Sp800_108Counter<oxicrypt_hmac::HmacSha3
 // `fixedData` blob, a `keyIn` of the PRF's natural key length, and a
 // (potentially truncated) `keyOut`. Consumers run
 // [`Sp800_108Counter::derive_with_fixed_data_internal`] with the
-// vendored inputs and compare the leading `KEY_OUT.len()` bytes of
-// the derived output against the expected `KEY_OUT` slice, matching
-// the ACVP harness behaviour.
+// vendored inputs, derive `KEY_OUT.len()` bytes and compare them
+// against the expected `KEY_OUT` slice, matching the ACVP harness
+// behaviour.
 //
 // The canonical ACVP-Server commit hash and the SHA-256 of the upstream
 // `internalProjection.json` each slice was cut from are recorded in
@@ -808,16 +1267,13 @@ macro_rules! kbkdf_kat_fn {
         ///
         /// Sourced from NIST ACVP-Server `KDF-1.0` via
         /// `oxicrypt-test-vectors`; runs the derivation with the vendored
-        /// `fixedData` blob and compares the leading
-        /// `KEY_OUT.len()` bytes against the expected output.
+        /// `fixedData` blob, derives `KEY_OUT.len()` bytes and compares
+        /// them against the expected output.
         pub fn $name() -> Result<(), SelfTestFailure> {
             let key_out: &[u8] = &$key_out;
-            // Derive into a fixed-size buffer large enough for the
-            // PRF's natural output length, then compare the leading
-            // `key_out.len()` bytes. ACVP KDF-1.0 truncates aggressively
-            // (keyOut is commonly a single byte), so we derive exactly
-            // `key_out.len()` bytes, which exercises the short-output
-            // truncation path as well.
+            // ACVP KDF-1.0 keyOut is often shorter than one PRF block.
+            // Deriving exactly `key_out.len()` bytes exercises the
+            // truncated final block.
             let mut out = [0u8; 64];
             let Some(slice) = out.get_mut(..key_out.len()) else {
                 return Err(SelfTestFailure);
@@ -912,55 +1368,56 @@ kbkdf_kat_fn!(
     oxicrypt_test_vectors::HMAC_SHA3_512_KBKDF_KEY_OUT
 );
 
-/// Validate the per-iteration counter parameters shared by the
-/// SP 800-108r1 feedback and double-pipeline counter-bearing
-/// primitives, returning the byte offset at which the right-aligned
-/// big-endian counter slice begins inside `i.to_be_bytes()`.
+/// The checks of the hidden feedback and double-pipeline
+/// `derive_with_counter_internal` functions, in their order, for a
+/// non-empty output.
 ///
 /// `counter_length_bits` must be one of `{8, 16, 24, 32}`. SP 800-108r1
 /// permits any `1 <= r <= 32`; this implementation restricts `r` to
-/// byte-aligned widths, which is the set ACVP KDF-1.0 exercises. Any
-/// other value returns
-/// `KdfError::Module(Error::InvalidInput)`. The resulting iteration
-/// count `n = ceil(out_len / L)` must additionally fit in
-/// `2^counter_length_bits - 1` so no counter value exceeds its
-/// declared field width — otherwise `KdfError::OutputTooLong` is
-/// returned, matching the bound the counter-mode primitive enforces.
-///
-/// `L` is the underlying PRF's output length in bytes (carried as a
-/// const generic so the bound check is monomorphised per HMAC
-/// instantiation). Callers handle the `out.is_empty()` early-return
-/// before invoking this helper — the helper itself assumes a
-/// non-empty output.
-fn validate_counter_params_and_offset<const L: usize>(
+/// byte-aligned widths, the set ACVP KDF-1.0 exercises. Any other value
+/// returns `KdfError::Module(Error::InvalidInput)`. `out_len * 8` must fit
+/// in 32 bits, and the block count `ceil(out_len / L)` in
+/// `2^counter_length_bits - 1`, so no counter value exceeds its field;
+/// otherwise `KdfError::OutputTooLong` is returned.
+fn validate_counter_params<const L: usize>(
     counter_length_bits: u32,
     out_len: usize,
-) -> Result<usize, KdfError> {
-    let h_bytes: usize = match counter_length_bits {
-        8 => 1,
-        16 => 2,
-        24 => 3,
-        32 => 4,
-        _ => return Err(KdfError::Module(Error::InvalidInput)),
-    };
-
-    // Output bit-length must fit in a u32 to match SP 800-108's
-    // `[L]_32` length encoding (the caller assembles `[L]_32` inside
-    // `fixed_data` per §4.2 / §4.3; this just bounds n).
+) -> Result<(), KdfError> {
+    if !matches!(counter_length_bits, 8 | 16 | 24 | 32) {
+        return Err(KdfError::Module(Error::InvalidInput));
+    }
     let Some(bit_len) = out_len.checked_mul(8) else {
         return Err(KdfError::OutputTooLong);
     };
     if u32::try_from(bit_len).is_err() {
         return Err(KdfError::OutputTooLong);
     }
-
     let n = out_len.div_ceil(L) as u64;
     let max_counter: u64 = (1u64 << counter_length_bits) - 1;
     if n > max_counter {
         return Err(KdfError::OutputTooLong);
     }
+    Ok(())
+}
 
-    Ok(4 - h_bytes)
+/// The offset in `i.to_be_bytes()` at which the right-aligned counter of
+/// `counter_length_bits` bits (8, 16, 24 or 32) begins.
+const fn counter_offset(counter_length_bits: u32) -> usize {
+    match counter_length_bits {
+        8 => 3,
+        16 => 2,
+        24 => 1,
+        _ => 0,
+    }
+}
+
+/// The output-length check of the hidden feedback and double-pipeline
+/// fixed-data functions: `out_len * 8` must fit in 32 bits.
+fn check_bit_length(out_len: usize) -> Result<(), KdfError> {
+    match out_len.checked_mul(8).map(u32::try_from) {
+        Some(Ok(_)) => Ok(()),
+        _ => Err(KdfError::OutputTooLong),
+    }
 }
 
 // ======================================================================
@@ -973,12 +1430,10 @@ fn validate_counter_params_and_offset<const L: usize>(
 //     KDF output = K(1) || K(2) || ... truncated to the requested
 //                  bit length.
 //
-// SP 800-108 §4.2 embeds this recurrence inside a larger fixed-input
-// string `Label || 0x00 || Context || [L]_32` which is passed
-// verbatim as `FixedData`. The public [`Sp800_108Feedback::derive`]
-// API builds that §5 blob for callers; the KAT path without the gates
-// [`derive_with_fixed_data_internal`] accepts a pre-built FixedData
-// blob as supplied by NIST ACVP-Server KDF-1.0 vectors.
+// The public [`Sp800_108Feedback::derive`] builds FixedData as
+// `Label || 0x00 || Context || [L]_32` (SP 800-108 Rev. 1 §4).
+// [`derive_with_fixed_data_internal`] takes a pre-built FixedData as
+// NIST ACVP-Server KDF-1.0 vectors supply it.
 
 /// Generic SP 800-108 Rev. 1 KBKDF in Feedback Mode (counterLocation=none).
 ///
@@ -987,19 +1442,37 @@ fn validate_counter_params_and_offset<const L: usize>(
 /// ([`Sp800_108FeedbackHmacSha256`], etc.). The struct itself is
 /// zero-sized — KBKDF Feedback has no state to carry between calls;
 /// callers supply the IV explicitly on every derivation.
-pub struct Sp800_108Feedback<P: PrfHmac<L>, const L: usize> {
+pub struct Sp800_108Feedback<P: KbkdfPrf<L>, const L: usize> {
     _m: PhantomData<fn() -> P>,
 }
 
-impl<P: PrfHmac<L>, const L: usize> Sp800_108Feedback<P, L> {
-    /// Derives `out.len()` bytes of key material from `key`, `iv`,
-    /// `label`, and `context`, writing them into `out`.
+impl<P: KbkdfPrf<L>, const L: usize> Sp800_108Feedback<P, L> {
+    /// Derives `out.len()` bytes from `key`, `iv`, `label` and `context`:
+    /// `K(0) = iv`, `K(i) = PRF(key, K(i−1) || label || 0x00 || context ||
+    /// [L]_32)`.
     ///
-    /// Enforces [`require_operational`] and algorithm-profile gating
-    /// via [`require_allowed`]. Returns [`KdfError::OutputTooLong`]
-    /// if the derivation would require `out.len() * 8` bits beyond
-    /// what a 32-bit `[L]_32` field can encode, matching the
-    /// counter-mode bound.
+    /// `iv` is exactly `L` bytes. SP 800-108 Rev. 1 §4 leaves its length to
+    /// the application; fixing it makes the first PRF input one-to-one.
+    ///
+    /// Gated on [`KbkdfPrf::SERVICE`], the KBKDF service of the hash.
+    ///
+    /// # Errors
+    ///
+    /// The first of, in this order:
+    /// - `KdfError::Module(Error::NotOperational { .. })`: the module is not
+    ///   operational.
+    /// - `KdfError::Module(Error::AlgorithmRestricted { .. })`: the active
+    ///   profile does not admit the service.
+    /// - `KdfError::Module(Error::InvalidInput)`: `key` is shorter than 14
+    ///   bytes, `iv` is not exactly `L` bytes, `label` contains a `0x00`
+    ///   byte, or `out` is empty.
+    /// - [`KdfError::OutputTooLong`]: `out` is longer than 536,870,911
+    ///   bytes.
+    /// - The PRF's error, or `NotOperational` when the module leaves
+    ///   `Operational` before the output is released; `out` then holds
+    ///   zeros.
+    ///
+    /// Every refusal before the derivation leaves `out` as passed.
     pub fn derive(
         key: &[u8],
         iv: &[u8],
@@ -1008,45 +1481,36 @@ impl<P: PrfHmac<L>, const L: usize> Sp800_108Feedback<P, L> {
         out: &mut [u8],
     ) -> Result<(), KdfError> {
         require_operational()?;
-        require_allowed(P::KDF_SERVICE)?;
-        Self::derive_internal(key, iv, label, context, out)
-    }
-
-    /// Variant without the operational and profile gates, used by the boot-time KATs.
-    ///
-    /// Assembles the SP 800-108 §4.2 fixed-input blob
-    /// `Label || 0x00 || Context || [L]_32` and runs the feedback
-    /// recurrence via [`derive_with_fixed_data_pieces`].
-    #[doc(hidden)]
-    pub(crate) fn derive_internal(
-        key: &[u8],
-        iv: &[u8],
-        label: &[u8],
-        context: &[u8],
-        out: &mut [u8],
-    ) -> Result<(), KdfError> {
-        if out.is_empty() {
-            return Ok(());
+        require_allowed(P::SERVICE)?;
+        check_kbkdf_key(key)?;
+        if iv.len() != L {
+            return Err(KdfError::Module(Error::InvalidInput));
         }
-        let Some(bit_len) = out.len().checked_mul(8) else {
-            return Err(KdfError::OutputTooLong);
-        };
-        let Ok(bit_len_u32) = u32::try_from(bit_len) else {
-            return Err(KdfError::OutputTooLong);
-        };
-        let l_bytes: [u8; 4] = bit_len_u32.to_be_bytes();
-        Self::derive_with_fixed_data_pieces(key, iv, &[label, &[0x00], context, &l_bytes], out)
+        let l_bytes = check_kbkdf_label_and_output(label, out.len())?;
+        Self::derive_checked(
+            require_operational_for_output,
+            key,
+            iv,
+            &[label, &[0x00], context, &l_bytes],
+            out,
+        )
     }
 
-    /// Variant without the operational and profile gates, used by the boot-time KATs to exercise a
-    /// pre-built `fixed_data` blob exactly as NIST ACVP-Server
-    /// `KDF-1.0` Feedback Mode vectors provide it (counterLocation=
-    /// "none", zeroLengthIv=false).
+    /// Feedback-mode derivation over a pre-built `fixed_data` blob, exactly
+    /// as NIST ACVP-Server `KDF-1.0` Feedback Mode vectors provide it
+    /// (counterLocation "none"). Not an approved service: it makes none of
+    /// [`Self::derive`]'s input checks.
     ///
-    /// Returns `KdfError::Module(Error::NotOperational)` unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call: in
-    /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests.
+    /// # Errors
+    ///
+    /// - `KdfError::Module(Error::NotOperational { .. })` unless
+    ///   [`require_self_test_started`] admits the call; `out` untouched.
+    /// - [`KdfError::OutputTooLong`]: `out.len() * 8` does not fit in 32
+    ///   bits; `out` holds zeros.
+    /// - The PRF's error, or `NotOperational` from the re-check; `out`
+    ///   holds zeros.
+    ///
+    /// An empty `out` returns `Ok(())`.
     #[doc(hidden)]
     pub fn derive_with_fixed_data_internal(
         key: &[u8],
@@ -1055,7 +1519,11 @@ impl<P: PrfHmac<L>, const L: usize> Sp800_108Feedback<P, L> {
         out: &mut [u8],
     ) -> Result<(), KdfError> {
         require_self_test_started()?;
-        Self::derive_with_fixed_data_pieces(key, iv, &[fixed_data], out)
+        if out.is_empty() {
+            return Ok(());
+        }
+        zeroize_on_error(out, |out| check_bit_length(out.len()))?;
+        Self::derive_checked(require_self_test_started, key, iv, &[fixed_data], out)
     }
 
     /// Feedback-mode variant without the gates, with an explicit per-iteration
@@ -1063,30 +1531,33 @@ impl<P: PrfHmac<L>, const L: usize> Sp800_108Feedback<P, L> {
     /// `counterLocation = "before fixed data"`. The recurrence is
     ///
     /// ```text
-    /// K(1) = PRF(K, IV || [1]_h || FixedData)
-    /// K(i) = PRF(K, K(i-1) || [i]_h || FixedData)   for i = 2..n
+    /// K(1) = PRF(K, IV || [1]_r || FixedData)
+    /// K(i) = PRF(K, K(i-1) || [i]_r || FixedData)   for i = 2..n
     /// ```
     ///
-    /// where `h = counter_length_bits` and `[i]_h` is the big-endian
-    /// encoding of the iteration counter into the rightmost `h / 8`
+    /// where `r = counter_length_bits` and `[i]_r` is the big-endian
+    /// encoding of the iteration counter into the rightmost `r / 8`
     /// bytes of a 32-bit field. This is the wire shape ACVP-Server
-    /// `KDF-1.0` prompts feedback groups with on the demo path —
-    /// `derive_with_fixed_data_internal` (h=0) is the
-    /// `counterLocation = "none"` form.
+    /// `KDF-1.0` prompts feedback groups with —
+    /// `derive_with_fixed_data_internal` (r=0) is the
+    /// `counterLocation = "none"` form. Not an approved service.
     ///
-    /// `counter_length_bits` must be one of `{8, 16, 24, 32}` per
-    /// SP 800-108r1 permits any `1 <= r <= 32`; this implementation
-    /// restricts `r` to byte-aligned widths. Any other value returns
-    /// `KdfError::Module(Error::InvalidInput)`. The number of PRF
-    /// iterations `n = ceil(out.len() / L)` must additionally fit in
-    /// `2^h - 1` so that no counter value exceeds its declared field
-    /// width; otherwise `KdfError::OutputTooLong` is returned, matching
-    /// the bound the counter-mode primitive enforces.
+    /// SP 800-108r1 permits any counter width `1 <= r <= 32`; this
+    /// implementation takes the byte-aligned widths 8, 16, 24 and 32.
     ///
-    /// Returns `KdfError::Module(Error::NotOperational)` unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call: in
-    /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests.
+    /// # Errors
+    ///
+    /// - `KdfError::Module(Error::NotOperational { .. })` unless
+    ///   [`require_self_test_started`] admits the call; `out` untouched.
+    /// - `KdfError::Module(Error::InvalidInput)`: `counter_length_bits` is
+    ///   not 8, 16, 24 or 32; `out` holds zeros.
+    /// - [`KdfError::OutputTooLong`]: `out.len() * 8` does not fit in 32
+    ///   bits, or the block count exceeds 2^`counter_length_bits` − 1;
+    ///   `out` holds zeros.
+    /// - The PRF's error, or `NotOperational` from the re-check; `out`
+    ///   holds zeros.
+    ///
+    /// An empty `out` returns `Ok(())`.
     #[doc(hidden)]
     pub fn derive_with_counter_internal(
         key: &[u8],
@@ -1096,136 +1567,71 @@ impl<P: PrfHmac<L>, const L: usize> Sp800_108Feedback<P, L> {
         out: &mut [u8],
     ) -> Result<(), KdfError> {
         require_self_test_started()?;
-        let result = Self::derive_with_counter_internal_unwiped(
+        if out.is_empty() {
+            return Ok(());
+        }
+        zeroize_on_error(out, |out| {
+            validate_counter_params::<L>(counter_length_bits, out.len())
+        })?;
+        Self::derive_with_counter_checked(
+            require_self_test_started,
             key,
             iv,
             fixed_data,
             counter_length_bits,
             out,
-        );
-        if result.is_err() {
-            oxicrypt_zeroize::zeroize(out);
-        }
-        result
+        )
     }
 
-    /// Body of [`Self::derive_with_counter_internal`]. That function wipes `out` when this one returns `Err`.
-    fn derive_with_counter_internal_unwiped(
+    /// Body of the counter-bearing feedback derivation:
+    /// `K(1) = PRF(K, IV || [1]_r || FixedData)`,
+    /// `K(i) = PRF(K, K(i-1) || [i]_r || FixedData)`.
+    fn derive_with_counter_checked(
+        output_check: OutputCheck,
         key: &[u8],
         iv: &[u8],
         fixed_data: &[u8],
         counter_length_bits: u32,
         out: &mut [u8],
     ) -> Result<(), KdfError> {
-        if out.is_empty() {
-            return Ok(());
-        }
-        let counter_offset =
-            validate_counter_params_and_offset::<L>(counter_length_bits, out.len())?;
-
-        // First iteration: K(1) = PRF(K, IV || [1]_h || FixedData).
-        let mut i: u32 = 1;
-        let mut prev = Wiped({
-            let mut mac = P::prf_new(key)?;
-            mac.prf_update(iv);
-            let counter_be = i.to_be_bytes();
-            mac.prf_update(&counter_be[counter_offset..]);
-            mac.prf_update(fixed_data);
-            mac.prf_finalize()?
-        });
-
-        let mut written = 0usize;
-        let take = if out.len() < L { out.len() } else { L };
-        out[..take].copy_from_slice(&prev[..take]);
-        written += take;
-
-        // K(i) = PRF(K, K(i-1) || [i]_h || FixedData) for i = 2..=n.
-        // The `n > max_counter` guard above ensures `i + 1` cannot
-        // exceed the counter's representable range.
-        while written < out.len() {
-            i += 1;
-            let mut mac = P::prf_new(key)?;
-            mac.prf_update(&prev);
-            let counter_be = i.to_be_bytes();
-            mac.prf_update(&counter_be[counter_offset..]);
-            mac.prf_update(fixed_data);
-            prev.0 = mac.prf_finalize()?;
-
-            let remaining = out.len() - written;
-            let take = if remaining < L { remaining } else { L };
-            out[written..written + take].copy_from_slice(&prev[..take]);
-            written += take;
-        }
-        Ok(())
-    }
-
-    /// Shared feedback-mode loop. `fixed_data_pieces` is the ordered
-    /// list of byte slices that together form the SP 800-108 §4.2
-    /// fixed-input blob that follows `K(i-1)` in each PRF
-    /// invocation. `iv` is the bit string `K(0)` and may be of any
-    /// length (empty is supported for SP 800-108 zeroLengthIv=true,
-    /// though the power-up KATs exercise zeroLengthIv=false to cover
-    /// the IV path).
-    fn derive_with_fixed_data_pieces(
-        key: &[u8],
-        iv: &[u8],
-        fixed_data_pieces: &[&[u8]],
-        out: &mut [u8],
-    ) -> Result<(), KdfError> {
-        let result = Self::derive_with_fixed_data_pieces_unwiped(key, iv, fixed_data_pieces, out);
-        if result.is_err() {
-            oxicrypt_zeroize::zeroize(out);
-        }
-        result
-    }
-
-    /// Body of [`Self::derive_with_fixed_data_pieces`]. That function wipes `out` when this one returns `Err`.
-    fn derive_with_fixed_data_pieces_unwiped(
-        key: &[u8],
-        iv: &[u8],
-        fixed_data_pieces: &[&[u8]],
-        out: &mut [u8],
-    ) -> Result<(), KdfError> {
-        if out.is_empty() {
-            return Ok(());
-        }
-        // Output bit-length must fit in a u32 to match SP 800-108's
-        // `[L]_32` length encoding and the counter-mode bound.
-        let Some(bit_len) = out.len().checked_mul(8) else {
-            return Err(KdfError::OutputTooLong);
-        };
-        if u32::try_from(bit_len).is_err() {
-            return Err(KdfError::OutputTooLong);
-        }
-
-        // First block: PRF(K, IV || FixedData).
-        let mut mac = P::prf_new(key)?;
-        mac.prf_update(iv);
-        for piece in fixed_data_pieces {
-            mac.prf_update(piece);
-        }
-        let mut prev = Wiped(mac.prf_finalize()?);
-
-        let mut written = 0usize;
-        let take = if out.len() < L { out.len() } else { L };
-        out[..take].copy_from_slice(&prev[..take]);
-        written += take;
-
-        // Remaining blocks: K(i) = PRF(K, K(i-1) || FixedData).
-        while written < out.len() {
-            let mut mac = P::prf_new(key)?;
-            mac.prf_update(&prev);
-            for piece in fixed_data_pieces {
-                mac.prf_update(piece);
+        let offset = counter_offset(counter_length_bits);
+        derive_then_check(output_check, out, |out| {
+            let mut prev = Zeroizing::new([0u8; L]);
+            for (i, block_out) in (1..=u32::MAX).zip(out.chunks_mut(L)) {
+                let mut mac = P::prf_new(key)?;
+                mac.prf_update(if i == 1 { iv } else { &prev[..] });
+                mac.prf_update(&i.to_be_bytes()[offset..]);
+                mac.prf_update(fixed_data);
+                *prev = mac.prf_finalize()?;
+                block_out.copy_from_slice(&prev[..block_out.len()]);
             }
-            prev.0 = mac.prf_finalize()?;
+            Ok(())
+        })
+    }
 
-            let remaining = out.len() - written;
-            let take = if remaining < L { remaining } else { L };
-            out[written..written + take].copy_from_slice(&prev[..take]);
-            written += take;
-        }
-        Ok(())
+    /// Body of every feedback derivation in the form with no counter:
+    /// `K(0) = iv`, `K(i) = PRF(key, K(i−1) || fixed data)`. `fixed_data`
+    /// is the ordered list of slices that together form the fixed data.
+    fn derive_checked(
+        output_check: OutputCheck,
+        key: &[u8],
+        iv: &[u8],
+        fixed_data: &[&[u8]],
+        out: &mut [u8],
+    ) -> Result<(), KdfError> {
+        derive_then_check(output_check, out, |out| {
+            let mut prev = Zeroizing::new([0u8; L]);
+            for (i, block_out) in out.chunks_mut(L).enumerate() {
+                let mut mac = P::prf_new(key)?;
+                mac.prf_update(if i == 0 { iv } else { &prev[..] });
+                for piece in fixed_data {
+                    mac.prf_update(piece);
+                }
+                *prev = mac.prf_finalize()?;
+                block_out.copy_from_slice(&prev[..block_out.len()]);
+            }
+            Ok(())
+        })
     }
 }
 
@@ -1266,8 +1672,8 @@ pub type Sp800_108FeedbackHmacSha3_512 = Sp800_108Feedback<oxicrypt_hmac::HmacSh
 // (non-zero-length), a pre-built `fixedData` blob, and a
 // (potentially truncated) `keyOut`. Consumers run
 // [`Sp800_108Feedback::derive_with_fixed_data_internal`] with the
-// vendored inputs and compare the leading `KEY_OUT.len()` bytes of
-// the derived output against the expected `KEY_OUT` slice.
+// vendored inputs, derive `KEY_OUT.len()` bytes and compare them
+// against the expected `KEY_OUT` slice.
 
 macro_rules! kbkdf_feedback_kat_fn {
     ($name:ident, $alias:ty, $key_in:path, $iv:path, $fixed_data:path, $key_out:path) => {
@@ -1275,9 +1681,8 @@ macro_rules! kbkdf_feedback_kat_fn {
         ///
         /// Sourced from NIST ACVP-Server `KDF-1.0` via
         /// `oxicrypt-test-vectors`; runs the derivation with the
-        /// vendored `iv` and `fixedData` blob and compares the
-        /// leading `KEY_OUT.len()` bytes against the expected
-        /// output.
+        /// vendored `iv` and `fixedData` blob, derives `KEY_OUT.len()`
+        /// bytes and compares them against the expected output.
         pub fn $name() -> Result<(), SelfTestFailure> {
             let key_out: &[u8] = &$key_out;
             let mut out = [0u8; 64];
@@ -1412,19 +1817,34 @@ kbkdf_feedback_kat_fn!(
 /// `P` is the PRF (an HMAC instantiation) and `L` is the PRF output
 /// length in bytes. Users talk to the type aliases below
 /// ([`Sp800_108DoublePipelineHmacSha256`], etc.).
-pub struct Sp800_108DoublePipeline<P: PrfHmac<L>, const L: usize> {
+pub struct Sp800_108DoublePipeline<P: KbkdfPrf<L>, const L: usize> {
     _m: PhantomData<fn() -> P>,
 }
 
-impl<P: PrfHmac<L>, const L: usize> Sp800_108DoublePipeline<P, L> {
-    /// Derives `out.len()` bytes of key material from `key`, `label`,
-    /// and `context`, writing them into `out`.
+impl<P: KbkdfPrf<L>, const L: usize> Sp800_108DoublePipeline<P, L> {
+    /// Derives `out.len()` bytes from `key`, `label` and `context`, with
+    /// fixed data `label || 0x00 || context || [L]_32`:
+    /// `A(0) = fixed data`, `A(i) = PRF(key, A(i−1))`,
+    /// `K(i) = PRF(key, A(i) || fixed data)`.
     ///
-    /// Enforces [`require_operational`] and algorithm-profile gating
-    /// via [`require_allowed`]. Returns [`KdfError::OutputTooLong`]
-    /// if the derivation would require `out.len() * 8` bits beyond
-    /// what a 32-bit `[L]_32` field can encode, matching the
-    /// counter-mode bound.
+    /// Gated on [`KbkdfPrf::SERVICE`], the KBKDF service of the hash.
+    ///
+    /// # Errors
+    ///
+    /// The first of, in this order:
+    /// - `KdfError::Module(Error::NotOperational { .. })`: the module is not
+    ///   operational.
+    /// - `KdfError::Module(Error::AlgorithmRestricted { .. })`: the active
+    ///   profile does not admit the service.
+    /// - `KdfError::Module(Error::InvalidInput)`: `key` is shorter than 14
+    ///   bytes, `label` contains a `0x00` byte, or `out` is empty.
+    /// - [`KdfError::OutputTooLong`]: `out` is longer than 536,870,911
+    ///   bytes.
+    /// - The PRF's error, or `NotOperational` when the module leaves
+    ///   `Operational` before the output is released; `out` then holds
+    ///   zeros.
+    ///
+    /// Every refusal before the derivation leaves `out` as passed.
     pub fn derive(
         key: &[u8],
         label: &[u8],
@@ -1432,44 +1852,32 @@ impl<P: PrfHmac<L>, const L: usize> Sp800_108DoublePipeline<P, L> {
         out: &mut [u8],
     ) -> Result<(), KdfError> {
         require_operational()?;
-        require_allowed(P::KDF_SERVICE)?;
-        Self::derive_internal(key, label, context, out)
+        require_allowed(P::SERVICE)?;
+        check_kbkdf_key(key)?;
+        let l_bytes = check_kbkdf_label_and_output(label, out.len())?;
+        Self::derive_checked(
+            require_operational_for_output,
+            key,
+            &[label, &[0x00], context, &l_bytes],
+            out,
+        )
     }
 
-    /// Variant without the operational and profile gates, used by the boot-time KATs.
+    /// Double-pipeline derivation over a pre-built `fixed_data` blob,
+    /// exactly as NIST ACVP-Server `KDF-1.0` Double-Pipeline Iteration Mode
+    /// vectors provide it (counterLocation "none"). Not an approved
+    /// service: it makes none of [`Self::derive`]'s input checks.
     ///
-    /// Assembles the SP 800-108 §4.3 fixed-input blob
-    /// `Label || 0x00 || Context || [L]_32` and runs the double-
-    /// pipeline recurrence via [`derive_with_fixed_data_pieces`].
-    #[doc(hidden)]
-    pub(crate) fn derive_internal(
-        key: &[u8],
-        label: &[u8],
-        context: &[u8],
-        out: &mut [u8],
-    ) -> Result<(), KdfError> {
-        if out.is_empty() {
-            return Ok(());
-        }
-        let Some(bit_len) = out.len().checked_mul(8) else {
-            return Err(KdfError::OutputTooLong);
-        };
-        let Ok(bit_len_u32) = u32::try_from(bit_len) else {
-            return Err(KdfError::OutputTooLong);
-        };
-        let l_bytes: [u8; 4] = bit_len_u32.to_be_bytes();
-        Self::derive_with_fixed_data_pieces(key, &[label, &[0x00], context, &l_bytes], out)
-    }
-
-    /// Variant without the operational and profile gates, used by the boot-time KATs to exercise a
-    /// pre-built `fixed_data` blob exactly as NIST ACVP-Server
-    /// `KDF-1.0` Double-Pipeline Iteration Mode vectors provide it
-    /// (counterLocation="none").
+    /// # Errors
     ///
-    /// Returns `KdfError::Module(Error::NotOperational)` unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call: in
-    /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests.
+    /// - `KdfError::Module(Error::NotOperational { .. })` unless
+    ///   [`require_self_test_started`] admits the call; `out` untouched.
+    /// - [`KdfError::OutputTooLong`]: `out.len() * 8` does not fit in 32
+    ///   bits; `out` holds zeros.
+    /// - The PRF's error, or `NotOperational` from the re-check; `out`
+    ///   holds zeros.
+    ///
+    /// An empty `out` returns `Ok(())`.
     #[doc(hidden)]
     pub fn derive_with_fixed_data_internal(
         key: &[u8],
@@ -1477,7 +1885,11 @@ impl<P: PrfHmac<L>, const L: usize> Sp800_108DoublePipeline<P, L> {
         out: &mut [u8],
     ) -> Result<(), KdfError> {
         require_self_test_started()?;
-        Self::derive_with_fixed_data_pieces(key, &[fixed_data], out)
+        if out.is_empty() {
+            return Ok(());
+        }
+        zeroize_on_error(out, |out| check_bit_length(out.len()))?;
+        Self::derive_checked(require_self_test_started, key, &[fixed_data], out)
     }
 
     /// Double-pipeline-iteration variant without the gates, with an explicit
@@ -1487,30 +1899,34 @@ impl<P: PrfHmac<L>, const L: usize> Sp800_108DoublePipeline<P, L> {
     /// ```text
     /// A(1) = PRF(K, FixedData)
     /// A(i) = PRF(K, A(i-1))                         for i = 2..n
-    /// K(i) = PRF(K, A(i) || [i]_h || FixedData)     for i = 1..n
+    /// K(i) = PRF(K, A(i) || [i]_r || FixedData)     for i = 1..n
     /// ```
     ///
-    /// where `h = counter_length_bits` and `[i]_h` is the big-endian
-    /// encoding of the iteration counter into the rightmost `h / 8`
+    /// where `r = counter_length_bits` and `[i]_r` is the big-endian
+    /// encoding of the iteration counter into the rightmost `r / 8`
     /// bytes of a 32-bit field. Note the asymmetry: the inner `A`
     /// chain is counter-free (counter only enters the output `K`
     /// PRF). This is the wire shape ACVP-Server `KDF-1.0` prompts
-    /// double-pipeline groups with on the demo path —
-    /// `derive_with_fixed_data_internal` (h=0) is the
-    /// `counterLocation = "none"` form.
+    /// double-pipeline groups with —
+    /// `derive_with_fixed_data_internal` (r=0) is the
+    /// `counterLocation = "none"` form. Not an approved service.
     ///
-    /// `counter_length_bits` must be one of `{8, 16, 24, 32}` per
-    /// SP 800-108r1 permits any `1 <= r <= 32`; this implementation
-    /// restricts `r` to byte-aligned widths. Any other value returns
-    /// `KdfError::Module(Error::InvalidInput)`. The number of PRF
-    /// iterations `n = ceil(out.len() / L)` must additionally fit in
-    /// `2^h - 1` so that no counter value exceeds its declared field
-    /// width; otherwise `KdfError::OutputTooLong` is returned.
+    /// SP 800-108r1 permits any counter width `1 <= r <= 32`; this
+    /// implementation takes the byte-aligned widths 8, 16, 24 and 32.
     ///
-    /// Returns `KdfError::Module(Error::NotOperational)` unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call: in
-    /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests.
+    /// # Errors
+    ///
+    /// - `KdfError::Module(Error::NotOperational { .. })` unless
+    ///   [`require_self_test_started`] admits the call; `out` untouched.
+    /// - `KdfError::Module(Error::InvalidInput)`: `counter_length_bits` is
+    ///   not 8, 16, 24 or 32; `out` holds zeros.
+    /// - [`KdfError::OutputTooLong`]: `out.len() * 8` does not fit in 32
+    ///   bits, or the block count exceeds 2^`counter_length_bits` − 1;
+    ///   `out` holds zeros.
+    /// - The PRF's error, or `NotOperational` from the re-check; `out`
+    ///   holds zeros.
+    ///
+    /// An empty `out` returns `Ok(())`.
     #[doc(hidden)]
     pub fn derive_with_counter_internal(
         key: &[u8],
@@ -1519,154 +1935,85 @@ impl<P: PrfHmac<L>, const L: usize> Sp800_108DoublePipeline<P, L> {
         out: &mut [u8],
     ) -> Result<(), KdfError> {
         require_self_test_started()?;
-        let result =
-            Self::derive_with_counter_internal_unwiped(key, fixed_data, counter_length_bits, out);
-        if result.is_err() {
-            oxicrypt_zeroize::zeroize(out);
+        if out.is_empty() {
+            return Ok(());
         }
-        result
+        zeroize_on_error(out, |out| {
+            validate_counter_params::<L>(counter_length_bits, out.len())
+        })?;
+        Self::derive_with_counter_checked(
+            require_self_test_started,
+            key,
+            fixed_data,
+            counter_length_bits,
+            out,
+        )
     }
 
-    /// Body of [`Self::derive_with_counter_internal`]. That function wipes `out` when this one returns `Err`.
-    fn derive_with_counter_internal_unwiped(
+    /// Body of the counter-bearing double-pipeline derivation:
+    /// `A(1) = PRF(K, FixedData)`, `A(i) = PRF(K, A(i-1))`,
+    /// `K(i) = PRF(K, A(i) || [i]_r || FixedData)`. The counter enters the
+    /// `K` computation only, never `A`.
+    fn derive_with_counter_checked(
+        output_check: OutputCheck,
         key: &[u8],
         fixed_data: &[u8],
         counter_length_bits: u32,
         out: &mut [u8],
     ) -> Result<(), KdfError> {
-        if out.is_empty() {
-            return Ok(());
-        }
-        let counter_offset =
-            validate_counter_params_and_offset::<L>(counter_length_bits, out.len())?;
+        let offset = counter_offset(counter_length_bits);
+        derive_then_check(output_check, out, |out| {
+            let mut a = Zeroizing::new([0u8; L]);
+            let mut k = Zeroizing::new([0u8; L]);
+            for (i, block_out) in (1..=u32::MAX).zip(out.chunks_mut(L)) {
+                let mut mac = P::prf_new(key)?;
+                mac.prf_update(if i == 1 { fixed_data } else { &a[..] });
+                *a = mac.prf_finalize()?;
 
-        // A(1) = PRF(K, FixedData).
-        let mut a = Wiped({
-            let mut mac = P::prf_new(key)?;
-            mac.prf_update(fixed_data);
-            mac.prf_finalize()?
-        });
-
-        // K(1) = PRF(K, A(1) || [1]_h || FixedData).
-        let mut i: u32 = 1;
-        let mut k = Wiped({
-            let mut mac = P::prf_new(key)?;
-            mac.prf_update(&a);
-            let counter_be = i.to_be_bytes();
-            mac.prf_update(&counter_be[counter_offset..]);
-            mac.prf_update(fixed_data);
-            mac.prf_finalize()?
-        });
-
-        let mut written = 0usize;
-        let take = if out.len() < L { out.len() } else { L };
-        out[..take].copy_from_slice(&k[..take]);
-        written += take;
-
-        // For i = 2..=n: advance the inner A chain (counter-free) and
-        // emit K(i) with the counter inserted between A(i) and
-        // FixedData. Keeping the A advancement and the K emission as
-        // separate PRF calls is the structural marker that the
-        // counter never enters A — copy-pasting the K loop into A
-        // would recover the feedback recurrence by mistake.
-        while written < out.len() {
-            // A(i) = PRF(K, A(i-1)) — counter NOT involved.
-            let mut mac = P::prf_new(key)?;
-            mac.prf_update(&a);
-            a.0 = mac.prf_finalize()?;
-
-            // K(i) = PRF(K, A(i) || [i]_h || FixedData).
-            i += 1;
-            let mut mac = P::prf_new(key)?;
-            mac.prf_update(&a);
-            let counter_be = i.to_be_bytes();
-            mac.prf_update(&counter_be[counter_offset..]);
-            mac.prf_update(fixed_data);
-            k.0 = mac.prf_finalize()?;
-
-            let remaining = out.len() - written;
-            let take = if remaining < L { remaining } else { L };
-            out[written..written + take].copy_from_slice(&k[..take]);
-            written += take;
-        }
-        Ok(())
-    }
-
-    /// Shared double-pipeline loop. `fixed_data_pieces` is the
-    /// ordered list of byte slices that together form the SP 800-108
-    /// §4.3 fixed-input blob. The inner pipeline seed `A(0)` is
-    /// this same fixed-input blob.
-    fn derive_with_fixed_data_pieces(
-        key: &[u8],
-        fixed_data_pieces: &[&[u8]],
-        out: &mut [u8],
-    ) -> Result<(), KdfError> {
-        let result = Self::derive_with_fixed_data_pieces_unwiped(key, fixed_data_pieces, out);
-        if result.is_err() {
-            oxicrypt_zeroize::zeroize(out);
-        }
-        result
-    }
-
-    /// Body of [`Self::derive_with_fixed_data_pieces`]. That function wipes `out` when this one returns `Err`.
-    fn derive_with_fixed_data_pieces_unwiped(
-        key: &[u8],
-        fixed_data_pieces: &[&[u8]],
-        out: &mut [u8],
-    ) -> Result<(), KdfError> {
-        if out.is_empty() {
-            return Ok(());
-        }
-        // Output bit-length must fit in a u32 to match SP 800-108's
-        // `[L]_32` length encoding and the counter-mode bound.
-        let Some(bit_len) = out.len().checked_mul(8) else {
-            return Err(KdfError::OutputTooLong);
-        };
-        if u32::try_from(bit_len).is_err() {
-            return Err(KdfError::OutputTooLong);
-        }
-
-        // First iteration of the inner pipeline:
-        //   A(1) = PRF(K, A(0)) = PRF(K, FixedData).
-        let mut mac = P::prf_new(key)?;
-        for piece in fixed_data_pieces {
-            mac.prf_update(piece);
-        }
-        let mut a = Wiped(mac.prf_finalize()?);
-
-        // First output block: K(1) = PRF(K, A(1) || FixedData).
-        let mut mac = P::prf_new(key)?;
-        mac.prf_update(&a);
-        for piece in fixed_data_pieces {
-            mac.prf_update(piece);
-        }
-        let mut k = Wiped(mac.prf_finalize()?);
-
-        let mut written = 0usize;
-        let take = if out.len() < L { out.len() } else { L };
-        out[..take].copy_from_slice(&k[..take]);
-        written += take;
-
-        while written < out.len() {
-            // A(i) = PRF(K, A(i-1)).
-            let mut mac = P::prf_new(key)?;
-            mac.prf_update(&a);
-            a.0 = mac.prf_finalize()?;
-
-            // K(i) = PRF(K, A(i) || FixedData).
-            let mut mac = P::prf_new(key)?;
-            mac.prf_update(&a);
-            for piece in fixed_data_pieces {
-                mac.prf_update(piece);
+                let mut mac = P::prf_new(key)?;
+                mac.prf_update(&a[..]);
+                mac.prf_update(&i.to_be_bytes()[offset..]);
+                mac.prf_update(fixed_data);
+                *k = mac.prf_finalize()?;
+                block_out.copy_from_slice(&k[..block_out.len()]);
             }
-            k.0 = mac.prf_finalize()?;
+            Ok(())
+        })
+    }
 
-            let remaining = out.len() - written;
-            let take = if remaining < L { remaining } else { L };
-            out[written..written + take].copy_from_slice(&k[..take]);
-            written += take;
-        }
-        Ok(())
+    /// Body of every double-pipeline derivation in the form with no
+    /// counter. `fixed_data` is the ordered list of slices that together
+    /// form the fixed data, which is also `A(0)`.
+    fn derive_checked(
+        output_check: OutputCheck,
+        key: &[u8],
+        fixed_data: &[&[u8]],
+        out: &mut [u8],
+    ) -> Result<(), KdfError> {
+        derive_then_check(output_check, out, |out| {
+            let mut a = Zeroizing::new([0u8; L]);
+            let mut k = Zeroizing::new([0u8; L]);
+            for (i, block_out) in out.chunks_mut(L).enumerate() {
+                let mut mac = P::prf_new(key)?;
+                if i == 0 {
+                    for piece in fixed_data {
+                        mac.prf_update(piece);
+                    }
+                } else {
+                    mac.prf_update(&a[..]);
+                }
+                *a = mac.prf_finalize()?;
+
+                let mut mac = P::prf_new(key)?;
+                mac.prf_update(&a[..]);
+                for piece in fixed_data {
+                    mac.prf_update(piece);
+                }
+                *k = mac.prf_finalize()?;
+                block_out.copy_from_slice(&k[..block_out.len()]);
+            }
+            Ok(())
+        })
     }
 }
 
@@ -1714,8 +2061,8 @@ macro_rules! kbkdf_dp_kat_fn {
         ///
         /// Sourced from NIST ACVP-Server `KDF-1.0` via
         /// `oxicrypt-test-vectors`; runs the derivation with the
-        /// vendored `fixedData` blob and compares the leading
-        /// `KEY_OUT.len()` bytes against the expected output.
+        /// vendored `fixedData` blob, derives `KEY_OUT.len()` bytes and
+        /// compares them against the expected output.
         pub fn $name() -> Result<(), SelfTestFailure> {
             let key_out: &[u8] = &$key_out;
             let mut out = [0u8; 64];
@@ -1830,105 +2177,133 @@ kbkdf_dp_kat_fn!(
 
 /// PBKDF2 instance, generic over the HMAC PRF.
 ///
-/// `P` is a [`PrfHmac`] implementation (e.g. [`oxicrypt_hmac::HmacSha256`]),
+/// `P` is a [`Pbkdf2Prf`] implementation (e.g. [`oxicrypt_hmac::HmacSha256`]),
 /// `L` is the PRF output length in bytes.
 ///
 /// # Usage
 ///
 /// ```ignore
 /// let mut dk = [0u8; 32];
-/// Pbkdf2HmacSha256::derive(b"password", b"salt", 4096, &mut dk)?;
+/// Pbkdf2HmacSha256::derive(b"a password of 10 bytes or more", &salt_16_or_more, 10_000, &mut dk)?;
 /// ```
-pub struct Pbkdf2<P: PrfHmac<L>, const L: usize> {
+pub struct Pbkdf2<P: Pbkdf2Prf<L>, const L: usize> {
     _m: PhantomData<fn() -> P>,
 }
 
-impl<P: PrfHmac<L>, const L: usize> Pbkdf2<P, L> {
-    /// Derives `out.len()` bytes from `password`, `salt`, and
-    /// iteration count `c`.
+/// The shortest password [`Pbkdf2::derive`] accepts, in bytes. SP 800-132
+/// Appendix A.1: "Passwords shorter than 10 characters are usually
+/// considered to be weak."
+const PBKDF2_MIN_PASSWORD_LEN: usize = 10;
+
+/// The shortest salt [`Pbkdf2::derive`] accepts, in bytes. SP 800-132
+/// §5.1: "The length of the randomly-generated portion of the salt shall
+/// be at least 128 bits." The whole salt is held to it.
+const PBKDF2_MIN_SALT_LEN: usize = 16;
+
+/// The lowest iteration count [`Pbkdf2::derive`] accepts. SP 800-132 §5.2:
+/// "A minimum iteration count of 1,000 is recommended."
+const PBKDF2_MIN_ITERATIONS: u32 = 1_000;
+
+/// The shortest output [`Pbkdf2::derive`] produces, in bytes. SP 800-132
+/// §5: "The kLen value shall be at least 112 bits in length."
+const PBKDF2_MIN_OUT_LEN: usize = 14;
+
+impl<P: Pbkdf2Prf<L>, const L: usize> Pbkdf2<P, L> {
+    /// Derives the SP 800-132 master key, `out.len()` bytes, from
+    /// `password`, `salt` and `iterations` (SP 800-132 §5.3,
+    /// RFC 8018 §5.2).
     ///
-    /// Enforces [`require_operational`] and algorithm-profile gating
-    /// via [`require_allowed`]. Returns [`KdfError::OutputTooLong`]
-    /// if the output would exceed `(2^32 − 1) × L` bytes (the RFC 8018
-    /// §5.2 maximum).
+    /// Gated on [`Pbkdf2Prf::SERVICE`], the PBKDF2 service of the hash,
+    /// which no CNSA profile admits.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `c == 0`.
-    pub fn derive(password: &[u8], salt: &[u8], c: u32, out: &mut [u8]) -> Result<(), KdfError> {
+    /// The first of, in this order:
+    /// - `KdfError::Module(Error::NotOperational { .. })`: the module is not
+    ///   operational.
+    /// - `KdfError::Module(Error::AlgorithmRestricted { .. })`: the active
+    ///   profile does not admit the service.
+    /// - `KdfError::Module(Error::InvalidInput)`: `password` is shorter than
+    ///   10 bytes, `salt` is shorter than 16 bytes, `iterations` is below
+    ///   1,000, or `out` is shorter than 14 bytes.
+    /// - [`KdfError::OutputTooLong`]: `out` is longer than (2^32 − 1) × `L`
+    ///   bytes.
+    /// - The PRF's error, or `NotOperational` when the module leaves
+    ///   `Operational` before the output is released; `out` then holds
+    ///   zeros.
+    ///
+    /// Every refusal before the derivation leaves `out` as passed.
+    pub fn derive(
+        password: &[u8],
+        salt: &[u8],
+        iterations: u32,
+        out: &mut [u8],
+    ) -> Result<(), KdfError> {
         require_operational()?;
-        require_allowed(P::KDF_SERVICE)?;
-        Self::derive_internal(password, salt, c, out)
+        require_allowed(P::SERVICE)?;
+        if password.len() < PBKDF2_MIN_PASSWORD_LEN
+            || salt.len() < PBKDF2_MIN_SALT_LEN
+            || iterations < PBKDF2_MIN_ITERATIONS
+            || out.len() < PBKDF2_MIN_OUT_LEN
+        {
+            return Err(KdfError::Module(Error::InvalidInput));
+        }
+        if u32::try_from(out.len().div_ceil(L)).is_err() {
+            return Err(KdfError::OutputTooLong);
+        }
+        Self::derive_checked(
+            require_operational_for_output,
+            password,
+            salt,
+            iterations,
+            out,
+        )
     }
 
-    /// Variant without the operational and profile gates, used by the boot-time KATs.
-    #[doc(hidden)]
-    #[allow(clippy::many_single_char_names)]
+    /// PBKDF2 for the power-up CAST, without the gate and without the
+    /// iteration floor, which IG 10.3.A item 8 does not apply to a CAST.
     pub(crate) fn derive_internal(
         password: &[u8],
         salt: &[u8],
         iterations: u32,
         out: &mut [u8],
     ) -> Result<(), KdfError> {
-        let result = Self::derive_internal_unwiped(password, salt, iterations, out);
-        if result.is_err() {
-            oxicrypt_zeroize::zeroize(out);
+        require_self_test_started()?;
+        if iterations == 0 {
+            return Err(KdfError::Module(Error::InvalidInput));
         }
-        result
+        Self::derive_checked(require_self_test_started, password, salt, iterations, out)
     }
 
-    /// Body of [`Self::derive_internal`]. That function wipes `out` when this one returns `Err`.
-    fn derive_internal_unwiped(
+    /// Body of every PBKDF2 derivation:
+    /// `T_i = U_1 ^ … ^ U_c`, `U_1 = PRF(password, salt || INT(i))`,
+    /// `U_j = PRF(password, U_{j−1})`.
+    fn derive_checked(
+        output_check: OutputCheck,
         password: &[u8],
         salt: &[u8],
         iterations: u32,
         out: &mut [u8],
     ) -> Result<(), KdfError> {
-        assert!(iterations > 0, "PBKDF2 iteration count must be > 0");
-        if out.is_empty() {
-            return Ok(());
-        }
-        // SP 800-132 / RFC 8018 §5.2: dkLen ≤ (2^32 − 1) × hLen, which is
-        // exactly the block count fitting in a `u32`.
-        let blocks_needed = (out.len() as u64).div_ceil(L as u64);
-        let Ok(n_blocks) = u32::try_from(blocks_needed) else {
-            return Err(KdfError::OutputTooLong);
-        };
-
-        let mut offset = 0;
-        // `for` over the inclusive range: the block index is never
-        // incremented past the last block, which may be `u32::MAX`.
-        for block_idx in 1..=n_blocks {
-            // U1 = PRF(Password, Salt || INT(i))
-            let mut mac = P::prf_new(password)?;
-            mac.prf_update(salt);
-            mac.prf_update(&block_idx.to_be_bytes());
-            let mut u_prev = Wiped(mac.prf_finalize()?);
-
-            // T = U1
-            let mut xor_fold = Wiped(u_prev.0);
-
-            // U2..Uc
-            let mut iter: u32 = 1;
-            while iter < iterations {
-                let mut mac_inner = P::prf_new(password)?;
-                mac_inner.prf_update(&u_prev);
-                u_prev.0 = mac_inner.prf_finalize()?;
-                // T ^= Uj
-                let mut idx = 0;
-                while idx < L {
-                    xor_fold[idx] ^= u_prev[idx];
-                    idx += 1;
+        derive_then_check(output_check, out, |out| {
+            for (block_idx, block_out) in (1..=u32::MAX).zip(out.chunks_mut(L)) {
+                let mut mac = P::prf_new(password)?;
+                mac.prf_update(salt);
+                mac.prf_update(&block_idx.to_be_bytes());
+                let mut u_prev = Zeroizing::new(mac.prf_finalize()?);
+                let mut xor_fold = Zeroizing::new(*u_prev);
+                for _ in 1..iterations {
+                    let mut mac = P::prf_new(password)?;
+                    mac.prf_update(&u_prev[..]);
+                    *u_prev = mac.prf_finalize()?;
+                    for (t, u) in xor_fold.iter_mut().zip(u_prev.iter()) {
+                        *t ^= u;
+                    }
                 }
-                iter += 1;
+                block_out.copy_from_slice(&xor_fold[..block_out.len()]);
             }
-
-            let remaining = out.len() - offset;
-            let to_copy = if remaining < L { remaining } else { L };
-            out[offset..offset + to_copy].copy_from_slice(&xor_fold[..to_copy]);
-            offset += to_copy;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -1969,11 +2344,12 @@ pub type Pbkdf2HmacSha3_512 = Pbkdf2<oxicrypt_hmac::HmacSha3_512, 64>;
 /// with SP 800-132 §5.3 and compares it byte for byte to the expected
 /// value from NIST ACVP-Server `PBKDF-1.0` (see `pbkdf2_cast_vector`).
 /// The inputs meet FIPS 140-3 IG 10.3.A item 8: the iteration count is
-/// 398, at least two, and the 53-byte password, 224-bit salt and
-/// 240-bit master key are lengths this module supports in the approved
-/// mode. The salt also meets the SP 800-132 §5.1 minimum of 128 bits,
-/// and the master key the §5 minimum of 112 bits. HMAC-SHA2-224, the
-/// PRF, has its own power-up CAST in `oxicrypt-hmac`.
+/// 398, at least two ("The Iteration Count parameter does not need to be
+/// among those supported by the module in the approved mode"), and the
+/// 53-byte password, 224-bit salt and 240-bit master key are lengths
+/// [`Pbkdf2::derive`] accepts. It runs through the crate-private
+/// derivation, which does not apply the iteration floor of 1,000.
+/// HMAC-SHA2-224, the PRF, has its own power-up CAST in `oxicrypt-hmac`.
 pub fn pbkdf2_self_test_sha224() -> Result<(), SelfTestFailure> {
     use pbkdf2_cast_vector::pbkdf2_hmac_sha2_224 as v;
     let mut mk = [0u8; v::DERIVED_KEY.len()];
@@ -1991,23 +2367,12 @@ pub fn pbkdf2_self_test_sha224() -> Result<(), SelfTestFailure> {
 // (HKDF + SP 800-108 Counter + Feedback + Double-Pipeline + PBKDF2)
 // ======================================================================
 
-/// Power-up KAT inventory for every KDF variant in this crate.
-///
-/// Merged into the acvp-harness boot sequence via
-/// [`oxicrypt_module::initialize_with_tests`]. Each KDF instantiation
-/// carries its own KAT — families and modes do not share. This exceeds
-/// IG 10.3.A, which requires one KBKDF CAST covering a single
-/// mode-and-PRF option.
+/// Power-up self-tests of this crate, run by the module's power-up
+/// sequence: one per HKDF variant, one per SP 800-108 mode and PRF, and
+/// one PBKDF2 CAST. The KBKDF entries exceed IG 10.3.A, which requires
+/// one KBKDF CAST covering a single mode-and-PRF option.
 pub const KATS: &[KatEntry] = &[
     // --- HKDF (SP 800-56C Rev 2 Two-Step KDA-HKDF, hybrid) -----------
-    //
-    // Ten of the eleven HKDF KATs run against the NIST ACVP-Server
-    // `KDA-HKDF-Sp800-56Cr2` family; HKDF-SHA-1 stays on RFC 5869
-    // §A.1 because SHA-1 is out of scope for SP 800-56C Rev 2.
-    KatEntry {
-        name: "HKDF-SHA-1 KAT (RFC 5869 §A.1 Test Case 1; SHA-1 not in SP 800-56Cr2)",
-        run: hkdf_self_test_sha1,
-    },
     KatEntry {
         name: "HKDF-SHA-224 KAT (NIST ACVP-Server KDA-HKDF-Sp800-56Cr2, hybrid)",
         run: hkdf_self_test_sha224,
@@ -2198,22 +2563,22 @@ pub const KATS: &[KatEntry] = &[
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::{
-        HkdfSha1, HkdfSha3_256, HkdfSha256, HkdfSha512, KdfError, Pbkdf2HmacSha1, Pbkdf2HmacSha256,
+        HkdfSha3_256, HkdfSha256, HkdfSha512, KdfError, Pbkdf2HmacSha1, Pbkdf2HmacSha256,
         Pbkdf2HmacSha512, Sp800_108CounterHmacSha3_256, Sp800_108CounterHmacSha256,
         Sp800_108DoublePipelineHmacSha3_256, Sp800_108DoublePipelineHmacSha256,
-        Sp800_108FeedbackHmacSha3_256, Sp800_108FeedbackHmacSha256, hkdf_self_test_sha1,
-        hkdf_self_test_sha3_224, hkdf_self_test_sha3_256, hkdf_self_test_sha3_384,
-        hkdf_self_test_sha3_512, hkdf_self_test_sha224, hkdf_self_test_sha256,
-        hkdf_self_test_sha384, hkdf_self_test_sha512, hkdf_self_test_sha512_224,
-        hkdf_self_test_sha512_256, kbkdf_counter_self_test_sha1, kbkdf_counter_self_test_sha3_224,
-        kbkdf_counter_self_test_sha3_256, kbkdf_counter_self_test_sha3_384,
-        kbkdf_counter_self_test_sha3_512, kbkdf_counter_self_test_sha224,
-        kbkdf_counter_self_test_sha256, kbkdf_counter_self_test_sha384,
-        kbkdf_counter_self_test_sha512, kbkdf_counter_self_test_sha512_224,
-        kbkdf_counter_self_test_sha512_256, kbkdf_dp_self_test_sha1, kbkdf_dp_self_test_sha3_224,
-        kbkdf_dp_self_test_sha3_256, kbkdf_dp_self_test_sha3_384, kbkdf_dp_self_test_sha3_512,
-        kbkdf_dp_self_test_sha224, kbkdf_dp_self_test_sha256, kbkdf_dp_self_test_sha384,
-        kbkdf_dp_self_test_sha512, kbkdf_dp_self_test_sha512_224, kbkdf_dp_self_test_sha512_256,
+        Sp800_108FeedbackHmacSha3_256, Sp800_108FeedbackHmacSha256, hkdf_self_test_sha3_224,
+        hkdf_self_test_sha3_256, hkdf_self_test_sha3_384, hkdf_self_test_sha3_512,
+        hkdf_self_test_sha224, hkdf_self_test_sha256, hkdf_self_test_sha384, hkdf_self_test_sha512,
+        hkdf_self_test_sha512_224, hkdf_self_test_sha512_256, kbkdf_counter_self_test_sha1,
+        kbkdf_counter_self_test_sha3_224, kbkdf_counter_self_test_sha3_256,
+        kbkdf_counter_self_test_sha3_384, kbkdf_counter_self_test_sha3_512,
+        kbkdf_counter_self_test_sha224, kbkdf_counter_self_test_sha256,
+        kbkdf_counter_self_test_sha384, kbkdf_counter_self_test_sha512,
+        kbkdf_counter_self_test_sha512_224, kbkdf_counter_self_test_sha512_256,
+        kbkdf_dp_self_test_sha1, kbkdf_dp_self_test_sha3_224, kbkdf_dp_self_test_sha3_256,
+        kbkdf_dp_self_test_sha3_384, kbkdf_dp_self_test_sha3_512, kbkdf_dp_self_test_sha224,
+        kbkdf_dp_self_test_sha256, kbkdf_dp_self_test_sha384, kbkdf_dp_self_test_sha512,
+        kbkdf_dp_self_test_sha512_224, kbkdf_dp_self_test_sha512_256,
         kbkdf_feedback_self_test_sha1, kbkdf_feedback_self_test_sha3_224,
         kbkdf_feedback_self_test_sha3_256, kbkdf_feedback_self_test_sha3_384,
         kbkdf_feedback_self_test_sha3_512, kbkdf_feedback_self_test_sha224,
@@ -2222,12 +2587,9 @@ mod tests {
         kbkdf_feedback_self_test_sha512_256, pbkdf2_self_test_sha224,
     };
 
-    // Local fixed inputs for the RFC 5869 §A.1 Test Case 1 cross-check
-    // tests below. These are a well-known public reference vector;
-    // NIST-derived coverage for HKDF-SHA-256 is provided by the power-
-    // up KAT (KDA-HKDF-Sp800-56Cr2), so these unit tests exist only to
-    // exercise the public extract/expand/from_prk API shape against a
-    // stable, independently published input.
+    // RFC 5869 §A.1 Test Case 1, an independently published vector for
+    // the public HKDF functions. NIST coverage of HKDF-SHA-256 is the
+    // power-up KAT (KDA-HKDF-Sp800-56Cr2).
     const RFC5869_IKM: [u8; 22] = [0x0b; 22];
     const RFC5869_SALT: [u8; 13] = [
         0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
@@ -2275,7 +2637,6 @@ mod tests {
     #[test]
     fn boot_self_tests_all_pass() {
         ensure_initialized();
-        assert!(hkdf_self_test_sha1().is_ok());
         assert!(hkdf_self_test_sha224().is_ok());
         assert!(hkdf_self_test_sha256().is_ok());
         assert!(hkdf_self_test_sha384().is_ok());
@@ -2292,35 +2653,36 @@ mod tests {
     fn hkdf_sha256_rfc5869_test_case_1_public_api() {
         ensure_initialized();
         let ikm = RFC5869_IKM;
-        let hk = HkdfSha256::extract(Some(&RFC5869_SALT), &ikm).unwrap();
-        assert_eq!(hk.prk().unwrap(), &RFC5869_SHA256_PRK);
+        let mut prk = [0u8; 32];
+        HkdfSha256::extract(Some(&RFC5869_SALT), &ikm, &mut prk).unwrap();
+        assert_eq!(prk, RFC5869_SHA256_PRK);
         let mut okm = [0u8; 42];
-        hk.expand(&RFC5869_INFO, &mut okm).unwrap();
+        HkdfSha256::expand(&prk, &RFC5869_INFO, &mut okm).unwrap();
+        assert_eq!(okm, RFC5869_SHA256_OKM);
+        let mut okm = [0u8; 42];
+        HkdfSha256::derive(Some(&RFC5869_SALT), &ikm, &RFC5869_INFO, &mut okm).unwrap();
         assert_eq!(okm, RFC5869_SHA256_OKM);
     }
 
     #[test]
     fn hkdf_empty_salt_is_none_equivalent_to_zero_salt() {
         ensure_initialized();
-        // RFC 5869 §2.2: a `None` salt MUST be treated as `HashLen`
-        // zero bytes. Verify that explicit zeros and None produce
-        // identical PRKs for SHA-1.
-        ensure_initialized();
+        // RFC 5869 §2.2: a `None` salt is `HashLen` zero bytes.
         let ikm = RFC5869_IKM;
-        let zero = [0u8; 20];
-        let a = HkdfSha1::extract(None, &ikm).unwrap();
-        let b = HkdfSha1::extract(Some(&zero), &ikm).unwrap();
-        assert_eq!(a.prk().unwrap(), b.prk().unwrap());
+        let zero = [0u8; 32];
+        let mut a = [0u8; 32];
+        let mut b = [0u8; 32];
+        HkdfSha256::extract(None, &ikm, &mut a).unwrap();
+        HkdfSha256::extract(Some(&zero), &ikm, &mut b).unwrap();
+        assert_eq!(a, b);
     }
 
     #[test]
     fn hkdf_expand_output_too_long_is_rejected() {
         ensure_initialized();
-        let ikm = RFC5869_IKM;
-        let hk = HkdfSha256::extract(Some(&RFC5869_SALT), &ikm).unwrap();
-        // 256 * 32 = 8192 > 255 * 32 = 8160 — must error.
+        // 256 * 32 = 8192 > 255 * 32 = 8160.
         let mut okm = [0u8; 256 * 32];
-        match hk.expand(&RFC5869_INFO, &mut okm) {
+        match HkdfSha256::expand(&RFC5869_SHA256_PRK, &RFC5869_INFO, &mut okm) {
             Err(KdfError::OutputTooLong) => {}
             Err(other) => panic!("expected OutputTooLong, got other err: {other:?}"),
             Ok(()) => panic!("expected OutputTooLong, got Ok"),
@@ -2328,65 +2690,35 @@ mod tests {
     }
 
     #[test]
-    fn hkdf_expand_empty_okm_is_noop() {
+    fn hkdf_expand_empty_okm_is_refused() {
         ensure_initialized();
-        let ikm = RFC5869_IKM;
-        let hk = HkdfSha256::extract(Some(&RFC5869_SALT), &ikm).unwrap();
         let mut okm: [u8; 0] = [];
-        hk.expand(&RFC5869_INFO, &mut okm).unwrap();
+        assert_eq!(
+            HkdfSha256::expand(&RFC5869_SHA256_PRK, &RFC5869_INFO, &mut okm),
+            Err(KdfError::Module(Error::InvalidInput))
+        );
     }
 
     #[test]
-    fn hkdf_from_prk_rejects_wrong_length() {
+    fn hkdf_sha3_256_short_derive_deterministic() {
         ensure_initialized();
-        let short = [0u8; 16];
-        match HkdfSha256::from_prk(&short) {
-            Err(KdfError::OutputTooLong) => {}
-            Err(other) => panic!("expected OutputTooLong, got other err: {other:?}"),
-            Ok(_) => panic!("expected OutputTooLong, got Ok"),
-        }
-    }
-
-    #[test]
-    fn hkdf_from_prk_round_trips_expand() {
-        ensure_initialized();
+        // The SHA-3 PRF path with an output shorter than L.
         let ikm = RFC5869_IKM;
-        // Produce a PRK via extract, round-trip via from_prk, and
-        // verify expand still matches the RFC 5869 vector.
-        let first = HkdfSha256::extract(Some(&RFC5869_SALT), &ikm).unwrap();
-        let prk = *first.prk().unwrap();
-        let second = HkdfSha256::from_prk(&prk).unwrap();
-        let mut okm = [0u8; 42];
-        second.expand(&RFC5869_INFO, &mut okm).unwrap();
-        assert_eq!(okm, RFC5869_SHA256_OKM);
-    }
-
-    #[test]
-    fn hkdf_sha3_256_short_expand_deterministic() {
-        ensure_initialized();
-        // Exercise the SHA-3 PRF path with a short (< L) expand.
-        ensure_initialized();
-        let ikm = RFC5869_IKM;
-        let hk = HkdfSha3_256::extract(Some(&RFC5869_SALT), &ikm).unwrap();
         let mut a = [0u8; 10];
         let mut b = [0u8; 10];
-        hk.expand(&RFC5869_INFO, &mut a).unwrap();
-        hk.expand(&RFC5869_INFO, &mut b).unwrap();
+        HkdfSha3_256::derive(Some(&RFC5869_SALT), &ikm, &RFC5869_INFO, &mut a).unwrap();
+        HkdfSha3_256::derive(Some(&RFC5869_SALT), &ikm, &RFC5869_INFO, &mut b).unwrap();
         assert_eq!(a, b);
     }
 
     #[test]
-    fn hkdf_sha512_streaming_matches_one_shot_expand() {
-        ensure_initialized();
-        // HKDF-Expand has no streaming API, but back-to-back calls
-        // against the same Hkdf instance must be deterministic.
+    fn hkdf_sha512_derive_is_deterministic() {
         ensure_initialized();
         let ikm = RFC5869_IKM;
-        let hk = HkdfSha512::extract(Some(&RFC5869_SALT), &ikm).unwrap();
         let mut a = [0u8; 100];
         let mut b = [0u8; 100];
-        hk.expand(&RFC5869_INFO, &mut a).unwrap();
-        hk.expand(&RFC5869_INFO, &mut b).unwrap();
+        HkdfSha512::derive(Some(&RFC5869_SALT), &ikm, &RFC5869_INFO, &mut a).unwrap();
+        HkdfSha512::derive(Some(&RFC5869_SALT), &ikm, &RFC5869_INFO, &mut b).unwrap();
         assert_eq!(a, b);
     }
 
@@ -2422,12 +2754,8 @@ mod tests {
     #[test]
     fn kbkdf_counter_public_api_is_deterministic() {
         ensure_initialized();
-        // The previous test compared against a hand-rolled expected
-        // output; the power-up KAT now covers correctness via NIST
-        // ACVP-Server vectors. Here we just confirm the public API
-        // produces a stable, non-zero, deterministic output for the
-        // same inputs.
-        ensure_initialized();
+        // Correctness is the power-up KAT's, on NIST ACVP-Server vectors;
+        // this checks the public function is deterministic and non-zero.
         let mut a = [0u8; 42];
         let mut b = [0u8; 42];
         Sp800_108CounterHmacSha256::derive(
@@ -2451,8 +2779,6 @@ mod tests {
     #[test]
     fn kbkdf_counter_short_output_truncates_last_block() {
         ensure_initialized();
-        // A 17-byte request against HMAC-SHA-256 (L=32) should
-        // produce the first 17 bytes of the first PRF block.
         ensure_initialized();
         let mut full = [0u8; 32];
         Sp800_108CounterHmacSha256::derive(
@@ -2462,12 +2788,9 @@ mod tests {
             &mut full,
         )
         .unwrap();
-        // Re-derive 17 bytes directly. Since 17 < L, only one
-        // iteration runs but its [L]_32 encoding differs (17*8=136
-        // vs 32*8=256), so the short output is NOT a prefix of the
-        // full output — that's the whole point of binding L in the
-        // fixed input per SP 800-108 §4.1. This test confirms the
-        // bit-length encoding actually participates.
+        // 17 bytes is under one 32-byte HMAC-SHA-256 output, so one
+        // iteration runs, but [L]_32 is 136 bits instead of 256 (SP 800-108
+        // Rev. 1 §4.1), so the short output is not a prefix of the full one.
         let mut short = [0u8; 17];
         Sp800_108CounterHmacSha256::derive(
             &KBKDF_KAT_KEY,
@@ -2480,16 +2803,18 @@ mod tests {
     }
 
     #[test]
-    fn kbkdf_counter_empty_output_is_noop() {
+    fn kbkdf_counter_empty_output_is_refused() {
         ensure_initialized();
         let mut empty: [u8; 0] = [];
-        Sp800_108CounterHmacSha256::derive(
-            &KBKDF_KAT_KEY,
-            KBKDF_KAT_LABEL,
-            KBKDF_KAT_CONTEXT,
-            &mut empty,
-        )
-        .unwrap();
+        assert_eq!(
+            Sp800_108CounterHmacSha256::derive(
+                &KBKDF_KAT_KEY,
+                KBKDF_KAT_LABEL,
+                KBKDF_KAT_CONTEXT,
+                &mut empty,
+            ),
+            Err(KdfError::Module(Error::InvalidInput))
+        );
     }
 
     #[test]
@@ -2534,7 +2859,8 @@ mod tests {
 
     // ----- SP 800-108 Feedback Mode -------------------------------------
 
-    const KBKDF_FB_IV: [u8; 16] = [0x5a; 16];
+    /// An IV of `L` bytes for the SHA-256 and SHA3-256 feedback tests.
+    const KBKDF_FB_IV: [u8; 32] = [0x5a; 32];
 
     #[test]
     fn kbkdf_feedback_boot_self_tests_all_pass() {
@@ -2583,8 +2909,8 @@ mod tests {
         // Per SP 800-108 §4.2, the IV seeds K(0), so different IVs
         // must produce different outputs for the same (K, fixed data).
         ensure_initialized();
-        let iv_a = [0x11u8; 16];
-        let iv_b = [0x22u8; 16];
+        let iv_a = [0x11u8; 32];
+        let iv_b = [0x22u8; 32];
         let mut a = [0u8; 32];
         let mut b = [0u8; 32];
         Sp800_108FeedbackHmacSha256::derive(
@@ -2812,7 +3138,7 @@ mod tests {
         // SHA-256 output is 32 bytes; request 48 bytes → 2 PBKDF2 blocks.
         let mut dk = [0u8; 48];
         Pbkdf2HmacSha256::derive_internal(b"pass", b"sa", 1, &mut dk).unwrap();
-        // Verify first 32 bytes match block 1, and that bytes 32..48 are non-zero.
+        // Block 2 was written.
         assert_ne!(&dk[32..], &[0u8; 16]);
     }
 
@@ -2858,12 +3184,10 @@ mod tests {
 
     // ── Smoke tests for SP 800-108r1 counter-bearing primitives ─────
     //
-    // Shape-correctness only: `derive_with_counter_internal` returns
-    // `Ok` for the dispatched `counter_length_bits` value (32) and
-    // rejects every value outside this implementation's byte-aligned set
-    // `{8, 16, 24, 32}`. Cryptographic correctness for h>0 is gated
-    // on the ACVP demo verdict, not these smoke tests — the vendored
-    // NIST kat-slice carries h=0 vectors only for FB/DP.
+    // Shape only: `derive_with_counter_internal` accepts
+    // `counter_length_bits` 32 and refuses widths outside
+    // `{8, 16, 24, 32}`. No vector in this crate checks the
+    // counter-bearing forms.
 
     #[test]
     fn kbkdf_feedback_counter_internal_smoke_h32() {
@@ -2924,193 +3248,743 @@ mod tests {
             assert!(matches!(err, KdfError::Module(Error::InvalidInput)));
         }
     }
+
+    #[test]
+    fn kdf_kats_has_44_entries() {
+        assert_eq!(super::KATS.len(), 44);
+    }
+
+    #[test]
+    fn hkdf_cast_fails_on_wrong_answer() {
+        ensure_initialized();
+        let run = |expected: &[u8]| {
+            super::hkdf_kat_check(expected, |out| {
+                HkdfSha256::derive_internal(
+                    Some(&oxicrypt_test_vectors::HKDF_SHA2_256_SALT),
+                    &oxicrypt_test_vectors::HKDF_SHA2_256_IKM,
+                    &oxicrypt_test_vectors::HKDF_SHA2_256_FIXED_INFO,
+                    out,
+                )
+            })
+        };
+        let right = oxicrypt_test_vectors::HKDF_SHA2_256_KEY_OUT;
+        assert_eq!(run(&right), Ok(()));
+        let mut wrong = right;
+        if let Some(b) = wrong.last_mut() {
+            *b ^= 0x01;
+        }
+        assert_eq!(run(&wrong), Err(oxicrypt_module::SelfTestFailure));
+        assert_eq!(run(&right[..0]), Err(oxicrypt_module::SelfTestFailure));
+        assert_eq!(run(&right[..127]), Err(oxicrypt_module::SelfTestFailure));
+    }
+
+    #[test]
+    fn pbkdf2_zero_iterations() {
+        ensure_initialized();
+        let refused = Err(KdfError::Module(Error::InvalidInput));
+        let mut out = [0x5au8; 14];
+        assert_eq!(
+            Pbkdf2HmacSha256::derive(b"0123456789", &[1; 16], 0, &mut out),
+            refused
+        );
+        assert_eq!(out, [0x5a; 14]);
+        assert_eq!(
+            Pbkdf2HmacSha256::derive_internal(b"0123456789", &[1; 16], 0, &mut out),
+            refused
+        );
+        assert_eq!(out, [0x5a; 14]);
+    }
+
+    /// `hkdf_expand_internal` and `Hkdf::expand` give the RFC 5869 §A.1
+    /// Test Case 1 output, and `Hkdf::expand` makes one `prf_finalize` per
+    /// output block.
+    #[test]
+    fn hkdf_expand_internal_is_the_expand() {
+        use crate::test_support::{L, StandIn, finalizes, reset};
+        ensure_initialized();
+        let mut a = [0u8; 42];
+        let mut b = [0u8; 42];
+        super::hkdf_expand_internal::<oxicrypt_hmac::HmacSha256, 32>(
+            &RFC5869_SHA256_PRK,
+            &RFC5869_INFO,
+            &mut a,
+        )
+        .unwrap();
+        HkdfSha256::expand(&RFC5869_SHA256_PRK, &RFC5869_INFO, &mut b).unwrap();
+        assert_eq!(a, RFC5869_SHA256_OKM);
+        assert_eq!(b, RFC5869_SHA256_OKM);
+
+        for blocks in 1..=4usize {
+            let mut okm = [0u8; 4 * L];
+            let len = blocks * L - 3;
+            reset(0, 0);
+            super::Hkdf::<StandIn, L>::expand(&[1; L], b"info", &mut okm[..len]).unwrap();
+            assert_eq!(finalizes() as usize, blocks, "{len} bytes");
+        }
+    }
+
+    /// An SP 800-108 `derive` as `(key, iv, label, context, out)`; the
+    /// counter and double-pipeline modes ignore `iv`.
+    type KbkdfCall = fn(&[u8], &[u8], &[u8], &[u8], &mut [u8]) -> Result<(), KdfError>;
+
+    /// Runs `derive` on buffers at and around its thresholds: a 13-byte key
+    /// and an empty output refused, a 14-byte key with 1 byte accepted, and
+    /// 536,870,912 bytes refused with `OutputTooLong` and left as passed.
+    fn kbkdf_threshold_case<const L: usize>(what: &str, derive: KbkdfCall, big: &mut [u8]) {
+        const SENT: [u8; 4096] = [0xA5; 4096];
+        let iv = [9u8; L];
+        let invalid = Err(KdfError::Module(Error::InvalidInput));
+        let mut small = [0x5au8; 32];
+        assert_eq!(
+            derive(&[7; 13], &iv, b"l", b"c", &mut small),
+            invalid,
+            "{what}: key 13"
+        );
+        assert_eq!(small, [0x5a; 32], "{what}: key 13 output");
+        assert_eq!(
+            derive(&[7; 14], &iv, b"l", b"c", &mut []),
+            invalid,
+            "{what}: empty"
+        );
+        let mut one = [0u8; 1];
+        assert_eq!(
+            derive(&[7; 14], &iv, b"l", b"c", &mut one),
+            Ok(()),
+            "{what}: 1 byte"
+        );
+        assert_eq!(
+            derive(&[7; 14], &iv, b"l", b"c", big),
+            Err(KdfError::OutputTooLong),
+            "{what}: 536,870,912 bytes"
+        );
+        assert!(
+            big.chunks_exact(SENT.len()).all(|c| c == SENT),
+            "{what}: output changed on refusal"
+        );
+    }
+
+    #[test]
+    fn kbkdf_thresholds() {
+        extern crate std;
+        use super::{Sp800_108Counter, Sp800_108DoublePipeline, Sp800_108Feedback};
+        use crate::test_support::{L, StandIn, finalizes, reset};
+        ensure_initialized();
+        let mut big = std::vec![0xA5u8; 536_870_912];
+        macro_rules! modes {
+            ($($hmac:ident, $l:literal;)*) => {$(
+                kbkdf_threshold_case::<$l>(
+                    concat!("counter ", stringify!($hmac)),
+                    |k, _iv, l, c, o| Sp800_108Counter::<oxicrypt_hmac::$hmac, $l>::derive(k, l, c, o),
+                    &mut big,
+                );
+                kbkdf_threshold_case::<$l>(
+                    concat!("feedback ", stringify!($hmac)),
+                    |k, iv, l, c, o| Sp800_108Feedback::<oxicrypt_hmac::$hmac, $l>::derive(k, iv, l, c, o),
+                    &mut big,
+                );
+                kbkdf_threshold_case::<$l>(
+                    concat!("double pipeline ", stringify!($hmac)),
+                    |k, _iv, l, c, o| {
+                        Sp800_108DoublePipeline::<oxicrypt_hmac::$hmac, $l>::derive(k, l, c, o)
+                    },
+                    &mut big,
+                );
+            )*};
+        }
+        modes! {
+            HmacSha1, 20;
+            HmacSha224, 28;
+            HmacSha256, 32;
+            HmacSha384, 48;
+            HmacSha512, 64;
+            HmacSha512_224, 28;
+            HmacSha512_256, 32;
+            HmacSha3_224, 28;
+            HmacSha3_256, 32;
+            HmacSha3_384, 48;
+            HmacSha3_512, 64;
+        }
+
+        // Control: one byte less passes every length check and reaches the
+        // PRF, which the stand-in stops at its first call.
+        reset(1, 0);
+        let max = big.get_mut(..536_870_911).unwrap();
+        assert!(matches!(
+            Sp800_108Counter::<StandIn, L>::derive(&[7; 14], b"l", b"c", max),
+            Err(KdfError::Module(Error::ConditionalTestFailed { .. }))
+        ));
+        assert_eq!(finalizes(), 1);
+    }
 }
 
-/// Each KDF that wipes its output on an error does so: a PRF stand-in
-/// fails part-way, after a block of output has been written, and the
-/// output is all zero afterwards. The `_unwiped` body is run on the same
-/// inputs as the control: it leaves the written block in place, so the
-/// zero output comes from the wipe.
+/// A PRF stand-in for the crate's unit tests, which reaches every private
+/// body, and the process isolation for tests that change the module state.
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod wipe_on_error_tests {
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+mod test_support {
     extern crate std;
-    use super::{
-        Hkdf, KdfError, Pbkdf2, PrfHmac, Sp800_108Counter, Sp800_108DoublePipeline,
-        Sp800_108Feedback,
-    };
-    use oxicrypt_module::{Error, KatEntry, Service, initialize_with_tests};
+    use super::{HkdfPrf, HkdfTls13Prf, KbkdfPrf, Pbkdf2Prf, PrfHmac, sealed};
+    use core::cell::Cell;
+    use oxicrypt_module::{Error, KatEntry, Service, enter_error_state, initialize_with_tests};
 
     /// Output length of the stand-in PRF.
-    const L: usize = 16;
+    pub(crate) const L: usize = 16;
 
     std::thread_local! {
-        static CALLS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+        static FINALIZES: Cell<u32> = const { Cell::new(0) };
+        static FAIL_AT: Cell<u32> = const { Cell::new(0) };
+        static ERROR_AT: Cell<u32> = const { Cell::new(0) };
     }
 
-    /// A PRF whose third and later instantiations fail, and whose every
-    /// output is `0x5a` bytes.
-    struct FailingPrf;
+    /// Clears the call count. The `fail_at`-th `prf_finalize` from here
+    /// fails, and the `error_at`-th puts the module in its error state; 0
+    /// means never.
+    pub(crate) fn reset(fail_at: u32, error_at: u32) {
+        FINALIZES.set(0);
+        FAIL_AT.set(fail_at);
+        ERROR_AT.set(error_at);
+    }
 
-    impl PrfHmac<L> for FailingPrf {
-        const KDF_SERVICE: Service = Service::HkdfSha256;
-        fn prf_new(_key: &[u8]) -> Result<Self, Error> {
-            let n = CALLS.with(|c| {
-                c.set(c.get().saturating_add(1));
-                c.get()
-            });
-            if n >= 3 {
-                Err(Error::InvalidInput)
-            } else {
-                Ok(Self)
+    /// The `prf_finalize` calls since the last [`reset`].
+    pub(crate) fn finalizes() -> u32 {
+        FINALIZES.get()
+    }
+
+    /// A PRF whose output depends on its key and input and is never all
+    /// zeros.
+    pub(crate) struct StandIn {
+        acc: [u8; L],
+    }
+
+    impl sealed::Sealed for StandIn {}
+    impl HkdfPrf<L> for StandIn {
+        const SERVICE: Service = Service::HkdfSha256;
+    }
+    impl HkdfTls13Prf<L> for StandIn {
+        const TLS13_SERVICE: Service = Service::Tls13KdfSha256;
+    }
+    impl KbkdfPrf<L> for StandIn {
+        const SERVICE: Service = Service::KbkdfHmacSha256;
+    }
+    impl Pbkdf2Prf<L> for StandIn {
+        const SERVICE: Service = Service::Pbkdf2HmacSha256;
+    }
+
+    impl PrfHmac<L> for StandIn {
+        fn prf_new(key: &[u8]) -> Result<Self, Error> {
+            let mut prf = Self { acc: [0x3c; L] };
+            prf.prf_update(key);
+            Ok(prf)
+        }
+        fn prf_update(&mut self, data: &[u8]) {
+            for (i, d) in data.iter().enumerate() {
+                let a = &mut self.acc[i % L];
+                *a = a.rotate_left(1) ^ d;
+            }
+            for a in &mut self.acc {
+                *a = a.wrapping_add(0x5b);
             }
         }
-        fn prf_update(&mut self, _data: &[u8]) {}
         fn prf_finalize(&mut self) -> Result<[u8; L], Error> {
-            Ok([0x5a; L])
+            let n = FINALIZES.get() + 1;
+            FINALIZES.set(n);
+            if n == FAIL_AT.get() {
+                return Err(Error::ConditionalTestFailed {
+                    reason: "stand-in PRF",
+                });
+            }
+            if n == ERROR_AT.get() {
+                enter_error_state("stand-in PRF");
+            }
+            let mut out = self.acc;
+            out[0] |= 1;
+            Ok(out)
         }
     }
 
-    fn start() {
-        const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
-            name: "integrity not verifiable in an unsigned test binary",
-            run: || Ok(()),
-        }];
+    /// Stands in for the pre-operational integrity test, which cannot pass
+    /// in an unsigned test binary.
+    pub(crate) const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
+        name: "integrity not verifiable in an unsigned test binary",
+        run: || Ok(()),
+    }];
+
+    /// Brings the module to `Operational` under `Unrestricted`.
+    pub(crate) fn start() {
         let _ = initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
     }
 
-    /// Runs `wiped` and `unwiped` from a fresh call count on a zeroed
-    /// output of four blocks: both must fail, `unwiped` must leave output
-    /// behind, and `wiped` must leave none.
-    fn check(
-        what: &str,
-        wiped: impl Fn(&mut [u8]) -> Result<(), KdfError>,
-        unwiped: impl Fn(&mut [u8]) -> Result<(), KdfError>,
-    ) {
+    /// Set in a child process that runs one test, or one case of it.
+    const CHILD: &str = "OXICRYPT_KDF_UNIT_CHILD";
+
+    /// Runs `body(i)` for each `i` in `0..cases`, each in a process of its
+    /// own that runs only the test at `path`. The module state is
+    /// process-global and each transition is one-way.
+    pub(crate) fn isolated_cases(path: &str, cases: usize, body: impl Fn(usize)) {
+        if let Ok(i) = std::env::var(CHILD) {
+            body(i.parse().unwrap());
+            return;
+        }
+        for i in 0..cases {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([path, "--exact", "--test-threads=1"])
+                .env(CHILD, std::format!("{i}"))
+                .output()
+                .unwrap();
+            let stdout = std::string::String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("test result: ok. 1 passed"),
+                "{path} case {i} did not pass in its own process:\n{stdout}{}",
+                std::string::String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}
+
+/// Every derivation re-checks the module state after deriving and before
+/// releasing output, through its private body, and zeroizes the output
+/// when the re-check fails. The stand-in PRF puts the module in its error
+/// state during the last PRF call; each case runs in a process of its own.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod output_recheck_tests {
+    use super::{
+        Hkdf, KdfError, Pbkdf2, Sp800_108Counter, Sp800_108DoublePipeline, Sp800_108Feedback,
+    };
+    use crate::test_support::{L, StandIn, finalizes, isolated_cases, reset, start};
+    use oxicrypt_module::{Error, State};
+
+    type Case = (&'static str, usize, fn(&mut [u8]) -> Result<(), KdfError>);
+
+    fn prk(out: &mut [u8]) -> &mut [u8; L] {
+        <&mut [u8; L]>::try_from(out).unwrap()
+    }
+
+    /// Seven public functions, five hidden and two crate-private ones.
+    const CASES: [Case; 14] = [
+        ("Hkdf::derive", 4 * L, |o| {
+            Hkdf::<StandIn, L>::derive(None, b"ikm", b"info", o)
+        }),
+        ("Hkdf::extract", L, |o| {
+            Hkdf::<StandIn, L>::extract(None, b"ikm", prk(o))
+        }),
+        ("Hkdf::expand", 4 * L, |o| {
+            Hkdf::<StandIn, L>::expand(&[1; L], b"info", o)
+        }),
+        ("Sp800_108Counter::derive", 4 * L, |o| {
+            Sp800_108Counter::<StandIn, L>::derive(&[7; 14], b"label", b"ctx", o)
+        }),
+        ("Sp800_108Feedback::derive", 4 * L, |o| {
+            Sp800_108Feedback::<StandIn, L>::derive(&[7; 14], &[9; L], b"label", b"ctx", o)
+        }),
+        ("Sp800_108DoublePipeline::derive", 4 * L, |o| {
+            Sp800_108DoublePipeline::<StandIn, L>::derive(&[7; 14], b"label", b"ctx", o)
+        }),
+        ("Pbkdf2::derive", 2 * L, |o| {
+            Pbkdf2::<StandIn, L>::derive(b"0123456789", &[1; 16], 1_000, o)
+        }),
+        (
+            "Sp800_108Counter::derive_with_fixed_data_internal",
+            4 * L,
+            |o| {
+                Sp800_108Counter::<StandIn, L>::derive_with_fixed_data_internal(
+                    &[7; 14], b"fixed", o,
+                )
+            },
+        ),
+        (
+            "Sp800_108Feedback::derive_with_fixed_data_internal",
+            4 * L,
+            |o| {
+                Sp800_108Feedback::<StandIn, L>::derive_with_fixed_data_internal(
+                    &[7; 14], &[9; L], b"fixed", o,
+                )
+            },
+        ),
+        (
+            "Sp800_108DoublePipeline::derive_with_fixed_data_internal",
+            4 * L,
+            |o| {
+                Sp800_108DoublePipeline::<StandIn, L>::derive_with_fixed_data_internal(
+                    &[7; 14], b"fixed", o,
+                )
+            },
+        ),
+        (
+            "Sp800_108Feedback::derive_with_counter_internal",
+            4 * L,
+            |o| {
+                Sp800_108Feedback::<StandIn, L>::derive_with_counter_internal(
+                    &[7; 14], &[9; L], b"fixed", 32, o,
+                )
+            },
+        ),
+        (
+            "Sp800_108DoublePipeline::derive_with_counter_internal",
+            4 * L,
+            |o| {
+                Sp800_108DoublePipeline::<StandIn, L>::derive_with_counter_internal(
+                    &[7; 14], b"fixed", 32, o,
+                )
+            },
+        ),
+        ("Hkdf::derive_internal", 4 * L, |o| {
+            Hkdf::<StandIn, L>::derive_internal(None, b"ikm", b"info", o)
+        }),
+        ("Pbkdf2::derive_internal", 2 * L, |o| {
+            Pbkdf2::<StandIn, L>::derive_internal(b"pw", b"salt", 2, o)
+        }),
+    ];
+
+    #[test]
+    fn output_recheck() {
+        assert_eq!(CASES.len(), 14);
+        isolated_cases("output_recheck_tests::output_recheck", CASES.len(), |i| {
+            let (name, len, call) = CASES[i];
+            start();
+            let mut out = [0xA5u8; 4 * L];
+            let out = &mut out[..len];
+
+            // Control: with no state change during the call it succeeds and
+            // writes a non-zero output.
+            reset(0, 0);
+            assert_eq!(call(out), Ok(()), "{name}: control");
+            assert!(out.iter().any(|&b| b != 0), "{name}: control output");
+            let last = finalizes();
+            assert!(last >= 1, "{name}: no PRF call");
+
+            out.fill(0xA5);
+            reset(0, last);
+            assert_eq!(
+                call(out),
+                Err(KdfError::Module(Error::NotOperational {
+                    current: State::Error
+                })),
+                "{name}"
+            );
+            assert_eq!(finalizes(), last, "{name}: PRF calls");
+            assert!(out.iter().all(|&b| b == 0), "{name}: output not zeroed");
+        });
+    }
+}
+
+/// The crate-private derivations in each module state, one process per
+/// state.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod private_gates {
+    extern crate std;
+    use super::{HkdfSha256, KdfError, Pbkdf2HmacSha256};
+    use crate::test_support::{UNSIGNED_TEST_BINARY, isolated_cases};
+    use oxicrypt_module::{Error, KatEntry, SelfTestFailure, State, initialize_with_tests, state};
+
+    /// `Hkdf::derive_internal` and `Pbkdf2::derive_internal` with valid
+    /// inputs (`false`) or inputs each refuses in `Operational` (`true`).
+    fn calls(bad: bool) -> [Result<(), KdfError>; 2] {
+        let okm_len = if bad { 255 * 32 + 1 } else { 32 };
+        let iterations = u32::from(!bad);
+        [
+            HkdfSha256::derive_internal(None, b"ikm", b"info", &mut std::vec![0; okm_len]),
+            Pbkdf2HmacSha256::derive_internal(b"pw", b"salt", iterations, &mut [0; 14]),
+        ]
+    }
+
+    fn refused(current: State) -> [Result<(), KdfError>; 2] {
+        let r = Err(KdfError::Module(Error::NotOperational { current }));
+        [r, r]
+    }
+
+    fn run(path: &str, body: fn()) {
+        isolated_cases(path, 1, |_| body());
+    }
+
+    #[test]
+    fn power_off() {
+        run("private_gates::power_off", || {
+            assert_eq!(state(), State::PowerOff);
+            assert_eq!(calls(true), refused(State::PowerOff));
+        });
+    }
+
+    #[test]
+    fn error() {
+        run("private_gates::error", || {
+            let failing = [KatEntry {
+                name: "failing self-test",
+                run: || Err(SelfTestFailure),
+            }];
+            assert!(initialize_with_tests(UNSIGNED_TEST_BINARY, &failing).is_err());
+            assert_eq!(calls(true), refused(State::Error));
+        });
+    }
+
+    #[test]
+    fn integrity_unverified() {
+        run("private_gates::integrity_unverified", || {
+            assert_eq!(
+                initialize_with_tests(&[], &[]),
+                Err(Error::IntegrityNotAttested)
+            );
+            assert_eq!(calls(true), refused(State::IntegrityUnverified));
+        });
+    }
+
+    #[test]
+    fn self_test() {
+        run("private_gates::self_test", || {
+            let probe = [KatEntry {
+                name: "crate-private derivations in SelfTest",
+                run: || {
+                    let here = calls(false) == [Ok(()), Ok(())];
+                    let elsewhere = std::thread::spawn(|| calls(false))
+                        .join()
+                        .is_ok_and(|r| r == refused(State::SelfTest));
+                    if state() == State::SelfTest && here && elsewhere {
+                        Ok(())
+                    } else {
+                        Err(SelfTestFailure)
+                    }
+                },
+            }];
+            initialize_with_tests(UNSIGNED_TEST_BINARY, &probe).unwrap();
+        });
+    }
+
+    /// Control: in `Operational` both run with valid inputs.
+    #[test]
+    fn operational_control() {
+        run("private_gates::operational_control", || {
+            initialize_with_tests(UNSIGNED_TEST_BINARY, &[]).unwrap();
+            assert_eq!(calls(false), [Ok(()), Ok(())]);
+        });
+    }
+}
+
+/// The hidden feedback and double-pipeline fixed-data functions refuse an
+/// output whose length in bits does not fit in 32 bits, and zeroize it.
+/// The stand-in PRF fails at its first call, so a function that skips the
+/// length check returns the PRF's error instead; one byte shorter, each
+/// does return it.
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+mod hidden_bit_length_tests {
+    extern crate std;
+    use super::{KdfError, Sp800_108DoublePipeline, Sp800_108Feedback};
+    use crate::test_support::{L, StandIn, isolated_cases, reset, start};
+    use oxicrypt_module::Error;
+
+    /// The shortest output whose length in bits does not fit in 32 bits.
+    const OVER: usize = 1 << 29;
+
+    fn refused_zeroed(what: &str, f: impl Fn(&mut [u8]) -> Result<(), KdfError>) {
         start();
-        let mut out = [0u8; 4 * L];
-        CALLS.with(|c| c.set(0));
+        let mut out = std::vec![0u8; OVER];
+        out[0] = 0xA5;
+        out[OVER - 1] = 0xA5;
+        reset(1, 0);
+        assert_eq!(f(&mut out), Err(KdfError::OutputTooLong), "{what}");
         assert!(
-            unwiped(&mut out).is_err(),
-            "{what}: the stand-in did not fail"
+            out[0] == 0 && out[OVER - 1] == 0,
+            "{what}: output not zeroized"
         );
-        assert!(
-            out.iter().any(|&b| b != 0),
-            "{what}: control wrote nothing before failing"
-        );
-        let mut out = [0u8; 4 * L];
-        CALLS.with(|c| c.set(0));
-        assert!(wiped(&mut out).is_err(), "{what}: did not fail");
-        assert!(
-            out.iter().all(|&b| b == 0),
-            "{what}: output left after an error"
-        );
+        reset(1, 0);
+        let prf_failed = Err(KdfError::Module(Error::ConditionalTestFailed {
+            reason: "stand-in PRF",
+        }));
+        assert_eq!(f(&mut out[..OVER - 1]), prf_failed, "{what}: control");
     }
 
     #[test]
-    fn hkdf_expand_wipes_its_output_on_error() {
+    fn feedback() {
+        isolated_cases("hidden_bit_length_tests::feedback", 1, |_| {
+            refused_zeroed("feedback", |o| {
+                Sp800_108Feedback::<StandIn, L>::derive_with_fixed_data_internal(
+                    &[7; L], &[9; L], b"fixed", o,
+                )
+            });
+        });
+    }
+
+    #[test]
+    fn double_pipeline() {
+        isolated_cases("hidden_bit_length_tests::double_pipeline", 1, |_| {
+            refused_zeroed("double pipeline", |o| {
+                Sp800_108DoublePipeline::<StandIn, L>::derive_with_fixed_data_internal(
+                    &[7; L], b"fixed", o,
+                )
+            });
+        });
+    }
+}
+
+/// A derivation that fails zeroizes its output: the stand-in PRF fails at
+/// each `prf_finalize` position in turn, the last included, on an output
+/// filled with a sentinel beforehand.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod wipe_on_error_tests {
+    use super::{
+        Hkdf, KdfError, Pbkdf2, Sp800_108Counter, Sp800_108DoublePipeline, Sp800_108Feedback,
+    };
+    use crate::test_support::{L, StandIn, finalizes, reset, start};
+
+    type Call = fn(&mut [u8]) -> Result<(), KdfError>;
+
+    fn prk(out: &mut [u8]) -> &mut [u8; L] {
+        <&mut [u8; L]>::try_from(out).unwrap()
+    }
+
+    /// Runs `call` on a sentinel-filled output of `len` bytes with the
+    /// stand-in failing at each position from 1 to the number of
+    /// `prf_finalize` calls a successful run makes, and asserts an error
+    /// and an all-zero output each time. Unless `one_call`, it also asserts
+    /// that the last position comes after the call that produced block 1,
+    /// which a run with an output of one block shows.
+    fn check(what: &str, len: usize, one_call: bool, call: Call) {
         start();
-        let prk = Hkdf::<FailingPrf, L>::from_prk(&[1; L]).unwrap();
-        check(
-            "HKDF-Expand",
-            |out| prk.expand_internal(b"info", out),
-            |out| prk.expand_internal_unwiped(b"info", out),
-        );
+        let mut buf = [0u8; 4 * L];
+        reset(0, 0);
+        assert_eq!(call(&mut buf[..len]), Ok(()), "{what}: successful run");
+        let total = finalizes();
+        if one_call {
+            assert_eq!(total, 1, "{what}: PRF calls");
+        } else {
+            reset(0, 0);
+            assert_eq!(call(&mut buf[..L]), Ok(()), "{what}: one block");
+            let block_1 = finalizes();
+            assert!(
+                block_1 < total,
+                "{what}: the last call ({total}) does not follow block 1 ({block_1})"
+            );
+        }
+        for at in 1..=total {
+            let out = &mut buf[..len];
+            out.fill(0xA5);
+            reset(at, 0);
+            assert!(
+                call(out).is_err(),
+                "{what}: no error with a failure at {at}"
+            );
+            assert!(
+                out.iter().all(|&b| b == 0),
+                "{what}: output left after a failure at {at}"
+            );
+        }
     }
 
     #[test]
-    fn kbkdf_counter_wipes_its_output_on_error() {
-        check(
-            "KBKDF counter",
-            |out| {
-                Sp800_108Counter::<FailingPrf, L>::derive_with_fixed_data_pieces(b"k", &[b"x"], out)
-            },
-            |out| {
-                Sp800_108Counter::<FailingPrf, L>::derive_with_fixed_data_pieces_unwiped(
-                    b"k",
-                    &[b"x"],
-                    out,
-                )
-            },
-        );
+    fn hkdf_derive() {
+        check("Hkdf::derive", 4 * L, false, |o| {
+            Hkdf::<StandIn, L>::derive(None, b"ikm", b"info", o)
+        });
     }
 
     #[test]
-    fn kbkdf_feedback_wipes_its_output_on_error() {
-        check(
-            "KBKDF feedback",
-            |out| {
-                Sp800_108Feedback::<FailingPrf, L>::derive_with_fixed_data_pieces(
-                    b"k",
-                    b"",
-                    &[b"x"],
-                    out,
-                )
-            },
-            |out| {
-                Sp800_108Feedback::<FailingPrf, L>::derive_with_fixed_data_pieces_unwiped(
-                    b"k",
-                    b"",
-                    &[b"x"],
-                    out,
-                )
-            },
-        );
-        check(
-            "KBKDF feedback, counter form",
-            |out| {
-                Sp800_108Feedback::<FailingPrf, L>::derive_with_counter_internal(
-                    b"k", b"", b"x", 32, out,
-                )
-            },
-            |out| {
-                Sp800_108Feedback::<FailingPrf, L>::derive_with_counter_internal_unwiped(
-                    b"k", b"", b"x", 32, out,
-                )
-            },
-        );
+    fn hkdf_extract() {
+        check("Hkdf::extract", L, true, |o| {
+            Hkdf::<StandIn, L>::extract(None, b"ikm", prk(o))
+        });
     }
 
     #[test]
-    fn kbkdf_double_pipeline_wipes_its_output_on_error() {
-        check(
-            "KBKDF double pipeline",
-            |out| {
-                Sp800_108DoublePipeline::<FailingPrf, L>::derive_with_fixed_data_pieces(
-                    b"k",
-                    &[b"x"],
-                    out,
-                )
-            },
-            |out| {
-                Sp800_108DoublePipeline::<FailingPrf, L>::derive_with_fixed_data_pieces_unwiped(
-                    b"k",
-                    &[b"x"],
-                    out,
-                )
-            },
-        );
-        check(
-            "KBKDF double pipeline, counter form",
-            |out| {
-                Sp800_108DoublePipeline::<FailingPrf, L>::derive_with_counter_internal(
-                    b"k", b"x", 32, out,
-                )
-            },
-            |out| {
-                Sp800_108DoublePipeline::<FailingPrf, L>::derive_with_counter_internal_unwiped(
-                    b"k", b"x", 32, out,
-                )
-            },
-        );
+    fn hkdf_expand() {
+        check("Hkdf::expand", 4 * L, false, |o| {
+            Hkdf::<StandIn, L>::expand(&[1; L], b"info", o)
+        });
     }
 
     #[test]
-    fn pbkdf2_wipes_its_output_on_error() {
-        check(
-            "PBKDF2",
-            |out| Pbkdf2::<FailingPrf, L>::derive_internal(b"password", b"salt", 1, out),
-            |out| Pbkdf2::<FailingPrf, L>::derive_internal_unwiped(b"password", b"salt", 1, out),
+    fn kbkdf_counter() {
+        check("Sp800_108Counter::derive", 4 * L, false, |o| {
+            Sp800_108Counter::<StandIn, L>::derive(&[7; 14], b"label", b"ctx", o)
+        });
+    }
+
+    #[test]
+    fn kbkdf_feedback() {
+        check("Sp800_108Feedback::derive", 4 * L, false, |o| {
+            Sp800_108Feedback::<StandIn, L>::derive(&[7; 14], &[9; L], b"label", b"ctx", o)
+        });
+    }
+
+    #[test]
+    fn kbkdf_double_pipeline() {
+        check("Sp800_108DoublePipeline::derive", 4 * L, false, |o| {
+            Sp800_108DoublePipeline::<StandIn, L>::derive(&[7; 14], b"label", b"ctx", o)
+        });
+    }
+
+    #[test]
+    fn pbkdf2() {
+        check("Pbkdf2::derive", 2 * L, false, |o| {
+            Pbkdf2::<StandIn, L>::derive(b"0123456789", &[1; 16], 1_000, o)
+        });
+    }
+}
+
+/// The deprecated SHA-512 extract and expand derive nothing: over a
+/// stand-in PRF their shared bodies make no PRF call and leave the output
+/// as passed, and the two public functions refuse with
+/// `AlgorithmRestricted` carrying `HkdfSha512` under `Unrestricted`.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, deprecated)]
+mod deprecated_sha512_tests {
+    use super::{Hkdf, KdfError, deprecated_expand, deprecated_extract};
+    use crate::test_support::{L, StandIn, finalizes, reset, start};
+    use oxicrypt_module::{Error, Service};
+
+    #[test]
+    fn deprecated_sha512_calls_no_prf() {
+        start();
+        // Control: the stand-in counts the calls a derivation makes.
+        reset(0, 0);
+        Hkdf::<StandIn, L>::expand(&[1; L], b"info", &mut [0; L]).unwrap();
+        assert_eq!(finalizes(), 1, "control: the stand-in counts its calls");
+
+        let stand_in = Err(KdfError::Module(Error::AlgorithmRestricted {
+            service: Service::HkdfSha256,
+        }));
+        let mut prk = [0xA5u8; L];
+        reset(0, 0);
+        assert_eq!(
+            deprecated_extract::<StandIn, L>(Some(b"salt"), b"ikm", &mut prk),
+            stand_in
         );
+        assert_eq!(finalizes(), 0, "extract: PRF calls");
+        assert_eq!(prk, [0xA5; L], "extract: output changed");
+        let mut okm = [0xA5u8; 4 * L];
+        reset(0, 0);
+        assert_eq!(
+            deprecated_expand::<StandIn, L>(&[1; L], b"info", &mut okm),
+            stand_in
+        );
+        assert_eq!(finalizes(), 0, "expand: PRF calls");
+        assert_eq!(okm, [0xA5; 4 * L], "expand: output changed");
+
+        let restricted = Err(KdfError::Module(Error::AlgorithmRestricted {
+            service: Service::HkdfSha512,
+        }));
+        let mut prk = [0xA5u8; 64];
+        assert_eq!(
+            super::hkdf_sha512_extract_deprecated(None, b"ikm", &mut prk),
+            restricted
+        );
+        assert_eq!(prk, [0xA5; 64], "hkdf_sha512_extract_deprecated: output");
+        let mut okm = [0xA5u8; 64];
+        assert_eq!(
+            super::hkdf_sha512_expand_deprecated(&[1; 64], b"info", &mut okm),
+            restricted
+        );
+        assert_eq!(okm, [0xA5; 64], "hkdf_sha512_expand_deprecated: output");
     }
 }

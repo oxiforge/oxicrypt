@@ -9,7 +9,7 @@
 //! state and rejects every subsequent call for the remainder of
 //! the process lifetime.
 //!
-//! # State machine (FIPS 140-3 §7.2)
+//! # State machine (FIPS 140-3 §7.11.4)
 //!
 //! ```text
 //!    ┌──────────┐  initialize_with_tests()  ┌───────────┐  all KATs pass  ┌──────────────┐
@@ -170,7 +170,7 @@ compile_error!(
 use core::fmt;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-/// Module lifecycle state per FIPS 140-3 Section 7.2.
+/// Module lifecycle state, the finite state model of FIPS 140-3 §7.11.4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum State {
@@ -477,13 +477,13 @@ pub enum Error {
     /// re-run, nothing resets the state, and only a process restart
     /// starts the module again.
     AlreadyFailed,
-    /// A cryptographic service was called with input bytes that do not
-    /// encode a valid domain element (for example, a scalar that is
-    /// zero or not less than the group order, or a point that is not
-    /// a canonical encoding on the curve). This is distinct from a
-    /// self-test failure: the module is still operational; the caller
-    /// supplied out-of-range bytes. Algorithm primitives should return
-    /// this rather than silently substituting a default.
+    /// A service was called with an input outside its domain: bytes that
+    /// do not encode a valid element (for example, a scalar that is zero
+    /// or not less than the group order, or a point that is not a
+    /// canonical encoding on the curve), or a length the service does not
+    /// accept. This is distinct from a self-test failure: the module is
+    /// still operational. Algorithm primitives should return this rather
+    /// than silently substituting a default.
     InvalidInput,
     /// A service was invoked that is not permitted under the active
     /// [`AlgorithmProfile`]. The module is still operational — the
@@ -1083,7 +1083,7 @@ pub enum Service {
     CmacAes192 = 61,
     CmacAes256 = 62,
 
-    // ----- oxicrypt-aes: FIPS 197 / SP 800-38A/D/C/F/Fp -----
+    // ----- oxicrypt-aes: FIPS 197 / SP 800-38A/C/D/F -----
     Aes128Ecb = 70,
     Aes128Cbc = 71,
     Aes128Ctr = 72,
@@ -1130,8 +1130,7 @@ pub enum Service {
     HmacDrbgSha512 = 108,
 
     // ----- oxicrypt-kdf: SP 800-56C / SP 800-108 / SP 800-132 -----
-    // Values 133, 134 and 135 are retired and not reused.
-    HkdfSha1 = 120,
+    // Values 120, 133, 134 and 135 are retired and not reused.
     HkdfSha256 = 121,
     HkdfSha384 = 122,
     HkdfSha512 = 123,
@@ -1470,7 +1469,6 @@ impl fmt::Display for Service {
             Self::HmacDrbgSha256 => "HMAC_DRBG-SHA-256",
             Self::HmacDrbgSha384 => "HMAC_DRBG-SHA-384",
             Self::HmacDrbgSha512 => "HMAC_DRBG-SHA-512",
-            Self::HkdfSha1 => "HKDF-SHA-1",
             Self::HkdfSha256 => "HKDF-SHA-256",
             Self::HkdfSha384 => "HKDF-SHA-384",
             Self::HkdfSha512 => "HKDF-SHA-512",
@@ -1889,13 +1887,14 @@ const fn is_cnsa2_allowed(service: Service) -> bool {
             | Service::Aes256Kw
             | Service::Aes256Kwp
             | Service::Aes256
+            // SHA-384 and SHA-512
             | Service::Sha384
             | Service::Sha512
             // No Keccak-family service: Annex B allows SHA3-384/512 only
             // for internal hardware functionality, which a software module
             // cannot claim, and names no SHAKE, KMAC, TupleHash or
             // ParallelHash at all.
-            // HMAC with allowed hashes
+            // MACs at matching strength: HMAC with allowed hashes, CMAC-AES-256
             | Service::HmacSha384
             | Service::HmacSha512
             | Service::CmacAes256
@@ -1949,7 +1948,7 @@ const fn is_cnsa2_allowed(service: Service) -> bool {
 /// information rather than every primitive a module needs in order to do
 /// so. This gate therefore also admits the supporting services required to
 /// operate the named algorithms **at matching strength**: the DRBGs that
-/// seed their key generation, and the MAC and KDFs at the SHA-384 /
+/// seed their key generation, and the MACs and KDFs at the SHA-384 /
 /// AES-256 security level. Anything weaker than the suite requires is
 /// refused, SHA-256 and its HMAC, DRBG and KDF variants included.
 ///
@@ -1999,7 +1998,7 @@ const fn is_cnsa1_allowed(service: Service) -> bool {
             | Service::RsaPssVerify3072
             | Service::RsaPssVerify4096
             // Supporting services at the suite's own strength: the DRBGs that
-            // seed key generation for the algorithms above, and the MAC and
+            // seed key generation for the algorithms above, and the MACs and
             // KDFs at the SHA-384 / AES-256 level.
             | Service::CtrDrbgAes256
             | Service::HashDrbgSha384
@@ -2755,15 +2754,30 @@ mod tests {
         }
     }
 
+    /// The array of the `Service` variants listed, after a `match` over the
+    /// same list that the compiler checks for exhaustiveness.
+    macro_rules! every_service {
+        ($(Service::$v:ident),+ $(,)?) => {{
+            #[allow(dead_code)]
+            const fn listed(service: Service) {
+                match service {
+                    $(Service::$v)|+ => {}
+                }
+            }
+            [$(Service::$v),+]
+        }};
+    }
+
     /// Every `Service` variant, so a profile's permitted set can be computed
     /// rather than sampled, which makes the membership comparison exact in
     /// both directions.
     ///
     /// The array type fixes the element count, so the compiler rejects a list
-    /// of the wrong length. A variant added to `Service` but not listed here
-    /// is not caught by this list; the exhaustive `Display` match is where the
-    /// compiler forces every variant to be named.
-    const ALL_SERVICES: [Service; 283] = [
+    /// of the wrong length. `every_service!` also writes an exhaustive
+    /// `match` with no wildcard over the same names, so a variant added to
+    /// `Service` but not listed here does not compile, and a name listed
+    /// twice is an unreachable pattern, which `-D warnings` rejects.
+    const ALL_SERVICES: [Service; 282] = every_service![
         Service::Sha1,
         Service::Sha224,
         Service::Sha256,
@@ -2838,7 +2852,6 @@ mod tests {
         Service::HmacDrbgSha256,
         Service::HmacDrbgSha384,
         Service::HmacDrbgSha512,
-        Service::HkdfSha1,
         Service::HkdfSha256,
         Service::HkdfSha384,
         Service::HkdfSha512,
@@ -3246,7 +3259,8 @@ mod tests {
     }
 
     /// The 32 KDF identifiers and printed names, and no service listed in
-    /// `ALL_SERVICES` has a retired CMAC KBKDF value, 133, 134 or 135.
+    /// `ALL_SERVICES` has a retired KDF value: 120 (HKDF over SHA-1), or 133,
+    /// 134 or 135 (CMAC KBKDF).
     #[test]
     fn kdf_service_identifiers() {
         let expected = [
@@ -3302,7 +3316,7 @@ mod tests {
         }
         for svc in ALL_SERVICES {
             assert!(
-                !matches!(svc as u16, 133..=135),
+                !matches!(svc as u16, 120 | 133..=135),
                 "{svc} has a retired value"
             );
         }

@@ -5,7 +5,7 @@
 // This file is generated from NIST-supplied test vectors and committed
 // to the repository. Regenerate with:
 //
-//     python3 tools/acvp-gen/generate.py
+//     python3 tools/acvp-gen/generate.py --acvp-cache DIR --cavp-shs DIR
 //
 // Source manifests and selected tcId values are recorded in
 // vendor/nist/MANIFEST.toml and vendor/nist/acvp-server/gen-val/
@@ -16,8 +16,10 @@
 //     and the SHA-2 family (SHS ShortMsg).
 //   * NIST ACVP-Server gen-val/json-files for SHA-3, SHAKE, HMAC,
 //     SP 800-108 Rev. 1 KBKDF (Counter, Feedback, Double-Pipeline
-//     Iteration modes), and SP 800-56C Rev 2 Two-Step
-//     KDA-HKDF, pinned to commit
+//     Iteration modes), SP 800-56C Rev 2 Two-Step KDA-HKDF, and
+//     (slim kat-slice only, not compiled into generated.rs)
+//     ACVP-AES-{ECB,CBC,CTR,GCM,CCM,KW,KWP}-1.0 AFT groups for the
+//     acvp-harness round-trip dispatcher, pinned to commit
 //     3611942ea10c070dd8bc6afec5682d56c307de8a.
 
 // ===== SHA-1 / SHA-2 family (NIST CAVP SHS) =====
@@ -929,21 +931,18 @@ pub const HMAC_SHA3_512_KBKDF_DP_KEY_OUT: [u8; 1] = [0xb1];
 
 // ===== SP 800-56C Rev 2 Two-Step KDA-HKDF (NIST ACVP-Server KDA-HKDF-Sp800-56Cr2) =====
 
-// Each entry is a hybrid SP 800-56Cr2 §5.9.2 test case where the
+// Each entry is a hybrid (SP 800-56Cr2 §2) test case where the
 // HKDF-Extract input is `Z || T` (primary shared secret concatenated
-// with auxiliary shared secret). The power-up KAT calls
-// `Hkdf*::extract(Some(&SALT), &IKM)` followed by
-// `.expand(&FIXED_INFO, &mut out)` and compares the leading
-// `KEY_OUT.len()` bytes of the derivation against `*_KEY_OUT`.
-// FixedInfo is pre-encoded by tools/acvp-gen/generate.py per
-// SP 800-56Cr2 §5.8 so the Rust crypto surface is unchanged.
-// SHA-1 is intentionally absent: the KDA-HKDF-Sp800-56Cr2 ACVP
-// family does not publish SHA-1 vectors (SHA-1 is out of scope
-// for SP 800-56C Rev 2).
+// with auxiliary shared secret). The power-up KAT calls the one-call
+// `Hkdf*::derive_internal(Some(&SALT), &IKM, &FIXED_INFO, out)`
+// for `KEY_OUT.len()` bytes and compares them with `*_KEY_OUT`.
+// FixedInfo (SP 800-56Cr2 §5.1) is pre-encoded by
+// tools/acvp-gen/generate.py, so the Rust KAT needs no FixedInfo encoder.
+// SHA-1 is absent: the module offers no HKDF over SHA-1.
 
 // SP 800-56Cr2 Two-Step HKDF-SHA-224 (hybrid) — ACVP-Server KDA-HKDF-Sp800-56Cr2 tgId=15 tcId=71
 // hmacAlg=SHA2-224, fixedInfoPattern=uPartyInfo||vPartyInfo||l, L=1024 bits (128 bytes)
-// IKM = Z || T (SP 800-56Cr2 §5.9.2 hybrid)
+// IKM = Z || T (SP 800-56Cr2 §2 hybrid)
 /// SP 800-56Cr2 Two-Step HKDF-SHA-224 salt.
 pub const HKDF_SHA2_224_SALT: [u8; 64] = [
     0xbc, 0x90, 0x5f, 0xf1, 0xf7, 0x8e, 0xb1, 0x86, 0xe7, 0x08, 0x28, 0x12, 0x34, 0xb5, 0xa3, 0x6b,
@@ -957,7 +956,7 @@ pub const HKDF_SHA2_224_IKM: [u8; 42] = [
     0xc2, 0x52, 0x74, 0x9e, 0x87, 0xad, 0x47, 0xcb, 0xf9, 0xf0, 0x5e, 0x9c, 0x2d, 0xf6, 0x24, 0xda,
     0x13, 0xd1, 0x74, 0xe3, 0xba, 0xa0, 0xca, 0x88, 0x7b, 0x1d,
 ];
-/// SP 800-56Cr2 Two-Step HKDF-SHA-224 FixedInfo (pre-encoded per §5.8, pattern uPartyInfo||vPartyInfo||l).
+/// SP 800-56Cr2 Two-Step HKDF-SHA-224 FixedInfo (pre-encoded per §5.1, pattern uPartyInfo||vPartyInfo||l).
 pub const HKDF_SHA2_224_FIXED_INFO: [u8; 36] = [
     0x69, 0xb5, 0xaf, 0xcf, 0x25, 0xff, 0x92, 0x0a, 0x21, 0x33, 0xe2, 0x68, 0x45, 0xd6, 0x9e, 0x95,
     0x73, 0x3b, 0x84, 0xd8, 0x9b, 0x0a, 0xc0, 0xc3, 0x21, 0x87, 0xeb, 0x23, 0x69, 0x02, 0xb5, 0x82,
@@ -977,7 +976,7 @@ pub const HKDF_SHA2_224_KEY_OUT: [u8; 128] = [
 
 // SP 800-56Cr2 Two-Step HKDF-SHA-256 (hybrid) — ACVP-Server KDA-HKDF-Sp800-56Cr2 tgId=35 tcId=171
 // hmacAlg=SHA2-256, fixedInfoPattern=uPartyInfo||vPartyInfo||l, L=1024 bits (128 bytes)
-// IKM = Z || T (SP 800-56Cr2 §5.9.2 hybrid)
+// IKM = Z || T (SP 800-56Cr2 §2 hybrid)
 /// SP 800-56Cr2 Two-Step HKDF-SHA-256 salt.
 pub const HKDF_SHA2_256_SALT: [u8; 64] = [
     0x8b, 0xbf, 0xe9, 0xd4, 0x34, 0x9c, 0x1f, 0x9b, 0x30, 0x04, 0x92, 0x2e, 0xe7, 0x9f, 0xf9, 0xaa,
@@ -994,7 +993,7 @@ pub const HKDF_SHA2_256_IKM: [u8; 96] = [
     0x09, 0x53, 0x8f, 0xec, 0x3d, 0xd3, 0x09, 0x1d, 0x9d, 0x14, 0x49, 0x14, 0xf0, 0x04, 0xa7, 0x61,
     0x05, 0xa7, 0x83, 0xe2, 0x1c, 0xf1, 0x1b, 0x7d, 0x21, 0xd1, 0x07, 0xb9, 0x4c, 0x00, 0x51, 0xc4,
 ];
-/// SP 800-56Cr2 Two-Step HKDF-SHA-256 FixedInfo (pre-encoded per §5.8, pattern uPartyInfo||vPartyInfo||l).
+/// SP 800-56Cr2 Two-Step HKDF-SHA-256 FixedInfo (pre-encoded per §5.1, pattern uPartyInfo||vPartyInfo||l).
 pub const HKDF_SHA2_256_FIXED_INFO: [u8; 82] = [
     0xe8, 0xc8, 0xed, 0x34, 0x94, 0x34, 0xb0, 0x2e, 0x62, 0x3c, 0x7b, 0x8b, 0xd0, 0x36, 0xf4, 0x1d,
     0x0a, 0x5d, 0x7a, 0x07, 0x0d, 0xfa, 0xa3, 0xe5, 0xdf, 0x1d, 0xbe, 0xef, 0xc4, 0xd0, 0xac, 0x77,
@@ -1017,7 +1016,7 @@ pub const HKDF_SHA2_256_KEY_OUT: [u8; 128] = [
 
 // SP 800-56Cr2 Two-Step HKDF-SHA-384 (hybrid) — ACVP-Server KDA-HKDF-Sp800-56Cr2 tgId=41 tcId=201
 // hmacAlg=SHA2-384, fixedInfoPattern=uPartyInfo||vPartyInfo||l, L=1024 bits (128 bytes)
-// IKM = Z || T (SP 800-56Cr2 §5.9.2 hybrid)
+// IKM = Z || T (SP 800-56Cr2 §2 hybrid)
 /// SP 800-56Cr2 Two-Step HKDF-SHA-384 salt.
 pub const HKDF_SHA2_384_SALT: [u8; 128] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -1035,7 +1034,7 @@ pub const HKDF_SHA2_384_IKM: [u8; 43] = [
     0xb6, 0x0e, 0x8d, 0x3a, 0xda, 0xfd, 0xfe, 0x89, 0x98, 0x85, 0x5f, 0x2e, 0x7a, 0xc9, 0xe7, 0x7f,
     0x12, 0x65, 0x3e, 0x31, 0xeb, 0x8e, 0x1c, 0x16, 0x40, 0xf9, 0xcb,
 ];
-/// SP 800-56Cr2 Two-Step HKDF-SHA-384 FixedInfo (pre-encoded per §5.8, pattern uPartyInfo||vPartyInfo||l).
+/// SP 800-56Cr2 Two-Step HKDF-SHA-384 FixedInfo (pre-encoded per §5.1, pattern uPartyInfo||vPartyInfo||l).
 pub const HKDF_SHA2_384_FIXED_INFO: [u8; 94] = [
     0x5c, 0xfc, 0xc6, 0xf9, 0x36, 0x66, 0x38, 0x6d, 0x84, 0xa5, 0x84, 0x48, 0x48, 0x19, 0x86, 0x75,
     0xe5, 0xb0, 0x07, 0x8c, 0x47, 0x64, 0x42, 0xec, 0x75, 0x0f, 0xdc, 0xf3, 0xb7, 0x56, 0xeb, 0x9a,
@@ -1058,7 +1057,7 @@ pub const HKDF_SHA2_384_KEY_OUT: [u8; 128] = [
 
 // SP 800-56Cr2 Two-Step HKDF-SHA-512 (hybrid) — ACVP-Server KDA-HKDF-Sp800-56Cr2 tgId=69 tcId=341
 // hmacAlg=SHA2-512, fixedInfoPattern=uPartyInfo||vPartyInfo||l, L=1024 bits (128 bytes)
-// IKM = Z || T (SP 800-56Cr2 §5.9.2 hybrid)
+// IKM = Z || T (SP 800-56Cr2 §2 hybrid)
 /// SP 800-56Cr2 Two-Step HKDF-SHA-512 salt.
 pub const HKDF_SHA2_512_SALT: [u8; 128] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -1078,7 +1077,7 @@ pub const HKDF_SHA2_512_IKM: [u8; 73] = [
     0xd6, 0x92, 0xb3, 0xb2, 0x78, 0xcd, 0xff, 0xc5, 0xaa, 0x90, 0x6a, 0xee, 0x10, 0x13, 0xe5, 0xd3,
     0x54, 0xc6, 0x00, 0xd6, 0xc9, 0x33, 0xca, 0x58, 0x19,
 ];
-/// SP 800-56Cr2 Two-Step HKDF-SHA-512 FixedInfo (pre-encoded per §5.8, pattern uPartyInfo||vPartyInfo||l).
+/// SP 800-56Cr2 Two-Step HKDF-SHA-512 FixedInfo (pre-encoded per §5.1, pattern uPartyInfo||vPartyInfo||l).
 pub const HKDF_SHA2_512_FIXED_INFO: [u8; 104] = [
     0x06, 0x25, 0x41, 0xbe, 0x30, 0xf3, 0x03, 0xee, 0xd5, 0x04, 0x23, 0x8f, 0xfd, 0xfa, 0x59, 0x5c,
     0xc0, 0x4e, 0xd2, 0xc4, 0xc4, 0x81, 0x8b, 0x95, 0x0a, 0x01, 0xd2, 0x6e, 0x23, 0xb4, 0x7d, 0x74,
@@ -1102,7 +1101,7 @@ pub const HKDF_SHA2_512_KEY_OUT: [u8; 128] = [
 
 // SP 800-56Cr2 Two-Step HKDF-SHA-512/224 (hybrid) — ACVP-Server KDA-HKDF-Sp800-56Cr2 tgId=85 tcId=421
 // hmacAlg=SHA2-512/224, fixedInfoPattern=uPartyInfo||vPartyInfo||l, L=1024 bits (128 bytes)
-// IKM = Z || T (SP 800-56Cr2 §5.9.2 hybrid)
+// IKM = Z || T (SP 800-56Cr2 §2 hybrid)
 /// SP 800-56Cr2 Two-Step HKDF-SHA-512/224 salt.
 pub const HKDF_SHA2_512_224_SALT: [u8; 128] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -1121,7 +1120,7 @@ pub const HKDF_SHA2_512_224_IKM: [u8; 57] = [
     0x4f, 0xdf, 0xff, 0x17, 0xb0, 0xdb, 0x5c, 0x0f, 0x16, 0x0c, 0x59, 0xb0, 0xd1, 0x7d, 0x97, 0x51,
     0xb8, 0x7b, 0xa7, 0x17, 0x67, 0xc5, 0x87, 0x4f, 0xd4,
 ];
-/// SP 800-56Cr2 Two-Step HKDF-SHA-512/224 FixedInfo (pre-encoded per §5.8, pattern uPartyInfo||vPartyInfo||l).
+/// SP 800-56Cr2 Two-Step HKDF-SHA-512/224 FixedInfo (pre-encoded per §5.1, pattern uPartyInfo||vPartyInfo||l).
 pub const HKDF_SHA2_512_224_FIXED_INFO: [u8; 122] = [
     0x76, 0xae, 0x94, 0x21, 0x19, 0xd2, 0x64, 0x2c, 0xb9, 0x90, 0x57, 0x4f, 0x36, 0x2b, 0xa2, 0x5b,
     0x06, 0xf8, 0xbf, 0xbc, 0xef, 0x28, 0x89, 0xd3, 0x61, 0x59, 0x42, 0xcc, 0x13, 0xf6, 0x4d, 0xf2,
@@ -1146,7 +1145,7 @@ pub const HKDF_SHA2_512_224_KEY_OUT: [u8; 128] = [
 
 // SP 800-56Cr2 Two-Step HKDF-SHA-512/256 (hybrid) — ACVP-Server KDA-HKDF-Sp800-56Cr2 tgId=115 tcId=571
 // hmacAlg=SHA2-512/256, fixedInfoPattern=uPartyInfo||vPartyInfo||l, L=1024 bits (128 bytes)
-// IKM = Z || T (SP 800-56Cr2 §5.9.2 hybrid)
+// IKM = Z || T (SP 800-56Cr2 §2 hybrid)
 /// SP 800-56Cr2 Two-Step HKDF-SHA-512/256 salt.
 pub const HKDF_SHA2_512_256_SALT: [u8; 128] = [
     0xed, 0xfa, 0xca, 0x69, 0x1d, 0xad, 0xc9, 0xaa, 0x60, 0xed, 0x56, 0x70, 0x7d, 0xbf, 0x22, 0xac,
@@ -1166,7 +1165,7 @@ pub const HKDF_SHA2_512_256_IKM: [u8; 68] = [
     0x96, 0x13, 0x54, 0xe5, 0xd2, 0x52, 0xf1, 0x4f, 0x38, 0x7a, 0x1c, 0xd5, 0x8f, 0xd4, 0xf1, 0x50,
     0xfb, 0xb9, 0x01, 0xa1,
 ];
-/// SP 800-56Cr2 Two-Step HKDF-SHA-512/256 FixedInfo (pre-encoded per §5.8, pattern uPartyInfo||vPartyInfo||l).
+/// SP 800-56Cr2 Two-Step HKDF-SHA-512/256 FixedInfo (pre-encoded per §5.1, pattern uPartyInfo||vPartyInfo||l).
 pub const HKDF_SHA2_512_256_FIXED_INFO: [u8; 64] = [
     0xbf, 0xd3, 0x1c, 0x52, 0xa6, 0xf0, 0xbf, 0x70, 0x6f, 0x5e, 0x08, 0x39, 0xa8, 0xf5, 0x18, 0x3f,
     0x62, 0x61, 0x1b, 0x1c, 0xee, 0x81, 0x7c, 0xaf, 0xeb, 0x08, 0x56, 0xb7, 0x0d, 0x6f, 0xee, 0x29,
@@ -1187,7 +1186,7 @@ pub const HKDF_SHA2_512_256_KEY_OUT: [u8; 128] = [
 
 // SP 800-56Cr2 Two-Step HKDF-SHA3-224 (hybrid) — ACVP-Server KDA-HKDF-Sp800-56Cr2 tgId=123 tcId=611
 // hmacAlg=SHA3-224, fixedInfoPattern=uPartyInfo||vPartyInfo||l, L=1024 bits (128 bytes)
-// IKM = Z || T (SP 800-56Cr2 §5.9.2 hybrid)
+// IKM = Z || T (SP 800-56Cr2 §2 hybrid)
 /// SP 800-56Cr2 Two-Step HKDF-SHA3-224 salt.
 pub const HKDF_SHA3_224_SALT: [u8; 144] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -1207,7 +1206,7 @@ pub const HKDF_SHA3_224_IKM: [u8; 53] = [
     0x07, 0xad, 0x92, 0x31, 0xd3, 0x1b, 0x81, 0xe1, 0x92, 0xaf, 0x72, 0x8f, 0x1b, 0xcc, 0x3d, 0x78,
     0x92, 0x49, 0x25, 0x4d, 0xf5,
 ];
-/// SP 800-56Cr2 Two-Step HKDF-SHA3-224 FixedInfo (pre-encoded per §5.8, pattern uPartyInfo||vPartyInfo||l).
+/// SP 800-56Cr2 Two-Step HKDF-SHA3-224 FixedInfo (pre-encoded per §5.1, pattern uPartyInfo||vPartyInfo||l).
 pub const HKDF_SHA3_224_FIXED_INFO: [u8; 64] = [
     0xc1, 0xc6, 0x0b, 0xad, 0x6c, 0xec, 0x0f, 0x5d, 0x29, 0xc5, 0xc3, 0xba, 0x7d, 0xc5, 0xcc, 0x51,
     0x77, 0xe7, 0xa6, 0x2f, 0x79, 0xb5, 0x7a, 0x18, 0x44, 0x1f, 0xc9, 0x91, 0xc1, 0x0c, 0x94, 0x05,
@@ -1228,7 +1227,7 @@ pub const HKDF_SHA3_224_KEY_OUT: [u8; 128] = [
 
 // SP 800-56Cr2 Two-Step HKDF-SHA3-256 (hybrid) — ACVP-Server KDA-HKDF-Sp800-56Cr2 tgId=149 tcId=741
 // hmacAlg=SHA3-256, fixedInfoPattern=uPartyInfo||vPartyInfo||l, L=1024 bits (128 bytes)
-// IKM = Z || T (SP 800-56Cr2 §5.9.2 hybrid)
+// IKM = Z || T (SP 800-56Cr2 §2 hybrid)
 /// SP 800-56Cr2 Two-Step HKDF-SHA3-256 salt.
 pub const HKDF_SHA3_256_SALT: [u8; 136] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -1247,7 +1246,7 @@ pub const HKDF_SHA3_256_IKM: [u8; 44] = [
     0xae, 0x59, 0x67, 0x8d, 0x37, 0x2f, 0xca, 0xdf, 0xed, 0xff, 0x3d, 0xc0, 0xf7, 0xe9, 0x35, 0x40,
     0x46, 0x58, 0x3c, 0xcf, 0xb2, 0x99, 0x9c, 0x0a, 0x47, 0x6a, 0xe8, 0x52,
 ];
-/// SP 800-56Cr2 Two-Step HKDF-SHA3-256 FixedInfo (pre-encoded per §5.8, pattern uPartyInfo||vPartyInfo||l).
+/// SP 800-56Cr2 Two-Step HKDF-SHA3-256 FixedInfo (pre-encoded per §5.1, pattern uPartyInfo||vPartyInfo||l).
 pub const HKDF_SHA3_256_FIXED_INFO: [u8; 66] = [
     0xf1, 0x38, 0x2e, 0xa0, 0x5b, 0x68, 0xb0, 0x94, 0xa0, 0x1f, 0x8e, 0x75, 0x87, 0xc3, 0xec, 0xd1,
     0x4d, 0xab, 0x5d, 0x04, 0xa0, 0x7c, 0xc4, 0x78, 0xa4, 0x11, 0xfc, 0xa5, 0xe5, 0x12, 0xcd, 0x39,
@@ -1269,7 +1268,7 @@ pub const HKDF_SHA3_256_KEY_OUT: [u8; 128] = [
 
 // SP 800-56Cr2 Two-Step HKDF-SHA3-384 (hybrid) — ACVP-Server KDA-HKDF-Sp800-56Cr2 tgId=171 tcId=851
 // hmacAlg=SHA3-384, fixedInfoPattern=uPartyInfo||vPartyInfo||l, L=1024 bits (128 bytes)
-// IKM = Z || T (SP 800-56Cr2 §5.9.2 hybrid)
+// IKM = Z || T (SP 800-56Cr2 §2 hybrid)
 /// SP 800-56Cr2 Two-Step HKDF-SHA3-384 salt.
 pub const HKDF_SHA3_384_SALT: [u8; 104] = [
     0xf1, 0x99, 0x69, 0xe9, 0xf4, 0x6c, 0x0b, 0x5f, 0xd2, 0x4f, 0x1c, 0x74, 0xf9, 0x6c, 0x09, 0xf5,
@@ -1287,7 +1286,7 @@ pub const HKDF_SHA3_384_IKM: [u8; 55] = [
     0x61, 0x9d, 0x3c, 0xea, 0xd3, 0x49, 0x14, 0xe8, 0xc9, 0x67, 0xc2, 0x95, 0x83, 0x88, 0x48, 0x56,
     0x70, 0xee, 0xb1, 0x97, 0x69, 0x98, 0xce,
 ];
-/// SP 800-56Cr2 Two-Step HKDF-SHA3-384 FixedInfo (pre-encoded per §5.8, pattern uPartyInfo||vPartyInfo||l).
+/// SP 800-56Cr2 Two-Step HKDF-SHA3-384 FixedInfo (pre-encoded per §5.1, pattern uPartyInfo||vPartyInfo||l).
 pub const HKDF_SHA3_384_FIXED_INFO: [u8; 77] = [
     0x5f, 0x21, 0x1b, 0xe2, 0x9e, 0xd6, 0xf9, 0x18, 0x9c, 0xde, 0x7c, 0x1e, 0xa5, 0x52, 0x3b, 0xbd,
     0x28, 0xf7, 0x4a, 0xad, 0xb7, 0xcc, 0xd8, 0x40, 0xe9, 0x35, 0x54, 0x0b, 0x13, 0xc1, 0x70, 0x80,
@@ -1309,7 +1308,7 @@ pub const HKDF_SHA3_384_KEY_OUT: [u8; 128] = [
 
 // SP 800-56Cr2 Two-Step HKDF-SHA3-512 (hybrid) — ACVP-Server KDA-HKDF-Sp800-56Cr2 tgId=197 tcId=981
 // hmacAlg=SHA3-512, fixedInfoPattern=uPartyInfo||vPartyInfo||l, L=1024 bits (128 bytes)
-// IKM = Z || T (SP 800-56Cr2 §5.9.2 hybrid)
+// IKM = Z || T (SP 800-56Cr2 §2 hybrid)
 /// SP 800-56Cr2 Two-Step HKDF-SHA3-512 salt.
 pub const HKDF_SHA3_512_SALT: [u8; 72] = [
     0xfa, 0x61, 0xd1, 0x98, 0xd8, 0x56, 0x58, 0x49, 0xfb, 0x6a, 0xd0, 0x35, 0xa3, 0x26, 0x5b, 0x21,
@@ -1324,7 +1323,7 @@ pub const HKDF_SHA3_512_IKM: [u8; 42] = [
     0x9a, 0x6e, 0x1d, 0xd6, 0xa2, 0xc1, 0x67, 0x3b, 0x8d, 0x4a, 0xfc, 0x72, 0x84, 0x9a, 0xba, 0x6f,
     0xa9, 0xeb, 0xc8, 0xbb, 0xae, 0xbd, 0x0e, 0xf7, 0xe9, 0xf3,
 ];
-/// SP 800-56Cr2 Two-Step HKDF-SHA3-512 FixedInfo (pre-encoded per §5.8, pattern uPartyInfo||vPartyInfo||l).
+/// SP 800-56Cr2 Two-Step HKDF-SHA3-512 FixedInfo (pre-encoded per §5.1, pattern uPartyInfo||vPartyInfo||l).
 pub const HKDF_SHA3_512_FIXED_INFO: [u8; 92] = [
     0x1b, 0x90, 0xbb, 0x99, 0x01, 0xcb, 0xa3, 0xc9, 0xca, 0xbc, 0x8e, 0xf0, 0xcf, 0x62, 0x18, 0xcc,
     0x43, 0x53, 0x1f, 0x28, 0xec, 0x29, 0xf4, 0xdc, 0xcb, 0x53, 0xe9, 0xdd, 0xc6, 0x4b, 0x85, 0x64,

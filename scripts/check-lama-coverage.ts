@@ -58,8 +58,9 @@
 // `crates/`, and every other function named in GUARDED_EXTRA, must have
 // `require_self_test_started()?;` as the first statement of its body (or
 // `let started = require_self_test_started_token()?;`, which runs that guard
-// and keeps its proof), and
-// the number of such functions must equal GUARDED_COUNT. The count stops the
+// and keeps its proof), or, for a function in SERVICE_GATED,
+// `require_operational()?;`, and the number of such functions must equal
+// GUARDED_COUNT. The count stops the
 // sweep passing because it found fewer functions than exist. `--guard-sweep`
 // runs only this sweep over another directory with another expected count;
 // `scripts/fixtures/guard-sweep` holds twelve functions the sweep must reject
@@ -664,11 +665,11 @@ function manifestNames(text: string): Map<string, Set<string>> {
 // ── guard sweep ──────────────────────────────────────────────────────────
 
 /// Public `*_internal` functions plus the extra guarded functions below.
-const GUARDED_COUNT = 160;
+const GUARDED_COUNT = 163;
 
-/// Service entry points of the KDF, TLS KDF, AES-mode and CMAC crates. These are
-/// approved services, so they open with the service gate
-/// `require_operational()?`. No other function in the sweep may: an
+/// Service entry points of the KDF, TLS KDF, AES-mode and CMAC crates, approved
+/// or kept for a deprecated C function. They refuse service until the module is
+/// operational, so they open with the service gate `require_operational()?`. No other function in the sweep may: an
 /// `*_internal` function, a non-service constructor and an output point a
 /// CAST uses must admit `SelfTest`.
 const SERVICE_GATED: [string, string][] = [
@@ -687,6 +688,8 @@ const SERVICE_GATED: [string, string][] = [
   ["oxicrypt-kdf/src/lib.rs", "extract"],
   ["oxicrypt-kdf/src/lib.rs", "expand"],
   ["oxicrypt-kdf/src/lib.rs", "derive"],
+  ["oxicrypt-kdf/src/lib.rs", "hkdf_sha512_extract_deprecated"],
+  ["oxicrypt-kdf/src/lib.rs", "hkdf_sha512_expand_deprecated"],
   ...[
     "tls12_extended_master_secret",
     "tls12_key_expansion",
@@ -701,7 +704,6 @@ const GUARDED_EXTRA: [string, string][] = [
   ["oxicrypt-ecdsa/src/p256_ecdsa.rs", "private_scalar"],
   ["oxicrypt-ecdsa/src/p384_ecdsa.rs", "private_scalar"],
   ["oxicrypt-eddsa/src/ed25519.rs", "seed"],
-  ["oxicrypt-kdf/src/lib.rs", "prk"],
   ["oxicrypt-ecdsa/src/p256_ecdsa.rs", "public_key"],
   ["oxicrypt-ecdsa/src/p384_ecdsa.rs", "public_key"],
   ["oxicrypt-eddsa/src/ed25519.rs", "public_key"],

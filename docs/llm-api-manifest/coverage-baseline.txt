@@ -215,14 +215,12 @@ oxicrypt-ffi struct OxiHmacDrbgSha256
 oxicrypt-hmac struct Hmac
 oxicrypt-hmac trait BlockHash
 oxicrypt-integrity fn hmac_cast
-oxicrypt-kdf fn hkdf_self_test_sha1
 oxicrypt-kdf struct Hkdf
 oxicrypt-kdf struct Pbkdf2
 oxicrypt-kdf struct Sp800_108Counter
 oxicrypt-kdf struct Sp800_108DoublePipeline
 oxicrypt-kdf struct Sp800_108Feedback
 oxicrypt-kdf trait PrfHmac
-oxicrypt-kdf type HkdfSha1
 oxicrypt-kdf type HkdfSha224
 oxicrypt-kdf type HkdfSha256
 oxicrypt-kdf type HkdfSha384

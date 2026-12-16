@@ -301,7 +301,8 @@ let shared_secret = compute_shared_secret_p256(&our_d, &peer_pk)?;  // [u8; 32]
 ```
 
 The shared secret is the x-coordinate of the resulting point, suitable
-for input to a KDF (SP 800-56Cr2 two-step or HKDF).
+for input to a KDF such as the one-call HKDF, `HkdfSha256::derive`
+(SP 800-56C Rev. 2 §5.1).
 
 ## DH-3072 (finite-field key agreement)
 
@@ -321,8 +322,9 @@ let z_bob = compute_shared_secret_3072(&bob_x, &alice_y)?;
 assert_eq!(z_alice, z_bob);
 ```
 
-`Z` is the raw shared secret — feed it into an SP 800-56Cr2 extractor or
-HKDF before using it as keying material.
+`Z` is the raw shared secret — feed it into a KDF such as the one-call
+HKDF, `HkdfSha384::derive` (SP 800-56C Rev. 2 §5.1), before using it as
+keying material.
 
 ## ML-KEM (post-quantum key encapsulation, FIPS 203)
 
@@ -354,7 +356,7 @@ assert_eq!(ss_sender, ss_recipient);   // both are [u8; 32]
 any draw, for a DRBG below the parameter set's strength: 128 bits for
 ML-KEM-512, 192 for ML-KEM-768, 256 for ML-KEM-1024. A failed pairwise
 consistency test returns `ConditionalTestFailed` and puts the module in its
-error state. A seed passed to `expand_key` is the caller's to wipe.
+error state. A seed passed to `expand_key` is the caller's to zeroize.
 ML-KEM-512 and ML-KEM-768 are available via the `ml_kem_512` /
 `ml_kem_768` modules with the same API.
 

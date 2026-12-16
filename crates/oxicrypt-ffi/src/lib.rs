@@ -1530,18 +1530,17 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_extract(
     if prk_out.is_null() {
         return R::NullPointer as c_int;
     }
+    if let Err(e) = pq::admit(oxicrypt_module::Service::Tls13KdfSha256) {
+        return e as c_int;
+    }
     let salt_opt = if salt.is_empty() { None } else { Some(salt) };
-    let hk = match oxicrypt_kdf::HkdfSha256::extract(salt_opt, ikm) {
-        Ok(h) => h,
-        Err(e) => return R::from(e) as c_int,
-    };
-    let prk = match hk.prk() {
-        Ok(p) => p,
-        Err(e) => return R::from(e) as c_int,
-    };
+    let mut prk = oxicrypt_zeroize::Zeroizing::new([0u8; 32]);
+    if let Err(e) = oxicrypt_kdf::HkdfSha256::extract(salt_opt, ikm, &mut prk) {
+        return R::from(e) as c_int;
+    }
     // SAFETY: `prk_out` is valid for writes of 32 bytes by contract,
     // and the local `prk` does not overlap it.
-    if let Err(e) = unsafe { write_out(prk_out, &prk[..32]) } {
+    if let Err(e) = unsafe { write_out(prk_out, &prk[..]) } {
         return e as c_int;
     }
     R::Ok as c_int
@@ -1578,15 +1577,17 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_expand(
     if okm_out.is_null() && okm_len > 0 {
         return R::NullPointer as c_int;
     }
-    let hk = match oxicrypt_kdf::HkdfSha256::from_prk(prk) {
-        Ok(h) => h,
-        Err(e) => return R::from(e) as c_int,
+    let Ok(prk) = <&[u8; 32]>::try_from(prk) else {
+        return R::Internal as c_int;
     };
+    if let Err(e) = pq::admit(oxicrypt_module::Service::Tls13KdfSha256) {
+        return e as c_int;
+    }
     // SAFETY: `okm_out` is valid for writes of `okm_len` bytes by contract
     // and is non-NULL unless `okm_len` is 0.
     unsafe {
         staged_output(okm_out, okm_len, STAGE_CAP_SHA256, |okm| {
-            status_kdf(hk.expand(info, okm))
+            status_kdf(oxicrypt_kdf::HkdfSha256::expand(prk, info, okm))
         })
     }
 }
@@ -1624,18 +1625,17 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_extract(
     if prk_out.is_null() {
         return R::NullPointer as c_int;
     }
+    if let Err(e) = pq::admit(oxicrypt_module::Service::Tls13KdfSha384) {
+        return e as c_int;
+    }
     let salt_opt = if salt.is_empty() { None } else { Some(salt) };
-    let hk = match oxicrypt_kdf::HkdfSha384::extract(salt_opt, ikm) {
-        Ok(h) => h,
-        Err(e) => return R::from(e) as c_int,
-    };
-    let prk = match hk.prk() {
-        Ok(p) => p,
-        Err(e) => return R::from(e) as c_int,
-    };
+    let mut prk = oxicrypt_zeroize::Zeroizing::new([0u8; 48]);
+    if let Err(e) = oxicrypt_kdf::HkdfSha384::extract(salt_opt, ikm, &mut prk) {
+        return R::from(e) as c_int;
+    }
     // SAFETY: `prk_out` is valid for writes of 48 bytes by contract,
     // and the local `prk` does not overlap it.
-    if let Err(e) = unsafe { write_out(prk_out, &prk[..48]) } {
+    if let Err(e) = unsafe { write_out(prk_out, &prk[..]) } {
         return e as c_int;
     }
     R::Ok as c_int
@@ -1672,15 +1672,17 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_expand(
     if okm_out.is_null() && okm_len > 0 {
         return R::NullPointer as c_int;
     }
-    let hk = match oxicrypt_kdf::HkdfSha384::from_prk(prk) {
-        Ok(h) => h,
-        Err(e) => return R::from(e) as c_int,
+    let Ok(prk) = <&[u8; 48]>::try_from(prk) else {
+        return R::Internal as c_int;
     };
+    if let Err(e) = pq::admit(oxicrypt_module::Service::Tls13KdfSha384) {
+        return e as c_int;
+    }
     // SAFETY: `okm_out` is valid for writes of `okm_len` bytes by contract
     // and is non-NULL unless `okm_len` is 0.
     unsafe {
         staged_output(okm_out, okm_len, STAGE_CAP_SHA384, |okm| {
-            status_kdf(hk.expand(info, okm))
+            status_kdf(oxicrypt_kdf::HkdfSha384::expand(prk, info, okm))
         })
     }
 }
@@ -1718,18 +1720,19 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_extract(
     if prk_out.is_null() {
         return R::NullPointer as c_int;
     }
+    if let Err(e) = pq::admit(oxicrypt_module::Service::HkdfSha512) {
+        return e as c_int;
+    }
     let salt_opt = if salt.is_empty() { None } else { Some(salt) };
-    let hk = match oxicrypt_kdf::HkdfSha512::extract(salt_opt, ikm) {
-        Ok(h) => h,
-        Err(e) => return R::from(e) as c_int,
-    };
-    let prk = match hk.prk() {
-        Ok(p) => p,
-        Err(e) => return R::from(e) as c_int,
-    };
+    let mut prk = oxicrypt_zeroize::Zeroizing::new([0u8; 64]);
+    #[allow(deprecated)]
+    let extracted = oxicrypt_kdf::hkdf_sha512_extract_deprecated(salt_opt, ikm, &mut prk);
+    if let Err(e) = extracted {
+        return R::from(e) as c_int;
+    }
     // SAFETY: `prk_out` is valid for writes of 64 bytes by contract,
     // and the local `prk` does not overlap it.
-    if let Err(e) = unsafe { write_out(prk_out, &prk[..64]) } {
+    if let Err(e) = unsafe { write_out(prk_out, &prk[..]) } {
         return e as c_int;
     }
     R::Ok as c_int
@@ -1766,15 +1769,19 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_expand(
     if okm_out.is_null() && okm_len > 0 {
         return R::NullPointer as c_int;
     }
-    let hk = match oxicrypt_kdf::HkdfSha512::from_prk(prk) {
-        Ok(h) => h,
-        Err(e) => return R::from(e) as c_int,
+    let Ok(prk) = <&[u8; 64]>::try_from(prk) else {
+        return R::Internal as c_int;
     };
+    if let Err(e) = pq::admit(oxicrypt_module::Service::HkdfSha512) {
+        return e as c_int;
+    }
     // SAFETY: `okm_out` is valid for writes of `okm_len` bytes by contract
     // and is non-NULL unless `okm_len` is 0.
     unsafe {
         staged_output(okm_out, okm_len, STAGE_CAP_SHA512, |okm| {
-            status_kdf(hk.expand(info, okm))
+            #[allow(deprecated)]
+            let expanded = oxicrypt_kdf::hkdf_sha512_expand_deprecated(prk, info, okm);
+            status_kdf(expanded)
         })
     }
 }

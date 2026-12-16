@@ -387,10 +387,8 @@ fn encode_party_info(party: &JsonValue, out: &mut Vec<u8>) -> Result<(), Dispatc
 
 /// Which HKDF instantiation a KDA-HKDF group targets.
 ///
-/// SHA-1 is out of scope for SP 800-56C Rev 2 (see the note in
-/// `oxicrypt_kdf::hkdf_self_test_sha1`); the ACVP-Server slice does not
-/// ship a SHA-1 group, and the dispatcher refuses one if one ever
-/// appears in a future re-pin.
+/// The module offers no HKDF over SHA-1, so the dispatcher refuses a
+/// SHA-1 group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HkdfVariant {
     Sha2_224,
@@ -419,7 +417,7 @@ impl HkdfVariant {
             "SHA3-384" => Ok(Self::Sha3_384),
             "SHA3-512" => Ok(Self::Sha3_512),
             _ => Err(DispatchError::Unsupported(
-                "KDA-HKDF hmacAlg (SHA-1 out of scope for SP 800-56Cr2)",
+                "KDA-HKDF hmacAlg (the module offers no HKDF over SHA-1)",
             )),
         }
     }
@@ -432,68 +430,49 @@ impl HkdfVariant {
         out_bytes: usize,
     ) -> Result<Vec<u8>, DispatchError> {
         let mut okm = vec![0u8; out_bytes];
-        match self {
-            Self::Sha2_224 => {
-                let hk = HkdfSha224::extract(Some(salt), ikm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha224::extract"))?;
-                hk.expand(info, &mut okm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha224::expand"))?;
-            }
-            Self::Sha2_256 => {
-                let hk = HkdfSha256::extract(Some(salt), ikm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha256::extract"))?;
-                hk.expand(info, &mut okm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha256::expand"))?;
-            }
-            Self::Sha2_384 => {
-                let hk = HkdfSha384::extract(Some(salt), ikm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha384::extract"))?;
-                hk.expand(info, &mut okm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha384::expand"))?;
-            }
-            Self::Sha2_512 => {
-                let hk = HkdfSha512::extract(Some(salt), ikm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha512::extract"))?;
-                hk.expand(info, &mut okm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha512::expand"))?;
-            }
-            Self::Sha2_512_224 => {
-                let hk = HkdfSha512_224::extract(Some(salt), ikm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha512_224::extract"))?;
-                hk.expand(info, &mut okm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha512_224::expand"))?;
-            }
-            Self::Sha2_512_256 => {
-                let hk = HkdfSha512_256::extract(Some(salt), ikm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha512_256::extract"))?;
-                hk.expand(info, &mut okm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha512_256::expand"))?;
-            }
-            Self::Sha3_224 => {
-                let hk = HkdfSha3_224::extract(Some(salt), ikm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha3_224::extract"))?;
-                hk.expand(info, &mut okm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha3_224::expand"))?;
-            }
-            Self::Sha3_256 => {
-                let hk = HkdfSha3_256::extract(Some(salt), ikm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha3_256::extract"))?;
-                hk.expand(info, &mut okm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha3_256::expand"))?;
-            }
-            Self::Sha3_384 => {
-                let hk = HkdfSha3_384::extract(Some(salt), ikm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha3_384::extract"))?;
-                hk.expand(info, &mut okm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha3_384::expand"))?;
-            }
-            Self::Sha3_512 => {
-                let hk = HkdfSha3_512::extract(Some(salt), ikm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha3_512::extract"))?;
-                hk.expand(info, &mut okm)
-                    .map_err(|_| DispatchError::Crypto("HkdfSha3_512::expand"))?;
-            }
-        }
+        let (result, what) = match self {
+            Self::Sha2_224 => (
+                HkdfSha224::derive(Some(salt), ikm, info, &mut okm),
+                "HkdfSha224::derive",
+            ),
+            Self::Sha2_256 => (
+                HkdfSha256::derive(Some(salt), ikm, info, &mut okm),
+                "HkdfSha256::derive",
+            ),
+            Self::Sha2_384 => (
+                HkdfSha384::derive(Some(salt), ikm, info, &mut okm),
+                "HkdfSha384::derive",
+            ),
+            Self::Sha2_512 => (
+                HkdfSha512::derive(Some(salt), ikm, info, &mut okm),
+                "HkdfSha512::derive",
+            ),
+            Self::Sha2_512_224 => (
+                HkdfSha512_224::derive(Some(salt), ikm, info, &mut okm),
+                "HkdfSha512_224::derive",
+            ),
+            Self::Sha2_512_256 => (
+                HkdfSha512_256::derive(Some(salt), ikm, info, &mut okm),
+                "HkdfSha512_256::derive",
+            ),
+            Self::Sha3_224 => (
+                HkdfSha3_224::derive(Some(salt), ikm, info, &mut okm),
+                "HkdfSha3_224::derive",
+            ),
+            Self::Sha3_256 => (
+                HkdfSha3_256::derive(Some(salt), ikm, info, &mut okm),
+                "HkdfSha3_256::derive",
+            ),
+            Self::Sha3_384 => (
+                HkdfSha3_384::derive(Some(salt), ikm, info, &mut okm),
+                "HkdfSha3_384::derive",
+            ),
+            Self::Sha3_512 => (
+                HkdfSha3_512::derive(Some(salt), ikm, info, &mut okm),
+                "HkdfSha3_512::derive",
+            ),
+        };
+        result.map_err(|_| DispatchError::Crypto(what))?;
         Ok(okm)
     }
 }

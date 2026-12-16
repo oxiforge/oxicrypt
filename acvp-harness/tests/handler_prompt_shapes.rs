@@ -1,20 +1,12 @@
-//! Tests of three ACVP handlers against prompt shapes they must accept:
+//! Tests of ACVP handlers against the prompt shapes ACVTS sends. The
+//! `// ── … ──` banners map the file: ctrDRBG no-df additional input,
+//! KDA-HKDF VAL groups, ECDSA without field `d`, KMAC XOF dispatch,
+//! SP 800-108 generative AFT, SLH-DSA keyGen seed fields, and LMS
+//! verification only.
 //!
-//! 1. `ctrDRBG` no-df non-PR generate pads or truncates the
-//!    additional_input to seed_len before calling upstream
-//!    `oxicrypt_drbg::ctr::generate_no_df`, which strictly requires
-//!    `additional_input.len() == F::SEED_LEN`. The two tests below
-//!    cover DISPATCH only — neither compares `returnedBits` to an
-//!    expected value, so the padding direction and content are not
-//!    observed here.
-//! 2. `KDA-HKDF-Sp800-56Cr2` handler must accept `testType=VAL` groups
-//!    in addition to `AFT`. VAL groups carry a candidate `dkm` per test;
-//!    the response shape is `{tcId, testPassed: <bool>}`.
-//! 3. `ECDSA` `sigGen` and `keyGen` handlers must NOT read field `d`
-//!    from the prompt — both modes are FIPS 186-5 §A.2.2 generative.
-//!    The IUT samples a fresh keypair via the module's DRBG-backed
-//!    keygen API and reports `d` (keyGen) or `qx`/`qy` at group level
-//!    plus per-test `r`/`s` (sigGen).
+//! The ctrDRBG tests check dispatch only: neither compares
+//! `returnedBits` to an expected value, so the padding of the additional
+//! input is not observed here.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -39,10 +31,6 @@ fn first_test(group: &JsonValue) -> &JsonValue {
 /// additional_input || 0^seedlen, seedlen)`. ACVP supplies arbitrary
 /// `additionalInputLen`; the handler must pad short inputs with zeros
 /// and truncate long inputs before calling upstream `generate_no_df`.
-///
-/// Pre-fix: this prompt produces `crypto: ctrDRBG: generate_no_df failed`
-/// because upstream `oxicrypt_drbg::ctr::generate_no_df` returns
-/// `InvalidSeedLength` when `additional_input.len() != F::SEED_LEN`.
 #[test]
 fn ctrdrbg_no_df_non_pr_short_additional_input_dispatches() {
     ensure_initialized().unwrap();
@@ -156,9 +144,8 @@ fn expected_okm() -> Vec<u8> {
     // partyU.partyId = "AAAA" (hex) = 0xAA 0xAA, partyV = "BBBB" = 0xBB 0xBB
     let mut fixed_info = vec![0xAA, 0xAA, 0xBB, 0xBB];
     fixed_info.extend_from_slice(&256u32.to_be_bytes());
-    let prk = HkdfSha256::extract(Some(&salt), &z).unwrap();
     let mut okm = vec![0u8; 32];
-    prk.expand(&fixed_info, &mut okm).unwrap();
+    HkdfSha256::derive(Some(&salt), &z, &fixed_info, &mut okm).unwrap();
     okm
 }
 
@@ -631,10 +618,9 @@ fn kmac128_unified_handler_defaults_to_non_xof_when_flag_absent() {
 
 // ── KDF (SP 800-108r1) generative-AFT — handler must NOT read fixedData ──
 //
-// ACVP demo session 726988 returned DISPATCH_ERROR `missing field "fixedData"`
-// because the live AFT prompt only supplies `keyIn` per test. The IUT samples
-// its own Label + Context, assembles the fixed-input string per SP 800-108
-// §5.2, derives `keyOut`, and echoes `fixedData` back. (PR #40, 2026-05-04)
+// A generative AFT prompt supplies only `keyIn` per test. The IUT samples its
+// own Label and Context, assembles the fixed input data per SP 800-108 Rev. 1
+// §4, derives `keyOut`, and returns `fixedData` with it.
 
 fn kbkdf_counter_generative_prompt(mac_mode: &str, key_out_bits: u64) -> JsonValue {
     let prompt_text = format!(
@@ -676,10 +662,8 @@ fn kbkdf_feedback_generative_prompt(
                     { "tcId": 2, "keyIn": "FFEEDDCCBBAA99887766554433221100" }
                 ]"#
     } else {
-        // PRF-output sized IVs vary per macMode, but a 64-byte hex
-        // string is the longest any of the handler's macModes asks
-        // for and shorter macModes truncate via the iv_len gate; the
-        // prompt-shape contract is just "iv is present and decodable".
+        // One 64-byte IV for every macMode: this test checks only that
+        // `iv` is read, not its length.
         r#"[
                     { "tcId": 1, "keyIn": "00112233445566778899AABBCCDDEEFF",
                       "iv": "AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899" },
@@ -922,9 +906,7 @@ fn kbkdf_counter_deterministic_path_still_works() {
     );
     let reported_key_out =
         hex::decode(t.get("keyOut").and_then(JsonValue::as_str).unwrap()).unwrap();
-    // Deterministic path must not echo the optional generative-shape fields
-    // — the response shape mirrors what the handler emitted before the
-    // generative branch was added (just `tcId` + `keyOut`).
+    // Deterministic path: the response carries only `tcId` and `keyOut`.
     assert!(
         t.get("fixedData").is_none(),
         "deterministic path must not echo fixedData"
@@ -943,12 +925,9 @@ fn kbkdf_counter_deterministic_path_still_works() {
 
 // ── SLH-DSA keyGen: read skSeed/skPrf/pkSeed as 3 separate fields ──
 
-/// Per `slh-dsa §8.1.2 Table 10`, the SLH-DSA keyGen test case carries
-/// THREE separate hex fields: `skSeed`, `skPrf`, `pkSeed` — not a
-/// single pre-concatenated `seed`. Pre-fix, the handler at
-/// `slh_dsa.rs:113-122` read a single `seed` field expecting 96 B
-/// concat, which would fail with `MissingField("seed")` against any
-/// spec-conformant prompt.
+/// Per `draft-livelsberger-acvp-slh-dsa §8.1.2 Table 10`, the SLH-DSA
+/// keyGen test case carries THREE separate hex fields: `skSeed`, `skPrf`,
+/// `pkSeed` — not a single pre-concatenated `seed`.
 fn slh_dsa_keygen_3field_prompt(
     sk_seed_hex: &str,
     sk_prf_hex: &str,

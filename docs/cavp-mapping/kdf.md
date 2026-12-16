@@ -30,7 +30,11 @@ The two TLS handlers:
 | Handler struct | Hashes answered | Functions called |
 | --- | --- | --- |
 | `Tls12KdfRfc7627Handler` | `SHA2-256`, `SHA2-384`, `SHA2-512` | `tls12_extended_master_secret_internal`, then `tls12_key_expansion_internal` on its master secret |
-| `Tls13KdfHandler` | `SHA2-256`, `SHA2-384` | `tls13_derive_secret_internal`, bound to `Tls13Prf` |
+| `Tls13KdfHandler` | `SHA2-256`, `SHA2-384` | `Hkdf::extract` of `oxicrypt-kdf` for the three extract steps, and `tls13_derive_secret_internal`, bound to `Tls13Prf` |
+
+`KdaHkdfHandler` answers the ten HKDF hashes of `oxicrypt-kdf`, SHA2-224
+to SHA3-512, with the one-call `Hkdf::derive`; the module offers no HKDF
+over SHA-1, and the handler refuses an `hmacAlg` of `SHA-1`.
 
 Each TLS handler's answers are compared with NIST's for the vendored
 ACVP sample slice of its algorithm in `acvp-harness/tests/round_trip.rs`:

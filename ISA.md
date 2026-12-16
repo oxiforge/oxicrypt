@@ -158,17 +158,18 @@ wave that follows it.
   date. Every IG section that the code, this document or the Security Policy cites is listed here
   with its *Last Modified Date* in the fetched edition, in one of three states:
   - **Reconciled at the section's current date:** 2.4.B Tracking the Component Validation List
-    (2026-08-19), 10.3.A Cryptographic Algorithm Self-Test
+    (2026-08-19), 2.4.C Approved Security Service Indicator (2023-11-22), 10.3.A Cryptographic Algorithm Self-Test
     Requirements (2026-11-20), C.B Validation Testing of Hash Algorithms and Higher Cryptographic
     Algorithm Using Hash Algorithms (2020-09-21), C.H Key/IV Pair Uniqueness Requirements from SP 800-38D
     (2026-11-20), D.J Entropy Estimation and Compliance with SP 800-90B (2021-11-05), D.K
-    Interpretation of SP 800-90B Requirements (2026-04-16), D.Q Transition of the TLS 1.2 KDF to
+    Interpretation of SP 800-90B Requirements (2026-04-16), D.N SP 800-132 Password-Based Key Derivation
+    for Storage Applications (2026-11-20), D.Q Transition of the TLS 1.2 KDF to
     Support the Extended Master Secret (2023-03-17). Reconciled means every requirement in
     the section that applies to the module has been read against the code and each gap is named;
     it does not mean there is no gap.
   - **Reconciled at an earlier date and amended since, reconciliation owed:** D.G Key Transport
     Methods (reconciled at 2026-08-19, amended 2026-11-20).
-  - **Cited, with no reconciliation on record:** 1.A (2024-07-26), 2.4.C (2023-11-22), 9.3.A
+  - **Cited, with no reconciliation on record:** 1.A (2024-07-26), 9.3.A
     (2024-07-26), 9.5.A (2025-04-18), 9.7.B (2025-09-02), 10.2.A (2023-03-17), 10.3.E
     (2021-08-27), C.N (2024-09-10), D.H (2026-08-19), D.S (2026-11-20), D.T (2026-11-20), D.U
     (2026-11-20).

@@ -390,21 +390,33 @@ and reseed return the module's `Error` directly.
 
 ## KDF — `oxicrypt_kdf`
 
+Each function is gated on its own service identifier, one per family and
+hash, and zeroizes its output on any error after its entry checks.
+
 ### PBKDF2
 
 | Method | Description |
 |--------|-------------|
-| `Pbkdf2::derive(hmac_alg, password, salt, iterations, output)` | SP 800-132 / RFC 8018 |
+| `Pbkdf2HmacSha256::derive(password, salt, iterations, out)` | SP 800-132 / RFC 8018, over each of the 11 HMAC hashes; refuses a password under 10 bytes, a salt under 16 bytes, fewer than 1,000 iterations and an output under 14 bytes |
 
 ### KBKDF (SP 800-108)
 
-Counter, feedback, and double-pipeline iteration modes over all 11 HMAC
-instantiations.
+| Method | Description |
+|--------|-------------|
+| `Sp800_108CounterHmacSha256::derive(key, label, context, out)` | Counter mode |
+| `Sp800_108FeedbackHmacSha256::derive(key, iv, label, context, out)` | Feedback mode; the IV is exactly the HMAC output length |
+| `Sp800_108DoublePipelineHmacSha256::derive(key, label, context, out)` | Double-pipeline mode |
+
+Each mode exists over all 11 HMAC hashes, refuses a key under 14 bytes, a
+label containing `0x00`, an empty output and an output over 536,870,911
+bytes.
 
 ### HKDF
 
-Extract-then-expand over all 11 HMAC instantiations, with convenience
-one-shot functions.
+| Method | Description |
+|--------|-------------|
+| `HkdfSha256::derive(salt, ikm, info, okm)` | The HKDF service (SP 800-56C Rev. 2 §5.1), extract then expand in one call, over 10 hashes (no SHA-1) |
+| `HkdfSha256::extract(salt, ikm, prk_out)`, `HkdfSha256::expand(prk, info, okm)` | The two steps, for the TLS 1.3 key schedule only, gated on the TLS 1.3 KDF service; SHA-256 and SHA-384 only, refused under the CNSA profiles |
 
 ## ML-KEM — `oxicrypt_ml_kem`
 

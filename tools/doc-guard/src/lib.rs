@@ -272,7 +272,7 @@ mod tests {
         // it and the skip call that makes it a policy guard: a function whose
         // attribute was deleted never runs, and a guard that does not skip on
         // absence is not one this gate speaks for.
-        const GUARDED: [&str; 14] = [
+        const GUARDED: [&str; 21] = [
             "policy_states_the_alpha_values_the_code_implements",
             "alpha_means_the_same_thing_in_the_policy_and_the_crate_doc",
             "every_cited_resolution_is_named_somewhere_a_reviewer_can_reach",
@@ -287,6 +287,13 @@ mod tests {
             "policy_tls_self_test_row",
             "policy_tls_crate_inventory",
             "policy_no_kdf_components_tls",
+            "policy_kdf_service_rows",
+            "policy_pbkdf2_dn_statements",
+            "policy_kdf_caller_rules",
+            "policy_kdf_indicator",
+            "policy_hkdf_tls13_restriction",
+            "policy_kdf_ssp_rows",
+            "policy_kdf_self_test_row",
         ];
         let own_source = read_doc("tools/doc-guard/src/lib.rs");
         for guard in GUARDED {
@@ -3945,6 +3952,42 @@ documented here only for completeness:
     /// liveness assertions unrun.
     #[test]
     fn the_profile_gate_derivation_is_healthy() {
+        // The 32 KDF identifiers, which sit under the `oxicrypt-kdf` banner so
+        // that the policy rows derived from them name that crate.
+        const KDF_IDENTIFIERS: [&str; 32] = [
+            "HkdfSha224",
+            "HkdfSha256",
+            "HkdfSha384",
+            "HkdfSha512",
+            "HkdfSha512_224",
+            "HkdfSha512_256",
+            "HkdfSha3_224",
+            "HkdfSha3_256",
+            "HkdfSha3_384",
+            "HkdfSha3_512",
+            "KbkdfHmacSha1",
+            "KbkdfHmacSha224",
+            "KbkdfHmacSha256",
+            "KbkdfHmacSha384",
+            "KbkdfHmacSha512",
+            "KbkdfHmacSha512_224",
+            "KbkdfHmacSha512_256",
+            "KbkdfHmacSha3_224",
+            "KbkdfHmacSha3_256",
+            "KbkdfHmacSha3_384",
+            "KbkdfHmacSha3_512",
+            "Pbkdf2HmacSha1",
+            "Pbkdf2HmacSha224",
+            "Pbkdf2HmacSha256",
+            "Pbkdf2HmacSha384",
+            "Pbkdf2HmacSha512",
+            "Pbkdf2HmacSha512_224",
+            "Pbkdf2HmacSha512_256",
+            "Pbkdf2HmacSha3_224",
+            "Pbkdf2HmacSha3_256",
+            "Pbkdf2HmacSha3_384",
+            "Pbkdf2HmacSha3_512",
+        ];
         let (owner, seen) = service_owning_crates();
         assert_eq!(
             owner.len(),
@@ -3959,6 +4002,13 @@ documented here only for completeness:
             seen >= 256,
             "read only {seen} `Service` variants — the enum parser is broken, not the enum"
         );
+        for id in KDF_IDENTIFIERS {
+            assert_eq!(
+                owner.get(id).map(|(c, _)| c.as_str()),
+                Some("oxicrypt-kdf"),
+                "`Service::{id}` is not under the `oxicrypt-kdf` banner"
+            );
+        }
 
         let c1 = gate_services("is_cnsa1_allowed");
         let c2 = gate_services("is_cnsa2_allowed");
@@ -4723,6 +4773,798 @@ documented here only for completeness:
             errors.is_empty(),
             "the public functions of {TLS_KDF_SRC}:\n  {}",
             errors.join("\n  ")
+        );
+    }
+
+    const KDF_SRC: &str = "crates/oxicrypt-kdf/src";
+
+    /// The source of `oxicrypt-kdf`: the files under [`KDF_SRC`], or the
+    /// single file `$DOC_GUARD_KDF_SOURCE` names, so that the checks below
+    /// can be run against another revision of the crate as a control.
+    fn kdf_source() -> String {
+        match std::env::var("DOC_GUARD_KDF_SOURCE") {
+            Ok(path) if !path.is_empty() => {
+                fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))
+            }
+            _ => read_source_dir(KDF_SRC),
+        }
+    }
+
+    /// The four macros that generate the power-up self-tests of
+    /// `oxicrypt-kdf`; each takes the function's name as its first argument.
+    const KDF_KAT_MACROS: [&str; 4] = [
+        "kda_hkdf_kat_fn",
+        "kbkdf_kat_fn",
+        "kbkdf_feedback_kat_fn",
+        "kbkdf_dp_kat_fn",
+    ];
+
+    /// The public functions of `oxicrypt-kdf` the key-derivation PRD lists:
+    /// nine service and deprecated functions, `hkdf_expand_internal`, five
+    /// hidden SP 800-108 functions and 44 self-tests. A method carries the
+    /// name of the type its `impl` block is for.
+    fn kdf_expected_public_fns() -> Vec<String> {
+        let mut names: Vec<String> = [
+            "Hkdf::derive",
+            "Hkdf::extract",
+            "Hkdf::expand",
+            "hkdf_sha512_extract_deprecated",
+            "hkdf_sha512_expand_deprecated",
+            "hkdf_expand_internal",
+            "Sp800_108Counter::derive",
+            "Sp800_108Feedback::derive",
+            "Sp800_108DoublePipeline::derive",
+            "Sp800_108Counter::derive_with_fixed_data_internal",
+            "Sp800_108Feedback::derive_with_fixed_data_internal",
+            "Sp800_108Feedback::derive_with_counter_internal",
+            "Sp800_108DoublePipeline::derive_with_fixed_data_internal",
+            "Sp800_108DoublePipeline::derive_with_counter_internal",
+            "Pbkdf2::derive",
+            "pbkdf2_self_test_sha224",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+        let hkdf_hashes = [
+            "sha224",
+            "sha256",
+            "sha384",
+            "sha512",
+            "sha512_224",
+            "sha512_256",
+            "sha3_224",
+            "sha3_256",
+            "sha3_384",
+            "sha3_512",
+        ];
+        for h in hkdf_hashes {
+            names.push(format!("hkdf_self_test_{h}"));
+        }
+        for mode in ["counter", "feedback", "dp"] {
+            for h in std::iter::once("sha1").chain(hkdf_hashes) {
+                names.push(format!("kbkdf_{mode}_self_test_{h}"));
+            }
+        }
+        names.sort();
+        names
+    }
+
+    /// The `impl` blocks of `text` (comments and literals blanked): the span
+    /// of each body and the name of the type it is for, the identifier after
+    /// `for` when there is one and otherwise after the generics.
+    fn impl_spans(text: &str) -> Vec<(usize, usize, String)> {
+        use slh_dsa_buffers::{ident_at, keyword_at, matching_close};
+        let mut out = Vec::new();
+        let mut from = 0usize;
+        while let Some(p) = text[from..].find("impl") {
+            let at = from.saturating_add(p);
+            from = at.saturating_add(4);
+            if !keyword_at(text, at, "impl") {
+                continue;
+            }
+            let Some(open) = text[at..].find('{').map(|q| at.saturating_add(q)) else {
+                continue;
+            };
+            let Some(close) = matching_close(text, open) else {
+                continue;
+            };
+            let mut header = text[from..open].trim_start();
+            if header.starts_with('<') {
+                let start = open.saturating_sub(header.len());
+                if let Some(end) = matching_close(text, start) {
+                    header = text[end.saturating_add(1)..open].trim_start();
+                }
+            }
+            let target = header.split_once(" for ").map_or(header, |(_, ty)| ty);
+            let name = ident_at(target.trim_start(), 0).to_string();
+            out.push((open, close, name));
+        }
+        out
+    }
+
+    /// Each `fn` of `text` declared `pub`, with `const`, `unsafe` or both
+    /// between: the offset of the `fn` keyword and of the text after it.
+    fn pub_fn_sites(text: &str) -> Vec<(usize, usize)> {
+        use slh_dsa_buffers::keyword_at;
+        let mut out = Vec::new();
+        let mut from = 0usize;
+        while let Some(p) = text[from..].find("fn ") {
+            let at = from.saturating_add(p);
+            from = at.saturating_add(3);
+            if !keyword_at(text, at, "fn") {
+                continue;
+            }
+            let mut head = text[..at].trim_end();
+            for qualifier in ["unsafe", "const"] {
+                if let Some(rest) = head.strip_suffix(qualifier)
+                    && rest.ends_with(char::is_whitespace)
+                {
+                    head = rest.trim_end();
+                }
+            }
+            if let Some(rest) = head.strip_suffix("pub")
+                && !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+            {
+                out.push((at, from));
+            }
+        }
+        out
+    }
+
+    /// Every public function of `src` outside test items, `const` and
+    /// `unsafe` ones included, a method named `Type::name` after its `impl`
+    /// block, with each function a KAT macro generates taken from the
+    /// macro's invocations in place of the template inside the macro.
+    fn kdf_public_fns(src: &str) -> Result<Vec<String>, String> {
+        use slh_dsa_buffers::{ident_at, keyword_at};
+        let text = rust_code(src)?;
+        let impls = impl_spans(&text);
+        let mut names = Vec::new();
+        for (at, from) in pub_fn_sites(&text) {
+            let name = ident_at(&text, from);
+            if name.is_empty() {
+                // `pub fn $name` inside a macro template.
+                continue;
+            }
+            match impls
+                .iter()
+                .find(|(open, close, _)| *open < at && at < *close)
+            {
+                Some((_, _, ty)) => names.push(format!("{ty}::{name}")),
+                None => names.push(name.to_string()),
+            }
+        }
+        for mac in KDF_KAT_MACROS {
+            let call = format!("{mac}!(");
+            let mut from = 0usize;
+            while let Some(p) = text[from..].find(&call) {
+                let at = from.saturating_add(p);
+                from = at.saturating_add(call.len());
+                if !keyword_at(&text, at, mac) {
+                    continue;
+                }
+                let arg = text[from..].trim_start();
+                let name = ident_at(arg, 0);
+                if name.is_empty() {
+                    return Err(format!("`{mac}!` invoked without a function name"));
+                }
+                names.push(name.to_string());
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    /// What differs between the public functions read from `src` and
+    /// `expected`: each name extra, missing or listed twice.
+    fn kdf_public_fn_errors(src: &str, expected: &[String]) -> Vec<String> {
+        let found = match kdf_public_fns(src) {
+            Ok(f) => f,
+            Err(e) => return vec![e],
+        };
+        let mut errors = Vec::new();
+        for (i, name) in found.iter().enumerate() {
+            if i > 0 && found.get(i.saturating_sub(1)) == Some(name) {
+                errors.push(format!("`{name}` is defined more than once"));
+            }
+            if !expected.contains(name) {
+                errors.push(format!("`{name}` is public and is not in the PRD's set"));
+            }
+        }
+        for name in expected {
+            if !found.contains(name) {
+                errors.push(format!("`{name}` is not a public function"));
+            }
+        }
+        errors
+    }
+
+    /// ISC-327: the public functions of `oxicrypt-kdf` are the 59 the
+    /// key-derivation PRD lists under its Rust interface.
+    #[test]
+    fn kdf_public_functions() {
+        let expected = kdf_expected_public_fns();
+        assert_eq!(expected.len(), 59);
+        let errors = kdf_public_fn_errors(&kdf_source(), &expected);
+        assert!(
+            errors.is_empty(),
+            "the public functions of {KDF_SRC}:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+
+    /// The public-function reader qualifies methods by their `impl` block,
+    /// reads `const` and `unsafe` functions, takes macro-generated names from
+    /// the invocations, and reports what is extra and what is missing.
+    #[test]
+    fn the_kdf_public_function_reader_catches_what_it_must() {
+        const SRC: &str = "\
+pub struct Hkdf<P, const L: usize> { m: P }
+impl<P: HkdfPrf<L>, const L: usize> Hkdf<P, L> {
+    pub fn derive() {}
+    pub(crate) fn derive_internal() {}
+}
+impl<P: HkdfTls13Prf<L>, const L: usize> Hkdf<P, L> {
+    pub fn from_prk() {}
+    pub const fn from_prk_const() {}
+    pub unsafe fn from_raw() {}
+    pub const unsafe fn from_raw_const() {}
+    const fn private_const() {}
+}
+macro_rules! kda_hkdf_kat_fn { ($name:ident) => { pub fn $name() {} }; }
+kda_hkdf_kat_fn!(hkdf_self_test_sha256);
+pub fn hkdf_expand_internal<P: PrfHmac<L>, const L: usize>() {}
+#[cfg(test)]
+mod tests { pub fn helper() {} }
+";
+        assert_eq!(
+            kdf_public_fns(SRC).unwrap(),
+            [
+                "Hkdf::derive",
+                "Hkdf::from_prk",
+                "Hkdf::from_prk_const",
+                "Hkdf::from_raw",
+                "Hkdf::from_raw_const",
+                "hkdf_expand_internal",
+                "hkdf_self_test_sha256"
+            ]
+        );
+        let expected: Vec<String> = ["Hkdf::derive", "Hkdf::extract", "hkdf_expand_internal"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        let errors = kdf_public_fn_errors(SRC, &expected);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("`Hkdf::from_prk` is public")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("`Hkdf::extract` is not")),
+            "{errors:?}"
+        );
+    }
+
+    /// The return type written after `->` in `sig`, the text from the
+    /// parameter list's close to the body or `;`, without a `where` clause.
+    fn return_type(sig: &str) -> Option<String> {
+        let ret = sig.split_once("->")?.1;
+        let ret = ret.split(" where ").next().unwrap_or(ret);
+        Some(ret.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
+    /// The types of `text` declared as a `struct` or `enum` whose body holds
+    /// a byte array or `Self`, and the `type` aliases of a byte array or of
+    /// such a type.
+    fn secret_holding_types(text: &str) -> BTreeSet<String> {
+        use slh_dsa_buffers::{first_top_level, ident_at, keyword_at, matching_close};
+        let mut out = BTreeSet::new();
+        for kw in ["struct", "enum"] {
+            let mut from = 0usize;
+            while let Some(p) = text[from..].find(kw) {
+                let at = from.saturating_add(p);
+                from = at.saturating_add(kw.len());
+                if !keyword_at(text, at, kw) {
+                    continue;
+                }
+                let rest = &text[from..];
+                let name_at =
+                    from.saturating_add(rest.len().saturating_sub(rest.trim_start().len()));
+                let name = ident_at(text, name_at).to_string();
+                let Some(open) = text[name_at..]
+                    .find(['{', '(', ';'])
+                    .map(|q| name_at.saturating_add(q))
+                else {
+                    continue;
+                };
+                let Some(close) = matching_close(text, open) else {
+                    continue;
+                };
+                let body: String = text[open..close].split_whitespace().collect();
+                if body.contains("[u8;") || names_ident(&body, "Self") {
+                    out.insert(name);
+                }
+            }
+        }
+        let mut aliases = Vec::new();
+        let mut from = 0usize;
+        while let Some(p) = text[from..].find("type ") {
+            let at = from.saturating_add(p);
+            from = at.saturating_add(5);
+            if !keyword_at(text, at, "type") {
+                continue;
+            }
+            let name = ident_at(text, from).to_string();
+            let Some(eq) = text[from..].find('=').map(|q| from.saturating_add(q)) else {
+                continue;
+            };
+            let Some(end) = first_top_level(text, eq, b";") else {
+                continue;
+            };
+            let body: String = text[eq..end].split_whitespace().collect();
+            aliases.push((name, body));
+        }
+        for (name, body) in aliases {
+            if body.contains("[u8;") || out.iter().any(|h| names_ident(&body, h)) {
+                out.insert(name);
+            }
+        }
+        out
+    }
+
+    /// Each public function and each method of each public trait of `src`,
+    /// outside test items, whose return type is `Self`, a byte array or a
+    /// type holding either, alone or inside `Result<…>`. The methods of
+    /// `PrfHmac` are exempt.
+    fn kdf_secret_returns(src: &str) -> Result<Vec<String>, String> {
+        use slh_dsa_buffers::{first_top_level, ident_at, keyword_at, matching_close};
+        let text = rust_code(src)?;
+        let holders = secret_holding_types(&text);
+        let returns_secret = |ret: &str| {
+            names_ident(ret, "Self")
+                || ret.replace(' ', "").contains("[u8;")
+                || holders.iter().any(|h| names_ident(ret, h))
+        };
+        let signature_after = |at: usize| -> Option<String> {
+            let open = text[at..].find('(').map(|q| at.saturating_add(q))?;
+            let close = matching_close(&text, open)?;
+            let end = first_top_level(&text, close.saturating_add(1), b"{;")?;
+            Some(text[close.saturating_add(1)..end].to_string())
+        };
+        let mut flagged = Vec::new();
+        for (_, from) in pub_fn_sites(&text) {
+            let name = ident_at(&text, from);
+            if let Some(ret) = signature_after(from).as_deref().and_then(return_type)
+                && returns_secret(&ret)
+            {
+                flagged.push(format!("{name} -> {ret}"));
+            }
+        }
+        let mut from = 0usize;
+        while let Some(p) = text[from..].find("pub trait ") {
+            let at = from.saturating_add(p);
+            from = at.saturating_add(10);
+            if !keyword_at(&text, at, "pub") {
+                continue;
+            }
+            let trait_name = ident_at(&text, from).to_string();
+            let Some(open) = text[from..].find('{').map(|q| from.saturating_add(q)) else {
+                continue;
+            };
+            let Some(close) = matching_close(&text, open) else {
+                continue;
+            };
+            if trait_name == "PrfHmac" {
+                continue;
+            }
+            let body = &text[open..close];
+            let mut f = 0usize;
+            while let Some(q) = body[f..].find("fn ") {
+                let m = f.saturating_add(q);
+                f = m.saturating_add(3);
+                if !keyword_at(body, m, "fn") {
+                    continue;
+                }
+                let name = ident_at(body, f);
+                let abs = open.saturating_add(f);
+                if let Some(ret) = signature_after(abs).as_deref().and_then(return_type)
+                    && returns_secret(&ret)
+                {
+                    flagged.push(format!("{trait_name}::{name} -> {ret}"));
+                }
+            }
+        }
+        Ok(flagged)
+    }
+
+    /// ISC-328: no public function or public trait method of `oxicrypt-kdf`
+    /// returns secret bytes by value or a type that holds them, the hidden
+    /// trait `PrfHmac` excepted (issue #314).
+    #[test]
+    fn kdf_no_secret_by_value() {
+        let flagged = kdf_secret_returns(&kdf_source()).unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            flagged.is_empty(),
+            "functions of {KDF_SRC} that return secret bytes by value:\n  {}",
+            flagged.join("\n  ")
+        );
+    }
+
+    /// The detector flags a type holding a byte array inside `Result`, a
+    /// bare byte array, a `const` function returning an alias of a byte
+    /// array, an `unsafe` one returning an alias of a holding type, and
+    /// `prf_finalize` in a trait not named `PrfHmac`, and passes `PrfHmac`
+    /// itself and an alias of a type that holds no bytes.
+    #[test]
+    fn the_kdf_secret_return_detector_catches_what_it_must() {
+        const SRC: &str = "\
+pub struct Hkdf<P, const L: usize> { prk: [u8; L], m: PhantomData<P> }
+impl<P, const L: usize> Hkdf<P, L> {
+    pub fn f() -> Result<Hkdf<P, L>, KdfError> { todo!() }
+    pub fn g() -> [u8; L] { todo!() }
+    pub fn h(out: &mut [u8]) -> Result<(), KdfError> { Ok(()) }
+    pub const fn i() -> Prk { [0; 32] }
+    pub unsafe fn j() -> Result<Wrapped<P, L>, KdfError> { todo!() }
+    pub const fn k() -> Service { Service::HkdfSha256 }
+}
+pub type Prk = [u8; 32];
+pub type Wrapped<P, const L: usize> = Hkdf<P, L>;
+pub type Service = oxicrypt_module::Service;
+pub trait Other<const L: usize> {
+    fn prf_finalize(&mut self) -> Result<[u8; L], Error>;
+}
+pub trait PrfHmac<const L: usize>: Sized {
+    fn prf_new(key: &[u8]) -> Result<Self, Error>;
+    fn prf_finalize(&mut self) -> Result<[u8; L], Error>;
+}
+";
+        let flagged = kdf_secret_returns(SRC).unwrap();
+        assert_eq!(
+            flagged,
+            [
+                "f -> Result<Hkdf<P, L>, KdfError>",
+                "g -> [u8; L]",
+                "i -> Prk",
+                "j -> Result<Wrapped<P, L>, KdfError>",
+                "Other::prf_finalize -> Result<[u8; L], Error>"
+            ]
+        );
+    }
+
+    /// Every `prf_finalize()` call in `src` outside test items whose result
+    /// is not held in `Zeroizing`: neither the argument of a
+    /// `Zeroizing::new(` that encloses it nor the right side of an
+    /// assignment to a binding declared with `Zeroizing::new(`. Also returns
+    /// the offset of each call, held or not.
+    fn kdf_unzeroized_finalizes(text: &str) -> (Vec<String>, Vec<usize>) {
+        let mut bad = Vec::new();
+        let mut sites = Vec::new();
+        let mut from = 0usize;
+        while let Some(p) = text[from..].find(".prf_finalize()") {
+            let at = from.saturating_add(p);
+            from = at.saturating_add(1);
+            sites.push(at);
+            let start = text[..at]
+                .rfind([';', '{', '}'])
+                .map_or(0, |s| s.saturating_add(1));
+            let stmt = text[start..at].trim();
+            let enclosed = stmt.rfind("Zeroizing::new(").is_some_and(|z| {
+                let inner = &stmt[z..];
+                inner.matches('(').count() > inner.matches(')').count()
+            });
+            let assigned = stmt.split_once(" = ").is_some_and(|(lhs, _)| {
+                let lhs = lhs.trim();
+                if lhs.starts_with("let ") {
+                    return false;
+                }
+                let binding = lhs.trim_start_matches('*');
+                [format!("let mut {binding} = "), format!("let {binding} = ")]
+                    .iter()
+                    .filter_map(|decl| text[..start].rfind(decl.as_str()).map(|d| (d, decl.len())))
+                    .max()
+                    .is_some_and(|(d, len)| {
+                        text[d.saturating_add(len)..].starts_with("Zeroizing::new(")
+                    })
+            });
+            if !(enclosed || assigned) {
+                let line = text[..at].matches('\n').count().saturating_add(1);
+                bad.push(format!("line {line}: `{stmt}.prf_finalize()`"));
+            }
+        }
+        (bad, sites)
+    }
+
+    /// The span of the body of each `fn <name>` in `text` with `name`
+    /// ending in `_checked` or equal to `hkdf_expand_internal`.
+    fn kdf_body_spans(text: &str) -> Vec<(String, usize, usize)> {
+        use slh_dsa_buffers::{first_top_level, ident_at, keyword_at, matching_close};
+        let mut out = Vec::new();
+        let mut from = 0usize;
+        while let Some(p) = text[from..].find("fn ") {
+            let at = from.saturating_add(p);
+            from = at.saturating_add(3);
+            if !keyword_at(text, at, "fn") {
+                continue;
+            }
+            let name = ident_at(text, from);
+            if !(name.ends_with("_checked") || name == "hkdf_expand_internal") {
+                continue;
+            }
+            let Some(paren) = text[from..].find('(').map(|q| from.saturating_add(q)) else {
+                continue;
+            };
+            let Some(close) = matching_close(text, paren) else {
+                continue;
+            };
+            let Some(open) = first_top_level(text, close, b"{;") else {
+                continue;
+            };
+            if text.as_bytes().get(open) != Some(&b'{') {
+                continue;
+            }
+            if let Some(end) = matching_close(text, open) {
+                out.push((name.to_string(), open, end));
+            }
+        }
+        out
+    }
+
+    /// Every plain copy of a secret intermediate in `text`: a read `*name`
+    /// of a binding declared with `Zeroizing::new(` that is neither inside
+    /// a `Zeroizing::new(` nor the target of an assignment, and every `let`
+    /// inside one of `bodies` whose value is a dereference.
+    fn kdf_plain_copies(text: &str, bodies: &[(String, usize, usize)]) -> Vec<String> {
+        use slh_dsa_buffers::{first_top_level, ident_at, keyword_at};
+        let line_of = |at: usize| text[..at].matches('\n').count().saturating_add(1);
+        let mut held = BTreeSet::new();
+        let mut from = 0usize;
+        while let Some(p) = text[from..].find("let ") {
+            let at = from.saturating_add(p);
+            from = at.saturating_add(4);
+            if !keyword_at(text, at, "let") {
+                continue;
+            }
+            let rest = text[from..].strip_prefix("mut ").unwrap_or(&text[from..]);
+            let name = ident_at(rest, 0);
+            if !name.is_empty() && rest[name.len()..].starts_with(" = Zeroizing::new(") {
+                held.insert(name.to_string());
+            }
+        }
+        let mut copies = Vec::new();
+        for (i, _) in text.match_indices('*') {
+            let unary = text[..i]
+                .trim_end()
+                .ends_with(|c: char| !(c.is_alphanumeric() || c == '_' || c == ')' || c == ']'));
+            let name_at = i.saturating_add(1);
+            let name = ident_at(text, name_at);
+            if !unary || !held.contains(name) {
+                continue;
+            }
+            let after = text[name_at.saturating_add(name.len())..].trim_start();
+            if after.starts_with('=') && !after.starts_with("==") {
+                continue;
+            }
+            let start = text[..i]
+                .rfind([';', '{', '}'])
+                .map_or(0, |s| s.saturating_add(1));
+            let stmt = text[start..i].trim();
+            let enclosed = stmt.rfind("Zeroizing::new(").is_some_and(|z| {
+                let inner = &stmt[z..];
+                inner.matches('(').count() > inner.matches(')').count()
+            });
+            if !enclosed {
+                copies.push(format!(
+                    "line {}: `*{name}` copied out of `Zeroizing`",
+                    line_of(i)
+                ));
+            }
+        }
+        for (body_name, open, close) in bodies {
+            let body = &text[*open..*close];
+            let mut from = 0usize;
+            while let Some(p) = body[from..].find("let ") {
+                let at = from.saturating_add(p);
+                from = at.saturating_add(4);
+                if !keyword_at(body, at, "let") {
+                    continue;
+                }
+                let Some(end) = first_top_level(body, at, b";") else {
+                    continue;
+                };
+                let stmt = &body[at..end];
+                if let Some((_, value)) = stmt.split_once(" = ")
+                    && value.trim_start().starts_with('*')
+                {
+                    copies.push(format!(
+                        "line {}: `{stmt}` in `{body_name}` copies by dereference",
+                        line_of(open.saturating_add(at))
+                    ));
+                }
+            }
+        }
+        copies
+    }
+
+    /// What `kdf_intermediates_are_zeroizing` reports for `src`.
+    fn kdf_zeroizing_errors(src: &str) -> Vec<String> {
+        let text = match rust_code(src) {
+            Ok(t) => t,
+            Err(e) => return vec![e],
+        };
+        let (mut errors, sites) = kdf_unzeroized_finalizes(&text);
+        if sites.len() < 9 {
+            errors.push(format!(
+                "{} `prf_finalize()` calls found, fewer than the 9 expected",
+                sites.len()
+            ));
+        }
+        let bodies = kdf_body_spans(&text);
+        for name in [
+            "derive_checked",
+            "extract_checked",
+            "derive_with_counter_checked",
+            "hkdf_expand_internal",
+        ] {
+            if !bodies.iter().any(|(n, _, _)| n == name) {
+                errors.push(format!("no body named `{name}` found"));
+            }
+        }
+        for (name, open, close) in &bodies {
+            let n = sites.iter().filter(|s| open < *s && *s < close).count();
+            if name != "expand_checked" && n == 0 {
+                errors.push(format!("`{name}` makes no `prf_finalize()` call"));
+            }
+        }
+        errors.extend(kdf_plain_copies(&text, &bodies));
+        errors
+    }
+
+    /// ISC-331: every PRF output and the HKDF PRK in `oxicrypt-kdf` live in
+    /// `oxicrypt_zeroize::Zeroizing`.
+    #[test]
+    fn kdf_intermediates_are_zeroizing() {
+        let errors = kdf_zeroizing_errors(&kdf_source());
+        assert!(
+            errors.is_empty(),
+            "PRF outputs of {KDF_SRC} not held in `Zeroizing`:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+
+    /// The body of `fn name` in `text`, without its braces, or `None`.
+    fn named_fn_body<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+        use slh_dsa_buffers::{first_top_level, matching_close};
+        let at = text.find(&format!("fn {name}("))?;
+        let paren = text[at..].find('(').map(|q| at.saturating_add(q))?;
+        let close = matching_close(text, paren)?;
+        let open = first_top_level(text, close, b"{")?;
+        let end = matching_close(text, open)?;
+        text.get(open.saturating_add(1)..end)
+    }
+
+    /// What `kdf_deprecated_pair_rechecks_state` reports for `src`: each of
+    /// the two deprecated SHA-512 functions must hand its body
+    /// `require_operational_for_output` as the re-check before release.
+    fn kdf_deprecated_recheck_errors(src: &str) -> Vec<String> {
+        let text = match rust_code(src) {
+            Ok(t) => t,
+            Err(e) => return vec![e],
+        };
+        let mut errors = Vec::new();
+        for (name, body_call) in [
+            ("hkdf_sha512_extract_deprecated", "extract_checked("),
+            ("hkdf_sha512_expand_deprecated", "expand_checked("),
+        ] {
+            let Some(body) = named_fn_body(&text, name) else {
+                errors.push(format!("no `fn {name}` found"));
+                continue;
+            };
+            let compact: String = body.split_whitespace().collect();
+            if !compact.contains(&format!("{body_call}require_operational_for_output,")) {
+                errors.push(format!(
+                    "`{name}` does not pass `require_operational_for_output` to `{body_call}..)`"
+                ));
+            }
+        }
+        errors
+    }
+
+    /// The two deprecated SHA-512 functions re-check the module state
+    /// before releasing output, as the public functions do.
+    #[test]
+    fn kdf_deprecated_pair_rechecks_state() {
+        let errors = kdf_deprecated_recheck_errors(&kdf_source());
+        assert!(errors.is_empty(), "{KDF_SRC}:\n  {}", errors.join("\n  "));
+    }
+
+    /// The deprecated-pair check fails a body handed a check that always
+    /// passes, and passes the shape the crate uses.
+    #[test]
+    fn the_kdf_deprecated_recheck_check_catches_what_it_must() {
+        const GOOD: &str = "\
+pub fn hkdf_sha512_extract_deprecated(prk_out: &mut [u8; 64]) -> Result<(), KdfError> {
+    HkdfSha512::extract_checked(require_operational_for_output, salt, ikm, prk_out)
+}
+pub fn hkdf_sha512_expand_deprecated(okm: &mut [u8]) -> Result<(), KdfError> {
+    HkdfSha512::expand_checked(
+        require_operational_for_output,
+        prk,
+        info,
+        okm,
+    )
+}
+";
+        assert!(kdf_deprecated_recheck_errors(GOOD).is_empty());
+        let bad = GOOD.replacen("(require_operational_for_output,", "(|| Ok(()),", 1);
+        let errors = kdf_deprecated_recheck_errors(&bad);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors
+                .first()
+                .is_some_and(|e| e.contains("hkdf_sha512_extract_deprecated")),
+            "{errors:?}"
+        );
+    }
+
+    /// The zeroizing check passes the shapes the crate uses and fails a
+    /// plain array assigned later, a body with no PRF call, and a plain copy
+    /// of a held value or of a parameter.
+    #[test]
+    fn the_kdf_zeroizing_check_catches_what_it_must() {
+        const HELD: &str = "\
+fn derive_checked() {
+    let prk = Zeroizing::new(mac.prf_finalize()?);
+    let mut t = Zeroizing::new([0u8; L]);
+    *t = mac.prf_finalize()?;
+}
+";
+        const PLAIN: &str = "\
+fn derive_checked() {
+    let mut block = [0u8; L];
+    block = mac.prf_finalize()?;
+}
+";
+        const NONE: &str = "fn derive_checked() { let x = 1; }\n";
+        const COPIED: &str = "\
+fn derive_checked() {
+    let mut u_prev = Zeroizing::new(mac.prf_finalize()?);
+    let mut xor_fold = Zeroizing::new(*u_prev);
+    let mut fold = *u_prev;
+    *u_prev = mac.prf_finalize()?;
+    let same = *u_prev == *u_prev;
+}
+fn extract_checked(prk: &[u8; L]) {
+    let p = *prk;
+    let q = 2 * prk.len();
+}
+";
+        let text = rust_code(HELD).unwrap();
+        assert!(kdf_unzeroized_finalizes(&text).0.is_empty());
+        assert_eq!(kdf_unzeroized_finalizes(&text).1.len(), 2);
+        assert!(kdf_plain_copies(&text, &kdf_body_spans(&text)).is_empty());
+
+        let text = rust_code(COPIED).unwrap();
+        let copies = kdf_plain_copies(&text, &kdf_body_spans(&text));
+        assert_eq!(copies.len(), 6, "{copies:#?}");
+        assert!(
+            copies.iter().any(|c| c.starts_with("line 4: `*u_prev`")),
+            "{copies:#?}"
+        );
+        assert!(
+            copies.iter().any(|c| c.contains("`let p = *prk`")),
+            "{copies:#?}"
+        );
+
+        let text = rust_code(PLAIN).unwrap();
+        assert_eq!(kdf_unzeroized_finalizes(&text).0.len(), 1);
+
+        let errors = kdf_zeroizing_errors(NONE);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("0 `prf_finalize()` calls")),
+            "{errors:?}"
         );
     }
 
@@ -6508,6 +7350,424 @@ int oxi_f(const uint8_t *a,
             return Err("§11.4 does not list `TLS-v1.2` / `KDF` / `RFC7627`".to_string());
         }
         Ok(kdf_components_tls_paragraphs(policy))
+    }
+
+    // ----- the Security Policy's key-derivation statements (ISC-349) -----
+
+    /// The 32 KDF identifiers with the Rust entry point each §4.2 row names.
+    fn kdf_rows_expected() -> Vec<(String, String)> {
+        let hashes = [
+            "Sha224",
+            "Sha256",
+            "Sha384",
+            "Sha512",
+            "Sha512_224",
+            "Sha512_256",
+            "Sha3_224",
+            "Sha3_256",
+            "Sha3_384",
+            "Sha3_512",
+        ];
+        let mut rows: Vec<(String, String)> = hashes
+            .iter()
+            .map(|h| {
+                (
+                    format!("Hkdf{h}"),
+                    format!("`oxicrypt_kdf::Hkdf{h}::derive`"),
+                )
+            })
+            .collect();
+        for h in std::iter::once("Sha1").chain(hashes) {
+            rows.push((
+                format!("KbkdfHmac{h}"),
+                format!(
+                    "`oxicrypt_kdf::Sp800_108{{Counter, Feedback, DoublePipeline}}Hmac{h}::derive`"
+                ),
+            ));
+        }
+        for h in std::iter::once("Sha1").chain(hashes) {
+            rows.push((
+                format!("Pbkdf2Hmac{h}"),
+                format!("`oxicrypt_kdf::Pbkdf2Hmac{h}::derive`"),
+            ));
+        }
+        rows
+    }
+
+    /// The phrases `text` lacks, each reported by name.
+    fn missing_phrases(text: &str, phrases: &[&str]) -> Vec<String> {
+        phrases
+            .iter()
+            .filter(|p| !text.contains(**p))
+            .map(|p| format!("does not state {p:?}"))
+            .collect()
+    }
+
+    /// What §4.2 fails to state about the 32 KDF services: one row per
+    /// identifier naming its Rust entry point, with the profiles the gates
+    /// admit, no row for HKDF over SHA-1 or a CMAC KBKDF, and the paragraph
+    /// on the deprecated SHA-512 extract and expand.
+    fn kdf_service_row_errors(
+        section: &str,
+        c1: &BTreeSet<String>,
+        c2: &BTreeSet<String>,
+    ) -> Vec<String> {
+        let rows = table_rows(section);
+        let mut errors = Vec::new();
+        for (id, entry) in kdf_rows_expected() {
+            let tag = format!("`Service::{id}`");
+            let mine: Vec<&Vec<String>> = rows
+                .iter()
+                .filter(|r| r.last().is_some_and(|c| c.contains(&tag)))
+                .collect();
+            let [row] = mine.as_slice() else {
+                errors.push(format!("{} rows name {tag}, expected 1", mine.len()));
+                continue;
+            };
+            if !row.last().is_some_and(|c| c.contains(&entry)) {
+                errors.push(format!("the {tag} row does not name {entry}"));
+            }
+            let (a1, a2) = (c1.contains(&id), c2.contains(&id));
+            let mut want = vec!["U"];
+            if a1 {
+                want.push("C1");
+            }
+            if a2 {
+                want.push("C2");
+            }
+            if a1 || a2 {
+                want.push("M");
+            }
+            let want = want.join(", ");
+            if row.get(3).map(String::as_str) != Some(want.as_str()) {
+                errors.push(format!(
+                    "the {tag} row's profiles read {:?}, the gates admit {want:?}",
+                    row.get(3)
+                ));
+            }
+        }
+        for gone in ["`Service::HkdfSha1`", "KbkdfCmac", "CMAC PRF"] {
+            if rows.iter().any(|r| r.iter().any(|c| c.contains(gone))) {
+                errors.push(format!("a row names {gone}"));
+            }
+        }
+        let marker = "HKDF-Extract and HKDF-Expand over SHA-512 are not an approved service.";
+        match section.split("\n\n").find(|p| p.contains(marker)) {
+            None => errors.push(format!("no paragraph states {marker:?}")),
+            Some(p) => errors.extend(missing_phrases(
+                p,
+                &[
+                    "`oxi_hkdf_sha512_extract`",
+                    "`oxi_hkdf_sha512_expand`",
+                    "`hkdf_sha512_extract_deprecated`",
+                    "`hkdf_sha512_expand_deprecated`",
+                    "deprecated",
+                    "`Service::HkdfSha512`",
+                    "`OXI_ABI_VERSION` deletes them",
+                ],
+            )),
+        }
+        errors
+    }
+
+    /// ISC-349: §4.2 has one row per KDF identifier, 32, naming its Rust
+    /// entry point with the profiles the gates admit, and states that
+    /// HKDF-Extract and HKDF-Expand over SHA-512 are not an approved service.
+    #[test]
+    fn policy_kdf_service_rows() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_kdf_service_rows");
+            return;
+        };
+        let section = policy_section(&policy, "### 4.2 ").expect("policy has §4.2");
+        let errors = kdf_service_row_errors(
+            section,
+            &gate_services("is_cnsa1_allowed"),
+            &gate_services("is_cnsa2_allowed"),
+        );
+        assert!(errors.is_empty(), "policy §4.2:\n  {}", errors.join("\n  "));
+    }
+
+    /// The service-row check passes a row that matches and fails a wrong
+    /// profile, a missing row and a missing entry point.
+    #[test]
+    fn the_kdf_service_row_check_catches_what_it_must() {
+        let c1: BTreeSet<String> = ["HkdfSha384".to_string()].into();
+        let c2 = c1.clone();
+        let errors = kdf_service_row_errors(
+            "| A | B | C | U, C1, C2, M | `oxicrypt_kdf::HkdfSha384::derive`; `Service::HkdfSha384` |\n\
+             | A | B | C | U | `oxicrypt_kdf::HkdfSha256`; `Service::HkdfSha256` |\n",
+            &c1,
+            &c2,
+        );
+        assert!(
+            !errors.iter().any(|e| e.contains("HkdfSha384")),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("`Service::HkdfSha256` row does not name")),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("0 rows name `Service::HkdfSha224`")),
+            "{errors:?}"
+        );
+        let wrong = kdf_service_row_errors(
+            "| A | B | C | U | `oxicrypt_kdf::HkdfSha384::derive`; `Service::HkdfSha384` |\n",
+            &c1,
+            &c2,
+        );
+        assert!(
+            wrong.iter().any(|e| e.contains("profiles read")),
+            "{wrong:?}"
+        );
+    }
+
+    /// ISC-349: the IG D.N statements for PBKDF2: the §5.4 options with
+    /// their functions, the certificate sentence, the three §5.4 rules, the
+    /// password minimum with its guessing arithmetic and random-choice rule,
+    /// §5.2 whole, the storage-only, operator-authentication and salt rules.
+    #[test]
+    fn policy_pbkdf2_dn_statements() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_pbkdf2_dn_statements");
+            return;
+        };
+        let section = policy_section(&policy, "### 4.2 ").expect("policy has §4.2");
+        let mut errors = missing_phrases(
+            section,
+            &[
+                "**PBKDF2 (IG D.N).**",
+                "Option 1a uses the master key as the data protection key",
+                "Option 1b derives the data protection key from it with the module's SP 800-108 KBKDF",
+                "with Option 2b first deriving with the module's SP 800-108 KBKDF",
+                "AES-GCM, AES-CCM, AES-KW or AES-KWP",
+                "HKDF is not an option here",
+                "\"The module must have a CAVP validation for any approved security functions used in any of the options.\"",
+                "\"the correctness of the DPK shall be verified.\"",
+                "using the appropriate DKP that is associated with the revised password",
+                "The means to protect the DPK(s) shall use an approved authenticated encryption mode",
+                "using the appropriate MK or the derived keying material that is associated with a new password",
+                "shorter than `10` bytes",
+                "94^10 ≈ 5.39 × 10^19",
+                "log2(94^10) = 10 × 6.555 ≈ 65.5",
+                "the operator shall choose each password at random from at least the 94 printable ASCII characters",
+                "\"The iteration count shall be selected as large as possible, as long as the time required to generate the key using the entered password is acceptable for the users. Since the capability of user machines varies (e.g., from a smart card to high-end workstations or servers), reasonable iteration counts vary accordingly. A minimum iteration count of 1,000 is recommended. For especially critical keys, or for very powerful systems or systems where user-perceived performance is not critical, an iteration count of 10,000,000 may be appropriate.\"",
+                "\"keys derived from passwords, as shown in SP 800-132, may only be used in storage applications.\"",
+                "The module has no operator authentication",
+                "at least 128 bits from an approved random bit generator",
+            ],
+        );
+        if section
+            .contains("Option 1b derives the data protection key from it with the module's HKDF")
+        {
+            errors.push("Option 1b names HKDF".to_string());
+        }
+        assert!(
+            errors.is_empty(),
+            "policy §4.2 IG D.N:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+
+    /// ISC-349: the eight caller rules of SP 800-56C Rev. 2 and SP 800-108
+    /// Rev. 1, quoted.
+    #[test]
+    fn policy_kdf_caller_rules() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_kdf_caller_rules");
+            return;
+        };
+        let section = policy_section(&policy, "### 4.2 ").expect("policy has §4.2");
+        let errors = missing_phrases(
+            section,
+            &[
+                "**KDF caller rules.**",
+                "\"Z – A byte string that represents the shared secret\"",
+                "HKDF's `info` is the FixedInfo of the derivation",
+                "\"Label – A bit string that identifies the purpose for the derived keying material\"",
+                "\"Context – A bit string of context-specific data appropriate for the relying key-establishment scheme/protocol and the chosen PRF-based KDF\"",
+                "\"[L]2 – An agreed-upon encoding of L as a bit string\"",
+                "shall be (pairwise) distinct.\"",
+                "only if its output block length (in bits) is greater than or equal to s\"",
+                "\"shall only be used as secret keying material\"",
+                "\"shall not be used as a key stream for a stream cipher.\"",
+                "\"a KDK shall be a cryptographic key\"",
+                "\"those key-derivation keys shall not be used for any purpose other than key derivation.\"",
+                "\"they shall be selected from disjointed (i.e., non-overlapping) segments of the KDF output.\"",
+                "\"When keying material for multiple cryptographic keys is obtained from the output of multiple executions of a particular key-derivation function using the same value for KIN\"",
+                "shall be used for different executions of the KDF using the same KIN.\"",
+            ],
+        );
+        assert!(
+            errors.is_empty(),
+            "policy §4.2 caller rules:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+
+    /// ISC-349: the KDF indicator is the success return, stated as what the
+    /// module checks, with the SHA-512 extract and expand excluded by name.
+    #[test]
+    fn policy_kdf_indicator() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_kdf_indicator");
+            return;
+        };
+        let section = policy_section(&policy, "### 4.2 ").expect("policy has §4.2");
+        let errors = match section
+            .split("\n\n")
+            .find(|p| p.contains("**KDF service indicator (IG 2.4.C).**"))
+        {
+            None => vec!["no KDF service indicator paragraph".to_string()],
+            Some(p) => missing_phrases(
+                p,
+                &[
+                    "success return, `Ok(())` in Rust and `0` in C",
+                    "except `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`",
+                    "inputs inside the bounds the module checks",
+                ],
+            ),
+        };
+        assert!(
+            errors.is_empty(),
+            "policy §4.2 indicator:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+
+    /// ISC-349: HKDF-Extract and HKDF-Expand over SHA-256 and SHA-384, in
+    /// Rust and C, are named in the two TLS 1.3 KDF rows, profile `U` only,
+    /// in the words of IG 2.4.B item 7.
+    #[test]
+    fn policy_hkdf_tls13_restriction() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_hkdf_tls13_restriction");
+            return;
+        };
+        let section = policy_section(&policy, "### 4.2 ").expect("policy has §4.2");
+        let rows = table_rows(section);
+        let mut errors = Vec::new();
+        for (id, hmac, len, hash) in [
+            ("Tls13KdfSha256", "HmacSha256", 32, "sha256"),
+            ("Tls13KdfSha384", "HmacSha384", 48, "sha384"),
+        ] {
+            let tag = format!("`Service::{id}`");
+            let Some(row) = rows
+                .iter()
+                .find(|r| r.last().is_some_and(|c| c.contains(&tag)))
+            else {
+                errors.push(format!("no row names {tag}"));
+                continue;
+            };
+            let entry = row.last().map_or("", String::as_str);
+            errors.extend(
+                missing_phrases(
+                    entry,
+                    &[
+                        &format!("`oxicrypt_kdf::Hkdf::<{hmac}, {len}>::{{extract, expand}}`"),
+                        &format!("`oxi_hkdf_{hash}_extract`"),
+                        &format!("`oxi_hkdf_{hash}_expand`"),
+                    ],
+                )
+                .into_iter()
+                .map(|e| format!("the {tag} row {e}")),
+            );
+            if row.get(3).map(String::as_str) != Some("U") {
+                errors.push(format!("the {tag} row is not `U` only"));
+            }
+        }
+        errors.extend(missing_phrases(
+            section,
+            &["\"the TLS v1.3 KDF (CVL) shall only be used within the context of the TLS 1.3 protocol\""],
+        ));
+        assert!(
+            errors.is_empty(),
+            "policy §4.2 TLS 1.3 restriction:\n  {}",
+            errors.join("\n  ")
+        );
+    }
+
+    /// ISC-349: §9.1 has one SSP row per KDF secret, each with its
+    /// zeroization, and not the combined row they replace.
+    #[test]
+    fn policy_kdf_ssp_rows() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_kdf_ssp_rows");
+            return;
+        };
+        let section = policy_section(&policy, "### 9.1 ").expect("policy has §9.1");
+        let rows = table_rows(section);
+        let mut errors = Vec::new();
+        for name in [
+            "HKDF input keying material",
+            "HKDF PRK",
+            "HKDF output keying material",
+            "SP 800-108 key-derivation key `K_IN`",
+            "SP 800-108 output",
+            "PBKDF2 password",
+            "PBKDF2 master key",
+        ] {
+            let mine: Vec<&Vec<String>> = rows
+                .iter()
+                .filter(|r| r.first().is_some_and(|c| c == name))
+                .collect();
+            match mine.as_slice() {
+                [row] if row.iter().any(|c| c.contains("zeroiz")) => {}
+                [_] => errors.push(format!("the {name:?} row states no zeroization")),
+                _ => errors.push(format!("{} rows for {name:?}, expected 1", mine.len())),
+            }
+        }
+        if rows.iter().any(|r| {
+            r.first()
+                .is_some_and(|c| c.starts_with("HKDF / SP 800-108"))
+        }) {
+            errors.push("the combined HKDF / SP 800-108 row remains".to_string());
+        }
+        assert!(errors.is_empty(), "policy §9.1:\n  {}", errors.join("\n  "));
+    }
+
+    /// ISC-349: the §10.1 KDF row names as many entries as
+    /// `oxicrypt_kdf::KATS` holds, 44, and no HKDF over SHA-1.
+    #[test]
+    fn policy_kdf_self_test_row() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_kdf_self_test_row");
+            return;
+        };
+        let entries = kats_len(&read_source_dir(KDF_SRC)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            entries, 44,
+            "`oxicrypt_kdf::KATS` read as {entries} entries"
+        );
+        let section = policy_section(&policy, "### 10.1 ").expect("policy has §10.1");
+        let rows = table_rows(section);
+        let mine: Vec<&Vec<String>> = rows
+            .iter()
+            .filter(|r| r.last().is_some_and(|c| c.contains("`oxicrypt_kdf::KATS`")))
+            .collect();
+        let [row] = mine.as_slice() else {
+            panic!(
+                "{} §10.1 rows name `oxicrypt_kdf::KATS`, expected 1",
+                mine.len()
+            );
+        };
+        let text = row.join(" | ");
+        let mut errors = missing_phrases(&text, &[&format!("({entries} entries: 10 HKDF")]);
+        for gone in ["HKDF-SHA-1", "HKDF with each of the eleven"] {
+            if text.contains(gone) {
+                errors.push(format!("the row names {gone:?}"));
+            }
+        }
+        assert!(
+            errors.is_empty(),
+            "policy §10.1:\n  {}",
+            errors.join("\n  ")
+        );
     }
 
     /// ISC-308: no paragraph of the policy describes the

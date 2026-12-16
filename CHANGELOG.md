@@ -22,8 +22,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Module` in the `oxicrypt` crate has ten TLS methods: `tls12_extended_master_secret_sha{256,384,512}`, `tls12_key_expansion_sha{256,384,512}`, `tls13_hkdf_expand_label_sha256` and `tls13_hkdf_expand_label_sha384`, and `tls13_derive_secret_sha256` and `tls13_derive_secret_sha384`.
 - The `oxicrypt` crate has the `Tls12MasterSecret` type and the constants `TLS12_MASTER_SECRET_LEN`, `TLS12_KEY_BLOCK_MAX_LEN`, `TLS13_SHA256_MAX_OKM_LEN` and `TLS13_SHA384_MAX_OKM_LEN`.
 - `Service` in `oxicrypt-module` has 21 KDF identifiers, one per KDF family and hash, at values 390 to 415: `HkdfSha224`, `HkdfSha512_224`, `HkdfSha512_256`, `HkdfSha3_224`, `HkdfSha3_256`, `HkdfSha3_384`, `HkdfSha3_512`, `KbkdfHmacSha1`, `KbkdfHmacSha224`, `KbkdfHmacSha512_224`, `KbkdfHmacSha512_256`, `KbkdfHmacSha3_224`, `KbkdfHmacSha3_256`, `KbkdfHmacSha3_384`, `KbkdfHmacSha3_512`, `Pbkdf2HmacSha512_224`, `Pbkdf2HmacSha512_256`, `Pbkdf2HmacSha3_224`, `Pbkdf2HmacSha3_256`, `Pbkdf2HmacSha3_384` and `Pbkdf2HmacSha3_512`. No CNSA profile admits any of them.
+- `oxicrypt-kdf` has `Hkdf::derive(salt, ikm, info, okm)`, the HKDF key-derivation service (SP 800-56C Rev. 2 §5.1) in one call, over the ten HKDF hashes; the PRK stays inside the call and is zeroized before it returns.
+- `oxicrypt-kdf` has the sealed traits `HkdfPrf`, `HkdfTls13Prf`, `KbkdfPrf` and `Pbkdf2Prf`, which name the service each family and hash is gated on.
+- `oxicrypt-kdf` has the deprecated, hidden `hkdf_sha512_extract_deprecated` and `hkdf_sha512_expand_deprecated`, gated on `Service::HkdfSha512`; they are not an approved service.
 
 ### Changed
+
+- **Breaking for Rust callers of `oxicrypt-kdf`:** `Hkdf::extract(salt, ikm, prk_out: &mut [u8; L])` writes the PRK to a caller buffer and `Hkdf::expand(prk: &[u8; L], info, okm)` takes it back; both exist for HMAC-SHA-256 and HMAC-SHA-384 only, are gated on `Service::Tls13KdfSha256` or `Service::Tls13KdfSha384`, and are refused under every CNSA profile.
+- **Breaking for Rust callers of `oxicrypt-kdf`:** each KDF function is gated on the service of its own family and hash, so the 32 KDF identifiers decide what each profile admits.
+- **Breaking for Rust callers of `oxicrypt-kdf`:** `Pbkdf2::derive` refuses with `InvalidInput` a password under 10 bytes, a salt under 16 bytes, fewer than 1,000 iterations and an output under 14 bytes; an iteration count of 0 no longer panics.
+- **Breaking for Rust callers of `oxicrypt-kdf`:** the three SP 800-108 `derive` functions refuse with `InvalidInput` a key-derivation key under 14 bytes, a label containing `0x00` and an empty output, and refuse an output over 536,870,911 bytes with `OutputTooLong`; the feedback mode takes an IV of exactly the HMAC output length.
+- **Breaking for Rust callers of `oxicrypt-kdf`:** `Hkdf::derive` refuses empty input keying material and an empty output with `InvalidInput`.
+- **Breaking for C callers of HKDF under a CNSA profile:** `oxi_hkdf_sha256_extract`, `oxi_hkdf_sha256_expand`, `oxi_hkdf_sha384_extract` and `oxi_hkdf_sha384_expand` are gated on `Service::Tls13KdfSha256` or `Service::Tls13KdfSha384`, so `Cnsa1`, `Cnsa2` and `Migration`, which admitted the SHA-384 pair, now refuse it with `AlgorithmRestricted = 6`; `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand` stay gated on `Service::HkdfSha512`. All six check the profile before writing to the output buffer, so a refused call leaves it as passed.
+- Every `oxicrypt-kdf` function checks the module state again once the derivation completes, and zeroizes its output when that check or the derivation fails.
+- The power-up self-tests of `oxicrypt-kdf` run the one-call HKDF derivation; `KATS` has 44 entries.
+- The ACVP harness answers KDA-HKDF with the one-call derivation, and its TLS 1.3 KDF handler runs the module's `Hkdf::extract`.
 
 - **Breaking for Rust callers of `oxicrypt-slh-dsa`:** `keygen` takes a module DRBG, `keygen<R: oxicrypt_module::Rbg>(rbg: &mut R)`, of at least `8n` bits of strength and draws the seeds itself (FIPS 205 §10.1 Algorithm 21). `keygen(&xi)` no longer compiles: pass a DRBG, or call the deprecated `keygen_from_seed(&xi)`.
 - **Breaking for Rust callers of `oxicrypt-slh-dsa`:** `keygen_internal` and `sign_internal` compile only with the `testing-interfaces` feature.
@@ -45,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Breaking for Rust callers of `oxicrypt-kdf`:** `HkdfSha1` and `hkdf_self_test_sha1` are removed, and HKDF over HMAC-SHA-1 does not compile; `Hkdf::from_prk` and `Hkdf::prk` are removed.
+- **Breaking for Rust code naming `Service::HkdfSha1`:** it is removed, and value 120 is not reused.
+- **Breaking for Rust code implementing `PrfHmac`:** its `KDF_SERVICE` constant is removed.
 - **Breaking for Rust callers of `oxicrypt-tls-kdf`:** `tls12_prf`, `tls12_master_secret` and their `_internal` forms are removed.
 - **Breaking for Rust code naming `Service::KbkdfCmacAes128`, `Service::KbkdfCmacAes192` or `Service::KbkdfCmacAes256`:** all three are removed, as no crate implements a CMAC-based KBKDF, and values 133, 134 and 135 are not reused. `KbkdfCmacAes256` is no longer in the `Cnsa1`, `Cnsa2` or `Migration` admitted sets.
 
