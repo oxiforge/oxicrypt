@@ -437,10 +437,6 @@ families:
     description: C ABI handle lifecycle for the three SP 800-90A DRBG mechanisms, taking an opaque handle through allocation, instantiation, reseeding, generation and release.
     applies_to: functions
 
-# ─────────────────────────────────────────────────────────────────────
-# Types
-# ─────────────────────────────────────────────────────────────────────
-
   - name: xof-hasher-new
     description: Extendable-output and SP 800-185 hasher constructors, one per variant.
     applies_to: functions
@@ -496,6 +492,10 @@ families:
   - name: ml-dsa-verify
     description: ML-DSA signature verification, one per FIPS 204 parameter set.
     applies_to: functions
+
+# ─────────────────────────────────────────────────────────────────────
+# Types
+# ─────────────────────────────────────────────────────────────────────
 
 types:
   - name: State
@@ -5308,6 +5308,8 @@ functions:
       fips_approved: true
       fips_gate: Operational
 
+  # ── AES mode errors, the key-schedule seam and one-call AES-GCM ─────
+
   - name: mode_error_variants
     module: oxicrypt-aes
     description: "Hidden function yielding one value of every ModeError variant in declaration order, Rbg carrying RbgError::Busy and Module carrying Error::InvalidInput; the successor of each value is an exhaustive match inside oxicrypt-aes, so a variant added to the enum does not compile until the match inside this function has an arm for it, and a crate mapping the non-exhaustive enum iterates it to cover every variant."
@@ -5398,7 +5400,7 @@ functions:
       - description: Once drawn, the IV buffer is zeroized inside the module on every exit.
     thread_safety: thread-safe
     security:
-      constant_time: false  # AES table-based; disclosed
+      constant_time: false  # AES S-box indexed by secret data
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -6931,6 +6933,8 @@ functions:
           condition: The only error this returns. It is a newtype over a String carrying an operator-facing message, so the cause cannot be branched on programmatically.
 
 
+  # ── Timer and platform (oxicrypt-timer, oxicrypt-platform) ──────────
+
   - name: oxi_timer::read_raw_counter
     module: oxicrypt-timer
     description: "Serialized raw counter read: lfence+rdtsc (x86_64) or ISB+MRS CNTVCT_EL0 (aarch64); side-effect-free, with nominal frequency never to be trusted."
@@ -6991,7 +6995,7 @@ functions:
     description: "Take the lock, first resetting the cell if a different process used it last; spins for at most 2^24 iterations and never blocks indefinitely."
     signature: "pub fn lock(&self) -> Result<SpinGuard<'_, T>, Busy>"
     returns:
-      type: 'Result<SpinGuard<'_, T>, Busy>'
+      type: "Result<SpinGuard<'_, T>, Busy>"
       description: A guard giving exclusive access to the contents, released on drop; Busy when the bound passed without the cell becoming available.
       error_variants:
         - name: Busy
@@ -7856,7 +7860,7 @@ functions:
       - name: drbg
         type: "&mut R"
         direction: in-out
-        description: Any random bit generator implementing oxicrypt_module::Rbg (R: Rbg), such as a module-seeded DRBG; it must already be instantiated with sufficient entropy.
+        description: "Any random bit generator implementing oxicrypt_module::Rbg (R: Rbg), such as a module-seeded DRBG; it must already be instantiated with sufficient entropy."
     returns:
       type: "Result<EcdsaP256PrivateKey, Error>"
       description: New key handle with (d, Q) pair.
@@ -7895,7 +7899,7 @@ functions:
       - name: drbg
         type: "&mut R"
         direction: in-out
-        description: Any random bit generator implementing oxicrypt_module::Rbg (R: Rbg), such as a module-seeded DRBG, used for per-signature k sampling.
+        description: "Any random bit generator implementing oxicrypt_module::Rbg (R: Rbg), such as a module-seeded DRBG, used for per-signature k sampling."
       - name: msg
         type: "&[u8]"
         direction: in
@@ -8106,7 +8110,7 @@ functions:
       - name: drbg
         type: "&mut R"
         direction: inout
-        description: Any random bit generator implementing oxicrypt_module::Rbg (R: Rbg), such as a module-seeded DRBG, used for scalar sampling; it may be reused for subsequent calls.
+        description: "Any random bit generator implementing oxicrypt_module::Rbg (R: Rbg), such as a module-seeded DRBG, used for scalar sampling; it may be reused for subsequent calls."
     returns:
       type: "Result<([u8; 32], [u8; 65]), Error>"
       description: "On success returns (d, Q): d the 32-byte private scalar in [1, n-1], Q the 65-byte SEC1 uncompressed public key of d*G."
@@ -8145,7 +8149,7 @@ functions:
       - name: drbg
         type: "&mut R"
         direction: inout
-        description: Any random bit generator implementing oxicrypt_module::Rbg (R: Rbg), such as a module-seeded DRBG.
+        description: "Any random bit generator implementing oxicrypt_module::Rbg (R: Rbg), such as a module-seeded DRBG."
     returns:
       type: "Result<([u8; 48], [u8; 97]), Error>"
       description: "On success returns (d, Q): d the 48-byte private scalar in [1, n-1], Q the 97-byte SEC1 uncompressed public key of d*G."
@@ -8347,7 +8351,7 @@ functions:
       - name: drbg
         type: "&mut R"
         direction: inout
-        description: Any random bit generator implementing oxicrypt_module::Rbg (R: Rbg), such as a module-seeded DRBG; it must have been instantiated with sufficient entropy before calling.
+        description: "Any random bit generator implementing oxicrypt_module::Rbg (R: Rbg), such as a module-seeded DRBG; it must have been instantiated with sufficient entropy before calling."
     returns:
       type: "Result<([u8; 384], [u8; 384]), Error>"
       description: Tuple of (private_key, public_key), both 384-byte big-endian arrays.
@@ -8503,6 +8507,8 @@ functions:
       - Cnsa2
       - Migration
 
+  # ── ML-KEM fault-injection seams (every parameter set) ──────────────
+
   - name: "seam::corrupt_next_dk"
     module: oxicrypt-ml-kem
     description: "Arms the next ML-KEM key generation in the process, of any parameter set and through keygen, keygen_with_seed or expand_key, to flip byte 0 of the decapsulation key before its pairwise consistency test, which then fails and puts the module in its error state; available with the fault-injection feature or in the crate's own tests."
@@ -8588,6 +8594,8 @@ functions:
     module: oxicrypt-ml-kem
     type: "&[u8; 3168]"
     description: "The decapsulation key the same ML-KEM-1024 case expects; available with the fault-injection feature or in the crate's own tests."
+
+  # ── ML-KEM-1024 (FIPS 203), continued ───────────────────────────────
 
   - name: encapsulate
     module: oxicrypt-ml-kem
@@ -9376,6 +9384,8 @@ functions:
       - Cnsa2
       - Migration
 
+  # ── ML-DSA fault-injection seams (every parameter set) ──────────────
+
   - name: "seam::corrupt_next_pk"
     module: oxicrypt-ml-dsa
     description: "Arms the next ML-DSA key generation in the process, of any parameter set and through keygen, keygen_with_seed or expand_key, to flip byte 1 of the encoded public key before its pairwise consistency test, which then fails and puts the module in its error state; available with the fault-injection feature or in the crate's own tests."
@@ -9431,6 +9441,8 @@ functions:
     module: oxicrypt-ml-dsa
     type: "[u8; 32]"
     description: "SHA2-256(pk ‖ sk) of the key pair seam::ML_DSA_87_ACVP_SEED expands to, from the same row; available with the fault-injection feature or in the crate's own tests."
+
+  # ── ML-DSA-87, continued ─────────────────────────────────────────────
 
   - name: sign
     module: oxicrypt-ml-dsa
@@ -9897,6 +9909,8 @@ functions:
       fips_approved: true
       fips_gate: Operational
     profiles: [Unrestricted]
+
+  # ── ML-DSA-87 signature-verification CAST ───────────────────────────
 
   - name: verify_cast
     module: oxicrypt-ml-dsa
@@ -11765,6 +11779,8 @@ functions:
       fips_gate: Operational
     profiles: [Unrestricted]
 
+  # ── SLH-DSA fault-injection seams (every parameter set) ─────────────
+
   - name: "seam::corrupt_next_pk_seed"
     module: oxicrypt-slh-dsa
     description: "Arms the next SLH-DSA key generation in the process that reaches its pairwise consistency test, of any parameter set and through keygen or keygen_from_seed, to flip byte 1 of the public key, inside PK.seed, before that test, which then fails and puts the module in its error state; a call refused before the test leaves the seam armed, and arming disarms seam::corrupt_next_pk_root; available with the fault-injection feature or in the crate's own tests."
@@ -12217,6 +12233,8 @@ functions:
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
 
+  # HMAC (FIPS 198-1) over SHA-2 and SHA-3.
+
   - name: oxi_hmac_sha256
     module: oxicrypt-ffi
     description: Compute HMAC-SHA-256; out must be >= 32 bytes.
@@ -12455,7 +12473,7 @@ functions:
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
 
-  # HKDF (RFC 5869, SP 800-56C Rev. 2 §4.1) — two-step extract / expand; PRK passed as raw bytes between calls.
+  # HKDF (RFC 5869, SP 800-56C Rev. 2 §5) — two-step extract / expand; PRK passed as raw bytes between calls.
 
   - name: oxi_hkdf_sha256_extract
     module: oxicrypt-ffi
@@ -16194,6 +16212,8 @@ functions:
       handles_secrets: false
       fips_approved: true
 
+  # ML-DSA (FIPS 204) — ML-DSA-87, -44 and -65 C functions.
+
   - name: oxi_ml_dsa_87_keygen_rbg
     module: oxicrypt-ffi
     description: "ML-DSA-87 key generation (FIPS 204 Algorithm 1) with the seed ξ drawn from the caller's DRBG handle and the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; writes the 2592-byte public key, the 4896-byte secret key and, when seed_out is not NULL, the 32-byte seed."
@@ -16752,6 +16772,8 @@ functions:
       handles_secrets: false
       fips_approved: true
 
+  # ML-KEM (FIPS 203) — ML-KEM-1024, -512 and -768 C functions.
+
   - name: oxi_ml_kem_1024_keygen_rbg
     module: oxicrypt-ffi
     description: "ML-KEM-1024 key generation (FIPS 203 Algorithm 19) with the seeds d and z drawn from the caller's DRBG handle and the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; writes the 1568-byte encapsulation key, the 3168-byte decapsulation key and, when seed_out is not NULL, the 64-byte seed d ‖ z."
@@ -17294,6 +17316,8 @@ functions:
       handles_secrets: true
       fips_approved: true
 
+  # SLH-DSA-SHA2-256s (FIPS 205) C functions.
+
   - name: oxi_slh_dsa_sha2_256s_keygen
     module: oxicrypt-ffi
     description: "Generate an SLH-DSA-SHA2-256s key pair from a 96-byte caller-supplied seed (FIPS 205 §9.1 Algorithm 18), framed as SK.seed || SK.prf || PK.seed, with the pairwise consistency test (FIPS 140-3 IG 10.3.A) run before anything is written; writes the 64-byte public key into pk_out and the 128-byte secret key into sk_out; deprecated in favour of oxi_slh_dsa_sha2_256s_keygen_rbg and removed at ABI 5, and not the approved key generation service, which FIPS 205 §9 requires to generate the seeds inside the module."
@@ -17543,7 +17567,7 @@ functions:
         - name: Busy
           condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
         - name: RbgTooWeak
-          condition: "The DRBG's security strength is below 128 bits; nothing is drawn."
+          condition: "Not returned: it would need a DRBG below 128 bits of security strength, and no OxiDrbg is."
         - name: Uninstantiated
           condition: "The DRBG handle was never instantiated."
         - name: EntropyUnavailable
@@ -17715,7 +17739,7 @@ functions:
         - name: Busy
           condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
         - name: RbgTooWeak
-          condition: "The DRBG's security strength is below 128 bits; nothing is drawn."
+          condition: "Not returned: it would need a DRBG below 128 bits of security strength, and no OxiDrbg is."
         - name: Uninstantiated
           condition: "The DRBG handle was never instantiated."
         - name: EntropyUnavailable
@@ -18389,7 +18413,7 @@ functions:
         - name: Busy
           condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
         - name: RbgTooWeak
-          condition: "The DRBG's security strength is below 128 bits; nothing is drawn."
+          condition: "Not returned: it would need a DRBG below 128 bits of security strength, and no OxiDrbg is."
         - name: Uninstantiated
           condition: "The DRBG handle was never instantiated."
         - name: EntropyUnavailable
@@ -18557,7 +18581,7 @@ functions:
         - name: Busy
           condition: "The DRBG handle is in use by another call, or the DRBG's reseed waited too long on a seed path another thread holds."
         - name: RbgTooWeak
-          condition: "The DRBG's security strength is below 128 bits; nothing is drawn."
+          condition: "Not returned: it would need a DRBG below 128 bits of security strength, and no OxiDrbg is."
         - name: Uninstantiated
           condition: "The DRBG handle was never instantiated."
         - name: EntropyUnavailable
@@ -19426,6 +19450,8 @@ functions:
       handles_secrets: false
       fips_approved: true
 
+  # ── XMSS (SP 800-208 / RFC 8391) C function ──
+
   - name: oxi_xmss_verify
     module: oxicrypt-ffi
     description: Verify an XMSS signature (SP 800-208 / RFC 8391); reads the 68-byte public key from pk_ptr, msg, and the 2500-byte signature from sig_ptr.
@@ -19464,6 +19490,8 @@ functions:
       constant_time: false
       handles_secrets: false
       fips_approved: true
+
+  # ── DRBG and RBG handles: HMAC-DRBG-SHA-256, the shared OxiDrbg constructors and oxi_drbg_* ──
 
   - name: oxi_hmac_drbg_sha256_new
     module: oxicrypt-ffi
@@ -19891,7 +19919,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
         - name: InvalidInput
-          condition: An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process.
+          condition: "An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -19932,7 +19960,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
         - name: InvalidInput
-          condition: An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process.
+          condition: "An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -19984,7 +20012,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
         - name: InvalidInput
-          condition: An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process.
+          condition: "An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -20025,7 +20053,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
         - name: InvalidInput
-          condition: An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process.
+          condition: "An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -20059,6 +20087,8 @@ functions:
       constant_time: false
       handles_secrets: true
       fips_approved: true
+
+  # ── Entropy on-demand test and the oxi_test_* fault-injection seams ──
 
   - name: oxi_entropy_on_demand_test
     module: oxicrypt-ffi
@@ -21216,7 +21246,7 @@ functions:
       fips_approved: true
 
   # ── CTR-DRBG-AES-128 / -192 / -256 ──
-  # SP 800-90A §10.2 CTR_DRBG family; _no_df and _df modes are surfaced as distinct entry points per lifecycle stage.
+  # SP 800-90A §10.2 CTR_DRBG family, always instantiated through the derivation function; the generate entry point is _generate_df.
 
 
   - name: oxi_ctr_drbg_aes128_new
@@ -21729,7 +21759,7 @@ functions:
       handles_secrets: true
       fips_approved: true
 
-  # ── acvp-harness transport primitives (out-of-boundary tooling; ESV harness seam) ──
+  # ── RSA private-key handles (C ABI), oxicrypt-zeroize, the accelerated backends and oxicrypt-integrity ──
 
   - name: oxi_rsa_2048_private_key_new_generate
     module: oxicrypt-ffi
@@ -23360,6 +23390,8 @@ functions:
       handles_secrets: false
       fips_approved: false
 
+  # ── oxicrypt-integrity-sign: slot_budget ──
+
   - name: slot_budget
     module: oxicrypt-integrity-sign
     description: What an image's extent takes of its slot as write_entries would encode it — the stored entries of the merged table, the string table of the records it names, and the stored entries that fit beside that string table; --show prints it as its slot budget line.
@@ -23372,6 +23404,8 @@ functions:
       constant_time: false
       handles_secrets: false
       fips_approved: false
+
+  # ── oxicrypt-integrity, continued, and lama_manifest ──
 
   - name: extent_len
     module: oxicrypt-integrity
@@ -24033,19 +24067,6 @@ functions:
     - name: SecurityDirectory
       description: The Security directory entry, the certificate table's file offset and size.
 
-
-# ─────────────────────────────────────────────────────────────────────
-# Error types (consolidated)
-# ─────────────────────────────────────────────────────────────────────
-
-# Function-level error_variants carry a name and the exact condition that
-# triggers it, and no user_action: a variant's recovery advice is stated once,
-# on its entry in this section.
-#
-# A name in a function's returns.error_variants resolves by name to a variant
-# of an entry in this section, which carries recoverable and user_action. That
-# every name resolves, and that names are unique across error types, is
-# unproven.
   - name: read_self
     module: oxicrypt-imageread
     description: Copy out.len() bytes beginning at addr in this process's own loaded image into out, through a kernel-mediated copy that reports an unmapped address rather than faulting.
@@ -26816,6 +26837,18 @@ functions:
       handles_secrets: true
       fips_approved: false
 
+# ─────────────────────────────────────────────────────────────────────
+# Error types (consolidated)
+# ─────────────────────────────────────────────────────────────────────
+
+# Function-level error_variants carry a name and the exact condition that
+# triggers it, and no user_action: a variant's recovery advice is stated once,
+# on its entry in this section.
+#
+# A name in a function's returns.error_variants resolves by name to a variant
+# of an entry in this section, which carries recoverable and user_action. That
+# every name resolves, and that names are unique across error types, is
+# unproven.
 error_types:
   - name: Error
     module: oxicrypt-module
@@ -26941,13 +26974,9 @@ error_types:
           or that the active algorithm profile permits LMS verification
           (AlgorithmRestricted).
 
-# ─────────────────────────────────────────────────────────────────────
-# Constants
-# ─────────────────────────────────────────────────────────────────────
-
   - name: OxiResult
     module: oxicrypt-ffi
-    description: "C ABI status code returned by every oxi_* function, with Ok as 0 and every non-zero value a distinct failure mode whose discriminant is fixed by #[repr(C)] and banded by source crate."
+    description: "C ABI status code returned by every oxi_* function that returns a status, with Ok as 0 and every non-zero value a distinct failure mode whose discriminant is fixed by #[repr(C)] and banded by source crate."
     variants:
       - name: Ok
         value: 0
@@ -27220,6 +27249,10 @@ error_types:
         description: The loader names no image file for the address, which lies in no loaded object or whose recorded name is empty.
         recoverable: false
         user_action: The environment cannot name the module's image file. Provide /proc where it is missing; do not sign the binary.
+
+# ─────────────────────────────────────────────────────────────────────
+# Constants
+# ─────────────────────────────────────────────────────────────────────
 
 constants:
   - name: SHA1_DIGEST_SIZE
@@ -27498,8 +27531,7 @@ constants:
     value: "29792"
     description: "SLH-DSA-SHA2-256s signature size: R (32) + FORS sig (10560) + HT sig (19200)."
 
-  # ── RSA DRBG-driven C ABI handle surface (FIPS 186-5 / RFC 8017 §8) ──
-  # Opaque PCT-at-construction private-key handles and their entry points: keygen, PKCS#1 v1.5 sign, PSS sign, OAEP encrypt/decrypt, and modulus/exponent accessors.
+  # ── Entropy, TLS KDF, module and integrity constants ──
 
   - name: MIN_DISTINCT_DELTAS_FLOOR
     module: oxicrypt-entropy

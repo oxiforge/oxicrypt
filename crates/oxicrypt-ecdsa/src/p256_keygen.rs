@@ -1,7 +1,7 @@
 //! P-256 key generation and DRBG-backed scalar sampling, per
 //! FIPS 186-5 §A.2.
 //!
-//! This module provides the private "Testing Candidates" rejection
+//! This module provides the rejection
 //! sampler (`sample_scalar_internal`) that both keygen and the
 //! DRBG-backed sign wrapper use to produce a uniform scalar in
 //! `[1, n − 1]`, plus the keygen entry point
@@ -10,19 +10,23 @@
 //!
 //! # Rejection sampler (FIPS 186-5 §A.2.2)
 //!
-//! Appendix A.2.2 "Testing Candidates" is the simplest of the two
-//! FIPS-approved scalar-generation methods: draw `nlen = 256` bits
-//! from an approved DRBG, interpret them as a big-endian integer,
-//! and accept iff the result lies in `[1, n − 1]`. Any out-of-range
-//! draw is discarded and the loop retries with a fresh DRBG output.
+//! Appendix A.2.2, "ECDSA Key Pair Generation by Rejection Sampling",
+//! obtains `N = len(n)` = 256 bits from a DRBG and converts them with
+//! the Appendix A.4.2 discard method: the integer `x` is accepted when
+//! it lies in `[0, n − 2]` and the output is `x + 1`; any other value
+//! makes the process return an ERROR. The appendix allows "an
+//! equivalent process". The code accepts the big-endian integer
+//! directly when it lies in `[1, n − 1]`, which accepts the same number
+//! of the `2^256` draws and gives the same uniform distribution on
+//! `[1, n − 1]`, and on a rejected draw it runs the process again with
+//! a fresh DRBG output, up to `MAX_SAMPLE_ATTEMPTS` (64) times.
 //!
 //! Because the P-256 group order `n` is extremely close to `2^256`
 //! (`2^256 − n < 2^224`, so the rejection probability is below
-//! `2^(−32)`), the loop terminates after a single iteration with
-//! overwhelming probability. The retry count is still capped at a
-//! small constant so a broken or empty DRBG can't wedge the caller in
-//! an infinite loop — a DRBG that produces no in-range draw in 64
-//! attempts is broken, and the sampler returns `Error::InvalidInput`.
+//! `2^(−32)`), the first draw is accepted with overwhelming
+//! probability. The cap keeps a broken or empty DRBG from wedging the
+//! caller in an infinite loop: after 64 rejected draws the sampler
+//! returns `Error::InvalidInput`.
 //!
 //! # Why the same sampler backs both keygen and signing
 //!
@@ -55,8 +59,8 @@ const MAX_SAMPLE_ATTEMPTS: usize = 64;
 pub const RBG_STRENGTH_BITS: u32 = 128;
 
 /// Draw a uniform scalar in `[1, n − 1]` from `drbg`, a random bit
-/// generator implementing [`Rbg`], using the FIPS 186-5 §A.2.2
-/// "Testing Candidates" method.
+/// generator implementing [`Rbg`], using the rejection sampling method
+/// of FIPS 186-5 §A.2.2 for key generation and §A.3.2 for nonces.
 ///
 /// Returns `d`, a valid non-zero scalar byte representation,
 /// [`Error::RbgTooWeak`] before any draw if `drbg` reports less than
@@ -74,13 +78,14 @@ pub const RBG_STRENGTH_BITS: u32 = 128;
 ///
 /// Visibility is `pub` rather than `pub(crate)` because
 /// `oxicrypt-ecdh` reuses this primitive for ECDH P-256 keypair
-/// generation, so the same FIPS 186-5 §A.2.2 sampler serves both
-/// the ECDSA keygen path and the ECDH keygen path on this curve.
+/// generation, so on this curve one sampler serves ECDSA and ECDH key
+/// generation (FIPS 186-5 §A.2.2) and ECDSA nonce generation (§A.3.2).
 /// Centralising the rejection-sampler here means a CST-lab reviewer
 /// audits one range-checked sampler covering both families.
 ///
 /// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// which it does in every state other than `Operational`, and in
+/// `SelfTest` on any thread but the one running the power-up self-tests.
 #[doc(hidden)]
 pub fn sample_scalar_internal<R: Rbg>(drbg: &mut R) -> Result<[u8; PRIVATE_KEY_LEN], Error> {
     require_self_test_started()?;
@@ -150,7 +155,8 @@ fn sample_scalar_internal_unguarded<R: Rbg>(
 /// across both families.
 ///
 /// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// which it does in every state other than `Operational`, and in
+/// `SelfTest` on any thread but the one running the power-up self-tests.
 #[doc(hidden)]
 pub fn generate_p256_internal<R: Rbg>(
     drbg: &mut R,

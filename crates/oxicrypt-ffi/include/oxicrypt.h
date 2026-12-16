@@ -238,7 +238,7 @@ typedef enum {
  [`oxi_aes_cbc_key_new`], released by [`oxi_aes_cbc_key_free`], and
  refused with `InvalidInput = 5` by the symbols of every other mode,
  which read the allocation's leading `OxiKeyHeader` (a mode kind and a
- magic the module writes at construction) before any typed access.
+ magic this crate writes at construction) before any typed access.
 
  Any number of threads may call the mode's functions with the same handle
  at the same time: every function takes the handle shared, and no call
@@ -253,7 +253,7 @@ typedef struct OxiAesCbcKey OxiAesCbcKey;
  `oxi_aes_ccm_key_new` functions, released by [`oxi_aes_ccm_key_free`],
  and refused with `InvalidInput = 5` by the symbols of every other mode,
  which read the allocation's leading `OxiKeyHeader` (a mode kind and a
- magic the module writes at construction) before any typed access.
+ magic this crate writes at construction) before any typed access.
 
  Any number of threads may call the mode's functions with the same handle
  at the same time: every function takes the handle shared, and the only
@@ -268,7 +268,7 @@ typedef struct OxiAesCcmKey OxiAesCcmKey;
  Built by [`oxi_aes_cmac_key_new`], released by [`oxi_aes_cmac_key_free`],
  and refused with `InvalidInput = 5` by the symbols of every other mode,
  which read the allocation's leading `OxiKeyHeader` (a mode kind and a
- magic the module writes at construction) before any typed access.
+ magic this crate writes at construction) before any typed access.
 
  Any number of threads may call the mode's functions with the same handle
  at the same time: every function takes the handle shared, and no call
@@ -282,7 +282,7 @@ typedef struct OxiAesCmacKey OxiAesCmacKey;
  [`oxi_aes_ctr_key_new`], released by [`oxi_aes_ctr_key_free`], and
  refused with `InvalidInput = 5` by the symbols of every other mode,
  which read the allocation's leading `OxiKeyHeader` (a mode kind and a
- magic the module writes at construction) before any typed access.
+ magic this crate writes at construction) before any typed access.
 
  Any number of threads may call the mode's functions with the same handle
  at the same time: every function takes the handle shared, and no call
@@ -296,7 +296,7 @@ typedef struct OxiAesCtrKey OxiAesCtrKey;
  encryptions. Built by the `oxi_aes_gcm_key_new` functions, released by
  [`oxi_aes_gcm_key_free`], and refused with `InvalidInput = 5` by the
  symbols of every other mode, which read the allocation's leading
- `OxiKeyHeader` (a mode kind and a magic the module writes at
+ `OxiKeyHeader` (a mode kind and a magic this crate writes at
  construction) before any typed access.
 
  Any number of threads may call the mode's functions with the same handle
@@ -312,8 +312,8 @@ typedef struct OxiAesGcmKey OxiAesGcmKey;
  KWP, in both the forward and the inverse-cipher variants. Built by
  [`oxi_aes_kw_key_new`], released by [`oxi_aes_kw_key_free`], and refused
  with `InvalidInput = 5` by the symbols of every other mode, which read
- the allocation's leading `OxiKeyHeader` (a mode kind and a magic the
- module writes at construction) before any typed access.
+ the allocation's leading `OxiKeyHeader` (a mode kind and a magic this
+ crate writes at construction) before any typed access.
 
  Any number of threads may call the mode's functions with the same handle
  at the same time: every function takes the handle shared, and no call
@@ -613,7 +613,7 @@ int oxi_active_profile(void);
  Returns `1` if the module has completed power-up self-tests
  without failure and is currently servicing approved cryptographic
  requests, `0` otherwise (any other state: `PowerOff`, `SelfTest`,
- `Error`).
+ `Error`, `IntegrityUnverified`).
 
  This is a query, not a gate: each service makes its own state check,
  which returns `NotOperational = 1` outside the operational state,
@@ -1065,9 +1065,9 @@ int oxi_ecdsa_p384_verify(const uint8_t *public_key_ptr,
  `prk_out`, 32 writable bytes.
 
  Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
- profile refuses: HKDF over SHA-256 is refused under every CNSA profile in
- every form. Under a CNSA profile the one-call HKDF the profile admits is
- [`oxi_hkdf_sha384`].
+ profile refuses, and `Migration` with them: HKDF over SHA-256 is refused
+ under `Cnsa1`, `Cnsa2` and `Migration` in every form. Under those profiles
+ the one-call HKDF they admit is [`oxi_hkdf_sha384`].
 
  Returns `Ok = 0` on success, otherwise the first of, in this order:
  - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
@@ -1106,9 +1106,9 @@ int oxi_hkdf_sha256_extract(const uint8_t *salt_ptr,
  bytes; `okm_out`, `okm_len` writable bytes, 1 to 8,160 (255 × 32).
 
  Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
- profile refuses: HKDF over SHA-256 is refused under every CNSA profile in
- every form. Under a CNSA profile the one-call HKDF the profile admits is
- [`oxi_hkdf_sha384`].
+ profile refuses, and `Migration` with them: HKDF over SHA-256 is refused
+ under `Cnsa1`, `Cnsa2` and `Migration` in every form. Under those profiles
+ the one-call HKDF they admit is [`oxi_hkdf_sha384`].
 
  Returns `Ok = 0` on success, otherwise the first of, in this order:
  - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
@@ -1150,8 +1150,8 @@ int oxi_hkdf_sha256_expand(const uint8_t *prk_ptr,
  `prk_out`, 48 writable bytes.
 
  Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`, which every CNSA
- profile refuses. Under `Cnsa1`, `Cnsa2` and `Migration` call
- [`oxi_hkdf_sha384`], the one-call HKDF.
+ profile refuses, and `Migration` with them. Under `Cnsa1`, `Cnsa2` and
+ `Migration` call [`oxi_hkdf_sha384`], the one-call HKDF.
 
  Returns `Ok = 0` on success, otherwise the first of, in this order:
  - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
@@ -1190,8 +1190,8 @@ int oxi_hkdf_sha384_extract(const uint8_t *salt_ptr,
  bytes; `okm_out`, `okm_len` writable bytes, 1 to 12,240 (255 × 48).
 
  Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`, which every CNSA
- profile refuses. Under `Cnsa1`, `Cnsa2` and `Migration` call
- [`oxi_hkdf_sha384`], the one-call HKDF.
+ profile refuses, and `Migration` with them. Under `Cnsa1`, `Cnsa2` and
+ `Migration` call [`oxi_hkdf_sha384`], the one-call HKDF.
 
  Returns `Ok = 0` on success, otherwise the first of, in this order:
  - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
@@ -3709,8 +3709,8 @@ int oxi_ml_kem_768_decapsulate(const uint8_t *dk_ptr, const uint8_t *ct_ptr, uin
    SLH-DSA-SHA2-128s key generation, or the handle's DRBG.
  - `InvalidInput = 5`: the handle was instantiated by another process.
  - `Busy = 32`: the handle is in use by another call.
- - `RbgTooWeak = 31`: the DRBG's security strength is below 128 bits;
-   nothing is drawn.
+ - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
+   bits of security strength, and no `OxiDrbg` is.
  - The DRBG's codes: `Uninstantiated = 8` for a handle never
    instantiated; `Busy = 32` when its reseed waits too long on a seed
    path another thread holds; `EntropyUnavailable = 33` when the entropy
@@ -3750,8 +3750,8 @@ int oxi_slh_dsa_sha2_128s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_
    SLH-DSA-SHA2-128f key generation, or the handle's DRBG.
  - `InvalidInput = 5`: the handle was instantiated by another process.
  - `Busy = 32`: the handle is in use by another call.
- - `RbgTooWeak = 31`: the DRBG's security strength is below 128 bits;
-   nothing is drawn.
+ - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
+   bits of security strength, and no `OxiDrbg` is.
  - The DRBG's codes: `Uninstantiated = 8` for a handle never
    instantiated; `Busy = 32` when its reseed waits too long on a seed
    path another thread holds; `EntropyUnavailable = 33` when the entropy
@@ -3955,8 +3955,8 @@ int oxi_slh_dsa_sha2_256f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_
    SLH-DSA-SHAKE-128s key generation, or the handle's DRBG.
  - `InvalidInput = 5`: the handle was instantiated by another process.
  - `Busy = 32`: the handle is in use by another call.
- - `RbgTooWeak = 31`: the DRBG's security strength is below 128 bits;
-   nothing is drawn.
+ - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
+   bits of security strength, and no `OxiDrbg` is.
  - The DRBG's codes: `Uninstantiated = 8` for a handle never
    instantiated; `Busy = 32` when its reseed waits too long on a seed
    path another thread holds; `EntropyUnavailable = 33` when the entropy
@@ -3996,8 +3996,8 @@ int oxi_slh_dsa_shake_128s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk
    SLH-DSA-SHAKE-128f key generation, or the handle's DRBG.
  - `InvalidInput = 5`: the handle was instantiated by another process.
  - `Busy = 32`: the handle is in use by another call.
- - `RbgTooWeak = 31`: the DRBG's security strength is below 128 bits;
-   nothing is drawn.
+ - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
+   bits of security strength, and no `OxiDrbg` is.
  - The DRBG's codes: `Uninstantiated = 8` for a handle never
    instantiated; `Busy = 32` when its reseed waits too long on a seed
    path another thread holds; `EntropyUnavailable = 33` when the entropy
@@ -7070,7 +7070,8 @@ int oxi_ecdsa_p384_private_key_public_key(const OxiEcdsaP384PrivateKey *key,
  handle, sampling a fresh per-signature nonce `k` from `drbg` via
  the FIPS 186-5 §A.3.2 rejection sampler. If the sampled `k` produces
  `r == 0` or `s == 0`, the call draws a fresh `k`, for at most 8 draws
- in all, before returning `OxiResult::InvalidInput = 5`.
+ in all, before returning `OxiResult::InvalidInput = 5`. The bound and
+ the result code are unproven: no test reaches them.
 
  On success, writes 96 bytes (`r(48) || s(48)`) into `sig_out`.
 
@@ -7318,7 +7319,7 @@ int oxi_rsa_2048_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
  `label_len` bytes. `ct_ptr` must point to exactly 256 bytes.
  `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
  bytes; `out_max_len` must be ≥ 190. `out_actual_len` must be a
- non-NULL writable pointer to a `size_t`.
+ non-NULL writable pointer to a `uintptr_t`.
  */
 int oxi_rsa_2048_oaep_decrypt_sha256(const OxiRsaPrivateKey2048 *key,
                                      const uint8_t *label_ptr,
@@ -7532,7 +7533,7 @@ int oxi_rsa_3072_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
  `label_len` bytes. `ct_ptr` must point to exactly 384 bytes.
  `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
  bytes; `out_max_len` must be ≥ 318. `out_actual_len` must be a
- non-NULL writable pointer to a `size_t`.
+ non-NULL writable pointer to a `uintptr_t`.
  */
 int oxi_rsa_3072_oaep_decrypt_sha256(const OxiRsaPrivateKey3072 *key,
                                      const uint8_t *label_ptr,
@@ -7746,7 +7747,7 @@ int oxi_rsa_4096_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
  `label_len` bytes. `ct_ptr` must point to exactly 512 bytes.
  `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
  bytes; `out_max_len` must be ≥ 446. `out_actual_len` must be a
- non-NULL writable pointer to a `size_t`.
+ non-NULL writable pointer to a `uintptr_t`.
  */
 int oxi_rsa_4096_oaep_decrypt_sha256(const OxiRsaPrivateKey4096 *key,
                                      const uint8_t *label_ptr,
@@ -8476,7 +8477,7 @@ int oxi_hmac_drbg_sha256_new(OxiHmacDrbgSha256 **out_handle);
  double-free of the same non-NULL pointer is undefined behaviour
  (matches malloc/free semantics — the shim cannot detect it).
 
- Drop on the upstream `HmacDrbgSha256` zeroizes the internal
+ Drop on `oxicrypt_drbg::HmacDrbgSha256` zeroizes the internal
  `(K, V)` state via the workspace-wide `oxicrypt-zeroize`
  volatile-write convention, and every byte of the handle is then zeroized
  before its memory is released; no caller-side scrubbing is required.
@@ -8545,7 +8546,7 @@ int oxi_hmac_drbg_sha256_reseed_from_module(OxiHmacDrbgSha256 *handle,
  reseed interval, so `OxiResult::ReseedRequired = 9` never occurs.
 
  `additional_input` may be NULL when `additional_input_len` is 0
- (mapped to upstream `additional_input = None`); a NULL with
+ (mapped to `additional_input = None`); a NULL with
  non-zero length returns `OxiResult::NullPointer = 10`.
 
  Returns `OxiResult::Uninstantiated = 8` if the handle was never
@@ -8930,8 +8931,8 @@ int oxi_hash_drbg_sha512_generate(OxiHashDrbgSha512 *handle,
 int oxi_ctr_drbg_aes128_new(OxiCtrDrbgAes128 **out_handle);
 
 /*
- Free a CTR_DRBG-AES-128 handle. NULL-safe. Drop on the upstream
- `CtrDrbgAes128` zeroizes the internal `(Key, V, reseed_counter)`
+ Free a CTR_DRBG-AES-128 handle. NULL-safe. Drop on
+ `oxicrypt_drbg::CtrDrbgAes128` zeroizes the internal `(Key, V, reseed_counter)`
  state via `oxicrypt-zeroize`, and every byte of the handle is then zeroized
  before its memory is released.
 

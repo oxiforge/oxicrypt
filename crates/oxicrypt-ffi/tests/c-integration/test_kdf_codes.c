@@ -52,7 +52,8 @@
  *     length 0, a non-NULL salt of length 0 and H zero bytes give one
  *     output, and a salt of H bytes ending 01 another.
  *
- * The HKDF-Extract and HKDF-Expand functions of each hash: a NULL salt of
+ * The HKDF-Extract and HKDF-Expand functions over SHA-256 and SHA-384 (the
+ * deprecated SHA-512 pair is test_hkdf_legacy_codes's): a NULL salt of
  * length 0, a non-NULL salt of length 0 and H zero bytes give one PRK, and a
  * salt of H bytes ending 01 another; expand returns InvalidInput = 5 for
  * okm_len 0 with a NULL okm_out.
@@ -621,7 +622,8 @@ static size_t first_prf_input(uint8_t *out, const uint8_t *iv, size_t iv_len,
     return n;
 }
 
-/* The IV rule of SP 800-108 Rev. 1 §4: over SHA-256, IV B with label 63 and
+/* The IV rule (an IV of exactly H bytes, which makes the first PRF input
+ * one-to-one, SP 800-108 Rev. 1 §6.4): over SHA-256, IV B with label 63 and
  * IV B[..31] with label 62 63 give the same first PRF input, and only the
  * first is accepted. */
 static void iv_rule_rows(const Function *f) {

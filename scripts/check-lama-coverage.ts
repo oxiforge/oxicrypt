@@ -979,7 +979,7 @@ const covered = manifestNames(readFileSync(manifestPath, "utf8"));
 if (covered.size === 0) fail(`no functions/types/constants entries read from ${MANIFEST}; the manifest reader is broken`);
 
 // The roster: every workspace member with a library target that is not
-// `publish = false`, wherever it lives in the tree. Read from the root
+// `publish = false` and not in NO_MEMBERS, wherever it lives in the tree. Read from the root
 // manifest's `members` list, so a crate outside `crates/` is not missed.
 const rootManifest = join(repo, "Cargo.toml");
 if (!existsSync(rootManifest)) fail(`Cargo.toml not found under ${repo}`);

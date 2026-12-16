@@ -1279,8 +1279,8 @@ mod tests {
             unsafe { oxi_drbg_instantiate(h, ptr::null(), 0) }
         });
         let mut spins: u64 = 0;
-        // The takeover records 0 once it has zeroized the parent's state, and
-        // the winner then waits in its draw.
+        // The takeover records 0 once it has reset the parent's DRBG instance,
+        // and the winner then waits in its draw.
         while drbg.pid.load(Ordering::SeqCst) != 0 {
             assert!(spins < 1 << 32, "no thread took the handle over");
             spins = spins.saturating_add(1);
@@ -1611,7 +1611,7 @@ mod tests {
     ];
 
     /// The functions whose bodies may call `write_bytes`, with the reason:
-    /// `wipe_and_free` overwrites the allocation of a handle the module is
+    /// `wipe_and_free` overwrites the allocation of a handle this crate is
     /// releasing, which is not an output buffer.
     const WRITE_BYTES_ALLOWED: &[&str] = &["wipe_and_free"];
 
@@ -2180,7 +2180,8 @@ fn into_reader(p: *mut u8, n: usize) {
             Vec::<usize>::new()
         );
         // One positive fixture per further pattern, each a write into a
-        // caller pointer or slice outside `write_out`.
+        // caller pointer or slice outside `write_out`, then `plain_write`
+        // and `fill_local`, which the scan does not flag.
         let widened = r"
 fn from_pointer(a: *const u8, b: *mut u8, n: usize) {
     unsafe { b.copy_from_nonoverlapping(a, n) };

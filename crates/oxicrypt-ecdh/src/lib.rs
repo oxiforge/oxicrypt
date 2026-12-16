@@ -7,8 +7,8 @@
 //! | P-256 ECC CDH shared secret | SP 800-56Ar3 §5.7.1.2 | [`compute_shared_secret_p256`] |
 //! | P-384 ECC CDH shared secret | SP 800-56Ar3 §5.7.1.2 | [`compute_shared_secret_p384`] |
 //!
-//! Both curves implement the SP 800-56Ar3 §5.7.1.2 "elliptic curve
-//! Diffie-Hellman" primitive (ECC CDH):
+//! Both curves implement the SP 800-56Ar3 §5.7.1.2 "Elliptic Curve
+//! Cryptography Cofactor Diffie-Hellman (ECC CDH) Primitive":
 //!
 //! ```text
 //!   Z = x( d_A * Q_B )
@@ -95,7 +95,8 @@
 //! primitives skip that gate so the power-up KATs can run while
 //! the module is still in `SelfTest`. They call
 //! [`oxicrypt_module::require_self_test_started`] instead, so they refuse
-//! in every state other than `SelfTest` and `Operational`.
+//! in every state other than `Operational`, and in `SelfTest` on any thread
+//! but the one running the power-up self-tests.
 #![no_std]
 #![forbid(unsafe_code)]
 #![allow(
@@ -147,7 +148,8 @@ pub const RBG_STRENGTH_BITS: u32 = 128;
 /// [`compute_shared_secret_p256`] instead.
 ///
 /// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// which it does in every state other than `Operational`, and in
+/// `SelfTest` on any thread but the one running the power-up self-tests.
 #[doc(hidden)]
 pub fn compute_shared_secret_p256_internal(
     d_bytes: &[u8; PRIVATE_KEY_LEN],
@@ -240,7 +242,8 @@ pub const P384_RBG_STRENGTH_BITS: u32 = 192;
 /// [`compute_shared_secret_p384`] instead.
 ///
 /// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// which it does in every state other than `Operational`, and in
+/// `SelfTest` on any thread but the one running the power-up self-tests.
 #[doc(hidden)]
 pub fn compute_shared_secret_p384_internal(
     d_bytes: &[u8; P384_PRIVATE_KEY_LEN],
@@ -429,7 +432,7 @@ fn pairwise_consistency_p384(
     consistent
 }
 
-/// Wipes both halves of a pair that failed the pairwise consistency
+/// Zeroizes both halves of a pair that failed the pairwise consistency
 /// test (unproven: no test observes the cleared memory), then puts the
 /// module in its error state (ISO/IEC 19790 §7.10.3.3, FIPS 140-3
 /// IG 10.3.A), and returns the error to report.
@@ -464,7 +467,8 @@ fn pairwise_consistency_failed(d: &mut [u8], q: &mut [u8], reason: &'static str)
 /// reach it.
 ///
 /// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// which it does in every state other than `Operational`, and in
+/// `SelfTest` on any thread but the one running the power-up self-tests.
 #[doc(hidden)]
 pub fn generate_keypair_p256_internal<R: Rbg>(
     drbg: &mut R,

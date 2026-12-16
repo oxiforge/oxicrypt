@@ -14,7 +14,7 @@ GitHub issue and is removed from here**.
 
 ## Designs
 
-*(design-first epics — one-line pointers to their PRD under `prd/`; the two entries below predate that rule and keep their `docs/design/` records.)*
+*(design-first epics — one-line pointers to their PRD under `prd/`; the first two entries below predate that rule and keep their `docs/design/` records.)*
 
 - **AVX2/AVX-512 Keccak** — tracked in [#110](https://github.com/oxiforge/oxicrypt/issues/110); design-of-record at [`docs/design/avx2-keccak.md`](docs/design/avx2-keccak.md).
 - **ESV submission client (`esv-harness`)** — design-of-record at [`docs/design/esv-harness.md`](docs/design/esv-harness.md).
@@ -27,8 +27,6 @@ GitHub issue and is removed from here**.
   - Remove `oxi_ed25519_keygen`.
   - Remove `oxi_ecdsa_p256_sign_with_k` and `oxi_ecdsa_p384_sign_with_k`.
   - Remove `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`, and the deprecated `oxicrypt-kdf` functions behind them. Until then they derive nothing and return `AlgorithmRestricted` on every call.
-  - Return codes: none deferred from the key-derivation review, whose changed codes take effect at ABI 4.
-
 - **Typed Rust wrappers for every exported function in the `oxicrypt` crate.** High priority. The
   `oxicrypt` crate is the Rust interface to the signed shared library: a program that uses it runs
   the validated module instead of compiling the module's crates into itself. The crate declares all

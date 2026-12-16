@@ -187,7 +187,7 @@ pub const SHAKE256_OUT: [u8; 56] = [
 // ===== HMAC family (NIST ACVP-Server HMAC-*-1.0) =====
 
 // ACVP HMAC test vectors validate MAC truncation: each `*_MAC_PREFIX`
-// is the first `*_MAC_PREFIX_LEN` bytes of the full HMAC output that
+// is the first `*_MAC_PREFIX.len()` bytes of the full HMAC output that
 // the primitive must produce for (key, msg). The power-up KAT computes
 // the full MAC and compares its prefix against this constant, which
 // exercises the full HMAC primitive using an unmodified NIST vector.
@@ -356,12 +356,10 @@ pub const HMAC_SHA3_512_MAC_PREFIX: [u8; 10] =
 // ===== SP 800-108 Counter Mode (NIST ACVP-Server KDF-1.0) =====
 
 // Each entry is a counter-mode, before-fixed-data, counterLength=32
-// ACVP test case. The fixedData blob is passed to the derivation as a
-// pre-built fixed input string (Label || 0x00 || Context || [L]_32 is
-// already baked into `fixedData` by the ACVP generator). The power-up
+// ACVP test case. `fixedData` is the opaque fixed input string the ACVP
+// test supplies, passed to the derivation as it is. The power-up
 // KAT feeds this fixedData directly into `derive_with_fixed_data_internal`
-// and compares the full output block run against `*_KEY_OUT`, truncated
-// to `*_KEY_OUT_LEN` bytes.
+// for `*_KEY_OUT.len()` bytes and compares them with `*_KEY_OUT`.
 
 // SP 800-108 Counter HMAC-SHA-1 — ACVP-Server KDF-1.0 tgId=454 tcId=907
 // keyOutLength = 8 bits (1 bytes)

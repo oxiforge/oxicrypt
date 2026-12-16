@@ -436,7 +436,7 @@ def pick_kda_hkdf_vector(kda_doc: dict, hmac_alg: str) -> dict:
         KDA-HKDF-Sp800-56Cr2 family ships no non-hybrid groups)
       * only `fixedInfoPattern` components we actually support
       * output length must be a whole byte multiple
-      * prefer the smallest (z + t + fixedInfo) to keep generated.rs
+      * prefer the smallest (z + t + fixedInfo + dkm) to keep generated.rs
         manageable; break ties by (tgId, tcId) for reproducibility
       * the selected vector is re-derived in Python and must agree
         with the expected `dkm` byte-for-byte, otherwise we abort
@@ -1311,7 +1311,7 @@ def main() -> int:
     rust_parts.append("// ===== HMAC family (NIST ACVP-Server HMAC-*-1.0) =====\n")
     rust_parts.append(
         "// ACVP HMAC test vectors validate MAC truncation: each `*_MAC_PREFIX`\n"
-        "// is the first `*_MAC_PREFIX_LEN` bytes of the full HMAC output that\n"
+        "// is the first `*_MAC_PREFIX.len()` bytes of the full HMAC output that\n"
         "// the primitive must produce for (key, msg). The power-up KAT computes\n"
         "// the full MAC and compares its prefix against this constant, which\n"
         "// exercises the full HMAC primitive using an unmodified NIST vector.\n"
@@ -1368,12 +1368,10 @@ def main() -> int:
     )
     rust_parts.append(
         "// Each entry is a counter-mode, before-fixed-data, counterLength=32\n"
-        "// ACVP test case. The fixedData blob is passed to the derivation as a\n"
-        "// pre-built fixed input string (Label || 0x00 || Context || [L]_32 is\n"
-        "// already baked into `fixedData` by the ACVP generator). The power-up\n"
+        "// ACVP test case. `fixedData` is the opaque fixed input string the ACVP\n"
+        "// test supplies, passed to the derivation as it is. The power-up\n"
         "// KAT feeds this fixedData directly into `derive_with_fixed_data_internal`\n"
-        "// and compares the full output block run against `*_KEY_OUT`, truncated\n"
-        "// to `*_KEY_OUT_LEN` bytes.\n"
+        "// for `*_KEY_OUT.len()` bytes and compares them with `*_KEY_OUT`.\n"
     )
     kdf_src = args.acvp_cache / "KDF-1.0.json"
     if not kdf_src.exists():

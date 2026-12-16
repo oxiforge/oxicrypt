@@ -79,9 +79,9 @@
 //!
 //! # Handle lifecycle invariant
 //!
-//! `OxiHmacDrbgSha256` is an opaque handle. The internal state lives on
-//! the heap; the caller holds a `*mut OxiHmacDrbgSha256` and MUST pair
-//! every `_new` with a `_free`.
+//! Every typed handle (`OxiHmacDrbgSha256` and the eight others) is opaque.
+//! Its state lives on the heap; the caller holds a pointer to it and MUST
+//! pair every `_new` with the matching `_free`.
 
 use crate::error::{OxiResult as R, status_module};
 use crate::handle::OxiHandle;
@@ -419,7 +419,7 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_new(
 /// double-free of the same non-NULL pointer is undefined behaviour
 /// (matches malloc/free semantics — the shim cannot detect it).
 ///
-/// Drop on the upstream `HmacDrbgSha256` zeroizes the internal
+/// Drop on `oxicrypt_drbg::HmacDrbgSha256` zeroizes the internal
 /// `(K, V)` state via the workspace-wide `oxicrypt-zeroize`
 /// volatile-write convention, and every byte of the handle is then zeroized
 /// before its memory is released; no caller-side scrubbing is required.
@@ -518,7 +518,7 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_reseed_from_module(
 /// reseed interval, so `OxiResult::ReseedRequired = 9` never occurs.
 ///
 /// `additional_input` may be NULL when `additional_input_len` is 0
-/// (mapped to upstream `additional_input = None`); a NULL with
+/// (mapped to `additional_input = None`); a NULL with
 /// non-zero length returns `OxiResult::NullPointer = 10`.
 ///
 /// Returns `OxiResult::Uninstantiated = 8` if the handle was never
@@ -563,7 +563,7 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_generate(
 // ── HMAC-DRBG-SHA-384 / -SHA-512 ─────────────────────────────────
 //
 // The `OxiHmacDrbgSha256` shape for the wider HMAC-DRBG hashes
-// (SP 800-90A §10.1.2), over the upstream `HmacDrbg<H: HmacAlg>` type
+// (SP 800-90A §10.1.2), over `oxicrypt_drbg`'s `HmacDrbg<H: HmacAlg>` type
 // aliases `HmacDrbgSha384` and `HmacDrbgSha512`. Output lengths are
 // wider; both are instantiated at 256-bit security strength (SP 800-57
 // Part 1, SP 800-90A Table 2); the
@@ -872,7 +872,7 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha512_generate(
 // ── Hash-DRBG-SHA-256 / -SHA-384 / -SHA-512 ──────────────────────
 //
 // SP 800-90A §10.1.1 Hash_DRBG family, in the shape of
-// `OxiHmacDrbgSha{256,384,512}` above, over the upstream
+// `OxiHmacDrbgSha{256,384,512}` above, over `oxicrypt_drbg`'s
 // `HashDrbg<H: HashAlg>` type aliases `HashDrbgSha{256,384,512}`. The
 // `instantiate_from_module / reseed_from_module / generate` signatures
 // are identical to the HMAC-DRBG family. Per SP 800-90A Table 2,
@@ -1312,7 +1312,7 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha512_generate(
 //
 // SP 800-90A §10.2 CTR_DRBG family. Same opaque-handle / `OxiHandle<T>`
 // / Drop-zeroize / per-call-mutating contract as the HMAC-DRBG and
-// Hash-DRBG families above; differs in upstream construction (block
+// Hash-DRBG families above; differs in construction (block
 // cipher CTR mode per §10.2 vs hash-based per §10.1.1/§10.1.2). Every
 // CTR_DRBG handle is instantiated from the module's seed path through
 // the derivation function (`Block_Cipher_df`, SP 800-90A §10.3.2), so
@@ -1368,8 +1368,8 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes128_new(out_handle: *mut *mut OxiCtrDrb
     R::Ok as c_int
 }
 
-/// Free a CTR_DRBG-AES-128 handle. NULL-safe. Drop on the upstream
-/// `CtrDrbgAes128` zeroizes the internal `(Key, V, reseed_counter)`
+/// Free a CTR_DRBG-AES-128 handle. NULL-safe. Drop on
+/// `oxicrypt_drbg::CtrDrbgAes128` zeroizes the internal `(Key, V, reseed_counter)`
 /// state via `oxicrypt-zeroize`, and every byte of the handle is then zeroized
 /// before its memory is released.
 ///

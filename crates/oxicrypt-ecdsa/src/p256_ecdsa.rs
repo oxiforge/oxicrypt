@@ -18,12 +18,12 @@
 //!
 //! All three public entry points gate on
 //! [`oxicrypt_module::require_operational`] so callers cannot invoke the
-//! algorithm before the module has finished its power-up KATs
-//! (FIPS 140-3 IG D.G, SP 800-140F). The KATs themselves go through
+//! algorithm before the module has finished its power-up KATs. The KATs themselves go through
 //! the `*_internal` helpers, which skip the gate and therefore run
 //! while the module is still in `SelfTest`; they call
 //! [`oxicrypt_module::require_self_test_started`] instead, so they
-//! refuse in every state other than `SelfTest` and `Operational`. SHA-256 is reached via
+//! refuse in every state other than `Operational`, and in `SelfTest` on
+//! any thread but the one running the power-up self-tests. SHA-256 is reached via
 //! [`oxicrypt_sha::sha256::Sha256::new_internal`] for the same reason.
 
 #![allow(
@@ -66,7 +66,8 @@ pub const SIGNATURE_LEN: usize = 64;
 /// `SelfTest`.
 ///
 /// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// which it does in every state other than `Operational`, and in
+/// `SelfTest` on any thread but the one running the power-up self-tests.
 #[doc(hidden)]
 pub fn derive_public_key_internal(
     d_bytes: &[u8; PRIVATE_KEY_LEN],
@@ -99,7 +100,8 @@ fn derive_public_key_internal_unguarded(
 /// draws a fresh `k` from a random bit generator.
 ///
 /// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// which it does in every state other than `Operational`, and in
+/// `SelfTest` on any thread but the one running the power-up self-tests.
 #[doc(hidden)]
 pub fn sign_with_k_internal(
     d_bytes: &[u8; PRIVATE_KEY_LEN],

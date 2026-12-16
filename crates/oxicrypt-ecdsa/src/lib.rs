@@ -47,26 +47,26 @@
 //!     on every call via the FIPS 186-5 §A.3.2 rejection sampler.
 //!     This is the path production code should use.
 //!
-//! RFC 6979 deterministic signing is deliberately **not** offered
-//! here: FIPS 186-5 §6.4 mandates an approved RBG for `k`, and
-//! operator discipline around `k` reuse is enforced by the
-//! DRBG-backed wrapper taking ownership of the sampler.
+//! Deterministic ECDSA (FIPS 186-5 §6.3.2, Appendix A.3.3) is not
+//! offered here: the DRBG-backed wrappers draw every `k` from an
+//! approved RBG by the FIPS 186-5 §A.3.2 rejection sampler.
 //!
 //! # Power-up self-tests
 //!
 //! [`p256_ecdsa::self_test`] and [`p384_ecdsa::self_test`] each run
-//! a sign-and-verify KAT from FIPS 186-5 / NIST CAVP. The
+//! a KAT of public-key derivation, signing with a fixed `k`,
+//! verification, and rejection of a tampered signature. The
 //! workspace test inventory wires them into
 //! `oxicrypt_module::initialize_with_tests` alongside the other
 //! crates' KATs.
 //!
 //! # Conditional self-tests
 //!
-//! - **Public-key validation** (FIPS 186-5 §A.2.2 / §A.4.2):
+//! - **Public-key validation** (SP 800-56A Rev. 3 §5.6.2.3.3):
 //!   all imported public keys are checked for SEC1 format, on-
 //!   curve, not-identity, and order-n membership inside
 //!   [`p256_point`] / [`p384_point`] before verify proceeds.
-//!   Failures surface as a single generic error variant.
+//!   A key that fails validation makes `verify` return `Ok(false)`.
 //! - **Pairwise consistency test** (ISO/IEC 19790 §7.10.3.3,
 //!   FIPS 140-3 IG 10.3.A): every `EcdsaP{256,384}PrivateKey`
 //!   constructor (keygen or import) signs a fixed probe message
@@ -88,8 +88,9 @@
 //! # Sensitive security parameters
 //!
 //! - **Private key `d`** (`[u8; 32]` for P-256, `[u8; 48]` for
-//!   P-384) — CSP. Consumed by `derive_public_key` / `sign_with_k`;
-//!   not retained beyond the call.
+//!   P-384) — CSP. Consumed by `derive_public_key` / `sign_with_k`
+//!   and not retained beyond the call; held by
+//!   `EcdsaP{256,384}PrivateKey` for the handle's lifetime.
 //! - **Per-signature nonce `k`** — CSP. In the DRBG-backed sign
 //!   wrapper, `k` is sampled fresh on every call by the FIPS 186-5
 //!   §A.3.2 rejection sampler; in `sign_with_k` the caller supplies
@@ -115,7 +116,8 @@
 //! [`oxicrypt_module::require_operational`]; the `*_internal` helpers
 //! skip the gate so that self-tests can run during `SelfTest`. They call
 //! [`oxicrypt_module::require_self_test_started`] instead, so they refuse
-//! in every state other than `SelfTest` and `Operational`.
+//! in every state other than `Operational`, and in `SelfTest` on any thread
+//! but the one running the power-up self-tests.
 #![no_std]
 #![forbid(unsafe_code)]
 

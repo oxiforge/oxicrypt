@@ -119,7 +119,7 @@
 //! | Key block | 1 to 256 bytes |
 //! | TLS 1.3 label | 1 to 249 bytes |
 //! | TLS 1.3 context | 0 to 255 bytes |
-//! | TLS 1.3 output | 0 to 255 × `H` bytes |
+//! | TLS 1.3 output | 1 to 255 × `H` bytes |
 //!
 //! # Secrets
 //!
@@ -788,8 +788,8 @@ pub fn tls13_hkdf_expand_label<P: Tls13Prf<L>, const L: usize>(
 /// 2. [`Error::AlgorithmRestricted`] carrying `P::SERVICE` if the active
 ///    profile does not admit it.
 /// 3. [`Error::InvalidInput`] if `label` is empty or longer than 249 bytes,
-///    if `transcript_hash` is longer than 255 bytes, or if `out` is longer
-///    than 255 blocks of `L` bytes.
+///    if `transcript_hash` is longer than 255 bytes, or if `out` is empty
+///    or longer than 255 blocks of `L` bytes.
 /// 4. [`Error::NotOperational`] if the module leaves `Operational` during
 ///    the derivation or by the time it completes, checked again after it
 ///    with [`oxicrypt_module::require_operational_for_output`].

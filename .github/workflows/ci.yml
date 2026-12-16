@@ -6,9 +6,9 @@
 # even for public repositories.
 #
 # Runs on every pull request and on main. `workflow_dispatch` gives a full
-# run on demand against any ref: it is the only mode with no base ref, so
-# `scripts/gate-scope.sh` narrows nothing and a dispatch always runs
-# everything.
+# run on demand against any ref. Only a pull request has a base ref; a push
+# to main and a dispatch have none, so `scripts/gate-scope.sh` narrows
+# nothing and those runs run everything.
 
 name: ci
 
@@ -33,15 +33,17 @@ jobs:
   # decision — one fail-closed rule, two callers, rather than two copies that
   # drift silently in the dangerous direction.
   #
-  # The jobs that read no document carry a job-level `if` on `code`, and GitHub
-  # reports a job skipped that way as successful. Only a whole workflow skipped
+  # Most jobs that read no document carry a job-level `if` on `code`, and GitHub
+  # reports a job skipped that way as successful; `fmt`, `lama` and
+  # `cast-vectors` carry none and run on every change. Only a whole workflow skipped
   # by a `paths:` filter leaves a required check at Pending. Their condition
   # includes `!cancelled()`, so they run when this job fails and `code` is
   # empty. The jobs scoped by `rust`, `maxwell` or `bindings` pass early inside
   # a step.
   #
-  # A `workflow_dispatch` run has no base ref, so this emits `true` for
-  # everything and the run is full: the intended reading of a manual dispatch.
+  # A push to main or a `workflow_dispatch` run has no base ref, so this emits
+  # `true` for everything and the run is full: the intended reading of a
+  # manual dispatch.
   scope:
     name: gate scope
     runs-on: ubuntu-latest
@@ -199,10 +201,13 @@ jobs:
   # oxicrypt-maxwell, on its own runner and gated on its own dependency closure.
   #
   # This is the job the gating exists for. Maxwell carries the EA-anchored
-  # entropy-assessment tests, which are ~22 minutes of the suite, and its closure
-  # is small — itself plus module, sha, test-vectors and zeroize. A change that
-  # touches none of them cannot alter a verdict here, so most pull requests skip
-  # it and finish in the time the shards take.
+  # entropy-assessment tests, which are ~22 minutes of the suite. It runs when
+  # `scripts/gate-scope.sh` sets `maxwell`: a change to oxicrypt-maxwell,
+  # -module, -sha, -test-vectors or -zeroize, the manifests, the lockfile, the
+  # toolchain pin, rustfmt.toml or .cargo config. Its dependency closure also holds
+  # oxicrypt-hmac, -xof, -integrity and -ml-dsa, which that list does not name,
+  # so a change confined to them skips this job. Most pull requests skip it and
+  # finish in the time the shards take.
   maxwell:
     name: cargo test (oxicrypt-maxwell)
     runs-on: ubuntu-latest
@@ -967,7 +972,7 @@ jobs:
   # which no pull request makes. Their fixture tests run here instead, with
   # the six examples run against a signed library bundle, a signed
   # fault-injection bundle and a signed CLI archive built here, so the
-  # tamper, entropy-failure and crosscheck cases run on every change.
+  # tamper, entropy-failure and crosscheck cases run on every change to code.
   release-scripts:
     name: release scripts
     runs-on: ubuntu-latest

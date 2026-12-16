@@ -196,14 +196,7 @@ enum TestKind {
     Val,
 }
 
-/// Handle a single KDA-HKDF AFT or VAL test case.
-///
-/// Split out from [`handle_kda_hkdf_group`] so the group driver stays
-/// small; all per-test parsing, hybrid `Z || T` assembly, `l` override
-/// handling, fixedInfo encoding, and the HKDF derive call live here.
-/// The AFT and VAL paths share every step up to and including the
-/// `variant.derive(...)` call — they only diverge in how the result
-/// is reported.
+/// One KDA-HKDF AFT or VAL test case: the derived `dkm`, or whether it matches the candidate.
 fn handle_kda_hkdf_test(
     test: &JsonValue,
     kdf_cfg: &JsonValue,

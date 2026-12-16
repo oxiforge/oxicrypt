@@ -19,8 +19,11 @@
 //!
 //! # Status codes
 //!
-//! Every function returns a `c_int` whose value is an [`OxiResult`]
-//! discriminant. `OxiResult::Ok = 0` is success; non-zero values are
+//! Every function with an `int` status returns an [`OxiResult`]
+//! discriminant; `oxi_abi_version`, `oxi_active_profile`,
+//! `oxi_is_operational` and `oxi_integrity_status` return a value of their
+//! own, `lama_manifest` a string, and the `_free` functions nothing.
+//! `OxiResult::Ok = 0` is success; non-zero values are
 //! distinct failure modes banded by source crate. See [`OxiResult`]
 //! for the full mapping.
 //!
@@ -154,9 +157,7 @@ use oxicrypt_module::initialize_with_profile;
 /// The returned slice is borrowed for the unbounded lifetime `'a`,
 /// chosen by the caller. Sound usage requires the caller to confine
 /// `'a` to the FFI call's stack frame so the slice can never escape
-/// the underlying C-side buffer's lifetime. The bound is unbounded
-/// rather than `'static` so a misuse that stashes the slice into a
-/// `static`/`OnceCell`/return value is rejected by the borrow checker.
+/// the underlying C-side buffer's lifetime.
 ///
 /// # Safety
 ///
@@ -426,7 +427,7 @@ pub extern "C" fn oxi_active_profile() -> c_int {
 /// Returns `1` if the module has completed power-up self-tests
 /// without failure and is currently servicing approved cryptographic
 /// requests, `0` otherwise (any other state: `PowerOff`, `SelfTest`,
-/// `Error`).
+/// `Error`, `IntegrityUnverified`).
 ///
 /// This is a query, not a gate: each service makes its own state check,
 /// which returns `NotOperational = 1` outside the operational state,
@@ -1649,9 +1650,9 @@ unsafe fn hkdf_expand_symbol<const L: usize>(
 /// `prk_out`, 32 writable bytes.
 ///
 /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
-/// profile refuses: HKDF over SHA-256 is refused under every CNSA profile in
-/// every form. Under a CNSA profile the one-call HKDF the profile admits is
-/// [`oxi_hkdf_sha384`].
+/// profile refuses, and `Migration` with them: HKDF over SHA-256 is refused
+/// under `Cnsa1`, `Cnsa2` and `Migration` in every form. Under those profiles
+/// the one-call HKDF they admit is [`oxi_hkdf_sha384`].
 ///
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
@@ -1704,9 +1705,9 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_extract(
 /// bytes; `okm_out`, `okm_len` writable bytes, 1 to 8,160 (255 × 32).
 ///
 /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
-/// profile refuses: HKDF over SHA-256 is refused under every CNSA profile in
-/// every form. Under a CNSA profile the one-call HKDF the profile admits is
-/// [`oxi_hkdf_sha384`].
+/// profile refuses, and `Migration` with them: HKDF over SHA-256 is refused
+/// under `Cnsa1`, `Cnsa2` and `Migration` in every form. Under those profiles
+/// the one-call HKDF they admit is [`oxi_hkdf_sha384`].
 ///
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
@@ -1765,8 +1766,8 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_expand(
 /// `prk_out`, 48 writable bytes.
 ///
 /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`, which every CNSA
-/// profile refuses. Under `Cnsa1`, `Cnsa2` and `Migration` call
-/// [`oxi_hkdf_sha384`], the one-call HKDF.
+/// profile refuses, and `Migration` with them. Under `Cnsa1`, `Cnsa2` and
+/// `Migration` call [`oxi_hkdf_sha384`], the one-call HKDF.
 ///
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
@@ -1819,8 +1820,8 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_extract(
 /// bytes; `okm_out`, `okm_len` writable bytes, 1 to 12,240 (255 × 48).
 ///
 /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`, which every CNSA
-/// profile refuses. Under `Cnsa1`, `Cnsa2` and `Migration` call
-/// [`oxi_hkdf_sha384`], the one-call HKDF.
+/// profile refuses, and `Migration` with them. Under `Cnsa1`, `Cnsa2` and
+/// `Migration` call [`oxi_hkdf_sha384`], the one-call HKDF.
 ///
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
@@ -5738,8 +5739,8 @@ pub unsafe extern "C" fn oxi_ml_kem_768_decapsulate(
 ///   SLH-DSA-SHA2-128s key generation, or the handle's DRBG.
 /// - `InvalidInput = 5`: the handle was instantiated by another process.
 /// - `Busy = 32`: the handle is in use by another call.
-/// - `RbgTooWeak = 31`: the DRBG's security strength is below 128 bits;
-///   nothing is drawn.
+/// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
+///   bits of security strength, and no `OxiDrbg` is.
 /// - The DRBG's codes: `Uninstantiated = 8` for a handle never
 ///   instantiated; `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
@@ -5794,8 +5795,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_keygen_rbg(
 ///   SLH-DSA-SHA2-128f key generation, or the handle's DRBG.
 /// - `InvalidInput = 5`: the handle was instantiated by another process.
 /// - `Busy = 32`: the handle is in use by another call.
-/// - `RbgTooWeak = 31`: the DRBG's security strength is below 128 bits;
-///   nothing is drawn.
+/// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
+///   bits of security strength, and no `OxiDrbg` is.
 /// - The DRBG's codes: `Uninstantiated = 8` for a handle never
 ///   instantiated; `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
@@ -6074,8 +6075,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_keygen_rbg(
 ///   SLH-DSA-SHAKE-128s key generation, or the handle's DRBG.
 /// - `InvalidInput = 5`: the handle was instantiated by another process.
 /// - `Busy = 32`: the handle is in use by another call.
-/// - `RbgTooWeak = 31`: the DRBG's security strength is below 128 bits;
-///   nothing is drawn.
+/// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
+///   bits of security strength, and no `OxiDrbg` is.
 /// - The DRBG's codes: `Uninstantiated = 8` for a handle never
 ///   instantiated; `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
@@ -6130,8 +6131,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_keygen_rbg(
 ///   SLH-DSA-SHAKE-128f key generation, or the handle's DRBG.
 /// - `InvalidInput = 5`: the handle was instantiated by another process.
 /// - `Busy = 32`: the handle is in use by another call.
-/// - `RbgTooWeak = 31`: the DRBG's security strength is below 128 bits;
-///   nothing is drawn.
+/// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
+///   bits of security strength, and no `OxiDrbg` is.
 /// - The DRBG's codes: `Uninstantiated = 8` for a handle never
 ///   instantiated; `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
@@ -12971,7 +12972,8 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_public_key(
 /// handle, sampling a fresh per-signature nonce `k` from `drbg` via
 /// the FIPS 186-5 §A.3.2 rejection sampler. If the sampled `k` produces
 /// `r == 0` or `s == 0`, the call draws a fresh `k`, for at most 8 draws
-/// in all, before returning `OxiResult::InvalidInput = 5`.
+/// in all, before returning `OxiResult::InvalidInput = 5`. The bound and
+/// the result code are unproven: no test reaches them.
 ///
 /// On success, writes 96 bytes (`r(48) || s(48)`) into `sig_out`.
 ///
@@ -13444,7 +13446,7 @@ pub unsafe extern "C" fn oxi_rsa_2048_oaep_encrypt_sha256(
 /// `label_len` bytes. `ct_ptr` must point to exactly 256 bytes.
 /// `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
 /// bytes; `out_max_len` must be ≥ 190. `out_actual_len` must be a
-/// non-NULL writable pointer to a `size_t`.
+/// non-NULL writable pointer to a `uintptr_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_2048_oaep_decrypt_sha256(
     key: *const OxiRsaPrivateKey2048,
@@ -13484,7 +13486,7 @@ pub unsafe extern "C" fn oxi_rsa_2048_oaep_decrypt_sha256(
             Some(plain) => match unsafe { write_out(out_ptr, plain) } {
                 Ok(()) => {
                     // SAFETY: `out_actual_len` is non-NULL and valid for
-                    // one `size_t` by contract.
+                    // one `uintptr_t` by contract.
                     unsafe { *out_actual_len = actual };
                     R::Ok as c_int
                 }
@@ -13847,7 +13849,7 @@ pub unsafe extern "C" fn oxi_rsa_3072_oaep_encrypt_sha256(
 /// `label_len` bytes. `ct_ptr` must point to exactly 384 bytes.
 /// `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
 /// bytes; `out_max_len` must be ≥ 318. `out_actual_len` must be a
-/// non-NULL writable pointer to a `size_t`.
+/// non-NULL writable pointer to a `uintptr_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_3072_oaep_decrypt_sha256(
     key: *const OxiRsaPrivateKey3072,
@@ -13887,7 +13889,7 @@ pub unsafe extern "C" fn oxi_rsa_3072_oaep_decrypt_sha256(
             Some(plain) => match unsafe { write_out(out_ptr, plain) } {
                 Ok(()) => {
                     // SAFETY: `out_actual_len` is non-NULL and valid for
-                    // one `size_t` by contract.
+                    // one `uintptr_t` by contract.
                     unsafe { *out_actual_len = actual };
                     R::Ok as c_int
                 }
@@ -14250,7 +14252,7 @@ pub unsafe extern "C" fn oxi_rsa_4096_oaep_encrypt_sha256(
 /// `label_len` bytes. `ct_ptr` must point to exactly 512 bytes.
 /// `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
 /// bytes; `out_max_len` must be ≥ 446. `out_actual_len` must be a
-/// non-NULL writable pointer to a `size_t`.
+/// non-NULL writable pointer to a `uintptr_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_4096_oaep_decrypt_sha256(
     key: *const OxiRsaPrivateKey4096,
@@ -14290,7 +14292,7 @@ pub unsafe extern "C" fn oxi_rsa_4096_oaep_decrypt_sha256(
             Some(plain) => match unsafe { write_out(out_ptr, plain) } {
                 Ok(()) => {
                     // SAFETY: `out_actual_len` is non-NULL and valid for
-                    // one `size_t` by contract.
+                    // one `uintptr_t` by contract.
                     unsafe { *out_actual_len = actual };
                     R::Ok as c_int
                 }

@@ -27,10 +27,11 @@ fn first_test(group: &JsonValue) -> &JsonValue {
 
 // ── ctrDRBG: non-seedlen additional_input on no-df non-PR generate ──
 
-/// SP 800-90A §10.2.1.5.1 step 2.1: `additional_input = leftmost(
-/// additional_input || 0^seedlen, seedlen)`. ACVP supplies arbitrary
-/// `additionalInputLen`; the handler must pad short inputs with zeros
-/// and truncate long inputs before calling upstream `generate_no_df`.
+/// SP 800-90A §10.2.1.5.1 step 2.2 pads an `additional_input` shorter than
+/// seedlen with zero bits, and Table 3 caps it at seedlen when no derivation
+/// function is used. ACVP supplies arbitrary `additionalInputLen`; the
+/// handler pads short inputs with zeros and truncates long inputs before
+/// calling `oxicrypt_drbg`'s `generate_no_df`.
 #[test]
 fn ctrdrbg_no_df_non_pr_short_additional_input_dispatches() {
     ensure_initialized().unwrap();
@@ -79,9 +80,9 @@ fn ctrdrbg_no_df_non_pr_short_additional_input_dispatches() {
     assert_eq!(returned.len(), 64);
 }
 
-/// Same arm, additional_input *longer* than seed_len. Spec says
-/// `leftmost(addl || 0^seedlen, seedlen)` — equivalent to truncation
-/// when addl is already longer than seedlen. This test asserts only
+/// Same arm, additional_input *longer* than seed_len, which SP 800-90A
+/// Table 3 does not admit without a derivation function; the handler
+/// truncates it to seedlen. This test asserts only
 /// that the group dispatches; it does not read `returnedBits`, so the
 /// truncation itself is not observed.
 #[test]
@@ -539,8 +540,9 @@ fn kmac128_unified_handler_dispatches_xof_true() {
     ensure_initialized().unwrap();
     let key = "0102030405060708090A0B0C0D0E0F10";
     let msg = "DEADBEEF";
-    // Pick an unusual mac length that only the XOF primitive can produce
-    // cleanly to make the test diagnostic if dispatch routes wrong.
+    // KMAC absorbs right_encode(L) where KMACXOF absorbs right_encode(0),
+    // so a dispatch to KMAC gives a different tag from the KMACXOF output
+    // expected below.
     let prompt = kmac128_prompt(true, key, msg, 320);
     let response = dispatch_ok(&prompt);
     let mac = first_test(
@@ -616,7 +618,7 @@ fn kmac128_unified_handler_defaults_to_non_xof_when_flag_absent() {
     assert_eq!(mac, hex::encode_upper(&expected));
 }
 
-// ── KDF (SP 800-108r1) generative-AFT — handler must NOT read fixedData ──
+// ── KDF (SP 800-108r1) generative AFT: the prompt carries no fixedData ──
 //
 // A generative AFT prompt supplies only `keyIn` per test. The IUT samples its
 // own Label and Context, assembles the fixed input data per SP 800-108 Rev. 1
@@ -652,8 +654,9 @@ fn kbkdf_feedback_generative_prompt(
 ) -> JsonValue {
     // Feedback groups carry `counterLength` and `counterLocation`
     // exactly as ACVTS prompts them; the handler dispatches via
-    // `Sp800_108Feedback::derive_with_counter_internal` which honours
-    // `[i]_h`. When zeroLengthIv=false the per-test prompt MUST carry
+    // `Sp800_108Feedback::derive_with_counter_internal`, which places the
+    // counter `[i]_2`, `counterLength` bits wide (SP 800-108 Rev. 1 §4.2),
+    // where the group states. When zeroLengthIv=false the per-test prompt MUST carry
     // `iv` — the IUT never samples IVs because the server validates
     // its expected keyOut against the IV it sent.
     let tests = if zero_length_iv {

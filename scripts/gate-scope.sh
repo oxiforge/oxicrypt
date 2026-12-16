@@ -103,8 +103,12 @@ fi
 # that job.
 rust_re='^(crates|benches|acvp-harness|esv-harness|oxi|oxicrypt|tools|playground|xtask)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^rustfmt\.toml$|^\.cargo/|^\.github/workflows/ci\.yml$'
 
-# oxicrypt-maxwell's dependency closure, from `cargo metadata`:
-# itself plus module, sha, test-vectors and zeroize. Manifests, the lockfile,
+# The paths that set maxwell=true: the crates oxicrypt-maxwell, -module, -sha,
+# -test-vectors and -zeroize. `cargo metadata` also puts oxicrypt-hmac, -xof,
+# -integrity, -ml-dsa and -imageread in maxwell's dependency closure; this
+# regex does not name the first four, so a change confined to them does not
+# set maxwell=true, and a change to oxicrypt-imageread, which is not in
+# known_crates_re, sets every output true. Manifests, the lockfile,
 # the toolchain pin and .cargo config are in it too — a codegen or toolchain
 # change moves floating-point results, which is exactly what a <=1e-6 parity
 # bound is sensitive to.
@@ -125,8 +129,8 @@ bindings_re='^oxicrypt/|^crates/|^tools/oxicrypt-integrity-sign/|^scripts/(bindi
 # someone extends this list — it can never silently widen a skip.
 known_crates_re='^crates/oxicrypt-(aes|aes-accel|cmac|dh|drbg|ecdh|ecdsa|eddsa|entropy|ffi|hmac|integrity|kdf|keccak-accel|lms|maxwell|ml-dsa|ml-kem|module|rsa|sha|sha-accel|slh-dsa|test-vectors|timer|tls-kdf|xmss|xof|zeroize)/'
 
-# The documents that only the `doc-guard` and `acvp-evidence` jobs read, and
-# those jobs always run. This is a list of what may be skipped for, so a path
+# The documents that only the doc-guard tests and the acvp-evidence check
+# read, and the `doc-guard` and `acvp-evidence` jobs always run. This is a list of what may be skipped for, so a path
 # it does not name counts as code. `README.md` and `examples/` are left out
 # because the release scripts run the commands they state.
 document_re='^(AGENTS|CHANGELOG|CLAUDE|CONTRIBUTING|ISA|ROADMAP|SECURITY)\.md$|^prd/[^/]+\.md$|^docs/.+\.md$|^docs/validation/acvp-demo-evidence\.json$'

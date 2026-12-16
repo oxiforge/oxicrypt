@@ -96,7 +96,7 @@ pub fn read_workspace_file(path: &str) -> String {
 
 // ── Minimal JSON reader ─────────────────────────────────────────────────────
 //
-// The workspace carries no JSON dependency. The vectors use only objects,
+// No workspace crate depends on a JSON parser directly. The vectors use only objects,
 // arrays, strings without escapes, non-negative integers and booleans, which
 // is all this reader accepts; anything else panics rather than being skipped.
 

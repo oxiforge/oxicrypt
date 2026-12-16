@@ -22,8 +22,9 @@ const MAX_SAMPLE_ATTEMPTS: usize = 64;
 pub const RBG_STRENGTH_BITS: u32 = 192;
 
 /// Draw a uniform scalar in `[1, n − 1]` from `drbg`, a random bit
-/// generator implementing [`Rbg`], using the FIPS 186-5 §A.2.2
-/// "Testing Candidates" method (48-byte draws).
+/// generator implementing [`Rbg`], using the rejection sampling method
+/// of FIPS 186-5 §A.2.2 for key generation and §A.3.2 for nonces
+/// (48-byte draws).
 ///
 /// Returns `d`, a valid non-zero scalar byte representation,
 /// [`Error::RbgTooWeak`] before any draw if `drbg` reports less than
@@ -38,7 +39,8 @@ pub const RBG_STRENGTH_BITS: u32 = 192;
 /// single-implementation rationale.
 ///
 /// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// which it does in every state other than `Operational`, and in
+/// `SelfTest` on any thread but the one running the power-up self-tests.
 #[doc(hidden)]
 pub fn sample_scalar_internal<R: Rbg>(drbg: &mut R) -> Result<[u8; PRIVATE_KEY_LEN], Error> {
     require_self_test_started()?;
@@ -92,7 +94,8 @@ fn sample_scalar_internal_unguarded<R: Rbg>(
 /// single-implementation rationale.
 ///
 /// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// which it does in every state other than `Operational`, and in
+/// `SelfTest` on any thread but the one running the power-up self-tests.
 #[doc(hidden)]
 pub fn generate_p384_internal<R: Rbg>(
     drbg: &mut R,

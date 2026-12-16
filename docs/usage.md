@@ -257,7 +257,7 @@ let mut drbg = HmacDrbgSha256::instantiate_from_module(b"")?;
 // Generate a key (includes pairwise consistency test)
 let key = EcdsaP256PrivateKey::generate(&mut drbg)?;
 
-// Sign (DRBG-sampled k, rejection-sampled per FIPS 186-5 Section A.2.2)
+// Sign (DRBG-sampled k, rejection-sampled per FIPS 186-5 Section A.3.2)
 let sig = key.sign_sha256(&mut drbg, b"message")?;  // [u8; 64] = r || s
 
 // Get the public key for verification

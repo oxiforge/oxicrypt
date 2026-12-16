@@ -23,9 +23,10 @@
 //!
 //! # Handles
 //!
-//! A handle is a module allocation whose first field is an
+//! A handle is an allocation of this crate whose first field is an
 //! [`OxiKeyHeader`]: a kind naming the mode and a fixed magic, both written
-//! by the module at construction. Every symbol reads the header through a
+//! by this crate at construction. Only the Rust key built inside the
+//! allocation is module code. Every symbol reads the header through a
 //! `*const OxiKeyHeader` before it forms a reference of the handle's type,
 //! and returns `InvalidInput = 5` when the kind is not the symbol's mode or
 //! the magic is wrong, so a handle of one mode passed to a symbol of another
@@ -71,8 +72,9 @@
 //!    GCM text above 2^36 − 32 bytes `InvalidPayloadLength = 26`; under a
 //!    CCM nonce of 7 to 13 bytes, a payload its length field cannot
 //!    represent `InvalidPayloadLength = 26` on `oxi_aes_ccm_seal` and
-//!    `TagMismatch = 22` on `oxi_aes_ccm_open`; a KW input past 2^54
-//!    semiblocks, or a KWP unwrap input longer than the wrap of 2^32 − 1
+//!    `TagMismatch = 22` on `oxi_aes_ccm_open`; a KW wrap input of 2^54
+//!    semiblocks or more, a KW unwrap input past 2^54 semiblocks, or a KWP
+//!    unwrap input longer than the wrap of 2^32 − 1
 //!    bytes, `LengthMismatch = 23` when its length is not a multiple of 8
 //!    and otherwise `InvalidPayloadLength = 26` for KW and
 //!    `TagMismatch = 22` for KWP. These refusals come before the profile
@@ -114,7 +116,7 @@ use oxicrypt_zeroize::Zeroizing;
 /// encryptions. Built by the `oxi_aes_gcm_key_new` functions, released by
 /// [`oxi_aes_gcm_key_free`], and refused with `InvalidInput = 5` by the
 /// symbols of every other mode, which read the allocation's leading
-/// `OxiKeyHeader` (a mode kind and a magic the module writes at
+/// `OxiKeyHeader` (a mode kind and a magic this crate writes at
 /// construction) before any typed access.
 ///
 /// Any number of threads may call the mode's functions with the same handle
@@ -131,7 +133,7 @@ pub struct OxiAesGcmKey {
 /// `oxi_aes_ccm_key_new` functions, released by [`oxi_aes_ccm_key_free`],
 /// and refused with `InvalidInput = 5` by the symbols of every other mode,
 /// which read the allocation's leading `OxiKeyHeader` (a mode kind and a
-/// magic the module writes at construction) before any typed access.
+/// magic this crate writes at construction) before any typed access.
 ///
 /// Any number of threads may call the mode's functions with the same handle
 /// at the same time: every function takes the handle shared, and the only
@@ -146,7 +148,7 @@ pub struct OxiAesCcmKey {
 /// [`oxi_aes_cbc_key_new`], released by [`oxi_aes_cbc_key_free`], and
 /// refused with `InvalidInput = 5` by the symbols of every other mode,
 /// which read the allocation's leading `OxiKeyHeader` (a mode kind and a
-/// magic the module writes at construction) before any typed access.
+/// magic this crate writes at construction) before any typed access.
 ///
 /// Any number of threads may call the mode's functions with the same handle
 /// at the same time: every function takes the handle shared, and no call
@@ -160,7 +162,7 @@ pub struct OxiAesCbcKey {
 /// [`oxi_aes_ctr_key_new`], released by [`oxi_aes_ctr_key_free`], and
 /// refused with `InvalidInput = 5` by the symbols of every other mode,
 /// which read the allocation's leading `OxiKeyHeader` (a mode kind and a
-/// magic the module writes at construction) before any typed access.
+/// magic this crate writes at construction) before any typed access.
 ///
 /// Any number of threads may call the mode's functions with the same handle
 /// at the same time: every function takes the handle shared, and no call
@@ -174,8 +176,8 @@ pub struct OxiAesCtrKey {
 /// KWP, in both the forward and the inverse-cipher variants. Built by
 /// [`oxi_aes_kw_key_new`], released by [`oxi_aes_kw_key_free`], and refused
 /// with `InvalidInput = 5` by the symbols of every other mode, which read
-/// the allocation's leading `OxiKeyHeader` (a mode kind and a magic the
-/// module writes at construction) before any typed access.
+/// the allocation's leading `OxiKeyHeader` (a mode kind and a magic this
+/// crate writes at construction) before any typed access.
 ///
 /// Any number of threads may call the mode's functions with the same handle
 /// at the same time: every function takes the handle shared, and no call
@@ -189,7 +191,7 @@ pub struct OxiAesKwKey {
 /// Built by [`oxi_aes_cmac_key_new`], released by [`oxi_aes_cmac_key_free`],
 /// and refused with `InvalidInput = 5` by the symbols of every other mode,
 /// which read the allocation's leading `OxiKeyHeader` (a mode kind and a
-/// magic the module writes at construction) before any typed access.
+/// magic this crate writes at construction) before any typed access.
 ///
 /// Any number of threads may call the mode's functions with the same handle
 /// at the same time: every function takes the handle shared, and no call
@@ -215,7 +217,7 @@ mod handle {
     use oxicrypt_module::{Error, require_operational};
     use std::alloc::{Layout, alloc};
 
-    /// The first field of every key handle, written by the module at
+    /// The first field of every key handle, written by this crate at
     /// construction and read before any typed access.
     #[repr(C)]
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -341,8 +343,8 @@ mod handle {
 
     /// Allocates a `KeyHandle<K>`, writes its header, has `build` construct
     /// the key in the allocation's `key` field, and writes the handle to
-    /// `out`. The key is expanded in the allocation and is not moved by the
-    /// module's code. On an error the allocation is zeroed and released,
+    /// `out`. The key is expanded in the allocation and is not moved
+    /// afterwards. On an error the allocation is zeroed and released,
     /// and `*out` is not written.
     ///
     /// # Safety
