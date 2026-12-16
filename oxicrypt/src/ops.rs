@@ -6,17 +6,19 @@ use core::ptr::{self, NonNull};
 use crate::error::{Error, Site, status};
 use crate::module::{Module, check};
 use crate::secret::{
-    HkdfPrk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey,
-    MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed, MlKem768DecapsulationKey, MlKem768Seed,
-    MlKem1024DecapsulationKey, MlKem1024Seed, Okm, SharedSecret, Tls12MasterSecret, wipe,
+    HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
+    MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
+    MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
+    SharedSecret, Tls12MasterSecret, wipe,
 };
 use crate::sys;
 use crate::{
-    AES_GCM_IV_LEN, AES_GCM_TAG_LEN, HKDF_SHA384_MAX_OKM_LEN, HMAC_DRBG_MAX_REQUEST_LEN,
-    MlDsa44PublicKey, MlDsa44Signature, MlDsa65PublicKey, MlDsa65Signature, MlDsa87PublicKey,
-    MlDsa87Signature, MlKem512Ciphertext, MlKem512EncapsulationKey, MlKem768Ciphertext,
-    MlKem768EncapsulationKey, MlKem1024Ciphertext, MlKem1024EncapsulationKey, SHA384_LEN,
-    TLS12_KEY_BLOCK_MAX_LEN, TLS13_SHA256_MAX_OKM_LEN, TLS13_SHA384_MAX_OKM_LEN,
+    AES_GCM_IV_LEN, AES_GCM_TAG_LEN, HKDF_SHA256_MAX_OKM_LEN, HKDF_SHA384_MAX_OKM_LEN,
+    HKDF_SHA512_MAX_OKM_LEN, HMAC_DRBG_MAX_REQUEST_LEN, KDF_MAX_OUT_LEN, MlDsa44PublicKey,
+    MlDsa44Signature, MlDsa65PublicKey, MlDsa65Signature, MlDsa87PublicKey, MlDsa87Signature,
+    MlKem512Ciphertext, MlKem512EncapsulationKey, MlKem768Ciphertext, MlKem768EncapsulationKey,
+    MlKem1024Ciphertext, MlKem1024EncapsulationKey, SHA384_LEN, TLS12_KEY_BLOCK_MAX_LEN,
+    TLS13_SHA256_MAX_OKM_LEN, TLS13_SHA384_MAX_OKM_LEN,
 };
 
 /// `Ok(())` for status 0. On any other status, zeroes `out`, which the
@@ -132,6 +134,131 @@ fn kwp_call(f: KwpFn, key: &AesKwKey, data: &[u8], out: &mut [u8]) -> Result<usi
     Ok(written)
 }
 
+/// The signature the one-call HKDF and the SP 800-108 counter and
+/// double-pipeline functions share: three inputs, then the output.
+pub(crate) type ThreeInputKdfFn = unsafe extern "C" fn(
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *mut u8,
+    usize,
+) -> c_int;
+
+/// The signature the three PBKDF2 functions share.
+pub(crate) type Pbkdf2Fn =
+    unsafe extern "C" fn(*const u8, usize, *const u8, usize, u32, *mut u8, usize) -> c_int;
+
+/// The signature the three SP 800-108 feedback functions share.
+pub(crate) type FeedbackFn = unsafe extern "C" fn(
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *mut u8,
+    usize,
+) -> c_int;
+
+/// `len` bytes from the key-derivation function `f` over `inputs`, in its
+/// parameter order. A `len` above `max` is refused before `Okm` is
+/// allocated.
+pub(crate) fn three_input_kdf(
+    f: ThreeInputKdfFn,
+    max: usize,
+    inputs: [&[u8]; 3],
+    len: usize,
+) -> Result<Okm, Error> {
+    if len > max {
+        return Err(Error::OutputTooLong);
+    }
+    let [a, b, c] = inputs;
+    let mut okm = Okm::zeroed(len);
+    // SAFETY: U1, `f` is a three-input KDF function of `sys`; U2 for `a`,
+    // `b` and `c`; U9, `okm.bytes` is `len` writable bytes, bounded above,
+    // owned by the zeroing type.
+    let code = unsafe {
+        f(
+            input(a),
+            a.len(),
+            input(b),
+            b.len(),
+            input(c),
+            c.len(),
+            okm.bytes.as_mut_ptr(),
+            okm.bytes.len(),
+        )
+    };
+    check(code)?;
+    Ok(okm)
+}
+
+/// `len` bytes from the PBKDF2 function `f`. A `len` above
+/// [`KDF_MAX_OUT_LEN`] is refused before `Okm` is allocated.
+pub(crate) fn pbkdf2(
+    f: Pbkdf2Fn,
+    password: &[u8],
+    salt: &[u8],
+    iterations: u32,
+    len: usize,
+) -> Result<Okm, Error> {
+    if len > KDF_MAX_OUT_LEN {
+        return Err(Error::OutputTooLong);
+    }
+    let mut okm = Okm::zeroed(len);
+    // SAFETY: U1, `f` is a PBKDF2 function of `sys`; U2 for `password` and
+    // `salt`; U9, `okm.bytes` is `len` writable bytes, bounded above, owned
+    // by the zeroing type.
+    let code = unsafe {
+        f(
+            input(password),
+            password.len(),
+            input(salt),
+            salt.len(),
+            iterations,
+            okm.bytes.as_mut_ptr(),
+            okm.bytes.len(),
+        )
+    };
+    check(code)?;
+    Ok(okm)
+}
+
+/// `len` bytes from the SP 800-108 feedback function `f` over the key, IV,
+/// label and context in `inputs`. A `len` above [`KDF_MAX_OUT_LEN`] is
+/// refused before `Okm` is allocated.
+pub(crate) fn feedback(f: FeedbackFn, inputs: [&[u8]; 4], len: usize) -> Result<Okm, Error> {
+    if len > KDF_MAX_OUT_LEN {
+        return Err(Error::OutputTooLong);
+    }
+    let [key, iv, label, context] = inputs;
+    let mut okm = Okm::zeroed(len);
+    // SAFETY: U1, `f` is a feedback KDF function of `sys`; U2 for `key`,
+    // `iv`, `label` and `context`; U9, `okm.bytes` is `len` writable bytes,
+    // bounded above, owned by the zeroing type.
+    let code = unsafe {
+        f(
+            input(key),
+            key.len(),
+            input(iv),
+            iv.len(),
+            input(label),
+            label.len(),
+            input(context),
+            context.len(),
+            okm.bytes.as_mut_ptr(),
+            okm.bytes.len(),
+        )
+    };
+    check(code)?;
+    Ok(okm)
+}
+
 impl Module {
     /// SHA-384 of `data`.
     pub fn sha384(self, data: &[u8]) -> Result<[u8; SHA384_LEN], Error> {
@@ -142,11 +269,86 @@ impl Module {
         Ok(out)
     }
 
-    /// HKDF-Extract with HMAC-SHA-384 (RFC 5869 §2.2). `None` and an empty
-    /// salt both mean 48 zero bytes.
-    pub fn hkdf_sha384_extract(self, salt: Option<&[u8]>, ikm: &[u8]) -> Result<HkdfPrk, Error> {
+    /// HKDF-Extract with HMAC-SHA-256 (RFC 5869 §2.2), for the TLS 1.3 key
+    /// schedule only (RFC 8446 §7.1). `None` and an empty salt both mean 32
+    /// zero bytes.
+    ///
+    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
+    /// profile refuses with [`Error::AlgorithmRestricted`]: HKDF over
+    /// SHA-256 is refused under every CNSA profile in every form. After the
+    /// profile check, an empty `ikm` is refused with [`Error::InvalidInput`].
+    pub fn hkdf_sha256_extract(
+        self,
+        salt: Option<&[u8]>,
+        ikm: &[u8],
+    ) -> Result<HkdfSha256Prk, Error> {
         let salt = salt.unwrap_or(&[]);
-        let mut prk = HkdfPrk::zeroed();
+        let mut prk = HkdfSha256Prk::zeroed();
+        // SAFETY: U1; U2 for `salt` and `ikm`; U3, `prk.bytes` is
+        // HKDF_SHA256_PRK_LEN writable bytes owned by the zeroing type.
+        let code = unsafe {
+            sys::oxi_hkdf_sha256_extract(
+                input(salt),
+                salt.len(),
+                input(ikm),
+                ikm.len(),
+                prk.bytes.as_mut_ptr(),
+            )
+        };
+        check(code)?;
+        Ok(prk)
+    }
+
+    /// HKDF-Expand with HMAC-SHA-256 (RFC 5869 §2.3), `len` bytes, for the
+    /// TLS 1.3 key schedule only (RFC 8446 §7.1).
+    ///
+    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
+    /// profile refuses with [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`HKDF_SHA256_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
+    /// before anything is allocated or called. After the profile check, a
+    /// `len` of 0 is refused with [`Error::InvalidInput`].
+    pub fn hkdf_sha256_expand(
+        self,
+        prk: &HkdfSha256Prk,
+        info: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        if len > HKDF_SHA256_MAX_OKM_LEN {
+            return Err(Error::OutputTooLong);
+        }
+        let mut okm = Okm::zeroed(len);
+        // SAFETY: U1; U3, `prk.bytes` is the 32 bytes the function reads;
+        // U2 for `info`; U9, `okm.bytes` is `len` writable bytes, bounded
+        // above, owned by the zeroing type.
+        let code = unsafe {
+            sys::oxi_hkdf_sha256_expand(
+                prk.bytes.as_ptr(),
+                input(info),
+                info.len(),
+                okm.bytes.as_mut_ptr(),
+                okm.bytes.len(),
+            )
+        };
+        check(code)?;
+        Ok(okm)
+    }
+
+    /// HKDF-Extract with HMAC-SHA-384 (RFC 5869 §2.2), for the TLS 1.3 key
+    /// schedule only (RFC 8446 §7.1). `None` and an empty salt both mean 48
+    /// zero bytes.
+    ///
+    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`, which every CNSA
+    /// profile refuses with [`Error::AlgorithmRestricted`]. Under `Cnsa1`,
+    /// `Cnsa2` and `Migration` call [`Module::hkdf_sha384`], the one-call
+    /// HKDF. After the profile check, an empty `ikm` is refused with
+    /// [`Error::InvalidInput`].
+    pub fn hkdf_sha384_extract(
+        self,
+        salt: Option<&[u8]>,
+        ikm: &[u8],
+    ) -> Result<HkdfSha384Prk, Error> {
+        let salt = salt.unwrap_or(&[]);
+        let mut prk = HkdfSha384Prk::zeroed();
         // SAFETY: U1; U2 for `salt` and `ikm`; U3, `prk.bytes` is
         // HKDF_SHA384_PRK_LEN writable bytes owned by the zeroing type.
         let code = unsafe {
@@ -162,11 +364,22 @@ impl Module {
         Ok(prk)
     }
 
-    /// HKDF-Expand with HMAC-SHA-384 (RFC 5869 §2.3), `len` bytes.
+    /// HKDF-Expand with HMAC-SHA-384 (RFC 5869 §2.3), `len` bytes, for the
+    /// TLS 1.3 key schedule only (RFC 8446 §7.1).
     ///
-    /// A `len` above [`HKDF_SHA384_MAX_OKM_LEN`] is refused with
+    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`, which every CNSA
+    /// profile refuses with [`Error::AlgorithmRestricted`]. Under `Cnsa1`,
+    /// `Cnsa2` and `Migration` call [`Module::hkdf_sha384`], the one-call
+    /// HKDF. A `len` above [`HKDF_SHA384_MAX_OKM_LEN`] is refused with
     /// [`Error::OutputTooLong`] before anything is allocated or called.
-    pub fn hkdf_sha384_expand(self, prk: &HkdfPrk, info: &[u8], len: usize) -> Result<Okm, Error> {
+    /// After the profile check, a `len` of 0 is refused with
+    /// [`Error::InvalidInput`].
+    pub fn hkdf_sha384_expand(
+        self,
+        prk: &HkdfSha384Prk,
+        info: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
         if len > HKDF_SHA384_MAX_OKM_LEN {
             return Err(Error::OutputTooLong);
         }
@@ -185,6 +398,363 @@ impl Module {
         };
         check(code)?;
         Ok(okm)
+    }
+
+    /// HKDF with HMAC-SHA-256 in one call (SP 800-56C Rev. 2 §5, RFC 5869):
+    /// HKDF-Extract of `ikm` under `salt`, then HKDF-Expand with `info` to
+    /// `len` bytes. The PRK stays inside the module. `None` and an empty
+    /// salt both mean 32 zero bytes.
+    ///
+    /// Gated on the service `HKDF-SHA-256`; a profile that does not admit it
+    /// gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`HKDF_SHA256_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
+    /// before anything is allocated or called; an empty `ikm` or a `len` of
+    /// 0 is [`Error::InvalidInput`].
+    pub fn hkdf_sha256(
+        self,
+        salt: Option<&[u8]>,
+        ikm: &[u8],
+        info: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        three_input_kdf(
+            sys::oxi_hkdf_sha256,
+            HKDF_SHA256_MAX_OKM_LEN,
+            [salt.unwrap_or(&[]), ikm, info],
+            len,
+        )
+    }
+
+    /// HKDF with HMAC-SHA-384 in one call (SP 800-56C Rev. 2 §5, RFC 5869):
+    /// HKDF-Extract of `ikm` under `salt`, then HKDF-Expand with `info` to
+    /// `len` bytes. The PRK stays inside the module. `None` and an empty
+    /// salt both mean 48 zero bytes.
+    ///
+    /// Gated on the service `HKDF-SHA-384`; a profile that does not admit it
+    /// gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`HKDF_SHA384_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
+    /// before anything is allocated or called; an empty `ikm` or a `len` of
+    /// 0 is [`Error::InvalidInput`].
+    pub fn hkdf_sha384(
+        self,
+        salt: Option<&[u8]>,
+        ikm: &[u8],
+        info: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        three_input_kdf(
+            sys::oxi_hkdf_sha384,
+            HKDF_SHA384_MAX_OKM_LEN,
+            [salt.unwrap_or(&[]), ikm, info],
+            len,
+        )
+    }
+
+    /// HKDF with HMAC-SHA-512 in one call (SP 800-56C Rev. 2 §5, RFC 5869):
+    /// HKDF-Extract of `ikm` under `salt`, then HKDF-Expand with `info` to
+    /// `len` bytes. The PRK stays inside the module. `None` and an empty
+    /// salt both mean 64 zero bytes.
+    ///
+    /// Gated on the service `HKDF-SHA-512`; a profile that does not admit it
+    /// gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`HKDF_SHA512_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
+    /// before anything is allocated or called; an empty `ikm` or a `len` of
+    /// 0 is [`Error::InvalidInput`].
+    pub fn hkdf_sha512(
+        self,
+        salt: Option<&[u8]>,
+        ikm: &[u8],
+        info: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        three_input_kdf(
+            sys::oxi_hkdf_sha512,
+            HKDF_SHA512_MAX_OKM_LEN,
+            [salt.unwrap_or(&[]), ikm, info],
+            len,
+        )
+    }
+
+    /// PBKDF2 with HMAC-SHA-256 (SP 800-132 §5.3): the master key of `len`
+    /// bytes from `password` and `salt` over `iterations` iterations. Keys
+    /// derived from passwords are for storage applications only.
+    ///
+    /// Gated on the service `PBKDF2-HMAC-SHA-256`, which no CNSA profile
+    /// admits; a profile that does not admit it gives
+    /// [`Error::AlgorithmRestricted`]. A `len` above [`KDF_MAX_OUT_LEN`] is
+    /// refused with [`Error::OutputTooLong`] before anything is allocated or
+    /// called; a `password` under 10 bytes, a `salt` under 16 bytes,
+    /// `iterations` under 1,000 or a `len` under 14 is
+    /// [`Error::InvalidInput`].
+    pub fn pbkdf2_hmac_sha256(
+        self,
+        password: &[u8],
+        salt: &[u8],
+        iterations: u32,
+        len: usize,
+    ) -> Result<Okm, Error> {
+        pbkdf2(sys::oxi_pbkdf2_hmac_sha256, password, salt, iterations, len)
+    }
+
+    /// PBKDF2 with HMAC-SHA-384 (SP 800-132 §5.3): the master key of `len`
+    /// bytes from `password` and `salt` over `iterations` iterations. Keys
+    /// derived from passwords are for storage applications only.
+    ///
+    /// Gated on the service `PBKDF2-HMAC-SHA-384`, which no CNSA profile
+    /// admits; a profile that does not admit it gives
+    /// [`Error::AlgorithmRestricted`]. A `len` above [`KDF_MAX_OUT_LEN`] is
+    /// refused with [`Error::OutputTooLong`] before anything is allocated or
+    /// called; a `password` under 10 bytes, a `salt` under 16 bytes,
+    /// `iterations` under 1,000 or a `len` under 14 is
+    /// [`Error::InvalidInput`].
+    pub fn pbkdf2_hmac_sha384(
+        self,
+        password: &[u8],
+        salt: &[u8],
+        iterations: u32,
+        len: usize,
+    ) -> Result<Okm, Error> {
+        pbkdf2(sys::oxi_pbkdf2_hmac_sha384, password, salt, iterations, len)
+    }
+
+    /// PBKDF2 with HMAC-SHA-512 (SP 800-132 §5.3): the master key of `len`
+    /// bytes from `password` and `salt` over `iterations` iterations. Keys
+    /// derived from passwords are for storage applications only.
+    ///
+    /// Gated on the service `PBKDF2-HMAC-SHA-512`, which no CNSA profile
+    /// admits; a profile that does not admit it gives
+    /// [`Error::AlgorithmRestricted`]. A `len` above [`KDF_MAX_OUT_LEN`] is
+    /// refused with [`Error::OutputTooLong`] before anything is allocated or
+    /// called; a `password` under 10 bytes, a `salt` under 16 bytes,
+    /// `iterations` under 1,000 or a `len` under 14 is
+    /// [`Error::InvalidInput`].
+    pub fn pbkdf2_hmac_sha512(
+        self,
+        password: &[u8],
+        salt: &[u8],
+        iterations: u32,
+        len: usize,
+    ) -> Result<Okm, Error> {
+        pbkdf2(sys::oxi_pbkdf2_hmac_sha512, password, salt, iterations, len)
+    }
+
+    /// The SP 800-108 Rev. 1 §4.1 KDF with HMAC-SHA-256 in counter mode, a
+    /// 32-bit counter before the fixed data `label || 0x00 || context ||
+    /// [L]_32`: `len` bytes derived from `key`.
+    ///
+    /// Gated on the service `KBKDF-HMAC-SHA-256`; a profile that does not
+    /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
+    /// anything is allocated or called; a `key` under 14 bytes, a `label`
+    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`].
+    pub fn kbkdf_counter_hmac_sha256(
+        self,
+        key: &[u8],
+        label: &[u8],
+        context: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        three_input_kdf(
+            sys::oxi_kbkdf_counter_hmac_sha256,
+            KDF_MAX_OUT_LEN,
+            [key, label, context],
+            len,
+        )
+    }
+
+    /// The SP 800-108 Rev. 1 §4.1 KDF with HMAC-SHA-384 in counter mode, a
+    /// 32-bit counter before the fixed data `label || 0x00 || context ||
+    /// [L]_32`: `len` bytes derived from `key`.
+    ///
+    /// Gated on the service `KBKDF-HMAC-SHA-384`; a profile that does not
+    /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
+    /// anything is allocated or called; a `key` under 14 bytes, a `label`
+    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`].
+    pub fn kbkdf_counter_hmac_sha384(
+        self,
+        key: &[u8],
+        label: &[u8],
+        context: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        three_input_kdf(
+            sys::oxi_kbkdf_counter_hmac_sha384,
+            KDF_MAX_OUT_LEN,
+            [key, label, context],
+            len,
+        )
+    }
+
+    /// The SP 800-108 Rev. 1 §4.1 KDF with HMAC-SHA-512 in counter mode, a
+    /// 32-bit counter before the fixed data `label || 0x00 || context ||
+    /// [L]_32`: `len` bytes derived from `key`.
+    ///
+    /// Gated on the service `KBKDF-HMAC-SHA-512`; a profile that does not
+    /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
+    /// anything is allocated or called; a `key` under 14 bytes, a `label`
+    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`].
+    pub fn kbkdf_counter_hmac_sha512(
+        self,
+        key: &[u8],
+        label: &[u8],
+        context: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        three_input_kdf(
+            sys::oxi_kbkdf_counter_hmac_sha512,
+            KDF_MAX_OUT_LEN,
+            [key, label, context],
+            len,
+        )
+    }
+
+    /// The SP 800-108 Rev. 1 §4.2 KDF with HMAC-SHA-256 in feedback mode,
+    /// with no counter, the IV `K(0)` and the fixed data `label || 0x00 ||
+    /// context || [L]_32`: `len` bytes derived from `key`.
+    ///
+    /// Gated on the service `KBKDF-HMAC-SHA-256`; a profile that does not
+    /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
+    /// anything is allocated or called; a `key` under 14 bytes, an `iv` of
+    /// any length but 32, a `label` containing a 0x00 byte or a `len` of 0
+    /// is [`Error::InvalidInput`].
+    pub fn kbkdf_feedback_hmac_sha256(
+        self,
+        key: &[u8],
+        iv: &[u8],
+        label: &[u8],
+        context: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        feedback(
+            sys::oxi_kbkdf_feedback_hmac_sha256,
+            [key, iv, label, context],
+            len,
+        )
+    }
+
+    /// The SP 800-108 Rev. 1 §4.2 KDF with HMAC-SHA-384 in feedback mode,
+    /// with no counter, the IV `K(0)` and the fixed data `label || 0x00 ||
+    /// context || [L]_32`: `len` bytes derived from `key`.
+    ///
+    /// Gated on the service `KBKDF-HMAC-SHA-384`; a profile that does not
+    /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
+    /// anything is allocated or called; a `key` under 14 bytes, an `iv` of
+    /// any length but 48, a `label` containing a 0x00 byte or a `len` of 0
+    /// is [`Error::InvalidInput`].
+    pub fn kbkdf_feedback_hmac_sha384(
+        self,
+        key: &[u8],
+        iv: &[u8],
+        label: &[u8],
+        context: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        feedback(
+            sys::oxi_kbkdf_feedback_hmac_sha384,
+            [key, iv, label, context],
+            len,
+        )
+    }
+
+    /// The SP 800-108 Rev. 1 §4.2 KDF with HMAC-SHA-512 in feedback mode,
+    /// with no counter, the IV `K(0)` and the fixed data `label || 0x00 ||
+    /// context || [L]_32`: `len` bytes derived from `key`.
+    ///
+    /// Gated on the service `KBKDF-HMAC-SHA-512`; a profile that does not
+    /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
+    /// anything is allocated or called; a `key` under 14 bytes, an `iv` of
+    /// any length but 64, a `label` containing a 0x00 byte or a `len` of 0
+    /// is [`Error::InvalidInput`].
+    pub fn kbkdf_feedback_hmac_sha512(
+        self,
+        key: &[u8],
+        iv: &[u8],
+        label: &[u8],
+        context: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        feedback(
+            sys::oxi_kbkdf_feedback_hmac_sha512,
+            [key, iv, label, context],
+            len,
+        )
+    }
+
+    /// The SP 800-108 Rev. 1 §4.3 KDF with HMAC-SHA-256 in double-pipeline
+    /// mode, with no counter and the fixed data `label || 0x00 || context ||
+    /// [L]_32`: `len` bytes derived from `key`.
+    ///
+    /// Gated on the service `KBKDF-HMAC-SHA-256`; a profile that does not
+    /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
+    /// anything is allocated or called; a `key` under 14 bytes, a `label`
+    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`].
+    pub fn kbkdf_double_pipeline_hmac_sha256(
+        self,
+        key: &[u8],
+        label: &[u8],
+        context: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        three_input_kdf(
+            sys::oxi_kbkdf_double_pipeline_hmac_sha256,
+            KDF_MAX_OUT_LEN,
+            [key, label, context],
+            len,
+        )
+    }
+
+    /// The SP 800-108 Rev. 1 §4.3 KDF with HMAC-SHA-384 in double-pipeline
+    /// mode, with no counter and the fixed data `label || 0x00 || context ||
+    /// [L]_32`: `len` bytes derived from `key`.
+    ///
+    /// Gated on the service `KBKDF-HMAC-SHA-384`; a profile that does not
+    /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
+    /// anything is allocated or called; a `key` under 14 bytes, a `label`
+    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`].
+    pub fn kbkdf_double_pipeline_hmac_sha384(
+        self,
+        key: &[u8],
+        label: &[u8],
+        context: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        three_input_kdf(
+            sys::oxi_kbkdf_double_pipeline_hmac_sha384,
+            KDF_MAX_OUT_LEN,
+            [key, label, context],
+            len,
+        )
+    }
+
+    /// The SP 800-108 Rev. 1 §4.3 KDF with HMAC-SHA-512 in double-pipeline
+    /// mode, with no counter and the fixed data `label || 0x00 || context ||
+    /// [L]_32`: `len` bytes derived from `key`.
+    ///
+    /// Gated on the service `KBKDF-HMAC-SHA-512`; a profile that does not
+    /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
+    /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
+    /// anything is allocated or called; a `key` under 14 bytes, a `label`
+    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`].
+    pub fn kbkdf_double_pipeline_hmac_sha512(
+        self,
+        key: &[u8],
+        label: &[u8],
+        context: &[u8],
+        len: usize,
+    ) -> Result<Okm, Error> {
+        three_input_kdf(
+            sys::oxi_kbkdf_double_pipeline_hmac_sha512,
+            KDF_MAX_OUT_LEN,
+            [key, label, context],
+            len,
+        )
     }
 
     /// The TLS 1.2 extended master secret with HMAC-SHA-256 (RFC 7627 §4):
@@ -396,8 +966,8 @@ impl Module {
     /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`; a profile that does
     /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
     /// [`TLS13_SHA256_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
-    /// before anything is allocated; a `len` of 0 returns an empty
-    /// output.
+    /// before anything is allocated; a `len` of 0 is refused with
+    /// [`Error::InvalidInput`].
     pub fn tls13_hkdf_expand_label_sha256(
         self,
         secret: &[u8],
@@ -435,8 +1005,8 @@ impl Module {
     /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`; a profile that does
     /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
     /// [`TLS13_SHA384_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
-    /// before anything is allocated; a `len` of 0 returns an empty
-    /// output.
+    /// before anything is allocated; a `len` of 0 is refused with
+    /// [`Error::InvalidInput`].
     pub fn tls13_hkdf_expand_label_sha384(
         self,
         secret: &[u8],
@@ -477,8 +1047,8 @@ impl Module {
     /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`; a profile that does
     /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
     /// [`TLS13_SHA256_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
-    /// before anything is allocated; a `len` of 0 returns an empty
-    /// output.
+    /// before anything is allocated; a `len` of 0 is refused with
+    /// [`Error::InvalidInput`].
     pub fn tls13_derive_secret_sha256(
         self,
         secret: &[u8],
@@ -520,8 +1090,8 @@ impl Module {
     /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`; a profile that does
     /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
     /// [`TLS13_SHA384_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
-    /// before anything is allocated; a `len` of 0 returns an empty
-    /// output.
+    /// before anything is allocated; a `len` of 0 is refused with
+    /// [`Error::InvalidInput`].
     pub fn tls13_derive_secret_sha384(
         self,
         secret: &[u8],

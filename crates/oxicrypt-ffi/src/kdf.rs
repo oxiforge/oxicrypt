@@ -804,19 +804,27 @@ mod tests {
         assert_eq!(cases.len(), 4);
     }
 
-    /// Whether the body of the C function `name` in `src` refuses an
+    /// The body of the function `name` in `src`, from its `fn` to the first
+    /// closing brace at the start of a line.
+    fn fn_body<'a>(src: &'a str, name: &str) -> Option<&'a str> {
+        let start = [format!("fn {name}("), format!("fn {name}<")]
+            .iter()
+            .find_map(|head| src.find(head.as_str()))?;
+        let body = &src[start..];
+        Some(&body[..body.find("\n}\n").unwrap_or(body.len())])
+    }
+
+    /// Whether the body of the function `name` in `src` refuses an
     /// `okm_len` of its stage cap or more with `OutputTooLong` after the
-    /// `admit` call and before `staged_output`.
+    /// checks that end in `admit` and before `staged_output`.
     fn length_refused_after_admit(src: &str, name: &str) -> bool {
-        let Some(start) = src.find(&format!("pub unsafe extern \"C\" fn {name}(")) else {
+        let Some(body) = fn_body(src, name) else {
             return false;
         };
-        let body = &src[start..];
-        let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
         let at = |needle: &str| body.find(needle);
         match (
-            at("pq::admit("),
-            at("if okm_len >= STAGE_CAP_SHA"),
+            at("hkdf_expand_checks::<"),
+            at("if okm_len >= cap"),
             at("return R::OutputTooLong as c_int;"),
             at("staged_output("),
         ) {
@@ -830,7 +838,9 @@ mod tests {
     /// state after admission returns `OutputTooLong = 12` with `okm_out`
     /// untouched or `NotOperational = 1` with it zeroed, never 1 with it
     /// untouched. No seam changes the module state between the two checks,
-    /// so the order is read from the source.
+    /// so the order is read from the source: each of the three calls
+    /// `hkdf_expand_symbol`, whose checks end in `admit` and which refuses
+    /// the length after them and before staging.
     #[test]
     fn hkdf_expand_refuses_length_after_admit() {
         let src = include_str!("lib.rs");
@@ -841,23 +851,32 @@ mod tests {
         ];
         for name in names {
             assert!(
-                length_refused_after_admit(src, name),
-                "{name}: no OutputTooLong refusal between admit and staging"
+                fn_body(src, name).is_some_and(|b| b.contains("hkdf_expand_symbol::<")),
+                "{name}: does not call hkdf_expand_symbol"
             );
         }
         assert_eq!(names.len(), 3);
+        assert!(
+            fn_body(src, "hkdf_expand_checks")
+                .is_some_and(|b| b.trim_end().ends_with("pq::admit(service)")),
+            "hkdf_expand_checks does not end in admit"
+        );
+        assert!(
+            length_refused_after_admit(src, "hkdf_expand_symbol"),
+            "hkdf_expand_symbol: no OutputTooLong refusal between admit and staging"
+        );
         // Positive controls: the refusal after staging, the refusal missing,
         // and a missing function are each refused.
-        let late = "pub unsafe extern \"C\" fn f(\n) -> c_int {\n    pq::admit(s);\n    \
-                    staged_output(o);\n    if okm_len >= STAGE_CAP_SHA256 {\n        \
+        let late = "fn f<const L: usize>(\n) -> c_int {\n    hkdf_expand_checks::<L>(s);\n    \
+                    staged_output(o);\n    if okm_len >= cap {\n        \
                     return R::OutputTooLong as c_int;\n    }\n}\n";
         assert!(!length_refused_after_admit(late, "f"));
-        let missing = "pub unsafe extern \"C\" fn f(\n) -> c_int {\n    pq::admit(s);\n    \
+        let missing = "fn f<const L: usize>(\n) -> c_int {\n    hkdf_expand_checks::<L>(s);\n    \
                        staged_output(o);\n}\n";
         assert!(!length_refused_after_admit(missing, "f"));
         assert!(!length_refused_after_admit(src, "oxi_hkdf_sha1_expand"));
-        let good = "pub unsafe extern \"C\" fn f(\n) -> c_int {\n    pq::admit(s);\n    \
-                    if okm_len >= STAGE_CAP_SHA256 {\n        \
+        let good = "fn f<const L: usize>(\n) -> c_int {\n    hkdf_expand_checks::<L>(s);\n    \
+                    if okm_len >= cap {\n        \
                     return R::OutputTooLong as c_int;\n    }\n    staged_output(o);\n}\n";
         assert!(length_refused_after_admit(good, "f"));
     }

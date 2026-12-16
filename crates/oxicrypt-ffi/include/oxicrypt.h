@@ -1067,10 +1067,13 @@ int oxi_ecdsa_p384_verify(const uint8_t *public_key_ptr,
  Returns `Ok = 0` on success, otherwise the first of, in this order:
  - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
    `ikm_ptr` is NULL with a non-zero length or `prk_out` is NULL;
-   `InvalidInput = 5` when `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+   `InvalidInput = 5` when its range runs past the top of the address
+   space or `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `prk_out` shares a byte with `salt_ptr` or `ikm_ptr`.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    `TLS 1.3 KDF (HMAC-SHA-256)`.
+ - `InvalidInput = 5`: `ikm_len` is 0.
  - `NotOperational = 1`: the derivation fails, or the module leaves the
    operational state during the derivation or before the output is copied;
    `prk_out` then holds zeros for its 32 bytes.
@@ -1106,7 +1109,9 @@ int oxi_hkdf_sha256_extract(const uint8_t *salt_ptr,
  Returns `Ok = 0` on success, otherwise the first of, in this order:
  - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
    NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
-   `InvalidInput = 5` when `info_len` exceeds `SIZE_MAX / 2`.
+   `InvalidInput = 5` when its range runs past the top of the address
+   space or `info_len` exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `okm_out` shares a byte with `prk_ptr` or `info_ptr`.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    `TLS 1.3 KDF (HMAC-SHA-256)`.
@@ -1146,10 +1151,13 @@ int oxi_hkdf_sha256_expand(const uint8_t *prk_ptr,
  Returns `Ok = 0` on success, otherwise the first of, in this order:
  - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
    `ikm_ptr` is NULL with a non-zero length or `prk_out` is NULL;
-   `InvalidInput = 5` when `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+   `InvalidInput = 5` when its range runs past the top of the address
+   space or `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `prk_out` shares a byte with `salt_ptr` or `ikm_ptr`.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    `TLS 1.3 KDF (HMAC-SHA-384)`.
+ - `InvalidInput = 5`: `ikm_len` is 0.
  - `NotOperational = 1`: the derivation fails, or the module leaves the
    operational state during the derivation or before the output is copied;
    `prk_out` then holds zeros for its 48 bytes.
@@ -1184,7 +1192,9 @@ int oxi_hkdf_sha384_extract(const uint8_t *salt_ptr,
  Returns `Ok = 0` on success, otherwise the first of, in this order:
  - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
    NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
-   `InvalidInput = 5` when `info_len` exceeds `SIZE_MAX / 2`.
+   `InvalidInput = 5` when its range runs past the top of the address
+   space or `info_len` exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `okm_out` shares a byte with `prk_ptr` or `info_ptr`.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    `TLS 1.3 KDF (HMAC-SHA-384)`.
@@ -1229,10 +1239,13 @@ int oxi_hkdf_sha384_expand(const uint8_t *prk_ptr,
  Returns `Ok = 0` on success, otherwise the first of, in this order:
  - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
    `ikm_ptr` is NULL with a non-zero length or `prk_out` is NULL;
-   `InvalidInput = 5` when `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+   `InvalidInput = 5` when its range runs past the top of the address
+   space or `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `prk_out` shares a byte with `salt_ptr` or `ikm_ptr`.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    `HKDF-SHA-512`.
+ - `InvalidInput = 5`: `ikm_len` is 0.
  - `NotOperational = 1`: the derivation fails, or the module leaves the
    operational state during the derivation or before the output is copied;
    `prk_out` then holds zeros for its 64 bytes.
@@ -1272,7 +1285,9 @@ int oxi_hkdf_sha512_extract(const uint8_t *salt_ptr,
  Returns `Ok = 0` on success, otherwise the first of, in this order:
  - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
    NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
-   `InvalidInput = 5` when `info_len` exceeds `SIZE_MAX / 2`.
+   `InvalidInput = 5` when its range runs past the top of the address
+   space or `info_len` exceeds `SIZE_MAX / 2`.
+ - `InvalidInput = 5`: `okm_out` shares a byte with `prk_ptr` or `info_ptr`.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    `HKDF-SHA-512`.

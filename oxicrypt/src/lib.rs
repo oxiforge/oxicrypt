@@ -130,6 +130,16 @@
 //! Derive-Secret (RFC 8446 §7.1) with HMAC-SHA-256 or HMAC-SHA-384. Each is
 //! gated on the service of its version and hash, and is for use only within
 //! the protocol of its own TLS version.
+//! HKDF-Extract and HKDF-Expand with HMAC-SHA-256 or HMAC-SHA-384, returning
+//! the PRK as [`HkdfSha256Prk`] or [`HkdfSha384Prk`], are part of the TLS 1.3
+//! key derivation: gated on the TLS 1.3 service of their hash and for the
+//! TLS 1.3 key schedule only.
+//! The general key derivations are methods named for their family and hash,
+//! each gated on the service of that family and hash: HKDF in one call
+//! (SP 800-56C Rev. 2 §5, RFC 5869), which never returns the PRK; PBKDF2
+//! (SP 800-132); and the SP 800-108 Rev. 1 KDFs in counter, feedback and
+//! double-pipeline mode; each with HMAC-SHA-256, HMAC-SHA-384 or
+//! HMAC-SHA-512, returning [`Okm`].
 //! AES keys are handles of one mode each ([`AesGcmKey`], [`AesCcmKey`],
 //! [`AesCbcKey`], [`AesCtrKey`], [`AesKwKey`], [`AesCmacKey`]), built from 16,
 //! 24 or 32 key bytes. AES-GCM encryption takes a [`Drbg`], from which the
@@ -140,8 +150,8 @@
 //! [`Drbg::reseed`] are called; [`Module::entropy_on_demand_test`] runs that
 //! source's on-demand test.
 //!
-//! Secrets the crate returns zero themselves when dropped (see [`HkdfPrk`],
-//! [`Okm`], [`Tls12MasterSecret`], the ML-DSA secret keys, the ML-KEM
+//! Secrets the crate returns zero themselves when dropped (see
+//! [`HkdfSha256Prk`], [`HkdfSha384Prk`], [`Okm`], [`Tls12MasterSecret`], the ML-DSA secret keys, the ML-KEM
 //! decapsulation keys, [`SharedSecret`] and the seed types); an output is
 //! exposed only when the library returned status 0.
 //!
@@ -269,8 +279,25 @@
 //! - `oxi_integrity_status_detail`
 //! - `oxi_integrity_key_fingerprint`
 //! - `oxi_sha384`
+//! - `oxi_hkdf_sha256_extract`
+//! - `oxi_hkdf_sha256_expand`
 //! - `oxi_hkdf_sha384_extract`
 //! - `oxi_hkdf_sha384_expand`
+//! - `oxi_hkdf_sha256`
+//! - `oxi_hkdf_sha384`
+//! - `oxi_hkdf_sha512`
+//! - `oxi_pbkdf2_hmac_sha256`
+//! - `oxi_pbkdf2_hmac_sha384`
+//! - `oxi_pbkdf2_hmac_sha512`
+//! - `oxi_kbkdf_counter_hmac_sha256`
+//! - `oxi_kbkdf_counter_hmac_sha384`
+//! - `oxi_kbkdf_counter_hmac_sha512`
+//! - `oxi_kbkdf_feedback_hmac_sha256`
+//! - `oxi_kbkdf_feedback_hmac_sha384`
+//! - `oxi_kbkdf_feedback_hmac_sha512`
+//! - `oxi_kbkdf_double_pipeline_hmac_sha256`
+//! - `oxi_kbkdf_double_pipeline_hmac_sha384`
+//! - `oxi_kbkdf_double_pipeline_hmac_sha512`
 //! - `oxi_tls12_extended_master_secret_sha256`
 //! - `oxi_tls12_extended_master_secret_sha384`
 //! - `oxi_tls12_extended_master_secret_sha512`
@@ -398,9 +425,10 @@ pub use ops::{
     AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, Drbg, DrbgKind, GcmSealed,
 };
 pub use secret::{
-    HkdfPrk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey,
-    MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed, MlKem768DecapsulationKey, MlKem768Seed,
-    MlKem1024DecapsulationKey, MlKem1024Seed, Okm, SharedSecret, Tls12MasterSecret,
+    HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
+    MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
+    MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
+    SharedSecret, Tls12MasterSecret,
 };
 
 /// The ABI number of the C interface this crate was built against.
@@ -408,10 +436,19 @@ pub const OXI_ABI_VERSION: i32 = 4;
 
 /// SHA-384 digest length.
 pub const SHA384_LEN: usize = 48;
+/// HKDF-SHA256 pseudorandom key length.
+pub const HKDF_SHA256_PRK_LEN: usize = 32;
 /// HKDF-SHA384 pseudorandom key length.
 pub const HKDF_SHA384_PRK_LEN: usize = 48;
+/// The longest HKDF-SHA256 output, 255 × 32 bytes (RFC 5869 §2.3).
+pub const HKDF_SHA256_MAX_OKM_LEN: usize = 8_160;
 /// The longest HKDF-SHA384 output, 255 × 48 bytes (RFC 5869 §2.3).
 pub const HKDF_SHA384_MAX_OKM_LEN: usize = 12_240;
+/// The longest HKDF-SHA512 output, 255 × 64 bytes (RFC 5869 §2.3).
+pub const HKDF_SHA512_MAX_OKM_LEN: usize = 16_320;
+/// The longest output of the PBKDF2 and SP 800-108 KBKDF methods: the
+/// largest the library stages for any key derivation, 255 × 64 bytes.
+pub const KDF_MAX_OUT_LEN: usize = 16_320;
 /// TLS 1.2 master secret length (RFC 5246 §8.1).
 pub const TLS12_MASTER_SECRET_LEN: usize = 48;
 /// The longest TLS 1.2 key block the module derives, twice the 128 bytes of

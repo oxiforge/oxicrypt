@@ -35,8 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("sha384(\"abc\") = {}", hex(&module.sha384(b"abc")?));
 
-    let prk = module.hkdf_sha384_extract(Some(b"salt"), b"input key material")?;
-    let okm = module.hkdf_sha384_expand(&prk, b"info", 42)?;
+    let okm = module.hkdf_sha384(Some(b"salt"), b"input key material", b"info", 42)?;
     println!("hkdf-sha384: {} bytes", okm.as_bytes().len());
 
     let key = module.aes_gcm_key(&[7u8; 32])?;

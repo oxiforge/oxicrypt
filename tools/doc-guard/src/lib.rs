@@ -6407,13 +6407,23 @@ mod tests {
 
     /// The bullets of an HKDF-Extract (`expand_len` `None`) or HKDF-Expand
     /// (`Some` of its length parameter and maximum) header contract, in order: the
-    /// pointers, not operational on entry, the profile, for expand the output
-    /// over its maximum, and leaving the operational state.
-    fn extract_expand_returns(expand_len: Option<(&str, &str)>) -> Vec<ReturnsRow> {
+    /// pointers, the output `out` sharing a byte with `inputs`, not
+    /// operational on entry, the profile, for extract an empty input keying
+    /// material, for expand the output over its maximum, and leaving the
+    /// operational state.
+    fn extract_expand_returns(
+        out: &str,
+        inputs: &str,
+        expand_len: Option<(&str, &str)>,
+    ) -> Vec<ReturnsRow> {
         let mut rows = vec![
             (
                 vec![("NullPointer", 10), ("InvalidInput", 5)],
                 "in parameter order".to_string(),
+            ),
+            (
+                vec![("InvalidInput", 5)],
+                format!("`{out}` shares a byte with {inputs}."),
             ),
             (
                 vec![("NotOperational", 1)],
@@ -6424,11 +6434,12 @@ mod tests {
                 "the active profile does not admit".to_string(),
             ),
         ];
-        if let Some((len, max)) = expand_len {
-            rows.push((
+        match expand_len {
+            Some((len, max)) => rows.push((
                 vec![("OutputTooLong", 12)],
                 format!("`{len}` exceeds {max}."),
-            ));
+            )),
+            None => rows.push((vec![("InvalidInput", 5)], "`ikm_len` is 0.".to_string())),
         }
         rows.push((
             vec![("NotOperational", 1)],
@@ -6542,7 +6553,7 @@ mod tests {
             let (_, extract_expand) = h.extract_expand;
             table.push(CContract {
                 name: format!("oxi_hkdf_{}_extract", h.suffix),
-                returns: extract_expand_returns(None),
+                returns: extract_expand_returns("prk_out", "`salt_ptr` or `ikm_ptr`", None),
                 service: extract_expand,
                 sizes: vec![
                     format!("default salt of {} zero bytes", h.len),
@@ -6552,7 +6563,11 @@ mod tests {
             });
             table.push(CContract {
                 name: format!("oxi_hkdf_{}_expand", h.suffix),
-                returns: extract_expand_returns(Some(("okm_len", h.hkdf_max))),
+                returns: extract_expand_returns(
+                    "okm_out",
+                    "`prk_ptr` or `info_ptr`",
+                    Some(("okm_len", h.hkdf_max)),
+                ),
                 service: extract_expand,
                 sizes: vec![
                     format!("`prk_ptr`, {} readable bytes", h.len),

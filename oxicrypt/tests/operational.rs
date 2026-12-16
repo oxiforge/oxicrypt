@@ -1,9 +1,10 @@
 //! Every wrapped service against the signed library under the CNSA 2.0
 //! profile, with known answers from published vectors. Every test in this
 //! binary that initialises the module does so with `Profile::Cnsa2`; tests
-//! needing another profile are in `unrestricted.rs`, except the TLS
-//! services', which CNSA 2.0 does not admit: their tests here run them in a
-//! child process of this binary initialised with `Profile::Unrestricted`.
+//! needing another profile are in `unrestricted.rs`, except those of the TLS
+//! services and the key-derivation methods CNSA 2.0 does not admit: their
+//! tests here run them in a child process of this binary initialised with
+//! `Profile::Unrestricted`.
 
 #![cfg(oxicrypt_lib)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -13,10 +14,10 @@ mod common;
 
 use common::{acvp, array, init, unhex};
 use oxicrypt::{
-    Drbg, DrbgKind, Error, HKDF_SHA384_MAX_OKM_LEN, HkdfPrk, IntegrityStatus,
+    Drbg, DrbgKind, Error, HKDF_SHA384_MAX_OKM_LEN, HkdfSha256Prk, HkdfSha384Prk, IntegrityStatus,
     ML_DSA_MAX_CONTEXT_LEN, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
     MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
-    MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Module,
+    MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Module, Okm,
     Profile, Tls12MasterSecret,
 };
 
@@ -119,16 +120,24 @@ fn sha384_known_answers() {
     );
 }
 
-// ----- HKDF-SHA384 -----
+// ----- key derivation -----
 
 #[test]
 fn hkdf_sha384_known_answer() {
-    // NIST ACVP KDA-HKDF-Sp800-56Cr2, HMAC-SHA2-384, L = 1024 bits, via
-    // oxicrypt-test-vectors (vendor/nist/acvp-server/.../KDA-HKDF-Sp800-56Cr2).
+    common::run_in_child("hkdf_sha384_known_answer_child");
+}
+
+/// HKDF-Extract and HKDF-Expand with HMAC-SHA-384, which CNSA 2.0 does not
+/// admit, against NIST ACVP KDA-HKDF-Sp800-56Cr2, HMAC-SHA2-384,
+/// L = 1024 bits, via oxicrypt-test-vectors
+/// (vendor/nist/acvp-server/.../KDA-HKDF-Sp800-56Cr2).
+#[test]
+#[ignore = "run by hkdf_sha384_known_answer in a process initialised unrestricted"]
+fn hkdf_sha384_known_answer_child() {
     use oxicrypt_test_vectors::{
         HKDF_SHA2_384_FIXED_INFO, HKDF_SHA2_384_IKM, HKDF_SHA2_384_KEY_OUT, HKDF_SHA2_384_SALT,
     };
-    let m = module();
+    let m = init(Profile::Unrestricted).unwrap();
     let prk = m
         .hkdf_sha384_extract(Some(&HKDF_SHA2_384_SALT), &HKDF_SHA2_384_IKM)
         .unwrap();
@@ -140,7 +149,13 @@ fn hkdf_sha384_known_answer() {
 
 #[test]
 fn hkdf_sha384_output_bound() {
-    let m = module();
+    common::run_in_child("hkdf_sha384_output_bound_child");
+}
+
+#[test]
+#[ignore = "run by hkdf_sha384_output_bound in a process initialised unrestricted"]
+fn hkdf_sha384_output_bound_child() {
+    let m = init(Profile::Unrestricted).unwrap();
     let prk = m.hkdf_sha384_extract(None, b"ikm").unwrap();
     assert_eq!(
         m.hkdf_sha384_expand(&prk, b"", HKDF_SHA384_MAX_OKM_LEN)
@@ -165,6 +180,691 @@ fn hkdf_sha384_output_bound() {
         m.hkdf_sha384_expand(&prk, b"", usize::MAX).unwrap_err(),
         Error::OutputTooLong
     );
+}
+
+#[test]
+fn hkdf_extract_empty_ikm() {
+    common::run_in_child("hkdf_extract_empty_ikm_child");
+}
+
+/// HKDF-Extract over SHA-256 and SHA-384, which CNSA 2.0 does not admit,
+/// refuses an empty `ikm` with `InvalidInput`. Control: a 1-byte `ikm`
+/// succeeds, and extract then expand equal the one-call HKDF of the same
+/// salt, input and info.
+#[test]
+#[ignore = "run by hkdf_extract_empty_ikm in a process initialised unrestricted"]
+fn hkdf_extract_empty_ikm_child() {
+    let m = init(Profile::Unrestricted).unwrap();
+    assert_eq!(
+        m.hkdf_sha256_extract(Some(b"salt"), b"").map(drop),
+        Err(Error::InvalidInput)
+    );
+    assert_eq!(
+        m.hkdf_sha384_extract(Some(b"salt"), b"").map(drop),
+        Err(Error::InvalidInput)
+    );
+    let prk = m.hkdf_sha256_extract(Some(b"salt"), b"i").unwrap();
+    assert_eq!(
+        m.hkdf_sha256_expand(&prk, b"info", 32).unwrap().as_bytes(),
+        m.hkdf_sha256(Some(b"salt"), b"i", b"info", 32)
+            .unwrap()
+            .as_bytes()
+    );
+    let prk = m.hkdf_sha384_extract(Some(b"salt"), b"i").unwrap();
+    assert_eq!(
+        m.hkdf_sha384_expand(&prk, b"info", 48).unwrap().as_bytes(),
+        m.hkdf_sha384(Some(b"salt"), b"i", b"info", 48)
+            .unwrap()
+            .as_bytes()
+    );
+}
+
+#[test]
+fn hkdf_expand_empty() {
+    common::run_in_child("hkdf_expand_empty_child");
+}
+
+/// HKDF-Expand over SHA-256 and SHA-384, which CNSA 2.0 does not admit,
+/// refuses a `len` of 0 with `InvalidInput`. Control: over the PRK of the
+/// NIST ACVP KDA-HKDF-Sp800-56Cr2 case of each hash, via
+/// oxicrypt-test-vectors, a `len` of 1 succeeds and equals the first byte
+/// of the case's answer.
+#[test]
+#[ignore = "run by hkdf_expand_empty in a process initialised unrestricted"]
+fn hkdf_expand_empty_child() {
+    use oxicrypt_test_vectors as v;
+    let m = init(Profile::Unrestricted).unwrap();
+
+    let prk = m
+        .hkdf_sha256_extract(Some(&v::HKDF_SHA2_256_SALT), &v::HKDF_SHA2_256_IKM)
+        .unwrap();
+    assert_eq!(
+        m.hkdf_sha256_expand(&prk, &v::HKDF_SHA2_256_FIXED_INFO, 0)
+            .map(drop),
+        Err(Error::InvalidInput)
+    );
+    assert_eq!(
+        m.hkdf_sha256_expand(&prk, &v::HKDF_SHA2_256_FIXED_INFO, 1)
+            .unwrap()
+            .as_bytes(),
+        &v::HKDF_SHA2_256_KEY_OUT[..1]
+    );
+
+    let prk = m
+        .hkdf_sha384_extract(Some(&v::HKDF_SHA2_384_SALT), &v::HKDF_SHA2_384_IKM)
+        .unwrap();
+    assert_eq!(
+        m.hkdf_sha384_expand(&prk, &v::HKDF_SHA2_384_FIXED_INFO, 0)
+            .map(drop),
+        Err(Error::InvalidInput)
+    );
+    assert_eq!(
+        m.hkdf_sha384_expand(&prk, &v::HKDF_SHA2_384_FIXED_INFO, 1)
+            .unwrap()
+            .as_bytes(),
+        &v::HKDF_SHA2_384_KEY_OUT[..1]
+    );
+}
+
+type HkdfMethod = fn(Module, Option<&[u8]>, &[u8], &[u8], usize) -> Result<Okm, Error>;
+type Pbkdf2Method = fn(Module, &[u8], &[u8], u32, usize) -> Result<Okm, Error>;
+type KbkdfMethod = fn(Module, &[u8], &[u8], &[u8], usize) -> Result<Okm, Error>;
+type FeedbackMethod = fn(Module, &[u8], &[u8], &[u8], &[u8], usize) -> Result<Okm, Error>;
+
+/// Five key-derivation methods of one hash, the hash's name in the
+/// boundary vectors and its output length in bytes.
+struct KdfMethods {
+    hash: &'static str,
+    len: usize,
+    hkdf: HkdfMethod,
+    pbkdf2: Pbkdf2Method,
+    counter: KbkdfMethod,
+    feedback: FeedbackMethod,
+    double_pipeline: KbkdfMethod,
+}
+
+const SHA256_KDFS: KdfMethods = KdfMethods {
+    hash: "SHA2-256",
+    len: 32,
+    hkdf: Module::hkdf_sha256,
+    pbkdf2: Module::pbkdf2_hmac_sha256,
+    counter: Module::kbkdf_counter_hmac_sha256,
+    feedback: Module::kbkdf_feedback_hmac_sha256,
+    double_pipeline: Module::kbkdf_double_pipeline_hmac_sha256,
+};
+
+const SHA384_KDFS: KdfMethods = KdfMethods {
+    hash: "SHA2-384",
+    len: 48,
+    hkdf: Module::hkdf_sha384,
+    pbkdf2: Module::pbkdf2_hmac_sha384,
+    counter: Module::kbkdf_counter_hmac_sha384,
+    feedback: Module::kbkdf_feedback_hmac_sha384,
+    double_pipeline: Module::kbkdf_double_pipeline_hmac_sha384,
+};
+
+const SHA512_KDFS: KdfMethods = KdfMethods {
+    hash: "SHA2-512",
+    len: 64,
+    hkdf: Module::hkdf_sha512,
+    pbkdf2: Module::pbkdf2_hmac_sha512,
+    counter: Module::kbkdf_counter_hmac_sha512,
+    feedback: Module::kbkdf_feedback_hmac_sha512,
+    double_pipeline: Module::kbkdf_double_pipeline_hmac_sha512,
+};
+
+/// Each boundary vector of `k`'s hash that `scripts/gen-kdf-vectors.py`
+/// computed with the Python standard library, through `k`'s methods: the
+/// one-call HKDF at 255 times the hash length and the three SP 800-108 modes at 1
+/// and 16,320 bytes, and, with `pbkdf2`, PBKDF2 at 14 and 16,320 bytes.
+/// Returns the number of answers compared.
+fn kdf_boundary_answers(m: Module, k: &KdfMethods, pbkdf2: bool) -> usize {
+    let mut compared = 0;
+    let name = |rest: String| format!("{} {rest}", k.hash);
+
+    let hkdf = name(format!("hkdf {}", 255 * k.len));
+    let field = |f: &str| common::kdf_vector(&hkdf, f);
+    let okm = (k.hkdf)(
+        m,
+        Some(&field("salt")),
+        &field("ikm"),
+        &field("info"),
+        255 * k.len,
+    )
+    .unwrap();
+    assert_eq!(okm.as_bytes(), field("out"), "{hkdf}");
+    compared += 1;
+
+    for out_len in [1, 16_320] {
+        let counter = name(format!("kbkdf_counter {out_len}"));
+        let field = |f: &str| common::kdf_vector(&counter, f);
+        let out = (k.counter)(
+            m,
+            &field("key"),
+            &field("label"),
+            &field("context"),
+            out_len,
+        );
+        assert_eq!(out.unwrap().as_bytes(), field("out"), "{counter}");
+
+        let feedback = name(format!("kbkdf_feedback {out_len}"));
+        let field = |f: &str| common::kdf_vector(&feedback, f);
+        let iv = field("iv");
+        assert_eq!(iv.len(), k.len, "{feedback}");
+        let out = (k.feedback)(
+            m,
+            &field("key"),
+            &iv,
+            &field("label"),
+            &field("context"),
+            out_len,
+        );
+        assert_eq!(out.unwrap().as_bytes(), field("out"), "{feedback}");
+
+        let double = name(format!("kbkdf_double_pipeline {out_len}"));
+        let field = |f: &str| common::kdf_vector(&double, f);
+        let out = (k.double_pipeline)(
+            m,
+            &field("key"),
+            &field("label"),
+            &field("context"),
+            out_len,
+        );
+        assert_eq!(out.unwrap().as_bytes(), field("out"), "{double}");
+        compared += 3;
+    }
+
+    if pbkdf2 {
+        for out_len in [14, 16_320] {
+            let case = name(format!("pbkdf2 {out_len}"));
+            let field = |f: &str| common::kdf_vector(&case, f);
+            let iterations = common::kdf_vector_number(&case, "iterations");
+            assert_eq!(iterations, 1_000, "{case}");
+            let out = (k.pbkdf2)(m, &field("password"), &field("salt"), iterations, out_len);
+            assert_eq!(out.unwrap().as_bytes(), field("out"), "{case}");
+            compared += 1;
+        }
+    }
+    compared
+}
+
+/// The one-call HKDF of `k`'s hash against the NIST ACVP
+/// KDA-HKDF-Sp800-56Cr2 case of that hash, via oxicrypt-test-vectors.
+fn hkdf_nist_answer(m: Module, k: &KdfMethods, case: [&[u8]; 4]) {
+    let [salt, ikm, info, expected] = case;
+    let okm = (k.hkdf)(m, Some(salt), ikm, info, expected.len()).unwrap();
+    assert_eq!(okm.as_bytes(), expected, "HKDF over {}", k.hash);
+}
+
+/// The key-derivation methods CNSA 2.0 admits: `hkdf_sha384`, `hkdf_sha512`
+/// and the six SHA-384 and SHA-512 SP 800-108 methods, each against an
+/// independently computed answer, and the two one-call HKDF methods against
+/// NIST's.
+#[test]
+fn kdf_known_answers_under_cnsa2() {
+    use oxicrypt_test_vectors as v;
+    let m = module();
+    hkdf_nist_answer(
+        m,
+        &SHA384_KDFS,
+        [
+            &v::HKDF_SHA2_384_SALT,
+            &v::HKDF_SHA2_384_IKM,
+            &v::HKDF_SHA2_384_FIXED_INFO,
+            &v::HKDF_SHA2_384_KEY_OUT,
+        ],
+    );
+    hkdf_nist_answer(
+        m,
+        &SHA512_KDFS,
+        [
+            &v::HKDF_SHA2_512_SALT,
+            &v::HKDF_SHA2_512_IKM,
+            &v::HKDF_SHA2_512_FIXED_INFO,
+            &v::HKDF_SHA2_512_KEY_OUT,
+        ],
+    );
+    assert_eq!(kdf_boundary_answers(m, &SHA384_KDFS, false), 7);
+    assert_eq!(kdf_boundary_answers(m, &SHA512_KDFS, false), 7);
+}
+
+/// The HKDF extract and expand methods, which CNSA 2.0 does not admit,
+/// return `AlgorithmRestricted` under it for an empty `ikm` and a `len` of
+/// 0, not `InvalidInput`: the library checks the profile before those
+/// inputs.
+#[test]
+fn hkdf_extract_expand_empty_input_restricted_under_cnsa2() {
+    let m = module();
+    let prk256 = HkdfSha256Prk::from_bytes(&[0x0A; 32]);
+    let prk384 = HkdfSha384Prk::from_bytes(&[0x0A; 48]);
+    let results: [(&str, Result<(), Error>); 4] = [
+        (
+            "hkdf_sha256_extract",
+            m.hkdf_sha256_extract(None, b"").map(drop),
+        ),
+        (
+            "hkdf_sha256_expand",
+            m.hkdf_sha256_expand(&prk256, b"", 0).map(drop),
+        ),
+        (
+            "hkdf_sha384_extract",
+            m.hkdf_sha384_extract(None, b"").map(drop),
+        ),
+        (
+            "hkdf_sha384_expand",
+            m.hkdf_sha384_expand(&prk384, b"", 0).map(drop),
+        ),
+    ];
+    for (name, result) in results {
+        assert_eq!(result, Err(Error::AlgorithmRestricted), "{name}");
+    }
+}
+
+/// Each key-derivation method CNSA 2.0 does not admit returns
+/// `AlgorithmRestricted` under it.
+#[test]
+fn kdf_methods_cnsa2_does_not_admit_are_restricted() {
+    let m = module();
+    let prk256 = HkdfSha256Prk::from_bytes(&[0x0A; 32]);
+    let prk384 = HkdfSha384Prk::from_bytes(&[0x0A; 48]);
+    let (password, salt, key) = ([0x0B; 10], [0x0C; 16], [0x0D; 14]);
+    // Positive controls: the same shapes through methods CNSA 2.0 admits.
+    assert!(m.hkdf_sha384(None, b"ikm", b"", 48).is_ok());
+    assert!(m.kbkdf_counter_hmac_sha384(&key, b"label", b"", 48).is_ok());
+    let results: [(&str, Result<(), Error>); 11] = [
+        (
+            "hkdf_sha256_extract",
+            m.hkdf_sha256_extract(None, b"ikm").map(drop),
+        ),
+        (
+            "hkdf_sha256_expand",
+            m.hkdf_sha256_expand(&prk256, b"", 32).map(drop),
+        ),
+        (
+            "hkdf_sha384_extract",
+            m.hkdf_sha384_extract(None, b"ikm").map(drop),
+        ),
+        (
+            "hkdf_sha384_expand",
+            m.hkdf_sha384_expand(&prk384, b"", 48).map(drop),
+        ),
+        (
+            "hkdf_sha256",
+            m.hkdf_sha256(None, b"ikm", b"", 32).map(drop),
+        ),
+        (
+            "pbkdf2_hmac_sha256",
+            m.pbkdf2_hmac_sha256(&password, &salt, 1_000, 14).map(drop),
+        ),
+        (
+            "pbkdf2_hmac_sha384",
+            m.pbkdf2_hmac_sha384(&password, &salt, 1_000, 14).map(drop),
+        ),
+        (
+            "pbkdf2_hmac_sha512",
+            m.pbkdf2_hmac_sha512(&password, &salt, 1_000, 14).map(drop),
+        ),
+        (
+            "kbkdf_counter_hmac_sha256",
+            m.kbkdf_counter_hmac_sha256(&key, b"label", b"", 32)
+                .map(drop),
+        ),
+        (
+            "kbkdf_feedback_hmac_sha256",
+            m.kbkdf_feedback_hmac_sha256(&key, &[0; 32], b"label", b"", 32)
+                .map(drop),
+        ),
+        (
+            "kbkdf_double_pipeline_hmac_sha256",
+            m.kbkdf_double_pipeline_hmac_sha256(&key, b"label", b"", 32)
+                .map(drop),
+        ),
+    ];
+    for (name, result) in results {
+        assert_eq!(result, Err(Error::AlgorithmRestricted), "{name}");
+    }
+}
+
+#[test]
+fn kdf_known_answers() {
+    common::run_in_child("kdf_known_answers_child");
+}
+
+/// Seventeen of the key-derivation methods by name (all but HKDF-SHA-384
+/// extract and expand, tested above), under a profile that admits all of
+/// them: the fifteen derivations against the
+/// independently computed boundary vectors, the three PBKDF2 methods above
+/// the minimum iteration count, the three one-call HKDF methods against
+/// NIST and with no salt against an empty and a zero salt, and
+/// HKDF-Extract followed by HKDF-Expand with HMAC-SHA-256 against NIST and
+/// against `hkdf_sha256`.
+#[test]
+#[ignore = "run by kdf_known_answers in a process initialised unrestricted"]
+fn kdf_known_answers_child() {
+    use oxicrypt_test_vectors as v;
+    let m = init(Profile::Unrestricted).unwrap();
+    hkdf_nist_answer(
+        m,
+        &SHA256_KDFS,
+        [
+            &v::HKDF_SHA2_256_SALT,
+            &v::HKDF_SHA2_256_IKM,
+            &v::HKDF_SHA2_256_FIXED_INFO,
+            &v::HKDF_SHA2_256_KEY_OUT,
+        ],
+    );
+    hkdf_nist_answer(
+        m,
+        &SHA384_KDFS,
+        [
+            &v::HKDF_SHA2_384_SALT,
+            &v::HKDF_SHA2_384_IKM,
+            &v::HKDF_SHA2_384_FIXED_INFO,
+            &v::HKDF_SHA2_384_KEY_OUT,
+        ],
+    );
+    hkdf_nist_answer(
+        m,
+        &SHA512_KDFS,
+        [
+            &v::HKDF_SHA2_512_SALT,
+            &v::HKDF_SHA2_512_IKM,
+            &v::HKDF_SHA2_512_FIXED_INFO,
+            &v::HKDF_SHA2_512_KEY_OUT,
+        ],
+    );
+    for k in [&SHA256_KDFS, &SHA384_KDFS, &SHA512_KDFS] {
+        assert_eq!(kdf_boundary_answers(m, k, true), 9, "{}", k.hash);
+    }
+
+    // 1,001 iterations, one above the minimum the boundary vectors use, so
+    // a count not forwarded as given changes the answer. Answers from
+    // Python's `hashlib.pbkdf2_hmac` over password 0x0B × 10 and salt
+    // 0x0C × 16.
+    for (k, expected) in [
+        (
+            &SHA256_KDFS,
+            "bd0b0def444bef80e59b0b62a5d321c087cc1a75da3c9b4ecb44e1b08845922f",
+        ),
+        (
+            &SHA384_KDFS,
+            "0f37861a5061f3ef593fa531936fc9b9543efaca70c44ce4770608bfce849927",
+        ),
+        (
+            &SHA512_KDFS,
+            "53f9da879cf94cc7deaffc186703d5a83fbb8da6453440fb2cc6153e13839d26",
+        ),
+    ] {
+        let out = (k.pbkdf2)(m, &[0x0B; 10], &[0x0C; 16], 1_001, 32).unwrap();
+        assert_eq!(out.as_bytes(), unhex(expected), "{} pbkdf2 1001", k.hash);
+
+        // `None`, an empty salt and HashLen zero bytes give the same
+        // output: RFC 5869 §2.2 sets an absent salt to HashLen zeros, and
+        // HMAC pads a short key with zeros (FIPS 198-1 §4).
+        let none = (k.hkdf)(m, None, b"ikm", b"info", 100).unwrap();
+        let empty = (k.hkdf)(m, Some(b""), b"ikm", b"info", 100).unwrap();
+        let zeros = (k.hkdf)(m, Some(&vec![0; k.len]), b"ikm", b"info", 100).unwrap();
+        assert_eq!(none.as_bytes(), empty.as_bytes(), "{} hkdf", k.hash);
+        assert_eq!(none.as_bytes(), zeros.as_bytes(), "{} hkdf", k.hash);
+    }
+
+    let prk = m
+        .hkdf_sha256_extract(Some(&v::HKDF_SHA2_256_SALT), &v::HKDF_SHA2_256_IKM)
+        .unwrap();
+    let okm = m
+        .hkdf_sha256_expand(
+            &prk,
+            &v::HKDF_SHA2_256_FIXED_INFO,
+            v::HKDF_SHA2_256_KEY_OUT.len(),
+        )
+        .unwrap();
+    assert_eq!(okm.as_bytes(), v::HKDF_SHA2_256_KEY_OUT);
+    // `None`, an empty salt and 32 zero bytes give the same PRK (RFC 5869
+    // §2.2, FIPS 198-1 §4), and extract then expand equals the one-call
+    // HKDF.
+    let none = m.hkdf_sha256_extract(None, b"ikm").unwrap();
+    let empty = m.hkdf_sha256_extract(Some(b""), b"ikm").unwrap();
+    let zeros = m.hkdf_sha256_extract(Some(&[0; 32]), b"ikm").unwrap();
+    assert_eq!(none.as_bytes(), empty.as_bytes());
+    assert_eq!(none.as_bytes(), zeros.as_bytes());
+    let split = m.hkdf_sha256_expand(&none, b"info", 100).unwrap();
+    let one_call = m.hkdf_sha256(None, b"ikm", b"info", 100).unwrap();
+    assert_eq!(split.as_bytes(), one_call.as_bytes());
+}
+
+#[test]
+fn kdf_input_refusals() {
+    common::run_in_child("kdf_input_refusals_child");
+}
+
+/// The library's input checks, reached through each of the fifteen
+/// derivations and returned as `InvalidInput`: per hash, an empty HKDF
+/// input and output; a PBKDF2 password of 9 bytes, salt of 15 bytes,
+/// iteration count of 999 and output of 13 bytes; and an SP 800-108 key of
+/// 13 bytes, a label containing 0x00, an output of 0 bytes and a feedback
+/// IV one byte off the hash length. A control at each minimum succeeds.
+#[test]
+#[ignore = "run by kdf_input_refusals in a process initialised unrestricted"]
+fn kdf_input_refusals_child() {
+    let m = init(Profile::Unrestricted).unwrap();
+    let (password, salt, key) = ([0x0B; 10], [0x0C; 16], [0x0D; 14]);
+    let mut refused = 0;
+    for k in [&SHA256_KDFS, &SHA384_KDFS, &SHA512_KDFS] {
+        let h = k.hash;
+        let iv = vec![0x0E; k.len];
+        let (short_iv, long_iv) = (vec![0x0E; k.len - 1], vec![0x0E; k.len + 1]);
+
+        assert!((k.hkdf)(m, None, b"i", b"", 1).is_ok(), "{h} hkdf control");
+        assert!(
+            (k.pbkdf2)(m, &password, &salt, 1_000, 14).is_ok(),
+            "{h} pbkdf2 control"
+        );
+        assert!(
+            (k.counter)(m, &key, b"", b"", 1).is_ok(),
+            "{h} counter control"
+        );
+        assert!(
+            (k.feedback)(m, &key, &iv, b"", b"", 1).is_ok(),
+            "{h} feedback control"
+        );
+        assert!(
+            (k.double_pipeline)(m, &key, b"", b"", 1).is_ok(),
+            "{h} double control"
+        );
+
+        let results: [(&str, Result<Okm, Error>); 17] = [
+            ("hkdf empty ikm", (k.hkdf)(m, None, b"", b"", 16)),
+            ("hkdf len 0", (k.hkdf)(m, None, b"ikm", b"", 0)),
+            (
+                "pbkdf2 password 9",
+                (k.pbkdf2)(m, &password[..9], &salt, 1_000, 14),
+            ),
+            (
+                "pbkdf2 salt 15",
+                (k.pbkdf2)(m, &password, &salt[..15], 1_000, 14),
+            ),
+            (
+                "pbkdf2 iterations 999",
+                (k.pbkdf2)(m, &password, &salt, 999, 14),
+            ),
+            ("pbkdf2 len 13", (k.pbkdf2)(m, &password, &salt, 1_000, 13)),
+            ("counter key 13", (k.counter)(m, &key[..13], b"", b"", 16)),
+            ("counter label 0x00", (k.counter)(m, &key, b"a\0b", b"", 16)),
+            ("counter len 0", (k.counter)(m, &key, b"", b"", 0)),
+            (
+                "feedback key 13",
+                (k.feedback)(m, &key[..13], &iv, b"", b"", 16),
+            ),
+            (
+                "feedback short iv",
+                (k.feedback)(m, &key, &short_iv, b"", b"", 16),
+            ),
+            (
+                "feedback long iv",
+                (k.feedback)(m, &key, &long_iv, b"", b"", 16),
+            ),
+            (
+                "feedback label 0x00",
+                (k.feedback)(m, &key, &iv, b"\0", b"", 16),
+            ),
+            ("feedback len 0", (k.feedback)(m, &key, &iv, b"", b"", 0)),
+            (
+                "double key 13",
+                (k.double_pipeline)(m, &key[..13], b"", b"", 16),
+            ),
+            (
+                "double label 0x00",
+                (k.double_pipeline)(m, &key, b"a\0", b"", 16),
+            ),
+            ("double len 0", (k.double_pipeline)(m, &key, b"", b"", 0)),
+        ];
+        for (name, result) in results {
+            assert_eq!(result.unwrap_err(), Error::InvalidInput, "{h} {name}");
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 51);
+}
+
+#[test]
+fn kbkdf_feedback_iv_length() {
+    common::run_in_child("kbkdf_feedback_iv_length_child");
+}
+
+/// The feedback IV rule of SP 800-108 Rev. 1 §4 through the three
+/// `kbkdf_feedback_hmac_*` methods: an IV of the hash length `L` is
+/// accepted, and IVs of `L` − 1, `L` + 1 and 0 bytes are refused with
+/// `InvalidInput`. Over HMAC-SHA-256, the 32-byte IV `B` ending 0x62 with
+/// label 63 and the IV `B[..31]` with label 62 63 give the same first PRF
+/// input without the rule, `IV || label || 0x00 || context || [L]_32`,
+/// which the test computes for both; the first call is accepted and the
+/// second refused.
+#[test]
+#[ignore = "run by kbkdf_feedback_iv_length in a process initialised unrestricted"]
+fn kbkdf_feedback_iv_length_child() {
+    let m = init(Profile::Unrestricted).unwrap();
+    let key = [0x0D; 14];
+    let context = b"context";
+    let mut refused = 0;
+    for k in [&SHA256_KDFS, &SHA384_KDFS, &SHA512_KDFS] {
+        let h = k.hash;
+        let iv = vec![0x0E; k.len];
+        assert!(
+            (k.feedback)(m, &key, &iv, b"label", context, 16).is_ok(),
+            "{h} iv {}",
+            k.len
+        );
+        for iv_len in [k.len - 1, k.len + 1, 0] {
+            let iv = vec![0x0E; iv_len];
+            let result = (k.feedback)(m, &key, &iv, b"label", context, 16);
+            assert_eq!(result.unwrap_err(), Error::InvalidInput, "{h} iv {iv_len}");
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 9);
+
+    let first_prf_input = |iv: &[u8], label: &[u8]| {
+        let l_bits = u32::try_from(16 * 8).unwrap().to_be_bytes();
+        let parts: [&[u8]; 5] = [iv, label, &[0x00], context, &l_bits];
+        parts.concat()
+    };
+    let b: Vec<u8> = (0x40..0x5f).chain([0x62]).collect();
+    assert_eq!(b.len(), 32);
+    assert_eq!(
+        first_prf_input(&b, &[0x63]),
+        first_prf_input(&b[..31], &[0x62, 0x63]),
+        "IV B with label 63 and IV B[..31] with label 62 63 give one PRF input"
+    );
+    assert!(
+        m.kbkdf_feedback_hmac_sha256(&key, &b, &[0x63], context, 16)
+            .is_ok(),
+        "control: IV B with label 63"
+    );
+    assert_eq!(
+        m.kbkdf_feedback_hmac_sha256(&key, &b[..31], &[0x62, 0x63], context, 16)
+            .unwrap_err(),
+        Error::InvalidInput,
+        "control: IV B[..31] with label 62 63"
+    );
+}
+
+#[test]
+fn kbkdf_label_zero_byte() {
+    common::run_in_child("kbkdf_label_zero_byte_child");
+}
+
+/// The label rule of SP 800-108 Rev. 1 §4 through the nine `kbkdf_*`
+/// methods: the labels 00 61 62, 61 00 62 and 61 62 00 are refused with
+/// `InvalidInput`, and the context 61 00 62, an empty label and an empty
+/// context are accepted. Label 61 with context 62 00 63 and label 61 00 62
+/// with context 63 give the same fixed data `label || 0x00 || context ||
+/// [L]_32` without the rule, which the test computes for both; the first
+/// call is accepted and the second refused.
+#[test]
+#[ignore = "run by kbkdf_label_zero_byte in a process initialised unrestricted"]
+fn kbkdf_label_zero_byte_child() {
+    type Derive<'a> = &'a dyn Fn(&[u8], &[u8]) -> Result<Okm, Error>;
+    let m = init(Profile::Unrestricted).unwrap();
+    let key = [0x0D; 14];
+    let fixed = |label: &[u8], context: &[u8]| {
+        let l_bits = u32::try_from(16 * 8).unwrap().to_be_bytes();
+        let parts: [&[u8]; 4] = [label, &[0x00], context, &l_bits];
+        parts.concat()
+    };
+    assert_eq!(
+        fixed(&[0x61], &[0x62, 0x00, 0x63]),
+        fixed(&[0x61, 0x00, 0x62], &[0x63]),
+        "label 61 with context 62 00 63 and label 61 00 62 with context 63 give one fixed data"
+    );
+    let mut methods = 0;
+    for k in [&SHA256_KDFS, &SHA384_KDFS, &SHA512_KDFS] {
+        let h = k.hash;
+        let iv = vec![0x0E; k.len];
+        let modes: [(&str, Derive); 3] = [
+            ("counter", &|label: &[u8], context: &[u8]| {
+                (k.counter)(m, &key, label, context, 16)
+            }),
+            ("feedback", &|label: &[u8], context: &[u8]| {
+                (k.feedback)(m, &key, &iv, label, context, 16)
+            }),
+            ("double pipeline", &|label: &[u8], context: &[u8]| {
+                (k.double_pipeline)(m, &key, label, context, 16)
+            }),
+        ];
+        for (mode, derive) in modes {
+            for label in [
+                &[0x00, 0x61, 0x62][..],
+                &[0x61, 0x00, 0x62],
+                &[0x61, 0x62, 0x00],
+            ] {
+                assert_eq!(
+                    derive(label, b"context").unwrap_err(),
+                    Error::InvalidInput,
+                    "{h} {mode} label {label:02x?}"
+                );
+            }
+            let accepted: [(&str, &[u8], &[u8]); 4] = [
+                ("context 61 00 62", &[0x61], &[0x61, 0x00, 0x62]),
+                ("empty label", b"", b"context"),
+                ("empty context", b"label", b""),
+                (
+                    "control: label 61, context 62 00 63",
+                    &[0x61],
+                    &[0x62, 0x00, 0x63],
+                ),
+            ];
+            for (name, label, context) in accepted {
+                assert!(derive(label, context).is_ok(), "{h} {mode} {name}");
+            }
+            assert_eq!(
+                derive(&[0x61, 0x00, 0x62], &[0x63]).unwrap_err(),
+                Error::InvalidInput,
+                "{h} {mode} control: label 61 00 62, context 63"
+            );
+            methods += 1;
+        }
+    }
+    assert_eq!(methods, 9);
 }
 
 // ----- TLS key derivation -----
@@ -381,7 +1081,7 @@ fn tls_known_answers_child() {
     // answer exercises: HKDF-Expand with HMAC-SHA-384 over the `HkdfLabel`
     // pinned above.
     let secret: [u8; 48] = core::array::from_fn(|i| u8::try_from(i).unwrap());
-    let prk = HkdfPrk::from_bytes(&secret);
+    let prk = HkdfSha384Prk::from_bytes(&secret);
     let key = m
         .tls13_hkdf_expand_label_sha384(&secret, b"key", b"", 32)
         .unwrap();
@@ -471,13 +1171,11 @@ fn tls13_nist_sha384(m: Module, tc_id: u32) -> usize {
     )
 }
 
-/// NIST case `tc_id` (HMAC-SHA-256, `PSK-DHE`) through the two TLS 1.3
-/// SHA-256 methods. The crate has no SHA-256 hash or HKDF-Extract, so the
-/// transcript hashes and the two extracts (`HMAC(salt, ikm)`, RFC 5869 §2.2)
-/// are computed with `oxicrypt-sha` and `oxicrypt-hmac` in this process's
-/// own module instance.
+/// NIST case `tc_id` (HMAC-SHA-256, `PSK-DHE`) through the crate's
+/// `hkdf_sha256_extract` and the two TLS 1.3 SHA-256 methods. The crate has
+/// no SHA-256 hash, so the transcript hashes are computed with
+/// `oxicrypt-sha` in this process's own module instance.
 fn tls13_nist_sha256(m: Module, tc_id: u32) -> usize {
-    use oxicrypt_hmac::HmacSha256;
     use oxicrypt_module::{KatEntry, initialize_with_tests};
     let unsigned_test_binary = [KatEntry {
         name: "integrity not verifiable in an unsigned test binary",
@@ -488,11 +1186,7 @@ fn tls13_nist_sha256(m: Module, tc_id: u32) -> usize {
     hello.extend_from_slice(&tls13_nist(tc_id, "helloServerRandom"));
     tls13_handshake_secrets::<32>(
         tc_id,
-        &|salt, ikm| {
-            let mut mac = HmacSha256::new(salt).unwrap();
-            mac.update(ikm);
-            mac.finalize().unwrap()
-        },
+        &|salt, ikm| *m.hkdf_sha256_extract(Some(salt), ikm).unwrap().as_bytes(),
         &|secret, label, context| {
             m.tls13_derive_secret_sha256(secret, label, context, 32)
                 .unwrap()

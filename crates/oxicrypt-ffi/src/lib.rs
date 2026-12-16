@@ -1502,6 +1502,49 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_verify(
 // The PRK is the whole HKDF state between extract and expand
 // (RFC 5869 §2), so it crosses the interface as bytes, not a handle.
 
+/// The checks of the three HKDF-Extract symbols before any work: the span
+/// of `salt`, `ikm` and the `L` bytes of `prk_out`, in that order;
+/// `prk_out` disjoint from both inputs; `admit`; then an `ikm_len` of 0,
+/// refused here so that `prk_out` is left untouched.
+fn hkdf_extract_checks<const L: usize>(
+    salt: *const u8,
+    salt_len: usize,
+    ikm: *const u8,
+    ikm_len: usize,
+    prk_out: *mut u8,
+    service: oxicrypt_module::Service,
+) -> Result<(), R> {
+    aes::disjoint(&[
+        aes::span(salt, salt_len, false)?,
+        aes::span(ikm, ikm_len, false)?,
+        aes::span(prk_out, L, true)?,
+    ])?;
+    pq::admit(service)?;
+    if ikm_len == 0 {
+        return Err(R::InvalidInput);
+    }
+    Ok(())
+}
+
+/// The checks of the three HKDF-Expand symbols before any work: the span
+/// of the `L` bytes of `prk`, of `info` and of `okm_out`, in that order;
+/// `okm_out` disjoint from both inputs; then `admit`.
+fn hkdf_expand_checks<const L: usize>(
+    prk: *const u8,
+    info: *const u8,
+    info_len: usize,
+    okm_out: *mut u8,
+    okm_len: usize,
+    service: oxicrypt_module::Service,
+) -> Result<(), R> {
+    aes::disjoint(&[
+        aes::span(prk, L, false)?,
+        aes::span(info, info_len, false)?,
+        aes::span(okm_out, okm_len, true)?,
+    ])?;
+    pq::admit(service)
+}
+
 /// The body of the three HKDF-Extract symbols: `extract` computes the
 /// `L`-byte PRK into a staging buffer of this crate, which is copied to `prk_out` through
 /// [`write_out`]. A failed `extract` or a refused copy leaves `prk_out`
@@ -1520,23 +1563,13 @@ unsafe fn hkdf_extract_symbol<const L: usize>(
     service: oxicrypt_module::Service,
     extract: impl FnOnce(Option<&[u8]>, &[u8], &mut [u8; L]) -> Result<(), oxicrypt_kdf::KdfError>,
 ) -> c_int {
-    // SAFETY: `salt` is NULL or valid for reads of `salt_len` bytes by
-    // contract.
-    let salt = match unsafe { slice_from_raw(salt, salt_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    // SAFETY: as for `salt`.
-    let ikm = match unsafe { slice_from_raw(ikm, ikm_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    if prk_out.is_null() {
-        return R::NullPointer as c_int;
-    }
-    if let Err(e) = pq::admit(service) {
+    if let Err(e) = hkdf_extract_checks::<L>(salt, salt_len, ikm, ikm_len, prk_out, service) {
         return e as c_int;
     }
+    // SAFETY: both inputs passed `span` and `disjoint` above, so each is
+    // non-NULL for its non-zero length and shares no byte with `prk_out`;
+    // each is valid for its length by contract.
+    let (salt, ikm) = unsafe { (aes::input(salt, salt_len), aes::input(ikm, ikm_len)) };
     let salt = if salt.is_empty() { None } else { Some(salt) };
     let mut prk = oxicrypt_zeroize::Zeroizing::new([0u8; L]);
     let code = match extract(salt, ikm, &mut prk) {
@@ -1552,6 +1585,53 @@ unsafe fn hkdf_extract_symbol<const L: usize>(
     // contract.
     unsafe { zero_out(prk_out, L) };
     code as c_int
+}
+
+/// The body of the three HKDF-Expand symbols: `expand` writes `okm_len`
+/// bytes into a staged buffer with a cap of `cap`, one byte over the longest
+/// output, which [`staged_output`] copies to `okm_out`. A failed `expand` or
+/// a refused copy leaves `okm_out` zeroized for its `okm_len` bytes.
+///
+/// # Safety
+///
+/// `prk` must be NULL or valid for reads of `L` bytes, `info` NULL or valid
+/// for reads of `info_len` bytes, and `okm_out` NULL or valid for writes of
+/// `okm_len` bytes.
+#[allow(clippy::too_many_arguments, reason = "the C signature's parameters")]
+unsafe fn hkdf_expand_symbol<const L: usize>(
+    prk: *const u8,
+    info: *const u8,
+    info_len: usize,
+    okm_out: *mut u8,
+    okm_len: usize,
+    service: oxicrypt_module::Service,
+    cap: usize,
+    expand: impl FnOnce(&[u8; L], &[u8], &mut [u8]) -> Result<(), oxicrypt_kdf::KdfError>,
+) -> c_int {
+    if let Err(e) = hkdf_expand_checks::<L>(prk, info, info_len, okm_out, okm_len, service) {
+        return e as c_int;
+    }
+    // SAFETY: both inputs passed `span` and `disjoint` above, so each is
+    // non-NULL for its non-zero length and shares no byte with `okm_out`;
+    // each is valid for its length by contract.
+    let (prk, info) = unsafe { (aes::input(prk, L), aes::input(info, info_len)) };
+    let Ok(prk) = <&[u8; L]>::try_from(prk) else {
+        return R::Internal as c_int;
+    };
+    // Refused here, not inside staging, so a module that leaves the
+    // operational state after `admit` cannot turn it into `NotOperational`
+    // with `okm_out` untouched.
+    if okm_len >= cap {
+        return R::OutputTooLong as c_int;
+    }
+    // SAFETY: `okm_out` passed `span` and `disjoint` above, so it is non-NULL
+    // unless `okm_len` is 0 and shares no byte with an input; it is valid for
+    // writes of `okm_len` bytes by contract.
+    unsafe {
+        staged_output(okm_out, okm_len, cap, |okm| {
+            status_kdf(expand(prk, info, okm))
+        })
+    }
 }
 
 // ── HKDF-SHA-256 ─────────────────────────────────────────────────
@@ -1572,10 +1652,13 @@ unsafe fn hkdf_extract_symbol<const L: usize>(
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
 ///   `ikm_ptr` is NULL with a non-zero length or `prk_out` is NULL;
-///   `InvalidInput = 5` when `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+///   `InvalidInput = 5` when its range runs past the top of the address
+///   space or `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+/// - `InvalidInput = 5`: `prk_out` shares a byte with `salt_ptr` or `ikm_ptr`.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   `TLS 1.3 KDF (HMAC-SHA-256)`.
+/// - `InvalidInput = 5`: `ikm_len` is 0.
 /// - `NotOperational = 1`: the derivation fails, or the module leaves the
 ///   operational state during the derivation or before the output is copied;
 ///   `prk_out` then holds zeros for its 32 bytes.
@@ -1625,7 +1708,9 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_extract(
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
 ///   NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
-///   `InvalidInput = 5` when `info_len` exceeds `SIZE_MAX / 2`.
+///   `InvalidInput = 5` when its range runs past the top of the address
+///   space or `info_len` exceeds `SIZE_MAX / 2`.
+/// - `InvalidInput = 5`: `okm_out` shares a byte with `prk_ptr` or `info_ptr`.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   `TLS 1.3 KDF (HMAC-SHA-256)`.
@@ -1650,35 +1735,18 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_expand(
     okm_out: *mut u8,
     okm_len: usize,
 ) -> c_int {
-    let prk = match unsafe { slice_from_raw(prk_ptr, 32) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let info = match unsafe { slice_from_raw(info_ptr, info_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    if okm_out.is_null() && okm_len > 0 {
-        return R::NullPointer as c_int;
-    }
-    let Ok(prk) = <&[u8; 32]>::try_from(prk) else {
-        return R::Internal as c_int;
-    };
-    if let Err(e) = pq::admit(oxicrypt_module::Service::Tls13KdfSha256) {
-        return e as c_int;
-    }
-    // Refused here, not inside staging, so a module that leaves the
-    // operational state after `admit` cannot turn it into `NotOperational`
-    // with `okm_out` untouched.
-    if okm_len >= STAGE_CAP_SHA256 {
-        return R::OutputTooLong as c_int;
-    }
-    // SAFETY: `okm_out` is valid for writes of `okm_len` bytes by contract
-    // and is non-NULL unless `okm_len` is 0.
+    // SAFETY: the pointers are valid for their lengths by contract.
     unsafe {
-        staged_output(okm_out, okm_len, STAGE_CAP_SHA256, |okm| {
-            status_kdf(oxicrypt_kdf::HkdfSha256::expand(prk, info, okm))
-        })
+        hkdf_expand_symbol::<32>(
+            prk_ptr,
+            info_ptr,
+            info_len,
+            okm_out,
+            okm_len,
+            oxicrypt_module::Service::Tls13KdfSha256,
+            STAGE_CAP_SHA256,
+            oxicrypt_kdf::HkdfSha256::expand,
+        )
     }
 }
 
@@ -1699,10 +1767,13 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_expand(
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
 ///   `ikm_ptr` is NULL with a non-zero length or `prk_out` is NULL;
-///   `InvalidInput = 5` when `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+///   `InvalidInput = 5` when its range runs past the top of the address
+///   space or `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+/// - `InvalidInput = 5`: `prk_out` shares a byte with `salt_ptr` or `ikm_ptr`.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   `TLS 1.3 KDF (HMAC-SHA-384)`.
+/// - `InvalidInput = 5`: `ikm_len` is 0.
 /// - `NotOperational = 1`: the derivation fails, or the module leaves the
 ///   operational state during the derivation or before the output is copied;
 ///   `prk_out` then holds zeros for its 48 bytes.
@@ -1751,7 +1822,9 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_extract(
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
 ///   NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
-///   `InvalidInput = 5` when `info_len` exceeds `SIZE_MAX / 2`.
+///   `InvalidInput = 5` when its range runs past the top of the address
+///   space or `info_len` exceeds `SIZE_MAX / 2`.
+/// - `InvalidInput = 5`: `okm_out` shares a byte with `prk_ptr` or `info_ptr`.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   `TLS 1.3 KDF (HMAC-SHA-384)`.
@@ -1776,33 +1849,18 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_expand(
     okm_out: *mut u8,
     okm_len: usize,
 ) -> c_int {
-    let prk = match unsafe { slice_from_raw(prk_ptr, 48) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let info = match unsafe { slice_from_raw(info_ptr, info_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    if okm_out.is_null() && okm_len > 0 {
-        return R::NullPointer as c_int;
-    }
-    let Ok(prk) = <&[u8; 48]>::try_from(prk) else {
-        return R::Internal as c_int;
-    };
-    if let Err(e) = pq::admit(oxicrypt_module::Service::Tls13KdfSha384) {
-        return e as c_int;
-    }
-    // Refused here for the reason given in `oxi_hkdf_sha256_expand`.
-    if okm_len >= STAGE_CAP_SHA384 {
-        return R::OutputTooLong as c_int;
-    }
-    // SAFETY: `okm_out` is valid for writes of `okm_len` bytes by contract
-    // and is non-NULL unless `okm_len` is 0.
+    // SAFETY: the pointers are valid for their lengths by contract.
     unsafe {
-        staged_output(okm_out, okm_len, STAGE_CAP_SHA384, |okm| {
-            status_kdf(oxicrypt_kdf::HkdfSha384::expand(prk, info, okm))
-        })
+        hkdf_expand_symbol::<48>(
+            prk_ptr,
+            info_ptr,
+            info_len,
+            okm_out,
+            okm_len,
+            oxicrypt_module::Service::Tls13KdfSha384,
+            STAGE_CAP_SHA384,
+            oxicrypt_kdf::HkdfSha384::expand,
+        )
     }
 }
 
@@ -1829,10 +1887,13 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_expand(
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
 ///   `ikm_ptr` is NULL with a non-zero length or `prk_out` is NULL;
-///   `InvalidInput = 5` when `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+///   `InvalidInput = 5` when its range runs past the top of the address
+///   space or `salt_len` or `ikm_len` exceeds `SIZE_MAX / 2`.
+/// - `InvalidInput = 5`: `prk_out` shares a byte with `salt_ptr` or `ikm_ptr`.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   `HKDF-SHA-512`.
+/// - `InvalidInput = 5`: `ikm_len` is 0.
 /// - `NotOperational = 1`: the derivation fails, or the module leaves the
 ///   operational state during the derivation or before the output is copied;
 ///   `prk_out` then holds zeros for its 64 bytes.
@@ -1888,7 +1949,9 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_extract(
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
 ///   NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
-///   `InvalidInput = 5` when `info_len` exceeds `SIZE_MAX / 2`.
+///   `InvalidInput = 5` when its range runs past the top of the address
+///   space or `info_len` exceeds `SIZE_MAX / 2`.
+/// - `InvalidInput = 5`: `okm_out` shares a byte with `prk_ptr` or `info_ptr`.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   `HKDF-SHA-512`.
@@ -1913,35 +1976,19 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_expand(
     okm_out: *mut u8,
     okm_len: usize,
 ) -> c_int {
-    let prk = match unsafe { slice_from_raw(prk_ptr, 64) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let info = match unsafe { slice_from_raw(info_ptr, info_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    if okm_out.is_null() && okm_len > 0 {
-        return R::NullPointer as c_int;
-    }
-    let Ok(prk) = <&[u8; 64]>::try_from(prk) else {
-        return R::Internal as c_int;
-    };
-    if let Err(e) = pq::admit(oxicrypt_module::Service::HkdfSha512) {
-        return e as c_int;
-    }
-    // Refused here for the reason given in `oxi_hkdf_sha256_expand`.
-    if okm_len >= STAGE_CAP_SHA512 {
-        return R::OutputTooLong as c_int;
-    }
-    // SAFETY: `okm_out` is valid for writes of `okm_len` bytes by contract
-    // and is non-NULL unless `okm_len` is 0.
+    // SAFETY: the pointers are valid for their lengths by contract.
     unsafe {
-        staged_output(okm_out, okm_len, STAGE_CAP_SHA512, |okm| {
+        hkdf_expand_symbol::<64>(
+            prk_ptr,
+            info_ptr,
+            info_len,
+            okm_out,
+            okm_len,
+            oxicrypt_module::Service::HkdfSha512,
+            STAGE_CAP_SHA512,
             #[allow(deprecated)]
-            let expanded = oxicrypt_kdf::hkdf_sha512_expand_deprecated(prk, info, okm);
-            status_kdf(expanded)
-        })
+            oxicrypt_kdf::hkdf_sha512_expand_deprecated,
+        )
     }
 }
 

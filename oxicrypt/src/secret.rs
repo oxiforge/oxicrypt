@@ -15,17 +15,17 @@
 //!
 //! `Drop` zeroes the value's final resting place. Moving a value can leave an
 //! unzeroed copy in a dead stack frame or a register. The secret and
-//! decapsulation keys, [`Tls12MasterSecret`] and [`Okm`] are boxed, so a
-//! move carries a pointer. [`HkdfPrk`], [`SharedSecret`] and the seed types
-//! hold their 32, 48 or 64 bytes inline, and for them that is a stated
-//! limitation. Copies the application makes are the application's.
+//! decapsulation keys, [`HkdfSha256Prk`], [`HkdfSha384Prk`],
+//! [`Tls12MasterSecret`] and [`Okm`] are boxed, so a move carries a pointer.
+//! [`SharedSecret`] and the seed types hold their 32 or 64 bytes inline, and
+//! for them that is a stated limitation. Copies the application makes are the application's.
 
 use core::fmt;
 use core::sync::atomic::{Ordering, compiler_fence};
 
 use crate::{
-    HKDF_SHA384_PRK_LEN, ML_DSA_44_SECRET_KEY_LEN, ML_DSA_44_SEED_LEN, ML_DSA_65_SECRET_KEY_LEN,
-    ML_DSA_65_SEED_LEN, ML_DSA_87_SECRET_KEY_LEN, ML_DSA_87_SEED_LEN,
+    HKDF_SHA256_PRK_LEN, HKDF_SHA384_PRK_LEN, ML_DSA_44_SECRET_KEY_LEN, ML_DSA_44_SEED_LEN,
+    ML_DSA_65_SECRET_KEY_LEN, ML_DSA_65_SEED_LEN, ML_DSA_87_SECRET_KEY_LEN, ML_DSA_87_SEED_LEN,
     ML_KEM_512_DECAPSULATION_KEY_LEN, ML_KEM_512_SEED_LEN, ML_KEM_768_DECAPSULATION_KEY_LEN,
     ML_KEM_768_SEED_LEN, ML_KEM_1024_DECAPSULATION_KEY_LEN, ML_KEM_1024_SEED_LEN,
     ML_KEM_SHARED_SECRET_LEN, TLS12_MASTER_SECRET_LEN,
@@ -128,10 +128,21 @@ macro_rules! boxed_secret {
     };
 }
 
-stack_secret!(
-    /// A 48-byte HKDF-SHA384 pseudorandom key, from
-    /// [`Module::hkdf_sha384_extract`](crate::Module::hkdf_sha384_extract).
-    HkdfPrk,
+boxed_secret!(
+    /// A 32-byte HKDF-SHA256 pseudorandom key, on the heap, from
+    /// [`Module::hkdf_sha256_extract`](crate::Module::hkdf_sha256_extract)
+    /// and read by [`Module::hkdf_sha256_expand`](crate::Module::hkdf_sha256_expand),
+    /// for the TLS 1.3 key schedule only.
+    HkdfSha256Prk,
+    HKDF_SHA256_PRK_LEN
+);
+
+boxed_secret!(
+    /// A 48-byte HKDF-SHA384 pseudorandom key, on the heap, from
+    /// [`Module::hkdf_sha384_extract`](crate::Module::hkdf_sha384_extract)
+    /// and read by [`Module::hkdf_sha384_expand`](crate::Module::hkdf_sha384_expand),
+    /// for the TLS 1.3 key schedule only.
+    HkdfSha384Prk,
     HKDF_SHA384_PRK_LEN
 );
 
@@ -255,8 +266,8 @@ boxed_secret!(
 );
 
 /// Output key material of a length chosen at the call, on the heap. From
-/// [`Module::hkdf_sha384_expand`](crate::Module::hkdf_sha384_expand), the
-/// TLS 1.2 key expansion methods and the TLS 1.3 methods.
+/// the HKDF, PBKDF2 and SP 800-108 KBKDF methods, the two HKDF-Expand
+/// methods, the TLS 1.2 key expansion methods and the TLS 1.3 methods.
 pub struct Okm {
     pub(crate) bytes: Box<[u8]>,
 }

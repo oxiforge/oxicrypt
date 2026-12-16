@@ -128,8 +128,9 @@ let module = oxicrypt::Module::init(oxicrypt::Profile::Cnsa2)?;
 let digest = module.sha384(b"abc")?;
 ```
 
-The crate wraps part of the C functions, among them SHA-384, HKDF, AES-256-GCM,
-HMAC-DRBG, ML-KEM-1024, ML-DSA-87 and the TLS 1.2 and 1.3 key derivations. See [`oxicrypt/README.md`](oxicrypt/README.md)
+The crate wraps part of the C functions, among them SHA-384, HKDF, PBKDF2, the
+SP 800-108 KDFs, AES-256-GCM, HMAC-DRBG, ML-KEM-1024, ML-DSA-87 and the TLS 1.2
+and 1.3 key derivations. See [`oxicrypt/README.md`](oxicrypt/README.md)
 for the run-time search path and the build variables.
 
 **Compile the module into your binary.** Take only the algorithms you need;
@@ -688,7 +689,7 @@ The `oxicrypt-ffi` crate currently exposes:
 | Hash one-shots | SHA-2 family + SHA-3 family | FIPS 180-4, FIPS 202 |
 | HMAC one-shots | HMAC over 7 SHA-2/SHA-3 hashes | FIPS 198-1 |
 | AES-128/192/256 (one opaque key handle per mode) | GCM with a module-drawn IV, CCM, CBC, CTR, KW, KWP, CMAC — `oxi_aes_*` | FIPS 197, SP 800-38A/B/C/D/F |
-| KDF | HKDF (extract/expand) + TLS 1.2 extended master secret / key expansion (SHA-256/384/512) + TLS 1.3 HKDF-Expand-Label / Derive-Secret (SHA-256/384) | RFC 5869, RFC 7627, RFC 5246 §6.3, RFC 8446 §7.1 |
+| KDF | One-call HKDF, PBKDF2 and SP 800-108 counter / feedback / double-pipeline (SHA-256/384/512) + HKDF extract/expand for the TLS 1.3 key schedule (SHA-256/384; the SHA-512 pair is deprecated) + TLS 1.2 extended master secret / key expansion (SHA-256/384/512) + TLS 1.3 HKDF-Expand-Label / Derive-Secret (SHA-256/384) | SP 800-56C Rev. 2 §5, RFC 5869, SP 800-132, SP 800-108 Rev. 1, RFC 7627, RFC 5246 §6.3, RFC 8446 §7.1 |
 | ECDSA | P-256 / P-384 stateless (`derive_public_key`, `sign_with_k`, `verify`) + DRBG-driven handle (`new_generate`, `public_key`, `sign_sha*`, `free`) | FIPS 186-5, IG 10.3.A |
 | EdDSA | Ed25519 deterministic keygen / sign / verify | RFC 8032, FIPS 186-5 §7.8 |
 | ECDH | P-256 / P-384 raw shared secret + DRBG-driven keygen | SP 800-56Ar3, FIPS 186-5 §A.2.2, IG 10.3.A |

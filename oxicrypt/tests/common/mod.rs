@@ -1,6 +1,7 @@
 //! Shared by the integration tests: initialisation for either build mode,
 //! running one test in a child process, the fixture's directories, and
-//! reading published vectors from the repository's vendored ACVP slices.
+//! reading published vectors from the repository's vendored ACVP slices and
+//! the independently computed key-derivation boundary vectors.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
@@ -167,6 +168,52 @@ pub(crate) fn acvp(dir: &str, file: &str, tc_id: u32, field: &str) -> Vec<u8> {
         .unwrap_or_else(|| panic!("{field} not in tcId {tc_id} of {}", path.display()));
     let value = &rest[at + key.len()..];
     unhex(&value[..value.find('"').unwrap()])
+}
+
+/// The text of the vector named `name` in
+/// `crates/oxicrypt-kdf/tests/data/kdf_boundary_vectors.json`, the answers
+/// `scripts/gen-kdf-vectors.py` computes with the Python standard library.
+fn kdf_vector_text(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../crates/oxicrypt-kdf/tests/data/kdf_boundary_vectors.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "read {}: {e} (this test runs in the workspace)",
+            path.display()
+        )
+    });
+    let key = format!("\"name\": \"{name}\",");
+    assert_eq!(
+        text.matches(&key).count(),
+        1,
+        "{name} in {}",
+        path.display()
+    );
+    let rest = &text[text.find(&key).unwrap() + key.len()..];
+    rest[..rest.find("\"name\"").unwrap_or(rest.len())].to_owned()
+}
+
+/// The hex field `field` of the KDF boundary vector `name`.
+pub(crate) fn kdf_vector(name: &str, field: &str) -> Vec<u8> {
+    let text = kdf_vector_text(name);
+    let key = format!("\"{field}\": \"");
+    let at = text
+        .find(&key)
+        .unwrap_or_else(|| panic!("{field} not in {name}"));
+    let value = &text[at + key.len()..];
+    unhex(&value[..value.find('"').unwrap()])
+}
+
+/// The number field `field` of the KDF boundary vector `name`.
+pub(crate) fn kdf_vector_number(name: &str, field: &str) -> u32 {
+    let text = kdf_vector_text(name);
+    let key = format!("\"{field}\": ");
+    let at = text
+        .find(&key)
+        .unwrap_or_else(|| panic!("{field} not in {name}"));
+    let value = &text[at + key.len()..];
+    let digits: String = value.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().unwrap()
 }
 
 /// The fingerprint of the signed fixture library's verifying key, as the

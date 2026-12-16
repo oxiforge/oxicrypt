@@ -21,11 +21,21 @@ use oxicrypt_tls_kdf::{tls12_key_expansion, tls13_derive_secret, tls13_hkdf_expa
 #[test]
 fn sizes_match_the_algorithm_crates() {
     assert_eq!(b::SHA384_LEN, oxicrypt_sha::SHA384_DIGEST_SIZE);
+    assert_eq!(b::HKDF_SHA256_PRK_LEN, oxicrypt_sha::SHA256_DIGEST_SIZE);
     assert_eq!(b::HKDF_SHA384_PRK_LEN, oxicrypt_sha::SHA384_DIGEST_SIZE);
+    assert_eq!(
+        b::HKDF_SHA256_MAX_OKM_LEN,
+        255 * oxicrypt_sha::SHA256_DIGEST_SIZE
+    );
     assert_eq!(
         b::HKDF_SHA384_MAX_OKM_LEN,
         255 * oxicrypt_sha::SHA384_DIGEST_SIZE
     );
+    assert_eq!(
+        b::HKDF_SHA512_MAX_OKM_LEN,
+        255 * oxicrypt_sha::SHA512_DIGEST_SIZE
+    );
+    assert_eq!(b::KDF_MAX_OUT_LEN, b::HKDF_SHA512_MAX_OKM_LEN);
     assert_eq!(
         b::HMAC_DRBG_MAX_PROVIDED_LEN,
         oxicrypt_drbg::hmac::HMAC_DRBG_MAX_PROVIDED

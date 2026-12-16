@@ -1,6 +1,4 @@
-//! Unit tests: the pins against the workspace sources, the build script's
-//! file selection, the manifest parser, the zeroing primitive and the secret
-//! types' destructors.
+//! Unit tests. The `// ----- … -----` dividers below map the file.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,9 +16,10 @@ use std::path::PathBuf;
 use crate::error::{Error, Site};
 use crate::module::{Fingerprint, IntegrityStatus, Profile, manifest_library_version};
 use crate::secret::{
-    HkdfPrk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey,
-    MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed, MlKem768DecapsulationKey, MlKem768Seed,
-    MlKem1024DecapsulationKey, MlKem1024Seed, Okm, SharedSecret, Tls12MasterSecret, wipe,
+    HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
+    MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
+    MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
+    SharedSecret, Tls12MasterSecret, wipe,
 };
 
 #[path = "../build/select.rs"]
@@ -527,10 +526,6 @@ macro_rules! observe_drop {
 
 #[test]
 fn stack_secrets_zero_themselves_on_drop() {
-    let (before, after) = observe_drop!(HkdfPrk, HkdfPrk::from_bytes(&[0x5A; 48]), 48);
-    assert!(before.iter().all(|b| *b == 0x5A), "positive control");
-    assert!(after.iter().all(|b| *b == 0));
-
     let (before, after) = observe_drop!(SharedSecret, SharedSecret::from_bytes(&[0x3C; 32]), 32);
     assert!(before.iter().all(|b| *b == 0x3C), "positive control");
     assert!(after.iter().all(|b| *b == 0));
@@ -589,6 +584,26 @@ fn tls12_master_secret_moves_as_a_pointer() {
     let secret = Tls12MasterSecret::from_bytes(&[0x2D; 48]);
     let at = secret.as_bytes().as_ptr();
     let moved = core::hint::black_box(secret);
+    assert_eq!(moved.as_bytes().as_ptr(), at);
+}
+
+#[test]
+fn hkdf_prks_move_as_a_pointer() {
+    assert_eq!(
+        core::mem::size_of::<HkdfSha256Prk>(),
+        core::mem::size_of::<usize>()
+    );
+    assert_eq!(
+        core::mem::size_of::<HkdfSha384Prk>(),
+        core::mem::size_of::<usize>()
+    );
+    let prk = HkdfSha256Prk::from_bytes(&[0x2D; 32]);
+    let at = prk.as_bytes().as_ptr();
+    let moved = core::hint::black_box(prk);
+    assert_eq!(moved.as_bytes().as_ptr(), at);
+    let prk = HkdfSha384Prk::from_bytes(&[0x2D; 48]);
+    let at = prk.as_bytes().as_ptr();
+    let moved = core::hint::black_box(prk);
     assert_eq!(moved.as_bytes().as_ptr(), at);
 }
 
@@ -702,6 +717,16 @@ fn heap_secrets_are_zero_when_their_block_is_freed() {
     drop(dk);
     assert_eq!(watch::result(), Some(true));
 
+    let prk = HkdfSha256Prk::from_bytes(&[0x5A; 32]);
+    watch::watch(prk.bytes.as_ptr());
+    drop(prk);
+    assert_eq!(watch::result(), Some(true));
+
+    let prk = HkdfSha384Prk::from_bytes(&[0x5A; 48]);
+    watch::watch(prk.bytes.as_ptr());
+    drop(prk);
+    assert_eq!(watch::result(), Some(true));
+
     let mut okm = Okm::zeroed(100);
     okm.bytes.fill(0x69);
     watch::watch(okm.bytes.as_ptr());
@@ -709,10 +734,89 @@ fn heap_secrets_are_zero_when_their_block_is_freed() {
     assert_eq!(watch::result(), Some(true));
 }
 
+/// Fills the `out_len` bytes at `out` with 0x69, watches their block and
+/// returns status 1, the library's refusal outside the operational state.
+///
+/// # Safety
+///
+/// `out` is `out_len` writable bytes at the start of a heap block.
+unsafe fn refuse_into(out: *mut u8, out_len: usize) -> core::ffi::c_int {
+    // SAFETY: the caller's guarantee.
+    unsafe { core::ptr::write_bytes(out, 0x69, out_len) };
+    watch::watch(out);
+    1
+}
+
+unsafe extern "C" fn refusing_three_input(
+    _: *const u8,
+    _: usize,
+    _: *const u8,
+    _: usize,
+    _: *const u8,
+    _: usize,
+    out: *mut u8,
+    out_len: usize,
+) -> core::ffi::c_int {
+    // SAFETY: the KDF helper passes its `Okm`'s `out_len` bytes.
+    unsafe { refuse_into(out, out_len) }
+}
+
+unsafe extern "C" fn refusing_pbkdf2(
+    _: *const u8,
+    _: usize,
+    _: *const u8,
+    _: usize,
+    _: u32,
+    out: *mut u8,
+    out_len: usize,
+) -> core::ffi::c_int {
+    // SAFETY: the KDF helper passes its `Okm`'s `out_len` bytes.
+    unsafe { refuse_into(out, out_len) }
+}
+
+unsafe extern "C" fn refusing_feedback(
+    _: *const u8,
+    _: usize,
+    _: *const u8,
+    _: usize,
+    _: *const u8,
+    _: usize,
+    _: *const u8,
+    _: usize,
+    out: *mut u8,
+    out_len: usize,
+) -> core::ffi::c_int {
+    // SAFETY: the KDF helper passes its `Okm`'s `out_len` bytes.
+    unsafe { refuse_into(out, out_len) }
+}
+
+/// Each KDF helper given library status 1 returns `NotOperational`, and its
+/// output owner is freed zeroized before the helper returns.
+#[test]
+fn kdf_helpers_drop_their_output_on_a_refusal() {
+    let _serial = watch::ONE_AT_A_TIME.lock().unwrap();
+
+    let three = crate::ops::three_input_kdf(refusing_three_input, 100, [b"a", b"b", b"c"], 100);
+    let freed = watch::result();
+    assert!(matches!(three, Err(Error::NotOperational)), "three-input");
+    assert_eq!(freed, Some(true), "three-input");
+
+    let pbkdf2 = crate::ops::pbkdf2(refusing_pbkdf2, b"password", b"salt", 1_000, 100);
+    let freed = watch::result();
+    assert!(matches!(pbkdf2, Err(Error::NotOperational)), "pbkdf2");
+    assert_eq!(freed, Some(true), "pbkdf2");
+
+    let feedback = crate::ops::feedback(refusing_feedback, [b"k", b"iv", b"l", b"c"], 100);
+    let freed = watch::result();
+    assert!(matches!(feedback, Err(Error::NotOperational)), "feedback");
+    assert_eq!(freed, Some(true), "feedback");
+}
+
 #[test]
 fn secret_debug_prints_only_the_type_name() {
     let shown = [
-        format!("{:?}", HkdfPrk::from_bytes(&[1; 48])),
+        format!("{:?}", HkdfSha256Prk::from_bytes(&[1; 32])),
+        format!("{:?}", HkdfSha384Prk::from_bytes(&[1; 48])),
         format!("{:?}", SharedSecret::from_bytes(&[1; 32])),
         format!("{:?}", MlDsa44Seed::from_bytes(&[1; 32])),
         format!("{:?}", MlDsa65Seed::from_bytes(&[1; 32])),
@@ -735,7 +839,8 @@ fn secret_debug_prints_only_the_type_name() {
     assert_eq!(
         shown,
         [
-            "HkdfPrk",
+            "HkdfSha256Prk",
+            "HkdfSha384Prk",
             "SharedSecret",
             "MlDsa44Seed",
             "MlDsa65Seed",
@@ -774,10 +879,10 @@ macro_rules! assert_not_impl {
 
 mod forbidden_traits {
     use crate::secret::{
-        HkdfPrk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey,
-        MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed, MlKem768DecapsulationKey,
-        MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm, SharedSecret,
-        Tls12MasterSecret,
+        HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
+        MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
+        MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
+        SharedSecret, Tls12MasterSecret,
     };
     use crate::{AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, Drbg};
     use core::hash::Hash;
@@ -789,7 +894,8 @@ mod forbidden_traits {
     assert_not_impl!(AesKwKey: Clone, Copy);
     assert_not_impl!(AesCmacKey: Clone, Copy);
     assert_not_impl!(Drbg: Clone, Copy, Sync);
-    assert_not_impl!(HkdfPrk: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(HkdfSha256Prk: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(HkdfSha384Prk: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(Okm: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(SharedSecret: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(Tls12MasterSecret: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
