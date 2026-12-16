@@ -33,10 +33,12 @@ jobs:
   # decision — one fail-closed rule, two callers, rather than two copies that
   # drift silently in the dangerous direction.
   #
-  # Consumers force-pass inside a STEP rather than carrying a job-level `if`.
-  # A required check skipped by GitHub never reports at all: it sits at Pending
-  # and blocks the pull request indefinitely. A job that always runs and exits 0
-  # early is the supported shape.
+  # The jobs that read no document carry a job-level `if` on `code`, and GitHub
+  # reports a job skipped that way as successful. Only a whole workflow skipped
+  # by a `paths:` filter leaves a required check at Pending. Their condition
+  # includes `!cancelled()`, so they run when this job fails and `code` is
+  # empty. The jobs scoped by `rust`, `maxwell` or `bindings` pass early inside
+  # a step.
   #
   # A `workflow_dispatch` run has no base ref, so this emits `true` for
   # everything and the run is full: the intended reading of a manual dispatch.
@@ -47,6 +49,7 @@ jobs:
       rust: ${{ steps.scope.outputs.rust }}
       maxwell: ${{ steps.scope.outputs.maxwell }}
       bindings: ${{ steps.scope.outputs.bindings }}
+      code: ${{ steps.scope.outputs.code }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,6 +81,8 @@ jobs:
   clippy:
     name: cargo clippy
     runs-on: ubuntu-latest
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -392,6 +397,8 @@ jobs:
   doctests:
     name: cargo test --doc
     runs-on: ubuntu-latest
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -421,26 +428,12 @@ jobs:
             echo "$pkg: $n doctests passed"
             [ "$n" -ge "$min" ] || { echo "$pkg passed $n doctests, expected at least $min" >&2; exit 1; }
           done
-      # The gate's own warning goes to stderr, which nextest discards on a
-      # passing test — so without this the caveat would be invisible in every
-      # green run, which is the failure mode the gate exists to prevent. It lives here
-      # rather than in the shards so it is recorded once per run, not four times.
-      - name: Record the coverage caveat
-        if: always()
-        run: |
-          {
-            echo "### Security Policy assertions: NOT run by CI"
-            echo ""
-            echo "The FIPS 140-3 Security Policy is withheld from this repository, so the five"
-            echo "doc-guard tests that assert its stated numerals against the workspace as built"
-            echo "skipped. Boundary-accounting drift is still caught here by the equivalent"
-            echo "AGENTS.md and README.md assertions, which need no policy and did run."
-            echo "See docs/security-policy/README.md."
-          } >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: cargo build (release)
     runs-on: ubuntu-latest
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -501,6 +494,8 @@ jobs:
   c-integration:
     name: C integration tests (signed)
     runs-on: ubuntu-latest
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
     steps:
       - uses: actions/checkout@v4
       # test_slh_dsa_old_header_links compiles against oxicrypt.h as released
@@ -782,6 +777,8 @@ jobs:
   miri:
     name: "Miri: SpinCell and AES soundness"
     runs-on: ubuntu-latest
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install nightly toolchain with Miri
@@ -837,6 +834,8 @@ jobs:
   release-guard:
     name: release-build jitter guard
     runs-on: ubuntu-latest
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -911,6 +910,42 @@ jobs:
             exit 1
           fi
 
+  # The checks that hold the documents to the code. They run on every change,
+  # because a change to documents alone skips the jobs that would otherwise
+  # run them. Fail closed on a run that passes no test.
+  doc-guard:
+    name: document checks (doc-guard)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable toolchain
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/doc-guard.log"
+          cargo test -p doc-guard --color never 2>&1 | tee "$log"
+          grep -Eq "test result: ok\. [1-9][0-9]* passed" "$log" \
+            || { echo "doc-guard passed no tests" >&2; exit 1; }
+        env:
+          OXICRYPT_SECURITY_POLICY_OPTIONAL: "1"
+      # The guard's warning goes to stderr, which the test harness discards on
+      # a passing test, so without this summary the caveat is invisible in
+      # every green run. It is written by this job because this job runs on
+      # every change. The test shards skip the same assertions when they run.
+      - name: Record the coverage caveat
+        if: always()
+        run: |
+          {
+            echo "### Security Policy assertions: NOT run by CI"
+            echo ""
+            echo "The FIPS 140-3 Security Policy is withheld from this repository, so the"
+            echo "doc-guard tests that assert its stated numerals against the workspace as built"
+            echo "skipped. Boundary-accounting drift is still caught here by the equivalent"
+            echo "AGENTS.md and README.md assertions, which need no policy and did run."
+            echo "See docs/security-policy/README.md."
+          } >> "$GITHUB_STEP_SUMMARY"
+
   acvp-evidence:
     name: ACVP evidence integrity
     runs-on: ubuntu-latest
@@ -936,6 +971,8 @@ jobs:
   release-scripts:
     name: release scripts
     runs-on: ubuntu-latest
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
     env:
       OXICRYPT_TEST_EXAMPLES: "1"
       OXICRYPT_TEST_REQUIRE_BUILT: "1"
@@ -1012,6 +1049,8 @@ jobs:
   i686:
     name: cargo test (i686 KWP length arithmetic)
     runs-on: ubuntu-latest
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -1037,6 +1076,8 @@ jobs:
   features:
     name: cargo test (feature matrix)
     runs-on: ubuntu-latest
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
     strategy:
       matrix:
         include:

@@ -12,19 +12,26 @@
 #                        signer, the signing and fixture scripts, the API
 #                        manifest the library embeds, the gate that runs the
 #                        fixture, or the build configuration
+#   code=true|false      anything other than a listed document changed. `false`
+#                        means every changed path is a document that no build,
+#                        lint, Miri or release-script job reads
 #
 # Why a script rather than a `paths:` filter in the workflow, or a second copy
 # of the regexes in YAML:
 #
-#   * A required check skipped by GitHub's `paths:` filter never reports at all
-#     — it sits at Pending and blocks the pull request forever. The supported
-#     shape is for the job to always run and force-pass inside a step, which
-#     needs a value it can test, which is what this prints.
+#   * A required check in a workflow skipped by GitHub's `paths:` filter never
+#     reports at all — it sits at Pending and blocks the pull request forever.
+#     `.github/workflows/ci.yml` instead reads the values this prints in two
+#     ways: a job that reads no listed document may carry a job-level `if` on
+#     `code`, and GitHub reports a job skipped that way as successful; a job
+#     scoped by `rust`, `maxwell` or `bindings` always runs and passes early
+#     inside a step.
 #
-#   * `scripts/git-hooks/pre-push` makes the identical decision locally. Two
-#     copies of a fail-closed rule drift, and the drift is silent in the
-#     dangerous direction: a widened local skip that CI does not share reads as
-#     a passing push. One file, two callers.
+#   * `scripts/git-hooks/pre-push` reads its `bindings` decision from this
+#     script rather than keeping its own copy. Two copies of a fail-closed rule
+#     drift, and the drift is silent in the dangerous direction: a widened
+#     local skip that CI does not share reads as a passing push. One file, two
+#     callers.
 #
 # Usage:
 #   scripts/gate-scope.sh <base-ref> [head-ref]
@@ -48,23 +55,24 @@ emit() {
     echo "rust=$1"
     echo "maxwell=$2"
     echo "bindings=$3"
-    [ -n "${4:-}" ] && echo "reason=$4"
+    echo "code=$4"
+    [ -n "${5:-}" ] && echo "reason=$5"
     exit 0
 }
 
 if [ "$base" = "--paths" ]; then
     changed="$(cat)"
     if [ -z "$changed" ]; then
-        emit false false false "no paths given"
+        emit false false false false "no paths given"
     fi
 elif [ -z "$base" ]; then
     # No base to compare against — a manual dispatch, a fresh clone, an
     # orphan branch. Everything is in scope; say why, so a full run is never
     # mistaken for a considered decision.
-    emit true true true "no base ref supplied; nothing to narrow against"
+    emit true true true true "no base ref supplied; nothing to narrow against"
 else
     if ! git rev-parse --verify --quiet "$base" >/dev/null; then
-        emit true true true "base ref '$base' does not resolve in this clone"
+        emit true true true true "base ref '$base' does not resolve in this clone"
     fi
 
     merge_base="$(git merge-base "$base" "$head" 2>/dev/null || true)"
@@ -72,17 +80,19 @@ else
         # Deliberately NOT falling back to `git diff <base>`, which compares
         # against the WORKING TREE and answers a different question —
         # truthfully, which is what makes it dangerous.
-        emit true true true "no merge base between '$base' and '$head'"
+        emit true true true true "no merge base between '$base' and '$head'"
     fi
 
-    if ! changed="$(git diff --name-only "$merge_base" "$head" 2>/dev/null)"; then
-        emit true true true "could not compute the diff"
+    # `--no-renames` lists both names of a moved file, so code moved to a
+    # document's path still counts as code.
+    if ! changed="$(git diff --no-renames --name-only "$merge_base" "$head" 2>/dev/null)"; then
+        emit true true true true "could not compute the diff"
     fi
 
     # An empty diff is a real answer, not a failure: nothing changed, so no
     # optional gate can observe anything.
     if [ -z "$changed" ]; then
-        emit false false false "no files changed between the merge base and the head"
+        emit false false false false "no files changed between the merge base and the head"
     fi
 fi
 
@@ -109,15 +119,22 @@ maxwell_closure_re='^crates/oxicrypt-(maxwell|module|sha|test-vectors|zeroize)/|
 # above.
 bindings_re='^oxicrypt/|^crates/|^tools/oxicrypt-integrity-sign/|^scripts/(bindings-fixture|release-sign|release-signing-key|gate-scope|library-file-name)\.sh$|^scripts/git-hooks/pre-push$|^\.github/workflows/(ci|release-artifacts)\.yml$|^\.github/probes/staged-link\.c$|^docs/llm-api-manifest/llm-api\.yaml$|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^\.cargo/'
 
-# The workspace inventory. A changed
-# `crates/<name>/` path outside it is a crate this file has never seen, so it is
-# treated as INSIDE the closure. Adding a crate therefore costs a full run until
+# The crates this file has classified. A changed `crates/<name>/` path
+# outside it is a crate this file has never seen, so it is treated as INSIDE
+# the closure. Adding a crate therefore costs a full run until
 # someone extends this list — it can never silently widen a skip.
 known_crates_re='^crates/oxicrypt-(aes|aes-accel|cmac|dh|drbg|ecdh|ecdsa|eddsa|entropy|ffi|hmac|integrity|kdf|keccak-accel|lms|maxwell|ml-dsa|ml-kem|module|rsa|sha|sha-accel|slh-dsa|test-vectors|timer|tls-kdf|xmss|xof|zeroize)/'
+
+# The documents that only the `doc-guard` and `acvp-evidence` jobs read, and
+# those jobs always run. This is a list of what may be skipped for, so a path
+# it does not name counts as code. `README.md` and `examples/` are left out
+# because the release scripts run the commands they state.
+document_re='^(AGENTS|CHANGELOG|CLAUDE|CONTRIBUTING|ISA|ROADMAP|SECURITY)\.md$|^prd/[^/]+\.md$|^docs/.+\.md$|^docs/validation/acvp-demo-evidence\.json$'
 
 rust=false
 maxwell=false
 bindings=false
+code=false
 unknown_crate=false
 
 while IFS= read -r f; do
@@ -125,13 +142,14 @@ while IFS= read -r f; do
     grep -qE "$rust_re" <<<"$f" && rust=true
     grep -qE "$maxwell_closure_re" <<<"$f" && maxwell=true
     grep -qE "$bindings_re" <<<"$f" && bindings=true
+    grep -qE "$document_re" <<<"$f" || code=true
     case "$f" in
         crates/*) grep -qE "$known_crates_re" <<<"$f" || unknown_crate=true ;;
     esac
 done <<<"$changed"
 
 if [ "$unknown_crate" = true ]; then
-    emit true true true "a changed crates/ path is outside the known workspace inventory"
+    emit true true true true "a changed crates/ path is outside the known workspace inventory"
 fi
 
-emit "$rust" "$maxwell" "$bindings" "computed from $(wc -l <<<"$changed") changed path(s)"
+emit "$rust" "$maxwell" "$bindings" "$code" "computed from $(wc -l <<<"$changed") changed path(s)"
