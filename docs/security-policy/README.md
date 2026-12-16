@@ -69,10 +69,10 @@ fires on a **claim**, not on absence:
 | You do not have the policy | Passes, with a note. Nothing to configure. |
 | `$OXICRYPT_SECURITY_POLICY` is set but wrong | **Fails** — you named a path and it is not there |
 | The clone directory exists but the file does not | **Fails** — you have the clone, something is wrong |
-| You have it | Passes, and all five guards assert against it |
+| You have it | Passes, and every guard asserts against it |
 
 If you want to silence it explicitly — a scripted environment, say — set
-`OXICRYPT_SECURITY_POLICY_OPTIONAL=1`. Nothing else in the workspace needs it: the five guards it
+`OXICRYPT_SECURITY_POLICY_OPTIONAL=1`. Nothing else in the workspace needs it: the guards it
 governs assert the *document's* prose, not the code's behaviour, and every claim about the module
 itself is tested independently of them.
 
