@@ -18,6 +18,7 @@ GitHub issue and is removed from here**.
 
 - **AVX2/AVX-512 Keccak** — tracked in [#110](https://github.com/oxiforge/oxicrypt/issues/110); design-of-record at [`docs/design/avx2-keccak.md`](docs/design/avx2-keccak.md).
 - **ESV submission client (`esv-harness`)** — design-of-record at [`docs/design/esv-harness.md`](docs/design/esv-harness.md).
+- **Key derivation in its approved domain** — HKDF, SP 800-108 and PBKDF2 refusals, identifiers, state re-check and C functions; PRD at [`prd/key-derivation-approved-services.md`](prd/key-derivation-approved-services.md).
 
 ## Features
 
