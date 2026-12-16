@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `oxi_tls12_extended_master_secret_sha{256,384,512}` and `oxi_tls12_key_expansion_sha{256,384,512}` are six new C functions for the TLS 1.2 KDF; other C functions are unchanged.
 - `Module` in the `oxicrypt` crate has ten TLS methods: `tls12_extended_master_secret_sha{256,384,512}`, `tls12_key_expansion_sha{256,384,512}`, `tls13_hkdf_expand_label_sha256` and `tls13_hkdf_expand_label_sha384`, and `tls13_derive_secret_sha256` and `tls13_derive_secret_sha384`.
 - The `oxicrypt` crate has the `Tls12MasterSecret` type and the constants `TLS12_MASTER_SECRET_LEN`, `TLS12_KEY_BLOCK_MAX_LEN`, `TLS13_SHA256_MAX_OKM_LEN` and `TLS13_SHA384_MAX_OKM_LEN`.
+- `Service` in `oxicrypt-module` has 21 KDF identifiers, one per KDF family and hash, at values 390 to 415: `HkdfSha224`, `HkdfSha512_224`, `HkdfSha512_256`, `HkdfSha3_224`, `HkdfSha3_256`, `HkdfSha3_384`, `HkdfSha3_512`, `KbkdfHmacSha1`, `KbkdfHmacSha224`, `KbkdfHmacSha512_224`, `KbkdfHmacSha512_256`, `KbkdfHmacSha3_224`, `KbkdfHmacSha3_256`, `KbkdfHmacSha3_384`, `KbkdfHmacSha3_512`, `Pbkdf2HmacSha512_224`, `Pbkdf2HmacSha512_256`, `Pbkdf2HmacSha3_224`, `Pbkdf2HmacSha3_256`, `Pbkdf2HmacSha3_384` and `Pbkdf2HmacSha3_512`. No CNSA profile admits any of them.
 
 ### Changed
 
@@ -45,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - **Breaking for Rust callers of `oxicrypt-tls-kdf`:** `tls12_prf`, `tls12_master_secret` and their `_internal` forms are removed.
+- **Breaking for Rust code naming `Service::KbkdfCmacAes128`, `Service::KbkdfCmacAes192` or `Service::KbkdfCmacAes256`:** all three are removed, as no crate implements a CMAC-based KBKDF, and values 133, 134 and 135 are not reused. `KbkdfCmacAes256` is no longer in the `Cnsa1`, `Cnsa2` or `Migration` admitted sets.
 
 ## [0.27.0] - 2026-11-27
 

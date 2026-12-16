@@ -1,6 +1,6 @@
 [package]
 name = "oxicrypt-module"
-description = "Module structure targeting FIPS 140-3 Level 1: state machine, self-test runner, approved-mode indicator"
+description = "Module structure targeting FIPS 140-3 Level 1: state machine, self-test runner, service indicator"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

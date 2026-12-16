@@ -1,12 +1,13 @@
 # oxicrypt-module
 
 The module boundary, targeting FIPS 140-3 Level 1, for [oxicrypt](https://github.com/oxiforge/oxicrypt):
-state machine, self-test runner, and approved-mode indicator.
+state machine, self-test runner, and service indicator.
 
 **This is the entry point.** oxicrypt is a family of `oxicrypt-*` crates, and this
-one defines what the others are inside of. It holds the cryptographic boundary,
-runs the power-up self-tests, and exposes the service indicator that tells a caller
-whether a given operation ran in the approved mode.
+one defines what the others are inside of. It holds the cryptographic boundary and
+runs the power-up self-tests. The indicator it has is the module state, which a
+caller reads with `is_operational` or `state`, and, per service, the success return
+of a service whose bounds the module enforces.
 
 The whole module is written in Rust. There is no C anywhere, and no FFI into an
 existing cryptographic library — the algorithms are implemented in-tree, and every

@@ -119,10 +119,9 @@
 //! access to other crates that do. Secret material lives in the
 //! algorithm crates that own it (e.g. `oxicrypt-rsa`'s
 //! `RsaPrivateKey2048`, `oxicrypt-drbg`'s DRBG states). The error
-//! latch here does not perform SSP zeroization on its own — each
-//! owning crate is responsible for ensuring its SSPs are
-//! dropped when the process restarts following a transition into
-//! the `Error` state.
+//! latch here does not perform SSP zeroization: entering the
+//! `Error` state zeroizes nothing, every service then refuses
+//! output, and ending the containing process is the recovery.
 //!
 //! # FIPS 140-3 / SP 800-140B mapping
 //!
@@ -130,7 +129,7 @@
 //! |-------------------------|----------------|
 //! | §7.10 power-up self-tests | [`initialize_with_tests`] runs every registered [`KatEntry`] sequentially; the first failure latches [`State::Error`]. |
 //! | §7.10 conditional self-tests | Algorithm crates call [`enter_error_state`] on detecting a pairwise-consistency or DRBG-health failure. |
-//! | IG 2.4.C approved security service indicator | [`is_operational`] / [`state`] — queryable at runtime. |
+//! | IG 2.4.C approved security service indicator | The module state, queryable at runtime through [`is_operational`] / [`state`], and per service the success return of a service whose bounds the module enforces. |
 //! | §7.10.2.2 software integrity | Delegated to `oxicrypt-integrity` (separate crate), whose `KATS` the top-level caller runs first: the technique's own CAST, then the integrity test. |
 //!
 //! # Thread safety
@@ -184,10 +183,9 @@ pub enum State {
     /// available.
     Operational = 2,
     /// A self-test has failed (either a power-up KAT or a conditional
-    /// test). This state is **terminal** within a process: no further
-    /// services are offered and all cached secret material must be
-    /// treated as zeroized. The only recovery is to restart the
-    /// containing process.
+    /// test). This state is **terminal** within a process. Entering it
+    /// zeroizes nothing; every service then refuses output, and ending
+    /// the containing process is the recovery.
     Error = 3,
     /// The module reached the end of its pre-operational sequence
     /// without the software integrity test having been performed, so it
@@ -1132,6 +1130,7 @@ pub enum Service {
     HmacDrbgSha512 = 108,
 
     // ----- oxicrypt-kdf: SP 800-56C / SP 800-108 / SP 800-132 -----
+    // Values 133, 134 and 135 are retired and not reused.
     HkdfSha1 = 120,
     HkdfSha256 = 121,
     HkdfSha384 = 122,
@@ -1139,14 +1138,33 @@ pub enum Service {
     KbkdfHmacSha256 = 130,
     KbkdfHmacSha384 = 131,
     KbkdfHmacSha512 = 132,
-    KbkdfCmacAes128 = 133,
-    KbkdfCmacAes192 = 134,
-    KbkdfCmacAes256 = 135,
     Pbkdf2HmacSha1 = 140,
     Pbkdf2HmacSha224 = 141,
     Pbkdf2HmacSha256 = 142,
     Pbkdf2HmacSha384 = 143,
     Pbkdf2HmacSha512 = 144,
+    // 390..=415 continue after 380.
+    HkdfSha224 = 390,
+    HkdfSha512_224 = 391,
+    HkdfSha512_256 = 392,
+    HkdfSha3_224 = 393,
+    HkdfSha3_256 = 394,
+    HkdfSha3_384 = 395,
+    HkdfSha3_512 = 396,
+    KbkdfHmacSha1 = 400,
+    KbkdfHmacSha224 = 401,
+    KbkdfHmacSha512_224 = 402,
+    KbkdfHmacSha512_256 = 403,
+    KbkdfHmacSha3_224 = 404,
+    KbkdfHmacSha3_256 = 405,
+    KbkdfHmacSha3_384 = 406,
+    KbkdfHmacSha3_512 = 407,
+    Pbkdf2HmacSha512_224 = 410,
+    Pbkdf2HmacSha512_256 = 411,
+    Pbkdf2HmacSha3_224 = 412,
+    Pbkdf2HmacSha3_256 = 413,
+    Pbkdf2HmacSha3_384 = 414,
+    Pbkdf2HmacSha3_512 = 415,
 
     // ----- oxicrypt-rsa: FIPS 186-5 / SP 800-56Br2 -----
     RsaKeygen2048 = 150,
@@ -1459,14 +1477,32 @@ impl fmt::Display for Service {
             Self::KbkdfHmacSha256 => "KBKDF-HMAC-SHA-256",
             Self::KbkdfHmacSha384 => "KBKDF-HMAC-SHA-384",
             Self::KbkdfHmacSha512 => "KBKDF-HMAC-SHA-512",
-            Self::KbkdfCmacAes128 => "KBKDF-CMAC-AES-128",
-            Self::KbkdfCmacAes192 => "KBKDF-CMAC-AES-192",
-            Self::KbkdfCmacAes256 => "KBKDF-CMAC-AES-256",
             Self::Pbkdf2HmacSha1 => "PBKDF2-HMAC-SHA-1",
             Self::Pbkdf2HmacSha224 => "PBKDF2-HMAC-SHA-224",
             Self::Pbkdf2HmacSha256 => "PBKDF2-HMAC-SHA-256",
             Self::Pbkdf2HmacSha384 => "PBKDF2-HMAC-SHA-384",
             Self::Pbkdf2HmacSha512 => "PBKDF2-HMAC-SHA-512",
+            Self::HkdfSha224 => "HKDF-SHA-224",
+            Self::HkdfSha512_224 => "HKDF-SHA-512/224",
+            Self::HkdfSha512_256 => "HKDF-SHA-512/256",
+            Self::HkdfSha3_224 => "HKDF-SHA3-224",
+            Self::HkdfSha3_256 => "HKDF-SHA3-256",
+            Self::HkdfSha3_384 => "HKDF-SHA3-384",
+            Self::HkdfSha3_512 => "HKDF-SHA3-512",
+            Self::KbkdfHmacSha1 => "KBKDF-HMAC-SHA-1",
+            Self::KbkdfHmacSha224 => "KBKDF-HMAC-SHA-224",
+            Self::KbkdfHmacSha512_224 => "KBKDF-HMAC-SHA-512/224",
+            Self::KbkdfHmacSha512_256 => "KBKDF-HMAC-SHA-512/256",
+            Self::KbkdfHmacSha3_224 => "KBKDF-HMAC-SHA3-224",
+            Self::KbkdfHmacSha3_256 => "KBKDF-HMAC-SHA3-256",
+            Self::KbkdfHmacSha3_384 => "KBKDF-HMAC-SHA3-384",
+            Self::KbkdfHmacSha3_512 => "KBKDF-HMAC-SHA3-512",
+            Self::Pbkdf2HmacSha512_224 => "PBKDF2-HMAC-SHA-512/224",
+            Self::Pbkdf2HmacSha512_256 => "PBKDF2-HMAC-SHA-512/256",
+            Self::Pbkdf2HmacSha3_224 => "PBKDF2-HMAC-SHA3-224",
+            Self::Pbkdf2HmacSha3_256 => "PBKDF2-HMAC-SHA3-256",
+            Self::Pbkdf2HmacSha3_384 => "PBKDF2-HMAC-SHA3-384",
+            Self::Pbkdf2HmacSha3_512 => "PBKDF2-HMAC-SHA3-512",
             Self::RsaKeygen2048 => "RSA-2048 keygen",
             Self::RsaPkcs1v15Sign2048 => "RSA-PKCS1v1.5-Sign-2048",
             Self::RsaPssSign2048 => "RSA-PSS-Sign-2048",
@@ -1874,7 +1910,6 @@ const fn is_cnsa2_allowed(service: Service) -> bool {
             | Service::HkdfSha512
             | Service::KbkdfHmacSha384
             | Service::KbkdfHmacSha512
-            | Service::KbkdfCmacAes256
             // No TLS KDF: Annex B names no protocol-specific key derivation
             // function, and none is required in order to operate an algorithm
             // the suite does name. Every TLS KDF service reaches the
@@ -1973,7 +2008,6 @@ const fn is_cnsa1_allowed(service: Service) -> bool {
             | Service::CmacAes256
             | Service::HkdfSha384
             | Service::KbkdfHmacSha384
-            | Service::KbkdfCmacAes256
     )
 }
 
@@ -2729,7 +2763,7 @@ mod tests {
     /// of the wrong length. A variant added to `Service` but not listed here
     /// is not caught by this list; the exhaustive `Display` match is where the
     /// compiler forces every variant to be named.
-    const ALL_SERVICES: [Service; 265] = [
+    const ALL_SERVICES: [Service; 283] = [
         Service::Sha1,
         Service::Sha224,
         Service::Sha256,
@@ -2811,14 +2845,32 @@ mod tests {
         Service::KbkdfHmacSha256,
         Service::KbkdfHmacSha384,
         Service::KbkdfHmacSha512,
-        Service::KbkdfCmacAes128,
-        Service::KbkdfCmacAes192,
-        Service::KbkdfCmacAes256,
         Service::Pbkdf2HmacSha1,
         Service::Pbkdf2HmacSha224,
         Service::Pbkdf2HmacSha256,
         Service::Pbkdf2HmacSha384,
         Service::Pbkdf2HmacSha512,
+        Service::HkdfSha224,
+        Service::HkdfSha512_224,
+        Service::HkdfSha512_256,
+        Service::HkdfSha3_224,
+        Service::HkdfSha3_256,
+        Service::HkdfSha3_384,
+        Service::HkdfSha3_512,
+        Service::KbkdfHmacSha1,
+        Service::KbkdfHmacSha224,
+        Service::KbkdfHmacSha512_224,
+        Service::KbkdfHmacSha512_256,
+        Service::KbkdfHmacSha3_224,
+        Service::KbkdfHmacSha3_256,
+        Service::KbkdfHmacSha3_384,
+        Service::KbkdfHmacSha3_512,
+        Service::Pbkdf2HmacSha512_224,
+        Service::Pbkdf2HmacSha512_256,
+        Service::Pbkdf2HmacSha3_224,
+        Service::Pbkdf2HmacSha3_256,
+        Service::Pbkdf2HmacSha3_384,
+        Service::Pbkdf2HmacSha3_512,
         Service::RsaKeygen2048,
         Service::RsaPkcs1v15Sign2048,
         Service::RsaPssSign2048,
@@ -2999,7 +3051,7 @@ mod tests {
 
     /// CNSA 1.0 permits exactly the CNSSP-15 (October 2016) Annex B suite and
     /// the supporting services it needs at matching strength.
-    const EXPECTED_CNSA1: [Service; 34] = [
+    const EXPECTED_CNSA1: [Service; 33] = [
         Service::Sha384,
         Service::HmacSha384,
         Service::CmacAes256,
@@ -3016,7 +3068,6 @@ mod tests {
         Service::HmacDrbgSha384,
         Service::HkdfSha384,
         Service::KbkdfHmacSha384,
-        Service::KbkdfCmacAes256,
         Service::RsaKeygen3072,
         Service::RsaPkcs1v15Sign3072,
         Service::RsaPssSign3072,
@@ -3038,7 +3089,7 @@ mod tests {
 
     /// CNSA 2.0's non-LMS membership. The 80 LMS services are asserted by
     /// count rather than listed, because `LMS_SERVICES` already enumerates them.
-    const EXPECTED_CNSA2_NON_LMS: [Service; 32] = [
+    const EXPECTED_CNSA2_NON_LMS: [Service; 31] = [
         Service::Sha384,
         Service::Sha512,
         Service::HmacSha384,
@@ -3061,7 +3112,6 @@ mod tests {
         Service::HkdfSha512,
         Service::KbkdfHmacSha384,
         Service::KbkdfHmacSha512,
-        Service::KbkdfCmacAes256,
         Service::MlKem1024Encaps,
         Service::MlKem1024Decaps,
         Service::MlKem1024Keygen,
@@ -3191,6 +3241,69 @@ mod tests {
             assert!(
                 !matches!(svc as u16, 240 | 241),
                 "{svc} has a reserved value"
+            );
+        }
+    }
+
+    /// The 32 KDF identifiers and printed names, and no service listed in
+    /// `ALL_SERVICES` has a retired CMAC KBKDF value, 133, 134 or 135.
+    #[test]
+    fn kdf_service_identifiers() {
+        let expected = [
+            (Service::HkdfSha256, 121, "HKDF-SHA-256"),
+            (Service::HkdfSha384, 122, "HKDF-SHA-384"),
+            (Service::HkdfSha512, 123, "HKDF-SHA-512"),
+            (Service::KbkdfHmacSha256, 130, "KBKDF-HMAC-SHA-256"),
+            (Service::KbkdfHmacSha384, 131, "KBKDF-HMAC-SHA-384"),
+            (Service::KbkdfHmacSha512, 132, "KBKDF-HMAC-SHA-512"),
+            (Service::Pbkdf2HmacSha1, 140, "PBKDF2-HMAC-SHA-1"),
+            (Service::Pbkdf2HmacSha224, 141, "PBKDF2-HMAC-SHA-224"),
+            (Service::Pbkdf2HmacSha256, 142, "PBKDF2-HMAC-SHA-256"),
+            (Service::Pbkdf2HmacSha384, 143, "PBKDF2-HMAC-SHA-384"),
+            (Service::Pbkdf2HmacSha512, 144, "PBKDF2-HMAC-SHA-512"),
+            (Service::HkdfSha224, 390, "HKDF-SHA-224"),
+            (Service::HkdfSha512_224, 391, "HKDF-SHA-512/224"),
+            (Service::HkdfSha512_256, 392, "HKDF-SHA-512/256"),
+            (Service::HkdfSha3_224, 393, "HKDF-SHA3-224"),
+            (Service::HkdfSha3_256, 394, "HKDF-SHA3-256"),
+            (Service::HkdfSha3_384, 395, "HKDF-SHA3-384"),
+            (Service::HkdfSha3_512, 396, "HKDF-SHA3-512"),
+            (Service::KbkdfHmacSha1, 400, "KBKDF-HMAC-SHA-1"),
+            (Service::KbkdfHmacSha224, 401, "KBKDF-HMAC-SHA-224"),
+            (Service::KbkdfHmacSha512_224, 402, "KBKDF-HMAC-SHA-512/224"),
+            (Service::KbkdfHmacSha512_256, 403, "KBKDF-HMAC-SHA-512/256"),
+            (Service::KbkdfHmacSha3_224, 404, "KBKDF-HMAC-SHA3-224"),
+            (Service::KbkdfHmacSha3_256, 405, "KBKDF-HMAC-SHA3-256"),
+            (Service::KbkdfHmacSha3_384, 406, "KBKDF-HMAC-SHA3-384"),
+            (Service::KbkdfHmacSha3_512, 407, "KBKDF-HMAC-SHA3-512"),
+            (
+                Service::Pbkdf2HmacSha512_224,
+                410,
+                "PBKDF2-HMAC-SHA-512/224",
+            ),
+            (
+                Service::Pbkdf2HmacSha512_256,
+                411,
+                "PBKDF2-HMAC-SHA-512/256",
+            ),
+            (Service::Pbkdf2HmacSha3_224, 412, "PBKDF2-HMAC-SHA3-224"),
+            (Service::Pbkdf2HmacSha3_256, 413, "PBKDF2-HMAC-SHA3-256"),
+            (Service::Pbkdf2HmacSha3_384, 414, "PBKDF2-HMAC-SHA3-384"),
+            (Service::Pbkdf2HmacSha3_512, 415, "PBKDF2-HMAC-SHA3-512"),
+        ];
+        assert_eq!(expected.len(), 32);
+        for (svc, value, name) in expected {
+            assert_eq!(svc as u16, value, "{name}");
+            assert_eq!(svc.to_string(), name);
+            assert!(
+                ALL_SERVICES.iter().any(|s| *s as u16 == value),
+                "{name} is missing from ALL_SERVICES"
+            );
+        }
+        for svc in ALL_SERVICES {
+            assert!(
+                !matches!(svc as u16, 133..=135),
+                "{svc} has a retired value"
             );
         }
     }

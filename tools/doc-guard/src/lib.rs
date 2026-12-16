@@ -3965,7 +3965,7 @@ documented here only for completeness:
         // Floors, so a gate scan that stops early fails. The CNSA 2.0 floor
         // includes the 80-service LMS block.
         assert!(
-            c1.len() >= 34,
+            c1.len() >= 33,
             "is_cnsa1_allowed resolved only {} services — the gate scan is broken",
             c1.len()
         );
@@ -3994,6 +3994,15 @@ documented here only for completeness:
                 && !c2.iter().any(|s| s.starts_with("Pbkdf2")),
             "a CNSA gate now permits PBKDF2; neither edition of CNSSP-15 names one, so this \
              is a gate change that the documents must follow"
+        );
+        // `Sha3_` keeps its underscore so that `Sha384` and the services named
+        // for it do not match.
+        let weak_or_keccak = |s: &String| s.contains("Sha3_") || s.contains("Sha224");
+        assert!(
+            !c1.iter().any(weak_or_keccak) && !c2.iter().any(weak_or_keccak),
+            "a CNSA gate now permits a SHA-224 or SHA-3 service; neither edition of CNSSP-15 \
+             names one for a software module, so this is a gate change that the documents must \
+             follow"
         );
 
         let crates = gate_crates("is_cnsa2_allowed");

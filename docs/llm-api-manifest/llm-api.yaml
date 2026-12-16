@@ -86,7 +86,7 @@ state_machines:
 
 modules:
   - name: oxicrypt-module
-    description: Module state machine, approved-mode indicator, and self-test runner; provides initialize_with_tests(), require_operational(), and the shared Error type.
+    description: Module state machine, service indicator, and self-test runner; provides initialize_with_tests(), require_operational(), and the shared Error type.
     no_std: false
     depends_on: []
 
