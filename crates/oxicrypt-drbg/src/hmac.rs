@@ -69,8 +69,8 @@ use oxicrypt_module::{
 };
 
 use crate::ctr::{
-    DrbgError, Gate, MODULE_DRAW_LEN, MODULE_NONCE_LEN, MODULE_SEED_LEN, SeedDraw,
-    draw_instantiate_seed, draw_reseed_entropy, rbg_error,
+    DrbgError, Gate, MODULE_DRAW_LEN, MODULE_NONCE_LEN, MODULE_SEED_LEN, SeedDraw, add_output_bits,
+    auto_reseed_due, draw_instantiate_seed, draw_reseed_entropy, rbg_error,
 };
 use crate::wipe::{Wiped, WipedBuffer};
 
@@ -184,9 +184,13 @@ pub struct HmacDrbg<H: HmacAlg> {
     key: [u8; MAX_OUTLEN],
     v: [u8; MAX_OUTLEN],
     reseed_counter: u64,
+    /// Bits generated since the last instantiate or reseed (SP 800-90C
+    /// §5.3).
+    output_bits: u64,
     instantiated: bool,
     /// Set by [`HmacDrbg::instantiate_from_module`]: the instance reseeds
-    /// itself from the seed path at the reseed interval.
+    /// itself from the seed path at the output limit and the reseed
+    /// interval.
     module_seeded: bool,
     _marker: PhantomData<H>,
 }
@@ -215,6 +219,7 @@ impl<H: HmacAlg> HmacDrbg<H> {
             key: [0u8; MAX_OUTLEN],
             v: [0u8; MAX_OUTLEN],
             reseed_counter: 0,
+            output_bits: 0,
             instantiated: false,
             module_seeded: false,
             _marker: PhantomData,
@@ -226,8 +231,9 @@ impl<H: HmacAlg> HmacDrbg<H> {
     /// Draws a 32-byte entropy input and a 16-byte nonce from the
     /// module's seed path, as two 32-byte requests, and instantiates at
     /// the 256-bit security strength. The instance reseeds itself from
-    /// the seed path when its reseed counter reaches the SP 800-90A
-    /// Table 2 interval.
+    /// the seed path before the first generate that follows 2^17 bits of
+    /// output since it was last seeded (SP 800-90C §5.3), and when its
+    /// reseed counter reaches the SP 800-90A Table 2 interval.
     ///
     /// # Errors
     ///
@@ -291,9 +297,9 @@ impl<H: HmacAlg> HmacDrbg<H> {
         self.reseed_internal(&entropy[..], additional_input)
     }
 
-    /// The reseed a module-seeded instance runs at the reseed interval,
-    /// with the generate request's additional input. The profile was
-    /// checked at instantiate, so only the module state is.
+    /// The reseed a module-seeded instance runs at the output limit or the
+    /// reseed interval, with the generate request's additional input. The
+    /// profile was checked at instantiate, so only the module state is.
     fn auto_reseed(&mut self, additional_input: &[u8]) -> Result<(), DrbgError> {
         require_operational()?;
         self.reseed_with_draw(additional_input)
@@ -432,6 +438,7 @@ impl<H: HmacAlg> HmacDrbg<H> {
         // Null, so the update runs both rounds (§10.1.2.2 step 3).
         self.update(Some(seed))?;
         self.reseed_counter = 1;
+        self.output_bits = 0;
         self.instantiated = true;
         Ok(())
     }
@@ -482,6 +489,7 @@ impl<H: HmacAlg> HmacDrbg<H> {
             .copy_from_slice(additional_input);
         self.update(Some(&seed_material[..total]))?;
         self.reseed_counter = 1;
+        self.output_bits = 0;
         Ok(())
     }
 
@@ -572,7 +580,13 @@ impl<H: HmacAlg> HmacDrbg<H> {
             return Err(DrbgError::InputTooLong);
         }
         let mut additional_input = additional_input;
-        if self.module_seeded && self.reseed_counter >= HMAC_DRBG_RESEED_INTERVAL {
+        if self.module_seeded
+            && auto_reseed_due(
+                self.output_bits,
+                self.reseed_counter,
+                HMAC_DRBG_RESEED_INTERVAL,
+            )
+        {
             // §9.3.2: the reseed takes the additional input, and the
             // generate that follows takes none.
             self.auto_reseed(additional_input.take().unwrap_or_default())?;
@@ -606,6 +620,9 @@ impl<H: HmacAlg> HmacDrbg<H> {
         // Step 6: (Key, V) = Update(additional_input, Key, V)
         self.update(additional_input)?;
         self.reseed_counter += 1;
+        self.output_bits = add_output_bits(self.output_bits, out.len());
+        #[cfg(test)]
+        crate::seam::record_state_written();
 
         // ISO/IEC 19790 §7.3.3 b): no output once the module has failed.
         #[cfg(any(test, feature = "fault-injection"))]
@@ -655,6 +672,7 @@ impl<H: HmacAlg> HmacDrbg<H> {
     pub fn uninstantiate(&mut self) {
         oxicrypt_zeroize::zeroize(&mut self.key);
         oxicrypt_zeroize::zeroize(&mut self.v);
+        oxicrypt_zeroize::zeroize_u64(core::slice::from_mut(&mut self.output_bits));
         self.reseed_counter = 0;
         self.instantiated = false;
         self.module_seeded = false;
@@ -691,6 +709,7 @@ impl<H: HmacAlg> Drop for HmacDrbg<H> {
     fn drop(&mut self) {
         oxicrypt_zeroize::zeroize(&mut self.key);
         oxicrypt_zeroize::zeroize(&mut self.v);
+        oxicrypt_zeroize::zeroize_u64(core::slice::from_mut(&mut self.output_bits));
     }
 }
 

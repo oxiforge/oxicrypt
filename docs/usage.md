@@ -202,8 +202,9 @@ let mut drbg = CtrDrbgAes256::instantiate_from_module(b"my-application")?;
 let mut random_bytes = [0u8; 32];
 drbg.generate_df(None, &mut random_bytes)?;
 
-// Reseed from the module on demand; the instance also reseeds itself when
-// its reseed counter reaches the SP 800-90A interval.
+// Reseed from the module on demand; the instance also reseeds itself after
+// 2^17 bits of output and when its reseed counter reaches the SP 800-90A
+// interval.
 drbg.reseed_from_module(&[])?;
 ```
 

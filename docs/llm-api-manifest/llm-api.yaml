@@ -813,7 +813,7 @@ types:
   - name: "seam::FaultClass"
     module: oxicrypt-drbg
     kind: enum
-    description: A class of entropy failure that seam::fail_next can simulate; available with the fault-injection feature or in the crate's own tests.
+    description: A class of failure that seam::fail_next can simulate; available with the fault-injection feature or in the crate's own tests.
     variants:
       - name: StartupHealth
         description: The pipeline's startup health tests fail.
@@ -827,6 +827,8 @@ types:
         description: The operating system's generator fails.
       - name: SecondDraw
         description: The second draw of an instantiate fails.
+      - name: DrawBusy
+        description: The next seed-path draw returns Busy, as when the seed path's lock is not obtained; the module stays operational.
 
   - name: "seam::ArmError"
     module: oxicrypt-drbg
@@ -6253,7 +6255,7 @@ functions:
 
   - name: "CtrDrbgAes256::instantiate_from_module"
     module: oxicrypt-drbg
-    description: "Instantiates CTR_DRBG with AES-256 from the module's seed path with a personalization string of at most 144 bytes, and the instance then reseeds itself from the seed path at the reseed interval."
+    description: "Instantiates CTR_DRBG with AES-256 from the module's seed path with a personalization string of at most 144 bytes, and the instance then reseeds itself from the seed path before the first generate that follows 2^17 bits of output since it was last seeded and at the reseed interval."
     signature: "pub fn instantiate_from_module(personalization: &[u8]) -> Result<Self, Error>"
     parameters:
       - name: personalization
@@ -6394,6 +6396,24 @@ functions:
         type: "DrawFn"
         direction: in
         description: "The replacement draw."
+    returns:
+      type: "()"
+      description: "Nothing."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "seam::set_reseed_output_bits"
+    module: oxicrypt-drbg
+    description: "Sets the output, in bits, after which a module-seeded instance reseeds before its next generate, until clear_all restores 2^17; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn set_reseed_output_bits(bits: u64)"
+    parameters:
+      - name: bits
+        type: "u64"
+        direction: in
+        description: "The output limit in bits."
     returns:
       type: "()"
       description: "Nothing."
@@ -19994,7 +20014,7 @@ functions:
   - name: oxi_drbg_generate
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: "Write out_len pseudorandom bytes into out with optional additional input, reseeding from the module seed path at the reseed interval; out is written only on success."
+    description: "Write out_len pseudorandom bytes into out with optional additional input, reseeding from the module seed path after 2^17 bits of output and at the reseed interval; out is written only on success."
     signature: >-
       int oxi_drbg_generate(OxiDrbg *h, const uint8_t *additional,
       uintptr_t additional_len, uint8_t *out, uintptr_t out_len)
@@ -25639,7 +25659,7 @@ functions:
 
   - name: "Drbg::generate"
     module: oxicrypt
-    description: "Generate out.len() bytes with additional input; out is zeroed on every error, and the DRBG reseeds itself from the module's seed path at its reseed interval."
+    description: "Generate out.len() bytes with additional input; out is zeroed on every error, and the DRBG reseeds itself from the module's seed path after 2^17 bits of output and at its reseed interval."
     signature: "pub fn Drbg::generate(&mut self, additional: &[u8], out: &mut [u8]) -> Result<(), Error>"
     parameters:
       - name: additional
@@ -25663,7 +25683,7 @@ functions:
         - name: Busy
           condition: "The handle or the seed path was busy; retry after a pause."
         - name: EntropyUnavailable
-          condition: "A reseed at the reseed interval failed because the entropy source failed."
+          condition: "An automatic reseed failed because the entropy source failed."
         - name: NotOperational
           condition: "The module is not in the Operational state."
     thread_safety: "not-thread-safe; Drbg is Send and not Sync"

@@ -27,6 +27,10 @@
 //! - [`FaultClass::OnDemand`]: in [`crate::entropy_on_demand_test`],
 //!   before the test runs.
 //! - [`FaultClass::SecondDraw`]: at the second draw of an instantiate.
+//!
+//! [`FaultClass::DrawBusy`] is not an entropy failure: the next seed-path
+//! draw returns [`RbgError::Busy`], as when the seed path's lock is not
+//! obtained, and the module stays operational.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
@@ -39,7 +43,7 @@ use crate::seed_table::{OsReason, ROWS, SeedChoice, SeedState};
 /// A replacement for the seed path's draw.
 pub type DrawFn = fn(&mut [u8]) -> Result<(), RbgError>;
 
-/// A class of entropy failure [`fail_next`] can simulate.
+/// A class of failure [`fail_next`] can simulate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaultClass {
     /// The pipeline's startup health tests fail.
@@ -54,6 +58,8 @@ pub enum FaultClass {
     OsGenerator,
     /// The second draw of an instantiate fails.
     SecondDraw,
+    /// The next seed-path draw returns [`RbgError::Busy`].
+    DrawBusy,
 }
 
 impl FaultClass {
@@ -65,6 +71,7 @@ impl FaultClass {
             Self::OnDemand => 1 << 3,
             Self::OsGenerator => 1 << 4,
             Self::SecondDraw => 1 << 5,
+            Self::DrawBusy => 1 << 6,
         }
     }
 }
@@ -96,6 +103,7 @@ static PARK_ARMED: AtomicBool = AtomicBool::new(false);
 static PARKED: AtomicBool = AtomicBool::new(false);
 static CORRUPT_NEXT_KEY: AtomicBool = AtomicBool::new(false);
 static SLOW_WRITE: AtomicBool = AtomicBool::new(false);
+static RESEED_OUTPUT_BITS: AtomicU64 = AtomicU64::new(crate::ctr::RESEED_OUTPUT_BITS);
 
 static DRAW: SpinCell<DrawFn> = SpinCell::new();
 static FORCED: SpinCell<SeedChoice> = SpinCell::new();
@@ -132,6 +140,7 @@ pub fn clear_all() {
     PARKED.store(false, Ordering::SeqCst);
     CORRUPT_NEXT_KEY.store(false, Ordering::SeqCst);
     SLOW_WRITE.store(false, Ordering::SeqCst);
+    RESEED_OUTPUT_BITS.store(crate::ctr::RESEED_OUTPUT_BITS, Ordering::SeqCst);
     *locked(seed::seed_cell()) = None;
     DRAWS.store(0, Ordering::SeqCst);
     WIPED_DRAWS.store(0, Ordering::SeqCst);
@@ -179,6 +188,26 @@ pub fn unwiped_draw_count() -> u64 {
 pub(crate) fn record_draw_dropped(wiped: bool) {
     let counter = if wiped { &WIPED_DRAWS } else { &UNWIPED_DRAWS };
     counter.fetch_add(1, Ordering::SeqCst);
+}
+
+// Per thread, so a test reads only the writes of its own generates.
+#[cfg(test)]
+std::thread_local! {
+    static STATE_WRITES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// Records that a generate has made its last state change, the reseed
+/// counter and output count after the final update.
+#[cfg(test)]
+pub(crate) fn record_state_written() {
+    STATE_WRITES.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// The number of generates on this thread that have made their last state
+/// change.
+#[cfg(test)]
+pub(crate) fn state_writes() -> u64 {
+    STATE_WRITES.with(core::cell::Cell::get)
 }
 
 /// Counter slots for the generate temporaries; a
@@ -313,6 +342,17 @@ pub fn fail_next(class: FaultClass) {
 /// Consumes an armed failure of `class`, returning whether it was armed.
 pub(crate) fn take_fault(class: FaultClass) -> bool {
     FAULTS.fetch_and(!class.bit(), Ordering::SeqCst) & class.bit() != 0
+}
+
+/// Sets the output, in bits, after which a module-seeded instance reseeds
+/// before its next generate, until [`clear_all`] restores 2^17.
+pub fn set_reseed_output_bits(bits: u64) {
+    RESEED_OUTPUT_BITS.store(bits, Ordering::SeqCst);
+}
+
+/// The output limit [`set_reseed_output_bits`] set, 2^17 by default.
+pub(crate) fn reseed_output_bits() -> u64 {
+    RESEED_OUTPUT_BITS.load(Ordering::SeqCst)
 }
 
 /// Consumes an armed [`FaultClass::SecondDraw`] failure.

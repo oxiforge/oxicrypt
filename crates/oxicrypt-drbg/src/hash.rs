@@ -79,8 +79,8 @@ use oxicrypt_sha::sha384::Sha384;
 use oxicrypt_sha::sha512::Sha512;
 
 use crate::ctr::{
-    DrbgError, Gate, MODULE_DRAW_LEN, MODULE_NONCE_LEN, MODULE_SEED_LEN, SeedDraw,
-    draw_instantiate_seed, draw_reseed_entropy, rbg_error,
+    DrbgError, Gate, MODULE_DRAW_LEN, MODULE_NONCE_LEN, MODULE_SEED_LEN, SeedDraw, add_output_bits,
+    auto_reseed_due, draw_instantiate_seed, draw_reseed_entropy, rbg_error,
 };
 
 /// Maximum digest length across all supported algorithms (SHA-512).
@@ -200,9 +200,13 @@ pub struct HashDrbg<H: HashAlg> {
     /// Working state `C`, big-endian `SEEDLEN`-byte integer.
     c: [u8; MAX_SEEDLEN],
     reseed_counter: u64,
+    /// Bits generated since the last instantiate or reseed (SP 800-90C
+    /// §5.3).
+    output_bits: u64,
     instantiated: bool,
     /// Set by [`HashDrbg::instantiate_from_module`]: the instance reseeds
-    /// itself from the seed path at the reseed interval.
+    /// itself from the seed path at the output limit and the reseed
+    /// interval.
     module_seeded: bool,
     _marker: PhantomData<H>,
 }
@@ -232,6 +236,7 @@ impl<H: HashAlg> HashDrbg<H> {
             v: [0u8; MAX_SEEDLEN],
             c: [0u8; MAX_SEEDLEN],
             reseed_counter: 0,
+            output_bits: 0,
             instantiated: false,
             module_seeded: false,
             _marker: PhantomData,
@@ -243,8 +248,9 @@ impl<H: HashAlg> HashDrbg<H> {
     /// Draws a 32-byte entropy input and a 16-byte nonce from the
     /// module's seed path, as two 32-byte requests, and instantiates at
     /// the 256-bit security strength. The instance reseeds itself from
-    /// the seed path when its reseed counter reaches the SP 800-90A
-    /// Table 2 interval.
+    /// the seed path before the first generate that follows 2^17 bits of
+    /// output since it was last seeded (SP 800-90C §5.3), and when its
+    /// reseed counter reaches the SP 800-90A Table 2 interval.
     ///
     /// # Errors
     ///
@@ -308,9 +314,9 @@ impl<H: HashAlg> HashDrbg<H> {
         self.reseed_internal(&entropy[..], additional_input)
     }
 
-    /// The reseed a module-seeded instance runs at the reseed interval,
-    /// with the generate request's additional input. The profile was
-    /// checked at instantiate, so only the module state is.
+    /// The reseed a module-seeded instance runs at the output limit or the
+    /// reseed interval, with the generate request's additional input. The
+    /// profile was checked at instantiate, so only the module state is.
     fn auto_reseed(&mut self, additional_input: &[u8]) -> Result<(), DrbgError> {
         require_operational()?;
         self.reseed_with_draw(additional_input)
@@ -389,6 +395,7 @@ impl<H: HashAlg> HashDrbg<H> {
         prefixed[1..1 + H::SEEDLEN].copy_from_slice(&self.v[..H::SEEDLEN]);
         hash_df::<H>(&prefixed[..1 + H::SEEDLEN], &mut self.c[..H::SEEDLEN])?;
         self.reseed_counter = 1;
+        self.output_bits = 0;
         self.instantiated = true;
         Ok(())
     }
@@ -448,6 +455,7 @@ impl<H: HashAlg> HashDrbg<H> {
         prefixed[1..1 + H::SEEDLEN].copy_from_slice(&self.v[..H::SEEDLEN]);
         hash_df::<H>(&prefixed[..1 + H::SEEDLEN], &mut self.c[..H::SEEDLEN])?;
         self.reseed_counter = 1;
+        self.output_bits = 0;
         Ok(())
     }
 
@@ -538,7 +546,13 @@ impl<H: HashAlg> HashDrbg<H> {
             return Err(DrbgError::InputTooLong);
         }
         let mut additional_input = additional_input;
-        if self.module_seeded && self.reseed_counter >= HASH_DRBG_RESEED_INTERVAL {
+        if self.module_seeded
+            && auto_reseed_due(
+                self.output_bits,
+                self.reseed_counter,
+                HASH_DRBG_RESEED_INTERVAL,
+            )
+        {
             // §9.3.2: the reseed takes the additional input, and the
             // generate that follows takes none.
             self.auto_reseed(additional_input.take().unwrap_or_default())?;
@@ -574,6 +588,9 @@ impl<H: HashAlg> HashDrbg<H> {
         add_into_be(&mut self.v[..H::SEEDLEN], &rc_be);
 
         self.reseed_counter += 1;
+        self.output_bits = add_output_bits(self.output_bits, out.len());
+        #[cfg(test)]
+        crate::seam::record_state_written();
 
         // ISO/IEC 19790 §7.3.3 b): no output once the module has failed.
         #[cfg(any(test, feature = "fault-injection"))]
@@ -626,6 +643,7 @@ impl<H: HashAlg> HashDrbg<H> {
     pub fn uninstantiate(&mut self) {
         oxicrypt_zeroize::zeroize(&mut self.v);
         oxicrypt_zeroize::zeroize(&mut self.c);
+        oxicrypt_zeroize::zeroize_u64(core::slice::from_mut(&mut self.output_bits));
         self.reseed_counter = 0;
         self.instantiated = false;
         self.module_seeded = false;
@@ -679,6 +697,7 @@ impl<H: HashAlg> Drop for HashDrbg<H> {
     fn drop(&mut self) {
         oxicrypt_zeroize::zeroize(&mut self.v);
         oxicrypt_zeroize::zeroize(&mut self.c);
+        oxicrypt_zeroize::zeroize_u64(core::slice::from_mut(&mut self.output_bits));
     }
 }
 

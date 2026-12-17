@@ -300,8 +300,12 @@ in a default build takes an entropy input.
 | `generate_no_df` (CTR_DRBG) | `(&mut self, additional_input: Option<&[u8]>, out: &mut [u8]) -> Result<(), DrbgError>` | Fill `out`, `no df` variant |
 | `uninstantiate` | `(&mut self)` | Zeroize and reset |
 
-An instance seeded by the module reseeds itself from the module when its
-reseed counter reaches the SP 800-90A Tables 2 and 3 interval. The forms that
+An instance seeded by the module reseeds itself from the module before the
+first generate that follows 2^17 bits (16,384 bytes) of output since it was
+last seeded (SP 800-90C §5.3), and when its reseed counter reaches the
+SP 800-90A Tables 2 and 3 interval. A request that crosses the output limit
+completes. If the reseed's draw returns `Busy`, so does the generate, and the
+instance is unchanged. The forms that
 take a caller's entropy input (`instantiate`, `reseed` and `generate_pr`
 for Hash_DRBG and HMAC_DRBG; `instantiate_df`, `instantiate_no_df`,
 `reseed_df`, `reseed_no_df`, `generate_df_pr` and `generate_no_df_pr`

@@ -1,7 +1,8 @@
 //! Generate behaviour the nine DRBG types share: the empty additional
 //! input, the automatic reseed's use of the additional input, the
-//! additional-input limit, and the module-state check after the last
-//! computation.
+//! additional-input limit, the module-state check after the last
+//! computation, the reseed at the output limit, and an automatic reseed
+//! whose draw returns `Busy`.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,14 +11,17 @@
     reason = "test assertions panic by design"
 )]
 
+use core::cell::Cell;
 use std::sync::MutexGuard;
 
 use oxicrypt_module::{Error, RbgError, State, require_operational};
 
-use crate::ctr::{DrbgError, Gate};
+use crate::ctr::{CtrDrbg, DrbgError, Gate};
+use crate::seam::FaultClass;
 use crate::{
-    CtrDrbgAes128, CtrDrbgAes192, CtrDrbgAes256, HashDrbgSha256, HashDrbgSha384, HashDrbgSha512,
-    HmacDrbgSha256, HmacDrbgSha384, HmacDrbgSha512, seam,
+    Aes128Factory, Aes192Factory, Aes256Factory, CipherFactory, CtrDrbgAes128, CtrDrbgAes192,
+    CtrDrbgAes256, HashDrbgSha256, HashDrbgSha384, HashDrbgSha512, HmacDrbgSha256, HmacDrbgSha384,
+    HmacDrbgSha512, seam,
 };
 
 /// The reseed interval of every type, SP 800-90A Rev. 1 Tables 2 and 3.
@@ -36,9 +40,16 @@ fn fixed_draw(out: &mut [u8]) -> Result<(), RbgError> {
     Ok(())
 }
 
-/// An output gate that finds the module in its error state.
+std::thread_local! {
+    /// [`seam::state_writes`] when [`module_failed`] last ran.
+    static WRITES_AT_GATE: Cell<u64> = const { Cell::new(u64::MAX) };
+}
+
+/// An output gate that finds the module in its error state, recording how
+/// many generates had made their last state change when it ran.
 #[allow(clippy::unnecessary_wraps, reason = "the signature is the gate type")]
 fn module_failed() -> Result<(), Error> {
+    WRITES_AT_GATE.with(|c| c.set(seam::state_writes()));
     Err(Error::NotOperational {
         current: State::Error,
     })
@@ -68,7 +79,11 @@ trait Generator: Sized {
     /// last computation finding the module failed.
     fn generate_module_fails(&mut self, out: &mut [u8]) -> Result<(), DrbgError>;
     fn reseed(&mut self, additional_input: &[u8]);
-    fn set_reseed_due(&mut self);
+    /// Sets the reseed counter.
+    fn set_counter(&mut self, counter: u64);
+    fn set_reseed_due(&mut self) {
+        self.set_counter(RESEED_INTERVAL);
+    }
 }
 
 macro_rules! hash_family_generator {
@@ -92,8 +107,8 @@ macro_rules! hash_family_generator {
             fn reseed(&mut self, additional_input: &[u8]) {
                 self.reseed_from_module(additional_input).unwrap();
             }
-            fn set_reseed_due(&mut self) {
-                self.set_reseed_counter(RESEED_INTERVAL);
+            fn set_counter(&mut self, counter: u64) {
+                self.set_reseed_counter(counter);
             }
         }
     };
@@ -121,8 +136,8 @@ macro_rules! ctr_generator {
             fn reseed(&mut self, additional_input: &[u8]) {
                 self.reseed_from_module(additional_input).unwrap();
             }
-            fn set_reseed_due(&mut self) {
-                self.set_reseed_counter(RESEED_INTERVAL);
+            fn set_counter(&mut self, counter: u64) {
+                self.set_reseed_counter(counter);
             }
         }
     };
@@ -208,6 +223,14 @@ fn auto_reseed_takes_input<G: Generator>(name: &str) {
     let mut other = [0u8; 48];
     swapped.generate_bytes(Some(&input), &mut other).unwrap();
     assert_ne!(out, other, "{name}: control");
+
+    // The input reached the reseed: a reseed with none followed by a
+    // generate with none gives other output.
+    let mut neither = G::from_module();
+    neither.reseed(&[]);
+    let mut plain = [0u8; 48];
+    neither.generate_bytes(None, &mut plain).unwrap();
+    assert_ne!(out, plain, "{name}: input not used");
 }
 
 /// SP 800-90A Rev. 1 §9.3.2: the automatic reseed takes the caller's
@@ -225,9 +248,17 @@ fn limit_checked_first<G: Generator>(name: &str) {
     for due in [false, true] {
         let mut drbg = G::from_module();
         let mut twin = G::from_module();
-        if due {
-            drbg.set_reseed_due();
-            twin.set_reseed_due();
+        for d in [&mut drbg, &mut twin] {
+            if due {
+                d.set_reseed_due();
+            } else {
+                // One request short of the reseed interval and 32 bytes,
+                // the refused request's length, short of the output limit,
+                // so a refusal that counted either makes the next generate
+                // reseed.
+                assert_eq!(draws(d, OUTPUT_LIMIT - 32, name), 0, "{name}");
+                d.set_counter(RESEED_INTERVAL - 1);
+            }
         }
         let before = seam::draw_count();
         let mut out = [0xA5u8; 32];
@@ -271,19 +302,60 @@ fn additional_input_limit() {
     assert_eq!(CtrDrbgAes192::MAX_ADDITIONAL_INPUT, 160);
     assert_eq!(CtrDrbgAes256::MAX_ADDITIONAL_INPUT, 160);
     each_type!(limit_checked_first);
+    no_df_length_checked_first::<Aes128Factory>("CTR_DRBG AES-128 no df");
+    no_df_length_checked_first::<Aes192Factory>("CTR_DRBG AES-192 no df");
+    no_df_length_checked_first::<Aes256Factory>("CTR_DRBG AES-256 no df");
     seam::clear_all();
+}
+
+/// A `no df` additional input of the wrong length is refused before a due
+/// automatic reseed can take it.
+fn no_df_length_checked_first<F: CipherFactory>(name: &str) {
+    let input = [0x22u8; 64];
+    for due in [false, true] {
+        let mut drbg = CtrDrbg::<F>::instantiate_from_module(b"").unwrap();
+        if due {
+            drbg.set_reseed_counter(RESEED_INTERVAL);
+        }
+        let before = seam::draw_count();
+        let mut out = [0xA5u8; 32];
+        assert_eq!(
+            drbg.generate_no_df(Some(&input[..=F::SEED_LEN]), &mut out),
+            Err(DrbgError::InvalidSeedLength),
+            "{name}, reseed due {due}"
+        );
+        assert_eq!(seam::draw_count(), before, "{name}, reseed due {due}");
+        assert_eq!(out, [0u8; 32], "{name}, reseed due {due}");
+
+        // Control: SEED_LEN bytes are accepted.
+        drbg.generate_no_df(Some(&input[..F::SEED_LEN]), &mut out)
+            .unwrap();
+        assert_eq!(
+            seam::draw_count(),
+            before + u64::from(due),
+            "{name}, reseed due {due}"
+        );
+    }
 }
 
 fn rechecks_after_last_block<G: Generator>(name: &str) {
     let mut failed = G::from_module();
     let mut control = G::from_module();
     let mut out = [0xA5u8; 48];
+    WRITES_AT_GATE.with(|c| c.set(u64::MAX));
+    let writes = seam::state_writes();
     let result = failed.generate_module_fails(&mut out);
     assert!(
         matches!(result, Err(DrbgError::Module(Error::NotOperational { .. }))),
         "{name}: {result:?}"
     );
     assert_eq!(out, [0u8; 48], "{name}");
+    // The gate ran after the generate's last state change.
+    assert_eq!(
+        WRITES_AT_GATE.with(Cell::get),
+        writes + 1,
+        "{name}: module state read before the last state change"
+    );
 
     // Control: without the fault the output is returned.
     let mut first = [0xA5u8; 48];
@@ -306,5 +378,158 @@ fn rechecks_after_last_block<G: Generator>(name: &str) {
 fn generate_rechecks_after_last_block() {
     let _serial = seeded_module();
     each_type!(rechecks_after_last_block);
+    seam::clear_all();
+}
+
+/// The output limit, 2^17 bits, in bytes.
+const OUTPUT_LIMIT: usize = 16_384;
+
+/// Generates `len` bytes and returns the number of seed-path draws the call
+/// made.
+fn draws<G: Generator>(drbg: &mut G, len: usize, name: &str) -> u64 {
+    let mut out = std::vec![0u8; len];
+    let before = seam::draw_count();
+    drbg.generate_bytes(None, &mut out).unwrap();
+    let made = seam::draw_count() - before;
+    assert!(made <= 1, "{name}: {made} draws for {len} bytes");
+    made
+}
+
+/// From a count of zero: 16,383 bytes and then 1 byte make no draw, and the
+/// next byte makes exactly one.
+fn at_boundary<G: Generator>(drbg: &mut G, name: &str) {
+    assert_eq!(draws(drbg, OUTPUT_LIMIT - 1, name), 0, "{name}: 16,383");
+    assert_eq!(draws(drbg, 1, name), 0, "{name}: 16,384th byte");
+    assert_eq!(draws(drbg, 1, name), 1, "{name}: after 16,384 bytes");
+}
+
+/// `generate_no_df` of `len` bytes; returns the number of draws it made.
+fn draws_no_df<F: CipherFactory>(drbg: &mut CtrDrbg<F>, len: usize, name: &str) -> u64 {
+    let mut out = std::vec![0u8; len];
+    let before = seam::draw_count();
+    drbg.generate_no_df(None, &mut out).unwrap();
+    let made = seam::draw_count() - before;
+    assert!(made <= 1, "{name}: {made} draws for {len} bytes");
+    made
+}
+
+/// The output limit holds for `generate_no_df` as for `generate_df`.
+fn no_df_at_boundary<F: CipherFactory>(name: &str) {
+    let mut drbg = CtrDrbg::<F>::default();
+    drbg.instantiate_from_module(b"").unwrap();
+    let limit = OUTPUT_LIMIT;
+    assert_eq!(draws_no_df(&mut drbg, limit - 1, name), 0, "{name}: 16,383");
+    assert_eq!(draws_no_df(&mut drbg, 1, name), 0, "{name}: 16,384th byte");
+    assert_eq!(draws_no_df(&mut drbg, 1, name), 1, "{name}: after 16,384");
+}
+
+fn reseeds_at_output_limit<G: Generator>(name: &str) {
+    // The check is made before generation, so a request that crosses the
+    // limit completes and the next request reseeds.
+    let mut drbg = G::from_module();
+    assert_eq!(draws(&mut drbg, 65_536, name), 0, "{name}: 65,536 bytes");
+    assert_eq!(draws(&mut drbg, 1, name), 1, "{name}: after 65,536 bytes");
+
+    let mut edge = G::from_module();
+    at_boundary(&mut edge, &std::format!("{name}, instantiated"));
+
+    // A zero-length request reseeds and adds nothing, so the boundary that
+    // follows shows the automatic reseed reset the count to zero.
+    let mut at_limit = G::from_module();
+    assert_eq!(draws(&mut at_limit, OUTPUT_LIMIT, name), 0, "{name}");
+    assert_eq!(draws(&mut at_limit, 0, name), 1, "{name}: auto reseed");
+    at_boundary(&mut at_limit, &std::format!("{name}, after auto reseed"));
+
+    let mut explicit = G::from_module();
+    assert_eq!(draws(&mut explicit, OUTPUT_LIMIT, name), 0, "{name}");
+    explicit.reseed(&[]);
+    at_boundary(&mut explicit, &std::format!("{name}, after reseed"));
+
+    let mut fresh = G::from_module();
+    assert_eq!(draws(&mut fresh, OUTPUT_LIMIT, name), 0, "{name}");
+    fresh = G::from_module();
+    assert_eq!(draws(&mut fresh, 1, name), 0, "{name}: after instantiate");
+
+    // Two instances keep separate counts.
+    let mut x = G::from_module();
+    let mut y = G::from_module();
+    assert_eq!(draws(&mut x, OUTPUT_LIMIT, name), 0, "{name}: x");
+    assert_eq!(draws(&mut y, OUTPUT_LIMIT - 1, name), 0, "{name}: y");
+    assert_eq!(draws(&mut x, 1, name), 1, "{name}: x at the limit");
+    assert_eq!(draws(&mut y, 1, name), 0, "{name}: y below the limit");
+    assert_eq!(draws(&mut y, 1, name), 1, "{name}: y at the limit");
+
+    // Control: with the limit raised the draw count does not move.
+    seam::set_reseed_output_bits(1 << 20);
+    let mut raised = G::from_module();
+    assert_eq!(draws(&mut raised, 65_536, name), 0, "{name}: control");
+    assert_eq!(draws(&mut raised, 1, name), 0, "{name}: control");
+    seam::set_reseed_output_bits(1 << 17);
+}
+
+/// SP 800-90C §5.3 and §5.2.3: a module-seeded instance reseeds before the
+/// first generate that follows 2^17 bits of output since it was last
+/// seeded, and completes a request that crosses the limit.
+#[test]
+fn reseed_at_output_limit() {
+    let _serial = seeded_module();
+    each_type!(reseeds_at_output_limit);
+    no_df_at_boundary::<Aes128Factory>("CTR_DRBG AES-128 no df");
+    no_df_at_boundary::<Aes192Factory>("CTR_DRBG AES-192 no df");
+    no_df_at_boundary::<Aes256Factory>("CTR_DRBG AES-256 no df");
+    seam::clear_all();
+}
+
+fn busy_keeps_state<G: Generator>(name: &str) {
+    let input = [0x42u8; 8];
+    for by_counter in [false, true] {
+        let name = &std::format!("{name}, due by reseed counter {by_counter}");
+        let mut drbg = G::from_module();
+        let mut twin = G::from_module();
+        let mut control = G::from_module();
+        for d in [&mut drbg, &mut twin, &mut control] {
+            if by_counter {
+                d.set_reseed_due();
+            } else {
+                assert_eq!(draws(d, OUTPUT_LIMIT, name), 0, "{name}");
+            }
+        }
+
+        seam::fail_next(FaultClass::DrawBusy);
+        let before = seam::draw_count();
+        let mut out = [0xA5u8; 48];
+        assert_eq!(
+            drbg.generate_bytes(Some(&input), &mut out),
+            Err(DrbgError::Module(Error::Rbg(RbgError::Busy))),
+            "{name}"
+        );
+        assert_eq!(seam::draw_count(), before + 1, "{name}: one draw tried");
+        assert_eq!(out, [0u8; 48], "{name}: out zeroized");
+
+        // Control: without the fault the same call reseeds.
+        let before = seam::draw_count();
+        let mut ok = [0u8; 48];
+        control.generate_bytes(Some(&input), &mut ok).unwrap();
+        assert_eq!(seam::draw_count(), before + 1, "{name}: control reseeds");
+
+        // The refused call changed nothing: the instance is still due its
+        // reseed and gives what its twin, never called, gives.
+        let mut a = [0u8; 48];
+        let mut b = [0u8; 48];
+        let before = seam::draw_count();
+        drbg.generate_bytes(Some(&input), &mut a).unwrap();
+        twin.generate_bytes(Some(&input), &mut b).unwrap();
+        assert_eq!(seam::draw_count(), before + 2, "{name}: both reseed");
+        assert_eq!(a, b, "{name}: state after Busy");
+        assert_eq!(a, ok, "{name}: the control's output");
+    }
+}
+
+/// A `Busy` from the draw of an automatic reseed fails the generate,
+/// zeroizes `out`, and leaves the instance as it was.
+#[test]
+fn auto_reseed_busy_keeps_state() {
+    let _serial = seeded_module();
+    each_type!(busy_keeps_state);
     seam::clear_all();
 }

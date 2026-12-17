@@ -342,7 +342,8 @@ typedef struct OxiAesKwKey OxiAesKwKey;
 
  The handle is seeded by the module: `_instantiate_from_module` draws its
  entropy input and nonce from the module's seed path, and the DRBG reseeds
- itself from the same path at the SP 800-90A reseed interval. A forked
+ itself from the same path after 2^17 bits of output and at the SP 800-90A
+ reseed interval. A forked
  child inherits a copy that returns `InvalidInput = 5` until the child
  re-instantiates it with `_instantiate_from_module`. The handle has no
  busy flag: callers serialise all calls on one handle.
@@ -355,7 +356,8 @@ typedef struct OxiCtrDrbgAes128 OxiCtrDrbgAes128;
 
  The handle is seeded by the module: `_instantiate_from_module` draws its
  entropy input and nonce from the module's seed path, and the DRBG reseeds
- itself from the same path at the SP 800-90A reseed interval. A forked
+ itself from the same path after 2^17 bits of output and at the SP 800-90A
+ reseed interval. A forked
  child inherits a copy that returns `InvalidInput = 5` until the child
  re-instantiates it with `_instantiate_from_module`. The handle has no
  busy flag: callers serialise all calls on one handle.
@@ -368,7 +370,8 @@ typedef struct OxiCtrDrbgAes192 OxiCtrDrbgAes192;
 
  The handle is seeded by the module: `_instantiate_from_module` draws its
  entropy input and nonce from the module's seed path, and the DRBG reseeds
- itself from the same path at the SP 800-90A reseed interval. A forked
+ itself from the same path after 2^17 bits of output and at the SP 800-90A
+ reseed interval. A forked
  child inherits a copy that returns `InvalidInput = 5` until the child
  re-instantiates it with `_instantiate_from_module`. The handle has no
  busy flag: callers serialise all calls on one handle.
@@ -420,7 +423,8 @@ typedef struct OxiEcdsaP384PrivateKey OxiEcdsaP384PrivateKey;
 
  The handle is seeded by the module: `_instantiate_from_module` draws its
  entropy input and nonce from the module's seed path, and the DRBG reseeds
- itself from the same path at the SP 800-90A reseed interval. A forked
+ itself from the same path after 2^17 bits of output and at the SP 800-90A
+ reseed interval. A forked
  child inherits a copy that returns `InvalidInput = 5` until the child
  re-instantiates it with `_instantiate_from_module`. The handle has no
  busy flag: callers serialise all calls on one handle.
@@ -433,7 +437,8 @@ typedef struct OxiHashDrbgSha256 OxiHashDrbgSha256;
 
  The handle is seeded by the module: `_instantiate_from_module` draws its
  entropy input and nonce from the module's seed path, and the DRBG reseeds
- itself from the same path at the SP 800-90A reseed interval. A forked
+ itself from the same path after 2^17 bits of output and at the SP 800-90A
+ reseed interval. A forked
  child inherits a copy that returns `InvalidInput = 5` until the child
  re-instantiates it with `_instantiate_from_module`. The handle has no
  busy flag: callers serialise all calls on one handle.
@@ -446,7 +451,8 @@ typedef struct OxiHashDrbgSha384 OxiHashDrbgSha384;
 
  The handle is seeded by the module: `_instantiate_from_module` draws its
  entropy input and nonce from the module's seed path, and the DRBG reseeds
- itself from the same path at the SP 800-90A reseed interval. A forked
+ itself from the same path after 2^17 bits of output and at the SP 800-90A
+ reseed interval. A forked
  child inherits a copy that returns `InvalidInput = 5` until the child
  re-instantiates it with `_instantiate_from_module`. The handle has no
  busy flag: callers serialise all calls on one handle.
@@ -461,7 +467,8 @@ typedef struct OxiHashDrbgSha512 OxiHashDrbgSha512;
 
  The handle is seeded by the module: `_instantiate_from_module` draws its
  entropy input and nonce from the module's seed path, and the DRBG reseeds
- itself from the same path at the SP 800-90A reseed interval. A forked
+ itself from the same path after 2^17 bits of output and at the SP 800-90A
+ reseed interval. A forked
  child inherits a copy that returns `InvalidInput = 5` until the child
  re-instantiates it with `_instantiate_from_module`. The handle has no
  busy flag: callers serialise all calls on one handle.
@@ -474,7 +481,8 @@ typedef struct OxiHmacDrbgSha256 OxiHmacDrbgSha256;
 
  The handle is seeded by the module: `_instantiate_from_module` draws its
  entropy input and nonce from the module's seed path, and the DRBG reseeds
- itself from the same path at the SP 800-90A reseed interval. A forked
+ itself from the same path after 2^17 bits of output and at the SP 800-90A
+ reseed interval. A forked
  child inherits a copy that returns `InvalidInput = 5` until the child
  re-instantiates it with `_instantiate_from_module`. The handle has no
  busy flag: callers serialise all calls on one handle.
@@ -487,7 +495,8 @@ typedef struct OxiHmacDrbgSha384 OxiHmacDrbgSha384;
 
  The handle is seeded by the module: `_instantiate_from_module` draws its
  entropy input and nonce from the module's seed path, and the DRBG reseeds
- itself from the same path at the SP 800-90A reseed interval. A forked
+ itself from the same path after 2^17 bits of output and at the SP 800-90A
+ reseed interval. A forked
  child inherits a copy that returns `InvalidInput = 5` until the child
  re-instantiates it with `_instantiate_from_module`. The handle has no
  busy flag: callers serialise all calls on one handle.
@@ -8571,8 +8580,9 @@ int oxi_hmac_drbg_sha256_reseed_from_module(OxiHmacDrbgSha256 *handle,
  HMAC_DRBG-SHA-256 Generate (SP 800-90A §10.1.2.5).
 
  Produces `out_len` pseudorandom bytes into `out`. The DRBG reseeds
- itself from the module's seed path when it reaches the SP 800-90A
- reseed interval, so `OxiResult::ReseedRequired = 9` never occurs.
+ itself from the module's seed path after 2^17 bits of output and when it
+ reaches the SP 800-90A reseed interval, so
+ `OxiResult::ReseedRequired = 9` never occurs.
 
  `additional_input` may be NULL when `additional_input_len` is 0
  (mapped to `additional_input = None`); a NULL with
@@ -9313,8 +9323,9 @@ int oxi_drbg_reseed(OxiDrbg *h, const uint8_t *additional, uintptr_t additional_
  `additional` may be NULL when `additional_len` is 0; additional input
  longer than the DRBG accepts from a reseed returns `InvalidInput = 5`.
  A request above 65536 bytes returns `OutputTooLong = 12`. A handle that
- reaches its reseed interval reseeds itself from the seed path first, and
- a failed draw then returns `Busy = 32` or `EntropyUnavailable = 33`.
+ has produced 2^17 bits since it was last seeded, or reaches its reseed
+ interval, reseeds itself from the seed path first, and a failed draw
+ then returns `Busy = 32` or `EntropyUnavailable = 33`.
  `out` is written only on success, and must not overlap `additional`.
 
  # Safety

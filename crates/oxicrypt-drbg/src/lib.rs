@@ -89,10 +89,11 @@
 //! - **Internal state** (`V`, `Key`, `reseed_counter` for CTR_DRBG;
 //!   `V`, `C`, `reseed_counter` for Hash_DRBG; `K`, `V`,
 //!   `reseed_counter` for HMAC_DRBG) — CSP. Lives for the lifetime
-//!   of the DRBG instance. The keying material (`Key`, `V`, `C`) is
-//!   zeroized on drop via volatile writes (see `oxicrypt-zeroize`);
-//!   `reseed_counter` and the instantiation flag are not, and carry
-//!   no secret material.
+//!   of the DRBG instance. The keying material (`Key`, `V`, `C`) and the
+//!   count of bits generated since the last instantiate or reseed are
+//!   zeroized on drop and at uninstantiate via volatile writes (see
+//!   `oxicrypt-zeroize`); `reseed_counter` and the instantiation flag
+//!   are not, and carry no secret material.
 //! - **Generated output** — public once returned, but must be
 //!   treated as CSP-material by the caller if used to key other
 //!   services.
@@ -108,10 +109,15 @@
 //! module has failed, so a module that entered its error state during the
 //! call returns no output (ISO/IEC 19790 §7.3.3 b)). Between the two, a
 //! generate checks that the instance is instantiated, the request length,
-//! and the additional input against `MAX_MODULE_ADDITIONAL_INPUT`. When an
-//! automatic reseed is due, the reseed takes the request's additional
-//! input and the algorithm runs with none (SP 800-90A §9.3.2). An empty
-//! additional input is the Null input. Instantiate methods
+//! and the additional input against `MAX_MODULE_ADDITIONAL_INPUT`. An
+//! instance the module seeded is due an automatic reseed once it has
+//! generated 2^17 bits or more since it was last seeded (SP 800-90C §5.3),
+//! or once its reseed counter reaches 2^48. The check is made once, before
+//! generation, so a request that crosses the limit completes (§5.2.3).
+//! When an automatic reseed is due, the reseed takes the request's
+//! additional input and the algorithm runs with none (SP 800-90A §9.3.2).
+//! If its draw returns `Busy`, so does the generate, and the instance is
+//! unchanged. An empty additional input is the Null input. Instantiate methods
 //! gate on the active profile via [`oxicrypt_module::Service::CtrDrbgAes128`],
 //! `Service::CtrDrbgAes192`, `Service::CtrDrbgAes256`, `Service::HashDrbgSha256`,
 //! `Service::HashDrbgSha384`, `Service::HashDrbgSha512`, `Service::HmacDrbgSha256`,

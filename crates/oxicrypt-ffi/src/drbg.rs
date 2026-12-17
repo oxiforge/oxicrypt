@@ -18,8 +18,8 @@
 //!       calling process's id
 //!
 //!   oxi_hmac_drbg_sha256_generate(handle, additional, additional_len, out, out_len)
-//!     → output; the DRBG reseeds itself from the seed path when it
-//!       reaches the SP 800-90A reseed interval
+//!     → output; the DRBG reseeds itself from the seed path after 2^17
+//!       bits of output and when it reaches the SP 800-90A reseed interval
 //!
 //!   oxi_hmac_drbg_sha256_reseed_from_module(handle, additional, additional_len)
 //!     → an explicit reseed from the seed path
@@ -365,7 +365,8 @@ unsafe fn staged(
 ///
 /// The handle is seeded by the module: `_instantiate_from_module` draws its
 /// entropy input and nonce from the module's seed path, and the DRBG reseeds
-/// itself from the same path at the SP 800-90A reseed interval. A forked
+/// itself from the same path after 2^17 bits of output and at the SP 800-90A
+/// reseed interval. A forked
 /// child inherits a copy that returns `InvalidInput = 5` until the child
 /// re-instantiates it with `_instantiate_from_module`. The handle has no
 /// busy flag: callers serialise all calls on one handle.
@@ -516,8 +517,9 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_reseed_from_module(
 /// HMAC_DRBG-SHA-256 Generate (SP 800-90A §10.1.2.5).
 ///
 /// Produces `out_len` pseudorandom bytes into `out`. The DRBG reseeds
-/// itself from the module's seed path when it reaches the SP 800-90A
-/// reseed interval, so `OxiResult::ReseedRequired = 9` never occurs.
+/// itself from the module's seed path after 2^17 bits of output and when it
+/// reaches the SP 800-90A reseed interval, so
+/// `OxiResult::ReseedRequired = 9` never occurs.
 ///
 /// `additional_input` may be NULL when `additional_input_len` is 0
 /// (mapped to `additional_input = None`); a NULL with
@@ -579,7 +581,8 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_generate(
 ///
 /// The handle is seeded by the module: `_instantiate_from_module` draws its
 /// entropy input and nonce from the module's seed path, and the DRBG reseeds
-/// itself from the same path at the SP 800-90A reseed interval. A forked
+/// itself from the same path after 2^17 bits of output and at the SP 800-90A
+/// reseed interval. A forked
 /// child inherits a copy that returns `InvalidInput = 5` until the child
 /// re-instantiates it with `_instantiate_from_module`. The handle has no
 /// busy flag: callers serialise all calls on one handle.
@@ -730,7 +733,8 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha384_generate(
 ///
 /// The handle is seeded by the module: `_instantiate_from_module` draws its
 /// entropy input and nonce from the module's seed path, and the DRBG reseeds
-/// itself from the same path at the SP 800-90A reseed interval. A forked
+/// itself from the same path after 2^17 bits of output and at the SP 800-90A
+/// reseed interval. A forked
 /// child inherits a copy that returns `InvalidInput = 5` until the child
 /// re-instantiates it with `_instantiate_from_module`. The handle has no
 /// busy flag: callers serialise all calls on one handle.
@@ -889,7 +893,8 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha512_generate(
 ///
 /// The handle is seeded by the module: `_instantiate_from_module` draws its
 /// entropy input and nonce from the module's seed path, and the DRBG reseeds
-/// itself from the same path at the SP 800-90A reseed interval. A forked
+/// itself from the same path after 2^17 bits of output and at the SP 800-90A
+/// reseed interval. A forked
 /// child inherits a copy that returns `InvalidInput = 5` until the child
 /// re-instantiates it with `_instantiate_from_module`. The handle has no
 /// busy flag: callers serialise all calls on one handle.
@@ -1036,7 +1041,8 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha256_generate(
 ///
 /// The handle is seeded by the module: `_instantiate_from_module` draws its
 /// entropy input and nonce from the module's seed path, and the DRBG reseeds
-/// itself from the same path at the SP 800-90A reseed interval. A forked
+/// itself from the same path after 2^17 bits of output and at the SP 800-90A
+/// reseed interval. A forked
 /// child inherits a copy that returns `InvalidInput = 5` until the child
 /// re-instantiates it with `_instantiate_from_module`. The handle has no
 /// busy flag: callers serialise all calls on one handle.
@@ -1180,7 +1186,8 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha384_generate(
 ///
 /// The handle is seeded by the module: `_instantiate_from_module` draws its
 /// entropy input and nonce from the module's seed path, and the DRBG reseeds
-/// itself from the same path at the SP 800-90A reseed interval. A forked
+/// itself from the same path after 2^17 bits of output and at the SP 800-90A
+/// reseed interval. A forked
 /// child inherits a copy that returns `InvalidInput = 5` until the child
 /// re-instantiates it with `_instantiate_from_module`. The handle has no
 /// busy flag: callers serialise all calls on one handle.
@@ -1342,7 +1349,8 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha512_generate(
 ///
 /// The handle is seeded by the module: `_instantiate_from_module` draws its
 /// entropy input and nonce from the module's seed path, and the DRBG reseeds
-/// itself from the same path at the SP 800-90A reseed interval. A forked
+/// itself from the same path after 2^17 bits of output and at the SP 800-90A
+/// reseed interval. A forked
 /// child inherits a copy that returns `InvalidInput = 5` until the child
 /// re-instantiates it with `_instantiate_from_module`. The handle has no
 /// busy flag: callers serialise all calls on one handle.
@@ -1499,7 +1507,8 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes128_generate_df(
 ///
 /// The handle is seeded by the module: `_instantiate_from_module` draws its
 /// entropy input and nonce from the module's seed path, and the DRBG reseeds
-/// itself from the same path at the SP 800-90A reseed interval. A forked
+/// itself from the same path after 2^17 bits of output and at the SP 800-90A
+/// reseed interval. A forked
 /// child inherits a copy that returns `InvalidInput = 5` until the child
 /// re-instantiates it with `_instantiate_from_module`. The handle has no
 /// busy flag: callers serialise all calls on one handle.
@@ -1644,7 +1653,8 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes192_generate_df(
 ///
 /// The handle is seeded by the module: `_instantiate_from_module` draws its
 /// entropy input and nonce from the module's seed path, and the DRBG reseeds
-/// itself from the same path at the SP 800-90A reseed interval. A forked
+/// itself from the same path after 2^17 bits of output and at the SP 800-90A
+/// reseed interval. A forked
 /// child inherits a copy that returns `InvalidInput = 5` until the child
 /// re-instantiates it with `_instantiate_from_module`. The handle has no
 /// busy flag: callers serialise all calls on one handle.

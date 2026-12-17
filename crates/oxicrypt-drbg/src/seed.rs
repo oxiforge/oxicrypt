@@ -343,6 +343,9 @@ fn draw(out: &mut [u8]) -> Result<(), RbgError> {
     #[cfg(any(test, feature = "fault-injection"))]
     {
         seam::count_draw();
+        if seam::take_fault(FaultClass::DrawBusy) {
+            return Err(RbgError::Busy);
+        }
         if let Some(replacement) = seam::installed_draw() {
             return replacement(out);
         }

@@ -697,8 +697,9 @@ pub unsafe extern "C" fn oxi_drbg_reseed(
 /// `additional` may be NULL when `additional_len` is 0; additional input
 /// longer than the DRBG accepts from a reseed returns `InvalidInput = 5`.
 /// A request above 65536 bytes returns `OutputTooLong = 12`. A handle that
-/// reaches its reseed interval reseeds itself from the seed path first, and
-/// a failed draw then returns `Busy = 32` or `EntropyUnavailable = 33`.
+/// has produced 2^17 bits since it was last seeded, or reaches its reseed
+/// interval, reseeds itself from the seed path first, and a failed draw
+/// then returns `Busy = 32` or `EntropyUnavailable = 33`.
 /// `out` is written only on success, and must not overlap `additional`.
 ///
 /// # Safety
