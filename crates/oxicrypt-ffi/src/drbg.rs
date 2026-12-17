@@ -38,28 +38,34 @@
 //! in the order the shared `OxiDrbg` handle uses, and return the first
 //! failure:
 //!
-//! 1. A NULL handle returns `NullPointer = 10`. An optional input of
-//!    `_instantiate_from_module` or `_reseed_from_module` that is NULL with
-//!    a non-zero length, or longer than `isize::MAX`, returns
-//!    `InvalidInput = 5`. `_generate` returns `NullPointer = 10` for a NULL
-//!    output or additional input with a non-zero length, and
-//!    `InvalidInput = 5` for additional input longer than `isize::MAX`.
+//! 1. A NULL handle, or a NULL output of `_generate` whatever its length,
+//!    returns `NullPointer = 10`. An optional input that is NULL with a
+//!    non-zero length, a length above `isize::MAX`, a range that passes the
+//!    end of the address space, or a range that overlaps the output or the
+//!    handle returns `InvalidInput = 5`.
 //! 2. A module that is not operational returns `NotOperational = 1`.
 //! 3. A DRBG the active profile does not allow returns
 //!    `AlgorithmRestricted = 6`.
 //! 4. A handle instantiated by another process returns `InvalidInput = 5`.
-//!    `_instantiate_from_module` skips this check and the next: it takes
-//!    over a handle inherited across fork and replaces its state.
-//! 5. A handle never instantiated with `_instantiate_from_module` returns
-//!    `Uninstantiated = 8`.
-//! 6. An input the DRBG would refuse returns `InvalidInput = 5`.
-//! 7. The operation itself returns the DRBG's own codes, among them
-//!    `OutputTooLong = 12` (`_generate` refuses a request above 65536 bytes
-//!    before allocating it), `Busy = 32` (the seed path was held too long)
-//!    and `EntropyUnavailable = 33`. A handle seeded by the module reseeds
+//!    `_instantiate_from_module` accepts such a handle: it checks the
+//!    personalization length first, and replaces the handle's state only
+//!    once it draws.
+//! 5. The typed handles have no busy check; the caller serialises calls.
+//! 6. An input longer than the DRBG accepts returns `InvalidInput = 5`, on
+//!    an uninstantiated handle too.
+//! 7. The operation itself: `Uninstantiated = 8` for a handle never
+//!    instantiated with `_instantiate_from_module`, `OutputTooLong = 12`
+//!    (`_generate` refuses a request above 65536 bytes before allocating
+//!    it), `Busy = 32` (the seed path was held too long) and
+//!    `EntropyUnavailable = 33`. A handle seeded by the module reseeds
 //!    itself, so `ReseedRequired = 9` never occurs.
 //!
 //! Output is written only on success.
+//!
+//! # Deprecation
+//!
+//! All 45 functions of this module are deprecated and are removed at ABI 5.
+//! Each one's documentation names the `OxiDrbg` function that replaces it.
 //!
 //! # Thread-safety contract
 //!
@@ -83,9 +89,12 @@
 //! Its state lives on the heap; the caller holds a pointer to it and MUST
 //! pair every `_new` with the matching `_free`.
 
+use crate::aes::shares_byte;
 use crate::error::{OxiResult as R, status_module};
 use crate::handle::OxiHandle;
-use crate::rbg::{MAX_REQUEST_BYTES, write_out};
+use crate::rbg::{
+    MAX_REQUEST_BYTES, alloc_handle, optional_input, out_of_range, overlaps_handle, write_out,
+};
 use core::ffi::c_int;
 use core::sync::atomic::Ordering;
 use oxicrypt_drbg::{
@@ -146,6 +155,22 @@ pub(crate) unsafe fn typed_drbg_access<H: TypedDrbg>(
         return Err(R::NullPointer);
     }
     // SAFETY: `h` is non-NULL and, by contract, a live handle nothing else
+    // reaches during the call; the caller confines the borrow to that call.
+    let handle = unsafe { this_process(h) }?;
+    instantiated(handle)
+}
+
+/// Step 4 of the check order for a typed handle: `InvalidInput` for a
+/// handle instantiated by another process, a copy inherited across fork.
+/// Returns the handle's state.
+///
+/// # Safety
+///
+/// `h` must be a non-NULL live handle that nothing else reaches while the
+/// returned borrow is used. The `'static` lifetime is not a promise: the
+/// caller must not use the borrow after the C call it serves returns.
+unsafe fn this_process<H: TypedDrbg>(h: *mut H) -> Result<&'static mut OxiHandle<H::Inner>, R> {
+    // SAFETY: `h` is non-NULL and, by contract, a live handle nothing else
     // reaches during the call.
     let handle: *mut OxiHandle<H::Inner> = unsafe { (*h).handle() };
     // SAFETY: as above; the caller confines the borrow to the call it serves.
@@ -154,34 +179,23 @@ pub(crate) unsafe fn typed_drbg_access<H: TypedDrbg>(
     if recorded != 0 && recorded != current_process() {
         return Err(R::InvalidInput);
     }
-    if recorded == 0 {
+    Ok(handle)
+}
+
+/// The DRBG of a handle of this process, or `Uninstantiated` for a handle
+/// never instantiated with `_instantiate_from_module`.
+fn instantiated<T>(handle: &mut OxiHandle<T>) -> Result<&mut T, R> {
+    if handle.pid.load(Ordering::Acquire) == 0 {
         return Err(R::Uninstantiated);
     }
     handle.as_mut().ok_or(R::Internal)
 }
 
-/// Borrows an optional caller input, which may be NULL only with length 0.
-/// A NULL pointer with a non-zero length, or a length above `isize::MAX`,
-/// returns `InvalidInput`.
-///
-/// # Safety
-///
-/// A non-NULL `ptr` must be valid for reads of `len` bytes for `'a`.
-unsafe fn optional_input<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], R> {
-    if len > isize::MAX.unsigned_abs() || (ptr.is_null() && len > 0) {
-        return Err(R::InvalidInput);
-    }
-    if len == 0 {
-        return Ok(&[]);
-    }
-    // SAFETY: `ptr` is non-NULL here and the caller guarantees it is valid
-    // for `len` bytes; `len` is at most `isize::MAX`.
-    Ok(unsafe { core::slice::from_raw_parts(ptr, len) })
-}
-
 /// The body of every `_instantiate_from_module` function. Checks the handle,
 /// the personalization string, the module state and the profile, then
-/// instantiates the handle's DRBG in place with `instantiate`. On success it
+/// instantiates the handle's DRBG in place with `instantiate`, which
+/// refuses an over-long personalization string before it changes the
+/// handle. A handle inherited across fork is accepted. On success it
 /// records the calling process's id. A personalization string the DRBG
 /// refuses changes nothing; any other failure leaves the DRBG zeroized and
 /// the handle recorded as never instantiated.
@@ -199,6 +213,9 @@ unsafe fn instantiate_typed<H: TypedDrbg>(
 ) -> c_int {
     if h.is_null() {
         return R::NullPointer as c_int;
+    }
+    if overlaps_handle(perso, perso_len, h) {
+        return R::InvalidInput as c_int;
     }
     // SAFETY: a non-NULL `perso` is valid for `perso_len` bytes by contract.
     let perso = match unsafe { optional_input(perso, perso_len) } {
@@ -231,9 +248,10 @@ unsafe fn instantiate_typed<H: TypedDrbg>(
     }
 }
 
-/// The body of every `_reseed_from_module` function. Checks the handle, the
-/// additional input, the module state and the profile, reaches the DRBG
-/// through [`typed_drbg_access`], then reseeds it with `reseed`.
+/// The body of every `_reseed_from_module` function. Checks the handle and
+/// the additional input, the module state, the profile and the handle's
+/// process, refuses additional input longer than `max_additional`, then
+/// reseeds the DRBG of an instantiated handle with `reseed`.
 ///
 /// # Safety
 ///
@@ -245,6 +263,7 @@ unsafe fn reseed_typed<H: TypedDrbg>(
     additional: *const u8,
     additional_len: usize,
     service: Service,
+    max_additional: usize,
     reseed: impl FnOnce(&mut H::Inner, &[u8]) -> Result<(), Error>,
 ) -> c_int
 where
@@ -252,6 +271,9 @@ where
 {
     if h.is_null() {
         return R::NullPointer as c_int;
+    }
+    if overlaps_handle(additional, additional_len, h) {
+        return R::InvalidInput as c_int;
     }
     // SAFETY: a non-NULL `additional` is valid for `additional_len` bytes by
     // contract.
@@ -265,19 +287,27 @@ where
     if let Err(e) = oxicrypt_module::require_allowed(service) {
         return R::from(e) as c_int;
     }
-    // SAFETY: `h` is a live handle nothing else reaches during the call, by
-    // contract; the borrow ends with this function.
-    let drbg = match unsafe { typed_drbg_access(h) } {
-        Ok(d) => d,
+    // SAFETY: `h` is a non-NULL live handle nothing else reaches during the
+    // call, by contract; the borrow ends with this function.
+    let handle = match unsafe { this_process(h) } {
+        Ok(handle) => handle,
         Err(e) => return e as c_int,
     };
-    status_module(reseed(drbg, additional))
+    if additional.len() > max_additional {
+        return R::InvalidInput as c_int;
+    }
+    match instantiated(handle) {
+        Ok(drbg) => status_module(reseed(drbg, additional)),
+        Err(e) => e as c_int,
+    }
 }
 
-/// The body of every `_generate` function. Checks the handle and the output
-/// and additional-input pointers, the module state and the profile, reaches
-/// the DRBG through [`typed_drbg_access`], refuses additional input longer
-/// than `max_additional`, then generates through [`staged`].
+/// The body of every `_generate` function. Checks the handle, the output
+/// and the additional input, the module state, the profile and the
+/// handle's process, refuses additional input longer than `max_additional`,
+/// then generates from the DRBG of an instantiated handle through
+/// [`staged`]. An empty additional input is the Null input, whatever its
+/// pointer.
 ///
 /// # Safety
 ///
@@ -301,19 +331,21 @@ unsafe fn generate_typed<H: TypedDrbg>(
 where
     H::Inner: 'static,
 {
-    if h.is_null() || (out.is_null() && out_len > 0) {
+    if h.is_null() || out.is_null() {
         return R::NullPointer as c_int;
     }
-    // NULL with a non-zero length is refused by slice_from_raw with NullPointer.
-    let additional: Option<&[u8]> = if additional.is_null() && additional_len == 0 {
-        None
-    } else {
-        // SAFETY: a non-NULL `additional` is valid for `additional_len`
-        // bytes by contract.
-        match unsafe { crate::slice_from_raw(additional, additional_len) } {
-            Ok(s) => Some(s),
-            Err(e) => return e,
-        }
+    if out_of_range(out, out_len)
+        || shares_byte((out.addr(), out_len), (additional.addr(), additional_len))
+        || overlaps_handle(out, out_len, h)
+        || overlaps_handle(additional, additional_len, h)
+    {
+        return R::InvalidInput as c_int;
+    }
+    // SAFETY: a non-NULL `additional` is valid for `additional_len` bytes by
+    // contract.
+    let additional = match unsafe { optional_input(additional, additional_len) } {
+        Ok(a) => a,
+        Err(e) => return e as c_int,
     };
     if let Err(e) = oxicrypt_module::require_operational() {
         return R::from(e) as c_int;
@@ -321,20 +353,25 @@ where
     if let Err(e) = oxicrypt_module::require_allowed(service) {
         return R::from(e) as c_int;
     }
-    // SAFETY: `h` is a live handle nothing else reaches during the call, by
-    // contract; the borrow ends with this function.
-    let drbg = match unsafe { typed_drbg_access(h) } {
-        Ok(d) => d,
+    // SAFETY: `h` is a non-NULL live handle nothing else reaches during the
+    // call, by contract; the borrow ends with this function.
+    let handle = match unsafe { this_process(h) } {
+        Ok(handle) => handle,
         Err(e) => return e as c_int,
     };
-    if additional_len > max_additional {
+    if additional.len() > max_additional {
         return R::InvalidInput as c_int;
     }
+    let drbg = match instantiated(handle) {
+        Ok(drbg) => drbg,
+        Err(e) => return e as c_int,
+    };
     // Refused before the private buffer is allocated, so a request of any
     // length costs no allocation of that length.
     if out_len > MAX_REQUEST_BYTES {
         return R::OutputTooLong as c_int;
     }
+    let additional = (!additional.is_empty()).then_some(additional);
     // SAFETY: `out` is valid for writes of `out_len` bytes by contract.
     unsafe { staged(out, out_len, |buf| generate(drbg, additional, buf)) }
 }
@@ -392,11 +429,18 @@ impl TypedDrbg for OxiHmacDrbgSha256 {
     }
 }
 
+/// Deprecated: use `oxi_hmac_drbg_sha256_new_rbg`, which constructs an
+/// `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+/// the next ABI number.
+///
 /// Allocate a new, **uninstantiated** HMAC_DRBG-SHA-256 handle.
 ///
 /// On success, writes a heap-allocated handle pointer through
 /// `out_handle` and returns `OxiResult::Ok = 0`. The caller owns
 /// the handle and MUST release it with [`oxi_hmac_drbg_sha256_free`].
+/// Returns `NullPointer = 10` when `out_handle` is NULL, and
+/// `Internal = 255` when the allocation fails, leaving `*out_handle`
+/// unchanged in both cases.
 ///
 /// The newly-allocated handle is uninstantiated — calling
 /// [`oxi_hmac_drbg_sha256_generate`] or
@@ -412,18 +456,17 @@ impl TypedDrbg for OxiHmacDrbgSha256 {
 pub unsafe extern "C" fn oxi_hmac_drbg_sha256_new(
     out_handle: *mut *mut OxiHmacDrbgSha256,
 ) -> c_int {
-    if out_handle.is_null() {
-        return R::NullPointer as c_int;
-    }
-    let boxed = Box::new(OxiHmacDrbgSha256 {
+    let handle = OxiHmacDrbgSha256 {
         inner: OxiHandle::new(HmacDrbgSha256::new()),
-    });
-    // SAFETY: `out_handle` is non-NULL after the check above and valid for
-    // a write of one pointer by contract.
-    unsafe { *out_handle = Box::into_raw(boxed) };
-    R::Ok as c_int
+    };
+    // SAFETY: `out_handle` is NULL or valid for a write of one pointer, by
+    // contract.
+    unsafe { alloc_handle(out_handle, handle) }
 }
 
+/// Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// Free an HMAC_DRBG-SHA-256 handle. NULL-safe.
 ///
 /// After this call the caller's pointer is dangling; the caller
@@ -445,11 +488,15 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_free(handle: *mut OxiHmacDrbgSha25
     if handle.is_null() {
         return;
     }
-    // SAFETY: `handle` is a live `Box` from the matching `_new` that has not
-    // been freed, by contract.
+    // SAFETY: `handle` is a live allocation from the matching `_new`, made by
+    // `alloc_handle` with the handle's layout, that has not been freed, by
+    // contract.
     unsafe { crate::rbg::wipe_and_free(handle) };
 }
 
+/// Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// HMAC_DRBG-SHA-256 Instantiate from the module's seed path
 /// (SP 800-90A §10.1.2.3), with an optional personalization string.
 ///
@@ -458,10 +505,13 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_free(handle: *mut OxiHmacDrbgSha25
 /// and records the calling process's id. In a forked child this is the
 /// call that makes an inherited handle usable again.
 ///
-/// `perso` may be NULL when `perso_len` is 0; NULL with a non-zero length
-/// returns `OxiResult::InvalidInput = 5`. A personalization string longer
-/// than the DRBG accepts returns `InvalidInput = 5` before any draw. Every
-/// refusal before the draw leaves the handle as it was. A failed draw
+/// `perso` may be NULL when `perso_len` is 0. NULL with a non-zero length,
+/// a length above `PTRDIFF_MAX`, a range that passes the end of the address
+/// space or one that overlaps the handle returns
+/// `OxiResult::InvalidInput = 5`. A personalization string longer than the
+/// DRBG accepts returns `InvalidInput = 5` before any draw, a handle
+/// inherited across fork included. Every refusal before the draw leaves
+/// the handle as it was. A failed draw
 /// returns `OxiResult::Busy = 32` (retry after a pause) or
 /// `OxiResult::EntropyUnavailable = 33` and leaves the handle
 /// uninstantiated: generate and reseed return `Uninstantiated = 8` until
@@ -490,17 +540,22 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_instantiate_from_module(
     }
 }
 
+/// Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// HMAC_DRBG-SHA-256 Reseed from the module's seed path
 /// (SP 800-90A §10.1.2.4), with optional additional input.
 ///
-/// `additional` may be NULL when `additional_len` is 0; NULL with a
-/// non-zero length returns `OxiResult::InvalidInput = 5`. A handle never
-/// instantiated with [`oxi_hmac_drbg_sha256_instantiate_from_module`]
-/// returns `OxiResult::Uninstantiated = 8`, and a handle instantiated by
-/// another process returns `InvalidInput = 5`. Additional input longer
-/// than the DRBG accepts returns `InvalidInput = 5` before any draw. A
-/// failed draw returns `OxiResult::Busy = 32` or
-/// `OxiResult::EntropyUnavailable = 33`.
+/// `additional` may be NULL when `additional_len` is 0. NULL with a
+/// non-zero length, a length above `PTRDIFF_MAX`, a range that passes the
+/// end of the address space or one that overlaps the handle returns
+/// `OxiResult::InvalidInput = 5`. A handle instantiated by another process
+/// returns `InvalidInput = 5`. Additional input longer than the DRBG
+/// accepts returns `InvalidInput = 5` before any draw, on a handle never
+/// instantiated too. A handle never instantiated with
+/// [`oxi_hmac_drbg_sha256_instantiate_from_module`] otherwise returns
+/// `OxiResult::Uninstantiated = 8`. A failed draw returns
+/// `OxiResult::Busy = 32` or `OxiResult::EntropyUnavailable = 33`.
 ///
 /// # Safety
 ///
@@ -520,11 +575,15 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_reseed_from_module(
             additional,
             additional_len,
             Service::HmacDrbgSha256,
+            HmacDrbgSha256::MAX_MODULE_ADDITIONAL_INPUT,
             HmacDrbgSha256::reseed_from_module,
         )
     }
 }
 
+/// Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// HMAC_DRBG-SHA-256 Generate (SP 800-90A §10.1.2.5).
 ///
 /// Produces `out_len` pseudorandom bytes into `out`. The DRBG reseeds
@@ -532,18 +591,23 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_reseed_from_module(
 /// reaches the SP 800-90A reseed interval, so
 /// `OxiResult::ReseedRequired = 9` never occurs.
 ///
-/// `additional_input` may be NULL when `additional_input_len` is 0
-/// (mapped to `additional_input = None`); a NULL with
-/// non-zero length returns `OxiResult::NullPointer = 10`.
+/// A NULL `out` returns `OxiResult::NullPointer = 10`, whatever `out_len`.
+/// `additional_input` may be NULL when `additional_input_len` is 0; an
+/// empty additional input is the Null input whatever its pointer. A NULL
+/// `additional_input` with a non-zero length, a length above `PTRDIFF_MAX`,
+/// a range that passes the end of the address space, and `out` sharing a
+/// byte with `additional_input` or either sharing a byte with the handle
+/// return `OxiResult::InvalidInput = 5`.
 ///
-/// Returns `OxiResult::Uninstantiated = 8` if the handle was never
-/// instantiated with [`oxi_hmac_drbg_sha256_instantiate_from_module`],
-/// and `OxiResult::InvalidInput = 5` if it was instantiated by another
-/// process or `additional_input_len` exceeds the additional input the
-/// DRBG accepts from a module reseed. Returns
-/// `OxiResult::OutputTooLong = 12` if `out_len` exceeds the
-/// SP 800-90A Table 2 `max_number_of_bits_per_request` ceiling
-/// (`2^19` bits = 65 536 bytes). `out` is written only on success.
+/// Returns `OxiResult::InvalidInput = 5` if the handle was instantiated
+/// by another process, then if `additional_input_len` exceeds the
+/// additional input the DRBG accepts from a module reseed, on a handle
+/// never instantiated too. Returns `OxiResult::Uninstantiated = 8` if the
+/// handle was never instantiated with
+/// [`oxi_hmac_drbg_sha256_instantiate_from_module`], and
+/// `OxiResult::OutputTooLong = 12` if `out_len` exceeds the SP 800-90A
+/// Table 2 `max_number_of_bits_per_request` ceiling (`2^19` bits =
+/// 65 536 bytes). `out` is written only on success.
 ///
 /// # Safety
 ///
@@ -610,6 +674,10 @@ impl TypedDrbg for OxiHmacDrbgSha384 {
     }
 }
 
+/// Deprecated: use `oxi_hmac_drbg_sha384_new_rbg`, which constructs an
+/// `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+/// the next ABI number.
+///
 /// Allocate a new, uninstantiated HMAC_DRBG-SHA-384 handle. See
 /// [`oxi_hmac_drbg_sha256_new`] for full contract.
 ///
@@ -621,18 +689,17 @@ impl TypedDrbg for OxiHmacDrbgSha384 {
 pub unsafe extern "C" fn oxi_hmac_drbg_sha384_new(
     out_handle: *mut *mut OxiHmacDrbgSha384,
 ) -> c_int {
-    if out_handle.is_null() {
-        return R::NullPointer as c_int;
-    }
-    let boxed = Box::new(OxiHmacDrbgSha384 {
+    let handle = OxiHmacDrbgSha384 {
         inner: OxiHandle::new(HmacDrbgSha384::new()),
-    });
-    // SAFETY: `out_handle` is non-NULL after the check above and valid for
-    // a write of one pointer by contract.
-    unsafe { *out_handle = Box::into_raw(boxed) };
-    R::Ok as c_int
+    };
+    // SAFETY: `out_handle` is NULL or valid for a write of one pointer, by
+    // contract.
+    unsafe { alloc_handle(out_handle, handle) }
 }
 
+/// Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// Free an HMAC_DRBG-SHA-384 handle. NULL-safe. See
 /// [`oxi_hmac_drbg_sha256_free`] for zeroization semantics.
 ///
@@ -645,11 +712,15 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha384_free(handle: *mut OxiHmacDrbgSha38
     if handle.is_null() {
         return;
     }
-    // SAFETY: `handle` is a live `Box` from the matching `_new` that has not
-    // been freed, by contract.
+    // SAFETY: `handle` is a live allocation from the matching `_new`, made by
+    // `alloc_handle` with the handle's layout, that has not been freed, by
+    // contract.
     unsafe { crate::rbg::wipe_and_free(handle) };
 }
 
+/// Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// HMAC_DRBG-SHA-384 Instantiate from the module's seed path
 /// (SP 800-90A §10.1.2.3). See
 /// [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full contract.
@@ -678,6 +749,9 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha384_instantiate_from_module(
     }
 }
 
+/// Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// HMAC_DRBG-SHA-384 Reseed from the module's seed path
 /// (SP 800-90A §10.1.2.4). See
 /// [`oxi_hmac_drbg_sha256_reseed_from_module`] for the full contract.
@@ -700,11 +774,15 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha384_reseed_from_module(
             additional,
             additional_len,
             Service::HmacDrbgSha384,
+            HmacDrbgSha384::MAX_MODULE_ADDITIONAL_INPUT,
             HmacDrbgSha384::reseed_from_module,
         )
     }
 }
 
+/// Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// HMAC_DRBG-SHA-384 Generate (SP 800-90A §10.1.2.5). See
 /// [`oxi_hmac_drbg_sha256_generate`] for full contract; the
 /// `out_len` ceiling is the alg-independent
@@ -762,6 +840,10 @@ impl TypedDrbg for OxiHmacDrbgSha512 {
     }
 }
 
+/// Deprecated: use `oxi_hmac_drbg_sha512_new_rbg`, which constructs an
+/// `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+/// the next ABI number.
+///
 /// Allocate a new, uninstantiated HMAC_DRBG-SHA-512 handle. See
 /// [`oxi_hmac_drbg_sha256_new`] for full contract.
 ///
@@ -773,18 +855,17 @@ impl TypedDrbg for OxiHmacDrbgSha512 {
 pub unsafe extern "C" fn oxi_hmac_drbg_sha512_new(
     out_handle: *mut *mut OxiHmacDrbgSha512,
 ) -> c_int {
-    if out_handle.is_null() {
-        return R::NullPointer as c_int;
-    }
-    let boxed = Box::new(OxiHmacDrbgSha512 {
+    let handle = OxiHmacDrbgSha512 {
         inner: OxiHandle::new(HmacDrbgSha512::new()),
-    });
-    // SAFETY: `out_handle` is non-NULL after the check above and valid for
-    // a write of one pointer by contract.
-    unsafe { *out_handle = Box::into_raw(boxed) };
-    R::Ok as c_int
+    };
+    // SAFETY: `out_handle` is NULL or valid for a write of one pointer, by
+    // contract.
+    unsafe { alloc_handle(out_handle, handle) }
 }
 
+/// Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// Free an HMAC_DRBG-SHA-512 handle. NULL-safe.
 ///
 /// # Safety
@@ -796,11 +877,15 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha512_free(handle: *mut OxiHmacDrbgSha51
     if handle.is_null() {
         return;
     }
-    // SAFETY: `handle` is a live `Box` from the matching `_new` that has not
-    // been freed, by contract.
+    // SAFETY: `handle` is a live allocation from the matching `_new`, made by
+    // `alloc_handle` with the handle's layout, that has not been freed, by
+    // contract.
     unsafe { crate::rbg::wipe_and_free(handle) };
 }
 
+/// Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// HMAC_DRBG-SHA-512 Instantiate from the module's seed path
 /// (SP 800-90A §10.1.2.3). See
 /// [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full contract.
@@ -830,6 +915,9 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha512_instantiate_from_module(
     }
 }
 
+/// Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// HMAC_DRBG-SHA-512 Reseed from the module's seed path
 /// (SP 800-90A §10.1.2.4). See
 /// [`oxi_hmac_drbg_sha256_reseed_from_module`] for the full contract.
@@ -852,11 +940,15 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha512_reseed_from_module(
             additional,
             additional_len,
             Service::HmacDrbgSha512,
+            HmacDrbgSha512::MAX_MODULE_ADDITIONAL_INPUT,
             HmacDrbgSha512::reseed_from_module,
         )
     }
 }
 
+/// Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// HMAC_DRBG-SHA-512 Generate (SP 800-90A §10.1.2.5). See
 /// [`oxi_hmac_drbg_sha256_generate`].
 ///
@@ -922,6 +1014,10 @@ impl TypedDrbg for OxiHashDrbgSha256 {
     }
 }
 
+/// Deprecated: use `oxi_hash_drbg_sha256_new_rbg`, which constructs an
+/// `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+/// the next ABI number.
+///
 /// Allocate a new, uninstantiated Hash_DRBG-SHA-256 handle. See
 /// [`oxi_hmac_drbg_sha256_new`] for full contract.
 ///
@@ -933,18 +1029,17 @@ impl TypedDrbg for OxiHashDrbgSha256 {
 pub unsafe extern "C" fn oxi_hash_drbg_sha256_new(
     out_handle: *mut *mut OxiHashDrbgSha256,
 ) -> c_int {
-    if out_handle.is_null() {
-        return R::NullPointer as c_int;
-    }
-    let boxed = Box::new(OxiHashDrbgSha256 {
+    let handle = OxiHashDrbgSha256 {
         inner: OxiHandle::new(HashDrbgSha256::new()),
-    });
-    // SAFETY: `out_handle` is non-NULL after the check above and valid for
-    // a write of one pointer by contract.
-    unsafe { *out_handle = Box::into_raw(boxed) };
-    R::Ok as c_int
+    };
+    // SAFETY: `out_handle` is NULL or valid for a write of one pointer, by
+    // contract.
+    unsafe { alloc_handle(out_handle, handle) }
 }
 
+/// Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// Free a Hash_DRBG-SHA-256 handle. NULL-safe.
 ///
 /// # Safety
@@ -956,11 +1051,15 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha256_free(handle: *mut OxiHashDrbgSha25
     if handle.is_null() {
         return;
     }
-    // SAFETY: `handle` is a live `Box` from the matching `_new` that has not
-    // been freed, by contract.
+    // SAFETY: `handle` is a live allocation from the matching `_new`, made by
+    // `alloc_handle` with the handle's layout, that has not been freed, by
+    // contract.
     unsafe { crate::rbg::wipe_and_free(handle) };
 }
 
+/// Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// Hash_DRBG-SHA-256 Instantiate from the module's seed path
 /// (SP 800-90A §10.1.1.2). See
 /// [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full contract.
@@ -988,6 +1087,9 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha256_instantiate_from_module(
     }
 }
 
+/// Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// Hash_DRBG-SHA-256 Reseed from the module's seed path
 /// (SP 800-90A §10.1.1.3). See
 /// [`oxi_hmac_drbg_sha256_reseed_from_module`] for the full contract.
@@ -1010,11 +1112,15 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha256_reseed_from_module(
             additional,
             additional_len,
             Service::HashDrbgSha256,
+            HashDrbgSha256::MAX_MODULE_ADDITIONAL_INPUT,
             HashDrbgSha256::reseed_from_module,
         )
     }
 }
 
+/// Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// Hash_DRBG-SHA-256 Generate (SP 800-90A §10.1.1.4). See
 /// [`oxi_hmac_drbg_sha256_generate`].
 ///
@@ -1070,6 +1176,10 @@ impl TypedDrbg for OxiHashDrbgSha384 {
     }
 }
 
+/// Deprecated: use `oxi_hash_drbg_sha384_new_rbg`, which constructs an
+/// `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+/// the next ABI number.
+///
 /// Allocate a new, uninstantiated Hash_DRBG-SHA-384 handle.
 ///
 /// # Safety
@@ -1080,18 +1190,17 @@ impl TypedDrbg for OxiHashDrbgSha384 {
 pub unsafe extern "C" fn oxi_hash_drbg_sha384_new(
     out_handle: *mut *mut OxiHashDrbgSha384,
 ) -> c_int {
-    if out_handle.is_null() {
-        return R::NullPointer as c_int;
-    }
-    let boxed = Box::new(OxiHashDrbgSha384 {
+    let handle = OxiHashDrbgSha384 {
         inner: OxiHandle::new(HashDrbgSha384::new()),
-    });
-    // SAFETY: `out_handle` is non-NULL after the check above and valid for
-    // a write of one pointer by contract.
-    unsafe { *out_handle = Box::into_raw(boxed) };
-    R::Ok as c_int
+    };
+    // SAFETY: `out_handle` is NULL or valid for a write of one pointer, by
+    // contract.
+    unsafe { alloc_handle(out_handle, handle) }
 }
 
+/// Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// Free a Hash_DRBG-SHA-384 handle. NULL-safe.
 ///
 /// # Safety
@@ -1103,11 +1212,15 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha384_free(handle: *mut OxiHashDrbgSha38
     if handle.is_null() {
         return;
     }
-    // SAFETY: `handle` is a live `Box` from the matching `_new` that has not
-    // been freed, by contract.
+    // SAFETY: `handle` is a live allocation from the matching `_new`, made by
+    // `alloc_handle` with the handle's layout, that has not been freed, by
+    // contract.
     unsafe { crate::rbg::wipe_and_free(handle) };
 }
 
+/// Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// Hash_DRBG-SHA-384 Instantiate from the module's seed path. The
 /// instantiated security strength is 256 bits (SP 800-57 Part 1). See
 /// [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full contract.
@@ -1135,6 +1248,9 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha384_instantiate_from_module(
     }
 }
 
+/// Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// Hash_DRBG-SHA-384 Reseed from the module's seed path. See
 /// [`oxi_hmac_drbg_sha256_reseed_from_module`] for the full contract.
 ///
@@ -1156,11 +1272,15 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha384_reseed_from_module(
             additional,
             additional_len,
             Service::HashDrbgSha384,
+            HashDrbgSha384::MAX_MODULE_ADDITIONAL_INPUT,
             HashDrbgSha384::reseed_from_module,
         )
     }
 }
 
+/// Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// Hash_DRBG-SHA-384 Generate. See [`oxi_hmac_drbg_sha256_generate`].
 ///
 /// # Safety
@@ -1215,6 +1335,10 @@ impl TypedDrbg for OxiHashDrbgSha512 {
     }
 }
 
+/// Deprecated: use `oxi_hash_drbg_sha512_new_rbg`, which constructs an
+/// `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+/// the next ABI number.
+///
 /// Allocate a new, uninstantiated Hash_DRBG-SHA-512 handle.
 ///
 /// # Safety
@@ -1225,18 +1349,17 @@ impl TypedDrbg for OxiHashDrbgSha512 {
 pub unsafe extern "C" fn oxi_hash_drbg_sha512_new(
     out_handle: *mut *mut OxiHashDrbgSha512,
 ) -> c_int {
-    if out_handle.is_null() {
-        return R::NullPointer as c_int;
-    }
-    let boxed = Box::new(OxiHashDrbgSha512 {
+    let handle = OxiHashDrbgSha512 {
         inner: OxiHandle::new(HashDrbgSha512::new()),
-    });
-    // SAFETY: `out_handle` is non-NULL after the check above and valid for
-    // a write of one pointer by contract.
-    unsafe { *out_handle = Box::into_raw(boxed) };
-    R::Ok as c_int
+    };
+    // SAFETY: `out_handle` is NULL or valid for a write of one pointer, by
+    // contract.
+    unsafe { alloc_handle(out_handle, handle) }
 }
 
+/// Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// Free a Hash_DRBG-SHA-512 handle. NULL-safe.
 ///
 /// # Safety
@@ -1248,11 +1371,15 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha512_free(handle: *mut OxiHashDrbgSha51
     if handle.is_null() {
         return;
     }
-    // SAFETY: `handle` is a live `Box` from the matching `_new` that has not
-    // been freed, by contract.
+    // SAFETY: `handle` is a live allocation from the matching `_new`, made by
+    // `alloc_handle` with the handle's layout, that has not been freed, by
+    // contract.
     unsafe { crate::rbg::wipe_and_free(handle) };
 }
 
+/// Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// Hash_DRBG-SHA-512 Instantiate from the module's seed path. The
 /// instantiated security strength is 256 bits. See
 /// [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full contract.
@@ -1280,6 +1407,9 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha512_instantiate_from_module(
     }
 }
 
+/// Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// Hash_DRBG-SHA-512 Reseed from the module's seed path. See
 /// [`oxi_hmac_drbg_sha256_reseed_from_module`] for the full contract.
 ///
@@ -1301,11 +1431,15 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha512_reseed_from_module(
             additional,
             additional_len,
             Service::HashDrbgSha512,
+            HashDrbgSha512::MAX_MODULE_ADDITIONAL_INPUT,
             HashDrbgSha512::reseed_from_module,
         )
     }
 }
 
+/// Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// Hash_DRBG-SHA-512 Generate. See [`oxi_hmac_drbg_sha256_generate`].
 ///
 /// # Safety
@@ -1378,6 +1512,10 @@ impl TypedDrbg for OxiCtrDrbgAes128 {
     }
 }
 
+/// Deprecated: use `oxi_ctr_drbg_aes128_new_rbg`, which constructs an
+/// `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+/// the next ABI number.
+///
 /// Allocate a new, uninstantiated CTR_DRBG-AES-128 handle. Caller
 /// must subsequently call
 /// [`oxi_ctr_drbg_aes128_instantiate_from_module`] before generate /
@@ -1389,18 +1527,17 @@ impl TypedDrbg for OxiCtrDrbgAes128 {
 /// `*mut OxiCtrDrbgAes128`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ctr_drbg_aes128_new(out_handle: *mut *mut OxiCtrDrbgAes128) -> c_int {
-    if out_handle.is_null() {
-        return R::NullPointer as c_int;
-    }
-    let boxed = Box::new(OxiCtrDrbgAes128 {
+    let handle = OxiCtrDrbgAes128 {
         inner: OxiHandle::new(CtrDrbgAes128::new()),
-    });
-    // SAFETY: `out_handle` is non-NULL after the check above and valid for
-    // a write of one pointer by contract.
-    unsafe { *out_handle = Box::into_raw(boxed) };
-    R::Ok as c_int
+    };
+    // SAFETY: `out_handle` is NULL or valid for a write of one pointer, by
+    // contract.
+    unsafe { alloc_handle(out_handle, handle) }
 }
 
+/// Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// Free a CTR_DRBG-AES-128 handle. NULL-safe. Drop on
 /// `oxicrypt_drbg::CtrDrbgAes128` zeroizes the internal `(Key, V, reseed_counter)`
 /// state via `oxicrypt-zeroize`, and every byte of the handle is then zeroized
@@ -1415,11 +1552,15 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes128_free(handle: *mut OxiCtrDrbgAes128)
     if handle.is_null() {
         return;
     }
-    // SAFETY: `handle` is a live `Box` from the matching `_new` that has not
-    // been freed, by contract.
+    // SAFETY: `handle` is a live allocation from the matching `_new`, made by
+    // `alloc_handle` with the handle's layout, that has not been freed, by
+    // contract.
     unsafe { crate::rbg::wipe_and_free(handle) };
 }
 
+/// Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// CTR_DRBG-AES-128 Instantiate from the module's seed path, through the
 /// derivation function (SP 800-90A §10.2.1.3.2). The instantiated security
 /// strength is 128 bits. See
@@ -1448,6 +1589,9 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes128_instantiate_from_module(
     }
 }
 
+/// Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// CTR_DRBG-AES-128 Reseed from the module's seed path, through the
 /// derivation function (SP 800-90A §10.2.1.4.2). See
 /// [`oxi_hmac_drbg_sha256_reseed_from_module`] for the full contract.
@@ -1470,17 +1614,21 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes128_reseed_from_module(
             additional,
             additional_len,
             Service::CtrDrbgAes128,
+            CtrDrbgAes128::MAX_MODULE_ADDITIONAL_INPUT,
             CtrDrbgAes128::reseed_from_module,
         )
     }
 }
 
+/// Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// CTR_DRBG-AES-128 Generate, **df** variant (SP 800-90A
 /// §10.2.1.5.2). `additional_input` is passed through
 /// `Block_Cipher_df` before being mixed in, and is bounded by the
 /// additional input the DRBG accepts from a module reseed; longer
 /// returns `OxiResult::InvalidInput = 5`. NULL+0 is the no-AI call;
-/// NULL with non-zero length returns `OxiResult::NullPointer = 10`.
+/// NULL with non-zero length returns `OxiResult::InvalidInput = 5`.
 /// `out_len` is bounded by `2^16` bytes. See
 /// [`oxi_hmac_drbg_sha256_generate`] for the rest of the contract.
 ///
@@ -1536,6 +1684,10 @@ impl TypedDrbg for OxiCtrDrbgAes192 {
     }
 }
 
+/// Deprecated: use `oxi_ctr_drbg_aes192_new_rbg`, which constructs an
+/// `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+/// the next ABI number.
+///
 /// Allocate a new, uninstantiated CTR_DRBG-AES-192 handle. See
 /// [`oxi_ctr_drbg_aes128_new`].
 ///
@@ -1545,18 +1697,17 @@ impl TypedDrbg for OxiCtrDrbgAes192 {
 /// `*mut OxiCtrDrbgAes192`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ctr_drbg_aes192_new(out_handle: *mut *mut OxiCtrDrbgAes192) -> c_int {
-    if out_handle.is_null() {
-        return R::NullPointer as c_int;
-    }
-    let boxed = Box::new(OxiCtrDrbgAes192 {
+    let handle = OxiCtrDrbgAes192 {
         inner: OxiHandle::new(CtrDrbgAes192::new()),
-    });
-    // SAFETY: `out_handle` is non-NULL after the check above and valid for
-    // a write of one pointer by contract.
-    unsafe { *out_handle = Box::into_raw(boxed) };
-    R::Ok as c_int
+    };
+    // SAFETY: `out_handle` is NULL or valid for a write of one pointer, by
+    // contract.
+    unsafe { alloc_handle(out_handle, handle) }
 }
 
+/// Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// Free a CTR_DRBG-AES-192 handle. NULL-safe.
 ///
 /// # Safety
@@ -1568,11 +1719,15 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes192_free(handle: *mut OxiCtrDrbgAes192)
     if handle.is_null() {
         return;
     }
-    // SAFETY: `handle` is a live `Box` from the matching `_new` that has not
-    // been freed, by contract.
+    // SAFETY: `handle` is a live allocation from the matching `_new`, made by
+    // `alloc_handle` with the handle's layout, that has not been freed, by
+    // contract.
     unsafe { crate::rbg::wipe_and_free(handle) };
 }
 
+/// Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// CTR_DRBG-AES-192 Instantiate from the module's seed path, through the
 /// derivation function. The instantiated security strength is 192 bits.
 /// See [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full
@@ -1601,6 +1756,9 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes192_instantiate_from_module(
     }
 }
 
+/// Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// CTR_DRBG-AES-192 Reseed from the module's seed path, through the
 /// derivation function. See [`oxi_hmac_drbg_sha256_reseed_from_module`]
 /// for the full contract.
@@ -1623,11 +1781,15 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes192_reseed_from_module(
             additional,
             additional_len,
             Service::CtrDrbgAes192,
+            CtrDrbgAes192::MAX_MODULE_ADDITIONAL_INPUT,
             CtrDrbgAes192::reseed_from_module,
         )
     }
 }
 
+/// Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// CTR_DRBG-AES-192 Generate, df. See [`oxi_ctr_drbg_aes128_generate_df`].
 ///
 /// # Safety
@@ -1682,6 +1844,10 @@ impl TypedDrbg for OxiCtrDrbgAes256 {
     }
 }
 
+/// Deprecated: use `oxi_ctr_drbg_aes256_new_rbg`, which constructs an
+/// `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+/// the next ABI number.
+///
 /// Allocate a new, uninstantiated CTR_DRBG-AES-256 handle.
 ///
 /// # Safety
@@ -1690,18 +1856,17 @@ impl TypedDrbg for OxiCtrDrbgAes256 {
 /// `*mut OxiCtrDrbgAes256`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ctr_drbg_aes256_new(out_handle: *mut *mut OxiCtrDrbgAes256) -> c_int {
-    if out_handle.is_null() {
-        return R::NullPointer as c_int;
-    }
-    let boxed = Box::new(OxiCtrDrbgAes256 {
+    let handle = OxiCtrDrbgAes256 {
         inner: OxiHandle::new(CtrDrbgAes256::new()),
-    });
-    // SAFETY: `out_handle` is non-NULL after the check above and valid for
-    // a write of one pointer by contract.
-    unsafe { *out_handle = Box::into_raw(boxed) };
-    R::Ok as c_int
+    };
+    // SAFETY: `out_handle` is NULL or valid for a write of one pointer, by
+    // contract.
+    unsafe { alloc_handle(out_handle, handle) }
 }
 
+/// Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// Free a CTR_DRBG-AES-256 handle. NULL-safe.
 ///
 /// # Safety
@@ -1713,11 +1878,15 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes256_free(handle: *mut OxiCtrDrbgAes256)
     if handle.is_null() {
         return;
     }
-    // SAFETY: `handle` is a live `Box` from the matching `_new` that has not
-    // been freed, by contract.
+    // SAFETY: `handle` is a live allocation from the matching `_new`, made by
+    // `alloc_handle` with the handle's layout, that has not been freed, by
+    // contract.
     unsafe { crate::rbg::wipe_and_free(handle) };
 }
 
+/// Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// CTR_DRBG-AES-256 Instantiate from the module's seed path, through the
 /// derivation function. The instantiated security strength is 256 bits.
 /// See [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full
@@ -1746,6 +1915,9 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes256_instantiate_from_module(
     }
 }
 
+/// Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+/// is removed at ABI 5, the next ABI number.
+///
 /// CTR_DRBG-AES-256 Reseed from the module's seed path, through the
 /// derivation function. See [`oxi_hmac_drbg_sha256_reseed_from_module`]
 /// for the full contract.
@@ -1768,11 +1940,15 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes256_reseed_from_module(
             additional,
             additional_len,
             Service::CtrDrbgAes256,
+            CtrDrbgAes256::MAX_MODULE_ADDITIONAL_INPUT,
             CtrDrbgAes256::reseed_from_module,
         )
     }
 }
 
+/// Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+/// function is removed at ABI 5, the next ABI number.
+///
 /// CTR_DRBG-AES-256 Generate, df. See [`oxi_ctr_drbg_aes128_generate_df`].
 ///
 /// # Safety

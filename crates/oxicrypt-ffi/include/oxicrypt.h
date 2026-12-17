@@ -8488,11 +8488,18 @@ int oxi_aes_cmac_verify(const OxiAesCmacKey *key,
                         const uint8_t *mac);
 
 /*
+ Deprecated: use `oxi_hmac_drbg_sha256_new_rbg`, which constructs an
+ `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+ the next ABI number.
+
  Allocate a new, **uninstantiated** HMAC_DRBG-SHA-256 handle.
 
  On success, writes a heap-allocated handle pointer through
  `out_handle` and returns `OxiResult::Ok = 0`. The caller owns
  the handle and MUST release it with [`oxi_hmac_drbg_sha256_free`].
+ Returns `NullPointer = 10` when `out_handle` is NULL, and
+ `Internal = 255` when the allocation fails, leaving `*out_handle`
+ unchanged in both cases.
 
  The newly-allocated handle is uninstantiated — calling
  [`oxi_hmac_drbg_sha256_generate`] or
@@ -8508,6 +8515,9 @@ int oxi_aes_cmac_verify(const OxiAesCmacKey *key,
 int oxi_hmac_drbg_sha256_new(OxiHmacDrbgSha256 **out_handle);
 
 /*
+ Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  Free an HMAC_DRBG-SHA-256 handle. NULL-safe.
 
  After this call the caller's pointer is dangling; the caller
@@ -8528,6 +8538,9 @@ int oxi_hmac_drbg_sha256_new(OxiHmacDrbgSha256 **out_handle);
 void oxi_hmac_drbg_sha256_free(OxiHmacDrbgSha256 *handle);
 
 /*
+ Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  HMAC_DRBG-SHA-256 Instantiate from the module's seed path
  (SP 800-90A §10.1.2.3), with an optional personalization string.
 
@@ -8536,10 +8549,13 @@ void oxi_hmac_drbg_sha256_free(OxiHmacDrbgSha256 *handle);
  and records the calling process's id. In a forked child this is the
  call that makes an inherited handle usable again.
 
- `perso` may be NULL when `perso_len` is 0; NULL with a non-zero length
- returns `OxiResult::InvalidInput = 5`. A personalization string longer
- than the DRBG accepts returns `InvalidInput = 5` before any draw. Every
- refusal before the draw leaves the handle as it was. A failed draw
+ `perso` may be NULL when `perso_len` is 0. NULL with a non-zero length,
+ a length above `PTRDIFF_MAX`, a range that passes the end of the address
+ space or one that overlaps the handle returns
+ `OxiResult::InvalidInput = 5`. A personalization string longer than the
+ DRBG accepts returns `InvalidInput = 5` before any draw, a handle
+ inherited across fork included. Every refusal before the draw leaves
+ the handle as it was. A failed draw
  returns `OxiResult::Busy = 32` (retry after a pause) or
  `OxiResult::EntropyUnavailable = 33` and leaves the handle
  uninstantiated: generate and reseed return `Uninstantiated = 8` until
@@ -8556,17 +8572,22 @@ int oxi_hmac_drbg_sha256_instantiate_from_module(OxiHmacDrbgSha256 *handle,
                                                  uintptr_t perso_len);
 
 /*
+ Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  HMAC_DRBG-SHA-256 Reseed from the module's seed path
  (SP 800-90A §10.1.2.4), with optional additional input.
 
- `additional` may be NULL when `additional_len` is 0; NULL with a
- non-zero length returns `OxiResult::InvalidInput = 5`. A handle never
- instantiated with [`oxi_hmac_drbg_sha256_instantiate_from_module`]
- returns `OxiResult::Uninstantiated = 8`, and a handle instantiated by
- another process returns `InvalidInput = 5`. Additional input longer
- than the DRBG accepts returns `InvalidInput = 5` before any draw. A
- failed draw returns `OxiResult::Busy = 32` or
- `OxiResult::EntropyUnavailable = 33`.
+ `additional` may be NULL when `additional_len` is 0. NULL with a
+ non-zero length, a length above `PTRDIFF_MAX`, a range that passes the
+ end of the address space or one that overlaps the handle returns
+ `OxiResult::InvalidInput = 5`. A handle instantiated by another process
+ returns `InvalidInput = 5`. Additional input longer than the DRBG
+ accepts returns `InvalidInput = 5` before any draw, on a handle never
+ instantiated too. A handle never instantiated with
+ [`oxi_hmac_drbg_sha256_instantiate_from_module`] otherwise returns
+ `OxiResult::Uninstantiated = 8`. A failed draw returns
+ `OxiResult::Busy = 32` or `OxiResult::EntropyUnavailable = 33`.
 
  # Safety
 
@@ -8579,6 +8600,9 @@ int oxi_hmac_drbg_sha256_reseed_from_module(OxiHmacDrbgSha256 *handle,
                                             uintptr_t additional_len);
 
 /*
+ Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  HMAC_DRBG-SHA-256 Generate (SP 800-90A §10.1.2.5).
 
  Produces `out_len` pseudorandom bytes into `out`. The DRBG reseeds
@@ -8586,18 +8610,23 @@ int oxi_hmac_drbg_sha256_reseed_from_module(OxiHmacDrbgSha256 *handle,
  reaches the SP 800-90A reseed interval, so
  `OxiResult::ReseedRequired = 9` never occurs.
 
- `additional_input` may be NULL when `additional_input_len` is 0
- (mapped to `additional_input = None`); a NULL with
- non-zero length returns `OxiResult::NullPointer = 10`.
+ A NULL `out` returns `OxiResult::NullPointer = 10`, whatever `out_len`.
+ `additional_input` may be NULL when `additional_input_len` is 0; an
+ empty additional input is the Null input whatever its pointer. A NULL
+ `additional_input` with a non-zero length, a length above `PTRDIFF_MAX`,
+ a range that passes the end of the address space, and `out` sharing a
+ byte with `additional_input` or either sharing a byte with the handle
+ return `OxiResult::InvalidInput = 5`.
 
- Returns `OxiResult::Uninstantiated = 8` if the handle was never
- instantiated with [`oxi_hmac_drbg_sha256_instantiate_from_module`],
- and `OxiResult::InvalidInput = 5` if it was instantiated by another
- process or `additional_input_len` exceeds the additional input the
- DRBG accepts from a module reseed. Returns
- `OxiResult::OutputTooLong = 12` if `out_len` exceeds the
- SP 800-90A Table 2 `max_number_of_bits_per_request` ceiling
- (`2^19` bits = 65 536 bytes). `out` is written only on success.
+ Returns `OxiResult::InvalidInput = 5` if the handle was instantiated
+ by another process, then if `additional_input_len` exceeds the
+ additional input the DRBG accepts from a module reseed, on a handle
+ never instantiated too. Returns `OxiResult::Uninstantiated = 8` if the
+ handle was never instantiated with
+ [`oxi_hmac_drbg_sha256_instantiate_from_module`], and
+ `OxiResult::OutputTooLong = 12` if `out_len` exceeds the SP 800-90A
+ Table 2 `max_number_of_bits_per_request` ceiling (`2^19` bits =
+ 65 536 bytes). `out` is written only on success.
 
  # Safety
 
@@ -8614,6 +8643,10 @@ int oxi_hmac_drbg_sha256_generate(OxiHmacDrbgSha256 *handle,
                                   uintptr_t out_len);
 
 /*
+ Deprecated: use `oxi_hmac_drbg_sha384_new_rbg`, which constructs an
+ `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+ the next ABI number.
+
  Allocate a new, uninstantiated HMAC_DRBG-SHA-384 handle. See
  [`oxi_hmac_drbg_sha256_new`] for full contract.
 
@@ -8625,6 +8658,9 @@ int oxi_hmac_drbg_sha256_generate(OxiHmacDrbgSha256 *handle,
 int oxi_hmac_drbg_sha384_new(OxiHmacDrbgSha384 **out_handle);
 
 /*
+ Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  Free an HMAC_DRBG-SHA-384 handle. NULL-safe. See
  [`oxi_hmac_drbg_sha256_free`] for zeroization semantics.
 
@@ -8636,6 +8672,9 @@ int oxi_hmac_drbg_sha384_new(OxiHmacDrbgSha384 **out_handle);
 void oxi_hmac_drbg_sha384_free(OxiHmacDrbgSha384 *handle);
 
 /*
+ Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  HMAC_DRBG-SHA-384 Instantiate from the module's seed path
  (SP 800-90A §10.1.2.3). See
  [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full contract.
@@ -8652,6 +8691,9 @@ int oxi_hmac_drbg_sha384_instantiate_from_module(OxiHmacDrbgSha384 *handle,
                                                  uintptr_t perso_len);
 
 /*
+ Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  HMAC_DRBG-SHA-384 Reseed from the module's seed path
  (SP 800-90A §10.1.2.4). See
  [`oxi_hmac_drbg_sha256_reseed_from_module`] for the full contract.
@@ -8667,6 +8709,9 @@ int oxi_hmac_drbg_sha384_reseed_from_module(OxiHmacDrbgSha384 *handle,
                                             uintptr_t additional_len);
 
 /*
+ Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  HMAC_DRBG-SHA-384 Generate (SP 800-90A §10.1.2.5). See
  [`oxi_hmac_drbg_sha256_generate`] for full contract; the
  `out_len` ceiling is the alg-independent
@@ -8687,6 +8732,10 @@ int oxi_hmac_drbg_sha384_generate(OxiHmacDrbgSha384 *handle,
                                   uintptr_t out_len);
 
 /*
+ Deprecated: use `oxi_hmac_drbg_sha512_new_rbg`, which constructs an
+ `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+ the next ABI number.
+
  Allocate a new, uninstantiated HMAC_DRBG-SHA-512 handle. See
  [`oxi_hmac_drbg_sha256_new`] for full contract.
 
@@ -8698,6 +8747,9 @@ int oxi_hmac_drbg_sha384_generate(OxiHmacDrbgSha384 *handle,
 int oxi_hmac_drbg_sha512_new(OxiHmacDrbgSha512 **out_handle);
 
 /*
+ Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  Free an HMAC_DRBG-SHA-512 handle. NULL-safe.
 
  # Safety
@@ -8708,6 +8760,9 @@ int oxi_hmac_drbg_sha512_new(OxiHmacDrbgSha512 **out_handle);
 void oxi_hmac_drbg_sha512_free(OxiHmacDrbgSha512 *handle);
 
 /*
+ Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  HMAC_DRBG-SHA-512 Instantiate from the module's seed path
  (SP 800-90A §10.1.2.3). See
  [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full contract.
@@ -8725,6 +8780,9 @@ int oxi_hmac_drbg_sha512_instantiate_from_module(OxiHmacDrbgSha512 *handle,
                                                  uintptr_t perso_len);
 
 /*
+ Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  HMAC_DRBG-SHA-512 Reseed from the module's seed path
  (SP 800-90A §10.1.2.4). See
  [`oxi_hmac_drbg_sha256_reseed_from_module`] for the full contract.
@@ -8740,6 +8798,9 @@ int oxi_hmac_drbg_sha512_reseed_from_module(OxiHmacDrbgSha512 *handle,
                                             uintptr_t additional_len);
 
 /*
+ Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  HMAC_DRBG-SHA-512 Generate (SP 800-90A §10.1.2.5). See
  [`oxi_hmac_drbg_sha256_generate`].
 
@@ -8758,6 +8819,10 @@ int oxi_hmac_drbg_sha512_generate(OxiHmacDrbgSha512 *handle,
                                   uintptr_t out_len);
 
 /*
+ Deprecated: use `oxi_hash_drbg_sha256_new_rbg`, which constructs an
+ `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+ the next ABI number.
+
  Allocate a new, uninstantiated Hash_DRBG-SHA-256 handle. See
  [`oxi_hmac_drbg_sha256_new`] for full contract.
 
@@ -8769,6 +8834,9 @@ int oxi_hmac_drbg_sha512_generate(OxiHmacDrbgSha512 *handle,
 int oxi_hash_drbg_sha256_new(OxiHashDrbgSha256 **out_handle);
 
 /*
+ Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  Free a Hash_DRBG-SHA-256 handle. NULL-safe.
 
  # Safety
@@ -8779,6 +8847,9 @@ int oxi_hash_drbg_sha256_new(OxiHashDrbgSha256 **out_handle);
 void oxi_hash_drbg_sha256_free(OxiHashDrbgSha256 *handle);
 
 /*
+ Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  Hash_DRBG-SHA-256 Instantiate from the module's seed path
  (SP 800-90A §10.1.1.2). See
  [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full contract.
@@ -8794,6 +8865,9 @@ int oxi_hash_drbg_sha256_instantiate_from_module(OxiHashDrbgSha256 *handle,
                                                  uintptr_t perso_len);
 
 /*
+ Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  Hash_DRBG-SHA-256 Reseed from the module's seed path
  (SP 800-90A §10.1.1.3). See
  [`oxi_hmac_drbg_sha256_reseed_from_module`] for the full contract.
@@ -8809,6 +8883,9 @@ int oxi_hash_drbg_sha256_reseed_from_module(OxiHashDrbgSha256 *handle,
                                             uintptr_t additional_len);
 
 /*
+ Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  Hash_DRBG-SHA-256 Generate (SP 800-90A §10.1.1.4). See
  [`oxi_hmac_drbg_sha256_generate`].
 
@@ -8827,6 +8904,10 @@ int oxi_hash_drbg_sha256_generate(OxiHashDrbgSha256 *handle,
                                   uintptr_t out_len);
 
 /*
+ Deprecated: use `oxi_hash_drbg_sha384_new_rbg`, which constructs an
+ `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+ the next ABI number.
+
  Allocate a new, uninstantiated Hash_DRBG-SHA-384 handle.
 
  # Safety
@@ -8837,6 +8918,9 @@ int oxi_hash_drbg_sha256_generate(OxiHashDrbgSha256 *handle,
 int oxi_hash_drbg_sha384_new(OxiHashDrbgSha384 **out_handle);
 
 /*
+ Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  Free a Hash_DRBG-SHA-384 handle. NULL-safe.
 
  # Safety
@@ -8847,6 +8931,9 @@ int oxi_hash_drbg_sha384_new(OxiHashDrbgSha384 **out_handle);
 void oxi_hash_drbg_sha384_free(OxiHashDrbgSha384 *handle);
 
 /*
+ Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  Hash_DRBG-SHA-384 Instantiate from the module's seed path. The
  instantiated security strength is 256 bits (SP 800-57 Part 1). See
  [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full contract.
@@ -8862,6 +8949,9 @@ int oxi_hash_drbg_sha384_instantiate_from_module(OxiHashDrbgSha384 *handle,
                                                  uintptr_t perso_len);
 
 /*
+ Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  Hash_DRBG-SHA-384 Reseed from the module's seed path. See
  [`oxi_hmac_drbg_sha256_reseed_from_module`] for the full contract.
 
@@ -8876,6 +8966,9 @@ int oxi_hash_drbg_sha384_reseed_from_module(OxiHashDrbgSha384 *handle,
                                             uintptr_t additional_len);
 
 /*
+ Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  Hash_DRBG-SHA-384 Generate. See [`oxi_hmac_drbg_sha256_generate`].
 
  # Safety
@@ -8893,6 +8986,10 @@ int oxi_hash_drbg_sha384_generate(OxiHashDrbgSha384 *handle,
                                   uintptr_t out_len);
 
 /*
+ Deprecated: use `oxi_hash_drbg_sha512_new_rbg`, which constructs an
+ `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+ the next ABI number.
+
  Allocate a new, uninstantiated Hash_DRBG-SHA-512 handle.
 
  # Safety
@@ -8903,6 +9000,9 @@ int oxi_hash_drbg_sha384_generate(OxiHashDrbgSha384 *handle,
 int oxi_hash_drbg_sha512_new(OxiHashDrbgSha512 **out_handle);
 
 /*
+ Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  Free a Hash_DRBG-SHA-512 handle. NULL-safe.
 
  # Safety
@@ -8913,6 +9013,9 @@ int oxi_hash_drbg_sha512_new(OxiHashDrbgSha512 **out_handle);
 void oxi_hash_drbg_sha512_free(OxiHashDrbgSha512 *handle);
 
 /*
+ Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  Hash_DRBG-SHA-512 Instantiate from the module's seed path. The
  instantiated security strength is 256 bits. See
  [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full contract.
@@ -8928,6 +9031,9 @@ int oxi_hash_drbg_sha512_instantiate_from_module(OxiHashDrbgSha512 *handle,
                                                  uintptr_t perso_len);
 
 /*
+ Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  Hash_DRBG-SHA-512 Reseed from the module's seed path. See
  [`oxi_hmac_drbg_sha256_reseed_from_module`] for the full contract.
 
@@ -8942,6 +9048,9 @@ int oxi_hash_drbg_sha512_reseed_from_module(OxiHashDrbgSha512 *handle,
                                             uintptr_t additional_len);
 
 /*
+ Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  Hash_DRBG-SHA-512 Generate. See [`oxi_hmac_drbg_sha256_generate`].
 
  # Safety
@@ -8959,6 +9068,10 @@ int oxi_hash_drbg_sha512_generate(OxiHashDrbgSha512 *handle,
                                   uintptr_t out_len);
 
 /*
+ Deprecated: use `oxi_ctr_drbg_aes128_new_rbg`, which constructs an
+ `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+ the next ABI number.
+
  Allocate a new, uninstantiated CTR_DRBG-AES-128 handle. Caller
  must subsequently call
  [`oxi_ctr_drbg_aes128_instantiate_from_module`] before generate /
@@ -8972,6 +9085,9 @@ int oxi_hash_drbg_sha512_generate(OxiHashDrbgSha512 *handle,
 int oxi_ctr_drbg_aes128_new(OxiCtrDrbgAes128 **out_handle);
 
 /*
+ Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  Free a CTR_DRBG-AES-128 handle. NULL-safe. Drop on
  `oxicrypt_drbg::CtrDrbgAes128` zeroizes the internal `(Key, V, reseed_counter)`
  state via `oxicrypt-zeroize`, and every byte of the handle is then zeroized
@@ -8985,6 +9101,9 @@ int oxi_ctr_drbg_aes128_new(OxiCtrDrbgAes128 **out_handle);
 void oxi_ctr_drbg_aes128_free(OxiCtrDrbgAes128 *handle);
 
 /*
+ Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  CTR_DRBG-AES-128 Instantiate from the module's seed path, through the
  derivation function (SP 800-90A §10.2.1.3.2). The instantiated security
  strength is 128 bits. See
@@ -9001,6 +9120,9 @@ int oxi_ctr_drbg_aes128_instantiate_from_module(OxiCtrDrbgAes128 *handle,
                                                 uintptr_t perso_len);
 
 /*
+ Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  CTR_DRBG-AES-128 Reseed from the module's seed path, through the
  derivation function (SP 800-90A §10.2.1.4.2). See
  [`oxi_hmac_drbg_sha256_reseed_from_module`] for the full contract.
@@ -9016,12 +9138,15 @@ int oxi_ctr_drbg_aes128_reseed_from_module(OxiCtrDrbgAes128 *handle,
                                            uintptr_t additional_len);
 
 /*
+ Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  CTR_DRBG-AES-128 Generate, **df** variant (SP 800-90A
  §10.2.1.5.2). `additional_input` is passed through
  `Block_Cipher_df` before being mixed in, and is bounded by the
  additional input the DRBG accepts from a module reseed; longer
  returns `OxiResult::InvalidInput = 5`. NULL+0 is the no-AI call;
- NULL with non-zero length returns `OxiResult::NullPointer = 10`.
+ NULL with non-zero length returns `OxiResult::InvalidInput = 5`.
  `out_len` is bounded by `2^16` bytes. See
  [`oxi_hmac_drbg_sha256_generate`] for the rest of the contract.
 
@@ -9040,6 +9165,10 @@ int oxi_ctr_drbg_aes128_generate_df(OxiCtrDrbgAes128 *handle,
                                     uintptr_t out_len);
 
 /*
+ Deprecated: use `oxi_ctr_drbg_aes192_new_rbg`, which constructs an
+ `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+ the next ABI number.
+
  Allocate a new, uninstantiated CTR_DRBG-AES-192 handle. See
  [`oxi_ctr_drbg_aes128_new`].
 
@@ -9051,6 +9180,9 @@ int oxi_ctr_drbg_aes128_generate_df(OxiCtrDrbgAes128 *handle,
 int oxi_ctr_drbg_aes192_new(OxiCtrDrbgAes192 **out_handle);
 
 /*
+ Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  Free a CTR_DRBG-AES-192 handle. NULL-safe.
 
  # Safety
@@ -9061,6 +9193,9 @@ int oxi_ctr_drbg_aes192_new(OxiCtrDrbgAes192 **out_handle);
 void oxi_ctr_drbg_aes192_free(OxiCtrDrbgAes192 *handle);
 
 /*
+ Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  CTR_DRBG-AES-192 Instantiate from the module's seed path, through the
  derivation function. The instantiated security strength is 192 bits.
  See [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full
@@ -9077,6 +9212,9 @@ int oxi_ctr_drbg_aes192_instantiate_from_module(OxiCtrDrbgAes192 *handle,
                                                 uintptr_t perso_len);
 
 /*
+ Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  CTR_DRBG-AES-192 Reseed from the module's seed path, through the
  derivation function. See [`oxi_hmac_drbg_sha256_reseed_from_module`]
  for the full contract.
@@ -9092,6 +9230,9 @@ int oxi_ctr_drbg_aes192_reseed_from_module(OxiCtrDrbgAes192 *handle,
                                            uintptr_t additional_len);
 
 /*
+ Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  CTR_DRBG-AES-192 Generate, df. See [`oxi_ctr_drbg_aes128_generate_df`].
 
  # Safety
@@ -9109,6 +9250,10 @@ int oxi_ctr_drbg_aes192_generate_df(OxiCtrDrbgAes192 *handle,
                                     uintptr_t out_len);
 
 /*
+ Deprecated: use `oxi_ctr_drbg_aes256_new_rbg`, which constructs an
+ `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
+ the next ABI number.
+
  Allocate a new, uninstantiated CTR_DRBG-AES-256 handle.
 
  # Safety
@@ -9119,6 +9264,9 @@ int oxi_ctr_drbg_aes192_generate_df(OxiCtrDrbgAes192 *handle,
 int oxi_ctr_drbg_aes256_new(OxiCtrDrbgAes256 **out_handle);
 
 /*
+ Deprecated: use `oxi_drbg_free` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  Free a CTR_DRBG-AES-256 handle. NULL-safe.
 
  # Safety
@@ -9129,6 +9277,9 @@ int oxi_ctr_drbg_aes256_new(OxiCtrDrbgAes256 **out_handle);
 void oxi_ctr_drbg_aes256_free(OxiCtrDrbgAes256 *handle);
 
 /*
+ Deprecated: use `oxi_drbg_instantiate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  CTR_DRBG-AES-256 Instantiate from the module's seed path, through the
  derivation function. The instantiated security strength is 256 bits.
  See [`oxi_hmac_drbg_sha256_instantiate_from_module`] for the full
@@ -9145,6 +9296,9 @@ int oxi_ctr_drbg_aes256_instantiate_from_module(OxiCtrDrbgAes256 *handle,
                                                 uintptr_t perso_len);
 
 /*
+ Deprecated: use `oxi_drbg_reseed` on an `OxiDrbg` handle. This function
+ is removed at ABI 5, the next ABI number.
+
  CTR_DRBG-AES-256 Reseed from the module's seed path, through the
  derivation function. See [`oxi_hmac_drbg_sha256_reseed_from_module`]
  for the full contract.
@@ -9160,6 +9314,9 @@ int oxi_ctr_drbg_aes256_reseed_from_module(OxiCtrDrbgAes256 *handle,
                                            uintptr_t additional_len);
 
 /*
+ Deprecated: use `oxi_drbg_generate` on an `OxiDrbg` handle. This
+ function is removed at ABI 5, the next ABI number.
+
  CTR_DRBG-AES-256 Generate, df. See [`oxi_ctr_drbg_aes128_generate_df`].
 
  # Safety
@@ -9279,8 +9436,9 @@ int oxi_ctr_drbg_aes256_new_rbg(OxiDrbg **out);
  optional personalization string, replacing any earlier instantiation.
 
  `perso` may be NULL when `perso_len` is 0. A personalization string
- longer than the DRBG accepts returns `InvalidInput = 5` before any draw.
- The earlier state is zeroized before the draw. A failed draw returns
+ longer than the DRBG accepts returns `InvalidInput = 5` before any draw
+ and leaves the handle as it was, a handle inherited across fork
+ included. The earlier state is zeroized before the draw. A failed draw returns
  `Busy = 32` (retry after a pause) or `EntropyUnavailable = 33` and leaves
  the handle uninstantiated: generate, reseed and
  [`oxi_drbg_strength_bits`] return `Uninstantiated = 8` until it is

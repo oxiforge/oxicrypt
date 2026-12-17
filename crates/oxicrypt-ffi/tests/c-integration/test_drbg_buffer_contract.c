@@ -10,11 +10,11 @@
  *
  *   - a NULL handle, or a NULL required output, returns NullPointer = 10;
  *   - a NULL optional input with a non-zero length returns
- *     InvalidInput = 5, except the typed _generate, whose header documents
- *     NullPointer = 10 for a NULL additional input;
- *   - an input length above SIZE_MAX / 2 returns InvalidInput = 5;
- *   - a typed _generate output length above 65536, the largest request,
- *     returns OutputTooLong = 12 before any allocation of that length;
+ *     InvalidInput = 5;
+ *   - an input or output length above SIZE_MAX / 2 returns
+ *     InvalidInput = 5;
+ *   - a typed _generate output length of 65537, one over the largest
+ *     request, returns OutputTooLong = 12;
  *   - oxi_drbg_generate with `out` and `additional` the same buffer
  *     returns InvalidInput = 5.
  *
@@ -93,13 +93,13 @@ static void expect(const char *name, const char *check, int rc, int want) {
         expect(n, "NULL out", oxi_##prefix##_##gen(h, NULL, 0, NULL, 16),                \
                OXI_RESULT_NULL_POINTER);                                                 \
         expect(n, "NULL additional, length 1", oxi_##prefix##_##gen(h, NULL, 1, buf, 16), \
-               OXI_RESULT_NULL_POINTER);                                                 \
+               OXI_RESULT_INVALID_INPUT);                                                \
         expect(n, "huge additional length", oxi_##prefix##_##gen(h, buf, HUGE_LEN, buf, 16), \
                OXI_RESULT_INVALID_INPUT);                                                \
         expect(n, "out length 65537", oxi_##prefix##_##gen(h, NULL, 0, buf, 65537),     \
                OXI_RESULT_OUTPUT_TOO_LONG);                                              \
         expect(n, "huge out length", oxi_##prefix##_##gen(h, NULL, 0, buf, HUGE_LEN),   \
-               OXI_RESULT_OUTPUT_TOO_LONG);                                              \
+               OXI_RESULT_INVALID_INPUT);                                                \
         oxi_##prefix##_free(h);                                                          \
         return 1;                                                                        \
     }

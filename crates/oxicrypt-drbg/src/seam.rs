@@ -31,6 +31,11 @@
 //! [`FaultClass::DrawBusy`] is not an entropy failure: the next seed-path
 //! draw returns [`RbgError::Busy`], as when the seed path's lock is not
 //! obtained, and the module stays operational.
+//!
+//! [`fail_draw_after`] reaches a later draw than the next: the seed-path
+//! draw that follows a given number of draws returns [`RbgError::Busy`], or
+//! puts the module in its error state and returns
+//! [`RbgError::EntropyUnavailable`], whatever the seed path.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
@@ -77,6 +82,16 @@ impl FaultClass {
     }
 }
 
+/// What the draw [`fail_draw_after`] arms returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawFailure {
+    /// [`RbgError::Busy`]; the module stays operational.
+    Busy,
+    /// [`RbgError::EntropyUnavailable`], after the module enters its error
+    /// state.
+    Entropy,
+}
+
 /// Why [`arm_from_env`] refused its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArmError {
@@ -100,6 +115,10 @@ static UNWIPED_DRAWS: AtomicU64 = AtomicU64::new(0);
 static CONSTRUCTIONS: AtomicU64 = AtomicU64::new(0);
 static OS_DRAWS: AtomicU64 = AtomicU64::new(0);
 static FAULTS: AtomicU8 = AtomicU8::new(0);
+/// The draws [`fail_draw_after`] lets succeed before its failure, or
+/// `u64::MAX` when none is armed.
+static DRAWS_BEFORE_FAILURE: AtomicU64 = AtomicU64::new(u64::MAX);
+static FAILURE_IS_ENTROPY: AtomicBool = AtomicBool::new(false);
 static TIMER_INADEQUATE: AtomicBool = AtomicBool::new(false);
 static PARK_ARMED: AtomicBool = AtomicBool::new(false);
 static PARKED: AtomicBool = AtomicBool::new(false);
@@ -137,6 +156,8 @@ pub fn clear_all() {
     *locked(&STREAM) = None;
     oxicrypt_platform::testing::set_os_random_result(None);
     FAULTS.store(0, Ordering::SeqCst);
+    DRAWS_BEFORE_FAILURE.store(u64::MAX, Ordering::SeqCst);
+    FAILURE_IS_ENTROPY.store(false, Ordering::SeqCst);
     TIMER_INADEQUATE.store(false, Ordering::SeqCst);
     PARK_ARMED.store(false, Ordering::SeqCst);
     PARKED.store(false, Ordering::SeqCst);
@@ -379,6 +400,43 @@ pub(crate) fn take_fault(class: FaultClass) -> bool {
     FAULTS.fetch_and(!class.bit(), Ordering::SeqCst) & class.bit() != 0
 }
 
+/// Arms one `failure` of the seed-path draw that follows the next `skip`
+/// draws, replacing any armed before.
+pub fn fail_draw_after(skip: u32, failure: DrawFailure) {
+    FAILURE_IS_ENTROPY.store(failure == DrawFailure::Entropy, Ordering::SeqCst);
+    DRAWS_BEFORE_FAILURE.store(u64::from(skip), Ordering::SeqCst);
+}
+
+/// Counts one draw against [`fail_draw_after`], returning its failure when
+/// this is the draw it armed.
+pub(crate) fn take_counted_draw_failure() -> Option<DrawFailure> {
+    let mut before = DRAWS_BEFORE_FAILURE.load(Ordering::SeqCst);
+    loop {
+        let next = match before {
+            u64::MAX => return None,
+            0 => u64::MAX,
+            n => n.saturating_sub(1),
+        };
+        match DRAWS_BEFORE_FAILURE.compare_exchange_weak(
+            before,
+            next,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => break,
+            Err(current) => before = current,
+        }
+    }
+    if before != 0 {
+        return None;
+    }
+    Some(if FAILURE_IS_ENTROPY.load(Ordering::SeqCst) {
+        DrawFailure::Entropy
+    } else {
+        DrawFailure::Busy
+    })
+}
+
 /// Sets the output, in bits, after which a module-seeded instance reseeds
 /// before its next generate, until [`clear_all`] restores 2^17.
 pub fn set_reseed_output_bits(bits: u64) {
@@ -554,4 +612,25 @@ fn stream_draw(out: &mut [u8]) -> Result<(), RbgError> {
         oxicrypt_zeroize::zeroize(out);
         RbgError::RequestTooLong
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DrawFailure, clear_all, fail_draw_after, take_counted_draw_failure};
+
+    #[test]
+    fn counted_draw_failure_fires_once_after_its_skip() {
+        let _serial = crate::test_support::serial();
+        clear_all();
+        assert_eq!(take_counted_draw_failure(), None);
+
+        fail_draw_after(2, DrawFailure::Busy);
+        let seen: [_; 5] = core::array::from_fn(|_| take_counted_draw_failure());
+        assert_eq!(seen, [None, None, Some(DrawFailure::Busy), None, None]);
+
+        fail_draw_after(0, DrawFailure::Entropy);
+        assert_eq!(take_counted_draw_failure(), Some(DrawFailure::Entropy));
+        assert_eq!(take_counted_draw_failure(), None);
+        clear_all();
+    }
 }

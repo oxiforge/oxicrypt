@@ -248,6 +248,13 @@ REFUSAL_TEST := test_integrity_unsigned
 SLH_PCT_TESTS := test_slh_dsa_pct_fault_rbg_seed test_slh_dsa_pct_fault_rbg_root \
                  test_slh_dsa_pct_fault_seeded_seed test_slh_dsa_pct_fault_seeded_root
 
+# The fault-injection DRBG tests that drive every handle type through
+# drbg_handles.h.
+DRBG_HANDLE_TESTS := test_drbg_empty_additional_input test_auto_reseed_busy_output_untouched \
+                     test_reinstantiate_failure_uninstantiates \
+                     test_reinstantiate_entropy_failure test_typed_handle_contract \
+                     test_handle_constructors_and_free
+
 # Run against the fault-injection library, compiled with
 # OXICRYPT_FAULT_INJECTION defined.
 FAULT_TESTS := test_pq_rbg_entry_points test_pq_input_checks test_concurrent_services \
@@ -260,12 +267,37 @@ FAULT_TESTS := test_pq_rbg_entry_points test_pq_input_checks test_concurrent_ser
                test_typed_from_module_replace test_typed_uninstantiated_codes \
                test_inherited_handle_reinstantiate test_drbg_fork_two_threads \
                test_entropy_on_demand_codes test_drbg_generate_additional_bounds \
-               test_slh_dsa_keygen_rbg_codes $(SLH_PCT_TESTS)
+               test_slh_dsa_keygen_rbg_codes $(SLH_PCT_TESTS) \
+               $(DRBG_HANDLE_TESTS)
 # Must reach the output check through the test hold, never through a delay.
 HANDSHAKE_TEST := test_output_inhibited_after_failure
 # Prints enumerated=<n>, compared with the DRBG functions oxicrypt.h declares.
 CONTRACT_TEST := test_drbg_buffer_contract
 DRBG_SYMBOL_PATTERN := '^int oxi_[a-z0-9_]*drbg[a-z0-9_]*\('
+# Prints one row=<name> line per typed instantiate, reseed and generate
+# function it drives; the sorted row names are compared, as a list, with
+# those functions oxicrypt.h declares. A missing, extra or duplicated row,
+# or a header with no such function, fails the run.
+TYPED_CONTRACT_TEST := test_typed_handle_contract
+TYPED_SYMBOL_NAME_PATTERN := '^int oxi_(hmac|hash|ctr)_drbg_[a-z0-9]+_(instantiate_from_module|reseed_from_module|generate|generate_df)\('
+# Run inside the test-fault loop after $$t passed, with its output in $$out.
+TYPED_CONTRACT_CHECK = if [ $$t = $(TYPED_CONTRACT_TEST) ]; then \
+	    cmp_dir=$$(mktemp -d); \
+	    echo "$$out" | sed -n 's/^row=\(oxi_[a-z0-9_]*\)$$/\1/p' | sort > "$$cmp_dir/got"; \
+	    grep -oE $(TYPED_SYMBOL_NAME_PATTERN) $(INCLUDE_DIR)/oxicrypt.h | sed 's/^int //; s/($$//' | sort > "$$cmp_dir/want"; \
+	    if [ ! -s "$$cmp_dir/want" ]; then \
+	      echo "FAILED: $$t: oxicrypt.h declares no typed DRBG instantiate, reseed or generate function"; \
+	      failed=$$((failed + 1)); \
+	    elif ! cmp -s "$$cmp_dir/got" "$$cmp_dir/want"; then \
+	      echo "FAILED: $$t: its rows differ from the typed DRBG functions in oxicrypt.h (< rows, > header):"; \
+	      diff "$$cmp_dir/got" "$$cmp_dir/want" | grep '^[<>]'; \
+	      failed=$$((failed + 1)); \
+	    else \
+	      echo "$$t: $$(wc -l < "$$cmp_dir/want") rows match the typed DRBG functions oxicrypt.h declares"; \
+	    fi; \
+	    rm -f "$$cmp_dir/got" "$$cmp_dir/want"; \
+	    rmdir "$$cmp_dir"; \
+	  fi
 FAULT_LIB_DIR := $(CARGO_TARGET_DIR)/fault/release
 FAULT_SO := $(OUT_DIR)/fault/signed/liboxicrypt_ffi.so
 FAULT_BINS := $(addprefix $(OUT_DIR)/fault/bin/,$(FAULT_TESTS))
@@ -390,6 +422,7 @@ test-fault: $(FAULT_BINS) $(FAULT_SO)
 	      echo "$$t: enumerated $$got, oxicrypt.h declares $$want"; \
 	    fi; \
 	  fi; \
+	  $(TYPED_CONTRACT_CHECK); \
 	done; \
 	echo "fault: $$(( $(words $(FAULT_TESTS)) - failed )) passed, $$failed failed"; \
 	[ $$failed -eq 0 ]
@@ -413,6 +446,8 @@ $(OUT_DIR)/fault/bin/%: %.c fault-lib
 	$(CC) $(CFLAGS) -DOXICRYPT_FAULT_INJECTION -o $@ $< -L$(FAULT_LIB_DIR) -loxicrypt_ffi $(LDLIBS)
 
 $(addprefix $(OUT_DIR)/fault/bin/,$(SLH_PCT_TESTS)): slh_dsa_pct_fault.h
+
+$(addprefix $(OUT_DIR)/fault/bin/,$(DRBG_HANDLE_TESTS)): drbg_handles.h
 
 $(OUT_DIR)/cdylib/test_kdf_codes $(OUT_DIR)/staticlib/test_kdf_codes: kdf_boundary_vectors.h
 

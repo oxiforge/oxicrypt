@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
+- The 45 functions of the nine typed DRBG handles, `oxi_<drbg>_new`, `_instantiate_from_module`, `_reseed_from_module`, `_generate` (`_generate_df` on CTR_DRBG) and `_free`. Use the `OxiDrbg` handle: `oxi_<drbg>_new_rbg`, `oxi_drbg_instantiate`, `oxi_drbg_reseed`, `oxi_drbg_generate` and `oxi_drbg_free`. They are removed at ABI 5.
 - `keygen_from_seed` in `oxicrypt-slh-dsa`, which takes the seeds from the caller and is not the approved key generation service. Use `keygen` with a module DRBG.
 - The twelve seed-taking `oxi_slh_dsa_<set>_keygen(seed, pk_out, sk_out)` C functions. Use `oxi_slh_dsa_<set>_keygen_rbg`. They are removed at ABI 5.
 - `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`, which are not an approved service and derive nothing. Use `oxi_hkdf_sha512(salt, salt_len, ikm, ikm_len, info, info_len, okm_out, okm_len)`. They are removed at ABI 5.
@@ -91,6 +92,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The power-up self-tests of `oxicrypt-drbg` no longer include the three CTR_DRBG known-answer tests without the derivation function; `KATS` has 21 entries.
 - The `aes_gcm` example moves from `oxicrypt-aes` to `oxicrypt-drbg` and draws its IV from a module-seeded HMAC_DRBG: `cargo run -p oxicrypt-drbg --example aes_gcm`.
 - An `OxiDrbg` handle or typed DRBG handle whose instantiate fails at the draw is left uninstantiated, where it used to keep its earlier instantiation: after `Busy = 32` it returns `Uninstantiated = 8` until it is instantiated again, and after `EntropyUnavailable = 33` the module is in its error state. `Drbg::instantiate` in the `oxicrypt` crate does the same.
+- **Breaking for C callers of the typed DRBG functions:** the 27 typed `_instantiate_from_module`, `_reseed_from_module` and `_generate` (`_generate_df` on CTR_DRBG) functions check their arguments in the order `oxi_drbg_instantiate`, `oxi_drbg_reseed` and `oxi_drbg_generate` do, and return the same codes. A typed `_generate` returns `InvalidInput = 5`, where it returned `NullPointer = 10`, for a NULL additional input with a non-zero length, and `InvalidInput = 5`, where it returned `OutputTooLong = 12`, for an output length above `SIZE_MAX / 2`; it returns `NullPointer = 10` for a NULL output of length 0. Each typed function returns `InvalidInput = 5` for an input or output range that passes the end of the address space or overlaps the handle, and a typed `_generate` for an output that overlaps the additional input. On a handle never instantiated, an input over the DRBG's limit returns `InvalidInput = 5`, where it returned `Uninstantiated = 8`. A typed `_generate` given a non-NULL additional input of length 0 generates as it does with no additional input.
+- The nine typed DRBG `_new` functions return `Internal = 255`, leaving `*out` unchanged, when the handle cannot be allocated, where they aborted the process.
+- `oxi_drbg_generate` returns `InvalidInput = 5` for an output or additional input range that passes the end of the address space.
+- `oxi_drbg_instantiate`, given a handle inherited from another process with a personalization string over the DRBG's limit, returns `InvalidInput = 5` and leaves the handle as it was, where it reset the handle first.
 
 ## [0.27.0] - 2026-11-27
 

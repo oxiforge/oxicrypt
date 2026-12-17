@@ -241,9 +241,12 @@ const SLH_DSA_SETS: [&str; 12] = [
 ];
 
 /// The text of the comment that immediately precedes the declaration
-/// `int <name>(` in `header`, with only whitespace between them.
+/// `int <name>(` or `void <name>(` in `header`, with only whitespace
+/// between them.
 fn doc_comment<'a>(header: &'a str, name: &str) -> Option<&'a str> {
-    let decl = header.find(&format!("\nint {name}("))?;
+    let decl = header
+        .find(&format!("\nint {name}("))
+        .or_else(|| header.find(&format!("\nvoid {name}(")))?;
     let body = header[..decl].trim_end().strip_suffix("*/")?;
     let start = body.rfind("/*")?;
     Some(&body[start + 2..])
@@ -350,6 +353,82 @@ fn hkdf_sha512_deprecations_name_their_replacement() {
         checked += 1;
     }
     assert_eq!(checked, 2);
+}
+
+/// The nine typed DRBG handles, as the C function names spell them, with
+/// the name of the generate function of each.
+const TYPED_DRBGS: [(&str, &str); 9] = [
+    ("oxi_hmac_drbg_sha256", "generate"),
+    ("oxi_hmac_drbg_sha384", "generate"),
+    ("oxi_hmac_drbg_sha512", "generate"),
+    ("oxi_hash_drbg_sha256", "generate"),
+    ("oxi_hash_drbg_sha384", "generate"),
+    ("oxi_hash_drbg_sha512", "generate"),
+    ("oxi_ctr_drbg_aes128", "generate_df"),
+    ("oxi_ctr_drbg_aes192", "generate_df"),
+    ("oxi_ctr_drbg_aes256", "generate_df"),
+];
+
+/// Each of the 45 typed DRBG handle functions keeps its declaration, and
+/// its header comment marks it deprecated, names the `OxiDrbg` function
+/// that replaces it and names the next ABI number as the one that removes
+/// it.
+#[test]
+fn typed_drbg_functions_deprecated() {
+    let header = read("include/oxicrypt.h");
+    let next = crate::OXI_ABI_VERSION + 1;
+    let mut checked = 0;
+    for (prefix, generate) in TYPED_DRBGS {
+        let pairs = [
+            (format!("{prefix}_new"), format!("{prefix}_new_rbg")),
+            (
+                format!("{prefix}_instantiate_from_module"),
+                "oxi_drbg_instantiate".to_owned(),
+            ),
+            (
+                format!("{prefix}_reseed_from_module"),
+                "oxi_drbg_reseed".to_owned(),
+            ),
+            (
+                format!("{prefix}_{generate}"),
+                "oxi_drbg_generate".to_owned(),
+            ),
+            (format!("{prefix}_free"), "oxi_drbg_free".to_owned()),
+        ];
+        for (name, replacement) in pairs {
+            let doc = doc_comment(&header, &name).unwrap_or_else(|| panic!("{name}: no comment"));
+            assert!(
+                doc_comment(&header, &replacement).is_some(),
+                "{replacement} is not declared"
+            );
+            assert!(
+                names_its_replacement(doc, &replacement, next),
+                "{name}: the comment must say Deprecated, name {replacement} and name ABI {next}:\n{doc}"
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 45);
+
+    // Positive controls: a comment without the replacement's name, without
+    // the word, or with a later ABI is refused, and a `void` declaration is
+    // found.
+    let doc = doc_comment(&header, "oxi_hash_drbg_sha384_reseed_from_module").expect("comment");
+    assert!(names_its_replacement(doc, "oxi_drbg_reseed", next));
+    let unnamed = doc.replace("oxi_drbg_reseed", "the shared handle's reseed");
+    assert!(!names_its_replacement(&unnamed, "oxi_drbg_reseed", next));
+    let undeprecated = doc.replace("Deprecated", "Note");
+    assert!(!names_its_replacement(
+        &undeprecated,
+        "oxi_drbg_reseed",
+        next
+    ));
+    assert!(!names_its_replacement(doc, "oxi_drbg_reseed", next + 1));
+    assert!(!names_its_replacement(doc, "oxi_drbg_generate", next));
+    assert_eq!(
+        doc_comment("/* a */\nvoid oxi_x(void);", "oxi_x"),
+        Some(" a ")
+    );
 }
 
 #[test]

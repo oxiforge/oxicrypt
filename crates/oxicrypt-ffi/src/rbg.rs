@@ -14,14 +14,16 @@
 //!
 //! 1. A required pointer that is NULL returns `NullPointer = 10`. An
 //!    optional pointer that is NULL with a non-zero length, a length above
-//!    `isize::MAX`, or a caller range that overlaps an output or the handle
-//!    returns `InvalidInput = 5`.
+//!    `isize::MAX`, a range that passes the end of the address space, or a
+//!    caller range that overlaps an output or the handle returns
+//!    `InvalidInput = 5`.
 //! 2. A module that is not operational returns `NotOperational = 1`.
 //! 3. A DRBG the active profile does not allow returns
 //!    `AlgorithmRestricted = 6`.
 //! 4. A handle inherited from another process returns `InvalidInput = 5`,
-//!    except from `oxi_drbg_instantiate`, which takes such a handle over
-//!    and instantiates it afresh. A handle is inherited when it was
+//!    except from `oxi_drbg_instantiate`, which checks the personalization
+//!    length and then takes such a handle over and instantiates it afresh.
+//!    A handle is inherited when it was
 //!    instantiated by another process, or when a thread of another process
 //!    held it at the fork, whether or not it was ever instantiated.
 //! 5. A handle in use by another call of this process, or being taken over
@@ -70,6 +72,14 @@ macro_rules! drbg_kinds {
             fn service(&self) -> Service {
                 match self {
                     $(Self::$variant(_) => $alg::DRBG_SERVICE,)*
+                }
+            }
+
+            /// The longest personalization string the DRBG accepts from a
+            /// module instantiate.
+            fn max_personalization(&self) -> usize {
+                match self {
+                    $(Self::$variant(_) => $ty::MAX_MODULE_PERSONALIZATION,)*
                 }
             }
 
@@ -185,6 +195,10 @@ pub struct OxiDrbg {
     /// The held DRBG's service, fixed at construction so the profile check
     /// runs before the handle is held.
     service: Service,
+    /// The longest personalization string the held DRBG accepts, fixed at
+    /// construction so `oxi_drbg_instantiate` refuses a longer one before
+    /// it takes over a handle inherited across fork.
+    max_personalization: usize,
     /// The held DRBG, reached only by the call that holds `holder`.
     inner: UnsafeCell<Option<DrbgKind>>,
 }
@@ -295,23 +309,26 @@ fn take_over(drbg: &OxiDrbg, current: u64) -> Result<Held<'_>, R> {
     reset.map(|()| held)
 }
 
-/// Whether `len` exceeds the largest length a Rust slice can have.
-fn too_long(len: usize) -> bool {
-    len > isize::MAX.unsigned_abs()
+/// Whether a caller range is longer than a Rust slice can be, or passes the
+/// end of the address space.
+pub(crate) fn out_of_range(ptr: *const u8, len: usize) -> bool {
+    len > isize::MAX.unsigned_abs() || ptr.addr().checked_add(len).is_none()
 }
 
-/// Whether a caller range overlaps the handle's own memory.
-fn overlaps_handle(ptr: *const u8, len: usize, drbg: *const OxiDrbg) -> bool {
-    shares_byte((ptr.addr(), len), (drbg.addr(), size_of::<OxiDrbg>()))
+/// Whether a caller range overlaps the memory of the handle at `handle`.
+pub(crate) fn overlaps_handle<T>(ptr: *const u8, len: usize, handle: *const T) -> bool {
+    shares_byte((ptr.addr(), len), (handle.addr(), size_of::<T>()))
 }
 
 /// Borrows an optional caller input, which may be NULL only with length 0.
+/// A NULL pointer with a non-zero length, or a range [`out_of_range`]
+/// refuses, returns `InvalidInput`.
 ///
 /// # Safety
 ///
 /// A non-NULL `ptr` must be valid for reads of `len` bytes for `'a`.
-unsafe fn optional_input<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], R> {
-    if too_long(len) || (ptr.is_null() && len > 0) {
+pub(crate) unsafe fn optional_input<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], R> {
+    if out_of_range(ptr, len) || (ptr.is_null() && len > 0) {
         return Err(R::InvalidInput);
     }
     if len == 0 {
@@ -372,7 +389,8 @@ static FAIL_NEXT_ALLOC: core::sync::atomic::AtomicBool = core::sync::atomic::Ato
 #[cfg(feature = "fault-injection")]
 static LAST_FREED_ZERO: core::sync::atomic::AtomicI8 = core::sync::atomic::AtomicI8::new(-1);
 
-/// Makes the next `_new_rbg` call return `Internal` without allocating.
+/// Makes the next handle constructor, a `_new_rbg` or a typed `_new`,
+/// return `Internal` without allocating.
 #[cfg(feature = "fault-injection")]
 pub(crate) fn fail_next_alloc() {
     FAIL_NEXT_ALLOC.store(true, Ordering::SeqCst);
@@ -393,6 +411,27 @@ pub(crate) fn last_freed_bytes_zero() -> c_int {
 ///
 /// `out` must be NULL or valid for a write of one pointer.
 unsafe fn construct(out: *mut *mut OxiDrbg, kind: DrbgKind) -> c_int {
+    let drbg = OxiDrbg {
+        holder: AtomicU64::new(0),
+        pid: AtomicU64::new(0),
+        service: kind.service(),
+        max_personalization: kind.max_personalization(),
+        inner: UnsafeCell::new(Some(kind)),
+    };
+    // SAFETY: `out` is NULL or valid for a write of one pointer, by contract.
+    unsafe { alloc_handle(out, drbg) }
+}
+
+/// Moves `value` into a new allocation with the layout of `T` and writes
+/// its address to `out`. Returns `NullPointer` for a NULL `out` and
+/// `Internal` when the allocation fails, writing nothing to `out` in
+/// either case. Every DRBG handle constructor allocates through it, and
+/// [`wipe_and_free`] releases what it allocates.
+///
+/// # Safety
+///
+/// `out` must be NULL or valid for a write of one pointer.
+pub(crate) unsafe fn alloc_handle<T>(out: *mut *mut T, value: T) -> c_int {
     if out.is_null() {
         return R::NullPointer as c_int;
     }
@@ -400,28 +439,25 @@ unsafe fn construct(out: *mut *mut OxiDrbg, kind: DrbgKind) -> c_int {
     if FAIL_NEXT_ALLOC.swap(false, Ordering::SeqCst) {
         return R::Internal as c_int;
     }
-    let layout = Layout::new::<OxiDrbg>();
-    // SAFETY: `OxiDrbg` is not zero-sized, so the layout has a non-zero size.
+    let layout = Layout::new::<T>();
+    if layout.size() == 0 {
+        return R::Internal as c_int;
+    }
+    // SAFETY: the layout has a non-zero size, checked above.
     let raw = unsafe { alloc(layout) };
     if raw.is_null() {
         return R::Internal as c_int;
     }
     #[allow(
         clippy::cast_ptr_alignment,
-        reason = "the allocation was made with the layout of `OxiDrbg`"
+        reason = "the allocation was made with the layout of `T`"
     )]
-    let handle = raw.cast::<OxiDrbg>();
-    let drbg = OxiDrbg {
-        holder: AtomicU64::new(0),
-        pid: AtomicU64::new(0),
-        service: kind.service(),
-        inner: UnsafeCell::new(Some(kind)),
-    };
+    let handle = raw.cast::<T>();
     // SAFETY: `handle` is a fresh, non-NULL allocation with the size and
-    // alignment of `OxiDrbg`; `out` is non-NULL and the caller guarantees it
-    // is writable.
+    // alignment of `T`; `out` is non-NULL and the caller guarantees it is
+    // writable.
     unsafe {
-        handle.write(drbg);
+        handle.write(value);
         *out = handle;
     }
     R::Ok as c_int
@@ -547,8 +583,9 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes256_new_rbg(out: *mut *mut OxiDrbg) -> 
 /// optional personalization string, replacing any earlier instantiation.
 ///
 /// `perso` may be NULL when `perso_len` is 0. A personalization string
-/// longer than the DRBG accepts returns `InvalidInput = 5` before any draw.
-/// The earlier state is zeroized before the draw. A failed draw returns
+/// longer than the DRBG accepts returns `InvalidInput = 5` before any draw
+/// and leaves the handle as it was, a handle inherited across fork
+/// included. The earlier state is zeroized before the draw. A failed draw returns
 /// `Busy = 32` (retry after a pause) or `EntropyUnavailable = 33` and leaves
 /// the handle uninstantiated: generate, reseed and
 /// [`oxi_drbg_strength_bits`] return `Uninstantiated = 8` until it is
@@ -596,9 +633,17 @@ pub unsafe extern "C" fn oxi_drbg_instantiate(
     }
     let current = current_process();
     let recorded = drbg.pid.load(Ordering::Acquire);
+    let holder = drbg.holder.load(Ordering::Acquire);
+    let foreign_pid = recorded != 0 && recorded != current;
+    let foreign_holder = holder != 0 && holder != current;
     let held = if recorded == RESETTING | current {
         Err(R::Busy)
-    } else if recorded != 0 && recorded != current {
+    } else if (foreign_pid || foreign_holder) && perso.len() > drbg.max_personalization {
+        // Step 6 before the take-over, so the refusal leaves an inherited
+        // handle as it was. A handle of this process is refused under the
+        // hold, after step 5.
+        Err(R::InvalidInput)
+    } else if foreign_pid {
         // Only the thread whose swap succeeds takes the handle over; a
         // failed swap means another thread of this process already has.
         match drbg.pid.compare_exchange(
@@ -610,9 +655,7 @@ pub unsafe extern "C" fn oxi_drbg_instantiate(
             Ok(_) => take_over(drbg, current),
             Err(_) => Err(R::Busy),
         }
-    } else if let holder @ 1.. = drbg.holder.load(Ordering::Acquire)
-        && holder != current
-    {
+    } else if foreign_holder {
         // A thread of another process held the handle at the fork, before
         // it recorded an id. No thread of this process can hold the handle
         // while the holder is foreign, so the swap that replaces the holder
@@ -726,7 +769,7 @@ pub unsafe extern "C" fn oxi_drbg_generate(
     if h.is_null() || out.is_null() {
         return R::NullPointer as c_int;
     }
-    if too_long(out_len)
+    if out_of_range(out, out_len)
         || shares_byte((out.addr(), out_len), (additional.addr(), additional_len))
         || overlaps_handle(out, out_len, h)
         || overlaps_handle(additional, additional_len, h)
@@ -1257,6 +1300,10 @@ mod tests {
                 .unwrap_or_default()
                 .to_owned()
         };
+        assert!(
+            LABELS.iter().any(|l| l.as_ptr() == label),
+            "the label is not the start of a string of the table"
+        );
         assert!(
             text.starts_with("jitter source") || text.starts_with("operating-system generator"),
             "{text}"

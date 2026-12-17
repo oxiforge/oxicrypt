@@ -172,8 +172,33 @@ pub extern "C" fn oxi_test_last_freed_bytes_zero() -> c_int {
     crate::rbg::last_freed_bytes_zero()
 }
 
-/// Make the next `_new_rbg` call fail as an allocation failure does,
-/// returning `Internal = 255` without allocating.
+/// Make the seed-path draw that follows the next `skip` draws return
+/// `Busy`, as when the seed path's lock is not obtained: the call that made
+/// it returns `Busy = 32` and the module stays operational. An instantiate
+/// draws twice, so `skip` 0 fails its first draw and 1 its second. A
+/// negative `skip` arms nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn oxi_test_fail_next_draw_busy(skip: c_int) {
+    if let Ok(skip) = u32::try_from(skip) {
+        oxicrypt_drbg::seam::fail_draw_after(skip, oxicrypt_drbg::seam::DrawFailure::Busy);
+    }
+}
+
+/// Make the seed-path draw that follows the next `skip` draws fail as an
+/// entropy failure does: the module enters its error state and the call
+/// that made it returns `EntropyUnavailable = 33`. An instantiate draws
+/// twice, so `skip` 0 fails its first draw and 1 its second. A negative
+/// `skip` arms nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn oxi_test_fail_next_draw_entropy(skip: c_int) {
+    if let Ok(skip) = u32::try_from(skip) {
+        oxicrypt_drbg::seam::fail_draw_after(skip, oxicrypt_drbg::seam::DrawFailure::Entropy);
+    }
+}
+
+/// Make the next DRBG handle constructor, a `_new_rbg` or a typed `_new`,
+/// fail as an allocation failure does, returning `Internal = 255` without
+/// allocating.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_test_fail_next_alloc() {
     crate::rbg::fail_next_alloc();
@@ -244,7 +269,7 @@ mod tests {
         };
         let exported = exported_names(&read("src/test_api.rs"));
         let declared = declared_names(&read("include/oxicrypt-test.h"));
-        assert_eq!(exported.len(), 16, "{exported:?}");
+        assert_eq!(exported.len(), 18, "{exported:?}");
         assert_eq!(declared, exported);
         assert!(!read("include/oxicrypt.h").contains("oxi_test_"));
 

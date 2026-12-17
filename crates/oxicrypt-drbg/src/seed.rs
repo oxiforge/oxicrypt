@@ -339,6 +339,14 @@ fn draw(out: &mut [u8]) -> Result<(), RbgError> {
         if seam::take_fault(FaultClass::DrawBusy) {
             return Err(RbgError::Busy);
         }
+        match seam::take_counted_draw_failure() {
+            Some(seam::DrawFailure::Busy) => return Err(RbgError::Busy),
+            Some(seam::DrawFailure::Entropy) => {
+                enter_error_state("entropy source");
+                return Err(RbgError::EntropyUnavailable);
+            }
+            None => {}
+        }
         if let Some(replacement) = seam::installed_draw() {
             return replacement(out);
         }

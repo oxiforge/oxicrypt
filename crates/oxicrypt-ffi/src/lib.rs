@@ -137,10 +137,10 @@ pub use rbg::{
 pub use test_api::{
     oxi_test_corrupt_next_dk_ml_kem, oxi_test_corrupt_next_key, oxi_test_corrupt_next_pk_ecdh,
     oxi_test_corrupt_next_pk_ecdsa, oxi_test_corrupt_next_pk_ml_dsa, oxi_test_corrupt_next_pk_rsa,
-    oxi_test_corrupt_next_pk_slh_dsa, oxi_test_fail_next_alloc, oxi_test_fail_next_on_demand,
-    oxi_test_hold_busy, oxi_test_is_parked, oxi_test_last_freed_bytes_zero,
-    oxi_test_park_before_output, oxi_test_poison_entropy, oxi_test_release_parked,
-    oxi_test_set_seed_stream,
+    oxi_test_corrupt_next_pk_slh_dsa, oxi_test_fail_next_alloc, oxi_test_fail_next_draw_busy,
+    oxi_test_fail_next_draw_entropy, oxi_test_fail_next_on_demand, oxi_test_hold_busy,
+    oxi_test_is_parked, oxi_test_last_freed_bytes_zero, oxi_test_park_before_output,
+    oxi_test_poison_entropy, oxi_test_release_parked, oxi_test_set_seed_stream,
 };
 
 use crate::error::{OxiResult as R, status_kdf, status_module};

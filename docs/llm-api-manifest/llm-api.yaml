@@ -850,6 +850,16 @@ types:
       - name: DrawBusy
         description: The next seed-path draw returns Busy, as when the seed path's lock is not obtained; the module stays operational.
 
+  - name: "seam::DrawFailure"
+    module: oxicrypt-drbg
+    kind: enum
+    description: How the draw seam::fail_draw_after arms fails; available with the fault-injection feature or in the crate's own tests.
+    variants:
+      - name: Busy
+        description: The draw returns Busy, as when the seed path's lock is not obtained; the module stays operational.
+      - name: Entropy
+        description: The draw returns EntropyUnavailable and the module enters its error state.
+
   - name: "seam::ArmError"
     module: oxicrypt-drbg
     kind: enum
@@ -6638,6 +6648,28 @@ functions:
         type: "FaultClass"
         direction: in
         description: "The failure class to arm."
+    returns:
+      type: "()"
+      description: "Nothing."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "seam::fail_draw_after"
+    module: oxicrypt-drbg
+    description: "Arms one failure of the seed-path draw that follows the next skip draws, replacing any armed before; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn fail_draw_after(skip: u32, failure: DrawFailure)"
+    parameters:
+      - name: skip
+        type: "u32"
+        direction: in
+        description: "The number of draws to let through before the one that fails."
+      - name: failure
+        type: "DrawFailure"
+        direction: in
+        description: "How the draw fails."
     returns:
       type: "()"
       description: "Nothing."
@@ -19591,20 +19623,22 @@ functions:
   - name: oxi_hmac_drbg_sha256_new
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Allocate a new, uninstantiated HMAC_DRBG-SHA-256 handle (SP 800-90A §10.1.2), writing an owned pointer through out_handle; _generate or _reseed before instantiate returns OxiResult::Uninstantiated = 8.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of the _new_rbg constructor for the same DRBG, which creates an OxiDrbg handle; returns Internal = 255 with out_handle unchanged when the allocation fails; allocates a new, uninstantiated HMAC_DRBG-SHA-256 handle (SP 800-90A §10.1.2), writing an owned pointer through out_handle; _generate or _reseed before instantiate returns OxiResult::Uninstantiated = 8.
     signature: >-
       int oxi_hmac_drbg_sha256_new(OxiHmacDrbgSha256 **out_handle)
     parameters:
       - name: out_handle
         type: OxiHmacDrbgSha256 **
         direction: out
-        description: Receives heap-allocated opaque handle pointer on success
+        description: Receives heap-allocated opaque handle pointer on success; left unchanged on failure
     returns:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: Internal
+          condition: The allocation failed.
     security:
       constant_time: false
       handles_secrets: true
@@ -19613,7 +19647,7 @@ functions:
   - name: oxi_hmac_drbg_sha256_instantiate_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Instantiates the handle's HMAC_DRBG-SHA-256 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_instantiate on an OxiDrbg handle; instantiates the handle's HMAC_DRBG-SHA-256 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_hmac_drbg_sha256_instantiate_from_module(OxiHmacDrbgSha256 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -19637,7 +19671,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: perso was NULL with a non-zero length, or perso_len exceeded 720 bytes.
+          condition: perso was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or perso_len exceeded 720 bytes.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Busy
@@ -19655,7 +19689,7 @@ functions:
   - name: oxi_hmac_drbg_sha256_reseed_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Reseeds the handle's HMAC_DRBG-SHA-256 from the module's seed path with optional additional input.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_reseed on an OxiDrbg handle; reseeds the handle's HMAC_DRBG-SHA-256 from the module's seed path with optional additional input.
     signature: >-
       int oxi_hmac_drbg_sha256_reseed_from_module(OxiHmacDrbgSha256 *handle,
       const uint8_t *additional, size_t additional_len)
@@ -19679,7 +19713,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: additional was NULL with a non-zero length, or additional_len exceeded 736 bytes, or the handle was instantiated by another process.
+          condition: additional was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or additional_len exceeded 736 bytes, or the handle was instantiated by another process.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Uninstantiated
@@ -19699,7 +19733,7 @@ functions:
   - name: oxi_hmac_drbg_sha256_free
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Free an HMAC_DRBG-SHA-256 handle; NULL-safe, zeroizes the internal (K, V) state on drop.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_free on an OxiDrbg handle; frees an HMAC_DRBG-SHA-256 handle; NULL-safe, zeroizes the internal (K, V) state on drop.
     signature: >-
       void oxi_hmac_drbg_sha256_free(OxiHmacDrbgSha256 *handle)
     parameters:
@@ -19718,7 +19752,7 @@ functions:
   - name: oxi_hmac_drbg_sha256_generate
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: "HMAC_DRBG-SHA-256 Generate (SP 800-90A §10.1.2.5); writes out_len pseudorandom bytes into out, advancing (K, V) (additional_input NULL when its length is 0); the handle must first be instantiated with oxi_hmac_drbg_sha256_instantiate_from_module."
+    description: "Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_generate on an OxiDrbg handle, whose argument checks and codes it shares; a non-NULL additional_input of length 0 is no additional input; HMAC_DRBG-SHA-256 Generate (SP 800-90A §10.1.2.5); writes out_len pseudorandom bytes into out, advancing (K, V) (additional_input NULL when its length is 0); the handle must first be instantiated with oxi_hmac_drbg_sha256_instantiate_from_module."
     signature: >-
       int oxi_hmac_drbg_sha256_generate(OxiHmacDrbgSha256 *handle,
       const uint8_t *additional_input, size_t additional_input_len,
@@ -19755,7 +19789,7 @@ functions:
         - name: OutputTooLong
           condition: The requested output length exceeds the maximum this construction permits.
         - name: InvalidInput
-          condition: "An argument was not valid (for example additional_input NULL with a non-zero length, or a length over the limit), or the handle was instantiated by another process."
+          condition: "An argument was not valid (additional_input NULL with a non-zero length, a range longer than isize::MAX bytes or passing the end of the address space, out overlapping additional_input or the handle, or additional_input over its limit, also on a handle never instantiated), or the handle was instantiated by another process."
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
@@ -20406,9 +20440,47 @@ functions:
 
   - name: oxi_test_fail_next_alloc
     module: oxicrypt-ffi
-    description: "Make the next _new_rbg call return Internal = 255 without allocating; available with the fault-injection feature"
+    description: "Make the next DRBG handle constructor, a _new_rbg or a typed _new, return Internal = 255 without allocating and leave *out unchanged; available with the fault-injection feature"
     signature: >-
       void oxi_test_fail_next_alloc(void)
+    returns:
+      type: void
+      description: "No return value"
+    thread_safety: "thread-safe"
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_test_fail_next_draw_busy
+    module: oxicrypt-ffi
+    description: "Make the seed-path draw that follows the next skip draws return Busy, so the call that made it returns Busy = 32 and the module stays operational; an instantiate draws twice, so skip 0 fails its first draw and 1 its second, and a negative skip arms nothing; available with the fault-injection feature"
+    signature: >-
+      void oxi_test_fail_next_draw_busy(int skip)
+    parameters:
+      - name: skip
+        type: int
+        direction: in
+        description: "The number of draws to let through before the one that fails"
+    returns:
+      type: void
+      description: "No return value"
+    thread_safety: "thread-safe"
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_test_fail_next_draw_entropy
+    module: oxicrypt-ffi
+    description: "Make the seed-path draw that follows the next skip draws fail as an entropy failure does, so the module enters its error state and the call that made it returns EntropyUnavailable = 33; an instantiate draws twice, so skip 0 fails its first draw and 1 its second, and a negative skip arms nothing; available with the fault-injection feature"
+    signature: >-
+      void oxi_test_fail_next_draw_entropy(int skip)
+    parameters:
+      - name: skip
+        type: int
+        direction: in
+        description: "The number of draws to let through before the one that fails"
     returns:
       type: void
       description: "No return value"
@@ -20471,20 +20543,22 @@ functions:
   - name: oxi_hmac_drbg_sha384_new
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Allocate a new, uninstantiated HMAC_DRBG-SHA-384 handle; same lifecycle and Uninstantiated = 8 semantics on premature _generate / _reseed.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of the _new_rbg constructor for the same DRBG, which creates an OxiDrbg handle; returns Internal = 255 with out_handle unchanged when the allocation fails; allocates a new, uninstantiated HMAC_DRBG-SHA-384 handle; same lifecycle and Uninstantiated = 8 semantics on premature _generate / _reseed.
     signature: >-
       int oxi_hmac_drbg_sha384_new(OxiHmacDrbgSha384 **out_handle)
     parameters:
       - name: out_handle
         type: OxiHmacDrbgSha384 **
         direction: out
-        description: Receives heap-allocated opaque handle pointer on success
+        description: Receives heap-allocated opaque handle pointer on success; left unchanged on failure
     returns:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: Internal
+          condition: The allocation failed.
     security:
       constant_time: false
       handles_secrets: true
@@ -20493,7 +20567,7 @@ functions:
   - name: oxi_hmac_drbg_sha384_instantiate_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Instantiates the handle's HMAC_DRBG-SHA-384 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_instantiate on an OxiDrbg handle; instantiates the handle's HMAC_DRBG-SHA-384 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_hmac_drbg_sha384_instantiate_from_module(OxiHmacDrbgSha384 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -20517,7 +20591,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: perso was NULL with a non-zero length, or perso_len exceeded 720 bytes.
+          condition: perso was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or perso_len exceeded 720 bytes.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Busy
@@ -20535,7 +20609,7 @@ functions:
   - name: oxi_hmac_drbg_sha384_reseed_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Reseeds the handle's HMAC_DRBG-SHA-384 from the module's seed path with optional additional input.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_reseed on an OxiDrbg handle; reseeds the handle's HMAC_DRBG-SHA-384 from the module's seed path with optional additional input.
     signature: >-
       int oxi_hmac_drbg_sha384_reseed_from_module(OxiHmacDrbgSha384 *handle,
       const uint8_t *additional, size_t additional_len)
@@ -20559,7 +20633,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: additional was NULL with a non-zero length, or additional_len exceeded 736 bytes, or the handle was instantiated by another process.
+          condition: additional was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or additional_len exceeded 736 bytes, or the handle was instantiated by another process.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Uninstantiated
@@ -20579,7 +20653,7 @@ functions:
   - name: oxi_hmac_drbg_sha384_free
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Free an HMAC_DRBG-SHA-384 handle; NULL-safe, zeroizes the internal (K, V) state on drop.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_free on an OxiDrbg handle; frees an HMAC_DRBG-SHA-384 handle; NULL-safe, zeroizes the internal (K, V) state on drop.
     signature: >-
       void oxi_hmac_drbg_sha384_free(OxiHmacDrbgSha384 *handle)
     parameters:
@@ -20598,7 +20672,7 @@ functions:
   - name: oxi_hmac_drbg_sha384_generate
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: "HMAC_DRBG-SHA-384 Generate (SP 800-90A §10.1.2.5); same 2^19-bit per-request ceiling; the handle must first be instantiated with oxi_hmac_drbg_sha384_instantiate_from_module."
+    description: "Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_generate on an OxiDrbg handle, whose argument checks and codes it shares; a non-NULL additional_input of length 0 is no additional input; HMAC_DRBG-SHA-384 Generate (SP 800-90A §10.1.2.5); same 2^19-bit per-request ceiling; the handle must first be instantiated with oxi_hmac_drbg_sha384_instantiate_from_module."
     signature: >-
       int oxi_hmac_drbg_sha384_generate(OxiHmacDrbgSha384 *handle,
       const uint8_t *additional_input, size_t additional_input_len,
@@ -20635,7 +20709,7 @@ functions:
         - name: OutputTooLong
           condition: The requested output length exceeds the maximum this construction permits.
         - name: InvalidInput
-          condition: "An argument was not valid (for example additional_input NULL with a non-zero length, or a length over the limit), or the handle was instantiated by another process."
+          condition: "An argument was not valid (additional_input NULL with a non-zero length, a range longer than isize::MAX bytes or passing the end of the address space, out overlapping additional_input or the handle, or additional_input over its limit, also on a handle never instantiated), or the handle was instantiated by another process."
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
@@ -20646,20 +20720,22 @@ functions:
   - name: oxi_hmac_drbg_sha512_new
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Allocate a new, uninstantiated HMAC_DRBG-SHA-512 handle.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of the _new_rbg constructor for the same DRBG, which creates an OxiDrbg handle; returns Internal = 255 with out_handle unchanged when the allocation fails; allocates a new, uninstantiated HMAC_DRBG-SHA-512 handle.
     signature: >-
       int oxi_hmac_drbg_sha512_new(OxiHmacDrbgSha512 **out_handle)
     parameters:
       - name: out_handle
         type: OxiHmacDrbgSha512 **
         direction: out
-        description: Receives heap-allocated opaque handle pointer on success
+        description: Receives heap-allocated opaque handle pointer on success; left unchanged on failure
     returns:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: Internal
+          condition: The allocation failed.
     security:
       constant_time: false
       handles_secrets: true
@@ -20668,7 +20744,7 @@ functions:
   - name: oxi_hmac_drbg_sha512_instantiate_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Instantiates the handle's HMAC_DRBG-SHA-512 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_instantiate on an OxiDrbg handle; instantiates the handle's HMAC_DRBG-SHA-512 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_hmac_drbg_sha512_instantiate_from_module(OxiHmacDrbgSha512 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -20692,7 +20768,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: perso was NULL with a non-zero length, or perso_len exceeded 720 bytes.
+          condition: perso was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or perso_len exceeded 720 bytes.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Busy
@@ -20710,7 +20786,7 @@ functions:
   - name: oxi_hmac_drbg_sha512_reseed_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Reseeds the handle's HMAC_DRBG-SHA-512 from the module's seed path with optional additional input.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_reseed on an OxiDrbg handle; reseeds the handle's HMAC_DRBG-SHA-512 from the module's seed path with optional additional input.
     signature: >-
       int oxi_hmac_drbg_sha512_reseed_from_module(OxiHmacDrbgSha512 *handle,
       const uint8_t *additional, size_t additional_len)
@@ -20734,7 +20810,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: additional was NULL with a non-zero length, or additional_len exceeded 736 bytes, or the handle was instantiated by another process.
+          condition: additional was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or additional_len exceeded 736 bytes, or the handle was instantiated by another process.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Uninstantiated
@@ -20754,7 +20830,7 @@ functions:
   - name: oxi_hmac_drbg_sha512_free
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Free an HMAC_DRBG-SHA-512 handle; NULL-safe, zeroizes the wider 64-byte (K, V) state on drop.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_free on an OxiDrbg handle; frees an HMAC_DRBG-SHA-512 handle; NULL-safe, zeroizes the wider 64-byte (K, V) state on drop.
     signature: >-
       void oxi_hmac_drbg_sha512_free(OxiHmacDrbgSha512 *handle)
     parameters:
@@ -20773,7 +20849,7 @@ functions:
   - name: oxi_hmac_drbg_sha512_generate
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: "HMAC_DRBG-SHA-512 Generate; the handle must first be instantiated with oxi_hmac_drbg_sha512_instantiate_from_module."
+    description: "Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_generate on an OxiDrbg handle, whose argument checks and codes it shares; a non-NULL additional_input of length 0 is no additional input; HMAC_DRBG-SHA-512 Generate; the handle must first be instantiated with oxi_hmac_drbg_sha512_instantiate_from_module."
     signature: >-
       int oxi_hmac_drbg_sha512_generate(OxiHmacDrbgSha512 *handle,
       const uint8_t *additional_input, size_t additional_input_len,
@@ -20810,7 +20886,7 @@ functions:
         - name: OutputTooLong
           condition: The requested output length exceeds the maximum this construction permits.
         - name: InvalidInput
-          condition: "An argument was not valid (for example additional_input NULL with a non-zero length, or a length over the limit), or the handle was instantiated by another process."
+          condition: "An argument was not valid (additional_input NULL with a non-zero length, a range longer than isize::MAX bytes or passing the end of the address space, out overlapping additional_input or the handle, or additional_input over its limit, also on a handle never instantiated), or the handle was instantiated by another process."
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
@@ -20824,20 +20900,22 @@ functions:
   - name: oxi_hash_drbg_sha256_new
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Allocate a new, uninstantiated Hash_DRBG-SHA-256 handle.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of the _new_rbg constructor for the same DRBG, which creates an OxiDrbg handle; returns Internal = 255 with out_handle unchanged when the allocation fails; allocates a new, uninstantiated Hash_DRBG-SHA-256 handle.
     signature: >-
       int oxi_hash_drbg_sha256_new(OxiHashDrbgSha256 **out_handle)
     parameters:
       - name: out_handle
         type: OxiHashDrbgSha256 **
         direction: out
-        description: Receives heap-allocated opaque handle pointer on success
+        description: Receives heap-allocated opaque handle pointer on success; left unchanged on failure
     returns:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: Internal
+          condition: The allocation failed.
     security:
       constant_time: false
       handles_secrets: true
@@ -20846,7 +20924,7 @@ functions:
   - name: oxi_hash_drbg_sha256_instantiate_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Instantiates the handle's Hash_DRBG-SHA-256 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_instantiate on an OxiDrbg handle; instantiates the handle's Hash_DRBG-SHA-256 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_hash_drbg_sha256_instantiate_from_module(OxiHashDrbgSha256 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -20870,7 +20948,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: perso was NULL with a non-zero length, or perso_len exceeded 720 bytes.
+          condition: perso was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or perso_len exceeded 720 bytes.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Busy
@@ -20888,7 +20966,7 @@ functions:
   - name: oxi_hash_drbg_sha256_reseed_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Reseeds the handle's Hash_DRBG-SHA-256 from the module's seed path with optional additional input.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_reseed on an OxiDrbg handle; reseeds the handle's Hash_DRBG-SHA-256 from the module's seed path with optional additional input.
     signature: >-
       int oxi_hash_drbg_sha256_reseed_from_module(OxiHashDrbgSha256 *handle,
       const uint8_t *additional, size_t additional_len)
@@ -20912,7 +20990,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: additional was NULL with a non-zero length, or additional_len exceeded 680 bytes, or the handle was instantiated by another process.
+          condition: additional was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or additional_len exceeded 680 bytes, or the handle was instantiated by another process.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Uninstantiated
@@ -20932,7 +21010,7 @@ functions:
   - name: oxi_hash_drbg_sha256_free
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Free a Hash_DRBG-SHA-256 handle; NULL-safe, zeroizes the internal (V, C, reseed_counter) state on drop.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_free on an OxiDrbg handle; frees a Hash_DRBG-SHA-256 handle; NULL-safe, zeroizes the internal (V, C, reseed_counter) state on drop.
     signature: >-
       void oxi_hash_drbg_sha256_free(OxiHashDrbgSha256 *handle)
     parameters:
@@ -20951,7 +21029,7 @@ functions:
   - name: oxi_hash_drbg_sha256_generate
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: "Hash_DRBG-SHA-256 Generate (SP 800-90A §10.1.1.4); same 2^19-bit per-request ceiling; the handle must first be instantiated with oxi_hash_drbg_sha256_instantiate_from_module."
+    description: "Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_generate on an OxiDrbg handle, whose argument checks and codes it shares; a non-NULL additional_input of length 0 is no additional input; Hash_DRBG-SHA-256 Generate (SP 800-90A §10.1.1.4); same 2^19-bit per-request ceiling; the handle must first be instantiated with oxi_hash_drbg_sha256_instantiate_from_module."
     signature: >-
       int oxi_hash_drbg_sha256_generate(OxiHashDrbgSha256 *handle,
       const uint8_t *additional_input, size_t additional_input_len,
@@ -20986,7 +21064,7 @@ functions:
         - name: OutputTooLong
           condition: The requested output length exceeds the maximum this construction permits.
         - name: InvalidInput
-          condition: "An argument was not valid (for example additional_input NULL with a non-zero length, or a length over the limit), or the handle was instantiated by another process."
+          condition: "An argument was not valid (additional_input NULL with a non-zero length, a range longer than isize::MAX bytes or passing the end of the address space, out overlapping additional_input or the handle, or additional_input over its limit, also on a handle never instantiated), or the handle was instantiated by another process."
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
@@ -20997,20 +21075,22 @@ functions:
   - name: oxi_hash_drbg_sha384_new
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Allocate a new, uninstantiated Hash_DRBG-SHA-384 handle.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of the _new_rbg constructor for the same DRBG, which creates an OxiDrbg handle; returns Internal = 255 with out_handle unchanged when the allocation fails; allocates a new, uninstantiated Hash_DRBG-SHA-384 handle.
     signature: >-
       int oxi_hash_drbg_sha384_new(OxiHashDrbgSha384 **out_handle)
     parameters:
       - name: out_handle
         type: OxiHashDrbgSha384 **
         direction: out
-        description: Receives heap-allocated opaque handle pointer on success
+        description: Receives heap-allocated opaque handle pointer on success; left unchanged on failure
     returns:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: Internal
+          condition: The allocation failed.
     security:
       constant_time: false
       handles_secrets: true
@@ -21019,7 +21099,7 @@ functions:
   - name: oxi_hash_drbg_sha384_instantiate_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Instantiates the handle's Hash_DRBG-SHA-384 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_instantiate on an OxiDrbg handle; instantiates the handle's Hash_DRBG-SHA-384 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_hash_drbg_sha384_instantiate_from_module(OxiHashDrbgSha384 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -21043,7 +21123,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: perso was NULL with a non-zero length, or perso_len exceeded 720 bytes.
+          condition: perso was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or perso_len exceeded 720 bytes.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Busy
@@ -21061,7 +21141,7 @@ functions:
   - name: oxi_hash_drbg_sha384_reseed_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Reseeds the handle's Hash_DRBG-SHA-384 from the module's seed path with optional additional input.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_reseed on an OxiDrbg handle; reseeds the handle's Hash_DRBG-SHA-384 from the module's seed path with optional additional input.
     signature: >-
       int oxi_hash_drbg_sha384_reseed_from_module(OxiHashDrbgSha384 *handle,
       const uint8_t *additional, size_t additional_len)
@@ -21085,7 +21165,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: additional was NULL with a non-zero length, or additional_len exceeded 624 bytes, or the handle was instantiated by another process.
+          condition: additional was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or additional_len exceeded 624 bytes, or the handle was instantiated by another process.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Uninstantiated
@@ -21105,7 +21185,7 @@ functions:
   - name: oxi_hash_drbg_sha384_free
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Free a Hash_DRBG-SHA-384 handle; NULL-safe.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_free on an OxiDrbg handle; frees a Hash_DRBG-SHA-384 handle; NULL-safe.
     signature: >-
       void oxi_hash_drbg_sha384_free(OxiHashDrbgSha384 *handle)
     parameters:
@@ -21124,7 +21204,7 @@ functions:
   - name: oxi_hash_drbg_sha384_generate
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: "Hash_DRBG-SHA-384 Generate; the handle must first be instantiated with oxi_hash_drbg_sha384_instantiate_from_module."
+    description: "Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_generate on an OxiDrbg handle, whose argument checks and codes it shares; a non-NULL additional_input of length 0 is no additional input; Hash_DRBG-SHA-384 Generate; the handle must first be instantiated with oxi_hash_drbg_sha384_instantiate_from_module."
     signature: >-
       int oxi_hash_drbg_sha384_generate(OxiHashDrbgSha384 *handle,
       const uint8_t *additional_input, size_t additional_input_len,
@@ -21159,7 +21239,7 @@ functions:
         - name: OutputTooLong
           condition: The requested output length exceeds the maximum this construction permits.
         - name: InvalidInput
-          condition: "An argument was not valid (for example additional_input NULL with a non-zero length, or a length over the limit), or the handle was instantiated by another process."
+          condition: "An argument was not valid (additional_input NULL with a non-zero length, a range longer than isize::MAX bytes or passing the end of the address space, out overlapping additional_input or the handle, or additional_input over its limit, also on a handle never instantiated), or the handle was instantiated by another process."
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
@@ -21170,20 +21250,22 @@ functions:
   - name: oxi_hash_drbg_sha512_new
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Allocate a new, uninstantiated Hash_DRBG-SHA-512 handle.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of the _new_rbg constructor for the same DRBG, which creates an OxiDrbg handle; returns Internal = 255 with out_handle unchanged when the allocation fails; allocates a new, uninstantiated Hash_DRBG-SHA-512 handle.
     signature: >-
       int oxi_hash_drbg_sha512_new(OxiHashDrbgSha512 **out_handle)
     parameters:
       - name: out_handle
         type: OxiHashDrbgSha512 **
         direction: out
-        description: Receives heap-allocated opaque handle pointer on success
+        description: Receives heap-allocated opaque handle pointer on success; left unchanged on failure
     returns:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: Internal
+          condition: The allocation failed.
     security:
       constant_time: false
       handles_secrets: true
@@ -21192,7 +21274,7 @@ functions:
   - name: oxi_hash_drbg_sha512_instantiate_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Instantiates the handle's Hash_DRBG-SHA-512 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_instantiate on an OxiDrbg handle; instantiates the handle's Hash_DRBG-SHA-512 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_hash_drbg_sha512_instantiate_from_module(OxiHashDrbgSha512 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -21216,7 +21298,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: perso was NULL with a non-zero length, or perso_len exceeded 720 bytes.
+          condition: perso was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or perso_len exceeded 720 bytes.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Busy
@@ -21234,7 +21316,7 @@ functions:
   - name: oxi_hash_drbg_sha512_reseed_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Reseeds the handle's Hash_DRBG-SHA-512 from the module's seed path with optional additional input.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_reseed on an OxiDrbg handle; reseeds the handle's Hash_DRBG-SHA-512 from the module's seed path with optional additional input.
     signature: >-
       int oxi_hash_drbg_sha512_reseed_from_module(OxiHashDrbgSha512 *handle,
       const uint8_t *additional, size_t additional_len)
@@ -21258,7 +21340,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: additional was NULL with a non-zero length, or additional_len exceeded 624 bytes, or the handle was instantiated by another process.
+          condition: additional was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or additional_len exceeded 624 bytes, or the handle was instantiated by another process.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Uninstantiated
@@ -21278,7 +21360,7 @@ functions:
   - name: oxi_hash_drbg_sha512_free
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Free a Hash_DRBG-SHA-512 handle; NULL-safe.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_free on an OxiDrbg handle; frees a Hash_DRBG-SHA-512 handle; NULL-safe.
     signature: >-
       void oxi_hash_drbg_sha512_free(OxiHashDrbgSha512 *handle)
     parameters:
@@ -21297,7 +21379,7 @@ functions:
   - name: oxi_hash_drbg_sha512_generate
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: "Hash_DRBG-SHA-512 Generate; the handle must first be instantiated with oxi_hash_drbg_sha512_instantiate_from_module."
+    description: "Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_generate on an OxiDrbg handle, whose argument checks and codes it shares; a non-NULL additional_input of length 0 is no additional input; Hash_DRBG-SHA-512 Generate; the handle must first be instantiated with oxi_hash_drbg_sha512_instantiate_from_module."
     signature: >-
       int oxi_hash_drbg_sha512_generate(OxiHashDrbgSha512 *handle,
       const uint8_t *additional_input, size_t additional_input_len,
@@ -21332,7 +21414,7 @@ functions:
         - name: OutputTooLong
           condition: The requested output length exceeds the maximum this construction permits.
         - name: InvalidInput
-          condition: "An argument was not valid (for example additional_input NULL with a non-zero length, or a length over the limit), or the handle was instantiated by another process."
+          condition: "An argument was not valid (additional_input NULL with a non-zero length, a range longer than isize::MAX bytes or passing the end of the address space, out overlapping additional_input or the handle, or additional_input over its limit, also on a handle never instantiated), or the handle was instantiated by another process."
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
@@ -21347,20 +21429,22 @@ functions:
   - name: oxi_ctr_drbg_aes128_new
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Allocate a new, uninstantiated CTR_DRBG-AES-128 handle; the caller MUST call _instantiate_from_module before generate/reseed.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of the _new_rbg constructor for the same DRBG, which creates an OxiDrbg handle; returns Internal = 255 with out_handle unchanged when the allocation fails; allocates a new, uninstantiated CTR_DRBG-AES-128 handle; the caller MUST call _instantiate_from_module before generate/reseed.
     signature: >-
       int oxi_ctr_drbg_aes128_new(OxiCtrDrbgAes128 **out_handle)
     parameters:
       - name: out_handle
         type: OxiCtrDrbgAes128 **
         direction: out
-        description: Receives heap-allocated opaque handle pointer on success
+        description: Receives heap-allocated opaque handle pointer on success; left unchanged on failure
     returns:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: Internal
+          condition: The allocation failed.
     security:
       constant_time: false
       handles_secrets: true
@@ -21368,7 +21452,7 @@ functions:
 
   - name: oxi_ctr_drbg_aes128_instantiate_from_module
     module: oxicrypt-ffi
-    description: Instantiates the handle's CTR_DRBG-AES-128 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_instantiate on an OxiDrbg handle; instantiates the handle's CTR_DRBG-AES-128 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_ctr_drbg_aes128_instantiate_from_module(OxiCtrDrbgAes128 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -21392,7 +21476,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: perso was NULL with a non-zero length, or perso_len exceeded 144 bytes.
+          condition: perso was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or perso_len exceeded 144 bytes.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Busy
@@ -21409,7 +21493,7 @@ functions:
 
   - name: oxi_ctr_drbg_aes128_reseed_from_module
     module: oxicrypt-ffi
-    description: Reseeds the handle's CTR_DRBG-AES-128 from the module's seed path with optional additional input.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_reseed on an OxiDrbg handle; reseeds the handle's CTR_DRBG-AES-128 from the module's seed path with optional additional input.
     signature: >-
       int oxi_ctr_drbg_aes128_reseed_from_module(OxiCtrDrbgAes128 *handle,
       const uint8_t *additional, size_t additional_len)
@@ -21433,7 +21517,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: additional was NULL with a non-zero length, or additional_len exceeded 160 bytes, or the handle was instantiated by another process.
+          condition: additional was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or additional_len exceeded 160 bytes, or the handle was instantiated by another process.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Uninstantiated
@@ -21453,7 +21537,7 @@ functions:
   - name: oxi_ctr_drbg_aes128_free
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Free a CTR_DRBG-AES-128 handle; NULL-safe, zeroizes the internal (Key, V) state on drop.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_free on an OxiDrbg handle; frees a CTR_DRBG-AES-128 handle; NULL-safe, zeroizes the internal (Key, V) state on drop.
     signature: >-
       void oxi_ctr_drbg_aes128_free(OxiCtrDrbgAes128 *handle)
     parameters:
@@ -21471,7 +21555,7 @@ functions:
 
   - name: oxi_ctr_drbg_aes128_generate_df
     module: oxicrypt-ffi
-    description: "CTR_DRBG-AES-128 Generate, df (SP 800-90A §10.2.1.5.2); additional_input is variable length, passed through Block_Cipher_df before mixing; the handle must first be instantiated with oxi_ctr_drbg_aes128_instantiate_from_module."
+    description: "Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_generate on an OxiDrbg handle, whose argument checks and codes it shares; a non-NULL additional_input of length 0 is no additional input; CTR_DRBG-AES-128 Generate, df (SP 800-90A §10.2.1.5.2); additional_input is variable length, passed through Block_Cipher_df before mixing; the handle must first be instantiated with oxi_ctr_drbg_aes128_instantiate_from_module."
     signature: >-
       int oxi_ctr_drbg_aes128_generate_df(OxiCtrDrbgAes128 *handle,
       const uint8_t *additional_input, size_t additional_input_len,
@@ -21506,7 +21590,7 @@ functions:
         - name: OutputTooLong
           condition: The requested output length exceeds the maximum this construction permits.
         - name: InvalidInput
-          condition: "An argument was not valid (for example additional_input NULL with a non-zero length, or a length over the limit), or the handle was instantiated by another process."
+          condition: "An argument was not valid (additional_input NULL with a non-zero length, a range longer than isize::MAX bytes or passing the end of the address space, out overlapping additional_input or the handle, or additional_input over its limit, also on a handle never instantiated), or the handle was instantiated by another process."
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
@@ -21517,20 +21601,22 @@ functions:
   - name: oxi_ctr_drbg_aes192_new
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Allocate a new, uninstantiated CTR_DRBG-AES-192 handle.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of the _new_rbg constructor for the same DRBG, which creates an OxiDrbg handle; returns Internal = 255 with out_handle unchanged when the allocation fails; allocates a new, uninstantiated CTR_DRBG-AES-192 handle.
     signature: >-
       int oxi_ctr_drbg_aes192_new(OxiCtrDrbgAes192 **out_handle)
     parameters:
       - name: out_handle
         type: OxiCtrDrbgAes192 **
         direction: out
-        description: Receives heap-allocated opaque handle pointer on success
+        description: Receives heap-allocated opaque handle pointer on success; left unchanged on failure
     returns:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: Internal
+          condition: The allocation failed.
     security:
       constant_time: false
       handles_secrets: true
@@ -21538,7 +21624,7 @@ functions:
 
   - name: oxi_ctr_drbg_aes192_instantiate_from_module
     module: oxicrypt-ffi
-    description: Instantiates the handle's CTR_DRBG-AES-192 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_instantiate on an OxiDrbg handle; instantiates the handle's CTR_DRBG-AES-192 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_ctr_drbg_aes192_instantiate_from_module(OxiCtrDrbgAes192 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -21562,7 +21648,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: perso was NULL with a non-zero length, or perso_len exceeded 144 bytes.
+          condition: perso was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or perso_len exceeded 144 bytes.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Busy
@@ -21579,7 +21665,7 @@ functions:
 
   - name: oxi_ctr_drbg_aes192_reseed_from_module
     module: oxicrypt-ffi
-    description: Reseeds the handle's CTR_DRBG-AES-192 from the module's seed path with optional additional input.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_reseed on an OxiDrbg handle; reseeds the handle's CTR_DRBG-AES-192 from the module's seed path with optional additional input.
     signature: >-
       int oxi_ctr_drbg_aes192_reseed_from_module(OxiCtrDrbgAes192 *handle,
       const uint8_t *additional, size_t additional_len)
@@ -21603,7 +21689,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: additional was NULL with a non-zero length, or additional_len exceeded 160 bytes, or the handle was instantiated by another process.
+          condition: additional was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or additional_len exceeded 160 bytes, or the handle was instantiated by another process.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Uninstantiated
@@ -21623,7 +21709,7 @@ functions:
   - name: oxi_ctr_drbg_aes192_free
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Free a CTR_DRBG-AES-192 handle; NULL-safe.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_free on an OxiDrbg handle; frees a CTR_DRBG-AES-192 handle; NULL-safe.
     signature: >-
       void oxi_ctr_drbg_aes192_free(OxiCtrDrbgAes192 *handle)
     parameters:
@@ -21641,7 +21727,7 @@ functions:
 
   - name: oxi_ctr_drbg_aes192_generate_df
     module: oxicrypt-ffi
-    description: "CTR_DRBG-AES-192 Generate, df; the handle must first be instantiated with oxi_ctr_drbg_aes192_instantiate_from_module."
+    description: "Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_generate on an OxiDrbg handle, whose argument checks and codes it shares; a non-NULL additional_input of length 0 is no additional input; CTR_DRBG-AES-192 Generate, df; the handle must first be instantiated with oxi_ctr_drbg_aes192_instantiate_from_module."
     signature: >-
       int oxi_ctr_drbg_aes192_generate_df(OxiCtrDrbgAes192 *handle,
       const uint8_t *additional_input, size_t additional_input_len,
@@ -21676,7 +21762,7 @@ functions:
         - name: OutputTooLong
           condition: The requested output length exceeds the maximum this construction permits.
         - name: InvalidInput
-          condition: "An argument was not valid (for example additional_input NULL with a non-zero length, or a length over the limit), or the handle was instantiated by another process."
+          condition: "An argument was not valid (additional_input NULL with a non-zero length, a range longer than isize::MAX bytes or passing the end of the address space, out overlapping additional_input or the handle, or additional_input over its limit, also on a handle never instantiated), or the handle was instantiated by another process."
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
@@ -21687,20 +21773,22 @@ functions:
   - name: oxi_ctr_drbg_aes256_new
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Allocate a new, uninstantiated CTR_DRBG-AES-256 handle.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of the _new_rbg constructor for the same DRBG, which creates an OxiDrbg handle; returns Internal = 255 with out_handle unchanged when the allocation fails; allocates a new, uninstantiated CTR_DRBG-AES-256 handle.
     signature: >-
       int oxi_ctr_drbg_aes256_new(OxiCtrDrbgAes256 **out_handle)
     parameters:
       - name: out_handle
         type: OxiCtrDrbgAes256 **
         direction: out
-        description: Receives heap-allocated opaque handle pointer on success
+        description: Receives heap-allocated opaque handle pointer on success; left unchanged on failure
     returns:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
+        - name: Internal
+          condition: The allocation failed.
     security:
       constant_time: false
       handles_secrets: true
@@ -21708,7 +21796,7 @@ functions:
 
   - name: oxi_ctr_drbg_aes256_instantiate_from_module
     module: oxicrypt-ffi
-    description: Instantiates the handle's CTR_DRBG-AES-256 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_instantiate on an OxiDrbg handle; instantiates the handle's CTR_DRBG-AES-256 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_ctr_drbg_aes256_instantiate_from_module(OxiCtrDrbgAes256 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -21732,7 +21820,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: perso was NULL with a non-zero length, or perso_len exceeded 144 bytes.
+          condition: perso was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or perso_len exceeded 144 bytes.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Busy
@@ -21749,7 +21837,7 @@ functions:
 
   - name: oxi_ctr_drbg_aes256_reseed_from_module
     module: oxicrypt-ffi
-    description: Reseeds the handle's CTR_DRBG-AES-256 from the module's seed path with optional additional input.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_reseed on an OxiDrbg handle; reseeds the handle's CTR_DRBG-AES-256 from the module's seed path with optional additional input.
     signature: >-
       int oxi_ctr_drbg_aes256_reseed_from_module(OxiCtrDrbgAes256 *handle,
       const uint8_t *additional, size_t additional_len)
@@ -21773,7 +21861,7 @@ functions:
         - name: NotOperational
           condition: The module is not Operational.
         - name: InvalidInput
-          condition: additional was NULL with a non-zero length, or additional_len exceeded 160 bytes, or the handle was instantiated by another process.
+          condition: additional was NULL with a non-zero length, its range was longer than isize::MAX bytes, passed the end of the address space or overlapped the handle, or additional_len exceeded 160 bytes, or the handle was instantiated by another process.
         - name: AlgorithmRestricted
           condition: Service is not permitted under the active algorithm profile.
         - name: Uninstantiated
@@ -21793,7 +21881,7 @@ functions:
   - name: oxi_ctr_drbg_aes256_free
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Free a CTR_DRBG-AES-256 handle; NULL-safe.
+    description: Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_free on an OxiDrbg handle; frees a CTR_DRBG-AES-256 handle; NULL-safe.
     signature: >-
       void oxi_ctr_drbg_aes256_free(OxiCtrDrbgAes256 *handle)
     parameters:
@@ -21811,7 +21899,7 @@ functions:
 
   - name: oxi_ctr_drbg_aes256_generate_df
     module: oxicrypt-ffi
-    description: "CTR_DRBG-AES-256 Generate, df; the handle must first be instantiated with oxi_ctr_drbg_aes256_instantiate_from_module."
+    description: "Deprecated and removed at ABI 5, the next ABI number, in favour of oxi_drbg_generate on an OxiDrbg handle, whose argument checks and codes it shares; a non-NULL additional_input of length 0 is no additional input; CTR_DRBG-AES-256 Generate, df; the handle must first be instantiated with oxi_ctr_drbg_aes256_instantiate_from_module."
     signature: >-
       int oxi_ctr_drbg_aes256_generate_df(OxiCtrDrbgAes256 *handle,
       const uint8_t *additional_input, size_t additional_input_len,
@@ -21846,7 +21934,7 @@ functions:
         - name: OutputTooLong
           condition: The requested output length exceeds the maximum this construction permits.
         - name: InvalidInput
-          condition: "An argument was not valid (for example additional_input NULL with a non-zero length, or a length over the limit), or the handle was instantiated by another process."
+          condition: "An argument was not valid (additional_input NULL with a non-zero length, a range longer than isize::MAX bytes or passing the end of the address space, out overlapping additional_input or the handle, or additional_input over its limit, also on a handle never instantiated), or the handle was instantiated by another process."
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
