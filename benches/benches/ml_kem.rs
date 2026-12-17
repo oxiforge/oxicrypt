@@ -23,7 +23,10 @@ const D: [u8; 32] = [0x42u8; 32];
 const Z: [u8; 32] = [0x24u8; 32];
 
 fn make_drbg() -> HmacDrbgSha256 {
-    HmacDrbgSha256::instantiate_from_module(b"ml-kem-bench").expect("instantiate")
+    let mut drbg = HmacDrbgSha256::new();
+    drbg.instantiate_from_module(b"ml-kem-bench")
+        .expect("instantiate");
+    drbg
 }
 
 macro_rules! ml_kem_keygen_bench {

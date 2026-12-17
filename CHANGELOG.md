@@ -83,6 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SeedPathReport::path` is `"environment-row"` where it was `"assessed"`.
 - **Breaking for x86_64 Linux machines whose timer fails the entropy source's adequacy check:** the first DRBG instantiate or reseed returns `EntropyUnavailable` (C: `33`) and the module enters its error state, where it used to seed from the operating system's generator.
 - A forked child overwrites its copy of the parent's seed state with zeros at its first use of the seed path, where it used to discard it without overwriting it, and every draw uses the seed state where it lies in its cell.
+- **Breaking for Rust callers of `oxicrypt-drbg`:** `instantiate_from_module` on the nine DRBG types takes `&mut self`, builds the state in place and returns `Result<(), Error>`, where it returned the keyed instance by value. Create the instance with `new()` and instantiate it: `let mut drbg = HmacDrbgSha256::new(); drbg.instantiate_from_module(b"")?;`. A failed draw leaves the instance zeroized and uninstantiated, where it used to keep any earlier state.
+- **Breaking for Rust callers of `oxicrypt-drbg`:** an instance seeded by `instantiate_from_module` and found in another process, as after `fork`, zeroizes its state and returns `Uninstantiated` from `generate` (`generate_df` on CTR_DRBG), `Rbg::fill` and `reseed_from_module` until it is instantiated again.
+- An `OxiDrbg` handle or typed DRBG handle whose instantiate fails at the draw is left uninstantiated, where it used to keep its earlier instantiation: after `Busy = 32` it returns `Uninstantiated = 8` until it is instantiated again, and after `EntropyUnavailable = 33` the module is in its error state. `Drbg::instantiate` in the `oxicrypt` crate does the same.
 
 ## [0.27.0] - 2026-11-27
 

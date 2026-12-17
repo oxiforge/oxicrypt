@@ -22,7 +22,7 @@ const UNSIGNED_TEST_BINARY: &[oxicrypt_module::KatEntry] = &[oxicrypt_module::Ka
 /// bits it reports exist only to pass the strength check. `oxicrypt-drbg`
 /// depends on this crate, so this crate's examples cannot use it. A
 /// program uses an `oxicrypt-drbg` type instead, such as
-/// `HmacDrbgSha256::instantiate_from_module(b"")`.
+/// `HmacDrbgSha256` seeded in place with `instantiate_from_module(b"")`.
 struct DemoRbg(u8);
 
 impl oxicrypt_module::Rbg for DemoRbg {

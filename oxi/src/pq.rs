@@ -14,6 +14,7 @@ use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 
+use oxicrypt_drbg::HmacDrbgSha256;
 use oxicrypt_module::{Error, RbgError};
 use oxicrypt_zeroize::Zeroizing;
 
@@ -880,9 +881,11 @@ fn held<const N: usize>(plain: &mut [u8; N]) -> Zeroizing<[u8; N]> {
     out
 }
 
-/// The module's HMAC_DRBG-SHA-256, or the command's failure.
-fn drbg(cmd: Cmd) -> Result<oxicrypt_drbg::HmacDrbgSha256, Exit> {
-    module_drbg().map_err(|e| verdict(cmd, e))
+/// `rng` instantiated in place from the module's seed path, or the command's
+/// failure.
+fn drbg(cmd: Cmd, rng: &mut HmacDrbgSha256) -> Result<&mut HmacDrbgSha256, Exit> {
+    module_drbg(rng).map_err(|e| verdict(cmd, e))?;
+    Ok(rng)
 }
 
 fn dsa_keygen(cmd: Cmd, set: &str, rest: &[String]) -> Result<(), Exit> {
@@ -909,11 +912,13 @@ fn dsa_keygen(cmd: Cmd, set: &str, rest: &[String]) -> Result<(), Exit> {
             let (pk, mut sk) = m::expand_key(seed).map_err(|e| verdict(cmd, e))?;
             (pk, held(&mut sk), None)
         } else if seed_out.is_some() {
+            let mut rng = HmacDrbgSha256::new();
             let (xi, pk, mut sk) =
-                m::keygen_with_seed(&mut drbg(cmd)?).map_err(|e| verdict(cmd, e))?;
+                m::keygen_with_seed(drbg(cmd, &mut rng)?).map_err(|e| verdict(cmd, e))?;
             (pk, held(&mut sk), Some(xi))
         } else {
-            let (pk, mut sk) = m::keygen(&mut drbg(cmd)?).map_err(|e| verdict(cmd, e))?;
+            let mut rng = HmacDrbgSha256::new();
+            let (pk, mut sk) = m::keygen(drbg(cmd, &mut rng)?).map_err(|e| verdict(cmd, e))?;
             (pk, held(&mut sk), None)
         };
         let mut files: Vec<(&str, &[u8], bool)> =
@@ -1002,11 +1007,13 @@ fn kem_keygen(cmd: Cmd, set: &str, rest: &[String]) -> Result<(), Exit> {
             let (ek, mut dk) = m::expand_key(d, z).map_err(|e| verdict(cmd, e))?;
             (ek, held(&mut dk), None)
         } else if seed_out.is_some() {
+            let mut rng = HmacDrbgSha256::new();
             let (d_z, ek, mut dk) =
-                m::keygen_with_seed(&mut drbg(cmd)?).map_err(|e| verdict(cmd, e))?;
+                m::keygen_with_seed(drbg(cmd, &mut rng)?).map_err(|e| verdict(cmd, e))?;
             (ek, held(&mut dk), Some(d_z))
         } else {
-            let (ek, mut dk) = m::keygen(&mut drbg(cmd)?).map_err(|e| verdict(cmd, e))?;
+            let mut rng = HmacDrbgSha256::new();
+            let (ek, mut dk) = m::keygen(drbg(cmd, &mut rng)?).map_err(|e| verdict(cmd, e))?;
             (ek, held(&mut dk), None)
         };
         let mut files: Vec<(&str, &[u8], bool)> =
@@ -1035,7 +1042,8 @@ fn kem_encaps(cmd: Cmd, set: &str, rest: &[String]) -> Result<(), Exit> {
         if !m::check_encapsulation_key(&ek).map_err(|e| verdict(cmd, e))? {
             return Err(invalid_ek());
         }
-        let (mut plain, ct) = m::encapsulate(&ek, &mut drbg(cmd)?).map_err(|e| match e {
+        let mut rng = HmacDrbgSha256::new();
+        let (mut plain, ct) = m::encapsulate(&ek, drbg(cmd, &mut rng)?).map_err(|e| match e {
             // Defence in depth: the key passed the FIPS 203 §7.2 check above
             // and its length was checked on reading, so `InvalidInput` here
             // would be that check failing inside the service.

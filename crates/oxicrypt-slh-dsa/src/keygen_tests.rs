@@ -116,9 +116,9 @@ fn keygen_round_trip_per_drbg() {
     macro_rules! with_drbg {
         ($set:ident, $drbg:ident) => {{
             use crate::$set as set;
-            let mut drbg =
-                oxicrypt_drbg::$drbg::instantiate_from_module(b"slh-dsa keygen round trip")
-                    .unwrap();
+            let mut drbg = oxicrypt_drbg::$drbg::new();
+            drbg.instantiate_from_module(b"slh-dsa keygen round trip")
+                .unwrap();
             let (name, drbg_name) = (stringify!($set), stringify!($drbg));
             if drbg.strength_bits() >= floor(set::N) {
                 let (pk, sk) = set::keygen(&mut drbg).unwrap();

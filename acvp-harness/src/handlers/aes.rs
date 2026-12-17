@@ -627,7 +627,8 @@ fn dispatch_gcm_encrypt(
 ) -> Result<([u8; 12], Vec<u8>), DispatchError> {
     // gcm_encrypt always produces a 16-byte tag; we truncate if tagLen < 16.
     let mut ct = vec![0u8; pt.len()];
-    let mut drbg = oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"")?;
+    let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+    drbg.instantiate_from_module(b"")?;
     let result = match key_len_bits {
         128 => {
             let k: [u8; 16] = key_bytes

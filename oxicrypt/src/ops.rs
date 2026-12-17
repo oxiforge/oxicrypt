@@ -2575,10 +2575,12 @@ impl Drbg {
     /// is passed as absent.
     ///
     /// A personalization string longer than the DRBG accepts returns
-    /// [`Error::InvalidInput`]; a failed draw returns [`Error::Busy`] (retry
-    /// after a pause) or [`Error::EntropyUnavailable`], and leaves the handle
-    /// as it was. In a child process after `fork`, this is the call that
-    /// makes an inherited handle usable again, as the library's C test
+    /// [`Error::InvalidInput`] and leaves the handle as it was. A failed draw
+    /// returns [`Error::Busy`] (retry after a pause) or
+    /// [`Error::EntropyUnavailable`], and leaves the handle uninstantiated
+    /// until it is instantiated again. In a child process after `fork`,
+    /// this is the call that makes an inherited handle usable again, as the
+    /// library's C test
     /// `test_inherited_handle_reinstantiate` shows.
     pub fn instantiate(&mut self, perso: &[u8]) -> Result<(), Error> {
         // SAFETY: U1; U4 for the handle; U2 for `perso`.

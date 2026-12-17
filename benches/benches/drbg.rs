@@ -16,7 +16,8 @@ fn bench_hmac_drbg_generate(c: &mut Criterion) {
         let mut out = vec![0u8; size];
         group.throughput(Throughput::Bytes(size as u64));
         group.bench_function(format!("{size}B"), |b| {
-            let mut drbg = HmacDrbgSha256::instantiate_from_module(b"bench").expect("instantiate");
+            let mut drbg = HmacDrbgSha256::new();
+            drbg.instantiate_from_module(b"bench").expect("instantiate");
             b.iter(|| {
                 drbg.generate(black_box(None), black_box(&mut out))
                     .expect("generate");

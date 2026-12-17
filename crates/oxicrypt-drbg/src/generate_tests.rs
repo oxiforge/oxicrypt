@@ -1,8 +1,9 @@
-//! Generate behaviour the nine DRBG types share: the empty additional
-//! input, the automatic reseed's use of the additional input, the
-//! additional-input limit, the module-state check after the last
-//! computation, the reseed at the output limit, and an automatic reseed
-//! whose draw returns `Busy`.
+//! Behaviour the nine DRBG types share: the empty additional input, the
+//! automatic reseed's use of the additional input, the additional-input
+//! limit, the module-state check after the last computation, the reseed at
+//! the output limit, an automatic reseed whose draw returns `Busy`, the
+//! in-place instantiate, and the refusal of an instance inherited across a
+//! fork.
 
 #![allow(
     clippy::unwrap_used,
@@ -12,9 +13,11 @@
 )]
 
 use core::cell::Cell;
+use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::MutexGuard;
 
-use oxicrypt_module::{Error, RbgError, State, require_operational};
+use oxicrypt_module::{Error, Rbg, RbgError, State, require_operational};
+use oxicrypt_platform::testing::set_process_id_override;
 
 use crate::ctr::{CtrDrbg, DrbgError, Gate};
 use crate::seam::FaultClass;
@@ -66,9 +69,17 @@ fn seeded_module() -> MutexGuard<'static, ()> {
 }
 
 /// One DRBG type's generate, as the module seeds and calls it.
-trait Generator: Sized {
+trait Generator: Sized + Default + Rbg {
     const MAX_ADDITIONAL_INPUT: usize;
-    fn from_module() -> Self;
+    const MAX_PERSONALIZATION: usize;
+    fn instantiate(&mut self, personalization: &[u8]) -> Result<(), Error>;
+    /// `instantiate_from_module` with no personalization string.
+    fn seed(&mut self) {
+        self.instantiate(b"").unwrap();
+    }
+    fn try_reseed(&mut self, additional_input: &[u8]) -> Result<(), Error>;
+    /// Whether the instance holds no state, as `new` leaves it.
+    fn zeroized(&self) -> bool;
     /// `generate`, or `generate_df` on CTR_DRBG.
     fn generate_bytes(
         &mut self,
@@ -90,8 +101,15 @@ macro_rules! hash_family_generator {
     ($ty:ty) => {
         impl Generator for $ty {
             const MAX_ADDITIONAL_INPUT: usize = Self::MAX_MODULE_ADDITIONAL_INPUT;
-            fn from_module() -> Self {
-                Self::instantiate_from_module(b"").unwrap()
+            const MAX_PERSONALIZATION: usize = Self::MAX_MODULE_PERSONALIZATION;
+            fn instantiate(&mut self, personalization: &[u8]) -> Result<(), Error> {
+                self.instantiate_from_module(personalization)
+            }
+            fn try_reseed(&mut self, additional_input: &[u8]) -> Result<(), Error> {
+                self.reseed_from_module(additional_input)
+            }
+            fn zeroized(&self) -> bool {
+                self.is_zeroized()
             }
             fn generate_bytes(
                 &mut self,
@@ -118,8 +136,15 @@ macro_rules! ctr_generator {
     ($ty:ty) => {
         impl Generator for $ty {
             const MAX_ADDITIONAL_INPUT: usize = Self::MAX_MODULE_ADDITIONAL_INPUT;
-            fn from_module() -> Self {
-                Self::instantiate_from_module(b"").unwrap()
+            const MAX_PERSONALIZATION: usize = Self::MAX_MODULE_PERSONALIZATION;
+            fn instantiate(&mut self, personalization: &[u8]) -> Result<(), Error> {
+                self.instantiate_from_module(personalization)
+            }
+            fn try_reseed(&mut self, additional_input: &[u8]) -> Result<(), Error> {
+                self.reseed_from_module(additional_input)
+            }
+            fn zeroized(&self) -> bool {
+                self.is_zeroized()
             }
             fn generate_bytes(
                 &mut self,
@@ -169,8 +194,10 @@ macro_rules! each_type {
 }
 
 fn empty_is_null<G: Generator>(name: &str) {
-    let mut empty = G::from_module();
-    let mut null = G::from_module();
+    let mut empty = G::default();
+    let mut null = G::default();
+    empty.seed();
+    null.seed();
     let mut first_null = [0u8; 48];
     for call in 0..2 {
         let mut a = [0u8; 48];
@@ -183,7 +210,8 @@ fn empty_is_null<G: Generator>(name: &str) {
         }
     }
     // Control: one byte of additional input changes the output.
-    let mut one = G::from_module();
+    let mut one = G::default();
+    one.seed();
     let mut c = [0u8; 48];
     one.generate_bytes(Some(&[0x00]), &mut c).unwrap();
     assert_ne!(c, first_null, "{name}: one byte of additional input");
@@ -200,7 +228,8 @@ fn empty_additional_input_is_null() {
 
 fn auto_reseed_takes_input<G: Generator>(name: &str) {
     let input = [0x6Bu8; 24];
-    let mut auto = G::from_module();
+    let mut auto = G::default();
+    auto.seed();
     auto.set_reseed_due();
     let before = seam::draw_count();
     let mut out = [0u8; 48];
@@ -211,14 +240,16 @@ fn auto_reseed_takes_input<G: Generator>(name: &str) {
         "{name}: no automatic reseed"
     );
 
-    let mut explicit = G::from_module();
+    let mut explicit = G::default();
+    explicit.seed();
     explicit.reseed(&input);
     let mut expected = [0u8; 48];
     explicit.generate_bytes(None, &mut expected).unwrap();
     assert_eq!(out, expected, "{name}");
 
     // Control: a reseed with none followed by a generate with the input.
-    let mut swapped = G::from_module();
+    let mut swapped = G::default();
+    swapped.seed();
     swapped.reseed(&[]);
     let mut other = [0u8; 48];
     swapped.generate_bytes(Some(&input), &mut other).unwrap();
@@ -226,7 +257,8 @@ fn auto_reseed_takes_input<G: Generator>(name: &str) {
 
     // The input reached the reseed: a reseed with none followed by a
     // generate with none gives other output.
-    let mut neither = G::from_module();
+    let mut neither = G::default();
+    neither.seed();
     neither.reseed(&[]);
     let mut plain = [0u8; 48];
     neither.generate_bytes(None, &mut plain).unwrap();
@@ -246,9 +278,10 @@ fn limit_checked_first<G: Generator>(name: &str) {
     let max = G::MAX_ADDITIONAL_INPUT;
     let long = [0x11u8; 1024];
     for due in [false, true] {
-        let mut drbg = G::from_module();
-        let mut twin = G::from_module();
+        let mut drbg = G::default();
+        let mut twin = G::default();
         for d in [&mut drbg, &mut twin] {
+            d.seed();
             if due {
                 d.set_reseed_due();
             } else {
@@ -313,7 +346,8 @@ fn additional_input_limit() {
 fn no_df_length_checked_first<F: CipherFactory>(name: &str) {
     let input = [0x22u8; 64];
     for due in [false, true] {
-        let mut drbg = CtrDrbg::<F>::instantiate_from_module(b"").unwrap();
+        let mut drbg = CtrDrbg::<F>::new();
+        drbg.instantiate_from_module(b"").unwrap();
         if due {
             drbg.set_reseed_counter(RESEED_INTERVAL);
         }
@@ -339,8 +373,10 @@ fn no_df_length_checked_first<F: CipherFactory>(name: &str) {
 }
 
 fn rechecks_after_last_block<G: Generator>(name: &str) {
-    let mut failed = G::from_module();
-    let mut control = G::from_module();
+    let mut failed = G::default();
+    let mut control = G::default();
+    failed.seed();
+    control.seed();
     let mut out = [0xA5u8; 48];
     WRITES_AT_GATE.with(|c| c.set(u64::MAX));
     let writes = seam::state_writes();
@@ -426,33 +462,40 @@ fn no_df_at_boundary<F: CipherFactory>(name: &str) {
 fn reseeds_at_output_limit<G: Generator>(name: &str) {
     // The check is made before generation, so a request that crosses the
     // limit completes and the next request reseeds.
-    let mut drbg = G::from_module();
+    let mut drbg = G::default();
+    drbg.seed();
     assert_eq!(draws(&mut drbg, 65_536, name), 0, "{name}: 65,536 bytes");
     assert_eq!(draws(&mut drbg, 1, name), 1, "{name}: after 65,536 bytes");
 
-    let mut edge = G::from_module();
+    let mut edge = G::default();
+    edge.seed();
     at_boundary(&mut edge, &std::format!("{name}, instantiated"));
 
     // A zero-length request reseeds and adds nothing, so the boundary that
     // follows shows the automatic reseed reset the count to zero.
-    let mut at_limit = G::from_module();
+    let mut at_limit = G::default();
+    at_limit.seed();
     assert_eq!(draws(&mut at_limit, OUTPUT_LIMIT, name), 0, "{name}");
     assert_eq!(draws(&mut at_limit, 0, name), 1, "{name}: auto reseed");
     at_boundary(&mut at_limit, &std::format!("{name}, after auto reseed"));
 
-    let mut explicit = G::from_module();
+    let mut explicit = G::default();
+    explicit.seed();
     assert_eq!(draws(&mut explicit, OUTPUT_LIMIT, name), 0, "{name}");
     explicit.reseed(&[]);
     at_boundary(&mut explicit, &std::format!("{name}, after reseed"));
 
-    let mut fresh = G::from_module();
+    let mut fresh = G::default();
+    fresh.seed();
     assert_eq!(draws(&mut fresh, OUTPUT_LIMIT, name), 0, "{name}");
-    fresh = G::from_module();
+    fresh.seed();
     assert_eq!(draws(&mut fresh, 1, name), 0, "{name}: after instantiate");
 
     // Two instances keep separate counts.
-    let mut x = G::from_module();
-    let mut y = G::from_module();
+    let mut x = G::default();
+    let mut y = G::default();
+    x.seed();
+    y.seed();
     assert_eq!(draws(&mut x, OUTPUT_LIMIT, name), 0, "{name}: x");
     assert_eq!(draws(&mut y, OUTPUT_LIMIT - 1, name), 0, "{name}: y");
     assert_eq!(draws(&mut x, 1, name), 1, "{name}: x at the limit");
@@ -461,7 +504,8 @@ fn reseeds_at_output_limit<G: Generator>(name: &str) {
 
     // Control: with the limit raised the draw count does not move.
     seam::set_reseed_output_bits(1 << 20);
-    let mut raised = G::from_module();
+    let mut raised = G::default();
+    raised.seed();
     assert_eq!(draws(&mut raised, 65_536, name), 0, "{name}: control");
     assert_eq!(draws(&mut raised, 1, name), 0, "{name}: control");
     seam::set_reseed_output_bits(1 << 17);
@@ -484,10 +528,11 @@ fn busy_keeps_state<G: Generator>(name: &str) {
     let input = [0x42u8; 8];
     for by_counter in [false, true] {
         let name = &std::format!("{name}, due by reseed counter {by_counter}");
-        let mut drbg = G::from_module();
-        let mut twin = G::from_module();
-        let mut control = G::from_module();
+        let mut drbg = G::default();
+        let mut twin = G::default();
+        let mut control = G::default();
         for d in [&mut drbg, &mut twin, &mut control] {
+            d.seed();
             if by_counter {
                 d.set_reseed_due();
             } else {
@@ -531,5 +576,209 @@ fn busy_keeps_state<G: Generator>(name: &str) {
 fn auto_reseed_busy_keeps_state() {
     let _serial = seeded_module();
     each_type!(busy_keeps_state);
+    seam::clear_all();
+}
+
+/// Draws made by [`draw_failing_at`] since [`fail_draw_at`] last ran.
+static DRAW_CALLS: AtomicU32 = AtomicU32::new(0);
+/// The draw, counted from 0, that [`draw_failing_at`] fails.
+static FAIL_AT: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// [`fixed_draw`], except that draw number [`FAIL_AT`] returns `Busy`,
+/// which leaves the module operational.
+fn draw_failing_at(out: &mut [u8]) -> Result<(), RbgError> {
+    if DRAW_CALLS.fetch_add(1, Ordering::SeqCst) == FAIL_AT.load(Ordering::SeqCst) {
+        return Err(RbgError::Busy);
+    }
+    fixed_draw(out)
+}
+
+/// Makes draw number `at` from now, counted from 0, return `Busy`.
+fn fail_draw_at(at: u32) {
+    DRAW_CALLS.store(0, Ordering::SeqCst);
+    FAIL_AT.store(at, Ordering::SeqCst);
+    seam::set_get_entropy(draw_failing_at);
+}
+
+fn instantiates_in_place<G: Generator>(name: &str) {
+    // A refused length changes nothing: on an instance that has generated,
+    // it gives what its twin, never refused, gives, and its reseed comes
+    // after the same 2^17 bits of output.
+    const USED: usize = 1000;
+    let long = [0x11u8; 1024];
+    let mut drbg = G::default();
+    let mut twin = G::default();
+    drbg.seed();
+    twin.seed();
+    assert_eq!(draws(&mut drbg, USED, name), 0, "{name}: before refusal");
+    assert_eq!(draws(&mut twin, USED, name), 0, "{name}: twin");
+    let before = seam::draw_count();
+    assert_eq!(
+        drbg.instantiate(&long[..=G::MAX_PERSONALIZATION]),
+        Err(Error::InvalidInput),
+        "{name}"
+    );
+    assert_eq!(seam::draw_count(), before, "{name}: refused length drew");
+    let mut a = [0u8; 48];
+    let mut b = [0u8; 48];
+    drbg.generate_bytes(None, &mut a).unwrap();
+    twin.generate_bytes(None, &mut b).unwrap();
+    assert_eq!(a, b, "{name}: refused length changed the state");
+    let rest = OUTPUT_LIMIT - USED - a.len();
+    assert_eq!(draws(&mut drbg, rest, name), 0, "{name}: up to the limit");
+    assert_eq!(
+        draws(&mut drbg, 1, name),
+        1,
+        "{name}: refused length moved the reseed"
+    );
+
+    // A failed draw zeroizes the earlier state and leaves the instance
+    // uninstantiated until it is instantiated again.
+    for (at, which) in [(0, "first"), (1, "second")] {
+        let case = std::format!("{name}, {which} draw fails");
+        let mut drbg = G::default();
+        drbg.seed();
+        let mut out = [0u8; 48];
+        drbg.generate_bytes(None, &mut out).unwrap();
+        fail_draw_at(at);
+        let before = seam::draw_count();
+        assert_eq!(
+            drbg.instantiate(b"again"),
+            Err(Error::Rbg(RbgError::Busy)),
+            "{case}"
+        );
+        assert_eq!(
+            seam::draw_count(),
+            before + u64::from(at) + 1,
+            "{case}: draws"
+        );
+        seam::set_get_entropy(fixed_draw);
+        assert!(drbg.zeroized(), "{case}: state left behind");
+        let mut out = [0xA5u8; 48];
+        assert_eq!(
+            drbg.generate_bytes(None, &mut out),
+            Err(DrbgError::Uninstantiated),
+            "{case}"
+        );
+        assert_eq!(out, [0u8; 48], "{case}: out zeroized");
+        assert_eq!(
+            drbg.try_reseed(b""),
+            Err(Error::Rbg(RbgError::Uninstantiated)),
+            "{case}"
+        );
+        drbg.seed();
+        drbg.generate_bytes(None, &mut out).unwrap();
+        assert_ne!(out, [0u8; 48], "{case}: instantiated again");
+    }
+
+    // Control: a successful instantiate over a used instance replaces its
+    // state, which then matches a fresh instance's.
+    let mut used = G::default();
+    let mut fresh = G::default();
+    used.seed();
+    used.generate_bytes(None, &mut a).unwrap();
+    used.seed();
+    fresh.seed();
+    used.generate_bytes(None, &mut a).unwrap();
+    fresh.generate_bytes(None, &mut b).unwrap();
+    assert_eq!(a, b, "{name}: control");
+}
+
+/// SP 800-90A Rev. 1 §9.1: `instantiate_from_module` builds the state in
+/// place. A refused personalization length changes nothing, the output
+/// count toward the next reseed included, and a failed
+/// first or second draw leaves the instance zeroized and uninstantiated.
+#[test]
+fn instantiate_in_place() {
+    let _serial = seeded_module();
+    each_type!(instantiates_in_place);
+    seam::clear_all();
+}
+
+/// Clears the process-id override when dropped, a failed assertion
+/// included.
+struct ProcessIdOverride;
+
+impl ProcessIdOverride {
+    fn set(id: u64) -> Self {
+        set_process_id_override(Some(id));
+        Self
+    }
+}
+
+impl Drop for ProcessIdOverride {
+    fn drop(&mut self) {
+        set_process_id_override(None);
+    }
+}
+
+fn refuses_inherited<G: Generator>(name: &str) {
+    let other = oxicrypt_platform::process_id().wrapping_add(1);
+    for (call, due) in [
+        ("generate", true),
+        ("fill", true),
+        ("reseed_from_module", true),
+        ("generate", false),
+        ("fill", false),
+        ("reseed_from_module", false),
+    ] {
+        let case = std::format!("{name}, {call}, reseed due {due}");
+        let mut drbg = G::default();
+        drbg.seed();
+        // Due a reseed, which must not run on the inherited state, or fresh
+        // and below the reseed interval and the output limit.
+        if due {
+            drbg.set_reseed_due();
+        }
+        let child = ProcessIdOverride::set(other);
+        let before = seam::draw_count();
+        let mut out = [0xA5u8; 48];
+        match call {
+            "generate" => assert_eq!(
+                drbg.generate_bytes(Some(&[0x01]), &mut out),
+                Err(DrbgError::Uninstantiated),
+                "{case}"
+            ),
+            "fill" => assert_eq!(drbg.fill(&mut out), Err(RbgError::Uninstantiated), "{case}"),
+            _ => {
+                assert_eq!(
+                    drbg.try_reseed(&[0x01]),
+                    Err(Error::Rbg(RbgError::Uninstantiated)),
+                    "{case}"
+                );
+                out = [0u8; 48];
+            }
+        }
+        assert_eq!(seam::draw_count(), before, "{case}: drew");
+        assert_eq!(out, [0u8; 48], "{case}: out zeroized");
+        assert!(drbg.zeroized(), "{case}: inherited state left behind");
+
+        // A new instantiate in the child makes the instance usable.
+        drbg.seed();
+        drbg.generate_bytes(None, &mut out).unwrap();
+        assert_ne!(out, [0u8; 48], "{case}: instantiated in the child");
+        drop(child);
+    }
+
+    // Control: without the override the instance generates, fills and
+    // reseeds.
+    let mut drbg = G::default();
+    drbg.seed();
+    drbg.set_reseed_due();
+    let mut out = [0u8; 48];
+    drbg.generate_bytes(Some(&[0x01]), &mut out).unwrap();
+    drbg.fill(&mut out).unwrap();
+    drbg.try_reseed(&[0x01]).unwrap();
+    assert!(!drbg.zeroized(), "{name}: control");
+}
+
+/// A module-seeded instance found in a process other than the one that
+/// seeded it, as after a fork, zeroizes its state and returns
+/// `Uninstantiated` from `generate`, `fill` and `reseed_from_module`, before
+/// any draw, until it is instantiated again.
+#[test]
+fn fork_refuses_inherited_instance() {
+    let _serial = seeded_module();
+    each_type!(refuses_inherited);
     seam::clear_all();
 }

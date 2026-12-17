@@ -22,7 +22,8 @@ pub(crate) type Keygen = fn(&mut HmacDrbgSha512) -> Result<(), Error>;
 pub(crate) fn run(reason: &'static str, arm: fn(), keygen: Keygen) {
     let _ = initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
     assert!(is_operational());
-    let mut rbg = HmacDrbgSha512::instantiate_from_module(b"slh-dsa pct fault").unwrap();
+    let mut rbg = HmacDrbgSha512::new();
+    rbg.instantiate_from_module(b"slh-dsa pct fault").unwrap();
     assert_eq!(
         keygen(&mut rbg),
         Ok(()),

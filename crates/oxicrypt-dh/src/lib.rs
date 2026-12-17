@@ -775,8 +775,9 @@ mod tests {
             run: self_test,
         }]);
 
-        let mut drbg =
-            HmacDrbgSha256::instantiate_from_module(b"dh-keygen-test").expect("DRBG instantiate");
+        let mut drbg = HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"dh-keygen-test")
+            .expect("DRBG instantiate");
 
         let (x, y) = generate_keypair_3072(&mut drbg).expect("keygen");
 
@@ -832,7 +833,8 @@ mod tests {
             name: "dh-3072",
             run: self_test,
         }]);
-        let mut drbg = HmacDrbgSha256::instantiate_from_module(b"dh-strength").expect("DRBG");
+        let mut drbg = HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"dh-strength").expect("DRBG");
         assert_eq!(drbg.strength_bits(), 256);
         assert!(generate_keypair_3072(&mut drbg).is_ok());
     }

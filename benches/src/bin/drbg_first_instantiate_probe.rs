@@ -44,10 +44,11 @@ fn main() -> ExitCode {
 
     oxicrypt_bench::init_module();
 
+    let mut drbg = HmacDrbgSha256::new();
     let start = Instant::now();
-    let drbg = HmacDrbgSha256::instantiate_from_module(b"probe");
+    let result = drbg.instantiate_from_module(b"probe");
     let instantiate = start.elapsed();
-    if let Err(e) = drbg {
+    if let Err(e) = result {
         eprintln!("instantiate_from_module failed: {e:?}");
         return ExitCode::FAILURE;
     }

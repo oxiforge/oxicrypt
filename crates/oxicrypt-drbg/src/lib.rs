@@ -97,8 +97,11 @@
 //!   `reseed_counter` for HMAC_DRBG) — CSP. Lives for the lifetime
 //!   of the DRBG instance. The keying material (`Key`, `V`, `C`) and the
 //!   count of bits generated since the last instantiate or reseed are
-//!   zeroized on drop and at uninstantiate via volatile writes (see
-//!   `oxicrypt-zeroize`); `reseed_counter` and the instantiation flag
+//!   zeroized on drop, at uninstantiate, before the draw of
+//!   `instantiate_from_module` and again if it fails, and when a
+//!   module-seeded instance is used in a process other than the one that
+//!   seeded it, via volatile writes (see `oxicrypt-zeroize`);
+//!   `reseed_counter` and the instantiation flag
 //!   are not, and carry no secret material.
 //! - **Generated output** — public once returned, but must be
 //!   treated as CSP-material by the caller if used to key other

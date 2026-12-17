@@ -113,7 +113,8 @@ mod tests {
     fn pkcs1_v15_sign_verify_roundtrip() {
         crate::test_support::start_module();
         init_module();
-        let mut drbg = HmacDrbgSha256::instantiate_from_module(b"rsa3072-test").unwrap();
+        let mut drbg = HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"rsa3072-test").unwrap();
         let key = RsaPrivateKey3072::generate(&mut drbg, 65537).unwrap();
         let msg = b"rsa-3072 pkcs1v15 roundtrip";
         let sig = key.sign_pkcs1_v15_sha256(msg).unwrap();
@@ -130,7 +131,8 @@ mod tests {
     fn pkcs1_v15_verify_rejects_tampered_sig() {
         crate::test_support::start_module();
         init_module();
-        let mut drbg = HmacDrbgSha256::instantiate_from_module(b"rsa3072-tamper").unwrap();
+        let mut drbg = HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"rsa3072-tamper").unwrap();
         let key = RsaPrivateKey3072::generate(&mut drbg, 65537).unwrap();
         let msg = b"tamper test 3072";
         let mut sig = key.sign_pkcs1_v15_sha256(msg).unwrap();
@@ -150,7 +152,8 @@ mod tests {
     fn pss_sign_verify_roundtrip() {
         crate::test_support::start_module();
         init_module();
-        let mut drbg = HmacDrbgSha256::instantiate_from_module(b"rsa3072-pss").unwrap();
+        let mut drbg = HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"rsa3072-pss").unwrap();
         let key = RsaPrivateKey3072::generate(&mut drbg, 65537).unwrap();
         let msg = b"rsa-3072 pss roundtrip";
         let salt = [0x77u8; 32];
@@ -168,7 +171,8 @@ mod tests {
     fn pss_verify_rejects_wrong_msg() {
         crate::test_support::start_module();
         init_module();
-        let mut drbg = HmacDrbgSha256::instantiate_from_module(b"rsa3072-pss-bad").unwrap();
+        let mut drbg = HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"rsa3072-pss-bad").unwrap();
         let key = RsaPrivateKey3072::generate(&mut drbg, 65537).unwrap();
         let salt = [0x33u8; 32];
         let sig = key.sign_pss_sha256_with_salt(b"original", &salt).unwrap();
@@ -187,7 +191,8 @@ mod tests {
     fn oaep_encrypt_decrypt_roundtrip() {
         crate::test_support::start_module();
         init_module();
-        let mut drbg = HmacDrbgSha256::instantiate_from_module(b"rsa3072-oaep").unwrap();
+        let mut drbg = HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"rsa3072-oaep").unwrap();
         let key = RsaPrivateKey3072::generate(&mut drbg, 65537).unwrap();
         let label = b"";
         let msg = b"hello OAEP 3072";
@@ -208,7 +213,8 @@ mod tests {
     fn oaep_rejects_wrong_label() {
         crate::test_support::start_module();
         init_module();
-        let mut drbg = HmacDrbgSha256::instantiate_from_module(b"rsa3072-oaep-bad").unwrap();
+        let mut drbg = HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"rsa3072-oaep-bad").unwrap();
         let key = RsaPrivateKey3072::generate(&mut drbg, 65537).unwrap();
         let ct = oaep_encrypt(
             &mut drbg,
@@ -226,7 +232,8 @@ mod tests {
     fn from_components_pct_catches_mismatch() {
         crate::test_support::start_module();
         init_module();
-        let mut drbg = HmacDrbgSha256::instantiate_from_module(b"rsa3072-import-pct").unwrap();
+        let mut drbg = HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"rsa3072-import-pct").unwrap();
         let key = RsaPrivateKey3072::generate(&mut drbg, 65537).unwrap();
         assert!(RsaPrivateKey3072::from_components(&key.n_bytes, key.e, &key.d_bytes).is_ok());
         let mut bad_d = key.d_bytes;
@@ -240,7 +247,8 @@ mod tests {
     fn crt_pairwise_consistency_rejects_a_foreign_modulus() {
         crate::test_support::start_module();
         init_module();
-        let mut drbg = HmacDrbgSha256::instantiate_from_module(b"rsa3072-crt-pct").unwrap();
+        let mut drbg = HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"rsa3072-crt-pct").unwrap();
         let key = RsaPrivateKey3072::generate(&mut drbg, 65537).unwrap();
         assert_eq!(key.crt_pairwise_consistency(), Ok(true));
 
@@ -270,7 +278,8 @@ mod tests {
         crate::test_support::start_module();
         init_module();
         assert_eq!(crate::RSA_3072_RBG_STRENGTH_BITS, 128);
-        let mut strong = HmacDrbgSha256::instantiate_from_module(b"rsa3072-strong").unwrap();
+        let mut strong = HmacDrbgSha256::new();
+        strong.instantiate_from_module(b"rsa3072-strong").unwrap();
         let key = RsaPrivateKey3072::generate(&mut strong, 65537).unwrap();
         let drew = Error::Rbg(oxicrypt_module::RbgError::Uninstantiated);
         for (bits, expected) in [(127, Error::RbgTooWeak), (128, drew)] {

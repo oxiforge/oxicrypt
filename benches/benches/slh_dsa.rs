@@ -37,7 +37,10 @@ const MSG: &[u8] = b"benchmark message for SLH-DSA (FIPS 205)";
 const CTX: &[u8] = b"";
 
 fn make_drbg() -> HmacDrbgSha256 {
-    HmacDrbgSha256::instantiate_from_module(b"slh-dsa-bench").expect("instantiate")
+    let mut drbg = HmacDrbgSha256::new();
+    drbg.instantiate_from_module(b"slh-dsa-bench")
+        .expect("instantiate");
+    drbg
 }
 
 /// Keygen bench for one SLH-DSA-SHA2 parameter set.

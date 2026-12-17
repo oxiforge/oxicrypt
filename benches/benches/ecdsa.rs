@@ -10,7 +10,10 @@ use oxicrypt_drbg::HmacDrbgSha256;
 use oxicrypt_ecdsa::{EcdsaP256PrivateKey, verify};
 
 fn make_drbg() -> HmacDrbgSha256 {
-    HmacDrbgSha256::instantiate_from_module(b"ecdsa-bench").expect("instantiate")
+    let mut drbg = HmacDrbgSha256::new();
+    drbg.instantiate_from_module(b"ecdsa-bench")
+        .expect("instantiate");
+    drbg
 }
 
 fn bench_ecdsa_p256_sign(c: &mut Criterion) {

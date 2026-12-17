@@ -21,7 +21,8 @@ fn second_draw_failure_leaves_nothing() {
     seam::clear_all();
     seam::force_operating_system_path();
     seam::fail_next(FaultClass::SecondDraw);
-    let result = HmacDrbgSha256::instantiate_from_module(b"");
+    let mut drbg = HmacDrbgSha256::new();
+    let result = drbg.instantiate_from_module(b"");
     assert_eq!(result.err(), Some(Error::Rbg(RbgError::EntropyUnavailable)));
     assert!(!is_operational());
     assert_eq!(seam::draw_count(), 2);

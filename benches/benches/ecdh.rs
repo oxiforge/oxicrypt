@@ -11,7 +11,10 @@ use oxicrypt_ecdh::compute_shared_secret_p256;
 use oxicrypt_ecdsa::EcdsaP256PrivateKey;
 
 fn make_drbg() -> HmacDrbgSha256 {
-    HmacDrbgSha256::instantiate_from_module(b"ecdh-bench").expect("instantiate")
+    let mut drbg = HmacDrbgSha256::new();
+    drbg.instantiate_from_module(b"ecdh-bench")
+        .expect("instantiate");
+    drbg
 }
 
 fn bench_ecdh_p256(c: &mut Criterion) {

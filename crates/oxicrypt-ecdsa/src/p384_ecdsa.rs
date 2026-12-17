@@ -633,8 +633,10 @@ mod tests {
     }
 
     fn pct_drbg(personalization: &[u8]) -> oxicrypt_drbg::HmacDrbgSha256 {
-        oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(personalization)
-            .expect("drbg instantiates")
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(personalization)
+            .expect("drbg instantiates");
+        drbg
     }
 
     #[test]
@@ -718,7 +720,8 @@ mod tests {
             name: "ecdsa-p384-sha384",
             run: self_test,
         }]);
-        let mut drbg = oxicrypt_drbg::CtrDrbgAes256::instantiate_from_module(b"p384-ctr256")
+        let mut drbg = oxicrypt_drbg::CtrDrbgAes256::new();
+        drbg.instantiate_from_module(b"p384-ctr256")
             .expect("drbg instantiates");
         assert_eq!(drbg.strength_bits(), 256);
         let sk = EcdsaP384PrivateKey::generate(&mut drbg).expect("generate ok");

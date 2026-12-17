@@ -10,7 +10,10 @@ use oxicrypt_drbg::HmacDrbgSha256;
 use oxicrypt_eddsa::Ed25519PrivateKey;
 
 fn make_drbg() -> HmacDrbgSha256 {
-    HmacDrbgSha256::instantiate_from_module(b"eddsa-bench").expect("instantiate")
+    let mut drbg = HmacDrbgSha256::new();
+    drbg.instantiate_from_module(b"eddsa-bench")
+        .expect("instantiate");
+    drbg
 }
 
 fn bench_ed25519_sign(c: &mut Criterion) {

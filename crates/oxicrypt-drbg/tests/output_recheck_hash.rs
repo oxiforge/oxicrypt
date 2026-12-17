@@ -39,7 +39,8 @@ fn output_recheck_withholds_output_after_failure() {
     assert!(is_operational());
     seam::clear_all();
     seam::set_get_entropy(fixed_draw);
-    let mut instance = HashDrbgSha256::instantiate_from_module(b"").unwrap();
+    let mut instance = HashDrbgSha256::new();
+    instance.instantiate_from_module(b"").unwrap();
     seam::clear_get_entropy();
     // Control: before the failure, the same generate writes output.
     let mut before = [0xA5_u8; 32];

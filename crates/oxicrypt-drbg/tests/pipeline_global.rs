@@ -67,7 +67,7 @@ fn seed_state_is_built_once_and_survives_fork() {
             let start = Arc::clone(&start);
             thread::spawn(move || {
                 start.wait();
-                HmacDrbgSha256::instantiate_from_module(b"").err()
+                HmacDrbgSha256::new().instantiate_from_module(b"").err()
             })
         })
         .collect();
@@ -87,7 +87,7 @@ fn seed_state_is_built_once_and_survives_fork() {
 
     // A held cell: another thread's draw spins out and returns `Busy`.
     let held = seam::hold_seed_cell();
-    let blocked = thread::spawn(|| HmacDrbgSha256::instantiate_from_module(b"").err())
+    let blocked = thread::spawn(|| HmacDrbgSha256::new().instantiate_from_module(b"").err())
         .join()
         .unwrap();
     assert_eq!(blocked, Some(Error::Rbg(RbgError::Busy)));
@@ -98,7 +98,7 @@ fn seed_state_is_built_once_and_survives_fork() {
     // not reach this process, so the child reports through its exit code.
     let child = thread::spawn(|| match fork_for_test() {
         ForkResult::Child => {
-            let served = HmacDrbgSha256::instantiate_from_module(b"").is_ok();
+            let served = HmacDrbgSha256::new().instantiate_from_module(b"").is_ok();
             let rebuilt = seam::construction_count() == 2;
             std::process::exit(i32::from(!(served && rebuilt)));
         }
@@ -111,6 +111,6 @@ fn seed_state_is_built_once_and_survives_fork() {
     assert_eq!(wait_for_child(child), 0);
 
     // The parent's state is unchanged and serves again once released.
-    assert!(HmacDrbgSha256::instantiate_from_module(b"").is_ok());
+    assert!(HmacDrbgSha256::new().instantiate_from_module(b"").is_ok());
     assert_eq!(seam::construction_count(), 1);
 }

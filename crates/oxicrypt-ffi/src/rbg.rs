@@ -81,20 +81,20 @@ macro_rules! drbg_kinds {
                 }
             }
 
-            /// Instantiates from the module's seed path and replaces the
-            /// held DRBG. On failure the held DRBG is unchanged.
+            /// Instantiates the held DRBG in place from the module's seed
+            /// path. A refused personalization length leaves it unchanged;
+            /// any other failure leaves it zeroized and uninstantiated.
             fn instantiate(&mut self, personalization: &[u8]) -> Result<(), Error> {
                 match self {
-                    $(Self::$variant(d) => *d = $ty::instantiate_from_module(personalization)?,)*
+                    $(Self::$variant(d) => d.instantiate_from_module(personalization),)*
                 }
-                Ok(())
             }
 
-            /// Replaces the held DRBG with an uninstantiated one, so a
-            /// generate afterwards returns `Uninstantiated = 8`.
+            /// Zeroizes the held DRBG, so a generate afterwards returns
+            /// `Uninstantiated = 8`.
             fn reset(&mut self) {
                 match self {
-                    $(Self::$variant(d) => *d = $ty::new(),)*
+                    $(Self::$variant(d) => d.uninstantiate(),)*
                 }
             }
 
@@ -546,10 +546,11 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes256_new_rbg(out: *mut *mut OxiDrbg) -> 
 ///
 /// `perso` may be NULL when `perso_len` is 0. A personalization string
 /// longer than the DRBG accepts returns `InvalidInput = 5` before any draw.
-/// A failed draw returns `Busy = 32` (retry after a pause) or
-/// `EntropyUnavailable = 33`; the handle keeps its earlier instantiation,
-/// except on a take-over (below), where the parent's instance is already
-/// reset and the handle is uninstantiated.
+/// The earlier state is zeroized before the draw. A failed draw returns
+/// `Busy = 32` (retry after a pause) or `EntropyUnavailable = 33` and leaves
+/// the handle uninstantiated: generate, reseed and
+/// [`oxi_drbg_strength_bits`] return `Uninstantiated = 8` until it is
+/// instantiated.
 ///
 /// On a handle inherited across fork, this is the call that makes it usable
 /// in the child, including a handle a thread of the parent was instantiating
@@ -637,7 +638,12 @@ pub unsafe extern "C" fn oxi_drbg_instantiate(
             drbg.pid.store(current, Ordering::Release);
             R::Ok as c_int
         }
-        Err(e) => R::from(e) as c_int,
+        // Refused before the draw: the DRBG is unchanged.
+        Err(e @ Error::InvalidInput) => R::from(e) as c_int,
+        Err(e) => {
+            drbg.pid.store(0, Ordering::Release);
+            R::from(e) as c_int
+        }
     }
 }
 

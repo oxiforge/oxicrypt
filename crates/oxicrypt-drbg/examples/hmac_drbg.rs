@@ -20,9 +20,9 @@ fn main() {
 
     // The module draws the entropy input and nonce from its own entropy
     // source, so the output differs on every run.
-    let mut drbg =
-        oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"example-personalization")
-            .expect("drbg instantiate");
+    let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+    drbg.instantiate_from_module(b"example-personalization")
+        .expect("drbg instantiate");
 
     let mut output = [0u8; 32];
     drbg.generate(None, &mut output).expect("drbg generate");

@@ -2278,8 +2278,8 @@ mod tests {
             name: "rsa-2048-pkcs1v15-sha256",
             run: self_test,
         }]);
-        let mut drbg =
-            oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"rsa2048-crt-pct").unwrap();
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"rsa2048-crt-pct").unwrap();
         let key = RsaPrivateKey2048::generate(&mut drbg, 65537).unwrap();
         assert_eq!(key.crt_pairwise_consistency(), Ok(true));
 
@@ -2314,8 +2314,9 @@ mod tests {
             run: self_test,
         }]);
 
-        let mut drbg =
-            oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"").expect("drbg instantiates");
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"")
+            .expect("drbg instantiates");
 
         let sk = RsaPrivateKey2048::generate(&mut drbg, 65537).expect("keygen + PCT succeeds");
 
@@ -2345,7 +2346,8 @@ mod tests {
             name: "rsa-2048-crt-equiv",
             run: self_test,
         }]);
-        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"").unwrap();
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"").unwrap();
 
         // Raw keygen material, so both paths run on the same (n, e, d)
         // with and without CRT plumbing.
@@ -2391,7 +2393,8 @@ mod tests {
             name: "rsa-2048-bellcore",
             run: self_test,
         }]);
-        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"").unwrap();
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"").unwrap();
         let km = keygen::generate_2048_internal(&mut drbg, 65537).unwrap();
         let n_bytes = km.n.to_be_bytes();
         let p_bytes = km.p.to_be_bytes();
@@ -2427,7 +2430,8 @@ mod tests {
             name: "rsa-2048-crt-pss",
             run: self_test,
         }]);
-        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"").unwrap();
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"").unwrap();
         let sk = RsaPrivateKey2048::generate(&mut drbg, 65537).unwrap();
         let salt = [0x42u8; pss::SLEN];
         let sig = sk
@@ -2443,7 +2447,8 @@ mod tests {
             name: "rsa-2048-reject-e",
             run: self_test,
         }]);
-        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"").unwrap();
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"").unwrap();
         match RsaPrivateKey2048::generate(&mut drbg, 4) {
             Err(Error::InvalidInput) => {}
             Err(e) => panic!("unexpected error: {e:?}"),
@@ -2491,7 +2496,8 @@ mod tests {
             name: "rsa-2048-oaep-crt",
             run: self_test,
         }]);
-        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"").unwrap();
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"").unwrap();
         let sk = RsaPrivateKey2048::generate(&mut drbg, 65537).unwrap();
 
         let seed = [0xc3u8; oaep::HLEN];
@@ -2522,7 +2528,8 @@ mod tests {
             name: "rsa-2048-oaep-agree",
             run: self_test,
         }]);
-        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"").unwrap();
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"").unwrap();
         let sk_crt = RsaPrivateKey2048::generate(&mut drbg, 65537).unwrap();
         let sk_nocrt = RsaPrivateKey2048::from_components(
             sk_crt.modulus_bytes().unwrap(),
@@ -2567,7 +2574,8 @@ mod tests {
             name: "rsa-2048-oaep-bellcore",
             run: self_test,
         }]);
-        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"").unwrap();
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"").unwrap();
         let sk = RsaPrivateKey2048::generate(&mut drbg, 65537).unwrap();
 
         let seed = [0x11u8; oaep::HLEN];
@@ -2672,7 +2680,8 @@ mod tests {
             name: "rsa-2048-oaep-drbg",
             run: self_test,
         }]);
-        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"").unwrap();
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"").unwrap();
         let msg: &[u8] = b"randomised OAEP";
         let ct1 = rsa_oaep_encrypt_2048_sha256(&mut drbg, &KAT_N_BYTES, KAT_E, b"", msg).unwrap();
         let ct2 = rsa_oaep_encrypt_2048_sha256(&mut drbg, &KAT_N_BYTES, KAT_E, b"", msg).unwrap();
@@ -2697,7 +2706,8 @@ mod tests {
             name: "rsa-2048-oaep-oversize",
             run: self_test,
         }]);
-        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"").unwrap();
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"").unwrap();
         let too_big = [0u8; oaep::MAX_MSG_LEN + 1];
         match rsa_oaep_encrypt_2048_sha256(&mut drbg, &KAT_N_BYTES, KAT_E, b"", &too_big) {
             Err(Error::InvalidInput) => {}

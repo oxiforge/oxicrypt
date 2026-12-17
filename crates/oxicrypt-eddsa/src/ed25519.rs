@@ -692,8 +692,9 @@ mod tests {
         }];
         let _ = init_with_tests(entries);
 
-        let mut drbg =
-            HmacDrbgSha256::instantiate_from_module(b"oxicrypt-eddsa-personalization").unwrap();
+        let mut drbg = HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"oxicrypt-eddsa-personalization")
+            .unwrap();
         let key = Ed25519PrivateKey::generate(&mut drbg).unwrap();
 
         let sig = key.sign(b"ed25519 smoke").unwrap();
@@ -785,8 +786,8 @@ mod tests {
             name: "ed25519_power_up_kat",
             run: self_test,
         }]);
-        let mut drbg =
-            oxicrypt_drbg::CtrDrbgAes256::instantiate_from_module(b"ed25519-ctr256").unwrap();
+        let mut drbg = oxicrypt_drbg::CtrDrbgAes256::new();
+        drbg.instantiate_from_module(b"ed25519-ctr256").unwrap();
         assert_eq!(drbg.strength_bits(), 256);
         assert!(Ed25519PrivateKey::generate(&mut drbg).is_ok());
     }

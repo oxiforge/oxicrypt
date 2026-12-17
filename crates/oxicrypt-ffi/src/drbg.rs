@@ -180,10 +180,11 @@ unsafe fn optional_input<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], R> 
 }
 
 /// The body of every `_instantiate_from_module` function. Checks the handle,
-/// the personalization string, the module state and the profile, then builds
-/// a new instance with `instantiate`. On success it replaces the handle's
-/// DRBG and records the calling process's id; on failure the handle is
-/// unchanged.
+/// the personalization string, the module state and the profile, then
+/// instantiates the handle's DRBG in place with `instantiate`. On success it
+/// records the calling process's id. A personalization string the DRBG
+/// refuses changes nothing; any other failure leaves the DRBG zeroized and
+/// the handle recorded as never instantiated.
 ///
 /// # Safety
 ///
@@ -194,7 +195,7 @@ unsafe fn instantiate_typed<H: TypedDrbg>(
     perso: *const u8,
     perso_len: usize,
     service: Service,
-    instantiate: impl FnOnce(&[u8]) -> Result<H::Inner, Error>,
+    instantiate: impl FnOnce(&mut H::Inner, &[u8]) -> Result<(), Error>,
 ) -> c_int {
     if h.is_null() {
         return R::NullPointer as c_int;
@@ -210,16 +211,24 @@ unsafe fn instantiate_typed<H: TypedDrbg>(
     if let Err(e) = oxicrypt_module::require_allowed(service) {
         return R::from(e) as c_int;
     }
-    let drbg = match instantiate(perso) {
-        Ok(d) => d,
-        Err(e) => return R::from(e) as c_int,
-    };
     // SAFETY: `h` is non-NULL and, by contract, a live handle nothing else
     // reaches during the call.
     let handle = unsafe { (*h).handle() };
-    handle.inner = Some(drbg);
-    handle.pid.store(current_process(), Ordering::Release);
-    R::Ok as c_int
+    let Some(drbg) = handle.as_mut() else {
+        return R::Internal as c_int;
+    };
+    match instantiate(drbg, perso) {
+        Ok(()) => {
+            handle.pid.store(current_process(), Ordering::Release);
+            R::Ok as c_int
+        }
+        // Refused before the draw: the DRBG is unchanged.
+        Err(e @ Error::InvalidInput) => R::from(e) as c_int,
+        Err(e) => {
+            handle.pid.store(0, Ordering::Release);
+            R::from(e) as c_int
+        }
+    }
 }
 
 /// The body of every `_reseed_from_module` function. Checks the handle, the
@@ -444,17 +453,19 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_free(handle: *mut OxiHmacDrbgSha25
 /// HMAC_DRBG-SHA-256 Instantiate from the module's seed path
 /// (SP 800-90A §10.1.2.3), with an optional personalization string.
 ///
-/// Draws the entropy input and nonce from the module's seed path,
-/// replaces any earlier instantiation of the handle and records the
-/// calling process's id. In a forked child this is the call that makes
-/// an inherited handle usable again.
+/// Zeroizes any earlier instantiation of the handle, draws the entropy
+/// input and nonce from the module's seed path, builds the state in place
+/// and records the calling process's id. In a forked child this is the
+/// call that makes an inherited handle usable again.
 ///
 /// `perso` may be NULL when `perso_len` is 0; NULL with a non-zero length
 /// returns `OxiResult::InvalidInput = 5`. A personalization string longer
-/// than the DRBG accepts returns `InvalidInput = 5` before any draw. A
-/// failed draw returns `OxiResult::Busy = 32` (retry after a pause) or
-/// `OxiResult::EntropyUnavailable = 33`. Every refusal leaves the handle
-/// as it was.
+/// than the DRBG accepts returns `InvalidInput = 5` before any draw. Every
+/// refusal before the draw leaves the handle as it was. A failed draw
+/// returns `OxiResult::Busy = 32` (retry after a pause) or
+/// `OxiResult::EntropyUnavailable = 33` and leaves the handle
+/// uninstantiated: generate and reseed return `Uninstantiated = 8` until
+/// it is instantiated.
 ///
 /// # Safety
 ///

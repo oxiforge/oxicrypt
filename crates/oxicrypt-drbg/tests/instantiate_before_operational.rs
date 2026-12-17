@@ -19,9 +19,18 @@ const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
 fn instantiate_before_operational_touches_no_source() {
     seam::clear_all();
     let refusals = [
-        ("HMAC", HmacDrbgSha256::instantiate_from_module(b"").err()),
-        ("Hash", HashDrbgSha256::instantiate_from_module(b"").err()),
-        ("CTR", CtrDrbgAes256::instantiate_from_module(b"").err()),
+        (
+            "HMAC",
+            HmacDrbgSha256::new().instantiate_from_module(b"").err(),
+        ),
+        (
+            "Hash",
+            HashDrbgSha256::new().instantiate_from_module(b"").err(),
+        ),
+        (
+            "CTR",
+            CtrDrbgAes256::new().instantiate_from_module(b"").err(),
+        ),
     ];
     for (family, refused) in refusals {
         assert!(
@@ -36,7 +45,7 @@ fn instantiate_before_operational_touches_no_source() {
     let _ = initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
     assert!(is_operational());
     seam::force_operating_system_path();
-    assert!(HmacDrbgSha256::instantiate_from_module(b"").is_ok());
-    assert!(HashDrbgSha256::instantiate_from_module(b"").is_ok());
-    assert!(CtrDrbgAes256::instantiate_from_module(b"").is_ok());
+    assert!(HmacDrbgSha256::new().instantiate_from_module(b"").is_ok());
+    assert!(HashDrbgSha256::new().instantiate_from_module(b"").is_ok());
+    assert!(CtrDrbgAes256::new().instantiate_from_module(b"").is_ok());
 }

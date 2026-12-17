@@ -5407,14 +5407,15 @@ functions:
       fips_approved: true
       fips_gate: Operational
     pitfalls:
-      - description: A process duplicated after DRBG instantiation (a fork, a virtual machine snapshot) emits the same next IV in each copy; re-instantiate the DRBG in each copy before encrypting.
+      - description: A process duplicated after DRBG instantiation by a virtual machine snapshot emits the same next IV in each copy; re-instantiate the DRBG in each copy before encrypting. After a fork the child's copy returns Uninstantiated until it is instantiated again.
         wrong: |
-          let mut drbg = HmacDrbgSha256::instantiate_from_module(b"")?;
-          // fork(); both processes now hold the same DRBG state
+          let mut drbg = HmacDrbgSha256::new();
+          drbg.instantiate_from_module(b"")?;
+          // snapshot restored twice; both copies now hold the same DRBG state
           let sealed = gcm_encrypt(&key, &mut drbg, &[], &msg, &mut ct)?;
         right: |
-          // after fork(), in each process:
-          let mut drbg = HmacDrbgSha256::instantiate_from_module(b"")?;
+          // after the restore, in each copy:
+          drbg.instantiate_from_module(b"")?;
           let sealed = gcm_encrypt(&key, &mut drbg, &[], &msg, &mut ct)?;
 
   - name: gcm_decrypt
@@ -6231,7 +6232,7 @@ functions:
       type: "Result<(), DrbgError>"
       error_variants:
         - name: Uninstantiated
-          condition: DRBG was not instantiated.
+          condition: "DRBG was not instantiated, or is a module-seeded instance in another process than the one that seeded it, as after fork, which is zeroized first."
         - name: ReseedRequired
           condition: The reseed counter passed the SP 800-90A Table 3 reseed interval on an instance that does not reseed itself.
         - name: RequestTooLong
@@ -6255,8 +6256,8 @@ functions:
 
   - name: "CtrDrbgAes256::instantiate_from_module"
     module: oxicrypt-drbg
-    description: "Instantiates CTR_DRBG with AES-256 from the module's seed path with a personalization string of at most 144 bytes, and the instance then reseeds itself from the seed path before the first generate that follows 2^17 bits of output since it was last seeded and at the reseed interval."
-    signature: "pub fn instantiate_from_module(personalization: &[u8]) -> Result<Self, Error>"
+    description: "Instantiates CTR_DRBG with AES-256 in place from the module's seed path with a personalization string of at most 144 bytes, after zeroizing any earlier state; the instance records the process id and then reseeds itself from the seed path before the first generate that follows 2^17 bits of output since it was last seeded and at the reseed interval."
+    signature: "pub fn instantiate_from_module(&mut self, personalization: &[u8]) -> Result<(), Error>"
     parameters:
       - name: personalization
         type: "&[u8]"
@@ -6265,21 +6266,22 @@ functions:
         constraints:
           valid_range: "0..=144 bytes (MAX_MODULE_PERSONALIZATION)"
     returns:
-      type: "Result<Self, Error>"
-      description: "The instantiated DRBG on success."
+      type: "Result<(), Error>"
+      description: "Ok when the instance is instantiated; no keyed state is returned."
       error_variants:
         - name: NotOperational
-          condition: "The module is not in Operational."
+          condition: "The module is not in Operational; the instance is unchanged."
         - name: AlgorithmRestricted
-          condition: "The algorithm is restricted in the module's current profile."
+          condition: "The algorithm is restricted in the module's current profile; the instance is unchanged."
         - name: InvalidInput
-          condition: "personalization.len() > 144, refused before any draw."
+          condition: "personalization.len() > 144, refused before any draw; the instance is unchanged."
         - name: Rbg
-          condition: "The seed path failed to supply the entropy input or nonce."
+          condition: "The seed path failed to supply the entropy input or nonce; the instance is zeroized and uninstantiated."
     preconditions:
       - description: The module is Operational.
     postconditions:
-      - description: The DRBG is instantiated, with 32 bytes of entropy input and a 16-byte nonce drawn from the seed path.
+      - description: The DRBG is instantiated in place, with 32 bytes of entropy input and a 16-byte nonce drawn from the seed path.
+      - description: "In another process, as after fork, generate_df, fill and reseed_from_module zeroize the state and return Uninstantiated until the instance is instantiated again."
     thread_safety: not-thread-safe
     side_effects:
       - description: Draws two 32-byte requests from the module's seed path.
@@ -6311,7 +6313,7 @@ functions:
         - name: InvalidInput
           condition: "additional_input.len() > 160, refused before any draw."
         - name: Rbg
-          condition: "The seed path failed to supply the entropy input."
+          condition: "The seed path failed to supply the entropy input; Rbg(Uninstantiated) for an uninstantiated instance, and for a module-seeded instance in another process than the one that seeded it, which is zeroized first."
     preconditions:
       - description: The module is Operational.
     postconditions:
@@ -19591,7 +19593,7 @@ functions:
   - name: oxi_hmac_drbg_sha256_instantiate_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Instantiates the handle's HMAC_DRBG-SHA-256 from the module's seed path with an optional personalization string, replacing any earlier state and recording the calling process.
+    description: Instantiates the handle's HMAC_DRBG-SHA-256 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_hmac_drbg_sha256_instantiate_from_module(OxiHmacDrbgSha256 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -19969,7 +19971,7 @@ functions:
   - name: oxi_drbg_instantiate
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: "Instantiate the handle from the module seed path with an optional personalization string, replacing any earlier instantiation; this also makes a handle inherited across fork usable in the child."
+    description: "Instantiate the handle in place from the module seed path with an optional personalization string, zeroizing any earlier instantiation before the draw; a failed draw leaves the handle uninstantiated. This also makes a handle inherited across fork usable in the child."
     signature: >-
       int oxi_drbg_instantiate(OxiDrbg *h, const uint8_t *perso, uintptr_t perso_len)
     parameters:
@@ -20471,7 +20473,7 @@ functions:
   - name: oxi_hmac_drbg_sha384_instantiate_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Instantiates the handle's HMAC_DRBG-SHA-384 from the module's seed path with an optional personalization string, replacing any earlier state and recording the calling process.
+    description: Instantiates the handle's HMAC_DRBG-SHA-384 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_hmac_drbg_sha384_instantiate_from_module(OxiHmacDrbgSha384 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -20646,7 +20648,7 @@ functions:
   - name: oxi_hmac_drbg_sha512_instantiate_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Instantiates the handle's HMAC_DRBG-SHA-512 from the module's seed path with an optional personalization string, replacing any earlier state and recording the calling process.
+    description: Instantiates the handle's HMAC_DRBG-SHA-512 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_hmac_drbg_sha512_instantiate_from_module(OxiHmacDrbgSha512 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -20824,7 +20826,7 @@ functions:
   - name: oxi_hash_drbg_sha256_instantiate_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Instantiates the handle's Hash_DRBG-SHA-256 from the module's seed path with an optional personalization string, replacing any earlier state and recording the calling process.
+    description: Instantiates the handle's Hash_DRBG-SHA-256 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_hash_drbg_sha256_instantiate_from_module(OxiHashDrbgSha256 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -20997,7 +20999,7 @@ functions:
   - name: oxi_hash_drbg_sha384_instantiate_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Instantiates the handle's Hash_DRBG-SHA-384 from the module's seed path with an optional personalization string, replacing any earlier state and recording the calling process.
+    description: Instantiates the handle's Hash_DRBG-SHA-384 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_hash_drbg_sha384_instantiate_from_module(OxiHashDrbgSha384 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -21170,7 +21172,7 @@ functions:
   - name: oxi_hash_drbg_sha512_instantiate_from_module
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: Instantiates the handle's Hash_DRBG-SHA-512 from the module's seed path with an optional personalization string, replacing any earlier state and recording the calling process.
+    description: Instantiates the handle's Hash_DRBG-SHA-512 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_hash_drbg_sha512_instantiate_from_module(OxiHashDrbgSha512 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -21346,7 +21348,7 @@ functions:
 
   - name: oxi_ctr_drbg_aes128_instantiate_from_module
     module: oxicrypt-ffi
-    description: Instantiates the handle's CTR_DRBG-AES-128 from the module's seed path with an optional personalization string, replacing any earlier state and recording the calling process.
+    description: Instantiates the handle's CTR_DRBG-AES-128 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_ctr_drbg_aes128_instantiate_from_module(OxiCtrDrbgAes128 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -21516,7 +21518,7 @@ functions:
 
   - name: oxi_ctr_drbg_aes192_instantiate_from_module
     module: oxicrypt-ffi
-    description: Instantiates the handle's CTR_DRBG-AES-192 from the module's seed path with an optional personalization string, replacing any earlier state and recording the calling process.
+    description: Instantiates the handle's CTR_DRBG-AES-192 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_ctr_drbg_aes192_instantiate_from_module(OxiCtrDrbgAes192 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -21686,7 +21688,7 @@ functions:
 
   - name: oxi_ctr_drbg_aes256_instantiate_from_module
     module: oxicrypt-ffi
-    description: Instantiates the handle's CTR_DRBG-AES-256 from the module's seed path with an optional personalization string, replacing any earlier state and recording the calling process.
+    description: Instantiates the handle's CTR_DRBG-AES-256 in place from the module's seed path with an optional personalization string, zeroizing any earlier state first and recording the calling process; a refusal before the draw leaves the handle as it was, and a failed draw (Busy, EntropyUnavailable) leaves it uninstantiated.
     signature: >-
       int oxi_ctr_drbg_aes256_instantiate_from_module(OxiCtrDrbgAes256 *handle,
       const uint8_t *perso, size_t perso_len)
@@ -25640,7 +25642,7 @@ functions:
 
   - name: "Drbg::instantiate"
     module: oxicrypt
-    description: "Instantiate from the module's seed path with a personalization string, replacing any earlier instantiation, which also makes a handle inherited across fork usable again."
+    description: "Instantiate in place from the module's seed path with a personalization string, zeroizing any earlier instantiation before the draw, which also makes a handle inherited across fork usable again."
     signature: "pub fn Drbg::instantiate(&mut self, personalization: &[u8]) -> Result<(), Error>"
     parameters:
       - name: personalization
@@ -25654,9 +25656,9 @@ functions:
         - name: InvalidInput
           condition: "The personalization string is longer than the DRBG accepts."
         - name: Busy
-          condition: "The seed path was busy; the handle is unchanged, retry after a pause."
+          condition: "The seed path was busy; the handle is left uninstantiated, retry after a pause."
         - name: EntropyUnavailable
-          condition: "The entropy source failed; the handle is unchanged."
+          condition: "The entropy source failed; the handle is left uninstantiated and the module is in its error state."
         - name: NotOperational
           condition: "The module is not in the Operational state."
         - name: AlgorithmRestricted

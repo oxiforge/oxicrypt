@@ -65,14 +65,16 @@ fn entropy_failure_startup_enters_error_state() {
     assert!(is_operational());
     seam::clear_all();
     seam::set_get_entropy(fixed_draw);
-    let mut earlier = HmacDrbgSha256::instantiate_from_module(b"").unwrap();
-    let parked = HmacDrbgSha256::instantiate_from_module(b"").unwrap();
+    let mut earlier = HmacDrbgSha256::new();
+    let mut parked = HmacDrbgSha256::new();
+    earlier.instantiate_from_module(b"").unwrap();
+    parked.instantiate_from_module(b"").unwrap();
     seam::clear_get_entropy();
 
     seam::force_assessed_path();
     seam::fail_next(FaultClass::StartupHealth);
     let mid_operation = park_generate(parked);
-    let failed = HmacDrbgSha256::instantiate_from_module(b"").err();
+    let failed = HmacDrbgSha256::new().instantiate_from_module(b"").err();
     seam::release_parked();
     let (mid_result, mid_out) = mid_operation.join().unwrap();
 
@@ -94,7 +96,7 @@ fn entropy_failure_startup_enters_error_state() {
         "{later:?}"
     );
     assert_eq!(out, [0_u8; 32]);
-    let again = HmacDrbgSha256::instantiate_from_module(b"").err();
+    let again = HmacDrbgSha256::new().instantiate_from_module(b"").err();
     assert!(
         matches!(again, Some(Error::NotOperational { .. })),
         "{again:?}"

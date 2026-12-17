@@ -630,11 +630,11 @@ fn hmac_oneshot<H: oxicrypt_hmac::BlockHash<B, L>, const B: usize, const L: usiz
 /// path.
 const DRBG_PERSONALIZATION: &[u8] = b"oxi";
 
-/// An HMAC_DRBG-SHA-256 instantiated from the module's seed path, which
-/// supplies the entropy input and the nonce. Outside the tests this is the
-/// only place `oxi` instantiates a DRBG.
-fn module_drbg() -> Result<oxicrypt_drbg::HmacDrbgSha256, oxicrypt_module::Error> {
-    oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(DRBG_PERSONALIZATION)
+/// Instantiates `drbg` in place from the module's seed path, which supplies
+/// the entropy input and the nonce. Outside the tests this is the only place
+/// `oxi` instantiates a DRBG.
+fn module_drbg(drbg: &mut oxicrypt_drbg::HmacDrbgSha256) -> Result<(), oxicrypt_module::Error> {
+    drbg.instantiate_from_module(DRBG_PERSONALIZATION)
 }
 
 fn cmd_rand(args: &[String]) -> ExitCode {
@@ -650,13 +650,11 @@ fn cmd_rand(args: &[String]) -> ExitCode {
         }
     };
 
-    let mut drbg = match module_drbg() {
-        Ok(drbg) => drbg,
-        Err(e) => {
-            eprintln!("oxi rand: DRBG instantiate failed: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+    if let Err(e) = module_drbg(&mut drbg) {
+        eprintln!("oxi rand: DRBG instantiate failed: {e}");
+        return ExitCode::FAILURE;
+    }
 
     let mut buf = vec![0u8; nbytes];
     if let Err(e) = drbg.generate(None, &mut buf) {
@@ -1204,7 +1202,7 @@ mod tests {
         );
         let rand = fn_body(src, "fn cmd_rand(");
         assert!(
-            rand.contains("module_drbg()"),
+            rand.contains("module_drbg(&mut drbg)"),
             "oxi rand must draw from module_drbg"
         );
         assert!(

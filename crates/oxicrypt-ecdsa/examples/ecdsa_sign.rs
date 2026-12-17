@@ -18,7 +18,8 @@ const UNSIGNED_TEST_BINARY: &[oxicrypt_module::KatEntry] = &[oxicrypt_module::Ka
 fn main() {
     oxicrypt_module::initialize_with_tests(UNSIGNED_TEST_BINARY, &[]).expect("module init");
 
-    let mut drbg = oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"ecdsa-example")
+    let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+    drbg.instantiate_from_module(b"ecdsa-example")
         .expect("drbg instantiate");
 
     let private_key =

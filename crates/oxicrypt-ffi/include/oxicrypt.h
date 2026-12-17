@@ -8531,17 +8531,19 @@ void oxi_hmac_drbg_sha256_free(OxiHmacDrbgSha256 *handle);
  HMAC_DRBG-SHA-256 Instantiate from the module's seed path
  (SP 800-90A §10.1.2.3), with an optional personalization string.
 
- Draws the entropy input and nonce from the module's seed path,
- replaces any earlier instantiation of the handle and records the
- calling process's id. In a forked child this is the call that makes
- an inherited handle usable again.
+ Zeroizes any earlier instantiation of the handle, draws the entropy
+ input and nonce from the module's seed path, builds the state in place
+ and records the calling process's id. In a forked child this is the
+ call that makes an inherited handle usable again.
 
  `perso` may be NULL when `perso_len` is 0; NULL with a non-zero length
  returns `OxiResult::InvalidInput = 5`. A personalization string longer
- than the DRBG accepts returns `InvalidInput = 5` before any draw. A
- failed draw returns `OxiResult::Busy = 32` (retry after a pause) or
- `OxiResult::EntropyUnavailable = 33`. Every refusal leaves the handle
- as it was.
+ than the DRBG accepts returns `InvalidInput = 5` before any draw. Every
+ refusal before the draw leaves the handle as it was. A failed draw
+ returns `OxiResult::Busy = 32` (retry after a pause) or
+ `OxiResult::EntropyUnavailable = 33` and leaves the handle
+ uninstantiated: generate and reseed return `Uninstantiated = 8` until
+ it is instantiated.
 
  # Safety
 
@@ -9278,10 +9280,11 @@ int oxi_ctr_drbg_aes256_new_rbg(OxiDrbg **out);
 
  `perso` may be NULL when `perso_len` is 0. A personalization string
  longer than the DRBG accepts returns `InvalidInput = 5` before any draw.
- A failed draw returns `Busy = 32` (retry after a pause) or
- `EntropyUnavailable = 33`; the handle keeps its earlier instantiation,
- except on a take-over (below), where the parent's instance is already
- reset and the handle is uninstantiated.
+ The earlier state is zeroized before the draw. A failed draw returns
+ `Busy = 32` (retry after a pause) or `EntropyUnavailable = 33` and leaves
+ the handle uninstantiated: generate, reseed and
+ [`oxi_drbg_strength_bits`] return `Uninstantiated = 8` until it is
+ instantiated.
 
  On a handle inherited across fork, this is the call that makes it usable
  in the child, including a handle a thread of the parent was instantiating

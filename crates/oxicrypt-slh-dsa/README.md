@@ -32,7 +32,8 @@ returning it:
 use oxicrypt_drbg::HmacDrbgSha256;
 use oxicrypt_slh_dsa::slh_dsa_sha2_128s::{keygen, sign, verify};
 
-let mut drbg = HmacDrbgSha256::instantiate_from_module(b"")?;
+let mut drbg = HmacDrbgSha256::new();
+drbg.instantiate_from_module(b"")?;
 let (pk, sk) = keygen(&mut drbg)?;
 let sig = sign(&sk, b"message", b"")?;
 verify(&pk, b"message", b"", &sig)?;

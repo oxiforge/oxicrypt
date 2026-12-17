@@ -36,7 +36,9 @@ const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
 
 /// A DRBG the module seeds, as a production caller holds one.
 pub(crate) fn module_drbg() -> HmacDrbgSha256 {
-    HmacDrbgSha256::instantiate_from_module(b"pct-fault").unwrap()
+    let mut drbg = HmacDrbgSha256::new();
+    drbg.instantiate_from_module(b"pct-fault").unwrap();
+    drbg
 }
 
 /// An entry point under test, by name, reduced to its outcome.

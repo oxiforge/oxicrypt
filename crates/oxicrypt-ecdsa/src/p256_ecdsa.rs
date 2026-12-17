@@ -863,8 +863,10 @@ mod tests {
     // --------------------------------------------------------------
 
     fn pct_drbg(personalization: &[u8]) -> oxicrypt_drbg::HmacDrbgSha256 {
-        oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(personalization)
-            .expect("drbg instantiates")
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(personalization)
+            .expect("drbg instantiates");
+        drbg
     }
 
     /// Two consecutive 32-byte generate calls, with no additional
@@ -894,7 +896,8 @@ mod tests {
             name: "ecdsa-p256-sha256",
             run: self_test,
         }]);
-        let mut drbg = oxicrypt_drbg::CtrDrbgAes128::instantiate_from_module(b"p256-ctr128")
+        let mut drbg = oxicrypt_drbg::CtrDrbgAes128::new();
+        drbg.instantiate_from_module(b"p256-ctr128")
             .expect("drbg instantiates");
         let sk = EcdsaP256PrivateKey::generate(&mut drbg).expect("generate ok");
         let sig = sk.sign_sha256(&mut drbg, b"p256 ctr128").expect("sign ok");
@@ -921,7 +924,8 @@ mod tests {
             name: "ecdsa-p256-sha256",
             run: self_test,
         }]);
-        let mut drbg = oxicrypt_drbg::CtrDrbgAes128::instantiate_from_module(b"p256-refusal")
+        let mut drbg = oxicrypt_drbg::CtrDrbgAes128::new();
+        drbg.instantiate_from_module(b"p256-refusal")
             .expect("drbg instantiates");
         let sk = EcdsaP256PrivateKey::generate(&mut drbg).expect("generate ok");
         let drew = Error::Rbg(oxicrypt_module::RbgError::Uninstantiated);

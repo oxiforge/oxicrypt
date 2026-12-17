@@ -173,7 +173,8 @@ impl SigningKey {
     /// refuses.
     pub fn generate() -> Result<Self, String> {
         crate::start_module()?;
-        let mut drbg = seeded_drbg()?;
+        let mut drbg = HmacDrbgSha256::new();
+        seed_drbg(&mut drbg)?;
         let mut seed = [0u8; SEED_LEN];
         drbg.generate(None, &mut seed)
             .map_err(|e| format!("key generation failed: the DRBG refused: {e}"))?;
@@ -498,10 +499,10 @@ fn write_new(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
     written
 }
 
-/// An HMAC_DRBG instantiated by the module from its seed path, which
-/// supplies the entropy input and the nonce. The module must be operational.
-fn seeded_drbg() -> Result<HmacDrbgSha256, String> {
-    HmacDrbgSha256::instantiate_from_module(b"oxicrypt-integrity-sign")
+/// Instantiates `drbg` in place from the module's seed path, which supplies
+/// the entropy input and the nonce. The module must be operational.
+fn seed_drbg(drbg: &mut HmacDrbgSha256) -> Result<(), String> {
+    drbg.instantiate_from_module(b"oxicrypt-integrity-sign")
         .map_err(|e| format!("the DRBG did not instantiate: {e}"))
 }
 

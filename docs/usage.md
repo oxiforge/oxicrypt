@@ -139,7 +139,8 @@ use oxicrypt_aes::{GcmKey, gcm_encrypt, gcm_decrypt};
 use oxicrypt_drbg::HmacDrbgSha256;
 
 let key = GcmKey::new(&key_bytes)?;  // 16, 24 or 32 bytes
-let mut drbg = HmacDrbgSha256::instantiate_from_module(b"")?;
+let mut drbg = HmacDrbgSha256::new();
+drbg.instantiate_from_module(b"")?;
 let aad = b"additional authenticated data";
 let plaintext = b"secret message";
 
@@ -196,7 +197,8 @@ use oxicrypt_drbg::CtrDrbgAes256;
 
 // The module seeds the instance from its own entropy source; the
 // argument is an optional personalization string.
-let mut drbg = CtrDrbgAes256::instantiate_from_module(b"my-application")?;
+let mut drbg = CtrDrbgAes256::new();
+drbg.instantiate_from_module(b"my-application")?;
 
 // Generate random bytes (optional additional input, then the output).
 let mut random_bytes = [0u8; 32];
@@ -246,7 +248,8 @@ let signature = key.sign_pss_sha256(&mut drbg, b"message")?;
 use oxicrypt_rsa::RsaPrivateKey2048;
 use oxicrypt_drbg::HmacDrbgSha256;
 
-let mut drbg = HmacDrbgSha256::instantiate_from_module(b"")?;
+let mut drbg = HmacDrbgSha256::new();
+drbg.instantiate_from_module(b"")?;
 let key = RsaPrivateKey2048::generate(&mut drbg)?;
 ```
 
@@ -258,7 +261,8 @@ let key = RsaPrivateKey2048::generate(&mut drbg)?;
 use oxicrypt_ecdsa::EcdsaP256PrivateKey;
 use oxicrypt_drbg::HmacDrbgSha256;
 
-let mut drbg = HmacDrbgSha256::instantiate_from_module(b"")?;
+let mut drbg = HmacDrbgSha256::new();
+drbg.instantiate_from_module(b"")?;
 
 // Generate a key (includes pairwise consistency test)
 let key = EcdsaP256PrivateKey::generate(&mut drbg)?;
@@ -284,7 +288,8 @@ let valid = verify(&public_key, b"message", &signature)?;
 use oxicrypt_eddsa::Ed25519PrivateKey;
 use oxicrypt_drbg::HmacDrbgSha256;
 
-let mut drbg = HmacDrbgSha256::instantiate_from_module(b"")?;
+let mut drbg = HmacDrbgSha256::new();
+drbg.instantiate_from_module(b"")?;
 
 // Generate a key (includes pairwise consistency test)
 let key = Ed25519PrivateKey::generate(&mut drbg)?;
@@ -316,7 +321,8 @@ for input to a KDF such as the one-call HKDF, `HkdfSha256::derive`
 use oxicrypt_dh::{generate_keypair_3072, compute_shared_secret_3072};
 use oxicrypt_drbg::hmac::HmacDrbgSha256;
 
-let mut drbg = HmacDrbgSha256::instantiate_from_module(b"dh-keygen")?;
+let mut drbg = HmacDrbgSha256::new();
+drbg.instantiate_from_module(b"dh-keygen")?;
 
 // Each party generates a key pair: (private x, public y), 384 bytes each.
 let (alice_x, alice_y) = generate_keypair_3072(&mut drbg)?;
@@ -341,7 +347,8 @@ use oxicrypt_ml_kem::ml_kem_1024::{decapsulate, encapsulate, expand_key, keygen,
 // The module draws the 32-byte seeds d and z from a DRBG of at least
 // 256-bit strength and runs the pairwise consistency test; returns
 // (encapsulation key, decapsulation key).
-let mut drbg = HmacDrbgSha256::instantiate_from_module(b"")?;
+let mut drbg = HmacDrbgSha256::new();
+drbg.instantiate_from_module(b"")?;
 let (ek, dk) = keygen(&mut drbg)?;
 
 // To store the key as its seed, take d ‖ z too (it needs the same
@@ -375,7 +382,8 @@ use oxicrypt_ml_dsa::ml_dsa_87::{expand_key, keygen, keygen_with_seed, sign, ver
 // The module draws the 32-byte seed ξ from a DRBG of at least 256-bit
 // strength and runs the pairwise consistency test; returns
 // (public key, secret key).
-let mut drbg = HmacDrbgSha256::instantiate_from_module(b"")?;
+let mut drbg = HmacDrbgSha256::new();
+drbg.instantiate_from_module(b"")?;
 let (pk, sk) = keygen(&mut drbg)?;
 
 // To store the key as its seed, take ξ too (it needs the same protection
@@ -403,7 +411,8 @@ use oxicrypt_slh_dsa::slh_dsa_sha2_256s::{keygen, sign, verify};
 // The module draws SK.seed, SK.prf and PK.seed from a DRBG of at least
 // 256-bit strength and runs the pairwise consistency test; returns
 // (public key, secret key). The secret key holds all three seeds.
-let mut drbg = HmacDrbgSha256::instantiate_from_module(b"")?;
+let mut drbg = HmacDrbgSha256::new();
+drbg.instantiate_from_module(b"")?;
 let (pk, sk) = keygen(&mut drbg)?;
 
 // Deterministic signing with an empty context.

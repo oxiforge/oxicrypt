@@ -427,6 +427,9 @@ pub struct CtrDrbg<F: CipherFactory> {
     /// itself from the seed path at the output limit and the reseed
     /// interval.
     module_seeded: bool,
+    /// The id of the process that seeded the instance from the module, or
+    /// 0. A module-seeded instance found in another process is zeroized.
+    process_id: u64,
     _marker: PhantomData<F>,
 }
 
@@ -476,6 +479,7 @@ impl<F: CipherFactory> CtrDrbg<F> {
             output_bits: 0,
             instantiated: false,
             module_seeded: false,
+            process_id: 0,
             _marker: PhantomData,
         }
     }
@@ -483,12 +487,19 @@ impl<F: CipherFactory> CtrDrbg<F> {
     /// CTR_DRBG Instantiate seeded by the module, `use df` variant
     /// (§10.2.1.3.2).
     ///
-    /// Draws a 32-byte entropy input and a 16-byte nonce from the
-    /// module's seed path, as two 32-byte requests, and instantiates at
-    /// the AES key size's security strength. The instance reseeds itself
-    /// from the seed path before the first generate that follows 2^17 bits
-    /// of output since it was last seeded (SP 800-90C §5.3), and when its
-    /// reseed counter reaches the SP 800-90A Table 3 interval.
+    /// Zeroizes any earlier state, draws a 32-byte entropy input and a
+    /// 16-byte nonce from the module's seed path, as two 32-byte requests,
+    /// and builds the state in place at the AES key size's security
+    /// strength. No copy of the keyed state is returned. The instance
+    /// reseeds itself from the seed path before the first generate that
+    /// follows 2^17 bits of output since it was last seeded
+    /// (SP 800-90C §5.3), and when its reseed counter reaches the
+    /// SP 800-90A Table 3 interval.
+    ///
+    /// The instance records the calling process's id. In another process,
+    /// as after a fork, [`Self::generate_df`], [`Rbg::fill`] and
+    /// [`Self::reseed_from_module`] zeroize the state and return
+    /// `Uninstantiated` until the instance is instantiated again.
     ///
     /// # Errors
     ///
@@ -497,23 +508,48 @@ impl<F: CipherFactory> CtrDrbg<F> {
     ///   allow this DRBG. Both are checked before any draw.
     /// - [`Error::InvalidInput`] when `personalization` is longer than
     ///   [`Self::MAX_MODULE_PERSONALIZATION`], before any draw.
+    ///
+    /// A refusal for any of these leaves the instance unchanged.
+    ///
     /// - [`Error::Rbg`] with the seed path's [`RbgError`] when a draw
     ///   fails: `EntropyUnavailable` (the module has entered its error
-    ///   state), `Busy` (retry after a pause) or `NotOperational`. No
-    ///   instance is created.
-    pub fn instantiate_from_module(personalization: &[u8]) -> Result<Self, Error> {
+    ///   state), `Busy` (retry after a pause) or `NotOperational`.
+    ///
+    /// A failure at or after the draw leaves the instance zeroized and
+    /// uninstantiated.
+    pub fn instantiate_from_module(&mut self, personalization: &[u8]) -> Result<(), Error> {
         require_operational()?;
         require_allowed(F::DRBG_SERVICE)?;
         if personalization.len() > Self::MAX_MODULE_PERSONALIZATION {
             return Err(Error::InvalidInput);
         }
+        self.uninstantiate();
+        let result = self.seed_from_module(personalization);
+        if result.is_err() {
+            self.uninstantiate();
+        }
+        result
+    }
+
+    /// The draw and the in-place build of [`Self::instantiate_from_module`],
+    /// on a zeroized instance.
+    fn seed_from_module(&mut self, personalization: &[u8]) -> Result<(), Error> {
         let mut entropy = SeedDraw::new();
         let mut nonce = SeedDraw::new();
         draw_instantiate_seed(&mut entropy, &mut nonce)?;
-        let mut drbg = Self::new();
-        drbg.instantiate_df_internal(&entropy[..], &nonce[..MODULE_NONCE_LEN], personalization)?;
-        drbg.module_seeded = true;
-        Ok(drbg)
+        self.instantiate_df_internal(&entropy[..], &nonce[..MODULE_NONCE_LEN], personalization)?;
+        self.module_seeded = true;
+        self.process_id = oxicrypt_platform::process_id();
+        Ok(())
+    }
+
+    /// Zeroizes a module-seeded instance found in a process other than the
+    /// one that seeded it, as after a fork, so the caller's next check
+    /// returns `Uninstantiated`.
+    fn drop_if_inherited(&mut self) {
+        if self.module_seeded && self.process_id != oxicrypt_platform::process_id() {
+            self.uninstantiate();
+        }
     }
 
     /// CTR_DRBG Reseed seeded by the module, `use df` variant
@@ -525,7 +561,9 @@ impl<F: CipherFactory> CtrDrbg<F> {
     /// - [`Error::NotOperational`] and [`Error::AlgorithmRestricted`] as
     ///   for [`Self::instantiate_from_module`].
     /// - [`Error::Rbg`]`(`[`RbgError::Uninstantiated`]`)` on an
-    ///   uninstantiated instance.
+    ///   uninstantiated instance, and on a module-seeded instance in a
+    ///   process other than the one that seeded it, which is zeroized
+    ///   first.
     /// - [`Error::InvalidInput`] when `additional_input` is longer than
     ///   [`Self::MAX_MODULE_ADDITIONAL_INPUT`], before any draw.
     /// - [`Error::Rbg`] with the seed path's [`RbgError`] when the draw
@@ -536,6 +574,7 @@ impl<F: CipherFactory> CtrDrbg<F> {
     pub fn reseed_from_module(&mut self, additional_input: &[u8]) -> Result<(), Error> {
         require_operational()?;
         require_allowed(F::DRBG_SERVICE)?;
+        self.drop_if_inherited();
         if !self.instantiated {
             return Err(Error::Rbg(RbgError::Uninstantiated));
         }
@@ -573,6 +612,9 @@ impl<F: CipherFactory> CtrDrbg<F> {
         exact_len: Option<usize>,
         out_len: usize,
     ) -> Result<Option<&'a [u8]>, DrbgError> {
+        // Before the automatic reseed, which would otherwise rekey an
+        // inherited state.
+        self.drop_if_inherited();
         if !self.instantiated {
             return Err(DrbgError::Uninstantiated);
         }
@@ -929,7 +971,9 @@ impl<F: CipherFactory> CtrDrbg<F> {
     ///
     /// In this order, each before any draw or state change:
     /// [`DrbgError::Module`] unless the module is operational,
-    /// [`DrbgError::Uninstantiated`], [`DrbgError::RequestTooLong`] for
+    /// [`DrbgError::Uninstantiated`] (also for a module-seeded instance in
+    /// a process other than the one that seeded it, which is zeroized
+    /// first), [`DrbgError::RequestTooLong`] for
     /// more than 65,536 bytes, and [`DrbgError::InputTooLong`] for an
     /// additional input longer than [`Self::MAX_MODULE_ADDITIONAL_INPUT`].
     /// Then the automatic reseed's errors, or [`DrbgError::ReseedRequired`]
@@ -1074,6 +1118,19 @@ impl<F: CipherFactory> CtrDrbg<F> {
         self.reseed_counter = 0;
         self.instantiated = false;
         self.module_seeded = false;
+        self.process_id = 0;
+    }
+
+    /// Whether every field holds its uninstantiated value: `Key` and `V`
+    /// all zero, the counters zero, no flag set and no process recorded.
+    #[cfg(test)]
+    pub(crate) fn is_zeroized(&self) -> bool {
+        self.key.iter().chain(self.v.iter()).all(|&b| b == 0)
+            && self.reseed_counter == 0
+            && self.output_bits == 0
+            && !self.instantiated
+            && !self.module_seeded
+            && self.process_id == 0
     }
 
     /// Health-test helper: force the reseed counter above the
@@ -1828,9 +1885,12 @@ mod tests {
             #[test]
             fn $rbg() {
                 let _serial = seeded_module();
-                let mut a = <$ty>::instantiate_from_module(b"").unwrap();
-                let mut b = <$ty>::instantiate_from_module(b"").unwrap();
-                let mut c = <$ty>::instantiate_from_module(b"").unwrap();
+                let mut a = <$ty>::new();
+                let mut b = <$ty>::new();
+                let mut c = <$ty>::new();
+                for d in [&mut a, &mut b, &mut c] {
+                    d.instantiate_from_module(b"").unwrap();
+                }
                 let mut out_a = [0u8; 80];
                 let mut out_b = [0u8; 80];
                 let mut out_c = [0u8; 80];
@@ -1852,7 +1912,8 @@ mod tests {
             fn $inst() {
                 let _serial = seeded_module();
                 let before = seam::draw_count();
-                let mut drbg = <$ty>::instantiate_from_module(b"app").unwrap();
+                let mut drbg = <$ty>::new();
+                drbg.instantiate_from_module(b"app").unwrap();
                 assert_eq!(seam::draw_count(), before + 2);
                 let mut out = [0u8; 32];
                 drbg.generate_df(None, &mut out).unwrap();
@@ -1870,10 +1931,11 @@ mod tests {
                 let long = [0x11u8; 256];
 
                 let before = seam::draw_count();
-                let refused = <$ty>::instantiate_from_module(&long[..max_p + 1]);
-                assert_eq!(refused.err(), Some(Error::InvalidInput));
+                let mut drbg = <$ty>::new();
+                let refused = drbg.instantiate_from_module(&long[..max_p + 1]);
+                assert_eq!(refused, Err(Error::InvalidInput));
                 assert_eq!(seam::draw_count(), before);
-                let mut drbg = <$ty>::instantiate_from_module(&long[..max_p]).unwrap();
+                drbg.instantiate_from_module(&long[..max_p]).unwrap();
 
                 let before = seam::draw_count();
                 assert_eq!(
@@ -1921,7 +1983,8 @@ mod tests {
     #[test]
     fn auto_reseed_at_interval() {
         let _serial = seeded_module();
-        let mut drbg = CtrDrbgAes256::instantiate_from_module(b"").unwrap();
+        let mut drbg = CtrDrbgAes256::new();
+        drbg.instantiate_from_module(b"").unwrap();
         let mut out = [0u8; 32];
         for (name, body) in BODIES {
             drbg.set_reseed_counter(RESEED_INTERVAL);

@@ -293,7 +293,8 @@ in a default build takes an entropy input.
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
-| `instantiate_from_module` | `(personalization: &[u8]) -> Result<Self, Error>` | Draw the entropy input and nonce from the module and instantiate (CTR_DRBG: `use df`) |
+| `new` | `() -> Self` | An uninstantiated instance |
+| `instantiate_from_module` | `(&mut self, personalization: &[u8]) -> Result<(), Error>` | Zeroize any earlier state, draw the entropy input and nonce from the module and build the state in place (CTR_DRBG: `use df`); a failed draw leaves the instance uninstantiated |
 | `reseed_from_module` | `(&mut self, additional_input: &[u8]) -> Result<(), Error>` | Draw fresh entropy from the module and reseed |
 | `generate` (Hash_DRBG, HMAC_DRBG) | `(&mut self, additional_input: Option<&[u8]>, out: &mut [u8]) -> Result<(), DrbgError>` | Fill `out` with random bytes |
 | `generate_df` (CTR_DRBG) | `(&mut self, additional_input: Option<&[u8]>, out: &mut [u8]) -> Result<(), DrbgError>` | Fill `out`, additional input through `Block_Cipher_df` |
@@ -305,7 +306,10 @@ first generate that follows 2^17 bits (16,384 bytes) of output since it was
 last seeded (SP 800-90C §5.3), and when its reseed counter reaches the
 SP 800-90A Tables 2 and 3 interval. A request that crosses the output limit
 completes. If the reseed's draw returns `Busy`, so does the generate, and the
-instance is unchanged. The forms that
+instance is unchanged. An instance seeded by the module records the process
+id; in another process, as after `fork`, `generate`, `fill` and
+`reseed_from_module` zeroize its state and return `Uninstantiated` until it
+is instantiated again. The forms that
 take a caller's entropy input (`instantiate`, `reseed` and `generate_pr`
 for Hash_DRBG and HMAC_DRBG; `instantiate_df`, `instantiate_no_df`,
 `reseed_df`, `reseed_no_df`, `generate_df_pr` and `generate_no_df_pr`
@@ -316,7 +320,7 @@ feature, for the CAVP tests.
 
 `DrbgError`: `Uninstantiated`, `ReseedRequired`, `InputTooLong`,
 `InvalidSeedLength`, `EntropyInputTooShort`, `RequestTooLong`, and
-`Module(Error)` for a module-level refusal. The module-seeded constructors
+`Module(Error)` for a module-level refusal. The module-seeded instantiate
 and reseed return the module's `Error` directly.
 
 ## RSA-2048 — `oxicrypt_rsa`

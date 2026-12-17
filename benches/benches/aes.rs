@@ -13,8 +13,8 @@ fn bench_aes256_gcm_encrypt(c: &mut Criterion) {
 
     let raw_key = [0x42u8; 32];
     let key = GcmKey::new(&raw_key).expect("valid key");
-    let mut drbg =
-        oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"").expect("module DRBG");
+    let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+    drbg.instantiate_from_module(b"").expect("module DRBG");
     let aad = b"";
 
     let mut group = c.benchmark_group("AES-256-GCM encrypt");

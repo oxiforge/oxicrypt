@@ -647,7 +647,9 @@ mod tests {
             name: "rsa-keygen-test-noop",
             run: || Ok(()),
         }]);
-        HmacDrbgSha256::instantiate_from_module(personalization).unwrap()
+        let mut drbg = HmacDrbgSha256::new();
+        drbg.instantiate_from_module(personalization).unwrap();
+        drbg
     }
 
     #[test]

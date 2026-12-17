@@ -924,8 +924,10 @@ mod tests {
                 run: self_test_p384,
             },
         ]);
-        oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"ecdh-keygen-test")
-            .expect("DRBG instantiate")
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"ecdh-keygen-test")
+            .expect("DRBG instantiate");
+        drbg
     }
 
     #[test]
@@ -1056,7 +1058,8 @@ mod tests {
     #[test]
     fn keygen_p256_accepts_a_128_bit_rbg_that_p384_refuses() {
         let _ = instantiated_drbg();
-        let mut weak = oxicrypt_drbg::CtrDrbgAes128::instantiate_from_module(b"ecdh-p384-weak")
+        let mut weak = oxicrypt_drbg::CtrDrbgAes128::new();
+        weak.instantiate_from_module(b"ecdh-p384-weak")
             .expect("DRBG instantiate");
         assert_eq!(weak.strength_bits(), 128);
         assert_eq!(generate_keypair_p384(&mut weak), Err(Error::RbgTooWeak));
@@ -1067,7 +1070,9 @@ mod tests {
     #[test]
     fn keygen_p384_accepts_a_256_bit_rbg() {
         let _ = instantiated_drbg();
-        let mut strong = oxicrypt_drbg::CtrDrbgAes256::instantiate_from_module(b"ecdh-p384-ctr256")
+        let mut strong = oxicrypt_drbg::CtrDrbgAes256::new();
+        strong
+            .instantiate_from_module(b"ecdh-p384-ctr256")
             .expect("DRBG instantiate");
         assert_eq!(strong.strength_bits(), 256);
         let (d, q) = generate_keypair_p384(&mut strong).expect("keygen");

@@ -89,7 +89,9 @@ fn main() {
     let plaintext = b"Secrets worth protecting";
 
     // SP 800-38D §8.2.2: the module draws each 96-bit IV from this DRBG.
-    let mut iv_drbg = oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"playground-gcm-iv")
+    let mut iv_drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+    iv_drbg
+        .instantiate_from_module(b"playground-gcm-iv")
         .expect("drbg instantiate");
     let cipher = oxicrypt_aes::GcmKey::new(&aes_key).expect("valid key");
     let mut ciphertext = vec![0u8; plaintext.len()];
@@ -111,9 +113,9 @@ fn main() {
     println!("─── 5. HMAC_DRBG-SHA-256 ───");
     // The module draws the entropy input and nonce from its own seed
     // path; the caller supplies only the personalization string.
-    let mut drbg =
-        oxicrypt_drbg::HmacDrbgSha256::instantiate_from_module(b"playground-personalization")
-            .expect("drbg instantiate");
+    let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+    drbg.instantiate_from_module(b"playground-personalization")
+        .expect("drbg instantiate");
     let mut random_bytes = [0u8; 32];
     drbg.generate(None, &mut random_bytes).expect("drbg generate");
     println!("  Output:     {}", hex(&random_bytes));
