@@ -10,7 +10,7 @@ GitHub issue and is removed from here**.
 
 *(speculative.)*
 
-- **Module-side pieces for post-quantum disk encryption.** The data path of disk encryption, AES-256 in XTS mode (SP 800-38E), is already quantum-resistant; what is not is the key plumbing around the volume key: wrapping it toward a recovery or key-management service, and the integrity of the volume header. Two module services would cover it: AES-XTS as an approved mode, and an ML-KEM-based wrap of a volume key. The on-disk format, the kernel or driver integration and the key-management protocol are a separate project.
+- **Module-side pieces for post-quantum disk encryption.** The data path of disk encryption, AES-256 in XTS mode (SP 800-38E), is already quantum-resistant; what is not is the key plumbing around the volume key: wrapping it toward a recovery or key-management service, and the integrity of the volume header. One module service would cover it: an ML-KEM-based wrap of a volume key. The on-disk format, the kernel or driver integration and the key-management protocol are a separate project.
 - **Deductive verification of one primitive.** Verus proves that a Rust function meets a written specification for every input, where Kani checks inputs up to a bound. A pilot on one small, self-contained primitive would show what the proof costs to write and maintain. It follows the Kani work under Features.
 
 ## Designs
@@ -20,6 +20,7 @@ GitHub issue and is removed from here**.
 - **AVX2/AVX-512 Keccak** — tracked in [#110](https://github.com/oxiforge/oxicrypt/issues/110); design-of-record at [`docs/design/avx2-keccak.md`](docs/design/avx2-keccak.md).
 - **ESV submission client (`esv-harness`)** — design-of-record at [`docs/design/esv-harness.md`](docs/design/esv-harness.md).
 - **DRBG family against SP 800-90A and the Implementation Guidance** — input handling, reseeding, self-tests, seeding and the C handles; PRD at [`prd/drbg.md`](prd/drbg.md).
+- **AES family against SP 800-38A to 38F and the Implementation Guidance** — the module state check before output, failed encryptions, CCM failures, key construction, KWP lengths, the C order of checks and, last, AES-XTS; PRD at [`prd/aes.md`](prd/aes.md).
 - **Key derivation in its approved domain** — HKDF, SP 800-108 and PBKDF2 refusals, identifiers, state re-check and C functions; PRD at [`prd/key-derivation-approved-services.md`](prd/key-derivation-approved-services.md).
 
 ## Features
