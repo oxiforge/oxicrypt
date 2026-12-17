@@ -177,6 +177,9 @@ unsafe fn slice_from_raw<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], c_i
     if len == 0 {
         return Ok(&[]);
     }
+    // SAFETY: `ptr` is non-NULL for a non-zero length after the first check,
+    // valid for reads of `len` bytes by contract, and `len` is at most
+    // `isize::MAX`.
     Ok(unsafe { core::slice::from_raw_parts(ptr, len) })
 }
 

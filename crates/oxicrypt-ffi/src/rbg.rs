@@ -49,6 +49,7 @@ use oxicrypt_drbg::{
 };
 use oxicrypt_module::{Error, Rbg, RbgError, Service};
 
+use crate::aes::shares_byte;
 use crate::error::OxiResult as R;
 
 /// The largest request, in bytes, any of the nine DRBGs serves in one
@@ -297,18 +298,9 @@ fn too_long(len: usize) -> bool {
     len > isize::MAX.unsigned_abs()
 }
 
-/// Whether two non-empty address ranges share a byte.
-fn overlaps(a: *const u8, a_len: usize, b: *const u8, b_len: usize) -> bool {
-    if a_len == 0 || b_len == 0 {
-        return false;
-    }
-    let (a, b) = (a.addr(), b.addr());
-    a < b.saturating_add(b_len) && b < a.saturating_add(a_len)
-}
-
 /// Whether a caller range overlaps the handle's own memory.
 fn overlaps_handle(ptr: *const u8, len: usize, drbg: *const OxiDrbg) -> bool {
-    overlaps(ptr, len, drbg.cast::<u8>(), size_of::<OxiDrbg>())
+    shares_byte((ptr.addr(), len), (drbg.addr(), size_of::<OxiDrbg>()))
 }
 
 /// Borrows an optional caller input, which may be NULL only with length 0.
@@ -726,7 +718,7 @@ pub unsafe extern "C" fn oxi_drbg_generate(
         return R::NullPointer as c_int;
     }
     if too_long(out_len)
-        || overlaps(out, out_len, additional, additional_len)
+        || shares_byte((out.addr(), out_len), (additional.addr(), additional_len))
         || overlaps_handle(out, out_len, h)
         || overlaps_handle(additional, additional_len, h)
     {

@@ -467,15 +467,21 @@ pub(crate) fn span<T>(ptr: *const T, len: usize, writable: bool) -> Result<Span,
     })
 }
 
+/// Whether two address ranges, each a start address and a length, share a
+/// byte. An empty range shares no byte. The ranges meet exactly when the
+/// later start lies within the earlier range, which this compares as a
+/// distance so that no end address is computed and none can overflow.
+pub(crate) fn shares_byte(a: (usize, usize), b: (usize, usize)) -> bool {
+    let ((a_start, a_len), (b_start, b_len)) = (a, b);
+    let earlier_len = if a_start <= b_start { a_len } else { b_len };
+    a_len > 0 && b_len > 0 && a_start.abs_diff(b_start) < earlier_len
+}
+
 /// Step 5: no writable range shares a byte with any other range.
 pub(crate) fn disjoint(spans: &[Span]) -> Result<(), R> {
     for (i, a) in spans.iter().enumerate() {
         for b in spans.iter().skip(i.saturating_add(1)) {
-            let shared = a.len > 0
-                && b.len > 0
-                && a.start < b.start.saturating_add(b.len)
-                && b.start < a.start.saturating_add(a.len);
-            if shared && (a.writable || b.writable) {
+            if (a.writable || b.writable) && shares_byte((a.start, a.len), (b.start, b.len)) {
                 return Err(R::InvalidInput);
             }
         }
@@ -2025,6 +2031,69 @@ mod tests {
     const KEY: [u8; 32] = [0x0b; 32];
     const OK: c_int = R::Ok as c_int;
     const INVALID: c_int = R::InvalidInput as c_int;
+
+    /// Checks `shares_byte` in both argument orders, since the result must
+    /// not depend on which range comes first.
+    fn shares(a: (usize, usize), b: (usize, usize)) -> bool {
+        let forward = shares_byte(a, b);
+        assert_eq!(forward, shares_byte(b, a), "{a:?} and {b:?}");
+        forward
+    }
+
+    #[test]
+    fn adjacent_and_separated_ranges_share_no_byte() {
+        assert!(!shares((0, 4), (4, 4)));
+        assert!(!shares((100, 1), (101, 1)));
+        assert!(!shares((100, 1), (102, 4)));
+        assert!(!shares((0, 4), (10, 4)));
+    }
+
+    #[test]
+    fn a_one_byte_overlap_is_shared() {
+        assert!(shares((0, 5), (4, 4)));
+        assert!(shares((100, 1), (100, 1)));
+    }
+
+    #[test]
+    fn a_contained_range_is_shared() {
+        assert!(shares((0, 16), (4, 4)));
+        assert!(shares((0, 16), (15, 1)));
+        assert!(shares((8, 8), (8, 8)));
+    }
+
+    #[test]
+    fn an_empty_range_shares_no_byte() {
+        assert!(!shares((4, 0), (0, 16)));
+        assert!(!shares((0, 0), (0, 16)));
+        assert!(!shares((16, 0), (0, 16)));
+        assert!(!shares((4, 0), (4, 0)));
+    }
+
+    #[test]
+    fn ranges_at_the_top_of_the_address_space() {
+        let max = usize::MAX;
+        assert!(shares((max - 1, 1), (max - 1, 1)));
+        assert!(shares((max, 1), (max, 1)));
+        assert!(shares((0, max), (max - 1, 1)));
+        assert!(!shares((0, max), (max, 1)));
+        assert!(!shares((max - 2, 1), (max - 1, 1)));
+        assert!(!shares((max - 10, 2), (max - 4, 3)));
+        assert!(!shares((max, 0), (0, max)));
+    }
+
+    #[test]
+    fn span_refuses_a_range_past_the_end_of_the_address_space() {
+        let top = ptr::without_provenance::<u8>(usize::MAX - 1);
+        assert!(span(top, 1, false).is_ok());
+        assert!(matches!(span(top, 2, false), Err(R::InvalidInput)));
+        let low = ptr::without_provenance::<u8>(1);
+        let too_long = isize::MAX.unsigned_abs() + 1;
+        assert!(matches!(span(low, too_long, false), Err(R::InvalidInput)));
+        assert!(matches!(
+            span(ptr::null::<u8>(), 1, false),
+            Err(R::NullPointer)
+        ));
+    }
 
     /// Makes the module operational. Initialisation is process-global and
     /// idempotent here, so tests sharing a process each call it.

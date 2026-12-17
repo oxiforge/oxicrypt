@@ -408,6 +408,8 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_new(
     let boxed = Box::new(OxiHmacDrbgSha256 {
         inner: OxiHandle::new(HmacDrbgSha256::new()),
     });
+    // SAFETY: `out_handle` is non-NULL after the check above and valid for
+    // a write of one pointer by contract.
     unsafe { *out_handle = Box::into_raw(boxed) };
     R::Ok as c_int
 }
@@ -611,6 +613,8 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha384_new(
     let boxed = Box::new(OxiHmacDrbgSha384 {
         inner: OxiHandle::new(HmacDrbgSha384::new()),
     });
+    // SAFETY: `out_handle` is non-NULL after the check above and valid for
+    // a write of one pointer by contract.
     unsafe { *out_handle = Box::into_raw(boxed) };
     R::Ok as c_int
 }
@@ -760,6 +764,8 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha512_new(
     let boxed = Box::new(OxiHmacDrbgSha512 {
         inner: OxiHandle::new(HmacDrbgSha512::new()),
     });
+    // SAFETY: `out_handle` is non-NULL after the check above and valid for
+    // a write of one pointer by contract.
     unsafe { *out_handle = Box::into_raw(boxed) };
     R::Ok as c_int
 }
@@ -917,6 +923,8 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha256_new(
     let boxed = Box::new(OxiHashDrbgSha256 {
         inner: OxiHandle::new(HashDrbgSha256::new()),
     });
+    // SAFETY: `out_handle` is non-NULL after the check above and valid for
+    // a write of one pointer by contract.
     unsafe { *out_handle = Box::into_raw(boxed) };
     R::Ok as c_int
 }
@@ -1061,6 +1069,8 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha384_new(
     let boxed = Box::new(OxiHashDrbgSha384 {
         inner: OxiHandle::new(HashDrbgSha384::new()),
     });
+    // SAFETY: `out_handle` is non-NULL after the check above and valid for
+    // a write of one pointer by contract.
     unsafe { *out_handle = Box::into_raw(boxed) };
     R::Ok as c_int
 }
@@ -1203,6 +1213,8 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha512_new(
     let boxed = Box::new(OxiHashDrbgSha512 {
         inner: OxiHandle::new(HashDrbgSha512::new()),
     });
+    // SAFETY: `out_handle` is non-NULL after the check above and valid for
+    // a write of one pointer by contract.
     unsafe { *out_handle = Box::into_raw(boxed) };
     R::Ok as c_int
 }
@@ -1364,6 +1376,8 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes128_new(out_handle: *mut *mut OxiCtrDrb
     let boxed = Box::new(OxiCtrDrbgAes128 {
         inner: OxiHandle::new(CtrDrbgAes128::new()),
     });
+    // SAFETY: `out_handle` is non-NULL after the check above and valid for
+    // a write of one pointer by contract.
     unsafe { *out_handle = Box::into_raw(boxed) };
     R::Ok as c_int
 }
@@ -1517,6 +1531,8 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes192_new(out_handle: *mut *mut OxiCtrDrb
     let boxed = Box::new(OxiCtrDrbgAes192 {
         inner: OxiHandle::new(CtrDrbgAes192::new()),
     });
+    // SAFETY: `out_handle` is non-NULL after the check above and valid for
+    // a write of one pointer by contract.
     unsafe { *out_handle = Box::into_raw(boxed) };
     R::Ok as c_int
 }
@@ -1659,6 +1675,8 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes256_new(out_handle: *mut *mut OxiCtrDrb
     let boxed = Box::new(OxiCtrDrbgAes256 {
         inner: OxiHandle::new(CtrDrbgAes256::new()),
     });
+    // SAFETY: `out_handle` is non-NULL after the check above and valid for
+    // a write of one pointer by contract.
     unsafe { *out_handle = Box::into_raw(boxed) };
     R::Ok as c_int
 }
