@@ -1210,12 +1210,41 @@ fn tls12_independent_vectors() {
 }
 
 /// The six TLS 1.2 methods against the independent vectors with pre-master
-/// secrets of 1, 129 and 512 bytes and a 256-byte key block.
+/// secrets of 14, 129 and 512 bytes and a 256-byte key block. For each 1-byte
+/// vector the extended master secret is refused with `InvalidInput`, and key
+/// expansion from the vector's master secret returns its key block.
 #[test]
 #[ignore = "run by tls12_independent_vectors in a process initialised unrestricted"]
 fn tls12_independent_vectors_child() {
     let m = init(Profile::Unrestricted).unwrap();
-    for pms_len in [1, 129, 512] {
+    let mut vectors = 0;
+    for hash in ["SHA2-256", "SHA2-384", "SHA2-512"] {
+        let [pms, session_hash, server, client, ms, expected_kb] = tls12_vector(hash, 1);
+        let (server, client) = (array(&server), array(&client));
+        let ms = Tls12MasterSecret::from_bytes(&array(&ms));
+        let (refused, kb) = match hash {
+            "SHA2-256" => (
+                m.tls12_extended_master_secret_sha256(&pms, &array(&session_hash))
+                    .map(drop),
+                m.tls12_key_expansion_sha256(&ms, &server, &client, 256),
+            ),
+            "SHA2-384" => (
+                m.tls12_extended_master_secret_sha384(&pms, &array(&session_hash))
+                    .map(drop),
+                m.tls12_key_expansion_sha384(&ms, &server, &client, 256),
+            ),
+            _ => (
+                m.tls12_extended_master_secret_sha512(&pms, &array(&session_hash))
+                    .map(drop),
+                m.tls12_key_expansion_sha512(&ms, &server, &client, 256),
+            ),
+        };
+        assert_eq!(refused, Err(Error::InvalidInput), "{hash}, 1");
+        assert_eq!(kb.unwrap().as_bytes(), &expected_kb[..], "{hash}, 1");
+        vectors += 1;
+    }
+    for pms_len in [14, 129, 512] {
+        vectors += 3;
         let [pms, hash, server, client, expected_ms, expected_kb] =
             tls12_vector("SHA2-256", pms_len);
         let ms = m
@@ -1249,7 +1278,171 @@ fn tls12_independent_vectors_child() {
             .unwrap();
         assert_eq!(kb.as_bytes(), &expected_kb[..], "SHA2-512, {pms_len}");
     }
+    assert_eq!(vectors, 12);
 }
+
+#[test]
+fn tls12_pre_master_minimum() {
+    common::run_in_child("tls12_pre_master_minimum_child");
+}
+
+/// The three extended master secret methods refuse a 13-byte pre-master
+/// secret with `InvalidInput` and accept 14 bytes (SP 800-131A Rev. 2,
+/// Table 9).
+#[test]
+#[ignore = "run by tls12_pre_master_minimum in a process initialised unrestricted"]
+fn tls12_pre_master_minimum_child() {
+    let m = init(Profile::Unrestricted).unwrap();
+    let pms = [0x44; 14];
+    let mut methods = 0;
+    for len in [13, 14] {
+        let expected = if len == 13 {
+            Err(Error::InvalidInput)
+        } else {
+            Ok(())
+        };
+        let results: [(&str, Result<(), Error>); 3] = [
+            (
+                "tls12_extended_master_secret_sha256",
+                m.tls12_extended_master_secret_sha256(&pms[..len], &[0x55; 32])
+                    .map(drop),
+            ),
+            (
+                "tls12_extended_master_secret_sha384",
+                m.tls12_extended_master_secret_sha384(&pms[..len], &[0x55; 48])
+                    .map(drop),
+            ),
+            (
+                "tls12_extended_master_secret_sha512",
+                m.tls12_extended_master_secret_sha512(&pms[..len], &[0x55; 64])
+                    .map(drop),
+            ),
+        ];
+        for (name, result) in results {
+            assert_eq!(result, expected, "{name}, {len} bytes");
+            methods += 1;
+        }
+    }
+    assert_eq!(methods, 6);
+}
+
+#[test]
+fn tls13_minimums() {
+    common::run_in_child("tls13_minimums_child");
+}
+
+/// The four TLS 1.3 methods refuse a secret one byte shorter than the hash,
+/// 31 or 47 bytes, and a `len` of 0, each with `InvalidInput`. With a secret
+/// of the hash length, HKDF-Expand-Label gives one byte and Derive-Secret
+/// the hash length, compared for SHA-256 with the RFC 8448 §3
+/// `c hs traffic` inputs and the answers HMAC-SHA-256 gives under RFC 8446
+/// §7.1 and RFC 5869 §2.3.
+#[test]
+#[ignore = "run by tls13_minimums in a process initialised unrestricted"]
+fn tls13_minimums_child() {
+    let m = init(Profile::Unrestricted).unwrap();
+    let secret = unhex(RFC8448_HANDSHAKE_SECRET);
+    let hello_hash = unhex(RFC8448_HELLO_HASH);
+    let (secret48, hash48) = ([0x44; 48], [0x55; 48]);
+    let label = b"c hs traffic";
+
+    let methods: [(&str, Tls13Derive<'_>); 4] = [
+        ("tls13_hkdf_expand_label_sha256", &|secret_len, len| {
+            m.tls13_hkdf_expand_label_sha256(&secret[..secret_len], label, &hello_hash, len)
+        }),
+        ("tls13_hkdf_expand_label_sha384", &|secret_len, len| {
+            m.tls13_hkdf_expand_label_sha384(&secret48[..secret_len], label, &hash48, len)
+        }),
+        ("tls13_derive_secret_sha256", &|secret_len, len| {
+            m.tls13_derive_secret_sha256(&secret[..secret_len], label, &hello_hash, len)
+        }),
+        ("tls13_derive_secret_sha384", &|secret_len, len| {
+            m.tls13_derive_secret_sha384(&secret48[..secret_len], label, &hash48, len)
+        }),
+    ];
+    let mut refused = 0;
+    for (name, derive) in methods {
+        let h = if name.ends_with("sha256") { 32 } else { 48 };
+        let accepted_len = if name.contains("derive_secret") { h } else { 1 };
+        assert_eq!(
+            derive(h - 1, accepted_len).unwrap_err(),
+            Error::InvalidInput,
+            "{name}, secret {}",
+            h - 1
+        );
+        assert_eq!(
+            derive(h, 0).unwrap_err(),
+            Error::InvalidInput,
+            "{name}, len 0"
+        );
+        refused += 2;
+        let out = derive(h, accepted_len).unwrap();
+        assert_eq!(out.as_bytes().len(), accepted_len, "{name}");
+    }
+    assert_eq!(refused, 8);
+
+    // Control: the accepted SHA-256 outputs against answers computed
+    // independently for each length, which `HkdfLabel` encodes.
+    let one = m
+        .tls13_hkdf_expand_label_sha256(&secret, label, &hello_hash, 1)
+        .unwrap();
+    assert_eq!(one.as_bytes(), [0x15]);
+    let full = m
+        .tls13_derive_secret_sha256(&secret, label, &hello_hash, 32)
+        .unwrap();
+    assert_eq!(full.as_bytes(), unhex(RFC8448_C_HS_TRAFFIC));
+}
+
+#[test]
+fn tls13_derive_secret_lengths() {
+    common::run_in_child("tls13_derive_secret_lengths_child");
+}
+
+/// The two Derive-Secret methods refuse a `len` of 31 or 49, a transcript
+/// hash of 31 bytes, and an output or transcript hash one byte either side
+/// of the hash length, each with `InvalidInput` (RFC 8446 §7.1:
+/// `Hash.length` over `Transcript-Hash(Messages)`).
+#[test]
+#[ignore = "run by tls13_derive_secret_lengths in a process initialised unrestricted"]
+fn tls13_derive_secret_lengths_child() {
+    let m = init(Profile::Unrestricted).unwrap();
+    let (secret, transcript) = ([0x44; 48], [0x55; 49]);
+    let methods: [(&str, usize, Tls13Derive<'_>); 2] = [
+        ("tls13_derive_secret_sha256", 32, &|hash_len, len| {
+            m.tls13_derive_secret_sha256(&secret[..32], b"derived", &transcript[..hash_len], len)
+        }),
+        ("tls13_derive_secret_sha384", 48, &|hash_len, len| {
+            m.tls13_derive_secret_sha384(&secret, b"derived", &transcript[..hash_len], len)
+        }),
+    ];
+    let mut refused = 0;
+    for (name, h, derive) in methods {
+        let cases = [
+            (h, 31),
+            (h, 49),
+            (31, h),
+            (h, h - 1),
+            (h, h + 1),
+            (h - 1, h),
+            (h + 1, h),
+        ];
+        for (hash_len, len) in cases {
+            assert_eq!(
+                derive(hash_len, len).unwrap_err(),
+                Error::InvalidInput,
+                "{name}, transcript hash {hash_len}, len {len}"
+            );
+            refused += 1;
+        }
+        // Control: both of exactly the hash length.
+        assert_eq!(derive(h, h).unwrap().as_bytes().len(), h, "{name}");
+    }
+    assert_eq!(refused, 14);
+}
+
+/// One TLS 1.3 method called with the length of its second input, the
+/// secret or the transcript hash, and `len`.
+type Tls13Derive<'a> = &'a dyn Fn(usize, usize) -> Result<Okm, Error>;
 
 #[test]
 fn tls_input_refusals() {
@@ -1258,8 +1451,8 @@ fn tls_input_refusals() {
 
 /// The refusals the library makes of each method's variable-length input,
 /// under a profile that admits the service: an empty pre-master secret; a
-/// TLS 1.3 label that is empty or over 249 bytes, and a context or
-/// transcript hash over 255 bytes, each beside the longest accepted.
+/// TLS 1.3 label that is empty or over 249 bytes, and an HKDF-Expand-Label
+/// context over 255 bytes, each beside the longest accepted.
 #[test]
 #[ignore = "run by tls_input_refusals in a process initialised unrestricted"]
 fn tls_input_refusals_child() {
@@ -1315,8 +1508,9 @@ fn tls_input_refusals_child() {
             .is_ok()
     );
 
-    // The label and the context or transcript hash at their RFC 8446 §7.1
-    // bounds and one byte past them.
+    // The label at its RFC 8446 §7.1 bound and one byte past it, with a
+    // transcript hash of the hash length for Derive-Secret; the
+    // HKDF-Expand-Label context at its bound and one byte past it.
     let tls13: [(&str, Tls13Call<'_>); 4] = [
         ("tls13_hkdf_expand_label_sha256", &|label, context| {
             m.tls13_hkdf_expand_label_sha256(&secret[..32], label, context, 16)
@@ -1326,31 +1520,29 @@ fn tls_input_refusals_child() {
             m.tls13_hkdf_expand_label_sha384(&secret, label, context, 32)
                 .map(drop)
         }),
-        ("tls13_derive_secret_sha256", &|label, hash| {
-            m.tls13_derive_secret_sha256(&secret[..32], label, hash, 32)
+        ("tls13_derive_secret_sha256", &|label, _| {
+            m.tls13_derive_secret_sha256(&secret[..32], label, &[0x66; 32], 32)
                 .map(drop)
         }),
-        ("tls13_derive_secret_sha384", &|label, hash| {
-            m.tls13_derive_secret_sha384(&secret, label, hash, 48)
+        ("tls13_derive_secret_sha384", &|label, _| {
+            m.tls13_derive_secret_sha384(&secret, label, &[0x66; 48], 48)
                 .map(drop)
         }),
     ];
-    for (name, call) in tls13 {
+    for (name, call) in &tls13 {
         assert_eq!(call(&[b'a'; 249], b""), Ok(()), "{name}, label 249");
         assert_eq!(
             call(&[b'a'; 250], b""),
             Err(Error::InvalidInput),
             "{name}, label 250"
         );
-        assert_eq!(
-            call(b"key", &[0x66; 255]),
-            Ok(()),
-            "{name}, second input 255"
-        );
+    }
+    for (name, call) in &tls13[..2] {
+        assert_eq!(call(b"key", &[0x66; 255]), Ok(()), "{name}, context 255");
         assert_eq!(
             call(b"key", &[0x66; 256]),
             Err(Error::InvalidInput),
-            "{name}, second input 256"
+            "{name}, context 256"
         );
     }
 }
@@ -1371,8 +1563,8 @@ fn always_fails_child() {
     panic!("this child fails by design");
 }
 
-/// One TLS 1.3 method called with a label and its second input, the context
-/// or the transcript hash.
+/// One TLS 1.3 method called with a label and a context, which a
+/// Derive-Secret call ignores.
 type Tls13Call<'a> = &'a dyn Fn(&[u8], &[u8]) -> Result<(), Error>;
 
 // ----- AES-GCM -----

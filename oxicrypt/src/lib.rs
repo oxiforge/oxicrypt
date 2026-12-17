@@ -454,11 +454,11 @@ pub const TLS12_MASTER_SECRET_LEN: usize = 48;
 /// The longest TLS 1.2 key block the module derives, twice the 128 bytes of
 /// the largest RFC 5246 §6.3 cipher suite.
 pub const TLS12_KEY_BLOCK_MAX_LEN: usize = 256;
-/// The longest TLS 1.3 output with HMAC-SHA-256, 255 × 32 bytes
-/// (RFC 5869 §2.3).
+/// The longest TLS 1.3 HKDF-Expand-Label output with HMAC-SHA-256,
+/// 255 × 32 bytes (RFC 5869 §2.3).
 pub const TLS13_SHA256_MAX_OKM_LEN: usize = 8_160;
-/// The longest TLS 1.3 output with HMAC-SHA-384, 255 × 48 bytes
-/// (RFC 5869 §2.3).
+/// The longest TLS 1.3 HKDF-Expand-Label output with HMAC-SHA-384,
+/// 255 × 48 bytes (RFC 5869 §2.3).
 pub const TLS13_SHA384_MAX_OKM_LEN: usize = 12_240;
 /// AES-GCM IV length, the 96 bits the module draws for each encryption
 /// (SP 800-38D §8.2.2).

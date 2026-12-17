@@ -97,10 +97,11 @@ fn tls_bounds() {
     common::run_in_child("tls_bounds_child");
 }
 
-/// Each TLS method that takes an output length: above its bound it is
-/// refused and the calling thread requests no block at all; at its bound it
-/// allocates and returns the output; at 0 each is refused by the library
-/// with `InvalidInput`.
+/// The five TLS methods with an output bound, the three key expansions and
+/// the two HKDF-Expand-Label methods: above the bound each is refused and the
+/// calling thread requests no block at all; at the bound it allocates and
+/// returns the output. Each of the seven TLS methods that takes an output
+/// length is refused with `InvalidInput` at 0.
 #[test]
 #[ignore = "run by tls_bounds in a process initialised unrestricted"]
 fn tls_bounds_child() {
@@ -120,7 +121,7 @@ fn tls_bounds_child() {
             m.tls12_key_expansion_sha512(&ms, &server, &client, len)
         }),
     ];
-    let tls13: [(&str, usize, Derive<'_>); 4] = [
+    let tls13: [(&str, usize, Derive<'_>); 2] = [
         (
             "tls13_hkdf_expand_label_sha256",
             TLS13_SHA256_MAX_OKM_LEN,
@@ -131,23 +132,21 @@ fn tls_bounds_child() {
             TLS13_SHA384_MAX_OKM_LEN,
             &|len| m.tls13_hkdf_expand_label_sha384(&secret, b"key", b"", len),
         ),
-        (
-            "tls13_derive_secret_sha256",
-            TLS13_SHA256_MAX_OKM_LEN,
-            &|len| m.tls13_derive_secret_sha256(&secret[..32], b"derived", &[0; 32], len),
-        ),
-        (
-            "tls13_derive_secret_sha384",
-            TLS13_SHA384_MAX_OKM_LEN,
-            &|len| m.tls13_derive_secret_sha384(&secret, b"derived", &[0; 48], len),
-        ),
+    ];
+    let derive_secret: [(&str, Derive<'_>); 2] = [
+        ("tls13_derive_secret_sha256", &|len| {
+            m.tls13_derive_secret_sha256(&secret[..32], b"derived", &[0; 32], len)
+        }),
+        ("tls13_derive_secret_sha384", &|len| {
+            m.tls13_derive_secret_sha384(&secret, b"derived", &[0; 48], len)
+        }),
     ];
     let bounded: Vec<(&str, usize, Derive<'_>)> = tls12
         .iter()
         .map(|&(name, derive)| (name, TLS12_KEY_BLOCK_MAX_LEN, derive))
         .chain(tls13.iter().copied())
         .collect();
-    assert_eq!(bounded.len(), 7);
+    assert_eq!(bounded.len(), 5);
 
     for &(name, bound, derive) in &bounded {
         // Positive control: a request at the bound allocates its output, and
@@ -172,13 +171,89 @@ fn tls_bounds_child() {
         }
     }
 
+    let mut refused_at_zero = 0;
     for (name, derive) in tls12 {
         assert_eq!(derive(0).unwrap_err(), Error::InvalidInput, "{name}");
+        refused_at_zero += 1;
     }
     assert_eq!(ms.as_bytes(), &[0x0B; 48], "a failed key expansion");
     for (name, _, derive) in tls13 {
         assert_eq!(derive(0).unwrap_err(), Error::InvalidInput, "{name}");
+        refused_at_zero += 1;
     }
+    for (name, derive) in derive_secret {
+        assert_eq!(derive(0).unwrap_err(), Error::InvalidInput, "{name}");
+        refused_at_zero += 1;
+    }
+    assert_eq!(refused_at_zero, 7);
+}
+
+/// A Derive-Secret method called with a transcript hash and `len`.
+type DeriveSecret<'a> = &'a dyn Fn(&[u8], usize) -> Result<Okm, Error>;
+
+#[test]
+fn tls13_derive_secret_lengths_allocate_nothing() {
+    common::run_in_child("tls13_derive_secret_lengths_allocate_nothing_child");
+}
+
+/// Derive-Secret with an output or a transcript hash other than the hash
+/// length, each varied with the other held at the hash length, and with an
+/// output one byte over 255 times the hash length and twice that: each is
+/// refused with `InvalidInput`, not `OutputTooLong`, and the calling thread
+/// requests no block at all. At the hash length the call allocates its
+/// output.
+#[test]
+#[ignore = "run by tls13_derive_secret_lengths_allocate_nothing in a process initialised unrestricted"]
+fn tls13_derive_secret_lengths_allocate_nothing_child() {
+    let m = common::init(Profile::Unrestricted).unwrap();
+    let secret = [0x0C; 48];
+    let transcript = [0x0D; 2 * 48];
+    let methods: [(&str, usize, DeriveSecret<'_>); 2] = [
+        ("tls13_derive_secret_sha256", 32, &|hash, len| {
+            m.tls13_derive_secret_sha256(&secret[..32], b"derived", hash, len)
+        }),
+        ("tls13_derive_secret_sha384", 48, &|hash, len| {
+            m.tls13_derive_secret_sha384(&secret, b"derived", hash, len)
+        }),
+    ];
+
+    let mut refused = 0;
+    for (name, h, derive) in methods {
+        // Positive control: the hash length allocates its output, and the
+        // counter sees it.
+        LARGEST.store(0, Ordering::SeqCst);
+        let before = requests();
+        let out = derive(transcript.get(..h).unwrap(), h).unwrap();
+        assert!(requests() > before, "{name}");
+        assert_eq!(out.as_bytes().len(), h, "{name}");
+        assert!(LARGEST.load(Ordering::SeqCst) >= h, "{name}");
+        drop(out);
+
+        let cases = [
+            (h, h - 1),
+            (h, h + 1),
+            (h - 1, h),
+            (h + 1, h),
+            (h, 255 * h + 1),
+            (h, 2 * 255 * h),
+        ];
+        for (hash_len, len) in cases {
+            let before = requests();
+            let result = derive(transcript.get(..hash_len).unwrap(), len);
+            let allocated = requests() - before;
+            assert_eq!(
+                result.unwrap_err(),
+                Error::InvalidInput,
+                "{name}, transcript hash {hash_len}, len {len}"
+            );
+            assert_eq!(
+                allocated, 0,
+                "{name} allocated {allocated} blocks for transcript hash {hash_len}, len {len}"
+            );
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 12);
 }
 
 #[test]

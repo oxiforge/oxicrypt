@@ -762,9 +762,16 @@ impl Module {
     /// with the PRF of RFC 5246 §5. `session_hash` is the SHA-256 hash of the
     /// handshake messages (RFC 7627 §3).
     ///
-    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-256)`; a profile that does
-    /// not admit it gives [`Error::AlgorithmRestricted`]. An empty
-    /// `pre_master_secret` is [`Error::InvalidInput`].
+    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-256)`. The errors, in the
+    /// order the library checks them:
+    ///
+    /// - [`Error::NotOperational`]: the module is not operational.
+    /// - [`Error::AlgorithmRestricted`]: the active profile does not admit
+    ///   the service.
+    /// - [`Error::InvalidInput`]: `pre_master_secret` is shorter than 14
+    ///   bytes (SP 800-131A Rev. 2, Table 9).
+    /// - [`Error::NotOperational`]: the module leaves the operational state
+    ///   during the derivation or before the output is copied.
     pub fn tls12_extended_master_secret_sha256(
         self,
         pre_master_secret: &[u8],
@@ -791,9 +798,16 @@ impl Module {
     /// with the PRF of RFC 5246 §5. `session_hash` is the SHA-384 hash of the
     /// handshake messages (RFC 7627 §3).
     ///
-    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-384)`; a profile that does
-    /// not admit it gives [`Error::AlgorithmRestricted`]. An empty
-    /// `pre_master_secret` is [`Error::InvalidInput`].
+    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-384)`. The errors, in the
+    /// order the library checks them:
+    ///
+    /// - [`Error::NotOperational`]: the module is not operational.
+    /// - [`Error::AlgorithmRestricted`]: the active profile does not admit
+    ///   the service.
+    /// - [`Error::InvalidInput`]: `pre_master_secret` is shorter than 14
+    ///   bytes (SP 800-131A Rev. 2, Table 9).
+    /// - [`Error::NotOperational`]: the module leaves the operational state
+    ///   during the derivation or before the output is copied.
     pub fn tls12_extended_master_secret_sha384(
         self,
         pre_master_secret: &[u8],
@@ -820,9 +834,16 @@ impl Module {
     /// with the PRF of RFC 5246 §5. `session_hash` is the SHA-512 hash of the
     /// handshake messages (RFC 7627 §3).
     ///
-    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-512)`; a profile that does
-    /// not admit it gives [`Error::AlgorithmRestricted`]. An empty
-    /// `pre_master_secret` is [`Error::InvalidInput`].
+    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-512)`. The errors, in the
+    /// order the library checks them:
+    ///
+    /// - [`Error::NotOperational`]: the module is not operational.
+    /// - [`Error::AlgorithmRestricted`]: the active profile does not admit
+    ///   the service.
+    /// - [`Error::InvalidInput`]: `pre_master_secret` is shorter than 14
+    ///   bytes (SP 800-131A Rev. 2, Table 9).
+    /// - [`Error::NotOperational`]: the module leaves the operational state
+    ///   during the derivation or before the output is copied.
     pub fn tls12_extended_master_secret_sha512(
         self,
         pre_master_secret: &[u8],
@@ -849,11 +870,17 @@ impl Module {
     /// cut to `len` bytes, which the caller divides into the session's MAC
     /// keys, encryption keys and IVs.
     ///
-    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-256)`; a profile that does
-    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
-    /// [`TLS12_KEY_BLOCK_MAX_LEN`] is refused with [`Error::OutputTooLong`]
-    /// before anything is allocated; a `len` of 0 is
-    /// [`Error::InvalidInput`].
+    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-256)`. The errors, in the
+    /// order they are checked:
+    ///
+    /// - [`Error::OutputTooLong`]: `len` exceeds [`TLS12_KEY_BLOCK_MAX_LEN`],
+    ///   refused before anything is allocated or called.
+    /// - [`Error::NotOperational`]: the module is not operational.
+    /// - [`Error::AlgorithmRestricted`]: the active profile does not admit
+    ///   the service.
+    /// - [`Error::InvalidInput`]: `len` is 0.
+    /// - [`Error::NotOperational`]: the module leaves the operational state
+    ///   during the derivation or before the output is copied.
     pub fn tls12_key_expansion_sha256(
         self,
         master_secret: &Tls12MasterSecret,
@@ -887,11 +914,17 @@ impl Module {
     /// cut to `len` bytes, which the caller divides into the session's MAC
     /// keys, encryption keys and IVs.
     ///
-    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-384)`; a profile that does
-    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
-    /// [`TLS12_KEY_BLOCK_MAX_LEN`] is refused with [`Error::OutputTooLong`]
-    /// before anything is allocated; a `len` of 0 is
-    /// [`Error::InvalidInput`].
+    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-384)`. The errors, in the
+    /// order they are checked:
+    ///
+    /// - [`Error::OutputTooLong`]: `len` exceeds [`TLS12_KEY_BLOCK_MAX_LEN`],
+    ///   refused before anything is allocated or called.
+    /// - [`Error::NotOperational`]: the module is not operational.
+    /// - [`Error::AlgorithmRestricted`]: the active profile does not admit
+    ///   the service.
+    /// - [`Error::InvalidInput`]: `len` is 0.
+    /// - [`Error::NotOperational`]: the module leaves the operational state
+    ///   during the derivation or before the output is copied.
     pub fn tls12_key_expansion_sha384(
         self,
         master_secret: &Tls12MasterSecret,
@@ -925,11 +958,17 @@ impl Module {
     /// cut to `len` bytes, which the caller divides into the session's MAC
     /// keys, encryption keys and IVs.
     ///
-    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-512)`; a profile that does
-    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
-    /// [`TLS12_KEY_BLOCK_MAX_LEN`] is refused with [`Error::OutputTooLong`]
-    /// before anything is allocated; a `len` of 0 is
-    /// [`Error::InvalidInput`].
+    /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-512)`. The errors, in the
+    /// order they are checked:
+    ///
+    /// - [`Error::OutputTooLong`]: `len` exceeds [`TLS12_KEY_BLOCK_MAX_LEN`],
+    ///   refused before anything is allocated or called.
+    /// - [`Error::NotOperational`]: the module is not operational.
+    /// - [`Error::AlgorithmRestricted`]: the active profile does not admit
+    ///   the service.
+    /// - [`Error::InvalidInput`]: `len` is 0.
+    /// - [`Error::NotOperational`]: the module leaves the operational state
+    ///   during the derivation or before the output is copied.
     pub fn tls12_key_expansion_sha512(
         self,
         master_secret: &Tls12MasterSecret,
@@ -959,15 +998,27 @@ impl Module {
     }
 
     /// HKDF-Expand-Label with HMAC-SHA-256 (RFC 8446 §7.1), `len` bytes.
-    /// `label` is given without the `"tls13 "` prefix, which the library
-    /// adds, and is 1 to 249 bytes; `context` is at most 255 bytes. Either
-    /// outside its range is [`Error::InvalidInput`].
+    /// `secret` is at least 32 bytes; `label` is given without the
+    /// `"tls13 "` prefix, which the library adds, and is 1 to 249 bytes;
+    /// `context` is at most 255 bytes.
     ///
-    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`; a profile that does
-    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
-    /// [`TLS13_SHA256_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
-    /// before anything is allocated; a `len` of 0 is refused with
-    /// [`Error::InvalidInput`].
+    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`. The errors, in the
+    /// order they are checked:
+    ///
+    /// - [`Error::OutputTooLong`]: `len` exceeds
+    ///   [`TLS13_SHA256_MAX_OKM_LEN`], refused before anything is allocated
+    ///   or called.
+    /// - [`Error::NotOperational`]: the module is not operational.
+    /// - [`Error::AlgorithmRestricted`]: the active profile does not admit
+    ///   the service.
+    /// - [`Error::InvalidInput`]: `secret` is shorter than 32 bytes
+    ///   (RFC 5869 §2.3).
+    /// - [`Error::InvalidInput`]: `label` is empty or longer than 249 bytes,
+    ///   or `context` is longer than 255 bytes.
+    /// - [`Error::InvalidInput`]: `len` is 0.
+    /// - [`Error::NotOperational`]: the derivation fails, or the module
+    ///   leaves the operational state during it or before the output is
+    ///   copied.
     pub fn tls13_hkdf_expand_label_sha256(
         self,
         secret: &[u8],
@@ -998,15 +1049,27 @@ impl Module {
     }
 
     /// HKDF-Expand-Label with HMAC-SHA-384 (RFC 8446 §7.1), `len` bytes.
-    /// `label` is given without the `"tls13 "` prefix, which the library
-    /// adds, and is 1 to 249 bytes; `context` is at most 255 bytes. Either
-    /// outside its range is [`Error::InvalidInput`].
+    /// `secret` is at least 48 bytes; `label` is given without the
+    /// `"tls13 "` prefix, which the library adds, and is 1 to 249 bytes;
+    /// `context` is at most 255 bytes.
     ///
-    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`; a profile that does
-    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
-    /// [`TLS13_SHA384_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
-    /// before anything is allocated; a `len` of 0 is refused with
-    /// [`Error::InvalidInput`].
+    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`. The errors, in the
+    /// order they are checked:
+    ///
+    /// - [`Error::OutputTooLong`]: `len` exceeds
+    ///   [`TLS13_SHA384_MAX_OKM_LEN`], refused before anything is allocated
+    ///   or called.
+    /// - [`Error::NotOperational`]: the module is not operational.
+    /// - [`Error::AlgorithmRestricted`]: the active profile does not admit
+    ///   the service.
+    /// - [`Error::InvalidInput`]: `secret` is shorter than 48 bytes
+    ///   (RFC 5869 §2.3).
+    /// - [`Error::InvalidInput`]: `label` is empty or longer than 249 bytes,
+    ///   or `context` is longer than 255 bytes.
+    /// - [`Error::InvalidInput`]: `len` is 0.
+    /// - [`Error::NotOperational`]: the derivation fails, or the module
+    ///   leaves the operational state during it or before the output is
+    ///   copied.
     pub fn tls13_hkdf_expand_label_sha384(
         self,
         secret: &[u8],
@@ -1037,18 +1100,27 @@ impl Module {
     }
 
     /// Derive-Secret with HMAC-SHA-256 (RFC 8446 §7.1):
-    /// `HKDF-Expand-Label(secret, label, transcript_hash, len)`, where
+    /// `HKDF-Expand-Label(secret, label, transcript_hash, Hash.length)`, where
     /// `transcript_hash` is the caller's running SHA-256 hash of the
-    /// handshake messages and `len` is 32 in TLS 1.3 use. `label` is given
-    /// without the `"tls13 "` prefix and is 1 to 249 bytes;
-    /// `transcript_hash` is at most 255 bytes. Either outside its range is
-    /// [`Error::InvalidInput`].
+    /// handshake messages. `len` and `transcript_hash` are each 32 bytes,
+    /// `Hash.length`; `secret` is at least 32 bytes; `label` is given
+    /// without the `"tls13 "` prefix and is 1 to 249 bytes.
     ///
-    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`; a profile that does
-    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
-    /// [`TLS13_SHA256_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
-    /// before anything is allocated; a `len` of 0 is refused with
-    /// [`Error::InvalidInput`].
+    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`. The errors, in the
+    /// order they are checked:
+    ///
+    /// - [`Error::InvalidInput`]: `len` or the length of `transcript_hash` is
+    ///   not 32, 0 and anything above [`TLS13_SHA256_MAX_OKM_LEN`] included,
+    ///   refused before anything is allocated or called.
+    /// - [`Error::NotOperational`]: the module is not operational.
+    /// - [`Error::AlgorithmRestricted`]: the active profile does not admit
+    ///   the service.
+    /// - [`Error::InvalidInput`]: `secret` is shorter than 32 bytes
+    ///   (RFC 5869 §2.3).
+    /// - [`Error::InvalidInput`]: `label` is empty or longer than 249 bytes.
+    /// - [`Error::NotOperational`]: the derivation fails, or the module
+    ///   leaves the operational state during it or before the output is
+    ///   copied.
     pub fn tls13_derive_secret_sha256(
         self,
         secret: &[u8],
@@ -1056,12 +1128,12 @@ impl Module {
         transcript_hash: &[u8],
         len: usize,
     ) -> Result<Okm, Error> {
-        if len > TLS13_SHA256_MAX_OKM_LEN {
-            return Err(Error::OutputTooLong);
+        if len != 32 || transcript_hash.len() != 32 {
+            return Err(Error::InvalidInput);
         }
         let mut okm = Okm::zeroed(len);
         // SAFETY: U1; U2 for `secret`, `label` and `transcript_hash`; U9,
-        // `okm.bytes` is `len` writable bytes, bounded above, owned by the
+        // `okm.bytes` is the 32 writable bytes checked above, owned by the
         // zeroing type.
         let code = unsafe {
             sys::oxi_tls13_derive_secret_sha256(
@@ -1080,18 +1152,27 @@ impl Module {
     }
 
     /// Derive-Secret with HMAC-SHA-384 (RFC 8446 §7.1):
-    /// `HKDF-Expand-Label(secret, label, transcript_hash, len)`, where
+    /// `HKDF-Expand-Label(secret, label, transcript_hash, Hash.length)`, where
     /// `transcript_hash` is the caller's running SHA-384 hash of the
-    /// handshake messages and `len` is 48 in TLS 1.3 use. `label` is given
-    /// without the `"tls13 "` prefix and is 1 to 249 bytes;
-    /// `transcript_hash` is at most 255 bytes. Either outside its range is
-    /// [`Error::InvalidInput`].
+    /// handshake messages. `len` and `transcript_hash` are each 48 bytes,
+    /// `Hash.length`; `secret` is at least 48 bytes; `label` is given
+    /// without the `"tls13 "` prefix and is 1 to 249 bytes.
     ///
-    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`; a profile that does
-    /// not admit it gives [`Error::AlgorithmRestricted`]. A `len` above
-    /// [`TLS13_SHA384_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
-    /// before anything is allocated; a `len` of 0 is refused with
-    /// [`Error::InvalidInput`].
+    /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-384)`. The errors, in the
+    /// order they are checked:
+    ///
+    /// - [`Error::InvalidInput`]: `len` or the length of `transcript_hash` is
+    ///   not 48, 0 and anything above [`TLS13_SHA384_MAX_OKM_LEN`] included,
+    ///   refused before anything is allocated or called.
+    /// - [`Error::NotOperational`]: the module is not operational.
+    /// - [`Error::AlgorithmRestricted`]: the active profile does not admit
+    ///   the service.
+    /// - [`Error::InvalidInput`]: `secret` is shorter than 48 bytes
+    ///   (RFC 5869 §2.3).
+    /// - [`Error::InvalidInput`]: `label` is empty or longer than 249 bytes.
+    /// - [`Error::NotOperational`]: the derivation fails, or the module
+    ///   leaves the operational state during it or before the output is
+    ///   copied.
     pub fn tls13_derive_secret_sha384(
         self,
         secret: &[u8],
@@ -1099,12 +1180,12 @@ impl Module {
         transcript_hash: &[u8],
         len: usize,
     ) -> Result<Okm, Error> {
-        if len > TLS13_SHA384_MAX_OKM_LEN {
-            return Err(Error::OutputTooLong);
+        if len != 48 || transcript_hash.len() != 48 {
+            return Err(Error::InvalidInput);
         }
         let mut okm = Okm::zeroed(len);
         // SAFETY: U1; U2 for `secret`, `label` and `transcript_hash`; U9,
-        // `okm.bytes` is `len` writable bytes, bounded above, owned by the
+        // `okm.bytes` is the 48 writable bytes checked above, owned by the
         // zeroing type.
         let code = unsafe {
             sys::oxi_tls13_derive_secret_sha384(
