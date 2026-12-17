@@ -49,7 +49,8 @@ pub enum EntropyError {
     /// `Copy` and the `no_std` core is unaffected.
     Io,
     /// The module refused the hash computation the pipeline needs, because
-    /// its self-tests have not started or it has failed. The pipeline is not
+    /// it is not `Operational`, and not in `SelfTest` on the thread running
+    /// the power-up self-tests. The pipeline is not
     /// poisoned: the refusal reflects the module's state, not the pipeline's.
     Module(oxicrypt_module::Error),
 }

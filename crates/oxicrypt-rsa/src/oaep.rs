@@ -79,8 +79,8 @@ pub const MAX_MSG_LEN: usize = K - 2 * HLEN - 2;
 /// # Errors
 ///
 /// Returns [`Error::NotOperational`] if the module refuses the SHA-256
-/// or MGF1 computation, which it does in every state other than
-/// `SelfTest` and `Operational`.
+/// or MGF1 computation, which it does unless it is `Operational`, or is
+/// in `SelfTest` on the thread running the power-up self-tests.
 pub fn emsa_oaep_encode(
     label: &[u8],
     msg: &[u8],
@@ -171,8 +171,8 @@ fn ct_select_usize(cond: u8, a: usize, b: usize) -> usize {
 /// # Errors
 ///
 /// Returns [`Error::NotOperational`] if the module refuses the SHA-256
-/// or MGF1 computation, which it does in every state other than
-/// `SelfTest` and `Operational`.
+/// or MGF1 computation, which it does unless it is `Operational`, or is
+/// in `SelfTest` on the thread running the power-up self-tests.
 pub fn emsa_oaep_decode(
     label: &[u8],
     em: &[u8; K],
@@ -284,8 +284,8 @@ pub const MAX_MSG_LEN_4096: usize = MAX_K - 2 * HLEN - 2;
 /// # Errors
 ///
 /// Returns [`Error::NotOperational`] if the module refuses the SHA-256
-/// or MGF1 computation, which it does in every state other than
-/// `SelfTest` and `Operational`.
+/// or MGF1 computation, which it does unless it is `Operational`, or is
+/// in `SelfTest` on the thread running the power-up self-tests.
 pub fn emsa_oaep_encode_n(
     label: &[u8],
     msg: &[u8],
@@ -343,8 +343,8 @@ pub fn emsa_oaep_encode_n(
 /// # Errors
 ///
 /// Returns [`Error::NotOperational`] if the module refuses the SHA-256
-/// or MGF1 computation, which it does in every state other than
-/// `SelfTest` and `Operational`.
+/// or MGF1 computation, which it does unless it is `Operational`, or is
+/// in `SelfTest` on the thread running the power-up self-tests.
 pub fn emsa_oaep_decode_n(label: &[u8], em: &[u8], out: &mut [u8]) -> Result<Option<usize>, Error> {
     let k = em.len();
     if !(2 * HLEN + 2..=MAX_K).contains(&k) {

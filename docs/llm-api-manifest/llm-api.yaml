@@ -777,7 +777,7 @@ types:
       - name: RbgTooWeak
         description: The random bit generator's security strength is below the 96 bits the GCM IV requires.
       - name: Module
-        description: The module refused the operation (carries oxicrypt_module::Error, NotOperational outside SelfTest and Operational).
+        description: The module refused the operation (carries oxicrypt_module::Error), for example NotOperational once it has entered the error state.
 
   - name: CtrDrbgAes256
     module: oxicrypt-drbg
@@ -863,7 +863,7 @@ types:
       - name: RequestTooLong
         description: Requested output exceeds single-call maximum.
       - name: Module
-        description: Module state error (wraps oxicrypt_module::Error); a CTR_DRBG, Hash_DRBG or HMAC_DRBG instance refuses once the module has left SelfTest and Operational.
+        description: Module state error (wraps oxicrypt_module::Error); the module is not in a state in which the DRBG's underlying primitive may run.
 
   - name: RsaPrivateKey2048
     module: oxicrypt-rsa
@@ -1296,7 +1296,7 @@ types:
   - name: BlockCipher
     module: oxicrypt-aes
     kind: trait
-    description: Hidden per-block interface implemented by EcbKey, through which CTR_DRBG and CMAC run the AES block cipher; each block method checks the module state again and returns Err(NotOperational) once the module has left SelfTest and Operational.
+    description: Hidden per-block interface implemented by EcbKey, through which CTR_DRBG and CMAC run the AES block cipher; each block method checks the module state again and returns Err(NotOperational) unless the module is Operational, or is in SelfTest on the thread running the power-up self-tests.
 
   - name: KdfError
     module: oxicrypt-kdf
@@ -1844,7 +1844,7 @@ types:
     - name: Unreadable
       description: "Tuple variant carrying an Unreadable: the module's own bytes could not be obtained, so the test was not performed."
     - name: Module
-      description: "Tuple variant carrying an oxicrypt_module::Error: the module refused a primitive the test uses outside the SelfTest and Operational states."
+      description: "Tuple variant carrying an oxicrypt_module::Error: the module refused the test or a primitive it uses, with AlreadyInitialized when the test is called once the module is Operational, and otherwise NotOperational unless the module is in SelfTest on the thread running the power-up self-tests."
 
   - name: Range
     module: oxicrypt-integrity
@@ -3030,7 +3030,7 @@ functions:
       description: 32-byte SHA-256 digest.
       error_variants:
         - name: NotOperational
-          condition: The module is not in SelfTest or Operational, including after it entered the Error state since the object was built.
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, including after it entered the Error state since the object was built.
     preconditions:
       - description: Hasher was created and optionally updated.
     postconditions:
@@ -3380,7 +3380,7 @@ functions:
       description: 32-byte HMAC-SHA-256 tag.
       error_variants:
         - name: NotOperational
-          condition: The module is not in SelfTest or Operational, including after it entered the Error state since the object was built.
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, including after it entered the Error state since the object was built.
     postconditions:
       - description: Tag is returned. Instance resets to the initial key-padded state.
     thread_safety: not-thread-safe
@@ -3791,7 +3791,7 @@ functions:
       description: Output is written to `out`.
       error_variants:
         - name: NotOperational
-          condition: The module is not in SelfTest or Operational, including after it entered the Error state since the object was built.
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, including after it entered the Error state since the object was built.
     preconditions:
       - description: finalize() must have been called.
         check: "internal: debug_assert!(finalized)"
@@ -4027,7 +4027,7 @@ functions:
       description: The tag is written to `tag`.
       error_variants:
         - name: NotOperational
-          condition: The module is not in SelfTest or Operational, including after it entered the Error state since the object was built.
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, including after it entered the Error state since the object was built.
     preconditions:
       - description: Instance created via new(); finalize_into not already called.
     postconditions:
@@ -4262,7 +4262,7 @@ functions:
       type: "Result<(), Error>"
       error_variants:
         - name: NotOperational
-          condition: The module is not in SelfTest or Operational, including after it entered the Error state since the object was built.
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, including after it entered the Error state since the object was built.
     preconditions:
       - description: At least the intended tuple elements were added via update().
     postconditions:
@@ -4458,7 +4458,7 @@ functions:
       type: "Result<(), Error>"
       error_variants:
         - name: NotOperational
-          condition: The module is not in SelfTest or Operational, including after it entered the Error state since the object was built.
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, including after it entered the Error state since the object was built.
     preconditions:
       - description: Instance created via new(block_size, s); data optionally fed via update().
     postconditions:
@@ -6237,7 +6237,7 @@ functions:
         - name: InputTooLong
           condition: "additional_input.len() > 192"
         - name: Module
-          condition: The module refused the operation because it is not in SelfTest or Operational.
+          condition: The module refused the operation because it is not Operational.
     preconditions:
       - description: DRBG must be instantiated.
         check: Must have called instantiate_df or instantiate_no_df.
@@ -9921,7 +9921,7 @@ functions:
     description: The ML-DSA-87 signature-verification CAST on its own (FIPS 204 Algorithm 8, ML-DSA.Verify_internal) — a fixed NIST (pk, M′, σ) must verify and the same σ with one bit of c̃ flipped must not; the fifth entry of KATS, and the technique CAST the software integrity test runs before it verifies the module image.
     signature: 'pub fn verify_cast() -> Result<(), SelfTestFailure>'
     preconditions:
-    - description: The module's self-tests have started.
+    - description: "require_self_test_started admits the call: the module is Operational, or in SelfTest on the thread running the power-up self-tests."
       check: "oxicrypt_module::require_self_test_started()"
     returns:
       type: 'Result<(), SelfTestFailure>'
@@ -23070,7 +23070,7 @@ functions:
       description: The SHA-256 digest of the key.
       error_variants:
       - name: NotOperational
-        condition: The module is outside the SelfTest and Operational states.
+        condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -26953,7 +26953,7 @@ error_types:
         recoverable: true
         user_action: Resize output buffer to match input length.
       - name: Module
-        description: The module refused the operation; it is not in SelfTest or Operational.
+        description: The module refused the operation, for example with NotOperational once it has entered the error state.
         recoverable: false
         user_action: Initialise the module before use; after it enters the Error state, restart the process.
 

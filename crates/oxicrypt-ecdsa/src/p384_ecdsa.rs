@@ -48,8 +48,8 @@ pub const SIGNATURE_LEN: usize = 96;
 /// `d_bytes`. Returns [`Error::InvalidInput`] if `d_bytes` does not encode a valid
 /// non-zero scalar mod `n`.
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 pub fn derive_public_key_internal(
     d_bytes: &[u8; PRIVATE_KEY_LEN],

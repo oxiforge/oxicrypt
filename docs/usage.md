@@ -34,11 +34,16 @@ fn main() -> Result<(), oxicrypt_module::Error> {
 }
 ```
 
-The module has four states: `PowerOff`, `SelfTest`, `Operational`, and
-`Error`. Once in `Error`, the module cannot recover — the process must
-be restarted. Every public API function calls `require_operational()`
-internally, so you get a clear error rather than silent misbehavior if
-initialization fails.
+The module has five states: `PowerOff`, `SelfTest`, `Operational`,
+`Error` and `IntegrityUnverified`. `Error` and `IntegrityUnverified` are
+terminal: the module cannot recover, and the process must be restarted.
+Every approved service entry point, such as `Sha256::new` or `sha256`,
+calls `require_operational()`, which refuses unless the module is
+`Operational`. A method that releases output from an object built
+earlier, such as `Sha256::finalize`, calls `require_self_test_started()`,
+which admits `Operational`, and `SelfTest` only on the thread running the
+power-up self-tests. Either way you get a `NotOperational` error rather
+than silent misbehavior if initialization fails.
 
 ## Hashing (SHA-1, SHA-2, SHA-3)
 

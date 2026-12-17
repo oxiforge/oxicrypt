@@ -22,8 +22,9 @@
 //!   Table 2 gives for every hash variant.
 //! * Hash algorithm hand-off uses the `_internal` constructors
 //!   exported by `oxicrypt-sha`, which skip the operational gate so that
-//!   DRBG self-tests can run during `SelfTest`, and refuse in every state
-//!   other than `SelfTest` and `Operational`.
+//!   DRBG self-tests can run during `SelfTest`, and return
+//!   `NotOperational` unless the module is `Operational`, or is in
+//!   `SelfTest` on the thread running the power-up self-tests.
 //!
 //! # Testing interfaces
 //!

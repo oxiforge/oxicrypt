@@ -85,8 +85,9 @@
 //! [`oxicrypt_module::require_operational`]; hidden `*_internal`
 //! primitives skip that gate so the power-up KATs can run while
 //! the module is still in `SelfTest`. They call
-//! [`oxicrypt_module::require_self_test_started`] instead, so they refuse
-//! in every state other than `SelfTest` and `Operational`.
+//! [`oxicrypt_module::require_self_test_started`] instead, so they return
+//! `NotOperational` unless the module is `Operational`, or is in
+//! `SelfTest` on the thread running the power-up self-tests.
 
 #![no_std]
 #![forbid(unsafe_code)]

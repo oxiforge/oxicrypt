@@ -83,9 +83,8 @@ pub const RBG_STRENGTH_BITS: u32 = 128;
 /// Centralising the rejection-sampler here means a CST-lab reviewer
 /// audits one range-checked sampler covering both families.
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `Operational`, and in
-/// `SelfTest` on any thread but the one running the power-up self-tests.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 pub fn sample_scalar_internal<R: Rbg>(drbg: &mut R) -> Result<[u8; PRIVATE_KEY_LEN], Error> {
     require_self_test_started()?;
@@ -154,9 +153,8 @@ fn sample_scalar_internal_unguarded<R: Rbg>(
 /// primitive here keeps a single FIPS 186-5 §A.2.2 implementation
 /// across both families.
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `Operational`, and in
-/// `SelfTest` on any thread but the one running the power-up self-tests.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 pub fn generate_p256_internal<R: Rbg>(
     drbg: &mut R,

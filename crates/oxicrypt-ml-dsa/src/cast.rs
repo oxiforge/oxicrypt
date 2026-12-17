@@ -145,8 +145,9 @@ type VerifyFn =
 /// # Errors
 ///
 /// Returns [`SelfTestFailure`] if either verdict differs from the expected
-/// one, or if the module refuses the primitive because its self-tests have
-/// not started.
+/// one, or if the module refuses the primitive because it is not
+/// `Operational`, and not in `SelfTest` on the thread running the power-up
+/// self-tests.
 pub fn verify_cast() -> Result<(), SelfTestFailure> {
     verify_with(p::verify_internal)
 }

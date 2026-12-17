@@ -689,10 +689,15 @@ pub const KEY_BYTES: usize = 384;   // private key, public key, and shared secre
 
 ## Module-gate pattern
 
-Every public API function calls `require_operational()` internally.
-If the module is not in the `Operational` state, the function returns
+Every approved service entry point, such as `Sha256::new` or `sha256`,
+calls `require_operational()` internally. If the module is not in the
+`Operational` state, the function returns
 `Err(Error::NotOperational { current })` without performing any
-cryptographic computation.
+cryptographic computation. A method that releases output from an object
+built earlier, such as `Sha256::finalize`, calls
+`require_self_test_started()` instead, which admits `Operational`, and
+`SelfTest` only on the thread running the power-up self-tests; otherwise
+it returns the same error and releases no output.
 
 ```rust
 // This pattern is enforced by the library — you don't need to check manually:

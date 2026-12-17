@@ -155,7 +155,8 @@ impl<const RATE_BYTES: usize> Sponge<RATE_BYTES> {
     /// Creates a fresh sponge for another algorithm crate that composes it.
     ///
     /// A sponge with a domain byte yields SHA-3 and SHAKE output, so it is
-    /// built only once the module's self-tests have started.
+    /// built only where [`oxicrypt_module::require_self_test_started`]
+    /// admits the call.
     ///
     /// # Errors
     ///
@@ -323,7 +324,8 @@ pub struct Sponge4<const RATE_BYTES: usize> {
 
 impl<const RATE_BYTES: usize> Sponge4<RATE_BYTES> {
     /// Creates four fresh sponges for another algorithm crate that batches
-    /// SHAKE through them, once the module's self-tests have started.
+    /// SHAKE through them, where [`oxicrypt_module::require_self_test_started`]
+    /// admits the call.
     ///
     /// # Errors
     ///

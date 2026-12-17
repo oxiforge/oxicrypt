@@ -174,7 +174,8 @@
 //! [`oxicrypt_module::require_allowed`]. The `*_internal` surface
 //! (hidden, `testing-interfaces` only) runs without the operational gate:
 //! it calls [`oxicrypt_module::require_self_test_started`] instead, so it
-//! refuses in every state other than `SelfTest` and `Operational`. The
+//! returns `NotOperational` unless the module is `Operational`, or is in
+//! `SelfTest` on the thread running the power-up self-tests. The
 //! power-up self-tests reach the same guarded cores without the feature.
 //!
 //! # Constant-time behaviour

@@ -365,8 +365,11 @@ pub enum IntegrityError {
     /// The module's own bytes could not be obtained, so the test was not
     /// performed.
     Unreadable(Unreadable),
-    /// The module refused a primitive the test uses because its self-tests
-    /// have not started or it has failed.
+    /// The module refused the test or a primitive it uses:
+    /// [`oxicrypt_module::Error::AlreadyInitialized`] when the test is called
+    /// once the module is `Operational`, and otherwise `NotOperational`
+    /// unless the module is in `SelfTest` on the thread running the power-up
+    /// self-tests.
     Module(oxicrypt_module::Error),
 }
 

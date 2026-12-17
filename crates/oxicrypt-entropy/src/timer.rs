@@ -75,8 +75,9 @@ pub enum TimerError {
         /// The measured report that triggered the refusal.
         report: AdequacyReport,
     },
-    /// The module refused the workload's hash computation, because its
-    /// self-tests have not started or it has failed. Says nothing about
+    /// The module refused the workload's hash computation, because it is
+    /// not `Operational`, and not in `SelfTest` on the thread running the
+    /// power-up self-tests. Says nothing about
     /// the timer.
     Module(oxicrypt_module::Error),
 }

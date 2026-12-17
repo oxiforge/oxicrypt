@@ -115,9 +115,9 @@
 //! Every public ECDSA entry point calls
 //! [`oxicrypt_module::require_operational`]; the `*_internal` helpers
 //! skip the gate so that self-tests can run during `SelfTest`. They call
-//! [`oxicrypt_module::require_self_test_started`] instead, so they refuse
-//! in every state other than `Operational`, and in `SelfTest` on any thread
-//! but the one running the power-up self-tests.
+//! [`oxicrypt_module::require_self_test_started`] instead, so they return
+//! `NotOperational` unless the module is `Operational`, or is in `SelfTest`
+//! on the thread running the power-up self-tests.
 #![no_std]
 #![forbid(unsafe_code)]
 

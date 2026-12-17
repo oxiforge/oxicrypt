@@ -94,9 +94,9 @@
 //! [`oxicrypt_module::require_operational`]; hidden `*_internal`
 //! primitives skip that gate so the power-up KATs can run while
 //! the module is still in `SelfTest`. They call
-//! [`oxicrypt_module::require_self_test_started`] instead, so they refuse
-//! in every state other than `Operational`, and in `SelfTest` on any thread
-//! but the one running the power-up self-tests.
+//! [`oxicrypt_module::require_self_test_started`] instead, so they return
+//! `NotOperational` unless the module is `Operational`, or is in `SelfTest`
+//! on the thread running the power-up self-tests.
 #![no_std]
 #![forbid(unsafe_code)]
 #![allow(
@@ -147,9 +147,8 @@ pub const RBG_STRENGTH_BITS: u32 = 128;
 /// power-up KAT runner; production callers should use
 /// [`compute_shared_secret_p256`] instead.
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `Operational`, and in
-/// `SelfTest` on any thread but the one running the power-up self-tests.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 pub fn compute_shared_secret_p256_internal(
     d_bytes: &[u8; PRIVATE_KEY_LEN],
@@ -241,9 +240,8 @@ pub const P384_RBG_STRENGTH_BITS: u32 = 192;
 /// runner; production callers should use
 /// [`compute_shared_secret_p384`] instead.
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `Operational`, and in
-/// `SelfTest` on any thread but the one running the power-up self-tests.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 pub fn compute_shared_secret_p384_internal(
     d_bytes: &[u8; P384_PRIVATE_KEY_LEN],
@@ -466,9 +464,8 @@ fn pairwise_consistency_failed(d: &mut [u8], q: &mut [u8], reason: &'static str)
 /// gates so power-up callers and the gated public wrapper can both
 /// reach it.
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `Operational`, and in
-/// `SelfTest` on any thread but the one running the power-up self-tests.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 pub fn generate_keypair_p256_internal<R: Rbg>(
     drbg: &mut R,

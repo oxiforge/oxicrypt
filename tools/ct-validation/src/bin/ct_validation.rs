@@ -155,7 +155,7 @@ fn main() {
     // Several targets measure `*_internal` functions, which refuse until
     // the module's self-tests have started. Measuring a refusal would
     // time the guard rather than the primitive, so the run stops unless
-    // the module is in `SelfTest` or `Operational`.
+    // `require_self_test_started` admits this thread.
     let _ = oxicrypt_module::initialize_with_tests(UNSIGNED_HARNESS_BINARY, &[]);
     if let Err(e) = oxicrypt_module::require_self_test_started() {
         eprintln!("ct-validation: module not started: {e}");

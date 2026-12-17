@@ -72,7 +72,8 @@
 //! and by downstream consumers (HKDF, KBKDF, HMAC_DRBG) that
 //! need to run during `SelfTest`. It calls
 //! [`oxicrypt_module::require_self_test_started`] instead, so it
-//! refuses in every state other than `SelfTest` and `Operational`.
+//! returns `NotOperational` unless the module is `Operational`, or
+//! is in `SelfTest` on the thread running the power-up self-tests.
 //!
 //! # Approval basis
 //!

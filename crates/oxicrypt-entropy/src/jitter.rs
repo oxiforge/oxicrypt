@@ -397,8 +397,9 @@ impl<'m, T: TimerRead> JitterSource<'m, T> {
     /// delta becomes the steer for the next round's work amounts; a
     /// backwards (discarded) delta leaves the steer unchanged.
     ///
-    /// A refusal from the module (its self-tests have not started, or it has
-    /// failed) is reported as [`Measure::Refused`], distinct from a
+    /// A refusal from the module (it is not `Operational`, and not in
+    /// `SelfTest` on the thread running the power-up self-tests) is
+    /// reported as [`Measure::Refused`], distinct from a
     /// backwards delta, and is checked before the first timer read.
     fn measure_once(&mut self) -> Result<u64, Measure> {
         let started =

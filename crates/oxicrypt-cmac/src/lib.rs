@@ -63,8 +63,9 @@
 //! `CmacAes192` or `CmacAes256` by the key's size. The KAT runners use a
 //! crate-private ungated constructor and core, which call
 //! [`oxicrypt_module::require_self_test_started`] instead, so the
-//! self-tests run during `SelfTest` and nothing runs in any state other
-//! than `SelfTest` and `Operational`. The AES block cipher underneath is
+//! self-tests run during `SelfTest` and the call returns `NotOperational`
+//! unless the module is `Operational`, or is in `SelfTest` on the thread
+//! running the power-up self-tests. The AES block cipher underneath is
 //! the hidden non-service `oxicrypt_aes::EcbKey`.
 
 #![no_std]

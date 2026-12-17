@@ -99,8 +99,8 @@ pub fn mgf1_sha256(seed: &[u8], out: &mut [u8]) -> Result<(), Error> {
 /// # Errors
 ///
 /// Returns [`Error::NotOperational`] if the module refuses the SHA-256
-/// or MGF1 computation, which it does in every state other than
-/// `SelfTest` and `Operational`.
+/// or MGF1 computation, which it does unless it is `Operational`, or is
+/// in `SelfTest` on the thread running the power-up self-tests.
 pub fn emsa_pss_encode(
     m_hash: &[u8; HLEN],
     salt: &[u8; SLEN],
@@ -164,8 +164,8 @@ pub fn emsa_pss_encode(
 /// # Errors
 ///
 /// Returns [`Error::NotOperational`] if the module refuses the SHA-256
-/// or MGF1 computation, which it does in every state other than
-/// `SelfTest` and `Operational`.
+/// or MGF1 computation, which it does unless it is `Operational`, or is
+/// in `SelfTest` on the thread running the power-up self-tests.
 pub fn emsa_pss_verify(m_hash: &[u8; HLEN], em: &[u8; EM_LEN]) -> Result<bool, Error> {
     // Step 3: check emLen is large enough.
     if EM_LEN < HLEN + SLEN + 2 {
@@ -253,8 +253,8 @@ const MAX_EM_LEN: usize = 512;
 /// # Errors
 ///
 /// Returns [`Error::NotOperational`] if the module refuses the SHA-256
-/// or MGF1 computation, which it does in every state other than
-/// `SelfTest` and `Operational`.
+/// or MGF1 computation, which it does unless it is `Operational`, or is
+/// in `SelfTest` on the thread running the power-up self-tests.
 pub fn emsa_pss_encode_n(
     m_hash: &[u8; HLEN],
     salt: &[u8; SLEN],
@@ -315,8 +315,8 @@ pub fn emsa_pss_encode_n(
 /// # Errors
 ///
 /// Returns [`Error::NotOperational`] if the module refuses the SHA-256
-/// or MGF1 computation, which it does in every state other than
-/// `SelfTest` and `Operational`.
+/// or MGF1 computation, which it does unless it is `Operational`, or is
+/// in `SelfTest` on the thread running the power-up self-tests.
 pub fn emsa_pss_verify_n(m_hash: &[u8; HLEN], em_bits: usize, em: &[u8]) -> Result<bool, Error> {
     let em_len = em.len();
     if em_len != (em_bits + 7) / 8 {

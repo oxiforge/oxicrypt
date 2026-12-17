@@ -113,8 +113,9 @@ pub enum SourceError {
     /// The source cannot currently produce samples (backend unavailable,
     /// unsupported configuration, or exhausted test source).
     Unavailable,
-    /// The module refused the computation the source needs, because its
-    /// self-tests have not started or it has failed.
+    /// The module refused the computation the source needs, because it is
+    /// not `Operational`, and not in `SelfTest` on the thread running the
+    /// power-up self-tests.
     Module(oxicrypt_module::Error),
 }
 

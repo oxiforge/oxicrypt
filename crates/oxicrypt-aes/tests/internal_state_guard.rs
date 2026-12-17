@@ -1,5 +1,8 @@
-//! The non-service constructor of `oxicrypt-aes` refuses in every module
-//! state other than `SelfTest` and `Operational`.
+//! The non-service constructor of `oxicrypt-aes` calls
+//! `oxicrypt_module::require_self_test_started`, which admits a call in
+//! `Operational`, and in `SelfTest` only on the thread running the power-up
+//! self-tests. These tests show it refused in `PowerOff`, `Error` and
+//! `IntegrityUnverified`, and admitted on the thread running the self-tests.
 //!
 //! The module state is process-global and each transition is one-way, so
 //! every test here runs in a fresh process of its own (see [`isolated`]),

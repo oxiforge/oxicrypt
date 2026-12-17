@@ -134,8 +134,9 @@
 //! [`oxicrypt_module::require_operational`]. A hidden `*_internal`
 //! twin of each primitive skips that gate so
 //! [`self_test`] can run while the module is still in
-//! `SelfTest`, and refuses in every other state except `Operational`
-//! ([`oxicrypt_module::require_self_test_started`]). Callers in application code should never need to
+//! `SelfTest`, and returns `NotOperational` unless the module is
+//! `Operational`, or is in `SelfTest` on the thread running the power-up
+//! self-tests ([`oxicrypt_module::require_self_test_started`]). Callers in application code should never need to
 //! touch the `*_internal` surface; it is `#[doc(hidden)]`.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -328,8 +329,8 @@ fn rsa_pkcs1_v15_verify_2048_sha256_internal_unguarded(
 /// fail for an RSA-2048 SHA-256 configuration; the error is
 /// propagated for symmetry with the verify path).
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 pub fn rsa_pkcs1_v15_sign_2048_sha256_internal(
     n_bytes: &[u8; RSA_2048_MODULUS_BYTES],
@@ -388,8 +389,8 @@ fn rsa_pkcs1_v15_sign_2048_sha256_internal_unguarded(
 /// cannot happen for the pinned parameter triple but is plumbed for
 /// symmetry).
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 pub fn rsa_pss_sign_2048_sha256_internal(
     n_bytes: &[u8; RSA_2048_MODULUS_BYTES],
@@ -733,8 +734,8 @@ fn rsa_pss_sign_2048_sha256_crt_internal_unguarded(
 /// if `msg.len() > oaep::MAX_MSG_LEN`, or (for completeness) if the
 /// OAEP encode step fails internally.
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 pub fn rsa_oaep_encrypt_2048_sha256_internal(
     n_bytes: &[u8; RSA_2048_MODULUS_BYTES],
@@ -792,8 +793,8 @@ fn rsa_oaep_encrypt_2048_sha256_internal_unguarded(
 /// This is the primitive tested by the `RSA / decryptionPrimitive /
 /// Sp800-56Br2` ACVP vector set (`keyMode = "standard"`).
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 pub fn rsa_decryption_primitive_2048_internal(
     n_bytes: &[u8; RSA_2048_MODULUS_BYTES],
@@ -844,8 +845,8 @@ fn rsa_decryption_primitive_2048_internal_unguarded(
 /// This is the primitive tested by the `RSA / decryptionPrimitive /
 /// Sp800-56Br2` ACVP vector set (`keyMode = "crt"`).
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments, clippy::similar_names)]
 pub fn rsa_decryption_primitive_2048_crt_internal(
@@ -905,8 +906,8 @@ fn rsa_decryption_primitive_2048_crt_internal_unguarded(
 /// This is the primitive tested by the `RSA / signaturePrimitive /
 /// 2.0` ACVP vector set when the per-test CRT components are absent.
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 pub fn rsa_signature_primitive_2048_internal(
     n_bytes: &[u8; RSA_2048_MODULUS_BYTES],
@@ -955,8 +956,8 @@ fn rsa_signature_primitive_2048_internal_unguarded(
 /// This is the primitive tested by the `RSA / signaturePrimitive /
 /// 2.0` ACVP vector set.
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments, clippy::similar_names)]
 pub fn rsa_signature_primitive_2048_crt_internal(
@@ -1039,8 +1040,8 @@ fn sp800_56br2_range_check(c: &U2048, n: &U2048) -> bool {
 /// the decoder. There is no routine that leaks `p` or `q` from a
 /// non-CRT fault.
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 pub fn rsa_oaep_decrypt_2048_sha256_nocrt_internal(
     n_bytes: &[u8; RSA_2048_MODULUS_BYTES],
@@ -1097,8 +1098,8 @@ fn rsa_oaep_decrypt_2048_sha256_nocrt_internal_unguarded(
 /// fail the check and the routine returns [`Error::InvalidInput`] rather than handing
 /// back a message that leaks `p` or `q`.
 ///
-/// Returns [`Error::NotOperational`] when the module refuses the call,
-/// which it does in every state other than `SelfTest` and `Operational`.
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
+/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments, clippy::similar_names)]
 pub fn rsa_oaep_decrypt_2048_sha256_crt_internal(

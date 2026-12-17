@@ -68,8 +68,8 @@ pub enum KeygenError {
     /// RSA with 5 × (1024 bits) expected-cost MR; the bound exists
     /// purely to give the no_std control flow a hard stop.
     TooManyAttempts,
-    /// The module refused key generation because its self-tests have not
-    /// started or it has failed.
+    /// The module refused key generation because it is not `Operational`,
+    /// and not in `SelfTest` on the thread running the power-up self-tests.
     Module(oxicrypt_module::Error),
 }
 
