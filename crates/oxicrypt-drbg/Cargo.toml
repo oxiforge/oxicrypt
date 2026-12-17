@@ -60,6 +60,16 @@ path = "tests/pipeline_global.rs"
 required-features = ["fault-injection"]
 
 [[test]]
+name = "timer_inadequate_is_failure"
+path = "tests/timer_inadequate_is_failure.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "seed_cell_fork"
+path = "tests/seed_cell_fork.rs"
+required-features = ["fault-injection"]
+
+[[test]]
 name = "entropy_failure_startup"
 path = "tests/entropy_failure_startup.rs"
 required-features = ["fault-injection"]

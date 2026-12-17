@@ -39,8 +39,8 @@
 //! after the parent exited keeps the parent's contents. The cell's memory
 //! is not wiped at fork (the crate registers no `atfork` hook and sets no
 //! `MADV_WIPEONFORK`): the parent's contents stay in the child's copy of
-//! memory until the child's first `lock` discards them, without running
-//! their destructors.
+//! memory until the child's first `lock` overwrites their storage with
+//! zeros, without running their destructors.
 //!
 //! # Module map
 //!

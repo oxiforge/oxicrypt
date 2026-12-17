@@ -1,6 +1,6 @@
-//! The assessed operational environments: the targets whose seed comes
-//! from the in-boundary SP 800-90B jitter source, and the labels every
-//! surface uses to name the seed path.
+//! The environment rows: the classes of target whose seed comes from the
+//! in-boundary SP 800-90B jitter source, and the labels every surface uses
+//! to name the seed path.
 //!
 //! Each row mirrors one row of the Security Policy's §9.3.0 table, and the
 //! `claim_table_matches_policy` test compares the two.
@@ -13,7 +13,7 @@ use oxicrypt_entropy::timer::PlatformTimer;
 
 use crate::seed::SourceKind;
 
-/// One assessed operational environment.
+/// One environment row.
 #[derive(Debug)]
 pub(crate) struct EnvRow {
     /// The `target_arch` the row covers.
@@ -22,7 +22,7 @@ pub(crate) struct EnvRow {
     pub(crate) os: &'static str,
     /// The timer the jitter source reads on this target.
     pub(crate) timer: TimerSource,
-    /// The assessed min-entropy per sample, never below [`MIN_CLAIM`].
+    /// The claimed min-entropy per sample, never below [`MIN_CLAIM`].
     pub(crate) claimed_h: MinEntropy,
     /// The SP 800-90B source the row draws from.
     pub(crate) source: SourceKind,
@@ -33,7 +33,7 @@ pub(crate) struct EnvRow {
 /// The lowest min-entropy per sample any row may claim.
 pub(crate) const MIN_CLAIM: MinEntropy = MinEntropy::from_fraction_floor_const(1, 2);
 
-/// The assessed operational environments, in Security Policy order.
+/// The environment rows, in Security Policy order.
 pub(crate) const ROWS: &[EnvRow] = &[EnvRow {
     arch: "x86_64",
     os: "linux",
@@ -56,28 +56,25 @@ const fn rows_meet_floor(mut rows: &[EnvRow]) -> bool {
 
 const _: () = assert!(
     rows_meet_floor(ROWS),
-    "an assessed environment row claims less than 1/2 bit of min-entropy per sample"
+    "an environment row claims less than 1/2 bit of min-entropy per sample"
 );
 
-/// The label of the operating-system path when no row matches the target.
+/// The label of the operating-system path, taken when no row matches the
+/// target.
 pub(crate) const LABEL_OPERATING_SYSTEM: &str =
     "operating-system generator (untested operational environment, IG 9.3.A AC2)";
 
-/// The label of the operating-system path when a matching row's timer
-/// failed the adequacy check.
-pub(crate) const LABEL_OPERATING_SYSTEM_TIMER_INADEQUATE: &str = "operating-system generator (untested operational environment, IG 9.3.A AC2); timer adequacy not met";
-
-/// The label of the assessed path for row `OE-1`.
-pub(crate) const LABEL_ASSESSED_OE_1: &str = "jitter source, assessed row OE-1";
+/// The label of the jitter path under row `OE-1`. A row names a class of
+/// machines and the module cannot tell the tested machine from another of
+/// that class, so the label says where the assurance holds.
+pub(crate) const LABEL_ROW_OE_1: &str =
+    "jitter source, environment row OE-1; assurance only on the tested machine";
 
 /// Why the seed path is the operating system's generator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OsReason {
     /// No row matches the running target.
     NoRow,
-    /// A row matches, and its timer failed the construction-time adequacy
-    /// check.
-    TimerInadequate,
 }
 
 /// The seed path decided for this process.
@@ -93,7 +90,7 @@ impl SeedChoice {
     /// The path name a [`crate::SeedPathReport`] carries.
     pub(crate) const fn path(self) -> &'static str {
         match self {
-            Self::Assessed(_) => "assessed",
+            Self::Assessed(_) => "environment-row",
             Self::Os(_) => "operating-system",
         }
     }
@@ -101,27 +98,26 @@ impl SeedChoice {
     /// The label every surface uses for this path.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            // A row outside the shipped table has no assessed label of its
-            // own; it is named by its source alone.
+            // A row outside the shipped table has no label of its own; it
+            // is named by its source alone.
             Self::Assessed(row) => match row.policy_ref {
-                "OE-1" => LABEL_ASSESSED_OE_1,
+                "OE-1" => LABEL_ROW_OE_1,
                 _ => "jitter source",
             },
             Self::Os(OsReason::NoRow) => LABEL_OPERATING_SYSTEM,
-            Self::Os(OsReason::TimerInadequate) => LABEL_OPERATING_SYSTEM_TIMER_INADEQUATE,
         }
     }
 }
 
-/// The jitter pipeline the assessed path draws from.
+/// The jitter pipeline the environment-row path draws from.
 pub(crate) type Pipeline = EntropyPipeline<JitterSource<'static, PlatformTimer>>;
 
-/// The process's seed-path decision and, on the assessed path, its
+/// The process's seed-path decision and, on the environment-row path, its
 /// started pipeline.
 pub(crate) struct SeedState {
     /// The decided path.
     pub(crate) choice: SeedChoice,
-    /// The started pipeline, present on the assessed path.
+    /// The started pipeline, present on the environment-row path.
     pub(crate) pipeline: Option<Pipeline>,
 }
 
@@ -140,9 +136,31 @@ mod tests {
     use std::string::{String, ToString};
     use std::vec::Vec;
 
-    use super::{MIN_CLAIM, ROWS};
+    use super::{MIN_CLAIM, OsReason, ROWS, SeedChoice};
     use oxicrypt_entropy::h::MinEntropy;
     use oxicrypt_entropy::source::TimerSource;
+
+    #[test]
+    fn seed_labels() {
+        let row = ROWS.first().unwrap();
+        assert_eq!(row.policy_ref, "OE-1");
+        let jitter = SeedChoice::Assessed(row);
+        assert_eq!(
+            jitter.label(),
+            "jitter source, environment row OE-1; assurance only on the tested machine"
+        );
+        assert_eq!(jitter.path(), "environment-row");
+        let report = crate::SeedPathReport::of(jitter);
+        assert_eq!(report.path, "environment-row");
+        assert_eq!(report.label, jitter.label());
+        let os = SeedChoice::Os(OsReason::NoRow);
+        assert_eq!(
+            os.label(),
+            "operating-system generator (untested operational environment, IG 9.3.A AC2)"
+        );
+        assert_eq!(os.path(), "operating-system");
+        assert_eq!(crate::SeedPathReport::of(os).path, "operating-system");
+    }
 
     /// The Security Policy, resolved as `tools/doc-guard` resolves it.
     fn policy_path() -> PathBuf {

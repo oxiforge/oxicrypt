@@ -5,6 +5,9 @@ use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+#[cfg(any(test, feature = "fault-injection"))]
+use core::sync::atomic::AtomicU8;
+
 #[cfg(test)]
 use core::sync::atomic::AtomicU32;
 
@@ -40,9 +43,10 @@ pub struct Busy;
 /// The cell records the id of the process that last used it, starting
 /// from `0` at [`SpinCell::new`]. When `lock` reads a recorded id that is
 /// not [`process_id`], one thread resets the cell: it marks the record
-/// with its own process id and the top bit set, discards the contents
-/// without running their destructors, since they belong to another
-/// process's memory image, clears the lock and records the current id.
+/// with its own process id and the top bit set, overwrites the whole
+/// storage of the contents with zeros without running their destructors,
+/// since they belong to another process's memory image, leaves the cell
+/// empty, clears the lock and records the current id.
 /// Every other thread of the process reads the mark and waits for the
 /// current id before it contends for the lock, so no thread holds the
 /// cell while it is reset. The first `lock` in a process takes the same
@@ -66,7 +70,22 @@ pub struct SpinCell<T> {
     /// Set for the duration of a reset.
     #[cfg(test)]
     pub(crate) in_reset: AtomicBool,
+    /// What the last reset found in the storage after its zeros and before
+    /// it marked the cell empty: [`RESET_NONE`], [`RESET_ZERO`] or
+    /// [`RESET_NONZERO`].
+    #[cfg(any(test, feature = "fault-injection"))]
+    reset_zero: AtomicU8,
 }
+
+/// No reset has run.
+#[cfg(any(test, feature = "fault-injection"))]
+const RESET_NONE: u8 = 0;
+/// The last reset found every byte of the storage zero.
+#[cfg(any(test, feature = "fault-injection"))]
+const RESET_ZERO: u8 = 1;
+/// The last reset found a byte of the storage not zero.
+#[cfg(any(test, feature = "fault-injection"))]
+const RESET_NONZERO: u8 = 2;
 
 // SAFETY: the contents are reached only through a `SpinGuard`, and the
 // lock admits one guard at a time, so sharing the cell between threads
@@ -83,6 +102,10 @@ pub struct SpinGuard<'a, T> {
 }
 
 impl<T> SpinCell<T> {
+    /// The empty contents a reset writes. A constant, so the write copies
+    /// a fixed image rather than a stack temporary of unspecified bytes.
+    const EMPTY: Option<T> = None;
+
     /// Creates an empty, unlocked cell with no recorded process.
     // A process-global cell is built in a `static`, which needs `const
     // fn new`; a `Default` implementation would add nothing usable there.
@@ -110,6 +133,21 @@ impl<T> SpinCell<T> {
             resets: AtomicU32::new(0),
             #[cfg(test)]
             in_reset: AtomicBool::new(false),
+            #[cfg(any(test, feature = "fault-injection"))]
+            reset_zero: AtomicU8::new(RESET_NONE),
+        }
+    }
+
+    /// Whether the last reset found every byte of the storage zero after
+    /// overwriting it and before marking the cell empty, or `None` when no
+    /// reset has run.
+    #[cfg(any(test, feature = "fault-injection"))]
+    #[must_use]
+    pub fn last_reset_was_zero(&self) -> Option<bool> {
+        match self.reset_zero.load(Ordering::SeqCst) {
+            RESET_ZERO => Some(true),
+            RESET_NONZERO => Some(false),
+            _ => None,
         }
     }
 
@@ -160,21 +198,42 @@ impl<T> SpinCell<T> {
         }
     }
 
-    /// Discards another process's contents and clears its lock.
+    /// Overwrites another process's contents with zeros, leaves the cell
+    /// empty and clears its lock.
     fn reset(&self) {
         #[cfg(test)]
         self.in_reset.store(true, Ordering::SeqCst);
-        // SAFETY: the calling thread swapped the recorded id to
-        // `RESET_MARK` combined with the current id. Every other thread of
-        // this process reads that mark and spins until the current id is
-        // stored, and no thread of this process can hold a guard, because
-        // a guard is taken only after reading the current id. No other
-        // thread touches the contents.
-        let stale = unsafe { (*self.value.get()).take() };
-        // The contents belong to another process's memory image; running
-        // their destructors here could free or wipe memory this process
-        // does not own.
-        core::mem::forget(stale);
+        let slot = self.value.get();
+        let bytes = slot.cast::<u8>();
+        for offset in 0..core::mem::size_of::<Option<T>>() {
+            // SAFETY: the calling thread swapped the recorded id to
+            // `RESET_MARK` combined with the current id. Every other thread
+            // of this process reads that mark and spins until the current id
+            // is stored, and no thread of this process can hold a guard,
+            // because a guard is taken only after reading the current id. No
+            // other thread touches the contents, and `offset` is within the
+            // cell's storage.
+            unsafe { core::ptr::write_volatile(bytes.add(offset), 0) };
+        }
+        #[cfg(any(test, feature = "fault-injection"))]
+        {
+            let zero = (0..core::mem::size_of::<Option<T>>()).all(|offset| {
+                // SAFETY: as above, no other thread touches the contents,
+                // and `offset` is within the cell's storage.
+                unsafe { core::ptr::read_volatile(bytes.add(offset)) == 0 }
+            });
+            let seen = if zero { RESET_ZERO } else { RESET_NONZERO };
+            self.reset_zero.store(seen, Ordering::SeqCst);
+        }
+        // The contents belong to another process's memory image, so no
+        // destructor of theirs runs here: it could free or wipe memory this
+        // process does not own. Writing `EMPTY` does not drop the zeroed
+        // bytes. The zeros are volatile writes because the bytes outside
+        // `None`'s representation may be left unwritten by this write;
+        // unproven: no test runs a release build, where that can happen.
+        // SAFETY: as above, no other thread touches the contents, and `slot`
+        // is valid and aligned for an `Option<T>`.
+        unsafe { slot.write(Self::EMPTY) };
         self.locked.store(false, Ordering::Release);
         #[cfg(test)]
         {

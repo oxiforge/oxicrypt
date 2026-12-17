@@ -291,7 +291,7 @@ crates/
   oxicrypt-lms           LMS signature verification, 80 parameter pairs (SP 800-208 §8.2)
   oxicrypt-xmss          XMSS signature verification (SP 800-208 §8.2)
   oxicrypt-dh            Finite-field DH-3072 key agreement and keygen (RFC 3526 Group 15)
-  oxicrypt-entropy       SP 800-90B entropy source the DRBG seed path draws from on an assessed environment (jitter noise source, RCT/APT health tests, timer adequacy, SHA-256 conditioner; no entropy claims)
+  oxicrypt-entropy       SP 800-90B entropy source the DRBG seed path draws from on an environment with a row in its seed table (jitter noise source, RCT/APT health tests, timer adequacy, SHA-256 conditioner; no entropy claims)
   oxicrypt-imageread     The module's system calls: self-image reads, image path, page size, loaded-image lookup, range checks and import resolution for the integrity test; the thread id for the module's state gate
   oxicrypt-timer         Read-only CPU counter reads (serialized TSC / CNTVCT) for the entropy source
   oxicrypt-platform      The module's own platform calls: operating-system random generator, process id, and the process-aware spin cell behind the DRBG seed path

@@ -34,6 +34,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
+use oxicrypt_entropy::timer::{AdequacyReport, InadequacyReason, TimerError};
 use oxicrypt_module::RbgError;
 use oxicrypt_platform::{SpinCell, SpinGuard};
 
@@ -97,6 +98,7 @@ static DRAWS: AtomicU64 = AtomicU64::new(0);
 static WIPED_DRAWS: AtomicU64 = AtomicU64::new(0);
 static UNWIPED_DRAWS: AtomicU64 = AtomicU64::new(0);
 static CONSTRUCTIONS: AtomicU64 = AtomicU64::new(0);
+static OS_DRAWS: AtomicU64 = AtomicU64::new(0);
 static FAULTS: AtomicU8 = AtomicU8::new(0);
 static TIMER_INADEQUATE: AtomicBool = AtomicBool::new(false);
 static PARK_ARMED: AtomicBool = AtomicBool::new(false);
@@ -146,6 +148,7 @@ pub fn clear_all() {
     WIPED_DRAWS.store(0, Ordering::SeqCst);
     UNWIPED_DRAWS.store(0, Ordering::SeqCst);
     CONSTRUCTIONS.store(0, Ordering::SeqCst);
+    OS_DRAWS.store(0, Ordering::SeqCst);
 }
 
 /// Replaces the seed path's draw with `draw` until [`clear_all`].
@@ -273,21 +276,38 @@ pub(crate) fn count_construction() {
     CONSTRUCTIONS.fetch_add(1, Ordering::SeqCst);
 }
 
+/// The number of fills the seed path has asked of the operating system's
+/// generator.
+pub fn os_draw_count() -> u64 {
+    OS_DRAWS.load(Ordering::SeqCst)
+}
+
+pub(crate) fn count_os_draw() {
+    OS_DRAWS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Whether the seed-path cell's last reset left every byte of its storage
+/// zero before the cell was marked empty, or `None` before its first
+/// reset. A forked child's first draw resets the cell.
+pub fn seed_cell_reset_was_zero() -> Option<bool> {
+    seed::seed_cell().last_reset_was_zero()
+}
+
 /// Makes the next seed-path decision `choice`, consumed when it is made.
 pub(crate) fn force_seed_choice(choice: SeedChoice) {
     *locked(&FORCED) = Some(choice);
 }
 
 /// Makes the next seed-path decision the operating system's generator, as
-/// on a target no assessed row matches.
+/// on a target no environment row matches.
 pub fn force_operating_system_path() {
     force_seed_choice(SeedChoice::Os(OsReason::NoRow));
 }
 
-/// Makes the next seed-path decision the assessed path under the first
-/// assessed row, independent of the running target's own match. The row's
-/// timer still runs the adequacy check, and a timer that fails it makes the
-/// path the operating system's generator.
+/// Makes the next seed-path decision the environment-row path under the
+/// first row, independent of the running target's own match. The row's
+/// timer still runs the adequacy check, and a timer that fails it is an
+/// entropy failure.
 pub fn force_assessed_path() {
     if let Some(row) = ROWS.first() {
         force_seed_choice(SeedChoice::Assessed(row));
@@ -299,10 +319,25 @@ pub(crate) fn take_forced_choice() -> Option<SeedChoice> {
 }
 
 /// While `true`, a matching row's timer is treated as failing the
-/// adequacy check.
+/// adequacy check: a `TimerError::Inadequate` takes the place of the
+/// source's construction result, and the seed path classifies it as it
+/// classifies a real refusal, as an entropy failure.
 pub fn force_timer_inadequate(on: bool) {
     TIMER_INADEQUATE.store(on, Ordering::SeqCst);
 }
+
+/// The construction result [`force_timer_inadequate`] simulates: a timer
+/// that showed too few distinct deltas.
+pub(crate) const INADEQUATE_TIMER: TimerError = TimerError::Inadequate {
+    reason: InadequacyReason::TooUniform,
+    report: AdequacyReport {
+        deltas: 0,
+        zero_deltas: 0,
+        min_positive_delta: None,
+        distinct_deltas: 0,
+        backwards_violations: 0,
+    },
+};
 
 pub(crate) fn timer_inadequate_forced() -> bool {
     TIMER_INADEQUATE.load(Ordering::SeqCst)

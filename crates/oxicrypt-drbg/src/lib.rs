@@ -21,21 +21,27 @@
 //!
 //! The seed path has two branches:
 //!
-//! - **Assessed:** the running target's architecture, operating system
-//!   and timer match a row of the Security Policy's §9.3.0 table and the
-//!   timer passes the construction-time adequacy check. The seed comes
-//!   from the jitter source at that row's claimed min-entropy (IG 9.3.A
-//!   scenario 1(b)), labelled `jitter source, assessed row <id>`.
-//! - **Operating system:** every other target, labelled
-//!   `operating-system generator (untested operational environment, IG
-//!   9.3.A AC2)`, with `; timer adequacy not met` appended when a matching
-//!   row's timer failed the adequacy check.
+//! - **Environment row** (path `environment-row`): the running target's
+//!   architecture and operating system match a row of the Security
+//!   Policy's §9.3.0 table. The seed comes from the jitter source, read
+//!   through the row's timer, at that row's claimed min-entropy (IG 9.3.A
+//!   scenario 1(b)), labelled `jitter source, environment row OE-1;
+//!   assurance only on the tested machine`. A row names a class of
+//!   machines, and the module cannot tell the tested machine from another
+//!   of that class.
+//! - **Operating system** (path `operating-system`): every other target,
+//!   labelled `operating-system generator (untested operational
+//!   environment, IG 9.3.A AC2)`.
 //!
 //! The branch is decided once per process, on the first draw, and never
 //! changes. An entropy failure on either branch (a health-test,
-//! conditioning or timer failure, or a failed operating-system call) is a
-//! module failure: the module enters its error state and the draw returns
-//! [`oxicrypt_module::RbgError::EntropyUnavailable`].
+//! conditioning or timer failure, a timer that fails its adequacy check on
+//! a matching target, or a failed operating-system call) is a module
+//! failure: the module enters its error state and the draw returns
+//! [`oxicrypt_module::RbgError::EntropyUnavailable`]. A matching target is
+//! never seeded from the operating system's generator. A forked child
+//! overwrites its copy of the parent's seed state with zeros at its first
+//! use of the seed path, then builds its own.
 //! [`oxicrypt_module::RbgError::Busy`] means the seed path's lock spin
 //! bound was exhausted while another thread held it; nothing failed, and
 //! the caller retries after a pause. [`entropy_on_demand_test`] runs the

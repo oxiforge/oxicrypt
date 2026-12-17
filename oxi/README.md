@@ -161,7 +161,7 @@ integrity (3)
   ok    SHA-256 CAST (NIST CAVP SHA256ShortMsg Len=8, integrity key fingerprint)
   ok    Module image integrity (ML-DSA-87 signature over the typed extent)
 entropy source (1)
-  ok    jitter source, assessed row OE-1
+  ok    jitter source, environment row OE-1; assurance only on the tested machine
 sha (11)
   ok    SHA-256 KAT (NIST CAVP SHA256ShortMsg Len=8)
   ...
@@ -179,8 +179,8 @@ These are the tests the module runs at power-up, before it will serve
 anything — the integrity test first, then every known-answer test of the
 algorithm crates this binary links. The `entropy source` line is the on-demand
 test of the module's seed path, run by `selftest` itself, and names the path
-in use: the in-boundary jitter source on an assessed operational
-environment, or the operating system's generator elsewhere. The integrity line shows the verdict from
+in use: the in-boundary jitter source on an environment with a row in the
+module's seed table, or the operating system's generator elsewhere. The integrity line shows the verdict from
 this process's start, because that test runs only at power-up; `selftest` runs
 the algorithm self-tests again so you can see them, and exits non-zero if any
 fails. A failure puts the module in the error state, where it refuses every

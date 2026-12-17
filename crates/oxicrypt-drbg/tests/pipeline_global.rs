@@ -4,8 +4,8 @@
 //! cell rebuilds its own. The seed state and the module state are
 //! process-global, so this test runs in a process of its own.
 //!
-//! The assessed path's jitter source reads the raw CPU counter, which
-//! exists only on the architectures this file is compiled for.
+//! The environment-row path's jitter source reads the raw CPU counter,
+//! which exists only on the architectures this file is compiled for.
 
 #![cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #![allow(clippy::unwrap_used, reason = "test assertions panic by design")]
@@ -28,18 +28,34 @@ const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
 /// The number of threads that instantiate at once.
 const RACERS: usize = 16;
 
-/// The seed-path label of the assessed path under the first assessed row.
-const ASSESSED_LABEL: &str = "jitter source, assessed row OE-1";
-
-/// The seed-path label when the forced row's timer fails the adequacy
-/// check on the running machine.
-const TIMER_INADEQUATE_LABEL: &str = "operating-system generator (untested operational environment, IG 9.3.A AC2); timer adequacy not met";
+/// The seed-path label of the path under the first environment row.
+const ROW_LABEL: &str = "jitter source, environment row OE-1; assurance only on the tested machine";
 
 #[test]
 #[allow(clippy::print_stderr, reason = "a skipped run reports why")]
 fn seed_state_is_built_once_and_survives_fork() {
     let _ = initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
     assert!(is_operational());
+    seam::clear_all();
+    seam::force_assessed_path();
+
+    // The forced row still runs the timer-adequacy check, and a timer that
+    // fails it is an entropy failure. The rest of this test covers the
+    // environment-row path only.
+    let mut probe = [0_u8; 32];
+    if seam::draw(&mut probe) == Err(RbgError::EntropyUnavailable) {
+        // A run that must cover the environment-row path sets this
+        // variable, and a skip there is a failure.
+        assert!(
+            std::env::var("OXI_REQUIRE_ASSESSED_PATH").as_deref() != Ok("1"),
+            "OXI_REQUIRE_ASSESSED_PATH=1, but the timer failed the adequacy check"
+        );
+        eprintln!(
+            "skipped: this machine's timer failed the adequacy check, so the \
+             environment-row path cannot be built"
+        );
+        return;
+    }
     seam::clear_all();
     seam::force_assessed_path();
 
@@ -67,25 +83,7 @@ fn seed_state_is_built_once_and_survives_fork() {
     assert_eq!(seam::construction_count(), 1);
     assert!(is_operational());
 
-    // The forced row still runs the timer-adequacy check, and a timer that
-    // fails it moves the path to the operating system's generator. The
-    // rest of this test covers the assessed path only.
-    let label = oxicrypt_drbg::seed_path_label();
-    if label == TIMER_INADEQUATE_LABEL {
-        // A run that must cover the assessed path sets this variable, and
-        // a skip there is a failure.
-        assert!(
-            std::env::var("OXI_REQUIRE_ASSESSED_PATH").as_deref() != Ok("1"),
-            "OXI_REQUIRE_ASSESSED_PATH=1, but the timer failed the adequacy check; \
-             seed-path label: {label}"
-        );
-        eprintln!(
-            "skipped: this machine's timer failed the adequacy check, so the assessed path \
-             cannot be built; seed-path label: {label}"
-        );
-        return;
-    }
-    assert_eq!(label, ASSESSED_LABEL);
+    assert_eq!(oxicrypt_drbg::seed_path_label(), ROW_LABEL);
 
     // A held cell: another thread's draw spins out and returns `Busy`.
     let held = seam::hold_seed_cell();

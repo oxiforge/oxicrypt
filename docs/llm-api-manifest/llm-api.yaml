@@ -795,10 +795,10 @@ types:
     fields:
       - name: path
         type: "&'static str"
-        description: "\"assessed\" or \"operating-system\"."
+        description: "\"environment-row\" or \"operating-system\"."
       - name: label
         type: "&'static str"
-        description: The label every surface uses for the path, for example "jitter source, assessed row OE-1".
+        description: "The label every surface uses for the path, for example \"jitter source, environment row OE-1; assurance only on the tested machine\"."
 
   - name: "testing::FixedStream"
     module: oxicrypt-drbg
@@ -2679,7 +2679,7 @@ types:
   - name: SpinCell
     module: oxicrypt-platform
     kind: struct
-    description: "Process-global cell holding an Option<T> behind a spin lock; lock spins for at most 2^24 iterations before returning Busy, and the cell resets itself, discarding its contents without running their destructors, when a different process locks it."
+    description: "Process-global cell holding an Option<T> behind a spin lock; lock spins for at most 2^24 iterations before returning Busy, and the cell resets itself, overwriting the storage of its contents with zeros without running their destructors, when a different process locks it."
     security:
       contains_secret: false
       zeroize_on_drop: false
@@ -6511,9 +6511,35 @@ functions:
       handles_secrets: false
       fips_approved: false
 
+  - name: "seam::os_draw_count"
+    module: oxicrypt-drbg
+    description: "The number of fills the seed path has asked of the operating system's generator; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn os_draw_count() -> u64"
+    returns:
+      type: "u64"
+      description: "The fill count."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "seam::seed_cell_reset_was_zero"
+    module: oxicrypt-drbg
+    description: "Whether the seed-path cell's last reset left every byte of its storage zero before it marked the cell empty, or None before its first reset; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn seed_cell_reset_was_zero() -> Option<bool>"
+    returns:
+      type: "Option<bool>"
+      description: "Some(true) when every byte was zero, Some(false) when one was not, None before the first reset."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
   - name: "seam::force_operating_system_path"
     module: oxicrypt-drbg
-    description: "Makes the next seed-path decision the operating system's generator, as on a target no assessed row matches; available with the fault-injection feature or in the crate's own tests."
+    description: "Makes the next seed-path decision the operating system's generator, as on a target no environment row matches; available with the fault-injection feature or in the crate's own tests."
     signature: "pub fn force_operating_system_path()"
     returns:
       type: "()"
@@ -6539,7 +6565,7 @@ functions:
 
   - name: "seam::force_assessed_path"
     module: oxicrypt-drbg
-    description: "Makes the next seed-path decision the assessed path under the first assessed row, independent of the running target's own match and timer; available with the fault-injection feature or in the crate's own tests."
+    description: "Makes the next seed-path decision the environment-row path under the first row, independent of the running target's own match; the row's timer still runs the adequacy check, and a timer that fails it is an entropy failure; available with the fault-injection feature or in the crate's own tests."
     signature: "pub fn force_assessed_path()"
     returns:
       type: "()"
@@ -6565,7 +6591,7 @@ functions:
 
   - name: "seam::force_timer_inadequate"
     module: oxicrypt-drbg
-    description: "While true, a matching row's timer is treated as failing the adequacy check; available with the fault-injection feature or in the crate's own tests."
+    description: "While true, a matching row's timer is treated as failing the adequacy check, so constructing its source is an entropy failure; available with the fault-injection feature or in the crate's own tests."
     signature: "pub fn force_timer_inadequate(on: bool)"
     parameters:
       - name: on
@@ -7020,6 +7046,19 @@ functions:
       error_variants:
         - name: Busy
           condition: The spin bound passed without the cell becoming available; waiting for another thread's reset counts toward the same bound.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: SpinCell::last_reset_was_zero
+    module: oxicrypt-platform
+    description: "Whether the cell's last reset found every byte of its storage zero after overwriting it and before marking the cell empty, or None when no reset has run; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn last_reset_was_zero(&self) -> Option<bool>"
+    returns:
+      type: "Option<bool>"
+      description: "Some(true) when every byte was zero, Some(false) when one was not, None before the first reset."
     thread_safety: thread-safe
     security:
       constant_time: false

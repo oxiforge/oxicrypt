@@ -2,7 +2,7 @@
 //! process, 20 samples, and checks it against the startup budget.
 //!
 //! The first instantiate in a process decides the seed path and, on the
-//! assessed path, starts the entropy source, so every later instantiate in
+//! environment-row path, starts the entropy source, so every later instantiate in
 //! the same process is cheaper and measures something else. Each sample is
 //! therefore a fresh run of the helper binary `drbg-first-instantiate-probe`.
 //! The bench prints the median and maximum instantiate time, the seed path

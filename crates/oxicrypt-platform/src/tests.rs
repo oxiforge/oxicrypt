@@ -200,6 +200,52 @@ fn spincell_rebuilds_in_forked_child() {
     }
 }
 
+/// The number of [`Counted`] values dropped in this process.
+static COUNTED_DROPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// A value whose destructor counts itself in [`COUNTED_DROPS`]. Every byte
+/// of an `Option<Counted>` is initialized, so a reset that left any of
+/// them in place would be seen.
+#[allow(dead_code, reason = "the bytes are seen only by the cell's reset")]
+struct Counted([u8; 64]);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        COUNTED_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// The byte the parent's contents are made of.
+const PARENT_BYTE: u8 = 0xA5;
+
+#[cfg(unix)]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn spincell_child_wipes_parent_contents() {
+    use crate::testing::{ForkResult, fork_for_test, wait_for_child};
+
+    let _serial = serial();
+    let cell: SpinCell<Counted> = SpinCell::with_bound(1 << 12);
+    *cell.lock().unwrap() = Some(Counted([PARENT_BYTE; 64]));
+    let resets = cell.resets.load(Ordering::SeqCst);
+    assert_eq!(resets, 1);
+    match fork_for_test() {
+        ForkResult::Child => {
+            let emptied = cell.lock().is_ok_and(|guard| guard.is_none());
+            let reset_here = cell.resets.load(Ordering::SeqCst) == resets.wrapping_add(1);
+            let wiped = cell.last_reset_was_zero() == Some(true);
+            let no_destructor = COUNTED_DROPS.load(Ordering::SeqCst) == 0;
+            std::process::exit(i32::from(
+                !(emptied && reset_here && wiped && no_destructor),
+            ));
+        }
+        ForkResult::Parent { child } => {
+            assert!(child > 0);
+            assert_eq!(wait_for_child(child), 0);
+        }
+    }
+}
+
 #[test]
 fn spincell_stale_reset_from_another_process_is_taken_over() {
     use crate::spin::RESET_MARK;

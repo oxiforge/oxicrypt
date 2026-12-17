@@ -875,11 +875,10 @@ static LABEL_UNDECIDED: &CStr = c"undecided";
 
 /// The seed-path labels, as NUL-terminated strings. Index 0 is
 /// `undecided`.
-static LABELS: [&CStr; 4] = [
+static LABELS: [&CStr; 3] = [
     LABEL_UNDECIDED,
     c"operating-system generator (untested operational environment, IG 9.3.A AC2)",
-    c"operating-system generator (untested operational environment, IG 9.3.A AC2); timer adequacy not met",
-    c"jitter source, assessed row OE-1",
+    c"jitter source, environment row OE-1; assurance only on the tested machine",
 ];
 
 /// The index into [`LABELS`] of `label`, or 0 (`undecided`) for a label
@@ -1603,24 +1602,10 @@ mod tests {
         assert_reported_label_known();
     }
 
-    /// On a target an assessed row matches, the forced adequacy failure
-    /// selects the operating-system path with its timer suffix; elsewhere
-    /// no row matches and the plain operating-system label is reported.
     #[cfg(feature = "fault-injection")]
     #[test]
-    fn label_index_knows_the_timer_inadequate_label() {
-        if !in_own_process("rbg::tests::label_index_knows_the_timer_inadequate_label") {
-            return;
-        }
-        oxicrypt_drbg::seam::clear_all();
-        oxicrypt_drbg::seam::force_timer_inadequate(true);
-        assert_reported_label_known();
-    }
-
-    #[cfg(feature = "fault-injection")]
-    #[test]
-    fn label_index_knows_the_assessed_label() {
-        if !in_own_process("rbg::tests::label_index_knows_the_assessed_label") {
+    fn label_index_knows_the_environment_row_label() {
+        if !in_own_process("rbg::tests::label_index_knows_the_environment_row_label") {
             return;
         }
         oxicrypt_drbg::seam::clear_all();

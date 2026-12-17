@@ -92,15 +92,15 @@ instantiation. The desktop legs other than OE-1 run in the
 
 | Platform | Seed path | Median | Maximum | Spin 2^24 median | Spin / maximum |
 |---|---|---|---|---|---|
-| Linux x86_64, OE-1 | assessed | 6.268 ms | 7.851 ms | 265.134 ms | 33.77 |
+| Linux x86_64, OE-1 | environment-row | 6.268 ms | 7.851 ms | 265.134 ms | 33.77 |
 | Linux aarch64 (`ubuntu-24.04-arm`) | operating-system | 0.018 ms | 0.023 ms | 252.289 ms | 10908.87 |
 | macOS aarch64 (`macos-15`) | operating-system | 0.021 ms | 0.034 ms | 294.853 ms | 8608.85 |
 | macOS x86_64 (`macos-15-intel`) | operating-system | 0.028 ms | 0.044 ms | 773.016 ms | 17755.79 |
 | Windows x86_64 (`windows-latest`) | operating-system | 0.030 ms | 0.037 ms | 302.849 ms | 8097.56 |
 
-Measured on `v0.27.0`. The OE-1 row ran on the assessed operational
-environment; the others ran on hosted CI runners. The assessed path builds and
-starts the entropy source, which is where its 6 ms goes. The operating-system
+Measured on `v0.27.0`, which reported the OE-1 path as `assessed`. The OE-1
+row ran on the tested machine; the others ran on hosted CI runners. The
+environment-row path builds and starts the entropy source, which is where its 6 ms goes. The operating-system
 path reads the platform generator, and is labelled an untested operational
 environment under IG 9.3.A AC2. Android is covered by
 `scripts/android-device-check.sh` on a device rather than by this bench.

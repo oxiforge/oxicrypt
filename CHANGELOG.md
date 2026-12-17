@@ -77,6 +77,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking for Rust callers of `oxicrypt-tls-kdf`:** `tls12_prf`, `tls12_master_secret` and their `_internal` forms are removed.
 - **Breaking for Rust code naming `Service::KbkdfCmacAes128`, `Service::KbkdfCmacAes192` or `Service::KbkdfCmacAes256`:** all three are removed, as no crate implements a CMAC-based KBKDF, and values 133, 134 and 135 are not reused. `KbkdfCmacAes256` is no longer in the `Cnsa1`, `Cnsa2` or `Migration` admitted sets.
 
+### Changed
+
+- The seed path labels change. The jitter path is labelled `jitter source, environment row OE-1; assurance only on the tested machine` where it was `jitter source, assessed row OE-1`, and the label that ended `; timer adequacy not met` is removed. `oxi_entropy_on_demand_test`, `oxi selftest` and `oxicrypt_drbg::entropy_on_demand_test` report the new labels.
+- `SeedPathReport::path` is `"environment-row"` where it was `"assessed"`.
+- **Breaking for x86_64 Linux machines whose timer fails the entropy source's adequacy check:** the first DRBG instantiate or reseed returns `EntropyUnavailable` (C: `33`) and the module enters its error state, where it used to seed from the operating system's generator.
+- A forked child overwrites its copy of the parent's seed state with zeros at its first use of the seed path, where it used to discard it without overwriting it, and every draw uses the seed state where it lies in its cell.
+
 ## [0.27.0] - 2026-11-27
 
 ### Added

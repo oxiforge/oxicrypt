@@ -884,6 +884,129 @@ mod tests {
         );
     }
 
+    /// Whether `sentence` says that the timer check tells the tested machine
+    /// from another machine of its environment row.
+    fn claims_timer_check_identifies_machine(sentence: &str) -> bool {
+        let lower = sentence.to_lowercase();
+        let names_check = ["adequacy check", "timer check"]
+            .iter()
+            .any(|check| lower.contains(check));
+        let identifies = [
+            "tells the",
+            "tell the",
+            "distinguish",
+            "look-alike",
+            "from a similar",
+        ]
+        .iter()
+        .any(|claim| lower.contains(claim));
+        names_check && identifies
+    }
+
+    /// The sentences of `text` that [`claims_timer_check_identifies_machine`]
+    /// matches. A paragraph is the text between blank lines, and the lines
+    /// within it are joined before it is split into sentences, so a claim
+    /// wrapped across lines is still one sentence.
+    fn timer_check_claims(text: &str) -> Vec<String> {
+        let mut claims = Vec::new();
+        let mut paragraph = String::new();
+        for line in text.lines().chain(core::iter::once("")) {
+            let line = line.trim();
+            if line.is_empty() {
+                claims.extend(
+                    paragraph
+                        .split('.')
+                        .filter(|sentence| claims_timer_check_identifies_machine(sentence))
+                        .map(str::to_owned),
+                );
+                paragraph.clear();
+            } else {
+                if !paragraph.is_empty() {
+                    paragraph.push(' ');
+                }
+                paragraph.push_str(line);
+            }
+        }
+        claims
+    }
+
+    #[test]
+    fn timer_check_claims_are_found_across_wrapped_lines() {
+        let wrapped =
+            "Seeding.\nThe timer check\ndistinguishes the tested machine from a similar one.\n";
+        assert_eq!(timer_check_claims(wrapped).len(), 1);
+        let separate = "The timer check runs once\n\nand distinguishes the tested machine.\n";
+        assert!(timer_check_claims(separate).is_empty());
+    }
+
+    #[test]
+    fn timer_check_claim_predicate_matches_its_shapes() {
+        assert!(claims_timer_check_identifies_machine(
+            "The adequacy check is what tells the assessed machine from a look-alike of the \
+             same architecture and operating system"
+        ));
+        assert!(claims_timer_check_identifies_machine(
+            "The timer check distinguishes the tested machine from a similar one"
+        ));
+        assert!(!claims_timer_check_identifies_machine(
+            "A row names a class of machines, and the module cannot tell the tested machine \
+             from another of the same class"
+        ));
+        assert!(!claims_timer_check_identifies_machine(
+            "A timer that fails its adequacy check on an environment with a row is an entropy \
+             failure"
+        ));
+    }
+
+    /// The seed path labels in `seed_table.rs` are the labels the policy
+    /// states, and the policy does not say that the running machine was
+    /// assessed: no old label, and no sentence saying that the timer check
+    /// tells the tested machine from another.
+    #[test]
+    fn policy_seed_path_labels_match_the_code() {
+        let Some(policy) = read_policy() else {
+            skip_without_policy("policy_seed_path_labels_match_the_code");
+            return;
+        };
+        let table = read_doc("crates/oxicrypt-drbg/src/seed_table.rs");
+        let labels: Vec<&str> = ["LABEL_OPERATING_SYSTEM: &str =", "LABEL_ROW_OE_1: &str ="]
+            .iter()
+            .map(|decl| {
+                let start = table
+                    .find(decl)
+                    .unwrap_or_else(|| panic!("seed_table.rs declares no {decl:?}"));
+                let rest = &table[start..];
+                let open = rest
+                    .find('"')
+                    .unwrap_or_else(|| panic!("{decl:?} has no string"));
+                let value = &rest[open.saturating_add(1)..];
+                let close = value
+                    .find('"')
+                    .unwrap_or_else(|| panic!("{decl:?} is not terminated"));
+                &value[..close]
+            })
+            .collect();
+        assert_eq!(labels.len(), 2);
+        for label in &labels {
+            assert!(
+                policy.contains(&format!("`{label}`")),
+                "the policy does not state the seed path label {label:?}"
+            );
+        }
+        assert!(
+            policy.contains("`environment-row`"),
+            "the policy does not state the path value `environment-row`"
+        );
+        for old in ["assessed row OE-1", "timer adequacy not met"] {
+            assert!(!policy.contains(old), "the policy still states {old:?}");
+        }
+        let claims = timer_check_claims(&policy);
+        assert!(
+            claims.is_empty(),
+            "the policy says the timer check tells the tested machine from another: {claims:?}"
+        );
+    }
+
     /// ISC-125, the meaning half. The policy draws a distinction — α is the
     /// cutoff-generating parameter, NOT the observed false-positive rate — and
     /// the crate doc must carry it rather than the reading the policy rules out.

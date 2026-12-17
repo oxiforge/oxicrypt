@@ -585,10 +585,10 @@ jobs:
           # The seed-table test reads the Security Policy when it is present;
           # the runner has no copy, as for the workspace job above.
           OXICRYPT_SECURITY_POLICY_OPTIONAL: "1"
-          # The C fault tests in this job pass only on the assessed seed path
-          # (they expect the on-demand failure code and the poisoned-child
-          # exit), so the seed-path lifecycle test fails here instead of
-          # skipping when the timer check selects the other path.
+          # The C fault tests in this job pass only on the environment-row
+          # seed path (they expect the on-demand failure code and the
+          # poisoned-child exit), so the seed-path tests fail here instead of
+          # skipping when the runner's timer fails its adequacy check.
           OXI_REQUIRE_ASSESSED_PATH: "1"
       # The AES and CMAC zeroization tests, which count the wipes of each
       # intermediate per path and compile only with the feature.

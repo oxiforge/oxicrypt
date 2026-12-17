@@ -2,11 +2,12 @@
 //! nonce when the module seeds them itself.
 //!
 //! The path is decided once per process, inside the first critical section
-//! of the process-global seed cell, from the assessed environment table in
-//! [`crate::seed_table`]. On the assessed path the jitter pipeline is
-//! constructed and started in that same critical section and every later
-//! draw reads it under the cell's lock. Any entropy failure enters the
-//! module's error state.
+//! of the process-global seed cell, from the environment table in
+//! [`crate::seed_table`]. On the environment-row path the jitter pipeline
+//! is constructed and started in that same critical section, and every
+//! later draw uses it where it lies in the cell, under the cell's lock. Any
+//! entropy failure enters the module's error state, a timer that fails its
+//! adequacy check on a matching environment included (IG 9.3.A 1(b)).
 
 use oxicrypt_entropy::health::Alpha;
 use oxicrypt_entropy::jitter::{JitterConfig, JitterSource};
@@ -44,7 +45,7 @@ pub(crate) struct AssessedJitter<'a> {
 /// The operating system's random generator.
 pub(crate) struct OperatingSystem;
 
-/// The SP 800-90B source an assessed row draws from. A further source adds
+/// The SP 800-90B source an environment row draws from. A further source adds
 /// a variant and a [`SeedSource`] implementation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SourceKind {
@@ -103,6 +104,8 @@ impl SeedSource for AssessedJitter<'_> {
 
 impl SeedSource for OperatingSystem {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
+        #[cfg(any(test, feature = "fault-injection"))]
+        seam::count_os_draw();
         os_random(out).map_err(|_| entropy_failure())
     }
 
@@ -114,15 +117,16 @@ impl SeedSource for OperatingSystem {
 /// What the seed path reports about itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeedPathReport {
-    /// `"assessed"` or `"operating-system"`.
+    /// `"environment-row"` or `"operating-system"`.
     pub path: &'static str,
     /// The label every surface uses for the path, for example
-    /// `jitter source, assessed row OE-1`.
+    /// `jitter source, environment row OE-1; assurance only on the tested
+    /// machine`.
     pub label: &'static str,
 }
 
 impl SeedPathReport {
-    fn of(choice: SeedChoice) -> Self {
+    pub(crate) fn of(choice: SeedChoice) -> Self {
         Self {
             path: choice.path(),
             label: choice.label(),
@@ -152,22 +156,15 @@ fn module_error_to_rbg(error: Error) -> RbgError {
     }
 }
 
-/// Why constructing the assessed pipeline did not succeed.
-enum Unstarted {
-    /// The timer failed the construction-time adequacy check.
-    TimerInadequate,
-    /// Any other failure, already classified; an entropy failure has
-    /// already entered the error state.
-    Failed(RbgError),
-}
-
-/// Classifies a timer error from construction.
-fn timer_failure(error: TimerError) -> Unstarted {
+/// Classifies a timer error from construction. A timer that fails its
+/// adequacy check is an entropy failure like any other: the row's source
+/// is the only one the environment may be seeded from (IG 9.3.A 1(b)).
+fn timer_failure(error: TimerError) -> RbgError {
     match error {
-        TimerError::Inadequate { .. } => Unstarted::TimerInadequate,
         // The caller was not admitted, so this is not an entropy failure.
-        TimerError::Module(e) => Unstarted::Failed(module_error_to_rbg(e)),
-        _ => Unstarted::Failed(entropy_failure()),
+        TimerError::Module(e) => module_error_to_rbg(e),
+        // Every other error, `TimerError::Inadequate` included.
+        _ => entropy_failure(),
     }
 }
 
@@ -185,15 +182,15 @@ fn operational_config(timer: TimerSource) -> JitterConfig<'static> {
 /// Constructs and starts the jitter pipeline for `row`. The source's
 /// construction runs the timer-adequacy check, and the constructed source
 /// goes straight into the pipeline, so adequacy is measured once.
-fn start_jitter(row: &'static EnvRow) -> Result<Pipeline, Unstarted> {
+fn start_jitter(row: &'static EnvRow) -> Result<Pipeline, RbgError> {
+    let timer = PlatformTimer::new(row.timer).map_err(timer_failure)?;
     #[cfg(any(test, feature = "fault-injection"))]
     if seam::timer_inadequate_forced() {
-        return Err(Unstarted::TimerInadequate);
+        return Err(timer_failure(seam::INADEQUATE_TIMER));
     }
-    let timer = PlatformTimer::new(row.timer).map_err(timer_failure)?;
     let source = JitterSource::new(timer, operational_config(row.timer)).map_err(timer_failure)?;
     let mut pipeline = EntropyPipeline::new(source, row.claimed_h, Alpha::DEFAULT)
-        .map_err(|_| Unstarted::Failed(entropy_failure()))?;
+        .map_err(|_| entropy_failure())?;
     let startup = faulted!(
         ConditionerKat,
         EntropyError::ConditionerKat,
@@ -203,12 +200,12 @@ fn start_jitter(row: &'static EnvRow) -> Result<Pipeline, Unstarted> {
             pipeline.run_startup()
         )
     );
-    startup.map_err(|_| Unstarted::Failed(entropy_failure()))?;
+    startup.map_err(|_| entropy_failure())?;
     Ok(pipeline)
 }
 
 /// Constructs the started pipeline for `row`'s source.
-fn start_source(row: &'static EnvRow) -> Result<Pipeline, Unstarted> {
+fn start_source(row: &'static EnvRow) -> Result<Pipeline, RbgError> {
     match row.source {
         crate::seed::SourceKind::Jitter => start_jitter(row),
     }
@@ -216,17 +213,10 @@ fn start_source(row: &'static EnvRow) -> Result<Pipeline, Unstarted> {
 
 /// The seed state for a target `row` matches.
 fn from_row(row: &'static EnvRow) -> Result<SeedState, RbgError> {
-    match start_source(row) {
-        Ok(pipeline) => Ok(SeedState {
-            choice: SeedChoice::Assessed(row),
-            pipeline: Some(pipeline),
-        }),
-        Err(Unstarted::TimerInadequate) => Ok(SeedState {
-            choice: SeedChoice::Os(OsReason::TimerInadequate),
-            pipeline: None,
-        }),
-        Err(Unstarted::Failed(e)) => Err(e),
-    }
+    Ok(SeedState {
+        choice: SeedChoice::Assessed(row),
+        pipeline: Some(start_source(row)?),
+    })
 }
 
 /// The first row of `rows` covering `arch` and `os`.
@@ -271,8 +261,8 @@ const fn running_os() -> &'static str {
     }
 }
 
-/// Decides the seed path for the running target and, on the assessed path,
-/// constructs and starts its pipeline. Called once per process, inside the
+/// Decides the seed path for the running target and, on the
+/// environment-row path, constructs and starts its pipeline. Called once per process, inside the
 /// seed cell's first critical section.
 pub(crate) fn seed_path() -> Result<SeedState, RbgError> {
     #[cfg(any(test, feature = "fault-injection"))]
@@ -299,29 +289,32 @@ pub(crate) fn seed_path() -> Result<SeedState, RbgError> {
     Ok(state)
 }
 
-/// The started pipeline of an assessed state, constructed first if none
-/// exists.
-fn assessed_pipeline<'s>(
+/// The started pipeline of an environment-row state, where it lies,
+/// constructed in its slot first if none exists.
+fn row_pipeline<'s>(
     row: &'static EnvRow,
     slot: &'s mut Option<Pipeline>,
 ) -> Result<&'s mut Pipeline, RbgError> {
-    let pipeline = match slot.take() {
-        Some(pipeline) => pipeline,
-        None => start_source(row).map_err(|unstarted| match unstarted {
-            // The path is already decided; a timer that now fails its
-            // adequacy check is an entropy failure.
-            Unstarted::TimerInadequate => entropy_failure(),
-            Unstarted::Failed(e) => e,
-        })?,
-    };
-    Ok(slot.insert(pipeline))
+    match slot {
+        Some(pipeline) => Ok(pipeline),
+        None => Ok(slot.insert(start_source(row)?)),
+    }
+}
+
+/// The seed state in `cell`, where it lies, deciding the path first if no
+/// draw has decided it.
+fn decided(cell: &mut Option<SeedState>) -> Result<&mut SeedState, RbgError> {
+    match cell {
+        Some(state) => Ok(state),
+        None => Ok(cell.insert(seed_path()?)),
+    }
 }
 
 /// Fills `out` from the source `state` selected.
 fn fill_from(state: &mut SeedState, out: &mut [u8]) -> Result<(), RbgError> {
     match state.choice {
         SeedChoice::Assessed(row) => AssessedJitter {
-            pipeline: assessed_pipeline(row, &mut state.pipeline)?,
+            pipeline: row_pipeline(row, &mut state.pipeline)?,
         }
         .fill(out),
         SeedChoice::Os(_) => OperatingSystem.fill(out),
@@ -351,11 +344,7 @@ fn draw(out: &mut [u8]) -> Result<(), RbgError> {
         }
     }
     let mut guard = SEED.lock().map_err(|_| RbgError::Busy)?;
-    let state = match guard.take() {
-        Some(state) => state,
-        None => seed_path()?,
-    };
-    fill_from(guard.insert(state), out)
+    fill_from(decided(&mut guard)?, out)
 }
 
 /// The label of the decided seed path, or `"undecided"` when no draw has
@@ -373,10 +362,11 @@ pub fn seed_path_label() -> &'static str {
 /// Runs the entropy source's on-demand test on the seed path and reports
 /// which path it is.
 ///
-/// On the assessed path this runs the jitter pipeline's SP 800-90B §4.3
-/// on-demand health tests, constructing the pipeline first if none exists.
-/// On the operating-system path it performs one 32-byte fill. The first
-/// call in a process decides the seed path, as the first draw does.
+/// On the environment-row path this runs the jitter pipeline's SP 800-90B
+/// §4.3 on-demand health tests, constructing the pipeline first if none
+/// exists. On the operating-system path it performs one 32-byte fill,
+/// which is not a health test. The first call in a process decides the
+/// seed path, as the first draw does.
 ///
 /// # Errors
 ///
@@ -397,14 +387,10 @@ fn on_demand() -> Result<SeedPathReport, RbgError> {
         return Err(entropy_failure());
     }
     let mut guard = SEED.lock().map_err(|_| RbgError::Busy)?;
-    let state = match guard.take() {
-        Some(state) => state,
-        None => seed_path()?,
-    };
-    let state = guard.insert(state);
+    let state = decided(&mut guard)?;
     let choice = state.choice;
     match choice {
-        SeedChoice::Assessed(row) => assessed_pipeline(row, &mut state.pipeline)?
+        SeedChoice::Assessed(row) => row_pipeline(row, &mut state.pipeline)?
             .on_demand_test()
             .map_err(|_| entropy_failure())?,
         SeedChoice::Os(_) => {
@@ -464,15 +450,6 @@ mod tests {
         assert!(select(TEST_ROWS, "test-arch", "other-os").is_none());
         let state = decide(TEST_ROWS, "test-arch", "other-os").unwrap();
         assert!(matches!(state.choice, SeedChoice::Os(OsReason::NoRow)));
-        assert!(state.pipeline.is_none());
-
-        seam::force_timer_inadequate(true);
-        let state = decide(TEST_ROWS, "test-arch", "test-os").unwrap();
-        seam::force_timer_inadequate(false);
-        assert!(matches!(
-            state.choice,
-            SeedChoice::Os(OsReason::TimerInadequate)
-        ));
         assert!(state.pipeline.is_none());
 
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]

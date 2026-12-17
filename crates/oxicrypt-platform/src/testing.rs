@@ -25,6 +25,8 @@
 //!   `code` until cleared. With `Some(4)` and `Ok(usize::MAX)` the next
 //!   call simulates `EINTR`.
 //! - [`SpinCell::with_bound`]: a cell with a reduced spin bound.
+//! - [`SpinCell::last_reset_was_zero`]: whether a cell's last reset left
+//!   every byte of its storage zero before it marked the cell empty.
 //! - [`fork_for_test`] and [`wait_for_child`] (Unix only): fork the
 //!   process and wait for the child's exit status.
 //!

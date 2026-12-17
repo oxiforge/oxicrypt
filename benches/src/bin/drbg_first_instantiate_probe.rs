@@ -3,10 +3,10 @@
 //! machine.
 //!
 //! The first instantiate in a process decides the seed path and, on the
-//! assessed path, constructs and starts the entropy source, so only a fresh
-//! process measures it. The `drbg_first_instantiate` bench runs this binary
-//! once per sample. Output is one line on stdout:
-//! `instantiate_ms=<f64> spin_ms=<f64> path=<assessed|operating-system> label=<label>`.
+//! environment-row path, constructs and starts the entropy source, so only a
+//! fresh process measures it. The `drbg_first_instantiate` bench runs this
+//! binary once per sample. Output is one line on stdout:
+//! `instantiate_ms=<f64> spin_ms=<f64> path=<environment-row|operating-system> label=<label>`.
 //! With `--spin-only` the module is not initialised and only `spin_ms=<f64>`
 //! is printed. The exit status is 1, with the error on stderr, when the
 //! instantiate or the path report fails.
