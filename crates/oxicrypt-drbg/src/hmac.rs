@@ -203,9 +203,9 @@ impl<H: HmacAlg> HmacDrbg<H> {
     /// [`Self::instantiate_from_module`] accepts: [`HMAC_DRBG_MAX_PROVIDED`]
     /// less the 32-byte entropy input and 16-byte nonce the module draws.
     pub const MAX_MODULE_PERSONALIZATION: usize = HMAC_DRBG_MAX_PROVIDED - MODULE_SEED_LEN;
-    /// The longest additional input [`Self::reseed_from_module`] accepts:
-    /// [`HMAC_DRBG_MAX_PROVIDED`] less the 32-byte entropy input the module
-    /// draws.
+    /// The longest additional input [`Self::reseed_from_module`] and
+    /// [`Self::generate`] accept: [`HMAC_DRBG_MAX_PROVIDED`] less the
+    /// 32-byte entropy input the module draws.
     pub const MAX_MODULE_ADDITIONAL_INPUT: usize = HMAC_DRBG_MAX_PROVIDED - MODULE_DRAW_LEN;
 
     /// Create an empty, uninstantiated HMAC_DRBG slot.
@@ -291,11 +291,12 @@ impl<H: HmacAlg> HmacDrbg<H> {
         self.reseed_internal(&entropy[..], additional_input)
     }
 
-    /// The reseed a module-seeded instance runs at the reseed interval. The
-    /// profile was checked at instantiate, so only the module state is.
-    fn auto_reseed(&mut self) -> Result<(), DrbgError> {
+    /// The reseed a module-seeded instance runs at the reseed interval,
+    /// with the generate request's additional input. The profile was
+    /// checked at instantiate, so only the module state is.
+    fn auto_reseed(&mut self, additional_input: &[u8]) -> Result<(), DrbgError> {
         require_operational()?;
-        self.reseed_with_draw(&[])
+        self.reseed_with_draw(additional_input)
     }
 
     /// Sets the SP 800-90A reseed counter. A test seam.
@@ -485,6 +486,23 @@ impl<H: HmacAlg> HmacDrbg<H> {
     }
 
     /// HMAC_DRBG Generate — SP 800-90A §10.1.2.5.
+    ///
+    /// `Some(&[])` is the Null additional input, the same call as `None`.
+    /// When a module-seeded instance is due a reseed, the additional input
+    /// goes into that reseed and the generate runs with none (§9.3.2).
+    ///
+    /// # Errors
+    ///
+    /// In this order, each before any draw or state change:
+    /// [`DrbgError::Module`] unless the module is operational,
+    /// [`DrbgError::Uninstantiated`], [`DrbgError::RequestTooLong`] for
+    /// more than 65,536 bytes, and [`DrbgError::InputTooLong`] for an
+    /// additional input longer than [`Self::MAX_MODULE_ADDITIONAL_INPUT`].
+    /// Then the automatic reseed's errors, or [`DrbgError::ReseedRequired`]
+    /// past the reseed interval on an instance that does not reseed
+    /// itself, and [`DrbgError::Module`] when the module is found not
+    /// operational after the last computation. `out` is zeroized on every
+    /// error.
     pub fn generate(
         &mut self,
         additional_input: Option<&[u8]>,
@@ -501,7 +519,7 @@ impl<H: HmacAlg> HmacDrbg<H> {
     /// [`Self::generate`] for the power-up self-tests, which run while the
     /// module is in `SelfTest`: gated by
     /// [`oxicrypt_module::require_self_test_started`] at entry and again
-    /// before output. Not a service.
+    /// after the last computation. Not a service.
     pub(crate) fn generate_internal(
         &mut self,
         additional_input: Option<&[u8]>,
@@ -516,7 +534,7 @@ impl<H: HmacAlg> HmacDrbg<H> {
     }
 
     /// Runs `entry`, then the generate body with `output` as its re-check
-    /// before writing, and wipes `out` on any error.
+    /// after the last computation, and wipes `out` on any error.
     pub(crate) fn generate_gated(
         &mut self,
         entry: Gate,
@@ -524,6 +542,8 @@ impl<H: HmacAlg> HmacDrbg<H> {
         additional_input: Option<&[u8]>,
         out: &mut [u8],
     ) -> Result<(), DrbgError> {
+        // An empty additional input is the Null input (SP 800-90A §10.1.2.2).
+        let additional_input = additional_input.filter(|ai| !ai.is_empty());
         let result = entry()
             .map_err(DrbgError::Module)
             .and_then(|()| self.generate_unwiped(output, additional_input, out));
@@ -547,16 +567,20 @@ impl<H: HmacAlg> HmacDrbg<H> {
         if out.len() > HMAC_DRBG_MAX_BITS_PER_REQ {
             return Err(DrbgError::RequestTooLong);
         }
+        // SP 800-90A §9.3.1 step 2, before the reseed can draw.
+        if additional_input.is_some_and(|ai| ai.len() > Self::MAX_MODULE_ADDITIONAL_INPUT) {
+            return Err(DrbgError::InputTooLong);
+        }
+        let mut additional_input = additional_input;
         if self.module_seeded && self.reseed_counter >= HMAC_DRBG_RESEED_INTERVAL {
-            self.auto_reseed()?;
+            // §9.3.2: the reseed takes the additional input, and the
+            // generate that follows takes none.
+            self.auto_reseed(additional_input.take().unwrap_or_default())?;
         }
         if self.reseed_counter > HMAC_DRBG_RESEED_INTERVAL {
             return Err(DrbgError::ReseedRequired);
         }
         if let Some(ai) = additional_input {
-            if ai.len() > HMAC_DRBG_MAX_PROVIDED {
-                return Err(DrbgError::InputTooLong);
-            }
             // Step 2: if additional_input != Null, Update.
             self.update(Some(ai))?;
         }
@@ -565,9 +589,6 @@ impl<H: HmacAlg> HmacDrbg<H> {
         let outlen = H::OUTLEN;
         let mut produced = 0usize;
         let mut v_tmp = Wiped::<MAX_OUTLEN>::new(WipedBuffer::HmacGenerateInput);
-        #[cfg(any(test, feature = "fault-injection"))]
-        crate::seam::output_checkpoint();
-        output()?;
         while produced < out.len() {
             v_tmp.bytes[..outlen].copy_from_slice(&self.v[..outlen]);
             let mut new_v = Wiped::<MAX_OUTLEN>::new(WipedBuffer::HmacGenerateBlock);
@@ -585,6 +606,11 @@ impl<H: HmacAlg> HmacDrbg<H> {
         // Step 6: (Key, V) = Update(additional_input, Key, V)
         self.update(additional_input)?;
         self.reseed_counter += 1;
+
+        // ISO/IEC 19790 §7.3.3 b): no output once the module has failed.
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::seam::output_checkpoint();
+        output()?;
         Ok(())
     }
 

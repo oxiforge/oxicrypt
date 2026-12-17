@@ -90,6 +90,11 @@ path = "tests/output_recheck_hash.rs"
 required-features = ["fault-injection"]
 
 [[test]]
+name = "output_recheck_hmac"
+path = "tests/output_recheck_hmac.rs"
+required-features = ["fault-injection"]
+
+[[test]]
 name = "output_recheck_ctr"
 path = "tests/output_recheck_ctr.rs"
 required-features = ["fault-injection"]

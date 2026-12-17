@@ -219,8 +219,8 @@ impl<H: HashAlg> HashDrbg<H> {
     /// [`Self::instantiate_from_module`] accepts: [`HASH_DRBG_MAX_DF_INPUT`]
     /// less the 32-byte entropy input and 16-byte nonce the module draws.
     pub const MAX_MODULE_PERSONALIZATION: usize = HASH_DRBG_MAX_DF_INPUT - MODULE_SEED_LEN;
-    /// The longest additional input [`Self::reseed_from_module`] accepts:
-    /// [`HASH_DRBG_MAX_DF_INPUT`] less the reseed's `0x01 || V` prefix of
+    /// The longest additional input [`Self::reseed_from_module`] and
+    /// [`Self::generate`] accept: [`HASH_DRBG_MAX_DF_INPUT`] less the reseed's `0x01 || V` prefix of
     /// `1 + SEEDLEN` bytes and the 32-byte entropy input the module draws.
     pub const MAX_MODULE_ADDITIONAL_INPUT: usize =
         HASH_DRBG_MAX_DF_INPUT - 1 - H::SEEDLEN - MODULE_DRAW_LEN;
@@ -308,11 +308,12 @@ impl<H: HashAlg> HashDrbg<H> {
         self.reseed_internal(&entropy[..], additional_input)
     }
 
-    /// The reseed a module-seeded instance runs at the reseed interval. The
-    /// profile was checked at instantiate, so only the module state is.
-    fn auto_reseed(&mut self) -> Result<(), DrbgError> {
+    /// The reseed a module-seeded instance runs at the reseed interval,
+    /// with the generate request's additional input. The profile was
+    /// checked at instantiate, so only the module state is.
+    fn auto_reseed(&mut self, additional_input: &[u8]) -> Result<(), DrbgError> {
         require_operational()?;
-        self.reseed_with_draw(&[])
+        self.reseed_with_draw(additional_input)
     }
 
     /// Sets the SP 800-90A reseed counter. A test seam.
@@ -452,8 +453,22 @@ impl<H: HashAlg> HashDrbg<H> {
 
     /// Hash_DRBG Generate — SP 800-90A §10.1.1.4.
     ///
-    /// If `additional_input` is present its length must fit within
-    /// `HASH_DRBG_MAX_DF_INPUT - 1 - SEEDLEN`.
+    /// `Some(&[])` is the Null additional input, the same call as `None`.
+    /// When a module-seeded instance is due a reseed, the additional input
+    /// goes into that reseed and the generate runs with none (§9.3.2).
+    ///
+    /// # Errors
+    ///
+    /// In this order, each before any draw or state change:
+    /// [`DrbgError::Module`] unless the module is operational,
+    /// [`DrbgError::Uninstantiated`], [`DrbgError::RequestTooLong`] for
+    /// more than 65,536 bytes, and [`DrbgError::InputTooLong`] for an
+    /// additional input longer than [`Self::MAX_MODULE_ADDITIONAL_INPUT`].
+    /// Then the automatic reseed's errors, or [`DrbgError::ReseedRequired`]
+    /// past the reseed interval on an instance that does not reseed
+    /// itself, and [`DrbgError::Module`] when the module is found not
+    /// operational after the last computation. `out` is zeroized on every
+    /// error.
     pub fn generate(
         &mut self,
         additional_input: Option<&[u8]>,
@@ -470,7 +485,7 @@ impl<H: HashAlg> HashDrbg<H> {
     /// [`Self::generate`] for the power-up self-tests, which run while the
     /// module is in `SelfTest`: gated by
     /// [`oxicrypt_module::require_self_test_started`] at entry and again
-    /// before output. Not a service.
+    /// after the last computation. Not a service.
     pub(crate) fn generate_internal(
         &mut self,
         additional_input: Option<&[u8]>,
@@ -485,14 +500,16 @@ impl<H: HashAlg> HashDrbg<H> {
     }
 
     /// Runs `entry`, then the generate body with `output` as its re-check
-    /// before writing, and wipes `out` on any error.
-    fn generate_gated(
+    /// after the last computation, and wipes `out` on any error.
+    pub(crate) fn generate_gated(
         &mut self,
         entry: Gate,
         output: Gate,
         additional_input: Option<&[u8]>,
         out: &mut [u8],
     ) -> Result<(), DrbgError> {
+        // An empty additional input is the Null input (SP 800-90A §10.1.1.4).
+        let additional_input = additional_input.filter(|ai| !ai.is_empty());
         let result = entry()
             .map_err(DrbgError::Module)
             .and_then(|()| self.generate_unwiped(output, additional_input, out));
@@ -516,8 +533,15 @@ impl<H: HashAlg> HashDrbg<H> {
         if out.len() > HASH_DRBG_MAX_BITS_PER_REQ {
             return Err(DrbgError::RequestTooLong);
         }
+        // SP 800-90A §9.3.1 step 2, before the reseed can draw.
+        if additional_input.is_some_and(|ai| ai.len() > Self::MAX_MODULE_ADDITIONAL_INPUT) {
+            return Err(DrbgError::InputTooLong);
+        }
+        let mut additional_input = additional_input;
         if self.module_seeded && self.reseed_counter >= HASH_DRBG_RESEED_INTERVAL {
-            self.auto_reseed()?;
+            // §9.3.2: the reseed takes the additional input, and the
+            // generate that follows takes none.
+            self.auto_reseed(additional_input.take().unwrap_or_default())?;
         }
         if self.reseed_counter > HASH_DRBG_RESEED_INTERVAL {
             return Err(DrbgError::ReseedRequired);
@@ -525,13 +549,6 @@ impl<H: HashAlg> HashDrbg<H> {
 
         // Step 2: if additional_input != Null: w = Hash(0x02 || V || ai)
         if let Some(ai) = additional_input {
-            if ai
-                .len()
-                .checked_add(1 + H::SEEDLEN)
-                .is_none_or(|t| t > HASH_DRBG_MAX_DF_INPUT)
-            {
-                return Err(DrbgError::InputTooLong);
-            }
             let mut w = Wiped([0u8; MAX_OUTLEN]);
             let prefix = [0x02u8];
             H::digest_parts(&[&prefix, &self.v[..H::SEEDLEN], ai], &mut w[..H::OUTLEN])?;
@@ -540,9 +557,6 @@ impl<H: HashAlg> HashDrbg<H> {
         }
 
         // Step 3: returned_bits = Hashgen(requested, V)
-        #[cfg(any(test, feature = "fault-injection"))]
-        crate::seam::output_checkpoint();
-        output()?;
         self.hashgen(out)?;
 
         // Step 4: H = Hash(0x03 || V)
@@ -560,6 +574,11 @@ impl<H: HashAlg> HashDrbg<H> {
         add_into_be(&mut self.v[..H::SEEDLEN], &rc_be);
 
         self.reseed_counter += 1;
+
+        // ISO/IEC 19790 §7.3.3 b): no output once the module has failed.
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::seam::output_checkpoint();
+        output()?;
         Ok(())
     }
 

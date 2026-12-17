@@ -404,7 +404,8 @@ fn ctr_walk_other_input<D: CtrDrbgOps>(
                     // Non-PR generate. The two cipher variants take
                     // additional_input differently:
                     //
-                    //   - df:    any length up to MAX_DF_INPUT (the
+                    //   - df:    any length up to
+                    //            MAX_MODULE_ADDITIONAL_INPUT (the
                     //            algorithm itself runs the input
                     //            through Block_Cipher_df).
                     //   - no-df: SP 800-90A §10.2.1.5.1 step 2.1 says

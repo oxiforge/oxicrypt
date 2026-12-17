@@ -6204,27 +6204,27 @@ functions:
         let mut drbg = oxicrypt_drbg::CtrDrbgAes256::new();
         drbg.instantiate_df(&entropy, &nonce, b"my-app")?;
         let mut out = [0u8; 32];
-        drbg.generate_df(&mut out, &[])?;
+        drbg.generate_df(None, &mut out)?;
 
   - name: "CtrDrbgAes256::generate_df"
     module: oxicrypt-drbg
-    description: Generate random bytes from an instantiated CTR_DRBG.
+    description: "Generate random bytes from an instantiated CTR_DRBG; when the instance is due its automatic reseed, the additional input goes into that reseed and the generate takes none, and the module state is read again after the last computation, before success is returned."
     signature: >-
-      pub fn generate_df(&mut self, out: &mut [u8],
-      additional_input: &[u8]) -> Result<(), DrbgError>
+      pub fn generate_df(&mut self, additional_input: Option<&[u8]>,
+      out: &mut [u8]) -> Result<(), DrbgError>
     parameters:
+      - name: additional_input
+        type: "Option<&[u8]>"
+        direction: in
+        description: "Optional additional input; Some(&[]) is the same call as None."
+        constraints:
+          valid_range: "0..=160 bytes (MAX_MODULE_ADDITIONAL_INPUT)"
       - name: out
         type: "&mut [u8]"
         direction: out
         description: Buffer to fill with random bytes.
         constraints:
           valid_range: "1..=65536 bytes per call"
-      - name: additional_input
-        type: "&[u8]"
-        direction: in
-        description: Optional additional input.
-        constraints:
-          valid_range: "0..=192 bytes"
     returns:
       type: "Result<(), DrbgError>"
       error_variants:
@@ -6235,9 +6235,9 @@ functions:
         - name: RequestTooLong
           condition: "out.len() > 65536"
         - name: InputTooLong
-          condition: "additional_input.len() > 192"
+          condition: "additional_input.len() > 160, before any draw or state change"
         - name: Module
-          condition: The module refused the operation because it is not Operational.
+          condition: The module is not Operational at entry, or is found not Operational after the last computation; out is zeroized.
     preconditions:
       - description: DRBG must be instantiated.
         check: Must have called instantiate_df or instantiate_no_df.
@@ -20339,7 +20339,7 @@ functions:
 
   - name: oxi_test_park_before_output
     module: oxicrypt-ffi
-    description: "Arm (on non-zero) or disarm a hold at the DRBG's re-check of the module state before it produces output bytes, where the next generate to reach it waits until oxi_test_release_parked or until a bound of 2^32 spins passes; available with the fault-injection feature"
+    description: "Arm (on non-zero) or disarm a hold at the DRBG's re-check of the module state after its last computation, before the generate returns, where the next generate to reach it waits until oxi_test_release_parked or until a bound of 2^32 spins passes; available with the fault-injection feature"
     signature: >-
       void oxi_test_park_before_output(int on)
     parameters:
@@ -27909,7 +27909,7 @@ constants:
     module: oxicrypt-drbg
     type: usize
     value: "736"
-    description: "The longest additional input HmacDrbg::reseed_from_module accepts, 768 less the 32-byte entropy input the module draws."
+    description: "The longest additional input HmacDrbg::reseed_from_module and HmacDrbg::generate accept, 768 less the 32-byte entropy input the module draws."
 
   - name: "HashDrbg::MAX_MODULE_PERSONALIZATION"
     module: oxicrypt-drbg
@@ -27921,7 +27921,7 @@ constants:
     module: oxicrypt-drbg
     type: usize
     value: "680 for SHA-256, 624 for SHA-384 and SHA-512"
-    description: "The longest additional input HashDrbg::reseed_from_module accepts, 768 less 33 less SEEDLEN."
+    description: "The longest additional input HashDrbg::reseed_from_module and HashDrbg::generate accept, 768 less 33 less SEEDLEN."
 
   - name: "CtrDrbg::MAX_MODULE_PERSONALIZATION"
     module: oxicrypt-drbg
@@ -27933,7 +27933,7 @@ constants:
     module: oxicrypt-drbg
     type: usize
     value: "160"
-    description: "The longest additional input CtrDrbg::reseed_from_module accepts, 192 less the 32-byte entropy input the module draws."
+    description: "The longest additional input CtrDrbg::reseed_from_module, CtrDrbg::generate_df and CtrDrbg::generate_no_df accept, 192 less the 32-byte entropy input the module draws."
 
   - name: KATS
     module: oxicrypt-ecdsa

@@ -103,9 +103,15 @@
 //! and [`oxicrypt_module::require_allowed`] to enforce algorithm-profile
 //! restrictions, and so do the module-seeded reseeds. Every `generate`
 //! calls [`oxicrypt_module::require_operational`] before its own checks
-//! and [`oxicrypt_module::require_operational_for_output`] immediately
-//! before it writes output, so a module that entered its error state
-//! during the call writes nothing. Instantiate methods
+//! and [`oxicrypt_module::require_operational_for_output`] after its last
+//! computation, before it returns success, and zeroizes `out` if the
+//! module has failed, so a module that entered its error state during the
+//! call returns no output (ISO/IEC 19790 §7.3.3 b)). Between the two, a
+//! generate checks that the instance is instantiated, the request length,
+//! and the additional input against `MAX_MODULE_ADDITIONAL_INPUT`. When an
+//! automatic reseed is due, the reseed takes the request's additional
+//! input and the algorithm runs with none (SP 800-90A §9.3.2). An empty
+//! additional input is the Null input. Instantiate methods
 //! gate on the active profile via [`oxicrypt_module::Service::CtrDrbgAes128`],
 //! `Service::CtrDrbgAes192`, `Service::CtrDrbgAes256`, `Service::HashDrbgSha256`,
 //! `Service::HashDrbgSha384`, `Service::HashDrbgSha512`, `Service::HmacDrbgSha256`,
@@ -118,6 +124,8 @@
 extern crate std;
 
 pub mod ctr;
+#[cfg(test)]
+mod generate_tests;
 pub mod hash;
 pub mod health;
 pub mod hmac;

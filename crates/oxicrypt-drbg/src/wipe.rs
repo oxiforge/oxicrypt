@@ -87,14 +87,9 @@ mod tests {
         Ok(())
     }
 
-    /// How many temporaries of each identity a path must build.
-    #[derive(Clone, Copy)]
-    enum Built {
-        AtLeastOne,
-        Nothing,
-    }
-
-    fn path(name: &str, touched: &[WipedBuffer], built: Built, body: impl FnOnce()) {
+    /// Runs `body` and requires it to build at least one temporary of each
+    /// identity in `touched` and to wipe every one it built.
+    fn path(name: &str, touched: &[WipedBuffer], body: impl FnOnce()) {
         let before: Vec<(u64, u64)> = touched
             .iter()
             .map(|b| (temporaries(*b), wipes(*b)))
@@ -105,10 +100,7 @@ mod tests {
         for (buffer, (made, wiped)) in touched.iter().zip(before) {
             let made = temporaries(*buffer).saturating_sub(made);
             let wiped = wipes(*buffer).saturating_sub(wiped);
-            match built {
-                Built::AtLeastOne => assert!(made > 0, "{name}: no {buffer:?} was built"),
-                Built::Nothing => assert_eq!(made, 0, "{name}: {buffer:?} built {made}"),
-            }
+            assert!(made > 0, "{name}: no {buffer:?} was built");
             assert_eq!(
                 wiped, made,
                 "{name}: {buffer:?} built {made}, wiped {wiped}"
@@ -135,18 +127,14 @@ mod tests {
         let mut hmac = HmacDrbgSha256::new();
         hmac.instantiate_internal(&entropy, &nonce, b"").unwrap();
         let hmac_success = [HmacGenerateInput, HmacGenerateBlock, HmacTag, HmacUpdateV];
-        path(
-            "HMAC_DRBG generate",
-            &hmac_success,
-            Built::AtLeastOne,
-            || {
-                let mut out = [0u8; 80];
-                hmac.generate_gated(admit, admit, None, &mut out).unwrap();
-                assert_ne!(out, [0u8; 80]);
-            },
-        );
+        path("HMAC_DRBG generate", &hmac_success, || {
+            let mut out = [0u8; 80];
+            hmac.generate_gated(admit, admit, None, &mut out).unwrap();
+            assert_ne!(out, [0u8; 80]);
+        });
+        // The refusal comes after the last output block is built.
         let refused = "HMAC_DRBG generate, output refused";
-        path(refused, &[HmacGenerateInput], Built::AtLeastOne, || {
+        path(refused, &hmac_success, || {
             let mut out = [0x5au8; 80];
             let r = hmac.generate_gated(admit, refuse, None, &mut out);
             assert_eq!(r, Err(DrbgError::Module(refuse().unwrap_err())));
@@ -156,20 +144,15 @@ mod tests {
         let mut ctr = CtrDrbgAes256::new();
         ctr.instantiate_df_internal(&entropy, &nonce, b"").unwrap();
         let body = CtrDrbg::generate_df_unwiped;
-        path(
-            "CTR_DRBG generate",
-            &[CtrGenerateBlock],
-            Built::AtLeastOne,
-            || {
-                let mut out = [0u8; 80];
-                ctr.generate_gated(admit, admit, body, None, &mut out)
-                    .unwrap();
-                assert_ne!(out, [0u8; 80]);
-            },
-        );
-        // The refusal comes before the first output block is built.
+        path("CTR_DRBG generate", &[CtrGenerateBlock], || {
+            let mut out = [0u8; 80];
+            ctr.generate_gated(admit, admit, body, None, &mut out)
+                .unwrap();
+            assert_ne!(out, [0u8; 80]);
+        });
+        // The refusal comes after the last output block is built.
         let refused = "CTR_DRBG generate, output refused";
-        path(refused, &[CtrGenerateBlock], Built::Nothing, || {
+        path(refused, &[CtrGenerateBlock], || {
             let mut out = [0x5au8; 80];
             let r = ctr.generate_gated(admit, refuse, body, None, &mut out);
             assert_eq!(r, Err(DrbgError::Module(refuse().unwrap_err())));

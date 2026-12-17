@@ -194,8 +194,8 @@ pub(crate) const MODULE_NONCE_LEN: usize = 16;
 /// Bytes of entropy input and nonce a module-seeded instantiate uses.
 pub(crate) const MODULE_SEED_LEN: usize = MODULE_DRAW_LEN + MODULE_NONCE_LEN;
 
-/// A module-state check a generate runs at entry and again immediately
-/// before it writes output.
+/// A module-state check a generate runs at entry and again after its last
+/// computation, before it returns success.
 pub(crate) type Gate = fn() -> Result<(), Error>;
 
 /// The body of a CTR_DRBG generate, run after the entry gate with the
@@ -430,7 +430,8 @@ impl<F: CipherFactory> CtrDrbg<F> {
     /// [`Self::instantiate_from_module`] accepts: [`MAX_DF_INPUT`] less
     /// the 32-byte entropy input and 16-byte nonce the module draws.
     pub const MAX_MODULE_PERSONALIZATION: usize = MAX_DF_INPUT - MODULE_SEED_LEN;
-    /// The longest additional input [`Self::reseed_from_module`] accepts:
+    /// The longest additional input [`Self::reseed_from_module`],
+    /// [`Self::generate_df`] and [`Self::generate_no_df`] accept:
     /// [`MAX_DF_INPUT`] less the 32-byte entropy input the module draws.
     pub const MAX_MODULE_ADDITIONAL_INPUT: usize = MAX_DF_INPUT - MODULE_DRAW_LEN;
 
@@ -519,11 +520,44 @@ impl<F: CipherFactory> CtrDrbg<F> {
         self.reseed_df_internal(&entropy[..], additional_input)
     }
 
-    /// The reseed a module-seeded instance runs at the reseed interval. The
-    /// profile was checked at instantiate, so only the module state is.
-    fn auto_reseed(&mut self) -> Result<(), DrbgError> {
+    /// The reseed a module-seeded instance runs at the reseed interval,
+    /// with the generate request's additional input. The profile was
+    /// checked at instantiate, so only the module state is.
+    fn auto_reseed(&mut self, additional_input: &[u8]) -> Result<(), DrbgError> {
         require_operational()?;
-        self.reseed_with_draw(&[])
+        self.reseed_with_draw(additional_input)
+    }
+
+    /// The steps every generate takes before its algorithm, after the entry
+    /// gate: the instance is instantiated, the request and additional-input
+    /// lengths, and the automatic reseed if one is due. Returns the
+    /// additional input the algorithm takes, which is none after an
+    /// automatic reseed.
+    fn generate_prologue<'a>(
+        &mut self,
+        additional_input: Option<&'a [u8]>,
+        out_len: usize,
+    ) -> Result<Option<&'a [u8]>, DrbgError> {
+        if !self.instantiated {
+            return Err(DrbgError::Uninstantiated);
+        }
+        if out_len > (1 << 16) {
+            return Err(DrbgError::RequestTooLong);
+        }
+        // SP 800-90A §9.3.1 step 2, before the reseed can draw.
+        if additional_input.is_some_and(|ai| ai.len() > Self::MAX_MODULE_ADDITIONAL_INPUT) {
+            return Err(DrbgError::InputTooLong);
+        }
+        let mut additional_input = additional_input;
+        if self.module_seeded && self.reseed_counter >= RESEED_INTERVAL {
+            // §9.3.2: the reseed takes the additional input, and the
+            // generate that follows takes none.
+            self.auto_reseed(additional_input.take().unwrap_or_default())?;
+        }
+        if self.reseed_counter > RESEED_INTERVAL {
+            return Err(DrbgError::ReseedRequired);
+        }
+        Ok(additional_input)
     }
 
     /// Sets the SP 800-90A reseed counter. A test seam.
@@ -734,8 +768,11 @@ impl<F: CipherFactory> CtrDrbg<F> {
 
     /// CTR_DRBG Generate, `no df` variant (§10.2.1.5.1).
     ///
-    /// If `additional_input` is present it must be exactly
-    /// `SEED_LEN` bytes.
+    /// If `additional_input` is present and not empty it must be exactly
+    /// `SEED_LEN` bytes. `Some(&[])` is the Null additional input, the
+    /// same call as `None`. The checks and their order are those of
+    /// [`Self::generate_df`], and a wrong non-empty length then returns
+    /// [`DrbgError::InvalidSeedLength`].
     pub fn generate_no_df(
         &mut self,
         additional_input: Option<&[u8]>,
@@ -753,7 +790,7 @@ impl<F: CipherFactory> CtrDrbg<F> {
     /// [`Self::generate_no_df`] for the power-up self-tests, which run
     /// while the module is in `SelfTest`: gated by
     /// [`oxicrypt_module::require_self_test_started`] at entry and again
-    /// before output. Not a service.
+    /// after the last computation. Not a service.
     pub(crate) fn generate_no_df_internal(
         &mut self,
         additional_input: Option<&[u8]>,
@@ -768,8 +805,8 @@ impl<F: CipherFactory> CtrDrbg<F> {
         )
     }
 
-    /// Runs `entry`, then `body` with `output` as its re-check before
-    /// writing, and wipes `out` on any error.
+    /// Runs `entry`, then `body` with `output` as its re-check after the
+    /// last computation, and wipes `out` on any error.
     pub(crate) fn generate_gated(
         &mut self,
         entry: Gate,
@@ -778,6 +815,9 @@ impl<F: CipherFactory> CtrDrbg<F> {
         additional_input: Option<&[u8]>,
         out: &mut [u8],
     ) -> Result<(), DrbgError> {
+        // An empty additional input is the Null input (SP 800-90A
+        // §10.2.1.5.1, §10.2.1.5.2).
+        let additional_input = additional_input.filter(|ai| !ai.is_empty());
         let result = entry()
             .map_err(DrbgError::Module)
             .and_then(|()| body(self, output, additional_input, out));
@@ -795,18 +835,7 @@ impl<F: CipherFactory> CtrDrbg<F> {
         additional_input: Option<&[u8]>,
         out: &mut [u8],
     ) -> Result<(), DrbgError> {
-        if !self.instantiated {
-            return Err(DrbgError::Uninstantiated);
-        }
-        if out.len() > (1 << 16) {
-            return Err(DrbgError::RequestTooLong);
-        }
-        if self.module_seeded && self.reseed_counter >= RESEED_INTERVAL {
-            self.auto_reseed()?;
-        }
-        if self.reseed_counter > RESEED_INTERVAL {
-            return Err(DrbgError::ReseedRequired);
-        }
+        let additional_input = self.generate_prologue(additional_input, out.len())?;
 
         let mut addl = Zeroizing::new([0u8; MAX_SEED_LEN]);
         let have_addl = match additional_input {
@@ -821,9 +850,6 @@ impl<F: CipherFactory> CtrDrbg<F> {
             None => false,
         };
 
-        #[cfg(any(test, feature = "fault-injection"))]
-        crate::seam::output_checkpoint();
-        output()?;
         self.generate_blocks(out)?;
 
         // Final Update with additional_input (or zeros if not provided).
@@ -834,13 +860,35 @@ impl<F: CipherFactory> CtrDrbg<F> {
         }
         self.update(&addl[..F::SEED_LEN])?;
         self.reseed_counter += 1;
+
+        // ISO/IEC 19790 §7.3.3 b): no output once the module has failed.
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::seam::output_checkpoint();
+        output()?;
         Ok(())
     }
 
     /// CTR_DRBG Generate, `use df` variant (§10.2.1.5.2).
     ///
-    /// `additional_input` may be any length up to [`MAX_DF_INPUT`]; it
-    /// is passed through `Block_Cipher_df` before being mixed in.
+    /// `additional_input` may be any length up to
+    /// [`Self::MAX_MODULE_ADDITIONAL_INPUT`]; it is passed through
+    /// `Block_Cipher_df` before being mixed in. `Some(&[])` is the Null
+    /// additional input, the same call as `None`. When a module-seeded
+    /// instance is due a reseed, the additional input goes into that reseed
+    /// and the generate runs with none (§9.3.2).
+    ///
+    /// # Errors
+    ///
+    /// In this order, each before any draw or state change:
+    /// [`DrbgError::Module`] unless the module is operational,
+    /// [`DrbgError::Uninstantiated`], [`DrbgError::RequestTooLong`] for
+    /// more than 65,536 bytes, and [`DrbgError::InputTooLong`] for an
+    /// additional input longer than [`Self::MAX_MODULE_ADDITIONAL_INPUT`].
+    /// Then the automatic reseed's errors, or [`DrbgError::ReseedRequired`]
+    /// past the reseed interval on an instance that does not reseed
+    /// itself, and [`DrbgError::Module`] when the module is found not
+    /// operational after the last computation. `out` is zeroized on every
+    /// error.
     pub fn generate_df(
         &mut self,
         additional_input: Option<&[u8]>,
@@ -878,25 +926,11 @@ impl<F: CipherFactory> CtrDrbg<F> {
         additional_input: Option<&[u8]>,
         out: &mut [u8],
     ) -> Result<(), DrbgError> {
-        if !self.instantiated {
-            return Err(DrbgError::Uninstantiated);
-        }
-        if out.len() > (1 << 16) {
-            return Err(DrbgError::RequestTooLong);
-        }
-        if self.module_seeded && self.reseed_counter >= RESEED_INTERVAL {
-            self.auto_reseed()?;
-        }
-        if self.reseed_counter > RESEED_INTERVAL {
-            return Err(DrbgError::ReseedRequired);
-        }
+        let additional_input = self.generate_prologue(additional_input, out.len())?;
 
         let mut addl = Zeroizing::new([0u8; MAX_SEED_LEN]);
         let have_addl = match additional_input {
             Some(ai) => {
-                if ai.len() > MAX_DF_INPUT {
-                    return Err(DrbgError::InputTooLong);
-                }
                 self.block_cipher_df(ai, &mut addl[..F::SEED_LEN])?;
                 self.update(&addl[..F::SEED_LEN])?;
                 true
@@ -904,9 +938,6 @@ impl<F: CipherFactory> CtrDrbg<F> {
             None => false,
         };
 
-        #[cfg(any(test, feature = "fault-injection"))]
-        crate::seam::output_checkpoint();
-        output()?;
         self.generate_blocks(out)?;
 
         if !have_addl {
@@ -916,6 +947,11 @@ impl<F: CipherFactory> CtrDrbg<F> {
         }
         self.update(&addl[..F::SEED_LEN])?;
         self.reseed_counter += 1;
+
+        // ISO/IEC 19790 §7.3.3 b): no output once the module has failed.
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::seam::output_checkpoint();
+        output()?;
         Ok(())
     }
 
@@ -1366,8 +1402,8 @@ mod tests {
     /// Every combined input length the public guard accepts must be
     /// processed, not panicked on. Covers the band from the minimum
     /// entropy input (and, for instantiate, nonce) up to `MAX_DF_INPUT`
-    /// on all three entry points that reach `block_cipher_df`, and the
-    /// whole `0..=MAX_DF_INPUT` band for generate.
+    /// on the two entry points that reach `block_cipher_df` with it, and
+    /// the whole `0..=MAX_MODULE_ADDITIONAL_INPUT` band for generate.
     #[test]
     fn df_accepts_every_length_up_to_max_df_input() {
         crate::test_support::start_module();
@@ -1392,9 +1428,11 @@ mod tests {
             }
 
             // generate_df: additional_input alone
-            let mut out = [0u8; 32];
-            let r = a.generate_df(Some(&material[..len]), &mut out);
-            assert!(r.is_ok(), "generate_df rejected len={len}");
+            if len <= CtrDrbgAes256::MAX_MODULE_ADDITIONAL_INPUT {
+                let mut out = [0u8; 32];
+                let r = a.generate_df(Some(&material[..len]), &mut out);
+                assert!(r.is_ok(), "generate_df rejected len={len}");
+            }
         }
     }
 
