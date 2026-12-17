@@ -2011,6 +2011,41 @@ unsafe fn cmac_check(
     cmac_verify(k, msg, mac).map_err(R::from)
 }
 
+/// Kani proofs of `span` and `shares_byte`, run by `cargo kani -p oxicrypt-ffi`.
+#[cfg(kani)]
+mod proofs {
+    use super::{R, shares_byte, span};
+    use core::ptr::without_provenance;
+
+    /// `shares_byte` reports an overlap exactly when some address lies in
+    /// both ranges, for every pair of ranges `span` accepts.
+    #[kani::proof]
+    fn shares_byte_is_exactly_a_common_byte() {
+        let (a, a_len, b, b_len): (usize, usize, usize, usize) = kani::any();
+        kani::assume(span(without_provenance::<u8>(a), a_len, false).is_ok());
+        kani::assume(span(without_provenance::<u8>(b), b_len, false).is_ok());
+        let common = a_len > 0 && b_len > 0 && a.max(b) < (a + a_len).min(b + b_len);
+        assert_eq!(shares_byte((a, a_len), (b, b_len)), common);
+    }
+
+    /// `span` accepts a range exactly when it does not wrap, is no longer
+    /// than `isize::MAX` and is not NULL with a length, and refuses the rest
+    /// with the documented code.
+    #[kani::proof]
+    fn span_accepts_no_range_that_wraps() {
+        let (addr, len, writable): (usize, usize, bool) = kani::any();
+        let too_long = len > isize::MAX.unsigned_abs() || addr.checked_add(len).is_none();
+        match span(without_provenance::<u8>(addr), len, writable) {
+            Ok(s) => {
+                assert!(!too_long && (addr != 0 || len == 0));
+                assert!(s.start == addr && s.len == len && s.writable == writable);
+            }
+            Err(R::NullPointer) => assert!(addr == 0 && len > 0),
+            Err(e) => assert!(e == R::InvalidInput && too_long && (addr != 0 || len == 0)),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {

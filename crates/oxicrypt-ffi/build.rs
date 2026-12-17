@@ -46,6 +46,8 @@ fn main() {
         }
         _ => {}
     }
+    // `cargo kani` sets `cfg(kani)` for the proof harnesses.
+    println!("cargo::rustc-check-cfg=cfg(kani)");
     println!("cargo:rerun-if-changed=cbindgen.toml");
     println!("cargo:rerun-if-changed=build.rs");
 }

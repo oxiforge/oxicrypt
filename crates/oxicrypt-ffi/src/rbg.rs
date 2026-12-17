@@ -984,6 +984,62 @@ pub unsafe extern "C" fn oxi_entropy_on_demand_test(label_out: *mut *const c_cha
     code as c_int
 }
 
+/// Kani proofs of `out_of_range` and `write_out`, run by
+/// `cargo kani -p oxicrypt-ffi`.
+#[cfg(kani)]
+mod proofs {
+    use super::{R, out_of_range, write_out};
+    use core::ptr::without_provenance;
+    use oxicrypt_module::{Error, State};
+
+    /// The length check refuses a range exactly when it is longer than
+    /// `isize::MAX` or its end passes the top of the address space, computed
+    /// without the possibility of overflow.
+    #[kani::proof]
+    fn out_of_range_is_exactly_too_long_or_wrapping() {
+        let (addr, len): (usize, usize) = kani::any();
+        let end = addr as u128 + len as u128;
+        let expected = len > isize::MAX.unsigned_abs() || end > usize::MAX as u128;
+        assert_eq!(out_of_range(without_provenance::<u8>(addr), len), expected);
+    }
+
+    /// Either module state: operational, or the error state.
+    fn operational_or_not() -> Result<(), Error> {
+        if kani::any() {
+            Ok(())
+        } else {
+            Err(Error::NotOperational {
+                current: State::Error,
+            })
+        }
+    }
+
+    /// `write_out` copies exactly the `src.len()` bytes it is given to
+    /// `dst` when the module is operational, and writes nothing otherwise,
+    /// for lengths up to 64. The guard byte on each side of the
+    /// destination shows that nothing outside it is written.
+    #[kani::proof]
+    #[kani::stub(oxicrypt_module::require_operational_for_output, operational_or_not)]
+    #[kani::unwind(67)]
+    fn write_out_writes_only_the_bytes_given() {
+        let src: [u8; 64] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= 64);
+        let mut buf: [u8; 66] = kani::any();
+        let before = buf;
+        let given = &src[..len];
+        // SAFETY: the destination starts one byte into `buf` and has 65
+        // bytes after it, at least `len`; `src` is a separate array.
+        let result = unsafe { write_out(buf.as_mut_ptr().wrapping_add(1), given) };
+        for i in 0..66 {
+            let written = result.is_ok() && i >= 1 && i <= len;
+            let expected = if written { src[i - 1] } else { before[i] };
+            assert_eq!(buf[i], expected);
+        }
+        assert!(result.is_ok() || result == Err(R::NotOperational));
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::panic, clippy::indexing_slicing)]
 mod tests {

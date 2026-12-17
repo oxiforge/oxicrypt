@@ -1994,11 +1994,31 @@ mod tests {
         run: || Ok(()),
     }];
 
+    /// A deterministic stand-in for the seed path's draw, for Miri, which
+    /// cannot run the entropy source's counter reads: each call serves a
+    /// different byte pattern.
+    #[cfg(all(miri, feature = "fault-injection"))]
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the seam's draw signature returns a result"
+    )]
+    fn miri_draw(out: &mut [u8]) -> Result<(), oxicrypt_module::RbgError> {
+        static CALLS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+        let mut x = CALLS.fetch_add(1, Ordering::SeqCst);
+        for b in out {
+            x = x.wrapping_mul(29).wrapping_add(113);
+            *b = x;
+        }
+        Ok(())
+    }
+
     /// Makes the module operational. Initialisation is process-global and
     /// idempotent here, so tests sharing a process each call it; the tests
     /// in this crate that need it uninitialised run in a process of their
-    /// own.
+    /// own. Under Miri the seed path's draw is `miri_draw`.
     fn operational() {
+        #[cfg(all(miri, feature = "fault-injection"))]
+        oxicrypt_drbg::seam::set_get_entropy(miri_draw);
         match oxicrypt_module::initialize_with_tests(UNSIGNED_TEST_BINARY, &[]) {
             Ok(()) | Err(oxicrypt_module::Error::AlreadyInitialized) => {}
             Err(e) => panic!("module failed to initialise: {e:?}"),

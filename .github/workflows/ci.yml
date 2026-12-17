@@ -776,11 +776,12 @@ jobs:
             target/release/c-integration/signed/liboxicrypt_ffi.so \
             target/release/oxicrypt-integrity-sign
 
-  # The lock-protected static cell behind the DRBG seed path, and the AES
-  # mode cores, are checked for undefined behaviour under Miri; the tests
-  # build the cell with a reduced spin bound.
+  # The lock-protected static cell behind the DRBG seed path, the AES mode
+  # cores and the DRBG functions of the C interface are checked for
+  # undefined behaviour under Miri; the SpinCell tests build the cell with a
+  # reduced spin bound.
   miri:
-    name: "Miri: SpinCell and AES soundness"
+    name: "Miri: SpinCell, AES and DRBG interface soundness"
     runs-on: ubuntu-latest
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
@@ -789,7 +790,21 @@ jobs:
       - name: Install nightly toolchain with Miri
         run: rustup toolchain install nightly --profile minimal --component miri
       - run: cargo +nightly miri setup
-      - run: cargo +nightly miri test -p oxicrypt-platform --features fault-injection --lib spincell_
+      # Every unit test of oxicrypt-platform, including those marked
+      # `cfg_attr(miri, ignore)`, which the skips below name. Skipped, each
+      # of which runs in the test job:
+      # - `tests::spincell_rebuilds_in_forked_child` and
+      #   `tests::spincell_child_wipes_parent_contents` fork the process,
+      #   which Miri cannot do.
+      # Fail closed on a run that passes no test.
+      - run: |
+          set -o pipefail
+          cargo +nightly miri test -p oxicrypt-platform --features fault-injection --lib -- \
+            --include-ignored \
+            --skip tests::spincell_rebuilds_in_forked_child \
+            --skip tests::spincell_child_wipes_parent_contents 2>&1 | tee /tmp/miri-platform.log
+          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-platform.log \
+            || { echo "the oxicrypt-platform Miri run passed no tests" >&2; exit 1; }
       # The first four skipped tests run their bodies through
       # `test_support::isolated`, which re-executes the test binary as a
       # child process; Miri cannot spawn a process and aborts the run. They
@@ -814,6 +829,44 @@ jobs:
             --skip ccm_aad_length_encoding_boundary 2>&1 | tee /tmp/miri-aes.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-aes.log \
             || { echo "the oxicrypt-aes Miri run passed no tests" >&2; exit 1; }
+      # The DRBG unit tests of oxicrypt-ffi, `rbg::tests::` and
+      # `drbg::tests::`. Most call `in_own_process`, which runs the test alone
+      # in a child process of the test binary; Miri cannot start a process.
+      # So each test runs in a Miri process of its own, with the variable
+      # that marks the child set, and its body runs in place as it would in
+      # the child. `fault-injection` supplies the seam that replaces the seed
+      # path's draw, because Miri cannot execute the entropy source's counter
+      # reads.
+      # Skipped, each of which runs in the test job:
+      # - `rbg::tests::drbg_header_statements` and
+      #   `rbg::tests::no_raw_output_copies` read the crate's source files,
+      #   which Miri's isolation refuses. They run no unsafe code.
+      # - `rbg::tests::inherited_handle_is_taken_over_by_one_thread`,
+      #   `rbg::tests::label_index_knows_the_environment_row_label` and
+      #   `rbg::tests::label_index_knows_the_reported_label` draw from the
+      #   entropy source itself, whose counter reads Miri cannot execute.
+      # Fail closed: every test must report one pass, and each module must
+      # have at least one test.
+      - run: |
+          set -euo pipefail
+          args=(-p oxicrypt-ffi --features fault-injection --lib)
+          skip='^rbg::tests::(drbg_header_statements|no_raw_output_copies|inherited_handle_is_taken_over_by_one_thread|label_index_knows_the_environment_row_label|label_index_knows_the_reported_label)$'
+          listed="$(cargo +nightly miri test "${args[@]}" -- --list)"
+          tests="$(sed -n 's/: test$//p' <<<"$listed" | grep -E '^d?rbg::tests::' | grep -Ev "$skip" || true)"
+          for m in rbg drbg; do
+            n="$(grep -c "^$m::tests::" <<<"$tests" || true)"
+            [ "$n" -gt 0 ] || { echo "no $m::tests:: test to run under Miri" >&2; exit 1; }
+            echo "$m::tests:: $n tests"
+          done
+          export OXICRYPT_STATE_GUARD_CHILD=1
+          export MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD
+          for t in $tests; do
+            out="$(cargo +nightly miri test "${args[@]}" -- "$t" --exact --test-threads=1 2>&1)" \
+              || { echo "$out"; echo "$t failed under Miri" >&2; exit 1; }
+            grep -q "test result: ok\. 1 passed" <<<"$out" \
+              || { echo "$out"; echo "$t did not run under Miri" >&2; exit 1; }
+            echo "passed under Miri: $t"
+          done
 
   # The release-build guard, on a second machine.
   #
