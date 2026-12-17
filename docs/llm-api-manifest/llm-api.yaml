@@ -28059,8 +28059,8 @@ constants:
   - name: KATS
     module: oxicrypt-drbg
     type: "&[KatEntry]"
-    value: "21 entries"
-    description: Power-up KAT slice for this crate, nine CTR_DRBG (with the derivation function), Hash_DRBG and HMAC_DRBG known-answer tests without prediction resistance, nine with prediction resistance and three SP 800-90A health tests, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
+    value: "39 entries"
+    description: Power-up KAT slice for this crate, nine CTR_DRBG (with the derivation function), Hash_DRBG and HMAC_DRBG known-answer tests without prediction resistance, nine with prediction resistance, nine that instantiate with a personalization string and generate with additional input, nine that also reseed with additional input, and three SP 800-90A health tests, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
 
   - name: "seam::STREAM_CAPACITY"
     module: oxicrypt-drbg

@@ -50,9 +50,11 @@
 //!
 //! # Power-up self-tests
 //!
-//! [`KATS`] exposes 21 entries: 9 instantiate-then-generate KATs (one
-//! per DRBG), 9 prediction-resistance KATs, and 3 error-path health
-//! tests. Every vector comes from NIST CAVP DRBGVS. CTR_DRBG without the
+//! [`KATS`] exposes 39 entries: 9 instantiate-then-generate KATs (one
+//! per DRBG), 9 prediction-resistance KATs, 9 that instantiate with a
+//! personalization string and generate with additional input, 9 that
+//! also reseed with additional input, and 3 error-path health tests.
+//! Every vector comes from NIST CAVP DRBGVS. CTR_DRBG without the
 //! derivation function has no power-up test, because the module never
 //! runs it.
 //!
