@@ -18,6 +18,7 @@ GitHub issue and is removed from here**.
 
 - **AVX2/AVX-512 Keccak** — tracked in [#110](https://github.com/oxiforge/oxicrypt/issues/110); design-of-record at [`docs/design/avx2-keccak.md`](docs/design/avx2-keccak.md).
 - **ESV submission client (`esv-harness`)** — design-of-record at [`docs/design/esv-harness.md`](docs/design/esv-harness.md).
+- **DRBG family against SP 800-90A and the Implementation Guidance** — input handling, reseeding, self-tests, seeding and the C handles; PRD at [`prd/drbg.md`](prd/drbg.md).
 - **Key derivation in its approved domain** — HKDF, SP 800-108 and PBKDF2 refusals, identifiers, state re-check and C functions; PRD at [`prd/key-derivation-approved-services.md`](prd/key-derivation-approved-services.md).
 
 ## Features
@@ -27,6 +28,7 @@ GitHub issue and is removed from here**.
   - Remove `oxi_ed25519_keygen`.
   - Remove `oxi_ecdsa_p256_sign_with_k` and `oxi_ecdsa_p384_sign_with_k`.
   - Remove `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`, and the deprecated `oxicrypt-kdf` functions behind them. Until then they derive nothing and return `AlgorithmRestricted` on every call.
+  - Remove the 45 typed DRBG handle functions: `_new`, `_instantiate_from_module`, `_reseed_from_module`, `_generate` (`_generate_df` for CTR_DRBG) and `_free` for `oxi_hmac_drbg_{sha256,sha384,sha512}`, `oxi_hash_drbg_{sha256,sha384,sha512}` and `oxi_ctr_drbg_{aes128,aes192,aes256}`. The 16 ECDSA, ECDH, DH and RSA functions that take an `OxiHmacDrbgSha256` gain forms that take an `OxiDrbg` first, each in its own family's review.
 - **Typed Rust wrappers for every exported function in the `oxicrypt` crate.** High priority. The
   `oxicrypt` crate is the Rust interface to the signed shared library: a program that uses it runs
   the validated module instead of compiling the module's crates into itself. The crate declares all
@@ -55,11 +57,6 @@ GitHub issue and is removed from here**.
   compiler may leave copies of the private key in stack slots the crate does not zeroize. A form that
   writes into zeroizing storage the caller passes removes the copies made by the return. It changes
   the public Rust signature of all three crates, so it starts with a PRD covering the three together.
-- **Seal `oxicrypt_module::Rbg`.** The key generation, encapsulation and IV generation services take
-  their randomness through this trait, and the nine DRBG types of `oxicrypt-drbg` implement it. The
-  trait is not sealed, so code outside the workspace can implement it too. Sealed, only types in
-  this workspace's crates can, so a Rust caller passes one of the nine DRBGs, as a C caller already
-  must. It removes a public extension point, so it starts with a PRD.
 - **Report which test put the module in its error state.** `oxicrypt_module::enter_error_state`
   receives a reason from each of its callers. Stored and exposed through a query in Rust and C, it
   tells an operator which self-test or pairwise consistency test failed, beside the result code
