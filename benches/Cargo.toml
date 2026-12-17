@@ -36,6 +36,13 @@ entropy-bench = [
     "dep:oxicrypt-maxwell",
     "oxicrypt-entropy/raw-counter",
 ]
+# The operating-system seed path is reachable on a target with an
+# environment row only through the DRBG crate's `fault-injection` seam,
+# which must stay out of the default workspace graph for the same reason
+# as `entropy-bench`.
+#
+#     cargo bench -p oxicrypt-bench --features drbg-os-path --bench drbg_os_generate
+drbg-os-path = ["oxicrypt-drbg/fault-injection"]
 parallel = [
     "oxicrypt-ml-kem/parallel",
     "oxicrypt-ml-dsa/parallel",
@@ -122,6 +129,11 @@ harness = false
 [[bench]]
 name = "drbg_first_instantiate"
 harness = false
+
+[[bench]]
+name = "drbg_os_generate"
+harness = false
+required-features = ["drbg-os-path"]
 
 [[bench]]
 name = "conditioned_output"
