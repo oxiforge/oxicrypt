@@ -202,11 +202,9 @@ jobs:
   #
   # This is the job the gating exists for. Maxwell carries the EA-anchored
   # entropy-assessment tests, which are ~22 minutes of the suite. It runs when
-  # `scripts/gate-scope.sh` sets `maxwell`: a change to oxicrypt-maxwell,
-  # -module, -sha, -test-vectors or -zeroize, the manifests, the lockfile, the
-  # toolchain pin, rustfmt.toml or .cargo config. Its dependency closure also holds
-  # oxicrypt-hmac, -xof, -integrity and -ml-dsa, which that list does not name,
-  # so a change confined to them skips this job. Most pull requests skip it and
+  # `scripts/gate-scope.sh` sets `maxwell`: a change to a crate in
+  # oxicrypt-maxwell's dependency closure, the manifests, the lockfile, the
+  # toolchain pin, rustfmt.toml or .cargo config. Most pull requests skip it and
   # finish in the time the shards take.
   maxwell:
     name: cargo test (oxicrypt-maxwell)

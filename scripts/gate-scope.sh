@@ -103,16 +103,15 @@ fi
 # that job.
 rust_re='^(crates|benches|acvp-harness|esv-harness|oxi|oxicrypt|tools|playground|xtask)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^rustfmt\.toml$|^\.cargo/|^\.github/workflows/ci\.yml$'
 
-# The paths that set maxwell=true: the crates oxicrypt-maxwell, -module, -sha,
-# -test-vectors and -zeroize. `cargo metadata` also puts oxicrypt-hmac, -xof,
-# -integrity, -ml-dsa and -imageread in maxwell's dependency closure; this
-# regex does not name the first four, so a change confined to them does not
-# set maxwell=true, and a change to oxicrypt-imageread, which is not in
+# The paths that set maxwell=true: the crates oxicrypt-maxwell, -hmac,
+# -integrity, -ml-dsa, -module, -sha, -test-vectors, -xof and -zeroize, which
+# `cargo tree -p oxicrypt-maxwell` lists as its dependency closure together
+# with oxicrypt-imageread. A change to oxicrypt-imageread, which is not in
 # known_crates_re, sets every output true. Manifests, the lockfile,
 # the toolchain pin and .cargo config are in it too — a codegen or toolchain
 # change moves floating-point results, which is exactly what a <=1e-6 parity
 # bound is sensitive to.
-maxwell_closure_re='^crates/oxicrypt-(maxwell|module|sha|test-vectors|zeroize)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^rustfmt\.toml$|^\.cargo/'
+maxwell_closure_re='^crates/oxicrypt-(hmac|integrity|maxwell|ml-dsa|module|sha|test-vectors|xof|zeroize)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^rustfmt\.toml$|^\.cargo/'
 
 # What the `oxicrypt` crate's linked tests are built from: the crate; the C
 # library, which links every module crate under crates/, its header and its
