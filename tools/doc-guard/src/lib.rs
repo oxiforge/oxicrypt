@@ -8781,24 +8781,49 @@ int oxi_f(const uint8_t *a,
     /// `**KDF caller rules.**` up to the next bold heading, or `None` when
     /// `section` has no such heading. Each rule is whole: its opening line
     /// and the continuation lines after it, joined by single spaces, up to
-    /// the next rule, a blank line or an unindented line that
-    /// `interrupts_paragraph` accepts. As in CommonMark, a continuation line
-    /// need not be indented.
+    /// the next rule, a blank line or a line that `interrupts_paragraph`
+    /// accepts once its indentation is removed, where that indentation is
+    /// less than both the rule's content indentation and four columns
+    /// (CommonMark 0.31.2 §5.2). As in CommonMark, a continuation line need
+    /// not be indented.
     fn kdf_caller_rule_items(section: &str) -> Option<Vec<String>> {
+        // Columns of the spaces and tabs that open `s` when it starts at
+        // column `start`, with tab stops every four columns (§2.2).
+        fn indent(s: &str, start: usize) -> usize {
+            s.chars()
+                .take_while(|c| matches!(c, ' ' | '\t'))
+                .fold(start, |col, c| {
+                    if c == '\t' {
+                        (col | 3).saturating_add(1)
+                    } else {
+                        col.saturating_add(1)
+                    }
+                })
+                .saturating_sub(start)
+        }
         let (_, rest) = section.split_once("**KDF caller rules.**")?;
         let block = rest.find("\n\n**").map_or(rest, |end| &rest[..end]);
         let mut items: Vec<String> = Vec::new();
         let mut open = false;
+        let mut content = 0;
         for line in block.lines() {
-            let numbered = line
+            let marker = line
                 .split_once(". ")
-                .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-            if numbered {
+                .filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+                .map(|(n, _)| n.len().saturating_add(1));
+            if let Some(marker) = marker {
+                let after = indent(&line[marker..], marker);
+                content = if (1..=4).contains(&after) && !line[marker..].trim().is_empty() {
+                    marker.saturating_add(after)
+                } else {
+                    marker.saturating_add(1)
+                };
                 items.push(line.trim().to_string());
                 open = true;
             } else if open
                 && !line.trim().is_empty()
-                && (line.starts_with(char::is_whitespace) || !interrupts_paragraph(line))
+                && (indent(line, 0) >= content.min(4)
+                    || !interrupts_paragraph(line.trim_start_matches([' ', '\t'])))
             {
                 if let Some(item) = items.last_mut() {
                     item.push(' ');
@@ -8992,6 +9017,57 @@ int oxi_f(const uint8_t *a,
             kdf_caller_rule_errors(&shifted, &phrases),
             ["caller rule 9 does not state \"\\\"q9\\\"\""]
         );
+    }
+
+    #[test]
+    fn a_block_start_indented_below_the_rule_content_does_not_join_the_rule() {
+        let lead = "**KDF caller rules.** The module cannot check these nine rules:\n\n";
+        let rules = "1. Rule 1 \"q1\".\n2. Rule 2 \"q2\".\n3. Rule 3 \"q3\".\n\
+                     4. Rule 4 \"q4\".\n5. Rule 5 \"q5\".\n6. Rule 6 \"q6\".\n\
+                     7. Rule 7 \"q7\".\n8. Rule 8 \"q8\".\n9. Rule 9 \"q9\".\n";
+        let phrases = [(1, "\"q1\""), (9, "\"q9\"")];
+        let good = format!("{lead}{rules}\n**PBKDF2 (IG D.N).**\n");
+        let missing = ["the numbered caller rules does not state \"\\\"q9\\\"\""];
+        let mut joined = Vec::new();
+        for marker in [" > ", " -\t", "  > ", "  - ", "  1) ", " # ", "  ***\n"] {
+            let interrupted = good.replace(
+                "9. Rule 9 \"q9\".\n",
+                &format!("9. Rule 9 [quotation omitted].\n{marker}\"q9\"\n"),
+            );
+            assert_ne!(interrupted, good);
+            if kdf_caller_rule_errors(&interrupted, &phrases) != missing {
+                joined.push(marker);
+            }
+        }
+        assert_eq!(
+            joined,
+            Vec::<&str>::new(),
+            "markers indented below the content of `9. ` whose line was joined onto the rule"
+        );
+        // A line indented to the rule's content stays inside the list item,
+        // whatever block it opens there (CommonMark 0.31.2 §5.2).
+        for inside in ["   > ", "   - ", "    "] {
+            let nested = good.replace(
+                "9. Rule 9 \"q9\".\n",
+                &format!("9. Rule 9, wrapped\n{inside}onto \"q9\".\n"),
+            );
+            assert_ne!(nested, good);
+            assert_eq!(
+                kdf_caller_rule_errors(&nested, &phrases),
+                Vec::<String>::new(),
+                "{inside:?}"
+            );
+        }
+        // `10. ` puts the content at four columns, so three spaces fall short.
+        let ten = "1. Rule 1 \"q1\".\n10. Rule 10 [quotation omitted].\n   > \"q9\"\n";
+        let ten_rules = kdf_caller_rule_items(&format!("{lead}{ten}")).expect("heading");
+        assert_eq!(
+            ten_rules,
+            ["1. Rule 1 \"q1\".", "10. Rule 10 [quotation omitted]."]
+        );
+        let ten_wrapped = ten.replace("   > ", "    > ");
+        let ten_rules = kdf_caller_rule_items(&format!("{lead}{ten_wrapped}")).expect("heading");
+        assert_eq!(ten_rules[1], "10. Rule 10 [quotation omitted]. > \"q9\"");
     }
 
     /// ISC-349: the nine caller rules of SP 800-56C Rev. 2, SP 800-108
