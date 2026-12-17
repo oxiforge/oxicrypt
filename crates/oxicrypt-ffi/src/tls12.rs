@@ -25,7 +25,7 @@
 //! there is unproven.
 
 use crate::aes::{disjoint, input, span};
-use crate::error::{OxiResult as R, status_module};
+use crate::error::{OxiResult as R, status_kdf};
 use crate::pq::{admit, array};
 use core::ffi::c_int;
 use oxicrypt_tls_kdf::{MASTER_SECRET_LEN, Tls12Prf};
@@ -100,7 +100,7 @@ pub(crate) unsafe fn extended_master_secret<P: Tls12Prf<L>, const L: usize>(
                 let Ok(staged) = <&mut [u8; MASTER_SECRET_LEN]>::try_from(staged) else {
                     return R::Internal as c_int;
                 };
-                status_module(oxicrypt_tls_kdf::tls12_extended_master_secret::<P, L>(
+                status_kdf(oxicrypt_tls_kdf::tls12_extended_master_secret::<P, L>(
                     pre_master_secret,
                     session_hash,
                     staged,
@@ -177,7 +177,7 @@ pub(crate) unsafe fn key_expansion<P: Tls12Prf<L>, const L: usize>(
             key_block_len,
             KEY_BLOCK_MAX_LEN.saturating_add(1),
             |staged| {
-                status_module(oxicrypt_tls_kdf::tls12_key_expansion::<P, L>(
+                status_kdf(oxicrypt_tls_kdf::tls12_key_expansion::<P, L>(
                     master_secret,
                     server_random,
                     client_random,

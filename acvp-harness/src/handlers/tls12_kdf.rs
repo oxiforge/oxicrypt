@@ -9,13 +9,14 @@
 //! Each group carries `hashAlg` and `keyBlockLength` (in bits).
 //!
 //! Supported hash algorithms: SHA2-256, SHA2-384, SHA2-512. A test case
-//! whose `sessionHash` is not the hash's output length, or whose randoms
-//! are not 32 bytes, is answered with [`DispatchError::Crypto`]. A group
+//! whose `sessionHash` is not the hash's output length, whose randoms
+//! are not 32 bytes, or whose `preMasterSecret` the module refuses as
+//! shorter than 14 bytes, is answered with [`DispatchError::Crypto`]. A group
 //! with any other `hashAlg`, or a `keyBlockLength` outside 8 to 2048
 //! bits, is answered with [`DispatchError::Unsupported`] before any
 //! test case is read.
 
-use crate::dispatch::{AlgorithmHandler, DispatchError};
+use crate::dispatch::{AlgorithmHandler, DispatchError, kdf_err};
 use crate::hex;
 use crate::json::JsonValue;
 use oxicrypt_hmac::{HmacSha256, HmacSha384, HmacSha512};
@@ -62,6 +63,12 @@ fn decode_random(obj: &JsonValue, name: &'static str) -> Result<[u8; 32], Dispat
         .map_err(|_| DispatchError::Crypto("TLS v1.2 KDF: random is not 32 bytes"))
 }
 
+/// The `Crypto` context an extended master secret refusal is answered with.
+const EMS_REFUSED: &str = "TLS v1.2 KDF: extended master secret refused its input";
+
+/// The `Crypto` context a key expansion refusal is answered with.
+const KEY_EXPANSION_REFUSED: &str = "TLS v1.2 KDF: key expansion refused its input";
+
 /// The longest key block `oxicrypt_tls_kdf::tls12_key_expansion_internal` accepts.
 const KEY_BLOCK_MAX_BYTES: usize = 256;
 
@@ -87,8 +94,10 @@ fn derive<P: Tls12Prf<L>, const L: usize>(
     let session_hash: &[u8; L] = session_hash.try_into().map_err(|_| {
         DispatchError::Crypto("TLS v1.2 KDF: sessionHash is not the hash's output length")
     })?;
-    tls12_extended_master_secret_internal::<P, L>(pre_master_secret, session_hash, master_secret)?;
-    tls12_key_expansion_internal::<P, L>(master_secret, server_random, client_random, key_block)?;
+    tls12_extended_master_secret_internal::<P, L>(pre_master_secret, session_hash, master_secret)
+        .map_err(kdf_err(EMS_REFUSED))?;
+    tls12_key_expansion_internal::<P, L>(master_secret, server_random, client_random, key_block)
+        .map_err(kdf_err(KEY_EXPANSION_REFUSED))?;
     Ok(())
 }
 
@@ -201,6 +210,25 @@ mod tests {
         client_random: &str,
         server_random: &str,
     ) -> JsonValue {
+        let pms = format!("0303{}", "ab".repeat(46));
+        group_with_pms(
+            hash_alg,
+            key_block_length,
+            &pms,
+            session_hash,
+            client_random,
+            server_random,
+        )
+    }
+
+    fn group_with_pms(
+        hash_alg: &str,
+        key_block_length: u64,
+        pre_master_secret: &str,
+        session_hash: &str,
+        client_random: &str,
+        server_random: &str,
+    ) -> JsonValue {
         json::parse(&format!(
             r#"{{
                 "tgId": 1,
@@ -209,13 +237,12 @@ mod tests {
                 "keyBlockLength": {key_block_length},
                 "tests": [{{
                     "tcId": 1,
-                    "preMasterSecret": "0303{pms}",
+                    "preMasterSecret": "{pre_master_secret}",
                     "sessionHash": "{session_hash}",
                     "clientRandom": "{client_random}",
                     "serverRandom": "{server_random}"
                 }}]
             }}"#,
-            pms = "ab".repeat(46),
         ))
         .unwrap()
     }
@@ -283,6 +310,29 @@ mod tests {
         }
     }
 
+    /// A 13-byte `preMasterSecret`, which the module refuses, is answered
+    /// with `Crypto` naming the TLS 1.2 KDF, not as a module fault; a
+    /// 14-byte one is answered.
+    #[test]
+    fn short_pre_master_secret_is_a_refused_input() {
+        crate::ensure_initialized().unwrap();
+        let r32 = "22".repeat(32);
+        let h = Tls12KdfRfc7627Handler;
+        for (hash_alg, hash_len) in [("SHA2-256", 32), ("SHA2-384", 48), ("SHA2-512", 64)] {
+            let sh = "11".repeat(hash_len);
+            let short = "ab".repeat(13);
+            let refused = h.handle_group(&group_with_pms(hash_alg, 1024, &short, &sh, &r32, &r32));
+            assert!(
+                matches!(refused, Err(DispatchError::Crypto(c)) if c == EMS_REFUSED),
+                "{hash_alg}: expected Crypto, got {refused:?}"
+            );
+            let shortest = "ab".repeat(14);
+            let answered =
+                h.handle_group(&group_with_pms(hash_alg, 1024, &shortest, &sh, &r32, &r32));
+            assert!(answered.is_ok(), "{hash_alg}: {:?}", answered.err());
+        }
+    }
+
     #[test]
     fn only_the_three_tested_hashes_are_answered() {
         crate::ensure_initialized().unwrap();
@@ -297,7 +347,7 @@ mod tests {
     }
 
     /// The module's key expansion accepts [`KEY_BLOCK_MAX_BYTES`] and
-    /// refuses one byte more, so the handler's bound matches it.
+    /// refuses one byte more as too long, so the handler's bound matches it.
     #[test]
     fn key_block_bound_matches_the_module() {
         crate::ensure_initialized().unwrap();
@@ -308,7 +358,7 @@ mod tests {
         let mut over = [0u8; KEY_BLOCK_MAX_BYTES + 1];
         assert_eq!(
             tls12_key_expansion_internal::<HmacSha256, 32>(&ms, &r, &r, &mut over),
-            Err(oxicrypt_module::Error::InvalidInput)
+            Err(oxicrypt_kdf::KdfError::OutputTooLong)
         );
     }
 }

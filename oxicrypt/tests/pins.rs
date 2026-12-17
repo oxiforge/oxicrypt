@@ -13,10 +13,11 @@ use std::collections::BTreeSet;
 
 use oxicrypt as b;
 use oxicrypt_hmac::{HmacSha256, HmacSha384, HmacSha512};
+use oxicrypt_kdf::KdfError;
 use oxicrypt_ml_dsa::{ml_dsa_44, ml_dsa_65, ml_dsa_87};
 use oxicrypt_ml_kem::{ml_kem_512, ml_kem_768, ml_kem_1024};
-use oxicrypt_module::{Error as ModuleError, KatEntry, State, initialize_with_tests, state};
-use oxicrypt_tls_kdf::{tls12_key_expansion, tls13_derive_secret, tls13_hkdf_expand_label};
+use oxicrypt_module::{KatEntry, State, initialize_with_tests, state};
+use oxicrypt_tls_kdf::{tls12_key_expansion, tls13_hkdf_expand_label};
 
 #[test]
 fn sizes_match_the_algorithm_crates() {
@@ -105,13 +106,15 @@ const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
     run: || Ok(()),
 }];
 
-type Fill<'a> = &'a dyn Fn(&mut [u8]) -> Result<(), ModuleError>;
+type Fill<'a> = &'a dyn Fn(&mut [u8]) -> Result<(), KdfError>;
 
-fn accepts_exactly(bound: usize, derive: Fill<'_>) {
+/// Asserts that `derive` accepts an output of `bound` bytes and refuses one
+/// byte more as too long.
+fn accepts_up_to(bound: usize, derive: Fill<'_>) {
     assert_eq!(derive(&mut vec![0; bound]), Ok(()), "{bound} bytes");
     assert_eq!(
         derive(&mut vec![0; bound + 1]),
-        Err(ModuleError::InvalidInput),
+        Err(KdfError::OutputTooLong),
         "{} bytes",
         bound + 1
     );
@@ -132,26 +135,20 @@ fn tls_bounds_match_oxicrypt_tls_kdf() {
         &|out| tls12_key_expansion::<HmacSha512, 64>(&ms, &server, &client, out),
     ];
     for derive in tls12 {
-        accepts_exactly(b::TLS12_KEY_BLOCK_MAX_LEN, derive);
+        accepts_up_to(b::TLS12_KEY_BLOCK_MAX_LEN, derive);
     }
 
     let secret = [0x0C; 48];
-    let tls13: [(usize, Fill<'_>); 4] = [
+    let tls13: [(usize, Fill<'_>); 2] = [
         (b::TLS13_SHA256_MAX_OKM_LEN, &|out| {
             tls13_hkdf_expand_label::<HmacSha256, 32>(&secret[..32], b"key", b"", out)
-        }),
-        (b::TLS13_SHA256_MAX_OKM_LEN, &|out| {
-            tls13_derive_secret::<HmacSha256, 32>(&secret[..32], b"derived", &[0; 32], out)
         }),
         (b::TLS13_SHA384_MAX_OKM_LEN, &|out| {
             tls13_hkdf_expand_label::<HmacSha384, 48>(&secret, b"key", b"", out)
         }),
-        (b::TLS13_SHA384_MAX_OKM_LEN, &|out| {
-            tls13_derive_secret::<HmacSha384, 48>(&secret, b"derived", &[0; 48], out)
-        }),
     ];
     for (bound, derive) in tls13 {
-        accepts_exactly(bound, derive);
+        accepts_up_to(bound, derive);
     }
 }
 

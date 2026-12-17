@@ -8,12 +8,14 @@
     clippy::unwrap_used,
     clippy::panic,
     clippy::print_stdout,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
 )]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oxicrypt_hmac::{HmacSha256, HmacSha384, HmacSha512};
+use oxicrypt_kdf::KdfError;
 use oxicrypt_module::{
     AlgorithmProfile, Error, KatEntry, SelfTestFailure, Service, State, active_profile,
     initialize_with_profile, initialize_with_tests, state,
@@ -41,8 +43,8 @@ const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
     run: || Ok(()),
 }];
 
-type Derive = fn(&[u8], &mut [u8; MASTER_SECRET_LEN]) -> Result<(), Error>;
-type Fill = fn(&mut [u8]) -> Result<(), Error>;
+type Derive = fn(&[u8], &mut [u8; MASTER_SECRET_LEN]) -> Result<(), KdfError>;
+type Fill = fn(&mut [u8]) -> Result<(), KdfError>;
 
 /// How a function is called, and with which invalid input besides valid
 /// input.
@@ -54,7 +56,7 @@ enum Shape {
     /// Called with a 64-, a 0- and a 257-byte key block.
     KeyBlock(Fill),
     /// Called with a valid label and with an empty one, into a 64-byte
-    /// output.
+    /// buffer; the Derive-Secret forms write only its first `L` bytes.
     Tls13 { valid: Fill, empty_label: Fill },
 }
 
@@ -69,58 +71,62 @@ struct Instantiation {
 fn ems<P: Tls12Prf<L>, const L: usize>(
     pre_master_secret: &[u8],
     out: &mut [u8; MASTER_SECRET_LEN],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
     tls12_extended_master_secret::<P, L>(pre_master_secret, &[0x11; L], out)
 }
 
 fn ems_internal<P: Tls12Prf<L>, const L: usize>(
     pre_master_secret: &[u8],
     out: &mut [u8; MASTER_SECRET_LEN],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
     tls12_extended_master_secret_internal::<P, L>(pre_master_secret, &[0x11; L], out)
 }
 
-fn key_expansion<P: Tls12Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), Error> {
+fn key_expansion<P: Tls12Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), KdfError> {
     tls12_key_expansion::<P, L>(&[0x22; 48], &[0x33; 32], &[0x44; 32], out)
 }
 
-fn key_expansion_internal<P: Tls12Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), Error> {
+fn key_expansion_internal<P: Tls12Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), KdfError> {
     tls12_key_expansion_internal::<P, L>(&[0x22; 48], &[0x33; 32], &[0x44; 32], out)
 }
 
-fn expand_label<P: Tls13Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), Error> {
+fn expand_label<P: Tls13Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), KdfError> {
     tls13_hkdf_expand_label::<P, L>(&[0x55; L], b"key", b"", out)
 }
 
-fn expand_label_empty<P: Tls13Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), Error> {
+fn expand_label_empty<P: Tls13Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), KdfError> {
     tls13_hkdf_expand_label::<P, L>(&[0x55; L], b"", b"", out)
 }
 
-fn expand_label_internal<P: Tls13Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), Error> {
+fn expand_label_internal<P: Tls13Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), KdfError> {
     tls13_hkdf_expand_label_internal::<P, L>(&[0x55; L], b"key", b"", out)
 }
 
 fn expand_label_internal_empty<P: Tls13Prf<L>, const L: usize>(
     out: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
     tls13_hkdf_expand_label_internal::<P, L>(&[0x55; L], b"", b"", out)
 }
 
-fn derive_secret<P: Tls13Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), Error> {
+fn derive_secret<P: Tls13Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), KdfError> {
+    let out = &mut out[..L];
     tls13_derive_secret::<P, L>(&[0x55; L], b"derived", &[0x66; L], out)
 }
 
-fn derive_secret_empty<P: Tls13Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), Error> {
+fn derive_secret_empty<P: Tls13Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), KdfError> {
+    let out = &mut out[..L];
     tls13_derive_secret::<P, L>(&[0x55; L], b"", &[0x66; L], out)
 }
 
-fn derive_secret_internal<P: Tls13Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), Error> {
+fn derive_secret_internal<P: Tls13Prf<L>, const L: usize>(out: &mut [u8]) -> Result<(), KdfError> {
+    let out = &mut out[..L];
     tls13_derive_secret_internal::<P, L>(&[0x55; L], b"derived", &[0x66; L], out)
 }
 
 fn derive_secret_internal_empty<P: Tls13Prf<L>, const L: usize>(
     out: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
+    let out = &mut out[..L];
     tls13_derive_secret_internal::<P, L>(&[0x55; L], b"", &[0x66; L], out)
 }
 
@@ -215,28 +221,29 @@ const INSTANTIATIONS: [Instantiation; 10] = [
 /// What a call is expected to do.
 #[derive(Clone, Copy, Debug)]
 enum Expect {
-    /// Return this error for valid and invalid input alike, and leave the
-    /// output buffer as it was passed.
+    /// Return this module error for valid and invalid input alike, and
+    /// leave the output buffer as it was passed.
     Refused(Error),
-    /// Run: succeed on valid input and refuse invalid input with
-    /// `InvalidInput`.
+    /// Run: succeed on valid input and refuse invalid input, leaving the
+    /// output buffer as it was passed: a 257-byte key block with
+    /// `OutputTooLong`, any other with `InvalidInput`.
     Runs,
 }
 
-fn call(f: Fill, len: usize) -> (Result<(), Error>, Vec<u8>) {
+fn call(f: Fill, len: usize) -> (Result<(), KdfError>, Vec<u8>) {
     let mut out = vec![PATTERN; len];
     let result = f(&mut out);
     assert_eq!(out.len(), len);
     (result, out)
 }
 
-fn call_master_secret(f: Derive, pre_master_secret: &[u8]) -> (Result<(), Error>, Vec<u8>) {
+fn call_master_secret(f: Derive, pre_master_secret: &[u8]) -> (Result<(), KdfError>, Vec<u8>) {
     let mut out = [PATTERN; MASTER_SECRET_LEN];
     let result = f(pre_master_secret, &mut out);
     (result, out.to_vec())
 }
 
-fn refused_untouched(what: &str, (result, out): (Result<(), Error>, Vec<u8>), e: Error) {
+fn refused_untouched(what: &str, (result, out): (Result<(), KdfError>, Vec<u8>), e: KdfError) {
     assert_eq!(result, Err(e), "{what}");
     assert!(out.iter().all(|&b| b == PATTERN), "{what}: output written");
 }
@@ -250,13 +257,13 @@ fn check(what: &str, shape: Shape, expect: Expect) -> usize {
             let empty = call_master_secret(f, &[]);
             let refusal = match expect {
                 Expect::Refused(e) => {
-                    refused_untouched(what, valid, e);
-                    e
+                    refused_untouched(what, valid, KdfError::Module(e));
+                    KdfError::Module(e)
                 }
                 Expect::Runs => {
                     assert_eq!(valid.0, Ok(()), "{what}");
                     assert!(valid.1.iter().any(|&b| b != PATTERN), "{what}: not written");
-                    Error::InvalidInput
+                    KdfError::Module(Error::InvalidInput)
                 }
             };
             refused_untouched(&format!("{what}, empty pre-master secret"), empty, refusal);
@@ -265,19 +272,20 @@ fn check(what: &str, shape: Shape, expect: Expect) -> usize {
         Shape::KeyBlock(f) => {
             let valid = call(f, OUT_LEN);
             let invalid = [(0, call(f, 0)), (257, call(f, 257))];
-            let refusal = match expect {
-                Expect::Refused(e) => {
-                    refused_untouched(what, valid, e);
-                    e
-                }
+            for (len, outcome) in invalid {
+                let refusal = match expect {
+                    Expect::Refused(e) => KdfError::Module(e),
+                    Expect::Runs if len == 0 => KdfError::Module(Error::InvalidInput),
+                    Expect::Runs => KdfError::OutputTooLong,
+                };
+                refused_untouched(&format!("{what}, {len}-byte key block"), outcome, refusal);
+            }
+            match expect {
+                Expect::Refused(e) => refused_untouched(what, valid, KdfError::Module(e)),
                 Expect::Runs => {
                     assert_eq!(valid.0, Ok(()), "{what}");
                     assert!(valid.1.iter().any(|&b| b != PATTERN), "{what}: not written");
-                    Error::InvalidInput
                 }
-            };
-            for (len, outcome) in invalid {
-                refused_untouched(&format!("{what}, {len}-byte key block"), outcome, refusal);
             }
             3
         }
@@ -286,16 +294,16 @@ fn check(what: &str, shape: Shape, expect: Expect) -> usize {
             let empty = call(empty_label, OUT_LEN);
             match expect {
                 Expect::Refused(e) => {
-                    refused_untouched(what, valid, e);
-                    refused_untouched(&format!("{what}, empty label"), empty, e);
+                    refused_untouched(what, valid, KdfError::Module(e));
+                    refused_untouched(&format!("{what}, empty label"), empty, KdfError::Module(e));
                 }
                 Expect::Runs => {
                     assert_eq!(valid.0, Ok(()), "{what}");
                     assert!(valid.1.iter().any(|&b| b != PATTERN), "{what}: not written");
-                    assert_eq!(empty.0, Err(Error::InvalidInput), "{what}, empty label");
-                    assert!(
-                        empty.1.iter().all(|&b| b == 0),
-                        "{what}, empty label: output not zeroized"
+                    refused_untouched(
+                        &format!("{what}, empty label"),
+                        empty,
+                        KdfError::Module(Error::InvalidInput),
                     );
                 }
             }

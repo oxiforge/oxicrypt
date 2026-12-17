@@ -124,6 +124,17 @@ pub(crate) fn primitive_err(
     }
 }
 
+/// Maps the error of a KDF `*_internal` function: a module refusal goes
+/// through [`primitive_err`], so a refused input becomes
+/// `Crypto(context)`, and an output longer than the function's maximum
+/// becomes `Crypto(context)`.
+pub(crate) fn kdf_err(context: &'static str) -> impl Fn(oxicrypt_kdf::KdfError) -> DispatchError {
+    move |e| match e {
+        oxicrypt_kdf::KdfError::Module(m) => primitive_err(context)(m),
+        oxicrypt_kdf::KdfError::OutputTooLong => DispatchError::Crypto(context),
+    }
+}
+
 /// Maps a DRBG reseed or generate error: a module refusal goes through
 /// [`primitive_err`], the too-short entropy refusal becomes
 /// `InputRefused` so it reaches the operator by name, and every other
@@ -429,6 +440,29 @@ pub fn process(prompt: &JsonValue, registry: &Registry) -> Result<JsonValue, Dis
 mod tests {
     use super::*;
     use crate::json;
+
+    /// A KDF's refused input and its over-long output become
+    /// `Crypto(context)`; any other module error stays a `Module` error.
+    #[test]
+    fn kdf_error_mapping() {
+        let map = kdf_err("KDF context");
+        assert!(matches!(
+            map(oxicrypt_kdf::KdfError::Module(
+                oxicrypt_module::Error::InvalidInput
+            )),
+            DispatchError::Crypto("KDF context")
+        ));
+        assert!(matches!(
+            map(oxicrypt_kdf::KdfError::OutputTooLong),
+            DispatchError::Crypto("KDF context")
+        ));
+        assert!(matches!(
+            map(oxicrypt_kdf::KdfError::Module(
+                oxicrypt_module::Error::AlreadyFailed
+            )),
+            DispatchError::Module(oxicrypt_module::Error::AlreadyFailed)
+        ));
+    }
 
     #[test]
     fn registry_lookup() {

@@ -34,7 +34,7 @@
 //! [`Tls13Prf`] is implemented for. Any other is answered with
 //! [`DispatchError::Unsupported`].
 
-use crate::dispatch::{AlgorithmHandler, DispatchError};
+use crate::dispatch::{AlgorithmHandler, DispatchError, kdf_err};
 use crate::hex;
 use crate::json::JsonValue;
 use oxicrypt_hmac::{HmacSha256, HmacSha384};
@@ -116,6 +116,9 @@ fn sha256_hash(data: &[u8]) -> Result<[u8; 32], DispatchError> {
 fn sha384_hash(data: &[u8]) -> Result<[u8; 48], DispatchError> {
     sha384(data).map_err(|_| DispatchError::Crypto("TLS-v1.3 KDF: sha384 failed"))
 }
+
+/// The `Crypto` context a Derive-Secret refusal is answered with.
+const DERIVE_SECRET_REFUSED: &str = "TLS-v1.3 KDF: Derive-Secret refused its input";
 
 /// HKDF-Extract (RFC 5869 §2.2) through the module's TLS 1.3 extract.
 fn module_extract<P: HkdfTls13Prf<L>, const L: usize>(
@@ -226,7 +229,8 @@ where
         b"c e traffic",
         &th_client_hello,
         &mut client_early_traffic_secret,
-    )?;
+    )
+    .map_err(kdf_err(DERIVE_SECRET_REFUSED))?;
 
     let mut early_exporter_master_secret = [0u8; L];
     tls13_derive_secret_internal::<P, L>(
@@ -234,7 +238,8 @@ where
         b"e exp master",
         &th_client_hello,
         &mut early_exporter_master_secret,
-    )?;
+    )
+    .map_err(kdf_err(DERIVE_SECRET_REFUSED))?;
 
     // Hash of the empty string for the "derived" Derive-Secret calls.
     let th_empty = hash_fn(&[])?;
@@ -245,7 +250,8 @@ where
         b"derived",
         &th_empty,
         &mut handshake_extract_salt,
-    )?;
+    )
+    .map_err(kdf_err(DERIVE_SECRET_REFUSED))?;
     let handshake_secret: [u8; L] = module_extract::<P, L>(Some(&handshake_extract_salt), dhe)?;
 
     let mut client_handshake_traffic_secret = [0u8; L];
@@ -254,7 +260,8 @@ where
         b"c hs traffic",
         &th_server_hello,
         &mut client_handshake_traffic_secret,
-    )?;
+    )
+    .map_err(kdf_err(DERIVE_SECRET_REFUSED))?;
 
     let mut server_handshake_traffic_secret = [0u8; L];
     tls13_derive_secret_internal::<P, L>(
@@ -262,7 +269,8 @@ where
         b"s hs traffic",
         &th_server_hello,
         &mut server_handshake_traffic_secret,
-    )?;
+    )
+    .map_err(kdf_err(DERIVE_SECRET_REFUSED))?;
 
     let mut master_extract_salt = [0u8; L];
     tls13_derive_secret_internal::<P, L>(
@@ -270,7 +278,8 @@ where
         b"derived",
         &th_empty,
         &mut master_extract_salt,
-    )?;
+    )
+    .map_err(kdf_err(DERIVE_SECRET_REFUSED))?;
     let master_secret: [u8; L] = module_extract::<P, L>(Some(&master_extract_salt), &zero)?;
 
     let mut client_application_traffic_secret = [0u8; L];
@@ -279,7 +288,8 @@ where
         b"c ap traffic",
         &th_server_finished,
         &mut client_application_traffic_secret,
-    )?;
+    )
+    .map_err(kdf_err(DERIVE_SECRET_REFUSED))?;
 
     let mut server_application_traffic_secret = [0u8; L];
     tls13_derive_secret_internal::<P, L>(
@@ -287,7 +297,8 @@ where
         b"s ap traffic",
         &th_server_finished,
         &mut server_application_traffic_secret,
-    )?;
+    )
+    .map_err(kdf_err(DERIVE_SECRET_REFUSED))?;
 
     let mut exporter_master_secret = [0u8; L];
     tls13_derive_secret_internal::<P, L>(
@@ -295,7 +306,8 @@ where
         b"exp master",
         &th_server_finished,
         &mut exporter_master_secret,
-    )?;
+    )
+    .map_err(kdf_err(DERIVE_SECRET_REFUSED))?;
 
     let mut resumption_master_secret = [0u8; L];
     tls13_derive_secret_internal::<P, L>(
@@ -303,7 +315,8 @@ where
         b"res master",
         &th_client_finished,
         &mut resumption_master_secret,
-    )?;
+    )
+    .map_err(kdf_err(DERIVE_SECRET_REFUSED))?;
 
     Ok(JsonValue::Object(vec![
         ("tcId".to_string(), JsonValue::Number(tc_id)),

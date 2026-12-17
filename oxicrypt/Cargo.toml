@@ -31,6 +31,7 @@ oxicrypt-ml-kem = { path = "../crates/oxicrypt-ml-kem" }
 oxicrypt-tls-kdf = { path = "../crates/oxicrypt-tls-kdf" }
 oxicrypt-module = { path = "../crates/oxicrypt-module" }
 oxicrypt-hmac = { path = "../crates/oxicrypt-hmac" }
+oxicrypt-kdf = { path = "../crates/oxicrypt-kdf" }
 
 [[example]]
 name = "probe"

@@ -22,6 +22,11 @@
 //! ([`Error::NotOperational`]), that the active algorithm profile admits
 //! `P::SERVICE` ([`Error::AlgorithmRestricted`]), and then its inputs.
 //!
+//! The derivation functions return [`KdfError`]: a module error arrives as
+//! [`KdfError::Module`], and an output longer than the function's maximum
+//! as [`KdfError::OutputTooLong`]. The two self-tests return
+//! [`SelfTestFailure`].
+//!
 //! The TLS 1.2 KDF is the RFC 7627 form only. The crate offers no
 //! derivation of a master secret without the extended master secret, and
 //! no TLS 1.2 PRF over a caller-chosen label:
@@ -112,14 +117,16 @@
 //!
 //! | Value | Size |
 //! |---|---|
-//! | Pre-master secret | at least 1 byte |
+//! | Pre-master secret | at least 14 bytes (112 bits, SP 800-131A Rev. 2 Table 9) |
 //! | Session hash | `H` bytes: 32, 48 or 64 for SHA-256, SHA-384, SHA-512 |
 //! | Master secret | 48 bytes ([`MASTER_SECRET_LEN`]) |
 //! | Each random | 32 bytes |
 //! | Key block | 1 to 256 bytes |
+//! | TLS 1.3 secret | at least `H` bytes (RFC 5869 §2.3) |
 //! | TLS 1.3 label | 1 to 249 bytes |
 //! | TLS 1.3 context | 0 to 255 bytes |
-//! | TLS 1.3 output | 1 to 255 × `H` bytes |
+//! | HKDF-Expand-Label output | 1 to 255 × `H` bytes |
+//! | Derive-Secret transcript hash and output | exactly `H` bytes (RFC 8446 §7.1) |
 //!
 //! # Secrets
 //!
@@ -129,9 +136,9 @@
 //! buffer, which zeroizes on drop, and copy it to `master_secret_out` or
 //! `key_block_out` only once that check passes. The TLS 1.3 functions
 //! derive into `out`. When the derivation or that check fails, the caller's
-//! buffer holds zeros for its full length when the function returns. A
-//! TLS 1.2 refusal decided before the derivation starts, and a TLS 1.3
-//! refusal by the entry checks, leave it as the caller passed it.
+//! buffer holds zeros for its full length when the function returns. Every
+//! refusal decided before the derivation starts, the state, profile, input
+//! and output-length checks, leaves it as the caller passed it.
 //!
 //! # Self-tests
 //!
@@ -146,7 +153,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use oxicrypt_kdf::PrfHmac;
+use oxicrypt_kdf::{KdfError, PrfHmac};
 use oxicrypt_module::{
     Error, KatEntry, SelfTestFailure, Service, require_allowed, require_operational,
     require_operational_for_output, require_self_test_started,
@@ -401,19 +408,32 @@ pub const MASTER_SECRET_LEN: usize = 48;
 /// need 160 (two 48-byte MAC keys and two 32-byte keys).
 const KEY_BLOCK_MAX_LEN: usize = 256;
 
+/// The shortest pre-master secret, 14 bytes: the pre-master secret keys the
+/// PRF's HMAC, and SP 800-131A Rev. 2 Table 9 disallows HMAC keys of less
+/// than 112 bits.
+const PRE_MASTER_SECRET_MIN_LEN: usize = 14;
+
 /// [`tls12_extended_master_secret`] without the approved-service gate, for
 /// the power-up self-test and the ACVP harness. Not an approved service.
 ///
-/// Returns [`Error::NotOperational`] unless [`require_self_test_started`]
-/// admits the call: in `Operational`, or in `SelfTest` on the thread
-/// running the power-up self-tests. Otherwise as
-/// [`tls12_extended_master_secret`], from its input check on, with
-/// [`require_self_test_started`] as the check before the output is copied.
+/// # Errors
+///
+/// The first check that fails decides the result. The first two leave
+/// `master_secret_out` as the caller passed it.
+///
+/// 1. `KdfError::Module(Error::NotOperational)` unless
+///    [`require_self_test_started`] admits the call: in `Operational`, or
+///    in `SelfTest` on the thread running the power-up self-tests.
+/// 2. `KdfError::Module(Error::InvalidInput)` if `pre_master_secret` is
+///    shorter than 14 bytes, the empty one included.
+/// 3. The PRF's error, or `KdfError::Module(Error::NotOperational)` if
+///    [`require_self_test_started`] refuses once the derivation completes;
+///    `master_secret_out` then holds zeros for its full length.
 pub fn tls12_extended_master_secret_internal<P: Tls12Prf<L>, const L: usize>(
     pre_master_secret: &[u8],
     session_hash: &[u8; L],
     master_secret_out: &mut [u8; MASTER_SECRET_LEN],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
     require_self_test_started()?;
     tls12_extended_master_secret_checked::<P, L>(
         require_self_test_started,
@@ -436,9 +456,9 @@ fn tls12_extended_master_secret_checked<P: Tls12Prf<L>, const L: usize>(
     pre_master_secret: &[u8],
     session_hash: &[u8; L],
     master_secret_out: &mut [u8; MASTER_SECRET_LEN],
-) -> Result<(), Error> {
-    if pre_master_secret.is_empty() {
-        return Err(Error::InvalidInput);
+) -> Result<(), KdfError> {
+    if pre_master_secret.len() < PRE_MASTER_SECRET_MIN_LEN {
+        return Err(KdfError::Module(Error::InvalidInput));
     }
     let mut master_secret = Zeroizing::new([0u8; MASTER_SECRET_LEN]);
     match tls12_prf_internal::<P, L>(
@@ -455,7 +475,7 @@ fn tls12_extended_master_secret_checked<P: Tls12Prf<L>, const L: usize>(
         }
         Err(e) => {
             oxicrypt_zeroize::zeroize(master_secret_out);
-            Err(e)
+            Err(KdfError::Module(e))
         }
     }
 }
@@ -478,19 +498,23 @@ fn tls12_extended_master_secret_checked<P: Tls12Prf<L>, const L: usize>(
 /// The first check that fails decides the result. The first three leave
 /// `master_secret_out` as the caller passed it.
 ///
-/// 1. [`Error::NotOperational`] if the module is not `Operational`.
-/// 2. [`Error::AlgorithmRestricted`] carrying `P::SERVICE` if the active
-///    profile does not admit it.
-/// 3. [`Error::InvalidInput`] if `pre_master_secret` is empty.
-/// 4. [`Error::NotOperational`] if the module leaves `Operational` during
-///    the derivation or before the master secret is copied, checked again
-///    with [`oxicrypt_module::require_operational_for_output`];
+/// 1. `KdfError::Module(Error::NotOperational)` if the module is not
+///    `Operational`.
+/// 2. `KdfError::Module(Error::AlgorithmRestricted)` carrying `P::SERVICE`
+///    if the active profile does not admit it.
+/// 3. `KdfError::Module(Error::InvalidInput)` if `pre_master_secret` is
+///    shorter than 14 bytes, the empty one included (SP 800-131A Rev. 2
+///    Table 9: HMAC keys of less than 112 bits are disallowed).
+/// 4. The PRF's error, or `KdfError::Module(Error::NotOperational)` if the
+///    module leaves `Operational` during the derivation or before the
+///    master secret is copied, checked again with
+///    [`oxicrypt_module::require_operational_for_output`];
 ///    `master_secret_out` then holds zeros for its full length.
 pub fn tls12_extended_master_secret<P: Tls12Prf<L>, const L: usize>(
     pre_master_secret: &[u8],
     session_hash: &[u8; L],
     master_secret_out: &mut [u8; MASTER_SECRET_LEN],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
     require_operational()?;
     require_allowed(P::SERVICE)?;
     tls12_extended_master_secret_checked::<P, L>(
@@ -504,17 +528,26 @@ pub fn tls12_extended_master_secret<P: Tls12Prf<L>, const L: usize>(
 /// [`tls12_key_expansion`] without the approved-service gate, for the
 /// power-up self-test and the ACVP harness. Not an approved service.
 ///
-/// Returns [`Error::NotOperational`] unless [`require_self_test_started`]
-/// admits the call: in `Operational`, or in `SelfTest` on the thread
-/// running the power-up self-tests. Otherwise as [`tls12_key_expansion`],
-/// from its input check on, with [`require_self_test_started`] as the check
-/// before the output is copied.
+/// # Errors
+///
+/// The first check that fails decides the result. The first three leave
+/// `key_block_out` as the caller passed it.
+///
+/// 1. `KdfError::Module(Error::NotOperational)` unless
+///    [`require_self_test_started`] admits the call: in `Operational`, or
+///    in `SelfTest` on the thread running the power-up self-tests.
+/// 2. `KdfError::Module(Error::InvalidInput)` if `key_block_out` is empty.
+/// 3. [`KdfError::OutputTooLong`] if `key_block_out` is longer than 256
+///    bytes.
+/// 4. The PRF's error, or `KdfError::Module(Error::NotOperational)` if
+///    [`require_self_test_started`] refuses once the derivation completes;
+///    `key_block_out` then holds zeros for its full length.
 pub fn tls12_key_expansion_internal<P: Tls12Prf<L>, const L: usize>(
     master_secret: &[u8; MASTER_SECRET_LEN],
     server_random: &[u8; 32],
     client_random: &[u8; 32],
     key_block_out: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
     require_self_test_started()?;
     tls12_key_expansion_checked::<P, L>(
         require_self_test_started,
@@ -535,14 +568,14 @@ fn tls12_key_expansion_checked<P: Tls12Prf<L>, const L: usize>(
     server_random: &[u8; 32],
     client_random: &[u8; 32],
     key_block_out: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
+    if key_block_out.is_empty() {
+        return Err(KdfError::Module(Error::InvalidInput));
+    }
     let mut key_block = Zeroizing::new([0u8; KEY_BLOCK_MAX_LEN]);
     let Some(staged) = key_block.get_mut(..key_block_out.len()) else {
-        return Err(Error::InvalidInput);
+        return Err(KdfError::OutputTooLong);
     };
-    if staged.is_empty() {
-        return Err(Error::InvalidInput);
-    }
     // RFC 5246 §6.3: the seed is server_random + client_random.
     match tls12_prf_internal::<P, L>(
         master_secret,
@@ -558,7 +591,7 @@ fn tls12_key_expansion_checked<P: Tls12Prf<L>, const L: usize>(
         }
         Err(e) => {
             oxicrypt_zeroize::zeroize(key_block_out);
-            Err(e)
+            Err(KdfError::Module(e))
         }
     }
 }
@@ -575,16 +608,19 @@ fn tls12_key_expansion_checked<P: Tls12Prf<L>, const L: usize>(
 ///
 /// # Errors
 ///
-/// The first check that fails decides the result. The first three leave
+/// The first check that fails decides the result. The first four leave
 /// `key_block_out` as the caller passed it.
 ///
-/// 1. [`Error::NotOperational`] if the module is not `Operational`.
-/// 2. [`Error::AlgorithmRestricted`] carrying `P::SERVICE` if the active
-///    profile does not admit it.
-/// 3. [`Error::InvalidInput`] if `key_block_out` is empty or longer than
-///    256 bytes.
-/// 4. [`Error::NotOperational`] if the module leaves `Operational` during
-///    the derivation or before the key block is copied, checked again with
+/// 1. `KdfError::Module(Error::NotOperational)` if the module is not
+///    `Operational`.
+/// 2. `KdfError::Module(Error::AlgorithmRestricted)` carrying `P::SERVICE`
+///    if the active profile does not admit it.
+/// 3. `KdfError::Module(Error::InvalidInput)` if `key_block_out` is empty.
+/// 4. [`KdfError::OutputTooLong`] if `key_block_out` is longer than 256
+///    bytes.
+/// 5. The PRF's error, or `KdfError::Module(Error::NotOperational)` if the
+///    module leaves `Operational` during the derivation or before the key
+///    block is copied, checked again with
 ///    [`oxicrypt_module::require_operational_for_output`]; `key_block_out`
 ///    then holds zeros for its full length.
 pub fn tls12_key_expansion<P: Tls12Prf<L>, const L: usize>(
@@ -592,7 +628,7 @@ pub fn tls12_key_expansion<P: Tls12Prf<L>, const L: usize>(
     server_random: &[u8; 32],
     client_random: &[u8; 32],
     key_block_out: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
     require_operational()?;
     require_allowed(P::SERVICE)?;
     tls12_key_expansion_checked::<P, L>(
@@ -611,37 +647,110 @@ pub fn tls12_key_expansion<P: Tls12Prf<L>, const L: usize>(
 /// `opaque context<0..255>` (1 + ≤255).
 const HKDF_LABEL_SCRATCH: usize = 2 + 1 + 255 + 1 + 255;
 
+/// Rows 3 and 4 of the TLS 1.3 refusal order: a `secret` shorter than `L`
+/// bytes, and a label or context outside the RFC 8446 §7.1 bounds.
+///
+/// RFC 5869 §2.3 takes a PRK of "at least HashLen octets", and RFC 8446
+/// §7.1 passes `Secret` to HKDF-Expand as that PRK. `opaque label<7..255> =
+/// "tls13 " + Label` and `opaque context<0..255>`, so Label is 1 to 249
+/// bytes and the context at most 255; a value outside those bounds is
+/// refused rather than truncated into a different HkdfLabel.
+fn tls13_secret_label_context<const L: usize>(
+    secret: &[u8],
+    label: &[u8],
+    context: &[u8],
+) -> Result<(), KdfError> {
+    if secret.len() < L {
+        return Err(KdfError::Module(Error::InvalidInput));
+    }
+    if label.is_empty() || label.len() > 255 - 6 || context.len() > 255 {
+        return Err(KdfError::Module(Error::InvalidInput));
+    }
+    Ok(())
+}
+
+/// Rows 3 to 6 of [`tls13_hkdf_expand_label`] and its `_internal` form.
+#[allow(clippy::arithmetic_side_effects)]
+fn tls13_expand_label_inputs<const L: usize>(
+    secret: &[u8],
+    label: &[u8],
+    context: &[u8],
+    out: &[u8],
+) -> Result<(), KdfError> {
+    tls13_secret_label_context::<L>(secret, label, context)?;
+    if out.is_empty() {
+        return Err(KdfError::Module(Error::InvalidInput));
+    }
+    // RFC 5869 §2.3: HKDF-Expand numbers its blocks with one byte, so the
+    // output is at most 255 blocks.
+    if out.len() > 255 * L {
+        return Err(KdfError::OutputTooLong);
+    }
+    Ok(())
+}
+
+/// Rows 3 to 5 of [`tls13_derive_secret`] and its `_internal` form. RFC 8446
+/// §7.1 defines Derive-Secret as HKDF-Expand-Label over
+/// `Transcript-Hash(Messages)` to `Hash.length` bytes, so the transcript hash
+/// and the output are each exactly `L` bytes.
+fn tls13_derive_secret_inputs<const L: usize>(
+    secret: &[u8],
+    label: &[u8],
+    transcript_hash: &[u8],
+    out: &[u8],
+) -> Result<(), KdfError> {
+    tls13_secret_label_context::<L>(secret, label, transcript_hash)?;
+    if transcript_hash.len() != L || out.len() != L {
+        return Err(KdfError::Module(Error::InvalidInput));
+    }
+    Ok(())
+}
+
 /// [`tls13_hkdf_expand_label`] without the approved-service gate, for the
 /// power-up self-test and the ACVP harness. Not an approved service.
 ///
-/// Returns [`Error::NotOperational`] unless [`require_self_test_started`]
-/// admits the call: in `Operational`, or in `SelfTest` on the thread
-/// running the power-up self-tests. Otherwise as
-/// [`tls13_hkdf_expand_label`], from its input check on, with
-/// [`require_self_test_started`] as the check after the derivation.
+/// # Errors
+///
+/// The first check that fails decides the result. Rows 1 to 5 leave `out`
+/// as the caller passed it; rows 6 and 7 leave it zeroized for its full
+/// length.
+///
+/// 1. `KdfError::Module(Error::NotOperational)` unless
+///    [`require_self_test_started`] admits the call: in `Operational`, or
+///    in `SelfTest` on the thread running the power-up self-tests.
+/// 2. `KdfError::Module(Error::InvalidInput)` if `secret` is shorter than
+///    `L` bytes, the empty secret included.
+/// 3. `KdfError::Module(Error::InvalidInput)` if `label` is empty or longer
+///    than 249 bytes, or `context` is longer than 255 bytes.
+/// 4. `KdfError::Module(Error::InvalidInput)` if `out` is empty.
+/// 5. [`KdfError::OutputTooLong`] if `out` is longer than 255 × `L` bytes.
+/// 6. The PRF's error.
+/// 7. `KdfError::Module(Error::NotOperational)` if
+///    [`require_self_test_started`] refuses once the derivation completes.
 pub fn tls13_hkdf_expand_label_internal<P: Tls13Prf<L>, const L: usize>(
     secret: &[u8],
     label: &[u8],
     context: &[u8],
     out: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
     require_self_test_started()?;
+    tls13_expand_label_inputs::<L>(secret, label, context, out)?;
     tls13_hkdf_expand_label_checked::<P, L>(require_self_test_started, secret, label, context, out)
 }
 
-/// Body of the two TLS 1.3 functions and their `_internal` forms, from the
-/// input check on. The output is derived into `out`, and `output_check`
-/// runs after the derivation; on any failure `out` is zeroized for its full
-/// length before the function returns.
+/// Body of the two TLS 1.3 functions and their `_internal` forms, called
+/// once their inputs are checked. The output is derived into `out`, and
+/// `output_check` runs after the derivation; on any failure `out` is
+/// zeroized for its full length before the function returns.
 fn tls13_hkdf_expand_label_checked<P: Tls13Prf<L>, const L: usize>(
     output_check: OutputCheck,
     secret: &[u8],
     label: &[u8],
     context: &[u8],
     out: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
     let result = tls13_hkdf_expand_label_no_zeroize::<P, L>(secret, label, context, out)
-        .and_then(|()| output_check());
+        .and_then(|()| output_check().map_err(KdfError::Module));
     if result.is_err() {
         oxicrypt_zeroize::zeroize(out);
     }
@@ -650,33 +759,28 @@ fn tls13_hkdf_expand_label_checked<P: Tls13Prf<L>, const L: usize>(
 
 /// HKDF-Expand-Label into `out`, expanding through
 /// `oxicrypt_kdf::hkdf_expand_internal`, which zeroizes `out` on a PRF
-/// error. [`tls13_hkdf_expand_label_checked`] zeroizes `out` on every
-/// `Err`.
+/// error and whose `KdfError` is returned unchanged.
+/// [`tls13_hkdf_expand_label_checked`] zeroizes `out` on every `Err`.
 #[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 fn tls13_hkdf_expand_label_no_zeroize<P: PrfHmac<L>, const L: usize>(
     secret: &[u8],
     label: &[u8],
     context: &[u8],
     out: &mut [u8],
-) -> Result<(), Error> {
-    // RFC 8446 §7.1: `opaque label<7..255> = "tls13 " + Label` and
-    // `opaque context<0..255>`, so Label is 1 to 249 bytes and the context
-    // at most 255. A value outside those bounds is refused rather than
-    // truncated into a different HkdfLabel.
-    if label.is_empty() || label.len() > 255 - 6 || context.len() > 255 {
-        return Err(Error::InvalidInput);
-    }
+) -> Result<(), KdfError> {
     let mut scratch = [0u8; HKDF_LABEL_SCRATCH];
+    // Every caller has refused an `out` longer than 255 × `L` bytes (at most
+    // 12,240), a label longer than 249 bytes and a context longer than 255,
+    // so none of these three conversions fails for it.
     let Ok(length) = u16::try_from(out.len()) else {
-        return Err(Error::InvalidInput);
+        return Err(KdfError::Module(Error::InvalidInput));
     };
     scratch[0..2].copy_from_slice(&length.to_be_bytes());
-    // The bounds checked above make both length bytes fit in a `u8`.
     let Ok(full_label_len) = u8::try_from(6 + label.len()) else {
-        return Err(Error::InvalidInput);
+        return Err(KdfError::Module(Error::InvalidInput));
     };
     let Ok(context_len) = u8::try_from(context.len()) else {
-        return Err(Error::InvalidInput);
+        return Err(KdfError::Module(Error::InvalidInput));
     };
     scratch[2] = full_label_len;
     scratch[3..9].copy_from_slice(b"tls13 ");
@@ -686,33 +790,37 @@ fn tls13_hkdf_expand_label_no_zeroize<P: PrfHmac<L>, const L: usize>(
     scratch[context_off + 1..context_off + 1 + context.len()].copy_from_slice(context);
     let info_len = context_off + 1 + context.len();
     let info = &scratch[..info_len];
-
-    // RFC 5869 §2.3: HKDF-Expand numbers its blocks with one byte, so the
-    // output is at most 255 blocks.
-    if out.len() > 255 * L {
-        return Err(Error::InvalidInput);
-    }
-    oxicrypt_kdf::hkdf_expand_internal::<P, L>(secret, info, out).map_err(|e| match e {
-        oxicrypt_kdf::KdfError::Module(e) => e,
-        oxicrypt_kdf::KdfError::OutputTooLong => Error::InvalidInput,
-    })
+    oxicrypt_kdf::hkdf_expand_internal::<P, L>(secret, info, out)
 }
 
 /// [`tls13_derive_secret`] without the approved-service gate, for the
 /// power-up self-test and the ACVP harness. Not an approved service.
 ///
-/// Returns [`Error::NotOperational`] unless [`require_self_test_started`]
-/// admits the call: in `Operational`, or in `SelfTest` on the thread
-/// running the power-up self-tests. Otherwise as [`tls13_derive_secret`],
-/// from its input check on, with [`require_self_test_started`] as the check
-/// after the derivation.
+/// # Errors
+///
+/// The first check that fails decides the result. Rows 1 to 4 leave `out`
+/// as the caller passed it; rows 5 and 6 leave it zeroized.
+///
+/// 1. `KdfError::Module(Error::NotOperational)` unless
+///    [`require_self_test_started`] admits the call: in `Operational`, or
+///    in `SelfTest` on the thread running the power-up self-tests.
+/// 2. `KdfError::Module(Error::InvalidInput)` if `secret` is shorter than
+///    `L` bytes, the empty secret included.
+/// 3. `KdfError::Module(Error::InvalidInput)` if `label` is empty or longer
+///    than 249 bytes, or `transcript_hash` is not exactly `L` bytes.
+/// 4. `KdfError::Module(Error::InvalidInput)` if `out` is not exactly `L`
+///    bytes.
+/// 5. The PRF's error.
+/// 6. `KdfError::Module(Error::NotOperational)` if
+///    [`require_self_test_started`] refuses once the derivation completes.
 pub fn tls13_derive_secret_internal<P: Tls13Prf<L>, const L: usize>(
     secret: &[u8],
     label: &[u8],
     transcript_hash: &[u8],
     out: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
     require_self_test_started()?;
+    tls13_derive_secret_inputs::<L>(secret, label, transcript_hash, out)?;
     tls13_hkdf_expand_label_checked::<P, L>(
         require_self_test_started,
         secret,
@@ -733,29 +841,37 @@ pub fn tls13_derive_secret_internal<P: Tls13Prf<L>, const L: usize>(
 ///
 /// # Errors
 ///
-/// The first check that fails decides the result. The first two leave
-/// `out` as the caller passed it; the others leave it zeroized for its
-/// full length.
+/// The first check that fails decides the result. Rows 1 to 6 leave `out`
+/// as the caller passed it; rows 7 and 8 leave it zeroized for its full
+/// length.
 ///
-/// 1. [`Error::NotOperational`] if the module is not in the
-///    `Operational` state.
-/// 2. [`Error::AlgorithmRestricted`] carrying `P::SERVICE` if the active
-///    profile does not admit it.
-/// 3. [`Error::InvalidInput`] if `label` is empty or longer than 249 bytes,
-///    if `context` is longer than 255 bytes, if `out` is longer than 255
-///    blocks of `L` bytes (RFC 8446 §7.1, RFC 5869 §2.3), or if `out` is
-///    empty.
-/// 4. [`Error::NotOperational`] if the module leaves `Operational` during
-///    the derivation or by the time it completes, checked again after it
-///    with [`oxicrypt_module::require_operational_for_output`].
+/// 1. `KdfError::Module(Error::NotOperational)` if the module is not in
+///    the `Operational` state.
+/// 2. `KdfError::Module(Error::AlgorithmRestricted)` carrying `P::SERVICE`
+///    if the active profile does not admit it.
+/// 3. `KdfError::Module(Error::InvalidInput)` if `secret` is shorter than
+///    `L` bytes, the empty secret included (RFC 5869 §2.3: the PRK is "at
+///    least HashLen octets").
+/// 4. `KdfError::Module(Error::InvalidInput)` if `label` is empty or longer
+///    than 249 bytes, or `context` is longer than 255 bytes (RFC 8446
+///    §7.1).
+/// 5. `KdfError::Module(Error::InvalidInput)` if `out` is empty.
+/// 6. [`KdfError::OutputTooLong`] if `out` is longer than 255 × `L` bytes
+///    (RFC 5869 §2.3).
+/// 7. The PRF's error.
+/// 8. `KdfError::Module(Error::NotOperational)` if the module leaves
+///    `Operational` during the derivation or by the time it completes,
+///    checked again after it with
+///    [`oxicrypt_module::require_operational_for_output`].
 pub fn tls13_hkdf_expand_label<P: Tls13Prf<L>, const L: usize>(
     secret: &[u8],
     label: &[u8],
     context: &[u8],
     out: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
     require_operational()?;
     require_allowed(P::SERVICE)?;
+    tls13_expand_label_inputs::<L>(secret, label, context, out)?;
     tls13_hkdf_expand_label_checked::<P, L>(
         require_operational_for_output,
         secret,
@@ -773,34 +889,43 @@ pub fn tls13_hkdf_expand_label<P: Tls13Prf<L>, const L: usize>(
 /// ```
 ///
 /// The caller computes `Hash(messages)`, the running transcript hash, and
-/// passes it as `transcript_hash`; `out` is `Hash.length` bytes in TLS 1.3
-/// use.
+/// passes it as `transcript_hash`. The transcript hash and `out` are each
+/// `Hash.length` bytes, `L`.
 ///
 /// Gated on `P::SERVICE`: `TLS 1.3 KDF (HMAC-SHA-256)` or
 /// `TLS 1.3 KDF (HMAC-SHA-384)`.
 ///
 /// # Errors
 ///
-/// As [`tls13_hkdf_expand_label`], with `transcript_hash` as the context:
+/// The first check that fails decides the result. Rows 1 to 5 leave `out`
+/// as the caller passed it; rows 6 and 7 leave it zeroized for its full
+/// length.
 ///
-/// 1. [`Error::NotOperational`] if the module is not in the
-///    `Operational` state.
-/// 2. [`Error::AlgorithmRestricted`] carrying `P::SERVICE` if the active
-///    profile does not admit it.
-/// 3. [`Error::InvalidInput`] if `label` is empty or longer than 249 bytes,
-///    if `transcript_hash` is longer than 255 bytes, or if `out` is empty
-///    or longer than 255 blocks of `L` bytes.
-/// 4. [`Error::NotOperational`] if the module leaves `Operational` during
-///    the derivation or by the time it completes, checked again after it
-///    with [`oxicrypt_module::require_operational_for_output`].
+/// 1. `KdfError::Module(Error::NotOperational)` if the module is not in
+///    the `Operational` state.
+/// 2. `KdfError::Module(Error::AlgorithmRestricted)` carrying `P::SERVICE`
+///    if the active profile does not admit it.
+/// 3. `KdfError::Module(Error::InvalidInput)` if `secret` is shorter than
+///    `L` bytes, the empty secret included (RFC 5869 §2.3).
+/// 4. `KdfError::Module(Error::InvalidInput)` if `label` is empty or longer
+///    than 249 bytes, or `transcript_hash` is not exactly `Hash.length`
+///    bytes (RFC 8446 §7.1).
+/// 5. `KdfError::Module(Error::InvalidInput)` if `out` is not exactly
+///    `Hash.length` bytes, the empty and the over-long included.
+/// 6. The PRF's error.
+/// 7. `KdfError::Module(Error::NotOperational)` if the module leaves
+///    `Operational` during the derivation or by the time it completes,
+///    checked again after it with
+///    [`oxicrypt_module::require_operational_for_output`].
 pub fn tls13_derive_secret<P: Tls13Prf<L>, const L: usize>(
     secret: &[u8],
     label: &[u8],
     transcript_hash: &[u8],
     out: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), KdfError> {
     require_operational()?;
     require_allowed(P::SERVICE)?;
+    tls13_derive_secret_inputs::<L>(secret, label, transcript_hash, out)?;
     tls13_hkdf_expand_label_checked::<P, L>(
         require_operational_for_output,
         secret,
@@ -978,8 +1103,8 @@ mod tests {
     use std::vec::Vec;
 
     /// HKDF-Expand-Label refuses a label or context outside the RFC 8446
-    /// §7.1 bounds instead of truncating it, zeroizing `out`, and accepts the
-    /// bounds themselves.
+    /// §7.1 bounds instead of truncating it, leaving `out` as passed, and
+    /// accepts the bounds themselves.
     #[test]
     fn expand_label_refuses_out_of_range_label_and_context() {
         start_module();
@@ -999,15 +1124,15 @@ mod tests {
                 tls13_hkdf_expand_label_internal::<HmacSha256, 32>(
                     &secret, label, context, &mut out
                 ),
-                Err(Error::InvalidInput)
+                Err(KdfError::Module(Error::InvalidInput))
             );
-            assert_eq!(out, [0u8; 32]);
+            assert_eq!(out, [0xa5u8; 32]);
             let mut out = [0xa5u8; 32];
             assert_eq!(
                 tls13_hkdf_expand_label::<HmacSha256, 32>(&secret, label, context, &mut out),
-                Err(Error::InvalidInput)
+                Err(KdfError::Module(Error::InvalidInput))
             );
-            assert_eq!(out, [0u8; 32]);
+            assert_eq!(out, [0xa5u8; 32]);
         }
         tls13_hkdf_expand_label_internal::<HmacSha256, 32>(
             &secret,
@@ -1019,7 +1144,8 @@ mod tests {
     }
 
     /// HKDF-Expand-Label finishes at 255 blocks, the most its one-byte
-    /// counter numbers, and refuses one byte more, zeroizing `out`.
+    /// counter numbers, and refuses one byte more with `OutputTooLong`,
+    /// leaving `out` as passed.
     #[test]
     fn expand_label_reaches_255_blocks_and_refuses_more() {
         start_module();
@@ -1030,23 +1156,27 @@ mod tests {
         let mut too_long = [0xa5u8; 255 * 32 + 1];
         assert_eq!(
             tls13_hkdf_expand_label_internal::<HmacSha256, 32>(&secret, b"max", b"", &mut too_long),
-            Err(Error::InvalidInput)
+            Err(KdfError::OutputTooLong)
         );
-        assert!(too_long.iter().all(|&b| b == 0));
+        assert!(too_long.iter().all(|&b| b == 0xa5));
         let mut too_long = [0xa5u8; 255 * 32 + 1];
         assert_eq!(
             tls13_hkdf_expand_label::<HmacSha256, 32>(&secret, b"max", b"", &mut too_long),
-            Err(Error::InvalidInput)
+            Err(KdfError::OutputTooLong)
         );
-        assert!(too_long.iter().all(|&b| b == 0));
+        assert!(too_long.iter().all(|&b| b == 0xa5));
     }
 
-    /// An output of 255 × 32 + 1 bytes over SHA-256 returns
-    /// `Error::InvalidInput`, the code of the crate's own length check, from
-    /// both TLS 1.3 functions and their `_internal` forms.
+    /// Over SHA-256, an output of 255 × 32 + 1 bytes returns
+    /// `KdfError::OutputTooLong` from `tls13_hkdf_expand_label` and its
+    /// `_internal` form, and `KdfError::Module(Error::InvalidInput)`, an
+    /// output other than 32 bytes, from the two Derive-Secret functions;
+    /// each leaves `out` as passed. A 31-byte secret returns
+    /// `KdfError::Module(Error::InvalidInput)` from
+    /// `tls13_hkdf_expand_label`, also leaving `out` as passed.
     #[test]
     fn tls13_output_bound_code() {
-        type Call = fn(&[u8], &mut [u8]) -> Result<(), Error>;
+        type Call = fn(&[u8], &mut [u8]) -> Result<(), KdfError>;
         start_module();
         let secret = [0x0b; 32];
         let mut out = std::vec![0xa5u8; 255 * 32 + 1];
@@ -1057,12 +1187,29 @@ mod tests {
             |s, o| tls13_derive_secret_internal::<HmacSha256, 32>(s, b"derived", &[0x22; 32], o),
         ];
         assert_eq!(calls.len(), 4);
-        for call in calls {
+        let expected = [
+            KdfError::OutputTooLong,
+            KdfError::OutputTooLong,
+            KdfError::Module(Error::InvalidInput),
+            KdfError::Module(Error::InvalidInput),
+        ];
+        for (call, expected) in calls.into_iter().zip(expected) {
             out.fill(0xa5);
-            assert_eq!(call(&secret, &mut out), Err(Error::InvalidInput));
+            assert_eq!(call(&secret, &mut out), Err(expected));
             assert_eq!(out.len(), 255 * 32 + 1);
-            assert!(out.iter().all(|&b| b == 0));
+            assert!(out.iter().all(|&b| b == 0xa5));
         }
+        let mut short_secret_out = [0xa5u8; 32];
+        assert_eq!(
+            tls13_hkdf_expand_label::<HmacSha256, 32>(
+                &secret[..31],
+                b"key",
+                b"",
+                &mut short_secret_out
+            ),
+            Err(KdfError::Module(Error::InvalidInput))
+        );
+        assert_eq!(short_secret_out, [0xa5u8; 32]);
     }
 
     #[test]
@@ -1180,6 +1327,481 @@ mod tests {
         assert_eq!(&TLS13_KAT_EXPECTED[..], &expanded[..]);
     }
 
+    /// One of the four TLS 1.3 functions, called as
+    /// `(secret, label, context or transcript hash, out)`.
+    type Tls13Fn = fn(&[u8], &[u8], &[u8], &mut [u8]) -> Result<(), KdfError>;
+
+    /// The four TLS 1.3 functions over `P`: each with its name and whether
+    /// it is a Derive-Secret function.
+    fn tls13_forms<P: Tls13Prf<L>, const L: usize>() -> [(&'static str, bool, Tls13Fn); 4] {
+        [
+            (
+                "tls13_hkdf_expand_label",
+                false,
+                tls13_hkdf_expand_label::<P, L>,
+            ),
+            (
+                "tls13_hkdf_expand_label_internal",
+                false,
+                tls13_hkdf_expand_label_internal::<P, L>,
+            ),
+            ("tls13_derive_secret", true, tls13_derive_secret::<P, L>),
+            (
+                "tls13_derive_secret_internal",
+                true,
+                tls13_derive_secret_internal::<P, L>,
+            ),
+        ]
+    }
+
+    /// The secret, label and context (or transcript hash) of a TLS 1.3 call.
+    type Tls13Inputs<'a> = (&'a [u8], &'a [u8], &'a [u8]);
+
+    /// Calls `f` into a `len`-byte `out` filled with `0xa5` and asserts that
+    /// it returns `expected` and leaves `out` as passed.
+    fn refused_untouched(
+        what: &str,
+        f: Tls13Fn,
+        (secret, label, context): Tls13Inputs<'_>,
+        len: usize,
+        expected: KdfError,
+    ) {
+        let mut out = std::vec![0xa5u8; len];
+        assert_eq!(f(secret, label, context, &mut out), Err(expected), "{what}");
+        assert_eq!(out.len(), len, "{what}");
+        assert!(out.iter().all(|&b| b == 0xa5), "{what}: out written");
+    }
+
+    /// Each of the four TLS 1.3 functions over `P` refuses an empty label, a
+    /// 250-byte label, a 256-byte context, a secret of `L` − 1 bytes, an
+    /// empty `out` and an `out` of 255 × `L` + 1 bytes, each by its own row,
+    /// leaving `out` as passed. Returns the number of calls checked.
+    fn refusals_leave_out_untouched<P: Tls13Prf<L>, const L: usize>() -> usize {
+        let invalid = KdfError::Module(Error::InvalidInput);
+        let secret = [0x0bu8; L];
+        let transcript_hash = [0x22u8; L];
+        let long_label = [b'a'; 250];
+        let long_context = [0u8; 256];
+        let mut calls = 0;
+        for (name, derive, f) in tls13_forms::<P, L>() {
+            let over_long = if derive {
+                invalid
+            } else {
+                KdfError::OutputTooLong
+            };
+            let cases: [(&str, Tls13Inputs<'_>, usize, KdfError); 6] = [
+                ("empty label", (&secret, b"", &transcript_hash), L, invalid),
+                (
+                    "250-byte label",
+                    (&secret, &long_label, &transcript_hash),
+                    L,
+                    invalid,
+                ),
+                (
+                    "256-byte context",
+                    (&secret, b"key", &long_context),
+                    L,
+                    invalid,
+                ),
+                (
+                    "secret of L - 1 bytes",
+                    (&secret[..L - 1], b"key", &transcript_hash),
+                    L,
+                    invalid,
+                ),
+                ("empty out", (&secret, b"key", &transcript_hash), 0, invalid),
+                (
+                    "out of 255 * L + 1 bytes",
+                    (&secret, b"key", &transcript_hash),
+                    255 * L + 1,
+                    over_long,
+                ),
+            ];
+            for (case, inputs, len, expected) in cases {
+                refused_untouched(&std::format!("{name}, {case}"), f, inputs, len, expected);
+                calls += 1;
+            }
+        }
+        calls
+    }
+
+    /// Set in the child process that checks the public TLS 1.3 functions
+    /// under `Cnsa2`.
+    const TLS13_CNSA2_CHILD: &str = "OXICRYPT_TLS_KDF_TLS13_CNSA2_CHILD";
+
+    /// The text the `Cnsa2` child prints once its checks have passed.
+    const TLS13_CNSA2_MARKER: &str = "tls13 cnsa2 child checked 8 calls";
+
+    /// Under `Cnsa2`, the public TLS 1.3 functions over `P` return
+    /// `AlgorithmRestricted` carrying `P::SERVICE`, for valid input and for
+    /// a secret of `L` − 1 bytes, leaving `out` as passed. Returns the number
+    /// of calls checked.
+    fn restricted_untouched<P: Tls13Prf<L>, const L: usize>() -> usize {
+        let restricted = KdfError::Module(Error::AlgorithmRestricted {
+            service: P::SERVICE,
+        });
+        let secret = [0x0bu8; L];
+        let transcript_hash = [0x22u8; L];
+        let mut calls = 0;
+        for (name, _, f) in tls13_forms::<P, L>() {
+            if name.ends_with("_internal") {
+                continue;
+            }
+            for (case, secret) in [
+                ("valid input", &secret[..]),
+                ("short secret", &secret[..L - 1]),
+            ] {
+                refused_untouched(
+                    &std::format!("{name} under Cnsa2, {case}"),
+                    f,
+                    (secret, b"key", &transcript_hash),
+                    L,
+                    restricted,
+                );
+                calls += 1;
+            }
+        }
+        calls
+    }
+
+    /// The four TLS 1.3 functions, for SHA-256 and SHA-384, leave `out` as
+    /// passed on every input refusal, an over-long output being
+    /// `OutputTooLong` from HKDF-Expand-Label and `InvalidInput` from
+    /// Derive-Secret. In a process of its own under `Cnsa2`, the public pair
+    /// returns `AlgorithmRestricted` with `out` as passed.
+    #[test]
+    #[allow(
+        clippy::print_stdout,
+        reason = "the child reports its checks to the parent"
+    )]
+    fn tls13_refusals_leave_out_untouched() {
+        if std::env::var_os(TLS13_CNSA2_CHILD).is_some() {
+            oxicrypt_module::initialize_with_profile(
+                crate::test_support::UNSIGNED_TEST_BINARY,
+                &[],
+                oxicrypt_module::AlgorithmProfile::Cnsa2,
+            )
+            .unwrap();
+            let calls =
+                restricted_untouched::<HmacSha256, 32>() + restricted_untouched::<HmacSha384, 48>();
+            assert_eq!(calls, 8);
+            std::println!("{TLS13_CNSA2_MARKER}");
+            return;
+        }
+        start_module();
+        let calls = refusals_leave_out_untouched::<HmacSha256, 32>()
+            + refusals_leave_out_untouched::<HmacSha384, 48>();
+        assert_eq!(calls, 48);
+
+        let test = std::format!(
+            "{}::tls13_refusals_leave_out_untouched",
+            module_path!().split_once("::").unwrap().1
+        );
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test.as_str(), "--exact", "--test-threads=1", "--nocapture"])
+            .env(TLS13_CNSA2_CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = std::string::String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success()
+                && stdout.contains(TLS13_CNSA2_MARKER)
+                && stdout.contains("test result: ok. 1 passed"),
+            "the Cnsa2 child did not pass:\n{stdout}{}",
+            std::string::String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// Each HKDF-Expand-Label form over `P`, given a secret, label or context
+    /// fault together with an `out` of 255 × `L` + 1 bytes, refuses with the
+    /// fault's `InvalidInput` and not `OutputTooLong`, leaving `out` as
+    /// passed. Returns the number of calls checked.
+    fn inputs_before_over_long<P: Tls13Prf<L>, const L: usize>() -> usize {
+        let invalid = KdfError::Module(Error::InvalidInput);
+        let secret = [0x0bu8; L];
+        let long_label = [b'a'; 250];
+        let long_context = [0u8; 256];
+        let mut calls = 0;
+        for (name, derive, f) in tls13_forms::<P, L>() {
+            if derive {
+                continue;
+            }
+            let cases: [(&str, Tls13Inputs<'_>); 4] = [
+                ("secret of L - 1 bytes", (&secret[..L - 1], b"key", b"")),
+                ("empty label", (&secret, b"", b"")),
+                ("250-byte label", (&secret, &long_label, b"")),
+                ("256-byte context", (&secret, b"key", &long_context)),
+            ];
+            for (case, inputs) in cases {
+                refused_untouched(
+                    &std::format!("{name}, {case}, out of 255 * L + 1 bytes"),
+                    f,
+                    inputs,
+                    255 * L + 1,
+                    invalid,
+                );
+                calls += 1;
+            }
+        }
+        calls
+    }
+
+    /// Each TLS 1.3 function over `P`, or each public one if `public_only`,
+    /// given a secret of `L` − 1 bytes, a 256-byte context or transcript
+    /// hash, an empty `out` or an `out` of 255 × `L` + 1 bytes, returns
+    /// `gate(P::SERVICE)` and not the input's refusal, leaving `out` as
+    /// passed. Returns the number of calls checked.
+    fn gate_before_inputs<P: Tls13Prf<L>, const L: usize>(
+        public_only: bool,
+        gate: fn(Service) -> Error,
+    ) -> usize {
+        let expected = KdfError::Module(gate(P::SERVICE));
+        let secret = [0x0bu8; L];
+        let transcript_hash = [0x22u8; L];
+        let long_context = [0u8; 256];
+        let mut calls = 0;
+        for (name, _, f) in tls13_forms::<P, L>() {
+            if public_only && name.ends_with("_internal") {
+                continue;
+            }
+            let cases: [(&str, Tls13Inputs<'_>, usize); 4] = [
+                (
+                    "secret of L - 1 bytes",
+                    (&secret[..L - 1], b"key", &transcript_hash),
+                    L,
+                ),
+                ("256-byte context", (&secret, b"key", &long_context), L),
+                ("empty out", (&secret, b"key", &transcript_hash), 0),
+                (
+                    "out of 255 * L + 1 bytes",
+                    (&secret, b"key", &transcript_hash),
+                    255 * L + 1,
+                ),
+            ];
+            for (case, inputs, len) in cases {
+                refused_untouched(&std::format!("{name}, {case}"), f, inputs, len, expected);
+                calls += 1;
+            }
+        }
+        calls
+    }
+
+    /// Set in a child process of [`tls13_refusal_order`] to the module
+    /// condition it checks: `power_off` or `cnsa2`.
+    const TLS13_ORDER_CHILD: &str = "OXICRYPT_TLS_KDF_TLS13_ORDER_CHILD";
+
+    /// The text a child of [`tls13_refusal_order`] prints once its checks
+    /// have passed.
+    fn tls13_order_marker(child: &str, calls: usize) -> std::string::String {
+        std::format!("tls13 refusal order child {child} checked {calls} calls")
+    }
+
+    /// The TLS 1.3 functions refuse a call carrying two faults with the
+    /// earlier row's error, leaving `out` as passed, for SHA-256 and
+    /// SHA-384: HKDF-Expand-Label refuses a secret, label or context fault
+    /// before an over-long `out`; in a process where the module is in
+    /// `PowerOff`, every form returns `NotOperational` before an input
+    /// refusal; and in a process under `Cnsa2`, each public form returns
+    /// `AlgorithmRestricted` before an input refusal.
+    #[test]
+    #[allow(
+        clippy::print_stdout,
+        reason = "each child reports its checks to the parent"
+    )]
+    fn tls13_refusal_order() {
+        if let Some(child) = std::env::var_os(TLS13_ORDER_CHILD) {
+            let child = child.into_string().unwrap();
+            let calls = match child.as_str() {
+                "power_off" => {
+                    let gate: fn(Service) -> Error = |_| Error::NotOperational {
+                        current: oxicrypt_module::State::PowerOff,
+                    };
+                    gate_before_inputs::<HmacSha256, 32>(false, gate)
+                        + gate_before_inputs::<HmacSha384, 48>(false, gate)
+                }
+                "cnsa2" => {
+                    oxicrypt_module::initialize_with_profile(
+                        crate::test_support::UNSIGNED_TEST_BINARY,
+                        &[],
+                        oxicrypt_module::AlgorithmProfile::Cnsa2,
+                    )
+                    .unwrap();
+                    let gate: fn(Service) -> Error =
+                        |service| Error::AlgorithmRestricted { service };
+                    gate_before_inputs::<HmacSha256, 32>(true, gate)
+                        + gate_before_inputs::<HmacSha384, 48>(true, gate)
+                }
+                other => panic!("unknown child {other}"),
+            };
+            std::println!("{}", tls13_order_marker(&child, calls));
+            return;
+        }
+        start_module();
+        let calls = inputs_before_over_long::<HmacSha256, 32>()
+            + inputs_before_over_long::<HmacSha384, 48>();
+        assert_eq!(calls, 16);
+
+        let test = std::format!(
+            "{}::tls13_refusal_order",
+            module_path!().split_once("::").unwrap().1
+        );
+        let children = [("power_off", 32), ("cnsa2", 16)];
+        assert_eq!(children.len(), 2);
+        for (child, calls) in children {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([test.as_str(), "--exact", "--test-threads=1", "--nocapture"])
+                .env(TLS13_ORDER_CHILD, child)
+                .output()
+                .unwrap();
+            let stdout = std::string::String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success()
+                    && stdout.contains(&tls13_order_marker(child, calls))
+                    && stdout.contains("test result: ok. 1 passed"),
+                "child {child} did not check {calls} calls:\n{stdout}{}",
+                std::string::String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    /// Each of the four TLS 1.3 functions over `P` refuses a secret of 0 and
+    /// `L` − 1 bytes and an empty `out` with `InvalidInput`, leaving `out`
+    /// as passed, and succeeds with an `L`-byte secret into a 1-byte `out`
+    /// (HKDF-Expand-Label) or an `L`-byte `out` (Derive-Secret). Returns the
+    /// number of calls checked.
+    fn secret_and_output_minimums<P: Tls13Prf<L>, const L: usize>() -> usize {
+        let invalid = KdfError::Module(Error::InvalidInput);
+        let secret = [0x0bu8; L];
+        let transcript_hash = [0x22u8; L];
+        let mut calls = 0;
+        for (name, derive, f) in tls13_forms::<P, L>() {
+            let accepted = if derive { L } else { 1 };
+            for (case, secret, len) in [
+                ("empty secret", &secret[..0], accepted),
+                ("secret of L - 1 bytes", &secret[..L - 1], accepted),
+                ("empty out", &secret[..], 0),
+            ] {
+                refused_untouched(
+                    &std::format!("{name}, {case}"),
+                    f,
+                    (secret, b"key", &transcript_hash),
+                    len,
+                    invalid,
+                );
+                calls += 1;
+            }
+            let mut out = std::vec![0xa5u8; accepted];
+            assert_eq!(
+                f(&secret, b"key", &transcript_hash, &mut out),
+                Ok(()),
+                "{name}"
+            );
+            calls += 1;
+        }
+        calls
+    }
+
+    /// The TLS 1.3 secret and output minimums, for SHA-256 and SHA-384. The
+    /// successes over SHA-256 are compared with answers computed
+    /// independently, with Python's `hmac`, from RFC 8446 §7.1 and RFC 5869
+    /// §2.3 over `TLS13_KAT_PRK`, the label `c hs traffic` and
+    /// `TLS13_KAT_TRANSCRIPT_HASH`: `15` for a 1-byte HKDF-Expand-Label
+    /// output, and the RFC 8448 §3 value `TLS13_KAT_EXPECTED` for 32 bytes.
+    /// The output length is encoded in `HkdfLabel`, so the 1-byte output is
+    /// not a prefix of the 32-byte one.
+    #[test]
+    fn tls13_secret_and_output_minimums() {
+        start_module();
+        let calls = secret_and_output_minimums::<HmacSha256, 32>()
+            + secret_and_output_minimums::<HmacSha384, 48>();
+        assert_eq!(calls, 32);
+
+        let inputs = (
+            &TLS13_KAT_PRK[..],
+            &b"c hs traffic"[..],
+            &TLS13_KAT_TRANSCRIPT_HASH[..],
+        );
+        let mut compared = 0;
+        for (name, derive, f) in tls13_forms::<HmacSha256, 32>() {
+            let mut lengths: Vec<(usize, &[u8])> = std::vec![(32, &TLS13_KAT_EXPECTED[..])];
+            if !derive {
+                lengths.push((1, &[0x15][..]));
+            }
+            for (len, answer) in lengths {
+                let mut out = std::vec![0u8; len];
+                assert_eq!(f(inputs.0, inputs.1, inputs.2, &mut out), Ok(()), "{name}");
+                assert_eq!(&out[..], answer, "{name}, {len} bytes");
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 6);
+        assert_ne!(TLS13_KAT_EXPECTED[0], 0x15);
+    }
+
+    /// The two Derive-Secret functions over `P` refuse an `out` of `L` − 1
+    /// and `L` + 1 bytes, and a transcript hash of 0, `L` − 1 and `L` + 1
+    /// bytes, with `InvalidInput`, leaving `out` as passed. Returns the
+    /// number of calls checked.
+    fn derive_secret_lengths<P: Tls13Prf<L>, const L: usize>() -> usize {
+        let invalid = KdfError::Module(Error::InvalidInput);
+        let secret = [0x0bu8; L];
+        let transcript_hash = std::vec![0x22u8; L + 1];
+        let mut calls = 0;
+        for (name, derive, f) in tls13_forms::<P, L>() {
+            if !derive {
+                continue;
+            }
+            for (case, hash_len, out_len) in [
+                ("out of L - 1 bytes", L, L - 1),
+                ("out of L + 1 bytes", L, L + 1),
+                ("empty transcript hash", 0, L),
+                ("transcript hash of L - 1 bytes", L - 1, L),
+                ("transcript hash of L + 1 bytes", L + 1, L),
+            ] {
+                refused_untouched(
+                    &std::format!("{name}, {case}"),
+                    f,
+                    (&secret, b"derived", &transcript_hash[..hash_len]),
+                    out_len,
+                    invalid,
+                );
+                calls += 1;
+            }
+        }
+        calls
+    }
+
+    /// Derive-Secret's lengths, for SHA-256 and SHA-384. Control: with an
+    /// `out` and a transcript hash of exactly 32 bytes, each SHA-256
+    /// Derive-Secret function returns the RFC 8448 §3 `c hs traffic` value.
+    #[test]
+    fn tls13_derive_secret_lengths() {
+        start_module();
+        let calls =
+            derive_secret_lengths::<HmacSha256, 32>() + derive_secret_lengths::<HmacSha384, 48>();
+        assert_eq!(calls, 20);
+        let mut controls = 0;
+        for (name, derive, f) in tls13_forms::<HmacSha256, 32>() {
+            if !derive {
+                continue;
+            }
+            let mut out = [0u8; 32];
+            assert_eq!(
+                f(
+                    &TLS13_KAT_PRK,
+                    b"c hs traffic",
+                    &TLS13_KAT_TRANSCRIPT_HASH,
+                    &mut out
+                ),
+                Ok(()),
+                "{name}"
+            );
+            assert_eq!(out, TLS13_KAT_EXPECTED, "{name}");
+            controls += 1;
+        }
+        assert_eq!(controls, 2);
+    }
+
     /// Runs one NIST case through the two public TLS 1.2 functions and
     /// returns the master secret and key block.
     fn derive_public<P: Tls12Prf<L>, const L: usize>(
@@ -1243,7 +1865,10 @@ mod tests {
 
     /// Runs one independent vector through the two public TLS 1.2 functions:
     /// the master secret, the 256-byte key block in full, and the key block at
-    /// every length from 1 to 256, each length a call of its own. Returns the
+    /// every length from 1 to 256, each length a call of its own. A vector
+    /// whose pre-master secret is shorter than 14 bytes is refused by the
+    /// extended master secret, leaving the output as passed, and its key
+    /// block is derived from the vector's own master secret. Returns the
     /// number of key-block lengths compared.
     fn compare_independent<P: Tls12Prf<L>, const L: usize>(
         v: &crate::test_support::Tls12Vector,
@@ -1252,13 +1877,24 @@ mod tests {
         let server_random: [u8; 32] = v.server_random.as_slice().try_into().unwrap();
         let client_random: [u8; 32] = v.client_random.as_slice().try_into().unwrap();
         let what = (v.hash.as_str(), v.pre_master_secret.len());
-        let mut master_secret = [0u8; MASTER_SECRET_LEN];
-        tls12_extended_master_secret::<P, L>(
+        let sentinel = [0xa5u8; MASTER_SECRET_LEN];
+        let mut master_secret = sentinel;
+        let derived = tls12_extended_master_secret::<P, L>(
             &v.pre_master_secret,
             &session_hash,
             &mut master_secret,
-        )
-        .unwrap();
+        );
+        if v.pre_master_secret.len() < PRE_MASTER_SECRET_MIN_LEN {
+            assert_eq!(
+                derived,
+                Err(KdfError::Module(Error::InvalidInput)),
+                "{what:?}"
+            );
+            assert_eq!(master_secret, sentinel, "{what:?}");
+            master_secret = v.master_secret.as_slice().try_into().unwrap();
+        } else {
+            assert_eq!(derived, Ok(()), "{what:?}");
+        }
         assert_eq!(&master_secret[..], &v.master_secret[..], "{what:?}");
         assert_eq!(v.key_block.len(), 256, "{what:?}");
         let mut lengths = 0;
@@ -1279,14 +1915,16 @@ mod tests {
 
     /// The public TLS 1.2 functions agree with the vectors in
     /// `tests/data/tls12_kdf_vectors.json`, for each hash and pre-master
-    /// secrets of 1, 48, 129 and 512 bytes. The file was written by
+    /// secrets of 14, 48, 129 and 512 bytes; the 1-byte pre-master secret
+    /// of each hash is refused, and key expansion from its vector's master
+    /// secret agrees with its key block. The file was written by
     /// `scripts/gen-tls12-kdf-vectors.py`, which computes the vectors with a
     /// standard-library HMAC.
     #[test]
     fn tls12_independent_vectors() {
         start_module();
         let vectors = crate::test_support::independent_tls12_vectors();
-        assert_eq!(vectors.len(), 12);
+        assert_eq!(vectors.len(), 15);
         let mut shapes: Vec<(&str, usize)> = vectors
             .iter()
             .map(|v| (v.hash.as_str(), v.pre_master_secret.len()))
@@ -1294,7 +1932,7 @@ mod tests {
         shapes.sort_unstable();
         let mut expected = Vec::new();
         for hash in ["SHA2-256", "SHA2-384", "SHA2-512"] {
-            for len in [1, 48, 129, 512] {
+            for len in [1, 14, 48, 129, 512] {
                 expected.push((hash, len));
             }
         }
@@ -1308,12 +1946,13 @@ mod tests {
                 other => panic!("unexpected hash {other}"),
             };
         }
-        assert_eq!(compared, 12 * 256);
+        assert_eq!(compared, 15 * 256);
     }
 
     /// The two public TLS 1.2 functions and their `_internal` forms refuse an
-    /// empty pre-master secret and a key block of 0 or 257 bytes with
-    /// `InvalidInput`, and leave the output buffer as it was.
+    /// empty pre-master secret and an empty key block with `InvalidInput`
+    /// and a 257-byte key block with `OutputTooLong`, and leave the output
+    /// buffer as it was.
     fn refusals<P: Tls12Prf<L>, const L: usize>() -> usize {
         let session_hash = [0x11u8; L];
         let master_secret = [0x22u8; MASTER_SECRET_LEN];
@@ -1323,21 +1962,24 @@ mod tests {
         let mut out = pattern;
         assert_eq!(
             tls12_extended_master_secret::<P, L>(&[], &session_hash, &mut out),
-            Err(Error::InvalidInput)
+            Err(KdfError::Module(Error::InvalidInput))
         );
         assert_eq!(out, pattern);
         assert_eq!(
             tls12_extended_master_secret_internal::<P, L>(&[], &session_hash, &mut out),
-            Err(Error::InvalidInput)
+            Err(KdfError::Module(Error::InvalidInput))
         );
         assert_eq!(out, pattern);
         checked += 2;
-        for len in [0usize, 257] {
+        for (len, refusal) in [
+            (0usize, KdfError::Module(Error::InvalidInput)),
+            (257, KdfError::OutputTooLong),
+        ] {
             let pattern: Vec<u8> = (0..len).map(|i| i.to_le_bytes()[0] ^ 0xa5).collect();
             let mut out = pattern.clone();
             assert_eq!(
                 tls12_key_expansion::<P, L>(&master_secret, &randoms.0, &randoms.1, &mut out),
-                Err(Error::InvalidInput)
+                Err(refusal)
             );
             assert_eq!(out.len(), len);
             assert_eq!(out, pattern);
@@ -1348,7 +1990,7 @@ mod tests {
                     &randoms.1,
                     &mut out
                 ),
-                Err(Error::InvalidInput)
+                Err(refusal)
             );
             assert_eq!(out.len(), len);
             assert_eq!(out, pattern);
@@ -1372,9 +2014,9 @@ mod tests {
         let master_secret = [0x22u8; MASTER_SECRET_LEN];
         let randoms = ([0x33u8; 32], [0x44u8; 32]);
         let mut calls = 0;
-        for len in [0usize, 1, 128, 129, 4096] {
+        for len in [0usize, 1, 13, 14, 128, 129, 4096] {
             let pre_master_secret = std::vec![0x5au8; len];
-            let expected_ok = len != 0;
+            let expected_ok = len >= PRE_MASTER_SECRET_MIN_LEN;
             let mut public_out = [0u8; MASTER_SECRET_LEN];
             let mut internal_out = [0u8; MASTER_SECRET_LEN];
             let public = tls12_extended_master_secret::<P, L>(
@@ -1391,7 +2033,7 @@ mod tests {
             assert_eq!(public, internal);
             assert_eq!(public_out, internal_out);
             if !expected_ok {
-                assert_eq!(public, Err(Error::InvalidInput));
+                assert_eq!(public, Err(KdfError::Module(Error::InvalidInput)));
             }
             calls += 2;
         }
@@ -1410,8 +2052,11 @@ mod tests {
             assert_eq!(r1.is_ok(), expected_ok, "key block of {len}");
             assert_eq!(r1, r2);
             assert_eq!(public, internal);
-            if !expected_ok {
-                assert_eq!(r1, Err(Error::InvalidInput));
+            if len == 0 {
+                assert_eq!(r1, Err(KdfError::Module(Error::InvalidInput)));
+            }
+            if len > KEY_BLOCK_MAX_LEN {
+                assert_eq!(r1, Err(KdfError::OutputTooLong));
             }
             calls += 2;
         }
@@ -1421,9 +2066,98 @@ mod tests {
     #[test]
     fn tls12_boundary_inputs_do_not_panic() {
         start_module();
-        assert_eq!(boundary_inputs::<HmacSha256, 32>(), 20);
-        assert_eq!(boundary_inputs::<HmacSha384, 48>(), 20);
-        assert_eq!(boundary_inputs::<HmacSha512, 64>(), 20);
+        assert_eq!(boundary_inputs::<HmacSha256, 32>(), 24);
+        assert_eq!(boundary_inputs::<HmacSha384, 48>(), 24);
+        assert_eq!(boundary_inputs::<HmacSha512, 64>(), 24);
+    }
+
+    /// `tls12_extended_master_secret` and its `_internal` form refuse a
+    /// pre-master secret of 0 and 13 bytes with `InvalidInput`, leaving
+    /// `master_secret_out` as passed, and accept 14 bytes. Returns the
+    /// number of calls checked.
+    fn pre_master_minimum<P: Tls12Prf<L>, const L: usize>() -> usize {
+        type Ems<const L: usize> =
+            fn(&[u8], &[u8; L], &mut [u8; MASTER_SECRET_LEN]) -> Result<(), KdfError>;
+        let forms: [Ems<L>; 2] = [
+            tls12_extended_master_secret::<P, L>,
+            tls12_extended_master_secret_internal::<P, L>,
+        ];
+        let session_hash = [0x11u8; L];
+        let sentinel = [0xa5u8; MASTER_SECRET_LEN];
+        let mut calls = 0;
+        for ems in forms {
+            for len in [0usize, 13] {
+                let mut out = sentinel;
+                assert_eq!(
+                    ems(&std::vec![0x5au8; len], &session_hash, &mut out),
+                    Err(KdfError::Module(Error::InvalidInput)),
+                    "{len}-byte pre-master secret"
+                );
+                assert_eq!(out, sentinel, "{len}-byte pre-master secret");
+                calls += 1;
+            }
+            let mut out = sentinel;
+            assert_eq!(ems(&[0x5au8; 14], &session_hash, &mut out), Ok(()));
+            assert_ne!(out, sentinel);
+            calls += 1;
+        }
+        calls
+    }
+
+    #[test]
+    fn tls12_pre_master_minimum() {
+        start_module();
+        assert_eq!(pre_master_minimum::<HmacSha256, 32>(), 6);
+        assert_eq!(pre_master_minimum::<HmacSha384, 48>(), 6);
+        assert_eq!(pre_master_minimum::<HmacSha512, 64>(), 6);
+    }
+
+    /// `tls12_key_expansion` and its `_internal` form fill a 256-byte
+    /// `key_block_out`, and refuse a 257-byte one with `OutputTooLong` and
+    /// an empty one with `InvalidInput`, each refusal leaving the buffer as
+    /// passed. Returns the number of calls checked.
+    fn key_block_too_long<P: Tls12Prf<L>, const L: usize>() -> usize {
+        type Expand =
+            fn(&[u8; MASTER_SECRET_LEN], &[u8; 32], &[u8; 32], &mut [u8]) -> Result<(), KdfError>;
+        let forms: [Expand; 2] = [
+            tls12_key_expansion::<P, L>,
+            tls12_key_expansion_internal::<P, L>,
+        ];
+        let master_secret = [0x22u8; MASTER_SECRET_LEN];
+        let randoms = ([0x33u8; 32], [0x44u8; 32]);
+        let mut calls = 0;
+        for expand in forms {
+            let mut longest = [0xa5u8; 256];
+            assert_eq!(
+                expand(&master_secret, &randoms.0, &randoms.1, &mut longest),
+                Ok(())
+            );
+            assert!(longest.iter().any(|&b| b != 0xa5), "256-byte key block");
+            calls += 1;
+            for (len, refusal) in [
+                (257, KdfError::OutputTooLong),
+                (0, KdfError::Module(Error::InvalidInput)),
+            ] {
+                let mut out = std::vec![0xa5u8; len];
+                assert_eq!(
+                    expand(&master_secret, &randoms.0, &randoms.1, &mut out),
+                    Err(refusal),
+                    "{len}-byte key block"
+                );
+                assert_eq!(out.len(), len);
+                assert!(out.iter().all(|&b| b == 0xa5), "{len}-byte key block");
+                calls += 1;
+            }
+        }
+        calls
+    }
+
+    #[test]
+    fn tls12_key_block_too_long() {
+        start_module();
+        assert_eq!(key_block_too_long::<HmacSha256, 32>(), 6);
+        assert_eq!(key_block_too_long::<HmacSha384, 48>(), 6);
+        assert_eq!(key_block_too_long::<HmacSha512, 64>(), 6);
     }
 
     /// The self-test's inputs and expected values are group 1, case 1 of the
@@ -1516,7 +2250,7 @@ pub(crate) mod test_support {
 
     /// Stands in for the pre-operational integrity test, which cannot pass
     /// in an unsigned test binary.
-    const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
+    pub(crate) const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
         name: "integrity not verifiable in an unsigned test binary",
         run: || Ok(()),
     }];
@@ -1842,7 +2576,7 @@ mod zeroize_on_error_tests {
         tls13_hkdf_expand_label_no_zeroize,
     };
     use crate::test_support::start_module;
-    use oxicrypt_kdf::PrfHmac;
+    use oxicrypt_kdf::{KdfError, PrfHmac};
     use oxicrypt_module::{Error, Service, State, enter_error_state, state};
     use std::vec::Vec;
 
@@ -1936,7 +2670,7 @@ mod zeroize_on_error_tests {
 
     /// Runs `run` once with no failure and returns how many HMAC
     /// computations it made.
-    fn hmac_count(run: impl Fn() -> Result<(), Error>) -> u32 {
+    fn hmac_count(run: impl Fn() -> Result<(), KdfError>) -> u32 {
         reset(0, Stage::New);
         run().unwrap();
         CALLS.with(core::cell::Cell::get)
@@ -1946,14 +2680,18 @@ mod zeroize_on_error_tests {
     /// checking each result with `check`, and returns the number of runs.
     fn each_failure(
         positions: u32,
-        run: impl Fn() -> Result<(), Error>,
+        run: impl Fn() -> Result<(), KdfError>,
         check: impl Fn(u32, Stage),
     ) -> u32 {
         let mut runs = 0;
         for n in 1..=positions {
             for stage in [Stage::New, Stage::Finalize] {
                 reset(n, stage);
-                assert_eq!(run(), Err(REFUSAL), "failure at HMAC {n}, {stage:?}");
+                assert_eq!(
+                    run(),
+                    Err(KdfError::Module(REFUSAL)),
+                    "failure at HMAC {n}, {stage:?}"
+                );
                 check(n, stage);
                 runs += 1;
             }
@@ -2089,7 +2827,8 @@ mod zeroize_on_error_tests {
     fn tls13_outputs_zeroized_on_error() {
         start_module();
         let secret = [0x01u8; L];
-        // 128 bytes is four blocks, four HMACs.
+        // HKDF-Expand-Label into 128 bytes is four blocks, four HMACs.
+        // Derive-Secret writes the first `L` bytes, one block, one HMAC.
         let out = core::cell::RefCell::new([0xa5u8; 128]);
         let zero_after = |n: u32, stage: Stage| {
             let out = out.borrow();
@@ -2097,6 +2836,17 @@ mod zeroize_on_error_tests {
             assert!(
                 out.iter().all(|&b| b == 0),
                 "output not zero after a failure at HMAC {n}, {stage:?}"
+            );
+        };
+        let derive_zero_after = |n: u32, stage: Stage| {
+            let out = out.borrow();
+            assert!(
+                out[..L].iter().all(|&b| b == 0),
+                "Derive-Secret output not zero after a failure at HMAC {n}, {stage:?}"
+            );
+            assert!(
+                out[L..].iter().all(|&b| b == 0xa5),
+                "past the output, HMAC {n}"
             );
         };
         let expand = || {
@@ -2107,6 +2857,7 @@ mod zeroize_on_error_tests {
         let derive = || {
             let mut out = out.borrow_mut();
             *out = [0xa5u8; 128];
+            let out = &mut out[..L];
             tls13_derive_secret::<FailingPrf, L>(&secret, b"derived", &[0x22; L], &mut *out)
         };
         let expand_internal = || {
@@ -2117,36 +2868,43 @@ mod zeroize_on_error_tests {
         let derive_internal = || {
             let mut out = out.borrow_mut();
             *out = [0xa5u8; 128];
+            let out = &mut out[..L];
             tls13_derive_secret_internal::<FailingPrf, L>(
                 &secret, b"derived", &[0x22; L], &mut *out,
             )
         };
         let mut runs = 0;
-        for run in [
-            &expand as &dyn Fn() -> Result<(), Error>,
-            &derive,
-            &expand_internal,
-            &derive_internal,
+        let expand_check: &dyn Fn(u32, Stage) = &zero_after;
+        for (run, check, expected_positions) in [
+            (
+                &expand as &dyn Fn() -> Result<(), KdfError>,
+                expand_check,
+                4,
+            ),
+            (&expand_internal, expand_check, 4),
+            (&derive, &derive_zero_after, 1),
+            (&derive_internal, &derive_zero_after, 1),
         ] {
             let positions = hmac_count(run);
-            assert_eq!(positions, 4);
-            runs += each_failure(positions, run, zero_after);
+            assert_eq!(positions, expected_positions);
+            runs += each_failure(positions, run, check);
         }
-        assert_eq!(runs, 32);
+        // Two runs, one per stage, at each HMAC position.
+        assert_eq!(runs, 20);
 
-        // An input the derivation refuses zeroizes `out` as well.
+        // An input the entry checks refuse leaves `out` as passed.
         let mut refused = [0xa5u8; 128];
         assert_eq!(
             tls13_hkdf_expand_label::<FailingPrf, L>(&secret, b"", b"", &mut refused),
-            Err(Error::InvalidInput)
+            Err(KdfError::Module(Error::InvalidInput))
         );
-        assert!(refused.iter().all(|&b| b == 0));
+        assert!(refused.iter().all(|&b| b == 0xa5));
         let mut refused = [0xa5u8; 128];
         assert_eq!(
             tls13_derive_secret::<FailingPrf, L>(&secret, b"", &[0x22; L], &mut refused),
-            Err(Error::InvalidInput)
+            Err(KdfError::Module(Error::InvalidInput))
         );
-        assert!(refused.iter().all(|&b| b == 0));
+        assert!(refused.iter().all(|&b| b == 0xa5));
 
         // The body without the crate's zeroization writes output when no
         // HMAC fails, and still holds zeros after a failure at HMAC 2 or
@@ -2166,7 +2924,7 @@ mod zeroize_on_error_tests {
                     tls13_hkdf_expand_label_no_zeroize::<FailingPrf, L>(
                         &secret, b"key", b"", &mut raw
                     ),
-                    Err(REFUSAL)
+                    Err(KdfError::Module(REFUSAL))
                 );
                 assert!(
                     raw.iter().all(|&b| b == 0),
@@ -2188,7 +2946,7 @@ mod zeroize_on_error_tests {
         reset(0, Stage::New);
         assert_eq!(
             tls13_hkdf_expand_label::<FailingPrf, L>(&secret, b"key", b"", &mut out[..0]),
-            Err(Error::InvalidInput)
+            Err(KdfError::Module(Error::InvalidInput))
         );
         assert_eq!(FINALIZES.with(core::cell::Cell::get), 0);
         let mut runs = 0;
@@ -2216,13 +2974,19 @@ mod zeroize_on_error_tests {
 
     /// Calls the named function over the stand-in PRF into an output
     /// filled with [`RECHECK_PATTERN`], and returns its result and output.
-    fn recheck_call(name: &str) -> (Result<(), Error>, Vec<u8>) {
+    fn recheck_call(name: &str) -> (Result<(), KdfError>, Vec<u8>) {
         let secret = [0x01u8; L];
         let master_secret = [0x22u8; MASTER_SECRET_LEN];
         let randoms = ([0x33u8; 32], [0x44u8; 32]);
         let (pms, hash) = ([0x01u8; 48], [0x11u8; L]);
         let mut ms = [RECHECK_PATTERN; MASTER_SECRET_LEN];
-        let mut out = std::vec![RECHECK_PATTERN; 128];
+        // Derive-Secret takes an output of exactly `L` bytes.
+        let out_len = if name.starts_with("tls13_derive_secret") {
+            L
+        } else {
+            128
+        };
+        let mut out = std::vec![RECHECK_PATTERN; out_len];
         let result = match name {
             "tls12_extended_master_secret" => {
                 tls12_extended_master_secret::<FailingPrf, L>(&pms, &hash, &mut ms)
@@ -2299,9 +3063,9 @@ mod zeroize_on_error_tests {
         assert_eq!(state(), State::Error, "{name}");
         assert_eq!(
             result,
-            Err(Error::NotOperational {
+            Err(KdfError::Module(Error::NotOperational {
                 current: State::Error
-            }),
+            })),
             "{name}"
         );
         assert!(!out.is_empty(), "{name}");

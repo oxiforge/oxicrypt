@@ -3343,7 +3343,7 @@ pub unsafe extern "C" fn oxi_tls13_hkdf_expand_label_sha256(
     // is non-NULL unless `out_len` is 0.
     unsafe {
         staged_output(out, out_len, STAGE_CAP_SHA256, |okm| {
-            status_module(oxicrypt_tls_kdf::tls13_hkdf_expand_label::<
+            status_kdf(oxicrypt_tls_kdf::tls13_hkdf_expand_label::<
                 oxicrypt_hmac::HmacSha256,
                 32,
             >(secret, label, context, okm))
@@ -3416,7 +3416,7 @@ pub unsafe extern "C" fn oxi_tls13_hkdf_expand_label_sha384(
     // is non-NULL unless `out_len` is 0.
     unsafe {
         staged_output(out, out_len, STAGE_CAP_SHA384, |okm| {
-            status_module(oxicrypt_tls_kdf::tls13_hkdf_expand_label::<
+            status_kdf(oxicrypt_tls_kdf::tls13_hkdf_expand_label::<
                 oxicrypt_hmac::HmacSha384,
                 48,
             >(secret, label, context, okm))
@@ -3492,7 +3492,7 @@ pub unsafe extern "C" fn oxi_tls13_derive_secret_sha256(
     // is non-NULL unless `out_len` is 0.
     unsafe {
         staged_output(out, out_len, STAGE_CAP_SHA256, |okm| {
-            status_module(oxicrypt_tls_kdf::tls13_derive_secret::<
+            status_kdf(oxicrypt_tls_kdf::tls13_derive_secret::<
                 oxicrypt_hmac::HmacSha256,
                 32,
             >(secret, label, transcript_hash, okm))
@@ -3566,7 +3566,7 @@ pub unsafe extern "C" fn oxi_tls13_derive_secret_sha384(
     // is non-NULL unless `out_len` is 0.
     unsafe {
         staged_output(out, out_len, STAGE_CAP_SHA384, |okm| {
-            status_module(oxicrypt_tls_kdf::tls13_derive_secret::<
+            status_kdf(oxicrypt_tls_kdf::tls13_derive_secret::<
                 oxicrypt_hmac::HmacSha384,
                 48,
             >(secret, label, transcript_hash, okm))
@@ -14928,27 +14928,32 @@ mod partial_output_tests {
 
     /// When the state check before the copy refuses it, each TLS 1.3
     /// function returns `NotOperational = 1` and its output holds zeros for
-    /// `out_len` bytes and nothing past them is written; with no refusal, the
-    /// same call writes its output.
+    /// `out_len` bytes, the hash length `H`, and nothing past them is
+    /// written; with no refusal, the same call writes its output. The
+    /// context is `H` bytes, the transcript-hash length Derive-Secret takes.
     #[test]
     fn tls13_copy_refused_zeroes_output() {
         setup();
-        let functions: [(&str, Tls13); 4] = [
+        let functions: [(&str, Tls13, usize); 4] = [
             (
                 "oxi_tls13_hkdf_expand_label_sha256",
                 oxi_tls13_hkdf_expand_label_sha256,
+                32,
             ),
             (
                 "oxi_tls13_hkdf_expand_label_sha384",
                 oxi_tls13_hkdf_expand_label_sha384,
+                48,
             ),
             (
                 "oxi_tls13_derive_secret_sha256",
                 oxi_tls13_derive_secret_sha256,
+                32,
             ),
             (
                 "oxi_tls13_derive_secret_sha384",
                 oxi_tls13_derive_secret_sha384,
+                48,
             ),
         ];
         let secret = [0x11_u8; 48];
@@ -14956,11 +14961,12 @@ mod partial_output_tests {
         let context = [0x22_u8; 48];
         let mut ran = 0_usize;
         for refused in [true, false] {
-            for (name, f) in functions {
-                let mut buf = [0xA5_u8; 48];
+            for (name, f, h) in functions {
+                let mut buf = [0xA5_u8; 64];
                 WRITES_BEFORE_REFUSAL.set(refused.then_some(0));
-                // SAFETY: each input is a local of the length passed with it,
-                // and `buf` holds at least the 32 bytes requested.
+                // SAFETY: `secret` and `label` are locals of the length
+                // passed with each, `context` holds at least the `h` bytes
+                // passed, and `buf` at least the `h` bytes requested.
                 let code = unsafe {
                     f(
                         secret.as_ptr(),
@@ -14968,13 +14974,13 @@ mod partial_output_tests {
                         label.as_ptr(),
                         label.len(),
                         context.as_ptr(),
-                        context.len(),
+                        h,
                         buf.as_mut_ptr(),
-                        32,
+                        h,
                     )
                 };
                 let left = WRITES_BEFORE_REFUSAL.replace(None);
-                let (out, guard) = buf.split_at(32);
+                let (out, guard) = buf.split_at(h);
                 assert!(guard.iter().all(|&b| b == 0xA5), "{name}: {buf:?}");
                 if refused {
                     assert_eq!(code, R::NotOperational as c_int, "{name}");

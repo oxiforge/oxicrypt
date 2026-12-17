@@ -7,6 +7,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use oxicrypt_kdf::KdfError;
 use oxicrypt_module::{Error, KatEntry, SelfTestFailure, State, initialize_with_tests, state};
 
 /// Set in the child process that runs one test on its own.
@@ -39,7 +40,7 @@ const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
 }];
 
 /// Calls a representative `*_internal` function.
-fn probe() -> Result<(), Error> {
+fn probe() -> Result<(), KdfError> {
     oxicrypt_tls_kdf::tls12_key_expansion_internal::<oxicrypt_hmac::HmacSha256, 32>(
         &[0x01; 48],
         &[0x02; 32],
@@ -50,7 +51,12 @@ fn probe() -> Result<(), Error> {
 
 fn assert_refused(expected: State) {
     assert_eq!(state(), expected);
-    assert_eq!(probe(), Err(Error::NotOperational { current: expected }));
+    assert_eq!(
+        probe(),
+        Err(KdfError::Module(Error::NotOperational {
+            current: expected
+        }))
+    );
 }
 
 #[test]
