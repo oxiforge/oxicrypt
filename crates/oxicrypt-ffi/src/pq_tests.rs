@@ -1,8 +1,9 @@
 //! The ML-DSA and ML-KEM key generation, key expansion and encapsulation
 //! symbols, and the SLH-DSA key generation symbols that take a DRBG handle,
-//! driven through the C interface. Initialising the module is
-//! process-global, so these tests rely on the test runner, nextest, running
-//! each test in its own process.
+//! driven through the C interface. The tests that need the module under the
+//! `Unrestricted` profile share one initialisation. Each test that selects
+//! another profile, takes the module out of the operational state, or arms a
+//! process-wide seam runs in a process of its own.
 
 #![allow(
     clippy::panic,
@@ -12,6 +13,7 @@
 )]
 
 use super::*;
+use crate::test_process::in_own_process;
 use core::ptr;
 use core::sync::atomic::Ordering;
 use oxicrypt_module::{AlgorithmProfile, Error, KatEntry};
@@ -481,6 +483,9 @@ fn handle_of_another_process_returns_5() {
 /// `AlgorithmRestricted`.
 #[test]
 fn error_state_is_reported_before_the_profile() {
+    if !in_own_process("pq_tests::error_state_is_reported_before_the_profile") {
+        return;
+    }
     init(AlgorithmProfile::Cnsa2);
     let h = instantiated(oxi_hmac_drbg_sha512_new_rbg);
     let kem = &KEMS[0];
@@ -499,6 +504,9 @@ fn error_state_is_reported_before_the_profile() {
 /// that refuses the service returns `AlgorithmRestricted`.
 #[test]
 fn profile_is_checked_before_the_handle() {
+    if !in_own_process("pq_tests::profile_is_checked_before_the_handle") {
+        return;
+    }
     init(AlgorithmProfile::Cnsa2);
     let h = instantiated(oxi_hmac_drbg_sha512_new_rbg);
     // SAFETY: `h` is a live handle; only its atomics are touched.
@@ -703,21 +711,26 @@ fn slh_dsa_error_state_during_the_draw(set: usize) {
     free(h);
 }
 
-/// One test per set for each failure above, since each leaves the module in
-/// its error state for the rest of its process.
+/// One test per set for each failure above, each in a process of its own,
+/// since each leaves the module in its error state for the rest of its
+/// process.
 macro_rules! slh_dsa_draw_failure_tests {
     ($($set:expr => $entropy:ident, $error_state:ident;)*) => {
         $(
             #[cfg(feature = "fault-injection")]
             #[test]
             fn $entropy() {
-                slh_dsa_reseed_entropy_unavailable($set);
+                if in_own_process(concat!("pq_tests::", stringify!($entropy))) {
+                    slh_dsa_reseed_entropy_unavailable($set);
+                }
             }
 
             #[cfg(feature = "fault-injection")]
             #[test]
             fn $error_state() {
-                slh_dsa_error_state_during_the_draw($set);
+                if in_own_process(concat!("pq_tests::", stringify!($error_state))) {
+                    slh_dsa_error_state_during_the_draw($set);
+                }
             }
         )*
     };
@@ -741,10 +754,14 @@ slh_dsa_draw_failure_tests! {
 /// Another thread holds the seed path while the first draw's automatic
 /// reseed waits on it: key generation returns `Busy = 32`, writes nothing
 /// and leaves the module operational, so the twelve run in one process.
+/// The hold is process-wide, so that process is not shared with other tests.
 /// Control: once the hold is released, the same handle generates a pair.
 #[cfg(feature = "fault-injection")]
 #[test]
 fn slh_dsa_keygen_rbg_reseed_busy_32() {
+    if !in_own_process("pq_tests::slh_dsa_keygen_rbg_reseed_busy_32") {
+        return;
+    }
     oxicrypt_drbg::seam::clear_all();
     init(AlgorithmProfile::Unrestricted);
     let h = due_for_reseed();
@@ -1049,37 +1066,49 @@ fn ml_kem_expand_key_pct_failure(arm: Arm) {
 #[cfg(feature = "fault-injection")]
 #[test]
 fn ml_dsa_pct_failure_returns_3_then_1() {
-    ml_dsa_keygen_pct_failure(crate::test_api::oxi_test_corrupt_next_pk_ml_dsa);
+    if in_own_process("pq_tests::ml_dsa_pct_failure_returns_3_then_1") {
+        ml_dsa_keygen_pct_failure(crate::test_api::oxi_test_corrupt_next_pk_ml_dsa);
+    }
 }
 
 #[cfg(feature = "fault-injection")]
 #[test]
 fn ml_dsa_pct_failure_under_the_all_families_arm() {
-    ml_dsa_keygen_pct_failure(arm_all);
+    if in_own_process("pq_tests::ml_dsa_pct_failure_under_the_all_families_arm") {
+        ml_dsa_keygen_pct_failure(arm_all);
+    }
 }
 
 #[cfg(feature = "fault-injection")]
 #[test]
 fn ml_dsa_expand_key_pct_failure_returns_3_then_1() {
-    ml_dsa_expand_key_pct_failure(crate::test_api::oxi_test_corrupt_next_pk_ml_dsa);
+    if in_own_process("pq_tests::ml_dsa_expand_key_pct_failure_returns_3_then_1") {
+        ml_dsa_expand_key_pct_failure(crate::test_api::oxi_test_corrupt_next_pk_ml_dsa);
+    }
 }
 
 #[cfg(feature = "fault-injection")]
 #[test]
 fn ml_kem_pct_failure_returns_3_then_1() {
-    ml_kem_keygen_pct_failure(crate::test_api::oxi_test_corrupt_next_dk_ml_kem);
+    if in_own_process("pq_tests::ml_kem_pct_failure_returns_3_then_1") {
+        ml_kem_keygen_pct_failure(crate::test_api::oxi_test_corrupt_next_dk_ml_kem);
+    }
 }
 
 #[cfg(feature = "fault-injection")]
 #[test]
 fn ml_kem_pct_failure_under_the_all_families_arm() {
-    ml_kem_keygen_pct_failure(arm_all);
+    if in_own_process("pq_tests::ml_kem_pct_failure_under_the_all_families_arm") {
+        ml_kem_keygen_pct_failure(arm_all);
+    }
 }
 
 #[cfg(feature = "fault-injection")]
 #[test]
 fn ml_kem_expand_key_pct_failure_returns_3_then_1() {
-    ml_kem_expand_key_pct_failure(crate::test_api::oxi_test_corrupt_next_dk_ml_kem);
+    if in_own_process("pq_tests::ml_kem_expand_key_pct_failure_returns_3_then_1") {
+        ml_kem_expand_key_pct_failure(crate::test_api::oxi_test_corrupt_next_dk_ml_kem);
+    }
 }
 
 /// `oxi_test_corrupt_next_key(0)` after arming leaves every family's next
@@ -1087,6 +1116,9 @@ fn ml_kem_expand_key_pct_failure_returns_3_then_1() {
 #[cfg(feature = "fault-injection")]
 #[test]
 fn disarming_every_family_restores_key_generation() {
+    if !in_own_process("pq_tests::disarming_every_family_restores_key_generation") {
+        return;
+    }
     init(AlgorithmProfile::Unrestricted);
     let (h, typed) = (instantiated(oxi_hmac_drbg_sha512_new_rbg), typed_drbg());
     arm_all();
@@ -1194,35 +1226,47 @@ fn rsa_pct_failure(arm: Arm) {
 #[cfg(feature = "fault-injection")]
 #[test]
 fn ecdsa_pct_failure_returns_3_then_1() {
-    ecdsa_pct_failure(crate::test_api::oxi_test_corrupt_next_pk_ecdsa);
+    if in_own_process("pq_tests::ecdsa_pct_failure_returns_3_then_1") {
+        ecdsa_pct_failure(crate::test_api::oxi_test_corrupt_next_pk_ecdsa);
+    }
 }
 
 #[cfg(feature = "fault-injection")]
 #[test]
 fn ecdsa_pct_failure_under_the_all_families_arm() {
-    ecdsa_pct_failure(arm_all);
+    if in_own_process("pq_tests::ecdsa_pct_failure_under_the_all_families_arm") {
+        ecdsa_pct_failure(arm_all);
+    }
 }
 
 #[cfg(feature = "fault-injection")]
 #[test]
 fn ecdh_pct_failure_returns_3_then_1() {
-    ecdh_pct_failure(crate::test_api::oxi_test_corrupt_next_pk_ecdh);
+    if in_own_process("pq_tests::ecdh_pct_failure_returns_3_then_1") {
+        ecdh_pct_failure(crate::test_api::oxi_test_corrupt_next_pk_ecdh);
+    }
 }
 
 #[cfg(feature = "fault-injection")]
 #[test]
 fn ecdh_pct_failure_under_the_all_families_arm() {
-    ecdh_pct_failure(arm_all);
+    if in_own_process("pq_tests::ecdh_pct_failure_under_the_all_families_arm") {
+        ecdh_pct_failure(arm_all);
+    }
 }
 
 #[cfg(feature = "fault-injection")]
 #[test]
 fn rsa_pct_failure_returns_3_then_1() {
-    rsa_pct_failure(crate::test_api::oxi_test_corrupt_next_pk_rsa);
+    if in_own_process("pq_tests::rsa_pct_failure_returns_3_then_1") {
+        rsa_pct_failure(crate::test_api::oxi_test_corrupt_next_pk_rsa);
+    }
 }
 
 #[cfg(feature = "fault-injection")]
 #[test]
 fn rsa_pct_failure_under_the_all_families_arm() {
-    rsa_pct_failure(arm_all);
+    if in_own_process("pq_tests::rsa_pct_failure_under_the_all_families_arm") {
+        rsa_pct_failure(arm_all);
+    }
 }

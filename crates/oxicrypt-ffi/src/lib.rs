@@ -84,6 +84,8 @@ mod pq_tests;
 mod rbg;
 #[cfg(feature = "fault-injection")]
 mod test_api;
+#[cfg(test)]
+mod test_process;
 mod tls12;
 mod tls13;
 
@@ -14284,6 +14286,7 @@ pub unsafe extern "C" fn oxi_rsa_4096_oaep_decrypt_sha256(
 #[allow(clippy::indexing_slicing, clippy::panic)]
 mod lms_verify_any_tests {
     use super::{R, oxi_lms_verify_any};
+    use crate::test_process::in_own_process;
     use core::ffi::c_int;
     use oxicrypt_lms::lms_sha256_m32_h5_w1 as pair;
 
@@ -14314,6 +14317,11 @@ mod lms_verify_any_tests {
     /// pair returns `InvalidInput` without reaching any gate.
     #[test]
     fn unroutable_input_is_invalid_input_and_routed_input_reaches_the_gate() {
+        if !in_own_process(
+            "lms_verify_any_tests::unroutable_input_is_invalid_input_and_routed_input_reaches_the_gate",
+        ) {
+            return;
+        }
         let sig = [0u8; pair::SIGNATURE_LEN];
         assert_eq!(
             call(&pk(pair::LMOTS_TYPE), &sig),
@@ -14331,8 +14339,14 @@ mod lms_verify_any_tests {
         );
     }
 
+    /// The module is not initialised in this test's process, so the
+    /// positive control reaches the gate and returns `NotOperational`.
     #[test]
     fn null_buffer_with_nonzero_length_is_null_pointer() {
+        if !in_own_process("lms_verify_any_tests::null_buffer_with_nonzero_length_is_null_pointer")
+        {
+            return;
+        }
         let pk = pk(pair::LMOTS_TYPE);
         let msg = [0u8; 16];
         let sig = [0u8; pair::SIGNATURE_LEN];
@@ -14363,13 +14377,12 @@ mod lms_verify_any_tests {
     /// CNSA 1.0 permits no LMS service, so a routable key reaches the
     /// named pair's gate and returns `AlgorithmRestricted`, while input
     /// naming no pair still returns `InvalidInput`.
-    ///
-    /// Initialising the module is process-global and the other tests in
-    /// this module assert it is uninitialised, so this relies on the
-    /// workspace's test runner, nextest, running each test in its own
-    /// process.
     #[test]
     fn routable_key_under_cnsa1_is_algorithm_restricted() {
+        if !in_own_process("lms_verify_any_tests::routable_key_under_cnsa1_is_algorithm_restricted")
+        {
+            return;
+        }
         match oxicrypt_module::initialize_with_profile(
             UNSIGNED_TEST_BINARY,
             oxicrypt_lms::KATS,
@@ -14620,11 +14633,16 @@ mod kat_tests {
 
     /// `oxi_init` hands the module exactly the pair `power_up_set` returns.
     ///
-    /// The module is process-global, so this relies on the workspace's test
-    /// runner, nextest, running each test in its own process: an `oxi_init`
-    /// that found the module already operational would not call it.
+    /// The module is process-global, so this runs in a process of its own:
+    /// an `oxi_init` that found the module already operational would not
+    /// call it, and the failed call leaves the module in its error state.
     #[test]
     fn oxi_init_passes_its_power_up_set_to_the_module() {
+        if !crate::test_process::in_own_process(
+            "kat_tests::oxi_init_passes_its_power_up_set_to_the_module",
+        ) {
+            return;
+        }
         // The integrity test fails in an unsigned test binary, so the call
         // itself fails; what it passed is recorded first.
         let _ = oxi_init(0);

@@ -1779,10 +1779,10 @@ mod tests {
         run: || Ok(()),
     }];
 
-    /// Initialising the module is process-global and other tests in this
-    /// crate assert it is uninitialised, so these tests rely on the
-    /// workspace's test runner, nextest, running each test in its own
-    /// process.
+    /// Makes the module operational. Initialisation is process-global and
+    /// idempotent here, so tests sharing a process each call it; the tests
+    /// in this crate that need it uninitialised run in a process of their
+    /// own.
     fn operational() {
         match oxicrypt_module::initialize_with_tests(UNSIGNED_TEST_BINARY, &[]) {
             Ok(()) | Err(oxicrypt_module::Error::AlreadyInitialized) => {}

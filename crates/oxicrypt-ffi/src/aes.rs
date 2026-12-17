@@ -2015,9 +2015,6 @@ mod tests {
     use core::ptr;
     use oxicrypt_module::{Error, KatEntry, State, initialize_with_tests, state};
 
-    /// Set in the child process that runs one test on its own.
-    const CHILD: &str = "OXICRYPT_STATE_GUARD_CHILD";
-
     /// Stands in for the pre-operational integrity test, which cannot pass
     /// in an unsigned test binary.
     const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
@@ -2041,21 +2038,9 @@ mod tests {
     /// Runs `body` in a process of its own, because the module state is
     /// process-global and entering the error state is one-way.
     fn isolated(name: &str, body: impl FnOnce()) {
-        if std::env::var_os(CHILD).is_some() {
+        if crate::test_process::in_own_process(name) {
             body();
-            return;
         }
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([name, "--exact", "--test-threads=1"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success() && stdout.contains("test result: ok. 1 passed"),
-            "{name} did not pass in its own process:\n{stdout}{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
     }
 
     fn gcm_key() -> *mut OxiAesGcmKey {
@@ -2823,9 +2808,16 @@ mod tests {
     /// `fault-injection` feature each released allocation reads as all zero
     /// after it is zeroized. None of these constructors writes the key field
     /// before refusing a length; the CMAC derivation failure, which does,
-    /// is `cmac_key_new_derive_failure_wipes_and_releases`.
+    /// is `cmac_key_new_derive_failure_wipes_and_releases`. The flag the
+    /// `fault-injection` feature reads is process-wide, so the test runs in
+    /// a process of its own.
     #[test]
     fn key_new_wrong_length_returns_5_and_releases_its_allocation() {
+        if !crate::test_process::in_own_process(
+            "aes::tests::key_new_wrong_length_returns_5_and_releases_its_allocation",
+        ) {
+            return;
+        }
         setup();
         let bytes = [0x11_u8; 17];
         let key = bytes.as_ptr();

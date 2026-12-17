@@ -945,6 +945,7 @@ pub unsafe extern "C" fn oxi_entropy_on_demand_test(label_out: *mut *const c_cha
 #[allow(clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::test_process::in_own_process;
     use core::ptr;
 
     /// Stands in for the pre-operational integrity test, which cannot pass
@@ -972,9 +973,10 @@ mod tests {
     }
 
     /// Makes the module operational and, with the fault-injection feature,
-    /// replaces the seed path's draw with [`fixed_draw`]. Initialising the
-    /// module is process-global, so these tests rely on the test runner,
-    /// nextest, running each test in its own process.
+    /// replaces the seed path's draw with [`fixed_draw`]. With that feature
+    /// it clears every seam and the seed-path cell first, which another test
+    /// in the same process would observe, so every test that calls it runs
+    /// in a process of its own.
     fn setup() {
         #[cfg(feature = "fault-injection")]
         {
@@ -1029,6 +1031,9 @@ mod tests {
 
     #[test]
     fn oxi_drbg_handle_round_trip() {
+        if !in_own_process("rbg::tests::oxi_drbg_handle_round_trip") {
+            return;
+        }
         round_trip(oxi_hmac_drbg_sha256_new_rbg, 256);
         round_trip(oxi_hash_drbg_sha256_new_rbg, 256);
         round_trip(oxi_ctr_drbg_aes128_new_rbg, 128);
@@ -1036,6 +1041,9 @@ mod tests {
 
     #[test]
     fn oxi_drbg_generate_on_never_instantiated_returns_8() {
+        if !in_own_process("rbg::tests::oxi_drbg_generate_on_never_instantiated_returns_8") {
+            return;
+        }
         setup();
         let mut h = ptr::null_mut();
         let mut out = [0xa5u8; 16];
@@ -1060,6 +1068,9 @@ mod tests {
 
     #[test]
     fn oxi_drbg_null_handle_returns_10() {
+        if !in_own_process("rbg::tests::oxi_drbg_null_handle_returns_10") {
+            return;
+        }
         setup();
         let null = ptr::null_mut();
         let mut out = [0u8; 16];
@@ -1088,6 +1099,9 @@ mod tests {
 
     #[test]
     fn oxi_drbg_additional_input_over_limit_returns_5() {
+        if !in_own_process("rbg::tests::oxi_drbg_additional_input_over_limit_returns_5") {
+            return;
+        }
         setup();
         assert_eq!(HmacDrbgSha256::MAX_MODULE_ADDITIONAL_INPUT, 736);
         let h = instantiated(oxi_hmac_drbg_sha256_new_rbg);
@@ -1110,6 +1124,9 @@ mod tests {
 
     #[test]
     fn oxi_drbg_busy_returns_32() {
+        if !in_own_process("rbg::tests::oxi_drbg_busy_returns_32") {
+            return;
+        }
         setup();
         let h = instantiated(oxi_hmac_drbg_sha256_new_rbg);
         let mut out = [0u8; 16];
@@ -1129,6 +1146,9 @@ mod tests {
 
     #[test]
     fn oxi_drbg_pid_mismatch_returns_5_and_instantiate_recovers() {
+        if !in_own_process("rbg::tests::oxi_drbg_pid_mismatch_returns_5_and_instantiate_recovers") {
+            return;
+        }
         setup();
         let h = instantiated(oxi_hmac_drbg_sha256_new_rbg);
         // SAFETY: `h` is live.
@@ -1155,6 +1175,9 @@ mod tests {
 
     #[test]
     fn oxi_drbg_output_overlapping_input_returns_5() {
+        if !in_own_process("rbg::tests::oxi_drbg_output_overlapping_input_returns_5") {
+            return;
+        }
         setup();
         let h = instantiated(oxi_hmac_drbg_sha256_new_rbg);
         let mut buf = [0u8; 32];
@@ -1171,6 +1194,9 @@ mod tests {
     #[cfg(feature = "fault-injection")]
     #[test]
     fn oxi_drbg_free_zeroizes() {
+        if !in_own_process("rbg::tests::oxi_drbg_free_zeroizes") {
+            return;
+        }
         setup();
         assert_eq!(crate::test_api::oxi_test_last_freed_bytes_zero(), -1);
         let h = instantiated(oxi_hmac_drbg_sha256_new_rbg);
@@ -1193,6 +1219,9 @@ mod tests {
     #[cfg(feature = "fault-injection")]
     #[test]
     fn new_rbg_alloc_failure_returns_255() {
+        if !in_own_process("rbg::tests::new_rbg_alloc_failure_returns_255") {
+            return;
+        }
         let sentinel = ptr::dangling_mut::<OxiDrbg>();
         let mut h = sentinel;
         crate::test_api::oxi_test_fail_next_alloc();
@@ -1208,6 +1237,9 @@ mod tests {
 
     #[test]
     fn entropy_on_demand_test_reports_label() {
+        if !in_own_process("rbg::tests::entropy_on_demand_test_reports_label") {
+            return;
+        }
         #[cfg(feature = "fault-injection")]
         {
             oxicrypt_drbg::seam::clear_all();
@@ -1260,6 +1292,9 @@ mod tests {
     #[cfg(feature = "fault-injection")]
     #[test]
     fn inherited_handle_is_taken_over_by_one_thread() {
+        if !in_own_process("rbg::tests::inherited_handle_is_taken_over_by_one_thread") {
+            return;
+        }
         oxicrypt_drbg::seam::clear_all();
         setup_module_only();
         let h = instantiated(oxi_hmac_drbg_sha256_new_rbg);
@@ -1340,6 +1375,9 @@ mod tests {
     #[cfg(feature = "fault-injection")]
     #[test]
     fn first_instantiate_held_at_fork_is_taken_over() {
+        if !in_own_process("rbg::tests::first_instantiate_held_at_fork_is_taken_over") {
+            return;
+        }
         setup();
         let mut h = ptr::null_mut();
         // SAFETY: `h` is a writable local.
@@ -1387,6 +1425,9 @@ mod tests {
     #[cfg(feature = "fault-injection")]
     #[test]
     fn every_state_a_fork_leaves_is_recovered() {
+        if !in_own_process("rbg::tests::every_state_a_fork_leaves_is_recovered") {
+            return;
+        }
         setup();
         let foreign = current_process().wrapping_add(1);
         for holder in [0, foreign] {
@@ -1433,6 +1474,9 @@ mod tests {
     #[cfg(feature = "fault-injection")]
     #[test]
     fn reset_mark_of_the_parent_is_recovered() {
+        if !in_own_process("rbg::tests::reset_mark_of_the_parent_is_recovered") {
+            return;
+        }
         setup();
         let current = current_process();
         let parent = current.wrapping_add(1);
@@ -1491,6 +1535,9 @@ mod tests {
     /// without touching the handle, and once the mark is gone both succeed.
     #[test]
     fn reset_mark_of_this_process_returns_32() {
+        if !in_own_process("rbg::tests::reset_mark_of_this_process_returns_32") {
+            return;
+        }
         setup();
         let h = instantiated(oxi_hmac_drbg_sha256_new_rbg);
         // SAFETY: `h` is live until it is freed below.
@@ -1533,6 +1580,9 @@ mod tests {
 
     #[test]
     fn label_index_knows_the_undecided_label() {
+        if !in_own_process("rbg::tests::label_index_knows_the_undecided_label") {
+            return;
+        }
         let undecided = oxicrypt_drbg::seed_path_label();
         assert_eq!(label_index(undecided), 0);
         assert_eq!(label_at(0).to_bytes(), undecided.as_bytes());
@@ -1541,6 +1591,9 @@ mod tests {
 
     #[test]
     fn label_index_knows_the_reported_label() {
+        if !in_own_process("rbg::tests::label_index_knows_the_reported_label") {
+            return;
+        }
         #[cfg(feature = "fault-injection")]
         oxicrypt_drbg::seam::clear_all();
         assert_reported_label_known();
@@ -1549,6 +1602,9 @@ mod tests {
     #[cfg(feature = "fault-injection")]
     #[test]
     fn label_index_knows_the_operating_system_label() {
+        if !in_own_process("rbg::tests::label_index_knows_the_operating_system_label") {
+            return;
+        }
         oxicrypt_drbg::seam::clear_all();
         oxicrypt_drbg::seam::force_operating_system_path();
         assert_reported_label_known();
@@ -1560,6 +1616,9 @@ mod tests {
     #[cfg(feature = "fault-injection")]
     #[test]
     fn label_index_knows_the_timer_inadequate_label() {
+        if !in_own_process("rbg::tests::label_index_knows_the_timer_inadequate_label") {
+            return;
+        }
         oxicrypt_drbg::seam::clear_all();
         oxicrypt_drbg::seam::force_timer_inadequate(true);
         assert_reported_label_known();
@@ -1568,6 +1627,9 @@ mod tests {
     #[cfg(feature = "fault-injection")]
     #[test]
     fn label_index_knows_the_assessed_label() {
+        if !in_own_process("rbg::tests::label_index_knows_the_assessed_label") {
+            return;
+        }
         oxicrypt_drbg::seam::clear_all();
         oxicrypt_drbg::seam::force_assessed_path();
         assert_reported_label_known();
