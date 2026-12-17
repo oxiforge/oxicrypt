@@ -5,8 +5,8 @@
  * returns NullPointer = 10 and an output over an input returns
  * InvalidInput = 5, before the module state; a valid call, a zero length,
  * a NULL pointer with zero length, a zero-length input at the output's
- * address and a key block of 257 bytes each return NotOperational = 1, so
- * the state comes before the length.
+ * address, a pre-master secret of 13 bytes and a key block of 257 bytes
+ * each return NotOperational = 1, so the state comes before the length.
  *
  * In one child process for each restricting profile (1, CNSA 2.0; 2,
  * CNSA 1.0; 3, Migration), each of which admits no TLS 1.2 service, the
@@ -24,16 +24,21 @@
  *     for each input, return 5; an output over an input with a later
  *     pointer NULL returns 10;
  *   - a zero length returns 5, also with the pointer beside it NULL and
- *     with a zero-length input at the output's address, and a key block of
- *     257 bytes returns 5;
- *   - for each hash, five cases return 0 and write exactly the expected
- *     master secret and key block, compared over their full length: the
- *     first case of the 64-byte and of the 128-byte group of the NIST ACVP
- *     sample vectors for TLS-v1.2 / KDF / RFC7627, each from a 48-byte
- *     pre-master secret, and three vectors computed by an implementation
- *     that shares no code with the module, from pre-master secrets of 1, 48
- *     and 129 bytes, each with a 256-byte key block; key blocks of 1 and 255
- *     bytes from those three equal their first 1 and 255 bytes.
+ *     with a zero-length input at the output's address; a pre-master secret
+ *     of 13 bytes returns 5, and a key block of 257 bytes returns
+ *     OutputTooLong = 12;
+ *   - for each hash, six cases: the first case of the 64-byte and of the
+ *     128-byte group of the NIST ACVP sample vectors for TLS-v1.2 / KDF /
+ *     RFC7627, each from a 48-byte pre-master secret, and four vectors
+ *     computed by an implementation that shares no code with the module,
+ *     from pre-master secrets of 1, 14, 48 and 129 bytes, each with a
+ *     256-byte key block. The extended master secret returns 0 and writes
+ *     exactly the expected master secret, compared over its 48 bytes, from
+ *     every pre-master secret but the 1-byte one, for which it returns 5
+ *     and writes nothing. Key expansion from each case's master secret
+ *     returns 0 and writes exactly the expected key block, compared over its
+ *     full length, and key blocks of 1 and 255 bytes from the four
+ *     256-byte cases equal their first 1 and 255 bytes.
  *
  * Every buffer of a refusal lies in one region, filled before the call and
  * compared whole after it, so the output, and the 16 bytes on each side of
@@ -50,8 +55,9 @@
  * Not produced here: NotOperational = 1 from a module that leaves the
  * operational state during the call. The library's unit test
  * tls12_copy_refused_zeroes_output covers a copy refused for that reason,
- * by a refusal injected into the copy. The Error state is
- * test_integrity_unsigned's.
+ * by a refusal injected into the copy. The absence of allocation on a
+ * refusal is counted by its unit test tls12_refusals_allocate_nothing. The
+ * Error state is test_integrity_unsigned's.
  */
 
 #define _GNU_SOURCE
@@ -161,6 +167,24 @@
 #define INDEPENDENT_SHA512_PMS129_SERVER_RANDOM "62271363f82af0a7393e73a3f2768a84e60d52be8b26963e6cda82e675d9c16a"
 #define INDEPENDENT_SHA512_PMS129_MASTER_SECRET "4419b01fac0d018456c667378487a6b2098660180699e9eeff718d1c7dfd317a22e3bfa22ddd79506400914e68dd388f"
 #define INDEPENDENT_SHA512_PMS129_KEY_BLOCK "7e7f6652cc56f0ca5f3577da835dfc60dbe7c2c77dc9149129ae87035e14facafe18281b945ee9162539bef95f35fb4d0cdf42ea759e0c58525ad79730db5ca4066c9610fcf67998524a22f14f1e84c39248235109880a5e228bf2a5202bfb8852ba541c142d92069cc0c8e7e8671b2d35a17346b8b3e4b59e9aadb848092d834ba6fff12644e13db37aa905987de9c9f89946ff123aee9cbc92a6e391f838ac3613d32854c1b5d5cfe09c84d07a2174d3358fdc6a4ac8abe85f12287da11284b312305b31eb2c0b7720db9b48255523fa5726402d6b1461b0c15fb3ace9ab206a91a4f93ad22d5853f023a31c41ba3cba9e31bd21f3f3f0c42836f913cdede2"
+#define INDEPENDENT_SHA256_PMS14_PRE_MASTER_SECRET "d4bf8ecf59eb761cd34a2ed1dd6a"
+#define INDEPENDENT_SHA256_PMS14_SESSION_HASH "d6e7987378a4875e694f1609030998d82a0e0a3acdb9c5a3a512208afabe7116"
+#define INDEPENDENT_SHA256_PMS14_CLIENT_RANDOM "7dd3cfca089125af33c8608d42b66b098ad9b6f04c0d844f42bc024099c74918"
+#define INDEPENDENT_SHA256_PMS14_SERVER_RANDOM "02873668d9f2789b352ddd570316c103477c9ac7ae336ff72eb514864590d240"
+#define INDEPENDENT_SHA256_PMS14_MASTER_SECRET "f1c0452e598a2e7805c71f58d1bb4bc833a8ff8967372c7a4dc9e7460196593b9f03cfbd6e4524747977dbb9496848f1"
+#define INDEPENDENT_SHA256_PMS14_KEY_BLOCK "998c23e7e781c3780ea390112837684a0674bee47f30d7eb67f5f0d90020f278a2d98fde52c7e7f3784bdaa92e830d14de5ec8f22798bd00b6113489a2da604e9a7f1c95e59e8ab1b6908b9a6c378fed457c5b034a7e68ffff25e1890e7b1f0d75464b8248b721a98775cfe990a906133f4d537dabd3bda73508eb6f733289994f753cbb9b60db774f1c01f3b9739053d254ecb773f98642e12d49a99da71352b9c04001be90e020fbae6fe2fb63fcd9d78fbf5e1930114cfa3e1d110a6bf205f946ab787678feb69e988019932deac00fb7a0d0c9ceda8b47a7168adf6d5f9f5aea1009178dc87f631b77bfa2b8401d71ed349df6bdd36f8fe0468948c44bc0"
+#define INDEPENDENT_SHA384_PMS14_PRE_MASTER_SECRET "53250b6d005a83ebff11de46fe18"
+#define INDEPENDENT_SHA384_PMS14_SESSION_HASH "a4bbbecb595b305597560999c4fb91fb51504f774e5333a1e353c8dca9757e6bebd5aa95a9f3034b8c750c9a40eb56e1"
+#define INDEPENDENT_SHA384_PMS14_CLIENT_RANDOM "c2d9de4850605a2e7afc04ae9c5eab601a59601bc1e05c8c80913f5d0d00c199"
+#define INDEPENDENT_SHA384_PMS14_SERVER_RANDOM "3859ce699cd924d2f433f8c3865497b1c760068d4378afcae4836562f28670e7"
+#define INDEPENDENT_SHA384_PMS14_MASTER_SECRET "bbd331d71a6aabfa6230da162bfb32c40e26e9aaa36ee1fa7a82a661689b5938aa2b4486f6c4243c6f07122fcdb41f4d"
+#define INDEPENDENT_SHA384_PMS14_KEY_BLOCK "679e816b5e0efe199675aa1de8cd19399c84d12e03dc667b4b180b74a7e216af6d92eafefb29ea4f6acf4807808edace2cc55a82ca9098f85c1b91170e62ea230a98e9eb04d069a1252f6954f1a00ed09dedbb58abbeae00d4be0b4f1cf00e53a7e0749a2a4b7882e719ef1687c49e7ffbd48891caf22d4b87f57e9d5bdd0dc1ea5adde228f9587206bfa330f8ec5f0f1dd591117daae00f92c794b9c4523be7b0b90aa6292e58221f861f45287322f9bdeca7975f7b390aba2a1c4295939638f18b469a62c38a98e87579dc0d0d77d470a54e52be6dc043a99f09e225b1bbd44901984c6c1d9bbd4395703c31a23119a3e3cdd2f37a92521d39d2f28383403b"
+#define INDEPENDENT_SHA512_PMS14_PRE_MASTER_SECRET "8c24e7d9fb45f582d7e2130ffff8"
+#define INDEPENDENT_SHA512_PMS14_SESSION_HASH "e7d2e51cdbb2a189992b2669bb0516ef04ae47c6785b70b2e85719c6db8c6f4f7ed8dfe2b35bf6f878bac31a913497fc668cb65100f5d555e06c72286d817709"
+#define INDEPENDENT_SHA512_PMS14_CLIENT_RANDOM "47f1feb3f40826545494f50629705c40eefb0f383e56d1b97ed7199c24685a01"
+#define INDEPENDENT_SHA512_PMS14_SERVER_RANDOM "54b22762650f4ad0e9d42658bad9d4fb04e800c563c93da33b72c68ee7b2a391"
+#define INDEPENDENT_SHA512_PMS14_MASTER_SECRET "82b7db034232a3eb8fc096cbc4387febd51fa52a120d1470fe1416b3cb68b0cf35c06718e22dac54ad8bc986b28e178a"
+#define INDEPENDENT_SHA512_PMS14_KEY_BLOCK "16420072a2fba1168294392cb4520c0c25db6ae318b17b9a4165fd1ece75a995731c16ceb8e15b416b65a120c439bb9832ee6319d0235b93989a26ded686fdba1280961b4c40985c874386d14c6e2b666ef562f53fe45419190e6dbacf4c588d58a83d5ada5fc1905fc7e23d7cf5f6dbeabb1b6dfde93070da7e5c773aa1af20dc7dfc8e2c50b8590337aba86d2b7e72f845ec26fea8e000b67f196ade092d471def9de995cb5a29c58b4ebb0b3ff45bec85b71c75bfae9ffbf6432b87b94341e8005d8cd755cff060d02d722f61edcc226ab83688c88056fc8b1334ae74c492c94c8098265b2c6dad96686655db9ca5629e80c4f680182c3683cb18d996bac3"
 
 static int failures;
 
@@ -226,7 +250,7 @@ typedef struct {
      INDEPENDENT_##h##_PMS##p##_CLIENT_RANDOM,     INDEPENDENT_##h##_PMS##p##_SERVER_RANDOM, \
      INDEPENDENT_##h##_PMS##p##_MASTER_SECRET,     INDEPENDENT_##h##_PMS##p##_KEY_BLOCK,     \
      p,                                            256}
-#define N_CASES 5
+#define N_CASES 6
 
 typedef struct {
     const char *ems_name, *ke_name;
@@ -243,25 +267,28 @@ static const Hash HASHES[] = {
      oxi_tls12_extended_master_secret_sha256,
      oxi_tls12_key_expansion_sha256,
      {ACVP_CASE(1, 64), ACVP_CASE(61, 128), INDEPENDENT_CASE(SHA256, 48),
-      INDEPENDENT_CASE(SHA256, 1), INDEPENDENT_CASE(SHA256, 129)}},
+      INDEPENDENT_CASE(SHA256, 1), INDEPENDENT_CASE(SHA256, 14), INDEPENDENT_CASE(SHA256, 129)}},
     {"oxi_tls12_extended_master_secret_sha384",
      "oxi_tls12_key_expansion_sha384",
      48,
      oxi_tls12_extended_master_secret_sha384,
      oxi_tls12_key_expansion_sha384,
      {ACVP_CASE(21, 64), ACVP_CASE(81, 128), INDEPENDENT_CASE(SHA384, 48),
-      INDEPENDENT_CASE(SHA384, 1), INDEPENDENT_CASE(SHA384, 129)}},
+      INDEPENDENT_CASE(SHA384, 1), INDEPENDENT_CASE(SHA384, 14), INDEPENDENT_CASE(SHA384, 129)}},
     {"oxi_tls12_extended_master_secret_sha512",
      "oxi_tls12_key_expansion_sha512",
      64,
      oxi_tls12_extended_master_secret_sha512,
      oxi_tls12_key_expansion_sha512,
      {ACVP_CASE(41, 64), ACVP_CASE(101, 128), INDEPENDENT_CASE(SHA512, 48),
-      INDEPENDENT_CASE(SHA512, 1), INDEPENDENT_CASE(SHA512, 129)}},
+      INDEPENDENT_CASE(SHA512, 1), INDEPENDENT_CASE(SHA512, 14), INDEPENDENT_CASE(SHA512, 129)}},
 };
 #define N_HASHES (sizeof HASHES / sizeof HASHES[0])
 
 #define PMS_LEN 48
+/* The shortest pre-master secret the functions accept: 112 bits
+ * (SP 800-131A Rev. 2, Table 9). */
+#define PMS_MIN 14
 #define PMS_MAX 129
 #define MS_LEN 48
 #define RANDOM_LEN 32
@@ -282,8 +309,8 @@ static size_t from_hex(const char *hex, uint8_t *out, size_t cap) {
 /* The rows of a process that refuses a valid call: before oxi_init, where
  * `state_code` is NotOperational = 1, or under a restricting profile, where
  * it is AlgorithmRestricted = 6. A NULL pointer and an overlap are refused
- * before it, and an empty pre-master secret and a key block of 0 or 257
- * bytes after it. */
+ * before it, and a pre-master secret of 0 or 13 bytes and a key block of 0
+ * or 257 bytes after it. */
 static void restricted_rows(const Hash *s, const char *state, int state_code) {
     char check[128];
 #define RESTRICTED(fn, what, call, want)                                                  \
@@ -297,6 +324,8 @@ static void restricted_rows(const Hash *s, const char *state, int state_code) {
                s->ems(IN_A, PMS_LEN, IN_B, IN_A), OXI_RESULT_INVALID_INPUT);
     RESTRICTED(s->ems_name, "a valid call", s->ems(IN_A, PMS_LEN, IN_B, OUT), state_code);
     RESTRICTED(s->ems_name, "pre_master_secret_len 0", s->ems(IN_A, 0, IN_B, OUT), state_code);
+    RESTRICTED(s->ems_name, "pre_master_secret_len 13", s->ems(IN_A, PMS_MIN - 1, IN_B, OUT),
+               state_code);
     RESTRICTED(s->ems_name, "NULL pre_master_secret, length 0", s->ems(NULL, 0, IN_B, OUT),
                state_code);
     RESTRICTED(s->ems_name, "an empty pre_master_secret at master_secret_out",
@@ -380,8 +409,12 @@ static void master_secret_rows(const Hash *s) {
     REFUSE(n, "pre_master_secret_len 0", s->ems(IN_A, 0, IN_B, OUT), OXI_RESULT_INVALID_INPUT);
     REFUSE(n, "an empty pre_master_secret at master_secret_out", s->ems(OUT, 0, IN_B, OUT),
            OXI_RESULT_INVALID_INPUT);
+    REFUSE(n, "pre_master_secret_len 13", s->ems(IN_A, PMS_MIN - 1, IN_B, OUT),
+           OXI_RESULT_INVALID_INPUT);
 
-    /* Success: each case, compared over all 48 bytes. */
+    /* Each case: a pre-master secret of 14 bytes or more returns 0 and the
+     * expected master secret, compared over all 48 bytes; a shorter one
+     * returns 5 and writes nothing. */
     for (size_t c = 0; c < N_CASES; c++) {
         const Case *k = &s->cases[c];
         /* Bytes past the pre-master secret hold the fill, not zero: HMAC
@@ -401,7 +434,16 @@ static void master_secret_rows(const Hash *s) {
             continue;
         }
         memset(written, FILL, sizeof written);
-        expect_output(n, check, s->ems(pms, pms_len, sh, written + GUARD), want, MS_LEN);
+        int rc = s->ems(pms, pms_len, sh, written + GUARD);
+        if (pms_len >= PMS_MIN) {
+            expect_output(n, check, rc, want, MS_LEN);
+        } else {
+            expect(n, check, rc, OXI_RESULT_INVALID_INPUT);
+            int untouched = 1;
+            for (size_t i = 0; i < sizeof written; i++)
+                if (written[i] != FILL) untouched = 0;
+            expect_true(n, check, untouched);
+        }
     }
 }
 
@@ -469,7 +511,7 @@ static void key_expansion_rows(const Hash *s) {
     /* The key block's length. */
     REFUSE(n, "key_block_len 0", s->ke(IN_A, IN_B, IN_C, OUT, 0), OXI_RESULT_INVALID_INPUT);
     REFUSE(n, "key_block_len 257", s->ke(IN_A, IN_B, IN_C, OUT, KB_MAX + 1),
-           OXI_RESULT_INVALID_INPUT);
+           OXI_RESULT_OUTPUT_TOO_LONG);
 
     /* Success: each case at its full key block length, and each 256-byte
      * case also at 1 and 255 bytes, compared over every byte written. */

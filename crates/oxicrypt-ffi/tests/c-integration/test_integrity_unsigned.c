@@ -7,9 +7,8 @@
  * must report SlotInvalid = 3, the module must not be operational, and a
  * cryptographic service must refuse. The library still reports the
  * fingerprint of the key it embeds, which the test reads. In that error
- * state each oxi_tls12_* function returns NotOperational = 1 and leaves its
- * output as it was, and each oxi_tls13_* function returns 1 and leaves its
- * output zeroized for its length and nothing past it written.
+ * state each oxi_tls12_* and oxi_tls13_* function returns NotOperational = 1
+ * and leaves its output as it was.
  *
  * Against a signed library this test fails, because `oxi_init` succeeds.
  * The Makefile runs it both ways, so a pass on the unsigned copy is known
@@ -134,18 +133,17 @@ int main(void) {
         oxi_tls13_derive_secret_sha256, oxi_tls13_derive_secret_sha384};
     for (int i = 0; i < 10; i++) {
         memset(out, 0xA5, sizeof out);
-        size_t zeroed = 0;
         if (i < 3) {
             rc = ems[i](in, 48, in, out);
         } else if (i < 6) {
             rc = ke[i - 3](in, in, in, out, sizeof out);
         } else {
-            rc = tls13[i - 6](in, 32, (const uint8_t *)"c hs traffic", 12, in, 32, out, 32);
-            zeroed = 32;
+            size_t h = (i - 6) % 2 == 0 ? 32 : 48;
+            rc = tls13[i - 6](in, h, (const uint8_t *)"c hs traffic", 12, in, h, out, h);
         }
         int ok = rc == RC_NOT_OPERATIONAL;
         for (size_t j = 0; j < sizeof out; j++)
-            if (out[j] != (j < zeroed ? 0 : 0xA5)) ok = 0;
+            if (out[j] != 0xA5) ok = 0;
         if (!ok) {
             fprintf(stderr, "TLS function %d: rc=%d (expected %d NotOperational), or its output "
                             "was written\n",

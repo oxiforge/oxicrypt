@@ -93,12 +93,26 @@ pub enum OxiResult {
     NullPointer = 10,
     /// Caller-allocated output buffer is smaller than the documented minimum.
     BufferTooSmall = 11,
-    /// Output bound exceeded. It is returned for an HKDF output above
-    /// `255 * HashLen` bytes (RFC 5869 §2.3), a PBKDF2 or SP 800-108 output above
-    /// the C functions' 16,320-byte maximum, and a DRBG `generate` request above
-    /// `2^19` bits (SP 800-90A Rev. 1 Tables 2 and 3, `max_number_of_bits_per_request`). Like
-    /// `TagMismatch = 22`, one code serves several sources that share one remedy,
-    /// which is to ask for less.
+    /// Output bound exceeded. It is returned for:
+    ///
+    /// - a DRBG `generate` request above 65,536 bytes, `2^19` bits
+    ///   (SP 800-90A Rev. 1 Tables 2 and 3, `max_number_of_bits_per_request`),
+    ///   from `oxi_drbg_generate`, `oxi_hmac_drbg_<hash>_generate`,
+    ///   `oxi_hash_drbg_<hash>_generate` and `oxi_ctr_drbg_<aes>_generate_df`;
+    /// - an HKDF output above `255 * HashLen` bytes (RFC 5869 §2.3), from
+    ///   `oxi_hkdf_<hash>`, `oxi_hkdf_sha256_expand` and
+    ///   `oxi_hkdf_sha384_expand`;
+    /// - an HKDF-Expand-Label output above `255 * HashLen` bytes (RFC 5869
+    ///   §2.3), from `oxi_tls13_hkdf_expand_label_<hash>`;
+    /// - a TLS 1.2 key block above 256 bytes, from
+    ///   `oxi_tls12_key_expansion_<hash>`;
+    /// - a PBKDF2 or SP 800-108 output above the C functions' 16,320-byte
+    ///   maximum, from `oxi_pbkdf2_hmac_<hash>` and each `oxi_kbkdf_*`
+    ///   function.
+    ///
+    /// A DRBG request can be split into several calls. A KDF cannot: a
+    /// second call with the same inputs returns the same bytes, so the
+    /// remedy there is an output within the maximum.
     OutputTooLong = 12,
 
     // AES-mode errors (oxicrypt_aes::ModeError)

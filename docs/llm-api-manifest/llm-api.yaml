@@ -637,7 +637,7 @@ types:
       - name: BufferTooSmall
         description: Caller-allocated output buffer is smaller than the documented minimum.
       - name: OutputTooLong
-        description: Requested output exceeds the family's bound (HKDF-Expand 255*HashLen per RFC 5869 section 2.3; HMAC_DRBG generate 2^19 bits per SP 800-90A Table 2).
+        description: "Requested output exceeds the function's bound: above 65,536 bytes (2^19 bits, SP 800-90A Rev. 1 Tables 2 and 3) from oxi_drbg_generate, oxi_hmac_drbg_<hash>_generate, oxi_hash_drbg_<hash>_generate and oxi_ctr_drbg_<aes>_generate_df; above 255*HashLen (RFC 5869 section 2.3) from oxi_hkdf_<hash>, oxi_hkdf_sha256_expand, oxi_hkdf_sha384_expand and oxi_tls13_hkdf_expand_label_<hash>; above 256 bytes from oxi_tls12_key_expansion_<hash>; above 16,320 bytes from oxi_pbkdf2_hmac_<hash> and each oxi_kbkdf_* function."
       - name: NotBlockAligned
         description: Input length is not aligned to the cipher block size.
       - name: InvalidIvLength
@@ -13377,21 +13377,23 @@ functions:
       - name: out_len
         type: size_t
         direction: in
-        description: "At most 8160, 255 blocks of 32 bytes (RFC 5869 §2.3)."
+        description: "1 to 8160, 255 blocks of 32 bytes (RFC 5869 §2.3)."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its length), the module state (NotOperational), the profile (AlgorithmRestricted), the label, context or transcript hash and out_len lengths (InvalidInput), and the module leaving the operational state before the output is copied (NotOperational); the service is TLS 1.3 KDF (HMAC-SHA-256)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order, out included (NullPointer, or InvalidInput for its range or length), out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), secret_len below 32, the label and context lengths, and out_len of 0 (InvalidInput), out_len above 8160 (OutputTooLong), and a failed derivation or the module leaving the operational state before the output is copied (NotOperational); the service is TLS 1.3 KDF (HMAC-SHA-256)."
       error_variants:
         - name: NullPointer
           condition: "A pointer is NULL with a non-zero length; the pointers are checked in parameter order."
         - name: InvalidInput
-          condition: "secret_len, label_len or context_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the context is longer than 255 bytes (RFC 8446 §7.1), or out_len is 0 or exceeds 8160."
+          condition: "A range that runs past the top of the address space, or a length above SIZE_MAX / 2, checked at its pointer's position; out sharing a byte with the secret, the label or the context, checked before the module state. Also returned, after the profile check, when secret_len is below 32 (RFC 5869 §2.3), the label is empty or longer than 249 bytes, the context is longer than 255 bytes (RFC 8446 §7.1), or out_len is 0."
+        - name: OutputTooLong
+          condition: "out_len exceeds 8160 (RFC 5869 §2.3), checked after every InvalidInput refusal."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including before the output is copied."
+          condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves out untouched; or the derivation fails or the module enters the Error state before the output is copied, which leaves out holding zeros for its out_len bytes."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.3 KDF (HMAC-SHA-256)."
     postconditions:
-      - description: "A pointer refusal, and any refusal when out_len exceeds 8160, writes nothing to out; every other refusal leaves out zeroized for out_len bytes."
+      - description: "Every refusal before the derivation leaves out untouched and allocates nothing; a failed derivation or copy leaves out zeroized for out_len bytes."
 
   - name: oxi_tls13_hkdf_expand_label_sha384
     module: oxicrypt-ffi
@@ -13428,21 +13430,23 @@ functions:
       - name: out_len
         type: size_t
         direction: in
-        description: "At most 12240, 255 blocks of 48 bytes (RFC 5869 §2.3)."
+        description: "1 to 12240, 255 blocks of 48 bytes (RFC 5869 §2.3)."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its length), the module state (NotOperational), the profile (AlgorithmRestricted), the label, context or transcript hash and out_len lengths (InvalidInput), and the module leaving the operational state before the output is copied (NotOperational); the service is TLS 1.3 KDF (HMAC-SHA-384)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order, out included (NullPointer, or InvalidInput for its range or length), out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), secret_len below 48, the label and context lengths, and out_len of 0 (InvalidInput), out_len above 12240 (OutputTooLong), and a failed derivation or the module leaving the operational state before the output is copied (NotOperational); the service is TLS 1.3 KDF (HMAC-SHA-384)."
       error_variants:
         - name: NullPointer
           condition: "A pointer is NULL with a non-zero length; the pointers are checked in parameter order."
         - name: InvalidInput
-          condition: "secret_len, label_len or context_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the context is longer than 255 bytes (RFC 8446 §7.1), or out_len is 0 or exceeds 12240."
+          condition: "A range that runs past the top of the address space, or a length above SIZE_MAX / 2, checked at its pointer's position; out sharing a byte with the secret, the label or the context, checked before the module state. Also returned, after the profile check, when secret_len is below 48 (RFC 5869 §2.3), the label is empty or longer than 249 bytes, the context is longer than 255 bytes (RFC 8446 §7.1), or out_len is 0."
+        - name: OutputTooLong
+          condition: "out_len exceeds 12240 (RFC 5869 §2.3), checked after every InvalidInput refusal."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including before the output is copied."
+          condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves out untouched; or the derivation fails or the module enters the Error state before the output is copied, which leaves out holding zeros for its out_len bytes."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.3 KDF (HMAC-SHA-384)."
     postconditions:
-      - description: "A pointer refusal, and any refusal when out_len exceeds 12240, writes nothing to out; every other refusal leaves out zeroized for out_len bytes."
+      - description: "Every refusal before the derivation leaves out untouched and allocates nothing; a failed derivation or copy leaves out zeroized for out_len bytes."
 
   - name: oxi_tls13_derive_secret_sha256
     module: oxicrypt-ffi
@@ -13478,21 +13482,21 @@ functions:
       - name: out_len
         type: size_t
         direction: in
-        description: "At most 8160, 255 blocks of 32 bytes (RFC 5869 §2.3)."
+        description: "Exactly 32, Hash.length (RFC 8446 §7.1)."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its length), the module state (NotOperational), the profile (AlgorithmRestricted), the label, context or transcript hash and out_len lengths (InvalidInput), and the module leaving the operational state before the output is copied (NotOperational); the service is TLS 1.3 KDF (HMAC-SHA-256)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order, out included (NullPointer, or InvalidInput for its range or length), out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), secret_len below 32, the label length, a transcript_hash_len other than 32, and an out_len other than 32 (InvalidInput), and a failed derivation or the module leaving the operational state before the output is copied (NotOperational); the service is TLS 1.3 KDF (HMAC-SHA-256)."
       error_variants:
         - name: NullPointer
           condition: "A pointer is NULL with a non-zero length; the pointers are checked in parameter order."
         - name: InvalidInput
-          condition: "secret_len, label_len or transcript_hash_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the transcript hash is longer than 255 bytes (RFC 8446 §7.1), or out_len is 0 or exceeds 8160."
+          condition: "A range that runs past the top of the address space, or a length above SIZE_MAX / 2, checked at its pointer's position; out sharing a byte with the secret, the label or the transcript hash, checked before the module state. Also returned, after the profile check, when secret_len is below 32 (RFC 5869 §2.3), the label is empty or longer than 249 bytes, transcript_hash_len is not 32, or out_len is not 32, 0 and 8161 included (RFC 8446 §7.1)."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including before the output is copied."
+          condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves out untouched; or the derivation fails or the module enters the Error state before the output is copied, which leaves out holding zeros for its out_len bytes."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.3 KDF (HMAC-SHA-256)."
     postconditions:
-      - description: "A pointer refusal, and any refusal when out_len exceeds 8160, writes nothing to out; every other refusal leaves out zeroized for out_len bytes."
+      - description: "Every refusal before the derivation leaves out untouched and allocates nothing; a failed derivation or copy leaves out zeroized for out_len bytes."
 
   - name: oxi_tls13_derive_secret_sha384
     module: oxicrypt-ffi
@@ -13528,21 +13532,21 @@ functions:
       - name: out_len
         type: size_t
         direction: in
-        description: "At most 12240, 255 blocks of 48 bytes (RFC 5869 §2.3)."
+        description: "Exactly 48, Hash.length (RFC 8446 §7.1)."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its length), the module state (NotOperational), the profile (AlgorithmRestricted), the label, context or transcript hash and out_len lengths (InvalidInput), and the module leaving the operational state before the output is copied (NotOperational); the service is TLS 1.3 KDF (HMAC-SHA-384)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order, out included (NullPointer, or InvalidInput for its range or length), out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), secret_len below 48, the label length, a transcript_hash_len other than 48, and an out_len other than 48 (InvalidInput), and a failed derivation or the module leaving the operational state before the output is copied (NotOperational); the service is TLS 1.3 KDF (HMAC-SHA-384)."
       error_variants:
         - name: NullPointer
           condition: "A pointer is NULL with a non-zero length; the pointers are checked in parameter order."
         - name: InvalidInput
-          condition: "secret_len, label_len or transcript_hash_len exceeds SIZE_MAX / 2, checked at its pointer's position. Also returned, after the profile check, when the label is empty or longer than 249 bytes, the transcript hash is longer than 255 bytes (RFC 8446 §7.1), or out_len is 0 or exceeds 12240."
+          condition: "A range that runs past the top of the address space, or a length above SIZE_MAX / 2, checked at its pointer's position; out sharing a byte with the secret, the label or the transcript hash, checked before the module state. Also returned, after the profile check, when secret_len is below 48 (RFC 5869 §2.3), the label is empty or longer than 249 bytes, transcript_hash_len is not 48, or out_len is not 48, 0 and 12241 included (RFC 8446 §7.1)."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including before the output is copied."
+          condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves out untouched; or the derivation fails or the module enters the Error state before the output is copied, which leaves out holding zeros for its out_len bytes."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit TLS 1.3 KDF (HMAC-SHA-384)."
     postconditions:
-      - description: "A pointer refusal, and any refusal when out_len exceeds 12240, writes nothing to out; every other refusal leaves out zeroized for out_len bytes."
+      - description: "Every refusal before the derivation leaves out untouched and allocates nothing; a failed derivation or copy leaves out zeroized for out_len bytes."
 
   # TLS 1.2 KDF (RFC 7627 §4, RFC 5246 §6.3): the extended master secret and the key block, for the SHA-256, SHA-384 and SHA-512 PRF hashes.
 
@@ -13558,7 +13562,7 @@ functions:
       - name: pre_master_secret_len
         type: size_t
         direction: in
-        description: "At least 1."
+        description: "At least 14, 112 bits (SP 800-131A Rev. 2, Table 9)."
       - name: session_hash
         type: "const uint8_t *"
         direction: in
@@ -13569,12 +13573,12 @@ functions:
         description: "Exactly 48 writable bytes; receives the master secret, which the caller zeroizes when the session no longer needs it."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), master_secret_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), pre_master_secret_len of 0 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), master_secret_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), pre_master_secret_len below 14 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
       error_variants:
         - name: NullPointer
           condition: "session_hash or master_secret_out is NULL, or pre_master_secret is NULL with a non-zero length; each pointer is checked in parameter order, and a range that runs past the top of the address space, or a pre_master_secret_len above SIZE_MAX / 2, returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "master_secret_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when pre_master_secret_len is 0."
+          condition: "master_secret_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when pre_master_secret_len is below 14."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves master_secret_out untouched; or the module enters the Error state during the derivation or before the master secret is copied, which leaves master_secret_out holding zeros for its 48 bytes."
         - name: AlgorithmRestricted
@@ -13600,7 +13604,7 @@ functions:
       - name: pre_master_secret_len
         type: size_t
         direction: in
-        description: "At least 1."
+        description: "At least 14, 112 bits (SP 800-131A Rev. 2, Table 9)."
       - name: session_hash
         type: "const uint8_t *"
         direction: in
@@ -13611,12 +13615,12 @@ functions:
         description: "Exactly 48 writable bytes; receives the master secret, which the caller zeroizes when the session no longer needs it."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), master_secret_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), pre_master_secret_len of 0 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), master_secret_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), pre_master_secret_len below 14 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
       error_variants:
         - name: NullPointer
           condition: "session_hash or master_secret_out is NULL, or pre_master_secret is NULL with a non-zero length; each pointer is checked in parameter order, and a range that runs past the top of the address space, or a pre_master_secret_len above SIZE_MAX / 2, returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "master_secret_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when pre_master_secret_len is 0."
+          condition: "master_secret_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when pre_master_secret_len is below 14."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves master_secret_out untouched; or the module enters the Error state during the derivation or before the master secret is copied, which leaves master_secret_out holding zeros for its 48 bytes."
         - name: AlgorithmRestricted
@@ -13642,7 +13646,7 @@ functions:
       - name: pre_master_secret_len
         type: size_t
         direction: in
-        description: "At least 1."
+        description: "At least 14, 112 bits (SP 800-131A Rev. 2, Table 9)."
       - name: session_hash
         type: "const uint8_t *"
         direction: in
@@ -13653,12 +13657,12 @@ functions:
         description: "Exactly 48 writable bytes; receives the master secret, which the caller zeroizes when the session no longer needs it."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), master_secret_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), pre_master_secret_len of 0 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), master_secret_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), pre_master_secret_len below 14 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
       error_variants:
         - name: NullPointer
           condition: "session_hash or master_secret_out is NULL, or pre_master_secret is NULL with a non-zero length; each pointer is checked in parameter order, and a range that runs past the top of the address space, or a pre_master_secret_len above SIZE_MAX / 2, returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "master_secret_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when pre_master_secret_len is 0."
+          condition: "master_secret_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when pre_master_secret_len is below 14."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves master_secret_out untouched; or the module enters the Error state during the derivation or before the master secret is copied, which leaves master_secret_out holding zeros for its 48 bytes."
         - name: AlgorithmRestricted
@@ -13699,12 +13703,14 @@ functions:
         description: "1 to 256."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), key_block_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), key_block_len of 0 or above 256 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), key_block_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), key_block_len of 0 (InvalidInput), key_block_len above 256 (OutputTooLong), and the module leaving the operational state during the derivation (NotOperational)."
       error_variants:
         - name: NullPointer
           condition: "master_secret, server_random or client_random is NULL, or key_block_out is NULL with a non-zero length; each pointer is checked in parameter order, and a range that runs past the top of the address space, or a key_block_len above SIZE_MAX / 2, returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "key_block_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when key_block_len is 0 or above 256."
+          condition: "key_block_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when key_block_len is 0."
+        - name: OutputTooLong
+          condition: "key_block_len exceeds 256, checked after key_block_len of 0."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves key_block_out untouched; or the module enters the Error state during the derivation or before the key block is copied, which leaves key_block_out holding zeros for its key_block_len bytes."
         - name: AlgorithmRestricted
@@ -13745,12 +13751,14 @@ functions:
         description: "1 to 256."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), key_block_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), key_block_len of 0 or above 256 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), key_block_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), key_block_len of 0 (InvalidInput), key_block_len above 256 (OutputTooLong), and the module leaving the operational state during the derivation (NotOperational)."
       error_variants:
         - name: NullPointer
           condition: "master_secret, server_random or client_random is NULL, or key_block_out is NULL with a non-zero length; each pointer is checked in parameter order, and a range that runs past the top of the address space, or a key_block_len above SIZE_MAX / 2, returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "key_block_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when key_block_len is 0 or above 256."
+          condition: "key_block_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when key_block_len is 0."
+        - name: OutputTooLong
+          condition: "key_block_len exceeds 256, checked after key_block_len of 0."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves key_block_out untouched; or the module enters the Error state during the derivation or before the key block is copied, which leaves key_block_out holding zeros for its key_block_len bytes."
         - name: AlgorithmRestricted
@@ -13791,12 +13799,14 @@ functions:
         description: "1 to 256."
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), key_block_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), key_block_len of 0 or above 256 (InvalidInput), and the module leaving the operational state during the derivation (NotOperational)."
+      description: "OxiResult discriminant: Ok on success, otherwise the code of the first check that fails, in this order: each pointer in parameter order (NullPointer, or InvalidInput for its range or length), key_block_out overlapping an input (InvalidInput), the module state (NotOperational), the profile (AlgorithmRestricted), key_block_len of 0 (InvalidInput), key_block_len above 256 (OutputTooLong), and the module leaving the operational state during the derivation (NotOperational)."
       error_variants:
         - name: NullPointer
           condition: "master_secret, server_random or client_random is NULL, or key_block_out is NULL with a non-zero length; each pointer is checked in parameter order, and a range that runs past the top of the address space, or a key_block_len above SIZE_MAX / 2, returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "key_block_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when key_block_len is 0 or above 256."
+          condition: "key_block_out shares a byte with an input; checked before the module state. Also returned, after the profile check, when key_block_len is 0."
+        - name: OutputTooLong
+          condition: "key_block_len exceeds 256, checked after key_block_len of 0."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module is in the terminal Error state, at the check after the overlap, which leaves key_block_out untouched; or the module enters the Error state during the derivation or before the key block is copied, which leaves key_block_out holding zeros for its key_block_len bytes."
         - name: AlgorithmRestricted

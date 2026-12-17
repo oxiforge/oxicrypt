@@ -54,7 +54,7 @@ const PBKDF2_MIN_OUT_LEN: usize = 14;
 const KBKDF_MIN_KEY_LEN: usize = 14;
 
 /// The longest HKDF output over an `l`-byte PRF: 255 blocks (RFC 5869 §2.3).
-const fn hkdf_max_out_len(l: usize) -> usize {
+pub(crate) const fn hkdf_max_out_len(l: usize) -> usize {
     l.saturating_mul(255)
 }
 
@@ -66,7 +66,7 @@ const fn hkdf_max_out_len(l: usize) -> usize {
 ///
 /// `out` must have passed checks 1 and 2 and be valid for writes of `len`
 /// bytes.
-unsafe fn staged(
+pub(crate) unsafe fn staged(
     out: *mut u8,
     len: usize,
     max: usize,
@@ -431,6 +431,85 @@ pub(crate) unsafe fn kbkdf_double_pipeline<P: KbkdfPrf<L>, const L: usize>(
         staged(out, out_len, KDF_MAX_OUT_LEN, |buf| {
             Sp800_108DoublePipeline::<P, L>::derive(inputs.key, inputs.label, inputs.context, buf)
         })
+    }
+}
+
+/// The allocator of this crate's test build: it forwards to `System` and,
+/// on a thread while armed, counts the allocation requests made and the
+/// bytes they request.
+#[cfg(test)]
+pub(crate) mod counting {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    /// What one thread requested while armed.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub(crate) struct Counted {
+        /// The bytes requested.
+        pub(crate) bytes: usize,
+        /// The allocation requests made.
+        pub(crate) requests: usize,
+    }
+
+    thread_local! {
+        /// What this thread requested since [`arm`], or `None` when not
+        /// armed.
+        static COUNTED: Cell<Option<Counted>> = const { Cell::new(None) };
+    }
+
+    struct Counting;
+
+    fn record(layout: Layout) {
+        let _ = COUNTED.try_with(|c| {
+            if let Some(n) = c.get() {
+                c.set(Some(Counted {
+                    bytes: n.bytes.saturating_add(layout.size()),
+                    requests: n.requests.saturating_add(1),
+                }));
+            }
+        });
+    }
+
+    // SAFETY: forwards every call to `System` unchanged and only adds to a
+    // thread-local counter, a `Cell` with a const initialiser and no
+    // destructor, so recording never allocates.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            record(layout);
+            // SAFETY: forwarded with the caller's guarantees.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            record(layout);
+            // SAFETY: forwarded with the caller's guarantees.
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            record(Layout::from_size_align(new_size, layout.align()).unwrap_or(layout));
+            // SAFETY: forwarded with the caller's guarantees.
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: forwarded with the caller's guarantees.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+
+    /// Starts counting on this thread.
+    pub(crate) fn arm() {
+        COUNTED.set(Some(Counted::default()));
+    }
+
+    /// Stops counting on this thread and returns what it requested since
+    /// [`arm`].
+    pub(crate) fn disarm() -> Counted {
+        COUNTED.replace(None).unwrap_or_default()
     }
 }
 
@@ -956,69 +1035,7 @@ mod tests {
         assert!(out.iter().all(|&b| b == FILL), "a refusal wrote the output");
     }
 
-    /// Counts the bytes this thread allocates while armed.
-    mod counting {
-        use std::alloc::{GlobalAlloc, Layout, System};
-        use std::cell::Cell;
-
-        thread_local! {
-            /// The bytes allocated on this thread since [`arm`], or `None`
-            /// when not armed.
-            static ALLOCATED: Cell<Option<usize>> = const { Cell::new(None) };
-        }
-
-        pub(super) struct Counting;
-
-        fn record(layout: Layout) {
-            let _ = ALLOCATED.try_with(|a| {
-                if let Some(n) = a.get() {
-                    a.set(Some(n.saturating_add(layout.size())));
-                }
-            });
-        }
-
-        // SAFETY: forwards every call to `System` unchanged and only adds to
-        // a thread-local counter, a `Cell` with a const initialiser and no
-        // destructor, so recording never allocates.
-        unsafe impl GlobalAlloc for Counting {
-            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-                record(layout);
-                // SAFETY: forwarded with the caller's guarantees.
-                unsafe { System.alloc(layout) }
-            }
-
-            unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-                record(layout);
-                // SAFETY: forwarded with the caller's guarantees.
-                unsafe { System.alloc_zeroed(layout) }
-            }
-
-            unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-                record(Layout::from_size_align(new_size, layout.align()).unwrap_or(layout));
-                // SAFETY: forwarded with the caller's guarantees.
-                unsafe { System.realloc(ptr, layout, new_size) }
-            }
-
-            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-                // SAFETY: forwarded with the caller's guarantees.
-                unsafe { System.dealloc(ptr, layout) }
-            }
-        }
-
-        /// Starts counting on this thread.
-        pub(super) fn arm() {
-            ALLOCATED.set(Some(0));
-        }
-
-        /// Stops counting on this thread and returns the bytes allocated
-        /// since [`arm`].
-        pub(super) fn disarm() -> usize {
-            ALLOCATED.replace(None).unwrap_or(0)
-        }
-    }
-
-    #[global_allocator]
-    static ALLOCATOR: counting::Counting = counting::Counting;
+    use super::counting;
 
     /// Each function of `CALLS` refuses an output one byte over its maximum with
     /// `OutputTooLong = 12` before it allocates anything; at its maximum the
@@ -1032,7 +1049,7 @@ mod tests {
             let mut buf = vec![FILL; max + 1];
             counting::arm();
             let code = call(buf.as_mut_ptr(), max);
-            let at_max = counting::disarm();
+            let at_max = counting::disarm().bytes;
             assert_eq!(code, R::Ok as c_int, "{name} at {max}");
             assert!(
                 at_max >= max,
@@ -1041,7 +1058,7 @@ mod tests {
             buf.fill(FILL);
             counting::arm();
             let code = call(buf.as_mut_ptr(), max + 1);
-            let over = counting::disarm();
+            let over = counting::disarm().bytes;
             assert_eq!(code, R::OutputTooLong as c_int, "{name} at {}", max + 1);
             assert_eq!(over, 0, "{name}: allocated {over} bytes before refusing");
             assert!(buf.iter().all(|&b| b == FILL), "{name}: the refusal wrote");

@@ -6143,10 +6143,10 @@ mod tests {
     /// The bullets each TLS 1.2 C function's header contract must have, in
     /// order, as `tls_contracts_name_every_code` checks them against the
     /// header: the pointers, the overlap, not operational on entry, the
-    /// profile, the zero or excessive `length`, and leaving the operational
-    /// state.
-    fn tls12_returns(length: &str) -> Vec<ReturnsRow> {
-        vec![
+    /// profile, the length checks of `lengths`, each a code and a phrase of
+    /// its condition, and leaving the operational state.
+    fn tls12_returns(lengths: &[((&'static str, u32), &str)]) -> Vec<ReturnsRow> {
+        let mut rows = vec![
             (
                 vec![("NullPointer", 10), ("InvalidInput", 5)],
                 "in parameter order".to_string(),
@@ -6160,24 +6160,35 @@ mod tests {
                 vec![("AlgorithmRestricted", 6)],
                 "the active profile does not admit".to_string(),
             ),
-            (vec![("InvalidInput", 5)], format!("`{length}` is 0")),
-            (
-                vec![("NotOperational", 1)],
-                "leaves the operational state".to_string(),
-            ),
-        ]
+        ];
+        rows.extend(
+            lengths
+                .iter()
+                .map(|&(code, condition)| (vec![code], condition.to_string())),
+        );
+        rows.push((
+            vec![("NotOperational", 1)],
+            "leaves the operational state".to_string(),
+        ));
+        rows
     }
 
     /// The bullets each TLS 1.3 C function's header contract must have, in
     /// order, as `tls_contracts_name_every_code` checks them against the
-    /// header: the pointers, not operational on entry, the profile, the
-    /// label, context and output length, an empty output, and leaving the
-    /// operational state.
-    fn tls13_returns() -> Vec<ReturnsRow> {
-        vec![
+    /// header, for hash length `h`: the pointers, the overlap, not
+    /// operational on entry, the profile, a secret shorter than `h`, the
+    /// label and context, then for Derive-Secret an output of other than `h`
+    /// bytes and for HKDF-Expand-Label an empty output and one over
+    /// `max`, and last a failed derivation or leaving the operational state.
+    fn tls13_returns(derive_secret: bool, h: usize, max: &str) -> Vec<ReturnsRow> {
+        let mut rows = vec![
             (
                 vec![("NullPointer", 10), ("InvalidInput", 5)],
                 "in parameter order".to_string(),
+            ),
+            (
+                vec![("InvalidInput", 5)],
+                "`out` shares a byte with the secret, the label or the".to_string(),
             ),
             (
                 vec![("NotOperational", 1)],
@@ -6187,13 +6198,32 @@ mod tests {
                 vec![("AlgorithmRestricted", 6)],
                 "the active profile does not admit".to_string(),
             ),
-            (vec![("InvalidInput", 5)], "the label is empty".to_string()),
-            (vec![("InvalidInput", 5)], "`out_len` is 0.".to_string()),
             (
-                vec![("NotOperational", 1)],
-                "leaves the operational state".to_string(),
+                vec![("InvalidInput", 5)],
+                format!("`secret_len` is below {h}"),
             ),
-        ]
+            (vec![("InvalidInput", 5)], "the label is empty".to_string()),
+        ];
+        if derive_secret {
+            rows.push((
+                vec![("InvalidInput", 5)],
+                format!("`out_len` is not {h}, `Hash.length`, 0 included"),
+            ));
+        } else {
+            rows.push((vec![("InvalidInput", 5)], "`out_len` is 0.".to_string()));
+            rows.push((
+                vec![("OutputTooLong", 12)],
+                format!("`out_len` exceeds {max}"),
+            ));
+        }
+        rows.push((
+            vec![("NotOperational", 1)],
+            "the derivation fails, or the module leaves the operational state during the \
+             derivation or before the output is copied; `out` then holds zeros for its \
+             `out_len` bytes."
+                .to_string(),
+        ));
+        rows
     }
 
     /// What one C function's header contract must state.
@@ -6210,8 +6240,8 @@ mod tests {
     }
 
     /// The ten TLS C functions with the `Returns` bullets each must have,
-    /// the service it is gated on and, for the six TLS 1.2 functions, the
-    /// size of each buffer and the sentence on untouched output.
+    /// the service it is gated on, the size of each buffer and the sentence
+    /// on untouched output.
     fn tls_c_contracts() -> Vec<CContract> {
         let untouched = |out: &str| {
             Some(format!(
@@ -6224,11 +6254,14 @@ mod tests {
             if s.version == "12" {
                 table.push(CContract {
                     name: format!("oxi_tls12_extended_master_secret_{suffix}"),
-                    returns: tls12_returns("pre_master_secret_len"),
+                    returns: tls12_returns(&[(
+                        ("InvalidInput", 5),
+                        "`pre_master_secret_len` is below 14",
+                    )]),
                     service,
                     untouched: untouched("master_secret_out"),
                     sizes: vec![
-                        "`pre_master_secret`, `pre_master_secret_len` readable bytes, at least 1"
+                        "`pre_master_secret`, `pre_master_secret_len` readable bytes, at least 14"
                             .to_string(),
                         format!("`session_hash`, {} readable bytes", s.len),
                         "`master_secret_out`, 48 writable bytes".to_string(),
@@ -6236,7 +6269,10 @@ mod tests {
                 });
                 table.push(CContract {
                     name: format!("oxi_tls12_key_expansion_{suffix}"),
-                    returns: tls12_returns("key_block_len"),
+                    returns: tls12_returns(&[
+                        (("InvalidInput", 5), "`key_block_len` is 0"),
+                        (("OutputTooLong", 12), "`key_block_len` exceeds 256."),
+                    ]),
                     service,
                     untouched: untouched("key_block_out"),
                     sizes: vec![
@@ -6246,15 +6282,33 @@ mod tests {
                     ],
                 });
             } else {
-                for function in ["hkdf_expand_label", "derive_secret"] {
-                    table.push(CContract {
-                        name: format!("oxi_tls13_{function}_{suffix}"),
-                        returns: tls13_returns(),
-                        service,
-                        sizes: Vec::new(),
-                        untouched: None,
-                    });
-                }
+                let h = s.len;
+                let max = if h == 32 { "8,160" } else { "12,240" };
+                let secret = format!("`secret_ptr`, `secret_len` readable bytes, at least {h}");
+                table.push(CContract {
+                    name: format!("oxi_tls13_hkdf_expand_label_{suffix}"),
+                    returns: tls13_returns(false, h, max),
+                    service,
+                    sizes: vec![
+                        secret.clone(),
+                        format!("`out`, `out_len` writable bytes, 1 to {max}"),
+                    ],
+                    untouched: untouched("out"),
+                });
+                table.push(CContract {
+                    name: format!("oxi_tls13_derive_secret_{suffix}"),
+                    returns: tls13_returns(true, h, max),
+                    service,
+                    sizes: vec![
+                        secret,
+                        format!(
+                            "`transcript_hash_ptr`, `transcript_hash_len` readable bytes, \
+                             exactly {h}"
+                        ),
+                        format!("`out`, `out_len` writable bytes, exactly {h}"),
+                    ],
+                    untouched: untouched("out"),
+                });
             }
         }
         table
@@ -6400,6 +6454,68 @@ mod tests {
             }
         }
         errors
+    }
+
+    /// Each TLS contract entry refuses the header with one of its codes,
+    /// conditions or sentences made wrong: every changed phrase fails
+    /// exactly the functions whose contract states it.
+    #[test]
+    fn tls_contracts_refuse_a_wrong_contract() {
+        let header = read_source(FFI_HEADER);
+        let table = tls_c_contracts();
+        let services: Vec<&str> = TLS_SERVICES.iter().map(|s| s.printed).collect();
+        let suffixed = |prefix: &str, suffixes: &[&str]| -> BTreeSet<String> {
+            suffixes.iter().map(|s| format!("{prefix}{s}")).collect()
+        };
+        let all3 = ["sha256", "sha384", "sha512"];
+        let tls13 = ["sha256", "sha384"];
+        let expand = suffixed("oxi_tls13_hkdf_expand_label_", &tls13);
+        let derive = suffixed("oxi_tls13_derive_secret_", &tls13);
+        let both13: BTreeSet<String> = expand.union(&derive).cloned().collect();
+        let cases = [
+            (
+                "`OutputTooLong = 12`: `key_block_len` exceeds 256.",
+                "`InvalidInput = 5`: `key_block_len` exceeds 256.",
+                suffixed("oxi_tls12_key_expansion_", &all3),
+            ),
+            (
+                "`pre_master_secret_len` is below 14",
+                "`pre_master_secret_len` is 0",
+                suffixed("oxi_tls12_extended_master_secret_", &all3),
+            ),
+            (
+                "`OutputTooLong = 12`: `out_len` exceeds",
+                "`InvalidInput = 5`: `out_len` exceeds",
+                expand.clone(),
+            ),
+            ("`out_len` is not", "`out_len` is never", derive.clone()),
+            (
+                "`out` shares a byte with the secret",
+                "`out` overlaps the secret",
+                both13.clone(),
+            ),
+            (
+                "`secret_len` is below",
+                "`secret_len` is short",
+                both13.clone(),
+            ),
+            (
+                "Every refusal before the last leaves `out` untouched.",
+                "Every refusal leaves `out` zeroized.",
+                both13.clone(),
+            ),
+            ("the derivation fails, or the module", "the module", both13),
+        ];
+        for (from, to, want) in cases {
+            let wrong = header.replace(from, to);
+            assert_ne!(wrong, header, "{from:?} is not in {FFI_HEADER}");
+            let failing: BTreeSet<String> = table
+                .iter()
+                .filter(|entry| !c_contract_errors(&wrong, entry, &services).is_empty())
+                .map(|entry| entry.name.clone())
+                .collect();
+            assert_eq!(failing, want, "with {from:?} made {to:?}");
+        }
     }
 
     #[test]

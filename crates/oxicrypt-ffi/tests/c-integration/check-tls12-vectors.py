@@ -30,9 +30,10 @@ import sys
 # SHA2-256, SHA2-384 and SHA2-512, then 128-byte key blocks for the same.
 ACVP_CASES = (1, 21, 41, 61, 81, 101)
 HASHES = {"SHA256": "SHA2-256", "SHA384": "SHA2-384", "SHA512": "SHA2-512"}
-# One byte, the length every ACVP case uses, and one byte over the 128-byte
-# block of SHA-384 and SHA-512, past which HMAC hashes its key.
-INDEPENDENT_PMS_LENS = (1, 48, 129)
+# One byte, which the extended master secret refuses; 14 bytes, the shortest
+# it accepts; the length every ACVP case uses; and one byte over the
+# 128-byte block of SHA-384 and SHA-512, past which HMAC hashes its key.
+INDEPENDENT_PMS_LENS = (1, 14, 48, 129)
 FIELDS = {
     "PRE_MASTER_SECRET": ("preMasterSecret", "pre_master_secret"),
     "SESSION_HASH": ("sessionHash", "session_hash"),
