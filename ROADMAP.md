@@ -11,6 +11,7 @@ GitHub issue and is removed from here**.
 *(speculative.)*
 
 - **Module-side pieces for post-quantum disk encryption.** The data path of disk encryption, AES-256 in XTS mode (SP 800-38E), is already quantum-resistant; what is not is the key plumbing around the volume key: wrapping it toward a recovery or key-management service, and the integrity of the volume header. Two module services would cover it: AES-XTS as an approved mode, and an ML-KEM-based wrap of a volume key. The on-disk format, the kernel or driver integration and the key-management protocol are a separate project.
+- **Deductive verification of one primitive.** Verus proves that a Rust function meets a written specification for every input, where Kani checks inputs up to a bound. A pilot on one small, self-contained primitive would show what the proof costs to write and maintain. It follows the Kani work under Features.
 
 ## Designs
 
@@ -29,6 +30,8 @@ GitHub issue and is removed from here**.
   - Remove `oxi_ecdsa_p256_sign_with_k` and `oxi_ecdsa_p384_sign_with_k`.
   - Remove `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`, and the deprecated `oxicrypt-kdf` functions behind them. Until then they derive nothing and return `AlgorithmRestricted` on every call.
   - Remove the 45 typed DRBG handle functions: `_new`, `_instantiate_from_module`, `_reseed_from_module`, `_generate` (`_generate_df` for CTR_DRBG) and `_free` for `oxi_hmac_drbg_{sha256,sha384,sha512}`, `oxi_hash_drbg_{sha256,sha384,sha512}` and `oxi_ctr_drbg_{aes128,aes192,aes256}`. The 16 ECDSA, ECDH, DH and RSA functions that take an `OxiHmacDrbgSha256` gain forms that take an `OxiDrbg` first, each in its own family's review.
+- **Memory-safety evidence for every algorithm family.** Each family's PRD covers four checks: a `// SAFETY:` comment on every `unsafe` block, Kani proofs of the pointer, length and overlap checks at the C interface, a fuzz target over the family's exported C functions, and Miri over the tests it can run. The DRBGs are first. When every family is covered, `clippy::undocumented_unsafe_blocks` becomes a workspace lint and `clippy::missing_safety_doc` is enforced in `oxicrypt-ffi`.
+- **A limit on `unsafe` in the cryptographic boundary.** `doc-guard` already checks which crates inside the boundary may contain `unsafe`. A recorded count for each of those crates, checked the same way, makes any increase a reviewed change.
 - **Typed Rust wrappers for every exported function in the `oxicrypt` crate.** High priority. The
   `oxicrypt` crate is the Rust interface to the signed shared library: a program that uses it runs
   the validated module instead of compiling the module's crates into itself. The crate declares all
