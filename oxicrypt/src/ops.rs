@@ -14,11 +14,11 @@ use crate::secret::{
 use crate::sys;
 use crate::{
     AES_GCM_IV_LEN, AES_GCM_TAG_LEN, HKDF_SHA256_MAX_OKM_LEN, HKDF_SHA384_MAX_OKM_LEN,
-    HKDF_SHA512_MAX_OKM_LEN, HMAC_DRBG_MAX_REQUEST_LEN, KDF_MAX_OUT_LEN, MlDsa44PublicKey,
-    MlDsa44Signature, MlDsa65PublicKey, MlDsa65Signature, MlDsa87PublicKey, MlDsa87Signature,
-    MlKem512Ciphertext, MlKem512EncapsulationKey, MlKem768Ciphertext, MlKem768EncapsulationKey,
-    MlKem1024Ciphertext, MlKem1024EncapsulationKey, SHA384_LEN, TLS12_KEY_BLOCK_MAX_LEN,
-    TLS13_SHA256_MAX_OKM_LEN, TLS13_SHA384_MAX_OKM_LEN,
+    HKDF_SHA512_MAX_OKM_LEN, KDF_MAX_OUT_LEN, MlDsa44PublicKey, MlDsa44Signature, MlDsa65PublicKey,
+    MlDsa65Signature, MlDsa87PublicKey, MlDsa87Signature, MlKem512Ciphertext,
+    MlKem512EncapsulationKey, MlKem768Ciphertext, MlKem768EncapsulationKey, MlKem1024Ciphertext,
+    MlKem1024EncapsulationKey, SHA384_LEN, TLS12_KEY_BLOCK_MAX_LEN, TLS13_SHA256_MAX_OKM_LEN,
+    TLS13_SHA384_MAX_OKM_LEN,
 };
 
 /// `Ok(())` for status 0. On any other status, zeroes `out`, which the
@@ -1855,6 +1855,15 @@ impl Module {
 
     /// A new, uninstantiated DRBG of `kind`, seeded by the module when
     /// [`Drbg::instantiate`] is called.
+    ///
+    /// Constructing a handle is not a service, so neither the module state
+    /// nor the profile is checked here; [`Drbg::instantiate`] checks both.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::Internal`] when the library
+    /// cannot allocate the handle, then [`Error::NullPointer`] if the
+    /// library reports success without returning a handle.
     pub fn drbg(self, kind: DrbgKind) -> Result<Drbg, Error> {
         let new: unsafe extern "C" fn(*mut *mut sys::OxiDrbg) -> c_int = match kind {
             DrbgKind::HmacSha256 => sys::oxi_hmac_drbg_sha256_new_rbg,
@@ -1880,9 +1889,18 @@ impl Module {
     /// and returns the label naming that path.
     ///
     /// The first call in a process decides the seed path, as the first DRBG
-    /// instantiation does. A failed test returns
-    /// [`Error::EntropyUnavailable`], after which the module is in its error
-    /// state; [`Error::Busy`] asks for a retry after a pause.
+    /// instantiation does.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`] unless the
+    /// module is operational, with the entropy source not touched, then
+    /// [`Error::Busy`] when another thread holds the seed path past its wait
+    /// bound, which a retry after a pause clears, then
+    /// [`Error::EntropyUnavailable`] when the test fails, after which the
+    /// module is in its error state. [`Error::NullPointer`] or
+    /// [`Error::Internal`] follow only a library that reports success
+    /// without a readable label.
     pub fn entropy_on_demand_test(self) -> Result<&'static str, Error> {
         let mut label: *const c_char = ptr::null();
         // SAFETY: U1; `label_out` points to a live local.
@@ -2574,14 +2592,20 @@ impl Drbg {
     /// string `perso`, replacing any earlier instantiation. An empty `perso`
     /// is passed as absent.
     ///
-    /// A personalization string longer than the DRBG accepts returns
-    /// [`Error::InvalidInput`] and leaves the handle as it was. A failed draw
-    /// returns [`Error::Busy`] (retry after a pause) or
-    /// [`Error::EntropyUnavailable`], and leaves the handle uninstantiated
-    /// until it is instantiated again. In a child process after `fork`,
-    /// this is the call that makes an inherited handle usable again, as the
-    /// library's C test
+    /// In a child process after `fork`, this is the call that makes an
+    /// inherited handle usable again, as the library's C test
     /// `test_inherited_handle_reinstantiate` shows.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`] unless the
+    /// module is operational, [`Error::AlgorithmRestricted`] when the active
+    /// profile does not admit the DRBG, [`Error::InvalidInput`] for a `perso`
+    /// longer than the DRBG accepts, which leaves the handle as it was, then
+    /// from the draw [`Error::Busy`] (retry after a pause) or
+    /// [`Error::EntropyUnavailable`], after which the module is in its error
+    /// state. A failed draw leaves the handle uninstantiated until it is
+    /// instantiated again.
     pub fn instantiate(&mut self, perso: &[u8]) -> Result<(), Error> {
         // SAFETY: U1; U4 for the handle; U2 for `perso`.
         let code =
@@ -2591,6 +2615,18 @@ impl Drbg {
 
     /// Reseeds from the module's seed path with the additional input
     /// `additional`. An empty `additional` is passed as absent.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`] unless the
+    /// module is operational, [`Error::AlgorithmRestricted`] when the active
+    /// profile does not admit the DRBG, [`Error::InvalidInput`] for a handle
+    /// instantiated in another process, [`Error::InvalidInput`] for an
+    /// `additional` longer than the DRBG accepts, then
+    /// [`Error::Uninstantiated`] for a DRBG never instantiated, and from the
+    /// draw [`Error::Busy`] (retry after a pause) or
+    /// [`Error::EntropyUnavailable`], after which the module is in its error
+    /// state.
     pub fn reseed(&mut self, additional: &[u8]) -> Result<(), Error> {
         // SAFETY: U1; U4 for the handle; U2 for `additional`.
         let code =
@@ -2601,18 +2637,29 @@ impl Drbg {
     /// Generates `out.len()` bytes into `out`, with the additional input
     /// `additional`. An empty `additional` is passed as absent. `out` is
     /// zeroed on every error. The DRBG reseeds itself from the module's seed
-    /// path when it reaches its reseed interval.
+    /// path once it has produced 2^17 bits since it was last seeded, or
+    /// reaches its reseed interval.
     ///
-    /// A request over [`HMAC_DRBG_MAX_REQUEST_LEN`] is refused with
-    /// [`Error::OutputTooLong`] before the library is called.
+    /// Every request goes to the library, which checks it in the order
+    /// below.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`] unless the
+    /// module is operational, [`Error::AlgorithmRestricted`] when the active
+    /// profile does not admit the DRBG, [`Error::InvalidInput`] for a handle
+    /// instantiated in another process, [`Error::InvalidInput`] for an
+    /// `additional` longer than the DRBG accepts from a reseed, then
+    /// [`Error::Uninstantiated`] for a DRBG never instantiated,
+    /// [`Error::OutputTooLong`] for a request over
+    /// [`HMAC_DRBG_MAX_REQUEST_LEN`](crate::HMAC_DRBG_MAX_REQUEST_LEN)
+    /// bytes, and from the automatic reseed [`Error::Busy`] (retry after a
+    /// pause) or [`Error::EntropyUnavailable`], after which the module is in
+    /// its error state. Last, [`Error::NotOperational`] when the module is
+    /// found not operational after the output is computed.
     pub fn generate(&mut self, additional: &[u8], out: &mut [u8]) -> Result<(), Error> {
-        if out.len() > HMAC_DRBG_MAX_REQUEST_LEN {
-            wipe(out);
-            return Err(Error::OutputTooLong);
-        }
         // SAFETY: U1; U4 for the handle; U2 for `additional`; U9, `out` has
-        // `out.len()` writable bytes, bounded above, and that is the length
-        // passed.
+        // `out.len()` writable bytes, and that is the length passed.
         let code = unsafe {
             sys::oxi_drbg_generate(
                 self.ptr.as_ptr(),
@@ -2626,8 +2673,14 @@ impl Drbg {
     }
 
     /// The security strength of the instantiated DRBG, in bits.
-    /// [`Error::Uninstantiated`] before the first successful
-    /// [`instantiate`](Self::instantiate).
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`] unless the
+    /// module is operational, [`Error::AlgorithmRestricted`] when the active
+    /// profile does not admit the DRBG, [`Error::InvalidInput`] for a handle
+    /// instantiated in another process, then [`Error::Uninstantiated`]
+    /// before the first successful [`instantiate`](Self::instantiate).
     pub fn strength_bits(&self) -> Result<u32, Error> {
         let mut bits = 0u32;
         // SAFETY: U1; U4 for the handle; `out` points to a live local.

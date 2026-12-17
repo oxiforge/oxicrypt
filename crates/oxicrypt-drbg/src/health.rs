@@ -1,9 +1,12 @@
 //! DRBG health tests — NIST SP 800-90A Rev. 1 §11.3.
 //!
 //! §11.3 requires known-answer testing of the instantiate (§11.3.2),
-//! generate (§11.3.3) and reseed (§11.3.4) functions. It also states
-//! that error-handling testing is *not* required, and §11.3.5 that
-//! uninstantiate testing is not required.
+//! generate (§11.3.3) and reseed (§11.3.4) functions, and §11.3.5 states
+//! that uninstantiate testing is not required. On error handling §11.3
+//! says: "The testing of the error handling capability is not required
+//! during the conduct of health tests. However, errors encountered during
+//! health testing shall be handled as discussed in Section 11.4.2." A
+//! failed check here returns a `SelfTestFailure` to the power-up runner.
 //!
 //! This module adds error-path checks beyond that requirement:
 //! generate-before-instantiate, the reseed-counter ceiling, and access

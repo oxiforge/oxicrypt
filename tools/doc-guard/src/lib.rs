@@ -1007,6 +1007,505 @@ mod tests {
         );
     }
 
+    /// The rustdoc above the one line of `src` that starts, after
+    /// indentation, with `anchor`: the `///` lines directly above it, with
+    /// attribute lines between them skipped, prefixes removed.
+    fn doc_above(src: &str, anchor: &str) -> String {
+        let lines: Vec<&str> = src.lines().collect();
+        let found: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.trim_start().starts_with(anchor))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(found.len(), 1, "{anchor:?} must match exactly one line");
+        let mut doc = Vec::new();
+        for line in lines[..found[0]].iter().rev() {
+            let line = line.trim_start();
+            if let Some(text) = line.strip_prefix("///") {
+                doc.push(text.trim());
+            } else if !line.starts_with("#[") {
+                break;
+            }
+        }
+        doc.reverse();
+        doc.join("\n")
+    }
+
+    /// The body of the one function in `src` whose line starts, after
+    /// indentation, with `anchor`: the text between the first `{` after the
+    /// anchor and the brace that closes it.
+    fn method_body<'a>(src: &'a str, anchor: &str) -> &'a str {
+        let starts: Vec<usize> = src
+            .match_indices(anchor)
+            .map(|(at, _)| at)
+            .filter(|&at| {
+                let line_start = src[..at].rfind('\n').map_or(0, |n| n.saturating_add(1));
+                src[line_start..at].trim().is_empty()
+            })
+            .collect();
+        assert_eq!(starts.len(), 1, "{anchor:?} must start exactly one line");
+        let open = starts[0].saturating_add(
+            src[starts[0]..]
+                .find('{')
+                .unwrap_or_else(|| panic!("{anchor:?} has no body")),
+        );
+        let mut depth = 0usize;
+        for (offset, c) in src[open..].char_indices() {
+            match c {
+                '{' => depth = depth.saturating_add(1),
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return &src[open.saturating_add(1)..open.saturating_add(offset)];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("{anchor:?}: unbalanced braces");
+    }
+
+    /// The variants of the error type `ty` that `text` names as
+    /// `ty::Variant`, each once, in the order of their first appearance.
+    /// `Error::` does not match inside `DrbgError::`.
+    fn variants_named(text: &str, ty: &str) -> Vec<String> {
+        let needle = format!("{ty}::");
+        let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let mut found: Vec<String> = Vec::new();
+        for (at, _) in text.match_indices(&needle) {
+            if text[..at].ends_with(ident) {
+                continue;
+            }
+            let rest = &text[at.saturating_add(needle.len())..];
+            let name = &rest[..rest.find(|c: char| !ident(c)).unwrap_or(rest.len())];
+            let variant = format!("{ty}::{name}");
+            if !name.is_empty() && !found.contains(&variant) {
+                found.push(variant);
+            }
+        }
+        found
+    }
+
+    /// The fallible helpers a DRBG generate calls before its reseed-interval
+    /// check, other than the entry gate: the call as the code writes it, the
+    /// words its `# Errors` section uses for the errors that call returns,
+    /// and the name both are reduced to.
+    const DRBG_FALLIBLE_HELPERS: [(&str, &str, &str); 1] = [(
+        "self.auto_reseed(",
+        "the automatic reseed's errors",
+        "<automatic reseed>",
+    )];
+
+    /// The errors `text` returns or states, in the order of their first
+    /// appearance: each `ty::Variant` it names, and each helper of
+    /// [`DRBG_FALLIBLE_HELPERS`] at the position of `needle(helper)`, as the
+    /// helper's name.
+    fn error_sequence(
+        text: &str,
+        ty: &str,
+        needle: fn(&(&'static str, &'static str, &'static str)) -> &'static str,
+    ) -> Vec<String> {
+        let prefix = format!("{ty}::");
+        let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let mut at_offsets: Vec<(usize, String)> = Vec::new();
+        for (at, _) in text.match_indices(&prefix) {
+            if text[..at].ends_with(ident) {
+                continue;
+            }
+            let rest = &text[at.saturating_add(prefix.len())..];
+            let name = &rest[..rest.find(|c: char| !ident(c)).unwrap_or(rest.len())];
+            if !name.is_empty() {
+                at_offsets.push((at, format!("{ty}::{name}")));
+            }
+        }
+        for helper in &DRBG_FALLIBLE_HELPERS {
+            for (at, _) in text.match_indices(needle(helper)) {
+                at_offsets.push((at, helper.2.to_owned()));
+            }
+        }
+        at_offsets.sort();
+        let mut found: Vec<String> = Vec::new();
+        for (_, name) in at_offsets {
+            if !found.contains(&name) {
+                found.push(name);
+            }
+        }
+        found
+    }
+
+    /// Fails unless every way `code` can leave is one [`error_sequence`]
+    /// sees: a `?` only on a statement that calls a helper of
+    /// [`DRBG_FALLIBLE_HELPERS`], every `return` exactly
+    /// `return Err(DrbgError::Variant);`, and a `.map_err(` only with a
+    /// `DrbgError` variant written out.
+    fn assert_fallible_calls_mapped(code: &str, what: &str) {
+        for (at, _) in code.match_indices('?') {
+            let start = code[..at]
+                .rfind([';', '{', '}'])
+                .map_or(0, |n| n.saturating_add(1));
+            let statement = &code[start..at];
+            assert!(
+                DRBG_FALLIBLE_HELPERS
+                    .iter()
+                    .any(|(call, _, _)| statement.contains(call)),
+                "{what}: `{}?` returns errors no entry of DRBG_FALLIBLE_HELPERS states",
+                statement.trim()
+            );
+        }
+        let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        for (at, _) in code.match_indices("return") {
+            let rest = &code[at.saturating_add("return".len())..];
+            if code[..at].ends_with(ident) || rest.starts_with(ident) {
+                continue;
+            }
+            let after_variant = rest
+                .trim_start()
+                .strip_prefix("Err(")
+                .and_then(|err| err.trim_start().strip_prefix("DrbgError::"))
+                .map(|variant| variant.trim_start_matches(ident));
+            assert!(
+                after_variant.is_some_and(|tail| {
+                    tail.trim_start()
+                        .strip_prefix(')')
+                        .is_some_and(|tail| tail.trim_start().starts_with(';'))
+                }),
+                "{what}: a `return` other than `return Err(DrbgError::Variant);`"
+            );
+        }
+        for (at, _) in code.match_indices(".map_err(") {
+            let rest = code[at.saturating_add(".map_err(".len())..].trim_start();
+            assert!(
+                rest.starts_with("DrbgError::"),
+                "{what}: `.map_err(` without a `DrbgError` variant written out"
+            );
+        }
+    }
+
+    /// The code shapes [`assert_fallible_calls_mapped`] accepts: errors
+    /// written out, and a `?` on a call of [`DRBG_FALLIBLE_HELPERS`].
+    #[test]
+    fn fallible_calls_mapped_accepts_written_out_errors() {
+        assert_fallible_calls_mapped(
+            "if !self.instantiated { return Err(DrbgError::Uninstantiated); }\n\
+             self.auto_reseed(ai)?;\n\
+             f().map_err(DrbgError::from_rbg);\n\
+             let returned = 1;",
+            "accepted",
+        );
+    }
+
+    /// A `?` on a call outside [`DRBG_FALLIBLE_HELPERS`] fails.
+    #[test]
+    #[should_panic(expected = "returns errors no entry of DRBG_FALLIBLE_HELPERS states")]
+    fn fallible_calls_mapped_rejects_an_unlisted_question_mark() {
+        assert_fallible_calls_mapped("self.reseed_with_draw(ai)?;", "unlisted ?");
+    }
+
+    /// A `return Err(` without a `DrbgError` variant written out fails.
+    #[test]
+    #[should_panic(expected = "a `return` other than")]
+    fn fallible_calls_mapped_rejects_an_unnamed_return_err() {
+        assert_fallible_calls_mapped("return Err(e);", "unnamed Err");
+    }
+
+    /// An early `return` of another function's result fails.
+    #[test]
+    #[should_panic(expected = "a `return` other than")]
+    fn fallible_calls_mapped_rejects_an_early_return_of_a_call() {
+        assert_fallible_calls_mapped("return self.reseed_with_draw(ai);", "early call");
+    }
+
+    /// A `return Err(DrbgError::..)` with anything chained after it fails.
+    #[test]
+    #[should_panic(expected = "a `return` other than")]
+    fn fallible_calls_mapped_rejects_a_chained_return_err() {
+        assert_fallible_calls_mapped(
+            "return Err(DrbgError::Uninstantiated).or(Ok(()));",
+            "chained Err",
+        );
+    }
+
+    /// An early `return Ok(` fails.
+    #[test]
+    #[should_panic(expected = "a `return` other than")]
+    fn fallible_calls_mapped_rejects_an_early_return_ok() {
+        assert_fallible_calls_mapped("return Ok(());", "early Ok");
+    }
+
+    /// A `.map_err(` without a `DrbgError` variant written out fails.
+    #[test]
+    #[should_panic(expected = "`.map_err(` without a `DrbgError` variant")]
+    fn fallible_calls_mapped_rejects_an_unnamed_map_err() {
+        assert_fallible_calls_mapped("f().map_err(into_error);", "unnamed map_err");
+    }
+
+    /// The `# Errors` section of a rustdoc: from that heading to the next
+    /// heading, or to the end.
+    fn errors_section<'a>(doc: &'a str, what: &str) -> &'a str {
+        let after = doc
+            .split_once("# Errors\n")
+            .unwrap_or_else(|| panic!("{what} has no `# Errors` section"))
+            .1;
+        let end = after
+            .match_indices('#')
+            .map(|(at, _)| at)
+            .find(|&at| at == 0 || after[..at].ends_with('\n'))
+            .unwrap_or(after.len());
+        &after[..end]
+    }
+
+    /// A DRBG generate function, followed from its public entry to the
+    /// function that holds its checks. Each link is a function and the call
+    /// in its body that leads to the next; the errors a link names before
+    /// that call come first. `unreachable` lists the checks of the shared
+    /// checks function that this entry cannot reach, each with the text of
+    /// the call that rules it out.
+    struct GenerateChain {
+        file: &'static str,
+        links: &'static [(&'static str, &'static str)],
+        checks: &'static str,
+        unreachable: &'static [(&'static str, &'static str)],
+    }
+
+    /// The four DRBG generate services whose error order is read from the
+    /// code.
+    const DRBG_GENERATE_CHAINS: [GenerateChain; 4] = [
+        GenerateChain {
+            file: "crates/oxicrypt-drbg/src/hmac.rs",
+            links: &[
+                ("pub fn generate(", "self.generate_gated("),
+                ("pub(crate) fn generate_gated(", "self.generate_unwiped("),
+            ],
+            checks: "fn generate_unwiped(",
+            unreachable: &[],
+        },
+        GenerateChain {
+            file: "crates/oxicrypt-drbg/src/hash.rs",
+            links: &[
+                ("pub fn generate(", "self.generate_gated("),
+                ("pub(crate) fn generate_gated(", "self.generate_unwiped("),
+            ],
+            checks: "fn generate_unwiped(",
+            unreachable: &[],
+        },
+        GenerateChain {
+            file: "crates/oxicrypt-drbg/src/ctr.rs",
+            links: &[
+                ("pub fn generate_df(", "Self::generate_df_unwiped,"),
+                ("pub(crate) fn generate_gated(", "body(self,"),
+                (
+                    "pub(crate) fn generate_df_unwiped(",
+                    "self.generate_prologue(additional_input, None,",
+                ),
+            ],
+            checks: "fn generate_prologue<",
+            unreachable: &[(
+                "DrbgError::InvalidSeedLength",
+                "self.generate_prologue(additional_input, None,",
+            )],
+        },
+        GenerateChain {
+            file: "crates/oxicrypt-drbg/src/ctr.rs",
+            links: &[
+                ("pub fn generate_no_df(", "Self::generate_no_df_unwiped,"),
+                ("pub(crate) fn generate_gated(", "body(self,"),
+                (
+                    "fn generate_no_df_unwiped(",
+                    "self.generate_prologue(additional_input, Some(F::SEED_LEN),",
+                ),
+            ],
+            checks: "fn generate_prologue<",
+            unreachable: &[],
+        },
+    ];
+
+    /// The order in which `chain`'s code returns its errors: the errors each
+    /// link names before its call to the next, then the checks function's
+    /// errors in source order up to its reseed-interval check, less the
+    /// checks this entry cannot reach.
+    fn code_error_order(chain: &GenerateChain) -> Vec<String> {
+        let src = read_doc(chain.file);
+        let mut text = String::new();
+        for (anchor, call) in chain.links {
+            let body = method_body(&src, anchor);
+            let before = body
+                .split_once(call)
+                .unwrap_or_else(|| panic!("{} {anchor:?} no longer calls {call:?}", chain.file))
+                .0;
+            text.push_str(before);
+            text.push('\n');
+        }
+        let checks = method_body(&src, chain.checks);
+        let last = "DrbgError::ReseedRequired";
+        let at = checks
+            .find(last)
+            .unwrap_or_else(|| panic!("{} {:?} has no {last}", chain.file, chain.checks));
+        let end = checks[at..]
+            .find(';')
+            .unwrap_or_else(|| panic!("{} {last} ends no statement", chain.file));
+        let end = at.saturating_add(end).saturating_add(1);
+        text.push_str(&checks[..end]);
+        let code: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_fallible_calls_mapped(&code, chain.file);
+        let mut order = error_sequence(&code, "DrbgError", |helper| helper.0);
+        for (variant, why) in chain.unreachable {
+            assert!(
+                chain.links.iter().any(|(_, call)| call == why),
+                "{} {variant}: the call that rules it out is not a link",
+                chain.file
+            );
+            assert!(
+                order.iter().any(|v| v == variant),
+                "{} names no {variant}",
+                chain.file
+            );
+            order.retain(|v| v != variant);
+        }
+        order
+    }
+
+    /// Each function [`drbg_error_order_documented`] checks against a fixed
+    /// order, because its checks are not in this workspace's Rust (the
+    /// `oxicrypt` functions call the signed library) or are another
+    /// function's (`Rbg::fill` reports the generate errors): its file, the
+    /// start of its signature line, and its errors in the order the code
+    /// checks them.
+    const DRBG_ERROR_ORDER: [(&str, &str, &[&str]); 7] = [
+        (
+            "crates/oxicrypt-module/src/lib.rs",
+            "fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError>;",
+            &[
+                "RbgError::NotOperational",
+                "RbgError::Uninstantiated",
+                "RbgError::RequestTooLong",
+                "RbgError::Busy",
+                "RbgError::EntropyUnavailable",
+                "RbgError::ReseedRequired",
+            ],
+        ),
+        (
+            "oxicrypt/src/ops.rs",
+            "pub fn drbg(",
+            &["Error::Internal", "Error::NullPointer"],
+        ),
+        (
+            "oxicrypt/src/ops.rs",
+            "pub fn entropy_on_demand_test(",
+            &[
+                "Error::NotOperational",
+                "Error::Busy",
+                "Error::EntropyUnavailable",
+                "Error::NullPointer",
+                "Error::Internal",
+            ],
+        ),
+        (
+            "oxicrypt/src/ops.rs",
+            "pub fn instantiate(",
+            &[
+                "Error::NotOperational",
+                "Error::AlgorithmRestricted",
+                "Error::InvalidInput",
+                "Error::Busy",
+                "Error::EntropyUnavailable",
+            ],
+        ),
+        (
+            "oxicrypt/src/ops.rs",
+            "pub fn reseed(",
+            &[
+                "Error::NotOperational",
+                "Error::AlgorithmRestricted",
+                "Error::InvalidInput",
+                "Error::Uninstantiated",
+                "Error::Busy",
+                "Error::EntropyUnavailable",
+            ],
+        ),
+        (
+            "oxicrypt/src/ops.rs",
+            "pub fn generate(",
+            &[
+                "Error::NotOperational",
+                "Error::AlgorithmRestricted",
+                "Error::InvalidInput",
+                "Error::Uninstantiated",
+                "Error::OutputTooLong",
+                "Error::Busy",
+                "Error::EntropyUnavailable",
+            ],
+        ),
+        (
+            "oxicrypt/src/ops.rs",
+            "pub fn strength_bits(",
+            &[
+                "Error::NotOperational",
+                "Error::AlgorithmRestricted",
+                "Error::InvalidInput",
+                "Error::Uninstantiated",
+            ],
+        ),
+    ];
+
+    /// Every DRBG generate function, `Rbg::fill` and the six DRBG functions
+    /// of the `oxicrypt` crate state their errors in a `# Errors` section, in
+    /// the order the code checks them (`prd/drbg.md`, Generate in order, and
+    /// Order of checks).
+    ///
+    /// For the four generate services the order is read from the code, so
+    /// reordering either the checks or the `# Errors` section fails. Each
+    /// error's place is its first mention inside the function's own
+    /// `# Errors` section.
+    #[test]
+    fn drbg_error_order_documented() {
+        let mut checked = 0;
+        for chain in &DRBG_GENERATE_CHAINS {
+            let code = code_error_order(chain);
+            assert!(
+                code.len() >= 5,
+                "{}: only {code:?} read from the code",
+                chain.file
+            );
+            let anchor = chain.links[0].0;
+            let what = format!("{} {anchor:?}", chain.file);
+            let doc = doc_above(&read_doc(chain.file), anchor);
+            let errors = errors_section(&doc, &what);
+            assert!(
+                errors.contains("order"),
+                "{what}: the `# Errors` section does not say its errors are in order"
+            );
+            let prose = errors.replace('\n', " ");
+            assert_eq!(
+                error_sequence(&prose, "DrbgError", |helper| helper.1),
+                code,
+                "{what}: the `# Errors` section and the code's checks disagree on the order"
+            );
+            checked += 1;
+        }
+        for (rel, anchor, order) in DRBG_ERROR_ORDER {
+            let what = format!("{rel} {anchor:?}");
+            let doc = doc_above(&read_doc(rel), anchor);
+            let errors = errors_section(&doc, &what);
+            assert!(
+                errors.contains("order"),
+                "{what}: the `# Errors` section does not say its errors are in order"
+            );
+            let ty = order[0].split_once("::").map_or("", |(ty, _)| ty);
+            assert_eq!(
+                variants_named(errors, ty),
+                order,
+                "{what}: the `# Errors` section is not in the order the code checks"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 11);
+    }
+
     /// ISC-125, the meaning half. The policy draws a distinction — α is the
     /// cutoff-generating parameter, NOT the observed false-positive rate — and
     /// the crate doc must carry it rather than the reading the policy rules out.

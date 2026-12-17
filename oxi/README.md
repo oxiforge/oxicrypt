@@ -171,7 +171,7 @@ aes (31)
 ml-kem (4)
   ok    ML-KEM-1024 CAST (key generation, FIPS 203, NIST ACVP vector)
   ...
-120 of 120 self-tests passed
+117 of 117 self-tests passed
 self-test indicator: PASS
 ```
 

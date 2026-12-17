@@ -900,10 +900,19 @@ impl<F: CipherFactory> CtrDrbg<F> {
     ///
     /// If `additional_input` is present and not empty it must be exactly
     /// `SEED_LEN` bytes. `Some(&[])` is the Null additional input, the
-    /// same call as `None`. The checks and their order are those of
-    /// [`Self::generate_df`], and after the [`DrbgError::InputTooLong`]
-    /// check a wrong non-empty length returns
-    /// [`DrbgError::InvalidSeedLength`], before any draw or state change.
+    /// same call as `None`.
+    ///
+    /// # Errors
+    ///
+    /// In the order of [`Self::generate_df`]: [`DrbgError::Module`] unless
+    /// the module is operational, [`DrbgError::Uninstantiated`],
+    /// [`DrbgError::RequestTooLong`] for more than 65,536 bytes and
+    /// [`DrbgError::InputTooLong`], and after that check
+    /// [`DrbgError::InvalidSeedLength`] for a wrong non-empty length, each
+    /// before any draw or state change. Then the automatic reseed's errors
+    /// or [`DrbgError::ReseedRequired`], and [`DrbgError::Module`] when the
+    /// module is found not operational after the last computation. `out` is
+    /// zeroized on every error.
     ///
     /// A testing interface for the CAVP tests: available only with the
     /// `testing-interfaces` feature. On an instance seeded through the

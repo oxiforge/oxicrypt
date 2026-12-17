@@ -100,15 +100,16 @@ fn drbg_personalization_bound_is_720_bytes() {
     assert_eq!(drbg.strength_bits(), Ok(256));
 }
 
-/// A request over the bound is refused by the crate before the library is
-/// called: on an uninstantiated handle the library would answer
-/// `Uninstantiated` first.
+/// A request over the bound goes to the library, which checks it after the
+/// handle's state: on an uninstantiated handle the library answers
+/// `Uninstantiated` for it, as for a request within the bound.
 #[test]
-fn drbg_request_bound_is_checked_before_the_call() {
+fn drbg_request_bound_is_checked_by_the_library() {
     let m = module();
     let mut drbg = m.drbg(DrbgKind::HmacSha256).unwrap();
     let mut big = vec![0xAAu8; HMAC_DRBG_MAX_REQUEST_LEN + 1];
-    assert_eq!(drbg.generate(&[], &mut big), Err(Error::OutputTooLong));
+    assert_eq!(drbg.generate(&[], &mut big), Err(Error::Uninstantiated));
+    assert!(big.iter().all(|b| *b == 0), "output not wiped on error");
     let mut max = vec![0xAAu8; HMAC_DRBG_MAX_REQUEST_LEN];
     assert_eq!(drbg.generate(&[], &mut max), Err(Error::Uninstantiated));
 }

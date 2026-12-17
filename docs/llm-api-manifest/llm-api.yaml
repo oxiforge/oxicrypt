@@ -25821,20 +25821,22 @@ functions:
         description: "The buffer to fill, at most 65,536 bytes."
     returns:
       type: "Result<(), Error>"
-      description: "Ok when out was filled."
+      description: "Ok when out was filled, every request going to the library, which checks it in the order the error variants are listed."
       error_variants:
-        - name: OutputTooLong
-          condition: "out is longer than 65,536 bytes, refused before calling."
+        - name: NotOperational
+          condition: "The module is not in the Operational state, checked first, so an over-long request on a module that is not operational returns it; also when the module is found not operational after the output is computed."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit the DRBG."
+        - name: InvalidInput
+          condition: "The handle was instantiated in another process, or the additional input is longer than the DRBG accepts."
         - name: Uninstantiated
           condition: "The handle was not instantiated."
-        - name: InvalidInput
-          condition: "The additional input is longer than the DRBG accepts."
+        - name: OutputTooLong
+          condition: "out is longer than 65,536 bytes."
         - name: Busy
-          condition: "The handle or the seed path was busy; retry after a pause."
+          condition: "An automatic reseed found the seed path busy; retry after a pause."
         - name: EntropyUnavailable
           condition: "An automatic reseed failed because the entropy source failed."
-        - name: NotOperational
-          condition: "The module is not in the Operational state."
     thread_safety: "not-thread-safe; Drbg is Send and not Sync"
     security:
       constant_time: false
@@ -27134,7 +27136,7 @@ error_types:
         recoverable: true
         user_action: Call instantiate_df or instantiate_no_df first.
       - name: ReseedRequired
-        description: The reseed counter passed the SP 800-90A Table 3 reseed interval and the instance cannot reseed itself.
+        description: The reseed counter passed the reseed interval of SP 800-90A Tables 2 and 3 and the instance cannot reseed itself.
         recoverable: true
         user_action: On a module-seeded instance this does not occur because the instance reseeds itself at the interval. On an instance instantiated through the testing interface with a caller-supplied entropy input, call that interface's reseed form.
       - name: RequestTooLong
@@ -27244,7 +27246,7 @@ error_types:
         user_action: Call the matching instantiate function on this handle and check it returns Ok, then retry.
       - name: ReseedRequired
         value: 9
-        description: The DRBG's reseed counter passed the SP 800-90A Table 3 reseed interval on an instance that does not reseed itself, a state no exported function reaches.
+        description: The DRBG's reseed counter passed the reseed interval of SP 800-90A Tables 2 and 3 on an instance that does not reseed itself, a state no exported function reaches.
         recoverable: true
         user_action: Not returned through the C interface. The oxicrypt_drbg testing interface returns it from generate on an instance instantiated with a caller-supplied entropy input; reseed that instance through the same interface.
       - name: NullPointer

@@ -141,6 +141,44 @@ fn init_refuses_a_library_that_is_not_operational_after_init() {
     assert!(!ok);
 }
 
+/// The crate is told the library is initialised, but the library itself
+/// never ran `oxi_init`, so it is not operational. An over-long request to
+/// `Drbg::generate` reaches the library, which checks the module state
+/// before the request length and returns `NotOperational`, and the output
+/// is zeroed. The handle's constructor is not a service and succeeds. The
+/// library reports no key fingerprint before `oxi_init`, so the shim
+/// reports the fixture's.
+#[test]
+fn an_over_long_drbg_request_on_a_module_not_operational_is_not_operational() {
+    let hex = common::fixture_fingerprint();
+    let hex = hex.strip_prefix("sha256:").unwrap();
+    assert_eq!(hex.len(), 64);
+    let bytes: Vec<String> = (0..32)
+        .map(|i| format!("0x{}", &hex[2 * i..2 * i + 2]))
+        .collect();
+    let source = format!(
+        "#include <stdint.h>\n#include <string.h>\n\
+         int oxi_init(int profile) {{ (void)profile; return 0; }}\n\
+         int oxi_is_operational(void) {{ return 1; }}\n\
+         int oxi_integrity_status(void) {{ return 1; }}\n\
+         int oxi_active_profile(void) {{ return 1; }}\n\
+         static const uint8_t fp[32] = {{ {} }};\n\
+         int oxi_integrity_key_fingerprint(uint8_t *out, uintptr_t len)\n\
+         {{ if (len < 32) return 255; memcpy(out, fp, 32); return 0; }}\n",
+        bytes.join(", ")
+    );
+    let so = shim("noinit", &source);
+    let (lines, ok) = run_with_shim(&so, &["drbg-over-long", "1"]);
+    assert_eq!(
+        lines,
+        [
+            "init Cnsa2: ok",
+            "generate: err NotOperational output=zeroed"
+        ]
+    );
+    assert!(ok);
+}
+
 /// `oxi_init` returns 0 but the integrity indicator is not `Passed`: the
 /// crate requires both.
 #[test]

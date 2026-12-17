@@ -174,9 +174,12 @@ record against the vendored file.
 ## SP 800-90A §11.3 health tests
 
 Three additional entries in the DRBG KAT inventory are synthetic
-error-path health tests drawn directly from SP 800-90A §11.3.2, not
-from CAVP. They exercise the four behaviours §11.3.2 calls out:
-generate-before-instantiate → `DrbgError::Uninstantiated`, normal
+error-path health tests, not from CAVP. SP 800-90A §11.3 does not
+require them: "The testing of the error handling capability is not
+required during the conduct of health tests. However, errors
+encountered during health testing shall be handled as discussed in
+Section 11.4.2." They are additional assurance, and each exercises four
+behaviours: generate-before-instantiate → `DrbgError::Uninstantiated`, normal
 `Instantiate` + `Generate` success, forced reseed-counter ceiling →
 `DrbgError::ReseedRequired`, and post-`Uninstantiate` access →
 `DrbgError::Uninstantiated`. Entropy inputs for these tests are
@@ -185,9 +188,9 @@ correctness is covered by the CAVP KATs above.
 
 | KAT name                                                       | Mechanism              | Spec section |
 | -------------------------------------------------------------- | ---------------------- | ------------ |
-| `CTR_DRBG (AES-128 use df) SP 800-90A §11.3 health test`      | CTR_DRBG / AES-128 df  | §11.3.2      |
-| `Hash_DRBG (SHA-256) SP 800-90A §11.3 health test`            | Hash_DRBG / SHA-256    | §11.3.2      |
-| `HMAC_DRBG (SHA-256) SP 800-90A §11.3 health test`            | HMAC_DRBG / SHA-256    | §11.3.2      |
+| `CTR_DRBG (AES-128 use df) SP 800-90A §11.3 health test`      | CTR_DRBG / AES-128 df  | §11.3        |
+| `Hash_DRBG (SHA-256) SP 800-90A §11.3 health test`            | Hash_DRBG / SHA-256    | §11.3        |
+| `HMAC_DRBG (SHA-256) SP 800-90A §11.3 health test`            | HMAC_DRBG / SHA-256    | §11.3        |
 
 These live in `crates/oxicrypt-drbg/src/health.rs` and are wired into
 the power-up KAT path alongside the CAVP KATs so that FIPS 140-3 IG

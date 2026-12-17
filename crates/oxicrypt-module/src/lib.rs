@@ -608,13 +608,23 @@ pub trait NotApprovedOutsideWorkspaceSealed {}
 pub trait Rbg: NotApprovedOutsideWorkspaceSealed {
     /// Fills `out` with no additional input. On error `out` is zeroized.
     ///
-    /// A module-seeded instance reseeds itself from the module when its
-    /// reseed counter reaches the SP 800-90A interval, so it never returns
+    /// A module-seeded instance reseeds itself from the module once it has
+    /// produced 2^17 bits since it was last seeded, or its reseed counter
+    /// reaches the SP 800-90A interval, so it never returns
     /// [`RbgError::ReseedRequired`]; a testing-interface instance does.
     ///
     /// # Errors
     ///
-    /// Returns an [`RbgError`] stating why no output was produced.
+    /// In the order they are checked, each before any draw or state change:
+    /// [`RbgError::NotOperational`] unless the module is operational,
+    /// [`RbgError::Uninstantiated`] for an instance not instantiated, or
+    /// seeded by the module in another process, and
+    /// [`RbgError::RequestTooLong`] for more than 65,536 bytes. Then from
+    /// the automatic reseed [`RbgError::Busy`] (retry after a pause) or
+    /// [`RbgError::EntropyUnavailable`], or [`RbgError::ReseedRequired`]
+    /// past the reseed interval on an instance that does not reseed itself.
+    /// Last, [`RbgError::NotOperational`] when the module is found not
+    /// operational after the last computation.
     fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError>;
 
     /// SP 800-90A security strength the instance was instantiated at.

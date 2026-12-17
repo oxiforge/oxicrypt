@@ -303,7 +303,8 @@ in a default build takes an entropy input.
 An instance seeded by the module reseeds itself from the module before the
 first generate that follows 2^17 bits (16,384 bytes) of output since it was
 last seeded (SP 800-90C §5.3), and when its reseed counter reaches the
-SP 800-90A Tables 2 and 3 interval. A request that crosses the output limit
+SP 800-90A reseed interval of 2^48 requests, given by Table 2 for Hash_DRBG
+and HMAC_DRBG and by Table 3 for CTR_DRBG. A request that crosses the output limit
 completes. If the reseed's draw returns `Busy`, so does the generate, and the
 instance is unchanged. An instance seeded by the module records the process
 id; in another process, as after `fork`, `generate`, `fill` and

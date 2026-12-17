@@ -11,6 +11,9 @@
 //! probe threads <profile> <profile>    Module::init on two threads at once
 //! probe services <profile>             Module::init, then is_operational and
 //!                                      one AES-256-GCM encryption
+//! probe drbg-over-long <profile>       Module::init, then one DRBG generate
+//!                                      one byte over the request bound on
+//!                                      a handle never instantiated
 //! ```
 //!
 //! A profile is a C ABI code, or `u<code>` for `Profile::Unknown(code)`.
@@ -103,6 +106,33 @@ fn services(profile: oxicrypt::Profile) -> bool {
     true
 }
 
+/// After a successful initialisation: a generate of one byte more than
+/// `HMAC_DRBG_MAX_REQUEST_LEN` from a new HMAC_DRBG-SHA-512 handle, into a
+/// buffer filled with 0xAA, the error it returns and what the buffer holds
+/// after it.
+#[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
+fn drbg_over_long(profile: oxicrypt::Profile) -> bool {
+    let Some(module) = init_module(profile) else {
+        return false;
+    };
+    let Ok(mut drbg) = module.drbg(oxicrypt::DrbgKind::HmacSha512) else {
+        println!("drbg: failed");
+        return false;
+    };
+    let mut out = vec![0xAAu8; oxicrypt::HMAC_DRBG_MAX_REQUEST_LEN + 1];
+    let result = drbg.generate(&[], &mut out);
+    let held = if out.iter().all(|b| *b == 0) {
+        "zeroed"
+    } else {
+        "not zeroed"
+    };
+    match result {
+        Ok(()) => println!("generate: ok output={held}"),
+        Err(e) => println!("generate: err {e:?} output={held}"),
+    }
+    true
+}
+
 /// Initialises with each profile in order; whether the last one succeeded.
 #[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
 fn init_each(profiles: &[oxicrypt::Profile]) -> bool {
@@ -124,6 +154,7 @@ fn main() -> ExitCode {
     let ok = match (args.first().map(String::as_str), profiles.split_first()) {
         (Some("init"), Some(_)) => init_each(&profiles),
         (Some("services"), Some((profile, []))) => services(*profile),
+        (Some("drbg-over-long"), Some((profile, []))) => drbg_over_long(*profile),
         (Some("c-first"), Some((first, rest))) => {
             let first = first.code();
             // SAFETY: the C ABI's declaration; no pointers.
@@ -142,7 +173,7 @@ fn main() -> ExitCode {
             oks == 1
         }
         _ => {
-            println!("usage: probe init|c-first|threads|services <profile>...");
+            println!("usage: probe init|c-first|threads|services|drbg-over-long <profile>...");
             false
         }
     };
