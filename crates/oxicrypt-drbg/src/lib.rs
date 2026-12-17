@@ -4,7 +4,7 @@
 //!
 //! | Service | Standard | Module |
 //! |---------|----------|--------|
-//! | CTR_DRBG AES-128/192/256 (both `no df` and `use df`) | SP 800-90A §10.2 | [`ctr`] |
+//! | CTR_DRBG AES-128/192/256 (`use df`) | SP 800-90A §10.2 | [`ctr`] |
 //! | Hash_DRBG SHA-256/384/512 | SP 800-90A §10.1.1 | [`hash`] |
 //! | HMAC_DRBG SHA-256/384/512 | SP 800-90A §10.1.2 | [`hmac`] |
 //! | Continuous / health tests | SP 800-90A §11.3 | [`health`] |
@@ -14,8 +14,9 @@
 //! module itself from the seed path, which on an assessed operational
 //! environment draws from the in-boundary SP 800-90B jitter source and
 //! elsewhere from the operating system's generator, decided once per
-//! process. The forms that take caller-supplied entropy input exist for
-//! the CAVP tests, behind the `testing-interfaces` feature.
+//! process. The forms that take caller-supplied entropy input, and
+//! CTR_DRBG's generate without the derivation function, exist for the
+//! CAVP tests, behind the `testing-interfaces` feature.
 //!
 //! # Seeding
 //!
@@ -49,9 +50,11 @@
 //!
 //! # Power-up self-tests
 //!
-//! [`KATS`] exposes 24 entries: 12 instantiate-then-generate KATs (one
-//! per DRBG variant), 9 prediction-resistance KATs, and 3 error-path
-//! health tests. Every vector comes from NIST CAVP DRBGVS.
+//! [`KATS`] exposes 21 entries: 9 instantiate-then-generate KATs (one
+//! per DRBG), 9 prediction-resistance KATs, and 3 error-path health
+//! tests. Every vector comes from NIST CAVP DRBGVS. CTR_DRBG without the
+//! derivation function has no power-up test, because the module never
+//! runs it.
 //!
 //! # Conditional self-tests
 //!
@@ -167,6 +170,18 @@ pub use hmac::{
 };
 pub use kat::KATS;
 pub use seed::{SeedPathReport, entropy_on_demand_test, seed_path_label};
+
+mod sealed {
+    /// Supertrait of [`crate::HmacAlg`], [`crate::HashAlg`] and
+    /// [`crate::CipherFactory`]. It is not nameable outside the crate, so
+    /// no type outside it can implement them:
+    ///
+    /// ```compile_fail,E0603
+    /// struct Outside;
+    /// impl oxicrypt_drbg::sealed::Sealed for Outside {}
+    /// ```
+    pub trait Sealed {}
+}
 
 #[cfg(test)]
 pub(crate) mod test_support {

@@ -28,6 +28,8 @@ impl FixedStream {
     }
 }
 
+impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for FixedStream {}
+
 impl Rbg for FixedStream {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
         let served = self.pos.checked_add(out.len()).and_then(|end| {

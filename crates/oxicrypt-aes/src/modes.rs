@@ -1281,6 +1281,8 @@ mod tests {
     /// no two draws are equal.
     struct CountingRbg(u8);
 
+    impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for CountingRbg {}
+
     impl Rbg for CountingRbg {
         fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
             for b in out {
@@ -1298,6 +1300,8 @@ mod tests {
     /// A generator that returns the same bytes on every draw.
     struct ConstantRbg;
 
+    impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for ConstantRbg {}
+
     impl Rbg for ConstantRbg {
         fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
             out.fill(0x5c);
@@ -1312,6 +1316,8 @@ mod tests {
     /// A generator that produces no output and returns its error.
     struct FailingRbg(RbgError);
 
+    impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for FailingRbg {}
+
     impl Rbg for FailingRbg {
         fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
             out.fill(0x5a);
@@ -1325,6 +1331,8 @@ mod tests {
 
     /// A generator reporting a security strength of 80 bits.
     struct WeakRbg;
+
+    impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for WeakRbg {}
 
     impl Rbg for WeakRbg {
         fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
@@ -1476,6 +1484,8 @@ mod tests {
     struct TallyRbg {
         draws: usize,
     }
+
+    impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for TallyRbg {}
 
     impl Rbg for TallyRbg {
         fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
@@ -1912,6 +1922,8 @@ mod tests {
         /// the encryption fails after generation.
         struct ErrorAfterDraw;
 
+        impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for ErrorAfterDraw {}
+
         impl Rbg for ErrorAfterDraw {
             fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
                 out.fill(0x5c);
@@ -2169,6 +2181,8 @@ mod tests {
         type CoreWrap = fn(&FailAt, &[u8], &mut [u8]) -> Result<(), ModeError>;
 
         struct ErrorAfterDraw;
+
+        impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for ErrorAfterDraw {}
 
         impl Rbg for ErrorAfterDraw {
             fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {

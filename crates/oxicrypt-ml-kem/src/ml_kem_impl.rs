@@ -1098,6 +1098,8 @@ macro_rules! ml_kem_impl {
                 }
             }
 
+            impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for CountingRbg {}
+
             impl Rbg for CountingRbg {
                 fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
                     self.draws.push(out.len());
@@ -1535,6 +1537,8 @@ macro_rules! ml_kem_impl {
                 fail_at: usize,
                 draws: usize,
             }
+
+            impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for FailingRbg {}
 
             impl Rbg for FailingRbg {
                 fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {

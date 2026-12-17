@@ -19,12 +19,10 @@
 //!
 //! # Coverage
 //!
-//! For each AES key size (128, 192, 256) the KATs exercise both CTR_DRBG
-//! variants approved by SP 800-90A §10.2:
-//!
-//!   * `no df` — `instantiate_no_df` + two `generate_no_df` calls
-//!   * `use df` — `instantiate_df` + two `generate_df` calls, which
-//!     exercises `Block_Cipher_df` and `BCC` on the instantiate path.
+//! For each AES key size (128, 192, 256) the KATs exercise CTR_DRBG with
+//! the derivation function, the only variant the module runs:
+//! `instantiate_df` + two `generate_df` calls, which exercises
+//! `Block_Cipher_df` and `BCC` on the instantiate path.
 //!
 //! For Hash_DRBG (SP 800-90A §10.1.1) and HMAC_DRBG (SP 800-90A
 //! §10.1.2) the KATs exercise each approved SHA-2 digest (SHA-256, SHA-384,
@@ -45,9 +43,9 @@
 //!
 //! FIPS 140-3 IG 10.3.A requires separate CASTs
 //! for each implemented DRBG mechanism — HMAC_DRBG, CTR_DRBG and
-//! Hash_DRBG — and this set exceeds that; the `no df`
-//! KATs cover the core Update/Generate state machine, the `use df`
-//! KATs additionally cover the derivation function path, the
+//! Hash_DRBG — and this set exceeds that; the `use df`
+//! KATs cover the Update/Generate state machine and the derivation
+//! function path, the
 //! Hash/HMAC_DRBG KATs cover two separate SP 800-90A mechanisms, the
 //! PR KATs cover the §9.3 prediction-resistance reseed path, and the
 //! health tests add error-path coverage the standard does not require.
@@ -60,53 +58,6 @@ use crate::ctr::{CtrDrbgAes128, CtrDrbgAes192, CtrDrbgAes256};
 use crate::hash::{HashDrbgSha256, HashDrbgSha384, HashDrbgSha512};
 use crate::health::{run_ctr_drbg_health, run_hash_drbg_health, run_hmac_drbg_health};
 use crate::hmac::{HmacDrbgSha256, HmacDrbgSha384, HmacDrbgSha512};
-
-// ----------------------------------------------------------------------
-// AES-128 no df — [EntropyInputLen=256 NonceLen=0 ReturnedBitsLen=512]
-// ----------------------------------------------------------------------
-
-const AES128_NODF_ENTROPY: [u8; 32] = [
-    0xce, 0x50, 0xf3, 0x3d, 0xa5, 0xd4, 0xc1, 0xd3, 0xd4, 0x00, 0x4e, 0xb3, 0x52, 0x44, 0xb7, 0xf2,
-    0xcd, 0x7f, 0x2e, 0x50, 0x76, 0xfb, 0xf6, 0x78, 0x0a, 0x7f, 0xf6, 0x34, 0xb2, 0x49, 0xa5, 0xfc,
-];
-const AES128_NODF_EXPECTED: [u8; 64] = [
-    0x65, 0x45, 0xc0, 0x52, 0x9d, 0x37, 0x24, 0x43, 0xb3, 0x92, 0xce, 0xb3, 0xae, 0x3a, 0x99, 0xa3,
-    0x0f, 0x96, 0x3e, 0xaf, 0x31, 0x32, 0x80, 0xf1, 0xd1, 0xa1, 0xe8, 0x7f, 0x9d, 0xb3, 0x73, 0xd3,
-    0x61, 0xe7, 0x5d, 0x18, 0x01, 0x82, 0x66, 0x49, 0x9c, 0xcc, 0xd6, 0x4d, 0x9b, 0xbb, 0x8d, 0xe0,
-    0x18, 0x5f, 0x21, 0x33, 0x83, 0x08, 0x0f, 0xad, 0xde, 0xc4, 0x6b, 0xae, 0x1f, 0x78, 0x4e, 0x5a,
-];
-
-// ----------------------------------------------------------------------
-// AES-192 no df — [EntropyInputLen=320 NonceLen=0 ReturnedBitsLen=512]
-// ----------------------------------------------------------------------
-
-const AES192_NODF_ENTROPY: [u8; 40] = [
-    0xf1, 0xef, 0x7e, 0xb3, 0x11, 0xc8, 0x50, 0xe1, 0x89, 0xbe, 0x22, 0x9d, 0xf7, 0xe6, 0xd6, 0x8f,
-    0x17, 0x95, 0xaa, 0x8e, 0x21, 0xd9, 0x35, 0x04, 0xe7, 0x5a, 0xbe, 0x78, 0xf0, 0x41, 0x39, 0x58,
-    0x73, 0x54, 0x03, 0x86, 0x81, 0x2a, 0x9a, 0x2a,
-];
-const AES192_NODF_EXPECTED: [u8; 64] = [
-    0x6b, 0xb0, 0xaa, 0x5b, 0x4b, 0x97, 0xee, 0x83, 0x76, 0x57, 0x36, 0xad, 0x0e, 0x90, 0x68, 0xdf,
-    0xef, 0x0c, 0xcf, 0xc9, 0x3b, 0x71, 0xc1, 0xd3, 0x42, 0x53, 0x02, 0xef, 0x7b, 0xa4, 0x63, 0x5f,
-    0xfc, 0x09, 0x98, 0x1d, 0x26, 0x21, 0x77, 0xe2, 0x08, 0xa7, 0xec, 0x90, 0xa5, 0x57, 0xb6, 0xd7,
-    0x61, 0x12, 0xd5, 0x6c, 0x40, 0x89, 0x38, 0x92, 0xc3, 0x03, 0x48, 0x35, 0x03, 0x6d, 0x7a, 0x69,
-];
-
-// ----------------------------------------------------------------------
-// AES-256 no df — [EntropyInputLen=384 NonceLen=0 ReturnedBitsLen=512]
-// ----------------------------------------------------------------------
-
-const AES256_NODF_ENTROPY: [u8; 48] = [
-    0xdf, 0x5d, 0x73, 0xfa, 0xa4, 0x68, 0x64, 0x9e, 0xdd, 0xa3, 0x3b, 0x5c, 0xca, 0x79, 0xb0, 0xb0,
-    0x56, 0x00, 0x41, 0x9c, 0xcb, 0x7a, 0x87, 0x9d, 0xdf, 0xec, 0x9d, 0xb3, 0x2e, 0xe4, 0x94, 0xe5,
-    0x53, 0x1b, 0x51, 0xde, 0x16, 0xa3, 0x0f, 0x76, 0x92, 0x62, 0x47, 0x4c, 0x73, 0xbe, 0xc0, 0x10,
-];
-const AES256_NODF_EXPECTED: [u8; 64] = [
-    0xd1, 0xc0, 0x7c, 0xd9, 0x5a, 0xf8, 0xa7, 0xf1, 0x10, 0x12, 0xc8, 0x4c, 0xe4, 0x8b, 0xb8, 0xcb,
-    0x87, 0x18, 0x9e, 0x99, 0xd4, 0x0f, 0xcc, 0xb1, 0x77, 0x1c, 0x61, 0x9b, 0xdf, 0x82, 0xab, 0x22,
-    0x80, 0xb1, 0xdc, 0x2f, 0x25, 0x81, 0xf3, 0x91, 0x64, 0xf7, 0xac, 0x0c, 0x51, 0x04, 0x94, 0xb3,
-    0xa4, 0x3c, 0x41, 0xb7, 0xdb, 0x17, 0x51, 0x4c, 0x87, 0xb1, 0x07, 0xae, 0x79, 0x3e, 0x01, 0xc5,
-];
 
 // ----------------------------------------------------------------------
 // AES-128 use df — [EntropyInputLen=128 NonceLen=64 ReturnedBitsLen=512]
@@ -162,51 +113,6 @@ const AES256_DF_EXPECTED: [u8; 64] = [
 // ----------------------------------------------------------------------
 // Self-test runners
 // ----------------------------------------------------------------------
-
-fn run_aes128_no_df() -> Result<(), SelfTestFailure> {
-    let mut drbg = CtrDrbgAes128::new();
-    drbg.instantiate_no_df_internal(&AES128_NODF_ENTROPY)
-        .map_err(|_| SelfTestFailure)?;
-    let mut out = [0u8; 64];
-    drbg.generate_no_df_internal(None, &mut out)
-        .map_err(|_| SelfTestFailure)?;
-    drbg.generate_no_df_internal(None, &mut out)
-        .map_err(|_| SelfTestFailure)?;
-    if out != AES128_NODF_EXPECTED {
-        return Err(SelfTestFailure);
-    }
-    Ok(())
-}
-
-fn run_aes192_no_df() -> Result<(), SelfTestFailure> {
-    let mut drbg = CtrDrbgAes192::new();
-    drbg.instantiate_no_df_internal(&AES192_NODF_ENTROPY)
-        .map_err(|_| SelfTestFailure)?;
-    let mut out = [0u8; 64];
-    drbg.generate_no_df_internal(None, &mut out)
-        .map_err(|_| SelfTestFailure)?;
-    drbg.generate_no_df_internal(None, &mut out)
-        .map_err(|_| SelfTestFailure)?;
-    if out != AES192_NODF_EXPECTED {
-        return Err(SelfTestFailure);
-    }
-    Ok(())
-}
-
-fn run_aes256_no_df() -> Result<(), SelfTestFailure> {
-    let mut drbg = CtrDrbgAes256::new();
-    drbg.instantiate_no_df_internal(&AES256_NODF_ENTROPY)
-        .map_err(|_| SelfTestFailure)?;
-    let mut out = [0u8; 64];
-    drbg.generate_no_df_internal(None, &mut out)
-        .map_err(|_| SelfTestFailure)?;
-    drbg.generate_no_df_internal(None, &mut out)
-        .map_err(|_| SelfTestFailure)?;
-    if out != AES256_NODF_EXPECTED {
-        return Err(SelfTestFailure);
-    }
-    Ok(())
-}
 
 fn run_aes128_df() -> Result<(), SelfTestFailure> {
     let mut drbg = CtrDrbgAes128::new();
@@ -897,18 +803,6 @@ fn run_hmac_sha512_pr() -> Result<(), SelfTestFailure> {
 /// Power-up KAT inventory for oxicrypt-drbg.
 pub const KATS: &[KatEntry] = &[
     KatEntry {
-        name: "CTR_DRBG AES-128 no df KAT (NIST CAVP DRBGVS CTR_DRBG.rsp Count=0)",
-        run: run_aes128_no_df,
-    },
-    KatEntry {
-        name: "CTR_DRBG AES-192 no df KAT (NIST CAVP DRBGVS CTR_DRBG.rsp Count=0)",
-        run: run_aes192_no_df,
-    },
-    KatEntry {
-        name: "CTR_DRBG AES-256 no df KAT (NIST CAVP DRBGVS CTR_DRBG.rsp Count=0)",
-        run: run_aes256_no_df,
-    },
-    KatEntry {
         name: "CTR_DRBG AES-128 use df KAT (NIST CAVP DRBGVS CTR_DRBG.rsp Count=0)",
         run: run_aes128_df,
     },
@@ -993,3 +887,18 @@ pub const KATS: &[KatEntry] = &[
         run: run_hmac_drbg_health,
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::KATS;
+
+    /// CTR_DRBG runs only with its derivation function, so no power-up
+    /// test covers the variant without it.
+    #[test]
+    fn kats_inventory_has_no_no_df_entry() {
+        assert_eq!(KATS.len(), 21);
+        for entry in KATS {
+            assert!(!entry.name.contains("no df"), "{}", entry.name);
+        }
+    }
+}

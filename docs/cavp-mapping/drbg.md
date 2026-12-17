@@ -34,27 +34,25 @@ SP 800-90A §9.3). The vendored `.rsp` files live under
 
 ### CTR_DRBG (SP 800-90A §10.2)
 
-All six CTR_DRBG KATs use `PredictionResistance = False`,
+All three CTR_DRBG KATs use the derivation function, the only CTR_DRBG
+variant the module runs, and `PredictionResistance = False`,
 `PersonalizationStringLen = 0`, and `AdditionalInputLen = 0`.
 Each test drives one `Instantiate` call followed by two `Generate`
 calls, matching the CAVS test block layout.
 
 | KAT name (as reported by harness)                                          | Mechanism          | Variant   | `EntropyInputLen` | `NonceLen` | `ReturnedBitsLen` | Source section       | `COUNT` | First line |
 | -------------------------------------------------------------------------- | ------------------ | --------- | ----------------- | ---------- | ----------------- | -------------------- | ------- | ---------- |
-| `CTR_DRBG AES-128 no df KAT (NIST CAVP DRBGVS CTR_DRBG.rsp Count=0)`       | CTR_DRBG / AES-128 | `no df`   | 256               | 0          | 512               | `[AES-128 no df]`    | 0       | 10248      |
-| `CTR_DRBG AES-192 no df KAT (NIST CAVP DRBGVS CTR_DRBG.rsp Count=0)`       | CTR_DRBG / AES-192 | `no df`   | 320               | 0          | 512               | `[AES-192 no df]`    | 0       | 12296      |
-| `CTR_DRBG AES-256 no df KAT (NIST CAVP DRBGVS CTR_DRBG.rsp Count=0)`       | CTR_DRBG / AES-256 | `no df`   | 384               | 0          | 512               | `[AES-256 no df]`    | 0       | 14344      |
 | `CTR_DRBG AES-128 use df KAT (NIST CAVP DRBGVS CTR_DRBG.rsp Count=0)`      | CTR_DRBG / AES-128 | `use df`  | 128               | 64         | 512               | `[AES-128 use df]`   | 0       | 2056       |
 | `CTR_DRBG AES-192 use df KAT (NIST CAVP DRBGVS CTR_DRBG.rsp Count=0)`      | CTR_DRBG / AES-192 | `use df`  | 192               | 96         | 512               | `[AES-192 use df]`   | 0       | 4104       |
 | `CTR_DRBG AES-256 use df KAT (NIST CAVP DRBGVS CTR_DRBG.rsp Count=0)`      | CTR_DRBG / AES-256 | `use df`  | 256               | 128        | 512               | `[AES-256 use df]`   | 0       | 6152       |
 
-The six CTR_DRBG KAT vector constants are embedded directly in
-`crates/oxicrypt-drbg/src/kat.rs` as `AES{128,192,256}_{NO,USE}_DF_*`
+The three CTR_DRBG KAT vectors are embedded directly in
+`crates/oxicrypt-drbg/src/kat.rs` as `AES{128,192,256}_DF_*`
 byte arrays. The CAVS block defines `EntropyInput`, `Nonce`,
 `PersonalizationString`, two `AdditionalInput` strings (one per
 Generate call), and a single `ReturnedBits` field that carries the
 output of the *second* Generate call. The harness therefore runs
-two back-to-back `generate_{no,use}_df(None, &mut out)` calls and
+two back-to-back `generate_df(None, &mut out)` calls and
 compares only the second against `ReturnedBits`, exactly matching
 CAVS semantics.
 
@@ -114,12 +112,11 @@ semantics.
 | `HMAC_DRBG SHA-384 PR KAT (NIST CAVP DRBGVS pr_true HMAC_DRBG.rsp Count=0)`      | HMAC_DRBG / SHA-384    |     —     | 256               | 128        | 1536              | `[SHA-384]`          | 0       | 7592       |
 | `HMAC_DRBG SHA-512 PR KAT (NIST CAVP DRBGVS pr_true HMAC_DRBG.rsp Count=0)`      | HMAC_DRBG / SHA-512    |     —     | 256               | 128        | 2048              | `[SHA-512]`          | 0       | 10120      |
 
-CTR_DRBG `no df` PR KATs are not yet wired; the `use df` path
-exercises both the Block_Cipher_df derivation function (via
-Instantiate) and the CTR_DRBG_Update / Generate state machine, so
-the PR reseed path is fully covered for every AES key size. The
-`no df` PR vectors are still in `vendor/.../pr_true/CTR_DRBG.rsp`
-and can be wired later if deeper CTR-mode coverage is wanted.
+The `use df` path exercises both the Block_Cipher_df derivation
+function (via Instantiate) and the CTR_DRBG_Update / Generate state
+machine, so the PR reseed path is covered for every AES key size. The
+module runs CTR_DRBG only with the derivation function, so no power-up
+test covers the `no df` variant.
 
 ## SP 800-90A §11.3 health tests
 
@@ -147,13 +144,6 @@ single initialization call.
 
 ## Gaps / open items
 
-- **CTR_DRBG `no df` prediction-resistance KATs.** Only the
-  `use df` variant is wired for the PR path. The `no df` PR
-  vectors are present in `vendor/.../pr_true/CTR_DRBG.rsp`; wiring
-  them would add three KATs (AES-128/192/256 `no df` PR) but is
-  not compliance-driven — FIPS 140-3 IG 10.3.A requires exercising
-  each approved security function at power-up, and the `no df`
-  state machine is already covered by the non-PR KATs.
 - **Reseed-only KATs.** `drbgvectors_pr_false/*.rsp` contains
   vectors that exercise `Instantiate` + explicit `Reseed` +
   `Generate` (without prediction resistance). These are vendored

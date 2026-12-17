@@ -770,12 +770,14 @@ program around the module must do is in
 
 ## Runnable examples
 
-Each algorithm crate ships a self-contained example:
+Each algorithm crate ships a self-contained example. The AES-GCM example
+lives in `oxicrypt-drbg`, because it draws its IV from a DRBG and
+`oxicrypt-aes` cannot depend on `oxicrypt-drbg`:
 
 ```bash
 cargo run -p oxicrypt-sha   --example sha256_hash
 cargo run -p oxicrypt-hmac  --example hmac_sha256
-cargo run -p oxicrypt-aes   --example aes_gcm
+cargo run -p oxicrypt-drbg  --example aes_gcm
 cargo run -p oxicrypt-drbg  --example hmac_drbg
 cargo run -p oxicrypt-ecdsa --example ecdsa_sign
 cargo run -p oxicrypt-eddsa --example ed25519_sign

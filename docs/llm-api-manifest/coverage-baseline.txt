@@ -34,9 +34,6 @@ oxicrypt-drbg struct HmacSha512Alg
 oxicrypt-drbg struct Sha256Alg
 oxicrypt-drbg struct Sha384Alg
 oxicrypt-drbg struct Sha512Alg
-oxicrypt-drbg trait CipherFactory
-oxicrypt-drbg trait HashAlg
-oxicrypt-drbg trait HmacAlg
 oxicrypt-drbg type CtrDrbgAes128
 oxicrypt-drbg type CtrDrbgAes192
 oxicrypt-drbg type HashDrbgSha256

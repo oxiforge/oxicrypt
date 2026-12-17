@@ -119,7 +119,22 @@ const MIN_ENTROPY_LEN: usize = SECURITY_STRENGTH;
 const MIN_NONCE_LEN: usize = SECURITY_STRENGTH / 2;
 
 /// Trait describing a concrete SHA-2 flavour used by Hash_DRBG.
-pub trait HashAlg {
+///
+/// Sealed: [`Sha256Alg`], [`Sha384Alg`] and [`Sha512Alg`] are its only
+/// implementations, and a type outside this crate cannot implement it:
+///
+/// ```compile_fail,E0277
+/// use oxicrypt_drbg::HashAlg;
+/// use oxicrypt_module::{Error, Service};
+/// struct Outside;
+/// impl HashAlg for Outside {
+///     const OUTLEN: usize = 32;
+///     const SEEDLEN: usize = 55;
+///     const DRBG_SERVICE: Service = Service::HashDrbgSha256;
+///     fn digest_parts(_parts: &[&[u8]], _out: &mut [u8]) -> Result<(), Error> { Ok(()) }
+/// }
+/// ```
+pub trait HashAlg: crate::sealed::Sealed {
     /// Digest length in bytes (`outlen` in SP 800-90A).
     const OUTLEN: usize;
     /// Seed length in bytes (SP 800-90A Table 2: 440 bits for SHA-1
@@ -147,6 +162,10 @@ pub struct Sha256Alg;
 pub struct Sha384Alg;
 /// `HashAlg` implementation for SHA-512.
 pub struct Sha512Alg;
+
+impl crate::sealed::Sealed for Sha256Alg {}
+impl crate::sealed::Sealed for Sha384Alg {}
+impl crate::sealed::Sealed for Sha512Alg {}
 
 impl HashAlg for Sha256Alg {
     const OUTLEN: usize = 32;
@@ -194,6 +213,14 @@ impl HashAlg for Sha512Alg {
 }
 
 /// Hash_DRBG instance parameterised by a [`HashAlg`].
+///
+/// Only DRBG code changes the state (FIPS 140-3 IG D.L): no function
+/// outside this crate can set the reseed counter.
+///
+/// ```compile_fail,E0624
+/// let mut d = oxicrypt_drbg::HashDrbgSha256::new();
+/// d.debug_force_reseed_ceiling();
+/// ```
 pub struct HashDrbg<H: HashAlg> {
     /// Working state `V`, big-endian `SEEDLEN`-byte integer.
     v: [u8; MAX_SEEDLEN],
@@ -709,8 +736,7 @@ impl<H: HashAlg> HashDrbg<H> {
     /// SP 800-90A §10.1.1 ceiling so the next `generate` call
     /// returns [`DrbgError::ReseedRequired`]. Used only by the
     /// §11.3 power-up health tests.
-    #[doc(hidden)]
-    pub fn debug_force_reseed_ceiling(&mut self) {
+    pub(crate) fn debug_force_reseed_ceiling(&mut self) {
         self.reseed_counter = HASH_DRBG_RESEED_INTERVAL + 1;
     }
 
@@ -731,6 +757,8 @@ impl<H: HashAlg> HashDrbg<H> {
         Ok(())
     }
 }
+
+impl<H: HashAlg> oxicrypt_module::NotApprovedOutsideWorkspaceSealed for HashDrbg<H> {}
 
 /// `fill` is [`HashDrbg::generate`] with no additional input.
 impl<H: HashAlg> Rbg for HashDrbg<H> {

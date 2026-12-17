@@ -2775,6 +2775,8 @@ pub(crate) mod test_support {
     /// [`Error::Rbg`](crate::Error::Rbg).
     pub(crate) struct ReportsStrength(pub(crate) u32);
 
+    impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for ReportsStrength {}
+
     impl Rbg for ReportsStrength {
         fn fill(&mut self, _out: &mut [u8]) -> Result<(), RbgError> {
             Err(RbgError::Uninstantiated)

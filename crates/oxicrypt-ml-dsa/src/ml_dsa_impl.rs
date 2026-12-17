@@ -2142,6 +2142,8 @@ macro_rules! ml_dsa_impl {
                 }
             }
 
+            impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for CountingRbg {}
+
             impl Rbg for CountingRbg {
                 fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
                     self.draws += 1;
@@ -2368,6 +2370,8 @@ macro_rules! ml_dsa_impl {
             }
 
             struct FailingRbg;
+
+            impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for FailingRbg {}
 
             impl Rbg for FailingRbg {
                 fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {

@@ -576,11 +576,13 @@ jobs:
               || { echo "the oxicrypt-ffi fault-injection run did not pass $t" >&2; exit 1; }
           done
       # The DRBG crate's seed-path tests, including the integration test
-      # binaries that require the feature, built with it enabled on this
-      # crate directly rather than through another crate's features.
-      - name: cargo nextest run -p oxicrypt-drbg --features fault-injection
+      # binaries that require the features, built with them enabled on this
+      # crate directly rather than through another crate's features. The
+      # output re-check test of CTR_DRBG without the derivation function
+      # also needs `testing-interfaces`.
+      - name: cargo nextest run -p oxicrypt-drbg --features fault-injection,testing-interfaces
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo nextest run -p oxicrypt-drbg --features fault-injection
+        run: cargo nextest run -p oxicrypt-drbg --features fault-injection,testing-interfaces
         env:
           # The seed-table test reads the Security Policy when it is present;
           # the runner has no copy, as for the workspace job above.

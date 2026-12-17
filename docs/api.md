@@ -298,7 +298,6 @@ in a default build takes an entropy input.
 | `reseed_from_module` | `(&mut self, additional_input: &[u8]) -> Result<(), Error>` | Draw fresh entropy from the module and reseed |
 | `generate` (Hash_DRBG, HMAC_DRBG) | `(&mut self, additional_input: Option<&[u8]>, out: &mut [u8]) -> Result<(), DrbgError>` | Fill `out` with random bytes |
 | `generate_df` (CTR_DRBG) | `(&mut self, additional_input: Option<&[u8]>, out: &mut [u8]) -> Result<(), DrbgError>` | Fill `out`, additional input through `Block_Cipher_df` |
-| `generate_no_df` (CTR_DRBG) | `(&mut self, additional_input: Option<&[u8]>, out: &mut [u8]) -> Result<(), DrbgError>` | Fill `out`, `no df` variant |
 | `uninstantiate` | `(&mut self)` | Zeroize and reset |
 
 An instance seeded by the module reseeds itself from the module before the
@@ -313,8 +312,16 @@ is instantiated again. The forms that
 take a caller's entropy input (`instantiate`, `reseed` and `generate_pr`
 for Hash_DRBG and HMAC_DRBG; `instantiate_df`, `instantiate_no_df`,
 `reseed_df`, `reseed_no_df`, `generate_df_pr` and `generate_no_df_pr`
-for CTR_DRBG) exist only behind the default-off `testing-interfaces`
-feature, for the CAVP tests.
+for CTR_DRBG), and CTR_DRBG's `generate_no_df`, which runs without the
+derivation function, exist only behind the default-off
+`testing-interfaces` feature, for the CAVP tests.
+
+`HmacAlg`, `HashAlg` and `CipherFactory`, the traits the DRBG types are
+generic over, are sealed: their only implementations are the nine
+algorithm types of `oxicrypt_drbg`. `oxicrypt_module::Rbg` requires a
+hidden marker trait whose name says that an implementation outside the
+oxicrypt workspace is not approved; a service is approved only when the
+`Rbg` it takes is one of the nine DRBGs, seeded by the module.
 
 ### Error type
 

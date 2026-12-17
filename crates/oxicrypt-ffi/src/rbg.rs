@@ -117,6 +117,8 @@ macro_rules! drbg_kinds {
             }
         }
 
+        impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for DrbgKind {}
+
         impl Rbg for DrbgKind {
             fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
                 match self {

@@ -324,6 +324,8 @@ pub(crate) mod test_support {
         }
     }
 
+    impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for ScriptedRbg {}
+
     impl Rbg for ScriptedRbg {
         fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
             let i = self.calls;

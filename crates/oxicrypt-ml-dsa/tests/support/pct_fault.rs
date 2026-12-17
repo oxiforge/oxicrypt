@@ -31,6 +31,8 @@ const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
 /// An RBG of the highest strength that serves a fixed byte.
 pub(crate) struct FixedRbg;
 
+impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for FixedRbg {}
+
 impl Rbg for FixedRbg {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
         out.fill(0x5a);

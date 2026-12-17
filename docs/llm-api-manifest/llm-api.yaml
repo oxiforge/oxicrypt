@@ -551,7 +551,12 @@ types:
   - name: Rbg
     module: oxicrypt-module
     kind: trait
-    description: "Unsealed random bit generator interface (fill(out) -> Result<(), RbgError>, strength_bits()) through which every service needing randomness takes its random bits; implemented by the nine DRBG types of oxicrypt-drbg."
+    description: "Random bit generator interface (fill(out) -> Result<(), RbgError>, strength_bits()) through which every service needing randomness takes its random bits, implemented by the nine DRBG types of oxicrypt-drbg, with the hidden supertrait NotApprovedOutsideWorkspaceSealed that an implementation must name to compile; a service is approved only when the Rbg it takes is one of the nine DRBGs, seeded by the module."
+
+  - name: NotApprovedOutsideWorkspaceSealed
+    module: oxicrypt-module
+    kind: trait
+    description: "Hidden marker supertrait of Rbg with no methods, whose implementation outside the oxicrypt workspace is not approved and makes the success of a service fed by that type no approved-service indicator."
 
   - name: RbgError
     module: oxicrypt-module
@@ -787,6 +792,21 @@ types:
       contains_secret: true
       zeroize_on_drop: true
       constant_time: true
+
+  - name: HmacAlg
+    module: oxicrypt-drbg
+    kind: trait
+    description: Sealed HMAC parameter of HmacDrbg (const OUTLEN, const DRBG_SERVICE, mac(key, parts, out)), implemented only by HmacSha256Alg, HmacSha384Alg and HmacSha512Alg; a type outside oxicrypt-drbg cannot implement it.
+
+  - name: HashAlg
+    module: oxicrypt-drbg
+    kind: trait
+    description: Sealed hash parameter of HashDrbg (const OUTLEN, const SEEDLEN, const DRBG_SERVICE, digest_parts(parts, out)), implemented only by Sha256Alg, Sha384Alg and Sha512Alg; a type outside oxicrypt-drbg cannot implement it.
+
+  - name: CipherFactory
+    module: oxicrypt-drbg
+    kind: trait
+    description: Sealed block-cipher parameter of CtrDrbg (const KEY_LEN, const SEED_LEN, const DRBG_SERVICE, type Cipher, from_key(key)), implemented only by Aes128Factory, Aes192Factory and Aes256Factory; a type outside oxicrypt-drbg cannot implement it.
 
   - name: SeedPathReport
     module: oxicrypt-drbg
@@ -19971,7 +19991,7 @@ functions:
   - name: oxi_drbg_instantiate
     module: oxicrypt-ffi
     family: ffi-drbg-lifecycle
-    description: "Instantiate the handle in place from the module seed path with an optional personalization string, zeroizing any earlier instantiation before the draw; a failed draw leaves the handle uninstantiated. This also makes a handle inherited across fork usable in the child."
+    description: "Instantiate the handle in place from the module seed path with an optional personalization string, zeroizing any earlier instantiation before the draw and making a handle inherited across fork usable in the child; a failed draw leaves the handle uninstantiated."
     signature: >-
       int oxi_drbg_instantiate(OxiDrbg *h, const uint8_t *perso, uintptr_t perso_len)
     parameters:
@@ -27951,8 +27971,8 @@ constants:
   - name: KATS
     module: oxicrypt-drbg
     type: "&[KatEntry]"
-    value: "24 entries"
-    description: Power-up KAT slice for this crate, 12 CTR_DRBG, Hash_DRBG and HMAC_DRBG known-answer tests without prediction resistance, nine with prediction resistance and three SP 800-90A health tests, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
+    value: "21 entries"
+    description: Power-up KAT slice for this crate, nine CTR_DRBG (with the derivation function), Hash_DRBG and HMAC_DRBG known-answer tests without prediction resistance, nine with prediction resistance and three SP 800-90A health tests, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
 
   - name: "seam::STREAM_CAPACITY"
     module: oxicrypt-drbg
@@ -27994,7 +28014,7 @@ constants:
     module: oxicrypt-drbg
     type: usize
     value: "160"
-    description: "The longest additional input CtrDrbg::reseed_from_module, CtrDrbg::generate_df and CtrDrbg::generate_no_df accept, 192 less the 32-byte entropy input the module draws."
+    description: "The longest additional input CtrDrbg::reseed_from_module and CtrDrbg::generate_df accept, 192 less the 32-byte entropy input the module draws."
 
   - name: KATS
     module: oxicrypt-ecdsa

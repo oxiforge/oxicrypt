@@ -754,6 +754,8 @@ mod tests {
     /// refuses, so a call that draws from it fails with [`Error::Rbg`].
     struct ReportsStrength(u32);
 
+    impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for ReportsStrength {}
+
     impl Rbg for ReportsStrength {
         fn fill(&mut self, _out: &mut [u8]) -> Result<(), oxicrypt_module::RbgError> {
             Err(oxicrypt_module::RbgError::Uninstantiated)

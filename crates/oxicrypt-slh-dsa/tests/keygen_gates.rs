@@ -25,6 +25,8 @@ struct CountingRbg {
     fills: usize,
 }
 
+impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for CountingRbg {}
+
 impl Rbg for CountingRbg {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
         self.fills = self.fills.saturating_add(1);

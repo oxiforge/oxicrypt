@@ -575,12 +575,37 @@ impl fmt::Display for Error {
     }
 }
 
+/// Required by [`Rbg`]. An implementation outside the oxicrypt workspace
+/// is not approved.
+///
+/// The approved implementations of [`Rbg`] are the nine DRBG types of
+/// `oxicrypt-drbg` and the generator behind the C `OxiDrbg` handle, which
+/// dispatches to one of them. A service that takes an [`Rbg`] is approved
+/// only when the generator is one of those DRBGs, seeded by the module;
+/// its success with a type outside the workspace that implements this
+/// trait is not an approved-service indicator. The trait cannot be sealed
+/// against such a type, because `oxicrypt-drbg` depends on the crates
+/// whose services take an [`Rbg`].
+#[doc(hidden)]
+pub trait NotApprovedOutsideWorkspaceSealed {}
+
 /// A random bit generator: the one interface through which every service
 /// that takes randomness takes its random bits.
 ///
-/// The nine DRBG types of the `oxicrypt-drbg` crate implement it. The
-/// trait is not sealed.
-pub trait Rbg {
+/// The nine DRBG types of the `oxicrypt-drbg` crate implement it. Its
+/// supertrait is hidden, and a type outside the oxicrypt workspace that
+/// implements it is not an approved generator, so an implementation that
+/// does not name that supertrait does not compile:
+///
+/// ```compile_fail,E0277
+/// use oxicrypt_module::{Rbg, RbgError};
+/// struct Outside;
+/// impl Rbg for Outside {
+///     fn fill(&mut self, _out: &mut [u8]) -> Result<(), RbgError> { Ok(()) }
+///     fn strength_bits(&self) -> u32 { 256 }
+/// }
+/// ```
+pub trait Rbg: NotApprovedOutsideWorkspaceSealed {
     /// Fills `out` with no additional input. On error `out` is zeroized.
     ///
     /// A module-seeded instance reseeds itself from the module when its

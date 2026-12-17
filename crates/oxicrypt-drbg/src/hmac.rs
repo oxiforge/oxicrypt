@@ -109,7 +109,22 @@ const MIN_NONCE_LEN: usize = SECURITY_STRENGTH / 2;
 /// An impl must provide a stateless one-shot HMAC:
 /// `mac(key, parts)` computes `HMAC_H(key, parts[0] || parts[1] || ...)`
 /// and writes exactly `OUTLEN` bytes to `out`.
-pub trait HmacAlg {
+///
+/// Sealed: [`HmacSha256Alg`], [`HmacSha384Alg`] and [`HmacSha512Alg`] are
+/// its only implementations, and a type outside this crate cannot
+/// implement it:
+///
+/// ```compile_fail,E0277
+/// use oxicrypt_drbg::HmacAlg;
+/// use oxicrypt_module::{Error, Service};
+/// struct Outside;
+/// impl HmacAlg for Outside {
+///     const OUTLEN: usize = 32;
+///     const DRBG_SERVICE: Service = Service::HmacDrbgSha256;
+///     fn mac(_key: &[u8], _parts: &[&[u8]], _out: &mut [u8]) -> Result<(), Error> { Ok(()) }
+/// }
+/// ```
+pub trait HmacAlg: crate::sealed::Sealed {
     /// HMAC output length in bytes.
     const OUTLEN: usize;
     /// The FIPS module service gate associated with this HMAC algorithm.
@@ -133,6 +148,10 @@ pub struct HmacSha256Alg;
 pub struct HmacSha384Alg;
 /// `HmacAlg` over HMAC-SHA-512.
 pub struct HmacSha512Alg;
+
+impl crate::sealed::Sealed for HmacSha256Alg {}
+impl crate::sealed::Sealed for HmacSha384Alg {}
+impl crate::sealed::Sealed for HmacSha512Alg {}
 
 impl HmacAlg for HmacSha256Alg {
     const OUTLEN: usize = 32;
@@ -180,6 +199,14 @@ impl HmacAlg for HmacSha512Alg {
 }
 
 /// HMAC_DRBG instance parameterised by an [`HmacAlg`].
+///
+/// Only DRBG code changes the state (FIPS 140-3 IG D.L): no function
+/// outside this crate can set the reseed counter.
+///
+/// ```compile_fail,E0624
+/// let mut d = oxicrypt_drbg::HmacDrbgSha256::new();
+/// d.debug_force_reseed_ceiling();
+/// ```
 pub struct HmacDrbg<H: HmacAlg> {
     key: [u8; MAX_OUTLEN],
     v: [u8; MAX_OUTLEN],
@@ -738,11 +765,12 @@ impl<H: HmacAlg> HmacDrbg<H> {
     /// SP 800-90A §10.1.2 ceiling so the next `generate` call
     /// returns [`DrbgError::ReseedRequired`]. Used only by the
     /// §11.3 power-up health tests.
-    #[doc(hidden)]
-    pub fn debug_force_reseed_ceiling(&mut self) {
+    pub(crate) fn debug_force_reseed_ceiling(&mut self) {
         self.reseed_counter = HMAC_DRBG_RESEED_INTERVAL + 1;
     }
 }
+
+impl<H: HmacAlg> oxicrypt_module::NotApprovedOutsideWorkspaceSealed for HmacDrbg<H> {}
 
 /// `fill` is [`HmacDrbg::generate`] with no additional input.
 impl<H: HmacAlg> Rbg for HmacDrbg<H> {

@@ -41,7 +41,8 @@ default = []
 # fixed-stream generator, plus the platform crate's own seams.
 fault-injection = ["oxicrypt-platform/fault-injection"]
 # The caller-entropy instantiate, reseed and prediction-resistant generate
-# forms used by the CAVP tests.
+# forms, and CTR_DRBG's generate without the derivation function, used by
+# the CAVP tests.
 testing-interfaces = []
 
 [[test]]
@@ -112,7 +113,7 @@ required-features = ["fault-injection"]
 [[test]]
 name = "output_recheck_ctr_no_df"
 path = "tests/output_recheck_ctr_no_df.rs"
-required-features = ["fault-injection"]
+required-features = ["fault-injection", "testing-interfaces"]
 
 [package.metadata.lama]
 # Registry discovery (LAMA SPEC.md, "Package registry discovery"). Must be a

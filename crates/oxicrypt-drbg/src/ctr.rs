@@ -1,9 +1,10 @@
 //! CTR_DRBG — NIST SP 800-90A Rev. 1 §10.2
 //!
 //! Implements the Counter mode DRBG with AES-128 / AES-192 / AES-256 as
-//! the underlying block cipher. Both the "no derivation function" and
-//! "use derivation function" variants are supported, as defined in
-//! §10.2.1.3.1 and §10.2.1.3.2 respectively.
+//! the underlying block cipher. The service runs the "use derivation
+//! function" variant (§10.2.1.3.2, §10.2.1.4.2, §10.2.1.5.2). The "no
+//! derivation function" variant (§10.2.1.3.1, §10.2.1.4.1, §10.2.1.5.1)
+//! exists only as testing interfaces.
 //!
 //! The derivation function `Block_Cipher_df` from §10.3.2 (with BCC
 //! from §10.3.3) is implemented internally; no other KDFs are used.
@@ -24,11 +25,13 @@
 //!
 //! The forms that take the entropy input from the caller
 //! (`instantiate_no_df`, `instantiate_df`, `reseed_no_df`, `reseed_df`,
-//! `generate_no_df_pr` and `generate_df_pr`) exist only with the
-//! `testing-interfaces` feature, for the CAVP tests that supply the
-//! entropy input. Production code seeds through
-//! [`CtrDrbg::instantiate_from_module`] and reseeds through
-//! [`CtrDrbg::reseed_from_module`]. Without the feature none of the six
+//! `generate_no_df_pr` and `generate_df_pr`), and `generate_no_df`, which
+//! runs on an instance seeded through the derivation function without
+//! applying it to the additional input, exist only with the
+//! `testing-interfaces` feature, for the CAVP tests. Production code seeds
+//! through [`CtrDrbg::instantiate_from_module`], reseeds through
+//! [`CtrDrbg::reseed_from_module`] and generates through
+//! [`CtrDrbg::generate_df`]. Without the feature none of the seven
 //! compiles, and each block below is a `compile_fail` test; with the
 //! feature on, as a workspace build that includes the CAVP harness has it,
 //! each block is an ordinary doctest:
@@ -69,6 +72,13 @@
 //! let mut d = oxicrypt_drbg::CtrDrbgAes256::new();
 //! let mut out = [0u8; 16];
 //! let _ = d.generate_df_pr(&[0; 32], &[], &mut out);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let mut d = oxicrypt_drbg::CtrDrbgAes256::new();
+//! let mut out = [0u8; 16];
+//! let _ = d.generate_no_df(None, &mut out);
 //! ```
 
 #![allow(
@@ -333,7 +343,25 @@ impl core::fmt::Display for DrbgError {
 /// The instantiated security strength is `KEY_LEN * 8` bits: the
 /// highest strength SP 800-57 Part 1 assigns the AES key size, which is
 /// the only strength this crate instantiates (128, 192 or 256 bits).
-pub trait CipherFactory {
+///
+/// Sealed: [`Aes128Factory`], [`Aes192Factory`] and [`Aes256Factory`] are
+/// its only implementations, and a type outside this crate cannot
+/// implement it:
+///
+/// ```compile_fail,E0277
+/// use oxicrypt_aes::EcbKey;
+/// use oxicrypt_drbg::CipherFactory;
+/// use oxicrypt_module::{Error, Service};
+/// struct Outside;
+/// impl CipherFactory for Outside {
+///     const KEY_LEN: usize = 32;
+///     const SEED_LEN: usize = 48;
+///     const DRBG_SERVICE: Service = Service::CtrDrbgAes256;
+///     type Cipher = EcbKey;
+///     fn from_key(_key: &[u8]) -> Result<EcbKey, Error> { Err(Error::InvalidInput) }
+/// }
+/// ```
+pub trait CipherFactory: crate::sealed::Sealed {
     /// Key length in bytes (`keylen`).
     const KEY_LEN: usize;
     /// Seed length in bytes (`keylen + outlen`).
@@ -366,6 +394,10 @@ pub struct Aes128Factory;
 pub struct Aes192Factory;
 /// `CipherFactory` implementation for AES-256.
 pub struct Aes256Factory;
+
+impl crate::sealed::Sealed for Aes128Factory {}
+impl crate::sealed::Sealed for Aes192Factory {}
+impl crate::sealed::Sealed for Aes256Factory {}
 
 impl CipherFactory for Aes128Factory {
     const KEY_LEN: usize = 16;
@@ -411,6 +443,14 @@ impl CipherFactory for Aes256Factory {
 /// The working state is (`Key`, `V`, `reseed_counter`) as defined in
 /// SP 800-90A §10.2.1. Instances are not `Clone` because duplicating
 /// DRBG state can cause catastrophic repetition of output.
+///
+/// Only DRBG code changes the state (FIPS 140-3 IG D.L): no function
+/// outside this crate can set the reseed counter.
+///
+/// ```compile_fail,E0624
+/// let mut d = oxicrypt_drbg::CtrDrbgAes256::new();
+/// d.debug_force_reseed_ceiling();
+/// ```
 pub struct CtrDrbg<F: CipherFactory> {
     /// Key material. Only the first `F::KEY_LEN` bytes are live.
     key: [u8; MAX_KEY_LEN],
@@ -464,8 +504,8 @@ impl<F: CipherFactory> CtrDrbg<F> {
     /// [`Self::instantiate_from_module`] accepts: [`MAX_DF_INPUT`] less
     /// the 32-byte entropy input and 16-byte nonce the module draws.
     pub const MAX_MODULE_PERSONALIZATION: usize = MAX_DF_INPUT - MODULE_SEED_LEN;
-    /// The longest additional input [`Self::reseed_from_module`],
-    /// [`Self::generate_df`] and [`Self::generate_no_df`] accept:
+    /// The longest additional input [`Self::reseed_from_module`] and
+    /// [`Self::generate_df`] accept:
     /// [`MAX_DF_INPUT`] less the 32-byte entropy input the module draws.
     pub const MAX_MODULE_ADDITIONAL_INPUT: usize = MAX_DF_INPUT - MODULE_DRAW_LEN;
 
@@ -667,7 +707,9 @@ impl<F: CipherFactory> CtrDrbg<F> {
         self.instantiate_no_df_internal(seed_material)
     }
 
-    /// Internal instantiate function used by KAT runners.
+    /// The `no df` instantiate core, which only the testing interfaces and
+    /// the unit tests reach.
+    #[cfg(any(test, feature = "testing-interfaces"))]
     pub(crate) fn instantiate_no_df_internal(&mut self, seed_material: &[u8]) -> Result<(), Error> {
         // Any refusal below leaves no instantiation behind: a failed
         // re-instantiate must not leave the earlier seed usable.
@@ -862,6 +904,13 @@ impl<F: CipherFactory> CtrDrbg<F> {
     /// [`Self::generate_df`], and after the [`DrbgError::InputTooLong`]
     /// check a wrong non-empty length returns
     /// [`DrbgError::InvalidSeedLength`], before any draw or state change.
+    ///
+    /// A testing interface for the CAVP tests: available only with the
+    /// `testing-interfaces` feature. On an instance seeded through the
+    /// derivation function it would take additional input without applying
+    /// that function, which neither variant of SP 800-90A specifies, so
+    /// production code generates through [`Self::generate_df`].
+    #[cfg(any(test, feature = "testing-interfaces"))]
     pub fn generate_no_df(
         &mut self,
         additional_input: Option<&[u8]>,
@@ -870,24 +919,6 @@ impl<F: CipherFactory> CtrDrbg<F> {
         self.generate_gated(
             require_operational,
             require_operational_for_output,
-            Self::generate_no_df_unwiped,
-            additional_input,
-            out,
-        )
-    }
-
-    /// [`Self::generate_no_df`] for the power-up self-tests, which run
-    /// while the module is in `SelfTest`: gated by
-    /// [`oxicrypt_module::require_self_test_started`] at entry and again
-    /// after the last computation. Not a service.
-    pub(crate) fn generate_no_df_internal(
-        &mut self,
-        additional_input: Option<&[u8]>,
-        out: &mut [u8],
-    ) -> Result<(), DrbgError> {
-        self.generate_gated(
-            require_self_test_started,
-            require_self_test_started,
             Self::generate_no_df_unwiped,
             additional_input,
             out,
@@ -918,6 +949,7 @@ impl<F: CipherFactory> CtrDrbg<F> {
     }
 
     /// Body of [`Self::generate_no_df`]; the caller wipes `out` if it fails.
+    #[cfg(any(test, feature = "testing-interfaces"))]
     fn generate_no_df_unwiped(
         &mut self,
         output: Gate,
@@ -995,8 +1027,10 @@ impl<F: CipherFactory> CtrDrbg<F> {
         )
     }
 
-    /// [`Self::generate_df`] for the power-up self-tests, gated as
-    /// [`Self::generate_no_df_internal`] is. Not a service.
+    /// [`Self::generate_df`] for the power-up self-tests, which run while
+    /// the module is in `SelfTest`: gated by
+    /// [`oxicrypt_module::require_self_test_started`] at entry and again
+    /// after the last computation. Not a service.
     pub(crate) fn generate_df_internal(
         &mut self,
         additional_input: Option<&[u8]>,
@@ -1137,8 +1171,7 @@ impl<F: CipherFactory> CtrDrbg<F> {
     /// SP 800-90A §10.2.1 ceiling so the next `generate*` call
     /// returns [`DrbgError::ReseedRequired`]. Used only by the
     /// §11.3 power-up health tests.
-    #[doc(hidden)]
-    pub fn debug_force_reseed_ceiling(&mut self) {
+    pub(crate) fn debug_force_reseed_ceiling(&mut self) {
         self.reseed_counter = RESEED_INTERVAL + 1;
     }
 
@@ -1266,6 +1299,8 @@ impl<F: CipherFactory> CtrDrbg<F> {
         Ok(())
     }
 }
+
+impl<F: CipherFactory> oxicrypt_module::NotApprovedOutsideWorkspaceSealed for CtrDrbg<F> {}
 
 /// `fill` is [`CtrDrbg::generate_df`] with no additional input.
 impl<F: CipherFactory> Rbg for CtrDrbg<F> {

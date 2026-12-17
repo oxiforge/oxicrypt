@@ -131,6 +131,8 @@ fn live_object_refuses_output_after_error() {
 /// A generator of one fixed byte value, reporting 256 bits.
 struct FixedRbg;
 
+impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for FixedRbg {}
+
 impl oxicrypt_module::Rbg for FixedRbg {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), oxicrypt_module::RbgError> {
         out.fill(0x5a);

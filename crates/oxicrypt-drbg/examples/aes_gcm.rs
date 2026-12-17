@@ -1,6 +1,7 @@
-//! AES-256-GCM authenticated encryption and decryption.
+//! AES-256-GCM authenticated encryption and decryption, with the IV drawn
+//! from a module-seeded HMAC_DRBG-SHA-256.
 //!
-//! Run: `cargo run -p oxicrypt-aes --example aes_gcm`
+//! Run: `cargo run -p oxicrypt-drbg --example aes_gcm`
 #![allow(clippy::expect_used, clippy::print_stdout)]
 
 /// Stands in for the pre-operational integrity test.
@@ -15,35 +16,14 @@ const UNSIGNED_TEST_BINARY: &[oxicrypt_module::KatEntry] = &[oxicrypt_module::Ka
     run: || Ok(()),
 }];
 
-/// A demonstration generator. It is not a random bit generator and not an
-/// approved source.
-///
-/// Its output is a counter, so the IV repeats on every run, and the 256
-/// bits it reports exist only to pass the strength check. `oxicrypt-drbg`
-/// depends on this crate, so this crate's examples cannot use it. A
-/// program uses an `oxicrypt-drbg` type instead, such as
-/// `HmacDrbgSha256` seeded in place with `instantiate_from_module(b"")`.
-struct DemoRbg(u8);
-
-impl oxicrypt_module::Rbg for DemoRbg {
-    fn fill(&mut self, out: &mut [u8]) -> Result<(), oxicrypt_module::RbgError> {
-        for b in out {
-            *b = self.0;
-            self.0 = self.0.wrapping_add(1);
-        }
-        Ok(())
-    }
-
-    fn strength_bits(&self) -> u32 {
-        256
-    }
-}
-
 fn main() {
     oxicrypt_module::initialize_with_tests(UNSIGNED_TEST_BINARY, &[]).expect("module init");
 
     let key = [0x42u8; 32]; // 256-bit key (demo only!)
-    let mut drbg = DemoRbg(1);
+    // The module draws the entropy input and nonce from its own entropy
+    // source, so the IV differs on every run.
+    let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+    drbg.instantiate_from_module(b"").expect("drbg instantiate");
     let aad = b"additional authenticated data";
     let plaintext = b"Secrets worth protecting";
 
