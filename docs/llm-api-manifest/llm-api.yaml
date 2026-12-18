@@ -28062,7 +28062,7 @@ constants:
   - name: KATS
     module: oxicrypt-aes
     type: "&[KatEntry]"
-    value: "23 entries"
+    value: "31 entries"
     description: Power-up KAT slice for this crate, encrypt-and-decrypt known-answer tests for ECB, CBC, CTR, GCM and CCM at each key size plus six KW and two KWP tests, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
 
   - name: KATS
