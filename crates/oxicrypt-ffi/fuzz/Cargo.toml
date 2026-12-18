@@ -1,0 +1,24 @@
+[package]
+name = "oxicrypt-ffi-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: the repository's workspace sits above this directory and
+# does not list this nightly, libFuzzer-only crate, and Cargo refuses to build
+# a package inside a workspace that does not list it.
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "drbg_handles"
+path = "fuzz_targets/drbg_handles.rs"
+test = false
+doc = false
+bench = false
