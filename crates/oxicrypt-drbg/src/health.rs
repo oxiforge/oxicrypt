@@ -46,6 +46,8 @@ const NONCE_16: [u8; 16] = [0xa5u8; 16];
 /// 4. `uninstantiate` clears state such that `generate_df` returns
 ///    `DrbgError::Uninstantiated` again.
 pub fn run_ctr_drbg_health() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    crate::kat::record_driven(b"CTR_DRBG health test");
     let mut drbg = CtrDrbgAes128::new();
     let mut out = [0u8; 16];
 
@@ -85,6 +87,8 @@ pub fn run_ctr_drbg_health() -> Result<(), SelfTestFailure> {
 /// Exercise Hash_DRBG (SHA-256) error paths. SP 800-90A does not require
 /// error-path testing; these checks are additional assurance.
 pub fn run_hash_drbg_health() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    crate::kat::record_driven(b"Hash_DRBG health test");
     let mut drbg = HashDrbgSha256::new();
     let mut out = [0u8; 16];
 
@@ -117,6 +121,8 @@ pub fn run_hash_drbg_health() -> Result<(), SelfTestFailure> {
 /// Exercise HMAC_DRBG (HMAC-SHA-256) error paths. SP 800-90A does not
 /// require error-path testing; these checks are additional assurance.
 pub fn run_hmac_drbg_health() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    crate::kat::record_driven(b"HMAC_DRBG health test");
     let mut drbg = HmacDrbgSha256::new();
     let mut out = [0u8; 16];
 

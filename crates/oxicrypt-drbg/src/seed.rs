@@ -440,6 +440,7 @@ mod tests {
         claimed_h: MinEntropy::from_fraction_floor_const(1, 2),
         source: SourceKind::Jitter,
         policy_ref: "TEST-1",
+        label: "jitter source, test row TEST-1",
     }];
 
     fn operational_module() {

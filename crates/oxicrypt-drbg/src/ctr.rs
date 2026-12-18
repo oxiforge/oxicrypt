@@ -217,10 +217,13 @@ pub(crate) const RESEED_OUTPUT_BITS: u64 = 1 << 17;
 
 /// The output limit in force: [`RESEED_OUTPUT_BITS`], or the value a test
 /// set through the seam.
+/// The build without test seams has only the last line, which every test
+/// build also reaches while the seam holds its default.
 pub(crate) fn reseed_output_bits() -> u64 {
     #[cfg(any(test, feature = "fault-injection"))]
-    return crate::seam::reseed_output_bits();
-    #[cfg(not(any(test, feature = "fault-injection")))]
+    if let Some(bits) = crate::seam::changed_reseed_output_bits() {
+        return bits;
+    }
     RESEED_OUTPUT_BITS
 }
 
@@ -311,12 +314,12 @@ impl core::fmt::Display for DrbgError {
         match self {
             Self::Uninstantiated => write!(
                 f,
-                "DRBG has not been instantiated; call new() or instantiate() first"
+                "DRBG has not been instantiated; call instantiate_from_module() first"
             ),
             Self::ReseedRequired => write!(
                 f,
-                "DRBG reseed counter has reached the 2^48 limit (SP 800-90A Table 3); \
-                 call reseed() with fresh entropy before generating more output"
+                "DRBG reseed counter has reached the 2^48 limit (SP 800-90A Rev. 1 \
+                 Tables 2 and 3); call reseed_from_module() before generating more output"
             ),
             Self::InputTooLong => write!(
                 f,
@@ -1001,6 +1004,8 @@ impl<F: CipherFactory> CtrDrbg<F> {
         self.output_bits = add_output_bits(self.output_bits, out.len());
         #[cfg(test)]
         crate::seam::record_state_written();
+        #[cfg(test)]
+        crate::seam::apply_output_flip(out);
 
         // ISO/IEC 19790 §7.3.3 b): no output once the module has failed.
         #[cfg(any(test, feature = "fault-injection"))]
@@ -1095,6 +1100,8 @@ impl<F: CipherFactory> CtrDrbg<F> {
         self.output_bits = add_output_bits(self.output_bits, out.len());
         #[cfg(test)]
         crate::seam::record_state_written();
+        #[cfg(test)]
+        crate::seam::apply_output_flip(out);
 
         // ISO/IEC 19790 §7.3.3 b): no output once the module has failed.
         #[cfg(any(test, feature = "fault-injection"))]

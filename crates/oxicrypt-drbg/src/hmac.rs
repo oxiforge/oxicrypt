@@ -695,6 +695,8 @@ impl<H: HmacAlg> HmacDrbg<H> {
         self.output_bits = add_output_bits(self.output_bits, out.len());
         #[cfg(test)]
         crate::seam::record_state_written();
+        #[cfg(test)]
+        crate::seam::apply_output_flip(out);
 
         // ISO/IEC 19790 §7.3.3 b): no output once the module has failed.
         #[cfg(any(test, feature = "fault-injection"))]

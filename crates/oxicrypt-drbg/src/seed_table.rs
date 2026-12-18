@@ -27,7 +27,16 @@ pub(crate) struct EnvRow {
     /// The SP 800-90B source the row draws from.
     pub(crate) source: SourceKind,
     /// The row id in the Security Policy's §9.3.0 table.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "read by the test that compares the table with the Security Policy"
+        )
+    )]
     pub(crate) policy_ref: &'static str,
+    /// The label every surface uses for the jitter path under this row.
+    pub(crate) label: &'static str,
 }
 
 /// The lowest min-entropy per sample any row may claim.
@@ -41,7 +50,34 @@ pub(crate) const ROWS: &[EnvRow] = &[EnvRow {
     claimed_h: MinEntropy::from_fraction_floor_const(1, 2),
     source: SourceKind::Jitter,
     policy_ref: "OE-1",
+    label: LABEL_ROW_OE_1,
 }];
+
+/// The number of labels a decided seed path can report: one per row, and
+/// the operating-system path's.
+#[cfg(any(test, feature = "fault-injection"))]
+const DECIDED_LABELS: usize = ROWS.len().saturating_add(1);
+
+/// Every label a decided seed path can report, the operating-system path's
+/// first and then each environment row's in table order. `"undecided"`,
+/// the label before any draw has decided the path, is not among them.
+#[cfg(any(test, feature = "fault-injection"))]
+pub(crate) const SEED_PATH_LABELS: [&str; DECIDED_LABELS] = decided_labels();
+
+#[cfg(any(test, feature = "fault-injection"))]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "evaluated only at compile time, where an index out of range fails the build"
+)]
+const fn decided_labels() -> [&'static str; DECIDED_LABELS] {
+    let mut labels = [LABEL_OPERATING_SYSTEM; DECIDED_LABELS];
+    let mut i = 0;
+    while i < ROWS.len() {
+        labels[i.saturating_add(1)] = ROWS[i].label;
+        i = i.saturating_add(1);
+    }
+    labels
+}
 
 /// Whether every row claims at least [`MIN_CLAIM`].
 const fn rows_meet_floor(mut rows: &[EnvRow]) -> bool {
@@ -98,12 +134,7 @@ impl SeedChoice {
     /// The label every surface uses for this path.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            // A row outside the shipped table has no label of its own; it
-            // is named by its source alone.
-            Self::Assessed(row) => match row.policy_ref {
-                "OE-1" => LABEL_ROW_OE_1,
-                _ => "jitter source",
-            },
+            Self::Assessed(row) => row.label,
             Self::Os(OsReason::NoRow) => LABEL_OPERATING_SYSTEM,
         }
     }
@@ -160,6 +191,7 @@ mod tests {
         );
         assert_eq!(os.path(), "operating-system");
         assert_eq!(crate::SeedPathReport::of(os).path, "operating-system");
+        assert_eq!(super::SEED_PATH_LABELS, [os.label(), jitter.label()]);
     }
 
     /// The Security Policy, resolved as `tools/doc-guard` resolves it.

@@ -128,6 +128,8 @@ const AES256_DF_EXPECTED: [u8; 64] = [
 // ----------------------------------------------------------------------
 
 fn run_aes128_df() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&AES128_DF_EXPECTED);
     let mut drbg = CtrDrbgAes128::new();
     drbg.instantiate_df_internal(&AES128_DF_ENTROPY, &AES128_DF_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -143,6 +145,8 @@ fn run_aes128_df() -> Result<(), SelfTestFailure> {
 }
 
 fn run_aes192_df() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&AES192_DF_EXPECTED);
     let mut drbg = CtrDrbgAes192::new();
     drbg.instantiate_df_internal(&AES192_DF_ENTROPY, &AES192_DF_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -242,6 +246,8 @@ const SHA512_EXPECTED: [u8; 256] = [
 ];
 
 fn run_aes256_df() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&AES256_DF_EXPECTED);
     let mut drbg = CtrDrbgAes256::new();
     drbg.instantiate_df_internal(&AES256_DF_ENTROPY, &AES256_DF_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -325,6 +331,8 @@ const HMAC_SHA512_EXPECTED: [u8; 256] = [
 ];
 
 fn run_hash_sha256() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&SHA256_EXPECTED);
     let mut drbg = HashDrbgSha256::new();
     drbg.instantiate_internal(&SHA256_ENTROPY, &SHA256_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -340,6 +348,8 @@ fn run_hash_sha256() -> Result<(), SelfTestFailure> {
 }
 
 fn run_hash_sha384() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&SHA384_EXPECTED);
     let mut drbg = HashDrbgSha384::new();
     drbg.instantiate_internal(&SHA384_ENTROPY, &SHA384_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -355,6 +365,8 @@ fn run_hash_sha384() -> Result<(), SelfTestFailure> {
 }
 
 fn run_hash_sha512() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&SHA512_EXPECTED);
     let mut drbg = HashDrbgSha512::new();
     drbg.instantiate_internal(&SHA512_ENTROPY, &SHA512_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -370,6 +382,8 @@ fn run_hash_sha512() -> Result<(), SelfTestFailure> {
 }
 
 fn run_hmac_sha256() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&HMAC_SHA256_EXPECTED);
     let mut drbg = HmacDrbgSha256::new();
     drbg.instantiate_internal(&HMAC_SHA256_ENTROPY, &HMAC_SHA256_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -385,6 +399,8 @@ fn run_hmac_sha256() -> Result<(), SelfTestFailure> {
 }
 
 fn run_hmac_sha384() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&HMAC_SHA384_EXPECTED);
     let mut drbg = HmacDrbgSha384::new();
     drbg.instantiate_internal(&HMAC_SHA384_ENTROPY, &HMAC_SHA384_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -400,6 +416,8 @@ fn run_hmac_sha384() -> Result<(), SelfTestFailure> {
 }
 
 fn run_hmac_sha512() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&HMAC_SHA512_EXPECTED);
     let mut drbg = HmacDrbgSha512::new();
     drbg.instantiate_internal(&HMAC_SHA512_ENTROPY, &HMAC_SHA512_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -679,6 +697,8 @@ const HMAC_SHA512_PR_EXPECTED: [u8; 256] = [
 // ---- PR run functions -------------------------------------------------
 
 fn run_aes128_df_pr() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&AES128_DF_PR_EXPECTED);
     let mut drbg = CtrDrbgAes128::new();
     drbg.instantiate_df_internal(&AES128_DF_PR_ENTROPY, &AES128_DF_PR_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -694,6 +714,8 @@ fn run_aes128_df_pr() -> Result<(), SelfTestFailure> {
 }
 
 fn run_aes192_df_pr() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&AES192_DF_PR_EXPECTED);
     let mut drbg = CtrDrbgAes192::new();
     drbg.instantiate_df_internal(&AES192_DF_PR_ENTROPY, &AES192_DF_PR_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -709,6 +731,8 @@ fn run_aes192_df_pr() -> Result<(), SelfTestFailure> {
 }
 
 fn run_aes256_df_pr() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&AES256_DF_PR_EXPECTED);
     let mut drbg = CtrDrbgAes256::new();
     drbg.instantiate_df_internal(&AES256_DF_PR_ENTROPY, &AES256_DF_PR_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -724,6 +748,8 @@ fn run_aes256_df_pr() -> Result<(), SelfTestFailure> {
 }
 
 fn run_hash_sha256_pr() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&HASH_SHA256_PR_EXPECTED);
     let mut drbg = HashDrbgSha256::new();
     drbg.instantiate_internal(&HASH_SHA256_PR_ENTROPY, &HASH_SHA256_PR_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -739,6 +765,8 @@ fn run_hash_sha256_pr() -> Result<(), SelfTestFailure> {
 }
 
 fn run_hash_sha384_pr() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&HASH_SHA384_PR_EXPECTED);
     let mut drbg = HashDrbgSha384::new();
     drbg.instantiate_internal(&HASH_SHA384_PR_ENTROPY, &HASH_SHA384_PR_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -754,6 +782,8 @@ fn run_hash_sha384_pr() -> Result<(), SelfTestFailure> {
 }
 
 fn run_hash_sha512_pr() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&HASH_SHA512_PR_EXPECTED);
     let mut drbg = HashDrbgSha512::new();
     drbg.instantiate_internal(&HASH_SHA512_PR_ENTROPY, &HASH_SHA512_PR_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -769,6 +799,8 @@ fn run_hash_sha512_pr() -> Result<(), SelfTestFailure> {
 }
 
 fn run_hmac_sha256_pr() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&HMAC_SHA256_PR_EXPECTED);
     let mut drbg = HmacDrbgSha256::new();
     drbg.instantiate_internal(&HMAC_SHA256_PR_ENTROPY, &HMAC_SHA256_PR_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -784,6 +816,8 @@ fn run_hmac_sha256_pr() -> Result<(), SelfTestFailure> {
 }
 
 fn run_hmac_sha384_pr() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&HMAC_SHA384_PR_EXPECTED);
     let mut drbg = HmacDrbgSha384::new();
     drbg.instantiate_internal(&HMAC_SHA384_PR_ENTROPY, &HMAC_SHA384_PR_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -799,6 +833,8 @@ fn run_hmac_sha384_pr() -> Result<(), SelfTestFailure> {
 }
 
 fn run_hmac_sha512_pr() -> Result<(), SelfTestFailure> {
+    #[cfg(test)]
+    record_driven(&HMAC_SHA512_PR_EXPECTED);
     let mut drbg = HmacDrbgSha512::new();
     drbg.instantiate_internal(&HMAC_SHA512_PR_ENTROPY, &HMAC_SHA512_PR_NONCE, &[])
         .map_err(|_| SelfTestFailure)?;
@@ -827,6 +863,7 @@ fn run_hmac_sha512_pr() -> Result<(), SelfTestFailure> {
 // ======================================================================
 
 /// One CAVP record with a personalization string and additional input.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct OptionalInputVector {
     entropy: &'static [u8],
     nonce: &'static [u8],
@@ -1701,11 +1738,28 @@ const HMAC_SHA512_RESEED: OptionalInputVector = OptionalInputVector {
     ],
 };
 
+#[cfg(test)]
+std::thread_local! {
+    /// The identity of every vector a [`KATS`] runner drove on this thread,
+    /// in order, so a test can tie each entry to the vector it runs.
+    static DRIVEN: core::cell::RefCell<std::vec::Vec<&'static [u8]>> =
+        const { core::cell::RefCell::new(std::vec::Vec::new()) };
+}
+
+/// Records the vector a [`KATS`] runner drives, identified by the output it
+/// expects. A health test has no expected output and records a label.
+#[cfg(test)]
+pub(crate) fn record_driven(identity: &'static [u8]) {
+    DRIVEN.with(|d| d.borrow_mut().push(identity));
+}
+
 /// Defines a runner that drives one DRBG type through an
 /// [`OptionalInputVector`] and compares the second Generate's output.
 macro_rules! optional_input_runner {
     ($name:ident, $drbg:ty, $instantiate:ident, $reseed:ident, $generate:ident) => {
-        fn $name(v: &OptionalInputVector) -> Result<(), SelfTestFailure> {
+        fn $name(v: &'static OptionalInputVector) -> Result<(), SelfTestFailure> {
+            #[cfg(test)]
+            record_driven(v.expected);
             let mut drbg = <$drbg>::new();
             drbg.$instantiate(v.entropy, v.nonce, v.personalization)
                 .map_err(|_| SelfTestFailure)?;
@@ -2119,6 +2173,196 @@ mod tests {
             let name = kat_name(drbg, v);
             assert_eq!(KATS.iter().filter(|e| e.name == name).count(), 1, "{name}");
         }
+    }
+
+    /// The vector each [`KATS`] entry other than the personalization and
+    /// additional-input KATs drives, identified as [`record_driven`] records
+    /// it.
+    const VECTOR_IDENTITIES: &[(&str, &[u8])] = &[
+        (
+            "CTR_DRBG AES-128 use df KAT (NIST CAVP DRBGVS CTR_DRBG.rsp Count=0)",
+            &AES128_DF_EXPECTED,
+        ),
+        (
+            "CTR_DRBG AES-192 use df KAT (NIST CAVP DRBGVS CTR_DRBG.rsp Count=0)",
+            &AES192_DF_EXPECTED,
+        ),
+        (
+            "CTR_DRBG AES-256 use df KAT (NIST CAVP DRBGVS CTR_DRBG.rsp Count=0)",
+            &AES256_DF_EXPECTED,
+        ),
+        (
+            "Hash_DRBG SHA-256 KAT (NIST CAVP DRBGVS Hash_DRBG.rsp Count=0)",
+            &SHA256_EXPECTED,
+        ),
+        (
+            "Hash_DRBG SHA-384 KAT (NIST CAVP DRBGVS Hash_DRBG.rsp Count=0)",
+            &SHA384_EXPECTED,
+        ),
+        (
+            "Hash_DRBG SHA-512 KAT (NIST CAVP DRBGVS Hash_DRBG.rsp Count=0)",
+            &SHA512_EXPECTED,
+        ),
+        (
+            "HMAC_DRBG SHA-256 KAT (NIST CAVP DRBGVS HMAC_DRBG.rsp Count=0)",
+            &HMAC_SHA256_EXPECTED,
+        ),
+        (
+            "HMAC_DRBG SHA-384 KAT (NIST CAVP DRBGVS HMAC_DRBG.rsp Count=0)",
+            &HMAC_SHA384_EXPECTED,
+        ),
+        (
+            "HMAC_DRBG SHA-512 KAT (NIST CAVP DRBGVS HMAC_DRBG.rsp Count=0)",
+            &HMAC_SHA512_EXPECTED,
+        ),
+        (
+            "CTR_DRBG AES-128 use df PR KAT (NIST CAVP DRBGVS pr_true CTR_DRBG.rsp Count=0)",
+            &AES128_DF_PR_EXPECTED,
+        ),
+        (
+            "CTR_DRBG AES-192 use df PR KAT (NIST CAVP DRBGVS pr_true CTR_DRBG.rsp Count=0)",
+            &AES192_DF_PR_EXPECTED,
+        ),
+        (
+            "CTR_DRBG AES-256 use df PR KAT (NIST CAVP DRBGVS pr_true CTR_DRBG.rsp Count=0)",
+            &AES256_DF_PR_EXPECTED,
+        ),
+        (
+            "Hash_DRBG SHA-256 PR KAT (NIST CAVP DRBGVS pr_true Hash_DRBG.rsp Count=0)",
+            &HASH_SHA256_PR_EXPECTED,
+        ),
+        (
+            "Hash_DRBG SHA-384 PR KAT (NIST CAVP DRBGVS pr_true Hash_DRBG.rsp Count=0)",
+            &HASH_SHA384_PR_EXPECTED,
+        ),
+        (
+            "Hash_DRBG SHA-512 PR KAT (NIST CAVP DRBGVS pr_true Hash_DRBG.rsp Count=0)",
+            &HASH_SHA512_PR_EXPECTED,
+        ),
+        (
+            "HMAC_DRBG SHA-256 PR KAT (NIST CAVP DRBGVS pr_true HMAC_DRBG.rsp Count=0)",
+            &HMAC_SHA256_PR_EXPECTED,
+        ),
+        (
+            "HMAC_DRBG SHA-384 PR KAT (NIST CAVP DRBGVS pr_true HMAC_DRBG.rsp Count=0)",
+            &HMAC_SHA384_PR_EXPECTED,
+        ),
+        (
+            "HMAC_DRBG SHA-512 PR KAT (NIST CAVP DRBGVS pr_true HMAC_DRBG.rsp Count=0)",
+            &HMAC_SHA512_PR_EXPECTED,
+        ),
+        (
+            "CTR_DRBG (AES-128 use df) SP 800-90A §11.3 health test",
+            b"CTR_DRBG health test",
+        ),
+        (
+            "Hash_DRBG (SHA-256) SP 800-90A §11.3 health test",
+            b"Hash_DRBG health test",
+        ),
+        (
+            "HMAC_DRBG (SHA-256) SP 800-90A §11.3 health test",
+            b"HMAC_DRBG health test",
+        ),
+    ];
+
+    /// Running each [`KATS`] entry drives exactly one vector, the one the
+    /// tables assign to its name, compared by value, so an entry cannot pass
+    /// by running another KAT's runner or vector.
+    #[test]
+    fn kats_run_their_vectors() {
+        let mut identities: Vec<(String, &[u8])> = VECTOR_IDENTITIES
+            .iter()
+            .map(|&(name, identity)| (String::from(name), identity))
+            .collect();
+        for &(drbg, v, _) in OPTIONAL_INPUT_KATS {
+            identities.push((kat_name(drbg, v), v.expected));
+        }
+        assert_eq!(identities.len(), KATS.len());
+        for (i, (_, identity)) in identities.iter().enumerate() {
+            let same = identities[i + 1..].iter().filter(|r| r.1 == *identity);
+            assert_eq!(same.count(), 0, "{identity:02x?}");
+        }
+
+        let _serial = crate::test_support::serial();
+        crate::test_support::start_module();
+        for entry in KATS {
+            let rows: Vec<&[u8]> = identities
+                .iter()
+                .filter(|r| r.0 == entry.name)
+                .map(|r| r.1)
+                .collect();
+            assert_eq!(rows.len(), 1, "{}", entry.name);
+            DRIVEN.with(|d| d.borrow_mut().clear());
+            assert!((entry.run)().is_ok(), "{}", entry.name);
+            let driven: Vec<&[u8]> = DRIVEN.with(|d| d.borrow().clone());
+            assert_eq!(driven, rows, "{}", entry.name);
+        }
+    }
+
+    /// Every [`KATS`] entry with an expected output fails when the DRBG
+    /// returns that output with one bit wrong, at each byte position in
+    /// turn, so no entry passes without comparing every byte. The health
+    /// tests have no expected output and still pass.
+    #[test]
+    fn kats_fail_on_a_flipped_output() {
+        struct FlipOff;
+        impl Drop for FlipOff {
+            fn drop(&mut self) {
+                crate::seam::set_output_flip(None);
+            }
+        }
+
+        let _serial = crate::test_support::serial();
+        crate::test_support::start_module();
+        let (health, compared): (Vec<&KatEntry>, Vec<&KatEntry>) = KATS
+            .iter()
+            .partition(|entry| entry.name.ends_with(" health test"));
+        assert_eq!(health.len(), 3);
+        assert_eq!(compared.len(), 36);
+
+        let _off = FlipOff;
+        for entry in compared {
+            crate::seam::set_output_flip(None);
+            DRIVEN.with(|d| d.borrow_mut().clear());
+            assert!((entry.run)().is_ok(), "{}", entry.name);
+            let expected_len = DRIVEN.with(|d| d.borrow()[0].len());
+            assert!(expected_len > 0, "{}", entry.name);
+            for at in 0..expected_len {
+                crate::seam::set_output_flip(Some(at));
+                assert!((entry.run)().is_err(), "{} byte {at}", entry.name);
+            }
+        }
+        crate::seam::set_output_flip(Some(0));
+        for entry in health {
+            assert!((entry.run)().is_ok(), "{}", entry.name);
+        }
+    }
+
+    /// The output flip inverts the low bit of the byte it names and nothing
+    /// else, leaves a buffer without that byte unchanged, and does nothing
+    /// when unset.
+    #[test]
+    fn output_flip_changes_only_the_named_byte() {
+        struct FlipOff;
+        impl Drop for FlipOff {
+            fn drop(&mut self) {
+                crate::seam::set_output_flip(None);
+            }
+        }
+
+        let _off = FlipOff;
+        let mut buf = [0u8; 4];
+        crate::seam::set_output_flip(Some(2));
+        crate::seam::apply_output_flip(&mut buf);
+        assert_eq!(buf, [0, 0, 1, 0]);
+        crate::seam::apply_output_flip(&mut buf);
+        assert_eq!(buf, [0; 4]);
+        crate::seam::set_output_flip(Some(4));
+        crate::seam::apply_output_flip(&mut buf);
+        assert_eq!(buf, [0; 4]);
+        crate::seam::set_output_flip(None);
+        crate::seam::apply_output_flip(&mut buf);
+        assert_eq!(buf, [0; 4]);
     }
 
     fn hex(s: &str) -> Vec<u8> {

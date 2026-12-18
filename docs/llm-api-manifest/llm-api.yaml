@@ -6556,6 +6556,19 @@ functions:
       handles_secrets: false
       fips_approved: false
 
+  - name: "seam::seed_path_labels"
+    module: oxicrypt-drbg
+    description: "Every label a decided seed path can report, the operating-system path's first and then each environment row's in table order, without \"undecided\"; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn seed_path_labels() -> &'static [&'static str]"
+    returns:
+      type: "&'static [&'static str]"
+      description: "The decided-path labels."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
   - name: "seam::seed_cell_reset_was_zero"
     module: oxicrypt-drbg
     description: "Whether the seed-path cell's last reset left every byte of its storage zero before it marked the cell empty, or None before its first reset; available with the fault-injection feature or in the crate's own tests."

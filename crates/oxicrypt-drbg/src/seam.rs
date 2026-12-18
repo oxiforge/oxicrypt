@@ -234,6 +234,30 @@ pub(crate) fn state_writes() -> u64 {
     STATE_WRITES.with(core::cell::Cell::get)
 }
 
+// Per thread, so a flip reaches only the generates of the test that set it.
+#[cfg(test)]
+std::thread_local! {
+    static FLIP_OUTPUT: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
+}
+
+/// With `Some(at)`, every generate on this thread returns its output with
+/// the low bit of byte `at` inverted; with `None`, unchanged.
+#[cfg(test)]
+pub(crate) fn set_output_flip(at: Option<usize>) {
+    FLIP_OUTPUT.with(|c| c.set(at));
+}
+
+/// Inverts the low bit of the byte of `out` that [`set_output_flip`] names
+/// for this thread, if `out` has that byte.
+#[cfg(test)]
+pub(crate) fn apply_output_flip(out: &mut [u8]) {
+    if let Some(at) = FLIP_OUTPUT.with(core::cell::Cell::get)
+        && let Some(byte) = out.get_mut(at)
+    {
+        *byte ^= 1;
+    }
+}
+
 /// Counter slots for the generate temporaries; a
 /// [`crate::wipe::WipedBuffer`] variant indexes one by its discriminant.
 #[cfg(all(test, feature = "fault-injection"))]
@@ -305,6 +329,14 @@ pub fn os_draw_count() -> u64 {
 
 pub(crate) fn count_os_draw() {
     OS_DRAWS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Every label a decided seed path can report: the operating-system path's
+/// first, then each environment row's in table order. `"undecided"` is not
+/// among them.
+#[must_use]
+pub fn seed_path_labels() -> &'static [&'static str] {
+    &crate::seed_table::SEED_PATH_LABELS
 }
 
 /// Whether the seed-path cell's last reset left every byte of its storage
@@ -443,9 +475,11 @@ pub fn set_reseed_output_bits(bits: u64) {
     RESEED_OUTPUT_BITS.store(bits, Ordering::SeqCst);
 }
 
-/// The output limit [`set_reseed_output_bits`] set, 2^17 by default.
-pub(crate) fn reseed_output_bits() -> u64 {
-    RESEED_OUTPUT_BITS.load(Ordering::SeqCst)
+/// The output limit [`set_reseed_output_bits`] set, or `None` while it
+/// holds the default of 2^17.
+pub(crate) fn changed_reseed_output_bits() -> Option<u64> {
+    let bits = RESEED_OUTPUT_BITS.load(Ordering::SeqCst);
+    (bits != crate::ctr::RESEED_OUTPUT_BITS).then_some(bits)
 }
 
 /// Consumes an armed [`FaultClass::SecondDraw`] failure.

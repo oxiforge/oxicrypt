@@ -115,6 +115,11 @@ name = "output_recheck_ctr_no_df"
 path = "tests/output_recheck_ctr_no_df.rs"
 required-features = ["fault-injection", "testing-interfaces"]
 
+[[test]]
+name = "output_recheck_public"
+path = "tests/output_recheck_public.rs"
+required-features = ["fault-injection"]
+
 [package.metadata.lama]
 # Registry discovery (LAMA SPEC.md, "Package registry discovery"). Must be a
 # per-crate table: cargo strips [workspace] when it packages a member, so a
