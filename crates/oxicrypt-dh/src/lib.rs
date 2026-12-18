@@ -394,8 +394,7 @@ fn generate_keypair_3072_internal_unguarded<R: Rbg>(
 ///
 /// # Errors
 ///
-/// Returns [`Error::NotOperational`] if the containing FIPS module
-/// has not finished its power-up self-tests,
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
 /// [`Error::AlgorithmRestricted`] if the active profile does not
 /// allow DH-3072, or [`Error::InvalidInput`] if `x` is not in
 /// `[1, q − 1]`, `y` fails SP 800-56Ar3 §5.6.2.3.2 partial public-key
@@ -436,8 +435,8 @@ pub fn generate_keypair_3072<R: Rbg>(
 // Power-up known-answer test
 // ------------------------------------------------------------------
 
-/// Alice's private key `x_A` (deterministic, derived from
-/// SHA-256("oxicrypt-dh-kat-alice") mod q).
+/// Alice's private key `x_A`: SHA-256("oxicrypt-dh-kat-alice") repeated
+/// to 384 bytes, plus one, which is below q.
 const KAT_X_A: [u8; 384] = [
     0x36, 0xca, 0x73, 0xba, 0xf6, 0x4d, 0x62, 0xdd, 0x4d, 0xe3, 0x34, 0xcd, 0x21, 0xf8, 0x66, 0x68,
     0xc7, 0x43, 0x60, 0x13, 0x27, 0x2a, 0x11, 0xd6, 0x02, 0xbc, 0x55, 0x62, 0xfa, 0xf8, 0xfe, 0x52,
@@ -493,8 +492,8 @@ const KAT_Y_A: [u8; 384] = [
     0xd3, 0x93, 0x93, 0xa0, 0xe3, 0x3f, 0x9e, 0xf8, 0xc2, 0xb8, 0xbd, 0xe3, 0x56, 0xd8, 0xbe, 0x14,
 ];
 
-/// Bob's private key `x_B` (deterministic, derived from
-/// SHA-256("oxicrypt-dh-kat-bob") mod q).
+/// Bob's private key `x_B`: SHA-256("oxicrypt-dh-kat-bob") repeated to
+/// 384 bytes, plus one, which is below q.
 const KAT_X_B: [u8; 384] = [
     0x53, 0x8c, 0xc0, 0xad, 0x5a, 0xbf, 0x01, 0x24, 0xec, 0xce, 0x91, 0x5f, 0x65, 0xc0, 0x60, 0x32,
     0x3b, 0x78, 0xb5, 0xf1, 0x23, 0xaf, 0x48, 0x5e, 0x63, 0x89, 0xcd, 0xe4, 0xcd, 0x33, 0x37, 0x06,

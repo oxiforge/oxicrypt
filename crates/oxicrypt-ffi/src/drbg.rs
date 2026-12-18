@@ -640,17 +640,6 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_generate(
 }
 
 // ── HMAC-DRBG-SHA-384 / -SHA-512 ─────────────────────────────────
-//
-// The `OxiHmacDrbgSha256` shape for the wider HMAC-DRBG hashes
-// (SP 800-90A §10.1.2), over `oxicrypt_drbg`'s `HmacDrbg<H: HmacAlg>` type
-// aliases `HmacDrbgSha384` and `HmacDrbgSha512`. Output lengths are
-// wider; both are instantiated at 256-bit security strength (SP 800-57
-// Part 1, SP 800-90A Table 2); the
-// `instantiate_from_module / reseed_from_module / generate` shape is
-// identical. Same per-call-mutating thread-safety contract, same
-// `(K, V, reseed_counter)` Drop-zeroize, same check order; see the
-// SHA-256 rustdocs above for the full contract — comments here cite only
-// hash-specific deltas.
 
 /// Opaque HMAC_DRBG-SHA-384 handle. See `OxiHmacDrbgSha256`.
 ///
@@ -983,14 +972,6 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha512_generate(
 }
 
 // ── Hash-DRBG-SHA-256 / -SHA-384 / -SHA-512 ──────────────────────
-//
-// SP 800-90A §10.1.1 Hash_DRBG family, in the shape of
-// `OxiHmacDrbgSha{256,384,512}` above, over `oxicrypt_drbg`'s
-// `HashDrbg<H: HashAlg>` type aliases `HashDrbgSha{256,384,512}`. The
-// `instantiate_from_module / reseed_from_module / generate` signatures
-// are identical to the HMAC-DRBG family. Per SP 800-90A Table 2,
-// security strengths match HMAC: 256 bits for SHA-256, SHA-384 and
-// SHA-512 (SP 800-57 Part 1).
 
 /// Opaque Hash_DRBG-SHA-256 handle. See `OxiHmacDrbgSha256`.
 ///
@@ -1473,21 +1454,6 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha512_generate(
 }
 
 // ── CTR-DRBG-AES-128 / -192 / -256 ───────────────────────────────
-//
-// SP 800-90A §10.2 CTR_DRBG family. Same opaque-handle / `OxiHandle<T>`
-// / Drop-zeroize / per-call-mutating contract as the HMAC-DRBG and
-// Hash-DRBG families above; differs in construction (block
-// cipher CTR mode per §10.2 vs hash-based per §10.1.1/§10.1.2). Every
-// CTR_DRBG handle is instantiated from the module's seed path through
-// the derivation function (`Block_Cipher_df`, SP 800-90A §10.3.2), so
-// the generate entry point is `_generate_df`.
-//
-// Per SP 800-90A Table 3, security strength is 128 / 192 / 256 bits
-// for CTR-AES-128 / -192 / -256 (matches the underlying block-cipher
-// key length). `max_number_of_bits_per_request` is `2^19` bits —
-// alg-independent across all DRBG families. CTR_DRBG needs no
-// `OxiResult` discriminant of its own: its errors map through
-// `From<oxicrypt_module::Error>` + `From<DrbgError>` in `error.rs`.
 
 /// Opaque CTR_DRBG-AES-128 handle. See `OxiHmacDrbgSha256` for the
 /// per-call-mutating thread-safety and Drop-zeroize contract.

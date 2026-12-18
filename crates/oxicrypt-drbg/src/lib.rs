@@ -136,7 +136,7 @@
 //! `Service::CtrDrbgAes192`, `Service::CtrDrbgAes256`, `Service::HashDrbgSha256`,
 //! `Service::HashDrbgSha384`, `Service::HashDrbgSha512`, `Service::HmacDrbgSha256`,
 //! `Service::HmacDrbgSha384`, and `Service::HmacDrbgSha512` respectively.
-//! KAT runners use the hidden `*_internal` surface to execute during `SelfTest`.
+//! KAT runners use the crate-private `*_internal` functions, which run during `SelfTest`.
 #![no_std]
 #![forbid(unsafe_code)]
 

@@ -262,8 +262,9 @@ const fn running_os() -> &'static str {
 }
 
 /// Decides the seed path for the running target and, on the
-/// environment-row path, constructs and starts its pipeline. Called once per process, inside the
-/// seed cell's first critical section.
+/// environment-row path, constructs and starts its pipeline. Called by each draw that finds the
+/// seed cell empty, inside that critical section. A successful decision fills the cell, so it is
+/// made once per process.
 pub(crate) fn seed_path() -> Result<SeedState, RbgError> {
     #[cfg(any(test, feature = "fault-injection"))]
     let forced = seam::take_forced_choice();

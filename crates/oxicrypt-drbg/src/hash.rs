@@ -88,10 +88,10 @@ const MAX_OUTLEN: usize = 64;
 /// Maximum seedlen across all supported algorithms (SHA-384/512 = 111).
 const MAX_SEEDLEN: usize = 111;
 /// Upper bound on the total length of `entropy || nonce || personalization`
-/// (or `V || entropy || additional_input`) buffered for a single
+/// (or `0x01 || V || entropy || additional_input`) buffered for a single
 /// `Hash_df` call. Sized to accommodate the largest ACVP payload:
 /// SHA2-512 with `entropy(320) + nonce(64) + perso(256)` bits = 80
-/// bytes, plus room for the `V || entropy || additional_input` reseed
+/// bytes, plus room for the `0x01 || V || entropy || additional_input` reseed
 /// path, where `V` alone is 111 bytes.
 pub const HASH_DRBG_MAX_DF_INPUT: usize = 768;
 /// Maximum output bytes per `generate` call (2^19 bits ≈ 64 KiB).
@@ -214,8 +214,10 @@ impl HashAlg for Sha512Alg {
 
 /// Hash_DRBG instance parameterised by a [`HashAlg`].
 ///
-/// Only DRBG code changes the state (FIPS 140-3 IG D.L): no function
-/// outside this crate can set the reseed counter.
+/// Only DRBG code changes the state (FIPS 140-3 IG D.L). In a build
+/// without the `fault-injection` feature, no function outside this crate
+/// can set the reseed counter. With that feature, `set_reseed_counter` is
+/// a test seam that can.
 ///
 /// ```compile_fail,E0624
 /// let mut d = oxicrypt_drbg::HashDrbgSha256::new();

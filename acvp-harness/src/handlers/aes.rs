@@ -243,8 +243,8 @@ fn handle_aes_group(group: &JsonValue, mode: AesMode) -> Result<JsonValue, Dispa
 }
 
 /// Group-level metadata extracted from the ACVP test-group header.
-/// For ECB/CBC/CTR all fields are `None`; for AEAD/wrap modes the
-/// relevant lengths are populated.
+/// For ECB/CBC/CTR every `Option` field is `None` and `gcm_iv_internal`
+/// is `false`; for AEAD/wrap modes the relevant fields are populated.
 struct GroupMeta {
     /// GCM: tag size in bytes.
     gcm_tag: Option<usize>,
@@ -667,7 +667,9 @@ fn dispatch_gcm_decrypt(
     ct: &[u8],
     tag: &[u8],
 ) -> Result<Vec<u8>, DispatchError> {
-    // Our API requires exactly 16-byte tag; pad shorter tags with zeros.
+    // `gcm_decrypt` verifies a full 16-byte tag. The vendored slice holds
+    // only 128-bit tags (module header), and a shorter tag zero-padded here
+    // would fail verification.
     let mut tag16 = [0u8; 16];
     tag16[..tag.len()].copy_from_slice(tag);
     let mut pt = vec![0u8; ct.len()];

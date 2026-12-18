@@ -8,7 +8,8 @@
  * `max_perso` and `max_additional` are the longest personalization string
  * and additional input the DRBG accepts from the module: its input bound
  * less the 48 bytes of entropy input and nonce, or the 32 bytes of reseed
- * entropy input, the module draws.
+ * entropy input, the module draws, and for Hash_DRBG's additional input
+ * also the reseed's `0x01 || V` prefix of 1 + seedlen bytes.
  */
 
 #ifndef DRBG_HANDLES_H

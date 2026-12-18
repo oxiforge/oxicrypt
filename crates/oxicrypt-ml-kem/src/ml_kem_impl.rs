@@ -575,7 +575,9 @@ macro_rules! ml_kem_impl {
 
         /// ML-KEM.Decaps_internal (FIPS 203 Algorithm 18), returning the
         /// shared secret: K′ when the re-encryption matches `ct`, the
-        /// rejection secret K̄ otherwise, selected in constant time.
+        /// rejection secret K̄ otherwise, selected without a branch on the
+        /// comparison. That the compiled selection is constant time is
+        /// unproven: no timing probe covers it.
         fn ml_kem_decaps(
             dk: &[u8; DK_LEN],
             ct: &[u8; CT_LEN],
@@ -633,7 +635,8 @@ macro_rules! ml_kem_impl {
             let mut ct_prime = Tagged::<CT_LEN>::new(WipedBuffer::DecapsCtPrime);
             kpke_encrypt(ek, &m_prime.bytes, &r_prime.bytes, &mut ct_prime.bytes)?;
 
-            // Steps 9–11, in constant time.
+            // Steps 9–11, without a branch on `diff` (constant time
+            // unproven: no timing probe covers it).
             let diff = ct_bytes_eq(ct, &ct_prime.bytes);
             *k_out = ct_select_32(&k_prime.bytes, &k_bar.bytes, diff);
             Ok(())
@@ -788,7 +791,9 @@ macro_rules! ml_kem_impl {
         ///
         /// Uses implicit rejection: a ciphertext that does not re-encrypt
         /// to itself yields the pseudorandom J(z ‖ c) rather than an error.
-        /// The comparison and the selection are constant-time.
+        /// The comparison and the selection are branchless at the source
+        /// level. That they run in constant time is unproven: no timing
+        /// probe covers them.
         ///
         /// # Errors
         ///
@@ -942,7 +947,7 @@ macro_rules! ml_kem_impl {
         /// The pairwise consistency test (FIPS 140-3 IG 10.3.A):
         /// encapsulates against `ek` with [`oxicrypt_module::PCT_M`],
         /// decapsulates the ciphertext with `dk`, and compares the two
-        /// shared secrets with the constant-time `ct_bytes_eq`. `false`
+        /// shared secrets with `ct_bytes_eq`. `false`
         /// when they differ.
         fn pairwise_consistency(ek: &[u8; EK_LEN], dk: &[u8; DK_LEN]) -> Result<bool, Error> {
             let mut k = Tagged::<SHARED_SECRET_LEN>::new(WipedBuffer::PctEncapsK);
@@ -1173,9 +1178,10 @@ macro_rules! ml_kem_impl {
             /// which passes its strength floor and the outcomes it expects as
             /// literals. An RBG of strength `floor - 1` is refused before any
             /// draw by `keygen`, `keygen_with_seed` and `encapsulate`, one of
-            /// strength `floor` is drawn from, and uninstantiated DRBGs give
-            /// `aes128`, `aes192` and, for HMAC_DRBG-SHA-256,
-            /// `Rbg(Uninstantiated)`: an uninstantiated DRBG refuses any draw
+            /// strength `floor` is drawn from, and uninstantiated
+            /// CTR_DRBG-AES-128 and CTR_DRBG-AES-192 instances give
+            /// `aes128_outcome` and `aes192_outcome`, and an uninstantiated
+            /// HMAC_DRBG-SHA-256 gives `Rbg(Uninstantiated)`: an uninstantiated DRBG refuses any draw
             /// with `Uninstantiated`, so `RbgTooWeak` shows no draw was made.
             pub(super) fn refuses_weak_or_uninstantiated(
                 floor: u32,

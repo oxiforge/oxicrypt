@@ -7,9 +7,9 @@
 //!   * [`sign`]  — produce a 64-byte signature of a byte string under
 //!     the seed.
 //!   * [`verify`] — strict, non-cofactored verification of an Ed25519
-//!     signature, per FIPS 186-5. Matches RFC 8032 §5.1.7's "SHOULD"
-//!     formulation `[S]B == R + [k]A` without multiplication by the
-//!     cofactor.
+//!     signature, per FIPS 186-5. Uses the unscaled equation
+//!     `[S]B == R + [k]A`, which RFC 8032 §5.1.7 step 3 permits in place
+//!     of the cofactored check.
 //!
 //! All three gate on [`oxicrypt_module::require_operational`] so that
 //! callers cannot invoke Ed25519 before the module has finished its
@@ -260,8 +260,8 @@ impl Ed25519PrivateKey {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] if the module has not
-    /// completed its power-up self-tests, [`Error::RbgTooWeak`] before
+    /// Returns [`Error::NotOperational`] unless the module is
+    /// `Operational`, [`Error::RbgTooWeak`] before
     /// any draw if the random bit generator reports less than
     /// [`RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random bit generator
     /// produces no output, or [`Error::ConditionalTestFailed`] with the
@@ -283,8 +283,8 @@ impl Ed25519PrivateKey {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] if the module has not
-    /// completed its power-up self-tests, or [`Error::InvalidInput`]
+    /// Returns [`Error::NotOperational`] unless the module is
+    /// `Operational`, or [`Error::InvalidInput`]
     /// if the PCT sign-verify round-trip fails.
     pub fn from_seed(seed: &[u8; SEED_LEN]) -> Result<Self, Error> {
         require_operational()?;
@@ -297,8 +297,8 @@ impl Ed25519PrivateKey {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] if the module has not
-    /// completed its power-up self-tests.
+    /// Returns [`Error::NotOperational`] unless the module is
+    /// `Operational`.
     pub fn sign(&self, message: &[u8]) -> Result<[u8; SIGNATURE_LEN], Error> {
         require_operational()?;
         require_allowed(Service::Ed25519Sign)?;

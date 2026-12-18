@@ -365,8 +365,6 @@ pub(crate) unsafe fn write_out(dst: *mut u8, src: &[u8]) -> Result<(), R> {
             return Err(R::NotOperational);
         }
     }
-    // Delays the call 250 ms before the re-check when the slow-write seam
-    // is armed.
     #[cfg(feature = "fault-injection")]
     if oxicrypt_drbg::seam::slow_write_armed() {
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -2493,9 +2491,6 @@ fn reads_only(a: *const u8, i: usize, own: u64) -> bool {
         for path in &files {
             let src = std::fs::read_to_string(path)
                 .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
-            // The handed-on rule covers the AES mode symbols in `aes.rs`, the
-            // algorithm symbols in `lib.rs`, the DRBG symbols in `drbg.rs`
-            // and `rbg.rs`, and the KDF bodies in `kdf.rs` and `tls12.rs`.
             let slices_handed_on = path.ends_with("aes.rs")
                 || path.ends_with("lib.rs")
                 || path.ends_with("drbg.rs")

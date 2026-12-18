@@ -395,7 +395,8 @@ test-unsigned: $(OUT_DIR)/cdylib/$(REFUSAL_TEST) $(SIGNED_SO) $(UNSIGNED_SO) $(U
 
 # Runs every fault-injection test even after a failure. The contract test
 # also fails when the number of DRBG functions it enumerates differs from
-# the number oxicrypt.h declares.
+# the number oxicrypt.h declares, and the typed contract test when its rows
+# differ from the typed DRBG functions oxicrypt.h declares.
 test-fault: $(FAULT_BINS) $(FAULT_SO)
 	@# A sleep or a slow-write delay can end before the call reaches the output check, so the handshake test must not use one.
 	@if grep -nE 'sleep\(|nanosleep|usleep|slow-write' $(HANDSHAKE_TEST).c; then \

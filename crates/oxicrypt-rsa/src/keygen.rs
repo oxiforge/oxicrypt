@@ -309,10 +309,10 @@ pub(crate) fn u2048_mod_u1024(a: &U2048, m: &U1024) -> U1024 {
 }
 
 /// Result of a successful keygen: the public modulus, the private
-/// exponent, and the full CRT decomposition. The caller feeds these
-/// into [`crate::RsaPrivateKey2048::from_components`] (or the CRT
-/// variant) along with `e`, which runs the IG 10.3.A pairwise
-/// consistency test before the key is considered usable.
+/// exponent, and the full CRT decomposition.
+/// [`crate::RsaPrivateKey2048::generate`] builds the key handle from
+/// these with `e` and runs the IG 10.3.A pairwise consistency test
+/// before returning it.
 #[derive(Clone)]
 pub struct KeyMaterial {
     /// RSA-2048 modulus `n = p · q`.

@@ -5759,7 +5759,8 @@ mod tests { pub fn helper() {} }
 
     /// ISC-328: no public function or public trait method of `oxicrypt-kdf`
     /// returns secret bytes by value or a type that holds them, the hidden
-    /// trait `PrfHmac` excepted (issue #314).
+    /// trait `PrfHmac` excepted. TODO(#314): an HMAC finalize form that
+    /// writes the MAC into a caller-supplied buffer.
     #[test]
     fn kdf_no_secret_by_value() {
         let flagged = kdf_secret_returns(&kdf_source()).unwrap_or_else(|e| panic!("{e}"));

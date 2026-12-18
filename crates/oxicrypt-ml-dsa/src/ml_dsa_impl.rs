@@ -73,12 +73,12 @@
 //! body fixes all three variants in lock-step, and the only way to
 //! introduce a per-variant divergence is to add a conditional branch
 //! on one of the macro parameters inside the macro body — which is
-//! visible at the single audit site. The two intra-macro conditional
-//! branches — η ∈ {2, 4} in `rej_bounded_poly` / `pack_eta` and
-//! γ₂ ∈ {(q−1)/32, (q−1)/88} in `decompose` / `use_hint` /
-//! `pack_w1` — are evaluated at instantiation time (each branch
-//! reads `const` parameters), so the emitted code for each variant
-//! is monomorphised down to one path.
+//! visible at the single audit site. The intra-macro conditional
+//! branches, on η ∈ {2, 4} in `rej_bounded_poly` / `pack_eta` /
+//! `unpack_eta`, on γ₁ ∈ {2¹⁷, 2¹⁹} in `sample_mask_poly` / `pack_z` /
+//! `unpack_z`, and on γ₂ ∈ {(q−1)/32, (q−1)/88} in `decompose` /
+//! `use_hint` / `pack_w1`, read only `const` parameters, so the emitted
+//! code for each variant reduces to one path.
 
 #![allow(unused_macros)]
 

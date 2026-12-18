@@ -9,11 +9,10 @@
 //! top-level run a child.
 //!
 //! The crates `oxicrypt-ecdh`, `oxicrypt-ecdsa`, `oxicrypt-eddsa` and
-//! `oxicrypt-rsa` each hold a copy of this file. The copies are identical
+//! `oxicrypt-rsa` each hold a copy of this file. Keep the copies identical
 //! apart from the two configuration lines that follow this header: the
 //! name of [`CHILD`], set in the child process to `<entry point> <token>`,
-//! and the crate's arming function. A change to the rest is pasted into
-//! all four.
+//! and the crate's arming function.
 
 const CHILD: &str = "OXICRYPT_ECDSA_PCT_FAULT_CHILD";
 const ARM: fn() = oxicrypt_ecdsa::seam::corrupt_next_pk;

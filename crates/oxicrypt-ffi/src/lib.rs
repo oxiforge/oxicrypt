@@ -38,7 +38,8 @@
 //! because they accept raw pointers from C callers. A caller must
 //! pass each pointer either null or valid for reads, or writes, of
 //! the length it supplies beside it. A null pointer with a non-zero
-//! length is refused with `NullPointer = 10`; a null pointer with
+//! length is refused with `NullPointer = 10`, except by the DRBG
+//! functions, which refuse it with `InvalidInput = 5`; a null pointer with
 //! length 0 is an empty input where the function's documentation says
 //! so. A length outside the documented bounds is refused with the code
 //! the function's own documentation names.
@@ -1689,7 +1690,7 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_extract(
     ikm_len: usize,
     prk_out: *mut u8,
 ) -> c_int {
-    // SAFETY: the pointers are valid for their lengths by contract.
+    // SAFETY: every pointer meets `hkdf_extract_symbol`'s contract, which is this function's.
     unsafe {
         hkdf_extract_symbol::<32>(
             salt_ptr,
@@ -1746,7 +1747,7 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_expand(
     okm_out: *mut u8,
     okm_len: usize,
 ) -> c_int {
-    // SAFETY: the pointers are valid for their lengths by contract.
+    // SAFETY: every pointer meets `hkdf_expand_symbol`'s contract, which is this function's.
     unsafe {
         hkdf_expand_symbol::<32>(
             prk_ptr,
@@ -1804,7 +1805,7 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_extract(
     ikm_len: usize,
     prk_out: *mut u8,
 ) -> c_int {
-    // SAFETY: the pointers are valid for their lengths by contract.
+    // SAFETY: every pointer meets `hkdf_extract_symbol`'s contract, which is this function's.
     unsafe {
         hkdf_extract_symbol::<48>(
             salt_ptr,
@@ -1860,7 +1861,7 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_expand(
     okm_out: *mut u8,
     okm_len: usize,
 ) -> c_int {
-    // SAFETY: the pointers are valid for their lengths by contract.
+    // SAFETY: every pointer meets `hkdf_expand_symbol`'s contract, which is this function's.
     unsafe {
         hkdf_expand_symbol::<48>(
             prk_ptr,
@@ -4437,6 +4438,8 @@ pub unsafe extern "C" fn oxi_rsa_pss_verify_4096_sha256(
 ///   source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused later copy
 /// zeroes the outputs already copied.
@@ -4487,6 +4490,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_87_keygen_rbg(
 ///   key expansion.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused second copy
 /// zeroes the public key already copied.
@@ -4662,6 +4667,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_87_verify(
 ///   source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused later copy
 /// zeroes the outputs already copied.
@@ -4712,6 +4719,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_44_keygen_rbg(
 ///   key expansion.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused second copy
 /// zeroes the public key already copied.
@@ -4887,6 +4896,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_44_verify(
 ///   source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused later copy
 /// zeroes the outputs already copied.
@@ -4937,6 +4948,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_65_keygen_rbg(
 ///   key expansion.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused second copy
 /// zeroes the public key already copied.
@@ -5112,6 +5125,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_65_verify(
 ///   source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused later copy
 /// zeroes the outputs already copied.
@@ -5164,6 +5179,8 @@ pub unsafe extern "C" fn oxi_ml_kem_1024_keygen_rbg(
 ///   ML-KEM-1024 key expansion.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused second copy
 /// zeroes the encapsulation key already copied.
@@ -5218,6 +5235,8 @@ pub unsafe extern "C" fn oxi_ml_kem_1024_expand_key(
 ///   instantiated; `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused second copy
 /// zeroes the shared secret already copied.
@@ -5318,6 +5337,8 @@ pub unsafe extern "C" fn oxi_ml_kem_1024_decapsulate(
 ///   source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused later copy
 /// zeroes the outputs already copied.
@@ -5370,6 +5391,8 @@ pub unsafe extern "C" fn oxi_ml_kem_512_keygen_rbg(
 ///   ML-KEM-512 key expansion.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused second copy
 /// zeroes the encapsulation key already copied.
@@ -5424,6 +5447,8 @@ pub unsafe extern "C" fn oxi_ml_kem_512_expand_key(
 ///   instantiated; `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused second copy
 /// zeroes the shared secret already copied.
@@ -5524,6 +5549,8 @@ pub unsafe extern "C" fn oxi_ml_kem_512_decapsulate(
 ///   source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused later copy
 /// zeroes the outputs already copied.
@@ -5576,6 +5603,8 @@ pub unsafe extern "C" fn oxi_ml_kem_768_keygen_rbg(
 ///   ML-KEM-768 key expansion.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused second copy
 /// zeroes the encapsulation key already copied.
@@ -5630,6 +5659,8 @@ pub unsafe extern "C" fn oxi_ml_kem_768_expand_key(
 ///   instantiated; `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the outputs are copied.
 ///
 /// On a failure nothing is written, except that a refused second copy
 /// zeroes the shared secret already copied.
@@ -8457,10 +8488,11 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_verify(
 // Verification only: SP 800-208 §8.1 confines key generation and
 // signing to hardware modules.
 
-/// Length of an LMS public key in bytes (56).
+/// Length of an LMS public key with M = 32, in bytes (56), as `oxi_lms_verify` takes.
 pub const OXI_LMS_PUBLIC_KEY_LEN: usize = 56;
 
-/// Length of an LMS signature in bytes (2508).
+/// Length of an LMS_SHA256_M32_H10 / LMOTS_SHA256_N32_W4 signature in bytes (2508), as
+/// `oxi_lms_verify` takes.
 pub const OXI_LMS_SIGNATURE_LEN: usize = 2508;
 
 /// Length of an XMSS public key in bytes (68).
@@ -8469,7 +8501,8 @@ pub const OXI_XMSS_PUBLIC_KEY_LEN: usize = 68;
 /// Length of an XMSS signature in bytes (2500).
 pub const OXI_XMSS_SIGNATURE_LEN: usize = 2500;
 
-/// Verify an LMS signature.
+/// Verify an LMS signature under LMS_SHA256_M32_H10 / LMOTS_SHA256_N32_W4
+/// (SP 800-208 §4.1). [`oxi_lms_verify_any`] takes any of the 80 pairs.
 ///
 /// Reads the 56-byte public key from `pk_ptr`, `msg_len` bytes from
 /// `msg_ptr`, and the 2508-byte signature from `sig_ptr`.

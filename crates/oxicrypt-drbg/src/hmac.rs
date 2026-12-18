@@ -5,9 +5,9 @@
 //! parameterised over a [`HmacAlg`] trait abstraction so that
 //! different digests share a single `HmacDrbg<H>` state machine.
 //!
-//! The `HMAC_DRBG_Update` helper (§10.1.2.2) is implemented directly
-//! and is the only place where the underlying HMAC primitive is
-//! invoked during `instantiate`, `reseed`, and `generate`.
+//! The `HMAC_DRBG_Update` helper (§10.1.2.2) is implemented directly.
+//! It and the generate output loop (`V = HMAC(Key, V)`, §10.1.2.5 step
+//! 4) are the only places the underlying HMAC primitive is invoked.
 //!
 //! Working state (`Key`, `V`) is stored in fixed-size buffers sized
 //! to the largest supported digest (SHA-512 = 64 bytes). Each
@@ -200,8 +200,10 @@ impl HmacAlg for HmacSha512Alg {
 
 /// HMAC_DRBG instance parameterised by an [`HmacAlg`].
 ///
-/// Only DRBG code changes the state (FIPS 140-3 IG D.L): no function
-/// outside this crate can set the reseed counter.
+/// Only DRBG code changes the state (FIPS 140-3 IG D.L). In a build
+/// without the `fault-injection` feature, no function outside this crate
+/// can set the reseed counter. With that feature, `set_reseed_counter` is
+/// a test seam that can.
 ///
 /// ```compile_fail,E0624
 /// let mut d = oxicrypt_drbg::HmacDrbgSha256::new();

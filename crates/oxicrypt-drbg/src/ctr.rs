@@ -130,7 +130,8 @@ const DF_SCRATCH_MIN: usize = OUTLEN + 8 + MAX_DF_INPUT + 1;
 /// large enough for every admissible input is established by
 /// `df_accepts_every_length_up_to_max_df_input`, which walks the whole
 /// range; the assertion below restates the requirement independently of
-/// the derivation, so replacing either with a literal fails to compile.
+/// the derivation, so a literal too small for the largest admissible
+/// input fails to compile.
 const DF_SCRATCH_LEN: usize = DF_SCRATCH_MIN.div_ceil(OUTLEN) * OUTLEN;
 // The `0x80` separator lands one past the last input byte, so the block
 // must extend beyond `IV || L || N || input` at the largest admissible
@@ -147,11 +148,16 @@ pub enum DrbgError {
     /// Generate was called before Instantiate, or after an error
     /// transitioned the state to an unusable condition.
     Uninstantiated,
-    /// `reseed_counter` would exceed the 2^48 limit; caller must
-    /// reseed before requesting more output.
+    /// `reseed_counter` exceeds the 2^48 reseed interval (step 1 of the
+    /// generate process, SP 800-90A §10.1.1.4, §10.1.2.5 and §10.2.1.5);
+    /// the caller must reseed before requesting more output.
     ReseedRequired,
-    /// Caller passed more input bytes than this implementation
-    /// is willing to buffer (see [`MAX_DF_INPUT`]).
+    /// Caller passed more input bytes than the DRBG buffers:
+    /// [`MAX_DF_INPUT`] for CTR_DRBG,
+    /// [`HASH_DRBG_MAX_DF_INPUT`](crate::HASH_DRBG_MAX_DF_INPUT) for
+    /// Hash_DRBG, [`HMAC_DRBG_MAX_PROVIDED`](crate::HMAC_DRBG_MAX_PROVIDED)
+    /// for HMAC_DRBG, or an additional input longer than the type's
+    /// `MAX_MODULE_ADDITIONAL_INPUT`.
     InputTooLong,
     /// `no_df` path: seed material was not exactly `seedlen` bytes.
     InvalidSeedLength,
@@ -383,8 +389,10 @@ pub trait CipherFactory: crate::sealed::Sealed {
     ///
     /// # Panics
     ///
-    /// Panics (via debug assert) if `key.len() != KEY_LEN`. Callers in
-    /// this crate always pass the correct length.
+    /// In debug builds, panics if `key.len() != KEY_LEN`. In release
+    /// builds a shorter key panics at the slice and a longer key is
+    /// truncated to `KEY_LEN`. Callers in this crate always pass
+    /// `KEY_LEN` bytes.
     fn from_key(key: &[u8]) -> Result<Self::Cipher, Error>;
 }
 
@@ -444,8 +452,10 @@ impl CipherFactory for Aes256Factory {
 /// SP 800-90A §10.2.1. Instances are not `Clone` because duplicating
 /// DRBG state can cause catastrophic repetition of output.
 ///
-/// Only DRBG code changes the state (FIPS 140-3 IG D.L): no function
-/// outside this crate can set the reseed counter.
+/// Only DRBG code changes the state (FIPS 140-3 IG D.L). In a build
+/// without the `fault-injection` feature, no function outside this crate
+/// can set the reseed counter. With that feature, `set_reseed_counter` is
+/// a test seam that can.
 ///
 /// ```compile_fail,E0624
 /// let mut d = oxicrypt_drbg::CtrDrbgAes256::new();

@@ -437,7 +437,8 @@ impl GcmKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ModeError {
-    /// Input length is not a multiple of the block size (ECB/CBC).
+    /// ECB/CBC: the input length is not a multiple of the block size, or
+    /// the output length differs from the input length.
     NotBlockAligned,
     /// GCM: IV length is not 12 bytes (only the 96-bit IV form is
     /// implemented).
@@ -841,10 +842,9 @@ pub(crate) fn ctr_core<B: BlockCipher>(
     Ok(())
 }
 
-/// Full 128-bit big-endian increment, used by CTR mode to follow the
-/// SP 800-38A Appendix F.5 test-vector convention. The vectors only
-/// wrap the low 32 bits within the length of the sample message.
-/// GCM uses [`inc32`] instead.
+/// Full 128-bit big-endian increment (SP 800-38A Appendix B.1). The
+/// Appendix F.5 vectors never carry out of the low 32 bits, so they do
+/// not distinguish this from GCM's [`inc32`].
 fn inc128_for_ctr(ctr: &mut [u8; 16]) {
     let mut carry: u16 = 1;
     let mut i = 16;

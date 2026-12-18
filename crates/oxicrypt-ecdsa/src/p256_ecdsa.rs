@@ -311,8 +311,8 @@ impl Drop for VerifyTemporaries {
 ///
 /// # Errors
 ///
-/// Returns [`Error::NotOperational`] if the FIPS module has
-/// not completed its power-up self-tests, or
+/// Returns [`Error::NotOperational`] unless the module is
+/// `Operational`, or
 /// [`Error::InvalidInput`] if `d` is not a valid non-zero scalar.
 pub fn derive_public_key(d_bytes: &[u8; PRIVATE_KEY_LEN]) -> Result<[u8; PUBLIC_KEY_LEN], Error> {
     require_operational()?;
@@ -324,8 +324,8 @@ pub fn derive_public_key(d_bytes: &[u8; PRIVATE_KEY_LEN]) -> Result<[u8; PUBLIC_
 ///
 /// # Errors
 ///
-/// Returns [`Error::NotOperational`] if the module has not
-/// completed its power-up self-tests, or [`Error::InvalidInput`] if
+/// Returns [`Error::NotOperational`] unless the module is
+/// `Operational`, or [`Error::InvalidInput`] if
 /// the scalars are out of range or the signing equation produces a
 /// zero `r` or `s` (retry with a fresh `k`).
 pub fn sign_with_k(
@@ -342,8 +342,8 @@ pub fn sign_with_k(
 ///
 /// # Errors
 ///
-/// Returns [`Error::NotOperational`] if the module has not
-/// completed its power-up self-tests. A well-formed-but-invalid
+/// Returns [`Error::NotOperational`] unless the module is
+/// `Operational`. A well-formed-but-invalid
 /// signature returns `Ok(false)`.
 pub fn verify(
     pk_bytes: &[u8; PUBLIC_KEY_LEN],
@@ -447,8 +447,8 @@ impl EcdsaP256PrivateKey {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] if the module has not
-    /// completed its power-up self-tests, [`Error::RbgTooWeak`] before
+    /// Returns [`Error::NotOperational`] unless the module is
+    /// `Operational`, [`Error::RbgTooWeak`] before
     /// any draw if the random bit generator reports less than
     /// [`crate::p256_keygen::RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random
     /// bit generator produces no output, or [`Error::InvalidInput`] on
@@ -469,8 +469,8 @@ impl EcdsaP256PrivateKey {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] if the module has not
-    /// completed its power-up self-tests, [`Error::RbgTooWeak`] before
+    /// Returns [`Error::NotOperational`] unless the module is
+    /// `Operational`, [`Error::RbgTooWeak`] before
     /// any draw if the random bit generator reports less than
     /// [`crate::p256_keygen::RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random
     /// bit generator produces no output, [`Error::InvalidInput`] on
@@ -498,8 +498,8 @@ impl EcdsaP256PrivateKey {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] if the module has not
-    /// completed its power-up self-tests, [`Error::RbgTooWeak`] before
+    /// Returns [`Error::NotOperational`] unless the module is
+    /// `Operational`, [`Error::RbgTooWeak`] before
     /// any draw if the random bit generator reports less than
     /// [`crate::p256_keygen::RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random
     /// bit generator produces no output, or [`Error::InvalidInput`] if

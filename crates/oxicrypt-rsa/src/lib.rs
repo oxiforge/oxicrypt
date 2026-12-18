@@ -113,9 +113,9 @@
 //! - CRT signing uses
 //!   [`mont1024::MontCtx1024::pow_secret`] twice (once mod `p`,
 //!   once mod `q`) — the same constant-time 4-bit windowed ladder
-//!   at 16-limb width. The Garner recombine step mixes only
-//!   CSP values against other CSP values, so its non-constant-time
-//!   reduction branches do not cross a public boundary. The
+//!   at 16-limb width. The Garner recombine step branches on CSP
+//!   values (`y_q` against `p`, `y_p` against `y_q mod p`) and is not
+//!   constant time; no timing probe covers it. The
 //!   Bellcore verify step reduces `m mod p` and `m mod q` via a
 //!   public-data bitwise reducer (`m` is EM, not a secret).
 //! - Verification uses `mont2048::MontCtx2048::pow_public_u64`,
@@ -1204,9 +1204,10 @@ fn rsa_pss_verify_2048_sha256_internal_unguarded(
 ///
 /// Returns [`Error::NotOperational`] if the containing FIPS module
 /// has not finished its power-up self-tests. Returns
-/// [`Error::InvalidInput`] if the signature fails to verify for any
-/// reason — invalid modulus, out-of-range signature integer, digest
-/// mismatch, or malformed EM.
+/// [`Error::AlgorithmRestricted`] when the active profile does not
+/// admit the service. Returns [`Error::InvalidInput`] if the signature
+/// fails to verify for any reason — invalid modulus, out-of-range
+/// signature integer, digest mismatch, or malformed EM.
 ///
 /// On a successful verification, returns `Ok(())`.
 pub fn rsa_pkcs1_v15_verify_2048_sha256(
@@ -1231,8 +1232,10 @@ pub fn rsa_pkcs1_v15_verify_2048_sha256(
 /// # Errors
 ///
 /// Returns [`Error::NotOperational`] if the FIPS module has not
-/// finished power-up self-tests. Returns [`Error::InvalidInput`] if
-/// the signature does not verify for any reason.
+/// finished power-up self-tests. Returns [`Error::AlgorithmRestricted`]
+/// when the active profile does not admit the service. Returns
+/// [`Error::InvalidInput`] if the signature does not verify for any
+/// reason.
 pub fn rsa_pss_verify_2048_sha256(
     n_bytes: &[u8; RSA_2048_MODULUS_BYTES],
     e: u64,
@@ -1261,11 +1264,12 @@ pub fn rsa_pss_verify_2048_sha256(
 /// # Errors
 ///
 /// Returns [`Error::NotOperational`] if the FIPS module has not
-/// completed power-up self-tests. Returns [`Error::RbgTooWeak`] before
-/// any draw if the random bit generator reports less than
-/// [`RSA_2048_RBG_STRENGTH_BITS`], [`Error::Rbg`] if it produces no
-/// output, and [`Error::InvalidInput`] on modulus rejection or
-/// oversize message.
+/// completed power-up self-tests. Returns [`Error::AlgorithmRestricted`]
+/// when the active profile does not admit the service. Returns
+/// [`Error::RbgTooWeak`] before any draw if the random bit generator
+/// reports less than [`RSA_2048_RBG_STRENGTH_BITS`], [`Error::Rbg`] if it
+/// produces no output, and [`Error::InvalidInput`] on modulus rejection
+/// or oversize message.
 pub fn rsa_oaep_encrypt_2048_sha256<R: Rbg>(
     drbg: &mut R,
     n_bytes: &[u8; RSA_2048_MODULUS_BYTES],
@@ -1293,10 +1297,10 @@ pub fn rsa_oaep_encrypt_2048_sha256<R: Rbg>(
 /// signing a fixed probe message with `(n, d)` produces a signature
 /// that verifies under `(n, e)`.
 ///
-/// Used both by the power-up KAT (which re-runs it on the pinned KAT
-/// tuple as a structural health check) and by
-/// [`RsaPrivateKey2048::from_components`] after the operational gate has
-/// released.
+/// Run by the power-up KAT on the pinned KAT tuple.
+/// [`RsaPrivateKey2048::from_components`] runs its body,
+/// `pairwise_consistency_test_2048_internal_unguarded`, after the
+/// operational and profile gates.
 ///
 /// Returns [`Error::NotOperational`] unless
 /// [`oxicrypt_module::require_self_test_started`] admits the call: in
@@ -1392,7 +1396,9 @@ impl RsaPrivateKey2048 {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] if the FIPS module has not
-    /// completed power-up self-tests. Returns [`Error::InvalidInput`]
+    /// completed power-up self-tests. Returns
+    /// [`Error::AlgorithmRestricted`] when the active profile does not
+    /// admit the service. Returns [`Error::InvalidInput`]
     /// if the pairwise consistency test fails — which covers any of
     /// the following:
     ///
@@ -1431,7 +1437,9 @@ impl RsaPrivateKey2048 {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] if the FIPS module has not
-    /// completed power-up self-tests. Returns [`Error::InvalidInput`]
+    /// completed power-up self-tests. Returns
+    /// [`Error::AlgorithmRestricted`] when the active profile does not
+    /// admit the service. Returns [`Error::InvalidInput`]
     /// if the CRT PCT fails for any reason; an imported key that fails
     /// it is rejected and the module stays operational.
     #[allow(clippy::too_many_arguments, clippy::similar_names)]
@@ -1536,7 +1544,9 @@ impl RsaPrivateKey2048 {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] if the FIPS module is no
-    /// longer operational at call time, or [`Error::InvalidInput`] if
+    /// longer operational at call time,
+    /// [`Error::AlgorithmRestricted`] when the active profile does not
+    /// admit the service, or [`Error::InvalidInput`] if
     /// the internal sign primitive rejects the pinned modulus or the
     /// pinned private exponent (which should never happen for a
     /// handle successfully returned from [`Self::from_components`] —
@@ -1580,7 +1590,9 @@ impl RsaPrivateKey2048 {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] if the FIPS module is no
-    /// longer operational at call time, or [`Error::InvalidInput`] if
+    /// longer operational at call time,
+    /// [`Error::AlgorithmRestricted`] when the active profile does not
+    /// admit the service, or [`Error::InvalidInput`] if
     /// the internal primitive rejects the pinned key material.
     pub fn sign_pss_sha256_with_salt(
         &self,
@@ -1621,7 +1633,9 @@ impl RsaPrivateKey2048 {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] if the FIPS module is no
-    /// longer operational, [`Error::RbgTooWeak`] before any draw if the
+    /// longer operational, [`Error::AlgorithmRestricted`] when the active
+    /// profile does not admit the service,
+    /// [`Error::RbgTooWeak`] before any draw if the
     /// random bit generator reports less than
     /// [`RSA_2048_RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random bit
     /// generator produces no output, or [`Error::InvalidInput`] if the
@@ -1674,7 +1688,9 @@ impl RsaPrivateKey2048 {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] if the FIPS module is no
-    /// longer operational at call time, or [`Error::InvalidInput`] on
+    /// longer operational at call time,
+    /// [`Error::AlgorithmRestricted`] when the active profile does not
+    /// admit the service, or [`Error::InvalidInput`] on
     /// any decode failure or internal rejection by the private-key
     /// primitive.
     pub fn decrypt_oaep_sha256(
@@ -1724,7 +1740,9 @@ impl RsaPrivateKey2048 {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] if the FIPS module is not
-    /// yet operational, [`Error::RbgTooWeak`] before any draw if the
+    /// yet operational, [`Error::AlgorithmRestricted`] when the active
+    /// profile does not admit the service,
+    /// [`Error::RbgTooWeak`] before any draw if the
     /// random bit generator reports less than
     /// [`RSA_2048_RBG_STRENGTH_BITS`], and [`Error::Rbg`] if the random
     /// bit generator produces no output. Returns [`Error::InvalidInput`]

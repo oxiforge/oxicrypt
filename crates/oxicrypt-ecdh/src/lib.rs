@@ -195,8 +195,7 @@ fn compute_shared_secret_p256_internal_unguarded(
 ///
 /// # Errors
 ///
-/// Returns [`Error::NotOperational`] if the containing FIPS module
-/// has not finished its power-up self-tests,
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
 /// [`Error::AlgorithmRestricted`] if the active profile does not allow
 /// ECDH-P-256, or [`Error::InvalidInput`]
 /// if `d` is not a valid non-zero scalar or `peer_pk` fails SP
@@ -275,8 +274,7 @@ fn compute_shared_secret_p384_internal_unguarded(
 ///
 /// # Errors
 ///
-/// Returns [`Error::NotOperational`] if the containing FIPS module
-/// has not finished its power-up self-tests,
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
 /// [`Error::AlgorithmRestricted`] if the active profile does not allow
 /// ECDH-P-384, or [`Error::InvalidInput`]
 /// if `d` is not a valid non-zero scalar or `peer_pk` fails SP
@@ -294,7 +292,7 @@ pub fn compute_shared_secret_p384(
 // Power-up known-answer test (RFC 5903 §8.1, ECDH P-256)
 // ------------------------------------------------------------------
 
-/// Initiator's static private key `d_i` from RFC 5903 §8.1.
+/// Initiator's private key `d_i` from RFC 5903 §8.1.
 const KAT_D_I: [u8; 32] = [
     0xc8, 0x8f, 0x01, 0xf5, 0x10, 0xd9, 0xac, 0x3f, 0x70, 0xa2, 0x92, 0xda, 0xa2, 0x31, 0x6d, 0xe5,
     0x44, 0xe9, 0xaa, 0xb8, 0xaf, 0xe8, 0x40, 0x49, 0xc6, 0x2a, 0x9c, 0x57, 0x86, 0x2d, 0x14, 0x33,
@@ -309,7 +307,7 @@ const KAT_Q_I: [u8; 65] = [
     0xb1, 0xf4, 0x5b, 0x33, 0xac, 0xcf, 0x5f, 0x58, 0x38, 0x9e, 0x05, 0x77, 0xb8, 0x99, 0x0b, 0xb3,
 ];
 
-/// Responder's static private key `d_r`.
+/// Responder's private key `d_r` from RFC 5903 §8.1.
 const KAT_D_R: [u8; 32] = [
     0xc6, 0xef, 0x9c, 0x5d, 0x78, 0xae, 0x01, 0x2a, 0x01, 0x11, 0x64, 0xac, 0xb3, 0x97, 0xce, 0x20,
     0x88, 0x68, 0x5d, 0x8f, 0x06, 0xbf, 0x9b, 0xe0, 0xb2, 0x83, 0xab, 0x46, 0x47, 0x6b, 0xee, 0x53,
@@ -334,7 +332,7 @@ const KAT_Z: [u8; 32] = [
 // P-384 power-up known-answer test (RFC 5903 §8.2, ECDH P-384)
 // ------------------------------------------------------------------
 
-/// Initiator's static private key `d_i` from RFC 5903 §8.2.
+/// Initiator's private key `d_i` from RFC 5903 §8.2.
 const KAT_P384_D_I: [u8; 48] = [
     0x09, 0x9f, 0x3c, 0x70, 0x34, 0xd4, 0xa2, 0xc6, 0x99, 0x88, 0x4d, 0x73, 0xa3, 0x75, 0xa6, 0x7f,
     0x76, 0x24, 0xef, 0x7c, 0x6b, 0x3c, 0x0f, 0x16, 0x06, 0x47, 0xb6, 0x74, 0x14, 0xdc, 0xe6, 0x55,
@@ -352,7 +350,7 @@ const KAT_P384_Q_I: [u8; 97] = [
     0x1c,
 ];
 
-/// Responder's static private key `d_r`.
+/// Responder's private key `d_r` from RFC 5903 §8.2.
 const KAT_P384_D_R: [u8; 48] = [
     0x41, 0xcb, 0x07, 0x79, 0xb4, 0xbd, 0xb8, 0x5d, 0x47, 0x84, 0x67, 0x25, 0xfb, 0xec, 0x3c, 0x94,
     0x30, 0xfa, 0xb4, 0x6c, 0xc8, 0xdc, 0x50, 0x60, 0x85, 0x5c, 0xc9, 0xbd, 0xa0, 0xaa, 0x29, 0x42,
@@ -522,8 +520,7 @@ fn keygen_p256<R: Rbg>(
 ///
 /// # Errors
 ///
-/// Returns [`Error::NotOperational`] if the containing FIPS module
-/// has not finished its power-up self-tests,
+/// Returns [`Error::NotOperational`] unless the module is `Operational`,
 /// [`Error::AlgorithmRestricted`] if the active profile does not
 /// allow ECDH-P-256, [`Error::RbgTooWeak`] before any draw if the
 /// random bit generator reports less than [`RBG_STRENGTH_BITS`],

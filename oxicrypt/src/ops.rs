@@ -38,8 +38,9 @@ const GCM_MAX_PAYLOAD_LEN: u64 = (1 << 36) - 32;
 const GCM_MAX_AAD_LEN: u64 = (1 << 61) - 1;
 
 /// Refuses a GCM input over the SP 800-38D limits, which the crate checks
-/// itself rather than relying on the library to: past them the 32-bit block
-/// counter would wrap.
+/// itself rather than relying on the library to: past the payload limit the
+/// 32-bit block counter would wrap, and past the AAD limit its bit length
+/// would not fit the 64-bit length field.
 pub(crate) fn gcm_lengths(payload: usize, aad: usize) -> Result<(), Error> {
     if u64::try_from(payload).map_or(true, |n| n > GCM_MAX_PAYLOAD_LEN) {
         return Err(Error::InvalidPayloadLength);

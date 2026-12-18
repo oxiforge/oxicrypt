@@ -21,7 +21,6 @@ fn bench_ecdh_p256(c: &mut Criterion) {
     oxicrypt_bench::init_module();
 
     let mut drbg = make_drbg();
-    // Use ECDSA keygen for a valid P-256 key pair.
     let alice = EcdsaP256PrivateKey::generate(&mut drbg).expect("keygen");
     let bob = EcdsaP256PrivateKey::generate(&mut drbg).expect("keygen");
     let bob_pk = bob.public_key().expect("public key");

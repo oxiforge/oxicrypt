@@ -2946,6 +2946,8 @@ int oxi_rsa_pss_verify_4096_sha256(const uint8_t *n_ptr,
    source fails during that reseed.
  - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
    The module has entered its error state.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused later copy
  zeroes the outputs already copied.
@@ -2977,6 +2979,8 @@ int oxi_ml_dsa_87_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out, uin
    key expansion.
  - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
    The module has entered its error state.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused second copy
  zeroes the public key already copied.
@@ -3075,6 +3079,8 @@ int oxi_ml_dsa_87_verify(const uint8_t *pk_ptr,
    source fails during that reseed.
  - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
    The module has entered its error state.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused later copy
  zeroes the outputs already copied.
@@ -3106,6 +3112,8 @@ int oxi_ml_dsa_44_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out, uin
    key expansion.
  - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
    The module has entered its error state.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused second copy
  zeroes the public key already copied.
@@ -3204,6 +3212,8 @@ int oxi_ml_dsa_44_verify(const uint8_t *pk_ptr,
    source fails during that reseed.
  - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
    The module has entered its error state.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused later copy
  zeroes the outputs already copied.
@@ -3235,6 +3245,8 @@ int oxi_ml_dsa_65_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_out, uin
    key expansion.
  - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
    The module has entered its error state.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused second copy
  zeroes the public key already copied.
@@ -3333,6 +3345,8 @@ int oxi_ml_dsa_65_verify(const uint8_t *pk_ptr,
    source fails during that reseed.
  - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
    The module has entered its error state.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused later copy
  zeroes the outputs already copied.
@@ -3366,6 +3380,8 @@ int oxi_ml_kem_1024_keygen_rbg(OxiDrbg *rbg, uint8_t *ek_out, uint8_t *dk_out, u
    ML-KEM-1024 key expansion.
  - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
    The module has entered its error state.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused second copy
  zeroes the encapsulation key already copied.
@@ -3406,6 +3422,8 @@ int oxi_ml_kem_1024_expand_key(const uint8_t *d_ptr,
    instantiated; `Busy = 32` when its reseed waits too long on a seed
    path another thread holds; `EntropyUnavailable = 33` when the entropy
    source fails during that reseed.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused second copy
  zeroes the shared secret already copied.
@@ -3475,6 +3493,8 @@ int oxi_ml_kem_1024_decapsulate(const uint8_t *dk_ptr, const uint8_t *ct_ptr, ui
    source fails during that reseed.
  - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
    The module has entered its error state.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused later copy
  zeroes the outputs already copied.
@@ -3508,6 +3528,8 @@ int oxi_ml_kem_512_keygen_rbg(OxiDrbg *rbg, uint8_t *ek_out, uint8_t *dk_out, ui
    ML-KEM-512 key expansion.
  - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
    The module has entered its error state.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused second copy
  zeroes the encapsulation key already copied.
@@ -3548,6 +3570,8 @@ int oxi_ml_kem_512_expand_key(const uint8_t *d_ptr,
    instantiated; `Busy = 32` when its reseed waits too long on a seed
    path another thread holds; `EntropyUnavailable = 33` when the entropy
    source fails during that reseed.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused second copy
  zeroes the shared secret already copied.
@@ -3617,6 +3641,8 @@ int oxi_ml_kem_512_decapsulate(const uint8_t *dk_ptr, const uint8_t *ct_ptr, uin
    source fails during that reseed.
  - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
    The module has entered its error state.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused later copy
  zeroes the outputs already copied.
@@ -3650,6 +3676,8 @@ int oxi_ml_kem_768_keygen_rbg(OxiDrbg *rbg, uint8_t *ek_out, uint8_t *dk_out, ui
    ML-KEM-768 key expansion.
  - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
    The module has entered its error state.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused second copy
  zeroes the encapsulation key already copied.
@@ -3690,6 +3718,8 @@ int oxi_ml_kem_768_expand_key(const uint8_t *d_ptr,
    instantiated; `Busy = 32` when its reseed waits too long on a seed
    path another thread holds; `EntropyUnavailable = 33` when the entropy
    source fails during that reseed.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the outputs are copied.
 
  On a failure nothing is written, except that a refused second copy
  zeroes the shared secret already copied.
@@ -5335,7 +5365,8 @@ int oxi_slh_dsa_shake_256f_verify(const uint8_t *pk_ptr,
                                   const uint8_t *sig_ptr);
 
 /*
- Verify an LMS signature.
+ Verify an LMS signature under LMS_SHA256_M32_H10 / LMOTS_SHA256_N32_W4
+ (SP 800-208 §4.1). [`oxi_lms_verify_any`] takes any of the 80 pairs.
 
  Reads the 56-byte public key from `pk_ptr`, `msg_len` bytes from
  `msg_ptr`, and the 2508-byte signature from `sig_ptr`.
