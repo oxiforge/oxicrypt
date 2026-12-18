@@ -558,7 +558,8 @@ oxicrypt-integrity-sign --sign --key <dir>/integrity-signing.key \
 **The unit is the loadable image, not the crate.** One invocation signs as many
 artifacts as you name, each getting its own slot; a static archive is refused,
 because it has no loaded image to verify against — you sign the binary it is
-linked into. So if you are assembling a module and want the CLI alongside it,
+linked into, which [`integration.md`](integration.md#shipping) says how to
+link. So if you are assembling a module and want the CLI alongside it,
 `oxi` is simply one more artifact in that list.
 
 From a source checkout of this repository, with `OXICRYPT_INTEGRITY_VERIFY_KEY`

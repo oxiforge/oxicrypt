@@ -55,7 +55,8 @@ The shared library **is the cryptographic module**: the same bytes a FIPS
 oxicrypt is used from outside Rust. It verifies its own image when it starts,
 so your program is never signed. That holds for the shared library only: a
 program that links the static archive carries the module itself and must be
-signed with your own key; `BUILD-PROVENANCE.txt` gives the commands.
+signed, which takes an archive built from source with your own key;
+`BUILD-PROVENANCE.txt` gives the commands.
 
 SHA-256 of `"abc"` from Python, with nothing installed but Python:
 
@@ -638,16 +639,20 @@ OXICRYPT_INTEGRITY_VERIFY_KEY=~/oxicrypt-keys/integrity-verify.pub cargo build -
     --cdylib-target target/release/liboxicrypt_ffi.so
 ```
 
-On Apple platforms, renew the code signature of the library (or of any binary
-you integrity-sign) after the integrity signer, with
-`codesign --force --sign - target/release/liboxicrypt_ffi.dylib`. See
-[`docs/integrity-signing.md`](docs/integrity-signing.md#apple-platforms-integrity-sign-then-code-sign).
+On Apple platforms, the library (or any binary you integrity-sign) is code
+signed twice before the integrity signer and once after it. See
+[`docs/integrity-signing.md`](docs/integrity-signing.md#apple-platforms-integrity-sign-then-code-sign)
+for the commands.
 
 The static archive is not signed. An archive is a build input rather
 than a loadable image: the linker copies the slot into the consumer's
 final binary, so a signature computed over the archive could never be
-verified at runtime. A consumer linking `liboxicrypt_ffi.a` builds with
-`OXICRYPT_INTEGRITY_VERIFY_KEY` set and signs the binary they produce.
+verified at runtime. A consumer linking `liboxicrypt_ffi.a` builds the archive
+from source with `OXICRYPT_INTEGRITY_VERIFY_KEY` set to their own key, as
+above, and signs the binary they produce. On
+Linux and Android that binary must be linked with `-Wl,-z,now`: some C
+compilers pass it by default and others do not, and the signer refuses a
+binary linked without it.
 
 C integration tests live at
 `crates/oxicrypt-ffi/tests/c-integration/`. They run on Linux: the

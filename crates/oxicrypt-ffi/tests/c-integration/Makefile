@@ -497,10 +497,12 @@ $(OUT_DIR)/cdylib/%: %.c $(LIB_DIR)/liboxicrypt_ffi.so
 
 # staticlib link: the archive is linked into the executable, so the
 # executable is what gets signed. It is signed under a temporary name, so a
-# failed signing leaves no target that make would treat as up to date.
+# failed signing leaves no target that make would treat as up to date. The
+# signer refuses an image linked without `-z now`, and not every compiler
+# passes it by default.
 $(OUT_DIR)/staticlib/%: %.c $(LIB_DIR)/liboxicrypt_ffi.a $(SIGN)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -o $@.tmp $< $(LIB_DIR)/liboxicrypt_ffi.a $(LDLIBS)
+	$(CC) $(CFLAGS) -Wl,-z,now -o $@.tmp $< $(LIB_DIR)/liboxicrypt_ffi.a $(LDLIBS)
 	$(SIGN_CMD) $@.tmp
 	mv $@.tmp $@
 

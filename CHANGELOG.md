@@ -83,6 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `oxi_drbg_generate` returns `InvalidInput = 5` for an output or additional input range that passes the end of the address space.
 - `oxi_drbg_instantiate`, given a handle inherited from another process with a personalization string over the DRBG's limit, returns `InvalidInput = 5` and leaves the handle as it was, where it reset the handle first.
 - `Drbg::generate` in the `oxicrypt` crate passes every request to the library, which checks the module state and the DRBG's state before the request length: a request over `HMAC_DRBG_MAX_REQUEST_LEN` returns `Error::NotOperational` on a module that is not operational and `Error::Uninstantiated` on a DRBG never instantiated, where both returned `Error::OutputTooLong`.
+- Corrected the instructions for signing a program that links the static library, in the README, `docs/integration.md` and each release archive's `BUILD-PROVENANCE.txt`: build the static library from source with the public half of your own key pair, because the signer refuses any key other than the one the library embeds.
+- Corrected the Apple signing instructions in the README and `BUILD-PROVENANCE.txt`, which gave one `codesign` command: a library or program is code signed twice before the integrity signer and once after it, with the commands in `docs/integrity-signing.md`.
+- Documented, in the README, `docs/integration.md` and `BUILD-PROVENANCE.txt`, that a program linking the static library on Linux or Android must be linked with `-Wl,-z,now`; the signer refuses one that is not. `docs/integration.md` also lists the system libraries to link on Linux.
 
 ### Deprecated
 
