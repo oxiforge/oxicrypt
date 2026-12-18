@@ -32,17 +32,30 @@ typedef struct {
     uintptr_t max_additional;
 } handle_ops;
 
+/* The library function the last typed instantiate, reseed or generate
+ * wrapper called, recorded from the pointer it called through, so a test
+ * can name the function a row reaches rather than the one it was meant to
+ * reach. */
+static void (*drbg_last_called)(void);
+
 #define TYPED_HANDLE_OPS(prefix, type, gen)                                                 \
     static int prefix##_typed_new(void **h) { return oxi_##prefix##_new((type **)h); }      \
     static int prefix##_typed_instantiate(void *h, const uint8_t *p, uintptr_t n) {         \
-        return oxi_##prefix##_instantiate_from_module((type *)h, p, n);                     \
+        int (*f)(type *, const uint8_t *, uintptr_t) = oxi_##prefix##_instantiate_from_module; \
+        drbg_last_called = (void (*)(void))f;                                               \
+        return f((type *)h, p, n);                                                          \
     }                                                                                       \
     static int prefix##_typed_reseed(void *h, const uint8_t *a, uintptr_t n) {              \
-        return oxi_##prefix##_reseed_from_module((type *)h, a, n);                          \
+        int (*f)(type *, const uint8_t *, uintptr_t) = oxi_##prefix##_reseed_from_module;   \
+        drbg_last_called = (void (*)(void))f;                                               \
+        return f((type *)h, a, n);                                                          \
     }                                                                                       \
     static int prefix##_typed_generate(void *h, const uint8_t *a, uintptr_t an, uint8_t *o, \
                                        uintptr_t on) {                                      \
-        return oxi_##prefix##_##gen((type *)h, a, an, o, on);                               \
+        int (*f)(type *, const uint8_t *, uintptr_t, uint8_t *, uintptr_t) =                \
+            oxi_##prefix##_##gen;                                                           \
+        drbg_last_called = (void (*)(void))f;                                               \
+        return f((type *)h, a, an, o, on);                                                  \
     }                                                                                       \
     static void prefix##_typed_free(void *h) { oxi_##prefix##_free((type *)h); }
 

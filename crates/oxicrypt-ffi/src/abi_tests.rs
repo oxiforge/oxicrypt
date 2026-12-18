@@ -431,6 +431,104 @@ fn typed_drbg_functions_deprecated() {
     );
 }
 
+/// The text of the ABI 5 entry of a roadmap: from its `**ABI 5 cutover.**`
+/// bullet to the next top-level bullet or heading.
+fn abi5_entry(roadmap: &str) -> Option<&str> {
+    let start = roadmap.find("- **ABI 5 cutover.**")?;
+    let rest = &roadmap[start..];
+    let next_bullet = rest[1..].find("\n- ").map(|i| i + 1);
+    let next_heading = rest.find("\n#");
+    let end = next_bullet
+        .into_iter()
+        .chain(next_heading)
+        .min()
+        .unwrap_or(rest.len());
+    Some(&rest[..end])
+}
+
+/// Expands each `{a,b}` group of a backticked name into one name per
+/// alternative.
+fn expand_braces(name: &str) -> Vec<String> {
+    match (name.find('{'), name.find('}')) {
+        (Some(open), Some(close)) if open < close => name[open + 1..close]
+            .split(',')
+            .flat_map(|alt| expand_braces(&format!("{}{alt}{}", &name[..open], &name[close + 1..])))
+            .collect(),
+        _ => vec![name.to_owned()],
+    }
+}
+
+/// Whether the ABI 5 entry of `roadmap` has a line removing the typed DRBG
+/// handle functions that names each of their five functions and each of
+/// the nine DRBG prefixes of [`TYPED_DRBGS`], and no other prefix.
+fn roadmap_lists_typed_drbgs(roadmap: &str) -> bool {
+    let Some(entry) = abi5_entry(roadmap) else {
+        return false;
+    };
+    let Some(line) = entry
+        .lines()
+        .find(|l| l.contains("45 typed DRBG handle functions"))
+    else {
+        return false;
+    };
+    let names: BTreeSet<String> = line
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .flat_map(expand_braces)
+        .collect();
+    let functions = [
+        "_new",
+        "_instantiate_from_module",
+        "_reseed_from_module",
+        "_generate",
+        "_generate_df",
+        "_free",
+    ];
+    let prefixes: BTreeSet<String> = names
+        .iter()
+        .filter(|n| n.starts_with("oxi_") && n.contains("_drbg_"))
+        .cloned()
+        .collect();
+    let want: BTreeSet<String> = TYPED_DRBGS.iter().map(|(p, _)| (*p).to_owned()).collect();
+    functions.iter().all(|f| names.contains(*f)) && prefixes == want
+}
+
+/// The ABI 5 entry of `ROADMAP.md` lists the 45 typed DRBG handle
+/// functions the header marks deprecated.
+#[test]
+fn roadmap_abi5_entry_lists_typed_drbg_functions() {
+    let roadmap = read("../../ROADMAP.md");
+    assert!(
+        roadmap_lists_typed_drbgs(&roadmap),
+        "the ABI 5 entry of ROADMAP.md must list the 45 typed DRBG handle functions"
+    );
+
+    // Positive controls: the entry without the line, the line outside the
+    // ABI 5 entry, a prefix missing, and a function missing are refused.
+    let line = abi5_entry(&roadmap)
+        .and_then(|e| {
+            e.lines()
+                .find(|l| l.contains("45 typed DRBG handle functions"))
+        })
+        .expect("the line");
+    let removed = roadmap.replacen(&format!("{line}\n"), "", 1);
+    assert_ne!(removed, roadmap);
+    assert!(!roadmap_lists_typed_drbgs(&removed));
+    let moved = format!("{removed}\n## Elsewhere\n\n{line}\n");
+    assert!(!roadmap_lists_typed_drbgs(&moved));
+    let no_prefix = roadmap.replacen("{aes128,aes192,aes256}", "{aes128,aes192}", 1);
+    assert_ne!(no_prefix, roadmap);
+    assert!(!roadmap_lists_typed_drbgs(&no_prefix));
+    let no_function = roadmap.replacen("`_reseed_from_module`", "reseed", 1);
+    assert_ne!(no_function, roadmap);
+    assert!(!roadmap_lists_typed_drbgs(&no_function));
+    assert_eq!(
+        expand_braces("oxi_hash_drbg_{sha256,sha384}"),
+        ["oxi_hash_drbg_sha256", "oxi_hash_drbg_sha384"]
+    );
+}
+
 #[test]
 fn the_signature_parser_reads_the_header_shapes() {
     let header = "extern \"C\" {\n/* doc */\nint oxi_x(OxiAes256Key **out_handle, const uint8_t *key);\n\

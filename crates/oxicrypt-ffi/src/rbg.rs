@@ -826,7 +826,9 @@ pub unsafe extern "C" fn oxi_drbg_strength_bits(h: *const OxiDrbg, out: *mut u32
     if h.is_null() || out.is_null() {
         return R::NullPointer as c_int;
     }
-    if overlaps_handle(out.cast::<u8>(), size_of::<u32>(), h) {
+    if out_of_range(out.cast::<u8>(), size_of::<u32>())
+        || overlaps_handle(out.cast::<u8>(), size_of::<u32>(), h)
+    {
         return R::InvalidInput as c_int;
     }
     // SAFETY: `h` is a live handle by contract; only atomics and the
@@ -930,14 +932,14 @@ static LABELS: [&CStr; 3] = [
     c"jitter source, environment row OE-1; assurance only on the tested machine",
 ];
 
-/// The index into [`LABELS`] of `label`, or 0 (`undecided`) for a label
-/// this library does not know.
-fn label_index(label: &str) -> u8 {
+/// The index into [`LABELS`] of `label`, or `None` for a label this
+/// library does not know, which `label_index_knows_every_seed_path_label`
+/// rules out for every label the DRBG crate reports.
+fn label_index(label: &str) -> Option<u8> {
     LABELS
         .iter()
         .position(|l| l.to_bytes() == label.as_bytes())
         .and_then(|i| u8::try_from(i).ok())
-        .unwrap_or(0)
 }
 
 fn label_at(index: u8) -> &'static CStr {
@@ -966,10 +968,10 @@ fn label_at(index: u8) -> &'static CStr {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_entropy_on_demand_test(label_out: *mut *const c_char) -> c_int {
     let (code, label) = match oxicrypt_drbg::entropy_on_demand_test() {
-        Ok(report) => (R::Ok, Some(label_at(label_index(report.label)))),
+        Ok(report) => (R::Ok, label_index(report.label).map(label_at)),
         Err(Error::Rbg(RbgError::EntropyUnavailable)) => (
             R::EntropyUnavailable,
-            Some(label_at(label_index(oxicrypt_drbg::seed_path_label()))),
+            label_index(oxicrypt_drbg::seed_path_label()).map(label_at),
         ),
         Err(e) => (R::from(e), None),
     };
@@ -1099,7 +1101,10 @@ mod tests {
     }
 
     fn generate(h: *mut OxiDrbg, additional: &[u8], out: &mut [u8]) -> c_int {
-        // SAFETY: `h` is live; both slices are valid locals.
+        // SAFETY: `h` is NULL or a live handle: `oxi_drbg_generate` refuses
+        // NULL before any dereference, and every caller passes either NULL
+        // or a handle it has not freed. Both slices are valid for their
+        // lengths.
         unsafe {
             oxi_drbg_generate(
                 h,
@@ -1271,6 +1276,27 @@ mod tests {
     }
 
     #[test]
+    fn oxi_drbg_strength_bits_wrapping_out_returns_5() {
+        if !in_own_process("rbg::tests::oxi_drbg_strength_bits_wrapping_out_returns_5") {
+            return;
+        }
+        setup();
+        let h = instantiated(oxi_hmac_drbg_sha256_new_rbg);
+        // The last two bytes of the address space: a 4-byte write from here
+        // passes the end.
+        let wrapping = ptr::without_provenance_mut::<u32>(usize::MAX - 1);
+        let mut bits = 0u32;
+        // SAFETY: `h` is live; the wrapping `out` is refused before any
+        // write, and `bits` is a writable local.
+        unsafe {
+            assert_eq!(oxi_drbg_strength_bits(h, wrapping), 5);
+            assert_eq!(oxi_drbg_strength_bits(h, &raw mut bits), 0);
+            assert_eq!(bits, 256);
+            oxi_drbg_free(h);
+        }
+    }
+
+    #[test]
     fn oxi_drbg_output_overlapping_input_returns_5() {
         if !in_own_process("rbg::tests::oxi_drbg_output_overlapping_input_returns_5") {
             return;
@@ -1279,7 +1305,10 @@ mod tests {
         let h = instantiated(oxi_hmac_drbg_sha256_new_rbg);
         let mut buf = [0u8; 32];
         let p = buf.as_mut_ptr();
-        // SAFETY: `h` is live; both ranges lie in `buf`.
+        // SAFETY: `h` is live. The first two calls pass ranges inside `buf`,
+        // and the first is refused before any access. The third passes the
+        // handle as its output, which the overlap check refuses before the
+        // handle or the output is touched.
         unsafe {
             assert_eq!(oxi_drbg_generate(h, p.cast_const(), 8, p.add(4), 8), 5);
             assert_eq!(oxi_drbg_generate(h, p.cast_const(), 8, p.add(8), 8), 0);
@@ -1673,8 +1702,9 @@ mod tests {
         setup_module_only();
         let report = oxicrypt_drbg::entropy_on_demand_test()
             .unwrap_or_else(|e| panic!("on-demand test failed: {e:?}"));
-        let index = label_index(report.label);
-        assert_ne!(index, 0, "{:?} is not in LABELS", report.label);
+        let index = label_index(report.label)
+            .unwrap_or_else(|| panic!("{:?} is not in LABELS", report.label));
+        assert_ne!(index, 0, "{:?} maps to undecided", report.label);
         assert_eq!(label_at(index).to_bytes(), report.label.as_bytes());
         assert_eq!(oxicrypt_drbg::seed_path_label(), report.label);
     }
@@ -1685,9 +1715,31 @@ mod tests {
             return;
         }
         let undecided = oxicrypt_drbg::seed_path_label();
-        assert_eq!(label_index(undecided), 0);
+        assert_eq!(label_index(undecided), Some(0));
         assert_eq!(label_at(0).to_bytes(), undecided.as_bytes());
-        assert_eq!(label_index("a label this library does not know"), 0);
+        assert_eq!(label_index("a label this library does not know"), None);
+    }
+
+    /// Every label a decided seed path can report is an entry of [`LABELS`]
+    /// after index 0, and no entry after index 0 is `undecided`, so index 0
+    /// is reported only before a draw has decided the path. A row added to
+    /// the DRBG crate's table without its label here fails this test.
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    fn label_index_knows_every_seed_path_label() {
+        let decided = oxicrypt_drbg::seam::seed_path_labels();
+        assert!(!decided.is_empty());
+        for label in decided {
+            let index = label_index(label).unwrap_or_else(|| panic!("{label:?} is not in LABELS"));
+            assert_ne!(index, 0, "{label:?} maps to undecided");
+            assert_eq!(label_at(index).to_bytes(), label.as_bytes());
+        }
+        let undecided = LABEL_UNDECIDED.to_bytes();
+        assert_eq!(LABELS.first().map(|l| l.to_bytes()), Some(undecided));
+        assert!(
+            !LABELS.iter().skip(1).any(|l| l.to_bytes() == undecided),
+            "an entry of LABELS after index 0 is undecided"
+        );
     }
 
     #[test]

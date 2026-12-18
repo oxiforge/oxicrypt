@@ -4,8 +4,10 @@
  * Runs against a library built with the fault-injection feature, which can
  * make a draw fail as an entropy failure does. Each of the 27 typed
  * _instantiate_from_module, _reseed_from_module and _generate functions is
- * one row, printed as row=<name>; the Makefile compares the rows with the
- * functions oxicrypt.h declares. Each row is called with each refusal
+ * one row, printed as row=<name>, where <name> is the symbol the dynamic
+ * linker gives the address the row's call went through, so a row that
+ * reaches another DRBG's function prints that function's name; the
+ * Makefile compares the rows with the functions oxicrypt.h declares. Each row is called with each refusal
  * below, and so is its OxiDrbg counterpart, oxi_drbg_instantiate,
  * oxi_drbg_reseed or oxi_drbg_generate on an OxiDrbg of the same DRBG, and
  * both must return the code shown:
@@ -36,8 +38,10 @@
  * the handle is still refused with 5, so it was not taken over.
  */
 
+#define _GNU_SOURCE
 #include "drbg_handles.h"
 #include "oxicrypt-test.h"
+#include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -265,6 +269,22 @@ static int inherited_child(void *const *t, void *const *r) {
     return failures != 0;
 }
 
+/* Prints row=<name> for the library function the last wrapper call reached,
+ * as the dynamic linker names its address, or a row no header function
+ * matches when the call recorded nothing or the address has no name. */
+static void print_row(int k, const char *op) {
+    Dl_info info;
+    void *addr = NULL;
+    if (drbg_last_called != NULL) {
+        memcpy(&addr, &drbg_last_called, sizeof addr);
+    }
+    if (addr == NULL || dladdr(addr, &info) == 0 || info.dli_sname == NULL) {
+        printf("row=unresolved_%s_%s\n", PREFIX[k], op);
+        return;
+    }
+    printf("row=%s\n", info.dli_sname);
+}
+
 static void in_child(const char *what, int (*body)(void *const *, void *const *),
                      void *const *t, void *const *r) {
     pid_t pid = fork();
@@ -317,9 +337,17 @@ int main(void) {
         snprintf(fn, sizeof fn, "%s_%s", PREFIX[k], GENERATE[k]);
         both(fn, "control", HANDLES[k].generate(t[k], buf + 32, 16, out, 16),
              HANDLES[k + N_KINDS].generate(r[k], buf + 32, 16, out, 16), 0);
-        printf("row=%s_instantiate_from_module\n", PREFIX[k]);
-        printf("row=%s_reseed_from_module\n", PREFIX[k]);
-        printf("row=%s_%s\n", PREFIX[k], GENERATE[k]);
+        /* Each row is named by the library symbol its call reached. A NULL
+         * handle is refused before any other check. */
+        drbg_last_called = NULL;
+        HANDLES[k].instantiate(NULL, NULL, 0);
+        print_row(k, "instantiate");
+        drbg_last_called = NULL;
+        HANDLES[k].reseed(NULL, NULL, 0);
+        print_row(k, "reseed");
+        drbg_last_called = NULL;
+        HANDLES[k].generate(NULL, NULL, 0, out, sizeof out);
+        print_row(k, "generate");
         enumerated += 3;
     }
     fflush(stdout);
