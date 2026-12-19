@@ -46,8 +46,7 @@
 //!         / sqrt( var_fixed / n_fixed + var_random / n_random )
 //! ```
 //!
-//! and compare `|t|` against the thresholds recommended in the
-//! dudect paper:
+//! and compare `|t|` against the harness's two thresholds:
 //!
 //! - `|t| ≥ 5.0` → [`Verdict::Leak`] (definite leak, stop)
 //! - `|t| ≥ 3.0` → [`Verdict::Warn`] (suspicious, collect more samples
@@ -64,12 +63,18 @@
 //! Raw wall-clock / `rdtsc` measurements are heavy-tailed on a
 //! general-purpose CPU: the kernel steals an arbitrary number of
 //! cycles whenever it wants to, and a single 10× outlier can swamp
-//! an entire run. We apply the standard dudect percentile crop: for
-//! each configured percentile `p ∈ {0.99, 0.995, 0.999, ...}` we
-//! discard all samples above the `p`-quantile and recompute the
-//! t-statistic. The final verdict is the *worst* verdict across
-//! all crops — an adversary would use whichever threshold maximises
-//! the leak, so we do too.
+//! an entire run. We drop the lowest samples of each class, the same
+//! number from each, 1% of the fixed class and at least one. Then we crop:
+//! for each `p` of 1.0, 0.999, 0.995, 0.99, 0.975, 0.95 and 0.9 we take
+//! the `p`-quantile of the two classes pooled, discard the samples of
+//! either class above that one value, and recompute the t-statistic. The final
+//! verdict is the *worst* verdict across all crops — an adversary would
+//! use whichever threshold maximises the leak, so we do too.
+//!
+//! Both classes are cut at the same value because the slow samples are
+//! few: a cut taken from each class by itself falls at different places
+//! among them, and the difference of the two means then holds the
+//! difference of the two cuts ([`stats::cropped_report`]).
 //!
 //! ## Not in scope
 //!
@@ -136,7 +141,10 @@
 //! [`measure::strict_rerun_config`], at [`measure::STRICT_RERUN_SAMPLES`]
 //! or `--samples` samples, whichever is larger, and with a seed derived
 //! from the first run's, and a second `Warn` exits 1 as a `Leak` does
-//! ([`measure::run_with_policy`], [`Verdict::exit_code`]).
+//! ([`measure::run_with_policy`], [`Verdict::exit_code`]). A class
+//! left with fewer than two samples, by a crop or by the samples dropped
+//! before it, stops the run with a panic, which the release profile turns
+//! into an abort ([`stats::cropped_report`]).
 //!
 //! Verdicts are not pinned here: they are whatever the harness reports
 //! on the run in front of you, at the sample budget you gave it.
@@ -153,18 +161,6 @@
 //! identity case with `Point::conditional_select`, so the scalar-mul
 //! ladder's per-iteration cost does not depend on the leading zero
 //! bits of the secret scalar. Both are disclosed in §12.1.
-//!
-//! ## Known noise fluctuations
-//!
-//! One target, `ecdsa_p256_scalar_invert`, intermittently bounces
-//! into the `Warn` band (`|t| ≈ 3.0–4.0`) at some sample counts even
-//! though the underlying primitive has no data-dependent branch. The
-//! distinguishing feature of noise vs. a real leak is monotonicity
-//! in `n`: a real leak's `|t|` statistic grows as √n, while this
-//! target's statistic is non-monotone (e.g. `0.99` at 100k → `5.63`
-//! at 200k → `3.28` at 500k → `<3` at 300k in a clean run). §12.1
-//! of the security policy documents this explicitly so reviewers
-//! don't rerun the harness and panic at a transient yellow verdict.
 
 #![allow(
     // Test-only statistical crate. Clippy's crypto-hardened lints

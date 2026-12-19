@@ -129,7 +129,8 @@ fn print_help() {
          EXIT CODES:\n\
          \x20   0    every target CLEAN, or WARN without --strict\n\
          \x20   1    a target LEAK, or WARN twice under --strict\n\
-         \x20   2    usage error, unknown target, or module not started"
+         \x20   2    usage error, unknown target, or module not started\n\
+         A class left with fewer than two samples after cropping aborts the run."
     );
 }
 

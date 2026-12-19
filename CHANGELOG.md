@@ -93,6 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking for Rust callers of `oxicrypt-aes` and `oxicrypt-cmac`:** `ecb_encrypt`, `ecb_decrypt`, `mix_columns_internal`, `inv_mix_columns_internal`, `ghash_mul_portable_internal` and `kwp_check_internal` in `oxicrypt-aes`, and `subkeys_from_l_internal` in `oxicrypt-cmac`, compile only with the crate's new default-off `testing-interfaces` feature, which no shipped build enables.
 - **Breaking for Rust code naming `CipherFactory` in `oxicrypt-drbg`:** `empty()` and `set_key(&mut cipher, key)` take the place of `from_key(key)`, and a key of the wrong length returns `InvalidInput`.
 - `ccm_decrypt` in `oxicrypt-aes` does the work of a wrong tag on a malformed input, a nonce outside 7 to 13 bytes or a ciphertext too long for its nonce: it makes the same block-cipher calls over the same lengths before it returns `TagMismatch`.
+- The constant-time harness `tools/ct-validation` cuts both input classes at one value for each percentile crop, taken from the two classes pooled, so that two identical classes are not told apart by where each is cut. Its verdicts can differ from those of earlier versions on the same samples. A class left with fewer than two samples, by a crop or by the samples dropped before it, stops the run; earlier versions skipped such a crop.
 
 ### Deprecated
 
