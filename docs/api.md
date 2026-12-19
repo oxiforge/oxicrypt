@@ -254,13 +254,12 @@ One key type per mode, none `Clone`, each built from a 16-, 24- or 32-byte
 key and gated on its mode's service for that size: `GcmKey::new(&[u8])`,
 `CcmKey::new(&[u8], tag_len)` (tag length 8, 10, 12, 14 or 16 bytes),
 `CbcKey::new(&[u8])`, `CtrKey::new(&[u8])`, `KwKey::new(&[u8])` (KW and
-KWP), each returning `Result<Self, Error>`. ECB takes the hidden `EcbKey`.
+KWP), each returning `Result<Self, Error>`.
 
 ### Mode operations
 
 | Function | Mode | Notes |
 |----------|------|-------|
-| `ecb_encrypt`, `ecb_decrypt` | ECB | Block-aligned input |
 | `cbc_encrypt`, `cbc_decrypt` | CBC | 16-byte IV, block-aligned |
 | `ctr` | CTR | 16-byte initial counter block, any length |
 | `gcm_encrypt`, `gcm_decrypt` | GCM | Encrypt takes an `oxicrypt-drbg` DRBG as `drbg` and returns the 12-byte IV drawn from `drbg` and the 16-byte tag as `GcmSealed`; decrypt takes that IV and tag |
@@ -271,6 +270,10 @@ KWP), each returning `Result<Self, Error>`. ECB takes the hidden `EcbKey`.
 
 Each mode function takes its mode's key and is gated on its mode's service
 at the key's size; the KWP functions gate on the KWP service.
+
+`ecb_encrypt` and `ecb_decrypt`, over the hidden `EcbKey`, compile only with
+the default-off `testing-interfaces` feature, for the ACVP tests and the
+benchmarks. No shipped build enables it, and ECB is not a service.
 
 ### Error type
 

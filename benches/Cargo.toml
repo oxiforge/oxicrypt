@@ -53,7 +53,8 @@ parallel = [
 oxicrypt-module = { workspace = true }
 oxicrypt-sha = { workspace = true }
 oxicrypt-hmac = { workspace = true }
-oxicrypt-aes = { workspace = true }
+# The single-block benchmark runs ECB, a testing interface.
+oxicrypt-aes = { workspace = true, features = ["testing-interfaces"] }
 oxicrypt-drbg = { workspace = true }
 oxicrypt-ecdsa = { workspace = true }
 oxicrypt-eddsa = { workspace = true }

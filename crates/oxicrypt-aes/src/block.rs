@@ -23,6 +23,23 @@
 //! boundary to `oxicrypt-aes-accel` — AES-NI, runtime-detected via
 //! CPUID, fail-portable — whose rounds run in hardware with no table
 //! lookups.
+//!
+//! # Testing interfaces
+//!
+//! `mix_columns_internal` and `inv_mix_columns_internal` exist only with
+//! the `testing-interfaces` feature, for the constant-time harness.
+//! Without the feature neither compiles, and each block below is a
+//! `compile_fail` test; with the feature on, each is an ordinary doctest:
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_aes::block::mix_columns_internal(&mut [0; 16]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_aes::block::inv_mix_columns_internal(&mut [0; 16]);
+//! ```
 
 #![allow(
     clippy::indexing_slicing,
@@ -44,6 +61,7 @@ use crate::observe;
 use crate::wipe::{WipedBuffer, wipe};
 
 /// The ECB services, indexed AES-128, AES-192, AES-256.
+#[cfg(any(test, feature = "testing-interfaces"))]
 pub(crate) const ECB_SERVICES: [Service; 3] =
     [Service::Aes128Ecb, Service::Aes192Ecb, Service::Aes256Ecb];
 /// The CBC services, indexed AES-128, AES-192, AES-256.
@@ -229,10 +247,10 @@ fn inv_mix_columns(s: &mut [u8; 16]) {
 }
 
 /// MixColumns (FIPS 197 §5.1.3) of `state`, for the constant-time
-/// harness.
+/// harness: available only with the `testing-interfaces` feature.
 ///
-/// Not a service of the module: it is reachable only so that the timing
-/// of the round step can be measured directly, and it is hidden from the
+/// Not a service of the module: it exists only so that the timing of the
+/// round step can be measured directly, and it is hidden from the
 /// documented API.
 ///
 /// # Errors
@@ -240,6 +258,7 @@ fn inv_mix_columns(s: &mut [u8; 16]) {
 /// Returns [`Error::NotOperational`] unless [`require_self_test_started`]
 /// admits the call: in `Operational`, or in `SelfTest` on the thread
 /// running the power-up self-tests.
+#[cfg(any(test, feature = "testing-interfaces"))]
 #[doc(hidden)]
 pub fn mix_columns_internal(state: &mut [u8; 16]) -> Result<(), Error> {
     require_self_test_started()?;
@@ -248,10 +267,10 @@ pub fn mix_columns_internal(state: &mut [u8; 16]) -> Result<(), Error> {
 }
 
 /// InvMixColumns (FIPS 197 §5.3.3) of `state`, for the constant-time
-/// harness.
+/// harness: available only with the `testing-interfaces` feature.
 ///
-/// Not a service of the module: it is reachable only so that the timing
-/// of the round step can be measured directly, and it is hidden from the
+/// Not a service of the module: it exists only so that the timing of the
+/// round step can be measured directly, and it is hidden from the
 /// documented API.
 ///
 /// # Errors
@@ -259,6 +278,7 @@ pub fn mix_columns_internal(state: &mut [u8; 16]) -> Result<(), Error> {
 /// Returns [`Error::NotOperational`] unless [`require_self_test_started`]
 /// admits the call: in `Operational`, or in `SelfTest` on the thread
 /// running the power-up self-tests.
+#[cfg(any(test, feature = "testing-interfaces"))]
 #[doc(hidden)]
 pub fn inv_mix_columns_internal(state: &mut [u8; 16]) -> Result<(), Error> {
     require_self_test_started()?;
@@ -457,9 +477,10 @@ impl KeySchedule {
 /// An AES key for the raw block cipher (FIPS 197), with no mode.
 ///
 /// This is the block cipher the power-up self-tests, CTR_DRBG and CMAC
-/// run on, and the key of [`crate::ecb_encrypt`] and
-/// [`crate::ecb_decrypt`]. Its constructor is a non-service interface: it
-/// applies no algorithm-profile gate and admits the self-test state.
+/// run on, and the key of `ecb_encrypt` and `ecb_decrypt`, which exist
+/// only with the `testing-interfaces` feature. Its constructor is a
+/// non-service interface: it applies no algorithm-profile gate and admits
+/// the self-test state.
 ///
 /// ```compile_fail,E0599
 /// let k = oxicrypt_aes::EcbKey::new(&[0u8; 16]).unwrap();

@@ -6,8 +6,8 @@
 //! from [`crate::block`]:
 //!
 //!   * **ECB** — SP 800-38A §6.1. Encrypt / decrypt whole-block
-//!     messages with no chaining. Primarily exposed to support the
-//!     per-block CAVP KATs; not recommended for general use.
+//!     messages with no chaining. It is not a service: its functions are
+//!     testing interfaces.
 //!   * **CBC** — SP 800-38A §6.2. Requires a 16-byte IV, which the
 //!     caller makes unpredictable to an adversary before the message is
 //!     encrypted (SP 800-38A Appendix C), and a block-aligned plaintext
@@ -22,8 +22,36 @@
 //! Each public mode function takes the key type bound to its mode and
 //! is gated on that mode's service for the key's size; it then calls an
 //! ungated core, parameterised over [`BlockCipher`], which the power-up
-//! self-tests call directly. The same core runs over AES-128, AES-192
+//! self-tests call directly, except that the ECB ones run the block
+//! cipher itself. The same core runs over AES-128, AES-192
 //! and AES-256.
+//!
+//! # Testing interfaces
+//!
+//! `ecb_encrypt` and `ecb_decrypt`, for the ACVP tests and the
+//! benchmarks, and `ghash_mul_portable_internal`, for the constant-time
+//! harness, exist only with the `testing-interfaces` feature. Without the
+//! feature none of the three compiles, and each block below is a
+//! `compile_fail` test; with the feature on, each is an ordinary doctest:
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! fn encrypt(key: &oxicrypt_aes::EcbKey, out: &mut [u8; 16]) {
+//!     let _ = oxicrypt_aes::ecb_encrypt(key, &[0; 16], out);
+//! }
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! fn decrypt(key: &oxicrypt_aes::EcbKey, out: &mut [u8; 16]) {
+//!     let _ = oxicrypt_aes::ecb_decrypt(key, &[0; 16], out);
+//! }
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_aes::modes::ghash_mul_portable_internal(&mut [0; 16], &[0; 16]);
+//! ```
 
 #![allow(
     clippy::indexing_slicing,
@@ -34,9 +62,11 @@
     clippy::many_single_char_names
 )]
 
+#[cfg(any(test, feature = "testing-interfaces"))]
+use oxicrypt_module::require_self_test_started;
 use oxicrypt_module::{
     Error, Rbg, RbgError, SelfTestStarted, require_allowed, require_operational,
-    require_self_test_started, require_self_test_started_token,
+    require_self_test_started_token,
 };
 use oxicrypt_zeroize::Zeroizing;
 
@@ -45,9 +75,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::wipe::{WipedBlock, WipedBuffer, wipe_gcm_iv};
 
-use crate::block::{
-    BLOCK_SIZE, CBC_SERVICES, CTR_SERVICES, ECB_SERVICES, EcbKey, GCM_SERVICES, KeySchedule,
-};
+#[cfg(any(test, feature = "testing-interfaces"))]
+use crate::block::ECB_SERVICES;
+use crate::block::{BLOCK_SIZE, CBC_SERVICES, CTR_SERVICES, EcbKey, GCM_SERVICES, KeySchedule};
 
 /// Minimal block-cipher primitive used by mode code.
 ///
@@ -564,6 +594,9 @@ impl core::fmt::Display for ModeError {
 /// ECB-encrypt `input` into `output`. Both buffers must have the
 /// same length and that length must be a non-zero multiple of 16.
 ///
+/// Not a service of the module: available only with the
+/// `testing-interfaces` feature, for the ACVP tests and the benchmarks.
+///
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
@@ -572,13 +605,16 @@ impl core::fmt::Display for ModeError {
 /// Returns [`ModeError::InvalidPayloadLength`] when `input` is empty, and
 /// [`ModeError::NotBlockAligned`] when the lengths differ or are not a
 /// multiple of 16.
+#[cfg(any(test, feature = "testing-interfaces"))]
 pub fn ecb_encrypt(key: &EcbKey, input: &[u8], output: &mut [u8]) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(ECB_SERVICES))?;
     ecb_encrypt_core(&key.schedule, input, output)
 }
 
-/// [`ecb_encrypt`] without the service gates, for the power-up self-tests.
+/// [`ecb_encrypt`] without the gates, over any block cipher, so that a
+/// test can run it over one that fails.
+#[cfg(any(test, feature = "testing-interfaces"))]
 pub(crate) fn ecb_encrypt_core<B: BlockCipher>(
     cipher: &B,
     input: &[u8],
@@ -605,6 +641,9 @@ pub(crate) fn ecb_encrypt_core<B: BlockCipher>(
 /// ECB-decrypt `input` into `output`, under the length rules of
 /// [`ecb_encrypt`].
 ///
+/// Not a service of the module: available only with the
+/// `testing-interfaces` feature, for the ACVP tests.
+///
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
@@ -615,13 +654,16 @@ pub(crate) fn ecb_encrypt_core<B: BlockCipher>(
 /// multiple of 16. A module that enters its error state while the
 /// decryption runs stops it with [`ModeError::Module`], and `output` is
 /// then zeroized, so no partial plaintext is left in it.
+#[cfg(any(test, feature = "testing-interfaces"))]
 pub fn ecb_decrypt(key: &EcbKey, input: &[u8], output: &mut [u8]) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(ECB_SERVICES))?;
     ecb_decrypt_core(&key.schedule, input, output)
 }
 
-/// [`ecb_decrypt`] without the service gates, for the power-up self-tests.
+/// [`ecb_decrypt`] without the gates, over any block cipher, so that a
+/// test can run it over one that fails.
+#[cfg(any(test, feature = "testing-interfaces"))]
 pub(crate) fn ecb_decrypt_core<B: BlockCipher>(
     cipher: &B,
     input: &[u8],
@@ -901,11 +943,12 @@ fn gf_mul_portable(x: &mut [u8; 16], h: &[u8; 16]) {
 }
 
 /// The portable GHASH multiplication, `x` becoming `x · h`, for the
-/// constant-time harness.
+/// constant-time harness: available only with the `testing-interfaces`
+/// feature.
 ///
-/// Not a service of the module: it is reachable only so that the timing
-/// of the portable multiplication can be measured directly, and it is
-/// hidden from the documented API.
+/// Not a service of the module: it exists only so that the timing of the
+/// portable multiplication can be measured directly, and it is hidden
+/// from the documented API.
 ///
 /// # Errors
 ///
@@ -913,6 +956,7 @@ fn gf_mul_portable(x: &mut [u8; 16], h: &[u8; 16]) {
 /// [`oxicrypt_module::require_self_test_started`] admits the call: in
 /// `Operational`, or in `SelfTest` on the thread running the power-up
 /// self-tests.
+#[cfg(any(test, feature = "testing-interfaces"))]
 #[doc(hidden)]
 pub fn ghash_mul_portable_internal(x: &mut [u8; 16], h: &[u8; 16]) -> Result<(), Error> {
     require_self_test_started()?;

@@ -4793,7 +4793,7 @@ documented here only for completeness:
         let rows = service_table_rows(&policy);
         assert!(
             rows.len() >= 110,
-            "read only {} rows from §4.2 against a measured 119 — the table parser is broken, \
+            "read only {} rows from §4.2, below the floor of 110 — the table parser is broken, \
              not the table",
             rows.len()
         );

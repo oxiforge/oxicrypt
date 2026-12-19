@@ -18,7 +18,8 @@ name = "acvp-harness"
 path = "src/main.rs"
 
 [dependencies]
-oxicrypt-aes = { workspace = true }
+# The ECB functions are testing interfaces.
+oxicrypt-aes = { workspace = true, features = ["testing-interfaces"] }
 oxicrypt-cmac = { workspace = true }
 oxicrypt-dh = { workspace = true }
 # The CAVP DRBG vectors supply the entropy input, so the harness needs the

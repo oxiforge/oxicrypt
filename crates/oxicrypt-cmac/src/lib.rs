@@ -22,6 +22,12 @@
 //! implementation is inherited from `oxicrypt-aes`; see that crate's
 //! lib.rs header for its side-channel rationale.
 //!
+//! # The `testing-interfaces` feature (default OFF)
+//!
+//! `cmac::subkeys_from_l_internal`, which the constant-time harness
+//! measures, compiles only with the `testing-interfaces` feature, which no
+//! shipped build enables.
+//!
 //! # Power-up self-tests
 //!
 //! [`KATS`] exposes two KATs per AES key size (six entries total),

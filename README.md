@@ -240,7 +240,7 @@ sequencing.
 |--------|-----------|----------|
 | Hashing | SHA-1, SHA-2 (224/256/384/512/512-224/512-256), SHA-3 (224/256/384/512), SHAKE128, SHAKE256 | FIPS 180-4, FIPS 202 |
 | MAC | HMAC over all 11 approved hashes, AES-CMAC (128/192/256) | FIPS 198-1, SP 800-38B |
-| Symmetric | AES-128/192/256 in ECB, CBC, CTR, GCM, CCM, KW, KWP modes | FIPS 197, SP 800-38A/C/D/F |
+| Symmetric | AES-128/192/256 in CBC, CTR, GCM, CCM, KW, KWP modes; ECB is compiled only for testing, with the default-off `testing-interfaces` feature | FIPS 197, SP 800-38A/C/D/F |
 | DRBG | CTR_DRBG (AES-128/192/256), Hash_DRBG (SHA-256/384/512), HMAC_DRBG (SHA-256/384/512) | SP 800-90A Rev. 1 |
 | KDF | SP 800-108r1 (counter/feedback/double-pipeline), SP 800-56C Rev 2 KDA-HKDF, TLS 1.2 KDF with the extended master secret (HMAC-SHA-256/384/512), TLS 1.3 KDF (HMAC-SHA-256/384), PBKDF2 | SP 800-108, SP 800-56Cr2, SP 800-132, SP 800-135r1, RFC 7627, RFC 8446 |
 | SP 800-185 | cSHAKE, KMAC, TupleHash, ParallelHash (+ XOF variants) | SP 800-185 |

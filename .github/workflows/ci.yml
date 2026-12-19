@@ -335,7 +335,9 @@ jobs:
           done
       # Lints the feature-off configuration the module ships, which a
       # workspace clippy never sees: `acvp-harness` turns the feature on there.
-      - name: cargo clippy -p oxicrypt-ml-dsa -p oxicrypt-ml-kem -p oxicrypt-slh-dsa (feature off)
+      # The AES and CMAC crates run one to a command, so that neither run can
+      # turn a feature on for the other.
+      - name: cargo clippy, post-quantum, AES and CMAC crates (feature off)
         if: ${{ !cancelled() }}
         run: |
           if [ "${{ needs.scope.outputs.rust }}" != "true" ]; then
@@ -343,6 +345,8 @@ jobs:
             exit 0
           fi
           cargo clippy -p oxicrypt-ml-dsa -p oxicrypt-ml-kem -p oxicrypt-slh-dsa --all-targets -- -D warnings
+          cargo clippy -p oxicrypt-aes --all-targets -- -D warnings
+          cargo clippy -p oxicrypt-cmac --all-targets -- -D warnings
       # Neither feature reaches a shipped package's build. The control on
       # `acvp-harness`, which enables `testing-interfaces`, must match.
       - name: shipped packages enable neither testing-interfaces nor fault-injection
@@ -442,6 +446,31 @@ jobs:
               | awk '{s += $4} END {print s + 0}')"
             echo "$pkg: $n doctests passed"
             [ "$n" -ge "$min" ] || { echo "$pkg passed $n doctests, expected at least $min" >&2; exit 1; }
+          done
+      # Only nightly rustdoc compares the error code a `compile_fail` doctest
+      # names with the one the compiler gives. The testing-interface doctests
+      # are ordinary ones with the feature on, so the second run of a package
+      # shows that each fails in the first for want of the feature alone.
+      - name: Install nightly toolchain
+        if: ${{ !cancelled() }}
+        run: rustup toolchain install nightly --profile minimal
+      # One package to a command, so that no other package turns a feature on.
+      # rustdoc prints a result line for each of its runs, so the passed
+      # counts are summed. Fail closed on a package that passes no doctest.
+      - name: doctests-nightly
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          for run in oxicrypt-aes: oxicrypt-cmac: oxicrypt-drbg: oxicrypt-module: \
+                     oxicrypt-aes:testing-interfaces oxicrypt-cmac:testing-interfaces \
+                     oxicrypt-drbg:testing-interfaces; do
+            pkg="${run%%:*}"; feature="${run##*:}"
+            log="$RUNNER_TEMP/doctest-nightly-$pkg-${feature:-default}.log"
+            cargo +nightly test --doc -p "$pkg" ${feature:+--features "$feature"} --color never 2>&1 | tee "$log"
+            n="$({ grep -Eo 'test result: ok\. [0-9]+ passed' "$log" || true; } \
+              | awk '{s += $4} END {print s + 0}')"
+            echo "$pkg (${feature:-default features}): $n doctests passed on nightly"
+            [ "$n" -gt 0 ] || { echo "$pkg (${feature:-default features}) passed no doctest on nightly" >&2; exit 1; }
           done
 
   build:

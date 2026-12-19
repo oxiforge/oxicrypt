@@ -1,6 +1,6 @@
 # oxicrypt-aes
 
-AES block cipher and modes (ECB, CBC, CTR, GCM, CCM, KW, KWP) per FIPS 197 / SP 800-38{A,B,C,D,F}
+AES block cipher and modes (CBC, CTR, GCM, CCM, KW, KWP) per FIPS 197 / SP 800-38{A,B,C,D,F}
 
 Part of [oxicrypt](https://github.com/oxiforge/oxicrypt) — a cryptographic module targeting
 FIPS 140-3 Level 1, written entirely in Rust. No C, and no FFI into legacy

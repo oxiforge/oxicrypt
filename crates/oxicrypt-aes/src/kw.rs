@@ -55,6 +55,18 @@
 //! For both KW and KWP, the wrapped output length equals the input
 //! plaintext length rounded up to the next multiple of 8 **plus** 8
 //! bytes for the prepended integrity-check semiblock.
+//!
+//! # Testing interface
+//!
+//! `kwp_check_internal` exists only with the `testing-interfaces`
+//! feature, for the constant-time harness. Without the feature it does
+//! not compile, and the block below is a `compile_fail` test; with the
+//! feature on, it is an ordinary doctest:
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_aes::kw::kwp_check_internal(&[0; 8], &[0; 8]);
+//! ```
 
 #![allow(
     clippy::indexing_slicing,
@@ -68,9 +80,10 @@
 
 use core::mem::MaybeUninit;
 
+#[cfg(any(test, feature = "testing-interfaces"))]
+use oxicrypt_module::require_self_test_started;
 use oxicrypt_module::{
-    Error, SelfTestStarted, require_allowed, require_operational, require_self_test_started,
-    require_self_test_started_token,
+    Error, SelfTestStarted, require_allowed, require_operational, require_self_test_started_token,
 };
 
 use crate::block::{KW_SERVICES, KWP_SERVICES, KeySchedule};
@@ -673,7 +686,8 @@ fn kwp_check(aiv: &[u8; SEMI], padded: &[u8]) -> Result<usize, ModeError> {
 
 /// The integrity check of a KWP unwrap after its inverse-cipher pass,
 /// over a given decrypted initial value `aiv` and padded plaintext
-/// `padded`, for the constant-time harness.
+/// `padded`, for the constant-time harness: available only with the
+/// `testing-interfaces` feature.
 ///
 /// Not a service of the module: it takes the decrypted values directly,
 /// so that the timing of the check can be measured without the AES
@@ -687,6 +701,7 @@ fn kwp_check(aiv: &[u8; SEMI], padded: &[u8]) -> Result<usize, ModeError> {
 /// [`ModeError::TagMismatch`] if the ICV prefix does not match, the
 /// indicator is outside `8(n - 1) < mli <= 8n` for `padded` of `n`
 /// semiblocks, or a padding octet is non-zero.
+#[cfg(any(test, feature = "testing-interfaces"))]
 #[doc(hidden)]
 pub fn kwp_check_internal(aiv: &[u8; SEMI], padded: &[u8]) -> Result<usize, ModeError> {
     require_self_test_started()?;

@@ -57,7 +57,8 @@
 //!   Set once at initialization via
 //!   [`initialize_with_profile`].
 //! - [`Service`] — per-algorithm-and-parameter enumeration of
-//!   every approved service in the module. Used with
+//!   the module's approved services and of its AES-ECB testing
+//!   interfaces, which are not services. Used with
 //!   [`require_allowed`] to enforce profile restrictions.
 //!
 //! The test registry is **not** assembled by linker-section
@@ -1054,11 +1055,15 @@ pub fn initialize_with_profile(
     initialize(integrity, tests, profile)
 }
 
-/// Enumeration of every approved service in the module, at the
-/// algorithm-and-parameter level.
+/// Enumeration of the module's approved services and of its AES-ECB
+/// testing interfaces, at the algorithm-and-parameter level.
+///
+/// `Aes128Ecb`, `Aes192Ecb` and `Aes256Ecb` are not services. They gate
+/// the ECB functions of `oxicrypt-aes`, which compile only with that
+/// crate's `testing-interfaces` feature.
 ///
 /// Each variant represents a specific algorithm instantiation (e.g.
-/// `Aes128Ecb` not just `Aes`). This granularity is necessary
+/// `Aes128Cbc` not just `Aes`). This granularity is necessary
 /// because CNSA restrictions operate at the key-size and hash-size
 /// level.
 ///

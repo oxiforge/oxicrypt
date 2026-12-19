@@ -97,6 +97,7 @@ pub(crate) enum WipedBuffer {
     /// The 16-byte working block of an ECB encryption or decryption,
     /// which holds a plaintext block on the way in or out (SP 800-38A
     /// §6.1).
+    #[cfg(any(test, feature = "testing-interfaces"))]
     EcbBlock,
     /// The 16-byte working block of a CBC encryption or decryption,
     /// which holds a plaintext block XORed with the chaining value, or the

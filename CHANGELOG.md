@@ -88,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Corrected the Apple signing instructions in the README and `BUILD-PROVENANCE.txt`, which gave one `codesign` command: a library or program is code signed twice before the integrity signer and once after it, with the commands in `docs/integrity-signing.md`.
 - Documented, in the README, `docs/integration.md` and `BUILD-PROVENANCE.txt`, that a program linking the static library on Linux or Android must be linked with `-Wl,-z,now`; the signer refuses one that is not. `docs/integration.md` also lists the system libraries to link on Linux.
 
+- **Breaking for Rust callers of `oxicrypt-aes` and `oxicrypt-cmac`:** `ecb_encrypt`, `ecb_decrypt`, `mix_columns_internal`, `inv_mix_columns_internal`, `ghash_mul_portable_internal` and `kwp_check_internal` in `oxicrypt-aes`, and `subkeys_from_l_internal` in `oxicrypt-cmac`, compile only with the crate's new default-off `testing-interfaces` feature, which no shipped build enables.
 - `ccm_decrypt` in `oxicrypt-aes` does the work of a wrong tag on a malformed input, a nonce outside 7 to 13 bytes or a ciphertext too long for its nonce: it makes the same block-cipher calls over the same lengths before it returns `TagMismatch`.
 
 ### Deprecated

@@ -28,6 +28,19 @@
 //! fixes its MAC length at construction, between 8 and 16 bytes;
 //! [`cmac()`] returns the full tag truncated to that length and
 //! [`cmac_verify()`] accepts a MAC of exactly that length.
+//!
+//! # Testing interface
+//!
+//! `subkeys_from_l_internal` exists only with the `testing-interfaces`
+//! feature, for the constant-time harness. Without the feature it does
+//! not compile, and the block below is a `compile_fail` test; with the
+//! feature on, it is an ordinary doctest:
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let (mut k1, mut k2) = ([0; 16], [0; 16]);
+//! let _ = oxicrypt_cmac::cmac::subkeys_from_l_internal(&[0; 16], &mut k1, &mut k2);
+//! ```
 
 #![allow(
     clippy::indexing_slicing,
@@ -39,9 +52,11 @@
 use core::mem::MaybeUninit;
 
 use oxicrypt_aes::{BlockCipher, EcbKey, ModeError};
+#[cfg(any(test, feature = "testing-interfaces"))]
+use oxicrypt_module::require_self_test_started;
 use oxicrypt_module::{
     Error, SelfTestStarted, Service, require_allowed, require_operational,
-    require_self_test_started, require_self_test_started_token,
+    require_self_test_started_token,
 };
 
 use crate::wipe::{WipedBlock, WipedBuffer};
@@ -237,7 +252,8 @@ fn derive_subkeys<B: BlockCipher>(
 }
 
 /// The subkeys K1 = L · x and K2 = K1 · x of SP 800-38B §6.1 steps 2 to
-/// 4, from a given `l`, into `k1` and `k2`, for the constant-time harness.
+/// 4, from a given `l`, into `k1` and `k2`, for the constant-time harness:
+/// available only with the `testing-interfaces` feature.
 ///
 /// Not a service of the module: it takes L directly, so that the timing
 /// of the doubling can be measured on chosen values of L, and it is
@@ -249,6 +265,7 @@ fn derive_subkeys<B: BlockCipher>(
 /// [`oxicrypt_module::require_self_test_started`] admits the call: in
 /// `Operational`, or in `SelfTest` on the thread running the power-up
 /// self-tests.
+#[cfg(any(test, feature = "testing-interfaces"))]
 #[doc(hidden)]
 pub fn subkeys_from_l_internal(
     l: &[u8; BLOCK_SIZE],

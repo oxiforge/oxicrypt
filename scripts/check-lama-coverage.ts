@@ -668,8 +668,9 @@ function manifestNames(text: string): Map<string, Set<string>> {
 const GUARDED_COUNT = 163;
 
 /// Service entry points of the KDF, TLS KDF, AES-mode and CMAC crates, approved
-/// or kept for a deprecated C function. They refuse service until the module is
-/// operational, so they open with the service gate `require_operational()?`. No other function in the sweep may: an
+/// or kept for a deprecated C function, and the ECB testing interfaces, which
+/// carry the same gates. They refuse until the module is operational, so they
+/// open with the service gate `require_operational()?`. No other function in the sweep may: an
 /// `*_internal` function, a non-service constructor and an output point a
 /// CAST uses must admit `SelfTest`.
 const SERVICE_GATED: [string, string][] = [

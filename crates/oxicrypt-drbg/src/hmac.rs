@@ -31,19 +31,19 @@
 //! feature on, as a workspace build that includes the CAVP harness has it,
 //! each block is an ordinary doctest:
 //!
-#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail")]
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0599")]
 #![cfg_attr(feature = "testing-interfaces", doc = "```")]
 //! let mut d = oxicrypt_drbg::HmacDrbgSha256::new();
 //! let _ = d.instantiate(&[0; 32], &[0; 16], &[]);
 //! ```
 //!
-#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail")]
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0599")]
 #![cfg_attr(feature = "testing-interfaces", doc = "```")]
 //! let mut d = oxicrypt_drbg::HmacDrbgSha256::new();
 //! let _ = d.reseed(&[0; 32], &[]);
 //! ```
 //!
-#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail")]
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0599")]
 #![cfg_attr(feature = "testing-interfaces", doc = "```")]
 //! let mut d = oxicrypt_drbg::HmacDrbgSha256::new();
 //! let mut out = [0u8; 32];

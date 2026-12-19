@@ -1,6 +1,6 @@
 [package]
 name = "oxicrypt-aes"
-description = "AES block cipher and modes (ECB, CBC, CTR, GCM, CCM, KW, KWP) per FIPS 197 / SP 800-38{A,B,C,D,F}"
+description = "AES block cipher and modes (CBC, CTR, GCM, CCM, KW, KWP) per FIPS 197 / SP 800-38{A,B,C,D,F}"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -30,6 +30,10 @@ accel-aes = ["dep:oxicrypt-aes-accel"]
 # Test seams counting each wipe of a named intermediate buffer or key
 # schedule and each write to a CCM decryption's output, default OFF.
 fault-injection = []
+# The ECB functions, for the ACVP tests and the benchmarks, and the raw
+# MixColumns, InvMixColumns, GHASH and KWP-check functions, for the
+# constant-time harness, default OFF.
+testing-interfaces = []
 
 [package.metadata.lama]
 # Registry discovery (LAMA SPEC.md, "Package registry discovery"). Must be a

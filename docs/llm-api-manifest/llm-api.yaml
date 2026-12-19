@@ -110,14 +110,14 @@ modules:
       - oxicrypt-sha
 
   - name: oxicrypt-cmac
-    description: AES-CMAC (SP 800-38B) over AES-128/192/256, through a non-Clone CmacKey that fixes its MAC length.
+    description: AES-CMAC (SP 800-38B) over AES-128/192/256, through a non-Clone CmacKey that fixes its MAC length; a default-off testing-interfaces feature compiles subkeys_from_l_internal, which the constant-time harness measures.
     no_std: true
     depends_on:
       - oxicrypt-module
       - oxicrypt-aes
 
   - name: oxicrypt-aes
-    description: AES block cipher (FIPS 197) and ECB/CBC/CTR/GCM/CCM/KW/KWP modes, each mode taking a non-Clone key type bound to it and gated on that mode's service, whose SSPs are the AES keys and the GCM IV of an encryption, a CSP from its draw inside gcm_encrypt until the encryption consumes it and a PSP after (SP 800-38D section 9.1 item 2), all other IVs, counters and nonces being public parameters.
+    description: AES block cipher (FIPS 197) and CBC/CTR/GCM/CCM/KW/KWP modes, each mode taking a non-Clone key type bound to it and gated on that mode's service, whose SSPs are the AES keys and the GCM IV of an encryption, a CSP from its draw inside gcm_encrypt until the encryption consumes it and a PSP after (SP 800-38D section 9.1 item 2), all other IVs, counters and nonces being public parameters; a default-off testing-interfaces feature compiles ecb_encrypt, ecb_decrypt and the raw functions the constant-time harness measures.
     no_std: true
     depends_on: [oxicrypt-module]
 
@@ -593,7 +593,7 @@ types:
   - name: Service
     module: oxicrypt-module
     kind: enum
-    description: Per-algorithm-and-parameter enumeration of every approved service, used with require_allowed() to enforce profile restrictions.
+    description: Per-algorithm-and-parameter enumeration of the approved services and of the AES-ECB testing interfaces, which are not services, used with require_allowed() to enforce profile restrictions.
 
   - name: SelfTestStarted
     module: oxicrypt-module
@@ -750,7 +750,7 @@ types:
   - name: EcbKey
     module: oxicrypt-aes
     kind: struct
-    description: Hidden AES key for the raw block cipher, built by EcbKey::new(key) from 16, 24 or 32 bytes, or by EcbKey::zeroed(len) followed by EcbKey::expand_in_place(key), which expands the schedule where the key already lies; EcbKey::new and EcbKey::expand_in_place are non-service interfaces with no profile gate that admit the self-test state, used by the CASTs, CTR_DRBG and CMAC (CMAC through the in-place pair), and the key of ecb_encrypt and ecb_decrypt; not Clone.
+    description: Hidden AES key for the raw block cipher, built by EcbKey::new(key) from 16, 24 or 32 bytes, or by EcbKey::zeroed(len) followed by EcbKey::expand_in_place(key), which expands the schedule where the key already lies; EcbKey::new and EcbKey::expand_in_place are non-service interfaces with no profile gate that admit the self-test state, used by the CASTs, CTR_DRBG and CMAC (CMAC through the in-place pair), and the key of the testing interfaces ecb_encrypt and ecb_decrypt; not Clone.
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -5734,7 +5734,7 @@ functions:
   - name: ecb_encrypt
     module: oxicrypt-aes
     family: aes-mode-encrypt
-    description: AES-ECB encrypt; identical plaintext blocks produce identical ciphertext, so do not use for general-purpose encryption.
+    description: AES-ECB encrypt, a testing interface that compiles only with the default-off testing-interfaces feature; tested through ACVP and offered by no service of the signed library; identical plaintext blocks produce identical ciphertext.
     signature: >-
       pub fn ecb_encrypt(key: &EcbKey, input: &[u8],
       output: &mut [u8]) -> Result<(), ModeError>
@@ -5764,13 +5764,13 @@ functions:
     security:
       constant_time: false
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
 
   - name: ecb_decrypt
     module: oxicrypt-aes
     family: aes-mode-decrypt
-    description: AES-ECB decrypt.
+    description: AES-ECB decrypt, a testing interface that compiles only with the default-off testing-interfaces feature; tested through ACVP and offered by no service of the signed library.
     signature: >-
       pub fn ecb_decrypt(key: &EcbKey, input: &[u8],
       output: &mut [u8]) -> Result<(), ModeError>
@@ -5802,7 +5802,7 @@ functions:
     security:
       constant_time: false
       handles_secrets: true
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
 
   # ── AES-CBC (SP 800-38A §6.2) ─────────────────────────────────────

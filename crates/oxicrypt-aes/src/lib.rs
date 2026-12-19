@@ -4,7 +4,6 @@
 //!
 //! | Service | Standard | Key | Entry point |
 //! |---------|----------|-----|-------------|
-//! | ECB encrypt/decrypt     | SP 800-38A §6.1 | `EcbKey` | [`ecb_encrypt`] / [`ecb_decrypt`] |
 //! | CBC encrypt/decrypt     | SP 800-38A §6.2 | [`CbcKey`] | [`cbc_encrypt`] / [`cbc_decrypt`] |
 //! | CTR mode                | SP 800-38A §6.5 | [`CtrKey`] | [`ctr`] |
 //! | GCM authenticated encrypt/decrypt | SP 800-38D (96-bit IV, 128-bit tag); encryption draws the whole IV from a caller-owned DRBG (§8.2.2) and returns it with the tag in [`GcmSealed`], the approved sources being the DRBG types of the `oxicrypt-drbg` crate, any other [`oxicrypt_module::Rbg`] implementation being outside the approved service; decryption takes the IV the encrypting party returned | [`GcmKey`] | [`gcm_encrypt`] (key, [`oxicrypt_module::Rbg`], AAD, plaintext, `ciphertext_out`) / [`gcm_decrypt`] (key, IV, AAD, ciphertext, tag, `plaintext_out`) |
@@ -33,11 +32,20 @@
 //! service gates zeroizes the caller's output buffer before it returns,
 //! and every wrap that fails after them zeroizes what it wrote there.
 //!
-//! ECB is exposed so the ACVP harness can drive the per-block CAVP
-//! KATs. CTR_DRBG and AES-CMAC do not call it: they run the raw block
-//! cipher of the hidden `EcbKey` through [`BlockCipher`]. It is **not**
-//! intended for direct use as a confidentiality mode by application
-//! callers.
+//! # The `testing-interfaces` feature (default OFF)
+//!
+//! Seven functions compile only with a `testing-interfaces` feature, which
+//! no shipped build enables: six with this crate's, and
+//! `subkeys_from_l_internal` with that of `oxicrypt-cmac`.
+//!
+//! - `ecb_encrypt` and `ecb_decrypt` (SP 800-38A §6.1), over the hidden
+//!   `EcbKey`. ECB is tested through ACVP, which the validation of CTR_DRBG
+//!   relies on, and is not an approved service. CTR_DRBG, AES-CMAC and the
+//!   ECB power-up self-tests do not call these functions: they run the raw
+//!   block cipher of `EcbKey`.
+//! - `block::mix_columns_internal`, `block::inv_mix_columns_internal`,
+//!   `modes::ghash_mul_portable_internal` and `kw::kwp_check_internal`,
+//!   which the constant-time harness measures.
 //!
 //! # Power-up self-tests
 //!
@@ -127,10 +135,10 @@
 //! | GCM encryption: the tag between the core writing it and its copy into [`GcmSealed`] (`GcmSealTag`) | on every exit of [`gcm_encrypt`] after the IV draw |
 //! | GCM decryption: the caller's output buffer | on a module error after the tag has verified |
 //! | GHASH multiplication: the operands V and Z, and the product of the accelerated path | on every exit of each multiplication |
-//! | ECB: the 16-byte working block (`EcbBlock`) | on every exit of [`ecb_encrypt`] and [`ecb_decrypt`] |
+//! | ECB, with `testing-interfaces`: the 16-byte working block (`EcbBlock`) | on every exit of `ecb_encrypt` and `ecb_decrypt` |
 //! | CBC: the 16-byte working block (`CbcBlock`) | on every exit of [`cbc_encrypt`] and [`cbc_decrypt`] |
 //! | CTR: the counter block T_j and the output block O_j | on every exit of [`ctr`] |
-//! | ECB and CBC decryption and CTR: the caller's output buffer | on a module error partway through |
+//! | CBC decryption, CTR and, with `testing-interfaces`, ECB decryption: the caller's output buffer | on a module error partway through |
 //! | CCM encryption: the CBC-MAC state Y, S0, the keystream block and the block holding a plaintext block for the CBC-MAC (`CcmPlaintextBlock`) | on every exit of [`ccm_encrypt`] |
 //! | CCM decryption: the CBC-MAC state and the 16-byte locals holding a keystream block, a decrypted payload block, S0 or the recomputed tag | on every exit of [`ccm_decrypt`] |
 //! | KW and KWP: the register A and the 16-byte working block, in wrap and unwrap | on every exit of each wrap and unwrap |
@@ -155,10 +163,11 @@
 //!
 //! The hidden constructor `EcbKey::new` is a non-service interface: it
 //! applies no algorithm-profile gate and admits the self-test state, for
-//! the self-tests, CTR_DRBG and CMAC. The only service over an `EcbKey` is
-//! ECB, which is gated. The hidden per-block methods of [`BlockCipher`]
-//! check the module state again on every block, so a self-test proof held
-//! across a transition to the error state drives no further blocks.
+//! the self-tests, CTR_DRBG and CMAC. No service takes an `EcbKey`; the
+//! ECB testing interfaces do, and apply both gates. The hidden per-block
+//! methods of [`BlockCipher`] check the module state again on every block,
+//! so a self-test proof held across a transition to the error state drives
+//! no further blocks.
 //!
 //! # Side-channel posture
 //!
@@ -222,8 +231,10 @@ pub use kw::{
 };
 pub use modes::{
     BlockCipher, CbcKey, CtrKey, GcmKey, GcmSealed, ModeError, cbc_decrypt, cbc_encrypt, ctr,
-    ecb_decrypt, ecb_encrypt, gcm_decrypt, gcm_encrypt, mode_error_variants,
+    gcm_decrypt, gcm_encrypt, mode_error_variants,
 };
+#[cfg(any(test, feature = "testing-interfaces"))]
+pub use modes::{ecb_decrypt, ecb_encrypt};
 
 #[cfg(test)]
 extern crate std;

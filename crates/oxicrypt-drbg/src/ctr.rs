@@ -36,45 +36,45 @@
 //! feature on, as a workspace build that includes the CAVP harness has it,
 //! each block is an ordinary doctest:
 //!
-#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail")]
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0599")]
 #![cfg_attr(feature = "testing-interfaces", doc = "```")]
 //! let mut d = oxicrypt_drbg::CtrDrbgAes256::new();
 //! let _ = d.instantiate_no_df(&[0; 48]);
 //! ```
 //!
-#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail")]
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0599")]
 #![cfg_attr(feature = "testing-interfaces", doc = "```")]
 //! let mut d = oxicrypt_drbg::CtrDrbgAes256::new();
 //! let _ = d.instantiate_df(&[0; 32], &[0; 16], &[]);
 //! ```
 //!
-#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail")]
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0599")]
 #![cfg_attr(feature = "testing-interfaces", doc = "```")]
 //! let mut d = oxicrypt_drbg::CtrDrbgAes256::new();
 //! let _ = d.reseed_no_df(&[0; 48]);
 //! ```
 //!
-#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail")]
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0599")]
 #![cfg_attr(feature = "testing-interfaces", doc = "```")]
 //! let mut d = oxicrypt_drbg::CtrDrbgAes256::new();
 //! let _ = d.reseed_df(&[0; 32], &[]);
 //! ```
 //!
-#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail")]
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0599")]
 #![cfg_attr(feature = "testing-interfaces", doc = "```")]
 //! let mut d = oxicrypt_drbg::CtrDrbgAes256::new();
 //! let mut out = [0u8; 16];
 //! let _ = d.generate_no_df_pr(&[0; 48], &mut out);
 //! ```
 //!
-#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail")]
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0599")]
 #![cfg_attr(feature = "testing-interfaces", doc = "```")]
 //! let mut d = oxicrypt_drbg::CtrDrbgAes256::new();
 //! let mut out = [0u8; 16];
 //! let _ = d.generate_df_pr(&[0; 32], &[], &mut out);
 //! ```
 //!
-#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail")]
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0599")]
 #![cfg_attr(feature = "testing-interfaces", doc = "```")]
 //! let mut d = oxicrypt_drbg::CtrDrbgAes256::new();
 //! let mut out = [0u8; 16];

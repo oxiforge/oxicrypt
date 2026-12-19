@@ -15,8 +15,10 @@ oxicrypt-ecdh = { workspace = true }
 oxicrypt-eddsa = { workspace = true }
 oxicrypt-drbg = { workspace = true }
 oxicrypt-module = { workspace = true }
-oxicrypt-aes = { workspace = true }
-oxicrypt-cmac = { workspace = true }
+# The targets `aes_gmul`, `ghash`, `kwp_unwrap` and `cmac_subkey` measure raw
+# functions that are testing interfaces.
+oxicrypt-aes = { workspace = true, features = ["testing-interfaces"] }
+oxicrypt-cmac = { workspace = true, features = ["testing-interfaces"] }
 
 [features]
 # Builds the control targets: `cmac_verify_leaky`, whose comparison stops
