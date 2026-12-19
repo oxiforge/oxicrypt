@@ -12,9 +12,13 @@
 #                        signer, the signing and fixture scripts, the API
 #                        manifest the library embeds, the gate that runs the
 #                        fixture, or the build configuration
-#   code=true|false      anything other than a listed document changed. `false`
-#                        means every changed path is a document that no build,
-#                        lint, Miri or release-script job reads
+#   code=true|false      anything other than a listed document or the
+#                        top-level README.md changed. `false` means every
+#                        changed path is one of those files, which no build,
+#                        lint or Miri job reads, or that no path changed
+#   readme=true|false    the top-level README.md changed. The release-scripts
+#                        job runs the commands it states, so that job runs
+#                        when `code` or `readme` is true
 #
 # Why a script rather than a `paths:` filter in the workflow, or a second copy
 # of the regexes in YAML:
@@ -22,8 +26,10 @@
 #   * A required check in a workflow skipped by GitHub's `paths:` filter never
 #     reports at all — it sits at Pending and blocks the pull request forever.
 #     `.github/workflows/ci.yml` instead reads the values this prints in two
-#     ways: a job that reads no listed document may carry a job-level `if` on
-#     `code`, and GitHub reports a job skipped that way as successful; a job
+#     ways: a job that reads neither a listed document nor README.md may carry
+#     a job-level `if` on `code`, and one that reads README.md and no listed
+#     document an `if` on `code` or `readme`; GitHub reports a job skipped
+#     that way as successful; a job
 #     scoped by `rust`, `maxwell` or `bindings` always runs and passes early
 #     inside a step.
 #
@@ -56,23 +62,24 @@ emit() {
     echo "maxwell=$2"
     echo "bindings=$3"
     echo "code=$4"
-    [ -n "${5:-}" ] && echo "reason=$5"
+    echo "readme=$5"
+    [ -n "${6:-}" ] && echo "reason=$6"
     exit 0
 }
 
 if [ "$base" = "--paths" ]; then
     changed="$(cat)"
     if [ -z "$changed" ]; then
-        emit false false false false "no paths given"
+        emit false false false false false "no paths given"
     fi
 elif [ -z "$base" ]; then
     # No base to compare against — a manual dispatch, a fresh clone, an
     # orphan branch. Everything is in scope; say why, so a full run is never
     # mistaken for a considered decision.
-    emit true true true true "no base ref supplied; nothing to narrow against"
+    emit true true true true true "no base ref supplied; nothing to narrow against"
 else
     if ! git rev-parse --verify --quiet "$base" >/dev/null; then
-        emit true true true true "base ref '$base' does not resolve in this clone"
+        emit true true true true true "base ref '$base' does not resolve in this clone"
     fi
 
     merge_base="$(git merge-base "$base" "$head" 2>/dev/null || true)"
@@ -80,19 +87,19 @@ else
         # Deliberately NOT falling back to `git diff <base>`, which compares
         # against the WORKING TREE and answers a different question —
         # truthfully, which is what makes it dangerous.
-        emit true true true true "no merge base between '$base' and '$head'"
+        emit true true true true true "no merge base between '$base' and '$head'"
     fi
 
     # `--no-renames` lists both names of a moved file, so code moved to a
     # document's path still counts as code.
     if ! changed="$(git diff --no-renames --name-only "$merge_base" "$head" 2>/dev/null)"; then
-        emit true true true true "could not compute the diff"
+        emit true true true true true "could not compute the diff"
     fi
 
     # An empty diff is a real answer, not a failure: nothing changed, so no
     # optional gate can observe anything.
     if [ -z "$changed" ]; then
-        emit false false false false "no files changed between the merge base and the head"
+        emit false false false false false "no files changed between the merge base and the head"
     fi
 fi
 
@@ -130,14 +137,23 @@ known_crates_re='^crates/oxicrypt-(aes|aes-accel|cmac|dh|drbg|ecdh|ecdsa|eddsa|e
 
 # The documents that only the doc-guard tests and the acvp-evidence check
 # read, and the `doc-guard` and `acvp-evidence` jobs always run. This is a list of what may be skipped for, so a path
-# it does not name counts as code. `README.md` and `examples/` are left out
-# because the release scripts run the commands they state.
+# it does not name counts as code. `examples/` is left out because the release
+# scripts run the commands its how-tos state. The top-level `README.md` is left
+# out for the same reason and is matched by `readme_re` instead: of the jobs
+# keyed on `code`, only the release-scripts job reads it, so a change to it
+# sets `readme` rather than `code`.
 document_re='^(AGENTS|CHANGELOG|CLAUDE|CONTRIBUTING|ISA|ROADMAP|SECURITY)\.md$|^prd/[^/]+\.md$|^docs/.+\.md$|^docs/validation/acvp-demo-evidence\.json$'
+
+# The top-level README alone. A README under `docs/` is a listed document and
+# sets neither key; every other README, `examples/README.md` among them, is
+# code.
+readme_re='^README\.md$'
 
 rust=false
 maxwell=false
 bindings=false
 code=false
+readme=false
 unknown_crate=false
 
 while IFS= read -r f; do
@@ -145,14 +161,18 @@ while IFS= read -r f; do
     grep -qE "$rust_re" <<<"$f" && rust=true
     grep -qE "$maxwell_closure_re" <<<"$f" && maxwell=true
     grep -qE "$bindings_re" <<<"$f" && bindings=true
-    grep -qE "$document_re" <<<"$f" || code=true
+    if grep -qE "$readme_re" <<<"$f"; then
+        readme=true
+    else
+        grep -qE "$document_re" <<<"$f" || code=true
+    fi
     case "$f" in
         crates/*) grep -qE "$known_crates_re" <<<"$f" || unknown_crate=true ;;
     esac
 done <<<"$changed"
 
 if [ "$unknown_crate" = true ]; then
-    emit true true true true "a changed crates/ path is outside the known workspace inventory"
+    emit true true true true true "a changed crates/ path is outside the known workspace inventory"
 fi
 
-emit "$rust" "$maxwell" "$bindings" "$code" "computed from $(wc -l <<<"$changed") changed path(s)"
+emit "$rust" "$maxwell" "$bindings" "$code" "$readme" "computed from $(wc -l <<<"$changed") changed path(s)"

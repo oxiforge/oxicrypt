@@ -34,12 +34,14 @@ jobs:
   # drift silently in the dangerous direction.
   #
   # Most jobs that read no document carry a job-level `if` on `code`, and GitHub
-  # reports a job skipped that way as successful; `fmt`, `lama` and
+  # reports a job skipped that way as successful. `release-scripts`, which
+  # runs the commands the top-level README.md states, runs on `code` or
+  # `readme`. `fmt`, `lama` and
   # `cast-vectors` carry none and run on every change. Only a whole workflow skipped
-  # by a `paths:` filter leaves a required check at Pending. Their condition
-  # includes `!cancelled()`, so they run when this job fails and `code` is
-  # empty. The jobs scoped by `rust`, `maxwell` or `bindings` pass early inside
-  # a step.
+  # by a `paths:` filter leaves a required check at Pending. The condition of
+  # a job keyed on `code` or `readme` includes `!cancelled()`, so it runs
+  # when this job fails and its outputs are empty. The jobs scoped by `rust`,
+  # `maxwell` or `bindings` pass early inside a step.
   #
   # A push to main or a `workflow_dispatch` run has no base ref, so this emits
   # `true` for everything and the run is full: the intended reading of a
@@ -52,6 +54,7 @@ jobs:
       maxwell: ${{ steps.scope.outputs.maxwell }}
       bindings: ${{ steps.scope.outputs.bindings }}
       code: ${{ steps.scope.outputs.code }}
+      readme: ${{ steps.scope.outputs.readme }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1025,12 +1028,13 @@ jobs:
   # which no pull request makes. Their fixture tests run here instead, with
   # the six examples run against a signed library bundle, a signed
   # fault-injection bundle and a signed CLI archive built here, so the
-  # tamper, entropy-failure and crosscheck cases run on every change to code.
+  # tamper, entropy-failure and crosscheck cases run on every change to code or to the
+  # top-level README.md.
   release-scripts:
     name: release scripts
     runs-on: ubuntu-latest
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
+    if: ${{ !cancelled() && (needs.scope.outputs.code != 'false' || needs.scope.outputs.readme != 'false') }}
     env:
       OXICRYPT_TEST_EXAMPLES: "1"
       OXICRYPT_TEST_REQUIRE_BUILT: "1"
