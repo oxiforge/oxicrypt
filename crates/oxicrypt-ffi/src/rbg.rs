@@ -1538,10 +1538,8 @@ mod tests {
         // progress here, so it is `Busy`, not inherited.
         drbg.holder.store(current_process(), Ordering::SeqCst);
         // SAFETY: `h` is live.
-        assert_eq!(
-            unsafe { oxi_drbg_instantiate(h, ptr::null(), 0) },
-            R::Busy as c_int
-        );
+        let rc = unsafe { oxi_drbg_instantiate(h, ptr::null(), 0) };
+        assert_eq!(rc, R::Busy as c_int);
         assert_eq!(generate(h, &[], &mut out), R::Busy as c_int);
         drbg.holder.store(0, Ordering::SeqCst);
         // SAFETY: `h` is live and no other thread uses it.
@@ -1569,11 +1567,8 @@ mod tests {
             drbg.holder.store(holder, Ordering::SeqCst);
             assert_eq!(drbg.pid.load(Ordering::SeqCst), 0);
             // SAFETY: `h` is live.
-            assert_eq!(
-                unsafe { oxi_drbg_instantiate(h, ptr::null(), 0) },
-                0,
-                "holder {holder}"
-            );
+            let rc = unsafe { oxi_drbg_instantiate(h, ptr::null(), 0) };
+            assert_eq!(rc, 0, "holder {holder}");
             assert_eq!(drbg.pid.load(Ordering::SeqCst), current_process());
             assert_eq!(drbg.holder.load(Ordering::SeqCst), 0);
             let mut out = [0u8; 32];
@@ -1646,11 +1641,8 @@ mod tests {
             );
 
             // SAFETY: `h` is live.
-            assert_eq!(
-                unsafe { oxi_drbg_instantiate(h, ptr::null(), 0) },
-                0,
-                "{case}: instantiate"
-            );
+            let rc = unsafe { oxi_drbg_instantiate(h, ptr::null(), 0) };
+            assert_eq!(rc, 0, "{case}: instantiate");
             assert_eq!(drbg.pid.load(Ordering::SeqCst), current, "{case}");
             assert_eq!(drbg.holder.load(Ordering::SeqCst), 0, "{case}");
             assert_eq!(generate(h, &[], &mut out), 0, "{case}: generate");

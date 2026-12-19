@@ -134,7 +134,7 @@ and each embedded manifest is byte-identical to the canonical file. The second o
 git on Windows without `core.symlinks` checks a symlink out as a text file containing the target
 path, which would otherwise be embedded and published as the manifest with no error anywhere.
 
-`jq` is required (`scripts/check-internal-deps.sh` is the only consumer).
+`jq` is required: `scripts/check-internal-deps.sh`, the pre-push hook's doctest step, `scripts/check-unsafe-safety-comments.sh`, `scripts/test-release-scripts.sh` and CI's `doctests` job use it.
 
 `scripts/bump-version.sh` moves these version literals; its stale-literal guard fails the release if
 one survives.

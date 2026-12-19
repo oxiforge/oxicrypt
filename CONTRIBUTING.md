@@ -12,8 +12,10 @@ oxicrypt uses **GitHub Flow + on-demand release branches**:
 
 ## One-time setup
 
-Beyond a Rust toolchain, the hooks need **`jq`** on `PATH` (`scripts/check-internal-deps.sh` is its
-only consumer). Without it that check exits 2 naming the missing tool rather than reporting a
+Beyond a Rust toolchain, the hooks need **`jq`** on `PATH` (`scripts/check-internal-deps.sh` and the pre-push
+doctest step use it); so do `scripts/check-unsafe-safety-comments.sh`, which CI's clippy job runs, and
+`scripts/test-release-scripts.sh`. Without it the
+internal-dependency check exits 2 naming the missing tool rather than reporting a
 workspace defect, but the push is still refused.
 
 **Your checkout must support symlinks.** Four crates embed the LAMA manifest and reach the canonical

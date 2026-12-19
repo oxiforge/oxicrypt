@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::vec::Vec;
 
+#[cfg(unix)]
+use crate::process_id;
 use crate::testing::{set_errno_override, set_os_random_result, set_process_id_override};
-use crate::{Busy, OsRandomError, SpinCell, os_random, process_id};
+use crate::{Busy, OsRandomError, SpinCell, os_random};
 
 /// The overrides are process-global, so tests that read or set them run
 /// one at a time.
@@ -201,14 +203,17 @@ fn spincell_rebuilds_in_forked_child() {
 }
 
 /// The number of [`Counted`] values dropped in this process.
+#[cfg(unix)]
 static COUNTED_DROPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// A value whose destructor counts itself in [`COUNTED_DROPS`]. Every byte
 /// of an `Option<Counted>` is initialized, so a reset that left any of
 /// them in place would be seen.
+#[cfg(unix)]
 #[allow(dead_code, reason = "the bytes are seen only by the cell's reset")]
 struct Counted([u8; 64]);
 
+#[cfg(unix)]
 impl Drop for Counted {
     fn drop(&mut self) {
         COUNTED_DROPS.fetch_add(1, Ordering::SeqCst);
@@ -216,6 +221,7 @@ impl Drop for Counted {
 }
 
 /// The byte the parent's contents are made of.
+#[cfg(unix)]
 const PARENT_BYTE: u8 = 0xA5;
 
 #[cfg(unix)]
