@@ -10022,6 +10022,191 @@ int oxi_f(const uint8_t *a,
         );
     }
 
+    // ----- the ABI 5 entry of the roadmap: the typed DRBG handle functions -----
+
+    /// The five functions each typed DRBG handle declares, as the roadmap
+    /// names them: `_generate` is `_generate_df` for CTR_DRBG, so six
+    /// spellings name five functions.
+    const TYPED_DRBG_FUNCTIONS: [&str; 6] = [
+        "_new",
+        "_instantiate_from_module",
+        "_reseed_from_module",
+        "_generate",
+        "_generate_df",
+        "_free",
+    ];
+
+    /// The typed DRBG handles `header` declares, as the prefix their C
+    /// function names share: each declared `oxi_<construction>_drbg_<variant>_instantiate_from_module`
+    /// gives `oxi_<construction>_drbg_<variant>`. Only the typed handles
+    /// have that function; the shared `OxiDrbg` handle instantiates with
+    /// `oxi_drbg_instantiate`. Names inside `/* */` and `//` comments, and
+    /// names not followed by `(`, are not declarations.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "byte offsets into a file held in memory, which cannot overflow usize"
+    )]
+    fn typed_drbg_prefixes(header: &str) -> BTreeSet<String> {
+        let mut code = String::new();
+        let mut rest = header;
+        while let Some(open) = rest.find("/*") {
+            code.push_str(&rest[..open]);
+            rest = rest[open + 2..]
+                .find("*/")
+                .map_or("", |close| &rest[open + 2 + close + 2..]);
+        }
+        code.push_str(rest);
+        let code = code_only(&code);
+        let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let mut out = BTreeSet::new();
+        for (at, _) in code.match_indices("oxi_") {
+            if code[..at].chars().next_back().is_some_and(ident) {
+                continue;
+            }
+            let name: String = code[at..].chars().take_while(|&c| ident(c)).collect();
+            let declared = code[at + name.len()..].trim_start().starts_with('(');
+            let parts: Vec<&str> = name.split('_').collect();
+            if declared
+                && parts.len() == 7
+                && parts[2] == "drbg"
+                && name.ends_with("_instantiate_from_module")
+            {
+                out.insert(parts[..4].join("_"));
+            }
+        }
+        out
+    }
+
+    /// The text of the ABI 5 entry of a roadmap: from its `**ABI 5 cutover.**`
+    /// bullet to the next top-level bullet or heading.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "byte offsets into a file held in memory, which cannot overflow usize"
+    )]
+    fn abi5_entry(roadmap: &str) -> Option<&str> {
+        let start = roadmap.find("- **ABI 5 cutover.**")?;
+        let rest = &roadmap[start..];
+        let next_bullet = rest[1..].find("\n- ").map(|i| i + 1);
+        let next_heading = rest.find("\n#");
+        let end = next_bullet
+            .into_iter()
+            .chain(next_heading)
+            .min()
+            .unwrap_or(rest.len());
+        Some(&rest[..end])
+    }
+
+    /// Expands each `{a,b}` group of a backticked name into one name per
+    /// alternative.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "byte offsets into a name held in memory, which cannot overflow usize"
+    )]
+    fn expand_braces(name: &str) -> Vec<String> {
+        match (name.find('{'), name.find('}')) {
+            (Some(open), Some(close)) if open < close => name[open + 1..close]
+                .split(',')
+                .flat_map(|alt| {
+                    expand_braces(&format!("{}{alt}{}", &name[..open], &name[close + 1..]))
+                })
+                .collect(),
+            _ => vec![name.to_owned()],
+        }
+    }
+
+    /// The line of the ABI 5 entry of `roadmap` that removes the typed DRBG
+    /// handle functions, found by its count: five functions for each of
+    /// the `handles` typed handles.
+    fn typed_drbg_line(roadmap: &str, handles: usize) -> Option<&str> {
+        let phrase = format!("{} typed DRBG handle functions", handles.saturating_mul(5));
+        abi5_entry(roadmap)?.lines().find(|l| l.contains(&phrase))
+    }
+
+    /// Whether the ABI 5 entry of `roadmap` has the line removing the typed
+    /// DRBG handle functions, and that line names each spelling of
+    /// [`TYPED_DRBG_FUNCTIONS`] and exactly the DRBG prefixes `prefixes`.
+    fn roadmap_lists_typed_drbgs(roadmap: &str, prefixes: &BTreeSet<String>) -> bool {
+        let Some(line) = typed_drbg_line(roadmap, prefixes.len()) else {
+            return false;
+        };
+        let names: BTreeSet<String> = line
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .flat_map(expand_braces)
+            .collect();
+        let listed_prefixes: BTreeSet<String> = names
+            .iter()
+            .filter(|n| n.starts_with("oxi_") && n.contains("_drbg_"))
+            .cloned()
+            .collect();
+        TYPED_DRBG_FUNCTIONS.iter().all(|f| names.contains(*f)) && &listed_prefixes == prefixes
+    }
+
+    /// The ABI 5 entry of `ROADMAP.md` lists the typed DRBG handle functions
+    /// the C header declares: their count, each of their five functions and
+    /// every typed handle the header declares, and no other.
+    #[test]
+    fn roadmap_abi5_entry_lists_typed_drbg_functions() {
+        let roadmap = read_doc("ROADMAP.md");
+        let prefixes = typed_drbg_prefixes(&read_doc(FFI_HEADER));
+        assert!(!prefixes.is_empty(), "{FFI_HEADER} declares no typed DRBG");
+        assert!(
+            roadmap_lists_typed_drbgs(&roadmap, &prefixes),
+            "the ABI 5 entry of ROADMAP.md must list the {} typed DRBG handle functions of {prefixes:?}",
+            prefixes.len().saturating_mul(5)
+        );
+
+        // Positive controls: the entry without the line, the line outside the
+        // ABI 5 entry, a prefix missing, a function missing and a header with
+        // one more typed handle are refused.
+        let line = typed_drbg_line(&roadmap, prefixes.len()).expect("the line");
+        let removed = roadmap.replacen(&format!("{line}\n"), "", 1);
+        assert_ne!(removed, roadmap);
+        assert!(!roadmap_lists_typed_drbgs(&removed, &prefixes));
+        let moved = format!("{removed}\n## Elsewhere\n\n{line}\n");
+        assert!(!roadmap_lists_typed_drbgs(&moved, &prefixes));
+        let no_prefix = roadmap.replacen("{aes128,aes192,aes256}", "{aes128,aes192}", 1);
+        assert_ne!(no_prefix, roadmap);
+        assert!(!roadmap_lists_typed_drbgs(&no_prefix, &prefixes));
+        let no_function = roadmap.replacen("`_reseed_from_module`", "reseed", 1);
+        assert_ne!(no_function, roadmap);
+        assert!(!roadmap_lists_typed_drbgs(&no_function, &prefixes));
+        let mut more = prefixes.clone();
+        more.insert("oxi_ctr_drbg_aes512".to_owned());
+        assert!(!roadmap_lists_typed_drbgs(&roadmap, &more));
+        assert_eq!(
+            expand_braces("oxi_hash_drbg_{sha256,sha384}"),
+            ["oxi_hash_drbg_sha256", "oxi_hash_drbg_sha384"]
+        );
+    }
+
+    /// Control for `roadmap_abi5_entry_lists_typed_drbg_functions`: the
+    /// header reader takes a typed handle from its declared
+    /// `_instantiate_from_module` function only, not from a comment, a
+    /// longer name, another function of the handle or the shared handle.
+    #[test]
+    fn the_typed_drbg_reader_reads_declarations_only() {
+        let header = "\
+/* int oxi_hmac_drbg_sha224_instantiate_from_module(void); */
+// int oxi_hash_drbg_sha224_instantiate_from_module(void);
+int oxi_hmac_drbg_sha256_instantiate_from_module(OxiHmacDrbgSha256 *handle,
+                                                 const uint8_t *p);
+int oxi_ctr_drbg_aes128_instantiate_from_module (OxiCtrDrbgAes128 *handle);
+int oxi_hash_drbg_sha256_new(OxiHashDrbgSha256 **out_handle);
+int oxi_drbg_instantiate(OxiDrbg *handle);
+int xoxi_ctr_drbg_aes192_instantiate_from_module(void);
+/* see oxi_ctr_drbg_aes256_instantiate_from_module */
+`oxi_hash_drbg_sha512_instantiate_from_module` is named here.
+";
+        let got = typed_drbg_prefixes(header);
+        let want: BTreeSet<String> = ["oxi_ctr_drbg_aes128", "oxi_hmac_drbg_sha256"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(got, want);
+    }
+
     // ----- SLH-DSA buffers under FIPS 205 §3.1 -----
 
     /// The source check of FIPS 205 §3.1 over the SLH-DSA implementation,
