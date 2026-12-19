@@ -117,8 +117,11 @@ fn print_help() {
     }
     #[cfg(feature = "fixture")]
     {
-        println!("    cmac_verify_leaky  (control, must exit 1; not run by default)");
-        println!("    aa                 (A/A control, identical classes; not run by default)");
+        println!("    cmac_verify_leaky       (control, must exit 1; not run by default)");
+        println!("    ccm_open_invalid_leaky  (control, must exit 1; not run by default)");
+        println!(
+            "    aa                      (A/A control, identical classes; not run by default)"
+        );
     }
     println!(
         "\nWith no TARGET argument, all targets are run in order.\n\

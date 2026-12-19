@@ -5714,7 +5714,7 @@ functions:
         - name: LengthMismatch
           condition: plaintext_out.len() != ciphertext.len() (returned before the invocations are charged).
         - name: TagMismatch
-          condition: Any invalid input, after the invocations are charged in full - a nonce length outside 7..=13, a payload length the nonce's length field cannot represent, or a tag that does not verify (compared with no early exit; the comparison's timing is not measured by the constant-time harness).
+          condition: Any invalid input, after the invocations are charged in full - a nonce length outside 7..=13, a payload length the nonce's length field cannot represent, or a tag that does not verify (compared with no early exit). The first two make the same block-cipher calls over the same lengths as the third, and return this error even when the tag matches under the fixed nonce they are processed with. The constant-time harness times the whole call in its target ccm_open_invalid; no target varies where a wrong CCM tag differs.
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -5724,7 +5724,7 @@ functions:
       - description: Each TagMismatch is an INVALID result the operator counts under the key (SP 800-38C Appendix B); the module does not count them.
     thread_safety: thread-safe
     security:
-      constant_time: false  # AES S-box indexed by secret data; tag compared with no early exit, its timing not measured
+      constant_time: false  # AES S-box indexed by secret data; tag compared with no early exit, the whole call timed by the harness target ccm_open_invalid, which does not vary where a wrong tag differs
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational

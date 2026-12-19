@@ -40,6 +40,7 @@ use oxicrypt_module::{
     require_self_test_started, require_self_test_started_token,
 };
 
+use crate::observe;
 use crate::wipe::{WipedBuffer, wipe};
 
 /// The ECB services, indexed AES-128, AES-192, AES-256.
@@ -419,6 +420,7 @@ impl KeySchedule {
         block: &mut [u8; 16],
     ) -> Result<(), Error> {
         require_self_test_started()?;
+        observe::block_ciphered();
         let (rk, nr) = self.round_keys();
         #[cfg(feature = "accel-aes")]
         if oxicrypt_aes_accel::encrypt_block(rk, nr, block) {
@@ -441,6 +443,7 @@ impl KeySchedule {
         block: &mut [u8; 16],
     ) -> Result<(), Error> {
         require_self_test_started()?;
+        observe::block_ciphered();
         let (rk, nr) = self.round_keys();
         #[cfg(feature = "accel-aes")]
         if oxicrypt_aes_accel::decrypt_block(rk, nr, block) {

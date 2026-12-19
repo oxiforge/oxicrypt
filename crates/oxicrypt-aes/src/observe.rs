@@ -1,4 +1,9 @@
-//! Observation of writes to a CCM decryption's output.
+//! Observation of a CCM decryption's output writes and of block-cipher
+//! calls.
+//!
+//! Every block-cipher call under an expanded key schedule reports itself
+//! with [`block_ciphered`]. With the `fault-injection` feature the calls
+//! are counted, so a test can compare the work of two operations.
 //!
 //! [`ccm_decrypt`](crate::ccm_decrypt) marks the start of each decryption
 //! with [`decryption_started`], reports each run of bytes it writes to the
@@ -9,6 +14,11 @@
 //! and after a comparison that returned equal in the same decryption, so a
 //! test can observe that no output precedes verification. Without the
 //! feature the calls do nothing.
+
+pub(crate) fn block_ciphered() {
+    #[cfg(feature = "fault-injection")]
+    seam::ciphered();
+}
 
 pub(crate) fn decryption_started() {
     #[cfg(feature = "fault-injection")]
@@ -29,7 +39,7 @@ pub(crate) fn tag_compared(equal: bool) {
     let _ = equal;
 }
 
-/// Process-global write counters.
+/// Process-global write and block-cipher call counters.
 #[cfg(feature = "fault-injection")]
 pub(crate) mod seam {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -37,6 +47,18 @@ pub(crate) mod seam {
     static VERIFIED: AtomicBool = AtomicBool::new(false);
     static BEFORE: AtomicU64 = AtomicU64::new(0);
     static AFTER: AtomicU64 = AtomicU64::new(0);
+    static BLOCK_CALLS: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn ciphered() {
+        BLOCK_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The block-cipher calls made in this process so far, under every
+    /// key and in both cipher directions.
+    #[cfg(test)]
+    pub(crate) fn block_calls() -> u64 {
+        BLOCK_CALLS.load(Ordering::SeqCst)
+    }
 
     pub(super) fn started() {
         VERIFIED.store(false, Ordering::SeqCst);

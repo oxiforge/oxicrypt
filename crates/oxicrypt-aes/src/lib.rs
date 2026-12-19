@@ -177,7 +177,10 @@
 //! targets `ghash`, `aes_gmul`, `kwp_unwrap` and `cmac_subkey`. Its target
 //! `cmac_verify` measures that the time of a refused MAC in
 //! `oxicrypt-cmac`'s `cmac_verify` does not depend on where the MAC
-//! differs from the tag.
+//! differs from the tag. Its target `ccm_open_invalid` compares the time
+//! [`ccm_decrypt`] takes to refuse a malformed input with the time it takes
+//! to refuse a wrong tag over the same lengths (SP 800-38C §6.2): both make
+//! the same block-cipher calls, and the S-box residual remains in each.
 //!
 //! The optional `accel-aes` feature (default off) dispatches to AES-NI
 //! and PCLMULQDQ with a portable fallback. A bitsliced or computed-S-box

@@ -820,7 +820,7 @@ jobs:
       # The first four skipped tests run their bodies through
       # `test_support::isolated`, which re-executes the test binary as a
       # child process; Miri cannot spawn a process and aborts the run. They
-      # run in the test job. The other five callers of `isolated` are behind
+      # run in the test job. The other six callers of `isolated` are behind
       # `fault-injection` and compiled out of this step.
       # `ccm_aad_length_encoding_boundary` is skipped for its cost under
       # interpretation: each of its two cases puts about 65 KB of associated
@@ -830,6 +830,12 @@ jobs:
       # under Miri in this module's other CCM tests, `ccm_invocation_accounting`
       # among them, and the encoding boundary itself is checked by the test
       # job.
+      # `ccm_substitute_nonce_never_verifies_long_payload` is skipped for its
+      # cost under interpretation: it seals 65,536 bytes and opens them
+      # twice, about 28,700 block operations in all. The same assertions on a
+      # 20-byte payload run under Miri in
+      # `ccm_substitute_nonce_never_verifies`, and the long payload is checked
+      # by the test job.
       # Fail closed on a run that passes no test.
       - run: |
           set -o pipefail
@@ -838,7 +844,8 @@ jobs:
             --skip forbidden_mode_refused_under_cnsa_profile \
             --skip held_token_refused_after_error_state \
             --skip kw_unwrap_fail_leaves_buffer_wiped \
-            --skip ccm_aad_length_encoding_boundary 2>&1 | tee /tmp/miri-aes.log
+            --skip ccm_aad_length_encoding_boundary \
+            --skip ccm_substitute_nonce_never_verifies_long_payload 2>&1 | tee /tmp/miri-aes.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-aes.log \
             || { echo "the oxicrypt-aes Miri run passed no tests" >&2; exit 1; }
       # The DRBG unit tests of oxicrypt-ffi, `rbg::tests::` and

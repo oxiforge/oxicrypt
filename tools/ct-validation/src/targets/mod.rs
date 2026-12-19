@@ -11,6 +11,9 @@
 #[cfg(feature = "fixture")]
 pub mod aa;
 pub mod aes_gmul;
+pub mod ccm_open_invalid;
+#[cfg(feature = "fixture")]
+pub mod ccm_open_invalid_leaky;
 pub mod cmac_subkey;
 pub mod cmac_verify;
 #[cfg(feature = "fixture")]
@@ -52,6 +55,7 @@ pub fn all_target_names() -> &'static [&'static str] {
         "cmac_subkey",
         "kwp_unwrap",
         "cmac_verify",
+        "ccm_open_invalid",
     ]
 }
 
@@ -63,9 +67,10 @@ pub fn is_known_target(name: &str) -> bool {
 }
 
 /// The control targets built with the `fixture` feature, run by name
-/// only: `cmac_verify_leaky` must report a leak, and `aa` gives both
-/// classes the same work and data, the baseline for reading a `LEAK`.
-pub const FIXTURE_TARGET_NAMES: &[&str] = &["cmac_verify_leaky", "aa"];
+/// only: `cmac_verify_leaky` and `ccm_open_invalid_leaky` must report a
+/// leak, and `aa` gives both classes the same work and data, the baseline
+/// for reading a `LEAK`.
+pub const FIXTURE_TARGET_NAMES: &[&str] = &["cmac_verify_leaky", "ccm_open_invalid_leaky", "aa"];
 
 /// Brings the module to `Operational` for a test that calls a target's
 /// preflight; a second call in the same process is a no-op.
@@ -108,6 +113,9 @@ pub fn run_by_name(name: &str, cfg: &RunConfig) -> Option<VerdictReport> {
         "cmac_subkey" => Some(cmac_subkey::run(cfg)),
         "kwp_unwrap" => Some(kwp_unwrap::run(cfg)),
         "cmac_verify" => Some(cmac_verify::run(cfg)),
+        "ccm_open_invalid" => Some(ccm_open_invalid::run(cfg)),
+        #[cfg(feature = "fixture")]
+        "ccm_open_invalid_leaky" => Some(ccm_open_invalid_leaky::run(cfg)),
         #[cfg(feature = "fixture")]
         "cmac_verify_leaky" => Some(cmac_verify_leaky::run(cfg)),
         #[cfg(feature = "fixture")]

@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fifteen new C functions derive keys in one call, each over HMAC-SHA-256, HMAC-SHA-384 or HMAC-SHA-512: `oxi_hkdf_sha256`, `oxi_hkdf_sha384` and `oxi_hkdf_sha512` (HKDF, SP 800-56C Rev. 2 §5); `oxi_pbkdf2_hmac_sha256`, `oxi_pbkdf2_hmac_sha384` and `oxi_pbkdf2_hmac_sha512` (PBKDF2, SP 800-132); and `oxi_kbkdf_counter_hmac_sha256`, `oxi_kbkdf_counter_hmac_sha384`, `oxi_kbkdf_counter_hmac_sha512`, `oxi_kbkdf_feedback_hmac_sha256`, `oxi_kbkdf_feedback_hmac_sha384`, `oxi_kbkdf_feedback_hmac_sha512`, `oxi_kbkdf_double_pipeline_hmac_sha256`, `oxi_kbkdf_double_pipeline_hmac_sha384` and `oxi_kbkdf_double_pipeline_hmac_sha512` (SP 800-108 Rev. 1). Each returns `OutputTooLong = 12` above 255 hash lengths for HKDF or 16,320 bytes for the others, and leaves its output zeroed when the derivation fails or the module leaves the operational state. The library exports 358 functions, and `OXI_ABI_VERSION` stays 4.
 - `Module` in the `oxicrypt` crate has seventeen key-derivation methods. Fifteen wrap the fifteen new C functions and return `Okm`: `hkdf_sha{256,384,512}`, `pbkdf2_hmac_sha{256,384,512}`, `kbkdf_counter_hmac_sha{256,384,512}`, `kbkdf_feedback_hmac_sha{256,384,512}` and `kbkdf_double_pipeline_hmac_sha{256,384,512}`. Two are for the TLS 1.3 key schedule only: `hkdf_sha256_extract` returns an `HkdfSha256Prk`, and `hkdf_sha256_expand` returns `Okm`. Each method that takes an output length refuses one above its bound with `Error::OutputTooLong` before allocating.
 - The `oxicrypt` crate has the `HkdfSha256Prk` type and the constants `HKDF_SHA256_PRK_LEN`, `HKDF_SHA256_MAX_OKM_LEN`, `HKDF_SHA512_MAX_OKM_LEN` and `KDF_MAX_OUT_LEN`.
+- The constant-time harness `tools/ct-validation` has the target `ccm_open_invalid`, which compares the time `ccm_decrypt` takes to refuse a malformed input with the time it takes to refuse a wrong tag, and with the `fixture` feature the control `ccm_open_invalid_leaky`, which must report a leak.
 
 ### Changed
 
@@ -86,6 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Corrected the instructions for signing a program that links the static library, in the README, `docs/integration.md` and each release archive's `BUILD-PROVENANCE.txt`: build the static library from source with the public half of your own key pair, because the signer refuses any key other than the one the library embeds.
 - Corrected the Apple signing instructions in the README and `BUILD-PROVENANCE.txt`, which gave one `codesign` command: a library or program is code signed twice before the integrity signer and once after it, with the commands in `docs/integrity-signing.md`.
 - Documented, in the README, `docs/integration.md` and `BUILD-PROVENANCE.txt`, that a program linking the static library on Linux or Android must be linked with `-Wl,-z,now`; the signer refuses one that is not. `docs/integration.md` also lists the system libraries to link on Linux.
+
+- `ccm_decrypt` in `oxicrypt-aes` does the work of a wrong tag on a malformed input, a nonce outside 7 to 13 bytes or a ciphertext too long for its nonce: it makes the same block-cipher calls over the same lengths before it returns `TagMismatch`.
 
 ### Deprecated
 

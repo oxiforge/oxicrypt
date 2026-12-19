@@ -29,15 +29,17 @@
 //! 2. **Random class:** a fresh random secret input is used for every
 //!    measurement. Because the input differs each call, any timing
 //!    correlation with secret bits will show up as a spread around a
-//!    different mean than the fixed class.
+//!    different mean than the fixed class. A target whose secret is not
+//!    uniform bytes draws it from a distribution of its own, which its
+//!    module documentation states; that may hold a single value.
 //!
 //! We interleave the two classes inside one measurement loop — coin-
 //! flipping class per sample so any slow global drift (CPU frequency
 //! scaling, GC, neighbour processes) affects both classes
 //! symmetrically and doesn't show up as a false positive.
 //!
-//! After collecting `N` samples per class we compute Welch's two-
-//! sample t-statistic
+//! After collecting `N` samples for the target, split between the two
+//! classes by those coin flips, we compute Welch's two-sample t-statistic
 //!
 //! ```text
 //!     t = (mean_fixed − mean_random)
@@ -47,8 +49,8 @@
 //! and compare `|t|` against the thresholds recommended in the
 //! dudect paper:
 //!
-//! - `|t| > 5.0` → [`Verdict::Leak`] (definite leak, stop)
-//! - `|t| > 3.0` → [`Verdict::Warn`] (suspicious, collect more samples
+//! - `|t| ≥ 5.0` → [`Verdict::Leak`] (definite leak, stop)
+//! - `|t| ≥ 3.0` → [`Verdict::Warn`] (suspicious, collect more samples
 //!   before accepting)
 //! - otherwise → [`Verdict::Clean`] at the current sample budget
 //!
@@ -85,11 +87,11 @@
 //!
 //! ## Targets and current verdicts
 //!
-//! The fifteen primitives wired into [`targets`] are the targets listed
+//! The sixteen primitives wired into [`targets`] are the targets listed
 //! below, on the RSA, P-256, P-384 and Ed25519 private-key sides, the
 //! portable GHASH and AES round arithmetic, the CMAC subkey derivation
-//! and tag comparison, and the KWP integrity check. The set is
-//! `targets::all_target_names`:
+//! and tag comparison, the KWP integrity check, and the refusal of a
+//! malformed CCM input. The set is `targets::all_target_names`:
 //!
 //! | Target                      | Primitive                                               |
 //! |-----------------------------|---------------------------------------------------------|
@@ -108,11 +110,21 @@
 //! | `cmac_subkey`               | `oxicrypt_cmac::cmac::subkeys_from_l_internal`          |
 //! | `kwp_unwrap`                | `oxicrypt_aes::kw::kwp_check_internal`                  |
 //! | `cmac_verify`               | `oxicrypt_cmac::cmac_verify`                            |
+//! | `ccm_open_invalid`          | `oxicrypt_aes::ccm_decrypt`, malformed against wrong tag |
 //!
-//! With the `fixture` feature the harness also builds two controls, run
+//! `ccm_open_invalid` measures two shapes of malformed input, a nonce
+//! length outside 7 to 13 and a ciphertext too long for its nonce, at the
+//! full sample budget each, and reports the larger worst |t|. Its wrong
+//! tag comes under the nonce a malformed input is processed with, so it
+//! compares the two paths and not the effect of the nonce's bytes.
+//!
+//! With the `fixture` feature the harness also builds three controls, run
 //! by name only. `cmac_verify_leaky` is `cmac_verify`'s classes and call
 //! with a comparison that stops at the first differing byte, and must
-//! report a leak. `aa` verifies the same correct tag in both classes, so
+//! report a leak. `ccm_open_invalid_leaky` is `ccm_open_invalid`'s shapes
+//! and call with a malformed input refused before any block-cipher call;
+//! it reports the smaller worst |t| of the two shapes, and must report a
+//! leak. `aa` verifies the same correct tag in both classes, so
 //! a `Leak` it reports is the harness's or the host's, the baseline for
 //! reading a `--strict` `Leak` on another target.
 //!

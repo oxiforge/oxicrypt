@@ -7,13 +7,13 @@
 //! across AES-128 / AES-192 / AES-256. The formatting and counter
 //! generation functions follow Appendix A verbatim:
 //!
-//!   * **Formatting (`format_b0` + `format_associated_data`)** —
+//!   * **Formatting (`NonceBlock::b0` + `ccm_mac_header`)** —
 //!     Appendix A.2. The first formatting block `B0` packs the
 //!     `Adata`/`Tlen`/`L` flags, the nonce `N`, and the plaintext
 //!     length `Q = [Plen]_{8L}`. Associated data is prefixed with a
 //!     length encoding that is 2 bytes, 6 bytes (`0xFFFE` prefix), or
 //!     10 bytes (`0xFFFF` prefix) depending on its length.
-//!   * **Counter block (`format_ctr`)** — Appendix A.3. The counter
+//!   * **Counter block (`NonceBlock::ctr`)** — Appendix A.3. The counter
 //!     block has the same L/Nlen layout as `B0`, with the low L bytes
 //!     holding the counter value i (starting at 0).
 //!
@@ -30,20 +30,25 @@
 //! Decryption (§6.2 "CCM Decryption-Verification Process") verifies
 //! first. Each payload block is decrypted into a 16-byte local and
 //! absorbed into the CBC-MAC there, the recomputed tag is compared with
-//! the transmitted tag with no early exit (the comparison's timing is not
-//! measured by the harness), and only when they are equal
+//! the transmitted tag with no early exit, and only when they are equal
 //! does a second CTR pass write the plaintext to the caller's buffer.
 //! Nothing is written to that buffer before the tag has verified, so an
 //! unverified payload is never revealed (§6.2), and a module error during
-//! the output pass leaves the buffer zeroised. The locals holding
+//! the output pass leaves the buffer zeroized. The locals holding
 //! decrypted payload or MAC state are wiped on every exit.
 //!
 //! Decryption returns the one error [`ModeError::TagMismatch`] for every
 //! invalid input, so the returned error does not tell a tag that does not
-//! verify from a malformed input (§6.2). A validity fault is detected
-//! from the nonce, tag and ciphertext lengths, which the adversary already
-//! knows, so its rejection time reveals nothing beyond those lengths. A
-//! well-formed input runs the full MAC pass regardless of where the tag
+//! verify from a malformed input (§6.2). A malformed input, one with a
+//! nonce length outside 7 to 13 or a payload too long for the nonce's
+//! length field, is charged and processed as a wrong tag over the same
+//! lengths is: the same verification pass runs, under a fixed 7-byte
+//! nonce, and its result is discarded. The `ccm_open_invalid` target of the
+//! constant-time harness `tools/ct-validation` times the whole call and
+//! compares the two on the machine that runs it. The S-box lookups depend
+//! on the nonce, so the time of any two nonces can differ by them,
+//! malformed or not. A well-formed input runs the full MAC pass regardless
+//! of where the tag differs; no target varies where a wrong CCM tag
 //! differs.
 //!
 //! The tag length is fixed per key (SP 800-38C §5.3): [`CcmKey::new`]
@@ -108,6 +113,10 @@ const B: usize = 16;
 /// Valid nonce-length interval per SP 800-38C Appendix A.1.
 const NLEN_MIN: usize = 7;
 const NLEN_MAX: usize = 13;
+
+/// The nonce of the verification pass over a malformed decryption input.
+/// Its 8-byte length field holds every payload length.
+const SUBSTITUTE_NONCE: [u8; NLEN_MIN] = [0; NLEN_MIN];
 
 /// Valid tag-length set (bytes, not bits): the SP 800-38C Appendix A.1
 /// set less the 32- and 48-bit tags, which Appendix B admits only with
@@ -326,56 +335,86 @@ fn invocation_cost(aad_len: usize, payload_len: usize, direction: Direction) -> 
         .saturating_add(1)
 }
 
-/// Build the `B0` formatting block per SP 800-38C Appendix A.2.1.
-///
-/// Layout:
-///
-/// ```text
-/// B0[0]   = flags
-///         = (Adata?64:0)                // bit 6
-///         | (((Tlen-2)/2) << 3)         // bits 3..5: (t-2)/2
-///         | (L-1)                       // bits 0..2
-/// B0[1..1+Nlen] = N
-/// B0[1+Nlen..16] = Q  // Plen as L-byte big-endian
-/// ```
-fn format_b0(nonce: &[u8], adata_present: bool, tlen: usize, plen: u64) -> [u8; B] {
-    let nlen = nonce.len();
-    let l = B - 1 - nlen;
-    let mut b0 = [0u8; B];
-    let a_flag: u8 = if adata_present { 0x40 } else { 0 };
-    let t_flag: u8 = (((tlen as u8) - 2) / 2) << 3;
-    let l_flag: u8 = (l as u8) - 1;
-    b0[0] = a_flag | t_flag | l_flag;
-    b0[1..=nlen].copy_from_slice(nonce);
-    // Encode plen into the trailing L bytes as big-endian. L ≤ 8 so
-    // the length always fits in a u64.
-    let mut q = plen;
-    for i in 0..l {
-        b0[B - 1 - i] = (q & 0xff) as u8;
-        q >>= 8;
-    }
-    b0
+/// Whether `nonce_len` is in the set of SP 800-38C Appendix A.1.
+const fn nonce_len_valid(nonce_len: usize) -> bool {
+    NLEN_MIN <= nonce_len && nonce_len <= NLEN_MAX
 }
 
-/// Build the CTR_i counter block per SP 800-38C Appendix A.3.
+/// Whether a payload of `payload_len` bytes is too long for the length
+/// field that a nonce of `nonce_len` bytes, 7 to 13, leaves: `Plen` must
+/// be below `2^(8L)` with `L = 15 - Nlen` (SP 800-38C Appendix A.1).
+const fn payload_too_long(nonce_len: usize, payload_len: usize) -> bool {
+    // At L = 8 the shift is 64, which needs the wider type.
+    (payload_len as u128) >> (8 * (B - 1 - nonce_len)) != 0
+}
+
+/// The counter block Ctr_0 (SP 800-38C Appendix A.3) as a big-endian
+/// integer. `B0` and every other counter block differ from it only in the
+/// flags and the length field, so each is one OR away whatever the nonce
+/// length.
 ///
 /// ```text
-/// Ctr_i[0]    = (L-1)        // bits 0..2 only; upper bits reserved=0
-/// Ctr_i[1..1+Nlen] = N
-/// Ctr_i[1+Nlen..16] = [i]_{8L}
+/// Ctr_0[0]         = L-1     // bits 0..2 only; upper bits reserved=0
+/// Ctr_0[1..1+Nlen] = N
+/// Ctr_0[1+Nlen..16] = 0
 /// ```
-fn format_ctr(nonce: &[u8], i: u64) -> [u8; B] {
-    let nlen = nonce.len();
-    let l = B - 1 - nlen;
-    let mut c = [0u8; B];
-    c[0] = (l as u8) - 1;
-    c[1..=nlen].copy_from_slice(nonce);
-    let mut v = i;
-    for k in 0..l {
-        c[B - 1 - k] = (v & 0xff) as u8;
-        v >>= 8;
+#[derive(Clone, Copy)]
+struct NonceBlock(u128);
+
+impl NonceBlock {
+    /// Formats a nonce of 7 to 13 bytes.
+    fn new(nonce: &[u8]) -> Self {
+        Self::select(nonce, 0)
     }
-    c
+
+    /// Formats `nonce` when `malformed` is 0, and [`SUBSTITUTE_NONCE`]
+    /// when it is 1, whatever the length of `nonce`.
+    ///
+    /// Both are read and one is kept by a mask. The same bytes of the
+    /// block are written for every nonce, and which bytes of `nonce` are
+    /// read depends on its length only.
+    fn select(nonce: &[u8], malformed: u8) -> Self {
+        let nonce: &[u8] = if nonce.is_empty() { &[0] } else { nonce };
+        let last = nonce.len() - 1;
+        let substitute = 0u8.wrapping_sub(malformed);
+        let substitute_len = 0usize.wrapping_sub(usize::from(malformed));
+        let nlen = (nonce.len() & !substitute_len) | (NLEN_MIN & substitute_len);
+
+        let mut block = [0u8; B];
+        block[0] = (B - 2 - nlen) as u8;
+        for k in 0..NLEN_MAX {
+            let own = nonce[core::cmp::min(k, last)];
+            let fixed = SUBSTITUTE_NONCE[core::cmp::min(k, NLEN_MIN - 1)];
+            let within = 0u8.wrapping_sub(u8::from(k < nlen));
+            block[1 + k] = ((own & !substitute) | (fixed & substitute)) & within;
+        }
+        Self(u128::from_be_bytes(block))
+    }
+
+    /// Build the `B0` formatting block per SP 800-38C Appendix A.2.1, for
+    /// a `plen` the length field holds.
+    ///
+    /// ```text
+    /// B0[0]   = flags
+    ///         = (Adata?64:0)                // bit 6
+    ///         | (((Tlen-2)/2) << 3)         // bits 3..5: (t-2)/2
+    ///         | (L-1)                       // bits 0..2
+    /// B0[1..1+Nlen] = N
+    /// B0[1+Nlen..16] = Q  // Plen as L-byte big-endian
+    /// ```
+    fn b0(self, adata_present: bool, tlen: usize, plen: u64) -> [u8; B] {
+        let a_flag: u8 = if adata_present { 0x40 } else { 0 };
+        let t_flag: u8 = (((tlen as u8) - 2) / 2) << 3;
+        let mut b0 = (self.0 | u128::from(plen)).to_be_bytes();
+        b0[0] |= a_flag | t_flag;
+        b0
+    }
+
+    /// Build the counter block `Ctr_i` per SP 800-38C Appendix A.3, whose
+    /// trailing L bytes are `[i]_{8L}`, for an `i` the length field holds.
+    fn ctr(self, i: u64) -> [u8; B] {
+        (self.0 | u128::from(i)).to_be_bytes()
+    }
 }
 
 /// XOR a single block into `acc` in place: `acc ^= other`.
@@ -385,18 +424,11 @@ fn xor_block(acc: &mut [u8; B], other: &[u8; B]) {
     }
 }
 
-/// Equality compare for two byte slices of identical length that reads
-/// every byte and has no early exit on content. Returns `true` iff every
-/// byte matches.
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut acc: u8 = 0;
-    for i in 0..a.len() {
-        acc |= a[i] ^ b[i];
-    }
-    acc == 0
+/// The OR of the differences of every byte pair of two slices of the same
+/// length, 0 only when they are equal. It reads every byte and has no
+/// early exit on content.
+fn difference(a: &[u8], b: &[u8]) -> u8 {
+    a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y))
 }
 
 /// Absorb a single partial-or-full block (already zero-padded) into
@@ -416,7 +448,7 @@ fn cbc_mac_block<B2: BlockCipher>(
 fn ccm_mac<C: BlockCipher>(
     cipher: &C,
     started: &SelfTestStarted,
-    nonce: &[u8],
+    nonce: NonceBlock,
     aad: &[u8],
     plaintext: &[u8],
     tlen: usize,
@@ -447,14 +479,14 @@ fn ccm_mac<C: BlockCipher>(
 fn ccm_mac_header<C: BlockCipher>(
     cipher: &C,
     started: &SelfTestStarted,
-    nonce: &[u8],
+    nonce: NonceBlock,
     aad: &[u8],
     plen: usize,
     tlen: usize,
     y: &mut [u8; B],
 ) -> Result<(), Error> {
     // Y0 = B0
-    *y = format_b0(nonce, !aad.is_empty(), tlen, plen as u64);
+    *y = nonce.b0(!aad.is_empty(), tlen, plen as u64);
     cipher.encrypt_block_with(started, y)?;
 
     // Absorb associated data per §A.2.2.
@@ -526,24 +558,41 @@ fn validate_params(
     plaintext_len: usize,
     tlen: usize,
 ) -> Result<(), ModeError> {
-    if !(NLEN_MIN..=NLEN_MAX).contains(&nonce_len) {
+    if !nonce_len_valid(nonce_len) {
         return Err(ModeError::InvalidNonceLength);
     }
     if !tlen_valid(tlen) {
         return Err(ModeError::InvalidTagLength);
     }
-    // L = 15 - Nlen, Plen must be < 2^(8L).
-    let l = B - 1 - nonce_len;
-    if l < 8 {
-        let max_plen: u64 = 1u64 << (8 * l as u32);
-        if (plaintext_len as u64) >= max_plen {
-            return Err(ModeError::InvalidPayloadLength);
-        }
+    if payload_too_long(nonce_len, plaintext_len) {
+        return Err(ModeError::InvalidPayloadLength);
     }
-    if (aad_len as u64) > CCM_MAX_AAD_LEN {
+    if aad_too_long(aad_len) {
         return Err(ModeError::InvalidAadLength);
     }
     Ok(())
+}
+
+/// Whether `aad_len` is above [`CCM_MAX_AAD_LEN`].
+const fn aad_too_long(aad_len: usize) -> bool {
+    (aad_len as u64) > CCM_MAX_AAD_LEN
+}
+
+/// 1 when [`validate_params`] refuses a nonce, associated data or payload
+/// of these lengths, 0 when it accepts all three.
+///
+/// The three limits are joined by `|` and not by `||`, so the source skips
+/// none of them when another is passed; within the nonce limit, `&&` may
+/// skip the upper bound for a nonce below the lower one. `black_box` is a
+/// hint to the compiler not to split the decryption into a path for each
+/// result. Neither guarantees that the compiled code has no branch.
+fn malformed(nonce_len: usize, aad_len: usize, payload_len: usize) -> u8 {
+    // The payload limit exists only for a valid nonce length; for any other
+    // the result is already 1.
+    let nlen = nonce_len.clamp(NLEN_MIN, NLEN_MAX);
+    let fault =
+        !nonce_len_valid(nonce_len) | payload_too_long(nlen, payload_len) | aad_too_long(aad_len);
+    core::hint::black_box(u8::from(fault))
 }
 
 /// Encrypt and authenticate `plaintext` under CCM.
@@ -617,17 +666,18 @@ pub(crate) fn ccm_encrypt_core<C: BlockCipher>(
     let mut y = WipedBlock::new(WipedBuffer::CcmEncryptMacState);
     let mut s0 = WipedBlock::new(WipedBuffer::CcmEncryptTagMask);
     let mut s = WipedBlock::new(WipedBuffer::CcmEncryptKeystream);
+    let nonce = NonceBlock::new(nonce);
     ccm_mac(cipher, started, nonce, aad, plaintext, tlen, &mut y.bytes)?;
 
     // Keystream block 0 is used to mask the tag.
-    s0.bytes = format_ctr(nonce, 0);
+    s0.bytes = nonce.ctr(0);
     cipher.encrypt_block_with(started, &mut s0.bytes)?;
 
     // CTR-encrypt plaintext into ciphertext_out starting from block 1.
     let mut off = 0usize;
     let mut i: u64 = 1;
     while off < plaintext.len() {
-        s.bytes = format_ctr(nonce, i);
+        s.bytes = nonce.ctr(i);
         cipher.encrypt_block_with(started, &mut s.bytes)?;
         let take = core::cmp::min(B, plaintext.len() - off);
         for k in 0..take {
@@ -653,23 +703,27 @@ pub(crate) fn ccm_encrypt_core<C: BlockCipher>(
 ///
 /// The tag is verified before any byte is written: the payload is
 /// decrypted block by block into a local for the CBC-MAC, and only after
-/// the recomputed tag has compared equal, with no early exit (the
-/// comparison's timing is not measured by the harness), is it
+/// the recomputed tag has compared equal, with no early exit, is it
 /// decrypted again into `plaintext_out`. On any error `plaintext_out`
 /// has not been written, except that a module error during that second
-/// pass, after verification, leaves it zeroised.
+/// pass, after verification, leaves it zeroized.
 ///
 /// Every invalid input returns the one error [`ModeError::TagMismatch`],
 /// so the returned error does not tell apart a nonce length outside 7 to
 /// 13, a payload length the nonce's length field cannot represent, and a
-/// tag that does not verify (SP 800-38C §6.2). A validity fault is
-/// detected from the nonce, tag and ciphertext lengths, which the
-/// adversary already knows, so its rejection time reveals nothing beyond
-/// those lengths. A well-formed input runs the full MAC pass regardless
-/// of where the tag differs. An empty `ciphertext` with a tag
-/// is accepted and decrypts to an empty payload once the tag verifies,
-/// departing from §6.2 step 1, which rejects `Clen = Tlen`, because
-/// this crate's encryption of an empty payload produces `C = T`.
+/// tag that does not verify (SP 800-38C §6.2). The first two, a malformed
+/// input, do the work of the third: the same charge and the same
+/// block-cipher calls over the same lengths, under a fixed 7-byte nonce
+/// whose result is discarded even when the tag matches. The
+/// `ccm_open_invalid` target of the constant-time harness
+/// `tools/ct-validation` times the whole call and compares a malformed
+/// input with a wrong tag, on the machine that runs it. A well-formed
+/// input runs the full MAC pass regardless of where the tag differs; no
+/// target varies where a wrong CCM tag differs. An empty
+/// `ciphertext` with a tag is accepted and decrypts to an empty payload
+/// once the tag verifies, departing from §6.2 step 1, which rejects
+/// `Clen = Tlen`, because this crate's encryption of an empty payload
+/// produces `C = T`.
 ///
 /// The decryption is charged the invocations of [`ccm_encrypt`] for the
 /// same lengths and one more per payload block, for the keystream of the
@@ -714,8 +768,8 @@ pub fn ccm_decrypt(
 }
 
 /// [`ccm_decrypt`] without the service gates, for the power-up
-/// self-tests. The tag length is `tag.len()`, and a tag length outside
-/// the key set is one more invalid input.
+/// self-tests. The tag length is `tag.len()`, refused with
+/// [`ModeError::InvalidTagLength`] when no key can have it.
 pub(crate) fn ccm_decrypt_core<C: BlockCipher>(
     cipher: &C,
     nonce: &[u8],
@@ -726,21 +780,24 @@ pub(crate) fn ccm_decrypt_core<C: BlockCipher>(
 ) -> Result<(), ModeError> {
     observe::decryption_started();
     let started = &require_self_test_started_token()?;
+    if !tlen_valid(tag.len()) {
+        return Err(ModeError::InvalidTagLength);
+    }
     if plaintext_out.len() != ciphertext.len() {
         return Err(ModeError::LengthMismatch);
-    }
-    // SP 800-38C §6.2: a malformed input returns the error of a tag that
-    // does not verify.
-    if validate_params(nonce.len(), aad.len(), ciphertext.len(), tag.len()).is_err() {
-        return Err(ModeError::TagMismatch);
     }
     ccm_open(cipher, started, nonce, aad, ciphertext, tag, plaintext_out)
 }
 
-/// The verification and decryption of [`ccm_decrypt_core`], over
-/// validated parameters: SP 800-38C §6.2 steps 3 to 10 with the payload
-/// held block by block in a local, then the CTR pass into
+/// The verification and decryption of [`ccm_decrypt_core`], over a tag
+/// and an output of valid lengths: SP 800-38C §6.2 steps 3 to 10 with the
+/// payload held block by block in a local, then the CTR pass into
 /// `plaintext_out` once the tag has verified.
+///
+/// §6.2 asks that a fault of step 7, a malformed input, not be told by
+/// timing from one of step 10, a tag that does not match. A malformed
+/// input therefore runs the same steps under [`SUBSTITUTE_NONCE`], and its
+/// fault joins the result of the tag comparison.
 fn ccm_open<C: BlockCipher>(
     cipher: &C,
     started: &SelfTestStarted,
@@ -757,11 +814,13 @@ fn ccm_open<C: BlockCipher>(
     let mut payload = WipedBlock::new(WipedBuffer::CcmBlock);
     let mut expected = WipedBlock::new(WipedBuffer::CcmBlock);
 
+    let malformed = malformed(nonce.len(), aad.len(), plen);
+    let nonce = NonceBlock::select(nonce, malformed);
     ccm_mac_header(cipher, started, nonce, aad, plen, tlen, &mut y.bytes)?;
     let mut off = 0usize;
     let mut i: u64 = 1;
     while off < plen {
-        keystream.bytes = format_ctr(nonce, i);
+        keystream.bytes = nonce.ctr(i);
         cipher.encrypt_block_with(started, &mut keystream.bytes)?;
         let take = core::cmp::min(B, plen - off);
         payload.bytes = [0u8; B];
@@ -773,10 +832,15 @@ fn ccm_open<C: BlockCipher>(
         i += 1;
     }
 
-    expected.bytes = format_ctr(nonce, 0);
+    expected.bytes = nonce.ctr(0);
     cipher.encrypt_block_with(started, &mut expected.bytes)?;
     xor_block(&mut expected.bytes, &y.bytes);
-    let verified = ct_eq(&expected.bytes[..tlen], tag);
+    // A malformed input never verifies, even when its tag matches under the
+    // substitute nonce. `black_box` is a hint to the compiler not to test
+    // the flag ahead of the comparison and skip the work whose result it
+    // would discard.
+    let refused = core::hint::black_box(difference(&expected.bytes[..tlen], tag) | malformed);
+    let verified = refused == 0;
     observe::tag_compared(verified);
     if !verified {
         return Err(ModeError::TagMismatch);
@@ -785,7 +849,7 @@ fn ccm_open<C: BlockCipher>(
     let mut off = 0usize;
     let mut i: u64 = 1;
     while off < plen {
-        keystream.bytes = format_ctr(nonce, i);
+        keystream.bytes = nonce.ctr(i);
         if let Err(e) = cipher.encrypt_block_with(started, &mut keystream.bytes) {
             // The blocks already written are verified, but the caller is
             // handed no partial payload.
@@ -1128,6 +1192,164 @@ mod tests {
             ccm_encrypt(&k, &NONCE, b"aad", &pt, &mut ct_out, &mut tag_out[..15]),
             Err(ModeError::InvalidTagLength)
         );
+    }
+
+    /// A malformed input makes the block-cipher calls of a wrong tag over
+    /// the same lengths, is charged the same, returns the same error and
+    /// leaves the output untouched: nonces of 0, 6, 14 and 64 bytes, and
+    /// 65,536 bytes of ciphertext with a 13-byte nonce, whose 2-byte length
+    /// field cannot hold that length. So does one whose tag matches under
+    /// the substitute nonce. It runs in a process of its own so that the
+    /// call counter counts only its own operations.
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    fn ccm_malformed_same_work() {
+        use crate::observe::seam::block_calls;
+
+        /// A refused decryption's block-cipher calls and charge.
+        fn refused(k: &CcmKey, nonce: &[u8], aad: &[u8], ct: &[u8], tag: &[u8]) -> (u64, u64) {
+            let mut out = std::vec![SENTINEL; ct.len()];
+            let (calls, charged) = (block_calls(), k.invocations());
+            assert_eq!(
+                ccm_decrypt(k, nonce, aad, ct, tag, &mut out),
+                Err(ModeError::TagMismatch),
+                "nonce length {}",
+                nonce.len()
+            );
+            let work = (block_calls() - calls, k.invocations() - charged);
+            assert!(out.iter().all(|&b| b == SENTINEL), "{}", nonce.len());
+            work
+        }
+
+        crate::test_support::isolated(
+            "ccm::tests::ccm_malformed_same_work",
+            &["every shape"],
+            |_| {
+                crate::test_support::start_module();
+                let k = CcmKey::new(&KEY, 16).unwrap();
+                let nonces = [0x1cu8; 64];
+                let wrong_tag = [0x5au8; 16];
+
+                // 20 bytes of AAD under a 2-byte length prefix are 2
+                // blocks, and 37 bytes of payload are 3.
+                let (aad, ct) = ([0xadu8; 20], [0xc7u8; 37]);
+                let expected = (2 + 2 + 2 * 3, 2 + 2 + 3 * 3);
+                let mismatch = refused(&k, &NONCE, &aad, &ct, &wrong_tag);
+                assert_eq!(mismatch, expected, "wrong tag");
+                for nonce_len in [0, 6, 14, 64] {
+                    assert_eq!(
+                        refused(&k, &nonces[..nonce_len], &aad, &ct, &wrong_tag),
+                        expected,
+                        "nonce length {nonce_len}"
+                    );
+                }
+
+                let substitute = &super::SUBSTITUTE_NONCE;
+                let (mut sealed, mut tag) = ([0u8; 37], [0u8; 16]);
+                ccm_encrypt(&k, substitute, &aad, &ct, &mut sealed, &mut tag).unwrap();
+                let mut out = [0u8; 37];
+                ccm_decrypt(&k, substitute, &aad, &sealed, &tag, &mut out).unwrap();
+                assert_eq!(
+                    refused(&k, &nonces[..6], &aad, &sealed, &tag),
+                    expected,
+                    "a tag that matches under the substitute nonce"
+                );
+
+                let long = std::vec![0xc7u8; 65_536];
+                let expected = (2 + 2 + 2 * 4096, 2 + 2 + 3 * 4096);
+                let mismatch = refused(&k, &NONCE[..12], &aad, &long, &wrong_tag);
+                assert_eq!(mismatch, expected, "wrong tag, 65,536 bytes");
+                assert_eq!(
+                    refused(&k, &NONCE, &aad, &long, &wrong_tag),
+                    expected,
+                    "65,536 bytes with a 13-byte nonce"
+                );
+            },
+        );
+    }
+
+    /// `malformed` is 1 for every nonce length outside 7 to 13, for the
+    /// smallest payload that a 2-byte and a 3-byte length field cannot
+    /// hold and for associated data one byte above the limit, and 0 at the
+    /// largest value of each that is accepted.
+    #[test]
+    fn ccm_malformed_flags_each_limit() {
+        use super::malformed;
+
+        for nonce_len in (0..=14).chain([64]) {
+            let expected = u8::from(!(7..=13).contains(&nonce_len));
+            assert_eq!(malformed(nonce_len, 0, 0), expected, "nonce {nonce_len}");
+        }
+        // L = 15 - 13 = 2, then L = 15 - 12 = 3.
+        for (nonce_len, limit) in [(13, 1usize << 16), (12, 1 << 24)] {
+            assert_eq!(malformed(nonce_len, 0, limit - 1), 0, "nonce {nonce_len}");
+            assert_eq!(malformed(nonce_len, 0, limit), 1, "nonce {nonce_len}");
+        }
+        #[cfg(target_pointer_width = "64")]
+        {
+            let limit = super::CCM_MAX_AAD_LEN as usize;
+            assert_eq!(malformed(7, limit, 0), 0);
+            assert_eq!(malformed(7, limit + 1, 0), 1);
+        }
+    }
+
+    /// The block of a malformed input is that of the substitute nonce,
+    /// whatever the bytes and the length of the nonce it came with.
+    #[test]
+    fn ccm_malformed_input_takes_the_substitute_nonce() {
+        use super::{NonceBlock, SUBSTITUTE_NONCE};
+
+        let expected = NonceBlock::new(&SUBSTITUTE_NONCE).0;
+        let nonce: [u8; 64] = core::array::from_fn(|i| i as u8 + 1);
+        for len in (0..=14).chain([64]) {
+            let block = NonceBlock::select(&nonce[..len], 1).0;
+            assert_eq!(block, expected, "nonce length {len}");
+        }
+    }
+
+    /// Asserts that a message of `len` bytes sealed under the substitute
+    /// nonce verifies when opened with that nonce, and returns
+    /// `TagMismatch` with the output untouched when opened with a nonce of
+    /// each length in `malformed`, though the tag matches in the pass the
+    /// malformed input runs.
+    fn assert_substitute_nonce_never_verifies(len: usize, malformed: &[usize]) {
+        use super::SUBSTITUTE_NONCE;
+
+        crate::test_support::start_module();
+        let k = CcmKey::new(&KEY, 16).unwrap();
+        let nonces = [0u8; 14];
+        let pt = std::vec![0x77u8; len];
+        let mut ct = std::vec![0u8; len];
+        let mut tag = [0u8; 16];
+        ccm_encrypt(&k, &SUBSTITUTE_NONCE, b"aad", &pt, &mut ct, &mut tag).unwrap();
+
+        let mut out = std::vec![SENTINEL; len];
+        for &nonce_len in malformed {
+            assert_eq!(
+                ccm_decrypt(&k, &nonces[..nonce_len], b"aad", &ct, &tag, &mut out),
+                Err(ModeError::TagMismatch),
+                "{len} bytes, nonce length {nonce_len}"
+            );
+            assert!(out.iter().all(|&b| b == SENTINEL), "{len}, {nonce_len}");
+        }
+        assert_eq!(
+            ccm_decrypt(&k, &SUBSTITUTE_NONCE, b"aad", &ct, &tag, &mut out),
+            Ok(()),
+            "{len} bytes under the substitute nonce"
+        );
+        assert_eq!(out, pt);
+    }
+
+    /// A nonce length outside 7 to 13 never verifies.
+    #[test]
+    fn ccm_substitute_nonce_never_verifies() {
+        assert_substitute_nonce_never_verifies(20, &[0, 6, 14]);
+    }
+
+    /// A payload too long for a 13-byte nonce never verifies.
+    #[test]
+    fn ccm_substitute_nonce_never_verifies_long_payload() {
+        assert_substitute_nonce_never_verifies(65_536, &[13]);
     }
 
     /// Tags shorter than 64 bits are refused at construction, 64 bits

@@ -196,7 +196,7 @@ side-channel posture.
 ## Constant-time validation
 
 ```bash
-# Every CSP-touching target (default 100k samples)
+# Every CSP-touching target (default 100k samples each; ccm_open_invalid takes them twice)
 cargo run -p ct-validation --release
 
 # Deep-dive a specific target
@@ -206,9 +206,9 @@ cargo run -p ct-validation --release -- --samples 500000 ecdsa_p256_scalar_inver
 cargo run -p ct-validation --release -- --strict ghash
 ```
 
-A target times one primitive on two input classes, one fixed input and fresh random inputs, interleaved in one loop, and compares the two timing distributions with Welch's t-test. Exit codes: 0 when every target is CLEAN (or WARN without `--strict`), 1 on a LEAK or a repeated WARN under `--strict`, 2 on a usage error, an unknown target or a module that did not start.
+A target times one primitive on two input classes, interleaved in one loop, and compares the two timing distributions with Welch's t-test. The first class is one fixed input; the second is drawn afresh on each call, as random bytes or from a set the target states. `--samples` counts both classes together. `ccm_open_invalid` runs the full sample count for each of its two shapes of malformed input, and for the second shape the drawn input is always the same. Exit codes: 0 when every target is CLEAN (or WARN without `--strict`), 1 on a LEAK or a repeated WARN under `--strict`, 2 on a usage error, an unknown target or a module that did not start.
 
-The controls build with the `fixture` feature and run by name: `cargo run -p ct-validation --release --features fixture -- --strict cmac_verify_leaky` must exit 1, and `-- --strict aa`, whose two classes are identical, is the baseline to read a LEAK against.
+The controls build with the `fixture` feature and run by name: `cargo run -p ct-validation --release --features fixture -- --strict cmac_verify_leaky` must exit 1, as must `ccm_open_invalid_leaky`, and `-- --strict aa`, whose two classes are identical, is the baseline to read a LEAK against.
 
 The Security Policy holds the full methodology and verdict table;
 [`security-policy/README.md`](security-policy/README.md) explains how to
