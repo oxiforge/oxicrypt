@@ -17,8 +17,8 @@ use crate::{
     HKDF_SHA512_MAX_OKM_LEN, KDF_MAX_OUT_LEN, MlDsa44PublicKey, MlDsa44Signature, MlDsa65PublicKey,
     MlDsa65Signature, MlDsa87PublicKey, MlDsa87Signature, MlKem512Ciphertext,
     MlKem512EncapsulationKey, MlKem768Ciphertext, MlKem768EncapsulationKey, MlKem1024Ciphertext,
-    MlKem1024EncapsulationKey, SHA384_LEN, TLS12_KEY_BLOCK_MAX_LEN, TLS13_SHA256_MAX_OKM_LEN,
-    TLS13_SHA384_MAX_OKM_LEN,
+    MlKem1024EncapsulationKey, SHA256_LEN, SHA384_LEN, TLS12_KEY_BLOCK_MAX_LEN,
+    TLS13_SHA256_MAX_OKM_LEN, TLS13_SHA384_MAX_OKM_LEN,
 };
 
 /// `Ok(())` for status 0. On any other status, zeroes `out`, which the
@@ -271,6 +271,16 @@ pub(crate) fn feedback(f: FeedbackFn, inputs: [&[u8]; 4], len: usize) -> Result<
 }
 
 impl Module {
+    /// SHA-256 of `data` (FIPS 180-4). Every profile but `Unrestricted` refuses
+    /// it with [`Error::AlgorithmRestricted`].
+    pub fn sha256(self, data: &[u8]) -> Result<[u8; SHA256_LEN], Error> {
+        let mut out = [0u8; SHA256_LEN];
+        // SAFETY: U1; U2 for `data`; U3, `out` is SHA256_LEN writable bytes.
+        let code = unsafe { sys::oxi_sha256(input(data), data.len(), out.as_mut_ptr()) };
+        check(code)?;
+        Ok(out)
+    }
+
     /// SHA-384 of `data`.
     pub fn sha384(self, data: &[u8]) -> Result<[u8; SHA384_LEN], Error> {
         let mut out = [0u8; SHA384_LEN];

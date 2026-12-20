@@ -91,6 +91,13 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
+// ----- SHA-256 -----
+
+#[test]
+fn sha256_is_refused_under_cnsa2() {
+    assert_eq!(module().sha256(b"abc"), Err(Error::AlgorithmRestricted));
+}
+
 // ----- SHA-384 -----
 
 #[test]
@@ -1174,9 +1181,9 @@ fn tls13_nist_sha384(m: Module, tc_id: u32) -> usize {
 }
 
 /// NIST case `tc_id` (HMAC-SHA-256, `PSK-DHE`) through the crate's
-/// `hkdf_sha256_extract` and the two TLS 1.3 SHA-256 methods. The crate has
-/// no SHA-256 hash, so the transcript hashes are computed with
-/// `oxicrypt-sha` in this process's own module instance.
+/// `hkdf_sha256_extract` and the two TLS 1.3 SHA-256 methods. The
+/// transcript hashes are computed with `oxicrypt-sha` in this process's own
+/// module instance.
 fn tls13_nist_sha256(m: Module, tc_id: u32) -> usize {
     use oxicrypt_module::{KatEntry, initialize_with_tests};
     let unsigned_test_binary = [KatEntry {

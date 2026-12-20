@@ -21,6 +21,7 @@ use oxicrypt_tls_kdf::{tls12_key_expansion, tls13_hkdf_expand_label};
 
 #[test]
 fn sizes_match_the_algorithm_crates() {
+    assert_eq!(b::SHA256_LEN, oxicrypt_sha::SHA256_DIGEST_SIZE);
     assert_eq!(b::SHA384_LEN, oxicrypt_sha::SHA384_DIGEST_SIZE);
     assert_eq!(b::HKDF_SHA256_PRK_LEN, oxicrypt_sha::SHA256_DIGEST_SIZE);
     assert_eq!(b::HKDF_SHA384_PRK_LEN, oxicrypt_sha::SHA384_DIGEST_SIZE);

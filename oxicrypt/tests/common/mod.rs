@@ -60,8 +60,8 @@ pub(crate) fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// SHA-256 (FIPS 180-4 §6.2), computed here because the crate wraps no
-/// SHA-256 and the published ML-DSA-44 and ML-DSA-65 key-generation answers
+/// SHA-256 (FIPS 180-4 §6.2), computed here because the CNSA profiles
+/// refuse the crate's `Module::sha256` and the published ML-DSA-44 and ML-DSA-65 key-generation answers
 /// are SHA2-256(pk ‖ sk). `sha256_known_answers` in `unrestricted.rs` pins
 /// it. The constants and names are FIPS 180-4's, as the standard prints
 /// them.

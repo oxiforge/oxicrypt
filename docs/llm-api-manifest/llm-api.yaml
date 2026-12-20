@@ -25354,6 +25354,19 @@ functions:
       handles_secrets: false
       fips_approved: false
 
+  - name: "Module::sha256"
+    module: oxicrypt
+    description: "SHA-256 of data through the library; every profile but Unrestricted refuses it."
+    signature: "pub fn Module::sha256(self, data: &[u8]) -> Result<[u8; 32], Error>"
+    returns:
+      type: "Result<[u8; 32], Error>"
+      description: "The digest."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
   - name: "Module::sha384"
     module: oxicrypt
     description: "SHA-384 of data through the library."
@@ -29434,6 +29447,12 @@ constants:
     type: i32
     value: "4"
     description: "The ABI number of the C interface the crate was built against, which Module::init requires the library to report."
+
+  - name: SHA256_LEN
+    module: oxicrypt
+    type: usize
+    value: "32"
+    description: "SHA-256 digest length."
 
   - name: SHA384_LEN
     module: oxicrypt

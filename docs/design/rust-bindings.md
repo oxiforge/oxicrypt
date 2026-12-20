@@ -124,6 +124,7 @@ The header has no `#define` for any length; each size lives in a function's docu
 
 | Constant | Value | From |
 |---|---|---|
+| `SHA256_LEN` | 32 | `oxi_sha256` |
 | `SHA384_LEN` | 48 | `oxi_sha384` |
 | `HKDF_SHA256_PRK_LEN` | 32 | `oxi_hkdf_sha256_extract` |
 | `HKDF_SHA384_PRK_LEN` | 48 | `oxi_hkdf_sha384_extract` |
@@ -228,7 +229,7 @@ The crate wraps module initialisation and the operations below. The TLS rows are
 | Operation | C functions | Rust |
 |---|---|---|
 | initialise with a profile | `oxi_init`, `oxi_active_profile`, `oxi_is_operational`, `oxi_integrity_status`, `oxi_integrity_status_detail`, `oxi_integrity_key_fingerprint`, `lama_manifest` | `Module::init`, `init_unpinned`, `is_operational`, `integrity_status`, `key_fingerprint`, `library_path` |
-| SHA-384 | `oxi_sha384` | `sha384(&[u8]) -> Result<[u8; 48], Error>` |
+| SHA-256, SHA-384 | `oxi_sha256`, `oxi_sha384` | `sha256(&[u8]) -> Result<[u8; 32], Error>`, `sha384(&[u8]) -> Result<[u8; 48], Error>` |
 | HKDF, PBKDF2 and SP 800-108 KDF, HMAC-SHA-256, -384, -512 | per hash `H`: `oxi_hkdf_H`, `oxi_pbkdf2_hmac_H`, `oxi_kbkdf_counter_hmac_H`, `oxi_kbkdf_feedback_hmac_H`, `oxi_kbkdf_double_pipeline_hmac_H` | `hkdf_H(salt: Option<&[u8]>, ikm, info, len)`, `pbkdf2_hmac_H(password, salt, iterations: u32, len)`, `kbkdf_counter_hmac_H(key, label, context, len)`, `kbkdf_feedback_hmac_H(key, iv, label, context, len)`, `kbkdf_double_pipeline_hmac_H(key, label, context, len)`, each `-> Result<Okm, Error>` and gated on the service of its family and hash |
 | HKDF-Extract and HKDF-Expand for the TLS 1.3 key schedule, HMAC-SHA-256, -384 | per hash `H`: `oxi_hkdf_H_extract`, `oxi_hkdf_H_expand` | `hkdf_H_extract(salt: Option<&[u8]>, ikm) -> Result<HkdfShaNNNPrk, Error>`, `hkdf_H_expand(&HkdfShaNNNPrk, info, len) -> Result<Okm, Error>`, gated on the TLS 1.3 KDF service of the hash, which every CNSA profile refuses; no method wraps the deprecated SHA-512 pair |
 | TLS 1.2 KDF, HMAC-SHA-256, -384, -512 | per hash `H`: `oxi_tls12_extended_master_secret_H`, `oxi_tls12_key_expansion_H` | `tls12_extended_master_secret_H(pre_master_secret, &session_hash) -> Result<Tls12MasterSecret, Error>`, `tls12_key_expansion_H(&Tls12MasterSecret, &server_random, &client_random, len) -> Result<Okm, Error>` |

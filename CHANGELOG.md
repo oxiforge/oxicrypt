@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two power-up self-tests, an XTS-AES-256 encryption and a decryption, each with a partial last block; the AES group holds 33 entries and `oxi selftest` reports `aes (33)`.
 - The ACVP harness answers `ACVP-AES-XTS` revision 2.0.
 - The constant-time harness `tools/ct-validation` has the target `xts_tweak`, the multiplication that gives AES-XTS the tweak of each block, and with the `fixture` feature the control `xts_tweak_leaky`, which must report a leak.
+- `Module::sha256` and the constant `SHA256_LEN` in the `oxicrypt` crate, which wrap `oxi_sha256`.
 
 ### Changed
 

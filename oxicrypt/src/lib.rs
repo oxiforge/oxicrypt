@@ -283,6 +283,7 @@
 //! - `oxi_integrity_status`
 //! - `oxi_integrity_status_detail`
 //! - `oxi_integrity_key_fingerprint`
+//! - `oxi_sha256`
 //! - `oxi_sha384`
 //! - `oxi_hkdf_sha256_extract`
 //! - `oxi_hkdf_sha256_expand`
@@ -444,6 +445,8 @@ pub use secret::{
 /// The ABI number of the C interface this crate was built against.
 pub const OXI_ABI_VERSION: i32 = 4;
 
+/// SHA-256 digest length.
+pub const SHA256_LEN: usize = 32;
 /// SHA-384 digest length.
 pub const SHA384_LEN: usize = 48;
 /// HKDF-SHA256 pseudorandom key length.

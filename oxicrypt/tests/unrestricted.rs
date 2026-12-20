@@ -34,6 +34,33 @@ const KINDS: [(DrbgKind, u32); 9] = [
 ];
 
 #[test]
+fn module_sha256_known_answers() {
+    let m = module();
+    // NIST CAVP SHA256ShortMsg.rsp, Len = 8, via oxicrypt-test-vectors.
+    assert_eq!(
+        m.sha256(&oxicrypt_test_vectors::SHA_256_MSG).unwrap(),
+        oxicrypt_test_vectors::SHA_256_MD
+    );
+    // The empty message, passed to the library as NULL with length 0, as
+    // `printf '' | sha256sum` prints it.
+    assert_eq!(
+        m.sha256(b"").unwrap().to_vec(),
+        common::unhex(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934c\
+             a495991b7852b855"
+        )
+    );
+    // FIPS 180-4 example "abc", as `printf abc | sha256sum` prints it.
+    assert_eq!(
+        m.sha256(b"abc").unwrap().to_vec(),
+        common::unhex(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9c\
+             b410ff61f20015ad"
+        )
+    );
+}
+
+#[test]
 fn drbg_generates_and_reseeds() {
     let m = module();
     for (kind, strength) in KINDS {
