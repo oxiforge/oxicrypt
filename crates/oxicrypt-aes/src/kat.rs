@@ -1024,8 +1024,7 @@ fn self_test_ccm_aes256_rejected_tag() -> Result<(), SelfTestFailure> {
     Ok(())
 }
 
-/// Power-up KAT inventory for oxicrypt-aes. Wired into the acvp-harness
-/// boot sequence via `oxicrypt_module::initialize_with_tests`.
+/// The power-up self-tests of this crate, in the order they run.
 pub const KATS: &[KatEntry] = &[
     KatEntry {
         name: "AES-128-ECB KAT (one block, encrypt+decrypt)",

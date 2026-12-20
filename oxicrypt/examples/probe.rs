@@ -28,7 +28,8 @@
 //! Each line names the requested profile and, on a refusal, the error code,
 //! the integrity indicator and whether the library supplied detail text.
 //! Exit status 0 when the last initialisation succeeded (for `threads`, when
-//! exactly one did), else 1.
+//! exactly one did) and every step after it could be set up, 2 when the
+//! example was built without the library, else 1.
 
 #![allow(clippy::print_stdout)]
 
@@ -161,8 +162,8 @@ fn refused(name: &str, len: usize, call: impl FnOnce(&mut [u8]) -> Result<(), ox
 }
 
 /// After a successful initialisation: each AES method that takes an output,
-/// tag or MAC slice, called with one that is a byte too short, and the two
-/// whose own checks compare the length, the CCM seal and the KW wrap, also
+/// tag or MAC slice, called with one that is a byte too short, and two of
+/// them, the CCM seal and the KW wrap, also
 /// with one that is a byte too long. A method with two such slices is called
 /// once for each, and the buffer reported on then holds both of its outputs.
 #[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
@@ -229,7 +230,7 @@ fn aes_sizes(profile: oxicrypt::Profile) -> Result<bool, oxicrypt::Error> {
         m.aes_kw_unwrap_inverse(&kw, &[0; 24], out)
     });
 
-    // An unwrap reports its integrity check ahead of a short output, so each
+    // A KWP unwrap reports its integrity check ahead of a short output, so each
     // is given a true wrap. Where the wrap is refused, so is the unwrap.
     let (mut wrapped, mut wrapped_inverse) = ([0u8; 24], [0u8; 24]);
     let _ = m.aes_kwp_wrap(&kw, &block, &mut wrapped);

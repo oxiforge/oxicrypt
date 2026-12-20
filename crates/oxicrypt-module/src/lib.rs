@@ -1,7 +1,7 @@
 //! FIPS 140-3 Level 1 module boundary.
 //!
 //! This crate defines the **cryptographic module boundary** per
-//! FIPS 140-3 Section 7.2 and the service-gating plumbing every
+//! ISO/IEC 19790:2012 §7.2 and the service-gating plumbing every
 //! other crate in the workspace depends on. No algorithm is
 //! permitted to produce output until the power-up self-tests have
 //! run and the module has entered the `Operational` state; on any
@@ -9,7 +9,7 @@
 //! state and rejects every subsequent call for the remainder of
 //! the process lifetime.
 //!
-//! # State machine (FIPS 140-3 §7.11.4)
+//! # State machine (ISO/IEC 19790:2012 §7.11.4)
 //!
 //! ```text
 //!    ┌──────────┐  initialize_with_tests()  ┌───────────┐  all KATs pass  ┌──────────────┐
@@ -45,9 +45,9 @@
 //!   `SelfTest` on the thread running the power-up self-tests, so those
 //!   tests can drive the internals, and refuses everything else.
 //! - [`enter_error_state`] — irreversible transition into the
-//!   terminal error state, called by conditional self-tests
-//!   (pairwise consistency, DRBG health) when they detect a
-//!   failure.
+//!   terminal error state, called on a failed pairwise consistency
+//!   test, an entropy source failure or a failed software integrity
+//!   test.
 //! - [`KatEntry`] and the [`SelfTest`] trait — the registry
 //!   shape that algorithm crates use to expose their power-up
 //!   KATs.
@@ -124,12 +124,12 @@
 //! `Error` state zeroizes nothing, every service then refuses
 //! output, and ending the containing process is the recovery.
 //!
-//! # FIPS 140-3 / SP 800-140B mapping
+//! # ISO/IEC 19790 and IG mapping
 //!
-//! | SP 800-140B / IG clause | Implementation |
+//! | ISO/IEC 19790:2012 or IG clause | Implementation |
 //! |-------------------------|----------------|
 //! | §7.10 power-up self-tests | [`initialize_with_tests`] runs every registered [`KatEntry`] sequentially; the first failure latches [`State::Error`]. |
-//! | §7.10 conditional self-tests | Algorithm crates call [`enter_error_state`] on detecting a pairwise-consistency or DRBG-health failure. |
+//! | §7.10 conditional self-tests | Algorithm crates call [`enter_error_state`] on a pairwise-consistency or entropy source failure. |
 //! | IG 2.4.C approved security service indicator | The module state, queryable at runtime through [`is_operational`] / [`state`], and per service the success return of a service whose bounds the module enforces. |
 //! | §7.10.2.2 software integrity | Delegated to `oxicrypt-integrity` (separate crate), whose `KATS` the top-level caller runs first: the technique's own CAST, then the integrity test. |
 //!
@@ -171,7 +171,7 @@ compile_error!(
 use core::fmt;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-/// Module lifecycle state, the finite state model of FIPS 140-3 §7.11.4.
+/// Module lifecycle state, the finite state model of ISO/IEC 19790:2012 §7.11.4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum State {
@@ -451,8 +451,8 @@ pub enum Error {
         /// [`THREAD_ID_CHECK`].
         test: &'static str,
     },
-    /// A conditional self-test (e.g. DRBG CRNGT, pairwise consistency)
-    /// failed during operation. The module is now in the `Error` state.
+    /// A pairwise consistency test failed during operation. The module is
+    /// now in the `Error` state.
     ConditionalTestFailed {
         /// Short description of the failing check.
         reason: &'static str,
@@ -495,11 +495,7 @@ pub enum Error {
         /// The specific service that was blocked.
         service: Service,
     },
-    /// A service was invoked for an algorithm that exists in the
-    /// [`Service`] enum but whose implementation is not complete. The
-    /// algorithm is recognized by the profile system and its gate will
-    /// pass if the profile permits it, but the cryptographic operation is
-    /// not available.
+    /// No service returns this error.
     NotImplemented,
     /// A DRBG instantiate call was given an entropy input shorter than
     /// the minimum entropy input length (`min_length`) for the
@@ -643,7 +639,7 @@ pub trait Rbg: NotApprovedOutsideWorkspaceSealed {
 pub enum RbgError {
     /// The instance has not been instantiated.
     Uninstantiated,
-    /// The reseed counter reached the SP 800-90A interval and the instance
+    /// The reseed counter is past the SP 800-90A interval and the instance
     /// cannot reseed itself.
     ReseedRequired,
     /// The request exceeds the maximum number of bits per request.
@@ -672,13 +668,9 @@ impl fmt::Display for RbgError {
 
 /// Marker returned by a failing self-test routine.
 ///
-/// Self-tests are allowed to describe *what* failed, but they are not
-/// allowed to exfiltrate the intermediate values that triggered the
-/// failure — including them in an error payload would potentially leak
-/// information about internal state. The runner treats the mere
-/// presence of this value as "test failed" and converts it into
-/// [`Error::SelfTestFailed`] carrying the failing entry's
-/// [`KatEntry::name`].
+/// It carries no detail, so a failing test cannot put intermediate values
+/// in an error. The runner converts it into [`Error::SelfTestFailed`]
+/// carrying the failing entry's [`KatEntry::name`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelfTestFailure;
 
@@ -714,7 +706,7 @@ pub trait SelfTest {
 /// The runner executes every entry sequentially before the module
 /// leaves the `SelfTest` state; a single failure latches the module
 /// into `Error` for the remainder of the process lifetime, per
-/// FIPS 140-3 Section 7.10 and SP 800-140B.
+/// ISO/IEC 19790:2012 §7.10.
 ///
 /// The function pointer signature takes no inputs on purpose: a KAT
 /// must run against compile-time-baked vectors only, never against
@@ -814,8 +806,8 @@ fn initialize_as(
     // anything. Passing a counterfeit group is an integration fault
     // that leaves the validated configuration, in the same class as
     // calling an approved algorithm with a key the operator invented;
-    // the module cannot detect it and does not claim to. The Security
-    // Policy states the obligation: initialise with
+    // the module cannot detect it and does not claim to. The
+    // operator's obligation is to initialise with
     // `oxicrypt_integrity::KATS`.
     if integrity.is_empty() {
         settle(claim, INTEGRITY_UNVERIFIED);
@@ -910,15 +902,14 @@ impl Drop for UnwindToError {
 
 /// Forces the module into the terminal `Error` state.
 ///
-/// Called by conditional self-tests (DRBG CRNGT, pairwise consistency
-/// on keygen, etc.) when they detect a failure. Once invoked the
+/// Called on a failed pairwise consistency test, an entropy source
+/// failure or a failed software integrity test. Once invoked the
 /// module will reject every subsequent [`require_operational`] call
 /// for the remainder of the process lifetime.
 ///
-/// This function is intentionally irreversible: FIPS 140-3 requires
-/// that a module which has entered an error condition stay there
-/// until it is re-initialized, and for this module re-initialization
-/// is a process restart.
+/// The transition is irreversible: recovery is a process restart.
+/// ISO/IEC 19790:2012 §7.10.1 forbids cryptographic operations and the
+/// output of control and data in an error state.
 pub fn enter_error_state(_reason: &'static str) {
     STATE.store(ERROR, Ordering::Release);
 }
@@ -1063,7 +1054,8 @@ pub fn initialize_with_profile(
 ///
 /// `Aes128Ecb`, `Aes192Ecb` and `Aes256Ecb` are not services. They gate
 /// the ECB functions of `oxicrypt-aes`, which compile only with that
-/// crate's `testing-interfaces` feature.
+/// crate's `testing-interfaces` feature. `Aes128`, `Aes192` and `Aes256`
+/// are not services, and no function is gated on them.
 ///
 /// Each variant represents a specific algorithm instantiation (e.g.
 /// `Aes128Cbc` not just `Aes`). This granularity is necessary
@@ -1149,16 +1141,11 @@ pub enum Service {
     Aes256Kw = 95,
     Aes256Kwp = 96,
 
-    // Key-construction gates — checked when building an AES key
-    // object before the caller selects a mode.  All per-mode
-    // variants of the same key size share identical profile
-    // permissions, so a single gate at key construction is
-    // sufficient.
-    /// AES-128 key construction (gates all AES-128 mode services).
+    /// AES-128 at no particular mode. No function is gated on it.
     Aes128 = 97,
-    /// AES-192 key construction (gates all AES-192 mode services).
+    /// AES-192 at no particular mode. No function is gated on it.
     Aes192 = 98,
-    /// AES-256 key construction (gates all AES-256 mode services).
+    /// AES-256 at no particular mode. No function is gated on it.
     Aes256 = 99,
 
     // ----- oxicrypt-drbg: SP 800-90A -----
@@ -1771,9 +1758,7 @@ const fn is_allowed(profile: AlgorithmProfile, service: Service) -> bool {
 /// An arithmetic test rather than 80 enumerated arms: the LMS services
 /// occupy every odd value in `501..=659` and nothing else does. That is a
 /// property of the enum, not of this function, so it is pinned separately
-/// by `lms_discriminant_slots_are_complete_and_pure` — without which a
-/// variant inserted on an odd value in the block would silently become
-/// CNSA-permitted.
+/// by a build-time check and by `lms_discriminant_slots_are_complete_and_pure`.
 const fn is_lms_service(service: Service) -> bool {
     lms_block_contains(service as u16)
 }
@@ -1888,8 +1873,8 @@ const LMS_SERVICES: [Service; 80] = [
 // Build-time check that the LMS services fill the odd discriminants
 // 501..=659 in order, one per slot, and that `lms_block_contains` admits
 // each. A missing, duplicated or moved LMS variant fails compilation.
-// Whether a non-LMS variant sits on an odd slot needs the full variant
-// list, so `lms_discriminant_slots_are_complete_and_pure` checks that.
+// Discriminants are unique, so no other variant can sit on one of these
+// slots.
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 const _: () = {
     let mut i = 0;
@@ -1996,13 +1981,12 @@ const fn is_cnsa2_allowed(service: Service) -> bool {
 /// refused, SHA-256 and its HMAC, DRBG and KDF variants included.
 ///
 /// Annex B's Additional Information paragraph permits RSA and Diffie-Hellman
-/// at 2048, SHA-256, and P-256 "in the near term", but only for deployments
+/// at 2048, and SHA-256, "in the near term", but only for deployments
 /// protecting UNCLASSIFIED NSS data or providing community-of-interest
 /// separation, and it requires consulting NSA before deploying a curve other
 /// than P-384. Those conditions turn on the classification of the data and on
 /// an external approval, neither of which a module can evaluate, so this gate
-/// refuses them and the Security Policy carries the allowance as an operator
-/// obligation. [`AlgorithmProfile::Migration`] is the profile for a
+/// refuses them. [`AlgorithmProfile::Migration`] is the profile for a
 /// deployment that needs both suites at once.
 const fn is_cnsa1_allowed(service: Service) -> bool {
     matches!(
@@ -2176,8 +2160,8 @@ mod tests {
         Ok(())
     }
 
-    // All tests in this module share the single global `STATE`. Each takes
-    // the state lock through `reset_for_test`, which runs them one at a time.
+    // The tests that read or change the global `STATE` take the state lock
+    // through `reset_for_test`, which runs them one at a time.
 
     #[test]
     fn initial_state_is_power_off() {
@@ -2471,8 +2455,7 @@ mod tests {
 
     #[test]
     fn state_display_is_stable() {
-        // The exact strings appear in log output and audit trails,
-        // so pin them.
+        // The strings are the type's public `Display` output.
         assert_eq!(State::PowerOff.to_string(), "PowerOff");
         assert_eq!(State::SelfTest.to_string(), "SelfTest");
         assert_eq!(State::Operational.to_string(), "Operational");
@@ -2529,8 +2512,7 @@ mod tests {
         ));
     }
 
-    // Trivial SelfTest implementation exercised outside the registry
-    // so the trait stays part of the compiled public surface.
+    // A `SelfTest` implementation that passes.
     struct DummyTest;
     impl SelfTest for DummyTest {
         const NAME: &'static str = "dummy-trait-vector";
@@ -3585,17 +3567,15 @@ mod tests {
             assert!(is_lms_service(svc), "{svc} must be inside the LMS block");
         }
 
-        // No other variant anywhere in the enum is classed as LMS. This is
-        // what catches a foreign variant placed on an odd slot in the block,
-        // which the slot sweep above cannot see: it only reads the LMS list.
+        // No other variant in `ALL_SERVICES` is classed as LMS.
         let lms_count = ALL_SERVICES
             .iter()
             .filter(|svc| is_lms_service(**svc))
             .count();
         assert_eq!(lms_count, 80, "a non-LMS variant sits on an LMS slot");
 
-        // Positive control on the other side of the boundary: the nearest
-        // non-LMS neighbours must not be swept in by a widened range.
+        // Positive control on the other side of the boundary: non-LMS services
+        // on both sides of the block must not be swept in by a widened range.
         for svc in [
             Service::SlhDsaShake256fVerify,
             Service::XmssVerify,
@@ -3737,7 +3717,7 @@ mod tests {
 
     /// Entry-point coverage for the LMS gating, on the `M=24` sets.
     /// CNSSP-15 (March 2025) Annex B recommends LMS-SHA-256/192, which is
-    /// `M=24`, so these are the parameter sets the policy names by name.
+    /// `M=24`, so the SHA-256 sets here are the ones it names.
     ///
     /// CNSA 1.0 is absent from this list deliberately: the 2016 suite names
     /// no stateful hash-based scheme, so LMS is refused there and permitted

@@ -458,7 +458,7 @@ pub enum ModeError {
     /// set for.
     InvalidTagLength,
     /// CCM: plaintext is too long for the chosen nonce length
-    /// (`Plen >= 2^(8*(15 - Nlen))`). GCM: plaintext or ciphertext is
+    /// (`2^(8*(15 - n))` bytes or more for an `n`-byte nonce). GCM: plaintext or ciphertext is
     /// longer than 2^36 − 32 bytes (SP 800-38D §5.2.1.1). ECB/CBC: the
     /// input is empty (SP 800-38A Appendix A). KW: a plaintext of 2^54
     /// semiblocks or more, or a ciphertext of more than 2^54 semiblocks
@@ -960,7 +960,7 @@ fn inc128_for_ctr(ctr: &mut [u8; 16]) {
 /// and the XOR of R into V on the bit shifted out of V, is applied under
 /// a mask of all ones or all zeros taken from that bit rather than under
 /// a branch. Both masks pass through [`core::hint::black_box`] because
-/// without it the compiler turns the masked XOR of V into Z back into a
+/// without it the compiler can turn the masked XOR of V into Z back into a
 /// branch on the bit of `x`. V and Z are held in storage that wipes them,
 /// and the product is written into `x`, which the caller holds as the
 /// guarded accumulator.
@@ -1027,7 +1027,8 @@ fn gf_mul(x: &mut [u8; 16], h: &[u8; 16]) {
 }
 
 /// Accumulate `data` into `y` by XOR-then-multiply-by-H, padding the
-/// final partial block with zero bytes on the right (SP 800-38D §6.4).
+/// final partial block with zero bytes on the right (SP 800-38D §7.1
+/// steps 4 and 5, §7.2 steps 5 and 6).
 fn ghash_update(y: &mut [u8; 16], h: &[u8; 16], data: &[u8]) {
     let mut i = 0;
     while i < data.len() {
@@ -1467,7 +1468,7 @@ mod tests {
     use oxicrypt_module::{Rbg, RbgError};
 
     /// A generator whose every output byte is one more than the last, so
-    /// no two draws are equal.
+    /// consecutive draws differ.
     struct CountingRbg(u8);
 
     impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for CountingRbg {}
@@ -1502,7 +1503,7 @@ mod tests {
         }
     }
 
-    /// A generator that produces no output and returns its error.
+    /// A generator that writes to the buffer and returns its error.
     struct FailingRbg(RbgError);
 
     impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for FailingRbg {}
@@ -1643,7 +1644,7 @@ mod tests {
         assert_eq!(back, PT);
     }
 
-    /// A generator that produces no output, or one too weak for a 96-bit
+    /// A generator that fails, or one too weak for a 96-bit
     /// IV, is refused with its error before anything is written; an
     /// instantiated generator succeeds.
     #[test]

@@ -1,9 +1,9 @@
 //! Wire-up of oxicrypt primitives into the paired-measurement harness.
 //!
-//! Every target module exposes a single `run(cfg)` function that
-//! builds a [`crate::measure::TargetFn`] closure over a pre-allocated
-//! piece of public context (e.g. a Montgomery `ctx`, a P-256 base
-//! point), chooses a fixed secret, and calls [`crate::measure::run_target`].
+//! Every target module exposes `run(cfg)`, which builds a closure over a
+//! pre-allocated piece of public context (e.g. a Montgomery `ctx`, a
+//! P-256 base point) and measures it with
+//! [`crate::measure::run_target`] or [`crate::measure::run_target_drawn`].
 //!
 //! The "public context" is deliberately set up once before the loop
 //! so its construction cost doesn't show up inside any measurement.

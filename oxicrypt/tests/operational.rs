@@ -731,7 +731,8 @@ fn kbkdf_feedback_iv_length() {
     common::run_in_child("kbkdf_feedback_iv_length_child");
 }
 
-/// The feedback IV rule of SP 800-108 Rev. 1 §4 through the three
+/// The module's feedback IV rule (SP 800-108 Rev. 1 §4 leaves the IV
+/// length to the application) through the three
 /// `kbkdf_feedback_hmac_*` methods: an IV of the hash length `L` is
 /// accepted, and IVs of `L` − 1, `L` + 1 and 0 bytes are refused with
 /// `InvalidInput`. Over HMAC-SHA-256, the 32-byte IV `B` ending 0x62 with
@@ -793,7 +794,8 @@ fn kbkdf_label_zero_byte() {
     common::run_in_child("kbkdf_label_zero_byte_child");
 }
 
-/// The label rule of SP 800-108 Rev. 1 §4 through the nine `kbkdf_*`
+/// The module's label rule, which keeps the encoding of the input data
+/// unambiguous (SP 800-108 Rev. 1 §6.4), through the nine `kbkdf_*`
 /// methods: the labels 00 61 62, 61 00 62 and 61 62 00 are refused with
 /// `InvalidInput`, and the context 61 00 62, an empty label and an empty
 /// context are accepted. Label 61 with context 62 00 63 and label 61 00 62
@@ -1440,7 +1442,7 @@ fn tls13_derive_secret_lengths_child() {
     assert_eq!(refused, 14);
 }
 
-/// One TLS 1.3 method called with the length of its second input, the
+/// One TLS 1.3 method called with the length of one input, the
 /// secret or the transcript hash, and `len`.
 type Tls13Derive<'a> = &'a dyn Fn(usize, usize) -> Result<Okm, Error>;
 
@@ -2297,8 +2299,8 @@ fn aes_kw_and_kwp_inverse_round_trip() {
 }
 
 // AES-256 CMACs of the first 16 and the first 40 bytes of the SP 800-38A
-// plaintext. The first is NIST's CMAC-AES256 Example #2; NIST's examples have
-// none of 40 bytes.
+// plaintext. The first is NIST's CMAC-AES256 Example #2. No published
+// source is recorded for the second.
 const CMAC256_TAG_128: &str = "28a7023f452e8f82bd4bf28d8c37c35c";
 const CMAC256_TAG_320: &str = "aaf3d8f1de5640c232f5b169b9c911e6";
 

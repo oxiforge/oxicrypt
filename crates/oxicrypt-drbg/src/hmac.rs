@@ -76,10 +76,8 @@ use crate::wipe::{Wiped, WipedBuffer};
 
 /// Maximum HMAC output length across supported algorithms (SHA-512).
 const MAX_OUTLEN: usize = 64;
-/// Upper bound on `provided_data` passed to `HMAC_DRBG_Update` for
-/// power-up KATs and internal use. Bounds the stack scratch buffer that
-/// instantiate / reseed / generate use to assemble `provided_data`
-/// before calling `HMAC_DRBG_Update`.
+/// Upper bound in bytes on `entropy || nonce || personalization_string`
+/// at instantiate and on `entropy || additional_input` at reseed.
 pub const HMAC_DRBG_MAX_PROVIDED: usize = 768;
 /// SP 800-90A Table 2 reseed interval for HMAC_DRBG: 2^48 requests.
 const HMAC_DRBG_RESEED_INTERVAL: u64 = 1u64 << 48;
@@ -647,7 +645,7 @@ impl<H: HmacAlg> HmacDrbg<H> {
         if out.len() > HMAC_DRBG_MAX_BITS_PER_REQ {
             return Err(DrbgError::RequestTooLong);
         }
-        // SP 800-90A §9.3.1 step 2, before the reseed can draw.
+        // SP 800-90A §9.3.1 step 4, before the reseed can draw.
         if additional_input.is_some_and(|ai| ai.len() > Self::MAX_MODULE_ADDITIONAL_INPUT) {
             return Err(DrbgError::InputTooLong);
         }

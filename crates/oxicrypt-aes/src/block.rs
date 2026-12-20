@@ -795,7 +795,7 @@ mod tests {
 
 // The accel crate cannot host the AES known-answer tests itself:
 // an AES block KAT needs the expanded key schedule, which is private
-// to this crate. With `accel-aes` enabled, the public block methods
+// to this crate. With `accel-aes` enabled, the block methods of `EcbKey`
 // (which dispatch to AES-NI when CPUID allows) must agree byte-for-byte
 // with the portable generic cipher and with the one-block known answers.
 #[cfg(all(test, feature = "accel-aes"))]

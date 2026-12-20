@@ -10,15 +10,15 @@
 //!   * **Formatting (`NonceBlock::b0` + `ccm_mac_header`)** —
 //!     Appendix A.2. The first formatting block `B0` packs the
 //!     `Adata`/`Tlen`/`L` flags, the nonce `N`, and the plaintext
-//!     length `Q = [Plen]_{8L}`. Associated data is prefixed with a
+//!     length in bytes, `Q = [p]_{8L}`. Associated data is prefixed with a
 //!     length encoding that is 2 bytes, 6 bytes (`0xFFFE` prefix), or
 //!     10 bytes (`0xFFFF` prefix) depending on its length.
 //!   * **Counter block (`NonceBlock::ctr`)** — Appendix A.3. The counter
 //!     block has the same L/Nlen layout as `B0`, with the low L bytes
 //!     holding the counter value i (starting at 0).
 //!
-//! Encryption proceeds in two passes per SP 800-38C §6.1 "CCM
-//! Generation-Encryption Process":
+//! Encryption proceeds in two passes per SP 800-38C §6.1
+//! "Generation-Encryption Process":
 //!
 //!   1. Format the CBC-MAC input as
 //!      `B0 || format(A) || zeropad(P)` and CBC-MAC it with IV = 0
@@ -27,7 +27,7 @@
 //!      it with the plaintext. The tag output is the encrypted MAC,
 //!      `T XOR MSB_Tlen(S0)`, where `S0 = CIPH_K(Ctr_0)`.
 //!
-//! Decryption (§6.2 "CCM Decryption-Verification Process") verifies
+//! Decryption (§6.2 "Decryption-Verification Process") verifies
 //! first. Each payload block is decrypted into a 16-byte local and
 //! absorbed into the CBC-MAC there, the recomputed tag is compared with
 //! the transmitted tag with no early exit, and only when they are equal
@@ -256,7 +256,7 @@ impl CcmKey {
 
     /// Reserves `cost` invocations, or refuses when the count would pass
     /// the limit. The compare-and-swap makes the check and the addition
-    /// one step, so concurrent callers can never reserve past the limit.
+    /// one step. No test runs it from more than one thread.
     fn reserve_invocations(&self, cost: u64) -> Result<(), ModeError> {
         // The count guards no other memory, so the atomicity of the
         // read-modify-write is all the ordering it needs.
@@ -330,8 +330,8 @@ const fn nonce_len_valid(nonce_len: usize) -> bool {
 }
 
 /// Whether a payload of `payload_len` bytes is too long for the length
-/// field that a nonce of `nonce_len` bytes leaves: `Plen` must be below
-/// `2^(8L)` with `L = 15 - Nlen` (SP 800-38C Appendix A.1). `false` for a
+/// field that a nonce of `nonce_len` bytes leaves: `payload_len` must be below
+/// `2^(8L)` with `L = 15 - nonce_len` (SP 800-38C Appendix A.1). `false` for a
 /// nonce length outside 7 to 13, which has no payload limit.
 fn ccm_payload_too_long(nonce_len: usize, payload_len: usize) -> bool {
     let nlen = nonce_len.clamp(NLEN_MIN, NLEN_MAX);
@@ -431,7 +431,6 @@ impl NonceBlock {
     }
 }
 
-/// XOR a single block into `acc` in place: `acc ^= other`.
 fn xor_block(acc: &mut [u8; B], other: &[u8; B]) {
     for k in 0..B {
         acc[k] ^= other[k];
@@ -458,7 +457,7 @@ fn cbc_mac_block<B2: BlockCipher>(
 }
 
 /// Compute the raw CBC-MAC tag `Y_r` over `B0 || format(A) ||
-/// zeropad(P)` into `y`, per SP 800-38C §6.1 steps 2 and 3.
+/// zeropad(P)` into `y`, per SP 800-38C §6.1 steps 1 to 3.
 fn ccm_mac<C: BlockCipher>(
     cipher: &C,
     started: &SelfTestStarted,
@@ -510,8 +509,8 @@ fn aad_length_prefix(alen: u64) -> ([u8; B], usize) {
     (block, prefix_len)
 }
 
-/// Run the CBC-MAC over `B0 || format(A)` into `y`, the part of the
-/// SP 800-38C §6.1 step 2 input that precedes the payload, so that
+/// Run the CBC-MAC over `B0 || format(A)` into `y`, the blocks of
+/// SP 800-38C §6.1 step 1 that precede the payload, so that
 /// encryption and decryption format it byte for byte identically.
 fn ccm_mac_header<C: BlockCipher>(
     cipher: &C,

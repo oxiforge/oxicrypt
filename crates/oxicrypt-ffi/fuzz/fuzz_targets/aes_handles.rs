@@ -85,7 +85,8 @@ const CCM_LIMIT: u64 = 1 << 61;
 /// SP 800-38D §5.2.1.1.
 const GCM_MAX_TEXT: usize = (1 << 36) - 32;
 const GCM_MAX_AAD: usize = (1 << 61) - 1;
-/// SP 800-38F Table 1, in bytes.
+/// SP 800-38F Table 1, in bytes. The KWP plaintext limit is the longest whose
+/// ciphertext stays within the table's 2^29 semiblocks.
 const KW_MAX_CIPHERTEXT: usize = 1 << 57;
 const KW_MAX_PLAINTEXT: usize = KW_MAX_CIPHERTEXT - 8;
 const KWP_MAX_CIPHERTEXT: usize = 1 << 32;

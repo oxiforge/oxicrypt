@@ -78,8 +78,13 @@ pub enum Error {
     /// Code 24: the nonce of an AES-CCM encryption is outside 7 to 13 bytes.
     InvalidNonceLength,
     /// Code 25: a tag length was not the mode's. The library returns it from
-    /// no function. The crate returns it, without calling the library, when a
-    /// tag or MAC slice is not the key's fixed length.
+    /// no function. [`Module::aes_ccm_open`](crate::Module::aes_ccm_open) and
+    /// [`Module::aes_cmac_verify`](crate::Module::aes_cmac_verify) return it,
+    /// without calling the library, when the tag or MAC to verify is not the
+    /// key's fixed length. For a tag or MAC output of another length,
+    /// [`Module::aes_ccm_seal`](crate::Module::aes_ccm_seal) and
+    /// [`Module::aes_cmac`](crate::Module::aes_cmac) return
+    /// [`Error::LengthMismatch`].
     InvalidTagLength,
     /// Code 26: an AES input was longer than the mode permits, or an AES-CBC
     /// input was empty. Also returned by the crate, without calling the

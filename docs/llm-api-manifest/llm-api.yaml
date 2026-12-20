@@ -140,7 +140,7 @@ modules:
       - oxicrypt-hmac
 
   - name: oxicrypt-rsa
-    description: RSA-2048/3072/4096 PKCS#1 v1.5 and PSS sign/verify, OAEP encrypt/decrypt, and keygen, with CRT-path Bellcore verify-after-sign (IG D.G).
+    description: RSA-2048/3072/4096 PKCS#1 v1.5 and PSS sign/verify, OAEP encrypt/decrypt, and keygen, with CRT-path Bellcore verify-after-sign.
     no_std: true
     depends_on:
       - oxicrypt-module
@@ -536,7 +536,7 @@ types:
       - name: AlgorithmRestricted
         description: Service is not permitted under the active algorithm profile.
       - name: NotImplemented
-        description: Algorithm exists in Service enum but implementation is not yet available (stub).
+        description: No service returns this error.
       - name: EntropyInputTooShort
         description: A DRBG instantiate was given an entropy input shorter than min_length for the instantiated security strength (SP 800-90A Rev. 1 Tables 2 and 3).
       - name: NonceTooShort
@@ -624,7 +624,7 @@ types:
       - name: SelfTestFailed
         description: Power-up self-test failed during init.
       - name: ConditionalTestFailed
-        description: Conditional self-test (DRBG CRNGT, PCT) failed during operation.
+        description: A pairwise consistency test failed during operation; the module is in its error state.
       - name: AlreadyInitialized
         description: oxi_init called more than once.
       - name: InvalidInput
@@ -632,7 +632,7 @@ types:
       - name: AlgorithmRestricted
         description: The active algorithm profile does not admit the service, or the DRBG passed to it.
       - name: NotImplemented
-        description: Service is in the Service enum but implementation is a stub.
+        description: No service returns this error.
       - name: Uninstantiated
         description: generate or reseed was called before instantiate succeeded on this DRBG handle.
       - name: ReseedRequired
@@ -2297,7 +2297,7 @@ types:
       - name: InvalidNonceLength
         description: "Code 24: the nonce of an AES-CCM encryption is outside 7 to 13 bytes."
       - name: InvalidTagLength
-        description: "Code 25, which the library returns from no function; the crate returns it, without calling the library, when a tag or MAC slice is not the key's fixed length."
+        description: "Code 25, which the library returns from no function; aes_ccm_open and aes_cmac_verify return it, without calling the library, when the tag or MAC to verify is not the key's fixed length."
       - name: InvalidPayloadLength
         description: "Code 26: an AES input was longer than the mode permits, or an AES-CBC input was empty; or a GCM text too long to allocate an output for, refused before calling."
       - name: InvalidAadLength
@@ -8345,7 +8345,7 @@ functions:
       - description: Module must be Operational.
       - description: Key must have been constructed (PCT passed).
     postconditions:
-      - description: Returns a valid RSASSA-PKCS1-v1_5 signature; performs Bellcore verify-after-sign (IG D.G) internally.
+      - description: Returns a valid RSASSA-PKCS1-v1_5 signature; when the key holds CRT components, performs Bellcore verify-after-sign internally.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -16240,7 +16240,7 @@ functions:
       handles_secrets: true
       fips_approved: true
 
-  # EdDSA Ed25519 (RFC 8032, FIPS 186-5 §7.8) — deterministic entry points over byte arrays.
+  # EdDSA Ed25519 (RFC 8032, FIPS 186-5 §7.4, §7.6 and §7.7) — deterministic entry points over byte arrays.
 
   - name: oxi_ed25519_keygen
     module: oxicrypt-ffi
@@ -22455,7 +22455,7 @@ functions:
 
   - name: oxi_rsa_2048_private_key_new_generate
     module: oxicrypt-ffi
-    description: Allocate a new RSA-2048 private-key handle, generating a keypair via FIPS 186-5 §A.1.1 / §B.3.1 prime sampling on the caller's DRBG and running the IG 10.3.A PCT on the CRT path before returning. e must be an odd prime in [65537, 2^64) (in practice 65537); a PCT failure returns ConditionalTestFailed and puts the module in its error state.
+    description: Allocate a new RSA-2048 private-key handle, generating a keypair via FIPS 186-5 §A.1.3 probable-prime generation, with the §B.3.1 Miller-Rabin test, on the caller's DRBG and running the IG 10.3.A PCT on the CRT path before returning. e must be an odd prime in [65537, 2^64) (in practice 65537); a PCT failure returns ConditionalTestFailed and puts the module in its error state.
     signature: >-
       int oxi_rsa_2048_private_key_new_generate(OxiHmacDrbgSha256 *drbg,
       uint64_t e, OxiRsaPrivateKey2048 **out_key)
@@ -22569,7 +22569,7 @@ functions:
 
   - name: oxi_rsa_2048_sign_pkcs1_v15_sha256
     module: oxicrypt-ffi
-    description: Sign msg with RSASSA-PKCS#1-v1.5 SHA-256 under the RSA-2048 handle (FIPS 186-5 §5.4 / RFC 8017 §8.2); deterministic, 256-byte signature, routed through the CRT path with Bellcore verify-after-sign (IG D.G) so a CRT fault collapses to OxiResult::InvalidInput = 5.
+    description: Sign msg with RSASSA-PKCS#1-v1.5 SHA-256 under the RSA-2048 handle (FIPS 186-5 §5.4 / RFC 8017 §8.2); deterministic, 256-byte signature, routed through the CRT path with Bellcore verify-after-sign so a CRT fault collapses to OxiResult::InvalidInput = 5.
     signature: >-
       int oxi_rsa_2048_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey2048 *key,
       const uint8_t *msg_ptr, size_t msg_len, uint8_t *sig_out)
@@ -22609,7 +22609,7 @@ functions:
 
   - name: oxi_rsa_2048_sign_pss_sha256
     module: oxicrypt-ffi
-    description: Sign msg with RSASSA-PSS SHA-256 under the RSA-2048 handle, sampling a fresh 32-byte salt from the caller's DRBG per call (FIPS 186-5 §5.4 / RFC 8017 §8.1); each signature is a distinct 256-byte value, MGF1 hash SHA-256, Bellcore-protected on the CRT path.
+    description: Sign msg with RSASSA-PSS SHA-256 under the RSA-2048 handle, sampling a fresh 32-byte salt from the caller's DRBG per call (FIPS 186-5 §5.4 / RFC 8017 §8.1); MGF1 hash SHA-256; always signs with d, not the CRT path, so no Bellcore check runs.
     signature: >-
       int oxi_rsa_2048_sign_pss_sha256(const OxiRsaPrivateKey2048 *key,
       OxiHmacDrbgSha256 *drbg, const uint8_t *msg_ptr,
@@ -23023,7 +23023,7 @@ functions:
 
   - name: oxi_rsa_3072_oaep_decrypt_sha256
     module: oxicrypt-ffi
-    description: Decrypt an RSAES-OAEP SHA-256 ciphertext under the RSA-3072 handle; out_max_len must be >= 318, Manger-resistant and Bellcore-protected on the CRT path.
+    description: Decrypt an RSAES-OAEP SHA-256 ciphertext under the RSA-3072 handle; out_max_len must be >= 318, every decode failure returns the same code, and the CRT path is Bellcore-protected.
     signature: >-
       int oxi_rsa_3072_oaep_decrypt_sha256(const OxiRsaPrivateKey3072 *key,
       const uint8_t *label_ptr, size_t label_len,
@@ -23334,7 +23334,7 @@ functions:
 
   - name: oxi_rsa_4096_oaep_decrypt_sha256
     module: oxicrypt-ffi
-    description: Decrypt an RSAES-OAEP SHA-256 ciphertext under the RSA-4096 handle; out_max_len must be >= 446, Manger-resistant and Bellcore-protected on the CRT path.
+    description: Decrypt an RSAES-OAEP SHA-256 ciphertext under the RSA-4096 handle; out_max_len must be >= 446, every decode failure returns the same code, and the CRT path is Bellcore-protected.
     signature: >-
       int oxi_rsa_4096_oaep_decrypt_sha256(const OxiRsaPrivateKey4096 *key,
       const uint8_t *label_ptr, size_t label_len,
@@ -23612,7 +23612,7 @@ functions:
       constraints:
         size: 16
       direction: in
-      description: First GCM field element in GCM bit order, bit 7 of byte 0 being the highest coefficient.
+      description: First GCM field element in GCM bit order, bit 7 of byte 0 being the coefficient of x^0.
     - name: y
       type: '&[u8; 16]'
       constraints:
@@ -28018,9 +28018,9 @@ error_types:
           release artifact.
       - name: ConditionalTestFailed
         value: 3
-        description: A conditional self-test (DRBG continuous RNG test, or a pairwise consistency test during key generation) failed.
-        recoverable: true
-        user_action: Retry the operation with fresh entropy; if it repeats, treat the entropy source as failed and stop using the module.
+        description: A pairwise consistency test failed during operation; the module is in its error state.
+        recoverable: false
+        user_action: Discard any output, stop using the module and restart the process.
       - name: AlreadyInitialized
         value: 4
         description: oxi_init() was called more than once in this process.
@@ -28038,9 +28038,9 @@ error_types:
         user_action: Restart the process and select a profile that permits the service; the active profile cannot be changed in place.
       - name: NotImplemented
         value: 7
-        description: The service exists in the Service enum but its implementation is a stub in this build.
+        description: No service returns this error.
         recoverable: false
-        user_action: Use a different service; no version of this build provides it.
+        user_action: None; no function returns it.
       - name: Uninstantiated
         value: 8
         description: generate or reseed was called on a DRBG handle before instantiate had succeeded on it.

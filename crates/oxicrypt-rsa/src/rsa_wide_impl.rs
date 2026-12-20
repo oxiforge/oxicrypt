@@ -15,7 +15,7 @@
 //! | `CrtComponentsRaw$NLEN` | `pub(crate)` | Borrowed CRT references |
 //! | `crt_private_exp_internal` | `pub(crate)` | CRT sign/decrypt + Bellcore |
 //! | `pairwise_consistency_test_internal` | `pub` (hidden) | IG 10.3.A PCT on `(n, e, d)` |
-//! | `RsaPrivateKey$NLEN` | `pub` | Validated private-key handle; `generate` latches the module error state on a PCT failure (ISO/IEC 19790 §7.10.3.3) |
+//! | `RsaPrivateKey$NLEN` | `pub` | Validated private-key handle; `generate` latches the module error state on a PCT failure (ISO/IEC 19790 §7.10.1) |
 //! | Verify / sign / encrypt / decrypt internals | `#[doc(hidden)]` | Primitives without the operational gate |
 //! | Public gated wrappers | `pub` | Module-gated entry points |
 
@@ -715,8 +715,7 @@ macro_rules! define_rsa_wide {
         ///
         /// Construction runs the FIPS 140-3 IG 10.3.A pairwise consistency
         /// test. When CRT components are present, signing uses the
-        /// Garner-recombine path with Bellcore verify-after-sign per
-        /// FIPS 140-3 IG D.G.
+        /// Garner-recombine path with Bellcore verify-after-sign.
         #[derive(Clone)]
         pub struct $key_struct {
             n_bytes: [u8; MODULUS_BYTES],
@@ -834,8 +833,7 @@ macro_rules! define_rsa_wide {
             /// Wipes a generated key that failed the pairwise consistency
             /// test (unproven: no test observes the cleared memory), then
             /// puts the module in its error state (ISO/IEC 19790
-            /// §7.10.3.3, FIPS 140-3 IG 10.3.A), and returns the error to
-            /// report.
+            /// §7.10.1), and returns the error to report.
             fn pairwise_consistency_failed(mut self) -> Error {
                 oxicrypt_zeroize::zeroize(&mut self.n_bytes);
                 drop(self);

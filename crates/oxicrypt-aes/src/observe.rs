@@ -121,8 +121,9 @@ pub(crate) mod seam {
         }
     }
 
-    /// The output bytes written in this process so far, as the count
-    /// before any tag comparison returned equal and the count after.
+    /// The output bytes written in this process so far: those written
+    /// before, and those written after, the tag comparison of their own
+    /// decryption returned equal.
     #[cfg(test)]
     pub(crate) fn writes() -> (u64, u64) {
         (BEFORE.load(Ordering::SeqCst), AFTER.load(Ordering::SeqCst))

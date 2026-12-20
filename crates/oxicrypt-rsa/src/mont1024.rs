@@ -3,29 +3,30 @@
 //! Narrow cousin of [`crate::mont2048`]. Two distinct roles:
 //!
 //!   * **Key generation.** [`crate::keygen`] runs Miller-Rabin
-//!     primality testing on 1024-bit prime candidates via
-//!     [`MontCtx1024::pow_public_u1024`]. Witness exponentiation is
-//!     public relative to the candidate's acceptance state, so the
-//!     left-to-right ladder there is intentionally **not** constant
-//!     time in the exponent.
+//!     primality testing on 1024-bit prime candidates, and computes
+//!     `qInv = q^(p−2) mod p`, via [`MontCtx1024::pow_public_u1024`].
 //!
-//!   * **CRT sign path.** Once the key is built, each half-modulus
-//!     `p` and `q` is used by [`MontCtx1024::pow_secret`] to raise
-//!     the message representative to `dP = d mod (p-1)` and
-//!     `dQ = d mod (q-1)` during RSA sign (Garner recombine). The
-//!     exponents `dP`/`dQ` are secret, so this path uses a
-//!     fixed-schedule 4-bit windowed ladder with constant-time table
-//!     lookup — mirror of [`crate::mont2048::MontCtx2048::pow_secret`]
-//!     at 16-limb width.
+//!   * **CRT private-key operation.** Once the key is built, each
+//!     half-modulus `p` and `q` is used by [`MontCtx1024::pow_secret`]
+//!     to raise the input to `dP = d mod (p-1)` and
+//!     `dQ = d mod (q-1)`, for signing and decryption. The exponents
+//!     `dP`/`dQ` are secret, so this path uses a fixed-schedule 4-bit
+//!     windowed ladder whose table lookup reads every entry — mirror of
+//!     [`crate::mont2048::MontCtx2048::pow_secret`] at 16-limb width.
 //!
-//! # Constant-time contract
+//! # Timing
 //!
 //! `pow_public_u64` and `pow_public_u1024` are **not** constant time
-//! in the exponent and must only be used with public exponents (e.g.
-//! Miller-Rabin witness exponents during keygen). `pow_secret` is
-//! constant-time in the exponent (fixed schedule, constant-time table
-//! lookup) and is the only path permitted for the secret CRT exponents
-//! `dP`/`dQ` on the RSA sign path.
+//! in the exponent. Key generation calls the second with secret
+//! exponents: `p − 2`, and the odd part of `p − 1` and `q − 1`. That
+//! its timing reveals nothing about the key is unproven.
+//!
+//! `pow_secret` has a fixed schedule, but `mont_mul` ends in a branch
+//! on a carry that depends on its operands, and the two arms differ in
+//! work: one subtracts `n`, the other subtracts and then selects by
+//! mask. Constant time is measured at 1024 and 2048 bits only, by the
+//! `rsa_mont1024_pow_secret` and `rsa_mont2048_pow_secret` targets of
+//! `tools/ct-validation`.
 
 #![allow(
     clippy::indexing_slicing,
@@ -195,8 +196,9 @@ impl MontCtx1024 {
         self.from_mont(&acc)
     }
 
-    /// Compute `base^exp mod n` for a 1024-bit public exponent. Used
-    /// by Miller-Rabin to raise a public witness to `(n−1)/2^s`.
+    /// Compute `base^exp mod n` for a 1024-bit exponent. Used by
+    /// Miller-Rabin to raise a witness to `(n−1)/2^s`, and by key
+    /// generation to compute `q^(p−2) mod p`.
     /// Left-to-right square-and-multiply over the exponent bits.
     /// **Not** constant time in `exp`.
     pub fn pow_public_u1024(&self, base: &U1024, exp: &U1024) -> U1024 {
@@ -232,21 +234,13 @@ impl MontCtx1024 {
     /// Compute `base^exp mod n` where `exp` is a secret 1024-bit
     /// integer. Fixed-schedule 4-bit window ladder: for each of the
     /// 256 exponent nibbles we square four times and then multiply by
-    /// a table entry chosen via a constant-time scan. No per-call
-    /// work depends on `exp`.
+    /// a table entry chosen by a scan that reads every entry. The
+    /// sequence of multiplications and table reads does not depend on
+    /// `exp`; see the module docs for the branch inside `mont_mul`.
     ///
     /// Mirror of [`crate::mont2048::MontCtx2048::pow_secret`] at
-    /// 16-limb width. Used on the RSA CRT sign path for `m_p = c^dP
-    /// mod p` and `m_q = c^dQ mod q`, where `dP`/`dQ` are secret.
-    ///
-    /// # FIPS note
-    ///
-    /// The constant-time guarantee here is the same rationale as the
-    /// 2048-bit sibling: per IG D.G, secret-dependent operations must
-    /// not leak through execution time on common general-purpose
-    /// CPUs. `dP` and `dQ` are CSPs (they reveal `d mod (p-1)` and
-    /// `d mod (q-1)` respectively); leaking them would compromise the
-    /// private key.
+    /// 16-limb width. Used on the RSA CRT path for `m_p = c^dP
+    /// mod p` and `m_q = c^dQ mod q`, where `dP` and `dQ` are CSPs.
     pub fn pow_secret(&self, base: &U1024, exp: &U1024) -> U1024 {
         // Precompute table[i] = base^i · R mod n for i in 0..16.
         let mut table = [U1024::ZERO; 16];
@@ -376,7 +370,7 @@ mod tests {
         let n = synthetic_modulus(0xcafe_f00d);
         let ctx = MontCtx1024::new(n).unwrap();
         let base = small(5);
-        // Build a non-trivial 1024-bit exponent reduced mod n.
+        // A non-trivial 1024-bit exponent.
         let mut exp_limbs = [0u64; LIMBS];
         let mut x: u64 = 0x1234_5678_9abc_def0;
         for i in 0..LIMBS {
@@ -391,28 +385,19 @@ mod tests {
 
     #[test]
     fn fermat_holds_for_a_known_prime_mod() {
-        // 2^1023 + a well-chosen addend that makes the value prime.
-        // Easier: verify Fermat-style `a^(n-1) ≡ 1 (mod n)` can be
-        // computed without panic, and check consistency between paths.
         let n = synthetic_modulus(999);
         let ctx = MontCtx1024::new(n).unwrap();
-        // We don't know if n is prime; just confirm that
-        // (a^(p) * a) mod n == a^(p+1) mod n for a random exponent.
+        // n need not be prime: this checks a^p * a == a^(p+1) mod n.
         let a = small(3);
         let p = 65537u64;
         let ap = ctx.pow_public_u64(&a, p);
         let ap1 = ctx.pow_public_u64(&a, p + 1);
 
-        // ap * a mod n  (via mont_mul detour)
+        // ap * a mod n, through Montgomery form.
         let ap_m = ctx.to_mont(&ap);
         let a_m = ctx.to_mont(&a);
         let prod_m = ctx.mont_mul(&ap_m, &a_m);
         let prod = ctx.from_mont(&prod_m);
-        // prod and ap1 should be equal modulo n. But prod was derived
-        // as (ap * a * R^-1 * R) mod n which is just ap*a mod n.
-        // We need (ap * a) mod n  via direct mont path.
-        // Wait: mont_mul(to_mont(x), to_mont(y)) = (x*y*R) mod n,
-        // so from_mont(that) = x*y mod n. Good.
         assert_eq!(prod, ap1);
     }
 }

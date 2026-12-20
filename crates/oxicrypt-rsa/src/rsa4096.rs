@@ -11,7 +11,7 @@
 //! | RSASSA-PKCS1-v1_5 sign, SHA-256   | FIPS 186-5 §5.4 / RFC 8017 §8.2 | [`RsaPrivateKey4096::sign_pkcs1_v15_sha256`] |
 //! | RSASSA-PSS verify, SHA-256, MGF1  | FIPS 186-5 §5.4 / RFC 8017 §8.1 | [`pss_verify`] |
 //! | RSASSA-PSS sign, SHA-256, MGF1    | FIPS 186-5 §5.4 / RFC 8017 §8.1 | [`RsaPrivateKey4096::sign_pss_sha256_with_salt`] |
-//! | RSA key generation (4096-bit)     | FIPS 186-5 §A.1.1 / §B.3.1      | [`RsaPrivateKey4096::generate`] |
+//! | RSA key generation (4096-bit)     | FIPS 186-5 §A.1.3 / §B.3.1      | [`RsaPrivateKey4096::generate`] |
 //! | RSAES-OAEP encrypt, SHA-256       | SP 800-56Br2 / RFC 8017 §7.1    | [`oaep_encrypt`] |
 //! | RSAES-OAEP decrypt, SHA-256       | SP 800-56Br2 / RFC 8017 §7.1    | [`RsaPrivateKey4096::decrypt_oaep_sha256`] |
 //!

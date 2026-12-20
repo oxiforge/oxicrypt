@@ -100,7 +100,6 @@ fn generate_aes_lifecycle_slices() {
         let mut tc_id = 1;
 
         for _ in 0..NUM_TESTS {
-            // 2 blocks = 32 bytes
             let mut pt = [0u8; 32];
             drbg.generate(None, &mut pt).expect("drbg gen pt");
 
@@ -729,7 +728,6 @@ fn generate_aes_lifecycle_slices() {
             let mut pt = [0u8; 25];
             drbg.generate(None, &mut pt).expect("drbg gen pt");
 
-            // KWP output: ceil(pt_len / 8) * 8 + 8 = ceil(25/8)*8 + 8 = 32 + 8 = 40
             let padded = ((pt.len() + 7) / 8) * 8;
             let ct_len = padded + 8;
             let mut ct = vec![0u8; ct_len];

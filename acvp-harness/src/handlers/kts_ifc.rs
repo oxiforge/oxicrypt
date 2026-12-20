@@ -1,7 +1,7 @@
 //! KTS-IFC ACVP handler — revision `Sp800-56Br2` (no mode).
 //!
 //! **KTS-IFC** (`KTS-IFC` / `Sp800-56Br2`): RSAES-OAEP key transport
-//! per SP 800-56Br2 §7.2.2.2 (KTS-OAEP basic form). The ACVTS demo
+//! per SP 800-56Br2 §9.2.3 (KTS-OAEP-basic). The ACVTS demo
 //! algorithm catalog registers this algorithm with **no mode field**.
 //! The server's lookup key is `KTS-IFC-Sp800-56Br2`; sending a mode
 //! segment would mis-key. The `KAS-{ECC,FFC}-SSC` and KMACXOF entries
@@ -276,8 +276,7 @@ fn tc_id(tc: &JsonValue) -> Result<i64, DispatchError> {
 /// instantiated HMAC-DRBG-SHA-256 seeded from `/dev/urandom`. Two
 /// separate `generate` calls so an audit reads the secret material
 /// (the transported key `Z`) and the OAEP randomization (the seed)
-/// as distinct outputs of the same DRBG instance — matching the
-/// per-instance per-output discipline from SP 800-90A §10.1.
+/// as distinct outputs of the same DRBG instance.
 fn sample_z_and_seed(l_bytes: usize) -> Result<(Vec<u8>, [u8; SEED_LEN]), DispatchError> {
     let mut drbg = super::os_entropy::build_seeded_drbg()?;
     let mut z = vec![0u8; l_bytes];

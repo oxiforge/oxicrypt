@@ -25,11 +25,12 @@
 //!   [`dispatch::Registry`].
 //!
 //! The registry holds 82 handlers (pinned by `dispatch::tests`), covering
-//! AES (7 modes), DRBG (3 families), KDFs (HKDF, KBKDF, TLS 1.2, TLS 1.3,
+//! AES (7 modes), CMAC, SHA-1, SHA-2, SHA-3, SHAKE, HMAC, ML-KEM,
+//! DRBG (3 families), KDFs (HKDF, KBKDF, TLS 1.2, TLS 1.3,
 //! PBKDF), SP 800-185 derived functions (cSHAKE, KMAC, TupleHash,
 //! ParallelHash), ECDSA, EdDSA, RSA, KAS-ECC-SSC,
 //! KAS-FFC-SSC, KTS-IFC, and post-quantum and stateful hash-based
-//! signatures (ML-KEM, ML-DSA, SLH-DSA, LMS, XMSS). Registered handlers
+//! signatures (ML-DSA, SLH-DSA, LMS, XMSS). Registered handlers
 //! declare ACVP registration capabilities via [`handlers::caps`].
 //!
 //! # Module gating

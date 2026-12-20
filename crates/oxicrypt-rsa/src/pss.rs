@@ -4,11 +4,8 @@
 //! # Parameter fixing
 //!
 //! FIPS 186-5 §5.4 permits a salt length in `[0, hLen]`. We fix
-//! `sLen = hLen = 32` to track the FIPS 186-5 §5.4 recommendation
-//! and keep the power-up KAT deterministic; callers that need a
-//! shorter salt will drive the underlying `emsa_pss_encode` /
-//! `emsa_pss_verify` routines directly when the PKCS#1 spec surface
-//! eventually grows.
+//! `sLen = hLen = 32`, a typical length per RFC 8017 §9.1. No other
+//! salt length is supported.
 //!
 //! # emBits / emLen
 //!
@@ -18,18 +15,12 @@
 //! on the encode path we mask it out, and on the verify path we
 //! reject any encoded message whose top bit is set.
 //!
-//! # Constant-time contract
+//! # Timing
 //!
-//! The encode and verify routines here are not strictly constant
-//! time in the message bytes, because MGF1 and SHA-256 are
-//! domain-public and the salt is (by construction) either fresh
-//! randomness or a power-up-KAT fixed string. What matters for
-//! FIPS 140-3 IG D.G is that the **private-key exponentiation**
-//! (handled in [`crate::mont2048::MontCtx2048::pow_secret`]) is
-//! constant time in `d`, and that the verify path does not leak
-//! distinguishable information about whether a signature is valid
-//! before the final `H' == H` comparison — both of which are
-//! satisfied here.
+//! No constant-time claim is made for these routines. Verify works on
+//! public data and returns at the first failed check. The private-key
+//! exponentiation is outside this module; see
+//! [`crate::mont2048`] and the crate docs.
 
 #![allow(
     clippy::indexing_slicing,
@@ -46,11 +37,11 @@ use crate::pkcs1_v15::sha256_digest;
 
 /// Hash output length (SHA-256).
 pub const HLEN: usize = SHA256_DIGEST_SIZE;
-/// Salt length, fixed to `hLen` per FIPS 186-5 §5.4 recommendation.
+/// Salt length, fixed to `hLen`, the most FIPS 186-5 §5.4 permits.
 pub const SLEN: usize = HLEN;
 /// Modulus bit length for RSA-2048.
 pub const MOD_BITS: usize = 2048;
-/// `emBits` per RFC 8017 §9.1.1: `modBits − 1`.
+/// `emBits` per RFC 8017 §8.1.1 step 1: `modBits − 1`.
 pub const EM_BITS: usize = MOD_BITS - 1;
 /// `emLen` per RFC 8017 §9.1.1: `ceil(emBits / 8)`.
 pub const EM_LEN: usize = (EM_BITS + 7) / 8;
@@ -90,11 +81,10 @@ pub fn mgf1_sha256(seed: &[u8], out: &mut [u8]) -> Result<(), Error> {
 /// EMSA-PSS-ENCODE for SHA-256 with `sLen = hLen = 32`, writing an
 /// `EM_LEN`-byte encoded message into `em`.
 ///
-/// Follows RFC 8017 §9.1.1 step-for-step. Returns `Ok(None)` only for the
-/// one failure mode RFC 8017 flags: `emLen < hLen + sLen + 2`, which
-/// cannot happen for the pinned `(EM_LEN, HLEN, SLEN)` constants but
-/// is checked anyway so the routine can be reused with different
-/// parameter triples later.
+/// Follows RFC 8017 §9.1.1 from step 3; the caller hashes the message
+/// and supplies the salt. Returns `Ok(None)` for the encoding error of
+/// step 3, `emLen < hLen + sLen + 2`, which cannot happen for the
+/// pinned `(EM_LEN, HLEN, SLEN)` constants.
 ///
 /// # Errors
 ///
@@ -155,11 +145,9 @@ pub fn emsa_pss_encode(
 /// EMSA-PSS-VERIFY for SHA-256 with `sLen = hLen = 32`. Returns
 /// `Ok(true)` iff `em` is a well-formed PSS encoding of `m_hash`.
 ///
-/// Follows RFC 8017 §9.1.2 step-for-step. The final `H == H'`
-/// comparison uses a constant-time byte compare to avoid a
-/// trivially-observable "bail on first mismatch" timing side channel;
-/// the earlier structural checks are allowed to short-circuit since
-/// the data they operate on is public.
+/// Follows RFC 8017 §9.1.2 from step 3; the caller hashes the message.
+/// The checks return at the first failure, since the data they operate
+/// on is public.
 ///
 /// # Errors
 ///
@@ -227,7 +215,7 @@ pub fn emsa_pss_verify(m_hash: &[u8; HLEN], em: &[u8; EM_LEN]) -> Result<bool, E
     m_prime[8 + HLEN..].copy_from_slice(salt);
     let h_prime = sha256_digest(&m_prime)?;
 
-    // Step 14: H == H' under a constant-time compare.
+    // Step 14: H == H'.
     Ok(crate::pkcs1_v15::ct_eq(&h_prime, h) == 1)
 }
 
@@ -235,20 +223,19 @@ pub fn emsa_pss_verify(m_hash: &[u8; HLEN], em: &[u8; EM_LEN]) -> Result<bool, E
 // Slice-based PSS encode / verify for RSA-3072 and RSA-4096
 // ------------------------------------------------------------------
 
-/// Maximum `emLen` supported by the slice-based variants. RSA-4096 has
-/// `emLen = 512`, which is the largest size we'll ever need.
+/// Maximum `emLen` supported by the slice-based variants: that of
+/// RSA-4096.
 const MAX_EM_LEN: usize = 512;
 
 /// Slice-based EMSA-PSS-ENCODE for SHA-256 with `sLen = hLen = 32`,
-/// writing into an `em` buffer of arbitrary length.
+/// writing into an `em` buffer of 66 to 512 bytes.
 ///
 /// `em_bits` is `modBits − 1` (e.g. 3071 for RSA-3072, 4095 for
-/// RSA-4096). `em.len()` must equal `ceil(em_bits / 8)`.
+/// RSA-4096). `em.len()` must equal `ceil(em_bits / 8)`; returns
+/// `Ok(None)` for any other length.
 ///
-/// This is the width-generic twin of [`emsa_pss_encode`]; it exists so
-/// that RSA-3072 and RSA-4096 can share the same PSS logic without
-/// duplicating the encode step. The fixed-array version is kept for
-/// RSA-2048 backwards compatibility and KAT pinning.
+/// This is the width-generic twin of [`emsa_pss_encode`], for RSA-3072
+/// and RSA-4096. RSA-2048 uses the fixed-array version.
 ///
 /// # Errors
 ///

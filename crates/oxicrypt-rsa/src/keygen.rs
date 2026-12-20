@@ -1,17 +1,17 @@
-//! RSA-2048 key generation per FIPS 186-5 §A.1.1 / §B.3.1.
+//! RSA-2048 key generation per FIPS 186-5 §A.1.3 / §B.3.1.
 //!
 //! Generates probable primes via:
 //!   1. Draw 128 random bytes from the caller-supplied random bit
 //!      generator.
 //!   2. Force the top two bits and the bottom bit so the candidate is
-//!      odd and `2^1023 ≤ p < 2^1024` (IG D.G rejects candidates that
-//!      don't meet the full bit length — no "short" primes).
+//!      odd and at least `√2 · 2^1023` (FIPS 186-5 §A.1.3 steps 4.4
+//!      and 5.4): the two top bits put it at `1.5 · 2^1023` or above.
 //!   3. Trial-divide by a sieve of small odd primes to cheaply reject
 //!      obvious composites before the expensive MR rounds.
 //!   4. Miller-Rabin with 5 rounds of random-witness testing per
-//!      FIPS 186-5 Table B.1 row (nlen = 2048, error probability
-//!      2^−100). Witnesses come from the same generator.
-//!   5. Confirm `gcd(p − 1, e) = 1` (FIPS 186-5 §A.1.1 step 5.5).
+//!      FIPS 186-5 Table B.1 row (1024-bit p and q, error probability
+//!      2^−112). Witnesses come from the same generator.
+//!   5. Confirm `gcd(p − 1, e) = 1` (FIPS 186-5 §A.1.3 steps 4.5 and 5.6).
 //!
 //! After `p` and `q` are both generated, compute `n = p · q`,
 //! `φ(n) = (p − 1)(q − 1)`, the private exponent `d = e^(−1) mod φ(n)`
@@ -23,11 +23,10 @@
 //! # Non-constant-time note
 //!
 //! Primality testing on candidate `p` is *not* constant time: it
-//! returns as soon as the sieve or an MR round fails. That is
-//! acceptable here because the candidate has not yet been accepted —
-//! no attacker can correlate a rejection with any bit of a *final*
-//! key, and the final key is protected by the constant-time
-//! Montgomery ladder in [`crate::mont2048::MontCtx2048::pow_secret`].
+//! returns as soon as the sieve or an MR round fails. The accepted
+//! prime passes through the same variable-time exponentiation, whose
+//! exponent is the odd part of `p − 1`. That its timing reveals nothing
+//! about the final key is unproven.
 //! The derivation of `d`, `dP`, `dQ` and `qInv` from the accepted
 //! primes is also not constant time: the inverse runs over φ(n), the
 //! CRT reductions branch on the running remainder, and `qInv` uses a
@@ -104,10 +103,9 @@ impl From<RbgError> for KeygenError {
     }
 }
 
-/// Upper bound on the number of candidate draws per prime. Appendix
-/// F.4 of FIPS 186-5 gives an expected count around `ln(2^1024)/2 ≈
-/// 355` and this figure is deterministic in expectation but not in
-/// the worst case. 20 000 gives several orders of magnitude of slack.
+/// Upper bound on the number of candidate draws per prime. By the prime
+/// number theorem about one odd 1024-bit number in `ln(2^1024)/2 ≈ 355`
+/// is prime; 20 000 is about 56 times that.
 pub(crate) const MAX_CANDIDATE_ATTEMPTS: u32 = 20_000;
 
 /// Small odd primes < 2048, used by the trial-division sieve. This
@@ -133,8 +131,8 @@ pub(crate) const SMALL_PRIMES: &[u16] = &[
     2003, 2011, 2017, 2027, 2029, 2039,
 ];
 
-/// FIPS 186-5 Table B.1 prescribes 5 Miller-Rabin rounds (error ≤
-/// 2^−100) for generating 1024-bit primes in an nlen=2048 RSA key.
+/// FIPS 186-5 Table B.1 prescribes 5 Miller-Rabin rounds (error
+/// probability 2^−112) for 1024-bit primes in an nlen=2048 RSA key.
 const MR_ROUNDS: u32 = 5;
 
 /// Run Miller-Rabin with `rounds` random witnesses against candidate
@@ -238,15 +236,16 @@ fn sample_candidate<R: Rbg>(drbg: &mut R) -> Result<U1024, KeygenError> {
 
 /// Generate a 1024-bit probable prime from the random bit generator,
 /// rejecting any candidate `p` for which `gcd(p − 1, e) ≠ 1`. This is
-/// FIPS 186-5 §A.1.1 steps 5.1–5.7 collapsed into a single loop for a
-/// 1024-bit factor of a 2048-bit RSA modulus.
+/// FIPS 186-5 §A.1.3 step 4, and step 5 without its comparison of `p`
+/// and `q`, as a single loop for a 1024-bit factor of a 2048-bit RSA
+/// modulus.
 fn gen_probable_prime_1024<R: Rbg>(drbg: &mut R, e: u64) -> Result<U1024, KeygenError> {
     for _ in 0..MAX_CANDIDATE_ATTEMPTS {
         let p = sample_candidate(drbg)?;
         if has_small_factor(&p) {
             continue;
         }
-        // FIPS 186-5 §A.1.1 step 5.5: gcd(p − 1, e) = 1.
+        // FIPS 186-5 §A.1.3 steps 4.5 and 5.6: gcd(p − 1, e) = 1.
         // For a prime `e` that holds iff `(p − 1) mod e ≠ 0`, which is
         // the test applied here. A composite `e` would need a full gcd,
         // so only a prime `e` is supported.
@@ -270,14 +269,14 @@ fn mul_1024(a: &U1024, b: &U1024) -> U2048 {
 /// remainder. Uses a bitwise shift-and-subtract running-remainder
 /// reduction: for each of the 2048 bits of `a` from MSB to LSB, shift
 /// the 1024-bit accumulator left by one, inject the next bit of `a`,
-/// and subtract `m` if the resulting value is `≥ m` (which is exactly
-/// the case when the shift carried a bit out the top, since the
-/// pre-shift accumulator is always in `[0, m)`).
+/// and subtract `m` if the resulting value is `≥ m`. One subtraction is
+/// enough, since the pre-shift accumulator is always in `[0, m)`.
 ///
 /// Not constant time: the conditional subtract branches on the
 /// running remainder. Keygen calls it on secret inputs (`d` mod
-/// `p − 1` and `q − 1`); the CRT path calls it on the public input
-/// representative.
+/// `p − 1` and `q − 1`); the CRT path calls it on the input
+/// representative with the secret modulus `p` or `q`. No timing probe
+/// covers it.
 pub(crate) fn u2048_mod_u1024(a: &U2048, m: &U1024) -> U1024 {
     debug_assert!(m.limbs[LIMBS1024 - 1] >> 63 == 1, "m must have top bit set");
     let mut acc = U1024::ZERO;
@@ -466,7 +465,6 @@ fn modinv_small_e(e: u64, m: &U2048) -> Option<U2048> {
     }
 
     // Step 2: u64 Euclidean EGCD on (e, r0).
-    //   old_r · 1 + r · 0 = e  (but tracking "coefficient of e" only)
     // After the chain, s*e + t*r0 = gcd, tracked in i128.
     let mut old_r: i128 = e as i128;
     let mut r: i128 = r0 as i128;

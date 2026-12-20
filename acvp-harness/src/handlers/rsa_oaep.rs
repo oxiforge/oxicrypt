@@ -12,7 +12,7 @@
 //!
 //! - `keyMode` absent or `"standard"`: non-CRT path via `(n, d)`.
 //! - `keyMode = "crt"`: CRT path via `(n, e, p, q, dP, dQ, qInv)`
-//!   with Bellcore verify-after-decrypt per FIPS 140-3 IG D.G.
+//!   with Bellcore verify-after-decrypt.
 //!
 //! Supported configurations:
 //! - `modulo = 2048`, `hashAlg = "SHA2-256"`, empty label
@@ -39,7 +39,7 @@ impl AlgorithmHandler for RsaOaepHandler {
     /// ACVP's algorithm catalog registers RSAES-OAEP under
     /// **`KTS-IFC / — / Sp800-56Br2`** (Key Transport
     /// Scheme — Integer Factorization Cryptography, per SP 800-56Br2
-    /// §7.2.2.2), not as a standalone `RSA / OAEP / RFC8017` mode.
+    /// §9.2.3), not as a standalone `RSA / OAEP / RFC8017` mode.
     /// Advertising it standalone is rejected: the server cannot map
     /// `RSA-OAEP-RFC8017` to an internal algorithm id.
     ///

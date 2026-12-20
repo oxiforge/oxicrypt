@@ -38,8 +38,10 @@
 //! because they accept raw pointers from C callers. A caller must
 //! pass each pointer either null or valid for reads, or writes, of
 //! the length it supplies beside it. A null pointer with a non-zero
-//! length is refused with `NullPointer = 10`, except by the DRBG
-//! functions, which refuse it with `InvalidInput = 5`; a null pointer with
+//! length is refused with `NullPointer = 10`, except by the AES
+//! functions, where the pointer may be null with length 0, and by the
+//! DRBG functions for an optional input: both refuse it with
+//! `InvalidInput = 5`; a null pointer with
 //! length 0 is an empty input where the function's documentation says
 //! so. A length outside the documented bounds is refused with the code
 //! the function's own documentation names.
@@ -289,10 +291,9 @@ fn power_up_set() -> (
 /// `oxicrypt_integrity::FIPS_INTEGRITY_SLOT` is `#[used]` in its own
 /// crate, but the rlib-to-cdylib linker may still drop unreferenced
 /// symbols during dead-code elimination. The explicit `&'static`
-/// reference here creates an actual code-level pointer to the slot,
-/// guaranteeing its `oxicrypt_integrity::SLOT_SIZE` bytes land
-/// contiguously in the output binary's `.rodata` so
-/// `oxicrypt-integrity-sign` can locate and populate them.
+/// reference here creates an actual code-level pointer to the slot, so
+/// that the linker keeps it. The slot's presence in the artifact is
+/// established by `oxicrypt-integrity-sign` finding it.
 #[used]
 static _SLOT_REF: &oxicrypt_integrity::IntegritySlot = &oxicrypt_integrity::FIPS_INTEGRITY_SLOT;
 
@@ -1905,6 +1906,8 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_expand(
 /// - `AlgorithmRestricted = 6`, under every profile.
 ///
 /// Every result leaves `prk_out` untouched and allocates nothing.
+/// That nothing is allocated is unproven: no test counts allocations in
+/// this function.
 ///
 /// # Safety
 ///
@@ -1975,6 +1978,8 @@ fn deprecated_refusal(result: Result<(), oxicrypt_kdf::KdfError>) -> c_int {
 /// - `AlgorithmRestricted = 6`, under every profile, whatever `okm_len`.
 ///
 /// Every result leaves `okm_out` untouched and allocates nothing.
+/// That nothing is allocated is unproven: no test counts allocations in
+/// this function.
 ///
 /// # Safety
 ///
@@ -2017,8 +2022,9 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_expand(
 
 /// HKDF with HMAC-SHA-256 in one call (SP 800-56C Rev. 2 §5, RFC 5869):
 /// HKDF-Extract of `ikm` under `salt`, then HKDF-Expand of the result with
-/// `info` to `okm_len` bytes. The intermediate key is zeroized before the
-/// function returns and is never written to caller memory.
+/// `info` to `okm_len` bytes. The intermediate key is never written to
+/// caller memory. It is zeroized before the function returns (unproven: no
+/// test observes the cleared memory).
 ///
 /// Buffers: `salt`, `salt_len` readable bytes, any length, with length 0 the
 /// default salt of 32 zero bytes (RFC 5869 §2.2); `ikm`, `ikm_len` readable
@@ -2071,8 +2077,9 @@ pub unsafe extern "C" fn oxi_hkdf_sha256(
 
 /// HKDF with HMAC-SHA-384 in one call (SP 800-56C Rev. 2 §5, RFC 5869):
 /// HKDF-Extract of `ikm` under `salt`, then HKDF-Expand of the result with
-/// `info` to `okm_len` bytes. The intermediate key is zeroized before the
-/// function returns and is never written to caller memory.
+/// `info` to `okm_len` bytes. The intermediate key is never written to
+/// caller memory. It is zeroized before the function returns (unproven: no
+/// test observes the cleared memory).
 ///
 /// Buffers: `salt`, `salt_len` readable bytes, any length, with length 0 the
 /// default salt of 48 zero bytes (RFC 5869 §2.2); `ikm`, `ikm_len` readable
@@ -2125,8 +2132,9 @@ pub unsafe extern "C" fn oxi_hkdf_sha384(
 
 /// HKDF with HMAC-SHA-512 in one call (SP 800-56C Rev. 2 §5, RFC 5869):
 /// HKDF-Extract of `ikm` under `salt`, then HKDF-Expand of the result with
-/// `info` to `okm_len` bytes. The intermediate key is zeroized before the
-/// function returns and is never written to caller memory.
+/// `info` to `okm_len` bytes. The intermediate key is never written to
+/// caller memory. It is zeroized before the function returns (unproven: no
+/// test observes the cleared memory).
 ///
 /// Buffers: `salt`, `salt_len` readable bytes, any length, with length 0 the
 /// default salt of 64 zero bytes (RFC 5869 §2.2); `ikm`, `ikm_len` readable
@@ -3972,8 +3980,8 @@ pub unsafe extern "C" fn oxi_ecdh_p384_generate_keypair(
 /// validation (`2 ≤ y ≤ p − 2`) before any modular exponentiation;
 /// a peer key failing the bound check causes the call to return
 /// `OxiResult::InvalidInput = 5` without performing the exponent.
-/// The post-exponent `Z != 1` check guards against the degenerate
-/// SP 800-56Ar3 §5.7.1.1 "shall fail" outcome.
+/// A shared secret of 0 or 1 is refused with
+/// `OxiResult::InvalidInput = 5` (SP 800-56Ar3 §5.7.1.1 step 2).
 ///
 /// # Safety
 ///
@@ -8498,10 +8506,10 @@ pub const OXI_LMS_PUBLIC_KEY_LEN: usize = 56;
 /// `oxi_lms_verify` takes.
 pub const OXI_LMS_SIGNATURE_LEN: usize = 2508;
 
-/// Length of an XMSS public key in bytes (68).
+/// Length of an XMSS-SHA2_10_256 public key in bytes (68).
 pub const OXI_XMSS_PUBLIC_KEY_LEN: usize = 68;
 
-/// Length of an XMSS signature in bytes (2500).
+/// Length of an XMSS-SHA2_10_256 signature in bytes (2500).
 pub const OXI_XMSS_SIGNATURE_LEN: usize = 2500;
 
 /// Verify an LMS signature under LMS_SHA256_M32_H10 / LMOTS_SHA256_N32_W4
@@ -12607,7 +12615,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h25_w8_verify(
     }
 }
 
-/// Verify an XMSS signature.
+/// Verify an XMSS signature under XMSS-SHA2_10_256 (SP 800-208,
+/// RFC 8391).
 ///
 /// Reads the 68-byte public key from `pk_ptr`, `msg_len` bytes from
 /// `msg_ptr`, and the 2500-byte signature from `sig_ptr`.
@@ -13110,7 +13119,8 @@ impl OxiRsaPrivateKey4096 {
 // ── RSA-2048 ─────────────────────────────────────────────────────
 
 /// Allocate a new RSA-2048 private-key handle, generating a fresh
-/// keypair via FIPS 186-5 §A.1.1 / §B.3.1 prime sampling on `drbg`,
+/// keypair via FIPS 186-5 §A.1.3 probable-prime generation, with the
+/// §B.3.1 Miller-Rabin test, on `drbg`,
 /// then running the IG 10.3.A pairwise consistency test on the CRT
 /// path (sign a fixed probe, verify with the public exponent) before
 /// returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
@@ -13451,8 +13461,9 @@ pub unsafe extern "C" fn oxi_rsa_2048_oaep_encrypt_sha256(
 /// entered `Error`; or `AlgorithmRestricted = 6` if the active profile
 /// does not admit RSA-2048 OAEP. All OAEP decode failures (bad `Y` byte,
 /// `lHash'` mismatch, malformed `PS`, missing `0x01` delimiter, wrong
-/// label) return `InvalidInput = 5` without revealing which check failed
-/// (Manger-resistance contract). Nothing is written to `out_ptr` or
+/// label) return `InvalidInput = 5`, whichever check failed. That their
+/// timing does not distinguish the checks is unproven: the timing test
+/// measures valid encodings only. Nothing is written to `out_ptr` or
 /// `out_actual_len` on a failure.
 ///
 /// # Safety
@@ -13518,7 +13529,8 @@ pub unsafe extern "C" fn oxi_rsa_2048_oaep_decrypt_sha256(
 // ── RSA-3072 ─────────────────────────────────────────────────────
 
 /// Allocate a new RSA-3072 private-key handle, generating a fresh keypair
-/// via FIPS 186-5 §A.1.1 / §B.3.1 prime sampling on `drbg`, then running
+/// via FIPS 186-5 §A.1.3 probable-prime generation, with the §B.3.1
+/// Miller-Rabin test, on `drbg`, then running
 /// the IG 10.3.A pairwise consistency test on the CRT path before
 /// returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
 /// `65537` (F4).
@@ -13854,8 +13866,9 @@ pub unsafe extern "C" fn oxi_rsa_3072_oaep_encrypt_sha256(
 /// entered `Error`; or `AlgorithmRestricted = 6` if the active profile
 /// does not admit RSA-3072 OAEP. All OAEP decode failures (bad `Y` byte,
 /// `lHash'` mismatch, malformed `PS`, missing `0x01` delimiter, wrong
-/// label) return `InvalidInput = 5` without revealing which check failed
-/// (Manger-resistance contract). Nothing is written to `out_ptr` or
+/// label) return `InvalidInput = 5`, whichever check failed. That their
+/// timing does not distinguish the checks is unproven: the timing test
+/// measures valid encodings only. Nothing is written to `out_ptr` or
 /// `out_actual_len` on a failure.
 ///
 /// # Safety
@@ -13921,7 +13934,8 @@ pub unsafe extern "C" fn oxi_rsa_3072_oaep_decrypt_sha256(
 // ── RSA-4096 ─────────────────────────────────────────────────────
 
 /// Allocate a new RSA-4096 private-key handle, generating a fresh keypair
-/// via FIPS 186-5 §A.1.1 / §B.3.1 prime sampling on `drbg`, then running
+/// via FIPS 186-5 §A.1.3 probable-prime generation, with the §B.3.1
+/// Miller-Rabin test, on `drbg`, then running
 /// the IG 10.3.A pairwise consistency test on the CRT path before
 /// returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
 /// `65537` (F4).
@@ -14257,8 +14271,9 @@ pub unsafe extern "C" fn oxi_rsa_4096_oaep_encrypt_sha256(
 /// entered `Error`; or `AlgorithmRestricted = 6` if the active profile
 /// does not admit RSA-4096 OAEP. All OAEP decode failures (bad `Y` byte,
 /// `lHash'` mismatch, malformed `PS`, missing `0x01` delimiter, wrong
-/// label) return `InvalidInput = 5` without revealing which check failed
-/// (Manger-resistance contract). Nothing is written to `out_ptr` or
+/// label) return `InvalidInput = 5`, whichever check failed. That their
+/// timing does not distinguish the checks is unproven: the timing test
+/// measures valid encodings only. Nothing is written to `out_ptr` or
 /// `out_actual_len` on a failure.
 ///
 /// # Safety
@@ -14543,7 +14558,7 @@ mod kat_tests {
     /// default features, on every target platform, except this crate
     /// itself, with hyphens mapped to underscores so they compare against
     /// crate paths. A dependency enabled only by a non-default feature is not
-    /// read; the entry points have no features. A package from outside the
+    /// read. A package from outside the
     /// workspace is not an `oxicrypt` crate and is not returned.
     ///
     /// Read from Cargo's resolved dependency graph, so a dependency declared
@@ -14703,7 +14718,7 @@ mod lama_tests {
 
     /// The fingerprint query checks its buffer before anything else, and
     /// writes nothing when no fingerprint is known. Its value against a real
-    /// key is checked by the C refusal test.
+    /// key is checked by `tests/c-integration/test_integrity_unsigned.c`.
     #[test]
     fn the_fingerprint_query_checks_its_buffer() {
         // SAFETY: a null pointer is refused before any write.

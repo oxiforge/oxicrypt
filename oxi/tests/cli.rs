@@ -147,8 +147,8 @@ fn read(path: &Path) -> Vec<u8> {
 
 /// Signs an artifact in place, the way the build pipeline does.
 ///
-/// The same library call `oxicrypt-integrity-sign --sign` makes, so a test
-/// cannot diverge from the tool consumers actually run. `oxi` has no signing
+/// Calls `sign_image`, the default-options form of the `sign_image_with`
+/// call that `oxicrypt-integrity-sign --sign` makes. `oxi` has no signing
 /// path of its own — deliberately — so producing a signed binary is something
 /// the test must do for it.
 fn sign(path: &Path) {
@@ -173,7 +173,7 @@ fn is_in_extent(ranges: &[Range], file_off: u32) -> bool {
 /// A file offset inside the extent, in embedded read-only **data** rather
 /// than in code.
 ///
-/// The middle of the executable range is the wrong choice here. `oxi` embeds
+/// The middle of the executable range is the wrong choice here. `oxi` is
 /// a large binary; a byte chosen by arithmetic lands on an arbitrary
 /// instruction, and corrupting one on the path the
 /// process takes *before* the integrity test runs kills it in the loader or on
@@ -366,11 +366,8 @@ fn a_file_operand_named_like_a_flag_is_not_a_command() {
     );
 }
 
-/// Nothing signs itself unasked.
-///
-/// The anti-criterion. A cryptographic tool that rewrote its own binary on an
-/// ordinary run would be doing the single thing this project's readers are
-/// least willing to tolerate, and the saving would be one command.
+/// An ordinary run of an unsigned binary neither signs it nor writes a file
+/// beside it.
 #[test]
 fn an_ordinary_invocation_of_an_unsigned_binary_writes_nothing() {
     let oxi = scratch("no-write");
@@ -432,9 +429,10 @@ fn entries(dir: &Path) -> Vec<String> {
 /// protects, and it would let a binary that has just FAILED the check re-sign
 /// itself into passing.
 ///
-/// A source scan, because the property is the absence of a capability and no
-/// behavioural test can observe an absence. The signer remains a separate tool;
-/// see `docs/integrity-signing.md`.
+/// A source scan of `main.rs`, because no behavioural test can observe an
+/// absence. `pq.rs` writes the output files a command names and refuses one
+/// that exists, which `output_never_replaced` shows. The signer is a separate
+/// tool; see `docs/integrity-signing.md`.
 #[test]
 fn oxi_never_writes_to_its_own_executable() {
     let src = strip_comments(include_str!("../src/main.rs"));
@@ -802,9 +800,8 @@ fn every_self_tested_hmac_variant_is_reachable() {
         "premise failed: read {self_tested} HMAC tests from the report"
     );
 
-    // RFC 4231 test case 1's key. The digests differ per variant; what is
-    // asserted here is reachability, and the RFC vector itself is pinned by the
-    // known-answer test the report just showed passing.
+    // RFC 4231 test case 1's key. Only reachability is asserted here, not
+    // the tag's value.
     let key = "0b".repeat(20);
     let variants = [
         "sha1",
@@ -1236,7 +1233,7 @@ fn keygen_matches_acvp_vector_ml_kem_768() {
     kem_keygen_known_answer("768", "tg2-tc26", 1184, 2400);
 }
 
-/// For each ML-DSA set: a signature of the Numbers-table size verifies,
+/// For each ML-DSA set: a signature of the FIPS 204 Table 2 size verifies,
 /// from a file operand (also one named like a flag, after `--`), from stdin
 /// and with a context; a flipped signature byte, a flipped public-key byte, a
 /// different message and a missing context each exit 5; a truncated

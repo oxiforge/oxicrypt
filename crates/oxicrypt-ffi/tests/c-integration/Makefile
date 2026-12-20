@@ -11,7 +11,8 @@
 #                         into $(CARGO_TARGET_DIR)/fault, sign a copy, and run
 #                         the tests that simulate failures against it
 #   make all            — all four
-#   make clean          — remove everything these targets built
+#   make clean          — remove $(OUT_DIR); the cargo build in
+#                         $(CARGO_TARGET_DIR)/fault stays
 #
 # Prerequisites: a key pair, and the libraries built with its public half
 # in release mode into $(CARGO_TARGET_DIR)/release:

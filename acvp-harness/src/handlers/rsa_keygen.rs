@@ -4,21 +4,18 @@
 //! **RSA keyGen** (`RSA` / `keyGen` / `FIPS186-5`, `testType ∈ {"AFT", "GDT"}`):
 //! Given per-test DRBG seed material (`entropy`, `nonce`, `perso`),
 //! instantiate an HMAC_DRBG-SHA256 and generate an RSA key pair
-//! with `e = 65537` per FIPS 186-5 §A.1.1 / §B.3.1. Return
+//! with `e = 65537` per FIPS 186-5 §A.1.3 / §B.3.1. Return
 //! `(n, d, p, q, dP, dQ, qInv)`.
 //!
 //! Per `draft-celi-acvp-rsa §6.2` (page 6): ACVP servers that
 //! support RSA keyGen may emit AFTs, GDTs, and KATs. AFTs and GDTs
-//! both REQUIRE the client to generate RSA key pairs and share the
-//! same per-test prompt shape (server-supplied DRBG seed material →
-//! IUT-generated keypair); only the server-side validation strategy
-//! differs (AFT validates structural correctness; GDT validates
-//! that the generated keypair matches what the server's matching
-//! DRBG would have produced from the same seed). KATs (known-answer
-//! tests) are out of scope here — those would supply pinned
-//! `(p, q, e)` and ask the IUT to derive only the public/private
-//! exponent pair, which `oxicrypt-rsa::keygen` does not currently
-//! expose as a separate entry point.
+//! both require the client to generate RSA key pairs. A case that
+//! carries `entropy` is generated from the supplied DRBG seed material,
+//! so the server can compare the key pair byte for byte; a case without
+//! it is generated from entropy the handler samples, and the server
+//! checks the key pair's structure. KATs (known-answer tests) are
+//! refused: `oxicrypt-rsa::keygen` has no entry point that takes
+//! pinned primes.
 //!
 //! Supported configurations:
 //! - `modulo = 2048`, `fixedPubExp = "010001"` (65537)
@@ -63,9 +60,8 @@ fn handle_keygen_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
         .get("testType")
         .and_then(JsonValue::as_str)
         .ok_or(DispatchError::MissingField("testType"))?;
-    // Both AFT and GDT share the per-test DRBG-seed shape per
-    // `draft-celi-acvp-rsa §6.2`. KATs (pinned p/q/e) are a distinct
-    // shape and out of scope for this handler.
+    // KATs (pinned p/q/e) are a distinct shape, which this handler
+    // refuses.
     if test_type != "AFT" && test_type != "GDT" {
         return Err(DispatchError::UnsupportedTestType(test_type.to_string()));
     }

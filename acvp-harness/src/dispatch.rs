@@ -537,7 +537,7 @@ mod tests {
         assert!(r.find("KAS-ECC-SSC", None, "Sp800-56Ar3").is_some());
         assert!(r.find("KAS-FFC-SSC", None, "Sp800-56Ar3").is_some());
         // KTS-IFC — registered with no mode for
-        // RSAES-OAEP key transport under SP 800-56Br2 §7.2.2.2.
+        // RSAES-OAEP key transport under SP 800-56Br2 §9.2.3.
         assert!(r.find("KTS-IFC", None, "Sp800-56Br2").is_some());
 
         assert!(r.find("RSA", Some("OAEP"), "RFC8017").is_some());

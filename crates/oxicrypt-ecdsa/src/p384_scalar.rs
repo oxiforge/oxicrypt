@@ -4,21 +4,23 @@
 //!
 //! ```text
 //! n = 0xffffffffffffffffffffffffffffffff
-//!     ffffffffffffffc7634d81f4372ddf
+//!     ffffffffffffffffc7634d81f4372ddf
 //!     581a0db248b0a77aecec196accc52973
 //! ```
 //!
 //! Scalars are represented in **Montgomery form** as six little-endian
-//! `u64` limbs. Constant time with respect to secret values; loop
-//! bounds (limb count, bit length of `n - 2`) are public parameters.
+//! `u64` limbs. Loop bounds (limb count, bit length of `n - 2`) are
+//! public parameters, and reductions select by mask. The
+//! `ecdsa_p384_scalar_invert` target of `tools/ct-validation` times
+//! [`Scalar384::invert`]. No target reaches [`Scalar384::add`],
+//! [`Scalar384::sub`] or [`Scalar384::neg`]: their constant time is
+//! unproven. [`Scalar384::from_bytes`] returns early on a value `>= n`.
 //!
-//! The structure mirrors [`crate::p384_field`] — the only differences
-//! are the modulus `N`, the Montgomery multiplier `-n^(-1) mod 2^64`,
+//! The structure mirrors [`crate::p384_field`] — the arithmetic differs
+//! only in the modulus `N`, the Montgomery multiplier `-n^(-1) mod 2^64`,
 //! the precomputed `R mod n` and `R^2 mod n`, and the `n - 2` exponent
 //! used by the Fermat inverse. Duplicating the arithmetic instead of
-//! parameterizing it keeps the two modules independently auditable,
-//! which is the stance FIPS 140-3 IG D.G effectively demands for
-//! algorithm-specific constants.
+//! parameterizing it keeps the two modules independently auditable.
 
 #![allow(
     clippy::indexing_slicing,
@@ -134,11 +136,10 @@ impl Scalar384 {
     /// Reduce a 48-byte big-endian integer mod `n`, returning the
     /// resulting `Scalar384`.
     ///
-    /// This is the "take whatever was in the hash, mod n" operation
-    /// that FIPS 186-5 §6.4.1 calls for when deriving `e` from
-    /// a hash digest. Unlike [`Scalar384::from_bytes`], it never
-    /// rejects the input — the caller has already committed to
-    /// reducing.
+    /// This is `r = r1 mod n` of FIPS 186-5 §6.4.1 step 8. It also
+    /// serves the integer `e` of step 2, which enters only arithmetic
+    /// mod `n` (step 9). Unlike [`Scalar384::from_bytes`], it never
+    /// rejects the input.
     pub fn from_bytes_reduced(bytes: &[u8; 48]) -> Scalar384 {
         let mut raw = [0u64; 6];
         for i in 0..6 {
@@ -225,8 +226,7 @@ impl Scalar384 {
         }
     }
 
-    /// Scalar squaring. Routes through [`Scalar384::mul`]; a dedicated
-    /// squaring is a Phase 4 optimization.
+    /// Scalar squaring, through [`Scalar384::mul`].
     pub fn square(&self) -> Scalar384 {
         self.mul(self)
     }
@@ -257,7 +257,8 @@ impl Scalar384 {
         result
     }
 
-    /// Constant-time equality test.
+    /// Equality test without a branch on the limbs (constant time is
+    /// unproven).
     pub fn ct_eq(&self, other: &Scalar384) -> u8 {
         let mut acc: u64 = 0;
         for i in 0..6 {
@@ -266,12 +267,12 @@ impl Scalar384 {
         (((acc | acc.wrapping_neg()) >> 63) ^ 1) as u8
     }
 
-    /// Constant-time test for the zero scalar.
+    /// Test for the zero scalar, through [`Scalar384::ct_eq`].
     pub fn is_zero(&self) -> u8 {
         self.ct_eq(&Scalar384::ZERO)
     }
 
-    /// Constant-time conditional select. Callers must pass
+    /// Conditional select by mask. Callers must pass
     /// `choice ∈ {0, 1}`.
     #[inline]
     pub fn conditional_select(a: &Scalar384, b: &Scalar384, choice: u8) -> Scalar384 {

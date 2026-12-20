@@ -10,18 +10,18 @@
 //! The implementation is a direct transcription of the algorithms in
 //! SP 800-38B:
 //!
-//!   * **Subkey generation** (§6.1 "Subkey Generation Algorithm"):
+//!   * **Subkey generation** (§6.1 "Subkey Generation"):
 //!     L = CIPH_K(0^128); K1 = L · x; K2 = L · x^2, with the left
 //!     shift and the XOR of the block-size-specific constant
 //!     R_b = 0x87 for 128-bit blocks, masked by the shifted-out bit.
-//!   * **MAC generation** (§6.2 "MAC Generation Algorithm"):
+//!   * **MAC generation** (§6.2 "MAC Generation"):
 //!     split the message into n 128-bit blocks (an incomplete final
 //!     block, the empty message's included, is padded with a 1 bit and
 //!     then 0 bits),
 //!     XOR the final block with K1 (if the last block was complete)
 //!     or K2 (if it was padded), and CBC-MAC with IV = 0^128. The
 //!     tag is the final CBC output truncated to Tlen.
-//!   * **MAC verification** (§6.3 "Verification Algorithm"): recompute
+//!   * **MAC verification** (§6.3 "MAC Verification"): recompute
 //!     the tag and compare its leftmost Tlen bits with the received MAC.
 //!
 //! SP 800-38B Appendix A recommends a Tlen of at least 64 bits, and

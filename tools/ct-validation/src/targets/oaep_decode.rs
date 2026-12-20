@@ -1,10 +1,9 @@
 //! ct-validation target: [`oxicrypt_rsa::oaep::emsa_oaep_decode`].
 //!
-//! This validates the Manger-resistance claim of §12.1 of the
-//! security policy: the decoder must take indistinguishable time
-//! across *different* inputs in the same threat class, regardless
-//! of where a structural check would fail or what plaintext is
-//! recovered on success.
+//! This measures whether the decoder's time depends on the plaintext
+//! of a valid encoding. It measures no failing structural check, so
+//! that the timing does not distinguish the checks, the rest of the
+//! Manger-resistance claim, is unproven.
 //!
 //! # Harness design
 //!
@@ -29,9 +28,9 @@
 //! - run the same `mgf1_sha256` work and the same Y / lHash / PS
 //!   accumulator loop.
 //!
-//! A |t| spike on this target would mean the decoder's timing
-//! depends on the plaintext bytes themselves — which is the actual
-//! Manger failure mode.
+//! The encoding is built inside the timed closure, so a |t| spike on
+//! this target would mean that the timing of the encoder or of the
+//! decoder depends on the seed or plaintext bytes.
 
 #![allow(clippy::panic)]
 
@@ -51,8 +50,8 @@ const PROBE_MSG_LEN: usize = 64;
 const SECRET_LEN: usize = HLEN + PROBE_MSG_LEN;
 
 /// Build a valid EM from the first `HLEN + PROBE_MSG_LEN` bytes of
-/// `secret`. Fails loudly at fixture time only; every runtime call
-/// must succeed because we control all the inputs.
+/// `secret`. Runs on every measured call, inside the timed closure, and
+/// panics if the encoder refuses.
 fn build_em(label: &[u8], secret: &[u8], em: &mut [u8; K]) {
     debug_assert!(secret.len() >= SECRET_LEN);
     let mut seed = [0u8; HLEN];

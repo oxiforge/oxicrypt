@@ -95,7 +95,7 @@ use crate::observe;
 use crate::wipe::{WipedBlock, WipedBuffer, WipedSemiblock, wipe};
 
 /// Semiblock size in bytes. AES has a 128-bit block, so each
-/// semiblock is 8 bytes (SP 800-38F §5.1).
+/// semiblock is 8 bytes (SP 800-38F §5.2).
 const SEMI: usize = 8;
 
 /// Default KW integrity check value (RFC 3394 §2.2.3.1,
@@ -347,14 +347,9 @@ fn kwp_icv_fault(aiv: &[u8; SEMI], padded: &[u8]) -> (u8, usize) {
 
 /// Core "W" wrapping function (SP 800-38F §6.1, Algorithm 1).
 ///
-/// Takes an initial value `a` (8 bytes) and an `n`-semiblock input
-/// `r` (n ≥ 2) stored as `n * 8` contiguous bytes in `r_out`, and
-/// updates `r_out` in place so that the first 8 bytes become the
-/// final A value and the remaining `n * 8` bytes become the wrapped
-/// registers `R[1..n]`.
-///
-/// Laid out in this shape so both KW wrapping and the n ≥ 3 case of
-/// KWP wrapping share the same core loop.
+/// Takes an initial value `a` (8 bytes) and the `n` semiblocks
+/// `R[1..n]` (n ≥ 2) as `n * 8` contiguous bytes in `r_out`. Leaves the
+/// final A value in `a` and the wrapped registers in `r_out`.
 fn w_core<B: BlockCipher>(
     cipher: &B,
     started: &SelfTestStarted,
@@ -1152,7 +1147,7 @@ mod proofs {
     /// [`kwp_check_is_algorithm_6`] for one semiblock of padded plaintext.
     ///
     /// Bound: 8 bytes, every value of them and of the initial value. With
-    /// the next two it covers the three lengths `prd/aes.md` states: the
+    /// the next two it covers three lengths: the
     /// single-block case of Algorithm 6, the shortest that goes through W,
     /// and one in which a semiblock precedes the seven octets that can be
     /// padding and the one before them.
@@ -1349,8 +1344,8 @@ mod tests {
     /// The SP 800-38F §5.3.1 Table 1 bounds, checked on the semiblock
     /// counts the KW cores pass to `kw_wrap_semiblock_bound` and
     /// `kw_unwrap_semiblock_bound`: a buffer of 2^54 semiblocks (2^57
-    /// bytes) cannot be allocated, so the public functions are driven only
-    /// at the lower bound.
+    /// bytes) cannot be allocated, so the wrap and unwrap functions are
+    /// driven only at the lower bound.
     #[test]
     fn kw_length_bounds() {
         let limit = 1u64 << 54;

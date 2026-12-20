@@ -167,8 +167,9 @@ drbg_kinds!(
 /// from the parent and returns `Uninstantiated = 8` until it is instantiated. The check
 /// compares the caller's process id with the one recorded at instantiation and with the one
 /// recorded by the call holding the handle, so a handle a parent thread was instantiating
-/// for the first time at the fork is inherited too. A process id reused after the parent
-/// exits is not detected.
+/// for the first time at the fork is inherited too. A handle never instantiated and not in
+/// use at the fork is not refused: it returns `Uninstantiated = 8`, as in the parent. A process
+/// id reused after the parent exits is not detected.
 ///
 /// A call that finds the handle in use by another call of this process returns `Busy = 32` and
 /// changes nothing: retry after a pause. A hold inherited from a thread of the parent is not
@@ -2542,8 +2543,8 @@ fn reads_only(a: *const u8, i: usize, own: u64) -> bool {
     }
 
     /// Every copy into a caller buffer in this crate goes through
-    /// [`write_out`], so the module's operational state is re-checked
-    /// immediately before any output leaves it.
+    /// [`write_out`], which re-checks the module's operational state, except
+    /// in the two integrity status functions, which answer in every state.
     #[test]
     fn no_raw_output_copies() {
         use output_copy_scan::raw_output_copies;

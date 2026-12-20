@@ -14,7 +14,8 @@
 //! 6. An output longer than the function's maximum returns
 //!    `OutputTooLong = 12`.
 //!
-//! None of these writes to the output or allocates. The derivation then runs
+//! None of these writes to the output. None allocates either, which is
+//! tested for check 6 and unproven for checks 1 to 5. The derivation then runs
 //! into a buffer of this crate, outside the module boundary, of at most
 //! [`KDF_MAX_OUT_LEN`] bytes, which is copied
 //! to the caller only on success, after the module state is checked again. A

@@ -1400,10 +1400,11 @@ impl Module {
     ///
     /// # Errors
     ///
-    /// In the order they are checked: before the allocation,
-    /// [`Error::NotOperational`] and [`Error::InvalidPayloadLength`] for a
-    /// plaintext over 2^36 − 32 bytes; then those of
-    /// [`Module::aes_gcm_seal`], [`Error::AlgorithmRestricted`],
+    /// In the order they are checked: before the allocation, for a plaintext
+    /// over 2^36 − 32 bytes only, [`Error::NotOperational`] or, on an
+    /// operational module, [`Error::InvalidPayloadLength`]; then, with the
+    /// vector allocated, those of [`Module::aes_gcm_seal`], which checks the
+    /// module state first, [`Error::AlgorithmRestricted`],
     /// [`Error::InvalidInput`], [`Error::InvalidAadLength`],
     /// [`Error::Internal`], [`Error::KeyExhausted`],
     /// [`Error::Uninstantiated`], [`Error::Busy`],
@@ -1427,10 +1428,11 @@ impl Module {
     ///
     /// # Errors
     ///
-    /// In the order they are checked: before the allocation,
-    /// [`Error::NotOperational`] and [`Error::InvalidPayloadLength`] for a
-    /// ciphertext over 2^36 − 32 bytes; then those of
-    /// [`Module::aes_gcm_open`], [`Error::InvalidAadLength`],
+    /// In the order they are checked: before the allocation, for a ciphertext
+    /// over 2^36 − 32 bytes only, [`Error::NotOperational`] or, on an
+    /// operational module, [`Error::InvalidPayloadLength`]; then, with the
+    /// [`Plaintext`] allocated, those of [`Module::aes_gcm_open`], which
+    /// checks the module state first, [`Error::InvalidAadLength`],
     /// [`Error::Internal`], [`Error::TagMismatch`] and
     /// [`Error::NotOperational`].
     pub fn aes_gcm_open_vec(

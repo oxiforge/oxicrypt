@@ -37,12 +37,13 @@
 //!   probes, each caching its verdict in its own `AtomicU8`: AES-NI
 //!   (leaf 1 ECX bit 25, plus EDX bit 26 SSE2) and PCLMULQDQ (leaf 1
 //!   ECX bit 1, plus ECX bit 9 SSSE3 and EDX bit 26 SSE2).
-//! - **Fail-portable.** [`encrypt_block`], [`decrypt_block`] and
-//!   [`ghash_mul`] return
-//!   `false` — leaving `block` untouched — whenever AES-NI is absent,
+//! - **Fail-portable.** [`encrypt_block`] and [`decrypt_block`] return
+//!   `false`, leaving `block` untouched, whenever AES-NI is absent,
 //!   the target is not x86_64, or the round-key slice does not have the
-//!   exact FIPS 197 shape for `nr ∈ {10, 12, 14}`. The caller then
-//!   runs its portable path; a silently wrong block is unreachable.
+//!   exact FIPS 197 shape for `nr ∈ {10, 12, 14}`. [`ghash_mul`] returns
+//!   `false`, leaving `out` untouched, whenever PCLMULQDQ, SSSE3 or SSE2
+//!   is absent or the target is not x86_64. The caller then runs its
+//!   portable path.
 //!
 //! # Scope
 //!
@@ -116,18 +117,17 @@ pub fn ghash_available() -> bool {
 /// Computes the GCM field product (SP 800-38D §6.3, polynomial
 /// `x^128 + x^7 + x^2 + x + 1`) of `x` and `y`, byte-for-byte identical
 /// to the portable schoolbook `gf_mul` in `oxicrypt-aes`'s `modes`
-/// module. The GCM bit convention (bit 7 of byte 0 is the highest
-/// coefficient) is handled by byte-reflecting both operands into the
-/// natural PCLMULQDQ polynomial order, multiplying, reducing, then
-/// reflecting the result back.
+/// module. In GCM's bit order bit 7 of byte 0 is the coefficient of
+/// `x^0` (SP 800-38D §6.3). Both operands are byte-reversed, multiplied
+/// and reduced, and the result is byte-reversed back.
 ///
 /// Returns `true` if the accelerated path ran — in which case `out`
 /// holds the product — or `false` if PCLMULQDQ is unavailable or the
 /// target is not x86_64, in which case `out` is **untouched** and the
 /// caller must run its portable path instead.
 ///
-/// The kernel is straight-line and branch-free: no data-dependent
-/// control flow, no table lookups.
+/// That the accelerated path runs in constant time is unproven:
+/// `tools/ct-validation` measures the portable path only.
 #[doc(hidden)]
 pub fn ghash_mul(x: &[u8; 16], y: &[u8; 16], out: &mut [u8; 16]) -> bool {
     #[cfg(target_arch = "x86_64")]
@@ -354,17 +354,16 @@ mod x86_64_pclmul {
     //! PCLMULQDQ implementation of the GCM GHASH multiply
     //! (SP 800-38D §6.3, polynomial `x^128 + x^7 + x^2 + x + 1`).
     //!
-    //! The carry-less multiply `_mm_clmulepi64_si128` operates on
-    //! polynomials in the natural little-endian order (bit i of the
-    //! register is the coefficient of `x^i`). GCM uses the opposite
-    //! bit order — bit 7 of byte 0 is the *highest* coefficient — so we
-    //! byte-reflect both operands (a 16-byte `BSWAP`) into degree-rising
-    //! order, do a 128×128→256 carry-less multiply (Karatsuba: three
-    //! `clmul`s), reduce the 256-bit product modulo the GCM polynomial
+    //! `_mm_clmulepi64_si128` takes bit i of the register as the
+    //! coefficient of `x^i`. GCM takes bit 7 of byte 0 as the coefficient
+    //! of `x^0` (SP 800-38D §6.3). Reversing the bytes leaves a register
+    //! in which bit 127 is the coefficient of `x^0`, so the degree falls
+    //! as the bit position rises, and the product needs a shift left by
+    //! one bit. The kernel reverses the bytes of both operands, does a
+    //! 128×128→256 carry-less multiply (schoolbook: four `clmul`s),
+    //! reduces the 256-bit product modulo the GCM polynomial
     //! with the standard shift-fold Montgomery-style reduction,
-    //! and byte-reflect the 128-bit result back into GCM order.
-    //!
-    //! The whole sequence is straight-line and branch-free.
+    //! and byte-reflects the 128-bit result back into GCM order.
     #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
     use core::arch::x86_64::{
@@ -404,8 +403,7 @@ mod x86_64_pclmul {
     /// three are required: PCLMULQDQ for `_mm_clmulepi64_si128`, SSSE3 for
     /// the `_mm_shuffle_epi8` byte-reflect, SSE2 for the load/store/xor/shift
     /// lanes. Probing every feature the kernel uses keeps the runtime gate
-    /// sound (PCLMULQDQ implies SSSE3 on every shipping CPU, but the gate
-    /// asserts it rather than assuming it).
+    /// sound.
     fn probe() -> bool {
         /// CPUID leaf 1 EDX bit 26 — SSE2.
         const LEAF1_EDX_SSE2: u32 = 1 << 26;
@@ -440,14 +438,11 @@ mod x86_64_pclmul {
     /// Verbatim implementation of Intel's reflected-operand `gfmul`
     /// ("Intel® Carry-Less Multiplication Instruction and its Usage for
     /// Computing the GCM Mode", Gueron & Kounavis, rev 2.02, Figure 5).
-    /// We byte-reflect both 16-byte operands so polynomial degree rises
-    /// with bit position (GCM's MSB-first convention is the reverse of
-    /// PCLMULQDQ's natural order), run the Karatsuba 128×128 carry-less
-    /// multiply, then apply the whitepaper's 32-bit-granular three-phase
+    /// Both operands are byte-reversed, which puts the coefficient of
+    /// `x^0` at bit 127. Then come the schoolbook 128×128 carry-less
+    /// multiply, the whitepaper's 32-bit-granular three-phase
     /// reduction modulo `x^128 + x^7 + x^2 + x + 1` (which folds in the
-    /// reflection's one-bit shift), and byte-reflect the residue back.
-    ///
-    /// Straight-line and branch-free.
+    /// reflection's one-bit shift), and the byte reversal of the residue.
     ///
     /// # Safety
     ///
@@ -461,15 +456,14 @@ mod x86_64_pclmul {
         // requires only the pclmulqdq+ssse3+sse2 features this function is
         // compiled for (ssse3 for `_mm_shuffle_epi8`).
         unsafe {
-            // Byte-reverse mask: lane i <- byte (15 - i). Maps GCM's
-            // MSB-first byte order onto PCLMULQDQ's degree-rising order.
+            // Byte-reverse mask: lane i <- byte (15 - i).
             const BSWAP: [u8; 16] = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
             let bswap = _mm_loadu_si128(BSWAP.as_ptr().cast());
 
             let a = _mm_shuffle_epi8(_mm_loadu_si128(x.as_ptr().cast()), bswap);
             let b = _mm_shuffle_epi8(_mm_loadu_si128(y.as_ptr().cast()), bswap);
 
-            // --- Karatsuba carry-less multiply (Figure 5, steps 1-8).
+            // --- Schoolbook carry-less multiply (Figure 5, steps 1-8).
             // tmp3 = low 128 bits of the product, tmp6 = high 128 bits.
             let mut tmp3 = _mm_clmulepi64_si128(a, b, 0x00); // a0*b0
             let mut tmp6 = _mm_clmulepi64_si128(a, b, 0x11); // a1*b1
@@ -479,9 +473,8 @@ mod x86_64_pclmul {
             tmp3 = _mm_xor_si128(tmp3, _mm_slli_si128(tmp4, 8));
             tmp6 = _mm_xor_si128(tmp6, _mm_srli_si128(tmp4, 8));
 
-            // --- Phase 1 of the reduction (Figure 5, steps 9-20):
-            // shift tmp3:tmp6 left by 1 (reflection adjustment) and fold
-            // the three taps using 32-bit-granular shifts.
+            // --- Phase 1: shift tmp6:tmp3 left by one bit, in 32-bit lanes
+            // (reflection adjustment).
             let mut tmp7 = _mm_srli_epi32(tmp3, 31);
             let mut tmp8 = _mm_srli_epi32(tmp6, 31);
             tmp3 = _mm_slli_epi32(tmp3, 1);
@@ -646,11 +639,8 @@ mod tests {
         let mut out = sentinel;
         let ran = ghash_mul(&x, &y, &mut out);
         if ran {
-            // Accelerated: out was written (the GF product of nonzero
-            // operands is itself nonzero, so it cannot equal a constant
-            // sentinel by accident here — but assert the bool contract
-            // rather than the value, which the oracle in oxicrypt-aes
-            // pins exactly).
+            // The product's value is checked by the oracle in
+            // `oxicrypt-aes`; only the returned flag is checked here.
             assert!(ghash_available());
         } else {
             assert!(!ghash_available());

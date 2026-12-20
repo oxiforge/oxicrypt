@@ -67,8 +67,8 @@ publish = true
 # Internal crates are declared once here with BOTH a path and a version.
 # The path is what a workspace build resolves; the version is what
 # `cargo package` records -- without it, packaging fails for every crate
-# that depends on another. One table means a release edits the internal
-# versions here alone, and `scripts/bump-version.sh` edits one file.
+# that depends on another. `esv-harness` alone declares its own, for the
+# reason its manifest gives. `scripts/bump-version.sh` rewrites both.
 
 acvp-harness = { path = "acvp-harness", version = "0.27.0" }
 oxicrypt-aes = { path = "crates/oxicrypt-aes", version = "0.27.0" }
@@ -103,7 +103,8 @@ oxicrypt-xof = { path = "crates/oxicrypt-xof", version = "0.27.0" }
 oxicrypt-zeroize = { path = "crates/oxicrypt-zeroize", version = "0.27.0" }
 
 # Workspace-wide lints. These apply to every member crate via `[lints]
-# workspace = true` in each crate's Cargo.toml.
+# workspace = true` in its Cargo.toml, except `tools/quickstarts`, which
+# sets its own.
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
@@ -138,7 +139,8 @@ print_stderr = "deny"
 # data. Intended wrapping is written as explicit `wrapping_*` / `checked_*`.
 arithmetic_side_effects = "warn"
 
-# LAMA manifest pointer for agents that discover oxicrypt via crates.io.
+# LAMA manifest pointer for agents that read the repository. Each published
+# crate carries its own, since cargo strips this table when it packages one.
 # See https://github.com/lamaspec/lama/blob/main/SPEC.md §"Package registry discovery".
 [workspace.metadata.lama]
 manifest = "docs/llm-api-manifest/llm-api.yaml"

@@ -1,7 +1,7 @@
 //! AES AFT handlers for all seven ACVP modes (ACVP `ACVP-AES-*-1.0`).
 //!
 //! Handlers for ECB, CBC, CTR, GCM, CCM,
-//! KW, and KWP — the full FIPS 197 + SP 800-38A/C/D/F mode set.
+//! KW and KWP.
 //!
 //! Each ACVP AFT group declares a `direction` (`encrypt` / `decrypt`)
 //! and a `keyLen` (128, 192, or 256 bits); every test carries `key`

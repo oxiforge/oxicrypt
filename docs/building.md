@@ -86,7 +86,7 @@ integrity crate uses `std` for reading the module's own image.
 | Windows 11 | x86_64 | stable 1.95+ | Tested |
 
 Additional platforms can be declared as vendor-affirmed operational
-environments under FIPS 140-3 IG D.G §3 equivalency. The certificate,
+environments. The certificate,
 once issued, will list the exact tested configurations.
 
 ### Cross-compilation

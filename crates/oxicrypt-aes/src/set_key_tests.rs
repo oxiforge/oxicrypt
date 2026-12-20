@@ -2,7 +2,7 @@
 //!
 //! Every setter of every key type runs through the same checks, which read
 //! the schedule's bytes where the key lies. The tests named
-//! `*_in_process` start the module and leave it `Operational`, so they run
+//! `*_in_process` and `empty_key_refused` start the module and leave it `Operational`, so they run
 //! together in one process and under Miri. The others enter a one-way state
 //! and run through [`isolated`], which starts a process and so cannot run
 //! under Miri.

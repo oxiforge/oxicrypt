@@ -8,12 +8,12 @@
 //!
 //! Each test carries the full private key — `(n, e, d, p, q, dmp1,
 //! dmq1, iqmp)` — regardless of `keyMode`. The handler always uses
-//! the CRT path (with Bellcore verify-after-decrypt per IG D.G) when
+//! the CRT path (with Bellcore verify-after-decrypt) when
 //! `keyMode = "crt"`, and the non-CRT path when `keyMode = "standard"`.
 //!
-//! Failure cases (`testPassed = false`) are `ct ≥ n`, where the
-//! primitive correctly rejects the input. The handler returns
-//! `testPassed: false` with no `pt` field for these.
+//! A `ct` outside `1 < ct < n − 1` (SP 800-56Br2 §7.1.2.1 and
+//! §7.1.2.3), or a key the primitive refuses, gives
+//! `testPassed: false` with no `pt` field.
 //!
 //! Supported configuration:
 //! - `modulo = 2048`

@@ -64,7 +64,7 @@ pub enum OxiResult {
     NotOperational = 1,
     /// Power-up self-test failed during init. Module is in terminal `Error` state.
     SelfTestFailed = 2,
-    /// Conditional self-test failed during operation (e.g. DRBG CRNGT, pairwise consistency).
+    /// A pairwise consistency test failed during operation. The module is in its error state.
     ConditionalTestFailed = 3,
     /// Reserved for a repeated initialisation. No function of this ABI returns it: a repeated
     /// `oxi_init` returns `Ok = 0` while the module is operational and `NotOperational = 1`
@@ -231,9 +231,8 @@ pub enum OxiResult {
 impl From<oxicrypt_module::Error> for OxiResult {
     fn from(e: oxicrypt_module::Error) -> Self {
         match e {
-            // A second initialisation of a module whose first one failed
-            // reports what a C caller already received for it: the module
-            // is not operational.
+            // A repeated initialisation of a module whose first one failed:
+            // the module is not operational.
             oxicrypt_module::Error::NotOperational { .. }
             | oxicrypt_module::Error::AlreadyFailed => OxiResult::NotOperational,
             oxicrypt_module::Error::SelfTestFailed { .. } => OxiResult::SelfTestFailed,

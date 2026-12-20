@@ -8,7 +8,8 @@
 //! [`rsa3072::RsaPrivateKey3072`], [`rsa4096::RsaPrivateKey4096`])
 //! that runs a FIPS 140-3 IG 10.3.A pairwise consistency test on
 //! construction and selects the CRT sign path with Bellcore
-//! verify-after-sign when CRT material is present.
+//! verify-after-sign when CRT material is present, except in
+//! [`RsaPrivateKey2048::sign_pss_sha256`], which always signs with `d`.
 //!
 //! # Approved services
 //!
@@ -18,8 +19,8 @@
 //! | RSASSA-PKCS1-v1_5 sign, SHA-256   | FIPS 186-5 §5.4 / RFC 8017 §8.2 | [`RsaPrivateKey2048::sign_pkcs1_v15_sha256`] |
 //! | RSASSA-PSS verify, SHA-256, MGF1  | FIPS 186-5 §5.4 / RFC 8017 §8.1 | [`rsa_pss_verify_2048_sha256`] |
 //! | RSASSA-PSS sign, SHA-256, MGF1    | FIPS 186-5 §5.4 / RFC 8017 §8.1 | [`RsaPrivateKey2048::sign_pss_sha256_with_salt`] and [`RsaPrivateKey2048::sign_pss_sha256`] |
-//! | RSA key generation                | FIPS 186-5 §A.1.1 / §B.3.1      | [`RsaPrivateKey2048::generate`] |
-//! | RSA CRT sign w/ Bellcore check    | FIPS 186-5 §5.4 / IG D.G         | [`RsaPrivateKey2048::from_components_crt`] |
+//! | RSA key generation                | FIPS 186-5 §A.1.3 / §B.3.1      | [`RsaPrivateKey2048::generate`] |
+//! | RSA CRT sign w/ Bellcore check    | FIPS 186-5 §5.4                 | [`RsaPrivateKey2048::from_components_crt`] |
 //!
 //! The PSS scheme uses MGF1-SHA-256 with `sLen = hLen = 32` and
 //! `emBits = 2047` per FIPS 186-5 §5.4 and RFC 8017 §9.1. The PSS
@@ -89,7 +90,8 @@
 //!   `qInv`) — CSPs. Retained inside the private-key handle when
 //!   the key is built through [`RsaPrivateKey2048::generate`] or
 //!   [`RsaPrivateKey2048::from_components_crt`]. Used only by the
-//!   CRT sign primitive; `p` and `q` enter [`mont1024::MontCtx1024`]
+//!   CRT private-key operation, for signing and OAEP decryption;
+//!   `p` and `q` enter [`mont1024::MontCtx1024`]
 //!   and `dP`/`dQ` are consumed by
 //!   [`mont1024::MontCtx1024::pow_secret`] under the same
 //!   constant-time contract as the direct `d`-based ladder.
@@ -107,26 +109,28 @@
 //!
 //! - Non-CRT signing uses
 //!   [`mont2048::MontCtx2048::pow_secret`] — a 4-bit windowed
-//!   constant-time Montgomery ladder that never branches on
+//!   Montgomery ladder with a fixed schedule, which never branches on
 //!   private-exponent bits and never indexes a table with a
-//!   secret.
+//!   secret. [`mont2048`] describes the branch at the end of
+//!   `mont_mul` and what is measured.
 //! - CRT signing uses
 //!   [`mont1024::MontCtx1024::pow_secret`] twice (once mod `p`,
-//!   once mod `q`) — the same constant-time 4-bit windowed ladder
+//!   once mod `q`) — the same fixed-schedule 4-bit windowed ladder
 //!   at 16-limb width. The Garner recombine step branches on CSP
 //!   values (`y_q` against `p`, `y_p` against `y_q mod p`) and is not
 //!   constant time; no timing probe covers it. The
-//!   Bellcore verify step reduces `m mod p` and `m mod q` via a
-//!   public-data bitwise reducer (`m` is EM, not a secret).
+//!   reduction of the input mod `p` and mod `q` before the ladders
+//!   branches on comparisons with those secret moduli and is not
+//!   constant time; no timing probe covers it.
 //! - Verification uses `mont2048::MontCtx2048::pow_public_u64`,
 //!   which is explicitly **not** constant-time in the public
 //!   exponent `e`; that is acceptable because `e` is public.
 //! - Miller-Rabin during keygen uses
 //!   [`mont1024::MontCtx1024::pow_public_u1024`], which is
-//!   non-constant-time in the witness exponent; that is
-//!   acceptable because the candidate prime is not yet a
-//!   committed key and timing information cannot be correlated
-//!   with any bit of a final key.
+//!   non-constant-time in the exponent, the odd part of the
+//!   candidate minus one. The accepted prime goes through it too;
+//!   that its timing reveals nothing about the final key is
+//!   unproven.
 //!
 //! # FIPS module gating
 //!
@@ -296,7 +300,8 @@ fn rsa_pkcs1_v15_verify_2048_sha256_internal_unguarded(
     // RFC 8017 §5.2.2 RSAVP1 step 1: s must be in `[0, n-1]`. An
     // attacker-controlled `s ≥ n` would otherwise be accepted by the
     // Montgomery ladder (which reduces mod n and forgets the top
-    // bits), letting them construct unlimited signature aliases.
+    // bits), so `s + n`, when it fits 256 bytes, would be a second
+    // valid signature.
     if s.ct_lt(&ctx.n) != 1 {
         return Ok(false);
     }
@@ -366,7 +371,7 @@ fn rsa_pkcs1_v15_sign_2048_sha256_internal_unguarded(
         return Ok(None);
     }
 
-    // RFC 8017 §9.2 step 6: convert EM → m, §5.2.1 RSASP1: s = m^d mod n.
+    // RFC 8017 §8.2.1 step 2a: convert EM → m, §5.2.1 RSASP1: s = m^d mod n.
     // The message representative always satisfies m < n because the
     // canonical EM starts with 0x00 0x01 and n has its top bit set.
     let m = U2048::from_be_bytes(&em);
@@ -506,8 +511,8 @@ fn u1024_into_u2048_low(x: &U1024) -> U2048 {
 /// The output is re-verified before returning: compute
 /// `x_check = y^e mod n` using the non-CRT public ladder and compare
 /// against the original `x`. A single fault on either half diverges
-/// the check; a correlated two-point fault has negligible probability
-/// under the IG threat model.
+/// the check. That it catches a correlated fault on both halves is
+/// unproven.
 ///
 /// # Returns
 ///
@@ -528,8 +533,8 @@ fn rsa_crt_2048_private_exp_internal(
     input: &[u8; RSA_2048_MODULUS_BYTES],
 ) -> Option<[u8; RSA_2048_MODULUS_BYTES]> {
     // 1. Build Montgomery contexts for n, p, q. `MontCtx*::new`
-    //    enforces top-bit-set / odd, which is exactly the FIPS 186-5
-    //    §A.1.1 shape for 2048-bit RSA prime factors.
+    //    enforces top-bit-set / odd. It does not check the FIPS 186-5
+    //    §A.1.1 lower bound `√2 · 2^1023` on `p` and `q`.
     let n = U2048::from_be_bytes(n_bytes);
     let ctx_n = MontCtx2048::new(n)?;
 
@@ -548,10 +553,10 @@ fn rsa_crt_2048_private_exp_internal(
         return None;
     }
 
-    // 3. Reduce x mod p and x mod q. The reducer is not constant time
-    //    in its inputs, but `x` is either EM (derived from a public
-    //    message digest) or a ciphertext (already on the wire) — in
-    //    both cases it is public input, not a secret.
+    // 3. Reduce x mod p and x mod q. The reducer is not constant time:
+    //    `x` is EM or a ciphertext, not a secret, but it branches on
+    //    comparisons with the secret `p` and `q`. No timing probe
+    //    covers it.
     let x_p = keygen::u2048_mod_u1024(&x, &p);
     let x_q = keygen::u2048_mod_u1024(&x, &q);
 
@@ -769,7 +774,7 @@ fn rsa_oaep_encrypt_2048_sha256_internal_unguarded(
 
     // RSAEP: c = m^e mod n via the public-exponent ladder. `pow_public_u64`
     // is explicitly non-constant-time in `e`, which is fine because `e`
-    // is part of the public key and the input `m` is attacker-known.
+    // is part of the public key. `m` encodes the secret message.
     let m = U2048::from_be_bytes(&em);
     let c = ctx_n.pow_public_u64(&m, e);
     Ok(Some(c.to_be_bytes()))
@@ -834,7 +839,7 @@ fn rsa_decryption_primitive_2048_internal_unguarded(
 /// **CRT** path with a verify-after-decrypt (Bellcore) fault check,
 /// skipping the operational and profile gates.
 ///
-/// Enforces the SP 800-56Br2 §7.1.2.1 range check:
+/// Enforces the SP 800-56Br2 §7.1.2.3 range check:
 /// **`1 < ct < (n − 1)`**. Dispatches through
 /// [`rsa_crt_2048_private_exp_internal`] — the same primitive that
 /// sign and OAEP-decrypt use. Returns [`Error::InvalidInput`] on bad key material,
@@ -878,7 +883,7 @@ fn rsa_decryption_primitive_2048_crt_internal_unguarded(
     qinv_bytes: &[u8; U1024_BYTES],
     ct: &[u8; RSA_2048_MODULUS_BYTES],
 ) -> Option<[u8; RSA_2048_MODULUS_BYTES]> {
-    // SP 800-56Br2 §7.1.2.1 range check before CRT dispatch.
+    // SP 800-56Br2 §7.1.2.3 range check before CRT dispatch.
     let n = U2048::from_be_bytes(n_bytes);
     let c = U2048::from_be_bytes(ct);
     if !sp800_56br2_range_check(&c, &n) {
@@ -1029,9 +1034,10 @@ fn sp800_56br2_range_check(c: &U2048, n: &U2048) -> bool {
 /// returns `Ok(mLen)` on success and [`Error::InvalidInput`] on any
 /// failure of the input.
 ///
-/// Every failure mode collapses to `InvalidInput` without revealing which
-/// check failed — this is the crate-side half of the Manger-resistance
-/// contract; the OAEP decoder handles the per-byte half.
+/// Every failure mode collapses to `InvalidInput`, whichever check
+/// failed — this is the crate-side half of the Manger-resistance
+/// contract; the OAEP decoder handles the per-byte half, whose timing is
+/// unproven (see [`oaep`]).
 ///
 /// Unlike the CRT path, there is no Bellcore verify-after-decrypt
 /// here: with only a single 2048-bit ladder there is no CRT halves to
@@ -1334,8 +1340,9 @@ fn pairwise_consistency_test_2048_internal_unguarded(
 
 /// Private CRT components held inside an [`RsaPrivateKey2048`]. All
 /// five fields are 1024-bit CSPs. When present, signing routes
-/// through the Garner-recombine path with Bellcore verify-after-sign;
-/// when absent, signing falls back to the direct `m^d mod n` ladder
+/// through the Garner-recombine path with Bellcore verify-after-sign,
+/// except [`RsaPrivateKey2048::sign_pss_sha256`]; that method, and
+/// signing when they are absent, use the direct `m^d mod n` ladder
 /// on the 2048-bit context.
 #[derive(Clone)]
 #[allow(clippy::struct_field_names)]
@@ -1370,7 +1377,9 @@ impl Drop for CrtComponents {
 /// When the handle carries CRT components (either from
 /// [`Self::from_components_crt`] or from a fresh [`Self::generate`]
 /// call), signing uses the Chinese-Remainder decomposition with a
-/// Bellcore / Shamir verify-after-sign fault check. When the handle
+/// Bellcore / Shamir verify-after-sign fault check, except
+/// [`Self::sign_pss_sha256`], which uses the direct ladder and no
+/// fault check. When the handle
 /// was constructed through the non-CRT [`Self::from_components`]
 /// path, signing uses the direct `m^d mod n` ladder and does not
 /// run the Bellcore check — it is structurally impossible to fault
@@ -1501,7 +1510,7 @@ impl RsaPrivateKey2048 {
 
     /// Wipes a generated key that failed the pairwise consistency test
     /// (unproven: no test observes the cleared memory), then puts the
-    /// module in its error state (ISO/IEC 19790 §7.10.3.3, FIPS 140-3
+    /// module in its error state (ISO/IEC 19790 §7.10.1, FIPS 140-3
     /// IG 10.3.A), and returns the error to report.
     fn pairwise_consistency_failed(mut self) -> Error {
         oxicrypt_zeroize::zeroize(&mut self.n_bytes);
@@ -1584,8 +1593,7 @@ impl RsaPrivateKey2048 {
     /// The caller supplies the salt, so a test can pin the signature.
     /// [`Self::sign_pss_sha256`] is the DRBG-backed variant that
     /// samples a fresh `hLen`-byte salt. FIPS 186-5 §5.4 permits any
-    /// `sLen ∈ [0, hLen]`; it is fixed at `hLen` to keep the KAT
-    /// deterministic and match the IG 10.3.A recommendation.
+    /// `sLen ∈ [0, hLen]`; it is fixed at `hLen`.
     ///
     /// # Errors
     ///
@@ -1622,10 +1630,12 @@ impl RsaPrivateKey2048 {
 
     /// Sign `msg` with RSASSA-PSS SHA-256, sampling a fresh `hLen`-byte
     /// salt from the caller-supplied random bit generator implementing
-    /// [`Rbg`]. This is the randomized PSS form that FIPS 186-5 §5.4
-    /// recommends: the salt is fresh per-signature so that signing the
-    /// same message twice produces two different signatures, avoiding
-    /// multi-target attacks.
+    /// [`Rbg`]. Two signatures of one message are the same when the
+    /// generator gives the same salt twice.
+    ///
+    /// This method always signs with `d` through the direct ladder, even
+    /// when the handle holds CRT components, so no Bellcore check runs on
+    /// the result.
     ///
     /// The generator is advanced by exactly one `fill` call of
     /// [`pss::SLEN`] = 32 bytes per invocation.
@@ -1680,9 +1690,10 @@ impl RsaPrivateKey2048 {
     ///
     /// All OAEP decode failures — bad `Y` byte, `lHash'` mismatch,
     /// malformed `PS`, missing `0x01` delimiter, wrong label — return
-    /// the same [`Error::InvalidInput`] without revealing which check
+    /// the same [`Error::InvalidInput`], whichever check
     /// failed, and the decode routine runs MGF1 unmask to completion
-    /// regardless of where the first failure occurred. See
+    /// regardless of where the first failure occurred. That the timing
+    /// does not distinguish the checks is unproven. See
     /// [`oaep::emsa_oaep_decode`] for the contract.
     ///
     /// # Errors
@@ -1729,7 +1740,7 @@ impl RsaPrivateKey2048 {
 
     /// Generate a fresh RSA-2048 keypair using the caller-supplied
     /// random bit generator implementing [`Rbg`] for all randomness,
-    /// per FIPS 186-5 §A.1.1 /
+    /// per FIPS 186-5 §A.1.3 /
     /// §B.3.1. `e` must be an odd prime in `[65537, 2^64)` (in
     /// practice, pass `65537`).
     ///
@@ -1875,8 +1886,7 @@ const KAT_SIG_BYTES: [u8; 256] = [
     0x2c, 0xff, 0x08, 0x7b, 0x87, 0x5c, 0x66, 0x12, 0xd7, 0x41, 0x44, 0xc8, 0x81, 0xb8, 0x7f, 0xf3,
 ];
 
-/// Pinned PSS salt used by the power-up KAT. Derived deterministically
-/// from `SHA-256("oxicrypt-pss-kat-salt-v1")` and fixed at 32 bytes
+/// Pinned PSS salt used by the power-up KAT, 32 bytes
 /// (`sLen = hLen`). The value itself is not secret — it is the fresh
 /// salt a correctly-implemented PSS signer would have sampled on the
 /// one invocation that produced `KAT_PSS_SIG_BYTES`.
@@ -1927,10 +1937,8 @@ const KAT_PSS_SIG_BYTES: [u8; 256] = [
 ///    the same ladder path.
 /// 6. PSS verify of the pinned PSS signature succeeds, exercising
 ///    EMSA-PSS-VERIFY and the public-exponent ladder.
-/// 7. PSS tamper-rejection: flipping a byte in the `maskedDB` portion
-///    of the signature is rejected — this specifically catches
-///    breakage in the MGF1 mask recovery path, which a tamper on the
-///    trailing `0xbc` would not.
+/// 7. PSS tamper-rejection: the signature with one byte flipped is
+///    rejected.
 pub fn self_test() -> Result<(), SelfTestFailure> {
     if !rsa_pkcs1_v15_verify_2048_sha256_internal(&KAT_N_BYTES, KAT_E, KAT_MSG, &KAT_SIG_BYTES)
         .map_err(|_| SelfTestFailure)?
@@ -2355,8 +2363,7 @@ mod tests {
     /// A freshly-generated key exposes the CRT path and the CRT
     /// sign primitive produces a signature that matches what the
     /// non-CRT `d`-based primitive would produce over the same
-    /// keypair. This is the byte-exact CRT↔non-CRT equivalence
-    /// property that FIPS 186-5 §5.4 implicitly requires.
+    /// keypair.
     #[test]
     #[allow(clippy::similar_names)]
     fn crt_sign_equals_non_crt_sign_for_fresh_keypair() {

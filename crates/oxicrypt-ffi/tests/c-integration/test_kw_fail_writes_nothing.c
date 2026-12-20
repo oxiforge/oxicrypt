@@ -7,8 +7,9 @@
  *
  *   - a ciphertext whose byte 0 is flipped, and for KWP one whose last
  *     semiblock is flipped, return TagMismatch = 22;
- *   - a ciphertext below the minimum length, 16 bytes for KW and 8 for
- *     KWP, returns LengthMismatch = 23;
+ *   - a ciphertext one semiblock below the minimum length (16 bytes for KW,
+ *     whose minimum is 24, and 8 for KWP, whose minimum is 16) returns
+ *     LengthMismatch = 23;
  *   - a KWP wrap or unwrap whose `out_cap` is one byte below the result
  *     returns BufferTooSmall = 11;
  *   - a KWP ciphertext whose byte 0 is flipped, with an `out_cap` below the

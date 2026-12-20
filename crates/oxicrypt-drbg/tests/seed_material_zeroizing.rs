@@ -52,7 +52,7 @@ const PUBLIC: &[(&str, &str, &str)] = &[
 
 /// Each scanned source file, its text, and the number of counted
 /// declarations it holds outside [`PUBLIC`]. A count that changes means a
-/// local was added, removed or renamed, and the scan is checked against
+/// local was added or removed, and the scan is checked against
 /// the new code.
 const SOURCES: &[(&str, &str, usize)] = &[
     ("src/hmac.rs", include_str!("../src/hmac.rs"), 14),

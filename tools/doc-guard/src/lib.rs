@@ -273,8 +273,9 @@ mod tests {
         // it and the skip call that makes it a policy guard: a function whose
         // attribute was deleted never runs, and a guard that does not skip on
         // absence is not one this gate speaks for.
-        const GUARDED: [&str; 21] = [
+        const GUARDED: [&str; 22] = [
             "policy_states_the_alpha_values_the_code_implements",
+            "policy_seed_path_labels_match_the_code",
             "alpha_means_the_same_thing_in_the_policy_and_the_crate_doc",
             "every_cited_resolution_is_named_somewhere_a_reviewer_can_reach",
             "policy_carries_no_new_unresolved_drafting_markers",
@@ -1403,8 +1404,8 @@ mod tests {
     }
 
     /// Each function [`drbg_error_order_documented`] checks against a fixed
-    /// order, because its checks are not in this workspace's Rust (the
-    /// `oxicrypt` functions call the signed library) or are another
+    /// order, because its checks are in another crate, behind the C
+    /// interface (the `oxicrypt` functions call the signed library), or are another
     /// function's (`Rbg::fill` reports the generate errors): its file, the
     /// start of its signature line, and its errors in the order the code
     /// checks them.
@@ -2164,7 +2165,7 @@ mod tests {
     /// The order itself is read from the code by hand. Of the C functions,
     /// the codes up to the length checks are held to it by the
     /// `c-integration` case `test_aes_order_of_checks.c`; no test holds the
-    /// order of the Rust functions' errors. The conditions, in the
+    /// whole order of a Rust function's errors. The conditions, in the
     /// documentation and in the manifest, need a reader.
     #[test]
     fn aes_error_order_documented() {
@@ -2384,7 +2385,8 @@ mod tests {
         );
     }
 
-    /// ISC-125 across **every** surface that documents α.
+    /// No `.rs` file directly under a crate's `src/` calls α a
+    /// false-positive probability (ISC-125).
     #[test]
     fn no_source_surface_calls_alpha_a_false_positive_probability() {
         /// The ruled-out reading. The Security Policy says α is the
@@ -2447,8 +2449,8 @@ mod tests {
     // named in any document here, a reviewer cannot check the claim against the
     // resolution and the criterion cannot be falsified.
 
-    /// Resolutions cited by a criterion that are named nowhere in the
-    /// repository. Listed rather than silently tolerated: the assertion below
+    /// Resolutions cited by a criterion that neither the Security Policy nor
+    /// a crate's source names. Listed rather than silently tolerated: the assertion below
     /// requires this set to be EXACT, so citing one of these fails the test until
     /// it is removed here — the list cannot quietly become permanent.
     ///
@@ -3096,8 +3098,9 @@ mod tests {
         side: Side,
         start: usize,
         end: usize,
-        /// `in-boundary`, `out-of-boundary`, `out of boundary` or `boundary
-        /// crates`: an adjective describing the noun it precedes.
+        /// Whether the phrase is `in-boundary`, `out-of-boundary`, `out of
+        /// boundary`, `boundary crate(s)`, or `boundary` before a verb of
+        /// [`BOUNDARY_ENUMERATORS`].
         adjective: bool,
     }
 
@@ -3594,7 +3597,7 @@ mod tests {
     const AES: &[&str] = &["oxicrypt-aes"];
 
     /// The side reader reports exactly the crates a wrong statement places on
-    /// the wrong side, and stays quiet on correct sentences.
+    /// the wrong side.
     ///
     /// Without this the sweep is unfalsifiable: a reader that returned
     /// nothing would report every file clean. Each must-fire case states the
@@ -4271,8 +4274,9 @@ documented here only for completeness:
     // ----- packaging: embedded files must live inside the package -----
 
     /// The crates that embed the LAMA manifest, each through a symlink in its
-    /// own package root. Every one exposes a runtime `--lama` surface, so it
-    /// needs the bytes embedded as well as the `[package.metadata.lama]`
+    /// own package root. Every one hands out the manifest at run time, the
+    /// three binaries through `--lama` and the C library through
+    /// `lama_manifest`, so it needs the bytes embedded as well as the `[package.metadata.lama]`
     /// registry-discovery URL every crate carries.
     const LAMA_EMBEDDERS: [&str; 4] = ["crates/oxicrypt-ffi", "oxi", "acvp-harness", "esv-harness"];
 
@@ -4510,8 +4514,9 @@ documented here only for completeness:
             .join("\n")
     }
 
-    /// The body of the named free function, from its opening line to the first
-    /// column-zero `}`.
+    /// The text of the item of `oxicrypt-module`'s `lib.rs` that opens with
+    /// `signature`, up to the first column-zero `}`. `name` is for the panic
+    /// message.
     fn fn_body(name: &str, signature: &str) -> String {
         let src = read_doc("crates/oxicrypt-module/src/lib.rs");
         let start = src
@@ -4546,10 +4551,8 @@ documented here only for completeness:
 
     /// Files that must contribute at least one Rust-version claim.
     ///
-    /// The aggregate floor below catches a sweep that stops reading; it does not
-    /// catch one that stops reading *one kind of file*. Dropping `md` from the
-    /// extension list leaves the yaml and toml surfaces alone above the floor,
-    /// green, with the two documents a newcomer actually reads unchecked.
+    /// The floor on the number of claims fails without saying which file
+    /// stopped contributing. These are the files whose claims must be read.
     const RUST_VERSION_WITNESSES: [&str; 3] = ["README.md", "docs/building.md", "lama.yaml"];
 
     /// The markers that introduce a statement about the Rust version. Keying on
@@ -4579,9 +4582,9 @@ documented here only for completeness:
     /// Not a TOML parser, and it does not need to be: it is pointed at one key in
     /// one file whose shape is fixed. Requiring a single assignment is what makes
     /// that safe — a second `[package]` section gaining its own `rust-version`
-    /// fails here rather than silently returning whichever came first. A trailing
-    /// `#` comment is removed before the quotes are stripped, because leaving it
-    /// in returns a value that is wrong rather than a parse that fails.
+    /// fails here rather than silently returning whichever came first. The
+    /// value is the text between the first two quotes, so a trailing `#`
+    /// comment is not read.
     fn toml_value(src: &str, key: &str) -> String {
         let mut hits: Vec<String> = Vec::new();
         for line in src.lines() {
@@ -4834,9 +4837,7 @@ documented here only for completeness:
         // only the manifests would report a clean tree while the prose it exists
         // to check went unread. The floor counts distinct claims, after
         // de-duplicating the several markers that match the same statement, and
-        // the witnesses pin
-        // the file *kinds*, because dropping one extension leaves the aggregate
-        // above any floor the others can carry.
+        // the witnesses name files that must contribute.
         assert!(
             read >= 14,
             "the sweep read only {read} distinct Rust-version statements against a measured \
@@ -5038,7 +5039,7 @@ documented here only for completeness:
 
     /// The shortest entry-point token allowed to select candidate services.
     ///
-    /// Not four: at four characters the module segments `ctr`, `hash` and
+    /// Not four: at four characters the module segments `hash` and
     /// `hmac` select their whole crate's block (`oxicrypt_drbg::hash::HashDrbgSha256`
     /// pulls in `HashDrbgSha384`), and correct rows are reported as
     /// understating their profiles.
@@ -5095,9 +5096,8 @@ documented here only for completeness:
     /// The services the named gate permits.
     ///
     /// The gate body is read with its commentary stripped. A gate scanned as raw
-    /// text would keep admitting whatever its comments still mention — deleting
-    /// `|| is_lms_service(service)` while leaving the LMS comment block above it
-    /// would leave 80 services listed as permitted by a gate that refuses every
+    /// text would keep admitting whatever its comments still mention: commenting out
+    /// `|| is_lms_service(service)` would leave 80 services listed as permitted by a gate that refuses every
     /// one of them.
     fn gate_services(name: &str) -> BTreeSet<String> {
         let body = code_only(&fn_body(
@@ -5184,7 +5184,7 @@ documented here only for completeness:
     /// `oxicrypt_kdf::Pbkdf2Hmac*` selects every `Pbkdf2Hmac…` variant,
     /// `oxicrypt_sha::sha384` selects `Sha384`. Where that resolves, membership
     /// is checked service by service; where it does not, the caller falls back to
-    /// the coarser crate condition and says so.
+    /// the coarser crate condition.
     fn candidate_services(
         entry: &str,
         crates: &BTreeSet<String>,
@@ -5768,9 +5768,9 @@ documented here only for completeness:
 
     // ----- TLS key derivation: the crate, the C header and the policy -----
 
-    /// The workspace root every TLS check reads source from:
+    /// The workspace root `read_source` and `read_source_dir` read from:
     /// `$OXICRYPT_DOC_GUARD_ROOT` when it is set and not empty, otherwise
-    /// this checkout. The variable runs the TLS checks against another
+    /// this checkout. The variable runs the checks that use them against another
     /// checkout of the workspace. A run with it set to a non-empty value
     /// fails `doc_guard_root_is_unset` by design, so it can never pass as a
     /// whole.
@@ -5784,7 +5784,7 @@ documented here only for completeness:
     /// The variable [`source_root`] reads.
     const DOC_GUARD_ROOT_VAR: &str = "OXICRYPT_DOC_GUARD_ROOT";
 
-    /// A run that reads the TLS checks' source from another tree is not a
+    /// A run that reads source from another tree is not a
     /// run of this workspace, so it fails here, naming the tree. Stderr is
     /// discarded on a pass, as `security_policy_is_provisioned` states, so a
     /// note would not be seen.
@@ -6202,8 +6202,8 @@ documented here only for completeness:
         }
     }
 
-    /// The four macros that generate the power-up self-tests of
-    /// `oxicrypt-kdf`; each takes the function's name as its first argument.
+    /// The four macros that generate the HKDF and SP 800-108 power-up
+    /// self-tests of `oxicrypt-kdf`; each takes the function's name as its first argument.
     const KDF_KAT_MACROS: [&str; 4] = [
         "kda_hkdf_kat_fn",
         "kbkdf_kat_fn",
@@ -8179,8 +8179,8 @@ mod tests {
     }
 
     /// The one-call HKDF, PBKDF2 and SP 800-108 C functions and the HKDF
-    /// extract and expand functions, with the `Returns` bullets each must
-    /// have, the service it is gated on, the size of each buffer and the
+    /// extract and expand functions over SHA-256 and SHA-384, with the
+    /// `Returns` bullets each must have, the service it is gated on, the size of each buffer and the
     /// sentence on untouched output.
     #[allow(clippy::too_many_lines, reason = "one table entry per function")]
     fn kdf_c_contracts() -> Vec<CContract> {
@@ -10202,8 +10202,9 @@ int oxi_f(const uint8_t *a,
         );
     }
 
-    /// Whether `line`, unindented, starts a block that CommonMark lets
-    /// interrupt a paragraph (CommonMark 0.31.2 §4.8, §5.2 and §5.3): a
+    /// Whether `line`, unindented, starts one of these blocks, each taken to
+    /// end a paragraph (after CommonMark 0.31.2 §4.8, §5.2 and §5.3, but with
+    /// an ordered item of any number, and without HTML blocks): a
     /// bullet `-`, `*` or `+`, or an ordered item of up to nine digits and
     /// `.` or `)`, each followed by a space or a tab; a block quote `>`; an
     /// ATX heading of one to six `#` followed by a space, a tab or the end of
@@ -10595,8 +10596,8 @@ int oxi_f(const uint8_t *a,
     /// ISC-349: the KDF indicator is the success return, stated as what the
     /// module checks, with the SHA-512 extract and expand and every public
     /// `_internal` function of `oxicrypt-kdf` and `oxicrypt-tls-kdf` excluded
-    /// by name (IG 2.4.C Additional Comment 3), none of which the C library
-    /// calls.
+    /// by name (IG 2.4.C Additional Comment 3); the C library calls none of
+    /// the `_internal` functions.
     #[test]
     fn policy_kdf_indicator() {
         let Some(policy) = read_policy() else {

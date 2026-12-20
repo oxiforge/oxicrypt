@@ -6,26 +6,33 @@
 //!
 //!   * `n_prime = (−n^(−1)) mod 2^64`, the single-word Montgomery
 //!     factor for CIOS's word-by-word reduction;
-//!   * `r_mod_n  = 2^2048 mod n`, the Montgomery representative of 1;
+//!   * `one_mont = 2^2048 mod n`, the Montgomery representative of 1;
 //!   * `r2_mod_n = 2^4096 mod n`, used to move plain integers into
 //!     Montgomery form via a single `mont_mul(x, r2_mod_n)` call.
 //!
 //! All outputs of `mont_mul` are reduced to the interval `[0, n)`
-//! by a final [`U2048::ct_sub_if_ge`], matching the standard CIOS
+//! by a final conditional subtraction, matching the standard CIOS
 //! contract.
 //!
-//! # Constant-time contract
+//! # Timing
 //!
-//! All routines here are constant time with respect to the operand
-//! values. The modular-exponentiation routine
-//! [`MontCtx2048::pow_public_u64`] is **not** constant time in the
-//! exponent bits and is meant for public-key operations only
-//! (RSA verify uses this path with the public exponent `e`). A
-//! [`MontCtx2048::pow_secret`] is the constant-time, 4-bit-windowed
-//! ladder for private-key operations: the exponent is consumed at a
-//! fixed rate (512 nibbles per call, regardless of value) and the
-//! table lookup uses a blinding scan so the secret exponent never
-//! drives a branch or an index.
+//! [`MontCtx2048::pow_secret`] is the 4-bit-windowed ladder for
+//! private-key operations: the exponent is consumed at a fixed rate
+//! (512 nibbles per call, regardless of value) and the table lookup
+//! reads every entry and selects by mask, so the exponent drives no
+//! branch and no index there.
+//!
+//! `mont_mul` ends in a branch on a carry that depends on its
+//! operands, and the two arms differ in work: one subtracts `n`, the
+//! other subtracts and then selects by mask. Constant time is measured
+//! at 1024 and 2048 bits only, by the `rsa_mont1024_pow_secret` and
+//! `rsa_mont2048_pow_secret` targets of `tools/ct-validation`.
+//!
+//! [`MontCtx2048::pow_public_u64`] and
+//! [`MontCtx2048::pow_public_u2048`] are **not** constant time in the
+//! exponent. The first takes the public exponent `e`. RSA-4096 key
+//! generation calls the second with secret exponents derived from the
+//! primes; that its timing reveals nothing about the key is unproven.
 
 #![allow(
     clippy::indexing_slicing,
@@ -64,17 +71,16 @@ impl MontCtx2048 {
     /// Build a context for a 2048-bit odd modulus `n`.
     ///
     /// Returns `None` if `n` is even (CIOS reduction requires an
-    /// invertible low limb) or if `n`'s top limb is zero (we require
-    /// `2^2047 ≤ n < 2^2048`, which is always true for an RSA-2048
-    /// key where the prime factors are both 1024 bits with their
-    /// top bits set, as FIPS 186-5 §A.1.1 mandates).
+    /// invertible low limb) or if `n`'s top bit is clear (we require
+    /// `2^2047 ≤ n < 2^2048`, which holds for an RSA-2048 key whose
+    /// prime factors are both at least `√2 · 2^1023`, as FIPS 186-5
+    /// §A.1.1 requires).
     pub fn new(n: U2048) -> Option<MontCtx2048> {
         // Low limb must be odd for Montgomery to work.
         if n.limbs[0] & 1 == 0 {
             return None;
         }
-        // Top limb must be non-zero so R = 2^2048 > n ≥ 2^2047
-        // (FIPS 186-5 §5.1 requires strict-2048-bit moduli).
+        // Top bit must be set so R = 2^2048 > n ≥ 2^2047.
         if n.limbs[LIMBS - 1] >> 63 == 0 {
             return None;
         }
@@ -128,7 +134,8 @@ impl MontCtx2048 {
                 1 - doubled.ct_lt(&n)
             };
             acc = if ge == 1 {
-                // doubled - n (borrow ignored: we've proven `doubled >= n`).
+                // The true value is at least `n`, so any borrow cancels
+                // the carry.
                 doubled.subtracting(&n).0
             } else {
                 doubled
@@ -201,9 +208,8 @@ impl MontCtx2048 {
         let unreduced = U2048 { limbs };
 
         if t[LIMBS] != 0 {
-            // Result overflowed by one `R` — subtract `n` once. The
-            // overflow is guaranteed because otherwise the inputs
-            // would have been out of range coming in.
+            // The result is `R + unreduced`, at least `n` and below
+            // `2n`: subtract `n` once; the borrow cancels the carry.
             unreduced.subtracting(&self.n).0
         } else {
             unreduced.ct_sub_if_ge(&self.n)
@@ -262,22 +268,17 @@ impl MontCtx2048 {
     /// Compute `base^exp mod n` where `exp` is a secret 2048-bit
     /// integer. Uses a fixed-schedule 4-bit window ladder: for every
     /// one of the 512 exponent nibbles we square four times and then
-    /// multiply by a table entry read via a constant-time scan. No
-    /// per-call work depends on the value of `exp`.
+    /// multiply by a table entry read via a scan of every entry. The
+    /// sequence of multiplications and table reads does not depend on
+    /// `exp`; see the module docs for the branch inside `mont_mul`.
     ///
     /// The implementation follows the classic "always-multiply"
     /// precomputed-table ladder; `acc` starts at the Montgomery
     /// representative of `1`, so the first iteration's nibble
     /// corresponds to the high nibble of `exp`.
     ///
-    /// # FIPS note
-    ///
-    /// This is the private-key exponentiation path. It is used for
-    /// RSASSA-PKCS1-v1_5 sign (and, in a later chunk, PSS sign). The
-    /// constant-time guarantee protects against timing-based recovery
-    /// of `d` in side-channel-exposed environments, matching
-    /// IG D.G's expectation that secret-dependent operations not leak
-    /// through execution time on common general-purpose CPUs.
+    /// This is the private-key exponentiation path, for signing and
+    /// decryption with `d` and for the CRT halves of RSA-4096.
     pub fn pow_secret(&self, base: &U2048, exp: &U2048) -> U2048 {
         // Precompute table[i] = base^i · R mod n for i in 0..16.
         // Entry 0 is the Montgomery form of 1; entry 1 is base in
@@ -293,8 +294,8 @@ impl MontCtx2048 {
         let mut acc = self.one_mont;
         // LIMBS * 16 = 512 nibbles total for a 2048-bit exponent.
         for nibble_index in (0..LIMBS * 16).rev() {
-            // Four squarings = one "shift left by 4 nibble positions"
-            // of the accumulated exponent.
+            // Four squarings shift the accumulated exponent left by
+            // one nibble.
             acc = self.mont_mul(&acc, &acc);
             acc = self.mont_mul(&acc, &acc);
             acc = self.mont_mul(&acc, &acc);
@@ -319,9 +320,10 @@ impl MontCtx2048 {
         self.from_mont(&acc)
     }
 
-    /// Compute `base^exp mod n` for a 2048-bit public exponent. Used
-    /// by Miller-Rabin to raise a public witness to `(n−1)/2^s` during
-    /// RSA-4096 keygen (where each prime factor is 2048 bits).
+    /// Compute `base^exp mod n` for a 2048-bit exponent. Used during
+    /// RSA-4096 keygen (where each prime factor is 2048 bits) by
+    /// Miller-Rabin to raise a witness to `(n−1)/2^s`, and to compute
+    /// `q^(p−2) mod p`.
     /// Left-to-right square-and-multiply over the exponent bits.
     /// **Not** constant time in `exp`.
     #[allow(clippy::integer_division, clippy::integer_division_remainder_used)]
@@ -360,9 +362,8 @@ impl MontCtx2048 {
 mod tests {
     use super::*;
 
-    /// Build a "canonical" tiny-prime-ish modulus: a 2048-bit value
-    /// whose top bit is set and whose low limb is odd. Easiest way
-    /// is to seed deterministic limbs, force the MSB and LSB bits.
+    /// Build a deterministic 2048-bit modulus whose top bit is set and
+    /// whose low limb is odd.
     fn synthetic_modulus(seed: u64) -> U2048 {
         let mut limbs = [0u64; LIMBS];
         let mut x = seed | 1;
@@ -474,10 +475,7 @@ mod tests {
     fn pow_secret_handles_zero_base_and_one_base() {
         let n = synthetic_modulus(555);
         let ctx = MontCtx2048::new(n).unwrap();
-        // 0^e = 0 for any e > 0. (0^0 isn't tested; pow_secret always
-        // runs the full ladder and produces 1 for exp=0 by virtue of
-        // acc never being multiplied by anything other than table[0]
-        // = 1_mont; but we leave that edge case to pow_public_u64.)
+        // 0^e = 0 for any e > 0. (0^0 isn't tested.)
         let zero = U2048::ZERO;
         let big_exp = u2048_from_u64(12345);
         assert_eq!(ctx.pow_secret(&zero, &big_exp), U2048::ZERO);

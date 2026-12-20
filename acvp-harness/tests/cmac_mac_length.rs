@@ -1,5 +1,5 @@
 //! The CMAC-AES handler at the edges of its `macLen` domain: lengths
-//! outside 64..=128 bits are refused, `gen` returns a tag of the group's
+//! below 64 bits, or not a whole number of bytes, are refused, `gen` returns a tag of the group's
 //! length, and `ver` passes only the correct tag of that length.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]

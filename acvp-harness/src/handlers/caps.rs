@@ -603,7 +603,7 @@ pub fn rsa_sigver_capability() -> JsonValue {
 ///   HTTP 400 `SaltLen may not be included within a HashPair for
 ///   the Pkcs1v15 signature type`.
 /// - `maskFunction` is REQUIRED for PSS (RFC 8017 §8.1 / §9.1
-///   mandates MGF; FIPS 186-5 §B.7 narrows to MGF1) and SHALL NOT
+///   mandates MGF; FIPS 186-5 §5.4.1 permits MGF1, SHAKE128 or SHAKE256) and SHALL NOT
 ///   be present for PKCS#1 v1.5. ACVP advertises it as a per-modulo
 ///   property field alongside `modulo` + `hashPair` (per the §7.7.3
 ///   example registration on page 33). Valid values are a non-empty
@@ -700,7 +700,7 @@ fn rsa_siggen_sigtype(sig_type: &str) -> JsonValue {
 /// example registration (page 17):
 ///
 /// - **`randPQ`** is a per-capability required field. Only
-///   `"probable"` (FIPS 186-5 §A.1.4 / §B.3.1) is advertised, because a
+///   `"probable"` (FIPS 186-5 §A.1.3 / §B.3.1) is advertised, because a
 ///   capability advertises only what its handler serves.
 /// - **`primeTest`** valid values per Table 6 are
 ///   `{"2pow100", "2powSecStr"}` (the FIPS186-4
@@ -810,8 +810,8 @@ pub fn rsa_sigprim_capability() -> JsonValue {
 
 /// Build an ACVP registration block for ECDSA / sigVer.
 ///
-/// Each capability block declares one strict (curve, hashAlg) pair
-/// matching the FIPS 186-5 §6.4.1 security-strength binding (P-256
+/// Each capability block declares one (curve, hashAlg) pair
+/// that the module implements (P-256
 /// with SHA2-256, P-384 with SHA2-384). A single-block form
 /// `curve: [P-256, P-384] × hashAlg: [SHA2-256, SHA2-384]` would
 /// declare the cross product and prompt the demo server to
@@ -851,8 +851,8 @@ pub fn ecdsa_keyver_capability() -> JsonValue {
 
 /// Build an ACVP registration block for ECDSA / sigGen.
 ///
-/// As [`ecdsa_sigver_capability`]: one capability block per FIPS 186-5
-/// strict (curve, hashAlg) pair, (P-256, SHA2-256) and (P-384, SHA2-384).
+/// As [`ecdsa_sigver_capability`]: one capability block per (curve, hashAlg)
+/// pair that the module implements, (P-256, SHA2-256) and (P-384, SHA2-384).
 pub fn ecdsa_siggen_capability() -> JsonValue {
     obj(vec![
         ("algorithm", str_val("ECDSA")),
@@ -1002,7 +1002,8 @@ pub fn kas_ffc_ssc_capability() -> JsonValue {
 }
 
 /// Build an ACVP registration block for KTS-IFC (RSAES-OAEP key
-/// transport under SP 800-56Br2 §7.2.2.2 / KTS-OAEP-basic scheme).
+/// transport under SP 800-56Br2 §7.2.2, the KTS-OAEP-basic scheme of
+/// §9.2.3).
 ///
 /// The ACVTS demo algorithm catalog registers `KTS-IFC` with **no
 /// mode field** under revision `Sp800-56Br2`, paralleling the
@@ -1739,9 +1740,9 @@ pub fn lms_sigver_capability(caps_filter: Option<&str>) -> JsonValue {
 ///
 /// 16, 128 and 1024 bytes: byte-aligned, spanning two orders of
 /// magnitude. Against the block or rate sizes of the grid's families
-/// (SHA-256 64 B, SHAKE256 136 B, SHAKE128 168 B), 16 B is sub-block
-/// for all, 1024 B multi-block for all, and 128 B multi-block for
-/// SHA-256 and sub-rate for both SHAKEs.
+/// (SHA-256 64 B, SHAKE256 136 B), 16 B is sub-block
+/// for both, 1024 B multi-block for both, and 128 B multi-block for
+/// SHA-256 and sub-rate for SHAKE256.
 const LMS_SP800_208_MESSAGE_LENGTHS: &[i64] = &[128, 1024, 8192];
 
 /// Build an ACVP registration block for LMS / sigVer / `SP800-208`.

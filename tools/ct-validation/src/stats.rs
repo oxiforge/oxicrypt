@@ -65,9 +65,8 @@ impl Verdict {
 pub struct VerdictReport {
     /// Short human-readable target identifier, e.g. `rsa_mont2048_pow_secret`.
     pub target: &'static str,
-    /// Number of measurements per class actually fed into the t-test
-    /// (pre-cropping). `samples_total / 2` because half goes to each
-    /// class.
+    /// Number of measurements of the fixed class, before any are dropped
+    /// or cropped.
     pub n_per_class: usize,
     /// The worst-case t-statistic across all percentile crops.
     pub worst_abs_t: f64,
@@ -79,8 +78,8 @@ pub struct VerdictReport {
     pub verdict: Verdict,
 }
 
-/// Compute Welch's two-sample t-statistic for two samples of equal
-/// length.
+/// Compute Welch's two-sample t-statistic for two samples, whose
+/// lengths may differ.
 ///
 /// Returns `0.0` if either sample count is below 2.
 ///
@@ -146,8 +145,8 @@ fn crop<'a>(fixed: &'a [f64], random: &'a [f64], pooled: &[f64], p: f64) -> (&'a
 
 /// Run Welch's test at a battery of percentile crops and return the
 /// worst (highest `|t|`) result. `samples_fixed` and `samples_random`
-/// are consumed by value — we sort their copies internally — so the
-/// caller doesn't have to pre-sort.
+/// are taken by value and sorted in place, so the caller need not sort
+/// them.
 ///
 /// The lowest samples of each class are dropped first, the same number
 /// from each: 1% of the fixed class, and at least one. Each crop then cuts
@@ -189,9 +188,7 @@ pub fn cropped_report(
     samples_random.sort_by(f64::total_cmp);
 
     // Drop the lowest samples of each class first, as many from each as
-    // 1% of the fixed class and at least one — those are usually
-    // impossibly-fast measurements where the CPU pipelined the
-    // entire target into a previous instruction's shadow.
+    // 1% of the fixed class and at least one.
     let drop_low = (samples_fixed.len() / 100).max(1);
     let fixed_base = samples_fixed.get(drop_low..).unwrap_or_default();
     let random_base = samples_random.get(drop_low..).unwrap_or_default();
@@ -349,8 +346,7 @@ mod tests {
     const SLOW_DELAY: (f64, f64) = (3_000.0, 11_000.0);
 
     /// Two classes of `N` samples from one distribution: a fast group
-    /// about 29,700 ticks and a slow group, the shape measured for a
-    /// decryption of a few blocks. The random class's fast samples are
+    /// about 29,700 ticks and a slow group. The random class's fast samples are
     /// `fast_shift` ticks slower and its slow samples `slow_shift`.
     fn two_groups(seed: u64, fast_shift: f64, slow_shift: f64) -> (Vec<f64>, Vec<f64>) {
         // SplitMix64, as a number in 0 to 1.

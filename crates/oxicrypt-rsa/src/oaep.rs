@@ -1,15 +1,13 @@
 //! RSA-OAEP encode/decode primitives (RFC 8017 §7.1) fixed to SHA-256
-//! for both the label hash and the MGF1 hash, sized for RSA-2048
-//! (`k = 256`).
+//! for both the label hash and the MGF1 hash: one pair sized for
+//! RSA-2048 (`k = 256`) and one generic over the modulus length.
 //!
 //! # Parameter fixing
 //!
 //! FIPS 186-5 / SP 800-56Br2 do not forbid other hash choices, but this
-//! crate only exposes SHA-256 OAEP for now — the same reasoning as the
+//! crate exposes only SHA-256 OAEP, for the same reason as the
 //! PSS module: a single pinned parameter triple keeps the power-up KAT
-//! deterministic and avoids a combinatorial API surface. Wider OAEP
-//! variants can be added behind new entry points without touching the
-//! primitives here.
+//! deterministic and avoids a combinatorial API surface.
 //!
 //! # k, hLen, and the PS length cap
 //!
@@ -21,15 +19,16 @@
 //! # Manger-resistance contract
 //!
 //! The decode path in [`emsa_oaep_decode`] is written with two
-//! constraints that together defeat Manger's chosen-ciphertext attack
+//! constraints against Manger's chosen-ciphertext attack
 //! on OAEP:
 //!
 //! 1. **No early exit on any structural check.** The leading `Y` byte,
 //!    the `lHash` compare, the zero-run of `PS`, and the `0x01`
 //!    delimiter are all folded into a single accumulator. The decoder
 //!    runs the full MGF1 unmask regardless of where the first failure
-//!    occurs, so an attacker cannot distinguish "`Y ≠ 0`" from
-//!    "`lHash' ≠ lHash`" from "malformed PS" via timing or error type.
+//!    occurs. That the timing does not distinguish "`Y ≠ 0`",
+//!    "`lHash' ≠ lHash`" and "malformed PS" is unproven: the timing
+//!    test measures valid encodings only.
 //! 2. **Single generic error at the end.** Every failure mode collapses
 //!    to `None`, which the public wrapper translates into a generic
 //!    `InvalidInput`. A caller cannot learn which check failed from the
@@ -162,11 +161,12 @@ fn ct_select_usize(cond: u8, a: usize, b: usize) -> usize {
 /// the label hash and the structural markers, and writes the message
 /// into `out`. Returns `Ok(Some(mLen))` on success, `Ok(None)` on any failure.
 ///
-/// The decode is Manger-resistant: every structural check is folded
+/// Every structural check is folded
 /// into a single accumulator, no branch depends on where the failure
 /// occurred, and MGF1 unmasking runs to completion regardless of the
 /// `Y` byte or `lHash'` state. All failure modes return the same
-/// generic `Ok(None)` to the caller.
+/// generic `Ok(None)` to the caller. That their timing does not
+/// distinguish the checks is unproven.
 ///
 /// # Errors
 ///
@@ -338,7 +338,7 @@ pub fn emsa_oaep_encode_n(
 /// plaintext into `out[..mLen]` and returns `Ok(Some(mLen))` on success.
 /// `out.len()` must be at least `k − 2·hLen − 2`.
 ///
-/// Manger-resistant: single accumulator, no early exit.
+/// Single accumulator, no early exit.
 ///
 /// # Errors
 ///
@@ -563,8 +563,8 @@ mod tests {
         emsa_oaep_encode(b"", b"msg", &seed, &mut em)
             .unwrap()
             .unwrap();
-        // A bit-flip inside maskedSeed inverts the recovered seed, which
-        // through MGF1 inverts dbMask and corrupts DB entirely.
+        // A bit-flip inside maskedSeed flips that bit of the recovered
+        // seed, so MGF1 gives a different dbMask and DB is corrupted.
         em[5] ^= 0x80;
         let mut out = [0u8; MAX_MSG_LEN];
         assert!(emsa_oaep_decode(b"", &em, &mut out).unwrap().is_none());

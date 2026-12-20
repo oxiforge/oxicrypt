@@ -1,11 +1,11 @@
 # Entropy pipeline and assessment performance
 
-Measured figures for three entropy-side questions: how long the pipeline's
-SP 800-90B start-up health tests take, how fast it then produces vetted
-conditioned output, and how long a full SP 800-90B assessment of one capture
-takes.
+Measured figures for four entropy-side questions: how long the pipeline's
+SP 800-90B start-up health tests take, how long the first DRBG instantiation in
+a process takes, how fast the pipeline produces vetted conditioned output, and
+how long a full SP 800-90B assessment of one capture takes.
 
-Read the qualifiers, not just the numbers. Both measurements have conditions
+Read the qualifiers, not just the numbers. The measurements have conditions
 that change them by more than the difference anyone would care about, and each
 is stated beside its figure rather than in a footnote.
 
@@ -15,9 +15,11 @@ cargo bench -p oxicrypt-bench --features entropy-bench --bench conditioned_outpu
 cargo bench -p oxicrypt-bench --features entropy-bench --bench maxwell
 ```
 
-The `entropy-bench` feature is opt-in for a reason beyond tidiness: cargo
-unifies features across an invocation, so a plain dependency here would enable
-`oxicrypt-entropy/raw-counter` for every `--workspace` command in the repo.
+The `entropy-bench` feature is opt-in because these benches need the live
+jitter source, which `oxicrypt-entropy/raw-counter` provides. On x86_64 and
+aarch64 `oxicrypt-drbg` enables that feature already. On other targets a plain
+dependency here would enable it for every `--workspace` command in the
+repository, because cargo unifies features across an invocation.
 
 ## Reference platform
 
@@ -36,7 +38,7 @@ unifies features across an invocation, so a plain dependency here would enable
 > The jitter source harvests execution-time variation, a KVM guest's timing
 > profile is not its host's, and `RawCounterTimer` is simultaneously the thing
 > being measured and the instrument measuring it. The number below characterises
-> this VM. It is **not** the pilot operational environment's figure — that is
+> this VM. It is **not** the figure of the operational environment `OE-1` — that is
 > the bare-metal host, and it needs its own run before it can be cited as the
 > per-OE number the Security Policy's operational claims sit alongside.
 >
@@ -54,8 +56,8 @@ source and pipeline.
 
 | Claim | Measured region | Time per start-up |
 |---|---|---|
-| H = 0.5 bits/sample (pilot OE claim) | `run_startup` alone | **2.5709 ms** (95% CI 2.5545–2.5868) |
-| H = 0.5 bits/sample (pilot OE claim) | `JitterSource::new` + `EntropyPipeline::new` + `run_startup` | **3.2858 ms** (95% CI 3.2700–3.2991) |
+| H = 0.5 bits/sample (the `OE-1` claim) | `run_startup` alone | **2.5709 ms** (95% CI 2.5545–2.5868) |
+| H = 0.5 bits/sample (the `OE-1` claim) | `JitterSource::new` + `EntropyPipeline::new` + `run_startup` | **3.2858 ms** (95% CI 3.2700–3.2991) |
 
 **These rows were measured on the same CPU and hypervisor as the table above, but
 not the same guest configuration:** 8 vCPU exposed rather than 12, kernel
@@ -77,7 +79,7 @@ iterations. The process stays warm between iterations, so a first start in a
 new process may be slower.
 
 Unlike the conditioned-output row, the sample count does not follow the claim:
-it is fixed at 1024 by SP 800-90B rather than derived from H. Criterion flagged
+it is 1024, the minimum of SP 800-90B §4.3 item 4, and not derived from H. Criterion flagged
 1 outlier in 10 samples on the second row.
 
 ## First DRBG instantiation in a fresh process
@@ -113,7 +115,7 @@ of one 256-bit block, end to end.
 
 | Claim | Samples per block | Time per block | Conditioned throughput |
 |---|---|---|---|
-| H = 0.5 bits/sample (pilot OE claim) | 640 | **1.5578 ms** (95% CI 1.5488–1.5671) | **20.06 KiB/s** (19.94–20.18) |
+| H = 0.5 bits/sample (the `OE-1` claim) | 640 | **1.5578 ms** (95% CI 1.5488–1.5671) | **20.06 KiB/s** (19.94–20.18) |
 
 Samples per block is `⌈(n_out + 64) / H⌉` = `⌈320 / 0.5⌉` = 640, the SP 800-90C
 §3.2.2.2 full-entropy input requirement; it is computed by
@@ -123,12 +125,13 @@ rather than a footnote.
 
 The denominator is **conditioned output bytes** — the vetted product a consumer
 counts. In raw sample terms the same figure is 640 B / 1.5578 ms ≈ 401 KiB/s
-consumed, ≈ 2.4 µs per sample. Every other benchmark in `oxicrypt-bench` reports
-input bytes, so do not compare this row against them directly.
+consumed, ≈ 2.4 µs per sample. The AES, hash and HMAC benchmarks in `oxicrypt-bench`
+report input bytes, so do not compare this row against them directly.
 
-**Read it as a noise-source measurement, not a conditioner one.** One SHA-256
-compression over 640 bytes is a fraction of a microsecond; essentially all of the
-1.56 ms is 640 timed jitter samples plus their per-sample health tests.
+**Read it as a noise-source measurement, not a conditioner one.** The
+conditioner hashes 640 bytes, 11 SHA-256 compressions; the rest of the 1.56 ms is
+640 timed jitter samples plus their per-sample health tests. The split was not
+measured.
 
 **This is a steady-state, hot-loop figure — the fastest regime, not the
 operational one.** Iterations are deliberately not independent: `JitterSource`
@@ -136,9 +139,9 @@ carries a `steer` value that makes each round's workload a function of the
 previous round's delta, its 8 KiB walk buffer and internal state stay cache-hot
 across a back-to-back loop, and the health monitor's RCT/APT state persists
 across blocks rather than resetting per block. So the number is the fixed point
-of a feedback loop under ideal cache conditions. The operational shape — one
-cold block to seed a DRBG — is not measured here and should be expected to be
-slower.
+of a feedback loop under ideal cache conditions. One cold block by
+itself is not measured here and should be expected to be slower; the first DRBG
+instantiation above includes start-up and seeding from a cold source.
 
 Criterion flagged 2 mild outliers in 10 samples. That is the right shape: timing
 variability is the signal the source exists to harvest, so a perfectly stable
@@ -182,8 +185,8 @@ means `(C0 + C1 > 5) && (C1 + C2 > 5)`. On the clean PRNG output the benchmark
 feeds it, all 19 decide within tens of shuffles, so the run never approaches the
 10 000-permutation ceiling. A full 10 000-shuffle sweep over 1 M bytes is on the
 order of 10^10 RNG-and-swap operations — by itself longer than the entire 8.99 s
-measurement above. A statistic whose permuted value is *always* greater never
-decides, runs all 10 000, and still routes IID. **So 8.99 s is what a
+measurement above. A statistic that reaches its deciding count only in the last
+shuffles runs nearly all 10 000 and still routes IID. **So 8.99 s is what a
 comfortably-IID capture costs, not what the IID branch can cost.**
 
 **Only the non-IID rows cover the module's own 4-bit width.** The IID figure and
@@ -217,7 +220,8 @@ cargo run -p oxicrypt-bench --features entropy-bench --example gen_noniid -- /tm
 
 The input is a first-order Markov chain with a 5% switch probability. It routes
 non-IID for the right reason rather than by construction: both observed runs
-reported §5.1, §5.2 and §5.3 all failing.
+reported the §5.1 permutation, §5.2 chi-square and §5.2.5
+longest-repeated-substring tests all failing.
 
 ### Default bench sizes
 
@@ -228,9 +232,8 @@ hours.
 
 ## What these figures do not cover
 
-- **The pilot operational environment.** Every number here is from a KVM guest;
-  the per-OE start-up and conditioned-output figures require a run on the
-  bare-metal host.
+- **Start-up and conditioned output on `OE-1`.** Those figures are from a KVM
+  guest; the per-OE figures require a run on the bare-metal host.
 - **The module's own 4-bit symbol width** for the IID figure and the criterion
   bench; only the non-IID CLI rows cover it.
 - **The IID branch's worst case**, which the early exit hides.
@@ -239,6 +242,3 @@ hours.
 - **Frequency behaviour**, which is not observable from inside the guest.
 - **Non-default builds.** `parallel` and `accel-*` are off, matching the
   validation-target configuration; neither measured path is parallelised anyway.
-- **End-to-end DRBG seeding.** Conditioned-output throughput is measured at the
-  pipeline boundary; the seeding integration it feeds is marked pending in the
-  Security Policy.

@@ -43,7 +43,8 @@
 //!   zeroized before another key is set, when the module fails during
 //!   `set_key`, and when the key is dropped, the schedule by the `Drop` of
 //!   `oxicrypt-aes`'s key schedule (`block.rs`). The intermediate L is wiped
-//!   when `derive_subkeys` returns, on error too. A caller who moves a key
+//!   when `derive_subkeys` returns, on error too; that the wipe runs when the
+//!   module fails part-way is unproven. A caller who moves a key
 //!   after setting it may leave a copy at the old address, which is not
 //!   zeroized, so a key is best set where it will stay. A copy the compiler
 //!   makes under optimisation is outside what the module can observe.
@@ -51,7 +52,8 @@
 //!   the full 128-bit tag, and the final block masked with K1 or K2 are
 //!   wiped on every exit of [`cmac()`] and [`cmac_verify()`], and the
 //!   XOR of the tag with the received MAC on every exit of its
-//!   comparison in [`cmac_verify()`].
+//!   comparison in [`cmac_verify()`]. That these wipes run when the module
+//!   fails part-way is unproven.
 //! - **The caller's MAC buffer** — [`cmac()`] writes it once, when the tag
 //!   is complete, and zeroizes it when the final state check refuses the
 //!   tag.

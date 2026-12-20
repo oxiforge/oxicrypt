@@ -1,4 +1,4 @@
-//! RSA-4096 key generation per FIPS 186-5 §A.1.1 / §B.3.1.
+//! RSA-4096 key generation per FIPS 186-5 §A.1.3 / §B.3.1.
 //!
 //! Generates two 2048-bit probable primes `p`, `q` and computes the
 //! 4096-bit modulus `n = p · q`, private exponent `d`, and the CRT
@@ -10,13 +10,13 @@
 //! [`crate::keygen`].
 //!
 //! Miller-Rabin uses **4 rounds** per FIPS 186-5 Table B.1 (nlen =
-//! 4096, error probability ≤ 2⁻¹⁰⁰).
+//! 4096, error probability 2⁻¹⁴⁴).
 //!
 //! # Non-constant-time note
 //!
 //! Primality testing on candidate `p` is *not* constant time: it
 //! returns as soon as the sieve or an MR round fails. See
-//! [`crate::keygen`]'s module doc for the rationale.
+//! [`crate::keygen`]'s module doc for what that leaves unproven.
 
 #![allow(
     clippy::indexing_slicing,

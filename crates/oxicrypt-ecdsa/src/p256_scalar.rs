@@ -8,17 +8,18 @@
 //! ```
 //!
 //! Scalars are represented in **Montgomery form** as four little-endian
-//! `u64` limbs. Constant time with respect to secret values; loop
-//! bounds (limb count, bit length of `n - 2`) are public parameters.
+//! `u64` limbs. Loop bounds (limb count, bit length of `n - 2`) are
+//! public parameters, and reductions select by mask. The
+//! `ecdsa_p256_scalar_invert` target of `tools/ct-validation` times
+//! [`Scalar::invert`]. No target reaches [`Scalar::add`],
+//! [`Scalar::sub`] or [`Scalar::neg`]: their constant time is unproven.
+//! [`Scalar::from_bytes`] returns early on a value `>= n`.
 //!
-//! The structure mirrors [`crate::p256_field`] — the only differences
-//! are the modulus `N`, the Montgomery multiplier `-n^(-1) mod 2^64`,
+//! The structure mirrors [`crate::p256_field`] — the arithmetic differs
+//! only in the modulus `N`, the Montgomery multiplier `-n^(-1) mod 2^64`,
 //! the precomputed `R mod n` and `R^2 mod n`, and the `n - 2` exponent
 //! used by the Fermat inverse. Duplicating the arithmetic instead of
-//! parameterizing it keeps the two modules independently auditable,
-//! which is the stance FIPS 140-3 IG D.G effectively demands for
-//! algorithm-specific constants. A Phase 4 refactor can revisit this
-//! once P-384 / P-521 are on the roadmap.
+//! parameterizing it keeps the two modules independently auditable.
 
 #![allow(
     clippy::indexing_slicing,
@@ -45,8 +46,7 @@ pub(crate) const N: [u64; 4] = [
     0xffff_ffff_0000_0000,
 ];
 
-/// `-n^(-1) mod 2^64`, the Montgomery multiplier constant. Computed
-/// once by the Python helper and pinned here.
+/// `-n^(-1) mod 2^64`, the Montgomery multiplier constant.
 const N_PRIME: u64 = 0xccd1_c8aa_ee00_bc4f;
 
 /// `R mod n` where `R = 2^256`. The Montgomery form of the integer
@@ -118,8 +118,7 @@ impl Scalar {
                 bytes[off + 7],
             ]);
         }
-        // Reject raw >= n. Unsigned borrow chain; constant time in the
-        // input bytes up to the canonicalization check.
+        // Reject raw >= n: the subtraction then leaves no borrow.
         let mut borrow: u128 = 0;
         for i in 0..4 {
             let diff = (raw[i] as u128)
@@ -138,10 +137,10 @@ impl Scalar {
     /// Reduce a 32-byte big-endian integer mod `n`, returning the
     /// resulting `Scalar`.
     ///
-    /// This is the "take whatever was in the hash, mod n" operation
-    /// that FIPS 186-5 §6.4.1 calls for when deriving `e` from
-    /// `SHA-256(M)`. Unlike [`Scalar::from_bytes`], it never rejects
-    /// the input — the caller has already committed to reducing.
+    /// This is `r = r1 mod n` of FIPS 186-5 §6.4.1 step 8. It also
+    /// serves the integer `e` of step 2, which enters only arithmetic
+    /// mod `n` (step 9). Unlike [`Scalar::from_bytes`], it never
+    /// rejects the input.
     pub fn from_bytes_reduced(bytes: &[u8; 32]) -> Scalar {
         let mut raw = [0u64; 4];
         for i in 0..4 {
@@ -157,9 +156,8 @@ impl Scalar {
                 bytes[off + 7],
             ]);
         }
-        // Conditionally subtract n up to twice. `raw` starts in
-        // [0, 2^256), which is less than 2n since n > 2^255, so a
-        // single subtraction is sufficient.
+        // Conditionally subtract n. `raw` is in [0, 2^256), which is
+        // less than 2n since n > 2^255, so one subtraction suffices.
         let reduced = cond_sub_n(&raw, 0);
         Scalar {
             limbs: mont_mul(&reduced, &R2_MOD_N),
@@ -229,8 +227,7 @@ impl Scalar {
         }
     }
 
-    /// Scalar squaring. Routes through [`Scalar::mul`]; a dedicated
-    /// squaring is a Phase 4 optimization.
+    /// Scalar squaring, through [`Scalar::mul`].
     pub fn square(&self) -> Scalar {
         self.mul(self)
     }
@@ -263,8 +260,9 @@ impl Scalar {
         result
     }
 
-    /// Constant-time equality test. Returns `1` if the two scalars
-    /// represent the same value, `0` otherwise.
+    /// Equality test without a branch on the limbs (constant time is
+    /// unproven). Returns `1` if the two scalars represent the same
+    /// value, `0` otherwise.
     pub fn ct_eq(&self, other: &Scalar) -> u8 {
         let mut acc: u64 = 0;
         for i in 0..4 {
@@ -273,12 +271,12 @@ impl Scalar {
         (((acc | acc.wrapping_neg()) >> 63) ^ 1) as u8
     }
 
-    /// Constant-time test for the zero scalar.
+    /// Test for the zero scalar, through [`Scalar::ct_eq`].
     pub fn is_zero(&self) -> u8 {
         self.ct_eq(&Scalar::ZERO)
     }
 
-    /// Constant-time conditional select. Callers must pass
+    /// Conditional select by mask. Callers must pass
     /// `choice ∈ {0, 1}`.
     #[inline]
     pub fn conditional_select(a: &Scalar, b: &Scalar, choice: u8) -> Scalar {
@@ -290,9 +288,7 @@ impl Scalar {
         Scalar { limbs: out }
     }
 
-    /// Access the raw little-endian limbs. `pub(crate)` so the
-    /// scalar-multiplication routine can read bits without exposing
-    /// the representation publicly.
+    /// The raw little-endian limbs, in Montgomery form.
     #[inline]
     #[allow(dead_code)]
     pub(crate) fn limbs(&self) -> &[u64; 4] {
@@ -332,13 +328,8 @@ fn mont_mul(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
             carry = sum >> 64;
         }
         // Propagate the tail carry through t[i+4..9] unconditionally.
-        // An earlier draft had an `if carry == 0 { break; }` here,
-        // which made the iteration count depend on whether the
-        // intermediate carry happened to be zero — that is a secret-
-        // dependent branch and the ct-validation harness picked it up
-        // as a multi-thousand-sigma leak on `Scalar::mul` / `invert`.
-        // Iterating the fixed upper bound is cheap (at most five
-        // add-with-carry steps) and restores constant time.
+        // Stopping at a zero carry would make the iteration count
+        // depend on secret operands.
         let mut k = i + 4;
         while k < 9 {
             let sum = (t[k] as u128) + carry;
@@ -530,7 +521,7 @@ mod tests {
     #[test]
     fn mul_matches_python_reference() {
         // Python ground truth:
-        //   n = 2^256 group order
+        //   n = the P-256 group order
         //   (a*b) mod n = 0xb4d6d9438844d836c6cb5b6b44225fc8
         //                 5e6a9a09c7fd8c58b0b3fa76e27bd682
         let a = be([

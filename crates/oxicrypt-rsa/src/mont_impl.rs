@@ -1,7 +1,7 @@
 //! Declarative macro for generating Montgomery arithmetic contexts.
 //!
 //! The CIOS Montgomery multiplier, to/from Montgomery conversion,
-//! public-exponent ladder, and constant-time secret-exponent ladder
+//! public-exponent ladder, and fixed-schedule secret-exponent ladder
 //! are identical across every operand width — only the limb count
 //! and the associated big-integer type change. This macro generates
 //! all of that from a single invocation.
@@ -10,12 +10,15 @@
 //! keygen primes) are added in dedicated `impl` blocks next to the
 //! macro invocation site.
 //!
-//! # Constant-time contract
+//! # Timing
 //!
-//! `mont_mul`, `to_mont`, `from_mont`, and `pow_secret` are constant
-//! time with respect to operand values. `pow_public_u64` is **not**
-//! constant time in the exponent and must only be used with public
-//! exponents.
+//! `pow_secret` has a fixed schedule, but `mont_mul` ends in a branch
+//! on a carry that depends on its operands, and the two arms differ in
+//! work: one subtracts `n`, the other subtracts and then selects by
+//! mask. `tools/ct-validation` measures constant time at 1024 and 2048
+//! bits only, so it is unproven for the widths this macro generates
+//! (1536, 3072 and 4096 bits). `pow_public_u64` is **not** constant
+//! time in the exponent and must only be used with public exponents.
 
 /// Generate a Montgomery context for a fixed-width odd modulus.
 ///
@@ -203,13 +206,9 @@ macro_rules! define_mont_type {
             /// `base^exp mod n` where `exp` is a secret full-width
             /// integer. Fixed-schedule 4-bit windowed ladder: for each
             /// nibble of the exponent we square four times and multiply
-            /// by a table entry chosen via a constant-time scan. No work
-            /// depends on `exp`.
-            ///
-            /// # FIPS note
-            ///
-            /// Per IG D.G, secret-dependent operations must not leak
-            /// through execution time on common general-purpose CPUs.
+            /// by a table entry chosen by a scan that reads every entry.
+            /// The sequence of multiplications and table reads does not
+            /// depend on `exp`; constant time is unproven.
             pub fn pow_secret(&self, base: &$uint, exp: &$uint) -> $uint {
                 let mut table = [$uint::ZERO; 16];
                 table[0] = self.one_mont;

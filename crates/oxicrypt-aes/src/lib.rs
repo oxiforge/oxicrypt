@@ -1,4 +1,4 @@
-//! AES block cipher and modes per FIPS 197 / SP 800-38A-F.
+//! AES block cipher and modes per FIPS 197 and SP 800-38A, 38C, 38D and 38F.
 //!
 //! # Approved services
 //!

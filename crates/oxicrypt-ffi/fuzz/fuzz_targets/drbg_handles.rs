@@ -11,8 +11,8 @@
 //! built into the library as well as this target, reports any access outside
 //! the buffers passed.
 //!
-//! A failed seed draw puts the module in its error state for the rest of the
-//! process. From then on a service call that passes its pointer checks must
+//! A seed draw that fails with `EntropyUnavailable` puts the module in its
+//! error state for the rest of the process. From then on a service call that passes its pointer checks must
 //! return `NotOperational`, which the module checks before the hold (`Busy`).
 //! While the module is operational, `NotOperational` fails the run.
 

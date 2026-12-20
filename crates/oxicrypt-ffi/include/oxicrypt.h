@@ -7,7 +7,8 @@
  * the build.
  *
  * The C ABI shim resides OUTSIDE the FIPS 140-3 module boundary.
- * See docs/security-policy/ for the formal CMVP Security Policy.
+ * The CMVP Security Policy is withheld from the repository: see
+ * docs/security-policy/README.md.
  *
  * Generated headers are committed under version control and verified
  * by CI to match cbindgen's deterministic output.
@@ -91,7 +92,7 @@ typedef enum {
    */
   OXI_RESULT_SELF_TEST_FAILED = 2,
   /*
-   Conditional self-test failed during operation (e.g. DRBG CRNGT, pairwise consistency).
+   A pairwise consistency test failed during operation. The module is in its error state.
    */
   OXI_RESULT_CONDITIONAL_TEST_FAILED = 3,
   /*
@@ -440,8 +441,9 @@ typedef struct OxiCtrDrbgAes256 OxiCtrDrbgAes256;
  from the parent and returns `Uninstantiated = 8` until it is instantiated. The check
  compares the caller's process id with the one recorded at instantiation and with the one
  recorded by the call holding the handle, so a handle a parent thread was instantiating
- for the first time at the fork is inherited too. A process id reused after the parent
- exits is not detected.
+ for the first time at the fork is inherited too. A handle never instantiated and not in
+ use at the fork is not refused: it returns `Uninstantiated = 8`, as in the parent. A process
+ id reused after the parent exits is not detected.
 
  A call that finds the handle in use by another call of this process returns `Busy = 32` and
  changes nothing: retry after a pause. A hold inherited from a thread of the parent is not
@@ -1323,6 +1325,8 @@ int oxi_hkdf_sha384_expand(const uint8_t *prk_ptr,
  - `AlgorithmRestricted = 6`, under every profile.
 
  Every result leaves `prk_out` untouched and allocates nothing.
+ That nothing is allocated is unproven: no test counts allocations in
+ this function.
 
  # Safety
 
@@ -1363,6 +1367,8 @@ int oxi_hkdf_sha512_extract(const uint8_t *salt_ptr,
  - `AlgorithmRestricted = 6`, under every profile, whatever `okm_len`.
 
  Every result leaves `okm_out` untouched and allocates nothing.
+ That nothing is allocated is unproven: no test counts allocations in
+ this function.
 
  # Safety
 
@@ -1379,8 +1385,9 @@ int oxi_hkdf_sha512_expand(const uint8_t *prk_ptr,
 /*
  HKDF with HMAC-SHA-256 in one call (SP 800-56C Rev. 2 §5, RFC 5869):
  HKDF-Extract of `ikm` under `salt`, then HKDF-Expand of the result with
- `info` to `okm_len` bytes. The intermediate key is zeroized before the
- function returns and is never written to caller memory.
+ `info` to `okm_len` bytes. The intermediate key is never written to
+ caller memory. It is zeroized before the function returns (unproven: no
+ test observes the cleared memory).
 
  Buffers: `salt`, `salt_len` readable bytes, any length, with length 0 the
  default salt of 32 zero bytes (RFC 5869 §2.2); `ikm`, `ikm_len` readable
@@ -1424,8 +1431,9 @@ int oxi_hkdf_sha256(const uint8_t *salt,
 /*
  HKDF with HMAC-SHA-384 in one call (SP 800-56C Rev. 2 §5, RFC 5869):
  HKDF-Extract of `ikm` under `salt`, then HKDF-Expand of the result with
- `info` to `okm_len` bytes. The intermediate key is zeroized before the
- function returns and is never written to caller memory.
+ `info` to `okm_len` bytes. The intermediate key is never written to
+ caller memory. It is zeroized before the function returns (unproven: no
+ test observes the cleared memory).
 
  Buffers: `salt`, `salt_len` readable bytes, any length, with length 0 the
  default salt of 48 zero bytes (RFC 5869 §2.2); `ikm`, `ikm_len` readable
@@ -1469,8 +1477,9 @@ int oxi_hkdf_sha384(const uint8_t *salt,
 /*
  HKDF with HMAC-SHA-512 in one call (SP 800-56C Rev. 2 §5, RFC 5869):
  HKDF-Extract of `ikm` under `salt`, then HKDF-Expand of the result with
- `info` to `okm_len` bytes. The intermediate key is zeroized before the
- function returns and is never written to caller memory.
+ `info` to `okm_len` bytes. The intermediate key is never written to
+ caller memory. It is zeroized before the function returns (unproven: no
+ test observes the cleared memory).
 
  Buffers: `salt`, `salt_len` readable bytes, any length, with length 0 the
  default salt of 64 zero bytes (RFC 5869 §2.2); `ikm`, `ikm_len` readable
@@ -2753,8 +2762,8 @@ int oxi_ecdh_p384_generate_keypair(OxiHmacDrbgSha256 *drbg,
  validation (`2 ≤ y ≤ p − 2`) before any modular exponentiation;
  a peer key failing the bound check causes the call to return
  `OxiResult::InvalidInput = 5` without performing the exponent.
- The post-exponent `Z != 1` check guards against the degenerate
- SP 800-56Ar3 §5.7.1.1 "shall fail" outcome.
+ A shared secret of 0 or 1 is refused with
+ `OxiResult::InvalidInput = 5` (SP 800-56Ar3 §5.7.1.1 step 2).
 
  # Safety
 
@@ -6985,7 +6994,8 @@ int oxi_lms_shake_m24_h25_w8_verify(const uint8_t *pk_ptr,
                                     const uint8_t *sig_ptr);
 
 /*
- Verify an XMSS signature.
+ Verify an XMSS signature under XMSS-SHA2_10_256 (SP 800-208,
+ RFC 8391).
 
  Reads the 68-byte public key from `pk_ptr`, `msg_len` bytes from
  `msg_ptr`, and the 2500-byte signature from `sig_ptr`.
@@ -7231,7 +7241,8 @@ int oxi_ecdsa_p384_private_key_sign_sha384(const OxiEcdsaP384PrivateKey *key,
 
 /*
  Allocate a new RSA-2048 private-key handle, generating a fresh
- keypair via FIPS 186-5 §A.1.1 / §B.3.1 prime sampling on `drbg`,
+ keypair via FIPS 186-5 §A.1.3 probable-prime generation, with the
+ §B.3.1 Miller-Rabin test, on `drbg`,
  then running the IG 10.3.A pairwise consistency test on the CRT
  path (sign a fixed probe, verify with the public exponent) before
  returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
@@ -7428,8 +7439,9 @@ int oxi_rsa_2048_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
  entered `Error`; or `AlgorithmRestricted = 6` if the active profile
  does not admit RSA-2048 OAEP. All OAEP decode failures (bad `Y` byte,
  `lHash'` mismatch, malformed `PS`, missing `0x01` delimiter, wrong
- label) return `InvalidInput = 5` without revealing which check failed
- (Manger-resistance contract). Nothing is written to `out_ptr` or
+ label) return `InvalidInput = 5`, whichever check failed. That their
+ timing does not distinguish the checks is unproven: the timing test
+ measures valid encodings only. Nothing is written to `out_ptr` or
  `out_actual_len` on a failure.
 
  # Safety
@@ -7450,7 +7462,8 @@ int oxi_rsa_2048_oaep_decrypt_sha256(const OxiRsaPrivateKey2048 *key,
 
 /*
  Allocate a new RSA-3072 private-key handle, generating a fresh keypair
- via FIPS 186-5 §A.1.1 / §B.3.1 prime sampling on `drbg`, then running
+ via FIPS 186-5 §A.1.3 probable-prime generation, with the §B.3.1
+ Miller-Rabin test, on `drbg`, then running
  the IG 10.3.A pairwise consistency test on the CRT path before
  returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
  `65537` (F4).
@@ -7642,8 +7655,9 @@ int oxi_rsa_3072_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
  entered `Error`; or `AlgorithmRestricted = 6` if the active profile
  does not admit RSA-3072 OAEP. All OAEP decode failures (bad `Y` byte,
  `lHash'` mismatch, malformed `PS`, missing `0x01` delimiter, wrong
- label) return `InvalidInput = 5` without revealing which check failed
- (Manger-resistance contract). Nothing is written to `out_ptr` or
+ label) return `InvalidInput = 5`, whichever check failed. That their
+ timing does not distinguish the checks is unproven: the timing test
+ measures valid encodings only. Nothing is written to `out_ptr` or
  `out_actual_len` on a failure.
 
  # Safety
@@ -7664,7 +7678,8 @@ int oxi_rsa_3072_oaep_decrypt_sha256(const OxiRsaPrivateKey3072 *key,
 
 /*
  Allocate a new RSA-4096 private-key handle, generating a fresh keypair
- via FIPS 186-5 §A.1.1 / §B.3.1 prime sampling on `drbg`, then running
+ via FIPS 186-5 §A.1.3 probable-prime generation, with the §B.3.1
+ Miller-Rabin test, on `drbg`, then running
  the IG 10.3.A pairwise consistency test on the CRT path before
  returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
  `65537` (F4).
@@ -7856,8 +7871,9 @@ int oxi_rsa_4096_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
  entered `Error`; or `AlgorithmRestricted = 6` if the active profile
  does not admit RSA-4096 OAEP. All OAEP decode failures (bad `Y` byte,
  `lHash'` mismatch, malformed `PS`, missing `0x01` delimiter, wrong
- label) return `InvalidInput = 5` without revealing which check failed
- (Manger-resistance contract). Nothing is written to `out_ptr` or
+ label) return `InvalidInput = 5`, whichever check failed. That their
+ timing does not distinguish the checks is unproven: the timing test
+ measures valid encodings only. Nothing is written to `out_ptr` or
  `out_actual_len` on a failure.
 
  # Safety

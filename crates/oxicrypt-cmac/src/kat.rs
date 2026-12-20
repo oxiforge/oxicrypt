@@ -137,7 +137,7 @@ fn kat_aes256_40_bytes() -> Result<(), SelfTestFailure> {
     }
 }
 
-/// Power-up KAT entries for this crate. Consumed by `acvp-harness`.
+/// The power-up self-tests of this crate, in the order they run.
 pub const KATS: &[KatEntry] = &[
     KatEntry {
         name: "AES-128-CMAC KAT (NIST AES_CMAC examples, CMAC-AES128 Example #2, 16-byte message, K1 path)",

@@ -35,7 +35,7 @@
 //! # Design
 //!
 //! The single implementation lives in the generic [`Hmac<H, B, L>`]
-//! struct parameterized by a hash type `H` implementing the private
+//! struct parameterized by a hash type `H` implementing the
 //! [`BlockHash`] trait. The trait is `#[doc(hidden)]` and carries no
 //! semver commitment —
 //! it exists only to bridge oxicrypt-sha's concrete hash types into the
@@ -50,8 +50,7 @@
 //! # Power-up self-tests
 //!
 //! [`KATS`] ships one pinned vector per HMAC variant (11 in
-//! total). Each entry runs independently at module power-up
-//! independently; families do not share KATs even
+//! total). Each entry runs at module power-up; families do not share KATs even
 //! when the hash cores are related.
 //!
 //! # Sensitive security parameters
@@ -452,10 +451,9 @@ kat_fn!(
     oxicrypt_test_vectors::HMAC_SHA3_512_MAC_PREFIX
 );
 
-/// Power-up KAT inventory for all HMAC variants in this crate.
+/// The power-up self-tests of this crate, in the order they run.
 ///
-/// Merged into the acvp-harness boot sequence via
-/// `oxicrypt_module::initialize_with_tests`. Each variant has its own
+/// Each variant has its own
 /// KAT — families do not share.
 pub const KATS: &[KatEntry] = &[
     KatEntry {
@@ -597,8 +595,8 @@ mod tests {
 
     #[test]
     fn hmac_sha3_256_long_key() {
-        // Same long-key construction exercised against SHA3-256
-        // where B = 136. Expected MAC verified via OpenSSL.
+        // The 131-byte key is shorter than B = 136, so it is zero-padded,
+        // not hashed. Expected MAC verified via OpenSSL.
         ensure_initialized();
         let key = [0xaa_u8; 131];
         let data = b"Test Using Larger Than Block-Size Key - Hash Key First";

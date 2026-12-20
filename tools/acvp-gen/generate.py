@@ -6,6 +6,7 @@ Generator for oxicrypt NIST-derived power-up KAT constants.
 This tool produces:
   - crates/oxicrypt-test-vectors/src/generated.rs
   - vendor/nist/acvp-server/gen-val/json-files/<dir>/kat-slice.json (slim)
+  - vendor/nist/cavp-shs/shabytetestvectors/<file>.rsp (copied as found)
   - vendor/nist/MANIFEST.toml
 
 Sources:
@@ -14,8 +15,9 @@ Sources:
   - NIST ACVP-Server internalProjection.json at a pinned commit
     https://github.com/usnistgov/ACVP-Server
 
-Selection policy: for each algorithm/PRF variant we pick a single
-byte-aligned AFT (Algorithm Functional Test) case. Whenever ACVP
+Selection policy: for each hash, MAC and KDF variant we pick a single
+byte-aligned AFT (Algorithm Functional Test) case; the AES slices keep
+the cases their `pick_aes_*` function describes. Whenever ACVP
 tests only a truncated output (HMAC, truncated KBKDF), the KAT in
 Rust truncates the primitive output to the ACVP macLen / keyOutLength
 before comparing, so the KAT still validates the primitive using

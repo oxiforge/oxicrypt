@@ -32,7 +32,7 @@ const CHILD_DEADLINE: Duration = Duration::from_mins(1);
 
 /// Runs `body` in a process of its own.
 ///
-/// Under a runner that shares one process between tests, the test
+/// Unless it is already the child, the test
 /// re-executes this binary for itself alone and checks that exactly that
 /// test ran and passed there. A child that has not finished within
 /// [`CHILD_DEADLINE`] is killed and the test fails, so a regression that hangs

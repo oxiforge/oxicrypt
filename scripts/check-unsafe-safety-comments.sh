@@ -35,7 +35,7 @@
 # `x86_64-unknown-linux-gnu`, is named. The `unsafe` blocks of
 # `oxicrypt-aes-accel` are all for x86_64, which the Windows target compiles on
 # any host. Not compiled, so not checked: any arm for an operating system
-# outside those four, none of which holds an `unsafe` block today.
+# outside those four, none of which holds an `unsafe` block.
 #
 # Clippy compiles neither code under `cfg(kani)`, which only the Kani
 # verifier builds, nor code under `cfg(miri)`, which only Miri builds. The

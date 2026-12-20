@@ -731,8 +731,8 @@ const GUARDED_EXTRA: [string, string][] = [
 
 /// Guarded functions a macro defines under a name its caller passes:
 /// `[macro path suffix, macro name, metavariable, argument key]`. The
-/// definition is the file with that suffix, or failing that the first file
-/// holding `macro_rules! <macro>`. The body in the macro is checked once, and
+/// definition is the first file scanned that has that suffix or holds
+/// `macro_rules! <macro>`. The body in the macro is checked once, and
 /// each `<argument key> = <name>;` inside a real `<macro>! { ... }`
 /// invocation counts as one guarded function, which must be named
 /// `*_internal`.

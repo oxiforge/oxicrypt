@@ -113,10 +113,6 @@ const MAX_KEY_LEN: usize = 32;
 const MAX_SEED_LEN: usize = MAX_KEY_LEN + OUTLEN;
 /// Upper bound on the length of any single byte string the DF is asked
 /// to process (`entropy || nonce || personalization_string`).
-///
-/// Chosen to accommodate the largest ACVP instantiate payload:
-/// AES-256 with `entropy(48) + nonce(48) + personalization(48) = 144`,
-/// rounded up to 192.
 pub const MAX_DF_INPUT: usize = 192;
 /// Smallest working block that holds the IV, the `L || N` header, the
 /// largest admissible input and the `0x80` separator.
@@ -685,7 +681,7 @@ impl<F: CipherFactory> CtrDrbg<F> {
         if out_len > (1 << 16) {
             return Err(DrbgError::RequestTooLong);
         }
-        // SP 800-90A §9.3.1 step 2, before the reseed can draw.
+        // SP 800-90A §9.3.1 step 4, before the reseed can draw.
         if additional_input.is_some_and(|ai| ai.len() > Self::MAX_MODULE_ADDITIONAL_INPUT) {
             return Err(DrbgError::InputTooLong);
         }
@@ -716,8 +712,9 @@ impl<F: CipherFactory> CtrDrbg<F> {
 
     /// CTR_DRBG Instantiate, `no df` variant (§10.2.1.3.1).
     ///
-    /// `seed_material` must equal `entropy || personalization_string`
-    /// and have length exactly `SEED_LEN` bytes. Callers using this
+    /// `seed_material` is `entropy_input XOR personalization_string`, the
+    /// string padded with zeros to `SEED_LEN`, and has length exactly
+    /// `SEED_LEN` bytes. Callers using this
     /// variant are responsible for ensuring the entropy source
     /// provides full-entropy input of the required length.
     ///
@@ -1125,8 +1122,8 @@ impl<F: CipherFactory> CtrDrbg<F> {
     /// SP 800-90A §9.3.1 step 7 (`prediction_resistance_request = True`).
     ///
     /// Equivalent to `reseed_no_df(seed_material)` immediately
-    /// followed by `generate_no_df(None, out)`, matching the
-    /// §9.3.1 step 7.1/7.2 sequence where the additional input
+    /// followed by `generate_no_df(None, out)`, matching
+    /// §9.3.1 steps 7.1, 7.4 and 8, where the additional input
     /// supplied by the caller is consumed by the reseed and the
     /// subsequent generate is invoked with a Null additional input.
     ///
@@ -1289,7 +1286,7 @@ impl<F: CipherFactory> CtrDrbg<F> {
         idx += input.len();
         s_buf[idx] = 0x80;
         idx += 1;
-        // Zero-pad to a multiple of OUTLEN (counting IV(16) + S).
+        // Zero-pad S to a multiple of OUTLEN.
         while (idx - OUTLEN) % OUTLEN != 0 {
             s_buf[idx] = 0;
             idx += 1;
@@ -1845,8 +1842,7 @@ mod tests {
         );
     }
 
-    /// Formats `value` into a fixed buffer; this crate is `no_std`
-    /// without `alloc`.
+    /// Formats `value` into a fixed buffer.
     fn display_into<'a>(value: &dyn core::fmt::Display, buf: &'a mut [u8; 256]) -> &'a str {
         struct Writer<'b> {
             buf: &'b mut [u8; 256],

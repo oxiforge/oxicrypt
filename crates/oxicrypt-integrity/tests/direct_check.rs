@@ -24,9 +24,9 @@ fn entry(name: &str) -> oxicrypt_module::KatEntry {
 /// Runs `body` in a process of its own.
 ///
 /// The module state is process-global and each transition is one-way, so
-/// each state needs a fresh process. Under a runner that shares one process
-/// between tests, the test re-executes this binary for itself alone and
-/// checks that exactly that test ran and passed there.
+/// each state needs a fresh process. Unless it is already the child, the
+/// test re-executes this binary for itself alone and checks that exactly
+/// that test ran and passed there.
 fn isolated(name: &str, body: impl FnOnce()) {
     isolated_case(name, "", body);
 }

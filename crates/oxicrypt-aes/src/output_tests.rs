@@ -448,7 +448,7 @@ fn mode_error_functions(source: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The names of the public functions of the source that return a
-/// [`ModeError`], without the hidden ones, whose names end in `_internal`.
+/// [`ModeError`], without those whose names end in `_internal`.
 /// Fails when a module of the crate is not among the files read, and when
 /// two of the functions share a name.
 fn source_functions() -> BTreeSet<&'static str> {

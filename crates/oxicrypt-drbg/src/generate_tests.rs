@@ -319,7 +319,7 @@ fn limit_checked_first<G: Generator>(name: &str) {
     }
 }
 
-/// SP 800-90A Rev. 1 §9.3.1 step 2: an additional input longer than
+/// SP 800-90A Rev. 1 §9.3.1 step 4: an additional input longer than
 /// `MAX_MODULE_ADDITIONAL_INPUT` is refused before any draw or state change,
 /// whether or not a reseed is due.
 #[test]

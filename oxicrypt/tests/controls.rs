@@ -100,10 +100,9 @@ fn replace_once(bytes: &mut [u8], from: &[u8], to: &[u8]) {
     bytes[hits[0]..hits[0] + to.len()].copy_from_slice(to);
 }
 
-/// Builds a one-function shared object that overrides an export of the
-/// library for the probe, through `LD_PRELOAD`. The library itself is the
-/// signed fixture, unchanged, and its integrity test still passes: the
-/// override intercepts only the crate's calls through the dynamic symbol.
+/// Builds a shared object from `source`, whose functions take the place,
+/// through `LD_PRELOAD`, of those of the same names. The library itself is
+/// the signed fixture, unchanged.
 fn shim(name: &str, source: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "oxicrypt-bindings-{}-shim-{name}",

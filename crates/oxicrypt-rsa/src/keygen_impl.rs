@@ -26,7 +26,7 @@
 /// | `miller_rabin` | private | Miller-Rabin primality testing at half-width |
 /// | `has_small_factor` | private | Trial division by primes < 2048 |
 /// | `sample_candidate` | private | Odd candidate with top 2 bits set, drawn from an [`oxicrypt_module::Rbg`] |
-/// | `gen_probable_prime` | private | Prime-generation loop (FIPS 186-5 §A.1.1) |
+/// | `gen_probable_prime` | private | Prime-generation loop (FIPS 186-5 §A.1.3) |
 /// | `$reduce` | `pub(crate)` | Bitwise shift-and-subtract full→half reduction |
 /// | `modinv_small_e` | private | `e⁻¹ mod φ(n)` via divide-once-then-u64-EGCD |
 /// | `$km` | `pub` | `KeyMaterial` struct with zeroizing `Drop` (unproven: no test observes the cleared memory) |
@@ -35,8 +35,9 @@
 /// # Prerequisites at the call site
 ///
 /// - `crate::keygen::{KeygenError, SMALL_PRIMES, MAX_CANDIDATE_ATTEMPTS}`
-/// - The half/full bigint types with keygen helpers (ONE, `subtracting_u64`,
-///   `rem_u64`, `shr1`, `is_odd`, `is_one`, `widening_mul`, `ct_lt`,
+/// - The half/full bigint types with keygen helpers (`ZERO`, `ONE`,
+///   `subtracting_u64`, `rem_u64`, `shr1`, `is_odd`, `is_zero`,
+///   `from_be_bytes`, `adding`, `subtracting`, `widening_mul`, `ct_lt`,
 ///   `ct_sub_if_ge`)
 /// - The half-width Montgomery context with `pow_public_<width>` method
 macro_rules! define_keygen {
@@ -149,7 +150,8 @@ macro_rules! define_keygen {
 
         /// Generate a half-width probable prime from the random bit
         /// generator, rejecting any candidate `p` for which
-        /// `gcd(p − 1, e) ≠ 1`. FIPS 186-5 §A.1.1 steps 5.1–5.7.
+        /// `gcd(p − 1, e) ≠ 1`. FIPS 186-5 §A.1.3 step 4, and step 5
+        /// without its comparison of `p` and `q`.
         fn gen_probable_prime<R: oxicrypt_module::Rbg>(
             drbg: &mut R,
             e: u64,
@@ -177,7 +179,8 @@ macro_rules! define_keygen {
         ///
         /// Not constant time. Keygen calls it on secret inputs
         /// (`d mod (p−1)` and `d mod (q−1)`); the CRT path calls it on
-        /// the public input representative.
+        /// the input representative with the secret modulus `p` or `q`.
+        /// No timing probe covers it.
         pub(crate) fn $reduce(a: &$full, m: &$half) -> $half {
             debug_assert!(
                 m.limbs[$hlimbs - 1] >> 63 == 1,

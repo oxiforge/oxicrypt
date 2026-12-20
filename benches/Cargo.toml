@@ -19,16 +19,10 @@ workspace = true
 # the parallel build (`cargo bench -p oxicrypt-bench --features parallel`).
 # Off by default — the default bench build mirrors the CMVP validation-target config.
 default = []
-# The entropy/maxwell benches are opt-in. Cargo unifies features across a
-# single invocation, so a
-# non-optional `oxicrypt-entropy = { features = ["raw-counter"] }` here would
-# enable raw-counter for EVERY `--workspace` command — re-arming the live
-# jitter tests that `scripts/git-hooks/pre-push` deliberately excludes (their
-# verdict on a virtualized counter is load-dependent), making
-# `raw_counter_unavailable_without_feature` assert nothing, and overriding
-# `esv-harness`'s explicit `default-features = false` so an auditable-unsafe
-# crate lands in its binary. Behind an optional dep + `required-features`, the
-# default workspace graph is untouched.
+# The entropy/maxwell benches are opt-in: they need the live jitter source.
+# Cargo unifies features across a single invocation, and on x86_64 and aarch64
+# `oxicrypt-drbg` already enables `oxicrypt-entropy/raw-counter`. Behind an
+# optional dep + `required-features`, this crate enables it nowhere else.
 #
 #     cargo bench -p oxicrypt-bench --features entropy-bench
 entropy-bench = [
@@ -38,8 +32,8 @@ entropy-bench = [
 ]
 # The operating-system seed path is reachable on a target with an
 # environment row only through the DRBG crate's `fault-injection` seam,
-# which must stay out of the default workspace graph for the same reason
-# as `entropy-bench`.
+# which must stay out of the default workspace graph: cargo would enable it
+# for every crate that a `--workspace` command builds.
 #
 #     cargo bench -p oxicrypt-bench --features drbg-os-path --bench drbg_os_generate
 drbg-os-path = ["oxicrypt-drbg/fault-injection"]

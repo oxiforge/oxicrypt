@@ -89,12 +89,9 @@ const MAX_OUTLEN: usize = 64;
 const MAX_SEEDLEN: usize = 111;
 /// Upper bound on the total length of `entropy || nonce || personalization`
 /// (or `0x01 || V || entropy || additional_input`) buffered for a single
-/// `Hash_df` call. Sized to accommodate the largest ACVP payload:
-/// SHA2-512 with `entropy(320) + nonce(64) + perso(256)` bits = 80
-/// bytes, plus room for the `0x01 || V || entropy || additional_input` reseed
-/// path, where `V` alone is 111 bytes.
+/// `Hash_df` call.
 pub const HASH_DRBG_MAX_DF_INPUT: usize = 768;
-/// Maximum output bytes per `generate` call (2^19 bits ≈ 64 KiB).
+/// Maximum output bytes per `generate` call (2^19 bits = 64 KiB).
 const HASH_DRBG_MAX_BITS_PER_REQ: usize = 1 << 16;
 /// SP 800-90A Table 2 reseed interval.
 const HASH_DRBG_RESEED_INTERVAL: u64 = 1u64 << 48;
@@ -613,7 +610,7 @@ impl<H: HashAlg> HashDrbg<H> {
         if out.len() > HASH_DRBG_MAX_BITS_PER_REQ {
             return Err(DrbgError::RequestTooLong);
         }
-        // SP 800-90A §9.3.1 step 2, before the reseed can draw.
+        // SP 800-90A §9.3.1 step 4, before the reseed can draw.
         if additional_input.is_some_and(|ai| ai.len() > Self::MAX_MODULE_ADDITIONAL_INPUT) {
             return Err(DrbgError::InputTooLong);
         }
@@ -677,8 +674,8 @@ impl<H: HashAlg> HashDrbg<H> {
     /// SP 800-90A §9.3.1 step 7.
     ///
     /// Equivalent to `reseed(entropy, additional_input)` followed by
-    /// `generate(None, out)`, matching the §9.3.1 step 7.1/7.2
-    /// sequence where the additional input is consumed by the reseed
+    /// `generate(None, out)`, matching §9.3.1 steps 7.1, 7.4
+    /// and 8, where the additional input is consumed by the reseed
     /// and the subsequent generate is invoked with a Null additional
     /// input.
     ///

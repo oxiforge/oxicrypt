@@ -121,7 +121,7 @@ pub(crate) struct Wiped<const N: usize> {
 
 pub(crate) type WipedBlock = Wiped<16>;
 
-/// A wiped 8-byte semiblock (SP 800-38F §5.1).
+/// A wiped 8-byte semiblock (SP 800-38F §5.2).
 pub(crate) type WipedSemiblock = Wiped<8>;
 
 impl<const N: usize> Wiped<N> {
@@ -148,8 +148,7 @@ pub(crate) fn wipe(buffer: WipedBuffer, bytes: &mut [u8]) {
     let _ = buffer;
 }
 
-/// Zeroizes the generated GCM IV. Its parameter type is the IV's storage
-/// type, so the IV cannot be held in anything else.
+/// Zeroizes the storage the GCM IV is generated into.
 pub(crate) fn wipe_gcm_iv(iv: &mut Zeroizing<[u8; 12]>) {
     wipe(WipedBuffer::GcmIv, &mut iv[..]);
 }

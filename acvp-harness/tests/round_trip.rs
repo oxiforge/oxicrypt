@@ -7,8 +7,10 @@
 //! 2. Strip that field from the parsed tree, giving a prompt without
 //!    the answer.
 //! 3. Run the prompt through [`acvp_harness::dispatch::process`].
-//! 4. Verify the response matches the expected answer, byte for byte,
-//!    for every test case.
+//! 4. Verify the response against the expected answer: byte for byte,
+//!    except a GCM encryption, which must decrypt to the case's `pt`,
+//!    and a Monte Carlo result, of which the entries the slice holds
+//!    are compared.
 //!
 //! Each test exercises the JSON parser on the vendored slice, the
 //! envelope layer, and the handler's output against the reference
@@ -2482,7 +2484,7 @@ fn rsa_oaep_combined_round_trip() {
     }
 }
 
-/// RSA OAEP lifecycle: keyGen→encrypt→decrypt with shared DRBG key.
+/// RSA-OAEP encryption and decryption over one key.
 #[test]
 fn rsa_oaep_lifecycle_round_trip() {
     ensure_initialized().unwrap();

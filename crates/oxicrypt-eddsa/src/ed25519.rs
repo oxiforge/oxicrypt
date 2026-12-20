@@ -1,6 +1,6 @@
-//! Ed25519 per FIPS 186-5 §7.8 / RFC 8032 §5.1.
+//! Ed25519 per FIPS 186-5 §7.4, §7.6 and §7.7 / RFC 8032 §5.1.
 //!
-//! Three public entry points:
+//! Three service functions, beside the key handle [`Ed25519PrivateKey`]:
 //!
 //!   * [`keygen`] — derive a 32-byte public key from a 32-byte seed
 //!     (the RFC 8032 "secret key").
@@ -13,7 +13,7 @@
 //!
 //! All three gate on [`oxicrypt_module::require_operational`] so that
 //! callers cannot invoke Ed25519 before the module has finished its
-//! power-up KATs (SP 800-140F / FIPS 140-3 IG D.G). The KATs
+//! power-up KATs (FIPS 140-3 IG 10.3.A). The KATs
 //! themselves go through the `*_internal` helpers, which skip the
 //! gate. SHA-512 is reached via `Sha512::new_internal`, mirroring
 //! the pattern in `oxicrypt-hmac` and `oxicrypt-kdf`.
@@ -58,7 +58,7 @@ fn clamp(buf: &mut [u8; 32]) {
     buf[31] |= 0x40;
 }
 
-/// Compute `SHA-512` of the concatenation of up to three byte slices.
+/// Compute `SHA-512` of the concatenation of `parts`.
 /// Uses the module-internal constructor so this path is callable from
 /// power-up self tests.
 fn sha512_cat(parts: &[&[u8]]) -> Result<[u8; 64], Error> {
@@ -161,11 +161,9 @@ pub fn verify_internal(
     let k_hash = sha512_cat(&[&r_bytes, public_key, message])?;
     let k = reduce_wide(&k_hash);
 
-    // Compute sB and R + kA, then compare compressed encodings.
-    // Comparing canonical encodings sidesteps the cofactor ambiguity
-    // that batch-verification APIs have to reason about and matches
-    // the strict / non-cofactored equation `[S]B == R + [k]A` that
-    // FIPS 186-5 §7.8.2 step 10 requires.
+    // Compute sB and R + kA, then compare compressed encodings: the
+    // non-cofactored equation `[S]B == R + [k]A`, which FIPS 186-5
+    // §7.7 step 3 permits in place of the cofactored one.
     let s_scalar = Scalar::from_bytes(&s_bytes);
     let sb = EdwardsPoint::BASE.mul(&s_scalar);
     let ka = a_point.mul(&k);
@@ -197,7 +195,7 @@ pub fn sign(seed: &[u8; SEED_LEN], message: &[u8]) -> Result<[u8; SIGNATURE_LEN]
 }
 
 /// Strict, non-cofactored Ed25519 signature verification per
-/// FIPS 186-5 §7.8.2. Returns `Ok(true)` iff the signature is valid.
+/// FIPS 186-5 §7.7. Returns `Ok(true)` iff the signature is valid.
 ///
 /// Returns [`Error::NotOperational`] if the containing FIPS module
 /// is not in the `Operational` state.
@@ -398,8 +396,8 @@ impl Ed25519PrivateKey {
 
     /// Wipes both halves of a generated pair that failed the pairwise
     /// consistency test (unproven: no test observes the cleared memory),
-    /// then puts the module in its error state (ISO/IEC 19790 §7.10.3.3,
-    /// FIPS 140-3 IG 10.3.A), and returns the error to report.
+    /// then puts the module in its error state (ISO/IEC 19790 §7.10.1),
+    /// and returns the error to report.
     fn pairwise_consistency_failed(mut self) -> Error {
         oxicrypt_zeroize::zeroize(&mut self.public_key);
         drop(self);

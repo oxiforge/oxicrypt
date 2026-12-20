@@ -1,7 +1,7 @@
 # KTS-IFC handler-dispatch map
 
 The integer-factorization key-transport family per SP 800-56Br2
-(RSAES-OAEP key transport, KTS-OAEP basic form, §7.2.2.2). The ACVTS
+(RSAES-OAEP key transport, KTS-OAEP-basic, §9.2.3). The ACVTS
 demo algorithm catalog registers this algorithm with **no** `mode`
 field, so the handler keys on `(algorithm, None, revision)`. It is
 registered in `acvp-harness/src/dispatch.rs`.

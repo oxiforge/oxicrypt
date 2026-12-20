@@ -1,4 +1,4 @@
-//! Calls one function of each wrapped service and prints what it returned.
+//! Calls a selection of the wrapped services and prints what each returned.
 //!
 //! Build against a signed library (see the crate documentation) and run:
 //!
