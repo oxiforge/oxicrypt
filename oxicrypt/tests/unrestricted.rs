@@ -450,14 +450,15 @@ fn aes_128_gcm_opens_its_known_answer_and_seals_under_a_ctr_drbg() {
             &common::array(&common::unhex(GCM128_TAG)),
         )
         .unwrap();
-    assert_eq!(opened, pt);
+    assert_eq!(opened.as_bytes(), pt);
 
     let mut drbg = m.drbg(DrbgKind::CtrAes128).unwrap();
     drbg.instantiate(&[]).unwrap();
     let (ct, sealed) = m.aes_gcm_seal_vec(&key, &mut drbg, b"a", &pt).unwrap();
     assert_eq!(
         m.aes_gcm_open_vec(&key, &sealed.iv, b"a", &ct, &sealed.tag)
-            .unwrap(),
+            .unwrap()
+            .as_bytes(),
         pt
     );
 }

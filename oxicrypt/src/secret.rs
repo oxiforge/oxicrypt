@@ -16,7 +16,8 @@
 //! `Drop` zeroes the value's final resting place. Moving a value can leave an
 //! unzeroed copy in a dead stack frame or a register. The secret and
 //! decapsulation keys, [`HkdfSha256Prk`], [`HkdfSha384Prk`],
-//! [`Tls12MasterSecret`] and [`Okm`] are boxed, so a move carries a pointer.
+//! [`Tls12MasterSecret`], [`Okm`] and [`Plaintext`] are boxed, so a move
+//! carries a pointer.
 //! [`SharedSecret`] and the seed types hold their 32 or 64 bytes inline, and
 //! for them that is a stated limitation. Copies the application makes are the application's.
 
@@ -295,5 +296,39 @@ impl Drop for Okm {
 impl fmt::Debug for Okm {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Okm")
+    }
+}
+
+/// The plaintext of one AES-GCM decryption, of its ciphertext's length, on
+/// the heap, from [`Module::aes_gcm_open_vec`](crate::Module::aes_gcm_open_vec).
+/// It is zeroized when dropped; a copy made from
+/// [`as_bytes`](Self::as_bytes) is the caller's to zeroize.
+pub struct Plaintext {
+    pub(crate) bytes: Box<[u8]>,
+}
+
+impl Plaintext {
+    /// The plaintext bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(crate) fn zeroed(len: usize) -> Self {
+        Self {
+            bytes: vec![0; len].into_boxed_slice(),
+        }
+    }
+}
+
+impl Drop for Plaintext {
+    fn drop(&mut self) {
+        wipe(&mut self.bytes);
+    }
+}
+
+impl fmt::Debug for Plaintext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Plaintext")
     }
 }

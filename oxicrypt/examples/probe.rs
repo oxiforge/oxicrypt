@@ -14,6 +14,14 @@
 //! probe drbg-over-long <profile>       Module::init, then one DRBG generate
 //!                                      one byte over the request bound on
 //!                                      a handle never instantiated
+//! probe aes-sizes <profile>            Module::init, then each AES method
+//!                                      that takes an output, tag or MAC
+//!                                      slice, with one of a wrong size
+//! probe aes-empty-keys <profile>       Module::init, then each AES key
+//!                                      constructor with an empty key
+//! probe aes-vec-forms <profile>        Module::init, then aes_gcm_seal_vec
+//!                                      and aes_gcm_open_vec, each result
+//!                                      dropped before the next line
 //! ```
 //!
 //! A profile is a C ABI code, or `u<code>` for `Profile::Unknown(code)`.
@@ -133,6 +141,180 @@ fn drbg_over_long(profile: oxicrypt::Profile) -> bool {
     true
 }
 
+/// Calls `call` with a buffer of `len` bytes of 0xAA and prints the error it
+/// returns under `name`, and what the buffer holds after it.
+#[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
+fn refused(name: &str, len: usize, call: impl FnOnce(&mut [u8]) -> Result<(), oxicrypt::Error>) {
+    let mut out = vec![0xAAu8; len];
+    let result = call(&mut out);
+    let held = if out.is_empty() {
+        "none"
+    } else if out.iter().all(|b| *b == 0) {
+        "zeroed"
+    } else {
+        "not zeroed"
+    };
+    match result {
+        Ok(()) => println!("{name}: ok output={held}"),
+        Err(e) => println!("{name}: {e:?} output={held}"),
+    }
+}
+
+/// After a successful initialisation: each AES method that takes an output,
+/// tag or MAC slice, called with one that is a byte too short, and the two
+/// whose own checks compare the length, the CCM seal and the KW wrap, also
+/// with one that is a byte too long. A method with two such slices is called
+/// once for each, and the buffer reported on then holds both of its outputs.
+#[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
+fn aes_sizes(profile: oxicrypt::Profile) -> Result<bool, oxicrypt::Error> {
+    let Some(m) = init_module(profile) else {
+        return Ok(false);
+    };
+    let gcm = m.aes_gcm_key(&[1; 32])?;
+    let ccm = m.aes_ccm_key(&[2; 32], 16)?;
+    let cbc = m.aes_cbc_key(&[3; 32])?;
+    let ctr = m.aes_ctr_key(&[4; 32])?;
+    let kw = m.aes_kw_key(&[5; 32])?;
+    let cmac = m.aes_cmac_key(&[6; 32], 16)?;
+    let mut drbg = m.drbg(oxicrypt::DrbgKind::HmacSha512)?;
+    let block = [7u8; 16];
+    let nonce = [8u8; 12];
+
+    refused("aes_gcm_seal", 15, |out| {
+        m.aes_gcm_seal(&gcm, &mut drbg, &[], &block, out).map(drop)
+    });
+    refused("aes_gcm_open", 15, |out| {
+        m.aes_gcm_open(&gcm, &nonce, &[], &block, &block, out)
+    });
+    refused("aes_ccm_seal ciphertext", 31, |out| {
+        let (ciphertext, tag) = out.split_at_mut(15);
+        m.aes_ccm_seal(&ccm, &nonce, &[], &block, ciphertext, tag)
+    });
+    refused("aes_ccm_seal tag", 31, |out| {
+        let (ciphertext, tag) = out.split_at_mut(16);
+        m.aes_ccm_seal(&ccm, &nonce, &[], &block, ciphertext, tag)
+    });
+    refused("aes_ccm_seal long ciphertext", 33, |out| {
+        let (ciphertext, tag) = out.split_at_mut(17);
+        m.aes_ccm_seal(&ccm, &nonce, &[], &block, ciphertext, tag)
+    });
+    refused("aes_ccm_seal long tag", 33, |out| {
+        let (ciphertext, tag) = out.split_at_mut(16);
+        m.aes_ccm_seal(&ccm, &nonce, &[], &block, ciphertext, tag)
+    });
+    refused("aes_ccm_open plaintext", 15, |out| {
+        m.aes_ccm_open(&ccm, &nonce, &[], &block, &block, out)
+    });
+    refused("aes_ccm_open tag", 16, |out| {
+        m.aes_ccm_open(&ccm, &nonce, &[], &block, &[0; 15], out)
+    });
+    refused("aes_cbc_encrypt", 15, |out| {
+        m.aes_cbc_encrypt(&cbc, &block, &block, out)
+    });
+    refused("aes_cbc_decrypt", 15, |out| {
+        m.aes_cbc_decrypt(&cbc, &block, &block, out)
+    });
+    refused("aes_ctr", 15, |out| m.aes_ctr(&ctr, &block, &block, out));
+    refused("aes_kw_wrap", 23, |out| m.aes_kw_wrap(&kw, &block, out));
+    refused("aes_kw_wrap long", 25, |out| {
+        m.aes_kw_wrap(&kw, &block, out)
+    });
+    refused("aes_kw_unwrap", 15, |out| {
+        m.aes_kw_unwrap(&kw, &[0; 24], out)
+    });
+    refused("aes_kw_wrap_inverse", 23, |out| {
+        m.aes_kw_wrap_inverse(&kw, &block, out)
+    });
+    refused("aes_kw_unwrap_inverse", 15, |out| {
+        m.aes_kw_unwrap_inverse(&kw, &[0; 24], out)
+    });
+
+    // An unwrap reports its integrity check ahead of a short output, so each
+    // is given a true wrap. Where the wrap is refused, so is the unwrap.
+    let (mut wrapped, mut wrapped_inverse) = ([0u8; 24], [0u8; 24]);
+    let _ = m.aes_kwp_wrap(&kw, &block, &mut wrapped);
+    let _ = m.aes_kwp_wrap_inverse(&kw, &block, &mut wrapped_inverse);
+    refused("aes_kwp_wrap", 23, |out| {
+        m.aes_kwp_wrap(&kw, &block, out).map(drop)
+    });
+    refused("aes_kwp_unwrap", 15, |out| {
+        m.aes_kwp_unwrap(&kw, &wrapped, out).map(drop)
+    });
+    refused("aes_kwp_wrap_inverse", 23, |out| {
+        m.aes_kwp_wrap_inverse(&kw, &block, out).map(drop)
+    });
+    refused("aes_kwp_unwrap_inverse", 15, |out| {
+        m.aes_kwp_unwrap_inverse(&kw, &wrapped_inverse, out)
+            .map(drop)
+    });
+
+    refused("aes_cmac", 15, |out| m.aes_cmac(&cmac, &block, out));
+    refused("aes_cmac_verify", 0, |_| {
+        m.aes_cmac_verify(&cmac, &block, &[0; 15])
+    });
+    Ok(true)
+}
+
+/// After a successful initialisation: each AES key constructor, called with
+/// an empty key and otherwise valid arguments.
+#[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
+fn aes_empty_keys(profile: oxicrypt::Profile) -> bool {
+    let Some(m) = init_module(profile) else {
+        return false;
+    };
+    refused("aes_gcm_key", 0, |_| m.aes_gcm_key(&[]).map(drop));
+    refused("aes_gcm_key_with_count", 0, |_| {
+        m.aes_gcm_key_with_count(&[], 0).map(drop)
+    });
+    refused("aes_gcm_key_with_limit", 0, |_| {
+        m.aes_gcm_key_with_limit(&[], 1).map(drop)
+    });
+    refused("aes_ccm_key", 0, |_| m.aes_ccm_key(&[], 16).map(drop));
+    refused("aes_ccm_key_with_count", 0, |_| {
+        m.aes_ccm_key_with_count(&[], 16, 0).map(drop)
+    });
+    refused("aes_cbc_key", 0, |_| m.aes_cbc_key(&[]).map(drop));
+    refused("aes_ctr_key", 0, |_| m.aes_ctr_key(&[]).map(drop));
+    refused("aes_kw_key", 0, |_| m.aes_kw_key(&[]).map(drop));
+    refused("aes_cmac_key", 0, |_| m.aes_cmac_key(&[], 16).map(drop));
+    true
+}
+
+/// After a successful initialisation: a 64-byte `aes_gcm_seal_vec` and
+/// `aes_gcm_open_vec`. Each result is dropped before the next call.
+#[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
+fn aes_vec_forms(profile: oxicrypt::Profile) -> Result<bool, oxicrypt::Error> {
+    let Some(m) = init_module(profile) else {
+        return Ok(false);
+    };
+    let key = m.aes_gcm_key(&[1; 32])?;
+    let mut drbg = m.drbg(oxicrypt::DrbgKind::HmacSha512)?;
+    match m.aes_gcm_seal_vec(&key, &mut drbg, &[], &[2; 64]) {
+        Ok(sealed) => {
+            println!("aes_gcm_seal_vec: ok");
+            drop(sealed);
+        }
+        Err(e) => println!("aes_gcm_seal_vec: {e:?}"),
+    }
+    match m.aes_gcm_open_vec(&key, &[3; 12], &[], &[2; 64], &[0; 16]) {
+        Ok(plaintext) => {
+            println!("aes_gcm_open_vec: ok");
+            drop(plaintext);
+        }
+        Err(e) => println!("aes_gcm_open_vec: {e:?}"),
+    }
+    Ok(true)
+}
+
+/// `result`'s value, or the error printed and `false`.
+#[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
+fn completed(result: Result<bool, oxicrypt::Error>) -> bool {
+    result.unwrap_or_else(|e| {
+        println!("setup: err {e:?}");
+        false
+    })
+}
+
 /// Initialises with each profile in order; whether the last one succeeded.
 #[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
 fn init_each(profiles: &[oxicrypt::Profile]) -> bool {
@@ -155,6 +337,9 @@ fn main() -> ExitCode {
         (Some("init"), Some(_)) => init_each(&profiles),
         (Some("services"), Some((profile, []))) => services(*profile),
         (Some("drbg-over-long"), Some((profile, []))) => drbg_over_long(*profile),
+        (Some("aes-sizes"), Some((profile, []))) => completed(aes_sizes(*profile)),
+        (Some("aes-empty-keys"), Some((profile, []))) => aes_empty_keys(*profile),
+        (Some("aes-vec-forms"), Some((profile, []))) => completed(aes_vec_forms(*profile)),
         (Some("c-first"), Some((first, rest))) => {
             let first = first.code();
             // SAFETY: the C ABI's declaration; no pointers.
@@ -173,7 +358,10 @@ fn main() -> ExitCode {
             oks == 1
         }
         _ => {
-            println!("usage: probe init|c-first|threads|services|drbg-over-long <profile>...");
+            println!(
+                "usage: probe init|c-first|threads|services|drbg-over-long|aes-sizes|\
+                 aes-empty-keys|aes-vec-forms <profile>..."
+            );
             false
         }
     };

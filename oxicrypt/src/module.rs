@@ -282,8 +282,7 @@ impl Module {
     /// Whether the library is in its operational state now, read live.
     #[must_use]
     pub fn is_operational(self) -> bool {
-        // SAFETY: U1; no pointers.
-        unsafe { sys::oxi_is_operational() == 1 }
+        is_operational()
     }
 
     /// The integrity test's latched indicator.
@@ -304,6 +303,12 @@ impl Module {
     pub fn library_path() -> Option<std::path::PathBuf> {
         crate::platform::library_path()
     }
+}
+
+/// Whether the library reports its operational state, read on every call.
+pub(crate) fn is_operational() -> bool {
+    // SAFETY: U1; no pointers.
+    unsafe { sys::oxi_is_operational() == 1 }
 }
 
 fn integrity_status() -> IntegrityStatus {

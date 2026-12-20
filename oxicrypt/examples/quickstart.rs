@@ -43,7 +43,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     iv_drbg.instantiate(b"quickstart gcm")?;
     let (ciphertext, sealed) = module.aes_gcm_seal_vec(&key, &mut iv_drbg, b"aad", b"hello")?;
     let plaintext = module.aes_gcm_open_vec(&key, &sealed.iv, b"aad", &ciphertext, &sealed.tag)?;
-    println!("aes-256-gcm round trip: {}", plaintext == b"hello");
+    println!(
+        "aes-256-gcm round trip: {}",
+        plaintext.as_bytes() == b"hello"
+    );
     let mut bad_tag = sealed.tag;
     bad_tag[0] ^= 1;
     let refused = module.aes_gcm_open_vec(&key, &sealed.iv, b"aad", &ciphertext, &bad_tag);

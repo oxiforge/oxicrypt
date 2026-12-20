@@ -144,7 +144,10 @@
 //! [`AesCbcKey`], [`AesCtrKey`], [`AesKwKey`], [`AesCmacKey`]), built from 16,
 //! 24 or 32 key bytes. AES-GCM encryption takes a [`Drbg`], from which the
 //! module draws each 96-bit IV, and returns the IV with the tag in
-//! [`GcmSealed`].
+//! [`GcmSealed`]. Where a C function takes an output, tag or MAC without its
+//! length, the AES method checks the slice's size, and on a module that is
+//! not operational it returns [`Error::NotOperational`] in place of the size
+//! error.
 //! The module's DRBGs are reached through [`Drbg`], which the module seeds
 //! from its own entropy source when [`Drbg::instantiate`] and
 //! [`Drbg::reseed`] are called; [`Module::entropy_on_demand_test`] runs that
@@ -152,7 +155,8 @@
 //!
 //! Secrets the crate returns zero themselves when dropped (see
 //! [`HkdfSha256Prk`], [`HkdfSha384Prk`], [`Okm`], [`Tls12MasterSecret`], the ML-DSA secret keys, the ML-KEM
-//! decapsulation keys, [`SharedSecret`] and the seed types); an output is
+//! decapsulation keys, [`SharedSecret`] and the seed types), as does the
+//! [`Plaintext`] of [`Module::aes_gcm_open_vec`]; an output is
 //! exposed only when the library returned status 0.
 //!
 //! # Compile-time guarantees
@@ -428,7 +432,7 @@ pub use secret::{
     HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
     MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
     MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
-    SharedSecret, Tls12MasterSecret,
+    Plaintext, SharedSecret, Tls12MasterSecret,
 };
 
 /// The ABI number of the C interface this crate was built against.

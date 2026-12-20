@@ -19,7 +19,7 @@ use crate::secret::{
     HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
     MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
     MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
-    SharedSecret, Tls12MasterSecret, wipe,
+    Plaintext, SharedSecret, Tls12MasterSecret, wipe,
 };
 
 #[path = "../build/select.rs"]
@@ -732,6 +732,13 @@ fn heap_secrets_are_zero_when_their_block_is_freed() {
     watch::watch(okm.bytes.as_ptr());
     drop(okm);
     assert_eq!(watch::result(), Some(true));
+
+    let mut plaintext = Plaintext::zeroed(100);
+    plaintext.bytes.fill(0x69);
+    assert_eq!(plaintext.as_bytes(), [0x69; 100]);
+    watch::watch(plaintext.bytes.as_ptr());
+    drop(plaintext);
+    assert_eq!(watch::result(), Some(true));
 }
 
 /// Fills the `out_len` bytes at `out` with 0x69, watches their block and
@@ -835,6 +842,11 @@ fn secret_debug_prints_only_the_type_name() {
             okm.bytes.fill(1);
             okm
         }),
+        format!("{:?}", {
+            let mut plaintext = Plaintext::zeroed(4);
+            plaintext.bytes.fill(1);
+            plaintext
+        }),
     ];
     assert_eq!(
         shown,
@@ -855,6 +867,7 @@ fn secret_debug_prints_only_the_type_name() {
             "MlKem768DecapsulationKey",
             "MlKem1024DecapsulationKey",
             "Okm",
+            "Plaintext",
         ]
     );
 }
@@ -882,7 +895,7 @@ mod forbidden_traits {
         HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
         MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
         MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
-        SharedSecret, Tls12MasterSecret,
+        Plaintext, SharedSecret, Tls12MasterSecret,
     };
     use crate::{AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, Drbg};
     use core::hash::Hash;
@@ -897,6 +910,7 @@ mod forbidden_traits {
     assert_not_impl!(HkdfSha256Prk: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(HkdfSha384Prk: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(Okm: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(Plaintext: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>, Into<Vec<u8>>, Into<Box<[u8]>>);
     assert_not_impl!(SharedSecret: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(Tls12MasterSecret: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(MlDsa44Seed: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
@@ -971,14 +985,20 @@ fn the_unit_test_binary_reaches_the_library() {
 // ----- AES-GCM text limit -----
 
 /// SP 800-38D §5.2.1.1: a plaintext or ciphertext of at most 2^39 − 256
-/// bits.
-#[cfg(target_pointer_width = "64")]
+/// bits. The check before `aes_gcm_seal_vec` and `aes_gcm_open_vec` allocate
+/// accepts that length and refuses a longer one. No test of this binary
+/// initialises the library, so it is not operational and the refusal is
+/// `NotOperational`; on an operational module
+/// `aes_gcm_vec_forms_refuse_over_the_limit_before_allocating` in
+/// `tests/operational.rs` reads `InvalidPayloadLength` from both methods.
+#[cfg(all(oxicrypt_lib, target_pointer_width = "64"))]
 #[test]
-fn gcm_text_limit_is_sp_800_38d() {
+fn gcm_text_over_the_limit_on_a_module_not_operational_is_not_operational() {
     use crate::ops::gcm_text_len;
+    assert!(!crate::module::is_operational());
     let max = usize::try_from(((1u64 << 39) - 256) >> 3).unwrap();
     assert_eq!(gcm_text_len(0), Ok(()));
     assert_eq!(gcm_text_len(max), Ok(()));
-    assert_eq!(gcm_text_len(max + 1), Err(Error::InvalidPayloadLength));
-    assert_eq!(gcm_text_len(usize::MAX), Err(Error::InvalidPayloadLength));
+    assert_eq!(gcm_text_len(max + 1), Err(Error::NotOperational));
+    assert_eq!(gcm_text_len(usize::MAX), Err(Error::NotOperational));
 }

@@ -4,12 +4,12 @@ use core::ffi::{CStr, c_char, c_int};
 use core::ptr::{self, NonNull};
 
 use crate::error::{Error, Site, status};
-use crate::module::{Module, check};
+use crate::module::{Module, check, is_operational};
 use crate::secret::{
     HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
     MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
     MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
-    SharedSecret, Tls12MasterSecret, wipe,
+    Plaintext, SharedSecret, Tls12MasterSecret, wipe,
 };
 use crate::sys;
 use crate::{
@@ -31,6 +31,17 @@ fn status_or_wipe(code: core::ffi::c_int, site: Site, out: &mut [u8]) -> Result<
     result
 }
 
+/// The error of an AES request refused without calling its C function:
+/// `reason` on an operational module, else [`Error::NotOperational`], which
+/// the C function reports ahead of every length.
+fn refusal(reason: Error) -> Error {
+    if is_operational() {
+        reason
+    } else {
+        Error::NotOperational
+    }
+}
+
 /// The longest AES-GCM plaintext or ciphertext, 2^39 − 256 bits (SP 800-38D
 /// §5.2.1.1), in bytes. The library applies this limit. The crate states it
 /// for the two methods that allocate an output of the input's length.
@@ -38,10 +49,11 @@ const GCM_MAX_TEXT_LEN: u64 = (1 << 36) - 32;
 
 /// Refuses a GCM text over [`GCM_MAX_TEXT_LEN`] before
 /// [`Module::aes_gcm_seal_vec`] or [`Module::aes_gcm_open_vec`] allocates an
-/// output of its length.
+/// output of its length: [`Error::InvalidPayloadLength`] through
+/// [`refusal`].
 pub(crate) fn gcm_text_len(len: usize) -> Result<(), Error> {
     if u64::try_from(len).map_or(true, |n| n > GCM_MAX_TEXT_LEN) {
-        return Err(Error::InvalidPayloadLength);
+        return Err(refusal(Error::InvalidPayloadLength));
     }
     Ok(())
 }
@@ -63,14 +75,15 @@ fn owned<T>(code: c_int, handle: *mut T) -> Result<NonNull<T>, Error> {
     NonNull::new(handle).ok_or(Error::NullPointer)
 }
 
-/// `Ok(())` when `out` is `len` bytes; otherwise zeroes `out` and returns
-/// [`Error::LengthMismatch`], so the library is not called.
+/// `Ok(())` when the output `out` of an AES method is `len` bytes;
+/// otherwise zeroizes `out` and returns [`Error::LengthMismatch`] through
+/// [`refusal`], so the method's C function is not called.
 fn same_len(out: &mut [u8], len: usize) -> Result<(), Error> {
     if out.len() == len {
         Ok(())
     } else {
         wipe(out);
-        Err(Error::LengthMismatch)
+        Err(refusal(Error::LengthMismatch))
     }
 }
 
@@ -98,7 +111,7 @@ fn kw_call(
 ) -> Result<(), Error> {
     if out_len != Some(out.len()) {
         wipe(out);
-        return Err(Error::LengthMismatch);
+        return Err(refusal(Error::LengthMismatch));
     }
     // SAFETY: U1, `f` is a KW function of `sys`; U4 for `key`; U2 for
     // `data`; U9, `out` has the `out_len` writable bytes `f` writes, checked
@@ -1261,8 +1274,9 @@ impl Module {
     /// (SP 800-38D §8.2.2). Calls `oxi_aes_gcm_seal` and returns the IV and
     /// the tag.
     ///
-    /// A length mismatch is refused with [`Error::LengthMismatch`] before
-    /// the library is called. The library refuses a plaintext over
+    /// A length mismatch is refused without encrypting:
+    /// [`Error::NotOperational`] unless the module is operational, else
+    /// [`Error::LengthMismatch`]. The library refuses a plaintext over
     /// 2^36 − 32 bytes with [`Error::InvalidPayloadLength`] and additional
     /// data over 2^61 − 1 bytes with [`Error::InvalidAadLength`] (SP
     /// 800-38D §5.2.1.1). A key at its limit is [`Error::KeyExhausted`],
@@ -1312,10 +1326,11 @@ impl Module {
     /// AES-GCM decryption of `ciphertext` into `plaintext_out`, which must be
     /// the same length. Calls `oxi_aes_gcm_open`.
     ///
-    /// A tag that does not verify is [`Error::TagMismatch`]. A length
-    /// mismatch is refused with [`Error::LengthMismatch`] before the library
-    /// is called, and the library refuses inputs over the SP 800-38D limits
-    /// as for [`Module::aes_gcm_seal`]. `plaintext_out` is zeroed on every
+    /// A length mismatch is refused without decrypting:
+    /// [`Error::NotOperational`] unless the module is operational, else
+    /// [`Error::LengthMismatch`]. The library refuses inputs over the SP
+    /// 800-38D limits as for [`Module::aes_gcm_seal`]. A tag that does not
+    /// verify is [`Error::TagMismatch`]. `plaintext_out` is zeroed on every
     /// error.
     pub fn aes_gcm_open(
         self,
@@ -1346,8 +1361,9 @@ impl Module {
     }
 
     /// [`Module::aes_gcm_seal`] into a vector it allocates. A plaintext over
-    /// 2^36 − 32 bytes is refused with [`Error::InvalidPayloadLength`]
-    /// before the allocation.
+    /// 2^36 − 32 bytes is refused before the allocation:
+    /// [`Error::NotOperational`] unless the module is operational, else
+    /// [`Error::InvalidPayloadLength`].
     pub fn aes_gcm_seal_vec(
         self,
         key: &AesGcmKey,
@@ -1362,9 +1378,11 @@ impl Module {
         Ok((ciphertext, sealed))
     }
 
-    /// [`Module::aes_gcm_open`] into a vector it allocates, zeroed before it
-    /// is freed on an error. A ciphertext over 2^36 − 32 bytes is refused
-    /// with [`Error::InvalidPayloadLength`] before the allocation.
+    /// [`Module::aes_gcm_open`] into a [`Plaintext`] it allocates, which is
+    /// zeroized when dropped, and before this method returns on an error. A
+    /// ciphertext over 2^36 − 32 bytes is refused before the allocation:
+    /// [`Error::NotOperational`] unless the module is operational, else
+    /// [`Error::InvalidPayloadLength`].
     pub fn aes_gcm_open_vec(
         self,
         key: &AesGcmKey,
@@ -1372,11 +1390,11 @@ impl Module {
         aad: &[u8],
         ciphertext: &[u8],
         tag: &[u8; AES_GCM_TAG_LEN],
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<Plaintext, Error> {
         // Before the allocation, which an over-limit input would make huge.
         gcm_text_len(ciphertext.len())?;
-        let mut plaintext = vec![0u8; ciphertext.len()];
-        self.aes_gcm_open(key, iv, aad, ciphertext, tag, &mut plaintext)?;
+        let mut plaintext = Plaintext::zeroed(ciphertext.len());
+        self.aes_gcm_open(key, iv, aad, ciphertext, tag, &mut plaintext.bytes)?;
         Ok(plaintext)
     }
 
@@ -1439,8 +1457,9 @@ impl Module {
     /// under `nonce`, which must be unique under the key. Calls
     /// `oxi_aes_ccm_seal`.
     ///
-    /// An output of another length is refused with [`Error::LengthMismatch`]
-    /// before the library is called. A nonce length outside 7 to 13 is
+    /// An output of another length is refused without encrypting:
+    /// [`Error::NotOperational`] unless the module is operational, else
+    /// [`Error::LengthMismatch`]. A nonce length outside 7 to 13 is
     /// [`Error::InvalidNonceLength`], a payload the nonce's length field
     /// cannot represent [`Error::InvalidPayloadLength`], AAD above the
     /// module's own limit of 2^64 − 2^16 − 1 bytes
@@ -1459,7 +1478,7 @@ impl Module {
         if ciphertext_out.len() != plaintext.len() || tag_out.len() != key.tag_len {
             wipe(ciphertext_out);
             wipe(tag_out);
-            return Err(Error::LengthMismatch);
+            return Err(refusal(Error::LengthMismatch));
         }
         // SAFETY: U1; U4 for `key`; U2 for `nonce`, `aad` and `plaintext`;
         // U9, `ciphertext_out` has `plaintext.len()` writable bytes and
@@ -1491,14 +1510,15 @@ impl Module {
     /// tag, into `plaintext_out`, which must be the same length. Calls
     /// `oxi_aes_ccm_open`.
     ///
-    /// Every invalid input the library sees is [`Error::TagMismatch`], as the
-    /// library reports it: a tag that does not verify, a nonce length outside
-    /// 7 to 13, and a payload length the nonce's length field cannot
-    /// represent. A `tag` that is not the key's
-    /// [`tag_len`](AesCcmKey::tag_len) is refused with
-    /// [`Error::InvalidTagLength`], and an output of another length with
-    /// [`Error::LengthMismatch`], both before the call. A decryption that
-    /// would take the key past 2^61 block-cipher invocations is
+    /// An output of another length, or a `tag` that is not the key's
+    /// [`tag_len`](AesCcmKey::tag_len), is refused without decrypting:
+    /// [`Error::NotOperational`] unless the module is operational, else
+    /// [`Error::LengthMismatch`] for the output, then
+    /// [`Error::InvalidTagLength`] for the tag. Every invalid input the
+    /// library sees is [`Error::TagMismatch`], as the library reports it: a
+    /// tag that does not verify, a nonce length outside 7 to 13, and a
+    /// payload length the nonce's length field cannot represent. A
+    /// decryption that would take the key past 2^61 block-cipher invocations is
     /// [`Error::KeyExhausted`]. `plaintext_out` is zeroed on every error.
     pub fn aes_ccm_open(
         self,
@@ -1512,7 +1532,7 @@ impl Module {
         same_len(plaintext_out, ciphertext.len())?;
         if tag.len() != key.tag_len {
             wipe(plaintext_out);
-            return Err(Error::InvalidTagLength);
+            return Err(refusal(Error::InvalidTagLength));
         }
         // SAFETY: U1; U4 for `key`; U2 for `nonce`, `aad` and `ciphertext`,
         // and for `tag`, the key's tag length, checked above; U9,
@@ -1549,8 +1569,9 @@ impl Module {
     /// be the same length, under `iv`, which must be unpredictable
     /// (SP 800-38A Appendix C). Calls `oxi_aes_cbc_encrypt`.
     ///
-    /// An output of another length is refused with [`Error::LengthMismatch`]
-    /// before the call. A `data` that is not a multiple of 16 bytes is
+    /// An output of another length is refused without encrypting:
+    /// [`Error::NotOperational`] unless the module is operational, else
+    /// [`Error::LengthMismatch`]. A `data` that is not a multiple of 16 bytes is
     /// [`Error::NotBlockAligned`], an empty one
     /// [`Error::InvalidPayloadLength`]. `out` is zeroed on every error.
     pub fn aes_cbc_encrypt(
@@ -1617,8 +1638,9 @@ impl Module {
     /// and decryption are the same call; no counter block may repeat under
     /// one key. Calls `oxi_aes_ctr`.
     ///
-    /// An output of another length is refused with [`Error::LengthMismatch`]
-    /// before the call. `out` is zeroed on every error.
+    /// An output of another length is refused without running the cipher:
+    /// [`Error::NotOperational`] unless the module is operational, else
+    /// [`Error::LengthMismatch`]. `out` is zeroed on every error.
     pub fn aes_ctr(
         self,
         key: &AesCtrKey,
@@ -1657,8 +1679,9 @@ impl Module {
     /// AES-KW wrap (SP 800-38F §6.2, KW-AE) of `plaintext` into `out`, which
     /// must be `plaintext.len() + 8` bytes. Calls `oxi_aes_kw_wrap`.
     ///
-    /// An output of another length is refused with [`Error::LengthMismatch`]
-    /// before the call. KW accepts a plaintext that is a multiple of 8 of at
+    /// An output of another length is refused without wrapping:
+    /// [`Error::NotOperational`] unless the module is operational, else
+    /// [`Error::LengthMismatch`]. KW accepts a plaintext that is a multiple of 8 of at
     /// least 16 bytes and fewer than 2^54 semiblocks: one shorter than 16
     /// bytes or not a multiple of 8 is [`Error::LengthMismatch`], and one of
     /// 2^54 semiblocks or more [`Error::InvalidPayloadLength`]. `out` is
@@ -1681,8 +1704,9 @@ impl Module {
     /// AES-KW unwrap (SP 800-38F §6.2, KW-AD) of `ciphertext` into `out`,
     /// which must be `ciphertext.len() - 8` bytes. Calls `oxi_aes_kw_unwrap`.
     ///
-    /// An output of another length is refused with [`Error::LengthMismatch`]
-    /// before the call. An integrity check value that does not verify is
+    /// An output of another length is refused without unwrapping:
+    /// [`Error::NotOperational`] unless the module is operational, else
+    /// [`Error::LengthMismatch`]. An integrity check value that does not verify is
     /// [`Error::TagMismatch`]. A ciphertext shorter than 24 bytes or not a
     /// multiple of 8 is [`Error::LengthMismatch`], and one longer than 2^54
     /// semiblocks [`Error::InvalidPayloadLength`]. `out` is zeroed on every
@@ -1816,8 +1840,9 @@ impl Module {
     /// The CMAC (SP 800-38B §6.2) of `msg` into `mac_out`, which must be the
     /// key's [`mac_len`](AesCmacKey::mac_len). Calls `oxi_aes_cmac`.
     ///
-    /// An output of another length is refused with [`Error::LengthMismatch`]
-    /// before the call. `mac_out` is zeroed on every error.
+    /// An output of another length is refused without computing the MAC:
+    /// [`Error::NotOperational`] unless the module is operational, else
+    /// [`Error::LengthMismatch`]. `mac_out` is zeroed on every error.
     pub fn aes_cmac(self, key: &AesCmacKey, msg: &[u8], mac_out: &mut [u8]) -> Result<(), Error> {
         same_len(mac_out, key.mac_len)?;
         // SAFETY: U1; U4 for `key`; U2 for `msg`; U9, `mac_out` has the
@@ -1834,13 +1859,14 @@ impl Module {
     }
 
     /// Verifies `mac` as the CMAC of `msg` (SP 800-38B §6.3). Calls
-    /// `oxi_aes_cmac_verify`. A MAC that does not verify is
-    /// [`Error::TagMismatch`]. A `mac` that is not the key's
-    /// [`mac_len`](AesCmacKey::mac_len) is refused with
-    /// [`Error::InvalidTagLength`] before the call.
+    /// `oxi_aes_cmac_verify`. A `mac` that is not the key's
+    /// [`mac_len`](AesCmacKey::mac_len) is refused without computing the
+    /// MAC: [`Error::NotOperational`] unless the module is operational, else
+    /// [`Error::InvalidTagLength`]. A MAC that does not verify is
+    /// [`Error::TagMismatch`].
     pub fn aes_cmac_verify(self, key: &AesCmacKey, msg: &[u8], mac: &[u8]) -> Result<(), Error> {
         if mac.len() != key.mac_len {
-            return Err(Error::InvalidTagLength);
+            return Err(refusal(Error::InvalidTagLength));
         }
         // SAFETY: U1; U4 for `key`; U2 for `msg`, and for `mac`, the key's
         // MAC length, checked above.

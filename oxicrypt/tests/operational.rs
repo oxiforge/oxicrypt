@@ -1608,7 +1608,8 @@ fn aes_gcm_open_known_answer() {
     m.aes_gcm_open(&key, &iv, &[], &ct, &tag, &mut back)
         .unwrap();
     assert_eq!(back, pt);
-    assert_eq!(m.aes_gcm_open_vec(&key, &iv, &[], &ct, &tag).unwrap(), pt);
+    let opened = m.aes_gcm_open_vec(&key, &iv, &[], &ct, &tag).unwrap();
+    assert_eq!(opened.as_bytes(), pt);
 }
 
 /// The module draws the IV, so encryption has no known answer: a sealed
@@ -1628,7 +1629,8 @@ fn aes_gcm_seal_round_trips_under_a_drawn_iv() {
     assert_ne!(ct, pt);
     assert_eq!(
         m.aes_gcm_open_vec(&key, &sealed.iv, b"aad", &ct, &sealed.tag)
-            .unwrap(),
+            .unwrap()
+            .as_bytes(),
         pt
     );
     let (ct2, sealed2) = m.aes_gcm_seal_vec(&key, &mut drbg, b"aad", &pt).unwrap();
@@ -1908,8 +1910,9 @@ fn aes_gcm_vec_forms_refuse_over_the_limit_before_allocating() {
         Err(Error::InvalidPayloadLength)
     );
     assert_eq!(
-        m.aes_gcm_open_vec(&key, &[1; 12], &[], huge.bytes(), &[0; 16]),
-        Err(Error::InvalidPayloadLength)
+        m.aes_gcm_open_vec(&key, &[1; 12], &[], huge.bytes(), &[0; 16])
+            .unwrap_err(),
+        Error::InvalidPayloadLength
     );
 }
 
@@ -1951,7 +1954,7 @@ fn aes_gcm_key_is_shared_across_threads() {
         })
         .collect();
     for h in handles {
-        assert_eq!(h.join().unwrap(), pt);
+        assert_eq!(h.join().unwrap().as_bytes(), pt);
     }
     assert_eq!(m.aes_gcm_invocations(&key), Ok(4));
 }

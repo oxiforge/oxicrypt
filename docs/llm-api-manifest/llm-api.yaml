@@ -2478,6 +2478,15 @@ types:
       zeroize_on_drop: true
       constant_time: false
 
+  - name: Plaintext
+    module: oxicrypt
+    kind: struct
+    description: "Plaintext of one AES-GCM decryption from aes_gcm_open_vec, of the ciphertext's length, on the heap, zeroized on drop, whose Debug prints only the type name and which implements no Clone, Copy, PartialEq or Hash."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: false
+
   - name: SharedSecret
     module: oxicrypt
     kind: struct
@@ -25523,6 +25532,8 @@ functions:
       type: "Result<AesGcmKey, Error>"
       description: "The key handle."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a key of the wrong length."
         - name: InvalidInput
           condition: "The key is not 16, 24 or 32 bytes."
         - name: AlgorithmRestricted
@@ -25541,6 +25552,8 @@ functions:
       type: "Result<AesGcmKey, Error>"
       description: "The key handle; a used of 2^32 builds an exhausted key."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an invalid key length or count."
         - name: InvalidInput
           condition: "The key is not 16, 24 or 32 bytes, or used is above 2^32."
         - name: AlgorithmRestricted
@@ -25559,6 +25572,8 @@ functions:
       type: "Result<AesGcmKey, Error>"
       description: "The key handle."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an invalid key length or limit."
         - name: InvalidInput
           condition: "The key is not 16, 24 or 32 bytes, or limit is 0 or above 2^32."
         - name: AlgorithmRestricted
@@ -25576,6 +25591,9 @@ functions:
     returns:
       type: "Result<u64, Error>"
       description: "The count."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25590,6 +25608,8 @@ functions:
       type: "Result<GcmSealed, Error>"
       description: "The IV and the tag."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a ciphertext_out of the wrong length."
         - name: LengthMismatch
           condition: "ciphertext_out is not the plaintext's length, refused before calling."
         - name: InvalidPayloadLength
@@ -25616,14 +25636,16 @@ functions:
       type: "Result<(), Error>"
       description: "Ok when the tag verified."
       error_variants:
-        - name: TagMismatch
-          condition: "The tag did not verify."
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a plaintext_out of the wrong length."
         - name: LengthMismatch
           condition: "plaintext_out is not the ciphertext's length, refused before calling."
         - name: InvalidPayloadLength
           condition: "The ciphertext is longer than 2^36 - 32 bytes, refused by the library."
         - name: InvalidAadLength
           condition: "The AAD is longer than 2^61 - 1 bytes, refused by the library."
+        - name: TagMismatch
+          condition: "The tag did not verify."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25638,6 +25660,8 @@ functions:
       type: "Result<(Vec<u8>, GcmSealed), Error>"
       description: "The ciphertext, the IV and the tag."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a plaintext over the limit."
         - name: InvalidPayloadLength
           condition: "The plaintext is over the SP 800-38D limit, refused before allocating."
     thread_safety: thread-safe
@@ -25648,16 +25672,18 @@ functions:
 
   - name: "Module::aes_gcm_open_vec"
     module: oxicrypt
-    description: "Module::aes_gcm_open into a vector it allocates, zeroed before it is freed on an error."
-    signature: "pub fn Module::aes_gcm_open_vec(self, key: &AesGcmKey, iv: &[u8; AES_GCM_IV_LEN], aad: &[u8], ciphertext: &[u8], tag: &[u8; AES_GCM_TAG_LEN]) -> Result<Vec<u8>, Error>"
+    description: "Module::aes_gcm_open into a Plaintext it allocates, which is zeroized when dropped, and before the method returns on an error."
+    signature: "pub fn Module::aes_gcm_open_vec(self, key: &AesGcmKey, iv: &[u8; AES_GCM_IV_LEN], aad: &[u8], ciphertext: &[u8], tag: &[u8; AES_GCM_TAG_LEN]) -> Result<Plaintext, Error>"
     returns:
-      type: "Result<Vec<u8>, Error>"
-      description: "The plaintext."
+      type: "Result<Plaintext, Error>"
+      description: "The plaintext, read with Plaintext::as_bytes."
       error_variants:
-        - name: TagMismatch
-          condition: "The tag did not verify."
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a ciphertext over the limit."
         - name: InvalidPayloadLength
           condition: "The ciphertext is over the SP 800-38D limit, refused before allocating."
+        - name: TagMismatch
+          condition: "The tag did not verify."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25672,6 +25698,8 @@ functions:
       type: "Result<AesCcmKey, Error>"
       description: "The key handle."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an invalid key or tag length."
         - name: InvalidInput
           condition: "The key is not 16, 24 or 32 bytes, or tag_len is not 8, 10, 12, 14 or 16."
         - name: AlgorithmRestricted
@@ -25690,6 +25718,8 @@ functions:
       type: "Result<AesCcmKey, Error>"
       description: "The key handle."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an invalid key length, tag length or count."
         - name: InvalidInput
           condition: "The key or tag length is invalid, or used is above 2^61."
         - name: AlgorithmRestricted
@@ -25707,6 +25737,9 @@ functions:
     returns:
       type: "Result<u64, Error>"
       description: "The count."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25721,6 +25754,8 @@ functions:
       type: "Result<(), Error>"
       description: "Ok when both outputs were written."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an output of the wrong length."
         - name: LengthMismatch
           condition: "An output is not its required length, refused before calling."
         - name: InvalidNonceLength
@@ -25745,14 +25780,16 @@ functions:
       type: "Result<(), Error>"
       description: "Ok when the tag verified."
       error_variants:
-        - name: TagMismatch
-          condition: "Any invalid input the library sees: a tag that does not verify, a nonce outside 7 to 13 bytes, or a length the nonce's length field cannot represent."
-        - name: InvalidTagLength
-          condition: "tag is not the key's tag length, refused before calling."
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a plaintext_out or tag of the wrong length."
         - name: LengthMismatch
           condition: "plaintext_out is not the ciphertext's length, refused before calling."
+        - name: InvalidTagLength
+          condition: "tag is not the key's tag length, refused before calling."
         - name: KeyExhausted
           condition: "The decryption would take the key past 2^61 block-cipher invocations."
+        - name: TagMismatch
+          condition: "Any invalid input the library sees: a tag that does not verify, a nonce outside 7 to 13 bytes, or a length the nonce's length field cannot represent."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25767,6 +25804,8 @@ functions:
       type: "Result<AesCbcKey, Error>"
       description: "The key handle."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a key of the wrong length."
         - name: InvalidInput
           condition: "The key is not 16, 24 or 32 bytes."
         - name: AlgorithmRestricted
@@ -25785,6 +25824,8 @@ functions:
       type: "Result<(), Error>"
       description: "Ok when out was written."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an out of the wrong length."
         - name: LengthMismatch
           condition: "out is not the input's length, refused before calling."
         - name: NotBlockAligned
@@ -25805,6 +25846,8 @@ functions:
       type: "Result<(), Error>"
       description: "Ok when out was written."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an out of the wrong length."
         - name: LengthMismatch
           condition: "out is not the input's length, refused before calling."
         - name: NotBlockAligned
@@ -25825,6 +25868,8 @@ functions:
       type: "Result<AesCtrKey, Error>"
       description: "The key handle."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a key of the wrong length."
         - name: InvalidInput
           condition: "The key is not 16, 24 or 32 bytes."
         - name: AlgorithmRestricted
@@ -25843,6 +25888,8 @@ functions:
       type: "Result<(), Error>"
       description: "Ok when out was written."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an out of the wrong length."
         - name: LengthMismatch
           condition: "out is not the input's length, refused before calling."
     thread_safety: thread-safe
@@ -25859,6 +25906,8 @@ functions:
       type: "Result<AesKwKey, Error>"
       description: "The key handle."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a key of the wrong length."
         - name: InvalidInput
           condition: "The key is not 16, 24 or 32 bytes."
         - name: AlgorithmRestricted
@@ -25877,10 +25926,12 @@ functions:
       type: "Result<(), Error>"
       description: "Ok when out was written."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an out of the wrong length."
         - name: LengthMismatch
-          condition: "out is not plaintext.len() + 8 bytes (refused before calling), or the plaintext is not a multiple of 8."
+          condition: "out is not plaintext.len() + 8 bytes (refused before calling), or the plaintext is shorter than 16 bytes or not a multiple of 8."
         - name: InvalidPayloadLength
-          condition: "The plaintext length is one KW does not accept."
+          condition: "The plaintext is 2^54 semiblocks of 8 bytes or longer."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25895,12 +25946,14 @@ functions:
       type: "Result<(), Error>"
       description: "Ok when the integrity check value verified."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an out of the wrong length."
+        - name: LengthMismatch
+          condition: "out is not ciphertext.len() - 8 bytes (refused before calling), or the ciphertext is shorter than 24 bytes or not a multiple of 8."
+        - name: InvalidPayloadLength
+          condition: "The ciphertext is longer than 2^54 semiblocks of 8 bytes."
         - name: TagMismatch
           condition: "The integrity check value did not verify."
-        - name: LengthMismatch
-          condition: "out is not ciphertext.len() - 8 bytes (refused before calling), or the ciphertext is not a multiple of 8."
-        - name: InvalidPayloadLength
-          condition: "The ciphertext length is one KW does not accept."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25915,8 +25968,12 @@ functions:
       type: "Result<(), Error>"
       description: "Ok when out was written."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an out of the wrong length."
         - name: LengthMismatch
-          condition: "out is not plaintext.len() + 8 bytes, or the plaintext is not a multiple of 8."
+          condition: "out is not plaintext.len() + 8 bytes (refused before calling), or the plaintext is shorter than 16 bytes or not a multiple of 8."
+        - name: InvalidPayloadLength
+          condition: "The plaintext is 2^54 semiblocks of 8 bytes or longer."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25931,6 +25988,12 @@ functions:
       type: "Result<(), Error>"
       description: "Ok when the integrity check value verified."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an out of the wrong length."
+        - name: LengthMismatch
+          condition: "out is not ciphertext.len() - 8 bytes (refused before calling), or the ciphertext is shorter than 24 bytes or not a multiple of 8."
+        - name: InvalidPayloadLength
+          condition: "The ciphertext is longer than 2^54 semiblocks of 8 bytes."
         - name: TagMismatch
           condition: "The integrity check value did not verify."
     thread_safety: thread-safe
@@ -25947,6 +26010,8 @@ functions:
       type: "Result<usize, Error>"
       description: "The wrapped length."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of every length."
         - name: BufferTooSmall
           condition: "out is shorter than the wrapped length."
         - name: LengthMismatch
@@ -25967,6 +26032,8 @@ functions:
       type: "Result<usize, Error>"
       description: "The unwrapped length."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of every length."
         - name: TagMismatch
           condition: "The integrity check value or padding did not verify; takes precedence over BufferTooSmall."
         - name: BufferTooSmall
@@ -25989,6 +26056,8 @@ functions:
       type: "Result<usize, Error>"
       description: "The wrapped length."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of every length."
         - name: BufferTooSmall
           condition: "out is shorter than the wrapped length."
         - name: LengthMismatch
@@ -26009,6 +26078,8 @@ functions:
       type: "Result<usize, Error>"
       description: "The unwrapped length."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of every length."
         - name: TagMismatch
           condition: "The integrity check value or padding did not verify; takes precedence over BufferTooSmall."
         - name: BufferTooSmall
@@ -26031,6 +26102,8 @@ functions:
       type: "Result<AesCmacKey, Error>"
       description: "The key handle."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an invalid key or MAC length."
         - name: InvalidInput
           condition: "The key is not 16, 24 or 32 bytes, or mac_len is outside 8 to 16."
         - name: AlgorithmRestricted
@@ -26049,6 +26122,8 @@ functions:
       type: "Result<(), Error>"
       description: "Ok when mac_out was written."
       error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a mac_out of the wrong length."
         - name: LengthMismatch
           condition: "mac_out is not the key's MAC length, refused before calling."
     thread_safety: thread-safe
@@ -26065,10 +26140,12 @@ functions:
       type: "Result<(), Error>"
       description: "Ok when the MAC verified."
       error_variants:
-        - name: TagMismatch
-          condition: "The MAC did not verify."
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a mac of the wrong length."
         - name: InvalidTagLength
           condition: "mac is not the key's MAC length, refused before calling."
+        - name: TagMismatch
+          condition: "The MAC did not verify."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -27424,6 +27501,19 @@ functions:
     returns:
       type: "&[u8]"
       description: "The secret bytes."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Plaintext::as_bytes"
+    module: oxicrypt
+    description: "The plaintext of one AES-GCM decryption."
+    signature: "pub fn Plaintext::as_bytes(&self) -> &[u8]"
+    returns:
+      type: "&[u8]"
+      description: "The plaintext bytes."
     thread_safety: thread-safe
     security:
       constant_time: false

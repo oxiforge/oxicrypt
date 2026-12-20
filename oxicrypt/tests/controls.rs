@@ -1,7 +1,9 @@
 //! Control tests: the `probe` example, which has no run-time search path of
 //! its own, run with the loader pointed at unsigned, modified and
 //! foreign-key libraries, and in initialisation shapes a single test process
-//! cannot hold. `cargo test` builds the example before running this binary.
+//! cannot hold. `cargo test -p oxicrypt` builds the example before running
+//! this binary; with `--test controls` it does not, and an example older than
+//! its sources is refused.
 
 #![cfg(all(oxicrypt_lib, target_os = "linux"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -13,7 +15,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The built `probe` example. Panics when it is missing, or older than a file
+/// of this crate it is built from, as listed in the dependency file cargo
+/// writes beside it.
 fn probe() -> PathBuf {
+    const BUILD: &str = "build it with `cargo build -p oxicrypt --example probe`";
     let exe = std::env::current_exe().unwrap();
     let path = exe
         .parent()
@@ -21,11 +27,32 @@ fn probe() -> PathBuf {
         .unwrap()
         .join("examples")
         .join("probe");
-    assert!(
-        path.is_file(),
-        "{} is missing; run the tests with `cargo test`, which builds the examples",
-        path.display()
-    );
+    assert!(path.is_file(), "{} is missing; {BUILD}", path.display());
+    let modified = |file: &Path| fs::metadata(file).and_then(|m| m.modified());
+    let built = modified(&path).unwrap();
+    let listed = fs::read_to_string(path.with_extension("d")).unwrap();
+    let (_, listed) = listed.split_once(": ").unwrap();
+    // A space inside a path is written as `\ `.
+    let sources: Vec<PathBuf> = listed
+        .trim_end()
+        .replace("\\ ", "\0")
+        .split(' ')
+        .map(|file| PathBuf::from(file.replace('\0', " ")))
+        .filter(|file| file.starts_with(env!("CARGO_MANIFEST_DIR")))
+        .collect();
+    let this_crate = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in ["examples/probe.rs", "src/ops.rs"] {
+        assert!(sources.contains(&this_crate.join(file)), "{file}");
+    }
+    for source in sources {
+        // A source that is gone has changed too.
+        assert!(
+            modified(&source).is_ok_and(|changed| changed <= built),
+            "{} is older than {}; {BUILD}",
+            path.display(),
+            source.display()
+        );
+    }
     path
 }
 
@@ -141,15 +168,11 @@ fn init_refuses_a_library_that_is_not_operational_after_init() {
     assert!(!ok);
 }
 
-/// The crate is told the library is initialised, but the library itself
-/// never ran `oxi_init`, so it is not operational. An over-long request to
-/// `Drbg::generate` reaches the library, which checks the module state
-/// before the request length and returns `NotOperational`, and the output
-/// is zeroed. The handle's constructor is not a service and succeeds. The
-/// library reports no key fingerprint before `oxi_init`, so the shim
+/// A shim that tells the crate the library is initialised under `Cnsa2`,
+/// while the library itself never runs `oxi_init` and is not operational.
+/// The library reports no key fingerprint before `oxi_init`, so the shim
 /// reports the fixture's.
-#[test]
-fn an_over_long_drbg_request_on_a_module_not_operational_is_not_operational() {
+fn shim_without_init(name: &str) -> PathBuf {
     let hex = common::fixture_fingerprint();
     let hex = hex.strip_prefix("sha256:").unwrap();
     assert_eq!(hex.len(), 64);
@@ -167,13 +190,312 @@ fn an_over_long_drbg_request_on_a_module_not_operational_is_not_operational() {
          {{ if (len < 32) return 255; memcpy(out, fp, 32); return 0; }}\n",
         bytes.join(", ")
     );
-    let so = shim("noinit", &source);
+    shim(name, &source)
+}
+
+/// An over-long request to `Drbg::generate` on a library that is not
+/// operational reaches the library, which checks the module state before
+/// the request length and returns `NotOperational`, and the output is
+/// zeroed. The handle's constructor is not a service and succeeds.
+#[test]
+fn an_over_long_drbg_request_on_a_module_not_operational_is_not_operational() {
+    let so = shim_without_init("noinit");
     let (lines, ok) = run_with_shim(&so, &["drbg-over-long", "1"]);
     assert_eq!(
         lines,
         [
             "init Cnsa2: ok",
             "generate: err NotOperational output=zeroed"
+        ]
+    );
+    assert!(ok);
+}
+
+/// Each call `probe aes-sizes` makes: its name in the output, whose first
+/// word is the method, and the error and output state an operational module
+/// gives it. The slice is a byte too short, or a byte too long where the name
+/// says so. The KWP methods pass their output's length to the library, which
+/// refuses it.
+const AES_SIZE_CALLS: [(&str, &str); 22] = [
+    ("aes_gcm_seal", "LengthMismatch output=zeroed"),
+    ("aes_gcm_open", "LengthMismatch output=zeroed"),
+    ("aes_ccm_seal ciphertext", "LengthMismatch output=zeroed"),
+    ("aes_ccm_seal tag", "LengthMismatch output=zeroed"),
+    (
+        "aes_ccm_seal long ciphertext",
+        "LengthMismatch output=zeroed",
+    ),
+    ("aes_ccm_seal long tag", "LengthMismatch output=zeroed"),
+    ("aes_ccm_open plaintext", "LengthMismatch output=zeroed"),
+    ("aes_ccm_open tag", "InvalidTagLength output=zeroed"),
+    ("aes_cbc_encrypt", "LengthMismatch output=zeroed"),
+    ("aes_cbc_decrypt", "LengthMismatch output=zeroed"),
+    ("aes_ctr", "LengthMismatch output=zeroed"),
+    ("aes_kw_wrap", "LengthMismatch output=zeroed"),
+    ("aes_kw_wrap long", "LengthMismatch output=zeroed"),
+    ("aes_kw_unwrap", "LengthMismatch output=zeroed"),
+    ("aes_kw_wrap_inverse", "LengthMismatch output=zeroed"),
+    ("aes_kw_unwrap_inverse", "LengthMismatch output=zeroed"),
+    ("aes_kwp_wrap", "BufferTooSmall output=zeroed"),
+    ("aes_kwp_unwrap", "BufferTooSmall output=zeroed"),
+    ("aes_kwp_wrap_inverse", "BufferTooSmall output=zeroed"),
+    ("aes_kwp_unwrap_inverse", "BufferTooSmall output=zeroed"),
+    ("aes_cmac", "LengthMismatch output=zeroed"),
+    ("aes_cmac_verify", "InvalidTagLength output=none"),
+];
+
+/// The AES key constructors, in the order `probe aes-empty-keys` calls them.
+const AES_KEY_METHODS: [&str; 9] = [
+    "aes_gcm_key",
+    "aes_gcm_key_with_count",
+    "aes_gcm_key_with_limit",
+    "aes_ccm_key",
+    "aes_ccm_key_with_count",
+    "aes_cbc_key",
+    "aes_ctr_key",
+    "aes_kw_key",
+    "aes_cmac_key",
+];
+
+/// The AES methods that take neither a key slice nor an output, tag or MAC
+/// slice whose size is checked.
+const AES_OTHER_METHODS: [&str; 4] = [
+    "aes_gcm_invocations",
+    "aes_ccm_invocations",
+    "aes_gcm_seal_vec",
+    "aes_gcm_open_vec",
+];
+
+/// Every source file under the crate's `src`, its line comments removed and
+/// each run of white space made one space.
+fn crate_sources() -> Vec<(PathBuf, String)> {
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut sources = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let code: Vec<String> = fs::read_to_string(&path)
+                    .unwrap()
+                    .lines()
+                    .flat_map(|line| line.split("//").next().unwrap().split_whitespace())
+                    .map(str::to_owned)
+                    .collect();
+                sources.push((path, code.join(" ")));
+            }
+        }
+    }
+    sources
+}
+
+/// What the crate's source holds of its AES methods:
+///
+/// - the lists above name each of them, whatever file it is in and whatever
+///   qualifiers its `fn` has, so a method added without its calls here fails;
+/// - a method outside `AES_SIZE_CALLS` takes no output slice;
+/// - a size error is built only as the argument of `refusal`, which asks for
+///   the module state. This holds for the whole crate, so for the functions
+///   the AES methods call too, and no other family builds one. `Self::` is
+///   `Error`'s own mapping of the library's codes;
+/// - the drop of `Plaintext` is a `wipe` of its whole buffer. A plain write
+///   there could be removed by an optimised build, which a test that reads
+///   the freed memory of a debug build does not show.
+#[test]
+fn every_aes_method_is_listed() {
+    let sources = crate_sources();
+    let mut found: Vec<&str> = Vec::new();
+    let mut refusals = 0;
+    for (file, code) in &sources {
+        for (at, _) in code.match_indices("fn aes_") {
+            let signature = code[at + "fn aes_".len()..].split('{').next().unwrap();
+            let name = signature.split(['(', '<']).next().unwrap();
+            assert!(
+                !signature.contains("mut [u8]")
+                    || AES_SIZE_CALLS
+                        .iter()
+                        .any(|(call, _)| call.split(' ').next() == Some(&format!("aes_{name}"))),
+                "aes_{name} takes an output slice and is not in AES_SIZE_CALLS"
+            );
+            found.push(name);
+        }
+        for error in [
+            "::LengthMismatch",
+            "::InvalidTagLength",
+            "::InvalidPayloadLength",
+        ] {
+            for (at, _) in code.match_indices(error) {
+                let before = &code[..at];
+                if before.ends_with("Self") {
+                    continue;
+                }
+                assert!(
+                    before
+                        .strip_suffix("Error")
+                        .is_some_and(|b| b.trim_end().ends_with("refusal(")),
+                    "{}: {error} outside `refusal`, after `fn {}`",
+                    file.display(),
+                    before
+                        .rsplit("fn ")
+                        .next()
+                        .unwrap()
+                        .split('(')
+                        .next()
+                        .unwrap()
+                );
+                refusals += 1;
+            }
+        }
+    }
+    assert!(refusals > 0);
+    let wiped = "impl Drop for Plaintext { fn drop(&mut self) { wipe(&mut self.bytes); } }";
+    assert!(
+        sources.iter().any(|(_, code)| code.contains(wiped)),
+        "the drop of `Plaintext` is not `wipe(&mut self.bytes);`"
+    );
+    found.sort_unstable();
+    assert_eq!(found.len(), 30);
+
+    let mut listed: Vec<&str> = AES_SIZE_CALLS
+        .iter()
+        .map(|(name, _)| name.split(' ').next().unwrap())
+        .chain(AES_KEY_METHODS)
+        .chain(AES_OTHER_METHODS)
+        .map(|name| name.strip_prefix("aes_").unwrap())
+        .collect();
+    listed.sort_unstable();
+    listed.dedup();
+    assert_eq!(found, listed);
+}
+
+/// The lines a probe prints after a successful `Cnsa2` initialisation, one
+/// `name: result` per call.
+fn after_init(calls: impl Iterator<Item = (&'static str, String)>) -> Vec<String> {
+    std::iter::once("init Cnsa2: ok".to_owned())
+        .chain(calls.map(|(name, result)| format!("{name}: {result}")))
+        .collect()
+}
+
+/// On an operational module a slice of the wrong size is refused for its
+/// size, and the output is zeroized.
+#[test]
+fn an_aes_slice_of_the_wrong_size_is_refused_for_its_size() {
+    let (lines, ok) = run(&common::lib_dir(), &["aes-sizes", "1"]);
+    let expected = after_init(AES_SIZE_CALLS.iter().map(|(n, r)| (*n, (*r).to_owned())));
+    assert_eq!(lines, expected);
+    assert!(ok);
+}
+
+/// On a module that is not operational the same calls return
+/// `NotOperational`, and the output is zeroized. The shim reports the module
+/// operational to `Module::init` and not operational from then on; the keys
+/// come from the library, which is operational. The four KWP functions are
+/// the shim's: each writes its output and returns status 1, which the method
+/// reports without a check of its own.
+#[test]
+fn an_aes_slice_of_the_wrong_size_on_a_module_not_operational_is_not_operational() {
+    let so = shim(
+        "aes-sizes",
+        "#include <stdint.h>\n#include <string.h>\nstatic int calls;\n\
+         int oxi_is_operational(void) { return calls++ == 0 ? 1 : 0; }\n\
+         #define KWP(name) int oxi_aes_kwp_##name(const void *key, const uint8_t *in, \\\n\
+             uintptr_t in_len, uint8_t *out, uintptr_t out_cap, uintptr_t *written) \\\n\
+         { memset(out, 0x5A, out_cap); return 1; }\n\
+         KWP(wrap)\nKWP(unwrap)\nKWP(wrap_inverse)\nKWP(unwrap_inverse)\n",
+    );
+    let (lines, ok) = run_with_shim(&so, &["aes-sizes", "1"]);
+    let expected = after_init(AES_SIZE_CALLS.iter().map(|(name, result)| {
+        let (_, output) = result.split_once(' ').unwrap();
+        (*name, format!("NotOperational {output}"))
+    }));
+    assert_eq!(lines, expected);
+    assert!(ok);
+}
+
+/// An empty key is `InvalidInput` from every AES key constructor on an
+/// operational module, and `NotOperational` on one that is not: the library
+/// sees a pointer that is not NULL and checks the state, then the length.
+#[test]
+fn an_empty_aes_key_is_invalid_input_or_not_operational() {
+    let expected = |error: &str| {
+        after_init(
+            AES_KEY_METHODS
+                .map(|n| (n, format!("{error} output=none")))
+                .into_iter(),
+        )
+    };
+    let (lines, ok) = run(&common::lib_dir(), &["aes-empty-keys", "1"]);
+    assert_eq!(lines, expected("InvalidInput"));
+    assert!(ok);
+
+    let so = shim_without_init("noinit-keys");
+    let (lines, ok) = run_with_shim(&so, &["aes-empty-keys", "1"]);
+    assert_eq!(lines, expected("NotOperational"));
+    assert!(ok);
+}
+
+/// What the memory of the two vector forms of AES-GCM holds when it is
+/// freed. The shim's `oxi_aes_gcm_seal` and `oxi_aes_gcm_open` fill the
+/// output and return `status`, and its `free`, which glibc lets a preloaded
+/// object replace, reports on that output's block.
+///
+/// On success the ciphertext, a plain vector, is freed as written, which
+/// shows that the shim sees the free, and the plaintext is freed zeroized.
+/// On an error both are freed zeroized before the method returns.
+#[cfg(target_env = "gnu")]
+#[test]
+fn aes_gcm_open_vec_frees_its_plaintext_zeroized() {
+    let source = |status: i32| {
+        format!(
+            "#include <stdint.h>\n#include <string.h>\n#include <unistd.h>\n\
+             extern void __libc_free(void *);\n\
+             static uint8_t *watched;\nstatic uintptr_t watched_len;\n\
+             static int fill(uint8_t *out, uintptr_t len)\n\
+             {{ memset(out, 0x5A, len); watched_len = len; watched = out; return {status}; }}\n\
+             void free(void *p)\n\
+             {{\n\
+                 if (p != 0 && p == (void *)watched) {{\n\
+                     int held = 0;\n\
+                     for (uintptr_t i = 0; i < watched_len; i++) held |= watched[i];\n\
+                     const char *line = held ? \"freed: not zeroed\\n\" : \"freed: zeroed\\n\";\n\
+                     watched = 0;\n\
+                     if (write(1, line, strlen(line)) < 0) _exit(3);\n\
+                 }}\n\
+                 __libc_free(p);\n\
+             }}\n\
+             int oxi_aes_gcm_seal(const void *key, void *drbg, const uint8_t *aad,\n\
+                 uintptr_t aad_len, const uint8_t *pt, uintptr_t pt_len, uint8_t *ct,\n\
+                 uint8_t *iv, uint8_t *tag)\n\
+             {{ return fill(ct, pt_len); }}\n\
+             int oxi_aes_gcm_open(const void *key, const uint8_t *iv, const uint8_t *aad,\n\
+                 uintptr_t aad_len, const uint8_t *ct, uintptr_t ct_len, const uint8_t *tag,\n\
+                 uint8_t *pt)\n\
+             {{ return fill(pt, ct_len); }}\n"
+        )
+    };
+    let (lines, ok) = run_with_shim(&shim("vec-ok", &source(0)), &["aes-vec-forms", "1"]);
+    assert_eq!(
+        lines,
+        [
+            "init Cnsa2: ok",
+            "aes_gcm_seal_vec: ok",
+            "freed: not zeroed",
+            "aes_gcm_open_vec: ok",
+            "freed: zeroed",
+        ]
+    );
+    assert!(ok);
+
+    let (lines, ok) = run_with_shim(&shim("vec-err", &source(22)), &["aes-vec-forms", "1"]);
+    assert_eq!(
+        lines,
+        [
+            "init Cnsa2: ok",
+            "freed: zeroed",
+            "aes_gcm_seal_vec: TagMismatch",
+            "freed: zeroed",
+            "aes_gcm_open_vec: TagMismatch",
         ]
     );
     assert!(ok);
