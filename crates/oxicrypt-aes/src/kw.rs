@@ -1296,8 +1296,9 @@ mod tests {
     /// wrapped and one transformed semiblock when the error is returned.
     /// A failure of the one block call of a KWP wrap of 8 bytes or fewer,
     /// in each cipher direction, leaves the buffer zero with one wipe
-    /// recorded in the same way. Each wrap runs in a process of its own so
-    /// that the counter counts only its own wipe.
+    /// recorded in the same way. The 16 bytes past each buffer stay as they
+    /// were. Each wrap runs in a process of its own so that the counter
+    /// counts only its own wipe.
     #[cfg(feature = "fault-injection")]
     #[test]
     fn kw_wrap_fail_leaves_buffer_wiped() {
@@ -1307,36 +1308,29 @@ mod tests {
 
         type Wrap = fn(&FailAt, &[u8], &mut [u8]) -> Result<(), ModeError>;
 
+        // A variant's name, its wrap, the lengths of its plaintext and its
+        // output, and the block call that fails. A plaintext of 8 bytes or
+        // fewer is wrapped by one block call (SP 800-38F §6.3 Algorithm 5
+        // step 5), which fails before any byte of the output is written.
+        let variants: [(&str, Wrap, usize, usize, u64); 6] = [
+            ("kw", kw_wrap_core, 24, 32, 2),
+            ("kw_inverse", kw_wrap_inverse_core, 24, 32, 2),
+            ("kwp", kwp_wrap_core, 24, 32, 2),
+            ("kwp_inverse", kwp_wrap_inverse_core, 24, 32, 2),
+            ("kwp_one_block", kwp_wrap_core, 5, 16, 1),
+            ("kwp_inverse_one_block", kwp_wrap_inverse_core, 5, 16, 1),
+        ];
         crate::test_support::isolated(
             "kw::tests::kw_wrap_fail_leaves_buffer_wiped",
-            &[
-                "kw",
-                "kw_inverse",
-                "kwp",
-                "kwp_inverse",
-                "kwp_one_block",
-                "kwp_inverse_one_block",
-            ],
+            &variants.map(|v| v.0),
             |variant| {
                 crate::test_support::start_module();
-                let wrap: Wrap = match variant {
-                    "kw" => kw_wrap_core::<FailAt>,
-                    "kw_inverse" => kw_wrap_inverse_core::<FailAt>,
-                    "kwp" | "kwp_one_block" => kwp_wrap_core::<FailAt>,
-                    _ => kwp_wrap_inverse_core::<FailAt>,
-                };
-                // A plaintext of 8 bytes or fewer is wrapped by one block
-                // call (SP 800-38F §6.3 Algorithm 5 step 5), which fails
-                // before any byte of the output is written.
-                let (pt_len, ct_len, fail_at) = if variant.ends_with("one_block") {
-                    (5, 16, 1)
-                } else {
-                    (24, 32, 2)
-                };
+                let (_, wrap, pt_len, ct_len, fail_at) =
+                    *variants.iter().find(|v| v.0 == variant).unwrap();
                 let mut cipher = FailAt::new(fail_at);
                 cipher.set_key();
                 let pt = [0xC3u8; 24];
-                let mut ct = [SENTINEL; 32];
+                let mut ct = std::vec![SENTINEL; ct_len + 16];
                 assert_eq!(
                     wrap(&cipher, &pt[..pt_len], &mut ct[..ct_len]),
                     Err(ModeError::Module(FAILED)),
@@ -1344,7 +1338,9 @@ mod tests {
                 );
                 assert_eq!(cipher.calls.get(), fail_at, "{variant}");
                 assert!(ct[..ct_len].iter().all(|&b| b == 0), "{variant}: {ct:02x?}");
-                assert!(ct[ct_len..].iter().all(|&b| b == SENTINEL), "{variant}");
+                let past = &ct[ct_len..];
+                assert_eq!(past.len(), 16, "{variant}");
+                assert!(past.iter().all(|&b| b == SENTINEL), "{variant}");
                 assert_eq!(wipes(WipedBuffer::KwWrapOutput), 1, "{variant}");
             },
         );

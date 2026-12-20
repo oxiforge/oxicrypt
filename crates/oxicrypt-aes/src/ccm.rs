@@ -487,6 +487,29 @@ fn ccm_mac<C: BlockCipher>(
     Ok(())
 }
 
+/// The encoding of `alen`, the byte length of associated data that is not
+/// empty, at the start of a zero block, and the encoding's length in bytes
+/// (SP 800-38C Appendix A.2.2): 2 bytes if `alen` < 2^16 − 2^8, otherwise
+/// 6 bytes (`0xFFFE || alen_be32`) if `alen` < 2^32, otherwise 10 bytes
+/// (`0xFFFF || alen_be64`).
+fn aad_length_prefix(alen: u64) -> ([u8; B], usize) {
+    let mut block = [0u8; B];
+    let prefix_len: usize;
+    if alen < (1u64 << 16) - (1u64 << 8) {
+        block[..2].copy_from_slice(&(alen as u16).to_be_bytes());
+        prefix_len = 2;
+    } else if alen < (1u64 << 32) {
+        block[..2].copy_from_slice(&[0xff, 0xfe]);
+        block[2..6].copy_from_slice(&(alen as u32).to_be_bytes());
+        prefix_len = 6;
+    } else {
+        block[..2].copy_from_slice(&[0xff, 0xff]);
+        block[2..10].copy_from_slice(&alen.to_be_bytes());
+        prefix_len = 10;
+    }
+    (block, prefix_len)
+}
+
 /// Run the CBC-MAC over `B0 || format(A)` into `y`, the part of the
 /// SP 800-38C §6.1 step 2 input that precedes the payload, so that
 /// encryption and decryption format it byte for byte identically.
@@ -505,29 +528,8 @@ fn ccm_mac_header<C: BlockCipher>(
 
     // Absorb associated data per §A.2.2.
     if !aad.is_empty() {
-        // Length prefix: 2 bytes if a < 2^16 - 2^8, otherwise 6
-        // bytes (0xFFFE||a_be32) if a < 2^32, otherwise 10 bytes
-        // (0xFFFF||a_be64).
-        let alen = aad.len() as u64;
         // First partial block: [length_prefix || leading AAD bytes].
-        let mut first = [0u8; B];
-        let prefix_len: usize;
-        if alen < (1u64 << 16) - (1u64 << 8) {
-            first[0] = ((alen >> 8) & 0xff) as u8;
-            first[1] = (alen & 0xff) as u8;
-            prefix_len = 2;
-        } else if alen < (1u64 << 32) {
-            first[0] = 0xff;
-            first[1] = 0xfe;
-            let a32 = (alen as u32).to_be_bytes();
-            first[2..6].copy_from_slice(&a32);
-            prefix_len = 6;
-        } else {
-            first[0] = 0xff;
-            first[1] = 0xff;
-            first[2..10].copy_from_slice(&alen.to_be_bytes());
-            prefix_len = 10;
-        }
+        let (mut first, prefix_len) = aad_length_prefix(aad.len() as u64);
         let take = core::cmp::min(B - prefix_len, aad.len());
         first[prefix_len..prefix_len + take].copy_from_slice(&aad[..take]);
         cbc_mac_block(cipher, started, y, &first)?;
@@ -1781,6 +1783,31 @@ mod tests {
             Ok(())
         );
         assert_ne!(k.invocations(), 0);
+    }
+
+    /// The encoding of the associated-data length at each end of the three
+    /// cases of SP 800-38C Appendix A.2.2, but for the top of the third, and
+    /// of a length in the third whose eight bytes all differ, with zeros
+    /// after it in the block.
+    #[test]
+    fn ccm_aad_length_prefix() {
+        let cases: [(u64, &[u8]); 6] = [
+            (1, &[0x00, 0x01]),
+            (0xFEFF, &[0xFE, 0xFF]),
+            (0xFF00, &[0xFF, 0xFE, 0x00, 0x00, 0xFF, 0x00]),
+            ((1 << 32) - 1, &[0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF]),
+            (1 << 32, &[0xFF, 0xFF, 0, 0, 0, 1, 0, 0, 0, 0]),
+            (0x0102_0304_0506_0708, &[0xFF, 0xFF, 1, 2, 3, 4, 5, 6, 7, 8]),
+        ];
+        for (alen, encoding) in cases {
+            let mut block = [0u8; 16];
+            block[..encoding.len()].copy_from_slice(encoding);
+            assert_eq!(
+                super::aad_length_prefix(alen),
+                (block, encoding.len()),
+                "{alen:#x}"
+            );
+        }
     }
 
     /// The associated-data length encoding switches at 2^16 − 2^8 bytes

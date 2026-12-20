@@ -589,11 +589,13 @@ jobs:
             test_aes_gcm_seal_busy_accounting test_aes_ccm_open_malformed
       # The Rust tests behind the same feature: the header-against-exports
       # check, the DRBG handle wipe on free, the allocation-failure code, the
-      # AES constructors' final state check, what the AES functions allocate
-      # and the pairwise consistency failure of each key-generating family.
+      # AES constructors' final state check, what the AES functions allocate,
+      # the wipe of each AES and CMAC key handle on free and on a failed CMAC
+      # key derivation, and the pairwise consistency failure of each
+      # key-generating family.
       # Fail closed on a run that passes no test, and on a run in which a
-      # named pairwise consistency, SLH-DSA draw failure, AES or header test
-      # did not pass.
+      # named pairwise consistency, SLH-DSA draw failure, AES, CMAC or header
+      # test did not pass.
       - name: cargo nextest run -p oxicrypt-ffi --features fault-injection
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -626,6 +628,8 @@ jobs:
                    pq_tests::slh_dsa_keygen_second_copy_refused_zeroes_first \
                    aes::fault_tests::aes_key_new_final_state_check \
                    aes::fault_tests::aes_allocation_failure \
+                   aes::tests::cmac_key_new_derive_failure_wipes_and_releases \
+                   aes::tests::every_key_handle_free_wipes_its_schedule_once \
                    test_api::tests::test_header_matches_exports; do
             grep -Eq "PASS \[.*\] .*oxicrypt-ffi.* ${t}\$" "$log" \
               || { echo "the oxicrypt-ffi fault-injection run did not pass $t" >&2; exit 1; }
@@ -647,39 +651,54 @@ jobs:
           # poisoned-child exit), so the seed-path tests fail here instead of
           # skipping when the runner's timer fails its adequacy check.
           OXI_REQUIRE_ASSESSED_PATH: "1"
-      # The AES and CMAC tests that compile only with the feature: those that
-      # count the wipes of each intermediate per path, and those that fail
-      # the module during a call and read the result and the output.
+      # The AES and CMAC tests that compile only with `fault-injection`: those
+      # that count wipes, block-cipher calls, or the bytes a CCM decryption
+      # writes before and after its tag verifies; those that fail the module
+      # or the block cipher during a call and read the result, the output or
+      # the key; and those that read a CMAC key after a call to set it is
+      # refused or replaces it. `testing-interfaces` adds to the public
+      # functions of `oxicrypt-aes` the ECB ones and the raw ones the
+      # constant-time harness measures, and to those of `oxicrypt-cmac` the
+      # raw subkey doubling. No test named below needs it.
       # Fail closed on a run that passes no test, and on a run in which a
-      # named test that compiles only with the feature did not pass. The
-      # output is uncoloured, since the workflow-wide CARGO_TERM_COLOR
+      # named test that compiles only with `fault-injection` did not pass.
+      # The output is uncoloured, since the workflow-wide CARGO_TERM_COLOR
       # splits the lines these patterns read with escape codes.
-      - name: cargo nextest run -p oxicrypt-aes --features fault-injection
+      - name: cargo nextest run -p oxicrypt-aes --features fault-injection,testing-interfaces
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/nextest-aes-fault.log"
-          cargo nextest run -p oxicrypt-aes --features fault-injection --color never 2>&1 | tee "$log"
+          cargo nextest run -p oxicrypt-aes --features fault-injection,testing-interfaces --color never 2>&1 | tee "$log"
           grep -Eq "[1-9][0-9]* tests? run: [1-9][0-9]* passed" "$log" \
             || { echo "the oxicrypt-aes fault-injection run passed no tests" >&2; exit 1; }
-          for t in modes::tests::intermediates::intermediates_zeroized_on_all_paths \
+          for t in ccm::tests::ccm_decrypt_writes_nothing_before_tag_check \
+                   ccm::tests::ccm_malformed_same_work \
                    kw::tests::kw_wrap_fail_leaves_buffer_wiped \
+                   kw::tests::kwp_over_limit_makes_no_block_call \
+                   modes::tests::intermediates::intermediates_zeroized_on_all_paths \
+                   modes::tests::iv_bytes_never_outside_zeroizing_storage \
+                   observe::tests::verification_does_not_carry_into_the_next_decryption \
                    output_tests::final_state_check \
                    output_tests::failure_zeroizes_output; do
             grep -Eq "PASS \[.*\] .*oxicrypt-aes.* ${t}\$" "$log" \
               || { echo "the oxicrypt-aes fault-injection run did not pass $t" >&2; exit 1; }
           done
-      - name: cargo nextest run -p oxicrypt-cmac --features fault-injection
+      - name: cargo nextest run -p oxicrypt-cmac --features fault-injection,testing-interfaces
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/nextest-cmac-fault.log"
-          cargo nextest run -p oxicrypt-cmac --features fault-injection --color never 2>&1 | tee "$log"
+          cargo nextest run -p oxicrypt-cmac --features fault-injection,testing-interfaces --color never 2>&1 | tee "$log"
           grep -Eq "[1-9][0-9]* tests? run: [1-9][0-9]* passed" "$log" \
             || { echo "the oxicrypt-cmac fault-injection run passed no tests" >&2; exit 1; }
           for t in cmac::tests::subkeys_zeroized_on_all_paths \
                    output_tests::final_state_check \
-                   output_tests::failure_zeroizes_output; do
+                   output_tests::failure_zeroizes_output \
+                   set_key_tests::states::set_key_states_in_process \
+                   set_key_tests::states::set_key_states_module_failed \
+                   set_key_tests::states::set_key_states_profile_refused \
+                   set_key_tests::states::set_key_states_self_test_admission; do
             grep -Eq "PASS \[.*\] .*oxicrypt-cmac.* ${t}\$" "$log" \
               || { echo "the oxicrypt-cmac fault-injection run did not pass $t" >&2; exit 1; }
           done
@@ -879,8 +898,8 @@ jobs:
       # reference computation, the seal and the open), about 24,000 block
       # operations in all. The CCM formatting and CBC-MAC it exercises run
       # under Miri in this module's other CCM tests, `ccm_invocation_accounting`
-      # among them, and the encoding boundary itself is checked by the test
-      # job.
+      # among them, and the encoding of the length at each boundary in
+      # `ccm_aad_length_prefix`. The round trip is checked by the test job.
       # `ccm_substitute_nonce_never_verifies_long_payload` is skipped for its
       # cost under interpretation: it seals 65,536 bytes and opens them
       # twice, about 28,700 block operations in all. The same assertions on a

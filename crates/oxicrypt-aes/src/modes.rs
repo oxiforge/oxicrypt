@@ -492,9 +492,10 @@ impl From<Error> for ModeError {
 /// payload variants carrying [`RbgError::Busy`] and [`Error::InvalidInput`].
 ///
 /// The successor of each value is an exhaustive `match` inside this crate,
-/// so a variant added to the enum does not compile until the match inside
-/// this function has an arm for it. A crate that maps the non-exhaustive enum iterates this to
-/// cover every variant.
+/// so a variant added to the enum does not compile until that match has an
+/// arm for it. The compiler does not check that an arm yields the variant,
+/// and one that no arm yields is missing from the iterator. A crate that
+/// maps the non-exhaustive enum iterates this to check each variant yielded.
 #[doc(hidden)]
 pub fn mode_error_variants() -> impl Iterator<Item = ModeError> {
     core::iter::successors(Some(ModeError::NotBlockAligned), |e| match e {

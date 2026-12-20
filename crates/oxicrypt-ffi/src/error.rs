@@ -466,32 +466,46 @@ mod tests {
                 )),
                 OxiResult::KeyExhausted,
             ),
+            (
+                OxiResult::from(oxicrypt_aes::ModeError::Rbg(
+                    oxicrypt_module::RbgError::EntropyUnavailable,
+                )),
+                OxiResult::EntropyUnavailable,
+            ),
         ];
         for (got, expected) in mappings {
             assert_eq!(got, expected);
         }
         assert_eq!(OxiResult::KeyExhausted as i32, 34);
+        assert_eq!(OxiResult::EntropyUnavailable as i32, 33);
     }
 
-    /// Every `ModeError` variant has its own code, so none reaches the
-    /// wildcard arm that reports `Internal = 255`. The variants come from
-    /// `oxicrypt_aes::mode_error_variants`, which does not compile without
-    /// every variant of the enum.
+    /// Every `ModeError` variant that `oxicrypt_aes::mode_error_variants`
+    /// yields has the code written for it here, so none of them reaches the
+    /// wildcard arm that reports `Internal = 255`. A variant added to the
+    /// enum does not compile until that function has an arm for it, and is
+    /// compared here only if an arm yields it.
     #[test]
     fn every_aes_mode_error_variant_maps_below_internal() {
-        let codes: Vec<(oxicrypt_aes::ModeError, i32)> = oxicrypt_aes::mode_error_variants()
+        use oxicrypt_aes::ModeError;
+        use oxicrypt_module::{Error, RbgError};
+        let expected: [(ModeError, i32); 11] = [
+            (ModeError::NotBlockAligned, 20),
+            (ModeError::InvalidIvLength, 21),
+            (ModeError::TagMismatch, 22),
+            (ModeError::LengthMismatch, 23),
+            (ModeError::InvalidNonceLength, 24),
+            (ModeError::InvalidTagLength, 25),
+            (ModeError::InvalidPayloadLength, 26),
+            (ModeError::InvalidAadLength, 27),
+            (ModeError::Rbg(RbgError::Busy), 32),
+            (ModeError::RbgTooWeak, 31),
+            (ModeError::Module(Error::InvalidInput), 5),
+        ];
+        let mapped: Vec<(ModeError, i32)> = oxicrypt_aes::mode_error_variants()
             .map(|error| (error, OxiResult::from(error) as i32))
             .collect();
-        assert_eq!(codes.len(), 11);
-        for (i, &(error, code)) in codes.iter().enumerate() {
-            assert!(
-                code < OxiResult::Internal as i32,
-                "{error:?} maps to {code}"
-            );
-            for &(other, other_code) in codes.iter().skip(i + 1) {
-                assert_ne!(code, other_code, "{error:?} and {other:?} share {code}");
-            }
-        }
+        assert_eq!(mapped, expected);
     }
 
     #[test]
