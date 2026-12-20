@@ -24,7 +24,7 @@
 //! path through `staged_output`, which zeroizes the output after any failed
 //! fill (`staged_output_failed_fill_zeroizes_len_bytes`).
 
-use crate::aes::{disjoint, input, span};
+use crate::aes::{Null, disjoint, input, span};
 use crate::error::{OxiResult as R, status_kdf};
 use crate::pq::admit;
 use core::ffi::c_int;
@@ -98,10 +98,10 @@ fn hkdf_checks<P: HkdfPrf<L>, const L: usize>(
     okm_len: usize,
 ) -> Result<(), R> {
     disjoint(&[
-        span(salt, salt_len, false)?,
-        span(ikm, ikm_len, false)?,
-        span(info, info_len, false)?,
-        span(okm_out, okm_len, true)?,
+        span(salt, salt_len, false, Null::RequiredWithLength)?,
+        span(ikm, ikm_len, false, Null::RequiredWithLength)?,
+        span(info, info_len, false, Null::RequiredWithLength)?,
+        span(okm_out, okm_len, true, Null::RequiredWithLength)?,
     ])?;
     admit(P::SERVICE)?;
     if ikm_len == 0 || okm_len == 0 {
@@ -166,9 +166,9 @@ fn pbkdf2_checks<P: Pbkdf2Prf<L>, const L: usize>(
     key_len: usize,
 ) -> Result<(), R> {
     disjoint(&[
-        span(password, password_len, false)?,
-        span(salt, salt_len, false)?,
-        span(key_out, key_len, true)?,
+        span(password, password_len, false, Null::RequiredWithLength)?,
+        span(salt, salt_len, false, Null::RequiredWithLength)?,
+        span(key_out, key_len, true, Null::RequiredWithLength)?,
     ])?;
     admit(P::SERVICE)?;
     if password_len < PBKDF2_MIN_PASSWORD_LEN
@@ -252,11 +252,11 @@ unsafe fn kbkdf_checks<'a, P: KbkdfPrf<L>, const L: usize>(
     out_len: usize,
 ) -> Result<KbkdfInputs<'a>, R> {
     disjoint(&[
-        span(key, key_len, false)?,
-        span(iv, iv_len, false)?,
-        span(label, label_len, false)?,
-        span(context, context_len, false)?,
-        span(out, out_len, true)?,
+        span(key, key_len, false, Null::RequiredWithLength)?,
+        span(iv, iv_len, false, Null::RequiredWithLength)?,
+        span(label, label_len, false, Null::RequiredWithLength)?,
+        span(context, context_len, false, Null::RequiredWithLength)?,
+        span(out, out_len, true, Null::RequiredWithLength)?,
     ])?;
     admit(P::SERVICE)?;
     // SAFETY: the four inputs passed `span` and `disjoint` above, so each is
@@ -436,7 +436,7 @@ pub(crate) unsafe fn kbkdf_double_pipeline<P: KbkdfPrf<L>, const L: usize>(
 
 /// The allocator of this crate's test build: it forwards to `System` and,
 /// on a thread while armed, counts the allocation requests made and the
-/// bytes they request.
+/// bytes they request, or refuses one request.
 #[cfg(test)]
 pub(crate) mod counting {
     use std::alloc::{GlobalAlloc, Layout, System};
@@ -455,9 +455,24 @@ pub(crate) mod counting {
         /// What this thread requested since [`arm`], or `None` when not
         /// armed.
         static COUNTED: Cell<Option<Counted>> = const { Cell::new(None) };
+
+        /// The requests this thread makes before the one that is refused,
+        /// or `None` when none is to be.
+        static REFUSE_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
     }
 
     struct Counting;
+
+    /// Whether this request is the one [`refuse_after`] chose.
+    fn refused() -> bool {
+        REFUSE_AFTER
+            .try_with(|c| {
+                let left = c.get();
+                c.set(left.and_then(|n| n.checked_sub(1)));
+                left == Some(0)
+            })
+            .unwrap_or(false)
+    }
 
     fn record(layout: Layout) {
         let _ = COUNTED.try_with(|c| {
@@ -470,24 +485,34 @@ pub(crate) mod counting {
         });
     }
 
-    // SAFETY: forwards every call to `System` unchanged and only adds to a
-    // thread-local counter, a `Cell` with a const initialiser and no
-    // destructor, so recording never allocates.
+    // SAFETY: forwards every call to `System` unchanged, or returns NULL for
+    // a request it refuses, as a full heap does. Its thread-local state is
+    // `Cell`s with const initialisers and no destructor, so reading and
+    // writing it never allocates.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             record(layout);
+            if refused() {
+                return std::ptr::null_mut();
+            }
             // SAFETY: forwarded with the caller's guarantees.
             unsafe { System.alloc(layout) }
         }
 
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
             record(layout);
+            if refused() {
+                return std::ptr::null_mut();
+            }
             // SAFETY: forwarded with the caller's guarantees.
             unsafe { System.alloc_zeroed(layout) }
         }
 
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             record(Layout::from_size_align(new_size, layout.align()).unwrap_or(layout));
+            if refused() {
+                return std::ptr::null_mut();
+            }
             // SAFETY: forwarded with the caller's guarantees.
             unsafe { System.realloc(ptr, layout, new_size) }
         }
@@ -510,6 +535,17 @@ pub(crate) mod counting {
     /// [`arm`].
     pub(crate) fn disarm() -> Counted {
         COUNTED.replace(None).unwrap_or_default()
+    }
+
+    /// Refuses, once, the request this thread makes after `skip` others.
+    pub(crate) fn refuse_after(skip: usize) {
+        REFUSE_AFTER.set(Some(skip));
+    }
+
+    /// Whether the request [`refuse_after`] chose has been made and refused
+    /// on this thread. Chooses none from here on.
+    pub(crate) fn was_refused() -> bool {
+        REFUSE_AFTER.replace(None).is_none()
     }
 }
 

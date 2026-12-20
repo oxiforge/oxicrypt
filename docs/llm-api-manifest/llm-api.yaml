@@ -546,7 +546,7 @@ types:
       - name: RbgTooWeak
         description: The random bit generator handed to a service has a security strength below what that service requires.
       - name: KeyExhausted
-        description: A key has reached the number of invocations its mode permits under one key (2^32 AES-GCM encryptions, SP 800-38D section 8.3); further encryption under the key is refused, and a new key must be established.
+        description: A key cannot serve the call within the number of invocations its mode permits under one key, and a new key must be established; an AES-GCM key has reached its limit, 2^32 encryptions (SP 800-38D section 8.3) or the lower limit it was given, and refuses further encryption, while an AES-CCM key refuses a call that would take its count past 2^61 block-cipher invocations (SP 800-38C section 5.1) and leaves the count as it was, so a shorter message may still succeed.
 
   - name: Rbg
     module: oxicrypt-module
@@ -2303,11 +2303,11 @@ types:
       - name: RbgTooWeak
         description: "Code 31: the random bit generator handed to a service is weaker than the service requires."
       - name: Busy
-        description: "Code 32: a DRBG handle is in use by another call, or the module's seed path was held past its wait bound; nothing changed, retry after a pause."
+        description: "Code 32: a DRBG handle is in use by another call, or the module's seed path was held past its wait bound; no output was produced, retry after a pause; when the seed path was busy, an AES-GCM encryption whose DRBG was due a reseed has spent one invocation of its key, and Drbg::instantiate leaves the DRBG uninstantiated."
       - name: EntropyUnavailable
         description: "Code 33: the entropy source failed while seeding or testing, and the module has entered its error state."
       - name: KeyExhausted
-        description: "Code 34: the key has reached the number of invocations its mode permits under one key; nothing was written and the key stays exhausted."
+        description: "Code 34: the key cannot serve the call within the number of invocations its mode permits under one key; the output slice is zeroed; an AES-GCM key has reached its limit and stays exhausted, while an AES-CCM key refuses a call that would take its count past 2^61 block-cipher invocations and leaves the count as it was, so a shorter message may still succeed."
       - name: Internal
         description: "Code 255."
       - name: SignatureInvalid
@@ -5388,16 +5388,18 @@ functions:
       fips_approved: false
       fips_gate: null
 
-  - name: check_gcm_text_len
+  - name: check_cbc_len
     module: oxicrypt-aes
-    description: "Hidden GCM plaintext and ciphertext length check, the one computation of that limit, called by gcm_encrypt, gcm_decrypt and the C interface; it reads a length and no key, and is not a service."
-    signature: "pub fn check_gcm_text_len(text_len: usize) -> Result<(), ModeError>"
+    description: "Hidden CBC plaintext and ciphertext length check, the one computation of that limit, called by cbc_encrypt, cbc_decrypt and the C interface; it reads a length and no key, and is not a service."
+    signature: "pub fn check_cbc_len(text_len: usize) -> Result<(), ModeError>"
     returns:
       type: "Result<(), ModeError>"
-      description: "Ok for a length GCM accepts."
+      description: "Ok for a length CBC accepts."
       error_variants:
         - name: InvalidPayloadLength
-          condition: "text_len is above 2^36 - 32 bytes (SP 800-38D section 5.2.1.1)."
+          condition: "text_len is 0 (SP 800-38A section 5.2)."
+        - name: NotBlockAligned
+          condition: "text_len is not a multiple of 16."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -5405,13 +5407,37 @@ functions:
       fips_approved: false
       fips_gate: null
 
-  - name: ccm_payload_too_long
+  - name: check_gcm_lengths
     module: oxicrypt-aes
-    description: "Hidden CCM payload length check, the one computation of that limit, called by ccm_encrypt, ccm_decrypt and the C interface; it reads two lengths and no key, and is not a service."
-    signature: "pub fn ccm_payload_too_long(nonce_len: usize, payload_len: usize) -> bool"
+    description: "Hidden GCM length check for the associated data and the plaintext or ciphertext, the one computation of both limits, called by gcm_encrypt, gcm_decrypt and the C interface; it reads two lengths and no key, and is not a service."
+    signature: "pub fn check_gcm_lengths(aad_len: usize, text_len: usize) -> Result<(), ModeError>"
     returns:
-      type: bool
-      description: "true when payload_len is 2^(8 * (15 - nonce_len)) bytes or more (SP 800-38C Appendix A.1); false for a nonce length outside 7 to 13, which has no payload limit."
+      type: "Result<(), ModeError>"
+      description: "Ok for lengths GCM accepts."
+      error_variants:
+        - name: InvalidPayloadLength
+          condition: "text_len is above 2^36 - 32 bytes (SP 800-38D section 5.2.1.1)."
+        - name: InvalidAadLength
+          condition: "aad_len is above 2^61 - 1 bytes (SP 800-38D section 5.2.1.1)."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: check_ccm_lengths
+    module: oxicrypt-aes
+    description: "Hidden CCM encryption nonce and payload length check, called by ccm_encrypt and the C interface; it reads two lengths and no key, and is not a service."
+    signature: "pub fn check_ccm_lengths(nonce_len: usize, payload_len: usize) -> Result<(), ModeError>"
+    returns:
+      type: "Result<(), ModeError>"
+      description: "Ok for lengths a CCM encryption accepts."
+      error_variants:
+        - name: InvalidNonceLength
+          condition: "nonce_len is outside 7 to 13."
+        - name: InvalidPayloadLength
+          condition: "payload_len is 2^(8 * (15 - nonce_len)) bytes or more (SP 800-38C Appendix A.1)."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -14265,15 +14291,15 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
-        - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+          condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len is not 16, 24 or 32, a tag or MAC length or count is outside its range, or out overlaps key."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
-        - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14320,15 +14346,15 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
-        - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+          condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len is not 16, 24 or 32, a tag or MAC length or count is outside its range, or out overlaps key."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
-        - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14359,15 +14385,15 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
-        - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+          condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len is not 16, 24 or 32, a tag or MAC length or count is outside its range, or out overlaps key."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
-        - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14391,11 +14417,11 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
     security:
       constant_time: false
       handles_secrets: false
@@ -14427,15 +14453,15 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
-        - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+          condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len is not 16, 24 or 32, a tag or MAC length or count is outside its range, or out overlaps key."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
-        - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14486,15 +14512,15 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
-        - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+          condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len is not 16, 24 or 32, a tag or MAC length or count is outside its range, or out overlaps key."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
-        - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14518,11 +14544,11 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
     security:
       constant_time: false
       handles_secrets: false
@@ -14550,15 +14576,15 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
-        - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+          condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len is not 16, 24 or 32, a tag or MAC length or count is outside its range, or out overlaps key."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
-        - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14602,15 +14628,15 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
-        - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+          condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len is not 16, 24 or 32, a tag or MAC length or count is outside its range, or out overlaps key."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
-        - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14654,15 +14680,15 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
-        - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+          condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len is not 16, 24 or 32, a tag or MAC length or count is outside its range, or out overlaps key."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
-        - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14710,15 +14736,15 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
-        - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+          condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len is not 16, 24 or 32, a tag or MAC length or count is outside its range, or out overlaps key."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
-        - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14782,25 +14808,27 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle; or, checked after the module state, the DRBG handle was inherited from another process."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
+          condition: "The active algorithm profile does not permit the DRBG behind the handle."
         - name: Busy
-          condition: "The DRBG handle is in use by another call."
-        - name: Uninstantiated
-          condition: "The DRBG handle was never instantiated."
+          condition: "The DRBG handle is in use by another call, which spends no invocation of the key; or the DRBG was due a reseed and found the entropy source busy, which spends one."
         - name: InvalidPayloadLength
-          condition: "The payload length exceeds the mode's bound, or is 0 where the mode requires a positive length."
+          condition: "The plaintext is longer than 2^36 - 32 bytes."
         - name: InvalidAadLength
-          condition: "The associated data exceeds the mode's bound."
+          condition: "The associated data is longer than 2^61 - 1 bytes."
+        - name: Internal
+          condition: "The C library could not allocate its staging buffer."
         - name: KeyExhausted
           condition: "The key's invocation count has reached its limit; nothing was written."
-        - name: Internal
-          condition: "The module could not allocate its staging buffer."
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated; one invocation is spent."
+        - name: EntropyUnavailable
+          condition: "The DRBG was due a reseed and the entropy draw failed; the module is in its Error state."
     security:
       constant_time: true
       handles_secrets: true
@@ -14808,7 +14836,7 @@ functions:
 
   - name: oxi_aes_gcm_open
     module: oxicrypt-ffi
-    description: "AES-GCM authenticated decryption (SP 800-38D) that writes the plaintext only once the tag has verified."
+    description: "AES-GCM authenticated decryption (SP 800-38D) that writes the plaintext only once the tag has verified; the module state is read again after the comparison, and NotOperational is returned in place of TagMismatch when the module has failed."
     signature: "int oxi_aes_gcm_open(const OxiAesGcmKey *key, const uint8_t *iv, const uint8_t *aad, uintptr_t aad_len, const uint8_t *ciphertext, uintptr_t ct_len, const uint8_t *tag, uint8_t *plaintext)"
     parameters:
       - name: key
@@ -14846,11 +14874,11 @@ functions:
         - name: TagMismatch
           condition: "The cryptographic verification ran cleanly and the result disagreed with the claimed value."
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: InvalidPayloadLength
@@ -14905,23 +14933,21 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: InvalidNonceLength
           condition: "The nonce length is outside 7 to 13 bytes."
         - name: InvalidPayloadLength
-          condition: "The payload length exceeds the mode's bound, or is 0 where the mode requires a positive length."
-        - name: InvalidAadLength
-          condition: "The associated data exceeds the mode's bound."
-        - name: KeyExhausted
-          condition: "The key's invocation count has reached its limit; nothing was written."
+          condition: "The payload length does not fit the length field the nonce length leaves."
         - name: Internal
-          condition: "The module could not allocate its staging buffer."
+          condition: "The C library could not allocate its staging buffer."
+        - name: KeyExhausted
+          condition: "The encryption would take the key's count past 2^61 block-cipher invocations; nothing was written and the count is unchanged, so a shorter message may still succeed."
     security:
       constant_time: true
       handles_secrets: true
@@ -14929,7 +14955,7 @@ functions:
 
   - name: oxi_aes_ccm_open
     module: oxicrypt-ffi
-    description: "AES-CCM authenticated decryption (SP 800-38C) that returns TagMismatch for every invalid input and writes the plaintext only once the tag has verified."
+    description: "AES-CCM authenticated decryption (SP 800-38C) that returns TagMismatch for every invalid input, with the charge of a wrong tag over the same lengths, and writes the plaintext only once the tag has verified; the module state is read again after the comparison, and NotOperational is returned in place of TagMismatch when the module has failed."
     signature: "int oxi_aes_ccm_open(const OxiAesCcmKey *key, const uint8_t *nonce, uintptr_t nonce_len, const uint8_t *aad, uintptr_t aad_len, const uint8_t *ct, uintptr_t ct_len, const uint8_t *tag, uint8_t *pt)"
     parameters:
       - name: key
@@ -14970,15 +14996,15 @@ functions:
         - name: TagMismatch
           condition: "The cryptographic verification ran cleanly and the result disagreed with the claimed value."
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: KeyExhausted
-          condition: "The key's invocation count has reached its limit; nothing was written."
+          condition: "The decryption would take the key's count past 2^61 block-cipher invocations; nothing was written and the count is unchanged, so a shorter message may still succeed."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
     security:
@@ -15014,11 +15040,11 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: NotBlockAligned
@@ -15060,11 +15086,11 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: NotBlockAligned
@@ -15106,11 +15132,11 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: Internal
@@ -15144,11 +15170,11 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
@@ -15164,7 +15190,7 @@ functions:
 
   - name: oxi_aes_kw_unwrap
     module: oxicrypt-ffi
-    description: "AES-KW unwrap (SP 800-38F §6.2) of ct_len bytes into ct_len - 8 bytes, written to out only once the integrity check value has verified."
+    description: "AES-KW unwrap (SP 800-38F §6.2) of ct_len bytes into ct_len - 8 bytes, written to out only once the integrity check value has verified; the module state is read again after that comparison, and NotOperational is returned in place of TagMismatch when the module has failed."
     signature: "int oxi_aes_kw_unwrap(const OxiAesKwKey *key, const uint8_t *ct, uintptr_t ct_len, uint8_t *out)"
     parameters:
       - name: key
@@ -15188,11 +15214,11 @@ functions:
         - name: TagMismatch
           condition: "The cryptographic verification ran cleanly and the result disagreed with the claimed value."
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
@@ -15240,11 +15266,11 @@ functions:
         - name: BufferTooSmall
           condition: "out_cap is below the result's length; nothing was written."
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
@@ -15260,7 +15286,7 @@ functions:
 
   - name: oxi_aes_kwp_unwrap
     module: oxicrypt-ffi
-    description: "AES-KWP unwrap (SP 800-38F §6.3) of 16 to 2^32 bytes, writing the unwrapped key to out and its length to written only once the integrity check value and padding have verified."
+    description: "AES-KWP unwrap (SP 800-38F §6.3) of 16 to 2^32 bytes, writing the unwrapped key to out and its length to written only once the integrity check value and padding have verified; the module state is read again after that check, and NotOperational is returned in place of TagMismatch when the module has failed."
     signature: "int oxi_aes_kwp_unwrap(const OxiAesKwKey *key, const uint8_t *ct, uintptr_t ct_len, uint8_t *out, uintptr_t out_cap, uintptr_t *written)"
     parameters:
       - name: key
@@ -15276,7 +15302,7 @@ functions:
       - name: out
         type: "uint8_t *"
         direction: out
-        description: "out_cap writable bytes; untouched on any failure."
+        description: "out_cap writable bytes; untouched on a failure, except that a module that fails between the copy to out and the copy to written has the bytes already copied to out zeroized."
       - name: out_cap
         type: "uintptr_t"
         direction: in
@@ -15294,11 +15320,11 @@ functions:
         - name: BufferTooSmall
           condition: "out_cap is below the result's length; nothing was written."
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
@@ -15336,11 +15362,11 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
@@ -15356,7 +15382,7 @@ functions:
 
   - name: oxi_aes_kw_unwrap_inverse
     module: oxicrypt-ffi
-    description: "AES-KW unwrap with the inverse cipher (SP 800-38F §6.4) (SP 800-38F §6.2) of ct_len bytes into ct_len - 8 bytes, written to out only once the integrity check value has verified."
+    description: "AES-KW unwrap with the inverse cipher (SP 800-38F §6.4) (SP 800-38F §6.2) of ct_len bytes into ct_len - 8 bytes, written to out only once the integrity check value has verified; the module state is read again after that comparison, and NotOperational is returned in place of TagMismatch when the module has failed."
     signature: "int oxi_aes_kw_unwrap_inverse(const OxiAesKwKey *key, const uint8_t *ct, uintptr_t ct_len, uint8_t *out)"
     parameters:
       - name: key
@@ -15380,11 +15406,11 @@ functions:
         - name: TagMismatch
           condition: "The cryptographic verification ran cleanly and the result disagreed with the claimed value."
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
@@ -15432,11 +15458,11 @@ functions:
         - name: BufferTooSmall
           condition: "out_cap is below the result's length; nothing was written."
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
@@ -15452,7 +15478,7 @@ functions:
 
   - name: oxi_aes_kwp_unwrap_inverse
     module: oxicrypt-ffi
-    description: "AES-KWP unwrap with the inverse cipher (SP 800-38F §6.4) (SP 800-38F §6.3) of 16 to 2^32 bytes, writing the unwrapped key to out and its length to written only once the integrity check value and padding have verified."
+    description: "AES-KWP unwrap with the inverse cipher (SP 800-38F §6.4) (SP 800-38F §6.3) of 16 to 2^32 bytes, writing the unwrapped key to out and its length to written only once the integrity check value and padding have verified; the module state is read again after that check, and NotOperational is returned in place of TagMismatch when the module has failed."
     signature: "int oxi_aes_kwp_unwrap_inverse(const OxiAesKwKey *key, const uint8_t *ct, uintptr_t ct_len, uint8_t *out, uintptr_t out_cap, uintptr_t *written)"
     parameters:
       - name: key
@@ -15468,7 +15494,7 @@ functions:
       - name: out
         type: "uint8_t *"
         direction: out
-        description: "out_cap writable bytes; untouched on any failure."
+        description: "out_cap writable bytes; untouched on a failure, except that a module that fails between the copy to out and the copy to written has the bytes already copied to out zeroized."
       - name: out_cap
         type: "uintptr_t"
         direction: in
@@ -15486,11 +15512,11 @@ functions:
         - name: BufferTooSmall
           condition: "out_cap is below the result's length; nothing was written."
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
@@ -15528,11 +15554,11 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: Internal
@@ -15568,11 +15594,11 @@ functions:
         - name: TagMismatch
           condition: "The cryptographic verification ran cleanly and the result disagreed with the claimed value."
         - name: NullPointer
-          condition: "A required pointer was NULL, or a pointer was NULL with a non-zero length."
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: InvalidInput
-          condition: "The handle is of another mode, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
     security:

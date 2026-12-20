@@ -25,7 +25,7 @@
 //! state is checked again; a refused copy zeroes the outputs already
 //! copied.
 
-use crate::aes::{disjoint, input, span, write_all};
+use crate::aes::{Null, disjoint, input, span, write_all};
 use crate::error::OxiResult as R;
 use crate::rbg::{DrbgKind, OxiDrbg, with_held};
 use oxicrypt_module::{Error, Service};
@@ -80,10 +80,10 @@ pub(crate) unsafe fn keygen_rbg<const P: usize, const S: usize, const N: usize>(
 ) -> Result<(), R> {
     let seed_len = if seed_out.is_null() { 0 } else { N };
     disjoint(&[
-        span(rbg, size_of::<OxiDrbg>(), true)?,
-        span(pk_out, P, true)?,
-        span(sk_out, S, true)?,
-        span(seed_out, seed_len, true)?,
+        span(rbg, size_of::<OxiDrbg>(), true, Null::RequiredWithLength)?,
+        span(pk_out, P, true, Null::RequiredWithLength)?,
+        span(sk_out, S, true, Null::RequiredWithLength)?,
+        span(seed_out, seed_len, true, Null::RequiredWithLength)?,
     ])?;
     admit(service)?;
     // SAFETY: `rbg` was checked non-NULL by `span` and shares no byte with
@@ -130,9 +130,9 @@ pub(crate) unsafe fn keygen_pair_rbg<const P: usize, const S: usize>(
     keygen: fn(&mut DrbgKind) -> Result<Pair<P, S>, Error>,
 ) -> Result<(), R> {
     disjoint(&[
-        span(rbg, size_of::<OxiDrbg>(), true)?,
-        span(pk_out, P, true)?,
-        span(sk_out, S, true)?,
+        span(rbg, size_of::<OxiDrbg>(), true, Null::RequiredWithLength)?,
+        span(pk_out, P, true, Null::RequiredWithLength)?,
+        span(sk_out, S, true, Null::RequiredWithLength)?,
     ])?;
     admit(service)?;
     // SAFETY: `rbg` was checked non-NULL by `span` and shares no byte with
@@ -167,10 +167,10 @@ pub(crate) unsafe fn expand_key<const D: usize, const Z: usize, const P: usize, 
     expand: impl FnOnce(&[u8; D], &[u8; Z]) -> Result<Pair<P, S>, Error>,
 ) -> Result<(), R> {
     disjoint(&[
-        span(d, D, false)?,
-        span(z, Z, false)?,
-        span(pk_out, P, true)?,
-        span(sk_out, S, true)?,
+        span(d, D, false, Null::RequiredWithLength)?,
+        span(z, Z, false, Null::RequiredWithLength)?,
+        span(pk_out, P, true, Null::RequiredWithLength)?,
+        span(sk_out, S, true, Null::RequiredWithLength)?,
     ])?;
     admit(service)?;
     // SAFETY: both seeds passed `span` and `disjoint` above, so each is
@@ -203,10 +203,10 @@ pub(crate) unsafe fn encapsulate_rbg<const E: usize, const C: usize>(
     encapsulate: fn(&[u8; E], &mut DrbgKind) -> Result<Encapsulated<C>, Error>,
 ) -> Result<(), R> {
     disjoint(&[
-        span(ek, E, false)?,
-        span(rbg, size_of::<OxiDrbg>(), true)?,
-        span(ss_out, 32, true)?,
-        span(ct_out, C, true)?,
+        span(ek, E, false, Null::RequiredWithLength)?,
+        span(rbg, size_of::<OxiDrbg>(), true, Null::RequiredWithLength)?,
+        span(ss_out, 32, true, Null::RequiredWithLength)?,
+        span(ct_out, C, true, Null::RequiredWithLength)?,
     ])?;
     admit(service)?;
     // SAFETY: `ek` passed `span` and `disjoint` above, so it is non-NULL
@@ -238,9 +238,9 @@ pub(crate) unsafe fn decapsulate<const K: usize, const C: usize>(
     decapsulate: Decapsulate<K, C>,
 ) -> Result<(), R> {
     disjoint(&[
-        span(dk, K, false)?,
-        span(ct, C, false)?,
-        span(ss_out, 32, true)?,
+        span(dk, K, false, Null::RequiredWithLength)?,
+        span(ct, C, false, Null::RequiredWithLength)?,
+        span(ss_out, 32, true, Null::RequiredWithLength)?,
     ])?;
     admit(service)?;
     // SAFETY: `dk` and `ct` passed `span` and `disjoint` above, so each is

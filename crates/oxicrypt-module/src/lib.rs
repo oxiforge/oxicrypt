@@ -521,10 +521,13 @@ pub enum Error {
     /// The random bit generator handed to a service has a security
     /// strength below what that service requires.
     RbgTooWeak,
-    /// A key has reached the number of invocations its mode permits under
-    /// one key (for AES-GCM with generated IVs, 2^32 encryptions, SP 800-38D
-    /// §8.3). Further encryption under the key is refused; establish a new
-    /// key.
+    /// A key cannot serve the call within the number of invocations its mode
+    /// permits under one key; establish a new key. An AES-GCM key has reached
+    /// its limit, 2^32 encryptions with generated IVs (SP 800-38D §8.3) or
+    /// the lower limit it was given, and refuses further encryption. An
+    /// AES-CCM key refuses a call that would take its count past 2^61
+    /// block-cipher invocations (SP 800-38C §5.1) and leaves the count as it
+    /// was, so a shorter message may still succeed.
     KeyExhausted,
 }
 

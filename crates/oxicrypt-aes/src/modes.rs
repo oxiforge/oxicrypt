@@ -702,6 +702,25 @@ pub(crate) fn ecb_decrypt_core<B: BlockCipher>(
     Ok(())
 }
 
+/// The CBC plaintext and ciphertext length check (SP 800-38A §5.2). Not a
+/// service of the module: it reads a length and no key, for the CBC
+/// functions and the C interface.
+///
+/// # Errors
+///
+/// [`ModeError::InvalidPayloadLength`] for a `text_len` of 0, and
+/// [`ModeError::NotBlockAligned`] for one that is not a multiple of 16.
+#[doc(hidden)]
+pub fn check_cbc_len(text_len: usize) -> Result<(), ModeError> {
+    if text_len == 0 {
+        return Err(ModeError::InvalidPayloadLength);
+    }
+    if text_len % BLOCK_SIZE != 0 {
+        return Err(ModeError::NotBlockAligned);
+    }
+    Ok(())
+}
+
 /// CBC-encrypt `plaintext` into `ciphertext_out` with a 16-byte IV.
 /// Lengths must match and be a non-zero multiple of 16. No padding is
 /// applied.
@@ -743,10 +762,8 @@ pub(crate) fn cbc_encrypt_core<B: BlockCipher>(
     output: &mut [u8],
 ) -> Result<(), ModeError> {
     let started = &require_self_test_started_token()?;
-    if input.is_empty() {
-        return Err(ModeError::InvalidPayloadLength);
-    }
-    if input.len() != output.len() || input.len() % BLOCK_SIZE != 0 {
+    check_cbc_len(input.len())?;
+    if input.len() != output.len() {
         return Err(ModeError::NotBlockAligned);
     }
     let mut prev = *iv;
@@ -802,10 +819,8 @@ pub(crate) fn cbc_decrypt_core<B: BlockCipher>(
     output: &mut [u8],
 ) -> Result<(), ModeError> {
     let started = &require_self_test_started_token()?;
-    if input.is_empty() {
-        return Err(ModeError::InvalidPayloadLength);
-    }
-    if input.len() != output.len() || input.len() % BLOCK_SIZE != 0 {
+    check_cbc_len(input.len())?;
+    if input.len() != output.len() {
         return Err(ModeError::NotBlockAligned);
     }
     let mut prev = *iv;
@@ -1033,26 +1048,20 @@ const GCM_MAX_AAD_LEN: u64 = (1 << 61) - 1;
 /// 96-bit GCM IV.
 const GCM_IV_MIN_STRENGTH_BITS: u32 = 96;
 
-/// The GCM plaintext and ciphertext length check. Not a service of the
-/// module: it reads a length and no key, for the GCM functions and the C
-/// interface.
+/// The GCM length check of SP 800-38D §5.2.1.1, for the associated data and
+/// for the plaintext or ciphertext. Not a service of the module: it reads
+/// two lengths and no key, for the GCM functions and the C interface.
 ///
 /// # Errors
 ///
-/// [`ModeError::InvalidPayloadLength`] above 2^36 − 32 bytes (SP 800-38D
-/// §5.2.1.1).
+/// [`ModeError::InvalidPayloadLength`] for a `text_len` above 2^36 − 32
+/// bytes, then [`ModeError::InvalidAadLength`] for an `aad_len` above
+/// 2^61 − 1 bytes.
 #[doc(hidden)]
-pub fn check_gcm_text_len(text_len: usize) -> Result<(), ModeError> {
+pub fn check_gcm_lengths(aad_len: usize, text_len: usize) -> Result<(), ModeError> {
     if text_len as u64 > GCM_MAX_TEXT_LEN {
         return Err(ModeError::InvalidPayloadLength);
     }
-    Ok(())
-}
-
-/// The SP 800-38D §5.2.1.1 input bounds, shared by encryption and
-/// decryption and checked before any key material is used.
-fn check_gcm_lengths(aad_len: usize, text_len: usize) -> Result<(), ModeError> {
-    check_gcm_text_len(text_len)?;
     if aad_len as u64 > GCM_MAX_AAD_LEN {
         return Err(ModeError::InvalidAadLength);
     }

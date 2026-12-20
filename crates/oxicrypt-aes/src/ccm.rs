@@ -327,16 +327,32 @@ const fn nonce_len_valid(nonce_len: usize) -> bool {
 /// field that a nonce of `nonce_len` bytes leaves: `Plen` must be below
 /// `2^(8L)` with `L = 15 - Nlen` (SP 800-38C Appendix A.1). `false` for a
 /// nonce length outside 7 to 13, which has no payload limit.
-///
-/// Not a service of the module: it reads two lengths and no key, for the
-/// CCM functions and the C interface.
-#[doc(hidden)]
-#[must_use]
-pub fn ccm_payload_too_long(nonce_len: usize, payload_len: usize) -> bool {
+fn ccm_payload_too_long(nonce_len: usize, payload_len: usize) -> bool {
     let nlen = nonce_len.clamp(NLEN_MIN, NLEN_MAX);
     // At L = 8 the shift is 64, which needs the wider type.
     let over = (payload_len as u128) >> (8 * (B - 1 - nlen)) != 0;
     over & nonce_len_valid(nonce_len)
+}
+
+/// The nonce and payload length check of a CCM encryption (SP 800-38C
+/// Appendix A.1). Not a service of the module: it reads two lengths and no
+/// key, for [`ccm_encrypt`] and the C interface. [`ccm_decrypt`] reports a
+/// fault of the nonce or payload length as a wrong tag.
+///
+/// # Errors
+///
+/// [`ModeError::InvalidNonceLength`] for a `nonce_len` outside 7 to 13, and
+/// [`ModeError::InvalidPayloadLength`] for a `payload_len` of
+/// 2^(8 × (15 − `nonce_len`)) bytes or more.
+#[doc(hidden)]
+pub fn check_ccm_lengths(nonce_len: usize, payload_len: usize) -> Result<(), ModeError> {
+    if !nonce_len_valid(nonce_len) {
+        return Err(ModeError::InvalidNonceLength);
+    }
+    if ccm_payload_too_long(nonce_len, payload_len) {
+        return Err(ModeError::InvalidPayloadLength);
+    }
+    Ok(())
 }
 
 /// The counter block Ctr_0 (SP 800-38C Appendix A.3) as a big-endian
@@ -549,14 +565,9 @@ fn validate_params(
     plaintext_len: usize,
     tlen: usize,
 ) -> Result<(), ModeError> {
-    if !nonce_len_valid(nonce_len) {
-        return Err(ModeError::InvalidNonceLength);
-    }
+    check_ccm_lengths(nonce_len, plaintext_len)?;
     if !tlen_valid(tlen) {
         return Err(ModeError::InvalidTagLength);
-    }
-    if ccm_payload_too_long(nonce_len, plaintext_len) {
-        return Err(ModeError::InvalidPayloadLength);
     }
     if aad_too_long(aad_len) {
         return Err(ModeError::InvalidAadLength);

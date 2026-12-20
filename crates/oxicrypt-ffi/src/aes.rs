@@ -38,58 +38,67 @@
 //!
 //! # Check order
 //!
-//! Every operation checks, in order, before any work, and returns the first
-//! failure:
+//! Every function but the free functions checks in this order and returns
+//! the first failure:
 //!
-//! 1. A NULL key handle, or a NULL `out` on a `_key_new`, returns
-//!    `NullPointer = 10`.
-//! 2. A module that is not operational returns `NotOperational = 1`.
-//! 3. A handle whose header names another mode, or whose magic is wrong,
-//!    returns `InvalidInput = 5`.
-//! 4. Each pointer and length pair, in parameter order: a NULL pointer with a
-//!    non-zero length, or a NULL fixed-size pointer (an IV, counter, tag,
-//!    MAC, `written`, the DRBG handle, or the `out` of a
-//!    `_key_invocations`), returns `NullPointer = 10`; a
-//!    length above `isize::MAX`, or a range that ends past the top of the
-//!    address space, returns `InvalidInput = 5`.
-//! 5. A writable range (`ct`, `pt`, `out`, `iv_out`, `tag_out`, the tag of
-//!    `oxi_aes_ccm_seal`, the MAC of `oxi_aes_cmac`, `written`, or the `out`
-//!    of a `_key_new` or `_key_invocations`) that shares a byte with any other
-//!    range, input or output, returns `InvalidInput = 5`. The key handle and
-//!    the DRBG handle count as writable ranges, since a call updates the
-//!    key's count and the DRBG's hold, so an input that shares a byte with
-//!    either handle, and a DRBG handle that is the key handle, return
-//!    `InvalidInput = 5` too. In-place operation is therefore refused.
-//! 6. `oxi_aes_gcm_seal` then takes the DRBG handle as `oxi_drbg_generate`
-//!    does: a DRBG the active profile does not allow returns
+//! 1. Its pointers, the NULL ones first. A NULL required pointer returns
+//!    `NullPointer = 10`: the key handle, the DRBG handle, the key bytes of
+//!    a `_key_new` whatever `key_len` is, and every buffer of fixed size
+//!    (an IV, a counter, a tag, a MAC, `iv_out`, `tag_out`, `written`, and
+//!    the `out` of a `_key_new` or `_key_invocations`). Then
+//!    `InvalidInput = 5` for a handle whose header names another mode or
+//!    whose magic is wrong; a NULL optional pointer, which is every other
+//!    pointer, the CCM nonce included, with a non-zero length; a length
+//!    above `isize::MAX`; a range that ends past the top of the address
+//!    space; and a writable range that shares a byte with any other range.
+//!    The key handle and the DRBG handle count as writable ranges, since a
+//!    call updates the key's count and the DRBG's hold, so an input that
+//!    shares a byte with either, and a DRBG handle that is the key handle,
+//!    are refused too. In-place operation is therefore refused.
+//! 2. The module state: `NotOperational = 1`. A `_key_invocations` makes no
+//!    check after this one.
+//! 3. The profile: `AlgorithmRestricted = 6`. A `_key_new` checks the key
+//!    length before it, `InvalidInput = 5`. A handle exists only for a key
+//!    the profile permits, and the profile does not change in a process, so
+//!    only a `_key_new` returns a code here.
+//! 4. The DRBG handle of `oxi_aes_gcm_seal`, taken as `oxi_drbg_generate`
+//!    takes it: a DRBG the profile does not permit returns
 //!    `AlgorithmRestricted = 6`, a handle inherited from another process
 //!    `InvalidInput = 5`, and a handle in use `Busy = 32`.
-//! 7. `oxi_aes_kwp_wrap` and its inverse return `LengthMismatch = 23` for
-//!    an empty plaintext, `InvalidPayloadLength = 26` for one longer than
-//!    2^32 − 8 bytes, and then `BufferTooSmall = 11` when `out_cap` is
-//!    below the wrapped length.
-//! 8. Before any staging buffer of this crate is allocated, a length the
-//!    mode does not accept returns the code the mode's Rust function
-//!    returns for it: a GCM text above 2^36 − 32 bytes
-//!    `InvalidPayloadLength = 26`; under a CCM nonce of 7 to 13 bytes, a
-//!    payload its length field cannot represent
-//!    `InvalidPayloadLength = 26` on `oxi_aes_ccm_seal` and
-//!    `TagMismatch = 22` on `oxi_aes_ccm_open`; a KW or KWP input that is
-//!    too short or, KWP wrap apart, not a multiple of 8
-//!    `LengthMismatch = 23`; and a KW wrap input of 2^54 semiblocks or
-//!    more, a KW unwrap input past 2^54 semiblocks, or a KWP unwrap input
-//!    longer than 2^32 bytes `InvalidPayloadLength = 26`. The function of
-//!    `oxicrypt-aes` that each Rust mode function calls computes each
-//!    length. These refusals come before the profile check and the
-//!    invocation count, so they charge no count.
+//! 5. The lengths and the other arguments, by the function of
+//!    `oxicrypt-aes` the mode's Rust function calls for them:
+//!    - GCM: `InvalidPayloadLength = 26` for a text above 2^36 − 32 bytes,
+//!      then `InvalidAadLength = 27` for associated data above 2^61 − 1
+//!      bytes.
+//!    - `oxi_aes_ccm_seal`: `InvalidNonceLength = 24` for a nonce outside 7
+//!      to 13 bytes, then `InvalidPayloadLength = 26` for a payload its
+//!      length field cannot represent. `oxi_aes_ccm_open` refuses nothing
+//!      here.
+//!    - CBC: `InvalidPayloadLength = 26` for an empty input, then
+//!      `NotBlockAligned = 20`.
+//!    - KW and KWP: `LengthMismatch = 23` for an input that is too short
+//!      or, KWP wrap apart, not a multiple of 8, then
+//!      `InvalidPayloadLength = 26` for one that is too long. A KWP wrap
+//!      then returns `BufferTooSmall = 11` for an `out_cap` below the
+//!      wrapped length.
+//!    - A `_key_new`: `InvalidInput = 5` for a tag length, MAC length,
+//!      count or limit outside its range.
+//! 6. The operation itself: `Internal = 255` when no memory can be had for
+//!    the staged output, `KeyExhausted = 34`, the DRBG's own codes on a GCM
+//!    seal (`Uninstantiated = 8` for a handle never instantiated, `Busy = 32`
+//!    for a reseed whose entropy draw is busy, `EntropyUnavailable = 33` for
+//!    one whose draw fails), and the result.
+//!    A reseed that returns `Busy` costs one invocation, since the count is
+//!    reserved before the IV is drawn. `oxi_aes_kwp_unwrap` and its inverse
+//!    compare `out_cap` with the unwrapped length only here, once the key
+//!    has verified.
 //!
-//! The Rust key type performs the rest, in its own functions: the module
-//! state again, the profile check for the mode at the key's size
-//! (`AlgorithmRestricted = 6`), the key-length and tag- or MAC-length
-//! checks at construction (`InvalidInput = 5`), the mode's length and
-//! parameter checks, the invocation count (`KeyExhausted = 34`), the
-//! DRBG's own codes on a GCM seal (`Uninstantiated = 8` for a handle never
-//! instantiated), and the cryptographic result.
+//! No operation allocates before step 6. A `_key_new` allocates the handle
+//! between steps 2 and 3 and builds the key in it, so `Internal = 255`
+//! comes before its key-length code and the codes of steps 3 and 5. It
+//! reads the module state again before it writes `*out`: a module that has
+//! failed by then has the key zeroized and the allocation released, `*out`
+//! left as it was, and `NotOperational = 1` returned.
 //!
 //! # Outputs
 //!
@@ -103,21 +112,22 @@
 //! the caller's buffers. This crate's staging buffer, outside the module
 //! boundary, is zeroized when the call returns.
 
-use self::handle::{ModeKey, enter, handle_span, key_free, key_new};
+use self::handle::{ModeKey, handle_key, handle_span, key_free, key_new};
 use crate::error::OxiResult as R;
-use crate::rbg::{OxiDrbg, with_held, write_out};
+use crate::rbg::{DrbgKind, OxiDrbg, with_held, write_out};
 use core::ffi::c_int;
-use oxicrypt_aes::ccm::ccm_payload_too_long;
+use oxicrypt_aes::ccm::check_ccm_lengths;
 use oxicrypt_aes::kw::{
     check_kw_ciphertext_len, check_kw_plaintext_len, check_kwp_ciphertext_len, kwp_wrapped_len,
 };
-use oxicrypt_aes::modes::check_gcm_text_len;
+use oxicrypt_aes::modes::{check_cbc_len, check_gcm_lengths};
 use oxicrypt_aes::{
     CbcKey, CcmKey, CtrKey, GcmKey, KwKey, ModeError, cbc_decrypt, cbc_encrypt, ccm_decrypt,
     ccm_encrypt, ctr, gcm_decrypt, gcm_encrypt, kw_unwrap, kw_unwrap_inverse, kw_wrap,
     kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse, kwp_wrap, kwp_wrap_inverse,
 };
 use oxicrypt_cmac::{CmacKey, cmac, cmac_verify};
+use oxicrypt_module::require_operational;
 use oxicrypt_zeroize::Zeroizing;
 
 /// Opaque AES-GCM key handle: a key of 16, 24 or 32 bytes and its count of
@@ -211,17 +221,17 @@ pub struct OxiAesCmacKey {
 
 /// The key handles: their header, their allocation, and the functions that
 /// build, check and free them. A mode function reaches a handle's Rust key
-/// only through [`handle::enter`], once the header has matched.
+/// only through [`handle::handle_key`], once the header has matched.
 mod handle {
     use super::{
-        OxiAesCbcKey, OxiAesCcmKey, OxiAesCmacKey, OxiAesCtrKey, OxiAesGcmKey, OxiAesKwKey, R,
-        Span, disjoint, input, span,
+        Null, OxiAesCbcKey, OxiAesCcmKey, OxiAesCmacKey, OxiAesCtrKey, OxiAesGcmKey, OxiAesKwKey,
+        R, Span, admitted, input, span,
     };
     use crate::rbg::wipe_and_free;
     use core::ptr::addr_of_mut;
     use oxicrypt_aes::{CbcKey, CcmKey, CtrKey, GcmKey, KwKey};
     use oxicrypt_cmac::CmacKey;
-    use oxicrypt_module::{Error, require_operational};
+    use oxicrypt_module::{Error, require_operational_for_output};
     use std::alloc::{Layout, alloc};
 
     /// The first field of every key handle, written by this crate at
@@ -298,18 +308,19 @@ mod handle {
         }
     }
 
-    /// Steps 1 to 3 of the check order: the NULL handle, the module state
-    /// and the handle's header. The reference to the Rust key is formed only
-    /// after the header matches.
+    /// The Rust key of a handle, or the code step 1 of the check order gives
+    /// the handle: `NullPointer` for NULL, `InvalidInput` for one whose
+    /// header is not `K`'s. The reference to the key is formed only after
+    /// the header matches. The result goes to [`admitted`] with the call's
+    /// ranges before the key is used for anything but its tag or MAC length.
     ///
     /// # Safety
     ///
     /// `key` must be NULL or a live key handle of any mode.
-    pub(super) unsafe fn enter<'a, K: ModeKey>(key: *const K::Handle) -> Result<&'a K, R> {
+    pub(super) unsafe fn handle_key<'a, K: ModeKey>(key: *const K::Handle) -> Result<&'a K, R> {
         if key.is_null() {
             return Err(R::NullPointer);
         }
-        require_operational().map_err(R::from)?;
         // SAFETY: `key` was checked non-NULL above and is a live handle by
         // contract. Every live handle of every mode is a `KeyHandle` whose
         // 8-byte `OxiKeyHeader` sits at offset 0, as the assertions above
@@ -337,10 +348,11 @@ mod handle {
 
     #[cfg(test)]
     thread_local! {
-        /// In a unit test, whether the next [`key_new`] on this thread
-        /// returns `Internal` as a failed allocation does, without
-        /// allocating. The refusal clears it.
-        pub(super) static FAIL_NEXT_KEY_ALLOC: core::cell::Cell<bool> =
+        /// In a unit test, whether the next [`key_new`] on this thread to
+        /// set its key enters the module's error state between the setter's
+        /// return and its own last reading of that state. Reaching that
+        /// point clears it.
+        pub(super) static FAIL_AFTER_KEY_SET: core::cell::Cell<bool> =
             const { core::cell::Cell::new(false) };
 
         /// In a unit test, the key handle allocations this thread has made
@@ -349,11 +361,13 @@ mod handle {
             const { core::cell::Cell::new(0) };
     }
 
-    /// Allocates a `KeyHandle<K>`, writes its header and an empty key into
-    /// it, has `set` set the key where it lies in the allocation, and writes
-    /// the handle to `out`. The key is expanded in the allocation and is not
-    /// moved afterwards. On an error the key is dropped, the allocation is
-    /// zeroed and released, and `*out` is not written.
+    /// After steps 1 and 2 of the check order, allocates a `KeyHandle<K>`,
+    /// writes its header and an empty key into it, has `set` check the
+    /// arguments and set the key where it lies in the allocation, reads the
+    /// module state again, and writes the handle to `out`. The key is
+    /// expanded in the allocation and is not moved afterwards. On an error
+    /// the key is dropped, the allocation is zeroed and released, and `*out`
+    /// is not written.
     ///
     /// # Safety
     ///
@@ -365,18 +379,13 @@ mod handle {
         out: *mut *mut K::Handle,
         set: impl FnOnce(&mut K, &[u8]) -> Result<(), Error>,
     ) -> Result<(), R> {
-        if out.is_null() {
-            return Err(R::NullPointer);
-        }
-        require_operational().map_err(R::from)?;
-        disjoint(&[
-            span(key, key_len, false)?,
-            span(out, size_of::<*mut K::Handle>(), true)?,
-        ])?;
-        #[cfg(test)]
-        if FAIL_NEXT_KEY_ALLOC.replace(false) {
-            return Err(R::Internal);
-        }
+        admitted(
+            Ok(()),
+            [
+                span(key, key_len, false, Null::Required),
+                span(out, size_of::<*mut K::Handle>(), true, Null::Required),
+            ],
+        )?;
         let layout = Layout::new::<KeyHandle<K>>();
         // SAFETY: `KeyHandle<K>` holds an 8-byte header, so the layout's
         // size is not zero.
@@ -396,16 +405,19 @@ mod handle {
         // are in bounds, aligned and valid for a write, and the two writes
         // initialise the whole `KeyHandle<K>` before a reference to its key
         // is formed.
-        // `key` passed `span` and `disjoint` above, so it is non-NULL or has
-        // a length of 0 and shares no byte with `out`; it is valid for
-        // `key_len` bytes by contract, and the allocation is fresh, so it
-        // shares no byte with `key` either.
+        // `key` passed `admitted` above, so it is non-NULL and shares no
+        // byte with `out`; it is valid for `key_len` bytes by contract, and
+        // the allocation is fresh, so it shares no byte with `key` either.
         let keyed = unsafe {
             addr_of_mut!((*handle).header).write(header_of::<K>());
             addr_of_mut!((*handle).key).write(K::default());
             set(&mut (*handle).key, input(key, key_len))
         };
-        if let Err(e) = keyed {
+        #[cfg(test)]
+        if FAIL_AFTER_KEY_SET.replace(false) {
+            oxicrypt_module::enter_error_state("a failure after a key is set");
+        }
+        if let Err(e) = keyed.and_then(|()| require_operational_for_output()) {
             // SAFETY: both fields were written above, so `handle` is a live
             // `KeyHandle<K>` in the allocation made with that layout above;
             // no other thread has seen it, and it is released once.
@@ -447,7 +459,7 @@ mod handle {
     }
 }
 
-/// One caller range, after step 4 of the check order.
+/// One caller range that [`span`] has accepted.
 #[derive(Clone, Copy)]
 pub(crate) struct Span {
     start: usize,
@@ -455,11 +467,32 @@ pub(crate) struct Span {
     writable: bool,
 }
 
-/// Step 4 for one pointer and length pair. A fixed-size pointer is passed
-/// with its size, so a NULL one is refused as a NULL with a length.
-pub(crate) fn span<T>(ptr: *const T, len: usize, writable: bool) -> Result<Span, R> {
-    if ptr.is_null() && len > 0 {
-        return Err(R::NullPointer);
+/// What a function's contract says of a NULL pointer in one parameter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Null {
+    /// NULL returns `NullPointer = 10`, whatever the length: an AES
+    /// function's handle, key bytes or buffer of fixed size.
+    Required,
+    /// NULL is an empty range with a length of 0 and returns
+    /// `InvalidInput = 5` with any other: every other pointer of an AES
+    /// function.
+    Optional,
+    /// NULL is an empty range with a length of 0 and returns
+    /// `NullPointer = 10` with any other: every pointer of the
+    /// key-derivation, TLS and post-quantum functions.
+    RequiredWithLength,
+}
+
+/// Checks one pointer and length pair on its own: the pointer against
+/// `null`, and the range's length and end.
+pub(crate) fn span<T>(ptr: *const T, len: usize, writable: bool, null: Null) -> Result<Span, R> {
+    if ptr.is_null() {
+        match null {
+            Null::Required => return Err(R::NullPointer),
+            Null::RequiredWithLength if len > 0 => return Err(R::NullPointer),
+            Null::Optional if len > 0 => return Err(R::InvalidInput),
+            Null::Optional | Null::RequiredWithLength => {}
+        }
     }
     if len > isize::MAX.unsigned_abs() || ptr.addr().checked_add(len).is_none() {
         return Err(R::InvalidInput);
@@ -481,7 +514,7 @@ pub(crate) fn shares_byte(a: (usize, usize), b: (usize, usize)) -> bool {
     a_len > 0 && b_len > 0 && a_start.abs_diff(b_start) < earlier_len
 }
 
-/// Step 5: no writable range shares a byte with any other range.
+/// Checks that no writable range shares a byte with any other range.
 pub(crate) fn disjoint(spans: &[Span]) -> Result<(), R> {
     for (i, a) in spans.iter().enumerate() {
         for b in spans.iter().skip(i.saturating_add(1)) {
@@ -493,7 +526,31 @@ pub(crate) fn disjoint(spans: &[Span]) -> Result<(), R> {
     Ok(())
 }
 
-/// Borrows a caller input that passed steps 4 and 5.
+/// Steps 1 and 2 of the check order, on one call's `handle`, as
+/// [`handle_key`] gives it, and its `ranges`, the handle's own among them:
+/// `NullPointer` when any of them is refused with it, then `InvalidInput`
+/// for any other refusal or an overlap, then the module state. Returns the
+/// handle's key.
+fn admitted<T, const N: usize>(handle: Result<T, R>, ranges: [Result<Span, R>; N]) -> Result<T, R> {
+    let null = |e: &R| *e == R::NullPointer;
+    if handle.as_ref().is_err_and(null) || ranges.iter().any(|r| r.as_ref().is_err_and(null)) {
+        return Err(R::NullPointer);
+    }
+    let key = handle?;
+    let mut spans = [Span {
+        start: 0,
+        len: 0,
+        writable: false,
+    }; N];
+    for (span, range) in spans.iter_mut().zip(ranges) {
+        *span = range?;
+    }
+    disjoint(&spans)?;
+    require_operational().map_err(R::from)?;
+    Ok(key)
+}
+
+/// Borrows a caller input that passed [`span`] and [`disjoint`].
 ///
 /// # Safety
 ///
@@ -503,12 +560,13 @@ pub(crate) unsafe fn input<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if len == 0 {
         return &[];
     }
-    // SAFETY: `ptr` is non-NULL for a non-zero length after step 4, valid
-    // for `len` bytes by contract, and `len` is at most `isize::MAX`.
+    // SAFETY: `span` accepted the pair, so `ptr` is non-NULL for a non-zero
+    // length and `len` is at most `isize::MAX`; `ptr` is valid for `len`
+    // bytes by contract.
     unsafe { core::slice::from_raw_parts(ptr, len) }
 }
 
-/// A fixed-size caller input that passed steps 4 and 5.
+/// A fixed-size caller input that passed [`span`] and [`disjoint`].
 ///
 /// # Safety
 ///
@@ -561,7 +619,8 @@ pub(crate) unsafe fn write_all(outputs: &[(*mut u8, &[u8])]) -> Result<(), R> {
     Ok(())
 }
 
-/// Writes a count read from a handle to `out`.
+/// Writes a count read from a handle to `out`, after steps 1 and 2 of the
+/// check order.
 ///
 /// # Safety
 ///
@@ -572,14 +631,20 @@ unsafe fn key_invocations<K: ModeKey>(
     out: *mut u64,
     count: impl FnOnce(&K) -> u64,
 ) -> Result<(), R> {
-    // SAFETY: `key` is NULL or a live handle by contract, as `enter`
+    // SAFETY: `key` is NULL or a live handle by contract, as `handle_key`
     // requires.
-    let k = unsafe { enter::<K>(key) }?;
-    disjoint(&[handle_span::<K>(key), span(out, size_of::<u64>(), true)?])?;
+    let k = unsafe { handle_key::<K>(key) };
+    let k = admitted(
+        k,
+        [
+            Ok(handle_span::<K>(key)),
+            span(out, size_of::<u64>(), true, Null::Required),
+        ],
+    )?;
     let n = count(k).to_ne_bytes();
-    // SAFETY: `out` was checked non-NULL by `span` and disjoint from the
-    // handle by `disjoint` above, and is valid for 8 bytes by contract; it
-    // is written bytewise, so its alignment does not matter.
+    // SAFETY: `admitted` found `out` non-NULL and disjoint from the handle,
+    // and it is valid for 8 bytes by contract; it is written bytewise, so
+    // its alignment does not matter.
     unsafe { write_out(out.cast::<u8>(), &n) }
 }
 
@@ -588,12 +653,16 @@ unsafe fn key_invocations<K: ModeKey>(
 /// Construct an AES-GCM key handle from `key_len` bytes of key material,
 /// with a count of 0 and a limit of 2^32 encryptions (SP 800-38D §8.3).
 ///
-/// `key_len` is 16, 24 or 32; any other returns `InvalidInput = 5`. On
-/// success the handle is written to `*out`; release it with
-/// [`oxi_aes_gcm_key_free`]. `out` must not overlap `key`. A NULL `out`, or
-/// a NULL `key` with a non-zero `key_len`, returns 10; a module that is not
-/// operational returns 1. A failed allocation returns `Internal = 255`. On
-/// any failure `*out` is unchanged. The buffer contract of every
+/// On success the handle is written to `*out`; release it with
+/// [`oxi_aes_gcm_key_free`]. A NULL `key` or `out` returns
+/// `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+/// `key` returns `InvalidInput = 5`. A module that is not operational
+/// returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+/// Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, and
+/// a key size the active profile does not permit `AlgorithmRestricted = 6`.
+/// The module state is read again before the handle is written: when the
+/// module has failed, the key is zeroized and released and 1 is returned.
+/// On any failure `*out` is unchanged. The buffer contract of every
 /// `oxi_aes_*` function, this one included, is stated at the top of this
 /// header.
 ///
@@ -615,13 +684,13 @@ pub unsafe extern "C" fn oxi_aes_gcm_key_new(
 /// its count preloaded to `used`: the encryptions earlier instances of the
 /// same key bytes performed, as read from [`oxi_aes_gcm_key_invocations`].
 ///
-/// A `used` above 2^32 returns `InvalidInput = 5`; a `used` of 2^32 builds
-/// a key that is already exhausted. The operator sums the counts of every
-/// instance of one key and establishes a new key before the sum reaches
-/// 2^32; the module sees one instance only. A NULL `out`, or a NULL `key`
-/// with a non-zero `key_len`, returns 10; a module that is not operational
-/// returns 1. A failed allocation returns `Internal = 255`. On any failure
-/// `*out` is unchanged.
+/// The codes are those of [`oxi_aes_gcm_key_new`], a NULL `key` returning
+/// 10 whatever `key_len` is and a module that is not operational 1, and
+/// after them `InvalidInput = 5` for a `used` above 2^32. A `used` of 2^32
+/// builds a key that is already exhausted. On any failure `*out` is
+/// unchanged. The operator sums the counts of every instance of one key and
+/// establishes a new key before the sum reaches 2^32; the module sees one
+/// instance only.
 ///
 /// # Safety
 ///
@@ -645,12 +714,11 @@ pub unsafe extern "C" fn oxi_aes_gcm_key_new_with_count(
 /// a count of 0 and a limit of `limit` encryptions: this instance's share
 /// of the 2^32 permitted under the key bytes.
 ///
-/// A `limit` of 0 or above 2^32 returns `InvalidInput = 5`. The operator
-/// keeps the sum of the shares of one key at or below 2^32; the module does
-/// not see the other instances. A NULL `out`, or a NULL `key` with a
-/// non-zero `key_len`, returns 10; a module that is not operational
-/// returns 1. A failed allocation returns `Internal = 255`. On any failure
-/// `*out` is unchanged.
+/// The codes are those of [`oxi_aes_gcm_key_new`], a NULL `key` returning
+/// 10 whatever `key_len` is and a module that is not operational 1, and
+/// after them `InvalidInput = 5` for a `limit` of 0 or above 2^32. On any
+/// failure `*out` is unchanged. The operator keeps the sum of the shares of
+/// one key at or below 2^32; the module does not see the other instances.
 ///
 /// # Safety
 ///
@@ -673,9 +741,9 @@ pub unsafe extern "C" fn oxi_aes_gcm_key_new_with_limit(
 /// Write to `*out` the number of encryptions reserved under the handle,
 /// including any preloaded by [`oxi_aes_gcm_key_new_with_count`].
 ///
-/// A handle of another mode returns `InvalidInput = 5`. `out` must not
-/// overlap the handle. A NULL `key` returns 10; a module that is not
-/// operational returns 1.
+/// A NULL `key` or `out` returns `NullPointer = 10`. A handle of another
+/// mode, or an `out` that overlaps the handle, returns `InvalidInput = 5`.
+/// A module that is not operational returns `NotOperational = 1`.
 ///
 /// # Safety
 ///
@@ -711,24 +779,33 @@ pub unsafe extern "C" fn oxi_aes_gcm_key_free(key: *mut OxiAesGcmKey) {
 ///
 /// Buffers: `aad`, `aad_len` bytes; `plaintext`, `pt_len` bytes;
 /// `ciphertext`, `pt_len` writable bytes; `iv_out`, 12 writable bytes;
-/// `tag_out`, 16 writable bytes. `aad` and `plaintext` may be NULL with a
-/// length of 0. No range may overlap a writable range or either handle,
-/// and the DRBG handle may not be the key handle: an overlap, in-place
-/// encryption included, returns `InvalidInput = 5`. A handle of another
-/// mode returns `InvalidInput = 5`. A NULL `key` returns 10; a module that
-/// is not operational returns 1.
+/// `tag_out`, 16 writable bytes. `aad`, `plaintext` and `ciphertext` may be
+/// NULL with a length of 0. A NULL `key`, `drbg`, `iv_out` or `tag_out`
+/// returns `NullPointer = 10`. No range may overlap a writable range or
+/// either handle, and the DRBG handle may not be the key handle: an
+/// overlap, in-place encryption included, returns `InvalidInput = 5`, as do
+/// a handle of another mode and a NULL pointer with a non-zero length. A
+/// module that is not operational returns `NotOperational = 1`.
 ///
-/// The DRBG handle is taken as `oxi_drbg_generate` takes it, with its codes:
-/// `Uninstantiated = 8` for a handle never instantiated, `Busy = 32` for one
-/// in use, `InvalidInput = 5` for one inherited from another process.
-/// Plaintext longer than 2^36 − 32 bytes returns
-/// `InvalidPayloadLength = 26`, AAD longer than 2^61 − 1 bytes
-/// `InvalidAadLength = 27`. A key that has reached its limit returns
-/// `KeyExhausted = 34` before any IV is drawn, and stays exhausted; an
-/// encryption whose IV draw fails still spends one invocation. On success
-/// the ciphertext, the IV and the tag are written. On any failure nothing
-/// of them survives in the caller's buffers: an output copied before a
-/// later copy is refused is zeroed.
+/// The DRBG handle is then taken as `oxi_drbg_generate` takes it, before
+/// the lengths are checked and before an invocation is spent: one the
+/// active profile does not permit returns `AlgorithmRestricted = 6`, one
+/// inherited from another process `InvalidInput = 5`, and one in use
+/// `Busy = 32`. Plaintext longer than 2^36 − 32 bytes then returns
+/// `InvalidPayloadLength = 26`, and AAD longer than 2^61 − 1 bytes
+/// `InvalidAadLength = 27`.
+///
+/// Staging memory that cannot be had returns `Internal = 255`. A key that
+/// has reached its limit returns `KeyExhausted = 34` before any IV is
+/// drawn, and stays exhausted. An encryption whose IV draw fails has spent
+/// one invocation: a DRBG handle never instantiated returns
+/// `Uninstantiated = 8`, one whose reseed finds the entropy source busy
+/// returns `Busy = 32`, which costs the invocation that a handle in use
+/// does not, and one whose reseed fails returns `EntropyUnavailable = 33`
+/// with the module in its error state. On success the ciphertext, the IV
+/// and the tag are written. On any failure nothing of them survives in the
+/// caller's buffers: an output copied before a later copy is refused is
+/// zeroed.
 ///
 /// # Safety
 ///
@@ -773,32 +850,38 @@ unsafe fn gcm_seal(
     iv_out: *mut u8,
     tag_out: *mut u8,
 ) -> Result<(), R> {
-    // SAFETY: `key` is NULL or a live handle by contract, as `enter`
+    // SAFETY: `key` is NULL or a live handle by contract, as `handle_key`
     // requires.
-    let k = unsafe { enter::<GcmKey>(key) }?;
-    disjoint(&[
-        handle_span::<GcmKey>(key),
-        span(drbg, size_of::<OxiDrbg>(), true)?,
-        span(aad, aad_len, false)?,
-        span(plaintext, pt_len, false)?,
-        span(ciphertext, pt_len, true)?,
-        span(iv_out, 12, true)?,
-        span(tag_out, 16, true)?,
-    ])?;
-    check_gcm_text_len(pt_len).map_err(R::from)?;
-    // SAFETY: `aad` and `plaintext` passed `span` and `disjoint` above, so
-    // each is non-NULL or empty and shares no byte with an output or a
-    // handle; each is valid for its length by contract.
-    let (aad, pt) = unsafe { (input(aad, aad_len), input(plaintext, pt_len)) };
-    let mut ct = staged(pt_len)?;
-    // SAFETY: `drbg` was checked non-NULL by `span` and shares no byte with
-    // the key handle or any range, by `disjoint` above, and is a live
-    // `_new_rbg` handle by contract.
-    let sealed = unsafe { with_held(drbg, |rbg| gcm_encrypt(k, rbg, aad, pt, &mut ct)) }?
-        .map_err(R::from)?;
-    // SAFETY: `ciphertext`, `iv_out` and `tag_out` were checked non-NULL by
-    // `span` and disjoint from every other range by `disjoint` above, are
-    // valid for `pt_len`, 12 and 16 bytes by contract, and overlap none of
+    let k = unsafe { handle_key::<GcmKey>(key) };
+    let k = admitted(
+        k,
+        [
+            Ok(handle_span::<GcmKey>(key)),
+            span(drbg, size_of::<OxiDrbg>(), true, Null::Required),
+            span(aad, aad_len, false, Null::Optional),
+            span(plaintext, pt_len, false, Null::Optional),
+            span(ciphertext, pt_len, true, Null::Optional),
+            span(iv_out, 12, true, Null::Required),
+            span(tag_out, 16, true, Null::Required),
+        ],
+    )?;
+    let seal = |rbg: &mut DrbgKind| {
+        check_gcm_lengths(aad_len, pt_len).map_err(R::from)?;
+        // SAFETY: `aad` and `plaintext` passed `admitted` above, so each is
+        // non-NULL or empty and shares no byte with an output or a handle;
+        // each is valid for its length by contract.
+        let (aad, pt) = unsafe { (input(aad, aad_len), input(plaintext, pt_len)) };
+        let mut ct = staged(pt_len)?;
+        let sealed = gcm_encrypt(k, rbg, aad, pt, &mut ct).map_err(R::from)?;
+        Ok::<_, R>((ct, sealed))
+    };
+    // SAFETY: `admitted` found `drbg` non-NULL and sharing no byte with the
+    // key handle or any range, and it is a live `_new_rbg` handle by
+    // contract.
+    let (ct, sealed) = unsafe { with_held(drbg, seal) }??;
+    // SAFETY: `admitted` found `iv_out` and `tag_out` non-NULL, `ciphertext`
+    // non-NULL or empty, and each disjoint from every other range. They are
+    // valid for 12, 16 and `pt_len` bytes by contract, and overlap none of
     // this crate's staging buffers.
     unsafe {
         write_all(&[
@@ -812,16 +895,20 @@ unsafe fn gcm_seal(
 /// AES-GCM authenticated decryption (SP 800-38D §7.2).
 ///
 /// Buffers: `iv`, 12 bytes; `aad`, `aad_len` bytes; `ciphertext`, `ct_len`
-/// bytes; `tag`, 16 bytes; `plaintext`, `ct_len` writable bytes. `aad` and
-/// `ciphertext` may be NULL with a length of 0. No range may overlap
-/// `plaintext` or the handle: an overlap returns `InvalidInput = 5`. A
-/// handle of another mode returns `InvalidInput = 5`. A NULL `key` returns
-/// 10; a module that is not operational returns 1.
+/// bytes; `tag`, 16 bytes; `plaintext`, `ct_len` writable bytes. `aad`,
+/// `ciphertext` and `plaintext` may be NULL with a length of 0. A NULL
+/// `key`, `iv` or `tag` returns `NullPointer = 10`. No range may overlap
+/// `plaintext` or the handle: an overlap returns `InvalidInput = 5`, as do
+/// a handle of another mode and a NULL pointer with a non-zero length. A
+/// module that is not operational returns `NotOperational = 1`.
 ///
-/// A tag that does not verify returns `TagMismatch = 22`. The length bounds
-/// of [`oxi_aes_gcm_seal`] apply to `ct_len` and `aad_len`. Decryption
-/// does not count against the key's limit. The plaintext is written only on
-/// success; on any failure nothing is.
+/// The length bounds of [`oxi_aes_gcm_seal`] then apply to `ct_len` and
+/// `aad_len`, with its codes 26 and 27. Staging memory that cannot be had
+/// returns `Internal = 255`, and a tag that does not verify
+/// `TagMismatch = 22`. The module state is read again after the comparison:
+/// when the module has failed, 1 is returned in place of 0 and of 22.
+/// Decryption does not count against the key's limit. The plaintext is
+/// written only on success; on any failure nothing is.
 ///
 /// # Safety
 ///
@@ -859,22 +946,25 @@ unsafe fn gcm_open(
     tag: *const u8,
     plaintext: *mut u8,
 ) -> Result<(), R> {
-    // SAFETY: `key` is NULL or a live handle by contract, as `enter`
+    // SAFETY: `key` is NULL or a live handle by contract, as `handle_key`
     // requires.
-    let k = unsafe { enter::<GcmKey>(key) }?;
-    disjoint(&[
-        handle_span::<GcmKey>(key),
-        span(iv, 12, false)?,
-        span(aad, aad_len, false)?,
-        span(ciphertext, ct_len, false)?,
-        span(tag, 16, false)?,
-        span(plaintext, ct_len, true)?,
-    ])?;
-    check_gcm_text_len(ct_len).map_err(R::from)?;
-    // SAFETY: `iv`, `aad`, `ciphertext` and `tag` passed `span` and
-    // `disjoint` above, so each is non-NULL or empty (`iv` and `tag` are
-    // non-NULL) and shares no byte with `plaintext` or the handle; each is
-    // valid for its length by contract.
+    let k = unsafe { handle_key::<GcmKey>(key) };
+    let k = admitted(
+        k,
+        [
+            Ok(handle_span::<GcmKey>(key)),
+            span(iv, 12, false, Null::Required),
+            span(aad, aad_len, false, Null::Optional),
+            span(ciphertext, ct_len, false, Null::Optional),
+            span(tag, 16, false, Null::Required),
+            span(plaintext, ct_len, true, Null::Optional),
+        ],
+    )?;
+    check_gcm_lengths(aad_len, ct_len).map_err(R::from)?;
+    // SAFETY: `iv`, `aad`, `ciphertext` and `tag` passed `admitted` above,
+    // so each is non-NULL or empty (`iv` and `tag` are non-NULL) and shares
+    // no byte with `plaintext` or the handle; each is valid for its length
+    // by contract.
     let (iv, aad, ct, tag) = unsafe {
         (
             input(iv, 12),
@@ -885,9 +975,9 @@ unsafe fn gcm_open(
     };
     let mut pt = staged(ct_len)?;
     gcm_decrypt(k, iv, aad, ct, &tag, &mut pt).map_err(R::from)?;
-    // SAFETY: `plaintext` was checked by `span` and `disjoint` above, is
-    // valid for `ct_len` bytes by contract, and does not overlap this crate's
-    // staging buffer.
+    // SAFETY: `plaintext` was checked by `admitted` above, is valid for
+    // `ct_len` bytes by contract, and does not overlap this crate's staging
+    // buffer.
     unsafe { write_out(plaintext, &pt) }
 }
 
@@ -897,12 +987,17 @@ unsafe fn gcm_open(
 /// with a tag length of `tag_len` bytes, fixed for the key (SP 800-38C
 /// §5.3), and an invocation count of 0.
 ///
-/// `key_len` is 16, 24 or 32 and `tag_len` one of 8, 10, 12, 14 or 16; any
-/// other returns `InvalidInput = 5`. On success the handle is written to
-/// `*out`; release it with [`oxi_aes_ccm_key_free`]. `out` must not overlap
-/// `key`. A NULL `out`, or a NULL `key` with a non-zero `key_len`, returns
-/// 10; a module that is not operational returns 1. A failed allocation
-/// returns `Internal = 255`. On any failure `*out` is unchanged.
+/// On success the handle is written to `*out`; release it with
+/// [`oxi_aes_ccm_key_free`]. A NULL `key` or `out` returns
+/// `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+/// `key` returns `InvalidInput = 5`. A module that is not operational
+/// returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+/// Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, a
+/// key size the active profile does not permit `AlgorithmRestricted = 6`,
+/// and a `tag_len` other than 8, 10, 12, 14 or 16 `InvalidInput = 5`. The
+/// module state is read again before the handle is written: when the module
+/// has failed, the key is zeroized and released and 1 is returned. On any
+/// failure `*out` is unchanged.
 ///
 /// # Safety
 ///
@@ -928,10 +1023,10 @@ pub unsafe extern "C" fn oxi_aes_ccm_key_new(
 /// instances of the same key bytes performed, as read from
 /// [`oxi_aes_ccm_key_invocations`].
 ///
-/// A `used` above 2^61 returns `InvalidInput = 5`. A NULL `out`, or a NULL
-/// `key` with a non-zero `key_len`, returns 10; a module that is not
-/// operational returns 1. A failed allocation returns `Internal = 255`. On
-/// any failure `*out` is unchanged.
+/// The codes are those of [`oxi_aes_ccm_key_new`], a NULL `key` returning
+/// 10 whatever `key_len` is and a module that is not operational 1, and
+/// after them `InvalidInput = 5` for a `used` above 2^61. On any failure
+/// `*out` is unchanged.
 ///
 /// # Safety
 ///
@@ -955,9 +1050,9 @@ pub unsafe extern "C" fn oxi_aes_ccm_key_new_with_count(
 /// Write to `*out` the number of block-cipher invocations reserved under the
 /// handle, including any preloaded by [`oxi_aes_ccm_key_new_with_count`].
 ///
-/// A handle of another mode returns `InvalidInput = 5`. `out` must not
-/// overlap the handle. A NULL `key` returns 10; a module that is not
-/// operational returns 1.
+/// A NULL `key` or `out` returns `NullPointer = 10`. A handle of another
+/// mode, or an `out` that overlaps the handle, returns `InvalidInput = 5`.
+/// A module that is not operational returns `NotOperational = 1`.
 ///
 /// # Safety
 ///
@@ -993,21 +1088,23 @@ pub unsafe extern "C" fn oxi_aes_ccm_key_free(key: *mut OxiAesCcmKey) {
 ///
 /// Buffers: `nonce`, `nonce_len` bytes, 7 to 13; `aad`, `aad_len` bytes;
 /// `pt`, `pt_len` bytes; `ct`, `pt_len` writable bytes; `tag`, the key's
-/// tag length in writable bytes. `aad` and `pt` may be NULL with a length
-/// of 0. No range may overlap a writable range or the handle: an overlap,
-/// in-place encryption included, returns `InvalidInput = 5`. A handle of
-/// another mode returns `InvalidInput = 5`. A NULL `key` returns 10; a
-/// module that is not operational returns 1.
+/// tag length in writable bytes. `nonce`, `aad`, `pt` and `ct` may be NULL
+/// with a length of 0. A NULL `key` or `tag` returns `NullPointer = 10`. No
+/// range may overlap a writable range or the handle: an overlap, in-place
+/// encryption included, returns `InvalidInput = 5`, as do a handle of
+/// another mode, a NULL pointer with a non-zero length and a length above
+/// `isize::MAX`. The module's own limit on `aad_len`, 2^64 − 2^16 − 1
+/// bytes, is above that, so no AAD length has a code of its own. A module
+/// that is not operational returns `NotOperational = 1`.
 ///
-/// A nonce length outside 7 to 13 returns `InvalidNonceLength = 24`, a
-/// payload the nonce's length field cannot represent
-/// `InvalidPayloadLength = 26`, AAD above the SP 800-38C bound
-/// `InvalidAadLength = 27`, and an encryption that would take the key's
-/// count past 2^61 block-cipher invocations `KeyExhausted = 34`. A payload
-/// the length field cannot represent is refused before the key's count is
-/// charged. The ciphertext and tag are written only on success. On any
-/// failure nothing of them survives in the caller's buffers: a ciphertext
-/// copied before the tag's copy is refused is zeroed.
+/// A nonce length outside 7 to 13 then returns `InvalidNonceLength = 24`,
+/// and a payload the nonce's length field cannot represent
+/// `InvalidPayloadLength = 26`, neither charging the key's count. Staging
+/// memory that cannot be had returns `Internal = 255`, and an encryption
+/// that would take the key's count past 2^61 block-cipher invocations
+/// `KeyExhausted = 34`. The ciphertext and tag are written only on success.
+/// On any failure nothing of them survives in the caller's buffers: a
+/// ciphertext copied before the tag's copy is refused is zeroed.
 ///
 /// # Safety
 ///
@@ -1047,23 +1144,25 @@ unsafe fn ccm_seal(
     ct: *mut u8,
     tag: *mut u8,
 ) -> Result<(), R> {
-    // SAFETY: `key` is NULL or a live handle by contract, as `enter`
+    // SAFETY: `key` is NULL or a live handle by contract, as `handle_key`
     // requires.
-    let k = unsafe { enter::<CcmKey>(key) }?;
-    disjoint(&[
-        handle_span::<CcmKey>(key),
-        span(nonce, nonce_len, false)?,
-        span(aad, aad_len, false)?,
-        span(pt, pt_len, false)?,
-        span(ct, pt_len, true)?,
-        span(tag, k.tag_len(), true)?,
-    ])?;
-    if ccm_payload_too_long(nonce_len, pt_len) {
-        return Err(R::from(ModeError::InvalidPayloadLength));
-    }
-    // SAFETY: `nonce`, `aad` and `pt` passed `span` and `disjoint` above,
-    // so each is non-NULL or empty and shares no byte with an output or the
-    // handle; each is valid for its length by contract.
+    let k = unsafe { handle_key::<CcmKey>(key) };
+    let tag_len = k.map_or(0, CcmKey::tag_len);
+    let k = admitted(
+        k,
+        [
+            Ok(handle_span::<CcmKey>(key)),
+            span(nonce, nonce_len, false, Null::Optional),
+            span(aad, aad_len, false, Null::Optional),
+            span(pt, pt_len, false, Null::Optional),
+            span(ct, pt_len, true, Null::Optional),
+            span(tag, tag_len, true, Null::Required),
+        ],
+    )?;
+    check_ccm_lengths(nonce_len, pt_len).map_err(R::from)?;
+    // SAFETY: `nonce`, `aad` and `pt` passed `admitted` above, so each is
+    // non-NULL or empty and shares no byte with an output or the handle;
+    // each is valid for its length by contract.
     let (nonce, aad, pt) = unsafe {
         (
             input(nonce, nonce_len),
@@ -1072,12 +1171,12 @@ unsafe fn ccm_seal(
         )
     };
     let mut staged_ct = staged(pt_len)?;
-    let mut staged_tag = staged(k.tag_len())?;
+    let mut staged_tag = staged(tag_len)?;
     ccm_encrypt(k, nonce, aad, pt, &mut staged_ct, &mut staged_tag).map_err(R::from)?;
-    // SAFETY: `ct` and `tag` were checked by `span` and are disjoint from
-    // each other and every range by `disjoint` above; they are valid for
-    // `pt_len` bytes and the key's tag length by contract, and overlap
-    // neither staging buffer of this crate.
+    // SAFETY: `ct` and `tag` were checked by `admitted` above and are
+    // disjoint from each other and every range; they are valid for `pt_len`
+    // bytes and the key's tag length by contract, and overlap neither
+    // staging buffer of this crate.
     unsafe { write_all(&[(ct, staged_ct.as_slice()), (tag, staged_tag.as_slice())]) }
 }
 
@@ -1085,20 +1184,23 @@ unsafe fn ccm_seal(
 ///
 /// Buffers: `nonce`, `nonce_len` bytes; `aad`, `aad_len` bytes; `ct`,
 /// `ct_len` bytes, the ciphertext without its tag; `tag`, the key's tag
-/// length in bytes; `pt`, `ct_len` writable bytes. `nonce`, `aad` and `ct`
-/// may be NULL with a length of 0. No range may overlap `pt` or the
-/// handle: an overlap returns `InvalidInput = 5`. A handle of another mode
-/// returns `InvalidInput = 5`. A NULL `key` returns 10; a module that is
-/// not operational returns 1.
+/// length in bytes; `pt`, `ct_len` writable bytes. `nonce`, `aad`, `ct` and
+/// `pt` may be NULL with a length of 0. A NULL `key` or `tag` returns
+/// `NullPointer = 10`. No range may overlap `pt` or the handle: an overlap
+/// returns `InvalidInput = 5`, as do a handle of another mode, a NULL
+/// pointer with a non-zero length and a length above `isize::MAX`. A module
+/// that is not operational returns `NotOperational = 1`.
 ///
-/// Every invalid input returns `TagMismatch = 22`: a nonce length outside 7
-/// to 13, a payload length the nonce's length field cannot represent, and a
-/// tag that does not verify. The tag is verified before any plaintext
-/// exists outside the module, and `pt` is written only on success. A
-/// decryption that would take the key's count past 2^61 returns
-/// `KeyExhausted = 34`. A failed decryption is counted in full, except a
-/// `ct_len` the nonce's length field cannot represent, which is refused
-/// before the count is charged.
+/// Staging memory that cannot be had returns `Internal = 255`, and a
+/// decryption that would take the key's count past 2^61
+/// `KeyExhausted = 34`. Every invalid input returns `TagMismatch = 22`: a
+/// nonce length outside 7 to 13, a payload length the nonce's length field
+/// cannot represent, and a tag that does not verify. Each is counted as a
+/// wrong tag over the same lengths is, and does the same block-cipher work.
+/// The module state is read again after the comparison: when the module has
+/// failed, 1 is returned in place of 0 and of 22. The tag is verified
+/// before any plaintext exists outside the module, and `pt` is written only
+/// on success.
 ///
 /// # Safety
 ///
@@ -1138,36 +1240,36 @@ unsafe fn ccm_open(
     tag: *const u8,
     pt: *mut u8,
 ) -> Result<(), R> {
-    // SAFETY: `key` is NULL or a live handle by contract, as `enter`
+    // SAFETY: `key` is NULL or a live handle by contract, as `handle_key`
     // requires.
-    let k = unsafe { enter::<CcmKey>(key) }?;
-    disjoint(&[
-        handle_span::<CcmKey>(key),
-        span(nonce, nonce_len, false)?,
-        span(aad, aad_len, false)?,
-        span(ct, ct_len, false)?,
-        span(tag, k.tag_len(), false)?,
-        span(pt, ct_len, true)?,
-    ])?;
-    if ccm_payload_too_long(nonce_len, ct_len) {
-        return Err(R::from(ModeError::TagMismatch));
-    }
-    // SAFETY: `nonce`, `aad`, `ct` and `tag` passed `span` and `disjoint`
-    // above, so each is non-NULL or empty and shares no byte with `pt` or
-    // the handle; each is valid for its length by contract.
+    let k = unsafe { handle_key::<CcmKey>(key) };
+    let tag_len = k.map_or(0, CcmKey::tag_len);
+    let k = admitted(
+        k,
+        [
+            Ok(handle_span::<CcmKey>(key)),
+            span(nonce, nonce_len, false, Null::Optional),
+            span(aad, aad_len, false, Null::Optional),
+            span(ct, ct_len, false, Null::Optional),
+            span(tag, tag_len, false, Null::Required),
+            span(pt, ct_len, true, Null::Optional),
+        ],
+    )?;
+    // SAFETY: `nonce`, `aad`, `ct` and `tag` passed `admitted` above, so
+    // each is non-NULL or empty and shares no byte with `pt` or the handle;
+    // each is valid for its length by contract.
     let (nonce, aad, ct, tag) = unsafe {
         (
             input(nonce, nonce_len),
             input(aad, aad_len),
             input(ct, ct_len),
-            input(tag, k.tag_len()),
+            input(tag, tag_len),
         )
     };
     let mut staged_pt = staged(ct_len)?;
     ccm_decrypt(k, nonce, aad, ct, tag, &mut staged_pt).map_err(R::from)?;
-    // SAFETY: `pt` was checked by `span` and `disjoint` above, is valid for
-    // `ct_len` bytes by contract, and does not overlap this crate's staging
-    // buffer.
+    // SAFETY: `pt` was checked by `admitted` above, is valid for `ct_len`
+    // bytes by contract, and does not overlap this crate's staging buffer.
     unsafe { write_out(pt, &staged_pt) }
 }
 
@@ -1176,6 +1278,10 @@ unsafe fn ccm_open(
 /// A CBC or CTR operation: a 16-byte IV or counter block, an input and an
 /// output of the input's length.
 type BlockMode<K> = fn(&K, &[u8; 16], &[u8], &mut [u8]) -> Result<(), ModeError>;
+
+/// The length check of step 5 for a CBC operation. CTR accepts every length
+/// and has none.
+type LenCheck = fn(usize) -> Result<(), ModeError>;
 
 /// Runs a CBC or CTR operation through the check order and the staged
 /// output.
@@ -1190,37 +1296,47 @@ unsafe fn block_mode<K: ModeKey>(
     input_ptr: *const u8,
     len: usize,
     out: *mut u8,
+    check_len: Option<LenCheck>,
     op: BlockMode<K>,
 ) -> Result<(), R> {
-    // SAFETY: `key` is NULL or a live handle by contract, as `enter`
+    // SAFETY: `key` is NULL or a live handle by contract, as `handle_key`
     // requires.
-    let k = unsafe { enter::<K>(key) }?;
-    disjoint(&[
-        handle_span::<K>(key),
-        span(iv, 16, false)?,
-        span(input_ptr, len, false)?,
-        span(out, len, true)?,
-    ])?;
-    // SAFETY: `iv` was checked non-NULL and `input_ptr` non-NULL or empty by
-    // `span` above, and neither shares a byte with `out` or the handle, by
-    // `disjoint`; each is valid for its length by contract.
+    let k = unsafe { handle_key::<K>(key) };
+    let k = admitted(
+        k,
+        [
+            Ok(handle_span::<K>(key)),
+            span(iv, 16, false, Null::Required),
+            span(input_ptr, len, false, Null::Optional),
+            span(out, len, true, Null::Optional),
+        ],
+    )?;
+    if let Some(check) = check_len {
+        check(len).map_err(R::from)?;
+    }
+    // SAFETY: `admitted` found `iv` non-NULL, `input_ptr` non-NULL or empty,
+    // and neither sharing a byte with `out` or the handle; each is valid for
+    // its length by contract.
     let (iv, data) = unsafe { (input_array::<16>(iv), input(input_ptr, len)) };
     let mut staged_out = staged(len)?;
     op(k, &iv, data, &mut staged_out).map_err(R::from)?;
-    // SAFETY: `out` was checked by `span` and `disjoint` above, is valid for
-    // `len` bytes by contract, and does not overlap this crate's staging
-    // buffer.
+    // SAFETY: `out` was checked by `admitted` above, is valid for `len`
+    // bytes by contract, and does not overlap this crate's staging buffer.
     unsafe { write_out(out, &staged_out) }
 }
 
 /// Construct an AES-CBC key handle from `key_len` bytes of key material.
 ///
-/// `key_len` is 16, 24 or 32; any other returns `InvalidInput = 5`. On
-/// success the handle is written to `*out`; release it with
-/// [`oxi_aes_cbc_key_free`]. `out` must not overlap `key`. A NULL `out`, or
-/// a NULL `key` with a non-zero `key_len`, returns 10; a module that is not
-/// operational returns 1. A failed allocation returns `Internal = 255`. On
-/// any failure `*out` is unchanged.
+/// On success the handle is written to `*out`; release it with
+/// [`oxi_aes_cbc_key_free`]. A NULL `key` or `out` returns
+/// `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+/// `key` returns `InvalidInput = 5`. A module that is not operational
+/// returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+/// Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, and
+/// a key size the active profile does not permit `AlgorithmRestricted = 6`.
+/// The module state is read again before the handle is written: when the
+/// module has failed, the key is zeroized and released and 1 is returned.
+/// On any failure `*out` is unchanged.
 ///
 /// # Safety
 ///
@@ -1255,13 +1371,15 @@ pub unsafe extern "C" fn oxi_aes_cbc_key_free(key: *mut OxiAesCbcKey) {
 ///
 /// Buffers: `iv`, 16 bytes, which must be unpredictable (SP 800-38A
 /// Appendix C); `in`, `len` bytes, a positive multiple of 16; `out`, `len`
-/// writable bytes. No range may overlap `out` or the handle: an overlap,
-/// in-place encryption included, returns `InvalidInput = 5`. A handle of
-/// another mode returns `InvalidInput = 5`. A NULL `key` returns 10; a
-/// module that is not operational returns 1.
+/// writable bytes. A NULL `key` or `iv` returns `NullPointer = 10`. No range
+/// may overlap `out` or the handle: an overlap, in-place encryption
+/// included, returns `InvalidInput = 5`, as do a handle of another mode and
+/// a NULL `in` or `out` with a non-zero `len`. A module that is not
+/// operational returns `NotOperational = 1`.
 ///
-/// A `len` that is not a multiple of 16 returns `NotBlockAligned = 20`, a
-/// `len` of 0 `InvalidPayloadLength = 26`. `out` is written only on success.
+/// A `len` of 0 then returns `InvalidPayloadLength = 26`, and one that is
+/// not a multiple of 16 `NotBlockAligned = 20`. Staging memory that cannot
+/// be had returns `Internal = 255`. `out` is written only on success.
 ///
 /// # Safety
 ///
@@ -1277,7 +1395,7 @@ pub unsafe extern "C" fn oxi_aes_cbc_encrypt(
 ) -> c_int {
     // SAFETY: every pointer meets `block_mode`'s contract, which is this
     // function's.
-    code(unsafe { block_mode(key, iv, r#in, len, out, cbc_encrypt) })
+    code(unsafe { block_mode(key, iv, r#in, len, out, Some(check_cbc_len), cbc_encrypt) })
 }
 
 /// AES-CBC decryption (SP 800-38A §6.2).
@@ -1300,17 +1418,21 @@ pub unsafe extern "C" fn oxi_aes_cbc_decrypt(
 ) -> c_int {
     // SAFETY: every pointer meets `block_mode`'s contract, which is this
     // function's.
-    code(unsafe { block_mode(key, iv, r#in, len, out, cbc_decrypt) })
+    code(unsafe { block_mode(key, iv, r#in, len, out, Some(check_cbc_len), cbc_decrypt) })
 }
 
 /// Construct an AES-CTR key handle from `key_len` bytes of key material.
 ///
-/// `key_len` is 16, 24 or 32; any other returns `InvalidInput = 5`. On
-/// success the handle is written to `*out`; release it with
-/// [`oxi_aes_ctr_key_free`]. `out` must not overlap `key`. A NULL `out`, or
-/// a NULL `key` with a non-zero `key_len`, returns 10; a module that is not
-/// operational returns 1. A failed allocation returns `Internal = 255`. On
-/// any failure `*out` is unchanged.
+/// On success the handle is written to `*out`; release it with
+/// [`oxi_aes_ctr_key_free`]. A NULL `key` or `out` returns
+/// `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+/// `key` returns `InvalidInput = 5`. A module that is not operational
+/// returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+/// Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, and
+/// a key size the active profile does not permit `AlgorithmRestricted = 6`.
+/// The module state is read again before the handle is written: when the
+/// module has failed, the key is zeroized and released and 1 is returned.
+/// On any failure `*out` is unchanged.
 ///
 /// # Safety
 ///
@@ -1347,12 +1469,14 @@ pub unsafe extern "C" fn oxi_aes_ctr_key_free(key: *mut OxiAesCtrKey) {
 /// operation.
 ///
 /// Buffers: `counter`, 16 bytes; `in`, `len` bytes, any length; `out`, `len`
-/// writable bytes. No range may overlap `out` or the handle: an overlap,
-/// in-place operation included, returns `InvalidInput = 5`. A handle of
-/// another mode returns `InvalidInput = 5`. A NULL `key` returns 10; a
-/// module that is not operational returns 1. No counter block may repeat
-/// under one key (SP 800-38A Appendix B); that is the caller's duty. `out`
-/// is written only on success.
+/// writable bytes. `in` and `out` may be NULL with a `len` of 0. A NULL
+/// `key` or `counter` returns `NullPointer = 10`. No range may overlap `out`
+/// or the handle: an overlap, in-place operation included, returns
+/// `InvalidInput = 5`, as do a handle of another mode and a NULL `in` or
+/// `out` with a non-zero `len`. A module that is not operational returns
+/// `NotOperational = 1`, and staging memory that cannot be had
+/// `Internal = 255`. No counter block may repeat under one key (SP 800-38A
+/// Appendix B); that is the caller's duty. `out` is written only on success.
 ///
 /// # Safety
 ///
@@ -1368,7 +1492,7 @@ pub unsafe extern "C" fn oxi_aes_ctr(
 ) -> c_int {
     // SAFETY: every pointer meets `block_mode`'s contract, which is this
     // function's.
-    code(unsafe { block_mode(key, counter, r#in, len, out, ctr) })
+    code(unsafe { block_mode(key, counter, r#in, len, out, None, ctr) })
 }
 
 // ── KW and KWP ───────────────────────────────────────────────────────
@@ -1403,33 +1527,36 @@ unsafe fn kw(
     direction: Direction,
     op: KwOp,
 ) -> Result<(), R> {
-    // SAFETY: `key` is NULL or a live handle by contract, as `enter`
+    // SAFETY: `key` is NULL or a live handle by contract, as `handle_key`
     // requires.
-    let k = unsafe { enter::<KwKey>(key) }?;
-    let data_span = span(data, len, false)?;
+    let k = unsafe { handle_key::<KwKey>(key) };
+    // A `len` at which the sum saturates is above `isize::MAX`, which `span`
+    // refuses.
     let out_len = match direction {
-        Direction::Wrap => len.checked_add(8).ok_or(R::InvalidInput)?,
+        Direction::Wrap => len.saturating_add(8),
         Direction::Unwrap => len.saturating_sub(8),
     };
-    disjoint(&[
-        handle_span::<KwKey>(key),
-        data_span,
-        span(out, out_len, true)?,
-    ])?;
+    let k = admitted(
+        k,
+        [
+            Ok(handle_span::<KwKey>(key)),
+            span(data, len, false, Null::Optional),
+            span(out, out_len, true, Null::Optional),
+        ],
+    )?;
     match direction {
         Direction::Wrap => check_kw_plaintext_len(len),
         Direction::Unwrap => check_kw_ciphertext_len(len),
     }
     .map_err(R::from)?;
-    // SAFETY: `data` passed `span` and `disjoint` above, so it is non-NULL
-    // or empty and shares no byte with `out` or the handle; it is valid for
-    // `len` bytes by contract.
+    // SAFETY: `data` passed `admitted` above, so it is non-NULL or empty and
+    // shares no byte with `out` or the handle; it is valid for `len` bytes
+    // by contract.
     let data = unsafe { input(data, len) };
     let mut staged_out = staged(out_len)?;
     op(k, data, &mut staged_out).map_err(R::from)?;
-    // SAFETY: `out` was checked by `span` and `disjoint` above, is valid for
-    // `out_len` bytes by contract, and does not overlap this crate's staging
-    // buffer.
+    // SAFETY: `out` was checked by `admitted` above, is valid for `out_len`
+    // bytes by contract, and does not overlap this crate's staging buffer.
     unsafe { write_out(out, &staged_out) }
 }
 
@@ -1459,15 +1586,18 @@ unsafe fn kwp(
     direction: Direction,
     op: KwpOp,
 ) -> Result<(), R> {
-    // SAFETY: `key` is NULL or a live handle by contract, as `enter`
+    // SAFETY: `key` is NULL or a live handle by contract, as `handle_key`
     // requires.
-    let k = unsafe { enter::<KwKey>(key) }?;
-    disjoint(&[
-        handle_span::<KwKey>(key),
-        span(data, len, false)?,
-        span(out, out_cap, true)?,
-        span(written, size_of::<usize>(), true)?,
-    ])?;
+    let k = unsafe { handle_key::<KwKey>(key) };
+    let k = admitted(
+        k,
+        [
+            Ok(handle_span::<KwKey>(key)),
+            span(data, len, false, Null::Optional),
+            span(out, out_cap, true, Null::Optional),
+            span(written, size_of::<usize>(), true, Null::Required),
+        ],
+    )?;
     let staged_len = match direction {
         Direction::Wrap => {
             let wrapped = kwp_wrapped_len(len).map_err(R::from)?;
@@ -1481,9 +1611,9 @@ unsafe fn kwp(
             len.saturating_sub(8)
         }
     };
-    // SAFETY: `data` passed `span` and `disjoint` above, so it is non-NULL
-    // or empty and shares no byte with an output or the handle; it is valid
-    // for `len` bytes by contract.
+    // SAFETY: `data` passed `admitted` above, so it is non-NULL or empty and
+    // shares no byte with an output or the handle; it is valid for `len`
+    // bytes by contract.
     let data = unsafe { input(data, len) };
     let mut staged_out = staged(staged_len)?;
     let n = op(k, data, &mut staged_out).map_err(R::from)?;
@@ -1492,12 +1622,11 @@ unsafe fn kwp(
         return Err(R::BufferTooSmall);
     }
     let n_bytes = n.to_ne_bytes();
-    // SAFETY: `written` was checked non-NULL, and `out` non-NULL or empty,
-    // by `span`, and both are disjoint from every range by `disjoint` above;
-    // `out`
-    // is valid for `out_cap >= n` bytes and `written` for one `uintptr_t`
-    // by contract, written bytewise so its alignment does not matter, and
-    // neither overlaps this crate's staging buffer or `n_bytes`.
+    // SAFETY: `admitted` found `written` non-NULL, `out` non-NULL or empty,
+    // and both disjoint from every range; `out` is valid for `out_cap >= n`
+    // bytes and `written` for one `uintptr_t` by contract, written bytewise
+    // so its alignment does not matter, and neither overlaps this crate's
+    // staging buffer or `n_bytes`.
     unsafe { write_all(&[(out, result), (written.cast::<u8>(), n_bytes.as_slice())]) }
 }
 
@@ -1505,12 +1634,16 @@ unsafe fn kwp(
 /// material, for KW and KWP (SP 800-38F) in both the forward and the
 /// inverse-cipher variants.
 ///
-/// `key_len` is 16, 24 or 32; any other returns `InvalidInput = 5`. On
-/// success the handle is written to `*out`; release it with
-/// [`oxi_aes_kw_key_free`]. `out` must not overlap `key`. A NULL `out`, or
-/// a NULL `key` with a non-zero `key_len`, returns 10; a module that is not
-/// operational returns 1. A failed allocation returns `Internal = 255`. On
-/// any failure `*out` is unchanged.
+/// On success the handle is written to `*out`; release it with
+/// [`oxi_aes_kw_key_free`]. A NULL `key` or `out` returns
+/// `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+/// `key` returns `InvalidInput = 5`. A module that is not operational
+/// returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+/// Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, and
+/// a key size the active profile does not permit `AlgorithmRestricted = 6`.
+/// The module state is read again before the handle is written: when the
+/// module has failed, the key is zeroized and released and 1 is returned.
+/// On any failure `*out` is unchanged.
 ///
 /// # Safety
 ///
@@ -1544,13 +1677,15 @@ pub unsafe extern "C" fn oxi_aes_kw_key_free(key: *mut OxiAesKwKey) {
 /// AES-KW wrap (SP 800-38F §6.2 Algorithm 3, KW-AE).
 ///
 /// Buffers: `pt`, `pt_len` bytes, a multiple of 8 of at least 16 and fewer
-/// than 2^54 semiblocks; `out`, `pt_len + 8` writable bytes. No range may
-/// overlap `out` or the handle: an overlap, in-place wrapping included,
-/// returns `InvalidInput = 5`. A handle of another mode returns
-/// `InvalidInput = 5`. A NULL `key` returns 10; a module that is not
-/// operational returns 1. A length KW does not accept returns
-/// `LengthMismatch = 23` or `InvalidPayloadLength = 26`. `out` is written
-/// only on success.
+/// than 2^54 semiblocks; `out`, `pt_len + 8` writable bytes. A NULL `key`
+/// returns `NullPointer = 10`. No range may overlap `out` or the handle: an
+/// overlap, in-place wrapping included, returns `InvalidInput = 5`, as do a
+/// handle of another mode, a NULL `pt` with a non-zero `pt_len` and a NULL
+/// `out`. A module that is not operational returns `NotOperational = 1`. A
+/// `pt_len` below 16 or not a multiple of 8 then returns
+/// `LengthMismatch = 23`, one of 2^54 semiblocks or more
+/// `InvalidPayloadLength = 26`, and staging memory that cannot be had
+/// `Internal = 255`. `out` is written only on success.
 ///
 /// # Safety
 ///
@@ -1570,14 +1705,18 @@ pub unsafe extern "C" fn oxi_aes_kw_wrap(
 /// AES-KW unwrap (SP 800-38F §6.2 Algorithm 4, KW-AD).
 ///
 /// Buffers: `ct`, `ct_len` bytes, a multiple of 8 of at least 24; `out`,
-/// `ct_len - 8` writable bytes. No range may overlap `out` or the handle:
-/// an overlap returns `InvalidInput = 5`. A handle of another mode returns
-/// `InvalidInput = 5`. A NULL `key` returns 10; a module that is not
-/// operational returns 1. An integrity check value that does not verify
-/// returns `TagMismatch = 22`, a length KW does not accept
-/// `LengthMismatch = 23` or `InvalidPayloadLength = 26`. On any failure
-/// nothing is written to `out`: the unwrapped key is copied out only once
-/// it has verified.
+/// `ct_len - 8` writable bytes. A NULL `key` returns `NullPointer = 10`. No
+/// range may overlap `out` or the handle: an overlap returns
+/// `InvalidInput = 5`, as do a handle of another mode and a NULL pointer
+/// with a non-zero length. A module that is not operational returns
+/// `NotOperational = 1`. A `ct_len` below 24 or not a multiple of 8 then
+/// returns `LengthMismatch = 23`, one of more than 2^54 semiblocks
+/// `InvalidPayloadLength = 26`, staging memory that cannot be had
+/// `Internal = 255`, and an integrity check value that does not verify
+/// `TagMismatch = 22`. The module state is read again after the comparison:
+/// when the module has failed, 1 is returned in place of 0 and of 22. On
+/// any failure nothing is written to `out`: the unwrapped key is copied out
+/// only once it has verified.
 ///
 /// # Safety
 ///
@@ -1599,15 +1738,17 @@ pub unsafe extern "C" fn oxi_aes_kw_unwrap(
 /// Buffers: `pt`, `pt_len` bytes, 1 to 2^32 − 8; `out`, `out_cap` writable
 /// bytes, at least the wrapped length `((pt_len + 7) / 8) * 8 + 8`;
 /// `written`, one writable `uintptr_t`, set to the wrapped length on
-/// success. No range may overlap `out`, `written` or the handle: an
-/// overlap returns `InvalidInput = 5`. A handle of another mode returns
-/// `InvalidInput = 5`. A NULL `key` or `written` returns 10; a module that
-/// is not operational returns 1. A `pt_len` of 0 returns
-/// `LengthMismatch = 23`, one above 2^32 − 8 `InvalidPayloadLength = 26`,
-/// and then an `out_cap` below the wrapped length `BufferTooSmall = 11`.
-/// `out` and `written` are written only on success.
-/// On any failure nothing of them survives in the caller's buffers: an
-/// `out` copied before the copy of `written` is refused is zeroed.
+/// success. A NULL `key` or `written` returns `NullPointer = 10`. No range
+/// may overlap `out`, `written` or the handle: an overlap returns
+/// `InvalidInput = 5`, as do a handle of another mode and a NULL `pt` or
+/// `out` with a non-zero length. A module that is not operational returns
+/// `NotOperational = 1`. A `pt_len` of 0 then returns
+/// `LengthMismatch = 23`, one above 2^32 − 8 `InvalidPayloadLength = 26`, an
+/// `out_cap` below the wrapped length `BufferTooSmall = 11`, and staging
+/// memory that cannot be had `Internal = 255`. `out` and `written` are
+/// written only on success. On any failure nothing of them survives in the
+/// caller's buffers: an `out` copied before the copy of `written` is refused
+/// is zeroed.
 ///
 /// # Safety
 ///
@@ -1643,20 +1784,24 @@ pub unsafe extern "C" fn oxi_aes_kwp_wrap(
 ///
 /// Buffers: `ct`, `ct_len` bytes, a multiple of 8 from 16 to 2^32; `out`,
 /// `out_cap` writable bytes, at least the unwrapped length; `written`, one
-/// writable `uintptr_t`, set to the unwrapped length on success. No range
-/// may overlap `out`, `written` or the handle: an overlap returns
-/// `InvalidInput = 5`. A handle of another mode returns
-/// `InvalidInput = 5`. A NULL `key` or `written` returns 10; a module that
-/// is not operational returns 1. A `ct_len` below 16 or not a multiple of 8
-/// returns `LengthMismatch = 23`, and one above 2^32
-/// `InvalidPayloadLength = 26`, before any cipher call. An integrity check
-/// value or padding that does not verify returns `TagMismatch = 22`, and an
-/// `out_cap` below the unwrapped length `BufferTooSmall = 11`. `out_cap` is
-/// compared with the unwrapped length only after verification, so
-/// `TagMismatch = 22` takes precedence over `BufferTooSmall = 11`. The
-/// unwrapped key is copied out only once it has verified, and on any
-/// failure nothing of `out` or `written` survives in the caller's buffers:
-/// an `out` copied before the copy of `written` is refused is zeroed.
+/// writable `uintptr_t`, set to the unwrapped length on success. A NULL
+/// `key` or `written` returns `NullPointer = 10`. No range may overlap
+/// `out`, `written` or the handle: an overlap returns `InvalidInput = 5`, as
+/// do a handle of another mode and a NULL `ct` or `out` with a non-zero
+/// length. A module that is not operational returns `NotOperational = 1`. A
+/// `ct_len` below 16 or not a multiple of 8 then returns
+/// `LengthMismatch = 23`, and one above 2^32 `InvalidPayloadLength = 26`,
+/// before any cipher call. Staging memory that cannot be had returns
+/// `Internal = 255`, an integrity check value or padding that does not
+/// verify `TagMismatch = 22`, and an `out_cap` below the unwrapped length
+/// `BufferTooSmall = 11`. `out_cap` is compared with the unwrapped length
+/// only after verification, so `TagMismatch = 22` takes precedence over
+/// `BufferTooSmall = 11`. The module state is read again after the
+/// comparison: when the module has failed, 1 is returned in place of 0, of
+/// 22 and of 11. The unwrapped key is copied out only once it has verified,
+/// and on any failure nothing of `out` or `written` survives in the
+/// caller's buffers: an `out` copied before the copy of `written` is
+/// refused is zeroed.
 ///
 /// # Safety
 ///
@@ -1709,7 +1854,9 @@ pub unsafe extern "C" fn oxi_aes_kw_wrap_inverse(
 /// AES-KW unwrap with the forward cipher (SP 800-38F §6.4, the inverse of
 /// [`oxi_aes_kw_wrap_inverse`]). The buffers and codes of
 /// [`oxi_aes_kw_unwrap`]; on any failure nothing is written to `out`. A
-/// NULL `key` returns 10; a module that is not operational returns 1.
+/// NULL `key` returns 10; a module that is not operational returns 1. The
+/// module state is read again after the comparison: when the module has
+/// failed, 1 is returned in place of 0 and of 22.
 ///
 /// # Safety
 ///
@@ -1762,7 +1909,9 @@ pub unsafe extern "C" fn oxi_aes_kwp_wrap_inverse(
 /// [`oxi_aes_kwp_unwrap`], including its precedence of `TagMismatch = 22`
 /// over `BufferTooSmall = 11`; on any failure nothing of `out` or `written`
 /// survives in the caller's buffers. A NULL `key` returns 10; a module that
-/// is not operational returns 1.
+/// is not operational returns 1. The module state is read again after the
+/// comparison: when the module has failed, 1 is returned in place of 0, of
+/// 22 and of 11.
 ///
 /// # Safety
 ///
@@ -1797,13 +1946,18 @@ pub unsafe extern "C" fn oxi_aes_kwp_unwrap_inverse(
 /// Construct a CMAC key handle (SP 800-38B) from `key_len` bytes of key
 /// material with a MAC length of `mac_len` bytes, fixed for the key.
 ///
-/// `key_len` is 16, 24 or 32 and `mac_len` 8 to 16; any other returns
-/// `InvalidInput = 5`. On success the handle is written to `*out`; release
-/// it with [`oxi_aes_cmac_key_free`]. `out` must not overlap `key`. A NULL
-/// `out`, or a NULL `key` with a non-zero `key_len`, returns 10; a module
-/// that is not operational returns 1. A failed allocation returns
-/// `Internal = 255`. On any failure `*out` is unchanged. SP 800-38B
-/// Appendix B recommends at most 2^48 messages under one key.
+/// On success the handle is written to `*out`; release it with
+/// [`oxi_aes_cmac_key_free`]. A NULL `key` or `out` returns
+/// `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+/// `key` returns `InvalidInput = 5`. A module that is not operational
+/// returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+/// Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, a
+/// key size the active profile does not permit `AlgorithmRestricted = 6`,
+/// and a `mac_len` outside 8 to 16 `InvalidInput = 5`. The module state is
+/// read again before the handle is written: when the module has failed, the
+/// key is zeroized and released and 1 is returned. On any failure `*out` is
+/// unchanged. SP 800-38B Appendix B recommends at most 2^48 messages under
+/// one key.
 ///
 /// # Safety
 ///
@@ -1842,10 +1996,12 @@ pub unsafe extern "C" fn oxi_aes_cmac_key_free(key: *mut OxiAesCmacKey) {
 /// Compute the CMAC (SP 800-38B §6.2) of `msg` into `mac`.
 ///
 /// Buffers: `msg`, `msg_len` bytes, NULL with a length of 0 allowed; `mac`,
-/// the key's MAC length in writable bytes. No range may overlap `mac` or
-/// the handle: an overlap returns `InvalidInput = 5`. A handle of another
-/// mode returns `InvalidInput = 5`. A NULL `key` returns 10; a module that
-/// is not operational returns 1. `mac` is written only on success.
+/// the key's MAC length in writable bytes. A NULL `key` or `mac` returns
+/// `NullPointer = 10`. No range may overlap `mac` or the handle: an overlap
+/// returns `InvalidInput = 5`, as do a handle of another mode and a NULL
+/// `msg` with a non-zero `msg_len`. A module that is not operational returns
+/// `NotOperational = 1`, and staging memory that cannot be had
+/// `Internal = 255`. `mac` is written only on success.
 ///
 /// # Safety
 ///
@@ -1874,23 +2030,27 @@ unsafe fn cmac_compute(
     msg_len: usize,
     mac: *mut u8,
 ) -> Result<(), R> {
-    // SAFETY: `key` is NULL or a live handle by contract, as `enter`
+    // SAFETY: `key` is NULL or a live handle by contract, as `handle_key`
     // requires.
-    let k = unsafe { enter::<CmacKey>(key) }?;
-    disjoint(&[
-        handle_span::<CmacKey>(key),
-        span(msg, msg_len, false)?,
-        span(mac, k.mac_len(), true)?,
-    ])?;
-    // SAFETY: `msg` passed `span` and `disjoint` above, so it is non-NULL or
-    // empty and shares no byte with `mac` or the handle; it is valid for
-    // `msg_len` bytes by contract.
+    let k = unsafe { handle_key::<CmacKey>(key) };
+    let mac_len = k.map_or(0, CmacKey::mac_len);
+    let k = admitted(
+        k,
+        [
+            Ok(handle_span::<CmacKey>(key)),
+            span(msg, msg_len, false, Null::Optional),
+            span(mac, mac_len, true, Null::Required),
+        ],
+    )?;
+    // SAFETY: `msg` passed `admitted` above, so it is non-NULL or empty and
+    // shares no byte with `mac` or the handle; it is valid for `msg_len`
+    // bytes by contract.
     let msg = unsafe { input(msg, msg_len) };
-    let mut staged_mac = staged(k.mac_len())?;
+    let mut staged_mac = staged(mac_len)?;
     cmac(k, msg, &mut staged_mac).map_err(R::from)?;
-    // SAFETY: `mac` was checked by `span` and `disjoint` above, is valid for
-    // the key's MAC length by contract, and does not overlap this crate's
-    // staging buffer.
+    // SAFETY: `mac` was checked by `admitted` above, is valid for the key's
+    // MAC length by contract, and does not overlap this crate's staging
+    // buffer.
     unsafe { write_out(mac, &staged_mac) }
 }
 
@@ -1898,10 +2058,11 @@ unsafe fn cmac_compute(
 /// byte of the key's MAC length without an early exit.
 ///
 /// Buffers: `msg`, `msg_len` bytes, NULL with a length of 0 allowed; `mac`,
-/// the key's MAC length in bytes. No range may overlap the handle: an
-/// overlap returns `InvalidInput = 5`. A handle of another mode returns
-/// `InvalidInput = 5`. A NULL `key` returns 10; a module that is not
-/// operational returns 1. A MAC that does not verify returns
+/// the key's MAC length in bytes. A NULL `key` or `mac` returns
+/// `NullPointer = 10`. No range may overlap the handle: an overlap returns
+/// `InvalidInput = 5`, as do a handle of another mode and a NULL `msg` with
+/// a non-zero `msg_len`. A module that is not operational returns
+/// `NotOperational = 1`. A MAC that does not verify returns
 /// `TagMismatch = 22`. The module state is read again after the comparison:
 /// when the module has failed, 1 is returned in place of 0 and of 22.
 /// Nothing is written.
@@ -1933,25 +2094,32 @@ unsafe fn cmac_check(
     msg_len: usize,
     mac: *const u8,
 ) -> Result<(), R> {
-    // SAFETY: `key` is NULL or a live handle by contract, as `enter`
+    // SAFETY: `key` is NULL or a live handle by contract, as `handle_key`
     // requires.
-    let k = unsafe { enter::<CmacKey>(key) }?;
-    disjoint(&[
-        handle_span::<CmacKey>(key),
-        span(msg, msg_len, false)?,
-        span(mac, k.mac_len(), false)?,
-    ])?;
-    // SAFETY: `msg` and `mac` passed `span` and `disjoint` above, so each
-    // is non-NULL or empty and shares no byte with the handle; each is valid
-    // for its length by contract.
-    let (msg, mac) = unsafe { (input(msg, msg_len), input(mac, k.mac_len())) };
+    let k = unsafe { handle_key::<CmacKey>(key) };
+    let mac_len = k.map_or(0, CmacKey::mac_len);
+    let k = admitted(
+        k,
+        [
+            Ok(handle_span::<CmacKey>(key)),
+            span(msg, msg_len, false, Null::Optional),
+            span(mac, mac_len, false, Null::Required),
+        ],
+    )?;
+    // SAFETY: `msg` and `mac` passed `admitted` above, so each is non-NULL
+    // or empty and shares no byte with the handle; each is valid for its
+    // length by contract.
+    let (msg, mac) = unsafe { (input(msg, msg_len), input(mac, mac_len)) };
     cmac_verify(k, msg, mac).map_err(R::from)
 }
+
+#[cfg(all(test, feature = "fault-injection"))]
+mod fault_tests;
 
 /// Kani proofs of `span` and `shares_byte`, run by `cargo kani -p oxicrypt-ffi`.
 #[cfg(kani)]
 mod proofs {
-    use super::{R, shares_byte, span};
+    use super::{Null, R, shares_byte, span};
     use core::ptr::without_provenance;
 
     /// `shares_byte` reports an overlap exactly when some address lies in
@@ -1959,26 +2127,34 @@ mod proofs {
     #[kani::proof]
     fn shares_byte_is_exactly_a_common_byte() {
         let (a, a_len, b, b_len): (usize, usize, usize, usize) = kani::any();
-        kani::assume(span(without_provenance::<u8>(a), a_len, false).is_ok());
-        kani::assume(span(without_provenance::<u8>(b), b_len, false).is_ok());
+        kani::assume(span(without_provenance::<u8>(a), a_len, false, Null::Optional).is_ok());
+        kani::assume(span(without_provenance::<u8>(b), b_len, false, Null::Optional).is_ok());
         let common = a_len > 0 && b_len > 0 && a.max(b) < (a + a_len).min(b + b_len);
         assert_eq!(shares_byte((a, a_len), (b, b_len)), common);
     }
 
     /// `span` accepts a range exactly when it does not wrap, is no longer
-    /// than `isize::MAX` and is not NULL with a length, and refuses the rest
-    /// with the documented code.
+    /// than `isize::MAX` and is not a NULL its kind refuses, and refuses the
+    /// rest with the documented code: a NULL required pointer whatever its
+    /// length, and a NULL pointer of another kind only with a length.
     #[kani::proof]
     fn span_accepts_no_range_that_wraps() {
-        let (addr, len, writable): (usize, usize, bool) = kani::any();
+        let (addr, len, writable, kind): (usize, usize, bool, u8) = kani::any();
+        let null = match kind {
+            0 => Null::Required,
+            1 => Null::Optional,
+            _ => Null::RequiredWithLength,
+        };
         let too_long = len > isize::MAX.unsigned_abs() || addr.checked_add(len).is_none();
-        match span(without_provenance::<u8>(addr), len, writable) {
+        let refused_null = addr == 0 && (len > 0 || null == Null::Required);
+        let ten = refused_null && null != Null::Optional;
+        match span(without_provenance::<u8>(addr), len, writable, null) {
             Ok(s) => {
-                assert!(!too_long && (addr != 0 || len == 0));
+                assert!(!too_long && !refused_null);
                 assert!(s.start == addr && s.len == len && s.writable == writable);
             }
-            Err(R::NullPointer) => assert!(addr == 0 && len > 0),
-            Err(e) => assert!(e == R::InvalidInput && too_long && (addr != 0 || len == 0)),
+            Err(R::NullPointer) => assert!(ten),
+            Err(e) => assert!(e == R::InvalidInput && !ten && (too_long || refused_null)),
         }
     }
 }
@@ -1987,6 +2163,7 @@ mod proofs {
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::kdf::counting;
     use crate::rbg::{
         WRITES_BEFORE_REFUSAL, oxi_drbg_free, oxi_drbg_instantiate, oxi_hmac_drbg_sha256_new_rbg,
     };
@@ -2056,15 +2233,29 @@ mod tests {
     #[test]
     fn span_refuses_a_range_past_the_end_of_the_address_space() {
         let top = ptr::without_provenance::<u8>(usize::MAX - 1);
-        assert!(span(top, 1, false).is_ok());
-        assert!(matches!(span(top, 2, false), Err(R::InvalidInput)));
         let low = ptr::without_provenance::<u8>(1);
         let too_long = isize::MAX.unsigned_abs() + 1;
-        assert!(matches!(span(low, too_long, false), Err(R::InvalidInput)));
-        assert!(matches!(
-            span(ptr::null::<u8>(), 1, false),
-            Err(R::NullPointer)
-        ));
+        for null in [Null::Required, Null::Optional, Null::RequiredWithLength] {
+            let check = |p: *const u8, len: usize| span(p, len, false, null).err();
+            assert_eq!(check(top, 1), None);
+            assert_eq!(check(top, 2), Some(R::InvalidInput));
+            assert_eq!(check(low, too_long), Some(R::InvalidInput));
+        }
+    }
+
+    /// A NULL pointer's code depends on its kind: a required one is refused
+    /// with 10 at any length, an optional one with 5 and one of the other
+    /// families' with 10 when it has a length, and neither of those two
+    /// without one.
+    #[test]
+    fn span_refuses_null_by_kind() {
+        let null = |len: usize, kind: Null| span(ptr::null::<u8>(), len, false, kind).err();
+        assert_eq!(null(0, Null::Required), Some(R::NullPointer));
+        assert_eq!(null(1, Null::Required), Some(R::NullPointer));
+        assert_eq!(null(0, Null::Optional), None);
+        assert_eq!(null(1, Null::Optional), Some(R::InvalidInput));
+        assert_eq!(null(0, Null::RequiredWithLength), None);
+        assert_eq!(null(1, Null::RequiredWithLength), Some(R::NullPointer));
     }
 
     /// Makes the module operational. Initialisation is process-global and
@@ -2320,15 +2511,20 @@ mod tests {
         }
     }
 
-    /// A NULL pointer with a non-zero length returns 10; NULL with a length
-    /// of 0 is an empty input.
+    /// A NULL message with a non-zero length returns 5, and with a length of
+    /// 0 is an empty input. A NULL MAC or handle returns 10, before the 5 of
+    /// a length above `isize::MAX` or of a NULL message with a length.
     #[test]
-    fn null_with_length_returns_10() {
+    fn null_optional_with_length_returns_5_and_null_required_10() {
         setup();
         let cmac = cmac_key();
         let mut mac = [0u8; 16];
         assert_eq!(
             unsafe { oxi_aes_cmac(cmac, ptr::null(), 1, mac.as_mut_ptr()) },
+            INVALID
+        );
+        assert_eq!(
+            unsafe { oxi_aes_cmac(cmac, ptr::null(), 1, ptr::null_mut()) },
             R::NullPointer as c_int
         );
         assert_eq!(
@@ -2345,6 +2541,11 @@ mod tests {
         );
         assert_eq!(
             unsafe { oxi_aes_cmac(cmac, mac.as_ptr(), usize::MAX, ptr::null_mut()) },
+            R::NullPointer as c_int
+        );
+        let other = [0u8; 1];
+        assert_eq!(
+            unsafe { oxi_aes_cmac(cmac, other.as_ptr(), usize::MAX, mac.as_mut_ptr()) },
             INVALID,
             "a length above isize::MAX"
         );
@@ -2453,7 +2654,8 @@ mod tests {
     }
 
     /// Every validity fault of a CCM decryption's input returns 22 with
-    /// nothing written; a NULL nonce with a non-zero length returns 10.
+    /// nothing written, a NULL nonce of length 0 among them; a NULL nonce
+    /// with a non-zero length returns 5.
     #[test]
     fn ccm_open_validity_faults_return_22() {
         setup();
@@ -2482,21 +2684,23 @@ mod tests {
         flipped[15] ^= 1;
         assert_eq!(ccm_open(ccm, &nonce[..13], &ct, &flipped), mismatch);
         assert_eq!(ccm_open(ccm, &nonce[..13], &ct, &tag), (OK, false));
-        let mut out = [0xA5_u8; 20];
-        let rc = unsafe {
-            oxi_aes_ccm_open(
-                ccm,
-                ptr::null(),
-                13,
-                ptr::null(),
-                0,
-                ct.as_ptr(),
-                20,
-                tag.as_ptr(),
-                out.as_mut_ptr(),
-            )
-        };
-        assert_eq!((rc, out), (R::NullPointer as c_int, [0xA5; 20]));
+        for (nonce_len, want) in [(13, INVALID), (0, MISMATCH)] {
+            let mut out = [0xA5_u8; 20];
+            let rc = unsafe {
+                oxi_aes_ccm_open(
+                    ccm,
+                    ptr::null(),
+                    nonce_len,
+                    ptr::null(),
+                    0,
+                    ct.as_ptr(),
+                    20,
+                    tag.as_ptr(),
+                    out.as_mut_ptr(),
+                )
+            };
+            assert_eq!((rc, out), (want, [0xA5; 20]), "NULL nonce, {nonce_len}");
+        }
         unsafe { oxi_aes_ccm_key_free(ccm) };
     }
 
@@ -2826,13 +3030,10 @@ mod tests {
         setup();
         let sentinel = ptr::dangling_mut::<OxiAesGcmKey>();
         let mut h = sentinel;
-        handle::FAIL_NEXT_KEY_ALLOC.set(true);
+        counting::refuse_after(0);
         let rc = unsafe { oxi_aes_gcm_key_new(KEY.as_ptr(), 32, &raw mut h) };
+        assert!(counting::was_refused(), "no allocation was asked for");
         assert_eq!(rc, R::Internal as c_int);
-        assert!(
-            !handle::FAIL_NEXT_KEY_ALLOC.get(),
-            "the seam was not reached"
-        );
         assert_eq!(h, sentinel, "a failed construction wrote the handle");
         assert_eq!(
             unsafe { oxi_aes_gcm_key_new(KEY.as_ptr(), 32, &raw mut h) },
@@ -3057,39 +3258,38 @@ mod tests {
     }
 
     /// A CCM open whose `ct_len` the nonce's length field cannot represent
-    /// returns 22 before the Rust function runs, so no buffer of this crate
-    /// is staged and no count is charged; one byte shorter reaches the Rust
-    /// function, which charges the count.
+    /// returns 22 and charges the count what a wrong tag over the same
+    /// length charges under a nonce whose length field can.
     #[test]
-    fn ccm_open_unrepresentable_length_returns_22_uncharged() {
+    fn ccm_open_unrepresentable_length_returns_22_charged_as_a_wrong_tag() {
         setup();
         let ccm = ccm_key();
         let nonce = [0x1c_u8; 13];
         let tag = [0u8; 16];
         let ct = vec![0u8; 0x1_0000];
         let mut pt = vec![0xA5_u8; 0x1_0000];
-        let mut open = |len: usize| unsafe {
-            oxi_aes_ccm_open(
-                ccm,
-                nonce.as_ptr(),
-                13,
-                ptr::null(),
-                0,
-                ct.as_ptr(),
-                len,
-                tag.as_ptr(),
-                pt.as_mut_ptr(),
-            )
+        let mut charge = |nonce_len: usize| {
+            let before = ccm_count(ccm);
+            let rc = unsafe {
+                oxi_aes_ccm_open(
+                    ccm,
+                    nonce.as_ptr(),
+                    nonce_len,
+                    ptr::null(),
+                    0,
+                    ct.as_ptr(),
+                    ct.len(),
+                    tag.as_ptr(),
+                    pt.as_mut_ptr(),
+                )
+            };
+            assert_eq!(rc, MISMATCH, "{nonce_len}");
+            ccm_count(ccm) - before
         };
-        let before = ccm_count(ccm);
-        assert_eq!(open(0x1_0000), MISMATCH);
-        assert_eq!(ccm_count(ccm), before, "the Rust function ran");
-        assert_eq!(
-            open(0xFFFF),
-            MISMATCH,
-            "the control: a representable length"
-        );
-        assert!(ccm_count(ccm) > before);
+        let wrong_tag = charge(12);
+        // 2^16 bytes are 2^12 blocks.
+        assert!(wrong_tag > 1 << 12);
+        assert_eq!(charge(13), wrong_tag);
         assert!(pt.iter().all(|&b| b == 0xA5));
         unsafe { oxi_aes_ccm_key_free(ccm) };
     }
@@ -3230,10 +3430,10 @@ mod tests {
         }
     }
 
-    /// A NULL `aad` with an `aad_len` of 1 on a GCM seal, and a NULL
-    /// `written` on a KWP wrap, return 10.
+    /// A NULL `aad` with an `aad_len` of 1 on a GCM seal returns 5, and a
+    /// NULL `written` on a KWP wrap returns 10.
     #[test]
-    fn null_aad_and_null_written_return_10() {
+    fn null_aad_returns_5_and_null_written_10() {
         setup();
         let gcm = gcm_key();
         let d = drbg();
@@ -3253,7 +3453,7 @@ mod tests {
                 tag.as_mut_ptr(),
             )
         };
-        assert_eq!(seal_aad(ptr::null(), &mut ct), NULL);
+        assert_eq!(seal_aad(ptr::null(), &mut ct), INVALID);
         assert_eq!(seal_aad(aad.as_ptr(), &mut ct), OK, "the control");
         let kw = kw_key();
         let mut out = [0u8; 32];

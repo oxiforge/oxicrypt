@@ -27,7 +27,7 @@
 //! (`staged_output_failed_fill_zeroizes_len_bytes`); the code it returns
 //! there is unproven.
 
-use crate::aes::{disjoint, input, span};
+use crate::aes::{Null, disjoint, input, span};
 use crate::error::{OxiResult as R, status_kdf};
 use crate::pq::{admit, array};
 use core::ffi::c_int;
@@ -50,9 +50,19 @@ fn extended_master_secret_checks<P: Tls12Prf<L>, const L: usize>(
     master_secret_out: *mut u8,
 ) -> Result<(), R> {
     disjoint(&[
-        span(pre_master_secret, pre_master_secret_len, false)?,
-        span(session_hash, L, false)?,
-        span(master_secret_out, MASTER_SECRET_LEN, true)?,
+        span(
+            pre_master_secret,
+            pre_master_secret_len,
+            false,
+            Null::RequiredWithLength,
+        )?,
+        span(session_hash, L, false, Null::RequiredWithLength)?,
+        span(
+            master_secret_out,
+            MASTER_SECRET_LEN,
+            true,
+            Null::RequiredWithLength,
+        )?,
     ])?;
     admit(P::SERVICE)?;
     if pre_master_secret_len < PRE_MASTER_SECRET_MIN_LEN {
@@ -126,10 +136,15 @@ fn key_expansion_checks<P: Tls12Prf<L>, const L: usize>(
     key_block_len: usize,
 ) -> Result<(), R> {
     disjoint(&[
-        span(master_secret, MASTER_SECRET_LEN, false)?,
-        span(server_random, 32, false)?,
-        span(client_random, 32, false)?,
-        span(key_block_out, key_block_len, true)?,
+        span(
+            master_secret,
+            MASTER_SECRET_LEN,
+            false,
+            Null::RequiredWithLength,
+        )?,
+        span(server_random, 32, false, Null::RequiredWithLength)?,
+        span(client_random, 32, false, Null::RequiredWithLength)?,
+        span(key_block_out, key_block_len, true, Null::RequiredWithLength)?,
     ])?;
     admit(P::SERVICE)?;
     if key_block_len == 0 {

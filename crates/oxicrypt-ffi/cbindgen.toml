@@ -26,29 +26,40 @@ after_includes = """
 /*
  * Buffer contract of every oxi_aes_* function.
  *
- * In an operational module, every oxi_aes_* function that returns int
- * refuses its pointer and length arguments as follows, before any work:
+ * Every oxi_aes_* function that returns int checks its arguments in six
+ * steps and returns the first failure:
  *
- * - a NULL key handle, a NULL pointer with a non-zero length, or a NULL
- *   fixed-size pointer (an IV, counter, tag, MAC, `written`, the DRBG
- *   handle, or the `out` of a `_key_new` or `_key_invocations`) returns
- *   OXI_RESULT_NULL_POINTER (10);
- * - a length above SIZE_MAX / 2, or a range that runs past the top of the
- *   address space, returns OXI_RESULT_INVALID_INPUT (5);
- * - an output range that shares a byte with an input, with another output
- *   or with a handle, and an input that shares a byte with a handle,
- *   return OXI_RESULT_INVALID_INPUT (5), so in-place operation is refused;
- * - a key handle of another mode returns OXI_RESULT_INVALID_INPUT (5).
+ * 1. Its pointers. A NULL required pointer returns OXI_RESULT_NULL_POINTER
+ *    (10), before any other check: the key handle, the DRBG handle, the key
+ *    bytes of a `_key_new` whatever `key_len` is, and every buffer of fixed
+ *    size (an IV, a counter, a tag, a MAC, `iv_out`, `tag_out`, `written`,
+ *    and the `out` of a `_key_new` or `_key_invocations`). Then
+ *    OXI_RESULT_INVALID_INPUT (5) is returned for
+ *    - a key handle of another mode;
+ *    - any other pointer that is NULL with a non-zero length, the CCM nonce
+ *      included: NULL with a length of 0 is an empty buffer;
+ *    - a length above SIZE_MAX / 2, or a range that runs past the top of
+ *      the address space;
+ *    - an output range that shares a byte with an input, with another
+ *      output or with a handle, and an input that shares a byte with a
+ *      handle, so in-place operation is refused.
+ * 2. The module state: OXI_RESULT_NOT_OPERATIONAL (1).
+ * 3. In a `_key_new`, the key length, OXI_RESULT_INVALID_INPUT (5), then the
+ *    active profile, OXI_RESULT_ALGORITHM_RESTRICTED (6).
+ * 4. In oxi_aes_gcm_seal, the DRBG handle: the active profile (6), a handle
+ *    inherited from another process (5), a handle in use,
+ *    OXI_RESULT_BUSY (32).
+ * 5. The lengths and the other arguments, with the codes each function
+ *    states.
+ * 6. The operation, with its own codes.
  *
- * A module not in the operational state returns OXI_RESULT_NOT_OPERATIONAL
- * (1) after the NULL key handle check and the NULL `out` check of a
- * `_key_new`, and before the other pointer checks.
+ * An operation allocates nothing before step 6, where memory that cannot be
+ * had returns OXI_RESULT_INTERNAL (255). A `_key_new` allocates its handle
+ * after step 2, so 255 comes before the codes of steps 3 and 5.
  *
  * On any refusal every output buffer is left unwritten, except that when a
  * function has several outputs and a later copy is refused, the outputs
- * already copied are zeroed. On a KW or KWP
- * unwrap failure, in either cipher direction, `out` and `written` are left
- * unwritten.
+ * already copied are zeroed.
  */
 """
 

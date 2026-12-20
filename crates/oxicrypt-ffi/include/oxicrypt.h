@@ -23,29 +23,40 @@
 /*
  * Buffer contract of every oxi_aes_* function.
  *
- * In an operational module, every oxi_aes_* function that returns int
- * refuses its pointer and length arguments as follows, before any work:
+ * Every oxi_aes_* function that returns int checks its arguments in six
+ * steps and returns the first failure:
  *
- * - a NULL key handle, a NULL pointer with a non-zero length, or a NULL
- *   fixed-size pointer (an IV, counter, tag, MAC, `written`, the DRBG
- *   handle, or the `out` of a `_key_new` or `_key_invocations`) returns
- *   OXI_RESULT_NULL_POINTER (10);
- * - a length above SIZE_MAX / 2, or a range that runs past the top of the
- *   address space, returns OXI_RESULT_INVALID_INPUT (5);
- * - an output range that shares a byte with an input, with another output
- *   or with a handle, and an input that shares a byte with a handle,
- *   return OXI_RESULT_INVALID_INPUT (5), so in-place operation is refused;
- * - a key handle of another mode returns OXI_RESULT_INVALID_INPUT (5).
+ * 1. Its pointers. A NULL required pointer returns OXI_RESULT_NULL_POINTER
+ *    (10), before any other check: the key handle, the DRBG handle, the key
+ *    bytes of a `_key_new` whatever `key_len` is, and every buffer of fixed
+ *    size (an IV, a counter, a tag, a MAC, `iv_out`, `tag_out`, `written`,
+ *    and the `out` of a `_key_new` or `_key_invocations`). Then
+ *    OXI_RESULT_INVALID_INPUT (5) is returned for
+ *    - a key handle of another mode;
+ *    - any other pointer that is NULL with a non-zero length, the CCM nonce
+ *      included: NULL with a length of 0 is an empty buffer;
+ *    - a length above SIZE_MAX / 2, or a range that runs past the top of
+ *      the address space;
+ *    - an output range that shares a byte with an input, with another
+ *      output or with a handle, and an input that shares a byte with a
+ *      handle, so in-place operation is refused.
+ * 2. The module state: OXI_RESULT_NOT_OPERATIONAL (1).
+ * 3. In a `_key_new`, the key length, OXI_RESULT_INVALID_INPUT (5), then the
+ *    active profile, OXI_RESULT_ALGORITHM_RESTRICTED (6).
+ * 4. In oxi_aes_gcm_seal, the DRBG handle: the active profile (6), a handle
+ *    inherited from another process (5), a handle in use,
+ *    OXI_RESULT_BUSY (32).
+ * 5. The lengths and the other arguments, with the codes each function
+ *    states.
+ * 6. The operation, with its own codes.
  *
- * A module not in the operational state returns OXI_RESULT_NOT_OPERATIONAL
- * (1) after the NULL key handle check and the NULL `out` check of a
- * `_key_new`, and before the other pointer checks.
+ * An operation allocates nothing before step 6, where memory that cannot be
+ * had returns OXI_RESULT_INTERNAL (255). A `_key_new` allocates its handle
+ * after step 2, so 255 comes before the codes of steps 3 and 5.
  *
  * On any refusal every output buffer is left unwritten, except that when a
  * function has several outputs and a later copy is refused, the outputs
- * already copied are zeroed. On a KW or KWP
- * unwrap failure, in either cipher direction, `out` and `written` are left
- * unwritten.
+ * already copied are zeroed.
  */
 
 
@@ -223,8 +234,11 @@ typedef enum {
   OXI_RESULT_RBG_TOO_WEAK = 31,
   /*
    The DRBG handle is in use by another call, or the module's seed path
-   was held by another thread for longer than its wait bound. Nothing
-   was changed; retry after a pause.
+   was held by another thread for longer than its wait bound. No output
+   was written; retry after a pause. A call that finds the handle in use
+   changes nothing. When the seed path was busy, an `oxi_aes_gcm_seal`
+   whose DRBG was due a reseed has spent one invocation of its key, and
+   an instantiation leaves its DRBG handle uninstantiated.
    */
   OXI_RESULT_BUSY = 32,
   /*
@@ -234,10 +248,13 @@ typedef enum {
    */
   OXI_RESULT_ENTROPY_UNAVAILABLE = 33,
   /*
-   The key has reached the number of invocations its mode permits under
-   one key (2^32 AES-GCM encryptions, SP 800-38D §8.3; 2^61 AES-CCM
-   block-cipher invocations, SP 800-38C §5.1). Nothing was written and
-   no IV was generated; the key stays exhausted, so establish a new key.
+   The key cannot serve the call within the number of invocations its
+   mode permits under one key. Nothing was written and no IV was
+   generated; establish a new key. An AES-GCM key has reached its limit,
+   2^32 encryptions (SP 800-38D §8.3) or the lower limit it was given,
+   and stays exhausted. An AES-CCM key refuses a call that would take its
+   count past 2^61 block-cipher invocations (SP 800-38C §5.1) and leaves
+   the count as it was, so a shorter message may still succeed.
    */
   OXI_RESULT_KEY_EXHAUSTED = 34,
   /*
@@ -7830,12 +7847,16 @@ int oxi_rsa_4096_oaep_decrypt_sha256(const OxiRsaPrivateKey4096 *key,
  Construct an AES-GCM key handle from `key_len` bytes of key material,
  with a count of 0 and a limit of 2^32 encryptions (SP 800-38D §8.3).
 
- `key_len` is 16, 24 or 32; any other returns `InvalidInput = 5`. On
- success the handle is written to `*out`; release it with
- [`oxi_aes_gcm_key_free`]. `out` must not overlap `key`. A NULL `out`, or
- a NULL `key` with a non-zero `key_len`, returns 10; a module that is not
- operational returns 1. A failed allocation returns `Internal = 255`. On
- any failure `*out` is unchanged. The buffer contract of every
+ On success the handle is written to `*out`; release it with
+ [`oxi_aes_gcm_key_free`]. A NULL `key` or `out` returns
+ `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+ `key` returns `InvalidInput = 5`. A module that is not operational
+ returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+ Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, and
+ a key size the active profile does not permit `AlgorithmRestricted = 6`.
+ The module state is read again before the handle is written: when the
+ module has failed, the key is zeroized and released and 1 is returned.
+ On any failure `*out` is unchanged. The buffer contract of every
  `oxi_aes_*` function, this one included, is stated at the top of this
  header.
 
@@ -7851,13 +7872,13 @@ int oxi_aes_gcm_key_new(const uint8_t *key, uintptr_t key_len, OxiAesGcmKey **ou
  its count preloaded to `used`: the encryptions earlier instances of the
  same key bytes performed, as read from [`oxi_aes_gcm_key_invocations`].
 
- A `used` above 2^32 returns `InvalidInput = 5`; a `used` of 2^32 builds
- a key that is already exhausted. The operator sums the counts of every
- instance of one key and establishes a new key before the sum reaches
- 2^32; the module sees one instance only. A NULL `out`, or a NULL `key`
- with a non-zero `key_len`, returns 10; a module that is not operational
- returns 1. A failed allocation returns `Internal = 255`. On any failure
- `*out` is unchanged.
+ The codes are those of [`oxi_aes_gcm_key_new`], a NULL `key` returning
+ 10 whatever `key_len` is and a module that is not operational 1, and
+ after them `InvalidInput = 5` for a `used` above 2^32. A `used` of 2^32
+ builds a key that is already exhausted. On any failure `*out` is
+ unchanged. The operator sums the counts of every instance of one key and
+ establishes a new key before the sum reaches 2^32; the module sees one
+ instance only.
 
  # Safety
 
@@ -7873,12 +7894,11 @@ int oxi_aes_gcm_key_new_with_count(const uint8_t *key,
  a count of 0 and a limit of `limit` encryptions: this instance's share
  of the 2^32 permitted under the key bytes.
 
- A `limit` of 0 or above 2^32 returns `InvalidInput = 5`. The operator
- keeps the sum of the shares of one key at or below 2^32; the module does
- not see the other instances. A NULL `out`, or a NULL `key` with a
- non-zero `key_len`, returns 10; a module that is not operational
- returns 1. A failed allocation returns `Internal = 255`. On any failure
- `*out` is unchanged.
+ The codes are those of [`oxi_aes_gcm_key_new`], a NULL `key` returning
+ 10 whatever `key_len` is and a module that is not operational 1, and
+ after them `InvalidInput = 5` for a `limit` of 0 or above 2^32. On any
+ failure `*out` is unchanged. The operator keeps the sum of the shares of
+ one key at or below 2^32; the module does not see the other instances.
 
  # Safety
 
@@ -7893,9 +7913,9 @@ int oxi_aes_gcm_key_new_with_limit(const uint8_t *key,
  Write to `*out` the number of encryptions reserved under the handle,
  including any preloaded by [`oxi_aes_gcm_key_new_with_count`].
 
- A handle of another mode returns `InvalidInput = 5`. `out` must not
- overlap the handle. A NULL `key` returns 10; a module that is not
- operational returns 1.
+ A NULL `key` or `out` returns `NullPointer = 10`. A handle of another
+ mode, or an `out` that overlaps the handle, returns `InvalidInput = 5`.
+ A module that is not operational returns `NotOperational = 1`.
 
  # Safety
 
@@ -7922,24 +7942,33 @@ void oxi_aes_gcm_key_free(OxiAesGcmKey *key);
 
  Buffers: `aad`, `aad_len` bytes; `plaintext`, `pt_len` bytes;
  `ciphertext`, `pt_len` writable bytes; `iv_out`, 12 writable bytes;
- `tag_out`, 16 writable bytes. `aad` and `plaintext` may be NULL with a
- length of 0. No range may overlap a writable range or either handle,
- and the DRBG handle may not be the key handle: an overlap, in-place
- encryption included, returns `InvalidInput = 5`. A handle of another
- mode returns `InvalidInput = 5`. A NULL `key` returns 10; a module that
- is not operational returns 1.
+ `tag_out`, 16 writable bytes. `aad`, `plaintext` and `ciphertext` may be
+ NULL with a length of 0. A NULL `key`, `drbg`, `iv_out` or `tag_out`
+ returns `NullPointer = 10`. No range may overlap a writable range or
+ either handle, and the DRBG handle may not be the key handle: an
+ overlap, in-place encryption included, returns `InvalidInput = 5`, as do
+ a handle of another mode and a NULL pointer with a non-zero length. A
+ module that is not operational returns `NotOperational = 1`.
 
- The DRBG handle is taken as `oxi_drbg_generate` takes it, with its codes:
- `Uninstantiated = 8` for a handle never instantiated, `Busy = 32` for one
- in use, `InvalidInput = 5` for one inherited from another process.
- Plaintext longer than 2^36 − 32 bytes returns
- `InvalidPayloadLength = 26`, AAD longer than 2^61 − 1 bytes
- `InvalidAadLength = 27`. A key that has reached its limit returns
- `KeyExhausted = 34` before any IV is drawn, and stays exhausted; an
- encryption whose IV draw fails still spends one invocation. On success
- the ciphertext, the IV and the tag are written. On any failure nothing
- of them survives in the caller's buffers: an output copied before a
- later copy is refused is zeroed.
+ The DRBG handle is then taken as `oxi_drbg_generate` takes it, before
+ the lengths are checked and before an invocation is spent: one the
+ active profile does not permit returns `AlgorithmRestricted = 6`, one
+ inherited from another process `InvalidInput = 5`, and one in use
+ `Busy = 32`. Plaintext longer than 2^36 − 32 bytes then returns
+ `InvalidPayloadLength = 26`, and AAD longer than 2^61 − 1 bytes
+ `InvalidAadLength = 27`.
+
+ Staging memory that cannot be had returns `Internal = 255`. A key that
+ has reached its limit returns `KeyExhausted = 34` before any IV is
+ drawn, and stays exhausted. An encryption whose IV draw fails has spent
+ one invocation: a DRBG handle never instantiated returns
+ `Uninstantiated = 8`, one whose reseed finds the entropy source busy
+ returns `Busy = 32`, which costs the invocation that a handle in use
+ does not, and one whose reseed fails returns `EntropyUnavailable = 33`
+ with the module in its error state. On success the ciphertext, the IV
+ and the tag are written. On any failure nothing of them survives in the
+ caller's buffers: an output copied before a later copy is refused is
+ zeroed.
 
  # Safety
 
@@ -7961,16 +7990,20 @@ int oxi_aes_gcm_seal(const OxiAesGcmKey *key,
  AES-GCM authenticated decryption (SP 800-38D §7.2).
 
  Buffers: `iv`, 12 bytes; `aad`, `aad_len` bytes; `ciphertext`, `ct_len`
- bytes; `tag`, 16 bytes; `plaintext`, `ct_len` writable bytes. `aad` and
- `ciphertext` may be NULL with a length of 0. No range may overlap
- `plaintext` or the handle: an overlap returns `InvalidInput = 5`. A
- handle of another mode returns `InvalidInput = 5`. A NULL `key` returns
- 10; a module that is not operational returns 1.
+ bytes; `tag`, 16 bytes; `plaintext`, `ct_len` writable bytes. `aad`,
+ `ciphertext` and `plaintext` may be NULL with a length of 0. A NULL
+ `key`, `iv` or `tag` returns `NullPointer = 10`. No range may overlap
+ `plaintext` or the handle: an overlap returns `InvalidInput = 5`, as do
+ a handle of another mode and a NULL pointer with a non-zero length. A
+ module that is not operational returns `NotOperational = 1`.
 
- A tag that does not verify returns `TagMismatch = 22`. The length bounds
- of [`oxi_aes_gcm_seal`] apply to `ct_len` and `aad_len`. Decryption
- does not count against the key's limit. The plaintext is written only on
- success; on any failure nothing is.
+ The length bounds of [`oxi_aes_gcm_seal`] then apply to `ct_len` and
+ `aad_len`, with its codes 26 and 27. Staging memory that cannot be had
+ returns `Internal = 255`, and a tag that does not verify
+ `TagMismatch = 22`. The module state is read again after the comparison:
+ when the module has failed, 1 is returned in place of 0 and of 22.
+ Decryption does not count against the key's limit. The plaintext is
+ written only on success; on any failure nothing is.
 
  # Safety
 
@@ -7991,12 +8024,17 @@ int oxi_aes_gcm_open(const OxiAesGcmKey *key,
  with a tag length of `tag_len` bytes, fixed for the key (SP 800-38C
  §5.3), and an invocation count of 0.
 
- `key_len` is 16, 24 or 32 and `tag_len` one of 8, 10, 12, 14 or 16; any
- other returns `InvalidInput = 5`. On success the handle is written to
- `*out`; release it with [`oxi_aes_ccm_key_free`]. `out` must not overlap
- `key`. A NULL `out`, or a NULL `key` with a non-zero `key_len`, returns
- 10; a module that is not operational returns 1. A failed allocation
- returns `Internal = 255`. On any failure `*out` is unchanged.
+ On success the handle is written to `*out`; release it with
+ [`oxi_aes_ccm_key_free`]. A NULL `key` or `out` returns
+ `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+ `key` returns `InvalidInput = 5`. A module that is not operational
+ returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+ Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, a
+ key size the active profile does not permit `AlgorithmRestricted = 6`,
+ and a `tag_len` other than 8, 10, 12, 14 or 16 `InvalidInput = 5`. The
+ module state is read again before the handle is written: when the module
+ has failed, the key is zeroized and released and 1 is returned. On any
+ failure `*out` is unchanged.
 
  # Safety
 
@@ -8014,10 +8052,10 @@ int oxi_aes_ccm_key_new(const uint8_t *key,
  instances of the same key bytes performed, as read from
  [`oxi_aes_ccm_key_invocations`].
 
- A `used` above 2^61 returns `InvalidInput = 5`. A NULL `out`, or a NULL
- `key` with a non-zero `key_len`, returns 10; a module that is not
- operational returns 1. A failed allocation returns `Internal = 255`. On
- any failure `*out` is unchanged.
+ The codes are those of [`oxi_aes_ccm_key_new`], a NULL `key` returning
+ 10 whatever `key_len` is and a module that is not operational 1, and
+ after them `InvalidInput = 5` for a `used` above 2^61. On any failure
+ `*out` is unchanged.
 
  # Safety
 
@@ -8033,9 +8071,9 @@ int oxi_aes_ccm_key_new_with_count(const uint8_t *key,
  Write to `*out` the number of block-cipher invocations reserved under the
  handle, including any preloaded by [`oxi_aes_ccm_key_new_with_count`].
 
- A handle of another mode returns `InvalidInput = 5`. `out` must not
- overlap the handle. A NULL `key` returns 10; a module that is not
- operational returns 1.
+ A NULL `key` or `out` returns `NullPointer = 10`. A handle of another
+ mode, or an `out` that overlaps the handle, returns `InvalidInput = 5`.
+ A module that is not operational returns `NotOperational = 1`.
 
  # Safety
 
@@ -8062,21 +8100,23 @@ void oxi_aes_ccm_key_free(OxiAesCcmKey *key);
 
  Buffers: `nonce`, `nonce_len` bytes, 7 to 13; `aad`, `aad_len` bytes;
  `pt`, `pt_len` bytes; `ct`, `pt_len` writable bytes; `tag`, the key's
- tag length in writable bytes. `aad` and `pt` may be NULL with a length
- of 0. No range may overlap a writable range or the handle: an overlap,
- in-place encryption included, returns `InvalidInput = 5`. A handle of
- another mode returns `InvalidInput = 5`. A NULL `key` returns 10; a
- module that is not operational returns 1.
+ tag length in writable bytes. `nonce`, `aad`, `pt` and `ct` may be NULL
+ with a length of 0. A NULL `key` or `tag` returns `NullPointer = 10`. No
+ range may overlap a writable range or the handle: an overlap, in-place
+ encryption included, returns `InvalidInput = 5`, as do a handle of
+ another mode, a NULL pointer with a non-zero length and a length above
+ `isize::MAX`. The module's own limit on `aad_len`, 2^64 − 2^16 − 1
+ bytes, is above that, so no AAD length has a code of its own. A module
+ that is not operational returns `NotOperational = 1`.
 
- A nonce length outside 7 to 13 returns `InvalidNonceLength = 24`, a
- payload the nonce's length field cannot represent
- `InvalidPayloadLength = 26`, AAD above the SP 800-38C bound
- `InvalidAadLength = 27`, and an encryption that would take the key's
- count past 2^61 block-cipher invocations `KeyExhausted = 34`. A payload
- the length field cannot represent is refused before the key's count is
- charged. The ciphertext and tag are written only on success. On any
- failure nothing of them survives in the caller's buffers: a ciphertext
- copied before the tag's copy is refused is zeroed.
+ A nonce length outside 7 to 13 then returns `InvalidNonceLength = 24`,
+ and a payload the nonce's length field cannot represent
+ `InvalidPayloadLength = 26`, neither charging the key's count. Staging
+ memory that cannot be had returns `Internal = 255`, and an encryption
+ that would take the key's count past 2^61 block-cipher invocations
+ `KeyExhausted = 34`. The ciphertext and tag are written only on success.
+ On any failure nothing of them survives in the caller's buffers: a
+ ciphertext copied before the tag's copy is refused is zeroed.
 
  # Safety
 
@@ -8098,20 +8138,23 @@ int oxi_aes_ccm_seal(const OxiAesCcmKey *key,
 
  Buffers: `nonce`, `nonce_len` bytes; `aad`, `aad_len` bytes; `ct`,
  `ct_len` bytes, the ciphertext without its tag; `tag`, the key's tag
- length in bytes; `pt`, `ct_len` writable bytes. `nonce`, `aad` and `ct`
- may be NULL with a length of 0. No range may overlap `pt` or the
- handle: an overlap returns `InvalidInput = 5`. A handle of another mode
- returns `InvalidInput = 5`. A NULL `key` returns 10; a module that is
- not operational returns 1.
+ length in bytes; `pt`, `ct_len` writable bytes. `nonce`, `aad`, `ct` and
+ `pt` may be NULL with a length of 0. A NULL `key` or `tag` returns
+ `NullPointer = 10`. No range may overlap `pt` or the handle: an overlap
+ returns `InvalidInput = 5`, as do a handle of another mode, a NULL
+ pointer with a non-zero length and a length above `isize::MAX`. A module
+ that is not operational returns `NotOperational = 1`.
 
- Every invalid input returns `TagMismatch = 22`: a nonce length outside 7
- to 13, a payload length the nonce's length field cannot represent, and a
- tag that does not verify. The tag is verified before any plaintext
- exists outside the module, and `pt` is written only on success. A
- decryption that would take the key's count past 2^61 returns
- `KeyExhausted = 34`. A failed decryption is counted in full, except a
- `ct_len` the nonce's length field cannot represent, which is refused
- before the count is charged.
+ Staging memory that cannot be had returns `Internal = 255`, and a
+ decryption that would take the key's count past 2^61
+ `KeyExhausted = 34`. Every invalid input returns `TagMismatch = 22`: a
+ nonce length outside 7 to 13, a payload length the nonce's length field
+ cannot represent, and a tag that does not verify. Each is counted as a
+ wrong tag over the same lengths is, and does the same block-cipher work.
+ The module state is read again after the comparison: when the module has
+ failed, 1 is returned in place of 0 and of 22. The tag is verified
+ before any plaintext exists outside the module, and `pt` is written only
+ on success.
 
  # Safety
 
@@ -8131,12 +8174,16 @@ int oxi_aes_ccm_open(const OxiAesCcmKey *key,
 /*
  Construct an AES-CBC key handle from `key_len` bytes of key material.
 
- `key_len` is 16, 24 or 32; any other returns `InvalidInput = 5`. On
- success the handle is written to `*out`; release it with
- [`oxi_aes_cbc_key_free`]. `out` must not overlap `key`. A NULL `out`, or
- a NULL `key` with a non-zero `key_len`, returns 10; a module that is not
- operational returns 1. A failed allocation returns `Internal = 255`. On
- any failure `*out` is unchanged.
+ On success the handle is written to `*out`; release it with
+ [`oxi_aes_cbc_key_free`]. A NULL `key` or `out` returns
+ `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+ `key` returns `InvalidInput = 5`. A module that is not operational
+ returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+ Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, and
+ a key size the active profile does not permit `AlgorithmRestricted = 6`.
+ The module state is read again before the handle is written: when the
+ module has failed, the key is zeroized and released and 1 is returned.
+ On any failure `*out` is unchanged.
 
  # Safety
 
@@ -8162,13 +8209,15 @@ void oxi_aes_cbc_key_free(OxiAesCbcKey *key);
 
  Buffers: `iv`, 16 bytes, which must be unpredictable (SP 800-38A
  Appendix C); `in`, `len` bytes, a positive multiple of 16; `out`, `len`
- writable bytes. No range may overlap `out` or the handle: an overlap,
- in-place encryption included, returns `InvalidInput = 5`. A handle of
- another mode returns `InvalidInput = 5`. A NULL `key` returns 10; a
- module that is not operational returns 1.
+ writable bytes. A NULL `key` or `iv` returns `NullPointer = 10`. No range
+ may overlap `out` or the handle: an overlap, in-place encryption
+ included, returns `InvalidInput = 5`, as do a handle of another mode and
+ a NULL `in` or `out` with a non-zero `len`. A module that is not
+ operational returns `NotOperational = 1`.
 
- A `len` that is not a multiple of 16 returns `NotBlockAligned = 20`, a
- `len` of 0 `InvalidPayloadLength = 26`. `out` is written only on success.
+ A `len` of 0 then returns `InvalidPayloadLength = 26`, and one that is
+ not a multiple of 16 `NotBlockAligned = 20`. Staging memory that cannot
+ be had returns `Internal = 255`. `out` is written only on success.
 
  # Safety
 
@@ -8202,12 +8251,16 @@ int oxi_aes_cbc_decrypt(const OxiAesCbcKey *key,
 /*
  Construct an AES-CTR key handle from `key_len` bytes of key material.
 
- `key_len` is 16, 24 or 32; any other returns `InvalidInput = 5`. On
- success the handle is written to `*out`; release it with
- [`oxi_aes_ctr_key_free`]. `out` must not overlap `key`. A NULL `out`, or
- a NULL `key` with a non-zero `key_len`, returns 10; a module that is not
- operational returns 1. A failed allocation returns `Internal = 255`. On
- any failure `*out` is unchanged.
+ On success the handle is written to `*out`; release it with
+ [`oxi_aes_ctr_key_free`]. A NULL `key` or `out` returns
+ `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+ `key` returns `InvalidInput = 5`. A module that is not operational
+ returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+ Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, and
+ a key size the active profile does not permit `AlgorithmRestricted = 6`.
+ The module state is read again before the handle is written: when the
+ module has failed, the key is zeroized and released and 1 is returned.
+ On any failure `*out` is unchanged.
 
  # Safety
 
@@ -8235,12 +8288,14 @@ void oxi_aes_ctr_key_free(OxiAesCtrKey *key);
  operation.
 
  Buffers: `counter`, 16 bytes; `in`, `len` bytes, any length; `out`, `len`
- writable bytes. No range may overlap `out` or the handle: an overlap,
- in-place operation included, returns `InvalidInput = 5`. A handle of
- another mode returns `InvalidInput = 5`. A NULL `key` returns 10; a
- module that is not operational returns 1. No counter block may repeat
- under one key (SP 800-38A Appendix B); that is the caller's duty. `out`
- is written only on success.
+ writable bytes. `in` and `out` may be NULL with a `len` of 0. A NULL
+ `key` or `counter` returns `NullPointer = 10`. No range may overlap `out`
+ or the handle: an overlap, in-place operation included, returns
+ `InvalidInput = 5`, as do a handle of another mode and a NULL `in` or
+ `out` with a non-zero `len`. A module that is not operational returns
+ `NotOperational = 1`, and staging memory that cannot be had
+ `Internal = 255`. No counter block may repeat under one key (SP 800-38A
+ Appendix B); that is the caller's duty. `out` is written only on success.
 
  # Safety
 
@@ -8258,12 +8313,16 @@ int oxi_aes_ctr(const OxiAesCtrKey *key,
  material, for KW and KWP (SP 800-38F) in both the forward and the
  inverse-cipher variants.
 
- `key_len` is 16, 24 or 32; any other returns `InvalidInput = 5`. On
- success the handle is written to `*out`; release it with
- [`oxi_aes_kw_key_free`]. `out` must not overlap `key`. A NULL `out`, or
- a NULL `key` with a non-zero `key_len`, returns 10; a module that is not
- operational returns 1. A failed allocation returns `Internal = 255`. On
- any failure `*out` is unchanged.
+ On success the handle is written to `*out`; release it with
+ [`oxi_aes_kw_key_free`]. A NULL `key` or `out` returns
+ `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+ `key` returns `InvalidInput = 5`. A module that is not operational
+ returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+ Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, and
+ a key size the active profile does not permit `AlgorithmRestricted = 6`.
+ The module state is read again before the handle is written: when the
+ module has failed, the key is zeroized and released and 1 is returned.
+ On any failure `*out` is unchanged.
 
  # Safety
 
@@ -8288,13 +8347,15 @@ void oxi_aes_kw_key_free(OxiAesKwKey *key);
  AES-KW wrap (SP 800-38F §6.2 Algorithm 3, KW-AE).
 
  Buffers: `pt`, `pt_len` bytes, a multiple of 8 of at least 16 and fewer
- than 2^54 semiblocks; `out`, `pt_len + 8` writable bytes. No range may
- overlap `out` or the handle: an overlap, in-place wrapping included,
- returns `InvalidInput = 5`. A handle of another mode returns
- `InvalidInput = 5`. A NULL `key` returns 10; a module that is not
- operational returns 1. A length KW does not accept returns
- `LengthMismatch = 23` or `InvalidPayloadLength = 26`. `out` is written
- only on success.
+ than 2^54 semiblocks; `out`, `pt_len + 8` writable bytes. A NULL `key`
+ returns `NullPointer = 10`. No range may overlap `out` or the handle: an
+ overlap, in-place wrapping included, returns `InvalidInput = 5`, as do a
+ handle of another mode, a NULL `pt` with a non-zero `pt_len` and a NULL
+ `out`. A module that is not operational returns `NotOperational = 1`. A
+ `pt_len` below 16 or not a multiple of 8 then returns
+ `LengthMismatch = 23`, one of 2^54 semiblocks or more
+ `InvalidPayloadLength = 26`, and staging memory that cannot be had
+ `Internal = 255`. `out` is written only on success.
 
  # Safety
 
@@ -8307,14 +8368,18 @@ int oxi_aes_kw_wrap(const OxiAesKwKey *key, const uint8_t *pt, uintptr_t pt_len,
  AES-KW unwrap (SP 800-38F §6.2 Algorithm 4, KW-AD).
 
  Buffers: `ct`, `ct_len` bytes, a multiple of 8 of at least 24; `out`,
- `ct_len - 8` writable bytes. No range may overlap `out` or the handle:
- an overlap returns `InvalidInput = 5`. A handle of another mode returns
- `InvalidInput = 5`. A NULL `key` returns 10; a module that is not
- operational returns 1. An integrity check value that does not verify
- returns `TagMismatch = 22`, a length KW does not accept
- `LengthMismatch = 23` or `InvalidPayloadLength = 26`. On any failure
- nothing is written to `out`: the unwrapped key is copied out only once
- it has verified.
+ `ct_len - 8` writable bytes. A NULL `key` returns `NullPointer = 10`. No
+ range may overlap `out` or the handle: an overlap returns
+ `InvalidInput = 5`, as do a handle of another mode and a NULL pointer
+ with a non-zero length. A module that is not operational returns
+ `NotOperational = 1`. A `ct_len` below 24 or not a multiple of 8 then
+ returns `LengthMismatch = 23`, one of more than 2^54 semiblocks
+ `InvalidPayloadLength = 26`, staging memory that cannot be had
+ `Internal = 255`, and an integrity check value that does not verify
+ `TagMismatch = 22`. The module state is read again after the comparison:
+ when the module has failed, 1 is returned in place of 0 and of 22. On
+ any failure nothing is written to `out`: the unwrapped key is copied out
+ only once it has verified.
 
  # Safety
 
@@ -8329,15 +8394,17 @@ int oxi_aes_kw_unwrap(const OxiAesKwKey *key, const uint8_t *ct, uintptr_t ct_le
  Buffers: `pt`, `pt_len` bytes, 1 to 2^32 − 8; `out`, `out_cap` writable
  bytes, at least the wrapped length `((pt_len + 7) / 8) * 8 + 8`;
  `written`, one writable `uintptr_t`, set to the wrapped length on
- success. No range may overlap `out`, `written` or the handle: an
- overlap returns `InvalidInput = 5`. A handle of another mode returns
- `InvalidInput = 5`. A NULL `key` or `written` returns 10; a module that
- is not operational returns 1. A `pt_len` of 0 returns
- `LengthMismatch = 23`, one above 2^32 − 8 `InvalidPayloadLength = 26`,
- and then an `out_cap` below the wrapped length `BufferTooSmall = 11`.
- `out` and `written` are written only on success.
- On any failure nothing of them survives in the caller's buffers: an
- `out` copied before the copy of `written` is refused is zeroed.
+ success. A NULL `key` or `written` returns `NullPointer = 10`. No range
+ may overlap `out`, `written` or the handle: an overlap returns
+ `InvalidInput = 5`, as do a handle of another mode and a NULL `pt` or
+ `out` with a non-zero length. A module that is not operational returns
+ `NotOperational = 1`. A `pt_len` of 0 then returns
+ `LengthMismatch = 23`, one above 2^32 − 8 `InvalidPayloadLength = 26`, an
+ `out_cap` below the wrapped length `BufferTooSmall = 11`, and staging
+ memory that cannot be had `Internal = 255`. `out` and `written` are
+ written only on success. On any failure nothing of them survives in the
+ caller's buffers: an `out` copied before the copy of `written` is refused
+ is zeroed.
 
  # Safety
 
@@ -8357,20 +8424,24 @@ int oxi_aes_kwp_wrap(const OxiAesKwKey *key,
 
  Buffers: `ct`, `ct_len` bytes, a multiple of 8 from 16 to 2^32; `out`,
  `out_cap` writable bytes, at least the unwrapped length; `written`, one
- writable `uintptr_t`, set to the unwrapped length on success. No range
- may overlap `out`, `written` or the handle: an overlap returns
- `InvalidInput = 5`. A handle of another mode returns
- `InvalidInput = 5`. A NULL `key` or `written` returns 10; a module that
- is not operational returns 1. A `ct_len` below 16 or not a multiple of 8
- returns `LengthMismatch = 23`, and one above 2^32
- `InvalidPayloadLength = 26`, before any cipher call. An integrity check
- value or padding that does not verify returns `TagMismatch = 22`, and an
- `out_cap` below the unwrapped length `BufferTooSmall = 11`. `out_cap` is
- compared with the unwrapped length only after verification, so
- `TagMismatch = 22` takes precedence over `BufferTooSmall = 11`. The
- unwrapped key is copied out only once it has verified, and on any
- failure nothing of `out` or `written` survives in the caller's buffers:
- an `out` copied before the copy of `written` is refused is zeroed.
+ writable `uintptr_t`, set to the unwrapped length on success. A NULL
+ `key` or `written` returns `NullPointer = 10`. No range may overlap
+ `out`, `written` or the handle: an overlap returns `InvalidInput = 5`, as
+ do a handle of another mode and a NULL `ct` or `out` with a non-zero
+ length. A module that is not operational returns `NotOperational = 1`. A
+ `ct_len` below 16 or not a multiple of 8 then returns
+ `LengthMismatch = 23`, and one above 2^32 `InvalidPayloadLength = 26`,
+ before any cipher call. Staging memory that cannot be had returns
+ `Internal = 255`, an integrity check value or padding that does not
+ verify `TagMismatch = 22`, and an `out_cap` below the unwrapped length
+ `BufferTooSmall = 11`. `out_cap` is compared with the unwrapped length
+ only after verification, so `TagMismatch = 22` takes precedence over
+ `BufferTooSmall = 11`. The module state is read again after the
+ comparison: when the module has failed, 1 is returned in place of 0, of
+ 22 and of 11. The unwrapped key is copied out only once it has verified,
+ and on any failure nothing of `out` or `written` survives in the
+ caller's buffers: an `out` copied before the copy of `written` is
+ refused is zeroed.
 
  # Safety
 
@@ -8403,7 +8474,9 @@ int oxi_aes_kw_wrap_inverse(const OxiAesKwKey *key,
  AES-KW unwrap with the forward cipher (SP 800-38F §6.4, the inverse of
  [`oxi_aes_kw_wrap_inverse`]). The buffers and codes of
  [`oxi_aes_kw_unwrap`]; on any failure nothing is written to `out`. A
- NULL `key` returns 10; a module that is not operational returns 1.
+ NULL `key` returns 10; a module that is not operational returns 1. The
+ module state is read again after the comparison: when the module has
+ failed, 1 is returned in place of 0 and of 22.
 
  # Safety
 
@@ -8436,7 +8509,9 @@ int oxi_aes_kwp_wrap_inverse(const OxiAesKwKey *key,
  [`oxi_aes_kwp_unwrap`], including its precedence of `TagMismatch = 22`
  over `BufferTooSmall = 11`; on any failure nothing of `out` or `written`
  survives in the caller's buffers. A NULL `key` returns 10; a module that
- is not operational returns 1.
+ is not operational returns 1. The module state is read again after the
+ comparison: when the module has failed, 1 is returned in place of 0, of
+ 22 and of 11.
 
  # Safety
 
@@ -8453,13 +8528,18 @@ int oxi_aes_kwp_unwrap_inverse(const OxiAesKwKey *key,
  Construct a CMAC key handle (SP 800-38B) from `key_len` bytes of key
  material with a MAC length of `mac_len` bytes, fixed for the key.
 
- `key_len` is 16, 24 or 32 and `mac_len` 8 to 16; any other returns
- `InvalidInput = 5`. On success the handle is written to `*out`; release
- it with [`oxi_aes_cmac_key_free`]. `out` must not overlap `key`. A NULL
- `out`, or a NULL `key` with a non-zero `key_len`, returns 10; a module
- that is not operational returns 1. A failed allocation returns
- `Internal = 255`. On any failure `*out` is unchanged. SP 800-38B
- Appendix B recommends at most 2^48 messages under one key.
+ On success the handle is written to `*out`; release it with
+ [`oxi_aes_cmac_key_free`]. A NULL `key` or `out` returns
+ `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+ `key` returns `InvalidInput = 5`. A module that is not operational
+ returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+ Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, a
+ key size the active profile does not permit `AlgorithmRestricted = 6`,
+ and a `mac_len` outside 8 to 16 `InvalidInput = 5`. The module state is
+ read again before the handle is written: when the module has failed, the
+ key is zeroized and released and 1 is returned. On any failure `*out` is
+ unchanged. SP 800-38B Appendix B recommends at most 2^48 messages under
+ one key.
 
  # Safety
 
@@ -8487,10 +8567,12 @@ void oxi_aes_cmac_key_free(OxiAesCmacKey *key);
  Compute the CMAC (SP 800-38B §6.2) of `msg` into `mac`.
 
  Buffers: `msg`, `msg_len` bytes, NULL with a length of 0 allowed; `mac`,
- the key's MAC length in writable bytes. No range may overlap `mac` or
- the handle: an overlap returns `InvalidInput = 5`. A handle of another
- mode returns `InvalidInput = 5`. A NULL `key` returns 10; a module that
- is not operational returns 1. `mac` is written only on success.
+ the key's MAC length in writable bytes. A NULL `key` or `mac` returns
+ `NullPointer = 10`. No range may overlap `mac` or the handle: an overlap
+ returns `InvalidInput = 5`, as do a handle of another mode and a NULL
+ `msg` with a non-zero `msg_len`. A module that is not operational returns
+ `NotOperational = 1`, and staging memory that cannot be had
+ `Internal = 255`. `mac` is written only on success.
 
  # Safety
 
@@ -8504,10 +8586,11 @@ int oxi_aes_cmac(const OxiAesCmacKey *key, const uint8_t *msg, uintptr_t msg_len
  byte of the key's MAC length without an early exit.
 
  Buffers: `msg`, `msg_len` bytes, NULL with a length of 0 allowed; `mac`,
- the key's MAC length in bytes. No range may overlap the handle: an
- overlap returns `InvalidInput = 5`. A handle of another mode returns
- `InvalidInput = 5`. A NULL `key` returns 10; a module that is not
- operational returns 1. A MAC that does not verify returns
+ the key's MAC length in bytes. A NULL `key` or `mac` returns
+ `NullPointer = 10`. No range may overlap the handle: an overlap returns
+ `InvalidInput = 5`, as do a handle of another mode and a NULL `msg` with
+ a non-zero `msg_len`. A module that is not operational returns
+ `NotOperational = 1`. A MAC that does not verify returns
  `TagMismatch = 22`. The module state is read again after the comparison:
  when the module has failed, 1 is returned in place of 0 and of 22.
  Nothing is written.

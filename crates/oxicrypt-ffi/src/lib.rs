@@ -1522,9 +1522,9 @@ fn hkdf_extract_checks<const L: usize>(
     service: oxicrypt_module::Service,
 ) -> Result<(), R> {
     aes::disjoint(&[
-        aes::span(salt, salt_len, false)?,
-        aes::span(ikm, ikm_len, false)?,
-        aes::span(prk_out, L, true)?,
+        aes::span(salt, salt_len, false, aes::Null::RequiredWithLength)?,
+        aes::span(ikm, ikm_len, false, aes::Null::RequiredWithLength)?,
+        aes::span(prk_out, L, true, aes::Null::RequiredWithLength)?,
     ])?;
     pq::admit(service)?;
     if ikm_len == 0 {
@@ -1545,9 +1545,9 @@ fn hkdf_expand_checks<const L: usize>(
     service: oxicrypt_module::Service,
 ) -> Result<(), R> {
     aes::disjoint(&[
-        aes::span(prk, L, false)?,
-        aes::span(info, info_len, false)?,
-        aes::span(okm_out, okm_len, true)?,
+        aes::span(prk, L, false, aes::Null::RequiredWithLength)?,
+        aes::span(info, info_len, false, aes::Null::RequiredWithLength)?,
+        aes::span(okm_out, okm_len, true, aes::Null::RequiredWithLength)?,
     ])?;
     pq::admit(service)
 }
@@ -1918,13 +1918,15 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_extract(
     ikm_len: usize,
     prk_out: *mut u8,
 ) -> c_int {
-    if let Err(e) = aes::span(salt_ptr, salt_len, false).and_then(|salt| {
-        aes::disjoint(&[
-            salt,
-            aes::span(ikm_ptr, ikm_len, false)?,
-            aes::span(prk_out, 64, true)?,
-        ])
-    }) {
+    if let Err(e) =
+        aes::span(salt_ptr, salt_len, false, aes::Null::RequiredWithLength).and_then(|salt| {
+            aes::disjoint(&[
+                salt,
+                aes::span(ikm_ptr, ikm_len, false, aes::Null::RequiredWithLength)?,
+                aes::span(prk_out, 64, true, aes::Null::RequiredWithLength)?,
+            ])
+        })
+    {
         return e as c_int;
     }
     // SAFETY: both inputs passed `span` above, so each is non-NULL for its
@@ -1987,11 +1989,11 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_expand(
     okm_out: *mut u8,
     okm_len: usize,
 ) -> c_int {
-    if let Err(e) = aes::span(prk_ptr, 64, false).and_then(|prk| {
+    if let Err(e) = aes::span(prk_ptr, 64, false, aes::Null::RequiredWithLength).and_then(|prk| {
         aes::disjoint(&[
             prk,
-            aes::span(info_ptr, info_len, false)?,
-            aes::span(okm_out, okm_len, true)?,
+            aes::span(info_ptr, info_len, false, aes::Null::RequiredWithLength)?,
+            aes::span(okm_out, okm_len, true, aes::Null::RequiredWithLength)?,
         ])
     }) {
         return e as c_int;

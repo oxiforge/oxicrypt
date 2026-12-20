@@ -31,7 +31,7 @@
 //! the same path through `staged_output`, which zeroizes the output after
 //! any failed fill (`staged_output_failed_fill_zeroizes_len_bytes`).
 
-use crate::aes::{disjoint, input, span};
+use crate::aes::{Null, disjoint, input, span};
 use crate::error::OxiResult as R;
 use crate::kdf::{hkdf_max_out_len, staged};
 use crate::pq::admit;
@@ -81,10 +81,10 @@ unsafe fn checks<'a, P: Tls13Prf<L>, const L: usize>(
     out_len: usize,
 ) -> Result<Inputs<'a>, R> {
     disjoint(&[
-        span(secret, secret_len, false)?,
-        span(label, label_len, false)?,
-        span(context, context_len, false)?,
-        span(out, out_len, true)?,
+        span(secret, secret_len, false, Null::RequiredWithLength)?,
+        span(label, label_len, false, Null::RequiredWithLength)?,
+        span(context, context_len, false, Null::RequiredWithLength)?,
+        span(out, out_len, true, Null::RequiredWithLength)?,
     ])?;
     admit(P::SERVICE)?;
     let derive_secret = matches!(derivation, Derivation::DeriveSecret);

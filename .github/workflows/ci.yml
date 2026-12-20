@@ -563,34 +563,35 @@ jobs:
           echo "INTEGRITY_SIGNING_KEY=$RUNNER_TEMP/integrity-key/integrity-signing.key" >> "$GITHUB_ENV"
       - id: build
         run: cargo build --release -p oxicrypt-ffi -p oxicrypt-integrity-sign
+      # require-ok.sh fails closed on a run in which a named test did not print
+      # its OK line, as when it is missing from the Makefile's list.
       - name: C tests against the signed cdylib
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make -C crates/oxicrypt-ffi/tests/c-integration SIGNING_KEY="$INTEGRITY_SIGNING_KEY" test-cdylib
+        run: |
+          SIGNING_KEY="$INTEGRITY_SIGNING_KEY" bash crates/oxicrypt-ffi/tests/c-integration/require-ok.sh \
+            test-cdylib test_buffer_contract test_aes_length_limits
       - name: C tests as signed static-linked executables
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make -C crates/oxicrypt-ffi/tests/c-integration SIGNING_KEY="$INTEGRITY_SIGNING_KEY" test-staticlib
+        run: |
+          SIGNING_KEY="$INTEGRITY_SIGNING_KEY" bash crates/oxicrypt-ffi/tests/c-integration/require-ok.sh \
+            test-staticlib test_buffer_contract test_aes_length_limits
       - name: Refusal test against unsigned artifacts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -C crates/oxicrypt-ffi/tests/c-integration SIGNING_KEY="$INTEGRITY_SIGNING_KEY" test-unsigned
       # The shipped shape is still exercised by the plain test-cdylib step.
-      # Fail closed on a run in which a named case did not print its OK line,
-      # as when it is missing from the Makefile's FAULT_TESTS.
       - name: C tests against the fault-injection library
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          set -o pipefail
-          log="$RUNNER_TEMP/c-fault.log"
-          make -C crates/oxicrypt-ffi/tests/c-integration SIGNING_KEY="$INTEGRITY_SIGNING_KEY" test-fault 2>&1 | tee "$log"
-          for t in test_aes_cmac_verify_final_state_check; do
-            grep -Eq "^${t}: OK" "$log" \
-              || { echo "the C fault-injection run did not pass $t" >&2; exit 1; }
-          done
+          SIGNING_KEY="$INTEGRITY_SIGNING_KEY" bash crates/oxicrypt-ffi/tests/c-integration/require-ok.sh \
+            test-fault test_aes_cmac_verify_final_state_check test_aes_order_of_checks \
+            test_aes_gcm_seal_busy_accounting test_aes_ccm_open_malformed
       # The Rust tests behind the same feature: the header-against-exports
-      # check, the DRBG handle wipe on free, the allocation-failure code and
-      # the pairwise consistency failure of each key-generating family.
+      # check, the DRBG handle wipe on free, the allocation-failure code, the
+      # AES constructors' final state check, what the AES functions allocate
+      # and the pairwise consistency failure of each key-generating family.
       # Fail closed on a run that passes no test, and on a run in which a
-      # named pairwise consistency, SLH-DSA draw failure or header test did
-      # not pass.
+      # named pairwise consistency, SLH-DSA draw failure, AES or header test
+      # did not pass.
       - name: cargo nextest run -p oxicrypt-ffi --features fault-injection
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -621,6 +622,8 @@ jobs:
           done
           for t in pq_tests::slh_dsa_keygen_rbg_reseed_busy_32 \
                    pq_tests::slh_dsa_keygen_second_copy_refused_zeroes_first \
+                   aes::fault_tests::aes_key_new_final_state_check \
+                   aes::fault_tests::aes_allocation_failure \
                    test_api::tests::test_header_matches_exports; do
             grep -Eq "PASS \[.*\] .*oxicrypt-ffi.* ${t}\$" "$log" \
               || { echo "the oxicrypt-ffi fault-injection run did not pass $t" >&2; exit 1; }

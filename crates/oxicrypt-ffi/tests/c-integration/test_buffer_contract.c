@@ -6,10 +6,12 @@
  * that opens its AES functions (the documentation of
  * oxi_aes_gcm_key_new) and in the function's own documentation:
  *
- *   - a NULL key handle, or a NULL `out` on a _key_new, returns
- *     NullPointer = 10;
- *   - a NULL pointer with a non-zero length, or a NULL fixed-size pointer
- *     (an IV, counter, tag, MAC, `written`, the DRBG handle), returns 10;
+ *   - a NULL key handle, NULL key bytes whatever their length, or a NULL
+ *     pointer to a buffer of fixed size (an IV, counter, tag, MAC,
+ *     `written`, the DRBG handle, the `out` of a _key_new or
+ *     _key_invocations) returns NullPointer = 10;
+ *   - any other NULL pointer with a non-zero length returns
+ *     InvalidInput = 5;
  *   - a length above SIZE_MAX / 2 (isize::MAX), or a range that runs past
  *     the top of the address space, returns InvalidInput = 5;
  *   - an output that shares a byte with an input, with another output or
@@ -159,6 +161,7 @@ static int row_done(const char *name) {
 #define KEY_NEW_ARMS(sym, type, ...)                                                     \
     CHECK("NULL out", NUL, sym(KEY, 32, __VA_ARGS__ NULL));                              \
     CHECK("NULL key, length 32", NUL, sym(NULL, 32, __VA_ARGS__ KEY_OUT(type)));         \
+    CHECK("NULL key, length 0", NUL, sym(NULL, 0, __VA_ARGS__ KEY_OUT(type)));           \
     CHECK("15-byte key", INV, sym(KEY, 15, __VA_ARGS__ KEY_OUT(type)));                  \
     CHECK("key wraps the address space", INV, sym(WRAP_PTR, 16, __VA_ARGS__ KEY_OUT(type))); \
     CHECK("out wraps the address space", INV, sym(KEY, 32, __VA_ARGS__ WRAP_WORD_PTR));  \
@@ -272,10 +275,10 @@ static int row_oxi_aes_gcm_seal(void) {
     uint8_t *k = (uint8_t *)(void *)gcm, *d = (uint8_t *)(void *)drbg;
     CHECK("NULL handle", NUL, oxi_aes_gcm_seal(NULL, drbg, a, 16, p, 16, c, v, t));
     CHECK("NULL DRBG", NUL, oxi_aes_gcm_seal(gcm, NULL, a, 16, p, 16, c, v, t));
-    CHECK("NULL aad, length 16", NUL, oxi_aes_gcm_seal(gcm, drbg, NULL, 16, p, 16, c, v, t));
-    CHECK("NULL plaintext, length 16", NUL,
+    CHECK("NULL aad, length 16", INV, oxi_aes_gcm_seal(gcm, drbg, NULL, 16, p, 16, c, v, t));
+    CHECK("NULL plaintext, length 16", INV,
           oxi_aes_gcm_seal(gcm, drbg, a, 16, NULL, 16, c, v, t));
-    CHECK("NULL ciphertext", NUL, oxi_aes_gcm_seal(gcm, drbg, a, 16, p, 16, NULL, v, t));
+    CHECK("NULL ciphertext", INV, oxi_aes_gcm_seal(gcm, drbg, a, 16, p, 16, NULL, v, t));
     CHECK("NULL iv_out", NUL, oxi_aes_gcm_seal(gcm, drbg, a, 16, p, 16, c, NULL, t));
     CHECK("NULL tag_out", NUL, oxi_aes_gcm_seal(gcm, drbg, a, 16, p, 16, c, v, NULL));
     CHECK("DRBG wraps the address space", INV,
@@ -338,10 +341,10 @@ static int row_oxi_aes_gcm_open(void) {
     }
     CHECK("NULL handle", NUL, oxi_aes_gcm_open(NULL, v, a, 16, c, 16, t, p));
     CHECK("NULL iv", NUL, oxi_aes_gcm_open(gcm, NULL, a, 16, c, 16, t, p));
-    CHECK("NULL aad, length 16", NUL, oxi_aes_gcm_open(gcm, v, NULL, 16, c, 16, t, p));
-    CHECK("NULL ciphertext, length 16", NUL, oxi_aes_gcm_open(gcm, v, a, 16, NULL, 16, t, p));
+    CHECK("NULL aad, length 16", INV, oxi_aes_gcm_open(gcm, v, NULL, 16, c, 16, t, p));
+    CHECK("NULL ciphertext, length 16", INV, oxi_aes_gcm_open(gcm, v, a, 16, NULL, 16, t, p));
     CHECK("NULL tag", NUL, oxi_aes_gcm_open(gcm, v, a, 16, c, 16, NULL, p));
-    CHECK("NULL plaintext", NUL, oxi_aes_gcm_open(gcm, v, a, 16, c, 16, t, NULL));
+    CHECK("NULL plaintext", INV,oxi_aes_gcm_open(gcm, v, a, 16, c, 16, t, NULL));
     CHECK("iv wraps the address space", INV, oxi_aes_gcm_open(gcm, WRAP_PTR, a, 16, c, 16, t, p));
     CHECK("aad wraps the address space", INV,
           oxi_aes_gcm_open(gcm, v, WRAP_PTR, 16, c, 16, t, p));
@@ -375,10 +378,10 @@ static int row_oxi_aes_ccm_seal(void) {
     uint8_t *c = O_DATA, *t = O_TAG;
     uint8_t *k = (uint8_t *)(void *)ccm;
     CHECK("NULL handle", NUL, oxi_aes_ccm_seal(NULL, nn, nl, a, 16, p, 16, c, t));
-    CHECK("NULL nonce, length 13", NUL, oxi_aes_ccm_seal(ccm, NULL, nl, a, 16, p, 16, c, t));
-    CHECK("NULL aad, length 16", NUL, oxi_aes_ccm_seal(ccm, nn, nl, NULL, 16, p, 16, c, t));
-    CHECK("NULL pt, length 16", NUL, oxi_aes_ccm_seal(ccm, nn, nl, a, 16, NULL, 16, c, t));
-    CHECK("NULL ct", NUL, oxi_aes_ccm_seal(ccm, nn, nl, a, 16, p, 16, NULL, t));
+    CHECK("NULL nonce, length 13", INV, oxi_aes_ccm_seal(ccm, NULL, nl, a, 16, p, 16, c, t));
+    CHECK("NULL aad, length 16", INV, oxi_aes_ccm_seal(ccm, nn, nl, NULL, 16, p, 16, c, t));
+    CHECK("NULL pt, length 16", INV, oxi_aes_ccm_seal(ccm, nn, nl, a, 16, NULL, 16, c, t));
+    CHECK("NULL ct", INV,oxi_aes_ccm_seal(ccm, nn, nl, a, 16, p, 16, NULL, t));
     CHECK("NULL tag", NUL, oxi_aes_ccm_seal(ccm, nn, nl, a, 16, p, 16, c, NULL));
     CHECK("nonce wraps the address space", INV,
           oxi_aes_ccm_seal(ccm, WRAP_PTR, nl, a, 16, p, 16, c, t));
@@ -423,11 +426,11 @@ static int row_oxi_aes_ccm_open(void) {
         failures++;
     }
     CHECK("NULL handle", NUL, oxi_aes_ccm_open(NULL, nn, nl, a, 16, c, 16, t, p));
-    CHECK("NULL nonce, length 13", NUL, oxi_aes_ccm_open(ccm, NULL, nl, a, 16, c, 16, t, p));
-    CHECK("NULL aad, length 16", NUL, oxi_aes_ccm_open(ccm, nn, nl, NULL, 16, c, 16, t, p));
-    CHECK("NULL ct, length 16", NUL, oxi_aes_ccm_open(ccm, nn, nl, a, 16, NULL, 16, t, p));
+    CHECK("NULL nonce, length 13", INV, oxi_aes_ccm_open(ccm, NULL, nl, a, 16, c, 16, t, p));
+    CHECK("NULL aad, length 16", INV, oxi_aes_ccm_open(ccm, nn, nl, NULL, 16, c, 16, t, p));
+    CHECK("NULL ct, length 16", INV,oxi_aes_ccm_open(ccm, nn, nl, a, 16, NULL, 16, t, p));
     CHECK("NULL tag", NUL, oxi_aes_ccm_open(ccm, nn, nl, a, 16, c, 16, NULL, p));
-    CHECK("NULL pt", NUL, oxi_aes_ccm_open(ccm, nn, nl, a, 16, c, 16, t, NULL));
+    CHECK("NULL pt", INV,oxi_aes_ccm_open(ccm, nn, nl, a, 16, c, 16, t, NULL));
     CHECK("nonce wraps the address space", INV,
           oxi_aes_ccm_open(ccm, WRAP_PTR, nl, a, 16, c, 16, t, p));
     CHECK("aad wraps the address space", INV,
@@ -468,8 +471,8 @@ static int row_oxi_aes_ccm_open(void) {
         const uint8_t *k = (const uint8_t *)(void *)handle;                              \
         CHECK("NULL handle", NUL, sym(NULL, I_IV, I_DATA, 32, O_DATA));                  \
         CHECK("NULL iv", NUL, sym(handle, NULL, I_DATA, 32, O_DATA));                    \
-        CHECK("NULL in, length 32", NUL, sym(handle, I_IV, NULL, 32, O_DATA));           \
-        CHECK("NULL out", NUL, sym(handle, I_IV, I_DATA, 32, NULL));                     \
+        CHECK("NULL in, length 32", INV, sym(handle, I_IV, NULL, 32, O_DATA));           \
+        CHECK("NULL out", INV,sym(handle, I_IV, I_DATA, 32, NULL));                     \
         CHECK("iv wraps the address space", INV, sym(handle, WRAP_PTR, I_DATA, 32, O_DATA)); \
         CHECK("in wraps the address space", INV, sym(handle, I_IV, WRAP_PTR, 16, O_DATA)); \
         CHECK("out wraps the address space", INV, sym(handle, I_IV, I_DATA, 16, WRAP_PTR)); \
@@ -498,8 +501,8 @@ BLOCK_ROW(oxi_aes_ctr, ctr, 0)
         const uint8_t *k = (const uint8_t *)(void *)kw;                                  \
         PREP;                                                                            \
         CHECK("NULL handle", NUL, sym(NULL, I_DATA, IN_LEN, O_DATA));                    \
-        CHECK("NULL in, non-zero length", NUL, sym(kw, NULL, IN_LEN, O_DATA));           \
-        CHECK("NULL out", NUL, sym(kw, I_DATA, IN_LEN, NULL));                           \
+        CHECK("NULL in, non-zero length", INV, sym(kw, NULL, IN_LEN, O_DATA));           \
+        CHECK("NULL out", INV,sym(kw, I_DATA, IN_LEN, NULL));                           \
         CHECK("in wraps the address space", INV, sym(kw, WRAP_PTR, IN_LEN, O_DATA));     \
         CHECK("out wraps the address space", INV, sym(kw, I_DATA, IN_LEN, WRAP_PTR));    \
         CHECK("length SIZE_MAX / 2 + 1", INV, sym(kw, I_DATA, HUGE_LEN, O_DATA));        \
@@ -536,8 +539,8 @@ KW_ROW(oxi_aes_kw_unwrap_inverse, 24, oxi_aes_kw_wrap_inverse(kw, KEY, 16, I_DAT
         uintptr_t *w = O_WORD;                                                           \
         PREP;                                                                            \
         CHECK("NULL handle", NUL, sym(NULL, I_DATA, IN_LEN, O_DATA, 32, w));             \
-        CHECK("NULL in, non-zero length", NUL, sym(kw, NULL, IN_LEN, O_DATA, 32, w));    \
-        CHECK("NULL out, out_cap 32", NUL, sym(kw, I_DATA, IN_LEN, NULL, 32, w));        \
+        CHECK("NULL in, non-zero length", INV, sym(kw, NULL, IN_LEN, O_DATA, 32, w));    \
+        CHECK("NULL out, out_cap 32", INV,sym(kw, I_DATA, IN_LEN, NULL, 32, w));        \
         CHECK("NULL written", NUL, sym(kw, I_DATA, IN_LEN, O_DATA, 32, NULL));           \
         CHECK("in wraps the address space", INV, sym(kw, WRAP_PTR, IN_LEN, O_DATA, 32, w)); \
         CHECK("out wraps the address space", INV, sym(kw, I_DATA, IN_LEN, WRAP_PTR, 32, w)); \
@@ -584,7 +587,7 @@ static int row_oxi_aes_cmac(void) {
     const char *n = "oxi_aes_cmac";
     const uint8_t *k = (const uint8_t *)(void *)cmac;
     CHECK("NULL handle", NUL, oxi_aes_cmac(NULL, I_DATA, 16, O_DATA));
-    CHECK("NULL msg, length 16", NUL, oxi_aes_cmac(cmac, NULL, 16, O_DATA));
+    CHECK("NULL msg, length 16", INV, oxi_aes_cmac(cmac, NULL, 16, O_DATA));
     CHECK("NULL mac", NUL, oxi_aes_cmac(cmac, I_DATA, 16, NULL));
     CHECK("msg wraps the address space", INV, oxi_aes_cmac(cmac, WRAP_PTR, 16, O_DATA));
     CHECK("mac wraps the address space", INV, oxi_aes_cmac(cmac, I_DATA, 16, WRAP_PTR));
@@ -605,7 +608,7 @@ static int row_oxi_aes_cmac_verify(void) {
         failures++;
     }
     CHECK("NULL handle", NUL, oxi_aes_cmac_verify(NULL, I_DATA, 16, I_TAG));
-    CHECK("NULL msg, length 16", NUL, oxi_aes_cmac_verify(cmac, NULL, 16, I_TAG));
+    CHECK("NULL msg, length 16", INV, oxi_aes_cmac_verify(cmac, NULL, 16, I_TAG));
     CHECK("NULL mac", NUL, oxi_aes_cmac_verify(cmac, I_DATA, 16, NULL));
     CHECK("msg wraps the address space", INV, oxi_aes_cmac_verify(cmac, WRAP_PTR, 16, I_TAG));
     CHECK("mac wraps the address space", INV, oxi_aes_cmac_verify(cmac, I_DATA, 16, WRAP_PTR));

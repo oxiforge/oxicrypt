@@ -1,0 +1,984 @@
+//! The failures of the AES functions that need a seam: a module that fails
+//! while a constructor runs, and memory that cannot be had.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use super::*;
+use crate::kdf::counting;
+use crate::rbg::{
+    WIPED_AND_FREED, current_process, last_freed_bytes_zero, oxi_drbg_instantiate,
+    oxi_hmac_drbg_sha256_new_rbg,
+};
+use crate::test_api::oxi_test_hold_busy;
+use crate::test_process::case_in_own_process;
+use core::ffi::c_void;
+use core::ptr::{self, null, null_mut};
+use core::sync::atomic::Ordering;
+use oxicrypt_aes::seam::schedule_wipes;
+use oxicrypt_module::{AlgorithmProfile, KatEntry, State, initialize_with_profile, state};
+
+const OK: c_int = R::Ok as c_int;
+const NOT_OPERATIONAL: c_int = R::NotOperational as c_int;
+const INVALID: c_int = R::InvalidInput as c_int;
+const RESTRICTED: c_int = R::AlgorithmRestricted as c_int;
+const NULL: c_int = R::NullPointer as c_int;
+const TOO_SMALL: c_int = R::BufferTooSmall as c_int;
+const NOT_ALIGNED: c_int = R::NotBlockAligned as c_int;
+const LENGTH: c_int = R::LengthMismatch as c_int;
+const NONCE_LENGTH: c_int = R::InvalidNonceLength as c_int;
+const PAYLOAD_LENGTH: c_int = R::InvalidPayloadLength as c_int;
+const AAD_LENGTH: c_int = R::InvalidAadLength as c_int;
+const BUSY: c_int = R::Busy as c_int;
+const INTERNAL: c_int = R::Internal as c_int;
+
+const KEY: [u8; 32] = [0x0b; 32];
+const SENTINEL: u8 = 0xA5;
+
+fn init(profile: AlgorithmProfile) {
+    let unsigned_test_binary = [KatEntry {
+        name: "integrity not verifiable in an unsigned test binary",
+        run: || Ok(()),
+    }];
+    initialize_with_profile(&unsigned_test_binary, &[], profile)
+        .unwrap_or_else(|e| panic!("module failed to initialise: {e:?}"));
+    assert_eq!(state(), State::Operational);
+}
+
+/// The names of the int-returning `oxi_aes_*` functions `oxicrypt.h`
+/// declares, sorted: the constructors, or the others.
+fn declared(constructors: bool) -> Vec<&'static str> {
+    let header = include_str!("../../include/oxicrypt.h");
+    let mut names: Vec<_> = header
+        .lines()
+        .filter_map(|l| l.strip_prefix("int ")?.split('(').next())
+        .filter(|n| n.starts_with("oxi_aes_") && n.contains("_key_new") == constructors)
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// A constructor: its call with a key, a key length, the index of its other
+/// argument's value and `out`, and its handle's free function. Value 0 is
+/// valid, and the values from 1 to `invalid` are not.
+struct Constructor {
+    name: &'static str,
+    invalid: usize,
+    new: fn(*const u8, usize, usize, *mut *mut c_void) -> c_int,
+    free: fn(*mut c_void),
+}
+
+const CONSTRUCTORS: [Constructor; 9] = [
+    Constructor {
+        name: "oxi_aes_cbc_key_new",
+        invalid: 0,
+        new: |k, n, _, out| unsafe { oxi_aes_cbc_key_new(k, n, out.cast()) },
+        free: |h| unsafe { oxi_aes_cbc_key_free(h.cast()) },
+    },
+    Constructor {
+        name: "oxi_aes_ccm_key_new",
+        invalid: 2,
+        new: |k, n, v, out| unsafe { oxi_aes_ccm_key_new(k, n, [16, 7, 17][v], out.cast()) },
+        free: |h| unsafe { oxi_aes_ccm_key_free(h.cast()) },
+    },
+    Constructor {
+        name: "oxi_aes_ccm_key_new_with_count",
+        invalid: 3,
+        new: |k, n, v, out| {
+            let (tag_len, used) = [(16, 0), (7, 0), (17, 0), (16, (1 << 61) + 1)][v];
+            unsafe { oxi_aes_ccm_key_new_with_count(k, n, tag_len, used, out.cast()) }
+        },
+        free: |h| unsafe { oxi_aes_ccm_key_free(h.cast()) },
+    },
+    Constructor {
+        name: "oxi_aes_cmac_key_new",
+        invalid: 2,
+        new: |k, n, v, out| unsafe { oxi_aes_cmac_key_new(k, n, [16, 7, 17][v], out.cast()) },
+        free: |h| unsafe { oxi_aes_cmac_key_free(h.cast()) },
+    },
+    Constructor {
+        name: "oxi_aes_ctr_key_new",
+        invalid: 0,
+        new: |k, n, _, out| unsafe { oxi_aes_ctr_key_new(k, n, out.cast()) },
+        free: |h| unsafe { oxi_aes_ctr_key_free(h.cast()) },
+    },
+    Constructor {
+        name: "oxi_aes_gcm_key_new",
+        invalid: 0,
+        new: |k, n, _, out| unsafe { oxi_aes_gcm_key_new(k, n, out.cast()) },
+        free: |h| unsafe { oxi_aes_gcm_key_free(h.cast()) },
+    },
+    Constructor {
+        name: "oxi_aes_gcm_key_new_with_count",
+        invalid: 1,
+        new: |k, n, v, out| unsafe {
+            oxi_aes_gcm_key_new_with_count(k, n, [0, (1 << 32) + 1][v], out.cast())
+        },
+        free: |h| unsafe { oxi_aes_gcm_key_free(h.cast()) },
+    },
+    Constructor {
+        name: "oxi_aes_gcm_key_new_with_limit",
+        invalid: 2,
+        new: |k, n, v, out| unsafe {
+            oxi_aes_gcm_key_new_with_limit(k, n, [1, 0, (1 << 32) + 1][v], out.cast())
+        },
+        free: |h| unsafe { oxi_aes_gcm_key_free(h.cast()) },
+    },
+    Constructor {
+        name: "oxi_aes_kw_key_new",
+        invalid: 0,
+        new: |k, n, _, out| unsafe { oxi_aes_kw_key_new(k, n, out.cast()) },
+        free: |h| unsafe { oxi_aes_kw_key_free(h.cast()) },
+    },
+];
+
+/// A constructor whose module fails after the setter's last check returns
+/// 1, leaves a sentinel in `*out`, and zeroizes the key and releases the
+/// allocation: one more schedule is zeroized than in a construction that
+/// succeeds, and the allocation reads as all zero before its release. The
+/// error state is permanent, so each constructor runs in a process of its
+/// own.
+#[test]
+fn aes_key_new_final_state_check() {
+    let names = CONSTRUCTORS.map(|c| c.name);
+    assert_eq!(names.to_vec(), declared(true));
+    let test = "aes::fault_tests::aes_key_new_final_state_check";
+    let Some(name) = case_in_own_process(test, &names) else {
+        return;
+    };
+    let c = CONSTRUCTORS.iter().find(|c| c.name == name).unwrap();
+    init(AlgorithmProfile::Unrestricted);
+
+    // The control: with the module operational the handle is written.
+    let sentinel = ptr::dangling_mut::<c_void>();
+    let mut out = sentinel;
+    let before = schedule_wipes();
+    assert_eq!((c.new)(KEY.as_ptr(), 32, 0, &raw mut out), OK);
+    assert_ne!(out, sentinel);
+    let wiped_by_success = schedule_wipes() - before;
+    (c.free)(out);
+
+    let (allocs, freed) = (handle::LIVE_KEY_ALLOCS.get(), WIPED_AND_FREED.get());
+    let _ = last_freed_bytes_zero();
+    let before = schedule_wipes();
+    out = sentinel;
+    handle::FAIL_AFTER_KEY_SET.set(true);
+    let rc = (c.new)(KEY.as_ptr(), 32, 0, &raw mut out);
+    assert!(
+        !handle::FAIL_AFTER_KEY_SET.get(),
+        "the setter did not return"
+    );
+    assert_eq!(state(), State::Error);
+    assert_eq!(rc, NOT_OPERATIONAL);
+    assert_eq!(out, sentinel, "the handle was written");
+    assert_eq!(schedule_wipes() - before, wiped_by_success + 1);
+    assert_eq!(WIPED_AND_FREED.get() - freed, 1);
+    assert_eq!(last_freed_bytes_zero(), 1);
+    assert_eq!(handle::LIVE_KEY_ALLOCS.get(), allocs);
+}
+
+/// Runs a constructor with a sentinel in `*out`, with its allocation
+/// refused when `refuse` is set, and returns its code. A handle it writes is
+/// freed. Requires that `*out` is written only with code 0, and that memory
+/// was asked for exactly when `allocates` says so.
+fn construct(
+    c: &Constructor,
+    (key, key_len, value): (*const u8, usize, usize),
+    refuse: bool,
+    allocates: bool,
+) -> c_int {
+    let sentinel = ptr::dangling_mut::<c_void>();
+    let mut out = sentinel;
+    if refuse {
+        counting::refuse_after(0);
+    }
+    counting::arm();
+    let rc = (c.new)(key, key_len, value, &raw mut out);
+    let asked = counting::disarm().requests;
+    assert_eq!(asked, usize::from(allocates), "{}: allocations", c.name);
+    if refuse {
+        assert_eq!(counting::was_refused(), allocates, "{}", c.name);
+    }
+    assert_eq!(out != sentinel, rc == OK, "{}: *out", c.name);
+    if rc == OK {
+        (c.free)(out);
+    }
+    rc
+}
+
+/// The same call with a NULL `out`, the allocation refused.
+fn construct_without_out(c: &Constructor) -> c_int {
+    counting::refuse_after(0);
+    let rc = (c.new)(KEY.as_ptr(), 32, 0, null_mut());
+    assert!(!counting::was_refused(), "{}: allocated", c.name);
+    rc
+}
+
+/// The bytes of input and of output an operation may use.
+const IN_LEN: usize = 0x1_0000;
+const OUT_LEN: usize = 256;
+
+/// The handles and buffers the operations run on. They live until the
+/// process ends. `sealed_*`, `kw_*` and `kwp_*` are valid inputs to the
+/// operations that check one.
+#[derive(Clone, Copy)]
+struct Fixture {
+    gcm: *mut OxiAesGcmKey,
+    ccm: *mut OxiAesCcmKey,
+    cbc: *mut OxiAesCbcKey,
+    ctr: *mut OxiAesCtrKey,
+    kw: *mut OxiAesKwKey,
+    cmac: *mut OxiAesCmacKey,
+    drbg: *mut OxiDrbg,
+    /// `IN_LEN` zero bytes.
+    zeros: *const u8,
+    /// `OUT_LEN` bytes, followed by the two outputs of fixed size.
+    out: *mut u8,
+    iv_out: *mut u8,
+    tag_out: *mut u8,
+    /// `written`, or the count a query writes.
+    word: *mut usize,
+    gcm_sealed: [*const u8; 3],
+    ccm_sealed: [*const u8; 2],
+    mac: *const u8,
+    kw_wrapped: [*const u8; 2],
+    kwp_wrapped: [*const u8; 2],
+}
+
+fn leaked(len: usize) -> *mut u8 {
+    Vec::leak(vec![0u8; len]).as_mut_ptr()
+}
+
+/// A leaked copy of the first `len` bytes at `from`.
+fn kept(from: *const u8, len: usize) -> *const u8 {
+    let to = leaked(len);
+    unsafe { ptr::copy_nonoverlapping(from, to, len) };
+    to
+}
+
+impl Fixture {
+    /// Builds every handle from a 32-byte key, which each profile permits.
+    /// With `sealed`, makes the valid inputs too.
+    fn new(sealed: bool) -> Self {
+        let out = leaked(OUT_LEN + 12 + 16);
+        let mut fx = Self {
+            gcm: null_mut(),
+            ccm: null_mut(),
+            cbc: null_mut(),
+            ctr: null_mut(),
+            kw: null_mut(),
+            cmac: null_mut(),
+            drbg: null_mut(),
+            zeros: leaked(IN_LEN),
+            out,
+            iv_out: out.wrapping_add(OUT_LEN),
+            tag_out: out.wrapping_add(OUT_LEN + 12),
+            word: Box::leak(Box::new(0usize)),
+            gcm_sealed: [null(); 3],
+            ccm_sealed: [null(); 2],
+            mac: null(),
+            kw_wrapped: [null(); 2],
+            kwp_wrapped: [null(); 2],
+        };
+        let k = KEY.as_ptr();
+        unsafe {
+            assert_eq!(oxi_aes_gcm_key_new(k, 32, &raw mut fx.gcm), OK);
+            assert_eq!(oxi_aes_ccm_key_new(k, 32, 16, &raw mut fx.ccm), OK);
+            assert_eq!(oxi_aes_cbc_key_new(k, 32, &raw mut fx.cbc), OK);
+            assert_eq!(oxi_aes_ctr_key_new(k, 32, &raw mut fx.ctr), OK);
+            assert_eq!(oxi_aes_kw_key_new(k, 32, &raw mut fx.kw), OK);
+            assert_eq!(oxi_aes_cmac_key_new(k, 32, 16, &raw mut fx.cmac), OK);
+            assert_eq!(oxi_hmac_drbg_sha256_new_rbg(&raw mut fx.drbg), OK);
+        }
+        if sealed {
+            fx.seal_inputs();
+        }
+        fx
+    }
+
+    fn seal_inputs(&mut self) {
+        let (z, out, word) = (self.zeros, self.out, self.word);
+        unsafe {
+            assert_eq!(oxi_drbg_instantiate(self.drbg, null(), 0), OK);
+            let rc = oxi_aes_gcm_seal(
+                self.gcm,
+                self.drbg,
+                z,
+                16,
+                z,
+                32,
+                out,
+                self.iv_out,
+                self.tag_out,
+            );
+            assert_eq!(rc, OK);
+            self.gcm_sealed = [kept(self.iv_out, 12), kept(out, 32), kept(self.tag_out, 16)];
+            let rc = oxi_aes_ccm_seal(self.ccm, z, 13, z, 16, z, 32, out, self.tag_out);
+            assert_eq!(rc, OK);
+            self.ccm_sealed = [kept(out, 32), kept(self.tag_out, 16)];
+            assert_eq!(oxi_aes_cmac(self.cmac, z, 32, out), OK);
+            self.mac = kept(out, 16);
+            for (i, (wrap, _)) in KW.iter().enumerate() {
+                assert_eq!(wrap.1(self.kw, z, 32, out), OK);
+                self.kw_wrapped[i] = kept(out, 40);
+            }
+            for (i, (wrap, _)) in KWP.iter().enumerate() {
+                assert_eq!(wrap.1(self.kw, z, 20, out, OUT_LEN, word), OK);
+                self.kwp_wrapped[i] = kept(out, 32);
+            }
+        }
+    }
+
+    fn fill_outputs(&self) {
+        unsafe {
+            ptr::write_bytes(self.out, SENTINEL, OUT_LEN + 12 + 16);
+            ptr::write_bytes(self.word, SENTINEL, 1);
+        }
+    }
+
+    fn outputs_untouched(&self) -> bool {
+        let out = unsafe { core::slice::from_raw_parts(self.out, OUT_LEN + 12 + 16) };
+        let word = unsafe { self.word.read() }.to_ne_bytes();
+        out.iter().chain(&word).all(|&b| b == SENTINEL)
+    }
+}
+
+type KwFn = unsafe extern "C" fn(*const OxiAesKwKey, *const u8, usize, *mut u8) -> c_int;
+type PaddedFn =
+    unsafe extern "C" fn(*const OxiAesKwKey, *const u8, usize, *mut u8, usize, *mut usize) -> c_int;
+type Named<F> = (&'static str, F);
+
+/// Each wrap with its unwrap, in the two cipher directions.
+const KW: [(Named<KwFn>, Named<KwFn>); 2] = [
+    (
+        ("oxi_aes_kw_wrap", oxi_aes_kw_wrap),
+        ("oxi_aes_kw_unwrap", oxi_aes_kw_unwrap),
+    ),
+    (
+        ("oxi_aes_kw_wrap_inverse", oxi_aes_kw_wrap_inverse),
+        ("oxi_aes_kw_unwrap_inverse", oxi_aes_kw_unwrap_inverse),
+    ),
+];
+const KWP: [(Named<PaddedFn>, Named<PaddedFn>); 2] = [
+    (
+        ("oxi_aes_kwp_wrap", oxi_aes_kwp_wrap),
+        ("oxi_aes_kwp_unwrap", oxi_aes_kwp_unwrap),
+    ),
+    (
+        ("oxi_aes_kwp_wrap_inverse", oxi_aes_kwp_wrap_inverse),
+        ("oxi_aes_kwp_unwrap_inverse", oxi_aes_kwp_unwrap_inverse),
+    ),
+];
+
+type CbcFn =
+    unsafe extern "C" fn(*const OxiAesCbcKey, *const u8, *const u8, usize, *mut u8) -> c_int;
+const CBC: [Named<CbcFn>; 2] = [
+    ("oxi_aes_cbc_encrypt", oxi_aes_cbc_encrypt),
+    ("oxi_aes_cbc_decrypt", oxi_aes_cbc_decrypt),
+];
+
+/// One call of an operation on a [`Fixture`].
+struct Call {
+    op: &'static str,
+    run: Box<dyn Fn() -> c_int>,
+}
+
+fn call(op: &'static str, run: impl Fn() -> c_int + 'static) -> Call {
+    Call {
+        op,
+        run: Box::new(run),
+    }
+}
+
+/// A call of each operation and count query that succeeds, with the
+/// allocations it makes for its staged outputs.
+fn valid_calls(fx: &Fixture) -> Vec<(usize, Call)> {
+    let f = *fx;
+    let z = f.zeros;
+    let mut calls = vec![
+        (
+            1,
+            call("oxi_aes_gcm_seal", move || unsafe {
+                oxi_aes_gcm_seal(f.gcm, f.drbg, z, 16, z, 32, f.out, f.iv_out, f.tag_out)
+            }),
+        ),
+        (
+            1,
+            call("oxi_aes_gcm_open", move || unsafe {
+                let [iv, ct, tag] = f.gcm_sealed;
+                oxi_aes_gcm_open(f.gcm, iv, z, 16, ct, 32, tag, f.out)
+            }),
+        ),
+        (
+            2,
+            call("oxi_aes_ccm_seal", move || unsafe {
+                oxi_aes_ccm_seal(f.ccm, z, 13, z, 16, z, 32, f.out, f.tag_out)
+            }),
+        ),
+        (
+            1,
+            call("oxi_aes_ccm_open", move || unsafe {
+                let [ct, tag] = f.ccm_sealed;
+                oxi_aes_ccm_open(f.ccm, z, 13, z, 16, ct, 32, tag, f.out)
+            }),
+        ),
+        (
+            1,
+            call("oxi_aes_ctr", move || unsafe {
+                oxi_aes_ctr(f.ctr, z, z, 20, f.out)
+            }),
+        ),
+        (
+            1,
+            call("oxi_aes_cmac", move || unsafe {
+                oxi_aes_cmac(f.cmac, z, 32, f.out)
+            }),
+        ),
+        (
+            0,
+            call("oxi_aes_cmac_verify", move || unsafe {
+                oxi_aes_cmac_verify(f.cmac, z, 32, f.mac)
+            }),
+        ),
+        (
+            0,
+            call("oxi_aes_gcm_key_invocations", move || unsafe {
+                oxi_aes_gcm_key_invocations(f.gcm, f.word.cast())
+            }),
+        ),
+        (
+            0,
+            call("oxi_aes_ccm_key_invocations", move || unsafe {
+                oxi_aes_ccm_key_invocations(f.ccm, f.word.cast())
+            }),
+        ),
+    ];
+    for (op, cbc) in CBC {
+        calls.push((1, call(op, move || unsafe { cbc(f.cbc, z, z, 32, f.out) })));
+    }
+    for (i, (wrap, unwrap)) in KW.into_iter().enumerate() {
+        let ct = f.kw_wrapped[i];
+        calls.push((
+            1,
+            call(wrap.0, move || unsafe { wrap.1(f.kw, z, 32, f.out) }),
+        ));
+        calls.push((
+            1,
+            call(unwrap.0, move || unsafe { unwrap.1(f.kw, ct, 40, f.out) }),
+        ));
+    }
+    for (i, (wrap, unwrap)) in KWP.into_iter().enumerate() {
+        let ct = f.kwp_wrapped[i];
+        calls.push((
+            1,
+            call(wrap.0, move || unsafe {
+                wrap.1(f.kw, z, 20, f.out, OUT_LEN, f.word)
+            }),
+        ));
+        calls.push((
+            1,
+            call(unwrap.0, move || unsafe {
+                unwrap.1(f.kw, ct, 32, f.out, OUT_LEN, f.word)
+            }),
+        ));
+    }
+    calls
+}
+
+/// A call that step `step` refuses with `code`.
+struct Refusal {
+    step: usize,
+    code: c_int,
+    call: Call,
+}
+
+/// The refusals of steps 1, 4 and 5 each operation and count query can make
+/// in an operational module under the unrestricted profile. Step 2 and the
+/// profile check of step 4 need another module state.
+fn refusals(fx: &Fixture) -> Vec<Refusal> {
+    let mut all = aead_pointer_refusals(fx);
+    all.extend(other_pointer_refusals(fx));
+    all.extend(drbg_refusals(fx));
+    all.extend(length_refusals(fx));
+    all
+}
+
+/// The functions that refuse nothing at step 5: a CCM open reports a length
+/// that is not valid as a wrong tag, CTR and CMAC accept every length, and a
+/// count query takes none.
+const NO_LENGTH_REFUSAL: [&str; 6] = [
+    "oxi_aes_ccm_key_invocations",
+    "oxi_aes_ccm_open",
+    "oxi_aes_cmac",
+    "oxi_aes_cmac_verify",
+    "oxi_aes_ctr",
+    "oxi_aes_gcm_key_invocations",
+];
+
+/// Step 1 of GCM and CCM: a NULL handle, a handle of another mode, and an
+/// optional pointer that is NULL with a length, or, for a count query, an
+/// `out` over the handle.
+fn aead_pointer_refusals(fx: &Fixture) -> Vec<Refusal> {
+    let f = *fx;
+    let z = f.zeros;
+    let mut all = Vec::new();
+    let mut add = |code: c_int, call: Call| {
+        all.push(Refusal {
+            step: 1,
+            code,
+            call,
+        });
+    };
+    for (code, gcm, aad) in [
+        (NULL, null_mut(), z),
+        (INVALID, f.ccm.cast(), z),
+        (INVALID, f.gcm, null()),
+    ] {
+        add(
+            code,
+            call("oxi_aes_gcm_seal", move || unsafe {
+                oxi_aes_gcm_seal(gcm, f.drbg, aad, 16, z, 32, f.out, f.iv_out, f.tag_out)
+            }),
+        );
+        add(
+            code,
+            call("oxi_aes_gcm_open", move || unsafe {
+                oxi_aes_gcm_open(gcm, z, aad, 16, z, 32, z, f.out)
+            }),
+        );
+    }
+    for (code, ccm, nonce) in [
+        (NULL, null_mut(), z),
+        (INVALID, f.gcm.cast(), z),
+        (INVALID, f.ccm, null()),
+    ] {
+        add(
+            code,
+            call("oxi_aes_ccm_seal", move || unsafe {
+                oxi_aes_ccm_seal(ccm, nonce, 13, z, 16, z, 32, f.out, f.tag_out)
+            }),
+        );
+        add(
+            code,
+            call("oxi_aes_ccm_open", move || unsafe {
+                oxi_aes_ccm_open(ccm, nonce, 13, z, 16, z, 32, z, f.out)
+            }),
+        );
+    }
+    for (code, gcm, ccm, over) in [
+        (NULL, null_mut(), null_mut(), false),
+        (INVALID, f.ccm.cast(), f.gcm.cast(), false),
+        (INVALID, f.gcm, f.ccm, true),
+    ] {
+        add(
+            code,
+            call("oxi_aes_gcm_key_invocations", move || unsafe {
+                let out = if over { gcm.cast() } else { f.word.cast() };
+                oxi_aes_gcm_key_invocations(gcm, out)
+            }),
+        );
+        add(
+            code,
+            call("oxi_aes_ccm_key_invocations", move || unsafe {
+                let out = if over { ccm.cast() } else { f.word.cast() };
+                oxi_aes_ccm_key_invocations(ccm, out)
+            }),
+        );
+    }
+    all
+}
+
+/// Step 1 of the other modes: a NULL handle, a handle of another mode, and a
+/// NULL input with a length.
+fn other_pointer_refusals(fx: &Fixture) -> Vec<Refusal> {
+    let f = *fx;
+    let z = f.zeros;
+    let mut all = Vec::new();
+    let mut add = |code: c_int, call: Call| {
+        all.push(Refusal {
+            step: 1,
+            code,
+            call,
+        });
+    };
+    for (code, foreign, input) in [
+        (NULL, true, z),
+        (INVALID, true, z),
+        (INVALID, false, null()),
+    ] {
+        let other = if code == NULL {
+            null_mut()
+        } else {
+            f.gcm.cast::<c_void>()
+        };
+        let cbc_key = if foreign { other.cast() } else { f.cbc };
+        for (op, cbc) in CBC {
+            add(
+                code,
+                call(op, move || unsafe { cbc(cbc_key, z, input, 32, f.out) }),
+            );
+        }
+        let ctr_key = if foreign { other.cast() } else { f.ctr };
+        add(
+            code,
+            call("oxi_aes_ctr", move || unsafe {
+                oxi_aes_ctr(ctr_key, z, input, 20, f.out)
+            }),
+        );
+        let cmac_key = if foreign { other.cast() } else { f.cmac };
+        add(
+            code,
+            call("oxi_aes_cmac", move || unsafe {
+                oxi_aes_cmac(cmac_key, input, 32, f.out)
+            }),
+        );
+        add(
+            code,
+            call("oxi_aes_cmac_verify", move || unsafe {
+                oxi_aes_cmac_verify(cmac_key, input, 32, z)
+            }),
+        );
+        let kw_key = if foreign { other.cast() } else { f.kw };
+        for (op, kw) in KW.into_iter().flat_map(|(wrap, unwrap)| [wrap, unwrap]) {
+            add(
+                code,
+                call(op, move || unsafe { kw(kw_key, input, 40, f.out) }),
+            );
+        }
+        for (op, padded) in KWP.into_iter().flat_map(|(wrap, unwrap)| [wrap, unwrap]) {
+            add(
+                code,
+                call(op, move || unsafe {
+                    padded(kw_key, input, 32, f.out, OUT_LEN, f.word)
+                }),
+            );
+        }
+    }
+    all
+}
+
+/// Step 4: a DRBG handle in use, and one another process instantiated. The
+/// call that meets each releases it.
+fn drbg_refusals(fx: &Fixture) -> Vec<Refusal> {
+    let f = *fx;
+    let z = f.zeros;
+    let seal = move || unsafe {
+        oxi_aes_gcm_seal(f.gcm, f.drbg, z, 16, z, 32, f.out, f.iv_out, f.tag_out)
+    };
+    let held = move || {
+        unsafe { oxi_test_hold_busy(f.drbg, 1) };
+        let rc = seal();
+        unsafe { oxi_test_hold_busy(f.drbg, 0) };
+        rc
+    };
+    let inherited = move || {
+        let pid = unsafe { &(*f.drbg).pid };
+        pid.store(current_process().wrapping_add(1), Ordering::SeqCst);
+        let rc = seal();
+        pid.store(current_process(), Ordering::SeqCst);
+        rc
+    };
+    vec![
+        Refusal {
+            step: 4,
+            code: BUSY,
+            call: call("oxi_aes_gcm_seal", held),
+        },
+        Refusal {
+            step: 4,
+            code: INVALID,
+            call: call("oxi_aes_gcm_seal", inherited),
+        },
+    ]
+}
+
+/// Step 5: each length code of each operation. The lengths no buffer can
+/// have are passed over addresses in the upper half of the address space,
+/// which no call reads: each is refused before the buffer is used.
+fn length_refusals(fx: &Fixture) -> Vec<Refusal> {
+    let f = *fx;
+    let z = f.zeros;
+    let mut all = Vec::new();
+    let mut add = |code: c_int, call: Call| {
+        all.push(Refusal {
+            step: 5,
+            code,
+            call,
+        });
+    };
+    for (code, nonce_len, len) in [(NONCE_LENGTH, 6, 32), (PAYLOAD_LENGTH, 13, IN_LEN)] {
+        add(
+            code,
+            call("oxi_aes_ccm_seal", move || unsafe {
+                oxi_aes_ccm_seal(
+                    f.ccm,
+                    z,
+                    nonce_len,
+                    z,
+                    16,
+                    z,
+                    len,
+                    if len == 32 { f.out } else { unused(0) },
+                    f.tag_out,
+                )
+            }),
+        );
+    }
+    for (op, cbc) in CBC {
+        for (code, len) in [(PAYLOAD_LENGTH, 0), (NOT_ALIGNED, 31)] {
+            add(
+                code,
+                call(op, move || unsafe { cbc(f.cbc, z, z, len, f.out) }),
+            );
+        }
+    }
+    for (op, kw) in KW.into_iter().flat_map(|(wrap, unwrap)| [wrap, unwrap]) {
+        add(LENGTH, call(op, move || unsafe { kw(f.kw, z, 12, f.out) }));
+    }
+    for (wrap, unwrap) in KWP {
+        for (code, len, cap) in [(LENGTH, 0, OUT_LEN), (TOO_SMALL, 20, 31)] {
+            add(
+                code,
+                call(wrap.0, move || unsafe {
+                    wrap.1(f.kw, z, len, f.out, cap, f.word)
+                }),
+            );
+        }
+        add(
+            LENGTH,
+            call(unwrap.0, move || unsafe {
+                unwrap.1(f.kw, z, 12, f.out, OUT_LEN, f.word)
+            }),
+        );
+    }
+    #[cfg(target_pointer_width = "64")]
+    {
+        for (code, aad_len, len) in [
+            (PAYLOAD_LENGTH, 16, (1 << 36) - 31),
+            (AAD_LENGTH, 1 << 61, 32),
+        ] {
+            let aad = if aad_len == 16 { z } else { unused(2) };
+            add(
+                code,
+                call("oxi_aes_gcm_seal", move || unsafe {
+                    let (pt, ct) = (unused(0), unused(1));
+                    oxi_aes_gcm_seal(
+                        f.gcm, f.drbg, aad, aad_len, pt, len, ct, f.iv_out, f.tag_out,
+                    )
+                }),
+            );
+            add(
+                code,
+                call("oxi_aes_gcm_open", move || unsafe {
+                    oxi_aes_gcm_open(f.gcm, z, aad, aad_len, unused(0), len, z, unused(1))
+                }),
+            );
+        }
+        for (wrap, unwrap) in KW {
+            for (kw, len) in [(wrap, 1 << 57), (unwrap, (1 << 57) + 8)] {
+                add(
+                    PAYLOAD_LENGTH,
+                    call(kw.0, move || unsafe {
+                        kw.1(f.kw, unused(0), len, unused(1))
+                    }),
+                );
+            }
+        }
+        for (wrap, unwrap) in KWP {
+            for (kw, len) in [(wrap, 1 << 32), (unwrap, (1 << 32) + 8)] {
+                add(
+                    PAYLOAD_LENGTH,
+                    call(kw.0, move || unsafe {
+                        kw.1(f.kw, unused(0), len, f.out, OUT_LEN, f.word)
+                    }),
+                );
+            }
+        }
+    }
+    all
+}
+
+/// The start of one of three ranges no process maps, each as long as the
+/// longest length the tests pass over it: ranges 0 and 1 at a quarter of
+/// the upper half of the address space each, and range 2 over the rest.
+fn unused(range: usize) -> *mut u8 {
+    let quarter = usize::BITS - 3;
+    ptr::without_provenance_mut((1 << (usize::BITS - 1)) | (range << quarter))
+}
+
+/// Makes each refusal with the allocations of the call counted, and
+/// requires its code, no allocation and outputs left as they were.
+fn refused_without_allocating(fx: &Fixture, refusals: &[Refusal]) {
+    for r in refusals {
+        fx.fill_outputs();
+        counting::arm();
+        let rc = (r.call.run)();
+        let asked = counting::disarm().requests;
+        let what = format!("{} at step {}", r.call.op, r.step);
+        assert_eq!((rc, asked), (r.code, 0), "{what}: code and allocations");
+        assert!(fx.outputs_untouched(), "{what}: an output was written");
+    }
+}
+
+fn counts(fx: &Fixture) -> (u64, u64) {
+    let (mut gcm, mut ccm) = (0, 0);
+    unsafe {
+        assert_eq!(oxi_aes_gcm_key_invocations(fx.gcm, &raw mut gcm), OK);
+        assert_eq!(oxi_aes_ccm_key_invocations(fx.ccm, &raw mut ccm), OK);
+    }
+    (gcm, ccm)
+}
+
+fn constructors_without_memory() {
+    let k = KEY.as_ptr();
+    for c in &CONSTRUCTORS {
+        let name = c.name;
+        let run = |args, refuse, allocates| construct(c, args, refuse, allocates);
+        assert_eq!(run((k, 32, 0), true, true), INTERNAL, "{name}");
+        assert_eq!(run((k, 32, 0), false, true), OK, "{name}: control");
+        assert_eq!(construct_without_out(c), NULL, "{name}: NULL out");
+        for len in [0, 32] {
+            assert_eq!(run((null(), len, 0), true, false), NULL, "{name}: NULL key");
+            assert_eq!(
+                run((null(), len, 0), false, false),
+                NULL,
+                "{name}: NULL key"
+            );
+        }
+        let short = (k, 17, 0);
+        assert_eq!(run(short, true, true), INTERNAL, "{name}: key length");
+        assert_eq!(run(short, false, true), INVALID, "{name}: key length");
+        for value in 1..=c.invalid {
+            let args = (k, 32, value);
+            assert_eq!(run(args, true, true), INTERNAL, "{name}: value {value}");
+            assert_eq!(run(args, false, true), INVALID, "{name}: value {value}");
+        }
+    }
+    let invalid: Vec<_> = CONSTRUCTORS.iter().map(|c| c.invalid).collect();
+    assert_eq!(invalid, [0, 2, 3, 2, 0, 0, 1, 2, 0]);
+}
+
+fn operations_without_memory(fx: &Fixture) {
+    let valid = valid_calls(fx);
+    let mut names: Vec<_> = valid.iter().map(|(_, c)| c.op).collect();
+    names.sort_unstable();
+    assert_eq!(names, declared(false));
+    assert_eq!(valid.iter().filter(|(n, _)| *n > 0).count(), 16);
+    for (stages, c) in &valid {
+        for skip in 0..*stages {
+            fx.fill_outputs();
+            let before = counts(fx);
+            counting::refuse_after(skip);
+            let rc = (c.run)();
+            assert!(counting::was_refused(), "{}: too few allocations", c.op);
+            assert_eq!(rc, INTERNAL, "{}: allocation {skip} refused", c.op);
+            assert!(fx.outputs_untouched(), "{}: an output was written", c.op);
+            assert_eq!(counts(fx), before, "{}: an invocation was spent", c.op);
+        }
+        // The control: the same call with its allocations allowed.
+        fx.fill_outputs();
+        counting::arm();
+        let rc = (c.run)();
+        let asked = counting::disarm().requests;
+        assert_eq!((rc, asked), (OK, *stages), "{}", c.op);
+        let writes = c.op != "oxi_aes_cmac_verify";
+        assert_eq!(fx.outputs_untouched(), !writes, "{}", c.op);
+    }
+}
+
+/// Requires that the refusals of steps 1, 4 and 5 cover every function the
+/// header declares, except those named as having none at that step.
+fn refusals_cover_every_operation(refusals: &[Refusal]) {
+    let all = declared(false);
+    for step in [1, 3, 4, 5] {
+        let mut covered: Vec<_> = refusals
+            .iter()
+            .filter(|r| r.step == step)
+            .map(|r| r.call.op)
+            .collect();
+        covered.sort_unstable();
+        covered.dedup();
+        let want: Vec<_> = match step {
+            1 => all.clone(),
+            // No function here refuses anything at step 3: a handle exists
+            // only for a key the profile permits.
+            3 => vec![],
+            // One function takes a DRBG handle.
+            4 => vec!["oxi_aes_gcm_seal"],
+            _ => {
+                let none = NO_LENGTH_REFUSAL;
+                all.iter().copied().filter(|n| !none.contains(n)).collect()
+            }
+        };
+        assert_eq!(covered, want, "step {step}");
+    }
+}
+
+/// Memory that cannot be had returns 255 with the outputs untouched and no
+/// invocation spent, from every constructor and every operation that stages
+/// an output, and from a constructor before its key length, profile, tag or
+/// MAC length, count and limit are checked but after its pointers and the
+/// module state. A refusal at steps 1 to 5 of an operation allocates
+/// nothing. The module state and its profile belong to the process, so the
+/// cases run in a process each.
+#[test]
+fn aes_allocation_failure() {
+    assert_eq!(CONSTRUCTORS.map(|c| c.name).to_vec(), declared(true));
+    let cases = ["operational", "restricted", "failed"];
+    match case_in_own_process("aes::fault_tests::aes_allocation_failure", &cases) {
+        None => {}
+        Some("operational") => {
+            init(AlgorithmProfile::Unrestricted);
+            constructors_without_memory();
+            let fx = Fixture::new(true);
+            operations_without_memory(&fx);
+            let refusals = refusals(&fx);
+            refusals_cover_every_operation(&refusals);
+            refused_without_allocating(&fx, &refusals);
+        }
+        Some("restricted") => {
+            init(AlgorithmProfile::Cnsa2);
+            let k = KEY.as_ptr();
+            for c in &CONSTRUCTORS {
+                for value in 0..=c.invalid {
+                    let args = (k, 16, value);
+                    assert_eq!(construct(c, args, true, true), INTERNAL, "{}", c.name);
+                    assert_eq!(construct(c, args, false, true), RESTRICTED, "{}", c.name);
+                }
+            }
+            // The profile check of step 4: HMAC_DRBG with SHA-256.
+            let f = Fixture::new(false);
+            let z = f.zeros;
+            let seal = move || unsafe {
+                oxi_aes_gcm_seal(f.gcm, f.drbg, z, 16, z, 32, f.out, f.iv_out, f.tag_out)
+            };
+            let refusal = Refusal {
+                step: 4,
+                code: RESTRICTED,
+                call: call("oxi_aes_gcm_seal", seal),
+            };
+            refused_without_allocating(&f, &[refusal]);
+        }
+        Some(_) => {
+            init(AlgorithmProfile::Unrestricted);
+            let fx = Fixture::new(true);
+            let step_2: Vec<_> = valid_calls(&fx)
+                .into_iter()
+                .map(|(_, call)| Refusal {
+                    step: 2,
+                    code: NOT_OPERATIONAL,
+                    call,
+                })
+                .collect();
+            assert_eq!(step_2.len(), declared(false).len());
+            oxicrypt_module::enter_error_state("the refusals of step 2");
+            refused_without_allocating(&fx, &step_2);
+            let args = (KEY.as_ptr(), 32, 0);
+            for c in &CONSTRUCTORS {
+                for refuse in [true, false] {
+                    let rc = construct(c, args, refuse, false);
+                    assert_eq!(rc, NOT_OPERATIONAL, "{}", c.name);
+                }
+            }
+        }
+    }
+}

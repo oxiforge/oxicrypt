@@ -68,7 +68,7 @@ TESTS := test_init test_aes_gcm test_aes_modes test_handles \
          test_lms_sha256_m32_h5_w4_smoke test_lms_shake_m32_h10_w4_smoke \
          test_lms_verify test_drbg_smoke \
          test_kw_fail_writes_nothing test_ccm_decrypt_code_is_22 test_buffer_contract \
-         test_aes_kwp_length_limits \
+         test_aes_kwp_length_limits test_aes_length_limits \
          test_gcm_key_count_ops test_key_handle_kind_checked \
          test_pq_rbg_entry_points test_pq_input_checks test_concurrent_services \
          test_slh_dsa_keygen_rbg_codes test_slh_dsa_seeded_keygen_still_runs \
@@ -86,15 +86,16 @@ PREVIOUS_RELEASE := v0.27.0
 PREVIOUS_INCLUDE_DIR := $(OUT_DIR)/previous-include
 PREVIOUS_HEADER := $(PREVIOUS_INCLUDE_DIR)/oxicrypt.h
 
-# Prints one row=<name> line per oxi_aes_* function it drives and
+# Each prints one row=<name> line per oxi_aes_* function it drives and
 # enumerated=<n>; the sorted row names are compared, as a list, with the
-# int-returning oxi_aes_* functions oxicrypt.h declares, in test-cdylib and
-# test-staticlib. A missing, extra or duplicated row, or a header with no
-# such function, fails the run and prints the difference.
-AES_CONTRACT_TEST := test_buffer_contract
+# int-returning oxi_aes_* functions oxicrypt.h declares: the first test in
+# test-cdylib and test-staticlib, the second in test-fault. A missing, extra
+# or duplicated row, or a header with no such function, fails the run and
+# prints the difference.
+AES_CONTRACT_TESTS := test_buffer_contract test_aes_order_of_checks
 AES_SYMBOL_NAME_PATTERN := '^int oxi_aes_[a-z0-9_]+'
 # Run inside a test loop after $$t passed, with its output in $$out.
-AES_CONTRACT_CHECK = if [ $$t = $(AES_CONTRACT_TEST) ]; then \
+AES_CONTRACT_CHECK = if echo " $(AES_CONTRACT_TESTS) " | grep -qF " $$t "; then \
 	    cmp_dir=$$(mktemp -d); \
 	    echo "$$out" | sed -n 's/^row=\(oxi_aes_[a-z0-9_]*\)$$/\1/p' | sort > "$$cmp_dir/got"; \
 	    grep -oE $(AES_SYMBOL_NAME_PATTERN) $(INCLUDE_DIR)/oxicrypt.h | sed 's/^int //' | sort > "$$cmp_dir/want"; \
@@ -265,6 +266,8 @@ FAULT_TESTS := test_pq_rbg_entry_points test_pq_input_checks test_concurrent_ser
                test_typed_handle_fork_refusal_rsa test_typed_handle_fork_refusal_dh \
                test_drbg_free_zeroizes test_new_rbg_alloc_failure \
                test_output_inhibited_after_failure test_aes_cmac_verify_final_state_check \
+               test_aes_order_of_checks test_aes_gcm_seal_busy_accounting \
+               test_aes_ccm_open_malformed \
                test_typed_from_module_replace test_typed_uninstantiated_codes \
                test_inherited_handle_reinstantiate test_drbg_fork_two_threads \
                test_entropy_on_demand_codes test_drbg_generate_additional_bounds \
@@ -334,7 +337,7 @@ help:
 all: test-cdylib test-staticlib test-unsigned test-fault
 
 # Runs every test even after a failure, so one run reports all of them.
-# Both link modes also fail when the row names of AES_CONTRACT_TEST,
+# Both link modes also fail when the row names of AES_CONTRACT_TESTS,
 # AES_KIND_TEST, PQ_CONTRACT_TEST, SLH_CONTRACT_TEST, TLS12_CONTRACT_TEST or
 # TLS13_CONTRACT_TEST differ from the oxicrypt.h functions each covers, and
 # when a TLS12_CONTRACT_TEST vector differs from its slot. test-cdylib also
@@ -396,8 +399,10 @@ test-unsigned: $(OUT_DIR)/cdylib/$(REFUSAL_TEST) $(SIGNED_SO) $(UNSIGNED_SO) $(U
 
 # Runs every fault-injection test even after a failure. The contract test
 # also fails when the number of DRBG functions it enumerates differs from
-# the number oxicrypt.h declares, and the typed contract test when its rows
-# differ from the typed DRBG functions oxicrypt.h declares.
+# the number oxicrypt.h declares, the typed contract test when its rows
+# differ from the typed DRBG functions oxicrypt.h declares, and
+# test_aes_order_of_checks when its rows differ from the oxi_aes_*
+# functions that return int.
 test-fault: $(FAULT_BINS) $(FAULT_SO)
 	@# A sleep or a slow-write delay can end before the call reaches the output check, so the handshake test must not use one.
 	@if grep -nE 'sleep\(|nanosleep|usleep|slow-write' $(HANDSHAKE_TEST).c; then \
@@ -425,6 +430,7 @@ test-fault: $(FAULT_BINS) $(FAULT_SO)
 	    fi; \
 	  fi; \
 	  $(TYPED_CONTRACT_CHECK); \
+	  $(AES_CONTRACT_CHECK); \
 	done; \
 	echo "fault: $$(( $(words $(FAULT_TESTS)) - failed )) passed, $$failed failed"; \
 	[ $$failed -eq 0 ]

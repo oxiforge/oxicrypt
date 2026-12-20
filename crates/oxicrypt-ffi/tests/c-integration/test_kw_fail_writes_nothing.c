@@ -10,7 +10,10 @@
  *   - a ciphertext below the minimum length, 16 bytes for KW and 8 for
  *     KWP, returns LengthMismatch = 23;
  *   - a KWP wrap or unwrap whose `out_cap` is one byte below the result
- *     returns BufferTooSmall = 11.
+ *     returns BufferTooSmall = 11;
+ *   - a KWP ciphertext whose byte 0 is flipped, with an `out_cap` below the
+ *     shortest key a ciphertext of its length can hold, returns 22 and not
+ *     11: the capacity is compared only once the key has verified.
  *
  * The unwrap of the unmodified ciphertext must replace the sentinel with
  * the key data.
@@ -30,6 +33,8 @@
  * padding check has bytes to check. */
 #define KWP_PT_LEN 13
 #define KWP_CT_LEN 24
+/* A 24-byte ciphertext holds a key of 9 to 16 bytes. */
+#define KWP_CAP_BELOW_ANY_KEY 8
 
 /* RFC 3394 §4.3: KEK and key data. */
 static const uint8_t KEK[32] = {
@@ -172,6 +177,10 @@ static void kwp_case(const char *name, const OxiAesKwKey *key, KwpWrap wrap, Kwp
     memcpy(bad, ct, sizeof(ct));
     bad[0] ^= ICV_FLIP;
     kwp_refused_unwrap(check, key, unwrap, bad, sizeof(bad), sizeof(out),
+                       OXI_RESULT_TAG_MISMATCH);
+
+    snprintf(check, sizeof(check), "%s unwrap, flipped ICV and out_cap 8", name);
+    kwp_refused_unwrap(check, key, unwrap, bad, sizeof(bad), KWP_CAP_BELOW_ANY_KEY,
                        OXI_RESULT_TAG_MISMATCH);
 }
 

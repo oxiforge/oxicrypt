@@ -475,8 +475,10 @@ fn source_functions() -> BTreeSet<&'static str> {
 
 /// The hidden functions that return a [`ModeError`] for a length alone, and
 /// take no key and no buffer.
-const LENGTH_CHECKS: [&str; 5] = [
-    "check_gcm_text_len",
+const LENGTH_CHECKS: [&str; 7] = [
+    "check_cbc_len",
+    "check_ccm_lengths",
+    "check_gcm_lengths",
     "check_kw_ciphertext_len",
     "check_kw_plaintext_len",
     "check_kwp_ciphertext_len",

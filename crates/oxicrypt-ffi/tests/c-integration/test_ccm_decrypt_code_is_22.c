@@ -109,7 +109,7 @@ int main(void) {
 
     expect("NULL pt (control)",
            oxi_aes_ccm_open(key, NONCE, NONCE_LEN, AAD, sizeof(AAD), CT, sizeof(CT), TAG, NULL),
-           OXI_RESULT_NULL_POINTER);
+           OXI_RESULT_INVALID_INPUT);
 
     /* Encryption keeps its distinct codes. */
     uint8_t ct[16], tag[16];

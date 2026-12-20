@@ -20,8 +20,8 @@
 //!   (`oxicrypt_module::Error::RbgTooWeak`), then `Busy` and
 //!   `EntropyUnavailable` (`oxicrypt_module::RbgError` variants; `Busy` is
 //!   also returned by a DRBG handle another thread is using)
-//! - 34:          `KeyExhausted` (`oxicrypt_module::Error`), a key past its
-//!   invocation limit
+//! - 34:          `KeyExhausted` (`oxicrypt_module::Error`), a call that the
+//!   key's invocation limit does not allow
 //! - 255:         Catch-all `Internal` (reserved)
 //!
 //! Three codes are mapped but returned by no exported function:
@@ -170,17 +170,23 @@ pub enum OxiResult {
     /// below what that service requires. Pass a DRBG of a higher strength.
     RbgTooWeak = 31,
     /// The DRBG handle is in use by another call, or the module's seed path
-    /// was held by another thread for longer than its wait bound. Nothing
-    /// was changed; retry after a pause.
+    /// was held by another thread for longer than its wait bound. No output
+    /// was written; retry after a pause. A call that finds the handle in use
+    /// changes nothing. When the seed path was busy, an `oxi_aes_gcm_seal`
+    /// whose DRBG was due a reseed has spent one invocation of its key, and
+    /// an instantiation leaves its DRBG handle uninstantiated.
     Busy = 32,
     /// The entropy source failed while seeding or testing. The module has
     /// entered its error state, and every later service returns
     /// `NotOperational = 1` until the process restarts.
     EntropyUnavailable = 33,
-    /// The key has reached the number of invocations its mode permits under
-    /// one key (2^32 AES-GCM encryptions, SP 800-38D §8.3; 2^61 AES-CCM
-    /// block-cipher invocations, SP 800-38C §5.1). Nothing was written and
-    /// no IV was generated; the key stays exhausted, so establish a new key.
+    /// The key cannot serve the call within the number of invocations its
+    /// mode permits under one key. Nothing was written and no IV was
+    /// generated; establish a new key. An AES-GCM key has reached its limit,
+    /// 2^32 encryptions (SP 800-38D §8.3) or the lower limit it was given,
+    /// and stays exhausted. An AES-CCM key refuses a call that would take its
+    /// count past 2^61 block-cipher invocations (SP 800-38C §5.1) and leaves
+    /// the count as it was, so a shorter message may still succeed.
     KeyExhausted = 34,
 
     /// Catch-all for "should-never-happen" cases, including an error variant

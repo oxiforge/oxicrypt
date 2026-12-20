@@ -88,16 +88,22 @@ pub enum Error {
     /// the service requires.
     RbgTooWeak,
     /// Code 32: a DRBG handle is in use by another call, or the module's seed
-    /// path was held for longer than its wait bound. Nothing was changed;
-    /// retry after a pause.
+    /// path was held for longer than its wait bound. No output was produced;
+    /// retry after a pause. When the seed path was busy, an AES-GCM
+    /// encryption whose DRBG was due a reseed has spent one invocation of its
+    /// key, and [`Drbg::instantiate`](crate::Drbg::instantiate) leaves the
+    /// DRBG uninstantiated.
     Busy,
     /// Code 33: the entropy source failed while seeding or testing, and the
     /// module has entered its error state.
     EntropyUnavailable,
-    /// Code 34: the key has reached the number of invocations its mode
-    /// permits under one key (2^32 AES-GCM encryptions, SP 800-38D §8.3;
-    /// 2^61 AES-CCM block-cipher invocations, SP 800-38C §5.1). The output
-    /// slice is zeroed and the key stays exhausted; replace the key.
+    /// Code 34: the key cannot serve the call within the number of
+    /// invocations its mode permits under one key. The output slice is
+    /// zeroed; replace the key. An AES-GCM key has reached its limit, 2^32
+    /// encryptions (SP 800-38D §8.3) or the lower limit it was given, and
+    /// stays exhausted. An AES-CCM key refuses a call that would take its
+    /// count past 2^61 block-cipher invocations (SP 800-38C §5.1) and leaves
+    /// the count as it was, so a shorter message may still succeed.
     KeyExhausted,
     /// Code 255: an internal error of the library.
     Internal,

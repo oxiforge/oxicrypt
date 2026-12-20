@@ -47,7 +47,9 @@ pub(crate) fn gcm_text_len(len: usize) -> Result<(), Error> {
 }
 
 /// The pointer for an input slice: NULL for an empty slice, which the header
-/// permits wherever a length accompanies the pointer.
+/// permits wherever a length accompanies the pointer, the key bytes of an
+/// AES key constructor apart. Those are passed by their own pointer, so an
+/// empty key is refused for its length.
 fn input(bytes: &[u8]) -> *const u8 {
     if bytes.is_empty() {
         ptr::null()
@@ -1207,7 +1209,7 @@ impl Module {
     pub fn aes_gcm_key(self, key: &[u8]) -> Result<AesGcmKey, Error> {
         let mut handle: *mut sys::OxiAesGcmKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
-        let code = unsafe { sys::oxi_aes_gcm_key_new(input(key), key.len(), &raw mut handle) };
+        let code = unsafe { sys::oxi_aes_gcm_key_new(key.as_ptr(), key.len(), &raw mut handle) };
         owned(code, handle).map(|ptr| AesGcmKey { ptr })
     }
 
@@ -1222,7 +1224,7 @@ impl Module {
         let mut handle: *mut sys::OxiAesGcmKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
         let code = unsafe {
-            sys::oxi_aes_gcm_key_new_with_count(input(key), key.len(), used, &raw mut handle)
+            sys::oxi_aes_gcm_key_new_with_count(key.as_ptr(), key.len(), used, &raw mut handle)
         };
         owned(code, handle).map(|ptr| AesGcmKey { ptr })
     }
@@ -1238,7 +1240,7 @@ impl Module {
         let mut handle: *mut sys::OxiAesGcmKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
         let code = unsafe {
-            sys::oxi_aes_gcm_key_new_with_limit(input(key), key.len(), limit, &raw mut handle)
+            sys::oxi_aes_gcm_key_new_with_limit(key.as_ptr(), key.len(), limit, &raw mut handle)
         };
         owned(code, handle).map(|ptr| AesGcmKey { ptr })
     }
@@ -1389,7 +1391,7 @@ impl Module {
         let mut handle: *mut sys::OxiAesCcmKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
         let code =
-            unsafe { sys::oxi_aes_ccm_key_new(input(key), key.len(), tag_len, &raw mut handle) };
+            unsafe { sys::oxi_aes_ccm_key_new(key.as_ptr(), key.len(), tag_len, &raw mut handle) };
         owned(code, handle).map(|ptr| AesCcmKey { ptr, tag_len })
     }
 
@@ -1410,7 +1412,7 @@ impl Module {
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
         let code = unsafe {
             sys::oxi_aes_ccm_key_new_with_count(
-                input(key),
+                key.as_ptr(),
                 key.len(),
                 tag_len,
                 used,
@@ -1539,7 +1541,7 @@ impl Module {
     pub fn aes_cbc_key(self, key: &[u8]) -> Result<AesCbcKey, Error> {
         let mut handle: *mut sys::OxiAesCbcKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
-        let code = unsafe { sys::oxi_aes_cbc_key_new(input(key), key.len(), &raw mut handle) };
+        let code = unsafe { sys::oxi_aes_cbc_key_new(key.as_ptr(), key.len(), &raw mut handle) };
         owned(code, handle).map(|ptr| AesCbcKey { ptr })
     }
 
@@ -1605,7 +1607,7 @@ impl Module {
     pub fn aes_ctr_key(self, key: &[u8]) -> Result<AesCtrKey, Error> {
         let mut handle: *mut sys::OxiAesCtrKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
-        let code = unsafe { sys::oxi_aes_ctr_key_new(input(key), key.len(), &raw mut handle) };
+        let code = unsafe { sys::oxi_aes_ctr_key_new(key.as_ptr(), key.len(), &raw mut handle) };
         owned(code, handle).map(|ptr| AesCtrKey { ptr })
     }
 
@@ -1648,7 +1650,7 @@ impl Module {
     pub fn aes_kw_key(self, key: &[u8]) -> Result<AesKwKey, Error> {
         let mut handle: *mut sys::OxiAesKwKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
-        let code = unsafe { sys::oxi_aes_kw_key_new(input(key), key.len(), &raw mut handle) };
+        let code = unsafe { sys::oxi_aes_kw_key_new(key.as_ptr(), key.len(), &raw mut handle) };
         owned(code, handle).map(|ptr| AesKwKey { ptr })
     }
 
@@ -1807,7 +1809,7 @@ impl Module {
         let mut handle: *mut sys::OxiAesCmacKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
         let code =
-            unsafe { sys::oxi_aes_cmac_key_new(input(key), key.len(), mac_len, &raw mut handle) };
+            unsafe { sys::oxi_aes_cmac_key_new(key.as_ptr(), key.len(), mac_len, &raw mut handle) };
         owned(code, handle).map(|ptr| AesCmacKey { ptr, mac_len })
     }
 
