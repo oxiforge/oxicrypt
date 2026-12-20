@@ -204,6 +204,16 @@ pub extern "C" fn oxi_test_fail_next_alloc() {
     crate::rbg::fail_next_alloc();
 }
 
+/// Put the module into its error state at the next final state check of an
+/// AES mode, CMAC or CMAC-key function: after the function's last
+/// computation, which for `oxi_aes_cmac_verify` is the comparison, and
+/// before it reads the module state. That call returns `NotOperational = 1`.
+#[unsafe(no_mangle)]
+pub extern "C" fn oxi_test_fail_before_final_check() {
+    use oxicrypt_aes::seam::{FailurePoint, fail_at};
+    fail_at(FailurePoint::Computed, 0);
+}
+
 /// Arm (`on` non-zero) or disarm a hold at the output check: the next DRBG
 /// generate to reach the DRBG's re-check of the module state, made before it
 /// produces any output bytes, waits there until `oxi_test_release_parked` or
@@ -269,7 +279,7 @@ mod tests {
         };
         let exported = exported_names(&read("src/test_api.rs"));
         let declared = declared_names(&read("include/oxicrypt-test.h"));
-        assert_eq!(exported.len(), 18, "{exported:?}");
+        assert_eq!(exported.len(), 19, "{exported:?}");
         assert_eq!(declared, exported);
         assert!(!read("include/oxicrypt.h").contains("oxi_test_"));
 

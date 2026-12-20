@@ -32,9 +32,10 @@
 //! absorbed into the CBC-MAC there, the recomputed tag is compared with
 //! the transmitted tag with no early exit, and only when they are equal
 //! does a second CTR pass write the plaintext to the caller's buffer.
-//! Nothing is written to that buffer before the tag has verified, so an
-//! unverified payload is never revealed (§6.2), and a module error during
-//! the output pass leaves the buffer zeroized. The locals holding
+//! No payload is written to that buffer before the tag has verified, so an
+//! unverified payload is never revealed (§6.2), and a module that fails
+//! after the first byte is written, or before the state check that ends
+//! the call, leaves the buffer zeroized. The locals holding
 //! decrypted payload or MAC state are wiped on every exit.
 //!
 //! Decryption returns the one error [`ModeError::TagMismatch`] for every
@@ -102,8 +103,10 @@ use oxicrypt_module::{
     require_self_test_started_token,
 };
 
+use oxicrypt_zeroize::zeroize;
+
 use crate::block::{CCM_SERVICES, KeySchedule, KeySize};
-use crate::modes::{BlockCipher, ModeError};
+use crate::modes::{BlockCipher, ModeError, refused_block, release};
 use crate::observe;
 use crate::wipe::{WipedBlock, WipedBuffer};
 
@@ -593,8 +596,13 @@ fn malformed(nonce_len: usize, aad_len: usize, payload_len: usize) -> u8 {
 /// the key's count past 2^61; and the parameter errors of SP 800-38C
 /// Appendix A.1. The buffer and parameter errors are returned before the
 /// invocations are charged, so a refused call spends none of the key's
-/// count. A module that enters its error state while the encryption runs
-/// stops it with [`ModeError::Module`], with the charge spent.
+/// count. All of these errors leave both outputs as they were.
+///
+/// A module that enters its error state during the encryption ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the tag is written, with the charge spent. `ciphertext_out` and
+/// `tag_out` are then zeroized, or left as they were when nothing had been
+/// written.
 pub fn ccm_encrypt(
     key: &CcmKey,
     nonce: &[u8],
@@ -617,14 +625,18 @@ pub fn ccm_encrypt(
         plaintext.len(),
         Direction::Encrypt,
     ))?;
-    ccm_encrypt_core(
+    let result = ccm_encrypt_core(
         &key.schedule,
         nonce,
         aad,
         plaintext,
         ciphertext_out,
         tag_out,
-    )
+    );
+    release(result, || {
+        zeroize(ciphertext_out);
+        zeroize(tag_out);
+    })
 }
 
 /// [`ccm_encrypt`] without the service gates, for the power-up
@@ -659,7 +671,12 @@ pub(crate) fn ccm_encrypt_core<C: BlockCipher>(
     let mut i: u64 = 1;
     while off < plaintext.len() {
         s.bytes = nonce.ctr(i);
-        cipher.encrypt_block_with(started, &mut s.bytes)?;
+        if let Err(e) = cipher.encrypt_block_with(started, &mut s.bytes) {
+            if off != 0 {
+                zeroize(tag_out);
+            }
+            return Err(refused_block(e, off, ciphertext_out));
+        }
         let take = core::cmp::min(B, plaintext.len() - off);
         for k in 0..take {
             ciphertext_out[off + k] = plaintext[off + k] ^ s.bytes[k];
@@ -685,9 +702,7 @@ pub(crate) fn ccm_encrypt_core<C: BlockCipher>(
 /// The tag is verified before any byte is written: the payload is
 /// decrypted block by block into a local for the CBC-MAC, and only after
 /// the recomputed tag has compared equal, with no early exit, is it
-/// decrypted again into `plaintext_out`. On any error `plaintext_out`
-/// has not been written, except that a module error during that second
-/// pass, after verification, leaves it zeroized.
+/// decrypted again into `plaintext_out`.
 ///
 /// Every invalid input returns the one error [`ModeError::TagMismatch`],
 /// so the returned error does not tell apart a nonce length outside 7 to
@@ -724,7 +739,16 @@ pub(crate) fn ccm_encrypt_core<C: BlockCipher>(
 /// [`Error::KeyExhausted`] when the decryption's invocations would take
 /// the key's count past 2^61; and [`ModeError::TagMismatch`] for every
 /// invalid input. The buffer errors are returned before the invocations
-/// are charged, and [`ModeError::TagMismatch`] after it.
+/// are charged, and [`ModeError::TagMismatch`] after it. All of these
+/// errors leave `plaintext_out` as it was.
+///
+/// A module that enters its error state during the decryption ends it with
+/// [`Error::NotOperational`], with the charge spent. A block refused before
+/// any plaintext was written leaves `plaintext_out` as it was, and one
+/// refused later zeroizes it. The state is read again after the tag
+/// comparison and any second pass: a refusal there replaces the success or
+/// the [`ModeError::TagMismatch`], and zeroizes `plaintext_out` in both
+/// cases.
 pub fn ccm_decrypt(
     key: &CcmKey,
     nonce: &[u8],
@@ -746,7 +770,8 @@ pub fn ccm_decrypt(
         ciphertext.len(),
         Direction::Decrypt,
     ))?;
-    ccm_decrypt_core(&key.schedule, nonce, aad, ciphertext, tag, plaintext_out)
+    let result = ccm_decrypt_core(&key.schedule, nonce, aad, ciphertext, tag, plaintext_out);
+    release(result, || zeroize(plaintext_out))
 }
 
 /// [`ccm_decrypt`] without the service gates, for the power-up
@@ -832,12 +857,11 @@ fn ccm_open<C: BlockCipher>(
     let mut i: u64 = 1;
     while off < plen {
         keystream.bytes = nonce.ctr(i);
-        if let Err(e) = cipher.encrypt_block_with(started, &mut keystream.bytes) {
-            // The blocks already written are verified, but the caller is
-            // handed no partial payload.
-            oxicrypt_zeroize::zeroize(plaintext_out);
-            return Err(e.into());
-        }
+        // The blocks already written are verified, but the caller is handed
+        // no partial payload.
+        cipher
+            .encrypt_block_with(started, &mut keystream.bytes)
+            .map_err(|e| refused_block(e, off, plaintext_out))?;
         let take = core::cmp::min(B, plen - off);
         for k in 0..take {
             plaintext_out[off + k] = ciphertext[off + k] ^ keystream.bytes[k];

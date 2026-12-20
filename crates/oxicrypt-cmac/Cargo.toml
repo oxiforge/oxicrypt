@@ -22,7 +22,8 @@ oxicrypt-zeroize = { workspace = true }
 
 [features]
 # Test seams counting each wipe of a named secret intermediate, including
-# the AES schedule's, and failing a key derivation on request, default OFF.
+# the AES schedule's, and failing the module on request during a key
+# derivation or a MAC computation, default OFF.
 fault-injection = ["oxicrypt-aes/fault-injection"]
 # The raw subkey doubling, for the constant-time harness, default OFF.
 testing-interfaces = []

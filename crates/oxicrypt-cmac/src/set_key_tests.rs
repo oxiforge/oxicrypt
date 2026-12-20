@@ -43,7 +43,6 @@ pub(crate) mod setting {
 
     std::thread_local! {
         static CLEARED: Cell<Option<bool>> = const { Cell::new(None) };
-        static FAIL: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Called between the wipe of the old key and the derivation of the new
@@ -52,24 +51,10 @@ pub(crate) mod setting {
         CLEARED.set(Some(key.is_zero()));
     }
 
-    /// Called between the derivation of the subkeys and the second read of
-    /// the module state.
-    pub(crate) fn derived() {
-        if FAIL.take() {
-            oxicrypt_module::enter_error_state("failure injected after the subkeys");
-        }
-    }
-
     /// Whether the schedule, K1 and K2 were zero when the last derivation
     /// on this thread began, or `None` when none began since the last call.
     pub(super) fn take_cleared() -> Option<bool> {
         CLEARED.take()
-    }
-
-    /// Puts the module into its error state at the end of the next
-    /// derivation on this thread, before the state is read again.
-    pub(super) fn fail_next() {
-        FAIL.set(true);
     }
 }
 
@@ -78,6 +63,7 @@ mod states {
     use super::setting;
     use crate::test_support::{UNSIGNED_TEST_BINARY, isolated, start_module};
     use crate::{CmacKey, cmac};
+    use oxicrypt_aes::seam::{FailurePoint, fail_at};
     use oxicrypt_module::{
         AlgorithmProfile, Error, KatEntry, SelfTestFailure, State, initialize_with_profile,
         initialize_with_tests, state,
@@ -201,7 +187,7 @@ mod states {
                 if setting == "after the expansion" {
                     crate::seam::error_after_next_expansion();
                 } else {
-                    setting::fail_next();
+                    fail_at(FailurePoint::Computed, 0);
                 }
                 assert_eq!(key.set_key(&SECOND, 16), Err(FAILED), "{setting}");
                 assert_eq!(state(), State::Error);
@@ -239,7 +225,7 @@ mod states {
         });
         assert_eq!(elsewhere.join().unwrap(), self_test);
 
-        setting::fail_next();
+        fail_at(FailurePoint::Computed, 0);
         assert_eq!(key.set_key_ungated(&SECOND, 16), Err(FAILED));
         assert_empty(&key);
         // The opening state check comes before the check of the length.

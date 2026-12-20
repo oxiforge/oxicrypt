@@ -47,8 +47,11 @@
 //! returns [`ModeError::TagMismatch`]. Length mismatches and invalid
 //! inputs return dedicated variants of [`ModeError`]. Every unwrap error
 //! after the service gates zeroizes the caller's output buffer before
-//! return, and every wrap error after them zeroizes what the wrap wrote
-//! there.
+//! return, and every wrap error after them and the length checks zeroizes
+//! what the wrap wrote there. Each function reads the module state again
+//! after its last computation, an unwrap after its integrity check, and
+//! returns [`Error::NotOperational`] in place of its result when the module
+//! has failed.
 //!
 //! # Ciphertext length
 //!
@@ -85,7 +88,8 @@ use oxicrypt_module::{
 };
 
 use crate::block::{KW_SERVICES, KWP_SERVICES, KeySchedule};
-use crate::modes::{BlockCipher, ModeError};
+use crate::modes::{BlockCipher, ModeError, release};
+use crate::observe;
 use crate::wipe::{WipedBlock, WipedBuffer, WipedSemiblock, wipe};
 
 /// Semiblock size in bytes. AES has a 128-bit block, so each
@@ -359,16 +363,17 @@ fn ct_eq8(a: &[u8; SEMI], b: &[u8; SEMI]) -> bool {
 /// Returns [`ModeError::InvalidPayloadLength`] when `plaintext` is 2^54
 /// semiblocks or longer, and [`ModeError::LengthMismatch`] when it is
 /// shorter than 16 bytes or not a multiple of 8, or `ciphertext_out` is
-/// not `plaintext.len() + 8` bytes; a length refusal writes nothing to
-/// `ciphertext_out`. A module that enters its error state while the wrap
-/// runs stops it with [`ModeError::Module`]. On every error after the
-/// service gates, every byte of `ciphertext_out` the wrap wrote is
-/// zeroized before return, so no part of the key being wrapped is left in
-/// it.
+/// not `plaintext.len() + 8` bytes. These errors leave `ciphertext_out` as
+/// it was.
+/// A module that enters its error state during the wrap ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the last one, and `ciphertext_out` is then zeroized, so no part of the
+/// key being wrapped is left in it.
 pub fn kw_wrap(key: &KwKey, plaintext: &[u8], ciphertext_out: &mut [u8]) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(KW_SERVICES)?)?;
-    kw_wrap_core(&key.schedule, plaintext, ciphertext_out)
+    let result = kw_wrap_core(&key.schedule, plaintext, ciphertext_out);
+    release(result, || wipe(WipedBuffer::KwWrapOutput, ciphertext_out))
 }
 
 /// [`kw_wrap`] without the service gates, for the power-up self-tests.
@@ -403,6 +408,7 @@ fn kw_wrap_into<B: BlockCipher>(
     ciphertext_out: &mut [u8],
     w: WFunction<B>,
 ) -> Result<(), ModeError> {
+    observe::wrap_started();
     let started = &require_self_test_started_token()?;
     let mut a = WipedSemiblock::new(WipedBuffer::KwRegister);
     a.bytes = KW_DEFAULT_IV;
@@ -431,6 +437,10 @@ fn kw_wrap_into<B: BlockCipher>(
 /// 2^54 semiblocks, and [`ModeError::LengthMismatch`] when it is shorter
 /// than 24 bytes or not a multiple of 8, or `plaintext_out` is not
 /// `ciphertext.len() - 8` bytes.
+/// A module that enters its error state during the unwrap ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the ICV is compared, where it replaces the success or the
+/// [`ModeError::TagMismatch`].
 pub fn kw_unwrap(
     key: &KwKey,
     ciphertext: &[u8],
@@ -438,7 +448,8 @@ pub fn kw_unwrap(
 ) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(KW_SERVICES)?)?;
-    kw_unwrap_core(&key.schedule, ciphertext, plaintext_out)
+    let result = kw_unwrap_core(&key.schedule, ciphertext, plaintext_out);
+    release(result, || wipe(WipedBuffer::KwUnwrapOutput, plaintext_out))
 }
 
 /// [`kw_unwrap`] without the service gates, for the power-up self-tests.
@@ -459,6 +470,7 @@ fn kw_unwrap_into<B: BlockCipher>(
     plaintext_out: &mut [u8],
     w_inv: WFunction<B>,
 ) -> Result<(), ModeError> {
+    observe::wrap_started();
     let started = &require_self_test_started_token()?;
     kw_unwrap_semiblock_bound(semiblocks(ciphertext.len())?)?;
     if ciphertext.len().checked_sub(SEMI) != Some(plaintext_out.len()) {
@@ -492,11 +504,12 @@ fn kw_unwrap_into<B: BlockCipher>(
 /// Returns [`ModeError::LengthMismatch`] when `plaintext` is empty or
 /// longer than `2^32 - 1` bytes, when its padded length plus 8 does not
 /// fit in a `usize` (on 32-bit targets, the fifteen largest lengths), or
-/// when `ciphertext_out` is shorter than the wrapped length. A module
-/// that enters its error state while the wrap runs stops it with
-/// [`ModeError::Module`]. On every error after the service gates, every
-/// byte of `ciphertext_out` the wrap wrote is zeroized before return, so
-/// no part of the key being wrapped is left in it.
+/// when `ciphertext_out` is shorter than the wrapped length. These errors
+/// leave `ciphertext_out` as it was.
+/// A module that enters its error state during the wrap ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the last one, and the wrapped length at the front of `ciphertext_out` is
+/// then zeroized, so no part of the key being wrapped is left in it.
 pub fn kwp_wrap(
     key: &KwKey,
     plaintext: &[u8],
@@ -513,8 +526,9 @@ pub fn kwp_wrap(
 }
 
 /// Runs the KWP wrap `core` into the wrapped-length prefix of
-/// `ciphertext_out` and returns that length. A plaintext length or an
-/// output length it refuses is refused before anything is written.
+/// `ciphertext_out`, makes the final state check over that prefix and
+/// returns its length. A plaintext length or an output length it refuses
+/// is refused before anything is written.
 fn kwp_wrap_prefix<B: BlockCipher>(
     cipher: &B,
     plaintext: &[u8],
@@ -525,7 +539,8 @@ fn kwp_wrap_prefix<B: BlockCipher>(
     let out = ciphertext_out
         .get_mut(..total)
         .ok_or(ModeError::LengthMismatch)?;
-    core(cipher, plaintext, out)?;
+    let result = core(cipher, plaintext, out);
+    release(result, || wipe(WipedBuffer::KwWrapOutput, out))?;
     Ok(total)
 }
 
@@ -556,6 +571,7 @@ fn kwp_wrap_into<B: BlockCipher>(
     block: BlockFn<B>,
     w: WFunction<B>,
 ) -> Result<(), ModeError> {
+    observe::wrap_started();
     let started = &require_self_test_started_token()?;
     let mli = plaintext.len();
     let total = kwp_wrapped_len(mli).ok_or(ModeError::LengthMismatch)?;
@@ -614,6 +630,10 @@ fn kwp_wrap_into<B: BlockCipher>(
 /// [`ModeError::LengthMismatch`] when `ciphertext` is shorter than 16
 /// bytes or not a multiple of 8, or `plaintext_out_scratch` is not
 /// `ciphertext.len() - 8` bytes.
+/// A module that enters its error state during the unwrap ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the integrity check, where it replaces the success or the
+/// [`ModeError::TagMismatch`].
 pub fn kwp_unwrap(
     key: &KwKey,
     ciphertext: &[u8],
@@ -621,7 +641,10 @@ pub fn kwp_unwrap(
 ) -> Result<usize, ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(KWP_SERVICES)?)?;
-    kwp_unwrap_core(&key.schedule, ciphertext, plaintext_out_scratch)
+    let result = kwp_unwrap_core(&key.schedule, ciphertext, plaintext_out_scratch);
+    release(result, || {
+        wipe(WipedBuffer::KwUnwrapOutput, plaintext_out_scratch);
+    })
 }
 
 /// [`kwp_unwrap`] without the service gates, for the power-up self-tests.
@@ -651,6 +674,7 @@ fn kwp_unwrap_into<B: BlockCipher>(
     block_inv: BlockFn<B>,
     w_inv: WFunction<B>,
 ) -> Result<usize, ModeError> {
+    observe::wrap_started();
     let started = &require_self_test_started_token()?;
     if ciphertext.len() < 2 * SEMI
         || ciphertext.len() % SEMI != 0
@@ -778,12 +802,12 @@ fn w_core_inverse_cipher_inv<B: BlockCipher>(
 /// or [`Error::AlgorithmRestricted`] when the active profile does not
 /// permit AES-KW at the key's size.
 /// Returns [`ModeError::InvalidPayloadLength`] and
-/// [`ModeError::LengthMismatch`] as [`kw_wrap`] does, a length refusal
-/// writing nothing to `ciphertext_out`. A module that enters its error
-/// state while the wrap runs stops it with [`ModeError::Module`]. On every
-/// error after the service gates, every byte of `ciphertext_out` the wrap
-/// wrote is zeroized before return, so no part of the key being wrapped is
-/// left in it.
+/// [`ModeError::LengthMismatch`] as [`kw_wrap`] does. These errors leave
+/// `ciphertext_out` as it was.
+/// A module that enters its error state during the wrap ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the last one, and `ciphertext_out` is then zeroized, so no part of the
+/// key being wrapped is left in it.
 pub fn kw_wrap_inverse(
     key: &KwKey,
     plaintext: &[u8],
@@ -791,7 +815,8 @@ pub fn kw_wrap_inverse(
 ) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(KW_SERVICES)?)?;
-    kw_wrap_inverse_core(&key.schedule, plaintext, ciphertext_out)
+    let result = kw_wrap_inverse_core(&key.schedule, plaintext, ciphertext_out);
+    release(result, || wipe(WipedBuffer::KwWrapOutput, ciphertext_out))
 }
 
 /// [`kw_wrap_inverse`] without the service gates, for the power-up self-tests.
@@ -827,6 +852,10 @@ pub(crate) fn kw_wrap_inverse_core<B: BlockCipher>(
 /// where the input was wrapped with the forward cipher direction, and
 /// [`ModeError::InvalidPayloadLength`] and [`ModeError::LengthMismatch`]
 /// as [`kw_unwrap`] does.
+/// A module that enters its error state during the unwrap ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the ICV is compared, where it replaces the success or the
+/// [`ModeError::TagMismatch`].
 pub fn kw_unwrap_inverse(
     key: &KwKey,
     ciphertext: &[u8],
@@ -834,7 +863,8 @@ pub fn kw_unwrap_inverse(
 ) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(KW_SERVICES)?)?;
-    kw_unwrap_inverse_core(&key.schedule, ciphertext, plaintext_out)
+    let result = kw_unwrap_inverse_core(&key.schedule, ciphertext, plaintext_out);
+    release(result, || wipe(WipedBuffer::KwUnwrapOutput, plaintext_out))
 }
 
 /// [`kw_unwrap_inverse`] without the service gates, for the power-up self-tests.
@@ -870,11 +900,12 @@ pub(crate) fn kw_unwrap_inverse_core<B: BlockCipher>(
 /// Returns [`ModeError::LengthMismatch`] when `plaintext` is empty or
 /// longer than `2^32 - 1` bytes, when its padded length plus 8 does not
 /// fit in a `usize` (on 32-bit targets, the fifteen largest lengths), or
-/// when `ciphertext_out` is shorter than the wrapped length. A module
-/// that enters its error state while the wrap runs stops it with
-/// [`ModeError::Module`]. On every error after the service gates, every
-/// byte of `ciphertext_out` the wrap wrote is zeroized before return, so
-/// no part of the key being wrapped is left in it.
+/// when `ciphertext_out` is shorter than the wrapped length. These errors
+/// leave `ciphertext_out` as it was.
+/// A module that enters its error state during the wrap ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the last one, and the wrapped length at the front of `ciphertext_out` is
+/// then zeroized, so no part of the key being wrapped is left in it.
 pub fn kwp_wrap_inverse(
     key: &KwKey,
     plaintext: &[u8],
@@ -924,6 +955,10 @@ pub(crate) fn kwp_wrap_inverse_core<B: BlockCipher>(
 /// `mli` out of range, a non-zero padding octet, or input wrapped with the
 /// forward cipher direction, and [`ModeError::LengthMismatch`] as
 /// [`kwp_unwrap`] does.
+/// A module that enters its error state during the unwrap ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the integrity check, where it replaces the success or the
+/// [`ModeError::TagMismatch`].
 pub fn kwp_unwrap_inverse(
     key: &KwKey,
     ciphertext: &[u8],
@@ -931,7 +966,10 @@ pub fn kwp_unwrap_inverse(
 ) -> Result<usize, ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(KWP_SERVICES)?)?;
-    kwp_unwrap_inverse_core(&key.schedule, ciphertext, plaintext_out_scratch)
+    let result = kwp_unwrap_inverse_core(&key.schedule, ciphertext, plaintext_out_scratch);
+    release(result, || {
+        wipe(WipedBuffer::KwUnwrapOutput, plaintext_out_scratch);
+    })
 }
 
 /// [`kwp_unwrap_inverse`] without the service gates, for the power-up self-tests.

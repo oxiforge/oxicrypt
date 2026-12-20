@@ -509,6 +509,7 @@ impl KeySchedule {
         _started: &SelfTestStarted,
         block: &mut [u8; 16],
     ) -> Result<(), Error> {
+        observe::block_called();
         require_self_test_started()?;
         let (rk, nr) = self.round_keys()?;
         observe::block_ciphered();
@@ -533,6 +534,7 @@ impl KeySchedule {
         _started: &SelfTestStarted,
         block: &mut [u8; 16],
     ) -> Result<(), Error> {
+        observe::block_called();
         require_self_test_started()?;
         let (rk, nr) = self.round_keys()?;
         observe::block_ciphered();

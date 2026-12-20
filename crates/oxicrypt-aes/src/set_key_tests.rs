@@ -23,6 +23,7 @@ use oxicrypt_module::{
 
 use crate::block::KeySchedule;
 use crate::observe::setting;
+use crate::seam::{FailurePoint, fail_at};
 use crate::test_support::{FAILED, UNSIGNED_TEST_BINARY, isolated, start_module};
 use crate::{
     CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, cbc_decrypt, cbc_encrypt,
@@ -42,7 +43,7 @@ const PT: [u8; 32] = [0x99; 32];
 const SENTINEL: u8 = 0xa5;
 
 /// A generator of one fixed byte value, reporting 256 bits.
-struct FixedRbg;
+pub(crate) struct FixedRbg;
 
 impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for FixedRbg {}
 
@@ -439,7 +440,7 @@ impl Check for Failure<'_> {
         (setter.set)(&mut key, &FIRST).unwrap();
         live.set_first().unwrap();
 
-        setting::fail_next();
+        fail_at(FailurePoint::KeyExpanded, 0);
         assert_eq!((setter.set)(&mut key, &SECOND), Err(FAILED), "{name}");
         assert_eq!(state(), State::Error);
         assert_empty(&key, name);
@@ -553,7 +554,7 @@ fn admission_during_self_tests() -> Result<(), SelfTestFailure> {
         })
     );
 
-    setting::fail_next();
+    fail_at(FailurePoint::KeyExpanded, 0);
     assert_eq!(key.set_key(&SECOND), Err(FAILED));
     assert_empty(&key, "EcbKey during the self-tests");
     Err(SelfTestFailure)

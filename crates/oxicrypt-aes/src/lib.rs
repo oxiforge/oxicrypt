@@ -128,16 +128,15 @@
 //! |--------------|----------|
 //! | GCM: the GHASH subkey H, the pre-counter block J0, the counter block, the keystream block, the GHASH accumulator S, CIPH_K(J0) and the computed tag | on every exit of [`gcm_encrypt`] and [`gcm_decrypt`] |
 //! | GCM encryption: the tag between the core writing it and its copy into [`GcmSealed`] (`GcmSealTag`) | on every exit of [`gcm_encrypt`] after the IV draw |
-//! | GCM decryption: the caller's output buffer | on a module error after the tag has verified |
+//! | CBC, CTR, GCM, CCM and, with `testing-interfaces`, ECB, in both directions: the caller's output buffer, the tag buffer of [`ccm_encrypt`] included | on a block refused after the first byte was written, and on a refusal by the final state check |
 //! | GHASH multiplication: the operands V and Z, and the product of the accelerated path | on every exit of each multiplication |
 //! | ECB, with `testing-interfaces`: the 16-byte working block (`EcbBlock`) | on every exit of `ecb_encrypt` and `ecb_decrypt` |
 //! | CBC: the 16-byte working block (`CbcBlock`) | on every exit of [`cbc_encrypt`] and [`cbc_decrypt`] |
 //! | CTR: the counter block T_j and the output block O_j | on every exit of [`ctr`] |
-//! | CBC decryption, CTR and, with `testing-interfaces`, ECB decryption: the caller's output buffer | on a module error partway through |
 //! | CCM encryption: the CBC-MAC state Y, S0, the keystream block and the block holding a plaintext block for the CBC-MAC (`CcmPlaintextBlock`) | on every exit of [`ccm_encrypt`] |
 //! | CCM decryption: the CBC-MAC state and the 16-byte locals holding a keystream block, a decrypted payload block, S0 or the recomputed tag | on every exit of [`ccm_decrypt`] |
 //! | KW and KWP: the register A and the 16-byte working block, in wrap and unwrap | on every exit of each wrap and unwrap |
-//! | KW and KWP wrap: the caller's output buffer (`KwWrapOutput`), which holds the key being wrapped before W runs | every byte the wrap wrote, on an error after the service gates |
+//! | KW and KWP wrap: the caller's output buffer (`KwWrapOutput`), which holds the key being wrapped before W runs | every byte the wrap wrote, on an error after the service gates and the length checks |
 //! | KW and KWP unwrap: the caller's output buffer | on every refusal after the service gates |
 //! | Key expansion: the word `temp` (FIPS 197 §5.2) | after each expansion step |
 //!
@@ -160,6 +159,16 @@
 //! KWP service although their key is a [`KwKey`], set under the KW
 //! service. Each mode function calls an ungated crate-private core, which
 //! the power-up self-tests in [`KATS`] call directly during `SelfTest`.
+//!
+//! After that core's last computation, which for a function that verifies
+//! is the comparison or the integrity check, each mode function makes the
+//! final state check: it reads the module state again with
+//! [`oxicrypt_module::require_operational_for_output`]. When the module has
+//! failed it zeroizes the output and returns
+//! [`oxicrypt_module::Error::NotOperational`] in place of a success and of
+//! a [`ModeError::TagMismatch`]. An invocation already reserved or charged
+//! against the key stays spent. A failure after that last read is not seen,
+//! and the output is released.
 //!
 //! The hidden setter `EcbKey::set_key` is a non-service interface: it
 //! applies no algorithm-profile gate and admits the self-test state, for
@@ -207,17 +216,68 @@ pub mod modes;
 mod observe;
 mod wipe;
 
-/// What tests in other crates observe of a key schedule, with the
-/// `fault-injection` feature.
-#[cfg(feature = "fault-injection")]
+/// What tests observe of a key schedule, and the points at which they fail
+/// the module, with the `fault-injection` feature or in this crate's own
+/// tests.
+#[cfg(any(test, feature = "fault-injection"))]
 #[doc(hidden)]
 pub mod seam {
+    use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+
+    /// A point of a call at which [`fail_at`] fails the module. At each one
+    /// the code has passed one read of the module state and not yet made
+    /// the next.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(u8)]
+    pub enum FailurePoint {
+        /// A key schedule is expanded, and the state not yet read again.
+        KeyExpanded = 1,
+        /// A KW or KWP wrap or unwrap has passed its service gates and
+        /// written nothing.
+        WrapStarted,
+        /// A block-cipher call begins.
+        BlockCall,
+        /// A mode function, a CMAC function or the setter of a CMAC key has
+        /// made its last computation, which for a function that verifies is
+        /// its comparison, and next makes its final state check.
+        Computed,
+    }
+
+    /// The armed [`FailurePoint`] by its discriminant, or 0.
+    static ARMED: AtomicU8 = AtomicU8::new(0);
+    static SKIP: AtomicU32 = AtomicU32::new(0);
+
+    /// Puts the module into its error state when a call in this process next
+    /// reaches `point`, after letting it pass `skip` times. The error state
+    /// is permanent for the process. A second call replaces the first.
+    pub fn fail_at(point: FailurePoint, skip: u32) {
+        SKIP.store(skip, Ordering::SeqCst);
+        ARMED.store(point as u8, Ordering::SeqCst);
+    }
+
+    /// Reports that a call has reached `point`.
+    pub fn reached(point: FailurePoint) {
+        if ARMED.load(Ordering::SeqCst) != point as u8 {
+            return;
+        }
+        let mut left = SKIP.load(Ordering::SeqCst);
+        while let Some(next) = left.checked_sub(1) {
+            match SKIP.compare_exchange_weak(left, next, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return,
+                Err(current) => left = current,
+            }
+        }
+        ARMED.store(0, Ordering::SeqCst);
+        oxicrypt_module::enter_error_state("failure injected into an AES or CMAC call");
+    }
+
     /// The number of wipes of an AES round-key schedule in this process so
     /// far, every key type and every key size counted. A setter whose
     /// checks pass wipes once before it expands the key and once more when
     /// the module fails, and the drop of a key wipes once, whether or not a
     /// key was set, so the count is of wipes, not of populated schedules
     /// wiped.
+    #[cfg(feature = "fault-injection")]
     pub fn schedule_wipes() -> u64 {
         crate::wipe::seam::wipes(crate::wipe::WipedBuffer::RoundKeys)
     }
@@ -246,6 +306,8 @@ pub use modes::{ecb_decrypt, ecb_encrypt};
 #[cfg(test)]
 extern crate std;
 
+#[cfg(all(test, feature = "fault-injection"))]
+mod output_tests;
 #[cfg(test)]
 mod set_key_tests;
 

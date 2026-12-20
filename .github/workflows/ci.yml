@@ -573,9 +573,18 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -C crates/oxicrypt-ffi/tests/c-integration SIGNING_KEY="$INTEGRITY_SIGNING_KEY" test-unsigned
       # The shipped shape is still exercised by the plain test-cdylib step.
+      # Fail closed on a run in which a named case did not print its OK line,
+      # as when it is missing from the Makefile's FAULT_TESTS.
       - name: C tests against the fault-injection library
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make -C crates/oxicrypt-ffi/tests/c-integration SIGNING_KEY="$INTEGRITY_SIGNING_KEY" test-fault
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/c-fault.log"
+          make -C crates/oxicrypt-ffi/tests/c-integration SIGNING_KEY="$INTEGRITY_SIGNING_KEY" test-fault 2>&1 | tee "$log"
+          for t in test_aes_cmac_verify_final_state_check; do
+            grep -Eq "^${t}: OK" "$log" \
+              || { echo "the C fault-injection run did not pass $t" >&2; exit 1; }
+          done
       # The Rust tests behind the same feature: the header-against-exports
       # check, the DRBG handle wipe on free, the allocation-failure code and
       # the pairwise consistency failure of each key-generating family.
@@ -633,8 +642,9 @@ jobs:
           # poisoned-child exit), so the seed-path tests fail here instead of
           # skipping when the runner's timer fails its adequacy check.
           OXI_REQUIRE_ASSESSED_PATH: "1"
-      # The AES and CMAC zeroization tests, which count the wipes of each
-      # intermediate per path and compile only with the feature.
+      # The AES and CMAC tests that compile only with the feature: those that
+      # count the wipes of each intermediate per path, and those that fail
+      # the module during a call and read the result and the output.
       # Fail closed on a run that passes no test, and on a run in which a
       # named test that compiles only with the feature did not pass. The
       # output is uncoloured, since the workflow-wide CARGO_TERM_COLOR
@@ -648,7 +658,9 @@ jobs:
           grep -Eq "[1-9][0-9]* tests? run: [1-9][0-9]* passed" "$log" \
             || { echo "the oxicrypt-aes fault-injection run passed no tests" >&2; exit 1; }
           for t in modes::tests::intermediates::intermediates_zeroized_on_all_paths \
-                   kw::tests::kw_wrap_fail_leaves_buffer_wiped; do
+                   kw::tests::kw_wrap_fail_leaves_buffer_wiped \
+                   output_tests::final_state_check \
+                   output_tests::failure_zeroizes_output; do
             grep -Eq "PASS \[.*\] .*oxicrypt-aes.* ${t}\$" "$log" \
               || { echo "the oxicrypt-aes fault-injection run did not pass $t" >&2; exit 1; }
           done
@@ -660,9 +672,12 @@ jobs:
           cargo nextest run -p oxicrypt-cmac --features fault-injection --color never 2>&1 | tee "$log"
           grep -Eq "[1-9][0-9]* tests? run: [1-9][0-9]* passed" "$log" \
             || { echo "the oxicrypt-cmac fault-injection run passed no tests" >&2; exit 1; }
-          t=cmac::tests::subkeys_zeroized_on_all_paths
-          grep -Eq "PASS \[.*\] .*oxicrypt-cmac.* ${t}\$" "$log" \
-            || { echo "the oxicrypt-cmac fault-injection run did not pass $t" >&2; exit 1; }
+          for t in cmac::tests::subkeys_zeroized_on_all_paths \
+                   output_tests::final_state_check \
+                   output_tests::failure_zeroizes_output; do
+            grep -Eq "PASS \[.*\] .*oxicrypt-cmac.* ${t}\$" "$log" \
+              || { echo "the oxicrypt-cmac fault-injection run did not pass $t" >&2; exit 1; }
+          done
       # The ML-DSA pairwise consistency failure tests and the per-identity
       # wipe test, which compile only with the feature.
       - name: cargo nextest run -p oxicrypt-ml-dsa --features fault-injection
@@ -849,7 +864,7 @@ jobs:
       # The first seven skipped tests run their bodies through
       # `test_support::isolated`, which re-executes the test binary as a
       # child process; Miri cannot spawn a process and aborts the run. They
-      # run in the test job. The other six callers of `isolated` are behind
+      # run in the test job. The other eight callers of `isolated` are behind
       # `fault-injection` and compiled out of this step.
       # `ccm_aad_length_encoding_boundary` is skipped for its cost under
       # interpretation: each of its two cases puts about 65 KB of associated

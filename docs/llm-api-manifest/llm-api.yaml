@@ -860,6 +860,20 @@ types:
       - name: Entropy
         description: The draw returns EntropyUnavailable and the module enters its error state.
 
+  - name: "seam::FailurePoint"
+    module: oxicrypt-aes
+    kind: enum
+    description: A point of an AES or CMAC call at which seam::fail_at puts the module into its error state, between two reads of the module state; available with the fault-injection feature or in the crate's own tests.
+    variants:
+      - name: KeyExpanded
+        description: A key schedule is expanded, and the state not yet read again.
+      - name: WrapStarted
+        description: A KW or KWP wrap or unwrap has passed its service gates and written nothing.
+      - name: BlockCall
+        description: A block-cipher call begins.
+      - name: Computed
+        description: A mode function, a CMAC function or the setter of a CMAC key has made its last computation, for a function that verifies its comparison, and next makes its final state check.
+
   - name: "seam::ArmError"
     module: oxicrypt-drbg
     kind: enum
@@ -2892,7 +2906,7 @@ functions:
 
   - name: require_operational_for_output
     module: oxicrypt-module
-    description: "Fresh read of the state word with the semantics of require_operational, called by a service immediately before it writes output into a caller's buffer; a service that observes a non-Operational state zeroizes its result and writes nothing (ISO/IEC 19790 section 7.3.3 and section 7.10.1, output inhibition in the error state)."
+    description: "Fresh read of the state word with the semantics of require_operational, called by a service before its result is released to the caller, after the computation or before the step that produces the output; a service that observes a non-Operational state returns NotOperational and zeroizes the result it holds, including any part already written into the caller's buffer (ISO/IEC 19790 section 7.3.3 and section 7.10.1, output inhibition in the error state)."
     signature: "pub fn require_operational_for_output() -> Result<(), Error>"
     parameters: []
     returns:
@@ -5407,6 +5421,48 @@ functions:
       fips_approved: false
       fips_gate: null
 
+  - name: "seam::fail_at"
+    module: oxicrypt-aes
+    description: "Hidden test hook that puts the module into its error state when a call in this process next reaches point, after letting it pass skip times; only the last arming holds; available with the fault-injection feature."
+    signature: "pub fn fail_at(point: FailurePoint, skip: u32)"
+    parameters:
+      - name: point
+        type: FailurePoint
+        direction: in
+        description: The point at which the module fails.
+      - name: skip
+        type: u32
+        direction: in
+        description: How many times the point is passed first.
+    returns:
+      type: "()"
+      description: No return value.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: "seam::reached"
+    module: oxicrypt-aes
+    description: "Hidden test hook by which oxicrypt-aes and oxicrypt-cmac report that a call has reached a point, failing the module there when seam::fail_at armed it; available with the fault-injection feature."
+    signature: "pub fn reached(point: FailurePoint)"
+    parameters:
+      - name: point
+        type: FailurePoint
+        direction: in
+        description: The point reached.
+    returns:
+      type: "()"
+      description: No return value.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
   - name: gcm_encrypt
     module: oxicrypt-aes
     family: aes-mode-encrypt
@@ -5443,10 +5499,10 @@ functions:
           size: "plaintext.len()"
     returns:
       type: "Result<GcmSealed, ModeError>"
-      description: The IV drawn from drbg and the authentication tag, with no output written on a state, profile, length, strength, buffer-length or generator refusal, and ciphertext_out possibly partly written after a module error during encryption.
+      description: The IV drawn from drbg and the authentication tag, or an error, with which no IV and no tag are returned.
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-GCM at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-GCM at the key's size.
         - name: InvalidPayloadLength
           condition: Plaintext longer than 2^36 - 32 bytes.
         - name: InvalidAadLength
@@ -5463,9 +5519,9 @@ functions:
       - description: Module must be Operational.
       - description: drbg is instantiated and healthy.
     postconditions:
-      - description: ciphertext_out contains the encrypted data.
+      - description: If Ok, ciphertext_out contains the encrypted data.
       - description: The returned GcmSealed holds the 12-byte IV and the 16-byte tag; both are public and travel with the ciphertext.
-      - description: No output is written on a state, profile, length, strength, buffer-length or generator refusal; a module error during encryption can leave ciphertext_out partly written.
+      - description: No output is written on a state, profile, length, strength, buffer-length or generator refusal. A module that fails during the encryption, or before the state check after the tag is computed, leaves ciphertext_out zeroized, or as it was when no block had been written; the invocation stays spent.
       - description: Once drawn, the IV buffer is zeroized inside the module on every exit.
     thread_safety: thread-safe
     security:
@@ -5527,7 +5583,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-GCM at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-GCM at the key's size.
         - name: InvalidPayloadLength
           condition: Ciphertext longer than 2^36 - 32 bytes.
         - name: InvalidAadLength
@@ -5543,7 +5599,7 @@ functions:
       - description: Tag, IV, and AAD must match what was used during encryption.
     postconditions:
       - description: If Ok, plaintext_out contains decrypted data.
-      - description: If Err, plaintext_out is not written, except after a module error that occurs once the tag has verified, which leaves it zeroized.
+      - description: If Err, plaintext_out is as it was, except that a module that fails after the first block is written, or before the state check after the tag comparison and any decryption, leaves it zeroized; that check returns NotOperational in place of a success and of a TagMismatch.
     thread_safety: thread-safe
     security:
       constant_time: false  # AES S-box indexed by secret data; tag compared with no early exit, its timing not measured
@@ -5641,7 +5697,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, AlgorithmRestricted when the active profile does not permit AES-CCM at the key's size, or KeyExhausted when the encryption's invocations would take the key's count past 2^61.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, AlgorithmRestricted when the active profile does not permit AES-CCM at the key's size, or KeyExhausted when the encryption's invocations would take the key's count past 2^61.
         - name: InvalidTagLength
           condition: tag_out.len() is not the key's tag length (returned before the invocations are charged).
         - name: LengthMismatch
@@ -5656,6 +5712,7 @@ functions:
       - description: Module must be Operational.
     postconditions:
       - description: If Ok, ciphertext_out holds C and tag_out holds T, the pair that ccm_decrypt under the same key, nonce and aad verifies.
+      - description: If Err, both outputs are as they were, except that a module that fails after the first block is written, or before the state check after the tag is written, leaves both zeroized; the invocations stay spent.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -5705,7 +5762,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, AlgorithmRestricted when the active profile does not permit AES-CCM at the key's size, or KeyExhausted when the decryption's invocations would take the key's count past 2^61.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, AlgorithmRestricted when the active profile does not permit AES-CCM at the key's size, or KeyExhausted when the decryption's invocations would take the key's count past 2^61.
         - name: InvalidTagLength
           condition: tag.len() is not the key's tag length (returned before the invocations are charged).
         - name: LengthMismatch
@@ -5717,7 +5774,7 @@ functions:
     postconditions:
       - description: If Ok, plaintext_out contains the verified payload.
       - description: An empty ciphertext with a verifying tag (Clen = Tlen) returns Ok with an empty payload, where SP 800-38C §6.2 step 1 returns INVALID; the crate's encryption of an empty payload produces C = T.
-      - description: On any error plaintext_out has not been written, except that a module error after verification leaves it zeroised.
+      - description: If Err, plaintext_out is as it was, except that a module that fails after the first block is written, or before the state check after the tag comparison and any second pass, leaves it zeroized; that check returns NotOperational in place of a success and of a TagMismatch.
       - description: Each TagMismatch is an INVALID result the operator counts under the key (SP 800-38C Appendix B); the module does not count them.
     thread_safety: thread-safe
     security:
@@ -5752,11 +5809,13 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-ECB at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-ECB at the key's size.
         - name: NotBlockAligned
           condition: "input.len() != output.len() or input.len() % 16 != 0"
         - name: InvalidPayloadLength
           condition: input is empty (SP 800-38A Appendix A).
+    postconditions:
+      - description: If Err, output is as it was, except that a module that fails after the first block is written, or before the state check after the last block, leaves it zeroized.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -5788,13 +5847,13 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-ECB at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-ECB at the key's size.
         - name: NotBlockAligned
           condition: "input.len() != output.len() or input.len() % 16 != 0"
         - name: InvalidPayloadLength
           condition: input is empty (SP 800-38A Appendix A).
     postconditions:
-      - description: If Err, output is not written, except after a module error while the decryption runs, which leaves it zeroized.
+      - description: If Err, output is as it was, except that a module that fails after the first block is written, or before the state check after the last block, leaves it zeroized.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -5834,11 +5893,13 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-CBC at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-CBC at the key's size.
         - name: NotBlockAligned
           condition: "input.len() != output.len() or input.len() % 16 != 0"
         - name: InvalidPayloadLength
           condition: input is empty (SP 800-38A Appendix A).
+    postconditions:
+      - description: If Err, ciphertext_out is as it was, except that a module that fails after the first block is written, or before the state check after the last block, leaves it zeroized.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -5876,13 +5937,13 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-CBC at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-CBC at the key's size.
         - name: NotBlockAligned
           condition: "input.len() != output.len() or input.len() % 16 != 0"
         - name: InvalidPayloadLength
           condition: input is empty (SP 800-38A Appendix A).
     postconditions:
-      - description: If Err, plaintext_out is not written, except after a module error while the decryption runs, which leaves it zeroized.
+      - description: If Err, plaintext_out is as it was, except that a module that fails after the first block is written, or before the state check after the last block, leaves it zeroized.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -5921,11 +5982,11 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-CTR at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-CTR at the key's size.
         - name: LengthMismatch
           condition: output.len() != input.len()
     postconditions:
-      - description: If Err, output is not written, except after a module error while the operation runs, which leaves it zeroized.
+      - description: If Err, output is as it was, except that a module that fails after the first block is written, or before the state check after the last block, leaves it zeroized.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -5952,7 +6013,7 @@ functions:
   - name: kw_unwrap
     module: oxicrypt-aes
     family: aes-mode-decrypt
-    description: AES-KW unwrap (RFC 3394 / SP 800-38F §6.2 KW-AD) of a kw_wrap output; returns TagMismatch on ICV verification failure; plaintext_out is zeroized on every error after the service gates.
+    description: AES-KW unwrap (RFC 3394 / SP 800-38F §6.2 KW-AD) of a kw_wrap output; returns TagMismatch on ICV verification failure; plaintext_out is zeroized on every error after the service gates, a refusal by the state check after the integrity check included, whose NotOperational is returned in place of a success or a TagMismatch.
     signature: >-
       pub fn kw_unwrap(key: &KwKey,
       ciphertext: &[u8], plaintext_out: &mut [u8])
@@ -5977,7 +6038,7 @@ functions:
       description: "Ok when the ICV verified."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
         - name: TagMismatch
           condition: The ICV did not verify.
         - name: LengthMismatch
@@ -5994,7 +6055,7 @@ functions:
   - name: kwp_unwrap
     module: oxicrypt-aes
     family: aes-mode-decrypt
-    description: AES-KWP unwrap (RFC 5649 / SP 800-38F §6.3 KWP-AD) of a kwp_wrap output; returns the plaintext length, or TagMismatch when the ICV prefix, the declared length or the padding does not verify; plaintext_out_scratch is zeroized on every error after the service gates.
+    description: AES-KWP unwrap (RFC 5649 / SP 800-38F §6.3 KWP-AD) of a kwp_wrap output; returns the plaintext length, or TagMismatch when the ICV prefix, the declared length or the padding does not verify; plaintext_out_scratch is zeroized on every error after the service gates, a refusal by the state check after the integrity check included, whose NotOperational is returned in place of a success or a TagMismatch.
     signature: >-
       pub fn kwp_unwrap(key: &KwKey,
       ciphertext: &[u8], plaintext_out_scratch: &mut [u8])
@@ -6019,7 +6080,7 @@ functions:
       description: "The plaintext byte length declared in the wrapped input."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
         - name: TagMismatch
           condition: The ICV prefix, the range of the declared length or the zero padding did not verify, checked together.
         - name: LengthMismatch
@@ -6058,13 +6119,13 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
         - name: LengthMismatch
           condition: The plaintext is shorter than 16 bytes or not a multiple of 8, or ciphertext_out is not plaintext.len() + 8 bytes.
         - name: InvalidPayloadLength
           condition: "plaintext of 2^54 semiblocks or more (SP 800-38F section 5.3.1 Table 1)"
     postconditions:
-      - description: If Err, every byte the wrap wrote is zeroized on an error after the service gates; a length refusal writes nothing.
+      - description: If Err, a state, profile, key or length refusal writes nothing, and a module that fails during the wrap or before the state check after it leaves the wrapped length of ciphertext_out zeroized.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -6100,11 +6161,11 @@ functions:
       description: "The wrapped length, ((plaintext.len() + 7) / 8) * 8 + 8 bytes."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
         - name: LengthMismatch
           condition: The plaintext is empty or longer than 2^32 - 1 bytes, or ciphertext_out is shorter than the wrapped length.
     postconditions:
-      - description: If Err, every byte the wrap wrote is zeroized on an error after the service gates; a length refusal writes nothing.
+      - description: If Err, a state, profile, key or length refusal writes nothing, and a module that fails during the wrap or before the state check after it leaves the wrapped length of ciphertext_out zeroized.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -6138,13 +6199,13 @@ functions:
       description: "LengthMismatch if buffer sizes are wrong."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
         - name: LengthMismatch
           condition: The plaintext or output buffer length is not valid for KW-AE.
         - name: InvalidPayloadLength
           condition: "plaintext of 2^54 semiblocks or more (SP 800-38F section 5.3.1 Table 1)"
     postconditions:
-      - description: If Err, every byte the wrap wrote is zeroized on an error after the service gates; a length refusal writes nothing.
+      - description: If Err, a state, profile, key or length refusal writes nothing, and a module that fails during the wrap or before the state check after it leaves the wrapped length of ciphertext_out zeroized.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -6155,7 +6216,7 @@ functions:
   - name: kw_unwrap_inverse
     module: oxicrypt-aes
     family: aes-mode-decrypt
-    description: AES-KW unwrap (SP 800-38F §6.2 KW-AD) with the inverse cipher direction (ACVP kwCipher = "inverse"); returns TagMismatch on ICV verification failure; plaintext_out is zeroized on every error after the service gates.
+    description: AES-KW unwrap (SP 800-38F §6.2 KW-AD) with the inverse cipher direction (ACVP kwCipher = "inverse"); returns TagMismatch on ICV verification failure; plaintext_out is zeroized on every error after the service gates, a refusal by the state check after the integrity check included, whose NotOperational is returned in place of a success or a TagMismatch.
     signature: >-
       pub fn kw_unwrap_inverse(key: &KwKey,
       ciphertext: &[u8], plaintext_out: &mut [u8])
@@ -6178,7 +6239,7 @@ functions:
       description: "TagMismatch on ICV failure; LengthMismatch on size error."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
         - name: TagMismatch
           condition: The ICV did not verify.
         - name: LengthMismatch
@@ -6220,11 +6281,11 @@ functions:
       description: "The wrapped length, ((plaintext.len() + 7) / 8) * 8 + 8 bytes."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
         - name: LengthMismatch
           condition: The plaintext or output buffer length is not valid for KWP-AE.
     postconditions:
-      - description: If Err, every byte the wrap wrote is zeroized on an error after the service gates; a length refusal writes nothing.
+      - description: If Err, a state, profile, key or length refusal writes nothing, and a module that fails during the wrap or before the state check after it leaves the wrapped length of ciphertext_out zeroized.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -6235,7 +6296,7 @@ functions:
   - name: kwp_unwrap_inverse
     module: oxicrypt-aes
     family: aes-mode-decrypt
-    description: AES-KWP unwrap (SP 800-38F §6.3 KWP-AD) with the inverse cipher direction (ACVP kwCipher = "inverse"); returns TagMismatch on ICV-prefix mismatch, inconsistent mli, or non-zero pad, and returns the recovered plaintext byte length on success; plaintext_out_scratch is zeroized on every error after the service gates.
+    description: AES-KWP unwrap (SP 800-38F §6.3 KWP-AD) with the inverse cipher direction (ACVP kwCipher = "inverse"); returns TagMismatch on ICV-prefix mismatch, inconsistent mli, or non-zero pad, and returns the recovered plaintext byte length on success; plaintext_out_scratch is zeroized on every error after the service gates, a refusal by the state check after the integrity check included, whose NotOperational is returned in place of a success or a TagMismatch.
     signature: >-
       pub fn kwp_unwrap_inverse(key: &KwKey,
       ciphertext: &[u8], plaintext_out_scratch: &mut [u8])
@@ -6258,7 +6319,7 @@ functions:
       description: "Recovered `mli` (plaintext byte length) on success; TagMismatch on ICV/pad failure; LengthMismatch on size error."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
         - name: TagMismatch
           condition: ICV prefix, length-indicator range or padding fault, accumulated into one mask
         - name: LengthMismatch
@@ -7437,11 +7498,13 @@ functions:
       description: Ok on success.
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit CMAC at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit CMAC at the key's size.
         - name: LengthMismatch
           condition: mac_out.len() is not the key's MAC length.
     preconditions:
       - description: Module must be Operational.
+    postconditions:
+      - description: If Err, mac_out is as it was, except that a module that fails before the state check after the tag is written leaves it zeroized.
     thread_safety: thread-safe
     security:
       constant_time: false  # The cmac_verify target of the constant-time harness tools/ct-validation measures that the time of a refused MAC does not depend on where it differs from the tag; nothing else about the comparison's timing is measured.
@@ -7481,7 +7544,7 @@ functions:
       description: Ok when mac is the tag of message under key truncated to the key's MAC length.
       error_variants:
         - name: Module
-          condition: NotOperational when the module is not Operational; InvalidInput when no key is set; AlgorithmRestricted when the profile forbids CMAC at the key's size.
+          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the comparison, where it replaces the success or the TagMismatch; InvalidInput when no key is set; AlgorithmRestricted when the profile forbids CMAC at the key's size.
         - name: InvalidTagLength
           condition: mac.len() is not the key's MAC length.
         - name: TagMismatch
@@ -15358,7 +15421,7 @@ functions:
 
   - name: oxi_aes_cmac_verify
     module: oxicrypt-ffi
-    description: "Verifies a MAC of the key's MAC length as the CMAC (SP 800-38B §6.3) of msg_len bytes, comparing every byte with no early exit."
+    description: "Verifies a MAC of the key's MAC length as the CMAC (SP 800-38B §6.3) of msg_len bytes, comparing every byte with no early exit; the module state is read again after the comparison, and NotOperational is returned in place of either verdict when the module has failed."
     signature: "int oxi_aes_cmac_verify(const OxiAesCmacKey *key, const uint8_t *msg, uintptr_t msg_len, const uint8_t *mac)"
     parameters:
       - name: key
@@ -20573,6 +20636,20 @@ functions:
     description: "Make the next DRBG handle constructor, a _new_rbg or a typed _new, return Internal = 255 without allocating and leave *out unchanged; available with the fault-injection feature"
     signature: >-
       void oxi_test_fail_next_alloc(void)
+    returns:
+      type: void
+      description: "No return value"
+    thread_safety: "thread-safe"
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_test_fail_before_final_check
+    module: oxicrypt-ffi
+    description: "Put the module into its error state after the last computation of the next AES mode, CMAC or CMAC-key function, for oxi_aes_cmac_verify the comparison, and before its final state check, the call then returning NotOperational = 1; available with the fault-injection feature"
+    signature: >-
+      void oxi_test_fail_before_final_check(void)
     returns:
       type: void
       description: "No return value"

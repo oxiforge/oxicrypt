@@ -28,7 +28,8 @@ oxicrypt-aes-accel = { workspace = true, optional = true }
 # and are byte-for-byte the portable baseline.
 accel-aes = ["dep:oxicrypt-aes-accel"]
 # Test seams counting each wipe of a named intermediate buffer or key
-# schedule and each write to a CCM decryption's output, default OFF.
+# schedule and each write to a CCM decryption's output, and failing the
+# module at a chosen point of a call, default OFF.
 fault-injection = []
 # The ECB functions, for the ACVP tests and the benchmarks, and the raw
 # MixColumns, InvMixColumns, GHASH and KWP-check functions, for the

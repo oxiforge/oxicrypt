@@ -263,7 +263,7 @@ FAULT_TESTS := test_pq_rbg_entry_points test_pq_input_checks test_concurrent_ser
                test_typed_handle_fork_refusal_ecdsa test_typed_handle_fork_refusal_ecdh \
                test_typed_handle_fork_refusal_rsa test_typed_handle_fork_refusal_dh \
                test_drbg_free_zeroizes test_new_rbg_alloc_failure \
-               test_output_inhibited_after_failure \
+               test_output_inhibited_after_failure test_aes_cmac_verify_final_state_check \
                test_typed_from_module_replace test_typed_uninstantiated_codes \
                test_inherited_handle_reinstantiate test_drbg_fork_two_threads \
                test_entropy_on_demand_codes test_drbg_generate_additional_bounds \

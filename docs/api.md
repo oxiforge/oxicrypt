@@ -293,6 +293,20 @@ where it will stay and set it there.
 Each mode function takes its mode's key and is gated on its mode's service
 at the key's size; the KWP functions gate on the KWP service.
 
+Each mode function reads the module state again after its last computation,
+which for a function that verifies is the comparison or the integrity check.
+When the module has failed it returns
+`ModeError::Module(Error::NotOperational)`, in place of a success and of a
+`TagMismatch`, and zeroizes the output, the tag buffer of `ccm_encrypt`
+included; `gcm_encrypt` returns no IV and no tag. A module that fails at an
+earlier block ends the call with the same error. The output is then zeroized,
+or left as it was when nothing had been written to it; a KW or KWP function
+zeroizes it in both cases. Every other error leaves the output as it was,
+except that an unwrap zeroizes it on every error after the state, key and
+profile checks. An invocation charged to a `GcmKey` or a `CcmKey` stays
+charged. `cmac` and `cmac_verify` in `oxicrypt-cmac` make the same last
+check, and `cmac` zeroizes the MAC it refuses to return.
+
 `ecb_encrypt` and `ecb_decrypt`, over the hidden `EcbKey`, compile only with
 the default-off `testing-interfaces` feature, for the ACVP tests and the
 benchmarks. No shipped build enables it, and ECB is not a service.

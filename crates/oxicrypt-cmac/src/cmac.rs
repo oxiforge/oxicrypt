@@ -49,11 +49,14 @@
     clippy::needless_range_loop
 )]
 
+#[cfg(feature = "fault-injection")]
+use oxicrypt_aes::seam::{FailurePoint, reached};
 use oxicrypt_aes::{BlockCipher, EcbKey, ModeError};
 use oxicrypt_module::{
     Error, SelfTestStarted, Service, require_allowed, require_operational,
     require_operational_for_output, require_self_test_started, require_self_test_started_token,
 };
+use oxicrypt_zeroize::zeroize;
 
 use crate::wipe::{WipedBlock, WipedBuffer};
 
@@ -194,8 +197,8 @@ impl CmacKey {
             &mut self.k1.bytes,
             &mut self.k2.bytes,
         )?;
-        #[cfg(all(test, feature = "fault-injection"))]
-        crate::set_key_tests::setting::derived();
+        #[cfg(feature = "fault-injection")]
+        reached(FailurePoint::Computed);
         Ok(())
     }
 
@@ -320,7 +323,13 @@ fn shift_with_rb(b: &[u8; BLOCK_SIZE], out: &mut [u8; BLOCK_SIZE]) {
 /// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
 /// or [`Error::AlgorithmRestricted`] when the active profile does not
 /// permit CMAC at the key's size; and [`ModeError::LengthMismatch`] when
-/// `mac_out` is not the key's MAC length.
+/// `mac_out` is not the key's MAC length. These errors leave `mac_out` as
+/// it was.
+///
+/// A module that enters its error state during the call ends it with
+/// [`Error::NotOperational`]. At a block of the computation `mac_out` is
+/// left as it was. At the state check after the tag is written, `mac_out`
+/// is zeroized.
 pub fn cmac(key: &CmacKey, message: &[u8], mac_out: &mut [u8]) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.service.ok_or(Error::InvalidInput)?)?;
@@ -330,6 +339,12 @@ pub fn cmac(key: &CmacKey, message: &[u8], mac_out: &mut [u8]) -> Result<(), Mod
     let mut state = WipedBlock::new(WipedBuffer::MacState);
     cmac_core(key, message, &mut state.bytes)?;
     mac_out.copy_from_slice(&state.bytes[..key.mac_len]);
+    #[cfg(feature = "fault-injection")]
+    reached(FailurePoint::Computed);
+    if let Err(e) = require_operational_for_output() {
+        zeroize(mac_out);
+        return Err(e.into());
+    }
     Ok(())
 }
 
@@ -351,6 +366,11 @@ pub fn cmac(key: &CmacKey, message: &[u8], mac_out: &mut [u8]) -> Result<(), Mod
 /// permit CMAC at the key's size; [`ModeError::InvalidTagLength`] when
 /// `mac` is not the key's MAC length; and [`ModeError::TagMismatch`] when
 /// `mac` is not the tag.
+///
+/// A module that enters its error state during the call ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the comparison, where it replaces the success or the
+/// [`ModeError::TagMismatch`].
 pub fn cmac_verify(key: &CmacKey, message: &[u8], mac: &[u8]) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.service.ok_or(Error::InvalidInput)?)?;
@@ -359,7 +379,9 @@ pub fn cmac_verify(key: &CmacKey, message: &[u8], mac: &[u8]) -> Result<(), Mode
     }
     let mut state = WipedBlock::new(WipedBuffer::MacState);
     cmac_core(key, message, &mut state.bytes)?;
-    if ct_eq(&state.bytes[..key.mac_len], mac) {
+    let equal = ct_eq(&state.bytes[..key.mac_len], mac);
+    require_operational_for_output()?;
+    if equal {
         Ok(())
     } else {
         Err(ModeError::TagMismatch)
@@ -369,12 +391,15 @@ pub fn cmac_verify(key: &CmacKey, message: &[u8], mac: &[u8]) -> Result<(), Mode
 /// Whether `a` and `b`, of equal length, are equal, accumulating the
 /// difference of every byte with no early exit. The difference is the
 /// XOR of the computed tag with the MAC, so it is held in storage that
-/// wipes it.
+/// wipes it. The comparison is [`cmac_verify`]'s last computation, so with
+/// the `fault-injection` feature its end is the `Computed` failure point.
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     let mut diff = WipedBlock::new(WipedBuffer::TagDiff);
     for (x, y) in a.iter().zip(b) {
         diff.bytes[0] |= x ^ y;
     }
+    #[cfg(feature = "fault-injection")]
+    reached(FailurePoint::Computed);
     diff.bytes[0] == 0
 }
 

@@ -53,6 +53,9 @@ int oxi_test_last_freed_bytes_zero(void);
 /* Simulates an allocation failure: the next DRBG handle constructor, a _new_rbg or a typed _new, returns 255 and writes nothing to *out. Requires the fault-injection feature. */
 void oxi_test_fail_next_alloc(void);
 
+/* Simulates a module failure at the end of an AES mode, CMAC or CMAC-key function: the module enters its error state after the next such function's last computation, for oxi_aes_cmac_verify the comparison, and before its final state check, so that call returns 1. Requires the fault-injection feature. */
+void oxi_test_fail_before_final_check(void);
+
 /* Simulates a seed path held too long: the seed-path draw that follows the next skip draws returns Busy, so the call that made it returns 32 and the module stays operational. An instantiate draws twice: skip 0 fails its first draw, 1 its second. A negative skip arms nothing. Requires the fault-injection feature. */
 void oxi_test_fail_next_draw_busy(int skip);
 

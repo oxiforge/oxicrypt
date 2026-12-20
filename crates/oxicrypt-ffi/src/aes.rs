@@ -1963,7 +1963,9 @@ unsafe fn cmac_compute(
 /// overlap returns `InvalidInput = 5`. A handle of another mode returns
 /// `InvalidInput = 5`. A NULL `key` returns 10; a module that is not
 /// operational returns 1. A MAC that does not verify returns
-/// `TagMismatch = 22`. Nothing is written.
+/// `TagMismatch = 22`. The module state is read again after the comparison:
+/// when the module has failed, 1 is returned in place of 0 and of 22.
+/// Nothing is written.
 ///
 /// # Safety
 ///

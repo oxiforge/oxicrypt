@@ -51,6 +51,9 @@
 //!   wiped on every exit of [`cmac()`] and [`cmac_verify()`], and the
 //!   XOR of the tag with the received MAC on every exit of its
 //!   comparison in [`cmac_verify()`].
+//! - **The caller's MAC buffer** — [`cmac()`] writes it once, when the tag
+//!   is complete, and zeroizes it when the final state check refuses the
+//!   tag.
 //! - **Message / tag** — public. [`cmac_verify()`] compares a received
 //!   MAC with every byte read and no early exit. The `cmac_verify` target
 //!   of the constant-time harness `tools/ct-validation` measures that the
@@ -66,7 +69,12 @@
 //! module state again once the key is derived, and leaves the key empty
 //! when the module has failed. Between the two gates [`cmac()`] and
 //! [`cmac_verify()`] refuse a key that is not set with
-//! [`oxicrypt_module::Error::InvalidInput`]. [`CmacKey::new`] and
+//! [`oxicrypt_module::Error::InvalidInput`]. After their last computation,
+//! which for [`cmac_verify()`] is the comparison, both read the module
+//! state again with [`oxicrypt_module::require_operational_for_output`],
+//! and return [`oxicrypt_module::Error::NotOperational`] in place of a
+//! success and of a mismatch when the module has failed. A failure after
+//! that last read is not seen. [`CmacKey::new`] and
 //! [`CmacKey::mac_len`] have no cryptographic effect and apply neither
 //! gate. The KAT runners use a
 //! crate-private ungated setter and core, which call
@@ -113,6 +121,8 @@ pub use kat::KATS;
 #[cfg(test)]
 extern crate std;
 
+#[cfg(all(test, feature = "fault-injection"))]
+mod output_tests;
 #[cfg(test)]
 mod set_key_tests;
 

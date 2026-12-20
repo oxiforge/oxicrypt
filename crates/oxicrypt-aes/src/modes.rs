@@ -68,10 +68,11 @@ use oxicrypt_module::{
     Error, Rbg, RbgError, SelfTestStarted, require_allowed, require_operational,
     require_operational_for_output, require_self_test_started_token,
 };
-use oxicrypt_zeroize::Zeroizing;
+use oxicrypt_zeroize::{Zeroizing, zeroize};
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use crate::observe;
 use crate::wipe::{WipedBlock, WipedBuffer, wipe_gcm_iv};
 
 #[cfg(any(test, feature = "testing-interfaces"))]
@@ -553,6 +554,39 @@ impl core::fmt::Display for ModeError {
     }
 }
 
+/// The final state check of a mode function, on the `result` of its
+/// computation: the module state is read again before an output or a
+/// verdict is released (ISO/IEC 19790 §7.3.3).
+///
+/// On a module that has failed, `clear` zeroizes the output and
+/// [`Error::NotOperational`] replaces a [`ModeError::TagMismatch`] as it
+/// does a success. Any other error ended the call before it had a verdict,
+/// and is returned as it is.
+pub(crate) fn release<T>(
+    result: Result<T, ModeError>,
+    clear: impl FnOnce(),
+) -> Result<T, ModeError> {
+    if !matches!(result, Ok(_) | Err(ModeError::TagMismatch)) {
+        return result;
+    }
+    observe::computed();
+    if let Err(e) = require_operational_for_output() {
+        clear();
+        return Err(e.into());
+    }
+    result
+}
+
+/// The error of a block refused with `e` after `written` bytes of `output`
+/// were written: `output` is zeroized, or left as it was when nothing had
+/// been written to it.
+pub(crate) fn refused_block(e: Error, written: usize, output: &mut [u8]) -> ModeError {
+    if written != 0 {
+        zeroize(output);
+    }
+    e.into()
+}
+
 /// ECB-encrypt `input` into `output`. Both buffers must have the
 /// same length and that length must be a non-zero multiple of 16.
 ///
@@ -567,12 +601,17 @@ impl core::fmt::Display for ModeError {
 /// permit AES-ECB at the key's size.
 /// Returns [`ModeError::InvalidPayloadLength`] when `input` is empty, and
 /// [`ModeError::NotBlockAligned`] when the lengths differ or are not a
-/// multiple of 16.
+/// multiple of 16. These errors leave `output` as it was.
+/// A module that enters its error state during the call ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the last one. `output` is then zeroized, or left as it was when no block
+/// had been written.
 #[cfg(any(test, feature = "testing-interfaces"))]
 pub fn ecb_encrypt(key: &EcbKey, input: &[u8], output: &mut [u8]) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(ECB_SERVICES)?)?;
-    ecb_encrypt_core(&key.schedule, input, output)
+    let result = ecb_encrypt_core(&key.schedule, input, output);
+    release(result, || zeroize(output))
 }
 
 /// [`ecb_encrypt`] without the gates, over any block cipher, so that a
@@ -594,7 +633,9 @@ pub(crate) fn ecb_encrypt_core<B: BlockCipher>(
     let mut i = 0;
     while i < input.len() {
         blk.bytes.copy_from_slice(&input[i..i + 16]);
-        cipher.encrypt_block_with(started, &mut blk.bytes)?;
+        cipher
+            .encrypt_block_with(started, &mut blk.bytes)
+            .map_err(|e| refused_block(e, i, output))?;
         output[i..i + 16].copy_from_slice(&blk.bytes);
         i += 16;
     }
@@ -615,14 +656,17 @@ pub(crate) fn ecb_encrypt_core<B: BlockCipher>(
 /// permit AES-ECB at the key's size.
 /// Returns [`ModeError::InvalidPayloadLength`] when `input` is empty, and
 /// [`ModeError::NotBlockAligned`] when the lengths differ or are not a
-/// multiple of 16. A module that enters its error state while the
-/// decryption runs stops it with [`ModeError::Module`], and `output` is
-/// then zeroized, so no partial plaintext is left in it.
+/// multiple of 16. These errors leave `output` as it was.
+/// A module that enters its error state during the call ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the last one. `output` is then zeroized, or left as it was when no block
+/// had been written.
 #[cfg(any(test, feature = "testing-interfaces"))]
 pub fn ecb_decrypt(key: &EcbKey, input: &[u8], output: &mut [u8]) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(ECB_SERVICES)?)?;
-    ecb_decrypt_core(&key.schedule, input, output)
+    let result = ecb_decrypt_core(&key.schedule, input, output);
+    release(result, || zeroize(output))
 }
 
 /// [`ecb_decrypt`] without the gates, over any block cipher, so that a
@@ -644,10 +688,9 @@ pub(crate) fn ecb_decrypt_core<B: BlockCipher>(
     let mut i = 0;
     while i < input.len() {
         blk.bytes.copy_from_slice(&input[i..i + 16]);
-        if let Err(e) = cipher.decrypt_block_with(started, &mut blk.bytes) {
-            oxicrypt_zeroize::zeroize(output);
-            return Err(e.into());
-        }
+        cipher
+            .decrypt_block_with(started, &mut blk.bytes)
+            .map_err(|e| refused_block(e, i, output))?;
         output[i..i + 16].copy_from_slice(&blk.bytes);
         i += 16;
     }
@@ -670,7 +713,11 @@ pub(crate) fn ecb_decrypt_core<B: BlockCipher>(
 /// permit AES-CBC at the key's size.
 /// Returns [`ModeError::InvalidPayloadLength`] when `plaintext` is empty,
 /// and [`ModeError::NotBlockAligned`] when the lengths differ or are not
-/// a multiple of 16.
+/// a multiple of 16. These errors leave `ciphertext_out` as it was.
+/// A module that enters its error state during the call ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the last one. `ciphertext_out` is then zeroized, or left as it was when
+/// no block had been written.
 pub fn cbc_encrypt(
     key: &CbcKey,
     iv: &[u8; 16],
@@ -679,7 +726,8 @@ pub fn cbc_encrypt(
 ) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(CBC_SERVICES)?)?;
-    cbc_encrypt_core(&key.schedule, iv, plaintext, ciphertext_out)
+    let result = cbc_encrypt_core(&key.schedule, iv, plaintext, ciphertext_out);
+    release(result, || zeroize(ciphertext_out))
 }
 
 /// [`cbc_encrypt`] without the service gates, for the power-up self-tests.
@@ -703,7 +751,9 @@ pub(crate) fn cbc_encrypt_core<B: BlockCipher>(
         for j in 0..16 {
             blk.bytes[j] = input[i + j] ^ prev[j];
         }
-        cipher.encrypt_block_with(started, &mut blk.bytes)?;
+        cipher
+            .encrypt_block_with(started, &mut blk.bytes)
+            .map_err(|e| refused_block(e, i, output))?;
         output[i..i + 16].copy_from_slice(&blk.bytes);
         prev = blk.bytes;
         i += 16;
@@ -722,10 +772,11 @@ pub(crate) fn cbc_encrypt_core<B: BlockCipher>(
 /// permit AES-CBC at the key's size.
 /// Returns [`ModeError::InvalidPayloadLength`] when `ciphertext` is empty,
 /// and [`ModeError::NotBlockAligned`] when the lengths differ or are not
-/// a multiple of 16. A module that enters its error state while the
-/// decryption runs stops it with [`ModeError::Module`], and
-/// `plaintext_out` is then zeroized, so no partial plaintext is left in
-/// it.
+/// a multiple of 16. These errors leave `plaintext_out` as it was.
+/// A module that enters its error state during the call ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the last one. `plaintext_out` is then zeroized, or left as it was when
+/// no block had been written.
 pub fn cbc_decrypt(
     key: &CbcKey,
     iv: &[u8; 16],
@@ -734,7 +785,8 @@ pub fn cbc_decrypt(
 ) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(CBC_SERVICES)?)?;
-    cbc_decrypt_core(&key.schedule, iv, ciphertext, plaintext_out)
+    let result = cbc_decrypt_core(&key.schedule, iv, ciphertext, plaintext_out);
+    release(result, || zeroize(plaintext_out))
 }
 
 /// [`cbc_decrypt`] without the service gates, for the power-up self-tests.
@@ -757,10 +809,9 @@ pub(crate) fn cbc_decrypt_core<B: BlockCipher>(
     while i < input.len() {
         blk.bytes.copy_from_slice(&input[i..i + 16]);
         let cipher_in = blk.bytes;
-        if let Err(e) = cipher.decrypt_block_with(started, &mut blk.bytes) {
-            oxicrypt_zeroize::zeroize(output);
-            return Err(e.into());
-        }
+        cipher
+            .decrypt_block_with(started, &mut blk.bytes)
+            .map_err(|e| refused_block(e, i, output))?;
         for j in 0..16 {
             blk.bytes[j] ^= prev[j];
         }
@@ -806,9 +857,11 @@ fn inc32(ctr: &mut [u8; 16]) {
 /// or [`Error::AlgorithmRestricted`] when the active profile does not
 /// permit AES-CTR at the key's size.
 /// Returns [`ModeError::LengthMismatch`] when `output` is shorter or
-/// longer than `input`. A module that enters its error state while the
-/// operation runs stops it with [`ModeError::Module`], and `output` is
-/// then zeroized, so a decryption leaves no partial plaintext in it.
+/// longer than `input`. These errors leave `output` as it was.
+/// A module that enters its error state during the call ends it with
+/// [`Error::NotOperational`], at the next block or at the state check after
+/// the last one. `output` is then zeroized, or left as it was when no block
+/// had been written.
 pub fn ctr(
     key: &CtrKey,
     counter: &[u8; 16],
@@ -817,7 +870,8 @@ pub fn ctr(
 ) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(CTR_SERVICES)?)?;
-    ctr_core(&key.schedule, counter, input, output)
+    let result = ctr_core(&key.schedule, counter, input, output);
+    release(result, || zeroize(output))
 }
 
 /// [`ctr`] without the service gates, for the power-up self-tests.
@@ -837,10 +891,9 @@ pub(crate) fn ctr_core<B: BlockCipher>(
     let mut i = 0;
     while i < input.len() {
         ks.bytes = ctr.bytes;
-        if let Err(e) = cipher.encrypt_block_with(started, &mut ks.bytes) {
-            oxicrypt_zeroize::zeroize(output);
-            return Err(e.into());
-        }
+        cipher
+            .encrypt_block_with(started, &mut ks.bytes)
+            .map_err(|e| refused_block(e, i, output))?;
         let take = core::cmp::min(16, input.len() - i);
         for j in 0..take {
             output[i + j] = input[i + j] ^ ks.bytes[j];
@@ -1029,9 +1082,13 @@ pub struct GcmSealed {
 /// (see [`GcmKey`]); and [`ModeError::Rbg`] carrying the generator's own
 /// error when it produces no IV, for example [`RbgError::Uninstantiated`].
 /// The invocation reserved before the draw is not released when the draw
-/// fails. A module
-/// that enters its error state while the encryption runs stops it with
-/// [`ModeError::Module`], and `ciphertext_out` may then be partly written.
+/// or the encryption fails.
+///
+/// A module that enters its error state after the draw ends the encryption
+/// with [`Error::NotOperational`], at the next block or at the state check
+/// after the tag is computed. No IV and no tag are then returned, and
+/// `ciphertext_out` is zeroized, or left as it was when no block had been
+/// written.
 ///
 /// No public function encrypts under a caller-supplied IV; the fixed-IV
 /// core the power-up self-test uses is private to this crate:
@@ -1065,8 +1122,10 @@ pub fn gcm_encrypt<R: Rbg>(
     sealed
 }
 
-/// Draws the IV into `iv` and encrypts under it. The caller wipes `iv`
-/// after this returns, on success and on every error.
+/// Draws the IV into `iv`, encrypts under it and makes the final state
+/// check, so that the tag is copied out of its zeroizing storage only once
+/// that check has passed. The caller wipes `iv` after this returns, on
+/// success and on every error.
 fn gcm_seal_under<B: BlockCipher, R: Rbg>(
     cipher: &B,
     drbg: &mut R,
@@ -1077,14 +1136,15 @@ fn gcm_seal_under<B: BlockCipher, R: Rbg>(
 ) -> Result<GcmSealed, ModeError> {
     drbg.fill(&mut iv[..]).map_err(ModeError::Rbg)?;
     let mut tag = WipedBlock::new(WipedBuffer::GcmSealTag);
-    gcm_encrypt_core(
+    let result = gcm_encrypt_core(
         cipher,
         &iv[..],
         aad,
         plaintext,
         ciphertext_out,
         &mut tag.bytes,
-    )?;
+    );
+    release(result, || zeroize(ciphertext_out))?;
     Ok(GcmSealed {
         iv: **iv,
         tag: tag.bytes,
@@ -1126,7 +1186,9 @@ pub(crate) fn gcm_encrypt_core<B: BlockCipher>(
     let mut i = 0;
     while i < plaintext.len() {
         ks.bytes = counter.bytes;
-        cipher.encrypt_block_with(started, &mut ks.bytes)?;
+        cipher
+            .encrypt_block_with(started, &mut ks.bytes)
+            .map_err(|e| refused_block(e, i, ciphertext_out))?;
         let take = core::cmp::min(16, plaintext.len() - i);
         for j in 0..take {
             ciphertext_out[i + j] = plaintext[i + j] ^ ks.bytes[j];
@@ -1145,7 +1207,9 @@ pub(crate) fn gcm_encrypt_core<B: BlockCipher>(
     let mut ej0 = WipedBlock::new(WipedBuffer::GcmTagMask);
     let mut tag = WipedBlock::new(WipedBuffer::GcmTag);
     ej0.bytes = j0.bytes;
-    cipher.encrypt_block_with(started, &mut ej0.bytes)?;
+    cipher
+        .encrypt_block_with(started, &mut ej0.bytes)
+        .map_err(|e| refused_block(e, i, ciphertext_out))?;
     for k in 0..16 {
         tag.bytes[k] = ej0.bytes[k] ^ y.bytes[k];
     }
@@ -1173,10 +1237,8 @@ fn ghash_final(y: &mut [u8; 16], h: &[u8; 16], aad: &[u8], ciphertext: &[u8]) {
 /// AES-GCM authenticated decryption, in which the tag is compared with no
 /// early exit (SP 800-38D §7.2). Returns `Ok(())` only if the tag verifies.
 ///
-/// The tag is verified before any plaintext is computed, so
-/// `plaintext_out` is not written unless the tag verifies: on
-/// [`ModeError::TagMismatch`] and on every other error returned before the
-/// tag has verified it holds what the caller put there. `iv` is the IV the
+/// The tag is verified before any plaintext is computed, so no plaintext is
+/// written to `plaintext_out` unless the tag verifies. `iv` is the IV the
 /// encrypting party returned in [`GcmSealed`], and `plaintext_out` must be
 /// as long as `ciphertext`.
 ///
@@ -1192,10 +1254,14 @@ fn ghash_final(y: &mut [u8; 16], h: &[u8; 16], aad: &[u8], ciphertext: &[u8]) {
 /// 2^61 − 1 bytes; [`ModeError::InvalidIvLength`] when `iv` is not 12
 /// bytes; [`ModeError::LengthMismatch`] when `plaintext_out` is not as
 /// long as `ciphertext`; and [`ModeError::TagMismatch`] when the tag does
-/// not verify. A module that enters its error state after the tag has
-/// verified stops the decryption with [`ModeError::Module`], and
-/// `plaintext_out` is then zeroized, so no partial plaintext is left in
-/// it.
+/// not verify. These errors leave `plaintext_out` as it was.
+///
+/// A module that enters its error state during the call ends it with
+/// [`Error::NotOperational`]. A block refused before any plaintext was
+/// written leaves `plaintext_out` as it was, and one refused later
+/// zeroizes it. The state is read again after the tag comparison and any
+/// decryption: a refusal there replaces the success or the
+/// [`ModeError::TagMismatch`], and zeroizes `plaintext_out` in both cases.
 pub fn gcm_decrypt(
     key: &GcmKey,
     iv: &[u8],
@@ -1207,7 +1273,8 @@ pub fn gcm_decrypt(
     require_operational()?;
     require_allowed(key.schedule.service(GCM_SERVICES)?)?;
     check_gcm_lengths(len_u64(aad), len_u64(ciphertext))?;
-    gcm_decrypt_core(&key.schedule, iv, aad, ciphertext, tag, plaintext_out)
+    let result = gcm_decrypt_core(&key.schedule, iv, aad, ciphertext, tag, plaintext_out);
+    release(result, || zeroize(plaintext_out))
 }
 
 /// [`gcm_decrypt`] without the service gates, for the power-up self-tests.
@@ -1266,10 +1333,9 @@ pub(crate) fn gcm_decrypt_core<B: BlockCipher>(
     let mut i = 0;
     while i < ciphertext.len() {
         ks.bytes = counter.bytes;
-        if let Err(e) = cipher.encrypt_block_with(started, &mut ks.bytes) {
-            oxicrypt_zeroize::zeroize(plaintext_out);
-            return Err(e.into());
-        }
+        cipher
+            .encrypt_block_with(started, &mut ks.bytes)
+            .map_err(|e| refused_block(e, i, plaintext_out))?;
         let take = core::cmp::min(16, ciphertext.len() - i);
         for j in 0..take {
             plaintext_out[i + j] = ciphertext[i + j] ^ ks.bytes[j];
