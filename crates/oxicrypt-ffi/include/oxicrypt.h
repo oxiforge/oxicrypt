@@ -1065,6 +1065,12 @@ int oxi_ecdsa_p256_derive_public_key(const uint8_t *d_ptr, uint8_t *public_key_o
  cannot enforce uniformity, only document the requirement. On
  success, writes 64 bytes (`r(32) || s(32)`) into `sig_out`.
 
+ Deprecated: use [`oxi_ecdsa_p256_private_key_sign_sha256`] on a key handle,
+ which draws `k` from a DRBG inside the module. FIPS 186-5 §A.3 derives
+ `k` from the output of an approved DRBG, and this function cannot check
+ where a caller's `k` came from. It is removed at ABI 5, the next ABI
+ number.
+
  # Safety
 
  All pointer/length pairs must be valid. `sig_out` must be a
@@ -1117,6 +1123,12 @@ int oxi_ecdsa_p384_derive_public_key(const uint8_t *d_ptr, uint8_t *public_key_o
  `d_ptr` and `k_ptr` must each point to exactly 48 bytes; `k` must
  be uniformly random in `[1, n-1]` per FIPS 186-5 §A.3. On
  success, writes 96 bytes (`r(48) || s(48)`) into `sig_out`.
+
+ Deprecated: use [`oxi_ecdsa_p384_private_key_sign_sha384`] on a key handle,
+ which draws `k` from a DRBG inside the module. FIPS 186-5 §A.3 derives
+ `k` from the output of an approved DRBG, and this function cannot check
+ where a caller's `k` came from. It is removed at ABI 5, the next ABI
+ number.
 
  # Safety
 
@@ -2573,6 +2585,10 @@ int oxi_tls13_derive_secret_sha384(const uint8_t *secret_ptr,
  seed gives the same public key; nothing is drawn. Returns
  `AlgorithmRestricted = 6` when the active profile does not admit
  Ed25519 key generation.
+
+ Deprecated, with no replacement in this ABI. FIPS 186-5 §A.2.3 obtains
+ the seed from an approved DRBG, and this function cannot check where a
+ caller's seed came from. It is removed at ABI 5, the next ABI number.
 
  # Safety
 

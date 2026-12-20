@@ -100,8 +100,8 @@ Every function that returns `int` returns an `OxiResult`: `0` is success and eve
 **Three services take a caller's secret randomness.** Outside the DRBGs, the ML-KEM and ML-DSA services and the `_keygen_rbg` SLH-DSA functions, three families take a secret value from the caller, and nothing is drawn inside the module:
 
 - `oxi_slh_dsa_*_keygen(xi, pk, sk)` generates an SLH-DSA key pair from a `3n`-byte seed the caller supplies. It is deprecated, is not the approved key generation service, and is removed at the next ABI number; `oxi_slh_dsa_*_keygen_rbg` replaces it.
-- `oxi_ed25519_keygen(seed, pk)` derives the Ed25519 public key from a caller's 32-byte seed. The header says "nothing is drawn".
-- `oxi_ecdsa_p256_sign_with_k` and `oxi_ecdsa_p384_sign_with_k` sign with a caller's per-message secret `k`, which must be uniformly random in `[1, n-1]`. The header says the interface "cannot enforce uniformity".
+- `oxi_ed25519_keygen(seed, pk)` derives the Ed25519 public key from a caller's 32-byte seed. The header says "nothing is drawn". It is deprecated and is removed at the next ABI number, with no replacement before then.
+- `oxi_ecdsa_p256_sign_with_k` and `oxi_ecdsa_p384_sign_with_k` sign with a caller's per-message secret `k`, which must be uniformly random in `[1, n-1]`. The header says the interface "cannot enforce uniformity". Both are deprecated and are removed at the next ABI number; the key handle functions below replace them.
 
 Each such input is a secret imported from outside the module: your program generates it, protects it as a private key, and is responsible for its quality. For ECDSA, the `oxi_ecdsa_p*_private_key_new_generate` and `_sign_sha*` handle functions draw from a DRBG instead.
 

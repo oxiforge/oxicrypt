@@ -127,6 +127,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `keygen_from_seed` in `oxicrypt-slh-dsa`, which takes the seeds from the caller and is not the approved key generation service. Use `keygen` with a module DRBG.
 - The twelve seed-taking `oxi_slh_dsa_<set>_keygen(seed, pk_out, sk_out)` C functions. Use `oxi_slh_dsa_<set>_keygen_rbg`. They are removed at ABI 5.
 - `oxi_hkdf_sha512_extract` and `oxi_hkdf_sha512_expand`, which are not an approved service and derive nothing. Use `oxi_hkdf_sha512(salt, salt_len, ikm, ikm_len, info, info_len, okm_out, okm_len)`. They are removed at ABI 5.
+- `oxi_ecdsa_p256_sign_with_k` and `oxi_ecdsa_p384_sign_with_k`, which take the per-message secret from the caller. Use `oxi_ecdsa_p256_private_key_sign_sha256` and `oxi_ecdsa_p384_private_key_sign_sha384`. They are removed at ABI 5.
+- `oxi_ed25519_keygen`, which takes the seed from the caller. It has no replacement in this ABI and is removed at ABI 5.
 
 ### Removed
 

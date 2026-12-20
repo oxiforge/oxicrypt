@@ -268,7 +268,8 @@ int  oxi_rsa_pkcs1_v15_verify_2048_sha256(const uint8_t *n_ptr,
 /*
  * The header declares the same functions for P-384 with SHA-384, and
  * oxi_ecdsa_p256_sign_with_k and oxi_ecdsa_p384_sign_with_k, which take
- * the private scalar and the per-message secret k from the caller.
+ * the private scalar and the per-message secret k from the caller. Both
+ * are deprecated and are removed at ABI 5.
  */
 typedef struct OxiEcdsaP256PrivateKey OxiEcdsaP256PrivateKey;
 
@@ -298,7 +299,8 @@ int  oxi_ecdsa_p256_verify(const uint8_t *public_key_ptr,
 /*
  * The private key is the caller's 32-byte seed; there is no Ed25519 key
  * handle. oxi_ed25519_keygen derives the public key from the seed and
- * draws nothing.
+ * draws nothing. It is deprecated, has no replacement in this ABI and is
+ * removed at ABI 5.
  */
 int oxi_ed25519_keygen(const uint8_t *seed_ptr, uint8_t *public_key_out);
 int oxi_ed25519_sign(const uint8_t *seed_ptr,

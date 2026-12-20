@@ -16153,7 +16153,7 @@ functions:
 
   - name: oxi_ecdsa_p256_sign_with_k
     module: oxicrypt-ffi
-    description: Sign msg with ECDSA P-256 using a caller-supplied per-message secret k (FIPS 186-5 §6.4.1); hashing is internal (raw message in). k must be uniformly random in [1, n-1], which the FFI cannot enforce.
+    description: "Deprecated ECDSA P-256 signing of a raw message with a per-message secret k from the caller (FIPS 186-5 §6.4.1), removed at ABI 5 and replaced by oxi_ecdsa_p256_private_key_sign_sha256 on a key handle; k must be uniformly random in [1, n-1], which the FFI cannot enforce."
     signature: >-
       int oxi_ecdsa_p256_sign_with_k(const uint8_t *d_ptr,
       const uint8_t *msg_ptr, size_t msg_len,
@@ -16266,7 +16266,7 @@ functions:
 
   - name: oxi_ecdsa_p384_sign_with_k
     module: oxicrypt-ffi
-    description: Sign msg with ECDSA P-384 using a caller-supplied per-message secret k (FIPS 186-5 §6.4.1); hashing is internal. k must be uniformly random in [1, n-1].
+    description: "Deprecated ECDSA P-384 signing of a raw message with a per-message secret k from the caller (FIPS 186-5 §6.4.1), removed at ABI 5 and replaced by oxi_ecdsa_p384_private_key_sign_sha384 on a key handle; k must be uniformly random in [1, n-1], which the FFI cannot enforce."
     signature: >-
       int oxi_ecdsa_p384_sign_with_k(const uint8_t *d_ptr,
       const uint8_t *msg_ptr, size_t msg_len,
@@ -16603,7 +16603,7 @@ functions:
 
   - name: oxi_ed25519_keygen
     module: oxicrypt-ffi
-    description: Derive the Ed25519 public key from a 32-byte seed (RFC 8032 §5.1.5); reads 32 bytes from seed_ptr, writes the 32-byte compressed point into public_key_out.
+    description: "Deprecated derivation of the Ed25519 public key from a 32-byte seed (RFC 8032 §5.1.5), removed at ABI 5 with no replacement in this ABI; reads 32 bytes from seed_ptr and writes the 32-byte compressed point into public_key_out."
     signature: >-
       int oxi_ed25519_keygen(const uint8_t *seed_ptr, uint8_t *public_key_out)
     parameters:
