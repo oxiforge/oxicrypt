@@ -2,6 +2,13 @@
 
 This guide is the contract between the oxicrypt C library and the program that loads it, for every language. The how-to for your language, `examples/<language>/README.md`, gets a first call of each kind right. This guide covers what the how-to relies on but does not state: what the module will and will not do, how long it lives, what each return code means, where randomness comes from, what to do with keys and shared secrets, how to ship the library, and what the `oxi` check does and does not prove. Every function named here is declared, with its full documentation, in [`oxicrypt.h`](../crates/oxicrypt-ffi/include/oxicrypt.h); where this guide and the header disagree, the header describes the library you hold. A statement marked **Open** has not yet been confirmed, and names the probe that settles it.
 
+## From Rust
+
+Your Rust program can use the module in two ways. [`examples/rust/README.md`](../examples/rust/README.md) compares them and holds a project to copy for each.
+
+- **The signed library (recommended).** The `oxicrypt` crate links your program to the shared library and calls the C functions this guide describes, so the whole guide applies. The crate turns return codes into its `Error` type, frees each handle and zeroizes each secret type when it is dropped, and `Module::init` makes the checks of [Process lifetime](#process-lifetime) and compares the library's verifying key with the one named at build time.
+- **Compiled in.** Your program depends on the `oxicrypt-*` crates and is itself the image the integrity test checks, so you build it with a verifying key and sign it; [`integrity-signing.md`](integrity-signing.md) is the reference. It loads no library and calls no C function. These parts of the guide still apply, because they describe the module: the error state and fork under [Process lifetime](#process-lifetime), the seed paths, reseeding and strengths under [Randomness](#randomness), the sizes and self-tests under [Keys](#keys), [From a shared secret to traffic keys](#from-a-shared-secret-to-traffic-keys) and [Signatures](#signatures). They name the C functions; the Rust functions are documented in the crate of each algorithm. [Return codes](#return-codes) and [Shipping](#shipping) do not apply. Most services return `oxicrypt_module::Error`; HKDF and the KBKDFs return `oxicrypt_kdf::KdfError`, the DRBGs' `generate` returns `oxicrypt_drbg::DrbgError`, and the AES modes return `oxicrypt_aes::modes::ModeError`, so read the signature of each function you call. An ML-DSA signature that does not verify is `oxicrypt_module::Error::InvalidInput`, not code 22. A DRBG the module seeded and a forked child inherited zeroizes its state there and returns `Uninstantiated`, where the C interface returns code 5, until the child instantiates it again.
+
 ## What the library is and is not
 
 The shared library in a release bundle (`liboxicrypt_ffi.so.<ABI>` on Linux, `liboxicrypt_ffi.<ABI>.dylib` on macOS, `oxicrypt_ffi.dll` on Windows, `liboxicrypt_ffi.so` on Android) is the cryptographic module: it is the image the module's integrity test verifies when it starts, so the program that loads it is never signed. The C interface code inside it lies outside the module's FIPS 140-3 boundary, as the header states in its first comment. `<ABI>` is the number `oxi_abi_version()` returns. It changes only when the interface breaks compatibility, never when functions are added, and it is independent of the release version. The ABI this guide describes is 4; its symbol list is [`crates/oxicrypt-ffi/abi/v4.txt`](../crates/oxicrypt-ffi/abi/v4.txt).
@@ -174,6 +181,7 @@ The ML-KEM shared secret is 32 bytes for every parameter set.
 
 | Binding | Where the secrets live in the example | How it zeroizes them |
 |---|---|---|
+| Rust (`oxicrypt`) | the crate's secret types, and one array read from a file | each type overwrites itself with volatile writes when it is dropped; the array is filled with zeros once copied, with `black_box` after it, which the compiler is asked but not bound to respect |
 | C | static arrays | a loop storing zero through a `volatile` pointer, which the compiler may not remove |
 | Python (`ctypes`) | `ctypes` buffers | `ctypes.memset(buffer, 0, len(buffer))` |
 | Go (cgo) | byte slices passed to C | `clear(slice)`, and `clear` on each byte slice read from a file once copied |
@@ -240,4 +248,4 @@ SP 800-227 (Recommendations for Key-Encapsulation Mechanisms) binds a validated 
 - It does not measure randomness. Agreement between your program and `oxi` shows the bytes were passed correctly, not that the keys are unpredictable. That rests on the module's seed path (see [Randomness](#randomness)).
 - It checks the bundle on the machine that ran it. It does not check how your shipped program finds and loads the library on your users' machines (see [Shipping](#shipping)).
 
-The how-tos, one per language: [C](../examples/c/README.md), [Python](../examples/python/README.md), [Go](../examples/go/README.md), [Node.js](../examples/node/README.md), [Java](../examples/java/README.md), [C#](../examples/csharp/README.md).
+The how-tos, one per language: [Rust](../examples/rust/README.md), [C](../examples/c/README.md), [Python](../examples/python/README.md), [Go](../examples/go/README.md), [Node.js](../examples/node/README.md), [Java](../examples/java/README.md), [C#](../examples/csharp/README.md).

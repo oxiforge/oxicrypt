@@ -3,7 +3,7 @@
 [![CI](https://github.com/oxiforge/oxicrypt/actions/workflows/ci.yml/badge.svg)](https://github.com/oxiforge/oxicrypt/actions/workflows/ci.yml)
 [![integrity](https://github.com/oxiforge/oxicrypt/actions/workflows/integrity-image-probe.yml/badge.svg)](https://github.com/oxiforge/oxicrypt/actions/workflows/integrity-image-probe.yml)
 
-Pure-Rust FIPS 140-3 Level 1 cryptographic module.
+Pure-Rust cryptographic module, built to FIPS 140-3 Level 1 and not yet validated.
 
 oxicrypt implements FIPS-approved cryptographic algorithms in pure Rust
 with `no_std` support, a formal module boundary, power-up self-tests, and
@@ -14,8 +14,8 @@ validation through an accredited CST laboratory.
 Implementation Guidance. The IG revision and the section dates this module
 reconciles against are stated once, in [`ISA.md` § Constraints](ISA.md#constraints).
 
-**Ships three ways:** a signed, prebuilt shared library with a C interface for
-seven platforms, which any language can load, crates on crates.io for Rust, and
+**Ships three ways:** crates on crates.io for Rust, a signed, prebuilt shared
+library with a C interface for seven platforms, which any language can load, and
 the `oxi` command-line tool. All three are the same pure-Rust module; the
 library's C interface is a thin exported layer, with no C code behind it.
 Every release publishes all three: the library bundles and the CLI on the
@@ -25,6 +25,112 @@ crates on crates.io.
 ## Quick start
 
 Three ways in. Pick the one that matches what you want.
+
+### Use it from Rust
+
+There are two ways. [`examples/rust/`](examples/rust/) compares them and holds
+a complete project to copy for each.
+
+**Link the signed library (recommended).** The `oxicrypt` crate links your
+program to the signed shared library of a release bundle, listed
+[below](#use-the-library-from-any-language--no-rust-toolchain-needed), and
+gives typed Rust over it. It contains no cryptographic code and depends on no
+`oxicrypt-*` crate. The module stays in the library, which tests its own
+integrity when it is initialised, so your program is never signed. Name the
+project's release key when you build, and your program accepts only a library
+that trusts it. In a new project (`cargo new my-app`), add the crate with
+`cargo add oxicrypt` and put this in `src/main.rs`:
+
+```rust
+use oxicrypt::{Module, Profile};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let module = Module::init(Profile::Cnsa2)?;
+    let digest = module.sha384(b"abc")?;
+    println!("{digest:02x?}");
+    Ok(())
+}
+```
+
+Then, on Linux:
+
+```bash
+export OXICRYPT_LIB_DIR=<absolute path of the extracted bundle>
+export OXICRYPT_LIB_FINGERPRINT=sha256:ef4ff23cd2cdd5c9aa97576f928e874b149017485b3a0e74e45aee1155f248fe
+LD_LIBRARY_PATH="$OXICRYPT_LIB_DIR" cargo run
+```
+
+`LD_LIBRARY_PATH` tells the loader where the library is. The
+[how-to](examples/rust/README.md#load-and-start-the-module) records the path in
+your program instead, and covers macOS and Windows. A profile is the set of
+algorithms the process may use, chosen once when the module starts
+([table](docs/integration.md#what-the-library-is-and-is-not)). `Cnsa2` above
+admits SHA-384 and not SHA-256; the how-to uses `Unrestricted`, which admits
+every approved algorithm, because its first result is a SHA-256 digest.
+
+The crate wraps part of the C functions, among them SHA-384, HKDF, PBKDF2, the
+SP 800-108 KDFs, AES-256-GCM, HMAC-DRBG, ML-KEM-1024, ML-DSA-87 and the TLS 1.2
+and 1.3 key derivations. [`oxicrypt/README.md`](oxicrypt/README.md) gives the
+run-time search path and the build variables, and
+[Building and signing your own module](docs/integrity-signing.md#from-rust-through-the-shared-library)
+how to build and sign a library of your own for it.
+
+**Compile the module into your program.** Take only the algorithms you need;
+there is no aggregate crate to swallow whole. This takes ML-KEM, with the module,
+its integrity test and the four algorithms that test uses:
+
+```bash
+cargo add oxicrypt-module oxicrypt-integrity oxicrypt-ml-kem \
+    oxicrypt-sha oxicrypt-hmac oxicrypt-xof oxicrypt-ml-dsa
+```
+
+Your program starts the module, giving it the integrity test and the self-tests
+of every algorithm it can reach:
+
+```rust
+fn main() -> Result<(), oxicrypt_module::Error> {
+    let self_tests = [
+        oxicrypt_sha::KATS,
+        oxicrypt_hmac::KATS,
+        oxicrypt_xof::KATS,
+        oxicrypt_ml_dsa::KATS,
+        oxicrypt_ml_kem::KATS,
+    ]
+    .concat();
+    oxicrypt_module::initialize_with_tests(oxicrypt_integrity::KATS, &self_tests)?;
+    println!("module started");
+    Ok(())
+}
+```
+
+`oxicrypt-integrity` is not optional. The module runs a pre-operational
+integrity test before any algorithm will produce output: it verifies an ML-DSA-87
+signature over its own image with a public key built into it. **Your program
+carries no signature when it is first compiled: it runs, but the module in it
+refuses to start until you sign it.** Generate a key pair once, outside your source
+tree, build with its public half, and sign with its private half. Every later
+`cargo build` or `cargo run` undoes the signature:
+
+```bash
+cargo install oxicrypt-integrity-sign
+oxicrypt-integrity-sign --keygen ~/oxicrypt-keys        # once; prints the key's fingerprint
+OXICRYPT_INTEGRITY_VERIFY_KEY=~/oxicrypt-keys/integrity-verify.pub cargo build --release
+oxicrypt-integrity-sign --sign --key ~/oxicrypt-keys/integrity-signing.key target/release/my-app
+codesign --force --sign - target/release/my-app   # Apple platforms only, after the line above
+```
+
+Building oxicrypt yourself and signing the result with your own key pair is a
+fully supported path. The artifact is your module, and its self-test protects
+it exactly as it would one signed by anyone else. The key's fingerprint,
+printed by the signer and by `oxi --integrity`, tells you which key a binary
+trusts. Keep the private key out of version control: anyone holding it can sign
+a binary your builds accept.
+
+Full recipe, from an empty directory to a running module:
+[Building and signing your own module](docs/integrity-signing.md).
+
+What the test covers on each executable format, and why:
+[the integrity extent design record](docs/design/integrity-extent-v2.md).
 
 ### Use the library from any language — no Rust toolchain needed
 
@@ -96,8 +202,8 @@ cc -o sha256_demo sha256_demo.c -I"$DIR" -L"$DIR" -loxicrypt_ffi -Wl,-rpath,"$DI
 
 [`examples/c/`](examples/c/) continues from here to an ML-DSA-87 signature and an ML-KEM-1024 shared secret.
 
-[`examples/`](examples/) holds six such programs, in C, Python, Go, Node.js,
-Java and C#, each continuing to an ML-DSA-87 signature and an ML-KEM-1024
+[`examples/`](examples/) holds seven such programs, in Rust, C, Python, Go,
+Node.js, Java and C#, each continuing to an ML-DSA-87 signature and an ML-KEM-1024
 shared secret, with the commands to build and run it against a bundle.
 
 `oxi_init(0)` selects the unrestricted profile; `1` is CNSA 2.0. Every
@@ -109,65 +215,6 @@ the project's release key
 `sha256:ef4ff23cd2cdd5c9aa97576f928e874b149017485b3a0e74e45aee1155f248fe`
 ([`keys/release-integrity-verify.pub`](keys/release-integrity-verify.pub));
 see [Release artifacts](docs/integrity-signing.md#release-artifacts).
-
-### Use it from Rust
-
-Two routes. The first needs no signing step.
-
-**Link the signed library.** The `oxicrypt` crate links your program to a
-release bundle above and gives typed Rust over it. It contains no
-cryptographic code; the module stays in the library, which tests its own
-integrity when initialised, so your binary is never signed.
-
-```bash
-cargo add oxicrypt
-OXICRYPT_LIB_DIR=<extracted bundle dir> OXICRYPT_LIB_FINGERPRINT=sha256:<from BUILD-PROVENANCE.txt> cargo build
-```
-
-```rust
-let module = oxicrypt::Module::init(oxicrypt::Profile::Cnsa2)?;
-let digest = module.sha384(b"abc")?;
-```
-
-The crate wraps part of the C functions, among them SHA-384, HKDF, PBKDF2, the
-SP 800-108 KDFs, AES-256-GCM, HMAC-DRBG, ML-KEM-1024, ML-DSA-87 and the TLS 1.2
-and 1.3 key derivations. See [`oxicrypt/README.md`](oxicrypt/README.md)
-for the run-time search path and the build variables.
-
-**Compile the module into your binary.** Take only the algorithms you need;
-there is no aggregate crate to swallow whole.
-
-```bash
-cargo add oxicrypt-module oxicrypt-integrity oxicrypt-ml-kem   # whichever you want
-```
-
-`oxicrypt-integrity` is not optional. The module runs a pre-operational
-integrity test before any algorithm will produce output: it verifies an ML-DSA-87
-signature over its own image with a public key built into it. **A freshly
-compiled binary carries no signature, so it must be signed or it will not
-start.** Generate a key pair once, outside your source tree, build with its
-public half, and sign with its private half:
-
-```bash
-cargo install oxicrypt-integrity-sign
-oxicrypt-integrity-sign --keygen ~/oxicrypt-keys        # once; prints the key's fingerprint
-OXICRYPT_INTEGRITY_VERIFY_KEY=~/oxicrypt-keys/integrity-verify.pub cargo build --release
-oxicrypt-integrity-sign --sign --key ~/oxicrypt-keys/integrity-signing.key target/release/my-app
-codesign --force --sign - target/release/my-app   # Apple platforms only, after the line above
-```
-
-Building oxicrypt yourself and signing the result with your own key pair is a
-fully supported path. The artifact is your module, and its self-test protects
-it exactly as it would one signed by anyone else. The key's fingerprint,
-printed by the signer and by `oxi --integrity`, tells you which key a binary
-trusts. Keep the private key out of version control: anyone holding it can sign
-a binary your builds accept.
-
-Full recipe, from an empty directory to a running module:
-[Building and signing your own module](docs/integrity-signing.md).
-
-What the test covers on each executable format, and why:
-[the integrity extent design record](docs/design/integrity-extent-v2.md).
 
 ### See it work — the CLI
 
@@ -352,6 +399,12 @@ side-channel resistance, but oxicrypt discloses its posture and actively
 validates it. A dudect-style timing harness (`tools/ct-validation`) runs
 Welch's t-test across seventeen CSP-touching primitives. Two real timing leaks
 were discovered and fixed by this harness.
+
+Kani proofs, run by hand, cover single functions of AES (XTS included) and CMAC
+and the C interface's address-range checks, not the whole module;
+[`prd/aes.md`](prd/aes.md#memory-safety-and-verification) has the list and the
+limits. CI runs AES, CMAC and DRBG tests under Miri. The C interface's AES and
+DRBG functions have [fuzz targets](crates/oxicrypt-ffi/fuzz/).
 
 ### Performance features
 
@@ -631,8 +684,8 @@ crate reaches the LAMA manifest through one. See
 apply to the crate as published on crates.io, where the file is a normal file.
 
 Build the shared library with your public key embedded and sign it with
-`oxicrypt-integrity-sign` before use in a FIPS-validated context (the embedded
-integrity slot is written in place):
+`oxicrypt-integrity-sign`, which writes the embedded integrity slot in place.
+The module in an unsigned library refuses to start:
 
 ```bash
 cargo build --release -p oxicrypt-integrity-sign
@@ -729,16 +782,6 @@ the full `OxiResult` discriminant mapping live in
 The C ABI is hand-aligned with the Rust public API surface; for
 algorithmic specification consult the upstream crate's rustdoc and
 the security-policy `§4.8 C ABI` row.
-
-## From Rust, through the C library (`oxicrypt`)
-
-A Rust program can use the module without compiling it in: the `oxicrypt` crate
-links the program to a signed `liboxicrypt_ffi`, which tests its own integrity
-when it is initialised, so the program itself is never signed. The crate holds
-no cryptographic code and depends on no `oxicrypt-*` crate. See
-[`oxicrypt/README.md`](oxicrypt/README.md) for its use and
-[`docs/integrity-signing.md`](docs/integrity-signing.md#from-rust-through-the-shared-library)
-for building and signing the library it loads.
 
 ## `oxi` CLI
 
