@@ -968,24 +968,17 @@ fn the_unit_test_binary_reaches_the_library() {
     assert!(!manifest.is_null());
 }
 
-// ----- AES-GCM length limits -----
+// ----- AES-GCM text limit -----
 
-/// SP 800-38D §5.2.1.1: a plaintext of at most 2^39 − 256 bits and
-/// additional data of at most 2^64 − 1 bits, in whole bytes.
+/// SP 800-38D §5.2.1.1: a plaintext or ciphertext of at most 2^39 − 256
+/// bits.
 #[cfg(target_pointer_width = "64")]
 #[test]
-fn gcm_length_limits_are_sp_800_38d() {
-    use crate::ops::gcm_lengths;
-    let payload_max: u64 = (1 << 36) - 32;
-    let aad_max: u64 = (1 << 61) - 1;
-    let n = |v: u64| usize::try_from(v).unwrap();
-    assert_eq!(gcm_lengths(0, 0), Ok(()));
-    assert_eq!(gcm_lengths(n(payload_max), n(aad_max)), Ok(()));
-    assert_eq!(
-        gcm_lengths(n(payload_max + 1), 0),
-        Err(Error::InvalidPayloadLength)
-    );
-    assert_eq!(gcm_lengths(0, n(aad_max + 1)), Err(Error::InvalidAadLength));
-    assert_eq!(gcm_lengths(usize::MAX, 0), Err(Error::InvalidPayloadLength));
-    assert_eq!(gcm_lengths(0, usize::MAX), Err(Error::InvalidAadLength));
+fn gcm_text_limit_is_sp_800_38d() {
+    use crate::ops::gcm_text_len;
+    let max = usize::try_from(((1u64 << 39) - 256) >> 3).unwrap();
+    assert_eq!(gcm_text_len(0), Ok(()));
+    assert_eq!(gcm_text_len(max), Ok(()));
+    assert_eq!(gcm_text_len(max + 1), Err(Error::InvalidPayloadLength));
+    assert_eq!(gcm_text_len(usize::MAX), Err(Error::InvalidPayloadLength));
 }

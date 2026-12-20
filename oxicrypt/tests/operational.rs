@@ -1874,23 +1874,23 @@ impl Drop for Reserved {
 #[cfg(target_os = "linux")]
 const OVER_THE_LIMIT: usize = (1 << 36) - 31;
 
-/// An input over the SP 800-38D payload limit is refused before anything is
-/// read or the library is called. The output is one byte, so a length check
-/// alone would answer `LengthMismatch`.
+/// An output of another length than the input is `LengthMismatch`, whether or
+/// not the input is over the SP 800-38D payload limit, which the library
+/// applies. The output is zeroed.
 #[cfg(target_os = "linux")]
 #[test]
-fn aes_gcm_payload_over_the_limit_is_refused_by_the_crate() {
+fn aes_gcm_output_length_is_checked_before_the_payload_limit() {
     let huge = Reserved::new(OVER_THE_LIMIT);
     let m = module();
     let key = m.aes_gcm_key(&[3; 32]).unwrap();
     let mut drbg = cnsa2_drbg(m);
     let mut out = [0xAAu8; 1];
     let seal = m.aes_gcm_seal(&key, &mut drbg, &[], huge.bytes(), &mut out);
-    assert_eq!(seal, Err(Error::InvalidPayloadLength));
+    assert_eq!(seal, Err(Error::LengthMismatch));
     assert_eq!(out, [0]);
     let mut out = [0xAAu8; 1];
     let open = m.aes_gcm_open(&key, &[1; 12], &[], huge.bytes(), &[0; 16], &mut out);
-    assert_eq!(open, Err(Error::InvalidPayloadLength));
+    assert_eq!(open, Err(Error::LengthMismatch));
     assert_eq!(out, [0]);
 }
 

@@ -13,12 +13,14 @@
 //!     semiblocks, and unwrap accepts a ciphertext of 24 bytes or more
 //!     and at most 2^54 semiblocks (SP 800-38F §5.3.1 Table 1).
 //!   * **KWP** (§6.3, Algorithms 5/6 "KWP-AE" / "KWP-AD") — the
-//!     padded variant from RFC 5649. Accepts any plaintext of length
-//!     1..=2^32 - 1 bytes, prefixes the alternative IV
-//!     `A65959A6 || [mli]_32`, zero-pads to a multiple of 8 bytes,
-//!     and either runs a single AES block encrypt (when the padded
-//!     input fits in 16 bytes) or feeds the result into the standard
-//!     KW wrapping function.
+//!     padded variant from RFC 5649. Wrap accepts a plaintext of 1 to
+//!     2^32 − 8 bytes, the longest whose ciphertext is within the 2^29
+//!     semiblocks of SP 800-38F §5.3.1 Table 1, and unwrap accepts a
+//!     ciphertext of 16 to 2^32 bytes whose length is a multiple of 8.
+//!     Wrap prefixes the alternative IV `A65959A6 || [mli]_32`,
+//!     zero-pads to a multiple of 8 bytes, and either runs a single AES
+//!     block encrypt (when the padded input fits in 16 bytes) or feeds
+//!     the result into the standard KW wrapping function.
 //!
 //! Each mode is exposed in two cipher directions, both defined by
 //! SP 800-38F §5.1 / §6.2:
@@ -166,18 +168,60 @@ impl Default for KwKey {
     }
 }
 
+/// The largest KWP-AD ciphertext, in bytes: 2^29 semiblocks (SP 800-38F
+/// §5.3.1 Table 1).
+const KWP_MAX_CIPHERTEXT_LEN: u64 = (1 << 29) * SEMI as u64;
+
+/// The largest KWP-AE plaintext, in bytes: the longest that wraps to
+/// [`KWP_MAX_CIPHERTEXT_LEN`]. Table 1 allows seven bytes more, whose
+/// ciphertext it does not allow; SP 800-38F §5.3.2 lets an implementation
+/// accept fewer lengths.
+const KWP_MAX_PLAINTEXT_LEN: u64 = KWP_MAX_CIPHERTEXT_LEN - SEMI as u64;
+
 /// The ciphertext length of a KWP wrap of `plaintext_len` bytes: the
 /// plaintext padded to a multiple of 8, plus the 8-byte ICV semiblock.
-/// `None` for an empty plaintext, one longer than `2^32 - 1` bytes, or one
-/// whose wrapped length does not fit in a `usize`.
-fn kwp_wrapped_len(plaintext_len: usize) -> Option<usize> {
-    if plaintext_len == 0 || plaintext_len > u32::MAX as usize {
-        return None;
+///
+/// Not a service of the module: it reads a length and no key, for the wrap
+/// functions and the C interface.
+///
+/// # Errors
+///
+/// [`ModeError::LengthMismatch`] for an empty plaintext, and
+/// [`ModeError::InvalidPayloadLength`] for one longer than 2^32 − 8 bytes
+/// or one whose wrapped length does not fit in a `usize` (on a 32-bit
+/// target, one longer than 2^32 − 16 bytes).
+#[doc(hidden)]
+pub fn kwp_wrapped_len(plaintext_len: usize) -> Result<usize, ModeError> {
+    if plaintext_len == 0 {
+        return Err(ModeError::LengthMismatch);
+    }
+    if plaintext_len as u64 > KWP_MAX_PLAINTEXT_LEN {
+        return Err(ModeError::InvalidPayloadLength);
     }
     plaintext_len
         .div_ceil(SEMI)
-        .checked_mul(SEMI)?
-        .checked_add(SEMI)
+        .checked_mul(SEMI)
+        .and_then(|padded| padded.checked_add(SEMI))
+        .ok_or(ModeError::InvalidPayloadLength)
+}
+
+/// The KWP-AD ciphertext length check. Not a service of the module: it
+/// reads a length and no key, for the unwrap functions and the C interface.
+///
+/// # Errors
+///
+/// [`ModeError::LengthMismatch`] below 16 bytes or for a length that is
+/// not a multiple of 8, and then [`ModeError::InvalidPayloadLength`] above
+/// 2^32 bytes.
+#[doc(hidden)]
+pub fn check_kwp_ciphertext_len(ciphertext_len: usize) -> Result<(), ModeError> {
+    if ciphertext_len < 2 * SEMI || ciphertext_len % SEMI != 0 {
+        return Err(ModeError::LengthMismatch);
+    }
+    if ciphertext_len as u64 > KWP_MAX_CIPHERTEXT_LEN {
+        return Err(ModeError::InvalidPayloadLength);
+    }
+    Ok(())
 }
 
 /// The largest KW-AE plaintext, in semiblocks: fewer than 2^54
@@ -222,6 +266,32 @@ fn kw_unwrap_semiblock_bound(ciphertext_semiblocks: u64) -> Result<(), ModeError
     } else {
         Ok(())
     }
+}
+
+/// The KW-AE plaintext length check. Not a service of the module: it reads
+/// a length and no key, for the wrap functions and the C interface.
+///
+/// # Errors
+///
+/// [`ModeError::LengthMismatch`] below 16 bytes or for a length that is
+/// not a multiple of 8, and [`ModeError::InvalidPayloadLength`] at 2^54
+/// semiblocks or more.
+#[doc(hidden)]
+pub fn check_kw_plaintext_len(plaintext_len: usize) -> Result<(), ModeError> {
+    kw_wrap_semiblock_bound(semiblocks(plaintext_len)?)
+}
+
+/// The KW-AD ciphertext length check. Not a service of the module: it
+/// reads a length and no key, for the unwrap functions and the C interface.
+///
+/// # Errors
+///
+/// [`ModeError::LengthMismatch`] below 24 bytes or for a length that is
+/// not a multiple of 8, and [`ModeError::InvalidPayloadLength`] above 2^54
+/// semiblocks.
+#[doc(hidden)]
+pub fn check_kw_ciphertext_len(ciphertext_len: usize) -> Result<(), ModeError> {
+    kw_unwrap_semiblock_bound(semiblocks(ciphertext_len)?)
 }
 
 /// Wipes `out`, recording it under `buffer`, when `result` is an error,
@@ -392,7 +462,7 @@ pub(crate) fn kw_wrap_core<B: BlockCipher>(
 /// before the wrap writes anything, so a length refusal leaves the output
 /// as the caller passed it.
 fn kw_wrap_lengths(plaintext_len: usize, out_len: usize) -> Result<(), ModeError> {
-    kw_wrap_semiblock_bound(semiblocks(plaintext_len)?)?;
+    check_kw_plaintext_len(plaintext_len)?;
     if plaintext_len.checked_add(SEMI) != Some(out_len) {
         return Err(ModeError::LengthMismatch);
     }
@@ -472,7 +542,7 @@ fn kw_unwrap_into<B: BlockCipher>(
 ) -> Result<(), ModeError> {
     observe::wrap_started();
     let started = &require_self_test_started_token()?;
-    kw_unwrap_semiblock_bound(semiblocks(ciphertext.len())?)?;
+    check_kw_ciphertext_len(ciphertext.len())?;
     if ciphertext.len().checked_sub(SEMI) != Some(plaintext_out.len()) {
         return Err(ModeError::LengthMismatch);
     }
@@ -489,7 +559,7 @@ fn kw_unwrap_into<B: BlockCipher>(
 
 /// AES-KWP wrap (SP 800-38F §6.3, Algorithm 5 "KWP-AE").
 ///
-/// `plaintext` may be any length from 1 to 2^32 − 1 bytes.
+/// `plaintext` may be any length from 1 to 2^32 − 8 bytes.
 ///
 /// Writes the wrapped key, `((plaintext.len() + 7) / 8) * 8 + 8` bytes,
 /// to the front of `ciphertext_out`, which may be longer, and returns
@@ -501,11 +571,12 @@ fn kw_unwrap_into<B: BlockCipher>(
 /// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
 /// or [`Error::AlgorithmRestricted`] when the active profile does not
 /// permit AES-KWP at the key's size.
-/// Returns [`ModeError::LengthMismatch`] when `plaintext` is empty or
-/// longer than `2^32 - 1` bytes, when its padded length plus 8 does not
-/// fit in a `usize` (on 32-bit targets, the fifteen largest lengths), or
-/// when `ciphertext_out` is shorter than the wrapped length. These errors
-/// leave `ciphertext_out` as it was.
+/// Returns [`ModeError::LengthMismatch`] when `plaintext` is empty,
+/// [`ModeError::InvalidPayloadLength`] when it is longer than 2^32 − 8
+/// bytes or when its wrapped length does not fit in a `usize` (on a 32-bit
+/// target, when it is longer than 2^32 − 16 bytes), and then
+/// [`ModeError::LengthMismatch`] when `ciphertext_out` is shorter than the
+/// wrapped length. These errors leave `ciphertext_out` as it was.
 /// A module that enters its error state during the wrap ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the last one, and the wrapped length at the front of `ciphertext_out` is
@@ -535,7 +606,7 @@ fn kwp_wrap_prefix<B: BlockCipher>(
     ciphertext_out: &mut [u8],
     core: WrapCore<B>,
 ) -> Result<usize, ModeError> {
-    let total = kwp_wrapped_len(plaintext.len()).ok_or(ModeError::LengthMismatch)?;
+    let total = kwp_wrapped_len(plaintext.len())?;
     let out = ciphertext_out
         .get_mut(..total)
         .ok_or(ModeError::LengthMismatch)?;
@@ -574,7 +645,7 @@ fn kwp_wrap_into<B: BlockCipher>(
     observe::wrap_started();
     let started = &require_self_test_started_token()?;
     let mli = plaintext.len();
-    let total = kwp_wrapped_len(mli).ok_or(ModeError::LengthMismatch)?;
+    let total = kwp_wrapped_len(mli)?;
     if ciphertext_out.len() != total {
         return Err(ModeError::LengthMismatch);
     }
@@ -607,7 +678,8 @@ fn kwp_wrap_into<B: BlockCipher>(
 
 /// AES-KWP unwrap (SP 800-38F §6.3, Algorithm 6 "KWP-AD").
 ///
-/// Returns the unwrapped plaintext byte length `mli`.
+/// `ciphertext` is 16 to 2^32 bytes, a multiple of 8. Returns the
+/// unwrapped plaintext byte length `mli`.
 /// `plaintext_out_scratch` must be exactly `ciphertext.len() - 8` bytes;
 /// it receives the padded plaintext, of which the caller takes the first
 /// `mli` bytes. On every error after the service gates it is zeroized
@@ -624,12 +696,14 @@ fn kwp_wrap_into<B: BlockCipher>(
 /// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
 /// or [`Error::AlgorithmRestricted`] when the active profile does not
 /// permit AES-KWP at the key's size.
-/// Returns [`ModeError::TagMismatch`] if the ICV prefix did not match,
-/// the declared `mli` is outside `8(n - 1) < mli <= 8n` for a padded
-/// plaintext of `n` semiblocks, or any padding octet is non-zero, and
-/// [`ModeError::LengthMismatch`] when `ciphertext` is shorter than 16
-/// bytes or not a multiple of 8, or `plaintext_out_scratch` is not
-/// `ciphertext.len() - 8` bytes.
+/// Returns, before any block-cipher call, [`ModeError::LengthMismatch`]
+/// when `ciphertext` is shorter than 16 bytes or not a multiple of 8,
+/// [`ModeError::InvalidPayloadLength`] when it is longer than 2^32 bytes,
+/// and [`ModeError::LengthMismatch`] when `plaintext_out_scratch` is not
+/// `ciphertext.len() - 8` bytes; and [`ModeError::TagMismatch`] if the ICV
+/// prefix did not match, the declared `mli` is outside
+/// `8(n - 1) < mli <= 8n` for a padded plaintext of `n` semiblocks, or any
+/// padding octet is non-zero.
 /// A module that enters its error state during the unwrap ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the integrity check, where it replaces the success or the
@@ -676,10 +750,8 @@ fn kwp_unwrap_into<B: BlockCipher>(
 ) -> Result<usize, ModeError> {
     observe::wrap_started();
     let started = &require_self_test_started_token()?;
-    if ciphertext.len() < 2 * SEMI
-        || ciphertext.len() % SEMI != 0
-        || ciphertext.len().checked_sub(SEMI) != Some(plaintext_out_scratch.len())
-    {
+    check_kwp_ciphertext_len(ciphertext.len())?;
+    if ciphertext.len().checked_sub(SEMI) != Some(plaintext_out_scratch.len()) {
         return Err(ModeError::LengthMismatch);
     }
     let mut aiv = WipedSemiblock::new(WipedBuffer::KwRegister);
@@ -897,11 +969,9 @@ pub(crate) fn kw_unwrap_inverse_core<B: BlockCipher>(
 /// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
 /// or [`Error::AlgorithmRestricted`] when the active profile does not
 /// permit AES-KWP at the key's size.
-/// Returns [`ModeError::LengthMismatch`] when `plaintext` is empty or
-/// longer than `2^32 - 1` bytes, when its padded length plus 8 does not
-/// fit in a `usize` (on 32-bit targets, the fifteen largest lengths), or
-/// when `ciphertext_out` is shorter than the wrapped length. These errors
-/// leave `ciphertext_out` as it was.
+/// Returns [`ModeError::InvalidPayloadLength`] and
+/// [`ModeError::LengthMismatch`] as [`kwp_wrap`] does. These errors leave
+/// `ciphertext_out` as it was.
 /// A module that enters its error state during the wrap ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the last one, and the wrapped length at the front of `ciphertext_out` is
@@ -953,8 +1023,8 @@ pub(crate) fn kwp_wrap_inverse_core<B: BlockCipher>(
 /// permit AES-KWP at the key's size.
 /// Returns [`ModeError::TagMismatch`] on ICV-prefix mismatch, a declared
 /// `mli` out of range, a non-zero padding octet, or input wrapped with the
-/// forward cipher direction, and [`ModeError::LengthMismatch`] as
-/// [`kwp_unwrap`] does.
+/// forward cipher direction, and [`ModeError::InvalidPayloadLength`] and
+/// [`ModeError::LengthMismatch`] as [`kwp_unwrap`] does.
 /// A module that enters its error state during the unwrap ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the integrity check, where it replaces the success or the
@@ -992,7 +1062,8 @@ pub(crate) fn kwp_unwrap_inverse_core<B: BlockCipher>(
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::{
-        KWP_IV_PREFIX, KwKey, kw_unwrap, kw_unwrap_inverse, kw_unwrap_semiblock_bound, kw_wrap,
+        KWP_IV_PREFIX, KwKey, check_kw_ciphertext_len, check_kw_plaintext_len,
+        check_kwp_ciphertext_len, kw_unwrap, kw_unwrap_inverse, kw_unwrap_semiblock_bound, kw_wrap,
         kw_wrap_inverse, kw_wrap_semiblock_bound, kwp_unwrap, kwp_unwrap_inverse, kwp_wrap,
         kwp_wrap_inverse, kwp_wrapped_len, semiblocks, w_core, w_core_inverse_cipher,
     };
@@ -1179,6 +1250,24 @@ mod tests {
         assert_eq!(kw_unwrap_semiblock_bound(2), Err(ModeError::LengthMismatch));
         assert_eq!(semiblocks(24), Ok(3));
         assert_eq!(semiblocks(23), Err(ModeError::LengthMismatch));
+        assert_eq!(check_kw_plaintext_len(16), Ok(()));
+        assert_eq!(check_kw_plaintext_len(17), Err(ModeError::LengthMismatch));
+        assert_eq!(check_kw_ciphertext_len(24), Ok(()));
+        assert_eq!(check_kw_ciphertext_len(16), Err(ModeError::LengthMismatch));
+        #[cfg(target_pointer_width = "64")]
+        {
+            let bytes = 1usize << 57;
+            assert_eq!(check_kw_plaintext_len(bytes - 8), Ok(()));
+            assert_eq!(
+                check_kw_plaintext_len(bytes),
+                Err(ModeError::InvalidPayloadLength)
+            );
+            assert_eq!(check_kw_ciphertext_len(bytes), Ok(()));
+            assert_eq!(
+                check_kw_ciphertext_len(bytes + 8),
+                Err(ModeError::InvalidPayloadLength)
+            );
+        }
 
         crate::test_support::start_module();
         let mut k = KwKey::new();
@@ -1203,25 +1292,150 @@ mod tests {
         );
     }
 
-    /// `kwp_wrapped_len` agrees with checked `usize` arithmetic at the edge
-    /// of `usize` on whatever target runs this test: for every length
-    /// tried, both refuse or both give the same wrapped length. The
-    /// reference applies the SP 800-38F §5.3.1 Table 1 range of 1 to
-    /// 2^32 - 1 bytes and the §6.3 padded length, a multiple of 8, plus
-    /// the 8-byte prefix.
+    /// The KWP length functions at each limit of SP 800-38F §5.3.1 Table 1
+    /// as the module applies it: a plaintext of 1 to 2^32 − 8 bytes and a
+    /// ciphertext of 16 to 2^32 bytes. A ciphertext length over the limit
+    /// that is also not a multiple of 8 is a `LengthMismatch`. Where `usize`
+    /// is 32 bits the longest plaintext is 2^32 − 16 bytes, the longest
+    /// whose wrapped length fits.
+    ///
+    /// On a 64-bit target the four public functions then give the same
+    /// verdicts on an input that is mapped and never read. Their output is
+    /// 8 bytes, so a length they accept is refused next for the size of the
+    /// output, as `LengthMismatch`, before any block-cipher call. Miri
+    /// would allocate the whole input, so it skips that part.
     #[test]
-    fn kwp_length_arithmetic_does_not_wrap() {
-        fn checked(n: usize) -> Option<usize> {
-            if n == 0 || u32::try_from(n).is_err() {
-                return None;
-            }
-            let semiblocks = n.checked_add(7)? / 8;
-            semiblocks.checked_mul(8)?.checked_add(8)
+    fn kwp_length_limits() {
+        const OVER: Result<(), ModeError> = Err(ModeError::InvalidPayloadLength);
+        const MISMATCH: Result<(), ModeError> = Err(ModeError::LengthMismatch);
+        let plaintext = |len| kwp_wrapped_len(len).map(|_| ());
+
+        assert_eq!(kwp_wrapped_len(0), Err(ModeError::LengthMismatch));
+        assert_eq!(kwp_wrapped_len(1), Ok(16));
+        for short in [0, 8, 15] {
+            assert_eq!(check_kwp_ciphertext_len(short), MISMATCH, "{short}");
+        }
+        assert_eq!(check_kwp_ciphertext_len(16), Ok(()));
+        assert_eq!(check_kwp_ciphertext_len(17), MISMATCH);
+
+        #[cfg(target_pointer_width = "32")]
+        {
+            let limit = usize::MAX - 15;
+            assert_eq!(kwp_wrapped_len(limit), Ok(usize::MAX - 7));
+            assert_eq!(plaintext(limit + 1), OVER);
+            assert_eq!(plaintext(usize::MAX - 7), OVER);
+            assert_eq!(plaintext(usize::MAX), OVER);
+            assert_eq!(check_kwp_ciphertext_len(usize::MAX - 7), Ok(()));
+            assert_eq!(check_kwp_ciphertext_len(usize::MAX), MISMATCH);
         }
 
-        let largest = (u32::MAX as usize).min((usize::MAX - 8) / 8 * 8);
-        assert!(kwp_wrapped_len(largest).is_some());
-        assert_eq!(kwp_wrapped_len(largest + 1), None);
+        #[cfg(target_pointer_width = "64")]
+        {
+            const CIPHERTEXT: usize = 1 << 32;
+            const PLAINTEXT: usize = CIPHERTEXT - 8;
+            assert_eq!(kwp_wrapped_len(PLAINTEXT), Ok(CIPHERTEXT));
+            for over in [PLAINTEXT + 1, CIPHERTEXT - 1, CIPHERTEXT] {
+                assert_eq!(plaintext(over), OVER, "{over}");
+            }
+            assert_eq!(check_kwp_ciphertext_len(CIPHERTEXT), Ok(()));
+            assert_eq!(check_kwp_ciphertext_len(CIPHERTEXT + 8), OVER);
+            assert_eq!(check_kwp_ciphertext_len(CIPHERTEXT + 1), MISMATCH);
+
+            #[cfg(not(miri))]
+            {
+                type Kwp = fn(&KwKey, &[u8], &mut [u8]) -> Result<usize, ModeError>;
+                crate::test_support::start_module();
+                let mut k = KwKey::new();
+                k.set_key(&[0x42u8; 16]).unwrap();
+                let input = std::vec![0u8; CIPHERTEXT + 8];
+                let verdict = |f: Kwp, len: usize| f(&k, &input[..len], &mut [0; 8]).map(|_| ());
+                for wrap in [kwp_wrap as Kwp, kwp_wrap_inverse] {
+                    assert_eq!(verdict(wrap, 0), MISMATCH);
+                    assert_eq!(verdict(wrap, PLAINTEXT), MISMATCH);
+                    assert_eq!(verdict(wrap, PLAINTEXT + 1), OVER);
+                }
+                for unwrap in [kwp_unwrap as Kwp, kwp_unwrap_inverse] {
+                    assert_eq!(verdict(unwrap, CIPHERTEXT), MISMATCH);
+                    assert_eq!(verdict(unwrap, CIPHERTEXT + 1), MISMATCH);
+                    assert_eq!(verdict(unwrap, CIPHERTEXT + 8), OVER);
+                }
+            }
+        }
+    }
+
+    /// Each of the four KWP functions refuses a length over its limit
+    /// without a block-cipher call. The calls of a 1-byte wrap and of its
+    /// unwrap, one each, show that the counter sees the function. It runs in
+    /// a process of its own so that the counter counts only its own
+    /// operations.
+    #[cfg(all(feature = "fault-injection", target_pointer_width = "64", not(miri)))]
+    #[test]
+    fn kwp_over_limit_makes_no_block_call() {
+        use crate::observe::seam::block_calls;
+
+        type Kwp = fn(&KwKey, &[u8], &mut [u8]) -> Result<usize, ModeError>;
+        const OVER: Result<usize, ModeError> = Err(ModeError::InvalidPayloadLength);
+        const MAX_CIPHERTEXT: usize = 1 << 32;
+
+        /// What `f` returns for `input`, and the block calls it made.
+        fn counted(
+            f: Kwp,
+            k: &KwKey,
+            input: &[u8],
+            out: &mut [u8],
+        ) -> (Result<usize, ModeError>, u64) {
+            let before = block_calls();
+            let result = f(k, input, out);
+            (result, block_calls() - before)
+        }
+
+        crate::test_support::isolated(
+            "kw::tests::kwp_over_limit_makes_no_block_call",
+            &["both cipher directions"],
+            |_| {
+                crate::test_support::start_module();
+                let mut k = KwKey::new();
+                k.set_key(&[0x42u8; 16]).unwrap();
+                let input = std::vec![0u8; MAX_CIPHERTEXT + 8];
+                for (wrap, unwrap) in [
+                    (kwp_wrap as Kwp, kwp_unwrap as Kwp),
+                    (kwp_wrap_inverse, kwp_unwrap_inverse),
+                ] {
+                    let (mut ct, mut pt) = ([0u8; 16], [0u8; 8]);
+                    assert_eq!(counted(wrap, &k, &[0x42], &mut ct), (Ok(16), 1));
+                    assert_eq!(counted(unwrap, &k, &ct, &mut pt), (Ok(1), 1));
+
+                    let plaintext = &input[..MAX_CIPHERTEXT - 7];
+                    assert_eq!(counted(wrap, &k, plaintext, &mut ct), (OVER, 0));
+                    assert_eq!(counted(unwrap, &k, &input, &mut pt), (OVER, 0));
+                }
+            },
+        );
+    }
+
+    /// `kwp_wrapped_len` agrees with checked `usize` arithmetic at the edge
+    /// of `usize` on whatever target runs this test: for every length
+    /// tried, both give the same error or the same wrapped length. The
+    /// reference applies the range of 1 to 2^32 − 8 bytes and the SP
+    /// 800-38F §6.3 padded length, a multiple of 8, plus the 8-byte prefix.
+    #[test]
+    fn kwp_length_arithmetic_does_not_wrap() {
+        fn checked(n: usize) -> Result<usize, ModeError> {
+            if n == 0 {
+                return Err(ModeError::LengthMismatch);
+            }
+            n.checked_add(7)
+                .and_then(|n| (n / 8).checked_mul(8)?.checked_add(8))
+                .filter(|_| n <= (u32::MAX - 7) as usize)
+                .ok_or(ModeError::InvalidPayloadLength)
+        }
+
+        let largest = ((u32::MAX - 7) as usize).min((usize::MAX - 8) / 8 * 8);
+        assert!(kwp_wrapped_len(largest).is_ok());
+        assert_eq!(
+            kwp_wrapped_len(largest + 1),
+            Err(ModeError::InvalidPayloadLength)
+        );
 
         let mut lengths = std::vec![0, 1, 7, 8, 9, largest, largest + 1];
         lengths.extend((0..=32).map(|k| usize::MAX - k));

@@ -31,11 +31,7 @@ const MESSAGE: [u8; 45] = [0x99; 45];
 const PATTERN: u8 = 0xa5;
 const GUARD: usize = 16;
 
-fn key(mac_len: usize) -> CmacKey {
-    let mut key = CmacKey::new();
-    key.set_key(&[0x71; 32], mac_len).unwrap();
-    key
-}
+const KEY: [u8; 32] = [0x71; 32];
 
 /// The crate's source files by module name, those of its tests left out.
 /// The crate root is `lib`.
@@ -97,7 +93,8 @@ fn final_state_check() {
         &["cmac", "cmac_verify right", "cmac_verify wrong"],
         |setting| {
             start_module();
-            let key = key(16);
+            let mut key = CmacKey::new();
+            key.set_key(&KEY, 16).unwrap();
             let mut mac = [0u8; 16];
             cmac(&key, &MESSAGE, &mut mac).unwrap();
             let expected = if setting == "cmac_verify wrong" {
@@ -140,7 +137,8 @@ fn failure_zeroizes_output() {
             let len: usize = len.parse().unwrap();
             let buffer = GUARD..GUARD + len;
             start_module();
-            let key = key(len);
+            let mut key = CmacKey::new();
+            key.set_key(&KEY, len).unwrap();
 
             let mut out = [PATTERN; GUARD + 16 + GUARD];
             assert_eq!(cmac(&key, &MESSAGE, &mut out[buffer.clone()]), Ok(()));

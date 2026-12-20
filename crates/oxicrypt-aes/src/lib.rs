@@ -28,9 +28,13 @@
 //!
 //! KW wrap refuses a plaintext of 2^54 semiblocks or more and KW unwrap a
 //! ciphertext of more than 2^54 semiblocks (SP 800-38F §5.3.1 Table 1),
-//! in both cipher directions. Every KW and KWP unwrap that fails after the
-//! service gates zeroizes the caller's output buffer before it returns,
-//! and every wrap that fails after them zeroizes what it wrote there.
+//! in both cipher directions. KWP wrap accepts a plaintext of 1 to
+//! 2^32 − 8 bytes and KWP unwrap a ciphertext of 16 to 2^32 bytes, in both
+//! cipher directions: a longer plaintext wraps to more than the 2^29
+//! semiblocks Table 1 allows a ciphertext. Every KW and KWP unwrap that
+//! fails after the service gates zeroizes the caller's output buffer before
+//! it returns, and every wrap that fails after them zeroizes what it wrote
+//! there.
 //!
 //! # The `testing-interfaces` feature (default OFF)
 //!

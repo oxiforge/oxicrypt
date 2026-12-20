@@ -1168,9 +1168,10 @@ jobs:
           } >> "$GITHUB_ENV"
       - run: ./scripts/test-release-scripts.sh
 
-  # The KWP length arithmetic is checked so that it cannot wrap where
-  # `usize` is 32 bits, which no 64-bit job exercises. The 32-bit C
-  # runtime the test binary links against comes from gcc-multilib.
+  # The KWP length arithmetic cannot wrap where `usize` is 32 bits, and the
+  # longest plaintext KWP accepts is shorter there, which no 64-bit job
+  # exercises. The 32-bit C runtime the test binary links against comes
+  # from gcc-multilib.
   i686:
     name: cargo test (i686 KWP length arithmetic)
     runs-on: ubuntu-latest
@@ -1187,12 +1188,16 @@ jobs:
           sudo apt-get install -y gcc-multilib
       - uses: Swatinem/rust-cache@v2
       # Fail closed on a zero-match filter: `cargo test <filter>` exits 0 with
-      # "0 tests run" if the test is renamed or gated out.
+      # "0 tests run" if the test is renamed or gated out. Each test is
+      # selected by its exact path and has a run and a check of its own, so no
+      # other test can stand in for it.
       - run: |
           set -o pipefail
-          cargo test -p oxicrypt-aes --target i686-unknown-linux-gnu --lib kwp_length_arithmetic_does_not_wrap 2>&1 | tee /tmp/i686.log
-          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/i686.log \
-            || { echo "kwp_length_arithmetic_does_not_wrap matched no passing tests" >&2; exit 1; }
+          for t in kwp_length_arithmetic_does_not_wrap kwp_length_limits; do
+            cargo test -p oxicrypt-aes --target i686-unknown-linux-gnu --lib -- --exact "kw::tests::$t" 2>&1 | tee "/tmp/i686-$t.log"
+            grep -Eq "test result: ok\. 1 passed" "/tmp/i686-$t.log" \
+              || { echo "kw::tests::$t did not run and pass" >&2; exit 1; }
+          done
 
   # Feature configurations that no other job tests, the SHA-NI
   # `accel-sha` dispatch and equivalence suites among them. Runner

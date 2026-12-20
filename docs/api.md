@@ -284,11 +284,16 @@ where it will stay and set it there.
 |----------|------|-------|
 | `cbc_encrypt`, `cbc_decrypt` | CBC | 16-byte IV, block-aligned |
 | `ctr` | CTR | 16-byte initial counter block, any length |
-| `gcm_encrypt`, `gcm_decrypt` | GCM | Encrypt takes an `oxicrypt-drbg` DRBG as `drbg` and returns the 12-byte IV drawn from `drbg` and the 16-byte tag as `GcmSealed`; decrypt takes that IV and tag |
-| `ccm_encrypt`, `ccm_decrypt` | CCM | 7- to 13-byte nonce, the key's tag length |
-| `kw_wrap`, `kw_unwrap` | KW | SP 800-38F key wrap |
-| `kwp_wrap`, `kwp_unwrap` | KWP | Key wrap with padding |
-| `kw_wrap_inverse`, `kw_unwrap_inverse`, `kwp_wrap_inverse`, `kwp_unwrap_inverse` | KW, KWP | Inverse-cipher direction |
+| `gcm_encrypt`, `gcm_decrypt` | GCM | Encrypt takes an `oxicrypt-drbg` DRBG as `drbg` and returns the 12-byte IV drawn from `drbg` and the 16-byte tag as `GcmSealed`; decrypt takes that IV and tag; at most 2^36 − 32 bytes of text and 2^61 − 1 of AAD |
+| `ccm_encrypt`, `ccm_decrypt` | CCM | 7- to 13-byte nonce, the key's tag length; under a nonce of `n` bytes, a payload below 2^(8 · (15 − n)) bytes |
+| `kw_wrap`, `kw_unwrap` | KW | SP 800-38F key wrap; multiples of 8 bytes, a plaintext of 2 to 2^54 − 1 semiblocks and a ciphertext of 3 to 2^54 |
+| `kwp_wrap`, `kwp_unwrap` | KWP | Key wrap with padding; a plaintext of 1 to 2^32 − 8 bytes, and a ciphertext of 16 to 2^32 bytes that is a multiple of 8 |
+| `kw_wrap_inverse`, `kw_unwrap_inverse`, `kwp_wrap_inverse`, `kwp_unwrap_inverse` | KW, KWP | Inverse-cipher direction, with the same lengths |
+
+A text, payload, plaintext or ciphertext over its limit is
+`InvalidPayloadLength`, except that `ccm_decrypt` returns `TagMismatch`. A KW
+or KWP length that is too short, or that should be a multiple of 8 and is
+not, is `LengthMismatch`.
 
 Each mode function takes its mode's key and is gated on its mode's service
 at the key's size; the KWP functions gate on the KWP service.

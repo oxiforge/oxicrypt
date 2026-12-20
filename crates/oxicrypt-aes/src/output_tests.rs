@@ -145,7 +145,8 @@ const FUNCTIONS: [Function; 17] = [
     block_mode(
         "ecb_encrypt",
         |_| {
-            let key = ecb_key();
+            let mut key = EcbKey::new();
+            key.set_key(&KEY).unwrap();
             uncounted(move |out, _| ecb_encrypt(&key, &ALIGNED, out))
         },
         48,
@@ -153,7 +154,8 @@ const FUNCTIONS: [Function; 17] = [
     block_mode(
         "ecb_decrypt",
         |_| {
-            let key = ecb_key();
+            let mut key = EcbKey::new();
+            key.set_key(&KEY).unwrap();
             uncounted(move |out, _| ecb_decrypt(&key, &ALIGNED, out))
         },
         48,
@@ -161,7 +163,8 @@ const FUNCTIONS: [Function; 17] = [
     block_mode(
         "cbc_encrypt",
         |_| {
-            let key = cbc_key();
+            let mut key = CbcKey::new();
+            key.set_key(&KEY).unwrap();
             uncounted(move |out, _| cbc_encrypt(&key, &[0x0f; 16], &ALIGNED, out))
         },
         48,
@@ -169,7 +172,8 @@ const FUNCTIONS: [Function; 17] = [
     block_mode(
         "cbc_decrypt",
         |_| {
-            let key = cbc_key();
+            let mut key = CbcKey::new();
+            key.set_key(&KEY).unwrap();
             uncounted(move |out, _| cbc_decrypt(&key, &[0x0f; 16], &ALIGNED, out))
         },
         48,
@@ -280,32 +284,14 @@ const FUNCTIONS: [Function; 17] = [
     ),
 ];
 
-fn ecb_key() -> EcbKey {
-    let mut key = EcbKey::new();
-    key.set_key(&KEY).unwrap();
-    key
-}
-
-fn cbc_key() -> CbcKey {
-    let mut key = CbcKey::new();
-    key.set_key(&KEY).unwrap();
-    key
-}
-
-fn gcm_key() -> Rc<GcmKey> {
-    let mut key = GcmKey::new();
-    key.set_key(&KEY).unwrap();
-    Rc::new(key)
-}
-
-fn ccm_key() -> Rc<CcmKey> {
-    let mut key = CcmKey::new();
+fn set_ccm_key(key: &mut Rc<CcmKey>) {
+    let key = Rc::get_mut(key).unwrap();
     key.set_key(&KEY, CCM_TAG_LEN).unwrap();
-    Rc::new(key)
 }
 
 fn prepare_gcm_encrypt(_: Input) -> Prepared {
-    let key = gcm_key();
+    let mut key = Rc::new(GcmKey::new());
+    Rc::get_mut(&mut key).unwrap().set_key(&KEY).unwrap();
     let counter = Rc::clone(&key);
     Prepared {
         call: Box::new(move |out, _| {
@@ -316,7 +302,8 @@ fn prepare_gcm_encrypt(_: Input) -> Prepared {
 }
 
 fn prepare_gcm_decrypt(input: Input) -> Prepared {
-    let key = gcm_key();
+    let mut key = GcmKey::new();
+    key.set_key(&KEY).unwrap();
     let mut ct = [0u8; 45];
     let mut sealed = gcm_encrypt(&key, &mut FixedRbg, &AAD, &PARTIAL, &mut ct).unwrap();
     if input == Input::Wrong {
@@ -326,7 +313,8 @@ fn prepare_gcm_decrypt(input: Input) -> Prepared {
 }
 
 fn prepare_ccm_encrypt(_: Input) -> Prepared {
-    let key = ccm_key();
+    let mut key = Rc::new(CcmKey::new());
+    set_ccm_key(&mut key);
     let counter = Rc::clone(&key);
     Prepared {
         call: Box::new(move |out, tag| ccm_encrypt(&key, &NONCE, &AAD, &PARTIAL, out, tag)),
@@ -335,7 +323,8 @@ fn prepare_ccm_encrypt(_: Input) -> Prepared {
 }
 
 fn prepare_ccm_decrypt(input: Input) -> Prepared {
-    let key = ccm_key();
+    let mut key = Rc::new(CcmKey::new());
+    set_ccm_key(&mut key);
     let counter = Rc::clone(&key);
     let (mut ct, mut tag) = ([0u8; 45], [0u8; CCM_TAG_LEN]);
     ccm_encrypt(&key, &NONCE, &AAD, &PARTIAL, &mut ct, &mut tag).unwrap();
@@ -351,19 +340,15 @@ fn prepare_ccm_decrypt(input: Input) -> Prepared {
 
 type KeyWrap = fn(&KwKey, &[u8], &mut [u8]) -> Result<(), ModeError>;
 
-fn kw_key() -> KwKey {
+fn prepare_wrap(payload: &'static [u8], wrap: KeyWrap) -> Prepared {
     let mut key = KwKey::new();
     key.set_key(&KEY).unwrap();
-    key
-}
-
-fn prepare_wrap(payload: &'static [u8], wrap: KeyWrap) -> Prepared {
-    let key = kw_key();
     uncounted(move |out, _| wrap(&key, payload, out))
 }
 
 fn prepare_unwrap(input: Input, payload: &[u8], wrap: KeyWrap, unwrap: KeyWrap) -> Prepared {
-    let key = kw_key();
+    let mut key = KwKey::new();
+    key.set_key(&KEY).unwrap();
     let mut wrapped = [0u8; 56];
     wrap(&key, payload, &mut wrapped).unwrap();
     if input == Input::Wrong {
@@ -488,10 +473,22 @@ fn source_functions() -> BTreeSet<&'static str> {
         .collect()
 }
 
-/// [`FUNCTIONS`] lists exactly the public mode functions of the source.
+/// The hidden functions that return a [`ModeError`] for a length alone, and
+/// take no key and no buffer.
+const LENGTH_CHECKS: [&str; 5] = [
+    "check_gcm_text_len",
+    "check_kw_ciphertext_len",
+    "check_kw_plaintext_len",
+    "check_kwp_ciphertext_len",
+    "kwp_wrapped_len",
+];
+
+/// [`FUNCTIONS`] and [`LENGTH_CHECKS`] list exactly the public functions of
+/// the source that return a [`ModeError`].
 fn covers_source() {
-    let listed: BTreeSet<&str> = FUNCTIONS.iter().map(|f| f.name).collect();
+    let mut listed: BTreeSet<&str> = FUNCTIONS.iter().map(|f| f.name).collect();
     assert_eq!(listed.len(), 17);
+    listed.extend(LENGTH_CHECKS);
     assert_eq!(listed, source_functions());
 }
 

@@ -10207,6 +10207,56 @@ int xoxi_ctr_drbg_aes192_instantiate_from_module(void);
         assert_eq!(got, want);
     }
 
+    // ----- The GCM text limit -----
+
+    /// The value of the one declaration of `GCM_MAX_TEXT_LEN` in `src`, as
+    /// written, or why there is not exactly one.
+    fn gcm_text_limit(src: &str) -> Result<&str, String> {
+        let declarations: Vec<&str> = src
+            .lines()
+            .filter_map(|line| line.strip_prefix("const GCM_MAX_TEXT_LEN: u64 = "))
+            .filter_map(|rest| rest.strip_suffix(';'))
+            .collect();
+        match declarations.as_slice() {
+            [value] => Ok(value),
+            found => Err(format!("{} declarations of GCM_MAX_TEXT_LEN", found.len())),
+        }
+    }
+
+    /// Why the GCM text limits of two sources differ, or `None`.
+    fn gcm_text_limit_fault(module: &str, crate_src: &str) -> Option<String> {
+        match (gcm_text_limit(module), gcm_text_limit(crate_src)) {
+            (Ok(a), Ok(b)) if a == b => None,
+            (a, b) => Some(format!("module {a:?}, oxicrypt crate {b:?}")),
+        }
+    }
+
+    /// The `oxicrypt` crate declares the GCM text limit once, with the value
+    /// of the module's, for the two methods that allocate their output.
+    #[test]
+    fn gcm_text_limit_matches() {
+        let module = read_source("crates/oxicrypt-aes/src/modes.rs");
+        let crate_src = read_source("oxicrypt/src/ops.rs");
+        assert_eq!(gcm_text_limit_fault(&module, &crate_src), None);
+    }
+
+    /// Control for `gcm_text_limit_matches`: one changed digit, a missing
+    /// declaration and a second one are each a fault.
+    #[test]
+    fn the_gcm_text_limit_check_catches_what_it_must() {
+        let module = "const GCM_MAX_TEXT_LEN: u64 = (1 << 36) - 32;\n";
+        assert_eq!(gcm_text_limit_fault(module, module), None);
+        for other in [
+            "const GCM_MAX_TEXT_LEN: u64 = (1 << 36) - 31;\n".to_owned(),
+            "const GCM_MAX_TEXT_LEN: u64 = (1 << 35) - 32;\n".to_owned(),
+            String::new(),
+            module.repeat(2),
+        ] {
+            assert!(gcm_text_limit_fault(module, &other).is_some(), "{other}");
+            assert!(gcm_text_limit_fault(&other, module).is_some(), "{other}");
+        }
+    }
+
     // ----- SLH-DSA buffers under FIPS 205 §3.1 -----
 
     /// The source check of FIPS 205 §3.1 over the SLH-DSA implementation,

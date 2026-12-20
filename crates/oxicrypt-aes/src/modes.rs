@@ -451,11 +451,15 @@ pub enum ModeError {
     /// longer than 2^36 − 32 bytes (SP 800-38D §5.2.1.1). ECB/CBC: the
     /// input is empty (SP 800-38A Appendix A). KW: a plaintext of 2^54
     /// semiblocks or more, or a ciphertext of more than 2^54 semiblocks
-    /// (SP 800-38F §5.3.1 Table 1).
+    /// (SP 800-38F §5.3.1 Table 1). KWP: a plaintext longer than
+    /// 2^32 − 8 bytes or whose wrapped length does not fit in a `usize`,
+    /// or a ciphertext longer than 2^32 bytes.
     InvalidPayloadLength,
-    /// CCM: associated data exceeds the SP 800-38C §A.2.2 cap. GCM:
-    /// associated data is longer than 2^61 − 1 bytes (SP 800-38D
-    /// §5.2.1.1).
+    /// CCM: associated data is longer than
+    /// [`CCM_MAX_AAD_LEN`](crate::ccm::CCM_MAX_AAD_LEN), 2^64 − 2^16 − 1
+    /// bytes, the module's own limit, within the `Alen < 2^64` of SP
+    /// 800-38C Appendix A.1. GCM: associated data is longer than 2^61 − 1
+    /// bytes (SP 800-38D §5.2.1.1).
     InvalidAadLength,
     /// The random bit generator produced no output; its own error is
     /// carried unchanged.
@@ -535,12 +539,13 @@ impl core::fmt::Display for ModeError {
                 f,
                 "payload too long for the mode: CCM bounds it by the nonce \
                  length (use a shorter nonce or split the data), GCM by \
-                 2^36 - 32 bytes (split the data)"
+                 2^36 - 32 bytes (split the data), KWP by 2^32 - 8 bytes \
+                 of plaintext"
             ),
             Self::InvalidAadLength => write!(
                 f,
                 "associated data exceeds the mode's maximum \
-                 (CCM: SP 800-38C §A.2.2; GCM: 2^61 - 1 bytes); \
+                 (CCM: 2^64 - 2^16 - 1 bytes; GCM: 2^61 - 1 bytes); \
                  reduce the AAD length"
             ),
             Self::Rbg(e) => write!(f, "the random bit generator produced no output: {e}"),
@@ -1018,31 +1023,40 @@ fn ghash_update(y: &mut [u8; 16], h: &[u8; 16], data: &[u8]) {
 
 /// Longest GCM plaintext or ciphertext, in bytes: 2^39 − 256 bits
 /// (SP 800-38D §5.2.1.1), so the 32-bit block counter cannot wrap.
-pub(crate) const GCM_MAX_TEXT_LEN: u64 = (1 << 36) - 32;
+const GCM_MAX_TEXT_LEN: u64 = (1 << 36) - 32;
 
 /// Longest GCM associated data, in bytes: the whole bytes within 2^64 − 1
 /// bits (SP 800-38D §5.2.1.1), so the GHASH length block cannot overflow.
-pub(crate) const GCM_MAX_AAD_LEN: u64 = (1 << 61) - 1;
+const GCM_MAX_AAD_LEN: u64 = (1 << 61) - 1;
 
 /// Least security strength, in bits, of a generator that may produce a
 /// 96-bit GCM IV.
 const GCM_IV_MIN_STRENGTH_BITS: u32 = 96;
 
-/// The SP 800-38D §5.2.1.1 input bounds, shared by encryption and
-/// decryption and checked before any key material is used.
-pub(crate) fn check_gcm_lengths(aad_len: u64, text_len: u64) -> Result<(), ModeError> {
-    if text_len > GCM_MAX_TEXT_LEN {
+/// The GCM plaintext and ciphertext length check. Not a service of the
+/// module: it reads a length and no key, for the GCM functions and the C
+/// interface.
+///
+/// # Errors
+///
+/// [`ModeError::InvalidPayloadLength`] above 2^36 − 32 bytes (SP 800-38D
+/// §5.2.1.1).
+#[doc(hidden)]
+pub fn check_gcm_text_len(text_len: usize) -> Result<(), ModeError> {
+    if text_len as u64 > GCM_MAX_TEXT_LEN {
         return Err(ModeError::InvalidPayloadLength);
-    }
-    if aad_len > GCM_MAX_AAD_LEN {
-        return Err(ModeError::InvalidAadLength);
     }
     Ok(())
 }
 
-/// A buffer length as the `u64` [`check_gcm_lengths`] takes.
-fn len_u64(bytes: &[u8]) -> u64 {
-    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+/// The SP 800-38D §5.2.1.1 input bounds, shared by encryption and
+/// decryption and checked before any key material is used.
+fn check_gcm_lengths(aad_len: usize, text_len: usize) -> Result<(), ModeError> {
+    check_gcm_text_len(text_len)?;
+    if aad_len as u64 > GCM_MAX_AAD_LEN {
+        return Err(ModeError::InvalidAadLength);
+    }
+    Ok(())
 }
 
 /// The IV and tag of one GCM encryption, both public once the encryption
@@ -1108,7 +1122,7 @@ pub fn gcm_encrypt<R: Rbg>(
 ) -> Result<GcmSealed, ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(GCM_SERVICES)?)?;
-    check_gcm_lengths(len_u64(aad), len_u64(plaintext))?;
+    check_gcm_lengths(aad.len(), plaintext.len())?;
     if plaintext.len() != ciphertext_out.len() {
         return Err(ModeError::LengthMismatch);
     }
@@ -1272,7 +1286,7 @@ pub fn gcm_decrypt(
 ) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.schedule.service(GCM_SERVICES)?)?;
-    check_gcm_lengths(len_u64(aad), len_u64(ciphertext))?;
+    check_gcm_lengths(aad.len(), ciphertext.len())?;
     let result = gcm_decrypt_core(&key.schedule, iv, aad, ciphertext, tag, plaintext_out);
     release(result, || zeroize(plaintext_out))
 }
@@ -1500,20 +1514,25 @@ mod tests {
         assert_eq!(GCM_MAX_AAD_LEN, u64::MAX / 8);
         assert_eq!(GCM_MAX_AAD_LEN, (1u64 << 61) - 1);
 
-        assert_eq!(check_gcm_lengths(GCM_MAX_AAD_LEN, GCM_MAX_TEXT_LEN), Ok(()));
         assert_eq!(check_gcm_lengths(0, 0), Ok(()));
-        assert_eq!(
-            check_gcm_lengths(0, GCM_MAX_TEXT_LEN + 1),
-            Err(ModeError::InvalidPayloadLength)
-        );
-        assert_eq!(
-            check_gcm_lengths(GCM_MAX_AAD_LEN + 1, 0),
-            Err(ModeError::InvalidAadLength)
-        );
-        assert_eq!(
-            check_gcm_lengths(u64::MAX, u64::MAX),
-            Err(ModeError::InvalidPayloadLength)
-        );
+        #[cfg(target_pointer_width = "64")]
+        {
+            let aad = usize::try_from(GCM_MAX_AAD_LEN).unwrap();
+            let text = usize::try_from(GCM_MAX_TEXT_LEN).unwrap();
+            assert_eq!(check_gcm_lengths(aad, text), Ok(()));
+            assert_eq!(
+                check_gcm_lengths(0, text + 1),
+                Err(ModeError::InvalidPayloadLength)
+            );
+            assert_eq!(
+                check_gcm_lengths(aad + 1, 0),
+                Err(ModeError::InvalidAadLength)
+            );
+            assert_eq!(
+                check_gcm_lengths(usize::MAX, usize::MAX),
+                Err(ModeError::InvalidPayloadLength)
+            );
+        }
 
         crate::test_support::start_module();
         let mut k = GcmKey::new();

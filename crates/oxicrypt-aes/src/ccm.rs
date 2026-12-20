@@ -324,11 +324,19 @@ const fn nonce_len_valid(nonce_len: usize) -> bool {
 }
 
 /// Whether a payload of `payload_len` bytes is too long for the length
-/// field that a nonce of `nonce_len` bytes, 7 to 13, leaves: `Plen` must
-/// be below `2^(8L)` with `L = 15 - Nlen` (SP 800-38C Appendix A.1).
-const fn payload_too_long(nonce_len: usize, payload_len: usize) -> bool {
+/// field that a nonce of `nonce_len` bytes leaves: `Plen` must be below
+/// `2^(8L)` with `L = 15 - Nlen` (SP 800-38C Appendix A.1). `false` for a
+/// nonce length outside 7 to 13, which has no payload limit.
+///
+/// Not a service of the module: it reads two lengths and no key, for the
+/// CCM functions and the C interface.
+#[doc(hidden)]
+#[must_use]
+pub fn ccm_payload_too_long(nonce_len: usize, payload_len: usize) -> bool {
+    let nlen = nonce_len.clamp(NLEN_MIN, NLEN_MAX);
     // At L = 8 the shift is 64, which needs the wider type.
-    (payload_len as u128) >> (8 * (B - 1 - nonce_len)) != 0
+    let over = (payload_len as u128) >> (8 * (B - 1 - nlen)) != 0;
+    over & nonce_len_valid(nonce_len)
 }
 
 /// The counter block Ctr_0 (SP 800-38C Appendix A.3) as a big-endian
@@ -547,7 +555,7 @@ fn validate_params(
     if !tlen_valid(tlen) {
         return Err(ModeError::InvalidTagLength);
     }
-    if payload_too_long(nonce_len, plaintext_len) {
+    if ccm_payload_too_long(nonce_len, plaintext_len) {
         return Err(ModeError::InvalidPayloadLength);
     }
     if aad_too_long(aad_len) {
@@ -570,11 +578,9 @@ const fn aad_too_long(aad_len: usize) -> bool {
 /// hint to the compiler not to split the decryption into a path for each
 /// result. Neither guarantees that the compiled code has no branch.
 fn malformed(nonce_len: usize, aad_len: usize, payload_len: usize) -> u8 {
-    // The payload limit exists only for a valid nonce length; for any other
-    // the result is already 1.
-    let nlen = nonce_len.clamp(NLEN_MIN, NLEN_MAX);
-    let fault =
-        !nonce_len_valid(nonce_len) | payload_too_long(nlen, payload_len) | aad_too_long(aad_len);
+    let fault = !nonce_len_valid(nonce_len)
+        | ccm_payload_too_long(nonce_len, payload_len)
+        | aad_too_long(aad_len);
     core::hint::black_box(u8::from(fault))
 }
 
@@ -1282,9 +1288,11 @@ mod tests {
     }
 
     /// `malformed` is 1 for every nonce length outside 7 to 13, for the
-    /// smallest payload that a 2-byte and a 3-byte length field cannot
-    /// hold and for associated data one byte above the limit, and 0 at the
-    /// largest value of each that is accepted.
+    /// smallest payload that the length field of each nonce length from 8
+    /// to 13 cannot hold and for associated data one byte above the limit,
+    /// and 0 at the largest value of each that is accepted. The 8-byte
+    /// field of a 7-byte nonce holds every `usize`. A 32-bit `usize` holds
+    /// the limits of the 12- and 13-byte nonces only.
     #[test]
     fn ccm_malformed_flags_each_limit() {
         use super::malformed;
@@ -1298,8 +1306,19 @@ mod tests {
             assert_eq!(malformed(nonce_len, 0, limit - 1), 0, "nonce {nonce_len}");
             assert_eq!(malformed(nonce_len, 0, limit), 1, "nonce {nonce_len}");
         }
+        assert_eq!(malformed(7, 0, usize::MAX), 0);
         #[cfg(target_pointer_width = "64")]
         {
+            // L = 4 to 7.
+            for (nonce_len, limit) in [
+                (11, 1usize << 32),
+                (10, 1 << 40),
+                (9, 1 << 48),
+                (8, 1 << 56),
+            ] {
+                assert_eq!(malformed(nonce_len, 0, limit - 1), 0, "nonce {nonce_len}");
+                assert_eq!(malformed(nonce_len, 0, limit), 1, "nonce {nonce_len}");
+            }
             let limit = super::CCM_MAX_AAD_LEN as usize;
             assert_eq!(malformed(7, limit, 0), 0);
             assert_eq!(malformed(7, limit + 1, 0), 1);

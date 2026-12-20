@@ -8326,15 +8326,16 @@ int oxi_aes_kw_unwrap(const OxiAesKwKey *key, const uint8_t *ct, uintptr_t ct_le
 /*
  AES-KWP wrap (SP 800-38F §6.3 Algorithm 5, KWP-AE).
 
- Buffers: `pt`, `pt_len` bytes, 1 to 2^32 − 1; `out`, `out_cap` writable
+ Buffers: `pt`, `pt_len` bytes, 1 to 2^32 − 8; `out`, `out_cap` writable
  bytes, at least the wrapped length `((pt_len + 7) / 8) * 8 + 8`;
  `written`, one writable `uintptr_t`, set to the wrapped length on
  success. No range may overlap `out`, `written` or the handle: an
  overlap returns `InvalidInput = 5`. A handle of another mode returns
  `InvalidInput = 5`. A NULL `key` or `written` returns 10; a module that
- is not operational returns 1. An `out_cap` below the wrapped length
- returns `BufferTooSmall = 11`, and a `pt_len` KWP does not accept
- `LengthMismatch = 23`. `out` and `written` are written only on success.
+ is not operational returns 1. A `pt_len` of 0 returns
+ `LengthMismatch = 23`, one above 2^32 − 8 `InvalidPayloadLength = 26`,
+ and then an `out_cap` below the wrapped length `BufferTooSmall = 11`.
+ `out` and `written` are written only on success.
  On any failure nothing of them survives in the caller's buffers: an
  `out` copied before the copy of `written` is refused is zeroed.
 
@@ -8354,21 +8355,22 @@ int oxi_aes_kwp_wrap(const OxiAesKwKey *key,
 /*
  AES-KWP unwrap (SP 800-38F §6.3 Algorithm 6, KWP-AD).
 
- Buffers: `ct`, `ct_len` bytes, a multiple of 8 of at least 16; `out`,
+ Buffers: `ct`, `ct_len` bytes, a multiple of 8 from 16 to 2^32; `out`,
  `out_cap` writable bytes, at least the unwrapped length; `written`, one
  writable `uintptr_t`, set to the unwrapped length on success. No range
  may overlap `out`, `written` or the handle: an overlap returns
  `InvalidInput = 5`. A handle of another mode returns
  `InvalidInput = 5`. A NULL `key` or `written` returns 10; a module that
- is not operational returns 1. An integrity check value or padding that
- does not verify returns `TagMismatch = 22`, a length KWP does not
- accept `LengthMismatch = 23`, and an `out_cap` below the unwrapped
- length `BufferTooSmall = 11`. `out_cap` is compared with the unwrapped
- length only after verification, so `TagMismatch = 22` takes precedence
- over `BufferTooSmall = 11`. The unwrapped key is copied out only once it
- has verified, and on any failure nothing of `out` or `written` survives
- in the caller's buffers: an `out` copied before the copy of `written`
- is refused is zeroed.
+ is not operational returns 1. A `ct_len` below 16 or not a multiple of 8
+ returns `LengthMismatch = 23`, and one above 2^32
+ `InvalidPayloadLength = 26`, before any cipher call. An integrity check
+ value or padding that does not verify returns `TagMismatch = 22`, and an
+ `out_cap` below the unwrapped length `BufferTooSmall = 11`. `out_cap` is
+ compared with the unwrapped length only after verification, so
+ `TagMismatch = 22` takes precedence over `BufferTooSmall = 11`. The
+ unwrapped key is copied out only once it has verified, and on any
+ failure nothing of `out` or `written` survives in the caller's buffers:
+ an `out` copied before the copy of `written` is refused is zeroed.
 
  # Safety
 

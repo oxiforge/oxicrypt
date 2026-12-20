@@ -68,6 +68,7 @@ TESTS := test_init test_aes_gcm test_aes_modes test_handles \
          test_lms_sha256_m32_h5_w4_smoke test_lms_shake_m32_h10_w4_smoke \
          test_lms_verify test_drbg_smoke \
          test_kw_fail_writes_nothing test_ccm_decrypt_code_is_22 test_buffer_contract \
+         test_aes_kwp_length_limits \
          test_gcm_key_count_ops test_key_handle_kind_checked \
          test_pq_rbg_entry_points test_pq_input_checks test_concurrent_services \
          test_slh_dsa_keygen_rbg_codes test_slh_dsa_seeded_keygen_still_runs \

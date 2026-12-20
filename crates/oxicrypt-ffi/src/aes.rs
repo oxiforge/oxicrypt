@@ -64,21 +64,24 @@
 //!    does: a DRBG the active profile does not allow returns
 //!    `AlgorithmRestricted = 6`, a handle inherited from another process
 //!    `InvalidInput = 5`, and a handle in use `Busy = 32`.
-//! 7. `oxi_aes_kwp_wrap` and its inverse return `BufferTooSmall = 11` when
-//!    `out_cap` is below the wrapped length of a plaintext of a length KWP
-//!    accepts.
-//! 8. Before any staging buffer of this crate is allocated, a length above the mode's own
-//!    bound returns the code the mode's Rust function returns for it: a
-//!    GCM text above 2^36 − 32 bytes `InvalidPayloadLength = 26`; under a
-//!    CCM nonce of 7 to 13 bytes, a payload its length field cannot
-//!    represent `InvalidPayloadLength = 26` on `oxi_aes_ccm_seal` and
-//!    `TagMismatch = 22` on `oxi_aes_ccm_open`; a KW wrap input of 2^54
-//!    semiblocks or more, a KW unwrap input past 2^54 semiblocks, or a KWP
-//!    unwrap input longer than the wrap of 2^32 − 1
-//!    bytes, `LengthMismatch = 23` when its length is not a multiple of 8
-//!    and otherwise `InvalidPayloadLength = 26` for KW and
-//!    `TagMismatch = 22` for KWP. These refusals come before the profile
-//!    check and the invocation count, so they charge no count.
+//! 7. `oxi_aes_kwp_wrap` and its inverse return `LengthMismatch = 23` for
+//!    an empty plaintext, `InvalidPayloadLength = 26` for one longer than
+//!    2^32 − 8 bytes, and then `BufferTooSmall = 11` when `out_cap` is
+//!    below the wrapped length.
+//! 8. Before any staging buffer of this crate is allocated, a length the
+//!    mode does not accept returns the code the mode's Rust function
+//!    returns for it: a GCM text above 2^36 − 32 bytes
+//!    `InvalidPayloadLength = 26`; under a CCM nonce of 7 to 13 bytes, a
+//!    payload its length field cannot represent
+//!    `InvalidPayloadLength = 26` on `oxi_aes_ccm_seal` and
+//!    `TagMismatch = 22` on `oxi_aes_ccm_open`; a KW or KWP input that is
+//!    too short or, KWP wrap apart, not a multiple of 8
+//!    `LengthMismatch = 23`; and a KW wrap input of 2^54 semiblocks or
+//!    more, a KW unwrap input past 2^54 semiblocks, or a KWP unwrap input
+//!    longer than 2^32 bytes `InvalidPayloadLength = 26`. The function of
+//!    `oxicrypt-aes` that each Rust mode function calls computes each
+//!    length. These refusals come before the profile check and the
+//!    invocation count, so they charge no count.
 //!
 //! The Rust key type performs the rest, in its own functions: the module
 //! state again, the profile check for the mode at the key's size
@@ -104,6 +107,11 @@ use self::handle::{ModeKey, enter, handle_span, key_free, key_new};
 use crate::error::OxiResult as R;
 use crate::rbg::{OxiDrbg, with_held, write_out};
 use core::ffi::c_int;
+use oxicrypt_aes::ccm::ccm_payload_too_long;
+use oxicrypt_aes::kw::{
+    check_kw_ciphertext_len, check_kw_plaintext_len, check_kwp_ciphertext_len, kwp_wrapped_len,
+};
+use oxicrypt_aes::modes::check_gcm_text_len;
 use oxicrypt_aes::{
     CbcKey, CcmKey, CtrKey, GcmKey, KwKey, ModeError, cbc_decrypt, cbc_encrypt, ccm_decrypt,
     ccm_encrypt, ctr, gcm_decrypt, gcm_encrypt, kw_unwrap, kw_unwrap_inverse, kw_wrap,
@@ -553,65 +561,6 @@ pub(crate) unsafe fn write_all(outputs: &[(*mut u8, &[u8])]) -> Result<(), R> {
     Ok(())
 }
 
-/// The length a step 8 bound is compared in.
-fn len_u64(len: usize) -> u64 {
-    u64::try_from(len).unwrap_or(u64::MAX)
-}
-
-/// Longest GCM plaintext or ciphertext, in bytes: 2^39 − 256 bits
-/// (SP 800-38D §5.2.1.1), the bound `gcm_encrypt` and `gcm_decrypt` apply.
-const GCM_MAX_TEXT_LEN: u64 = (1 << 36) - 32;
-
-/// Step 8 for GCM.
-fn gcm_text_bound(len: usize) -> Result<(), R> {
-    if len_u64(len) > GCM_MAX_TEXT_LEN {
-        return Err(R::from(ModeError::InvalidPayloadLength));
-    }
-    Ok(())
-}
-
-/// Whether a CCM payload of `len` bytes is one the length field of
-/// `15 − nonce_len` bytes cannot represent (SP 800-38C Appendix A.1). A
-/// nonce of 7 bytes leaves an 8-byte field, which represents every length;
-/// an invalid nonce length is left to the Rust function to refuse.
-fn ccm_payload_over(nonce_len: usize, len: usize) -> bool {
-    let field_bits = match nonce_len {
-        8 => 56,
-        9 => 48,
-        10 => 40,
-        11 => 32,
-        12 => 24,
-        13 => 16,
-        _ => return false,
-    };
-    len_u64(len) >> field_bits != 0
-}
-
-/// Longest KW plaintext, in bytes: 2^54 − 1 semiblocks (SP 800-38F §5.3.1
-/// Table 1).
-const KW_MAX_PLAINTEXT_LEN: u64 = ((1 << 54) - 1) * 8;
-
-/// Longest KW ciphertext, in bytes: 2^54 semiblocks (SP 800-38F §5.3.1
-/// Table 1).
-const KW_MAX_CIPHERTEXT_LEN: u64 = (1 << 54) * 8;
-
-/// Longest KWP ciphertext, in bytes: the wrap of a plaintext of 2^32 − 1
-/// bytes (SP 800-38F §5.3.1 Table 1).
-const KWP_MAX_CIPHERTEXT_LEN: u64 = (1 << 32) + 8;
-
-/// Step 8 for KW and KWP: a `len` above `max` returns `LengthMismatch` when
-/// it is not a multiple of 8, as the Rust function checks that first, and
-/// `over` otherwise.
-fn kw_bound(len: usize, max: u64, over: ModeError) -> Result<(), R> {
-    if len_u64(len) <= max {
-        return Ok(());
-    }
-    if len & 7 != 0 {
-        return Err(R::from(ModeError::LengthMismatch));
-    }
-    Err(R::from(over))
-}
-
 /// Writes a count read from a handle to `out`.
 ///
 /// # Safety
@@ -836,7 +785,7 @@ unsafe fn gcm_seal(
         span(iv_out, 12, true)?,
         span(tag_out, 16, true)?,
     ])?;
-    gcm_text_bound(pt_len)?;
+    check_gcm_text_len(pt_len).map_err(R::from)?;
     // SAFETY: `aad` and `plaintext` passed `span` and `disjoint` above, so
     // each is non-NULL or empty and shares no byte with an output or a
     // handle; each is valid for its length by contract.
@@ -921,7 +870,7 @@ unsafe fn gcm_open(
         span(tag, 16, false)?,
         span(plaintext, ct_len, true)?,
     ])?;
-    gcm_text_bound(ct_len)?;
+    check_gcm_text_len(ct_len).map_err(R::from)?;
     // SAFETY: `iv`, `aad`, `ciphertext` and `tag` passed `span` and
     // `disjoint` above, so each is non-NULL or empty (`iv` and `tag` are
     // non-NULL) and shares no byte with `plaintext` or the handle; each is
@@ -1109,7 +1058,7 @@ unsafe fn ccm_seal(
         span(ct, pt_len, true)?,
         span(tag, k.tag_len(), true)?,
     ])?;
-    if ccm_payload_over(nonce_len, pt_len) {
+    if ccm_payload_too_long(nonce_len, pt_len) {
         return Err(R::from(ModeError::InvalidPayloadLength));
     }
     // SAFETY: `nonce`, `aad` and `pt` passed `span` and `disjoint` above,
@@ -1200,7 +1149,7 @@ unsafe fn ccm_open(
         span(tag, k.tag_len(), false)?,
         span(pt, ct_len, true)?,
     ])?;
-    if ccm_payload_over(nonce_len, ct_len) {
+    if ccm_payload_too_long(nonce_len, ct_len) {
         return Err(R::from(ModeError::TagMismatch));
     }
     // SAFETY: `nonce`, `aad`, `ct` and `tag` passed `span` and `disjoint`
@@ -1458,19 +1407,20 @@ unsafe fn kw(
     // requires.
     let k = unsafe { enter::<KwKey>(key) }?;
     let data_span = span(data, len, false)?;
-    let (out_len, max) = match direction {
-        Direction::Wrap => (
-            len.checked_add(8).ok_or(R::InvalidInput)?,
-            KW_MAX_PLAINTEXT_LEN,
-        ),
-        Direction::Unwrap => (len.saturating_sub(8), KW_MAX_CIPHERTEXT_LEN),
+    let out_len = match direction {
+        Direction::Wrap => len.checked_add(8).ok_or(R::InvalidInput)?,
+        Direction::Unwrap => len.saturating_sub(8),
     };
     disjoint(&[
         handle_span::<KwKey>(key),
         data_span,
         span(out, out_len, true)?,
     ])?;
-    kw_bound(len, max, ModeError::InvalidPayloadLength)?;
+    match direction {
+        Direction::Wrap => check_kw_plaintext_len(len),
+        Direction::Unwrap => check_kw_ciphertext_len(len),
+    }
+    .map_err(R::from)?;
     // SAFETY: `data` passed `span` and `disjoint` above, so it is non-NULL
     // or empty and shares no byte with `out` or the handle; it is valid for
     // `len` bytes by contract.
@@ -1481,19 +1431,6 @@ unsafe fn kw(
     // `out_len` bytes by contract, and does not overlap this crate's staging
     // buffer.
     unsafe { write_out(out, &staged_out) }
-}
-
-/// The length KWP wraps a plaintext of `pt_len` bytes to, or 0 for a length
-/// KWP does not accept, which the Rust layer then refuses.
-fn kwp_wrapped_len(pt_len: usize) -> usize {
-    if pt_len == 0 || u32::try_from(pt_len).is_err() {
-        return 0;
-    }
-    pt_len
-        .div_ceil(8)
-        .checked_mul(8)
-        .and_then(|n| n.checked_add(8))
-        .unwrap_or(0)
 }
 
 /// Runs a KWP wrap or unwrap through the check order. The output is staged
@@ -1533,14 +1470,14 @@ unsafe fn kwp(
     ])?;
     let staged_len = match direction {
         Direction::Wrap => {
-            let wrapped = kwp_wrapped_len(len);
+            let wrapped = kwp_wrapped_len(len).map_err(R::from)?;
             if wrapped > out_cap {
                 return Err(R::BufferTooSmall);
             }
             wrapped
         }
         Direction::Unwrap => {
-            kw_bound(len, KWP_MAX_CIPHERTEXT_LEN, ModeError::TagMismatch)?;
+            check_kwp_ciphertext_len(len).map_err(R::from)?;
             len.saturating_sub(8)
         }
     };
@@ -1659,15 +1596,16 @@ pub unsafe extern "C" fn oxi_aes_kw_unwrap(
 
 /// AES-KWP wrap (SP 800-38F §6.3 Algorithm 5, KWP-AE).
 ///
-/// Buffers: `pt`, `pt_len` bytes, 1 to 2^32 − 1; `out`, `out_cap` writable
+/// Buffers: `pt`, `pt_len` bytes, 1 to 2^32 − 8; `out`, `out_cap` writable
 /// bytes, at least the wrapped length `((pt_len + 7) / 8) * 8 + 8`;
 /// `written`, one writable `uintptr_t`, set to the wrapped length on
 /// success. No range may overlap `out`, `written` or the handle: an
 /// overlap returns `InvalidInput = 5`. A handle of another mode returns
 /// `InvalidInput = 5`. A NULL `key` or `written` returns 10; a module that
-/// is not operational returns 1. An `out_cap` below the wrapped length
-/// returns `BufferTooSmall = 11`, and a `pt_len` KWP does not accept
-/// `LengthMismatch = 23`. `out` and `written` are written only on success.
+/// is not operational returns 1. A `pt_len` of 0 returns
+/// `LengthMismatch = 23`, one above 2^32 − 8 `InvalidPayloadLength = 26`,
+/// and then an `out_cap` below the wrapped length `BufferTooSmall = 11`.
+/// `out` and `written` are written only on success.
 /// On any failure nothing of them survives in the caller's buffers: an
 /// `out` copied before the copy of `written` is refused is zeroed.
 ///
@@ -1703,21 +1641,22 @@ pub unsafe extern "C" fn oxi_aes_kwp_wrap(
 
 /// AES-KWP unwrap (SP 800-38F §6.3 Algorithm 6, KWP-AD).
 ///
-/// Buffers: `ct`, `ct_len` bytes, a multiple of 8 of at least 16; `out`,
+/// Buffers: `ct`, `ct_len` bytes, a multiple of 8 from 16 to 2^32; `out`,
 /// `out_cap` writable bytes, at least the unwrapped length; `written`, one
 /// writable `uintptr_t`, set to the unwrapped length on success. No range
 /// may overlap `out`, `written` or the handle: an overlap returns
 /// `InvalidInput = 5`. A handle of another mode returns
 /// `InvalidInput = 5`. A NULL `key` or `written` returns 10; a module that
-/// is not operational returns 1. An integrity check value or padding that
-/// does not verify returns `TagMismatch = 22`, a length KWP does not
-/// accept `LengthMismatch = 23`, and an `out_cap` below the unwrapped
-/// length `BufferTooSmall = 11`. `out_cap` is compared with the unwrapped
-/// length only after verification, so `TagMismatch = 22` takes precedence
-/// over `BufferTooSmall = 11`. The unwrapped key is copied out only once it
-/// has verified, and on any failure nothing of `out` or `written` survives
-/// in the caller's buffers: an `out` copied before the copy of `written`
-/// is refused is zeroed.
+/// is not operational returns 1. A `ct_len` below 16 or not a multiple of 8
+/// returns `LengthMismatch = 23`, and one above 2^32
+/// `InvalidPayloadLength = 26`, before any cipher call. An integrity check
+/// value or padding that does not verify returns `TagMismatch = 22`, and an
+/// `out_cap` below the unwrapped length `BufferTooSmall = 11`. `out_cap` is
+/// compared with the unwrapped length only after verification, so
+/// `TagMismatch = 22` takes precedence over `BufferTooSmall = 11`. The
+/// unwrapped key is copied out only once it has verified, and on any
+/// failure nothing of `out` or `written` survives in the caller's buffers:
+/// an `out` copied before the copy of `written` is refused is zeroed.
 ///
 /// # Safety
 ///

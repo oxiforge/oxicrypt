@@ -5388,6 +5388,113 @@ functions:
       fips_approved: false
       fips_gate: null
 
+  - name: check_gcm_text_len
+    module: oxicrypt-aes
+    description: "Hidden GCM plaintext and ciphertext length check, the one computation of that limit, called by gcm_encrypt, gcm_decrypt and the C interface; it reads a length and no key, and is not a service."
+    signature: "pub fn check_gcm_text_len(text_len: usize) -> Result<(), ModeError>"
+    returns:
+      type: "Result<(), ModeError>"
+      description: "Ok for a length GCM accepts."
+      error_variants:
+        - name: InvalidPayloadLength
+          condition: "text_len is above 2^36 - 32 bytes (SP 800-38D section 5.2.1.1)."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: ccm_payload_too_long
+    module: oxicrypt-aes
+    description: "Hidden CCM payload length check, the one computation of that limit, called by ccm_encrypt, ccm_decrypt and the C interface; it reads two lengths and no key, and is not a service."
+    signature: "pub fn ccm_payload_too_long(nonce_len: usize, payload_len: usize) -> bool"
+    returns:
+      type: bool
+      description: "true when payload_len is 2^(8 * (15 - nonce_len)) bytes or more (SP 800-38C Appendix A.1); false for a nonce length outside 7 to 13, which has no payload limit."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: check_kw_plaintext_len
+    module: oxicrypt-aes
+    description: "Hidden KW-AE plaintext length check, the one computation of that limit, called by kw_wrap, kw_wrap_inverse and the C interface; it reads a length and no key, and is not a service."
+    signature: "pub fn check_kw_plaintext_len(plaintext_len: usize) -> Result<(), ModeError>"
+    returns:
+      type: "Result<(), ModeError>"
+      description: "Ok for a length KW wrap accepts."
+      error_variants:
+        - name: LengthMismatch
+          condition: "plaintext_len is below 16 bytes or not a multiple of 8."
+        - name: InvalidPayloadLength
+          condition: "plaintext_len is 2^54 semiblocks or more (SP 800-38F section 5.3.1 Table 1)."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: check_kw_ciphertext_len
+    module: oxicrypt-aes
+    description: "Hidden KW-AD ciphertext length check, the one computation of that limit, called by kw_unwrap, kw_unwrap_inverse and the C interface; it reads a length and no key, and is not a service."
+    signature: "pub fn check_kw_ciphertext_len(ciphertext_len: usize) -> Result<(), ModeError>"
+    returns:
+      type: "Result<(), ModeError>"
+      description: "Ok for a length KW unwrap accepts."
+      error_variants:
+        - name: LengthMismatch
+          condition: "ciphertext_len is below 24 bytes or not a multiple of 8."
+        - name: InvalidPayloadLength
+          condition: "ciphertext_len is above 2^54 semiblocks (SP 800-38F section 5.3.1 Table 1)."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: kwp_wrapped_len
+    module: oxicrypt-aes
+    description: "Hidden KWP wrapped length, ((plaintext_len + 7) / 8) * 8 + 8 in checked arithmetic, and the one computation of the KWP plaintext limit, called by kwp_wrap, kwp_wrap_inverse and the C interface; it reads a length and no key, and is not a service."
+    signature: "pub fn kwp_wrapped_len(plaintext_len: usize) -> Result<usize, ModeError>"
+    returns:
+      type: "Result<usize, ModeError>"
+      description: "The ciphertext length in bytes."
+      error_variants:
+        - name: LengthMismatch
+          condition: "plaintext_len is 0."
+        - name: InvalidPayloadLength
+          condition: "plaintext_len is above 2^32 - 8 bytes, or the wrapped length does not fit in a usize."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: check_kwp_ciphertext_len
+    module: oxicrypt-aes
+    description: "Hidden KWP-AD ciphertext length check, the one computation of that limit, called by kwp_unwrap, kwp_unwrap_inverse and the C interface; it reads a length and no key, and is not a service."
+    signature: "pub fn check_kwp_ciphertext_len(ciphertext_len: usize) -> Result<(), ModeError>"
+    returns:
+      type: "Result<(), ModeError>"
+      description: "Ok for a length KWP unwrap accepts."
+      error_variants:
+        - name: LengthMismatch
+          condition: "ciphertext_len is below 16 bytes or not a multiple of 8."
+        - name: InvalidPayloadLength
+          condition: "ciphertext_len is above 2^32 bytes, 2^29 semiblocks (SP 800-38F section 5.3.1 Table 1)."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
   - name: "seam::schedule_wipes"
     module: oxicrypt-aes
     description: "Hidden count of the zeroizations of an AES round-key schedule in this process so far, every key type and size counted: one before a setter expands a key, one more when the module fails during it, and one when a key is dropped, set or not; available with the fault-injection feature."
@@ -5707,7 +5814,7 @@ functions:
         - name: InvalidPayloadLength
           condition: plaintext.len() is not representable in the 15 - nonce.len() byte length field (returned before the invocations are charged).
         - name: InvalidAadLength
-          condition: aad.len() is above 2^64 - 2^16 (returned before the invocations are charged).
+          condition: aad.len() is above CCM_MAX_AAD_LEN, 2^64 - 2^16 - 1, the module's own limit (returned before the invocations are charged).
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -6068,7 +6175,7 @@ functions:
       - name: ciphertext
         type: "&[u8]"
         direction: in
-        description: "Wrapped input: a multiple of 8 bytes, at least 16."
+        description: "Wrapped input: a multiple of 8 bytes, 16 to 2^32."
       - name: plaintext_out_scratch
         type: "&mut [u8]"
         direction: out
@@ -6085,6 +6192,8 @@ functions:
           condition: The ICV prefix, the range of the declared length or the zero padding did not verify, checked together.
         - name: LengthMismatch
           condition: The ciphertext is shorter than 16 bytes or not a multiple of 8, or plaintext_out_scratch is not ciphertext.len() - 8 bytes.
+        - name: InvalidPayloadLength
+          condition: "The ciphertext is longer than 2^32 bytes, refused before any cipher call."
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -6149,7 +6258,7 @@ functions:
       - name: plaintext
         type: "&[u8]"
         direction: in
-        description: "Plaintext to wrap, 1 to 2^32 - 1 bytes."
+        description: "Plaintext to wrap, 1 to 2^32 - 8 bytes."
       - name: ciphertext_out
         type: "&mut [u8]"
         direction: out
@@ -6163,7 +6272,9 @@ functions:
         - name: Module
           condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
         - name: LengthMismatch
-          condition: The plaintext is empty or longer than 2^32 - 1 bytes, or ciphertext_out is shorter than the wrapped length.
+          condition: The plaintext is empty, or ciphertext_out is shorter than the wrapped length.
+        - name: InvalidPayloadLength
+          condition: "The plaintext is longer than 2^32 - 8 bytes, or its wrapped length does not fit in a usize; checked before the size of ciphertext_out."
     postconditions:
       - description: If Err, a state, profile, key or length refusal writes nothing, and a module that fails during the wrap or before the state check after it leaves the wrapped length of ciphertext_out zeroized.
     thread_safety: thread-safe
@@ -6283,7 +6394,9 @@ functions:
         - name: Module
           condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
         - name: LengthMismatch
-          condition: The plaintext or output buffer length is not valid for KWP-AE.
+          condition: The plaintext is empty, or ciphertext_out is shorter than the wrapped length.
+        - name: InvalidPayloadLength
+          condition: "The plaintext is longer than 2^32 - 8 bytes, or its wrapped length does not fit in a usize; checked before the size of ciphertext_out."
     postconditions:
       - description: If Err, a state, profile, key or length refusal writes nothing, and a module that fails during the wrap or before the state check after it leaves the wrapped length of ciphertext_out zeroized.
     thread_safety: thread-safe
@@ -6323,7 +6436,9 @@ functions:
         - name: TagMismatch
           condition: ICV prefix, length-indicator range or padding fault, accumulated into one mask
         - name: LengthMismatch
-          condition: The ciphertext or scratch buffer length is not valid for KWP-AD.
+          condition: The ciphertext is shorter than 16 bytes or not a multiple of 8, or plaintext_out_scratch is not ciphertext.len() - 8 bytes.
+        - name: InvalidPayloadLength
+          condition: "The ciphertext is longer than 2^32 bytes; refused before any cipher call."
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -15093,7 +15208,7 @@ functions:
 
   - name: oxi_aes_kwp_wrap
     module: oxicrypt-ffi
-    description: "AES-KWP wrap (SP 800-38F §6.3) of 1 to 2^32 - 1 bytes, writing the wrapped key to out and its length to written only on success."
+    description: "AES-KWP wrap (SP 800-38F §6.3) of 1 to 2^32 - 8 bytes, writing the wrapped key to out and its length to written only on success."
     signature: "int oxi_aes_kwp_wrap(const OxiAesKwKey *key, const uint8_t *pt, uintptr_t pt_len, uint8_t *out, uintptr_t out_cap, uintptr_t *written)"
     parameters:
       - name: key
@@ -15133,7 +15248,9 @@ functions:
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
-          condition: "A length the mode does not accept."
+          condition: "pt_len is 0."
+        - name: InvalidPayloadLength
+          condition: "pt_len is above 2^32 - 8; checked before out_cap."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
     security:
@@ -15143,7 +15260,7 @@ functions:
 
   - name: oxi_aes_kwp_unwrap
     module: oxicrypt-ffi
-    description: "AES-KWP unwrap (SP 800-38F §6.3), writing the unwrapped key to out and its length to written only once the integrity check value and padding have verified."
+    description: "AES-KWP unwrap (SP 800-38F §6.3) of 16 to 2^32 bytes, writing the unwrapped key to out and its length to written only once the integrity check value and padding have verified."
     signature: "int oxi_aes_kwp_unwrap(const OxiAesKwKey *key, const uint8_t *ct, uintptr_t ct_len, uint8_t *out, uintptr_t out_cap, uintptr_t *written)"
     parameters:
       - name: key
@@ -15185,7 +15302,9 @@ functions:
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
-          condition: "A length the mode does not accept."
+          condition: "ct_len is below 16 or not a multiple of 8."
+        - name: InvalidPayloadLength
+          condition: "ct_len is above 2^32; refused before any cipher call."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
     security:
@@ -15281,7 +15400,7 @@ functions:
 
   - name: oxi_aes_kwp_wrap_inverse
     module: oxicrypt-ffi
-    description: "AES-KWP wrap with the inverse cipher (SP 800-38F §6.4) (SP 800-38F §6.3) of 1 to 2^32 - 1 bytes, writing the wrapped key to out and its length to written only on success."
+    description: "AES-KWP wrap with the inverse cipher (SP 800-38F §6.4) (SP 800-38F §6.3) of 1 to 2^32 - 8 bytes, writing the wrapped key to out and its length to written only on success."
     signature: "int oxi_aes_kwp_wrap_inverse(const OxiAesKwKey *key, const uint8_t *pt, uintptr_t pt_len, uint8_t *out, uintptr_t out_cap, uintptr_t *written)"
     parameters:
       - name: key
@@ -15321,7 +15440,9 @@ functions:
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
-          condition: "A length the mode does not accept."
+          condition: "pt_len is 0."
+        - name: InvalidPayloadLength
+          condition: "pt_len is above 2^32 - 8; checked before out_cap."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
     security:
@@ -15331,7 +15452,7 @@ functions:
 
   - name: oxi_aes_kwp_unwrap_inverse
     module: oxicrypt-ffi
-    description: "AES-KWP unwrap with the inverse cipher (SP 800-38F §6.4) (SP 800-38F §6.3), writing the unwrapped key to out and its length to written only once the integrity check value and padding have verified."
+    description: "AES-KWP unwrap with the inverse cipher (SP 800-38F §6.4) (SP 800-38F §6.3) of 16 to 2^32 bytes, writing the unwrapped key to out and its length to written only once the integrity check value and padding have verified."
     signature: "int oxi_aes_kwp_unwrap_inverse(const OxiAesKwKey *key, const uint8_t *ct, uintptr_t ct_len, uint8_t *out, uintptr_t out_cap, uintptr_t *written)"
     parameters:
       - name: key
@@ -15373,7 +15494,9 @@ functions:
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
-          condition: "A length the mode does not accept."
+          condition: "ct_len is below 16 or not a multiple of 8."
+        - name: InvalidPayloadLength
+          condition: "ct_len is above 2^32; refused before any cipher call."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
     security:
@@ -25444,9 +25567,9 @@ functions:
         - name: LengthMismatch
           condition: "ciphertext_out is not the plaintext's length, refused before calling."
         - name: InvalidPayloadLength
-          condition: "The plaintext is longer than 2^36 - 32 bytes, refused before calling."
+          condition: "The plaintext is longer than 2^36 - 32 bytes, refused by the library."
         - name: InvalidAadLength
-          condition: "The AAD is longer than 2^61 - 1 bytes, refused before calling."
+          condition: "The AAD is longer than 2^61 - 1 bytes, refused by the library."
         - name: KeyExhausted
           condition: "The key has reached its limit; no IV is drawn."
         - name: Uninstantiated
@@ -25471,6 +25594,10 @@ functions:
           condition: "The tag did not verify."
         - name: LengthMismatch
           condition: "plaintext_out is not the ciphertext's length, refused before calling."
+        - name: InvalidPayloadLength
+          condition: "The ciphertext is longer than 2^36 - 32 bytes, refused by the library."
+        - name: InvalidAadLength
+          condition: "The AAD is longer than 2^61 - 1 bytes, refused by the library."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25503,6 +25630,8 @@ functions:
       error_variants:
         - name: TagMismatch
           condition: "The tag did not verify."
+        - name: InvalidPayloadLength
+          condition: "The ciphertext is over the SP 800-38D limit, refused before allocating."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25573,7 +25702,7 @@ functions:
         - name: InvalidPayloadLength
           condition: "The nonce's length field cannot represent the plaintext length."
         - name: InvalidAadLength
-          condition: "The AAD is above the SP 800-38C bound."
+          condition: "The AAD is above 2^64 - 2^16 - 1 bytes, the module's own limit."
         - name: KeyExhausted
           condition: "The encryption would take the key past 2^61 block-cipher invocations."
     thread_safety: thread-safe
@@ -25795,7 +25924,9 @@ functions:
         - name: BufferTooSmall
           condition: "out is shorter than the wrapped length."
         - name: LengthMismatch
-          condition: "The plaintext length is one KWP does not accept."
+          condition: "The plaintext is empty."
+        - name: InvalidPayloadLength
+          condition: "The plaintext is longer than 2^32 - 8 bytes."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25815,7 +25946,9 @@ functions:
         - name: BufferTooSmall
           condition: "out is shorter than the unwrapped length."
         - name: LengthMismatch
-          condition: "The ciphertext length is one KWP does not accept."
+          condition: "The ciphertext is shorter than 16 bytes or not a multiple of 8."
+        - name: InvalidPayloadLength
+          condition: "The ciphertext is longer than 2^32 bytes."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25832,6 +25965,10 @@ functions:
       error_variants:
         - name: BufferTooSmall
           condition: "out is shorter than the wrapped length."
+        - name: LengthMismatch
+          condition: "The plaintext is empty."
+        - name: InvalidPayloadLength
+          condition: "The plaintext is longer than 2^32 - 8 bytes."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25847,7 +25984,13 @@ functions:
       description: "The unwrapped length."
       error_variants:
         - name: TagMismatch
-          condition: "The integrity check value or padding did not verify."
+          condition: "The integrity check value or padding did not verify; takes precedence over BufferTooSmall."
+        - name: BufferTooSmall
+          condition: "out is shorter than the unwrapped length."
+        - name: LengthMismatch
+          condition: "The ciphertext is shorter than 16 bytes or not a multiple of 8."
+        - name: InvalidPayloadLength
+          condition: "The ciphertext is longer than 2^32 bytes."
     thread_safety: thread-safe
     security:
       constant_time: false

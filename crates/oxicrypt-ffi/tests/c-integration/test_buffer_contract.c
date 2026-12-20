@@ -562,9 +562,9 @@ KW_ROW(oxi_aes_kw_unwrap_inverse, 24, oxi_aes_kw_wrap_inverse(kw, KEY, 16, I_DAT
     }
 
 /* An unwrap input of SIZE_MAX / 2 bytes passes the range check and is
- * refused by the length bound of a KWP ciphertext, the wrap of 2^32 - 1
- * bytes, with LengthMismatch = 23 because it is not a multiple of 8. On a
- * 32-bit target SIZE_MAX / 2 is within that bound. */
+ * refused by the length check of a KWP ciphertext, 16 to 2^32 bytes, with
+ * LengthMismatch = 23 because it is not a multiple of 8. On a 32-bit
+ * target SIZE_MAX / 2 is within that range. */
 #if SIZE_MAX > 0xFFFFFFFFu
 #define KWP_UNWRAP_BOUNDARY(sym)                                                         \
     CHECK("in length SIZE_MAX / 2", LEN, sym(kw, TOP_HALF_PTR, ISIZE_MAX, O_DATA, 32, w))

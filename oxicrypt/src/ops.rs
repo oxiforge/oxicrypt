@@ -31,22 +31,17 @@ fn status_or_wipe(code: core::ffi::c_int, site: Site, out: &mut [u8]) -> Result<
     result
 }
 
-/// The longest AES-GCM plaintext, 2^39 − 256 bits (SP 800-38D §5.2.1.1).
-const GCM_MAX_PAYLOAD_LEN: u64 = (1 << 36) - 32;
-/// The longest AES-GCM additional data, 2^64 − 1 bits, in whole bytes
-/// (SP 800-38D §5.2.1.1).
-const GCM_MAX_AAD_LEN: u64 = (1 << 61) - 1;
+/// The longest AES-GCM plaintext or ciphertext, 2^39 − 256 bits (SP 800-38D
+/// §5.2.1.1), in bytes. The library applies this limit. The crate states it
+/// for the two methods that allocate an output of the input's length.
+const GCM_MAX_TEXT_LEN: u64 = (1 << 36) - 32;
 
-/// Refuses a GCM input over the SP 800-38D limits, which the crate checks
-/// itself rather than relying on the library to: past the payload limit the
-/// 32-bit block counter would wrap, and past the AAD limit its bit length
-/// would not fit the 64-bit length field.
-pub(crate) fn gcm_lengths(payload: usize, aad: usize) -> Result<(), Error> {
-    if u64::try_from(payload).map_or(true, |n| n > GCM_MAX_PAYLOAD_LEN) {
+/// Refuses a GCM text over [`GCM_MAX_TEXT_LEN`] before
+/// [`Module::aes_gcm_seal_vec`] or [`Module::aes_gcm_open_vec`] allocates an
+/// output of its length.
+pub(crate) fn gcm_text_len(len: usize) -> Result<(), Error> {
+    if u64::try_from(len).map_or(true, |n| n > GCM_MAX_TEXT_LEN) {
         return Err(Error::InvalidPayloadLength);
-    }
-    if u64::try_from(aad).map_or(true, |n| n > GCM_MAX_AAD_LEN) {
-        return Err(Error::InvalidAadLength);
     }
     Ok(())
 }
@@ -1264,11 +1259,11 @@ impl Module {
     /// (SP 800-38D §8.2.2). Calls `oxi_aes_gcm_seal` and returns the IV and
     /// the tag.
     ///
-    /// A length mismatch is refused with [`Error::LengthMismatch`], a
-    /// plaintext over 2^36 − 32 bytes with [`Error::InvalidPayloadLength`]
-    /// and additional data over 2^61 − 1 bytes with
-    /// [`Error::InvalidAadLength`] (SP 800-38D §5.2.1.1), each before the
-    /// library is called. A key at its limit is [`Error::KeyExhausted`],
+    /// A length mismatch is refused with [`Error::LengthMismatch`] before
+    /// the library is called. The library refuses a plaintext over
+    /// 2^36 − 32 bytes with [`Error::InvalidPayloadLength`] and additional
+    /// data over 2^61 − 1 bytes with [`Error::InvalidAadLength`] (SP
+    /// 800-38D §5.2.1.1). A key at its limit is [`Error::KeyExhausted`],
     /// with no IV drawn, and the DRBG's own errors are those of
     /// [`Drbg::generate`]. `ciphertext_out` is zeroed on every error.
     pub fn aes_gcm_seal(
@@ -1279,10 +1274,6 @@ impl Module {
         plaintext: &[u8],
         ciphertext_out: &mut [u8],
     ) -> Result<GcmSealed, Error> {
-        if let Err(e) = gcm_lengths(plaintext.len(), aad.len()) {
-            wipe(ciphertext_out);
-            return Err(e);
-        }
         same_len(ciphertext_out, plaintext.len())?;
         let mut sealed = GcmSealed {
             iv: [0; AES_GCM_IV_LEN],
@@ -1320,9 +1311,10 @@ impl Module {
     /// the same length. Calls `oxi_aes_gcm_open`.
     ///
     /// A tag that does not verify is [`Error::TagMismatch`]. A length
-    /// mismatch is refused with [`Error::LengthMismatch`], and inputs over the
-    /// SP 800-38D limits as for [`Module::aes_gcm_seal`], before the library
-    /// is called. `plaintext_out` is zeroed on every error.
+    /// mismatch is refused with [`Error::LengthMismatch`] before the library
+    /// is called, and the library refuses inputs over the SP 800-38D limits
+    /// as for [`Module::aes_gcm_seal`]. `plaintext_out` is zeroed on every
+    /// error.
     pub fn aes_gcm_open(
         self,
         key: &AesGcmKey,
@@ -1332,10 +1324,6 @@ impl Module {
         tag: &[u8; AES_GCM_TAG_LEN],
         plaintext_out: &mut [u8],
     ) -> Result<(), Error> {
-        if let Err(e) = gcm_lengths(ciphertext.len(), aad.len()) {
-            wipe(plaintext_out);
-            return Err(e);
-        }
         same_len(plaintext_out, ciphertext.len())?;
         // SAFETY: U1; U4 for `key`; U3 for `iv` and `tag`; U2 for `aad` and
         // `ciphertext`; U9, `plaintext_out` has `ciphertext.len()` writable
@@ -1355,7 +1343,9 @@ impl Module {
         status_or_wipe(code, Site::AeadDecrypt, plaintext_out)
     }
 
-    /// [`Module::aes_gcm_seal`] into a vector it allocates.
+    /// [`Module::aes_gcm_seal`] into a vector it allocates. A plaintext over
+    /// 2^36 − 32 bytes is refused with [`Error::InvalidPayloadLength`]
+    /// before the allocation.
     pub fn aes_gcm_seal_vec(
         self,
         key: &AesGcmKey,
@@ -1364,14 +1354,15 @@ impl Module {
         plaintext: &[u8],
     ) -> Result<(Vec<u8>, GcmSealed), Error> {
         // Before the allocation, which an over-limit input would make huge.
-        gcm_lengths(plaintext.len(), aad.len())?;
+        gcm_text_len(plaintext.len())?;
         let mut ciphertext = vec![0u8; plaintext.len()];
         let sealed = self.aes_gcm_seal(key, drbg, aad, plaintext, &mut ciphertext)?;
         Ok((ciphertext, sealed))
     }
 
     /// [`Module::aes_gcm_open`] into a vector it allocates, zeroed before it
-    /// is freed on an error.
+    /// is freed on an error. A ciphertext over 2^36 − 32 bytes is refused
+    /// with [`Error::InvalidPayloadLength`] before the allocation.
     pub fn aes_gcm_open_vec(
         self,
         key: &AesGcmKey,
@@ -1381,7 +1372,7 @@ impl Module {
         tag: &[u8; AES_GCM_TAG_LEN],
     ) -> Result<Vec<u8>, Error> {
         // Before the allocation, which an over-limit input would make huge.
-        gcm_lengths(ciphertext.len(), aad.len())?;
+        gcm_text_len(ciphertext.len())?;
         let mut plaintext = vec![0u8; ciphertext.len()];
         self.aes_gcm_open(key, iv, aad, ciphertext, tag, &mut plaintext)?;
         Ok(plaintext)
@@ -1450,9 +1441,10 @@ impl Module {
     /// before the library is called. A nonce length outside 7 to 13 is
     /// [`Error::InvalidNonceLength`], a payload the nonce's length field
     /// cannot represent [`Error::InvalidPayloadLength`], AAD above the
-    /// SP 800-38C bound [`Error::InvalidAadLength`], and an encryption that
-    /// would take the key past 2^61 block-cipher invocations
-    /// [`Error::KeyExhausted`]. Both outputs are zeroed on every error.
+    /// module's own limit of 2^64 − 2^16 − 1 bytes
+    /// [`Error::InvalidAadLength`], and an encryption that would take the
+    /// key past 2^61 block-cipher invocations [`Error::KeyExhausted`]. Both
+    /// outputs are zeroed on every error.
     pub fn aes_ccm_seal(
         self,
         key: &AesCcmKey,
@@ -1744,14 +1736,15 @@ impl Module {
         )
     }
 
-    /// AES-KWP wrap (SP 800-38F §6.3, KWP-AE) of `plaintext`, 1 to 2^32 − 1
+    /// AES-KWP wrap (SP 800-38F §6.3, KWP-AE) of `plaintext`, 1 to 2^32 − 8
     /// bytes, into the front of `out`. Calls `oxi_aes_kwp_wrap` with `out`'s
     /// length as its capacity and returns the wrapped length,
     /// `((plaintext.len() + 7) / 8) * 8 + 8`.
     ///
-    /// An `out` shorter than the wrapped length is [`Error::BufferTooSmall`],
-    /// a plaintext length KWP does not accept [`Error::LengthMismatch`].
-    /// `out` is zeroed on every error.
+    /// An empty plaintext is [`Error::LengthMismatch`], one over 2^32 − 8
+    /// bytes [`Error::InvalidPayloadLength`], and then an `out` shorter than
+    /// the wrapped length [`Error::BufferTooSmall`]. `out` is zeroed on
+    /// every error.
     pub fn aes_kwp_wrap(
         self,
         key: &AesKwKey,
@@ -1765,11 +1758,12 @@ impl Module {
     /// front of `out`. Calls `oxi_aes_kwp_unwrap` with `out`'s length as its
     /// capacity and returns the unwrapped length.
     ///
-    /// An integrity check value or padding that does not verify is
-    /// [`Error::TagMismatch`], which takes precedence over an `out` shorter
-    /// than the unwrapped length, [`Error::BufferTooSmall`]; a length KWP
-    /// does not accept is [`Error::LengthMismatch`]. `out` is zeroed on
-    /// every error.
+    /// A ciphertext shorter than 16 bytes or not a multiple of 8 is
+    /// [`Error::LengthMismatch`], and one longer than 2^32 bytes
+    /// [`Error::InvalidPayloadLength`]. An integrity check value or padding
+    /// that does not verify is [`Error::TagMismatch`], which takes
+    /// precedence over an `out` shorter than the unwrapped length,
+    /// [`Error::BufferTooSmall`]. `out` is zeroed on every error.
     pub fn aes_kwp_unwrap(
         self,
         key: &AesKwKey,
