@@ -69,7 +69,7 @@
 #     `oxicrypt-cli-<tag>-<platform>`. CHANGELOG.md records the releases whose
 #     assets carry earlier names. No exact version literal appears here:
 #     `bump-version.sh` greps the tree for surviving literals of the outgoing
-#     version, and fails on one.
+#     version, fails on a declaration and lists every other mention.
 #   * No macOS/Windows FIPS claim is implied by their presence here. They are
 #     built because the C API is portable; the validated configuration is
 #     whatever the Security Policy names, which is a narrower set.

@@ -269,10 +269,10 @@ vX.Y.Z-18-gc7eaabd      # 18 commits past the vX.Y.Z tag, at commit c7eaabd
 
 ### Releases
 
-Releases are deliberate, separate acts. **Every version literal is bumped by `scripts/bump-version.sh`, not by hand** — there are three of them plus the changelog heading, and editing them individually is how they drift apart:
+Releases are deliberate, separate acts. **Every version literal is bumped by `scripts/bump-version.sh`, not by hand**: the script's header lists the files, and editing them individually is how they drift apart:
 
 1. Decide the release version `X.Y.Z` per [semver](https://semver.org/). Note that `0.x` is not a lesser kind of version: cargo treats a `0.x` **minor** bump as incompatible, so the pre-1.0 track already carries the "may break you" contract that a major bump carries above 1.0.
-2. On a `chore/release-X.Y.Z` branch, run `./scripts/bump-version.sh X.Y.Z`. It rewrites `Cargo.toml`, `docs/llm-api-manifest/llm-api.yaml` and `lama.yaml`, renames the changelog's `## [Unreleased]` heading to `## [X.Y.Z] - YYYY-MM-DD`, and refuses to finish if any stale literal survives.
+2. On a `chore/release-X.Y.Z` branch, run `./scripts/bump-version.sh X.Y.Z`. It rewrites `Cargo.toml`, `docs/llm-api-manifest/llm-api.yaml`, `lama.yaml` and the manifests of the Rust examples, renames the changelog's `## [Unreleased]` heading to `## [X.Y.Z] - YYYY-MM-DD`, fails if any file still declares the old version, and lists the lines that only mention it.
 3. Open the PR, merge it signature-preserving.
 4. Tag the merge commit `vX.Y.Z` — annotated **and signed** — then `git push origin vX.Y.Z`.
 5. Approve the release workflow's run under "Review deployments". It builds and signs the release tarballs for every platform and attaches them to a draft release for the tag.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests check-release-tag.sh, attach-draft.sh, release-archive-check.sh,
-# android-device-check.sh, list-caller-entropy-sites.sh and
-# check-example-inputs.sh against fixtures.
+# android-device-check.sh, list-caller-entropy-sites.sh,
+# check-example-inputs.sh and bump-version.sh against fixtures.
 #
 #   test-release-scripts.sh
 #
@@ -52,6 +52,8 @@
 # the archive's `oxi` flips byte 0 of the signature before verifying it.
 # With OXICRYPT_TEST_REQUIRE_BUILT=1 the suite fails unless those cases ran
 # and every one of the seven languages ran.
+# bump-version.sh runs in scratch repositories holding the manifests it
+# rewrites, the repository's own, beside files that mention the old version.
 # check-example-inputs.sh runs against copies of examples/ whose how-tos
 # are replaced by stand-ins stating only the fixed inputs, as
 # examples/README.md states them, and against the repository's own files.
@@ -1714,6 +1716,82 @@ inputs_tree prose
 printf '\nThe constants `MESSAGE` and `SIG_FLIP_BYTE` are fixed; `CT_FLIP_BYTE` (FIPS 203) too.\n' >> "$T/inputs/prose/go/README.md"
 expect "example inputs: prose naming a constant is not read as its row" 0 "$OK_INPUTS" \
     "$HERE/check-example-inputs.sh" "$T/inputs/prose"
+
+# --- bump-version.sh ----------------------------------------------------------
+# bump_tree <name>: a scratch repository at $T/bump/<name> holding the
+# repository's own copies of the files the script rewrites, and two files that
+# mention the old version as a record of a past release.
+
+BUMP_OLD="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$HERE/../Cargo.toml" | head -1)"
+bump_tree() {
+    local d="$T/bump/$1" f
+    mkdir -p "$d"
+    (cd "$HERE/.." && for f in Cargo.toml lama.yaml CHANGELOG.md docs/llm-api-manifest/llm-api.yaml \
+        esv-harness/Cargo.toml */llm-api-draft.yaml oxicrypt/Cargo.toml crates/oxicrypt-sha/Cargo.toml \
+        examples/rust/library/Cargo.toml examples/rust/embedded/Cargo.toml; do
+        mkdir -p "$d/$(dirname "$f")" && cp "$f" "$d/$f" || exit 1
+    done)
+    printf '# Record\n\nRelease run 1 for `v%s` passed; %s closed it.\n' "$BUMP_OLD" "$BUMP_OLD" > "$d/ISA.md"
+    printf '# As released in %s.\nall:\n' "$BUMP_OLD" > "$d/Makefile"
+    git init -q -b main "$d"
+    git -C "$d" add -A
+}
+bump() { (cd "$T/bump/$1" && "$HERE/bump-version.sh" 99.1.2 --date 2001-02-03); }
+bump_tree history
+expect "bump: records of a past release do not fail it" 0 \
+    "ISA.md:3:Release run 1 for \`v$BUMP_OLD\` passed; $BUMP_OLD closed it." bump history
+check "bump: a record of a past release is left as it was" grep -qF "As released in $BUMP_OLD." "$T/bump/history/Makefile"
+for manifest in library embedded; do
+    f="examples/rust/$manifest/Cargo.toml"
+    deps="$(grep -c '^oxicrypt' "$HERE/../$f")"
+    check "bump: every oxicrypt line of $f moves" \
+        [ "$deps:$(grep -cE '^oxicrypt[a-z0-9-]* = "99\.1\.2"$' "$T/bump/history/$f")" = "${deps/#0/none}:$deps" ]
+done
+bump_tree declared
+printf '[dependencies]\noxicrypt = "%s"\n' "$BUMP_OLD" > "$T/bump/declared/stray.toml"
+git -C "$T/bump/declared" add stray.toml
+expect "bump: a manifest still naming the old version fails it" 1 "stray.toml:2:oxicrypt = \"$BUMP_OLD\"" bump declared
+bump_tree versioned
+printf 'library:\n  version: "%s"\n' "$BUMP_OLD" > "$T/bump/versioned/stray.yaml"
+git -C "$T/bump/versioned" add stray.yaml
+expect "bump: a file still declaring the old version fails it" 1 "stray.yaml:2:  version: \"$BUMP_OLD\"" bump versioned
+# Other spellings of a declaration, each in a file of its own.
+bump_tree spellings
+spelling=0
+while IFS= read -r line; do
+    spelling=$((spelling + 1))
+    printf '%s\n' "$line" > "$T/bump/spellings/stray-$spelling.md"
+done <<EOF
+oxicrypt = '$BUMP_OLD'
+oxicrypt="$BUMP_OLD"
+oxicrypt = "$BUMP_OLD"
+oxicrypt = "=$BUMP_OLD"
+oxicrypt = { version = "=$BUMP_OLD", features = [] }
+version: '$BUMP_OLD'
+const VERSION: &str = "$BUMP_OLD";
+cargo add oxicrypt@$BUMP_OLD
+cargo install oxicrypt-integrity-sign --version $BUMP_OLD
+cargo install oxicrypt-integrity-sign --version "$BUMP_OLD"
+cargo install oxicrypt-integrity-sign --version '$BUMP_OLD'
+tag: v$BUMP_OLD
+TAG=v$BUMP_OLD
+TAG="v$BUMP_OLD"
+EOF
+# Lines shaped like the last ones that must not fail it: a placeholder, and a
+# variable that names a past release.
+printf 'TAG=vX.Y.Z   # the release tag\nPREVIOUS_RELEASE := v%s\n' "$BUMP_OLD" > "$T/bump/spellings/record.md"
+git -C "$T/bump/spellings" add -A
+out_bump="$(bump spellings 2>&1)" && status=0 || status=$?
+check "bump: other spellings of a declaration fail it" [ "$status:$spelling" = 1:14 ]
+out_bump="$(sed -n '/checking for surviving/,$p' <<<"$out_bump")"
+check "bump: a placeholder tag and a past release are not named" [ "$(grep -c 'record.md' <<<"$out_bump")" = 0 ]
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
+    check "bump: spelling $n of a declaration is named" grep -q "^stray-$n.md:1:" <<<"$out_bump"
+done
+check "bump: a record beside them is not named" [ "$(grep -c 'ISA.md' <<<"$out_bump")" = 0 ]
+bump_tree drifted
+sed -i.orig 's/^oxicrypt-sha = .*/oxicrypt-sha = "0.0.1"/' "$T/bump/drifted/examples/rust/embedded/Cargo.toml"
+expect "bump: an example naming two versions fails it" 1 "oxicrypt lines in examples/rust/embedded/Cargo.toml name $BUMP_OLD" bump drifted
 
 # --- an inherited GIT_DIR ----------------------------------------------------
 # Runs this suite once more the way a git hook would start it, with GIT_DIR

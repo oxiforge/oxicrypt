@@ -19,7 +19,19 @@
 #   docs/llm-api-manifest/llm-api.yaml  library.version
 #   lama.yaml                           library.version
 #   */llm-api-draft.yaml                library.version (unquoted; optional)
+#   esv-harness/Cargo.toml              its explicit dependency version
+#   examples/rust/*/Cargo.toml          the crates.io versions of the examples
+#   */Cargo.toml                        the API manifest link of each crate
 #   CHANGELOG.md                        `## [Unreleased]` -> `## [X.Y.Z] - DATE`
+#
+# It then fails if a file still declares the old version, and lists, without
+# failing, the lines that only mention it: a record of what a past release did
+# keeps the number it was written with.
+#
+# Between the bump and the publication of the new crates, a copy of an example
+# made outside the repository does not build, because crates.io does not hold
+# the version its Cargo.toml names. Its run.sh in a checkout builds against the
+# checkout's own crates and is not affected.
 #
 # It does NOT commit, tag, or push. Releases stay deliberate acts; see
 # CONTRIBUTING.md § Releases.
@@ -118,6 +130,20 @@ done
 bump_dep_versions "$CARGO" "[workspace.dependencies] versions"
 bump_dep_versions "esv-harness/Cargo.toml" "esv-harness explicit dependency version"
 
+# The Rust examples are outside the workspace and name crates.io versions, as
+# a program that copies them does. Every oxicrypt line of a manifest moves.
+for manifest in examples/rust/library/Cargo.toml examples/rust/embedded/Cargo.toml; do
+    [[ -f "$manifest" ]] || die "missing $manifest"
+    deps="$(grep -cE '^oxicrypt[a-z0-9-]* = ' "$manifest" || true)"
+    hits="$(grep -cE "^oxicrypt[a-z0-9-]* = \"${old//./\\.}\"\$" "$manifest" || true)"
+    [[ "$hits" -gt 0 && "$hits" -eq "$deps" ]] \
+        || die "example dependencies: $hits of $deps oxicrypt lines in $manifest name $old — refusing to write"
+    perl -i -pe "s/^(oxicrypt[a-z0-9-]* = )\"\Q$old\E\"\$/\$1\"$new\"/" "$manifest"
+    after="$(grep -cE "^oxicrypt[a-z0-9-]* = \"${new//./\\.}\"\$" "$manifest" || true)"
+    [[ "$after" -eq "$deps" ]] || die "example dependencies: rewrote $after of $deps lines in $manifest"
+    echo "  ok  $manifest  (example dependencies, $deps line(s))"
+done
+
 # Per-crate registry-discovery pointers. Every publishable crate carries a
 # [package.metadata.lama] table whose `manifest` URL is pinned to the release
 # tag, so an agent that found the crate on a registry fetches the manifest for
@@ -172,19 +198,39 @@ else
     echo "  --  $CHANGELOG  (no [Unreleased] heading; left alone)"
 fi
 
-# Positive control on the whole operation: no stale literal may survive outside
-# the lock files, which cargo regenerates. Reporting success while a file still
-# carries the old number is the failure this script exists to prevent.
+# Positive control on the whole operation: no line outside the lock files, which
+# cargo regenerates, may still declare the old version. Reporting success while
+# a file still carries the old number is the failure this script exists to
+# prevent.
+#
+# A declaration, in a file of any kind, is the version after `=` or `:`, quoted
+# or not and with or without a requirement operator (`=X`, `^X`, `~X`, `>=X`);
+# after `@` or `--version`, as a cargo command takes it; after `tag:` or `TAG=`,
+# with its `v`; or in a link into the release tag's API manifest. Any other
+# mention, `PREVIOUS_RELEASE := vX` among them, may be a record of a past
+# release, which is right as it stands, so those are listed for a reader and do
+# not fail the bump. A record worded like a declaration fails it, and is
+# reworded. The changelog is all records.
 #
 # The lock pathspec is `*Cargo.lock`, not `Cargo.lock`: the latter is anchored
 # at the repo root and misses `playground/Cargo.lock`, which is a real lock file
 # outside the workspace. Run `cargo update --workspace` in the root AND in
 # playground/ before trusting a clean result here.
 echo "bump-version: checking for surviving '$old' literals..."
-stale="$(git grep -nF "$old" -- ':!*Cargo.lock' ':!CHANGELOG.md' || true)"
-if [[ -n "$stale" ]]; then
-    echo "$stale" >&2
-    die "stale '$old' literals survive (listed above) — the bump is incomplete"
+if [[ "$old" != "$new" ]]; then
+    literal="${old//./\\.}"
+    elsewhere=(':!*Cargo.lock' ':!CHANGELOG.md')
+    mentions="$(git grep -nE "(^|[^0-9.])$literal([^0-9]|\$)" -- "${elsewhere[@]}" || true)"
+    declares="([=:][[:space:]]*[\"']?[[:space:]]*[=^~<>]*[[:space:]]*|@|--version[[:space:]]+[\"']?|[Tt][Aa][Gg][\"']?[[:space:]]*[=:][[:space:]]*[\"']?v|oxicrypt/v)$literal([^0-9]|\$)"
+    stale="$(git grep -nE "$declares" -- "${elsewhere[@]}" || true)"
+    if [[ -n "$stale" ]]; then
+        echo "$stale" >&2
+        die "these lines still declare '$old' — the bump is incomplete"
+    fi
+    if [[ -n "$mentions" ]]; then
+        echo "bump-version: these lines mention $old and declare no version. Leave a record of a past release as it is:"
+        echo "$mentions"
+    fi
 fi
 # Lockfiles are excluded from the scan above because they are generated and are
 # legitimately stale until the refresh below. That makes the refresh list part
