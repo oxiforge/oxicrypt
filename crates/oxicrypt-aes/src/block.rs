@@ -50,11 +50,9 @@
     clippy::many_single_char_names
 )]
 
-use core::mem::MaybeUninit;
-
 use oxicrypt_module::{
     Error, SelfTestStarted, Service, require_allowed, require_operational,
-    require_self_test_started, require_self_test_started_token,
+    require_operational_for_output, require_self_test_started, require_self_test_started_token,
 };
 
 use crate::observe;
@@ -337,46 +335,30 @@ fn expand_key(key: &[u8], nk: usize, nr: usize, out: &mut [u8]) {
     }
 }
 
-/// AES-128 expanded key (11 round keys * 16 bytes).
-pub(crate) struct Aes128Key {
-    rk: [u8; 16 * 11],
+/// An approved AES key size.
+#[derive(Clone, Copy)]
+pub(crate) enum KeySize {
+    Aes128,
+    Aes192,
+    Aes256,
 }
 
-/// AES-192 expanded key (13 round keys * 16 bytes).
-pub(crate) struct Aes192Key {
-    rk: [u8; 16 * 13],
-}
-
-/// AES-256 expanded key (15 round keys * 16 bytes).
-pub(crate) struct Aes256Key {
-    rk: [u8; 16 * 15],
-}
-
-/// The round-key schedule of one AES key, at one of the three approved
-/// key sizes. Every mode-bound key type holds one.
-pub(crate) enum KeySchedule {
-    Aes128(Aes128Key),
-    Aes192(Aes192Key),
-    Aes256(Aes256Key),
-}
-
-impl KeySchedule {
-    /// An all-zero schedule for a key of `len` bytes, which
-    /// [`Self::expand`] then fills where it lies.
+impl KeySize {
+    /// The size of a key of `len` bytes.
     ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidInput`] unless `len` is 16, 24 or 32.
-    pub(crate) const fn zeroed(len: usize) -> Result<Self, Error> {
+    pub(crate) const fn of(len: usize) -> Result<Self, Error> {
         match len {
-            16 => Ok(Self::Aes128(Aes128Key { rk: [0u8; 16 * 11] })),
-            24 => Ok(Self::Aes192(Aes192Key { rk: [0u8; 16 * 13] })),
-            32 => Ok(Self::Aes256(Aes256Key { rk: [0u8; 16 * 15] })),
+            16 => Ok(Self::Aes128),
+            24 => Ok(Self::Aes192),
+            32 => Ok(Self::Aes256),
             _ => Err(Error::InvalidInput),
         }
     }
 
-    /// The gates of an approved service, followed by [`Self::zeroed`]:
+    /// The gates of an approved service for a key of `len` bytes:
     /// [`require_operational`], the key length, then [`require_allowed`]
     /// for the entry of `services` that matches the key size.
     ///
@@ -388,39 +370,126 @@ impl KeySchedule {
     /// not permit the service.
     pub(crate) fn admit(len: usize, services: [Service; 3]) -> Result<Self, Error> {
         require_operational()?;
-        let schedule = Self::zeroed(len)?;
-        require_allowed(schedule.service(services))?;
-        Ok(schedule)
+        let size = Self::of(len)?;
+        require_allowed(size.service(services))?;
+        Ok(size)
     }
 
-    /// Expands `key` into this schedule in place (FIPS 197 §5.2).
-    ///
-    /// `key` has the length the schedule was made for by [`Self::zeroed`].
-    pub(crate) fn expand(&mut self, key: &[u8]) {
+    /// The entry of `services`, ordered AES-128, AES-192, AES-256, for
+    /// this size.
+    const fn service(self, services: [Service; 3]) -> Service {
         match self {
-            Self::Aes128(k) => expand_key(key, 4, 10, &mut k.rk),
-            Self::Aes192(k) => expand_key(key, 6, 12, &mut k.rk),
-            Self::Aes256(k) => expand_key(key, 8, 14, &mut k.rk),
+            Self::Aes128 => services[0],
+            Self::Aes192 => services[1],
+            Self::Aes256 => services[2],
         }
+    }
+
+    /// The key length `Nk` in 32-bit words and the round count `Nr`
+    /// (FIPS 197 §5).
+    const fn words_and_rounds(self) -> (usize, usize) {
+        match self {
+            Self::Aes128 => (4, 10),
+            Self::Aes192 => (6, 12),
+            Self::Aes256 => (8, 14),
+        }
+    }
+}
+
+/// The length of an AES-256 schedule, the longest: 15 round keys.
+const MAX_SCHEDULE_LEN: usize = BLOCK_SIZE * 15;
+
+/// The round-key schedule of one AES key, or no key. Every key type holds
+/// one, and it is zeroized when it is dropped.
+pub(crate) struct KeySchedule {
+    /// The round keys, from the start; the bytes past them are zero.
+    rk: [u8; MAX_SCHEDULE_LEN],
+    /// The size of the key, or `None` when no key is set.
+    size: Option<KeySize>,
+}
+
+impl KeySchedule {
+    /// A schedule that holds no key.
+    pub(crate) const fn new() -> Self {
+        Self {
+            rk: [0u8; MAX_SCHEDULE_LEN],
+            size: None,
+        }
+    }
+
+    /// Zeroizes the schedule and leaves it without a key.
+    fn clear(&mut self) {
+        wipe(WipedBuffer::RoundKeys, &mut self.rk);
+        self.size = None;
+    }
+
+    /// Zeroizes the schedule, expands `key` into it where it lies (FIPS
+    /// 197 §5.2) and reads the module state again with `recheck`. `size` is
+    /// the size of `key`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `recheck`, and leaves the schedule zeroized and
+    /// without a key.
+    pub(crate) fn set(
+        &mut self,
+        key: &[u8],
+        size: KeySize,
+        recheck: fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.clear();
+        observe::schedule_cleared(&self.rk);
+        let (nk, nr) = size.words_and_rounds();
+        expand_key(key, nk, nr, &mut self.rk[..BLOCK_SIZE * (nr + 1)]);
+        self.size = Some(size);
+        observe::schedule_expanded();
+        if let Err(e) = recheck() {
+            self.clear();
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Sets `key` for a mode whose services are `services`: the checks of
+    /// [`KeySize::admit`], which change nothing when they refuse, then
+    /// [`Self::set`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`KeySize::admit`], then [`Error::NotOperational`]
+    /// when the module has failed during the expansion.
+    pub(crate) fn set_for(&mut self, key: &[u8], services: [Service; 3]) -> Result<(), Error> {
+        let size = KeySize::admit(key.len(), services)?;
+        self.set(key, size, require_operational_for_output)
     }
 
     /// The entry of `services` (ordered AES-128, AES-192, AES-256) for
     /// this key's size.
-    pub(crate) const fn service(&self, services: [Service; 3]) -> Service {
-        match self {
-            Self::Aes128(_) => services[0],
-            Self::Aes192(_) => services[1],
-            Self::Aes256(_) => services[2],
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] when no key is set.
+    pub(crate) const fn service(&self, services: [Service; 3]) -> Result<Service, Error> {
+        match self.size {
+            Some(size) => Ok(size.service(services)),
+            None => Err(Error::InvalidInput),
         }
     }
 
     /// The expanded round keys and the round count `Nr`.
-    pub(crate) fn round_keys(&self) -> (&[u8], usize) {
-        match self {
-            Self::Aes128(k) => (&k.rk, 10),
-            Self::Aes192(k) => (&k.rk, 12),
-            Self::Aes256(k) => (&k.rk, 14),
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] when no key is set.
+    pub(crate) fn round_keys(&self) -> Result<(&[u8], usize), Error> {
+        let (_, nr) = self.size.ok_or(Error::InvalidInput)?.words_and_rounds();
+        Ok((&self.rk[..BLOCK_SIZE * (nr + 1)], nr))
+    }
+
+    /// Every byte the schedule holds, used by a key or not.
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub(crate) const fn bytes(&self) -> &[u8; MAX_SCHEDULE_LEN] {
+        &self.rk
     }
 
     /// Encrypts a single 16-byte block in place.
@@ -433,15 +502,16 @@ impl KeySchedule {
     ///
     /// Returns [`Error::NotOperational`] unless
     /// [`require_self_test_started`] admits the call: in `Operational`, or
-    /// in `SelfTest` on the thread running the power-up self-tests.
+    /// in `SelfTest` on the thread running the power-up self-tests. Returns
+    /// [`Error::InvalidInput`] when no key is set.
     pub(crate) fn encrypt_block_with(
         &self,
         _started: &SelfTestStarted,
         block: &mut [u8; 16],
     ) -> Result<(), Error> {
         require_self_test_started()?;
+        let (rk, nr) = self.round_keys()?;
         observe::block_ciphered();
-        let (rk, nr) = self.round_keys();
         #[cfg(feature = "accel-aes")]
         if oxicrypt_aes_accel::encrypt_block(rk, nr, block) {
             return Ok(());
@@ -456,15 +526,16 @@ impl KeySchedule {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] unless
-    /// [`require_self_test_started`] admits the call.
+    /// [`require_self_test_started`] admits the call, and
+    /// [`Error::InvalidInput`] when no key is set.
     pub(crate) fn decrypt_block_with(
         &self,
         _started: &SelfTestStarted,
         block: &mut [u8; 16],
     ) -> Result<(), Error> {
         require_self_test_started()?;
+        let (rk, nr) = self.round_keys()?;
         observe::block_ciphered();
-        let (rk, nr) = self.round_keys();
         #[cfg(feature = "accel-aes")]
         if oxicrypt_aes_accel::decrypt_block(rk, nr, block) {
             return Ok(());
@@ -478,13 +549,26 @@ impl KeySchedule {
 ///
 /// This is the block cipher the power-up self-tests, CTR_DRBG and CMAC
 /// run on, and the key of `ecb_encrypt` and `ecb_decrypt`, which exist
-/// only with the `testing-interfaces` feature. Its constructor is a
+/// only with the `testing-interfaces` feature. Its setter is a
 /// non-service interface: it applies no algorithm-profile gate and admits
 /// the self-test state.
 ///
+/// Moving a key after [`EcbKey::set_key`] may leave a copy of its schedule
+/// at the old address, which nothing zeroizes. Set the key where it will
+/// stay.
+///
+/// A key cannot be cloned:
+///
 /// ```compile_fail,E0599
-/// let k = oxicrypt_aes::EcbKey::new(&[0u8; 16]).unwrap();
+/// let k = oxicrypt_aes::EcbKey::new();
 /// let k2 = k.clone();
+/// ```
+///
+/// It can be borrowed:
+///
+/// ```
+/// let k = oxicrypt_aes::EcbKey::new();
+/// let k2 = &k;
 /// ```
 #[doc(hidden)]
 pub struct EcbKey {
@@ -492,92 +576,37 @@ pub struct EcbKey {
 }
 
 impl EcbKey {
-    /// Builds the key schedule of a 16-, 24- or 32-byte AES key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::NotOperational`] unless [`require_self_test_started`]
-    /// admits the call: in `Operational`, or in `SelfTest` on the thread
-    /// running the power-up self-tests. Returns [`Error::InvalidInput`]
-    /// unless `key` is 16, 24 or 32 bytes.
-    ///
-    /// The key is returned by value; a copy of the schedule that the move
-    /// leaves behind is not zeroized.
+    /// An empty key: it holds no key bytes, and the block cipher refuses it
+    /// with [`Error::InvalidInput`] until [`Self::set_key`] succeeds.
     #[doc(hidden)]
-    pub fn new(key: &[u8]) -> Result<Self, Error> {
-        require_self_test_started()?;
-        let mut k = Self {
-            schedule: KeySchedule::zeroed(key.len())?,
-        };
-        k.schedule.expand(key);
-        Ok(k)
-    }
-
-    /// Builds the key as [`Self::new`] does, in `slot`, and returns a
-    /// reference to it there: the schedule is expanded where the key will
-    /// stay, so the key is never moved.
-    ///
-    /// `slot` is treated as uninitialised; a value already in it is
-    /// overwritten without being dropped. On success the caller owns the
-    /// initialised value and must run its destructor in place, which
-    /// zeroizes the schedule. A `MaybeUninit` runs no destructor of its
-    /// own, so the caller embeds the slot in a type whose `Drop` runs the
-    /// value's, as the C key handle does, or calls
-    /// `MaybeUninit::assume_init_drop`; a slot left without its destructor
-    /// run leaves the schedule unwiped. On an error `slot` has not been
-    /// written.
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`Self::new`].
-    #[doc(hidden)]
-    pub fn new_in_place<'a>(
-        slot: &'a mut MaybeUninit<Self>,
-        key: &[u8],
-    ) -> Result<&'a mut Self, Error> {
-        require_self_test_started()?;
-        let k = slot.write(Self {
-            schedule: KeySchedule::zeroed(key.len())?,
-        });
-        k.schedule.expand(key);
-        Ok(k)
-    }
-
-    /// An all-zero schedule for a key of `len` bytes, which
-    /// [`Self::expand_in_place`] then fills where it lies, so that a key
-    /// held inside another value is expanded without being moved there.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InvalidInput`] unless `len` is 16, 24 or 32.
-    #[doc(hidden)]
-    pub fn zeroed(len: usize) -> Result<Self, Error> {
-        Ok(Self {
-            schedule: KeySchedule::zeroed(len)?,
-        })
-    }
-
-    /// Expands `key` into this schedule in place (FIPS 197 §5.2).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::NotOperational`] unless [`require_self_test_started`]
-    /// admits the call: in `Operational`, or in `SelfTest` on the thread
-    /// running the power-up self-tests. Returns [`Error::InvalidInput`]
-    /// unless `key` has the length [`Self::zeroed`] was given.
-    #[doc(hidden)]
-    pub fn expand_in_place(&mut self, key: &[u8]) -> Result<(), Error> {
-        require_self_test_started()?;
-        if !matches!(
-            (&self.schedule, key.len()),
-            (KeySchedule::Aes128(_), 16)
-                | (KeySchedule::Aes192(_), 24)
-                | (KeySchedule::Aes256(_), 32)
-        ) {
-            return Err(Error::InvalidInput);
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            schedule: KeySchedule::new(),
         }
-        self.schedule.expand(key);
-        Ok(())
+    }
+
+    /// Sets a 16-, 24- or 32-byte AES key, expanding its schedule where
+    /// this value lies.
+    ///
+    /// A refusal of the checks changes nothing: a key already set stays
+    /// set. After them the old schedule is zeroized before the new one is
+    /// expanded.
+    ///
+    /// # Errors
+    ///
+    /// In this order: [`Error::NotOperational`] unless
+    /// [`require_self_test_started`] admits the call, in `Operational`, or
+    /// in `SelfTest` on the thread running the power-up self-tests; and
+    /// [`Error::InvalidInput`] unless `key` is 16, 24 or 32 bytes. The
+    /// module state is read again after the expansion: when
+    /// [`require_self_test_started`] then refuses, the key is left empty
+    /// and [`Error::NotOperational`] is returned.
+    #[doc(hidden)]
+    pub fn set_key(&mut self, key: &[u8]) -> Result<(), Error> {
+        require_self_test_started()?;
+        let size = KeySize::of(key.len())?;
+        self.schedule.set(key, size, require_self_test_started)
     }
 
     /// Encrypts a single 16-byte block in place (ECB on one block).
@@ -585,7 +614,7 @@ impl EcbKey {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] unless [`require_self_test_started`]
-    /// admits the call.
+    /// admits the call, and [`Error::InvalidInput`] when no key is set.
     pub(crate) fn encrypt_block(&self, block: &mut [u8; 16]) -> Result<(), Error> {
         let started = require_self_test_started_token()?;
         self.schedule.encrypt_block_with(&started, block)
@@ -596,10 +625,16 @@ impl EcbKey {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] unless [`require_self_test_started`]
-    /// admits the call.
+    /// admits the call, and [`Error::InvalidInput`] when no key is set.
     pub(crate) fn decrypt_block(&self, block: &mut [u8; 16]) -> Result<(), Error> {
         let started = require_self_test_started_token()?;
         self.schedule.decrypt_block_with(&started, block)
+    }
+}
+
+impl Default for EcbKey {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -650,21 +685,9 @@ fn round_key(rk: &[u8], round: usize) -> &[u8; 16] {
     }
 }
 
-impl Drop for Aes128Key {
+impl Drop for KeySchedule {
     fn drop(&mut self) {
-        wipe(WipedBuffer::RoundKeys, &mut self.rk);
-    }
-}
-
-impl Drop for Aes192Key {
-    fn drop(&mut self) {
-        wipe(WipedBuffer::RoundKeys, &mut self.rk);
-    }
-}
-
-impl Drop for Aes256Key {
-    fn drop(&mut self) {
-        wipe(WipedBuffer::RoundKeys, &mut self.rk);
+        self.clear();
     }
 }
 
@@ -709,7 +732,8 @@ mod tests {
             0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4,
             0xc5, 0x5a,
         ];
-        let k = EcbKey::new(&key).unwrap();
+        let mut k = EcbKey::new();
+        k.set_key(&key).unwrap();
         let mut buf = pt;
         k.encrypt_block(&mut buf).unwrap();
         assert_eq!(buf, ct_expected);
@@ -732,7 +756,8 @@ mod tests {
             0xdd, 0xa9, 0x7c, 0xa4, 0x86, 0x4c, 0xdf, 0xe0, 0x6e, 0xaf, 0x70, 0xa0, 0xec, 0x0d,
             0x71, 0x91,
         ];
-        let k = EcbKey::new(&key).unwrap();
+        let mut k = EcbKey::new();
+        k.set_key(&key).unwrap();
         let mut buf = pt;
         k.encrypt_block(&mut buf).unwrap();
         assert_eq!(buf, ct_expected);
@@ -756,7 +781,8 @@ mod tests {
             0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49,
             0x60, 0x89,
         ];
-        let k = EcbKey::new(&key).unwrap();
+        let mut k = EcbKey::new();
+        k.set_key(&key).unwrap();
         let mut buf = pt;
         k.encrypt_block(&mut buf).unwrap();
         assert_eq!(buf, ct_expected);
@@ -796,7 +822,8 @@ mod accel_cross_path_tests {
             0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4,
             0xc5, 0x5a,
         ];
-        let k = EcbKey::new(&key128).unwrap();
+        let mut k = EcbKey::new();
+        k.set_key(&key128).unwrap();
         let mut b = PT;
         k.encrypt_block(&mut b).unwrap();
         assert_eq!(b, expect128, "AES-128 App C.1 ciphertext");
@@ -809,7 +836,8 @@ mod accel_cross_path_tests {
             0xdd, 0xa9, 0x7c, 0xa4, 0x86, 0x4c, 0xdf, 0xe0, 0x6e, 0xaf, 0x70, 0xa0, 0xec, 0x0d,
             0x71, 0x91,
         ];
-        let k = EcbKey::new(&key192).unwrap();
+        let mut k = EcbKey::new();
+        k.set_key(&key192).unwrap();
         let mut b = PT;
         k.encrypt_block(&mut b).unwrap();
         assert_eq!(b, expect192, "AES-192 App C.2 ciphertext");
@@ -822,7 +850,8 @@ mod accel_cross_path_tests {
             0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49,
             0x60, 0x89,
         ];
-        let k = EcbKey::new(&key256).unwrap();
+        let mut k = EcbKey::new();
+        k.set_key(&key256).unwrap();
         let mut b = PT;
         k.encrypt_block(&mut b).unwrap();
         assert_eq!(b, expect256, "AES-256 App C.3 ciphertext");
@@ -833,12 +862,13 @@ mod accel_cross_path_tests {
     #[test]
     fn dispatch_equals_portable_generic_across_many_blocks() {
         crate::test_support::start_module();
-        let k128 = EcbKey::new(&[0x13; 16]).unwrap();
-        let k192 = EcbKey::new(&[0x37; 24]).unwrap();
-        let k256 = EcbKey::new(&[0x42; 32]).unwrap();
-        let (rk128, _) = k128.schedule.round_keys();
-        let (rk192, _) = k192.schedule.round_keys();
-        let (rk256, _) = k256.schedule.round_keys();
+        let (mut k128, mut k192, mut k256) = (EcbKey::new(), EcbKey::new(), EcbKey::new());
+        k128.set_key(&[0x13; 16]).unwrap();
+        k192.set_key(&[0x37; 24]).unwrap();
+        k256.set_key(&[0x42; 32]).unwrap();
+        let (rk128, _) = k128.schedule.round_keys().unwrap();
+        let (rk192, _) = k192.schedule.round_keys().unwrap();
+        let (rk256, _) = k256.schedule.round_keys().unwrap();
         for i in 0..512u32 {
             let x: [u8; 16] =
                 core::array::from_fn(|j| (i as usize).wrapping_mul(31).wrapping_add(j * 7) as u8);

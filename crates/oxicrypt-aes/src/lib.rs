@@ -92,23 +92,18 @@
 //! - **AES key** ([`GcmKey`], [`CcmKey`], [`CbcKey`], [`CtrKey`],
 //!   [`KwKey`], `EcbKey`) — CSP.
 //!   The key struct stores the expanded round-key schedule; the
-//!   caller's original key bytes are not retained beyond the
-//!   `new(...)` call. The round-key schedule is zeroized via
-//!   [`oxicrypt_zeroize`] when the key is dropped, and the wipe is
-//!   recorded under the wipe identity `RoundKeys`. The schedule is a key,
-//!   not one of the intermediates in the table below. Each key type also has
-//!   a hidden constructor, `new_in_place` (with `new_with_count_in_place`
-//!   for [`GcmKey`] and [`CcmKey`], and `new_with_limit_in_place` for
-//!   [`GcmKey`]), that builds the key in a `MaybeUninit` slot the caller
-//!   provides and expands the schedule there, so the key is never moved.
-//!   A `MaybeUninit` runs no destructor, so the caller must run the key's
-//!   destructor in place, as the C key handle's free does, for the
-//!   zeroize-on-drop to cover the one copy that exists; a slot left
-//!   without its destructor run leaves the schedule unwiped. The public
-//!   `new` constructors return the key by value, and a copy of the
-//!   schedule that the move leaves behind is not zeroized. A copy the
-//!   compiler makes under optimisation is outside what the module can
-//!   observe.
+//!   caller's original key bytes are not retained beyond the setter's
+//!   call. `new()` makes a key that holds no key bytes, and each setter
+//!   expands the schedule where the key lies, so no function of the module
+//!   moves a key that is set. The schedule is zeroized via
+//!   [`oxicrypt_zeroize`] before a setter expands another key into it, when
+//!   the module fails during a setter, and when the key is dropped; each
+//!   wipe is recorded under the wipe identity `RoundKeys`. The schedule is a
+//!   key, not one of the intermediates in the table below. A caller who
+//!   moves a key after setting it may leave a copy of the schedule at the
+//!   old address, which is not zeroized, so a key is best set where it will
+//!   stay. A copy the compiler makes under optimisation is outside what the
+//!   module can observe.
 //! - **GCM IV of an encryption** — CSP from its draw inside
 //!   [`gcm_encrypt`] until the authenticated encryption consumes it, and
 //!   PSP after (SP 800-38D §9.1 item 2; FIPS 140-3 IG C.H Additional
@@ -148,20 +143,25 @@
 //!
 //! # FIPS module gating
 //!
-//! Every public key constructor and mode function calls
+//! Every public key setter and mode function calls
 //! [`oxicrypt_module::require_operational`] and then
 //! [`oxicrypt_module::require_allowed`] for its own mode's
-//! [`oxicrypt_module::Service`] at the key's size: the key constructors
-//! [`GcmKey::new`], [`GcmKey::new_with_count`], [`GcmKey::new_with_limit`],
-//! [`CcmKey::new`], [`CcmKey::new_with_count`], [`CbcKey::new`],
-//! [`CtrKey::new`] and [`KwKey::new`], and every mode function. The
-//! accessors [`GcmKey::invocations`] and [`CcmKey::invocations`] are reads
-//! with no cryptographic effect and apply neither gate. The KWP functions gate on the
-//! KWP service although their key is a [`KwKey`], built under the KW
+//! [`oxicrypt_module::Service`] at the key's size: the setters
+//! [`GcmKey::set_key`], [`GcmKey::set_key_with_count`],
+//! [`GcmKey::set_key_with_limit`], [`CcmKey::set_key`],
+//! [`CcmKey::set_key_with_count`], [`CbcKey::set_key`],
+//! [`CtrKey::set_key`] and [`KwKey::set_key`], and every mode function. A
+//! setter reads the module state again once the schedule is expanded, and
+//! leaves the key empty when the module has failed. `new()` on each key type
+//! and the accessors [`GcmKey::invocations`], [`CcmKey::invocations`] and
+//! [`CcmKey::tag_len`] have no cryptographic effect and apply neither gate.
+//! Between the two gates a mode function refuses a key that is not set with
+//! [`oxicrypt_module::Error::InvalidInput`]. The KWP functions gate on the
+//! KWP service although their key is a [`KwKey`], set under the KW
 //! service. Each mode function calls an ungated crate-private core, which
 //! the power-up self-tests in [`KATS`] call directly during `SelfTest`.
 //!
-//! The hidden constructor `EcbKey::new` is a non-service interface: it
+//! The hidden setter `EcbKey::set_key` is a non-service interface: it
 //! applies no algorithm-profile gate and admits the self-test state, for
 //! the self-tests, CTR_DRBG and CMAC. No service takes an `EcbKey`; the
 //! ECB testing interfaces do, and apply both gates. The hidden per-block
@@ -207,18 +207,25 @@ pub mod modes;
 mod observe;
 mod wipe;
 
-/// Wipe counts for tests in other crates, with the `fault-injection`
-/// feature.
+/// What tests in other crates observe of a key schedule, with the
+/// `fault-injection` feature.
 #[cfg(feature = "fault-injection")]
 #[doc(hidden)]
 pub mod seam {
-    /// The number of AES round-key schedules dropped in this process so
-    /// far, each wiped by its key's `Drop`, every key type and every key
-    /// size counted. The count includes the schedule of a key its
-    /// constructor refused, which is dropped zeroed and unexpanded, so it
-    /// counts schedules dropped, not populated schedules wiped.
+    /// The number of wipes of an AES round-key schedule in this process so
+    /// far, every key type and every key size counted. A setter whose
+    /// checks pass wipes once before it expands the key and once more when
+    /// the module fails, and the drop of a key wipes once, whether or not a
+    /// key was set, so the count is of wipes, not of populated schedules
+    /// wiped.
     pub fn schedule_wipes() -> u64 {
         crate::wipe::seam::wipes(crate::wipe::WipedBuffer::RoundKeys)
+    }
+
+    /// Whether every byte of `key`'s round-key schedule is zero, read where
+    /// the key lies.
+    pub fn schedule_is_zero(key: &crate::EcbKey) -> bool {
+        key.schedule.bytes().iter().all(|&b| b == 0)
     }
 }
 
@@ -238,6 +245,9 @@ pub use modes::{ecb_decrypt, ecb_encrypt};
 
 #[cfg(test)]
 extern crate std;
+
+#[cfg(test)]
+mod set_key_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
@@ -271,8 +281,7 @@ pub(crate) mod test_support {
     };
 
     /// A cipher that refuses its `refused_call`-th block call with
-    /// [`FAILED`] and passes every other call to an AES-256 key of
-    /// `0x66` bytes.
+    /// [`FAILED`] and passes every other call to its key.
     pub(crate) struct FailAt {
         inner: EcbKey,
         pub(crate) calls: Cell<u64>,
@@ -280,12 +289,18 @@ pub(crate) mod test_support {
     }
 
     impl FailAt {
+        /// The cipher without a key.
         pub(crate) fn new(refused_call: u64) -> Self {
             Self {
-                inner: EcbKey::new(&[0x66; 32]).unwrap(),
+                inner: EcbKey::new(),
                 calls: Cell::new(0),
                 refused_call,
             }
+        }
+
+        /// Sets an AES-256 key of `0x66` bytes.
+        pub(crate) fn set_key(&mut self) {
+            self.inner.set_key(&[0x66; 32]).unwrap();
         }
 
         fn call(&self) -> Result<(), Error> {
@@ -353,7 +368,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod gate_tests {
-    use crate::block::KeySchedule;
+    use crate::block::{KeySchedule, KeySize};
     use crate::test_support::{UNSIGNED_TEST_BINARY, isolated, start_module};
     use crate::{
         BlockCipher, CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, cbc_decrypt,
@@ -363,7 +378,7 @@ mod gate_tests {
     };
     use oxicrypt_module::{
         AlgorithmProfile, Error, State, enter_error_state, initialize_with_profile,
-        initialize_with_tests, require_self_test_started_token,
+        initialize_with_tests, require_self_test_started, require_self_test_started_token,
     };
     use std::vec::Vec;
 
@@ -386,82 +401,66 @@ mod gate_tests {
         }
     }
 
-    /// The schedule of `key`, built without any constructor's gate so that
-    /// a mode function's own gate is the one under test.
-    fn schedule(key: &[u8]) -> KeySchedule {
-        let mut s = KeySchedule::zeroed(key.len()).unwrap();
-        s.expand(key);
-        s
+    /// Sets [`KEY128`] in `schedule` without any setter's gate, so that a
+    /// mode function's own gate is the one under test.
+    fn set_ungated(schedule: &mut KeySchedule) {
+        schedule
+            .set(&KEY128, KeySize::Aes128, require_self_test_started)
+            .unwrap();
     }
 
-    /// A constructor's result in the form [`every_entry_point`] records.
-    fn built<K>(r: Result<K, Error>) -> Result<(), ModeError> {
-        r.map(|_| ()).map_err(ModeError::from)
-    }
+    /// The setters of every approved key type, each with any further
+    /// parameter fixed.
+    const SETTERS: [(&str, Setter); 8] = [
+        ("GcmKey::set_key", |k| GcmKey::new().set_key(k)),
+        ("GcmKey::set_key_with_count", |k| {
+            GcmKey::new().set_key_with_count(k, 1)
+        }),
+        ("GcmKey::set_key_with_limit", |k| {
+            GcmKey::new().set_key_with_limit(k, 1)
+        }),
+        ("CcmKey::set_key", |k| CcmKey::new().set_key(k, 16)),
+        ("CcmKey::set_key_with_count", |k| {
+            CcmKey::new().set_key_with_count(k, 16, 1)
+        }),
+        ("CbcKey::set_key", |k| CbcKey::new().set_key(k)),
+        ("CtrKey::set_key", |k| CtrKey::new().set_key(k)),
+        ("KwKey::set_key", |k| KwKey::new().set_key(k)),
+    ];
 
-    /// Calls every public constructor and mode function once with an
-    /// AES-128 key and records each result by name. A decryption takes the
-    /// output of the matching encryption, so each succeeds when its gates
-    /// pass.
+    /// Sets a key in a fresh value of one key type, then drops it.
+    type Setter = fn(&[u8]) -> Result<(), Error>;
+
+    /// Calls every public setter and mode function once with an AES-128
+    /// key and records each result by name. A decryption takes the output
+    /// of the matching encryption, so each succeeds when its gates pass.
     fn every_entry_point() -> Vec<(&'static str, Result<(), ModeError>)> {
-        let mut r: Vec<(&'static str, Result<(), ModeError>)> = std::vec![
-            (
-                "GcmKey::new",
-                GcmKey::new(&KEY128).map(|_| ()).map_err(ModeError::from)
-            ),
-            (
-                "GcmKey::new_with_count",
-                built(GcmKey::new_with_count(&KEY128, 1))
-            ),
-            (
-                "GcmKey::new_with_limit",
-                built(GcmKey::new_with_limit(&KEY128, 1))
-            ),
-            ("CcmKey::new", built(CcmKey::new(&KEY128, 16))),
-            (
-                "CcmKey::new_with_count",
-                built(CcmKey::new_with_count(&KEY128, 16, 1))
-            ),
-            (
-                "CbcKey::new",
-                CbcKey::new(&KEY128).map(|_| ()).map_err(ModeError::from)
-            ),
-            (
-                "CtrKey::new",
-                CtrKey::new(&KEY128).map(|_| ()).map_err(ModeError::from)
-            ),
-            (
-                "KwKey::new",
-                KwKey::new(&KEY128).map(|_| ()).map_err(ModeError::from)
-            ),
-        ];
+        let mut r: Vec<(&'static str, Result<(), ModeError>)> = SETTERS
+            .iter()
+            .map(|(name, set)| (*name, set(&KEY128).map_err(ModeError::from)))
+            .collect();
 
         let pt = [0x11u8; 32];
         let mut ct = [0u8; 32];
         let mut back = [0u8; 32];
 
-        let ecb = EcbKey {
-            schedule: schedule(&KEY128),
-        };
+        let mut ecb = EcbKey::new();
+        set_ungated(&mut ecb.schedule);
         r.push(("ecb_encrypt", ecb_encrypt(&ecb, &pt, &mut ct)));
         r.push(("ecb_decrypt", ecb_decrypt(&ecb, &ct, &mut back)));
 
-        let cbc = CbcKey {
-            schedule: schedule(&KEY128),
-        };
+        let mut cbc = CbcKey::new();
+        set_ungated(&mut cbc.schedule);
         r.push(("cbc_encrypt", cbc_encrypt(&cbc, &[0u8; 16], &pt, &mut ct)));
         r.push(("cbc_decrypt", cbc_decrypt(&cbc, &[0u8; 16], &ct, &mut back)));
 
-        let ctr_key = CtrKey {
-            schedule: schedule(&KEY128),
-        };
+        let mut ctr_key = CtrKey::new();
+        set_ungated(&mut ctr_key.schedule);
         r.push(("ctr", ctr(&ctr_key, &[0u8; 16], &pt, &mut ct)));
 
-        let gcm = GcmKey {
-            schedule: schedule(&KEY128),
-            invocations: core::sync::atomic::AtomicU64::new(0),
-            limit: 1 << 32,
-        };
+        let mut gcm = GcmKey::new();
+        set_ungated(&mut gcm.schedule);
+        gcm.limit = 1 << 32;
         let sealed = gcm_encrypt(&gcm, &mut FixedRbg, b"", &pt, &mut ct);
         let (iv, tag) = sealed.map_or(([0u8; 12], [0u8; 16]), |s| (s.iv, s.tag));
         r.push(("gcm_encrypt", sealed.map(|_| ())));
@@ -470,11 +469,9 @@ mod gate_tests {
             gcm_decrypt(&gcm, &iv, b"", &ct, &tag, &mut back),
         ));
 
-        let ccm = CcmKey {
-            schedule: schedule(&KEY128),
-            tag_len: 16,
-            invocations: core::sync::atomic::AtomicU64::new(0),
-        };
+        let mut ccm = CcmKey::new();
+        set_ungated(&mut ccm.schedule);
+        ccm.tag_len = 16;
         let mut tag = [0u8; 16];
         r.push((
             "ccm_encrypt",
@@ -485,9 +482,8 @@ mod gate_tests {
             ccm_decrypt(&ccm, &[0u8; 13], b"", &ct, &tag, &mut back),
         ));
 
-        let kw = KwKey {
-            schedule: schedule(&KEY128),
-        };
+        let mut kw = KwKey::new();
+        set_ungated(&mut kw.schedule);
         let mut wrapped = [0u8; 40];
         let mut unwrapped = [0u8; 32];
         r.push(("kw_wrap", kw_wrap(&kw, &pt, &mut wrapped)));
@@ -556,7 +552,8 @@ mod gate_tests {
             |_| {
                 initialize_with_tests(UNSIGNED_TEST_BINARY, &[]).unwrap();
                 let started = require_self_test_started_token().unwrap();
-                let key = EcbKey::new(&KEY128).unwrap();
+                let mut key = EcbKey::new();
+                key.set_key(&KEY128).unwrap();
                 let mut block = [0u8; 16];
                 assert_eq!(key.encrypt_block_with(&started, &mut block), Ok(()));
                 assert_ne!(block, [0u8; 16]);
@@ -574,39 +571,20 @@ mod gate_tests {
         );
     }
 
-    /// A key type's constructor, with any further parameter fixed.
-    type Constructor = fn(&[u8]) -> Result<(), Error>;
-
     /// Every key type accepts a 16-, 24- or 32-byte key and refuses any
     /// other length with `InvalidInput`.
     #[test]
     fn key_lengths_accepted() {
         start_module();
         let bytes = [0x5au8; 33];
-        let constructors: [(&str, Constructor); 9] = [
-            ("GcmKey", |k| GcmKey::new(k).map(|_| ())),
-            ("GcmKey::new_with_count", |k| {
-                GcmKey::new_with_count(k, 1).map(|_| ())
-            }),
-            ("GcmKey::new_with_limit", |k| {
-                GcmKey::new_with_limit(k, 1).map(|_| ())
-            }),
-            ("CcmKey", |k| CcmKey::new(k, 16).map(|_| ())),
-            ("CcmKey::new_with_count", |k| {
-                CcmKey::new_with_count(k, 16, 1).map(|_| ())
-            }),
-            ("CbcKey", |k| CbcKey::new(k).map(|_| ())),
-            ("CtrKey", |k| CtrKey::new(k).map(|_| ())),
-            ("KwKey", |k| KwKey::new(k).map(|_| ())),
-            ("EcbKey", |k| EcbKey::new(k).map(|_| ())),
-        ];
-        for (name, new) in constructors {
+        let ecb: (&str, Setter) = ("EcbKey::set_key", |k| EcbKey::new().set_key(k));
+        for (name, set) in SETTERS.into_iter().chain([ecb]) {
             for len in [16, 24, 32] {
-                assert_eq!(new(&bytes[..len]), Ok(()), "{name} refused {len} bytes");
+                assert_eq!(set(&bytes[..len]), Ok(()), "{name} refused {len} bytes");
             }
             for len in [0, 15, 17, 31, 33] {
                 assert_eq!(
-                    new(&bytes[..len]),
+                    set(&bytes[..len]),
                     Err(Error::InvalidInput),
                     "{name} accepted {len} bytes"
                 );
@@ -620,7 +598,7 @@ mod gate_tests {
     fn ccm_tag_lengths_accepted() {
         start_module();
         for tag_len in 0..=17 {
-            let accepted = CcmKey::new(&KEY128, tag_len).is_ok();
+            let accepted = CcmKey::new().set_key(&KEY128, tag_len).is_ok();
             assert_eq!(
                 accepted,
                 matches!(tag_len, 8 | 10 | 12 | 14 | 16),

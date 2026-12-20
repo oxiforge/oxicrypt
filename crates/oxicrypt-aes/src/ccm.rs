@@ -51,7 +51,7 @@
 //! of where the tag differs; no target varies where a wrong CCM tag
 //! differs.
 //!
-//! The tag length is fixed per key (SP 800-38C §5.3): [`CcmKey::new`]
+//! The tag length is fixed per key (SP 800-38C §5.3): [`CcmKey::set_key`]
 //! takes it, and every call under the key produces or checks a tag of
 //! that length.
 //!
@@ -95,14 +95,14 @@
     clippy::needless_range_loop
 )]
 
-use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use oxicrypt_module::{
-    Error, SelfTestStarted, require_allowed, require_operational, require_self_test_started_token,
+    Error, SelfTestStarted, require_allowed, require_operational, require_operational_for_output,
+    require_self_test_started_token,
 };
 
-use crate::block::{CCM_SERVICES, KeySchedule};
+use crate::block::{CCM_SERVICES, KeySchedule, KeySize};
 use crate::modes::{BlockCipher, ModeError};
 use crate::observe;
 use crate::wipe::{WipedBlock, WipedBuffer};
@@ -140,12 +140,24 @@ const CCM_INVOCATION_LIMIT: u64 = 1 << 61;
 /// The limit applies to the key bytes, which the module sees only within
 /// one instance. An operator who uses the same key in several processes
 /// or across a restart sums their counts ([`CcmKey::invocations`],
-/// [`CcmKey::new_with_count`]) and establishes a new key before the sum
+/// [`CcmKey::set_key_with_count`]) and establishes a new key before the sum
 /// reaches 2^61.
 ///
+/// Moving a key after it is set may leave a copy of its schedule at the old
+/// address, which nothing zeroizes. Set the key where it will stay.
+///
+/// A key cannot be cloned:
+///
 /// ```compile_fail,E0599
-/// let k = oxicrypt_aes::CcmKey::new(&[0u8; 16], 16).unwrap();
+/// let k = oxicrypt_aes::CcmKey::new();
 /// let k2 = k.clone();
+/// ```
+///
+/// It can be borrowed:
+///
+/// ```
+/// let k = oxicrypt_aes::CcmKey::new();
+/// let k2 = &k;
 /// ```
 pub struct CcmKey {
     pub(crate) schedule: KeySchedule,
@@ -154,119 +166,81 @@ pub struct CcmKey {
 }
 
 impl CcmKey {
-    /// Builds a CCM key from 16, 24 or 32 bytes of key material, with a
-    /// tag length of `tag_len` bytes, one of 8, 10, 12, 14 or 16, and an
-    /// invocation count of 0.
+    /// An empty key: it holds no key bytes, and [`ccm_encrypt`] and
+    /// [`ccm_decrypt`] refuse it with [`Error::InvalidInput`] until one of
+    /// the setters succeeds.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            schedule: KeySchedule::new(),
+            tag_len: 0,
+            invocations: AtomicU64::new(0),
+        }
+    }
+
+    /// Sets a key of 16, 24 or 32 bytes, with a tag length of `tag_len`
+    /// bytes, one of 8, 10, 12, 14 or 16, and an invocation count of 0,
+    /// expanding its schedule where this value lies.
+    ///
+    /// A refusal of the checks changes nothing: a key already set stays
+    /// set, with its tag length and count as they were. After them the
+    /// old schedule is zeroized before the new one is expanded.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] unless the module is
+    /// In this order: [`Error::NotOperational`] unless the module is
     /// `Operational`, [`Error::InvalidInput`] unless `key` is 16, 24 or 32
-    /// bytes and `tag_len` is in the set above, and
-    /// [`Error::AlgorithmRestricted`] when the active profile does not
-    /// permit AES-CCM at that key size.
-    ///
-    /// The key is returned by value, as is that of
-    /// [`CcmKey::new_with_count`]; a copy of the schedule that the move
-    /// leaves behind is not zeroized.
-    pub fn new(key: &[u8], tag_len: usize) -> Result<Self, Error> {
-        Self::build(key, tag_len, 0)
+    /// bytes, [`Error::AlgorithmRestricted`] when the active profile does
+    /// not permit AES-CCM at that key size, and [`Error::InvalidInput`]
+    /// unless `tag_len` is in the set above. The module state is read again
+    /// after the expansion: if the module has failed, the key is left empty
+    /// and [`Error::NotOperational`] is returned.
+    pub fn set_key(&mut self, key: &[u8], tag_len: usize) -> Result<(), Error> {
+        self.set(key, tag_len, 0)
     }
 
-    /// Builds the key as [`CcmKey::new`] does, in `slot`, and returns a
-    /// reference to it there: the schedule is expanded where the key will
-    /// stay, so the key is never moved.
-    ///
-    /// `slot` is treated as uninitialised; a value already in it is
-    /// overwritten without being dropped. On success the caller owns the
-    /// initialised value and must run its destructor in place, which
-    /// zeroizes the schedule. A `MaybeUninit` runs no destructor of its
-    /// own, so the caller embeds the slot in a type whose `Drop` runs the
-    /// value's, as the C key handle does, or calls
-    /// `MaybeUninit::assume_init_drop`; a slot left without its destructor
-    /// run leaves the schedule unwiped. On an error `slot` has not been
-    /// written.
+    /// Sets a key as [`CcmKey::set_key`] does, with its count starting at
+    /// `used`: the block-cipher invocations an earlier instance of the same
+    /// key bytes performed, as read from [`CcmKey::invocations`].
     ///
     /// # Errors
     ///
-    /// The errors of [`CcmKey::new`].
-    #[doc(hidden)]
-    pub fn new_in_place<'a>(
-        slot: &'a mut MaybeUninit<Self>,
-        key: &[u8],
-        tag_len: usize,
-    ) -> Result<&'a mut Self, Error> {
-        Self::build_in_place(slot, key, tag_len, 0)
-    }
-
-    /// [`CcmKey::new_with_count`] in `slot`, as [`CcmKey::new_in_place`]
-    /// is [`CcmKey::new`] there.
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`CcmKey::new_with_count`].
-    #[doc(hidden)]
-    pub fn new_with_count_in_place<'a>(
-        slot: &'a mut MaybeUninit<Self>,
+    /// The errors of [`CcmKey::set_key`], with [`Error::InvalidInput`] when
+    /// `used` is above 2^61 as the last check before the key is changed.
+    pub fn set_key_with_count(
+        &mut self,
         key: &[u8],
         tag_len: usize,
         used: u64,
-    ) -> Result<&'a mut Self, Error> {
-        Self::build_in_place(slot, key, tag_len, used)
-    }
-
-    /// Builds a CCM key as [`CcmKey::new`] does, with its count preloaded
-    /// to `used`: the block-cipher invocations an earlier instance of the
-    /// same key bytes performed, as read from [`CcmKey::invocations`].
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`CcmKey::new`], checked first, then
-    /// [`Error::InvalidInput`] when `used` is above 2^61.
-    pub fn new_with_count(key: &[u8], tag_len: usize, used: u64) -> Result<Self, Error> {
-        Self::build(key, tag_len, used)
+    ) -> Result<(), Error> {
+        self.set(key, tag_len, used)
     }
 
     /// The number of block-cipher invocations reserved under this key,
-    /// including any preloaded by [`CcmKey::new_with_count`].
+    /// including any preloaded by [`CcmKey::set_key_with_count`]; 0 when no
+    /// key is set.
     pub fn invocations(&self) -> u64 {
         self.invocations.load(Ordering::Relaxed)
     }
 
-    /// The gates and argument checks of every constructor, returning the
-    /// key with a zeroed schedule for `key` to be expanded into.
-    fn admit(key: &[u8], tag_len: usize, used: u64) -> Result<Self, Error> {
-        let schedule = KeySchedule::admit(key.len(), CCM_SERVICES)?;
+    /// The body of every setter.
+    fn set(&mut self, key: &[u8], tag_len: usize, used: u64) -> Result<(), Error> {
+        let size = KeySize::admit(key.len(), CCM_SERVICES)?;
         if !tlen_valid(tag_len) || used > CCM_INVOCATION_LIMIT {
             return Err(Error::InvalidInput);
         }
-        Ok(Self {
-            schedule,
-            tag_len,
-            invocations: AtomicU64::new(used),
-        })
+        self.tag_len = 0;
+        self.invocations = AtomicU64::new(0);
+        self.schedule
+            .set(key, size, require_operational_for_output)?;
+        self.tag_len = tag_len;
+        self.invocations = AtomicU64::new(used);
+        Ok(())
     }
 
-    fn build(key: &[u8], tag_len: usize, used: u64) -> Result<Self, Error> {
-        let mut k = Self::admit(key, tag_len, used)?;
-        k.schedule.expand(key);
-        Ok(k)
-    }
-
-    fn build_in_place<'a>(
-        slot: &'a mut MaybeUninit<Self>,
-        key: &[u8],
-        tag_len: usize,
-        used: u64,
-    ) -> Result<&'a mut Self, Error> {
-        let k = slot.write(Self::admit(key, tag_len, used)?);
-        k.schedule.expand(key);
-        Ok(k)
-    }
-
-    /// The tag length in bytes, one of 8, 10, 12, 14 or 16, fixed at
-    /// construction: the length [`ccm_encrypt`] writes and [`ccm_decrypt`]
-    /// verifies.
+    /// The tag length in bytes, one of 8, 10, 12, 14 or 16, fixed when the
+    /// key is set: the length [`ccm_encrypt`] writes and [`ccm_decrypt`]
+    /// verifies. 0 when no key is set.
     pub const fn tag_len(&self) -> usize {
         self.tag_len
     }
@@ -295,6 +269,12 @@ impl CcmKey {
                 Err(current) => used = current,
             }
         }
+    }
+}
+
+impl Default for CcmKey {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -603,8 +583,9 @@ fn malformed(nonce_len: usize, aad_len: usize, payload_len: usize) -> u8 {
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-CCM at the key's size;
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-CCM at the key's size;
 /// [`ModeError::InvalidTagLength`] when `tag_out` is not the key's tag
 /// length; [`ModeError::LengthMismatch`] when `ciphertext_out` is not the
 /// plaintext's length; [`ModeError::Module`] carrying
@@ -623,7 +604,7 @@ pub fn ccm_encrypt(
     tag_out: &mut [u8],
 ) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(CCM_SERVICES))?;
+    require_allowed(key.schedule.service(CCM_SERVICES)?)?;
     if tag_out.len() != key.tag_len() {
         return Err(ModeError::InvalidTagLength);
     }
@@ -734,8 +715,9 @@ pub(crate) fn ccm_encrypt_core<C: BlockCipher>(
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-CCM at the key's size;
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-CCM at the key's size;
 /// [`ModeError::InvalidTagLength`] when `tag` is not the key's tag
 /// length; [`ModeError::LengthMismatch`] when `plaintext_out` is not the
 /// ciphertext's length; [`ModeError::Module`] carrying
@@ -752,7 +734,7 @@ pub fn ccm_decrypt(
     plaintext_out: &mut [u8],
 ) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(CCM_SERVICES))?;
+    require_allowed(key.schedule.service(CCM_SERVICES)?)?;
     if tag.len() != key.tag_len() {
         return Err(ModeError::InvalidTagLength);
     }
@@ -905,7 +887,8 @@ mod tests {
             0x58, 0x12, 0xee, 0xf0, 0x8e, 0x3f, 0xb1, 0x5f, 0x42, 0x27, 0xe0, 0xd9, 0x89, 0xa4,
             0xd5, 0x87, 0xa8, 0xcf,
         ];
-        let k = CcmKey::new(&key, 16).unwrap();
+        let mut k = CcmKey::new();
+        k.set_key(&key, 16).unwrap();
         let mut out = [0u8; 32];
         let (ct, tag) = out.split_at_mut(16);
         ccm_encrypt(&k, &nonce, &aad, &pt, ct, tag).unwrap();
@@ -941,7 +924,8 @@ mod tests {
             0x26, 0xaf, 0x40, 0xbc, 0xe5, 0x8f, 0xd4, 0xcd, 0x65, 0x48, 0xdf, 0x90, 0xa0, 0x33,
             0x7c, 0x84, 0x20, 0x04,
         ];
-        let k = CcmKey::new(&key, 16).unwrap();
+        let mut k = CcmKey::new();
+        k.set_key(&key, 16).unwrap();
         let mut out = [0u8; 32];
         let (ct, tag) = out.split_at_mut(16);
         ccm_encrypt(&k, &nonce, &aad, &pt, ct, tag).unwrap();
@@ -978,7 +962,8 @@ mod tests {
             0xd2, 0x2a, 0x6f, 0x9d, 0x28, 0xfc, 0xb6, 0x42, 0x34, 0xe1, 0xcd, 0x79, 0x3c, 0x41,
             0x44, 0xf1, 0xda, 0x50,
         ];
-        let k = CcmKey::new(&key, 16).unwrap();
+        let mut k = CcmKey::new();
+        k.set_key(&key, 16).unwrap();
         let mut out = [0u8; 32];
         let (ct, tag) = out.split_at_mut(16);
         ccm_encrypt(&k, &nonce, &aad, &pt, ct, tag).unwrap();
@@ -1012,7 +997,8 @@ mod tests {
             0xd5, 0x87, 0xa8, 0xcf,
         ];
         ct[0] ^= 0x01;
-        let k = CcmKey::new(&key, 16).unwrap();
+        let mut k = CcmKey::new();
+        k.set_key(&key, 16).unwrap();
         let mut dec = [0xA5u8; 16];
         let (ct, tag) = ct.split_at(16);
         let err = ccm_decrypt(&k, &nonce, &aad, ct, tag, &mut dec).unwrap_err();
@@ -1101,7 +1087,8 @@ mod tests {
             &["matching", "mismatching"],
             |setting| {
                 crate::test_support::start_module();
-                let k = CcmKey::new(&KEY, 16).unwrap();
+                let mut k = CcmKey::new();
+                k.set_key(&KEY, 16).unwrap();
                 let pt = [0x3cu8; 37];
                 let (ct, mut tag) = seal(&k, b"header", &pt);
                 if setting == "mismatching" {
@@ -1133,7 +1120,8 @@ mod tests {
     #[test]
     fn ccm_decrypt_one_error_for_all_invalid_inputs() {
         crate::test_support::start_module();
-        let k = CcmKey::new(&KEY, 16).unwrap();
+        let mut k = CcmKey::new();
+        k.set_key(&KEY, 16).unwrap();
         let (ct, tag) = seal(&k, b"aad", &[0x77u8; 20]);
         let mut out = [SENTINEL; 20];
         for nonce_len in [0, 6, 14, 16] {
@@ -1226,7 +1214,8 @@ mod tests {
             &["every shape"],
             |_| {
                 crate::test_support::start_module();
-                let k = CcmKey::new(&KEY, 16).unwrap();
+                let mut k = CcmKey::new();
+                k.set_key(&KEY, 16).unwrap();
                 let nonces = [0x1cu8; 64];
                 let wrong_tag = [0x5au8; 16];
 
@@ -1316,7 +1305,8 @@ mod tests {
         use super::SUBSTITUTE_NONCE;
 
         crate::test_support::start_module();
-        let k = CcmKey::new(&KEY, 16).unwrap();
+        let mut k = CcmKey::new();
+        k.set_key(&KEY, 16).unwrap();
         let nonces = [0u8; 14];
         let pt = std::vec![0x77u8; len];
         let mut ct = std::vec![0u8; len];
@@ -1352,25 +1342,18 @@ mod tests {
         assert_substitute_nonce_never_verifies(65_536, &[13]);
     }
 
-    /// Tags shorter than 64 bits are refused at construction, 64 bits
+    /// Tags shorter than 64 bits are refused when the key is set, 64 bits
     /// being the shortest accepted.
     #[test]
     fn ccm_key_refuses_short_tag() {
         crate::test_support::start_module();
+        let refused = Err(oxicrypt_module::Error::InvalidInput);
+        let mut k = CcmKey::new();
         for tag_len in [0, 2, 4, 6, 7] {
-            assert!(
-                matches!(
-                    CcmKey::new(&KEY, tag_len),
-                    Err(oxicrypt_module::Error::InvalidInput)
-                ),
-                "{tag_len}"
-            );
-            assert!(
-                CcmKey::new_with_count(&KEY, tag_len, 0).is_err(),
-                "{tag_len}"
-            );
+            assert_eq!(k.set_key(&KEY, tag_len), refused, "{tag_len}");
+            assert_eq!(k.set_key_with_count(&KEY, tag_len, 0), refused, "{tag_len}");
         }
-        let k = CcmKey::new(&KEY, 8).unwrap();
+        k.set_key(&KEY, 8).unwrap();
         let (ct, tag) = seal(&k, b"", b"payload");
         assert_eq!(tag.len(), 8);
         let mut out = [0u8; 7];
@@ -1384,7 +1367,8 @@ mod tests {
     #[test]
     fn ccm_empty_payload_round_trip() {
         crate::test_support::start_module();
-        let k = CcmKey::new(&KEY, 16).unwrap();
+        let mut k = CcmKey::new();
+        k.set_key(&KEY, 16).unwrap();
         let (ct, tag) = seal(&k, b"aad", b"");
         assert!(ct.is_empty());
         assert_eq!(tag.len(), 16);
@@ -1410,7 +1394,8 @@ mod tests {
     #[test]
     fn ccm_invocation_accounting() {
         crate::test_support::start_module();
-        let k = CcmKey::new(&KEY, 16).unwrap();
+        let mut k = CcmKey::new();
+        k.set_key(&KEY, 16).unwrap();
         let mut spent = 0u64;
         let mut charge = |k: &CcmKey| {
             let now = k.invocations();
@@ -1506,9 +1491,11 @@ mod tests {
     fn ccm_key_exhausts_at_2_61() {
         crate::test_support::start_module();
         let pt = [9u8; 16];
-        let probe = CcmKey::new(&KEY, 16).unwrap();
+        let mut probe = CcmKey::new();
+        probe.set_key(&KEY, 16).unwrap();
         let cost = encrypt_calls(&probe, b"", &pt);
-        let k = CcmKey::new_with_count(&KEY, 16, LIMIT - cost).unwrap();
+        let mut k = CcmKey::new();
+        k.set_key_with_count(&KEY, 16, LIMIT - cost).unwrap();
         let (ct, tag) = seal(&k, b"", &pt);
         assert_eq!(k.invocations(), LIMIT);
         let decrypt_cost = decrypt_calls(&probe, b"", &ct, &tag);
@@ -1528,7 +1515,10 @@ mod tests {
         assert_eq!(out, [SENTINEL; 16]);
         assert_eq!(k.invocations(), LIMIT);
 
-        let exact = CcmKey::new_with_count(&KEY, 16, LIMIT - decrypt_cost).unwrap();
+        let mut exact = CcmKey::new();
+        exact
+            .set_key_with_count(&KEY, 16, LIMIT - decrypt_cost)
+            .unwrap();
         assert_eq!(
             ccm_decrypt(&exact, &NONCE, b"", &ct, &tag, &mut out),
             Ok(())
@@ -1537,7 +1527,10 @@ mod tests {
         assert_eq!(exact.invocations(), LIMIT);
 
         let mut out = [SENTINEL; 16];
-        let short = CcmKey::new_with_count(&KEY, 16, LIMIT - decrypt_cost + 1).unwrap();
+        let mut short = CcmKey::new();
+        short
+            .set_key_with_count(&KEY, 16, LIMIT - decrypt_cost + 1)
+            .unwrap();
         assert_eq!(
             ccm_decrypt(&short, &NONCE, b"", &ct, &tag, &mut out),
             Err(EXHAUSTED)
@@ -1545,16 +1538,13 @@ mod tests {
         assert_eq!(out, [SENTINEL; 16]);
         assert_eq!(short.invocations(), LIMIT - decrypt_cost + 1);
 
-        assert!(matches!(
-            CcmKey::new_with_count(&KEY, 16, LIMIT + 1),
-            Err(oxicrypt_module::Error::InvalidInput)
-        ));
+        let mut full = CcmKey::new();
         assert_eq!(
-            CcmKey::new_with_count(&KEY, 16, LIMIT)
-                .unwrap()
-                .invocations(),
-            LIMIT
+            full.set_key_with_count(&KEY, 16, LIMIT + 1),
+            Err(oxicrypt_module::Error::InvalidInput)
         );
+        full.set_key_with_count(&KEY, 16, LIMIT).unwrap();
+        assert_eq!(full.invocations(), LIMIT);
     }
 
     /// A nonce length outside 7 to 13 and a payload too long for the
@@ -1563,7 +1553,8 @@ mod tests {
     #[test]
     fn ccm_encrypt_parameter_error_spends_nothing() {
         crate::test_support::start_module();
-        let k = CcmKey::new(&KEY, 16).unwrap();
+        let mut k = CcmKey::new();
+        k.set_key(&KEY, 16).unwrap();
         let pt = [0x77u8; 20];
         let mut ct = [0u8; 20];
         let mut tag = [0u8; 16];
@@ -1601,7 +1592,8 @@ mod tests {
     fn ccm_aad_length_encoding_boundary() {
         crate::test_support::start_module();
         let started = oxicrypt_module::require_self_test_started_token().unwrap();
-        let k = CcmKey::new(&KEY, 16).unwrap();
+        let mut k = CcmKey::new();
+        k.set_key(&KEY, 16).unwrap();
         let cases: [(usize, &[u8]); 2] = [
             (0xFEFF, &[0xFE, 0xFF]),
             (0xFF00, &[0xFF, 0xFE, 0x00, 0x00, 0xFF, 0x00]),

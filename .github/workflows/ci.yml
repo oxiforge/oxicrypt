@@ -846,7 +846,7 @@ jobs:
             --skip tests::spincell_child_wipes_parent_contents 2>&1 | tee /tmp/miri-platform.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-platform.log \
             || { echo "the oxicrypt-platform Miri run passed no tests" >&2; exit 1; }
-      # The first four skipped tests run their bodies through
+      # The first seven skipped tests run their bodies through
       # `test_support::isolated`, which re-executes the test binary as a
       # child process; Miri cannot spawn a process and aborts the run. They
       # run in the test job. The other six callers of `isolated` are behind
@@ -873,6 +873,9 @@ jobs:
             --skip forbidden_mode_refused_under_cnsa_profile \
             --skip held_token_refused_after_error_state \
             --skip kw_unwrap_fail_leaves_buffer_wiped \
+            --skip set_key_states_profile_refused \
+            --skip set_key_states_module_failed \
+            --skip ecb_key_self_test_admission \
             --skip ccm_aad_length_encoding_boundary \
             --skip ccm_substitute_nonce_never_verifies_long_payload 2>&1 | tee /tmp/miri-aes.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-aes.log \

@@ -10,11 +10,6 @@
 # `bun scripts/check-lama-coverage.ts --list` prints the undocumented items it
 # finds in this format. It is a diagnostic: the pre-push check fails when this
 # file gains a line relative to its merge base with origin/main.
-oxicrypt-aes const KWP_IV_PREFIX
-oxicrypt-aes const KW_DEFAULT_IV
-oxicrypt-aes fn kw_unwrap
-oxicrypt-aes fn kwp_unwrap
-oxicrypt-cmac const BLOCK_SIZE
 oxicrypt-dh const KEY_BYTES
 oxicrypt-drbg const HASH_DRBG_MAX_DF_INPUT
 oxicrypt-drbg const HMAC_DRBG_MAX_PROVIDED

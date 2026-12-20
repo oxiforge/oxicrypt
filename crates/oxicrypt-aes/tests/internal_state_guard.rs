@@ -1,4 +1,4 @@
-//! The non-service constructor of `oxicrypt-aes` calls
+//! The non-service key setter of `oxicrypt-aes` calls
 //! `oxicrypt_module::require_self_test_started`, which admits a call in
 //! `Operational`, and in `SelfTest` only on the thread running the power-up
 //! self-tests. These tests show it refused in `PowerOff`, `Error` and
@@ -46,9 +46,9 @@ const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
     run: || Ok(()),
 }];
 
-/// Calls the non-service constructor.
+/// Calls the non-service setter.
 fn probe() -> Result<(), Error> {
-    oxicrypt_aes::EcbKey::new(&[0u8; 16]).map(|_| ())
+    oxicrypt_aes::EcbKey::new().set_key(&[0u8; 16])
 }
 
 fn assert_refused(expected: State) {
@@ -107,14 +107,15 @@ fn internal_admits_self_test_and_casts_run() {
     });
 }
 
-/// An object built while the module is operational produces no output
+/// A key set while the module is operational produces no output
 /// once the module has entered the error state.
 #[test]
 fn live_object_refuses_output_after_error() {
     isolated("live_object_refuses_output_after_error", || {
         initialize_with_tests(UNSIGNED_TEST_BINARY, &[]).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(state(), State::Operational);
-        let key = oxicrypt_aes::GcmKey::new(&[0x0b; 16]).unwrap();
+        let mut key = oxicrypt_aes::GcmKey::new();
+        key.set_key(&[0x0b; 16]).unwrap();
         oxicrypt_module::enter_error_state("live-object refusal test");
         let refused: Result<(), Error> = Err(Error::NotOperational {
             current: State::Error,

@@ -176,7 +176,7 @@ mod tests {
     use oxicrypt_module::{State, initialize_with_tests, state};
 
     /// The KATs run as the power-up self-tests do: in `SelfTest`, where the
-    /// ungated constructor and core they use admit the call. Initialisation
+    /// ungated key setter and core they use admit the call. Initialisation
     /// happens once per process, so the test runs in a process of its own.
     #[test]
     fn all_kats_pass() {

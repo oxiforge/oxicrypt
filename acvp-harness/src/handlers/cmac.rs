@@ -111,10 +111,11 @@ fn handle_cmac_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
             .and_then(JsonValue::as_str)
             .ok_or(DispatchError::MissingField("message"))?;
         let msg_bytes = hex::decode(msg_hex)?;
+        let mut k = CmacKey::new();
+        set_cmac_key(&mut k, key_len_bits, &key_bytes, mac_len_bytes)?;
 
         let resp = match direction {
             CmacDirection::Gen => {
-                let k = cmac_key(key_len_bits, &key_bytes, mac_len_bytes)?;
                 let mut tag = vec![0u8; mac_len_bytes];
                 cmac(&k, &msg_bytes, &mut tag)
                     .map_err(|_e| DispatchError::Crypto("CMAC generation error"))?;
@@ -132,7 +133,6 @@ fn handle_cmac_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
                     .and_then(JsonValue::as_str)
                     .ok_or(DispatchError::MissingField("mac"))?;
                 let expected_mac = hex::decode(expected_hex)?;
-                let k = cmac_key(key_len_bits, &key_bytes, mac_len_bytes)?;
                 let passed = match cmac_verify(&k, &msg_bytes, &expected_mac) {
                     Ok(()) => true,
                     Err(ModeError::TagMismatch | ModeError::InvalidTagLength) => false,
@@ -153,9 +153,14 @@ fn handle_cmac_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
     ]))
 }
 
-/// A CMAC key of the group's `keyLen` (bits) with a MAC length of
-/// `mac_len` bytes.
-fn cmac_key(key_len_bits: u64, key: &[u8], mac_len: usize) -> Result<CmacKey, DispatchError> {
+/// Sets `cmac_key` from a key of the group's `keyLen` (bits) with a MAC
+/// length of `mac_len` bytes.
+fn set_cmac_key(
+    cmac_key: &mut CmacKey,
+    key_len_bits: u64,
+    key: &[u8],
+    mac_len: usize,
+) -> Result<(), DispatchError> {
     let (key_len, mismatch, failure) = match key_len_bits {
         128 => (
             16,
@@ -177,5 +182,7 @@ fn cmac_key(key_len_bits: u64, key: &[u8], mac_len: usize) -> Result<CmacKey, Di
     if key.len() != key_len {
         return Err(DispatchError::Crypto(mismatch));
     }
-    CmacKey::new(key, mac_len).map_err(|_e| DispatchError::Crypto(failure))
+    cmac_key
+        .set_key(key, mac_len)
+        .map_err(|_e| DispatchError::Crypto(failure))
 }

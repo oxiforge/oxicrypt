@@ -1,5 +1,5 @@
 //! The AES registrations against the module: each registered length is
-//! one the module's key constructors accept, the length below the floor
+//! one the module's key setters accept, the length below the floor
 //! is one they refuse, and every group in the vendored CCM slices uses
 //! registered lengths.
 
@@ -40,14 +40,18 @@ fn gcm_key_lengths_are_ones_gcm_key_accepts() {
     for bits in &keys {
         let bytes = usize::try_from(bits / 8).unwrap();
         assert!(
-            oxicrypt_aes::GcmKey::new(&[0u8; 32][..bytes]).is_ok(),
-            "GcmKey::new refuses registered keyLen {bits}"
+            oxicrypt_aes::GcmKey::new()
+                .set_key(&[0u8; 32][..bytes])
+                .is_ok(),
+            "GcmKey::set_key refuses registered keyLen {bits}"
         );
     }
     for bytes in [15, 17, 31, 33] {
         assert!(
-            oxicrypt_aes::GcmKey::new(&[0u8; 33][..bytes]).is_err(),
-            "GcmKey::new accepts an unregistered key of {bytes} bytes"
+            oxicrypt_aes::GcmKey::new()
+                .set_key(&[0u8; 33][..bytes])
+                .is_err(),
+            "GcmKey::set_key accepts an unregistered key of {bytes} bytes"
         );
     }
     assert_eq!(numbers(cap.get("ivLen").unwrap()), [96]);
@@ -62,12 +66,19 @@ fn ccm_tag_lengths_are_ones_ccm_key_accepts() {
     for bits in &tags {
         let bytes = usize::try_from(bits / 8).unwrap();
         assert!(
-            oxicrypt_aes::CcmKey::new(&[0u8; 16], bytes).is_ok(),
-            "CcmKey::new refuses registered tagLen {bits}"
+            oxicrypt_aes::CcmKey::new()
+                .set_key(&[0u8; 16], bytes)
+                .is_ok(),
+            "CcmKey::set_key refuses registered tagLen {bits}"
         );
     }
-    assert!(oxicrypt_aes::CcmKey::new(&[0u8; 16], 6).is_err());
-    assert!(oxicrypt_aes::CcmKey::new(&[0u8; 16], 7).is_err());
+    for bytes in [6, 7] {
+        assert!(
+            oxicrypt_aes::CcmKey::new()
+                .set_key(&[0u8; 16], bytes)
+                .is_err()
+        );
+    }
 }
 
 #[test]
@@ -90,12 +101,19 @@ fn cmac_mac_length_floor_is_the_cmac_key_floor() {
     for bits in &registered {
         let bytes = usize::try_from(bits / 8).unwrap();
         assert!(
-            oxicrypt_cmac::CmacKey::new(&[0u8; 16], bytes).is_ok(),
-            "CmacKey::new refuses registered macLen {bits}"
+            oxicrypt_cmac::CmacKey::new()
+                .set_key(&[0u8; 16], bytes)
+                .is_ok(),
+            "CmacKey::set_key refuses registered macLen {bits}"
         );
     }
-    assert!(oxicrypt_cmac::CmacKey::new(&[0u8; 16], 7).is_err());
-    assert!(oxicrypt_cmac::CmacKey::new(&[0u8; 16], 17).is_err());
+    for bytes in [7, 17] {
+        assert!(
+            oxicrypt_cmac::CmacKey::new()
+                .set_key(&[0u8; 16], bytes)
+                .is_err()
+        );
+    }
 }
 
 #[test]

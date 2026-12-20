@@ -78,8 +78,6 @@
     clippy::trivially_copy_pass_by_ref
 )]
 
-use core::mem::MaybeUninit;
-
 #[cfg(any(test, feature = "testing-interfaces"))]
 use oxicrypt_module::require_self_test_started;
 use oxicrypt_module::{
@@ -106,61 +104,61 @@ pub const KWP_IV_PREFIX: [u8; 4] = [0xA6, 0x59, 0x59, 0xA6];
 /// An AES key bound to key wrapping (SP 800-38F): KW and KWP, in the
 /// forward- and inverse-cipher directions.
 ///
+/// Moving a key after [`KwKey::set_key`] may leave a copy of its schedule
+/// at the old address, which nothing zeroizes. Set the key where it will
+/// stay.
+///
+/// A key cannot be cloned:
+///
 /// ```compile_fail,E0599
-/// let k = oxicrypt_aes::KwKey::new(&[0u8; 16]).unwrap();
+/// let k = oxicrypt_aes::KwKey::new();
 /// let k2 = k.clone();
+/// ```
+///
+/// It can be borrowed:
+///
+/// ```
+/// let k = oxicrypt_aes::KwKey::new();
+/// let k2 = &k;
 /// ```
 pub struct KwKey {
     pub(crate) schedule: KeySchedule,
 }
 
 impl KwKey {
-    /// Builds a key-wrapping key from 16, 24 or 32 bytes of key material.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::NotOperational`] unless the module is
-    /// `Operational`, [`Error::InvalidInput`] unless `key` is 16, 24 or 32
-    /// bytes, and [`Error::AlgorithmRestricted`] when the active profile
-    /// does not permit AES-KW at that key size.
-    ///
-    /// The key is returned by value; a copy of the schedule that the move
-    /// leaves behind is not zeroized.
-    pub fn new(key: &[u8]) -> Result<Self, Error> {
-        let mut k = Self {
-            schedule: KeySchedule::admit(key.len(), KW_SERVICES)?,
-        };
-        k.schedule.expand(key);
-        Ok(k)
+    /// An empty key: it holds no key bytes, and the wrapping functions
+    /// refuse it with [`Error::InvalidInput`] until [`KwKey::set_key`]
+    /// succeeds.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            schedule: KeySchedule::new(),
+        }
     }
 
-    /// Builds the key as [`KwKey::new`] does, in `slot`, and returns a
-    /// reference to it there: the schedule is expanded where the key will
-    /// stay, so the key is never moved.
+    /// Sets a key-wrapping key of 16, 24 or 32 bytes, expanding its
+    /// schedule where this value lies.
     ///
-    /// `slot` is treated as uninitialised; a value already in it is
-    /// overwritten without being dropped. On success the caller owns the
-    /// initialised value and must run its destructor in place, which
-    /// zeroizes the schedule. A `MaybeUninit` runs no destructor of its
-    /// own, so the caller embeds the slot in a type whose `Drop` runs the
-    /// value's, as the C key handle does, or calls
-    /// `MaybeUninit::assume_init_drop`; a slot left without its destructor
-    /// run leaves the schedule unwiped. On an error `slot` has not been
-    /// written.
+    /// A refusal of the checks changes nothing: a key already set stays
+    /// set. After them the old schedule is zeroized before the new one is
+    /// expanded.
     ///
     /// # Errors
     ///
-    /// The errors of [`KwKey::new`].
-    #[doc(hidden)]
-    pub fn new_in_place<'a>(
-        slot: &'a mut MaybeUninit<Self>,
-        key: &[u8],
-    ) -> Result<&'a mut Self, Error> {
-        let k = slot.write(Self {
-            schedule: KeySchedule::admit(key.len(), KW_SERVICES)?,
-        });
-        k.schedule.expand(key);
-        Ok(k)
+    /// In this order: [`Error::NotOperational`] unless the module is
+    /// `Operational`, [`Error::InvalidInput`] unless `key` is 16, 24 or 32
+    /// bytes, and [`Error::AlgorithmRestricted`] when the active profile
+    /// does not permit AES-KW at that key size. The module state is read
+    /// again after the expansion: if the module has failed, the key is left
+    /// empty and [`Error::NotOperational`] is returned.
+    pub fn set_key(&mut self, key: &[u8]) -> Result<(), Error> {
+        self.schedule.set_for(key, KW_SERVICES)
+    }
+}
+
+impl Default for KwKey {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -355,8 +353,9 @@ fn ct_eq8(a: &[u8; SEMI], b: &[u8; SEMI]) -> bool {
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-KW at the key's size.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-KW at the key's size.
 /// Returns [`ModeError::InvalidPayloadLength`] when `plaintext` is 2^54
 /// semiblocks or longer, and [`ModeError::LengthMismatch`] when it is
 /// shorter than 16 bytes or not a multiple of 8, or `ciphertext_out` is
@@ -368,7 +367,7 @@ fn ct_eq8(a: &[u8; SEMI], b: &[u8; SEMI]) -> bool {
 /// it.
 pub fn kw_wrap(key: &KwKey, plaintext: &[u8], ciphertext_out: &mut [u8]) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(KW_SERVICES))?;
+    require_allowed(key.schedule.service(KW_SERVICES)?)?;
     kw_wrap_core(&key.schedule, plaintext, ciphertext_out)
 }
 
@@ -424,8 +423,9 @@ fn kw_wrap_into<B: BlockCipher>(
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-KW at the key's size.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-KW at the key's size.
 /// Returns [`ModeError::TagMismatch`] if the ICV did not verify,
 /// [`ModeError::InvalidPayloadLength`] when `ciphertext` is longer than
 /// 2^54 semiblocks, and [`ModeError::LengthMismatch`] when it is shorter
@@ -437,7 +437,7 @@ pub fn kw_unwrap(
     plaintext_out: &mut [u8],
 ) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(KW_SERVICES))?;
+    require_allowed(key.schedule.service(KW_SERVICES)?)?;
     kw_unwrap_core(&key.schedule, ciphertext, plaintext_out)
 }
 
@@ -486,8 +486,9 @@ fn kw_unwrap_into<B: BlockCipher>(
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-KWP at the key's size.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-KWP at the key's size.
 /// Returns [`ModeError::LengthMismatch`] when `plaintext` is empty or
 /// longer than `2^32 - 1` bytes, when its padded length plus 8 does not
 /// fit in a `usize` (on 32-bit targets, the fifteen largest lengths), or
@@ -502,7 +503,7 @@ pub fn kwp_wrap(
     ciphertext_out: &mut [u8],
 ) -> Result<usize, ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(KWP_SERVICES))?;
+    require_allowed(key.schedule.service(KWP_SERVICES)?)?;
     kwp_wrap_prefix(
         &key.schedule,
         plaintext,
@@ -604,8 +605,9 @@ fn kwp_wrap_into<B: BlockCipher>(
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-KWP at the key's size.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-KWP at the key's size.
 /// Returns [`ModeError::TagMismatch`] if the ICV prefix did not match,
 /// the declared `mli` is outside `8(n - 1) < mli <= 8n` for a padded
 /// plaintext of `n` semiblocks, or any padding octet is non-zero, and
@@ -618,7 +620,7 @@ pub fn kwp_unwrap(
     plaintext_out_scratch: &mut [u8],
 ) -> Result<usize, ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(KWP_SERVICES))?;
+    require_allowed(key.schedule.service(KWP_SERVICES)?)?;
     kwp_unwrap_core(&key.schedule, ciphertext, plaintext_out_scratch)
 }
 
@@ -772,8 +774,9 @@ fn w_core_inverse_cipher_inv<B: BlockCipher>(
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-KW at the key's size.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-KW at the key's size.
 /// Returns [`ModeError::InvalidPayloadLength`] and
 /// [`ModeError::LengthMismatch`] as [`kw_wrap`] does, a length refusal
 /// writing nothing to `ciphertext_out`. A module that enters its error
@@ -787,7 +790,7 @@ pub fn kw_wrap_inverse(
     ciphertext_out: &mut [u8],
 ) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(KW_SERVICES))?;
+    require_allowed(key.schedule.service(KW_SERVICES)?)?;
     kw_wrap_inverse_core(&key.schedule, plaintext, ciphertext_out)
 }
 
@@ -817,8 +820,9 @@ pub(crate) fn kw_wrap_inverse_core<B: BlockCipher>(
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-KW at the key's size.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-KW at the key's size.
 /// Returns [`ModeError::TagMismatch`] on ICV mismatch, including the case
 /// where the input was wrapped with the forward cipher direction, and
 /// [`ModeError::InvalidPayloadLength`] and [`ModeError::LengthMismatch`]
@@ -829,7 +833,7 @@ pub fn kw_unwrap_inverse(
     plaintext_out: &mut [u8],
 ) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(KW_SERVICES))?;
+    require_allowed(key.schedule.service(KW_SERVICES)?)?;
     kw_unwrap_inverse_core(&key.schedule, ciphertext, plaintext_out)
 }
 
@@ -860,8 +864,9 @@ pub(crate) fn kw_unwrap_inverse_core<B: BlockCipher>(
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-KWP at the key's size.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-KWP at the key's size.
 /// Returns [`ModeError::LengthMismatch`] when `plaintext` is empty or
 /// longer than `2^32 - 1` bytes, when its padded length plus 8 does not
 /// fit in a `usize` (on 32-bit targets, the fifteen largest lengths), or
@@ -876,7 +881,7 @@ pub fn kwp_wrap_inverse(
     ciphertext_out: &mut [u8],
 ) -> Result<usize, ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(KWP_SERVICES))?;
+    require_allowed(key.schedule.service(KWP_SERVICES)?)?;
     kwp_wrap_prefix(
         &key.schedule,
         plaintext,
@@ -912,8 +917,9 @@ pub(crate) fn kwp_wrap_inverse_core<B: BlockCipher>(
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-KWP at the key's size.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-KWP at the key's size.
 /// Returns [`ModeError::TagMismatch`] on ICV-prefix mismatch, a declared
 /// `mli` out of range, a non-zero padding octet, or input wrapped with the
 /// forward cipher direction, and [`ModeError::LengthMismatch`] as
@@ -924,7 +930,7 @@ pub fn kwp_unwrap_inverse(
     plaintext_out_scratch: &mut [u8],
 ) -> Result<usize, ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(KWP_SERVICES))?;
+    require_allowed(key.schedule.service(KWP_SERVICES)?)?;
     kwp_unwrap_inverse_core(&key.schedule, ciphertext, plaintext_out_scratch)
 }
 
@@ -988,7 +994,8 @@ mod tests {
             |setting| {
                 let (variant, case) = setting.split_once('/').unwrap_or((setting, "icv"));
                 crate::test_support::start_module();
-                let k = KwKey::new(&[0x42u8; 16]).unwrap();
+                let mut k = KwKey::new();
+                k.set_key(&[0x42u8; 16]).unwrap();
                 let pt = [0xC3u8; 24];
                 let mut ct = [0u8; 32];
                 let unwrap: Unwrap = match variant {
@@ -1093,7 +1100,8 @@ mod tests {
                 } else {
                     (24, 32, 2)
                 };
-                let cipher = FailAt::new(fail_at);
+                let mut cipher = FailAt::new(fail_at);
+                cipher.set_key();
                 let pt = [0xC3u8; 24];
                 let mut ct = [SENTINEL; 32];
                 assert_eq!(
@@ -1135,7 +1143,8 @@ mod tests {
         assert_eq!(semiblocks(23), Err(ModeError::LengthMismatch));
 
         crate::test_support::start_module();
-        let k = KwKey::new(&[0x42u8; 16]).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&[0x42u8; 16]).unwrap();
         let mut ct = [0u8; 16];
         assert_eq!(
             kw_wrap(&k, &[0u8; 8], &mut ct),
@@ -1229,7 +1238,8 @@ mod tests {
     #[test]
     fn kwp_unwrap_single_exit_masked_padding() {
         crate::test_support::start_module();
-        let k = KwKey::new(&[0x42u8; 24]).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&[0x42u8; 24]).unwrap();
         for inverse in [false, true] {
             let unwrap = if inverse {
                 kwp_unwrap_inverse
@@ -1331,7 +1341,8 @@ mod tests {
     #[test]
     fn kwp_unwrap_single_block_masked_padding() {
         crate::test_support::start_module();
-        let k = KwKey::new(&[0x42u8; 24]).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&[0x42u8; 24]).unwrap();
         for inverse in [false, true] {
             let unwrap = if inverse {
                 kwp_unwrap_inverse
@@ -1396,7 +1407,8 @@ mod tests {
             0x1F, 0xA6, 0x8B, 0x0A, 0x81, 0x12, 0xB4, 0x47, 0xAE, 0xF3, 0x4B, 0xD8, 0xFB, 0x5A,
             0x7B, 0x82, 0x9D, 0x3E, 0x86, 0x23, 0x71, 0xD2, 0xCF, 0xE5,
         ];
-        let k = KwKey::new(&kek).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&kek).unwrap();
         let mut ct = [0u8; 24];
         kw_wrap(&k, &pt, &mut ct).unwrap();
         assert_eq!(ct, expected);
@@ -1424,7 +1436,8 @@ mod tests {
             0xF8, 0x26, 0x3F, 0x57, 0x86, 0xE2, 0xD8, 0x0E, 0xD3, 0x26, 0xCB, 0xC7, 0xF0, 0xE7,
             0x1A, 0x99, 0xF4, 0x3B, 0xFB, 0x98, 0x8B, 0x9B, 0x7A, 0x02, 0xDD, 0x21,
         ];
-        let k = KwKey::new(&kek).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&kek).unwrap();
         let mut ct = [0u8; 40];
         kw_wrap(&k, &pt, &mut ct).unwrap();
         assert_eq!(ct, expected);
@@ -1446,7 +1459,8 @@ mod tests {
             0xaf, 0xbe, 0xb0, 0xf0, 0x7d, 0xfb, 0xf5, 0x41, 0x92, 0x00, 0xf2, 0xcc, 0xb5, 0x0b,
             0xb2, 0x4f,
         ];
-        let k = KwKey::new(&kek).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&kek).unwrap();
         let mut ct = [0u8; 16];
         kwp_wrap(&k, &pt, &mut ct).unwrap();
         assert_eq!(ct, expected);
@@ -1473,7 +1487,8 @@ mod tests {
             0x48, 0xee, 0x5a, 0xe6, 0xae, 0x53, 0x60, 0xd1, 0xae, 0x6a, 0x5f, 0x54, 0xf3, 0x73,
             0xfa, 0x54, 0x3b, 0x6a,
         ];
-        let k = KwKey::new(&kek).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&kek).unwrap();
         let mut ct = [0u8; 32];
         kwp_wrap(&k, &pt, &mut ct).unwrap();
         assert_eq!(ct, expected);
@@ -1488,7 +1503,8 @@ mod tests {
         crate::test_support::start_module();
         let kek = [0u8; 16];
         let pt = [0xaau8; 16];
-        let k = KwKey::new(&kek).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&kek).unwrap();
         let mut ct = [0u8; 24];
         kw_wrap(&k, &pt, &mut ct).unwrap();
         ct[0] ^= 1;
@@ -1507,7 +1523,8 @@ mod tests {
             0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD,
             0xEE, 0xFF,
         ];
-        let k = KwKey::new(&kek).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&kek).unwrap();
         let mut ct_inv = [0u8; 24];
         kw_wrap_inverse(&k, &pt, &mut ct_inv).unwrap();
         let mut back = [0u8; 16];
@@ -1529,7 +1546,8 @@ mod tests {
             0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
         ];
         let pt = [0x5au8; 32];
-        let k = KwKey::new(&kek).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&kek).unwrap();
         let mut ct = [0u8; 40];
         kw_wrap_inverse(&k, &pt, &mut ct).unwrap();
         let mut back = [0u8; 32];
@@ -1550,7 +1568,8 @@ mod tests {
             0xEE, 0xFF, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
             0x0C, 0x0D, 0x0E, 0x0F,
         ];
-        let k = KwKey::new(&kek).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&kek).unwrap();
         let mut ct = [0u8; 40];
         kw_wrap_inverse(&k, &pt, &mut ct).unwrap();
         let mut back = [0u8; 32];
@@ -1565,7 +1584,8 @@ mod tests {
         crate::test_support::start_module();
         let kek = [0x42u8; 16];
         let pt = [0xa5u8; 24];
-        let k = KwKey::new(&kek).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&kek).unwrap();
         let mut ct_fwd = [0u8; 32];
         kw_wrap(&k, &pt, &mut ct_fwd).unwrap();
         let mut back = [0u8; 24];
@@ -1586,7 +1606,8 @@ mod tests {
             0x6e, 0xa1, 0xae, 0x83, 0x38, 0xf4, 0xdc, 0xc1, 0x76, 0xa8,
         ];
         let pt = [0x46u8, 0x6f, 0x72, 0x50, 0x61, 0x73, 0x69];
-        let k = KwKey::new(&kek).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&kek).unwrap();
         let mut ct_inv = [0u8; 16];
         kwp_wrap_inverse(&k, &pt, &mut ct_inv).unwrap();
         let mut scratch = [0u8; 8];
@@ -1611,7 +1632,8 @@ mod tests {
             0xc3, 0x7b, 0x7e, 0x64, 0x92, 0x58, 0x43, 0x40, 0xbe, 0xd1, 0x22, 0x07, 0x80, 0x89,
             0x41, 0x15, 0x50, 0x68, 0xf7, 0x38,
         ];
-        let k = KwKey::new(&kek).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&kek).unwrap();
         let mut ct = [0u8; 32];
         kwp_wrap_inverse(&k, &pt, &mut ct).unwrap();
         let mut scratch = [0u8; 24];
@@ -1625,7 +1647,8 @@ mod tests {
         crate::test_support::start_module();
         let kek = [0u8; 16];
         let pt = [0xc3u8; 24];
-        let k = KwKey::new(&kek).unwrap();
+        let mut k = KwKey::new();
+        k.set_key(&kek).unwrap();
         let mut ct = [0u8; 32];
         kwp_wrap_inverse(&k, &pt, &mut ct).unwrap();
         ct[0] ^= 1;

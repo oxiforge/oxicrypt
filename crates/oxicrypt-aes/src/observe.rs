@@ -1,5 +1,5 @@
-//! Observation of a CCM decryption's output writes and of block-cipher
-//! calls.
+//! Observation of a CCM decryption's output writes, of block-cipher calls
+//! and of key expansions.
 //!
 //! Every block-cipher call under an expanded key schedule reports itself
 //! with [`block_ciphered`]. With the `fault-injection` feature the calls
@@ -14,6 +14,26 @@
 //! and after a comparison that returned equal in the same decryption, so a
 //! test can observe that no output precedes verification. Without the
 //! feature the calls do nothing.
+//!
+//! The expansion of a key schedule reports itself with
+//! [`schedule_cleared`], between the zeroization of the old schedule and
+//! the expansion of the new one, and with [`schedule_expanded`], between
+//! the expansion and the second read of the module state. In a unit test
+//! the first records whether the schedule's bytes are zero, and the second
+//! fails the module on request (`setting`). In any other build the calls do
+//! nothing.
+
+pub(crate) fn schedule_cleared(schedule: &[u8]) {
+    #[cfg(test)]
+    setting::cleared(schedule);
+    #[cfg(not(test))]
+    let _ = schedule;
+}
+
+pub(crate) fn schedule_expanded() {
+    #[cfg(test)]
+    setting::expanded();
+}
 
 pub(crate) fn block_ciphered() {
     #[cfg(feature = "fault-injection")]
@@ -84,6 +104,39 @@ pub(crate) mod seam {
     #[cfg(test)]
     pub(crate) fn writes() -> (u64, u64) {
         (BEFORE.load(Ordering::SeqCst), AFTER.load(Ordering::SeqCst))
+    }
+}
+
+/// What the unit tests observe of a key being set, per thread.
+#[cfg(test)]
+pub(crate) mod setting {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static CLEARED: Cell<Option<bool>> = const { Cell::new(None) };
+        static FAIL: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn cleared(schedule: &[u8]) {
+        CLEARED.set(Some(schedule.iter().all(|&b| b == 0)));
+    }
+
+    pub(super) fn expanded() {
+        if FAIL.take() {
+            oxicrypt_module::enter_error_state("failure injected during a key expansion");
+        }
+    }
+
+    /// Whether every schedule byte was zero when the last expansion on this
+    /// thread began, or `None` when none began since the last call.
+    pub(crate) fn take_cleared() -> Option<bool> {
+        CLEARED.take()
+    }
+
+    /// Puts the module into its error state at the end of the next
+    /// expansion on this thread, before the state is read again.
+    pub(crate) fn fail_next() {
+        FAIL.set(true);
     }
 }
 

@@ -50,7 +50,8 @@ fn invert_at(tag: &[u8; MAC_LEN], secret: &[u8]) -> [u8; MAC_LEN] {
 /// Measure `verify` on the classes of this module under the paired-class
 /// protocol, reported as `name`.
 pub(crate) fn run_verify(name: &'static str, verify: VerifyFn, cfg: &RunConfig) -> VerdictReport {
-    let key = CmacKey::new(&KEY, MAC_LEN).expect("CMAC key");
+    let mut key = CmacKey::new();
+    key.set_key(&KEY, MAC_LEN).expect("CMAC key");
     let mut tag = [0u8; MAC_LEN];
     cmac(&key, &MESSAGE, &mut tag).expect("CMAC tag");
     for p in 0..16u8 {

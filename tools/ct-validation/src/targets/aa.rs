@@ -17,7 +17,8 @@ use oxicrypt_cmac::{CmacKey, cmac, cmac_verify};
 /// Measure the A/A control under the paired-class protocol and return
 /// the cropped t-test report.
 pub fn run(cfg: &RunConfig) -> VerdictReport {
-    let key = CmacKey::new(&KEY, MAC_LEN).expect("CMAC key");
+    let mut key = CmacKey::new();
+    key.set_key(&KEY, MAC_LEN).expect("CMAC key");
     let mut tag = [0u8; MAC_LEN];
     cmac(&key, &MESSAGE, &mut tag).expect("CMAC tag");
     assert_eq!(

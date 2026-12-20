@@ -485,9 +485,21 @@ fn run_mode(
 ) -> Result<Vec<u8>, DispatchError> {
     let mut out = vec![0u8; input.len()];
     match mode {
-        AesMode::Ecb => run_ecb(&EcbKey::new(key)?, direction, input, &mut out)?,
-        AesMode::Cbc => run_cbc(&CbcKey::new(key)?, direction, t, input, &mut out)?,
-        AesMode::Ctr => run_ctr(&CtrKey::new(key)?, t, input, &mut out)?,
+        AesMode::Ecb => {
+            let mut k = EcbKey::new();
+            k.set_key(key)?;
+            run_ecb(&k, direction, input, &mut out)?;
+        }
+        AesMode::Cbc => {
+            let mut k = CbcKey::new();
+            k.set_key(key)?;
+            run_cbc(&k, direction, t, input, &mut out)?;
+        }
+        AesMode::Ctr => {
+            let mut k = CtrKey::new();
+            k.set_key(key)?;
+            run_ctr(&k, t, input, &mut out)?;
+        }
         // AEAD / wrap modes are dispatched directly from run_aes_test
         // and never reach run_mode.
         AesMode::Gcm | AesMode::Ccm | AesMode::Kw | AesMode::Kwp => {
@@ -634,21 +646,24 @@ fn dispatch_gcm_encrypt(
             let k: [u8; 16] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-GCM: 128-bit key wrong length"))?;
-            let c = GcmKey::new(&k)?;
+            let mut c = GcmKey::new();
+            c.set_key(&k)?;
             gcm_encrypt(&c, &mut drbg, aad, pt, &mut ct)
         }
         192 => {
             let k: [u8; 24] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-GCM: 192-bit key wrong length"))?;
-            let c = GcmKey::new(&k)?;
+            let mut c = GcmKey::new();
+            c.set_key(&k)?;
             gcm_encrypt(&c, &mut drbg, aad, pt, &mut ct)
         }
         256 => {
             let k: [u8; 32] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-GCM: 256-bit key wrong length"))?;
-            let c = GcmKey::new(&k)?;
+            let mut c = GcmKey::new();
+            c.set_key(&k)?;
             gcm_encrypt(&c, &mut drbg, aad, pt, &mut ct)
         }
         _ => return Err(DispatchError::Crypto("AES-GCM: unsupported keyLen")),
@@ -678,21 +693,24 @@ fn dispatch_gcm_decrypt(
             let k: [u8; 16] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-GCM: 128-bit key wrong length"))?;
-            let c = GcmKey::new(&k)?;
+            let mut c = GcmKey::new();
+            c.set_key(&k)?;
             gcm_decrypt(&c, iv, aad, ct, &tag16, &mut pt)
         }
         192 => {
             let k: [u8; 24] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-GCM: 192-bit key wrong length"))?;
-            let c = GcmKey::new(&k)?;
+            let mut c = GcmKey::new();
+            c.set_key(&k)?;
             gcm_decrypt(&c, iv, aad, ct, &tag16, &mut pt)
         }
         256 => {
             let k: [u8; 32] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-GCM: 256-bit key wrong length"))?;
-            let c = GcmKey::new(&k)?;
+            let mut c = GcmKey::new();
+            c.set_key(&k)?;
             gcm_decrypt(&c, iv, aad, ct, &tag16, &mut pt)
         }
         _ => return Err(DispatchError::Crypto("AES-GCM: unsupported keyLen")),
@@ -775,7 +793,8 @@ fn dispatch_ccm_encrypt(
             let k: [u8; 16] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-CCM: key length"))?;
-            let c = CcmKey::new(&k, tlen)?;
+            let mut c = CcmKey::new();
+            c.set_key(&k, tlen)?;
             let (ct, tag) = out.split_at_mut(pt.len());
             ccm_encrypt(&c, nonce, aad, pt, ct, tag)
         }
@@ -783,7 +802,8 @@ fn dispatch_ccm_encrypt(
             let k: [u8; 24] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-CCM: key length"))?;
-            let c = CcmKey::new(&k, tlen)?;
+            let mut c = CcmKey::new();
+            c.set_key(&k, tlen)?;
             let (ct, tag) = out.split_at_mut(pt.len());
             ccm_encrypt(&c, nonce, aad, pt, ct, tag)
         }
@@ -791,7 +811,8 @@ fn dispatch_ccm_encrypt(
             let k: [u8; 32] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-CCM: key length"))?;
-            let c = CcmKey::new(&k, tlen)?;
+            let mut c = CcmKey::new();
+            c.set_key(&k, tlen)?;
             let (ct, tag) = out.split_at_mut(pt.len());
             ccm_encrypt(&c, nonce, aad, pt, ct, tag)
         }
@@ -820,7 +841,8 @@ fn dispatch_ccm_decrypt(
             let k: [u8; 16] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-CCM: key length"))?;
-            let c = CcmKey::new(&k, tlen)?;
+            let mut c = CcmKey::new();
+            c.set_key(&k, tlen)?;
             let (ct, tag) = ct_with_tag.split_at(pt_len);
             ccm_decrypt(&c, nonce, aad, ct, tag, &mut out)
         }
@@ -828,7 +850,8 @@ fn dispatch_ccm_decrypt(
             let k: [u8; 24] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-CCM: key length"))?;
-            let c = CcmKey::new(&k, tlen)?;
+            let mut c = CcmKey::new();
+            c.set_key(&k, tlen)?;
             let (ct, tag) = ct_with_tag.split_at(pt_len);
             ccm_decrypt(&c, nonce, aad, ct, tag, &mut out)
         }
@@ -836,7 +859,8 @@ fn dispatch_ccm_decrypt(
             let k: [u8; 32] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-CCM: key length"))?;
-            let c = CcmKey::new(&k, tlen)?;
+            let mut c = CcmKey::new();
+            c.set_key(&k, tlen)?;
             let (ct, tag) = ct_with_tag.split_at(pt_len);
             ccm_decrypt(&c, nonce, aad, ct, tag, &mut out)
         }
@@ -940,21 +964,24 @@ fn dispatch_kw_wrap(
             let k: [u8; 16] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-KW: key length"))?;
-            let c = KwKey::new(&k)?;
+            let mut c = KwKey::new();
+            c.set_key(&k)?;
             wrap_for(&c, pt, &mut ct, with_padding, kw_cipher)
         }
         192 => {
             let k: [u8; 24] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-KW: key length"))?;
-            let c = KwKey::new(&k)?;
+            let mut c = KwKey::new();
+            c.set_key(&k)?;
             wrap_for(&c, pt, &mut ct, with_padding, kw_cipher)
         }
         256 => {
             let k: [u8; 32] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-KW: key length"))?;
-            let c = KwKey::new(&k)?;
+            let mut c = KwKey::new();
+            c.set_key(&k)?;
             wrap_for(&c, pt, &mut ct, with_padding, kw_cipher)
         }
         _ => return Err(DispatchError::Crypto("AES-KW: unsupported keyLen")),
@@ -977,21 +1004,24 @@ fn dispatch_kw_unwrap(
             let k: [u8; 16] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-KW: key length"))?;
-            let c = KwKey::new(&k)?;
+            let mut c = KwKey::new();
+            c.set_key(&k)?;
             unwrap_for(&c, ct, &mut pt, with_padding, kw_cipher)
         }
         192 => {
             let k: [u8; 24] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-KW: key length"))?;
-            let c = KwKey::new(&k)?;
+            let mut c = KwKey::new();
+            c.set_key(&k)?;
             unwrap_for(&c, ct, &mut pt, with_padding, kw_cipher)
         }
         256 => {
             let k: [u8; 32] = key_bytes
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("AES-KW: key length"))?;
-            let c = KwKey::new(&k)?;
+            let mut c = KwKey::new();
+            c.set_key(&k)?;
             unwrap_for(&c, ct, &mut pt, with_padding, kw_cipher)
         }
         _ => return Err(DispatchError::Crypto("AES-KW: unsupported keyLen")),
@@ -1248,7 +1278,8 @@ fn ecb_one_block(
             let k: [u8; 16] = key
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("MCT ECB: key length"))?;
-            let c = EcbKey::new(&k)?;
+            let mut c = EcbKey::new();
+            c.set_key(&k)?;
             match direction {
                 Direction::Encrypt => ecb_encrypt(&c, input, output),
                 Direction::Decrypt => ecb_decrypt(&c, input, output),
@@ -1258,7 +1289,8 @@ fn ecb_one_block(
             let k: [u8; 24] = key
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("MCT ECB: key length"))?;
-            let c = EcbKey::new(&k)?;
+            let mut c = EcbKey::new();
+            c.set_key(&k)?;
             match direction {
                 Direction::Encrypt => ecb_encrypt(&c, input, output),
                 Direction::Decrypt => ecb_decrypt(&c, input, output),
@@ -1268,7 +1300,8 @@ fn ecb_one_block(
             let k: [u8; 32] = key
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("MCT ECB: key length"))?;
-            let c = EcbKey::new(&k)?;
+            let mut c = EcbKey::new();
+            c.set_key(&k)?;
             match direction {
                 Direction::Encrypt => ecb_encrypt(&c, input, output),
                 Direction::Decrypt => ecb_decrypt(&c, input, output),
@@ -1296,7 +1329,8 @@ fn cbc_one_block(
             let k: [u8; 16] = key
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("MCT CBC: key length"))?;
-            let c = CbcKey::new(&k)?;
+            let mut c = CbcKey::new();
+            c.set_key(&k)?;
             match direction {
                 Direction::Encrypt => cbc_encrypt(&c, &iv16, input, output),
                 Direction::Decrypt => cbc_decrypt(&c, &iv16, input, output),
@@ -1306,7 +1340,8 @@ fn cbc_one_block(
             let k: [u8; 24] = key
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("MCT CBC: key length"))?;
-            let c = CbcKey::new(&k)?;
+            let mut c = CbcKey::new();
+            c.set_key(&k)?;
             match direction {
                 Direction::Encrypt => cbc_encrypt(&c, &iv16, input, output),
                 Direction::Decrypt => cbc_decrypt(&c, &iv16, input, output),
@@ -1316,7 +1351,8 @@ fn cbc_one_block(
             let k: [u8; 32] = key
                 .try_into()
                 .map_err(|_| DispatchError::Crypto("MCT CBC: key length"))?;
-            let c = CbcKey::new(&k)?;
+            let mut c = CbcKey::new();
+            c.set_key(&k)?;
             match direction {
                 Direction::Encrypt => cbc_encrypt(&c, &iv16, input, output),
                 Direction::Decrypt => cbc_decrypt(&c, &iv16, input, output),

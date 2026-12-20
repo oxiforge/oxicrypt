@@ -1,4 +1,4 @@
-//! The CMAC key constructor refuses in every module state other than
+//! The CMAC key setter refuses in every module state other than
 //! `Operational`, and the crate's CASTs run in `SelfTest`.
 //!
 //! The module state is process-global and each transition is one-way, so
@@ -43,9 +43,9 @@ const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
     run: || Ok(()),
 }];
 
-/// Calls the CMAC key constructor.
+/// Calls the CMAC key setter.
 fn probe() -> Result<(), Error> {
-    oxicrypt_cmac::CmacKey::new(&[0u8; 16], 16).map(|_| ())
+    oxicrypt_cmac::CmacKey::new().set_key(&[0u8; 16], 16)
 }
 
 fn assert_refused(expected: State) {
@@ -54,15 +54,15 @@ fn assert_refused(expected: State) {
 }
 
 #[test]
-fn constructor_refuses_in_power_off() {
-    isolated("constructor_refuses_in_power_off", || {
+fn set_key_refuses_in_power_off() {
+    isolated("set_key_refuses_in_power_off", || {
         assert_refused(State::PowerOff);
     });
 }
 
 #[test]
-fn constructor_refuses_in_error_after_failed_init() {
-    isolated("constructor_refuses_in_error_after_failed_init", || {
+fn set_key_refuses_in_error_after_failed_init() {
+    isolated("set_key_refuses_in_error_after_failed_init", || {
         let failing = [KatEntry {
             name: "failing self-test",
             run: || Err(SelfTestFailure),
@@ -73,8 +73,8 @@ fn constructor_refuses_in_error_after_failed_init() {
 }
 
 #[test]
-fn constructor_refuses_in_integrity_unverified() {
-    isolated("constructor_refuses_in_integrity_unverified", || {
+fn set_key_refuses_in_integrity_unverified() {
+    isolated("set_key_refuses_in_integrity_unverified", || {
         assert_eq!(
             initialize_with_tests(&[], &[]),
             Err(Error::IntegrityNotAttested)
@@ -83,13 +83,13 @@ fn constructor_refuses_in_integrity_unverified() {
     });
 }
 
-/// The constructor is a gated service, so it refuses in `SelfTest`, while
+/// The setter is a gated service, so it refuses in `SelfTest`, while
 /// every CAST in the crate's inventory runs there.
 #[test]
-fn constructor_refuses_self_test_and_casts_run() {
-    isolated("constructor_refuses_self_test_and_casts_run", || {
+fn set_key_refuses_self_test_and_casts_run() {
+    isolated("set_key_refuses_self_test_and_casts_run", || {
         let probe_in_self_test = [KatEntry {
-            name: "constructor refuses SelfTest",
+            name: "set_key refuses SelfTest",
             run: || {
                 let refused = Err(Error::NotOperational {
                     current: State::SelfTest,

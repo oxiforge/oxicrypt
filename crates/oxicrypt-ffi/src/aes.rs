@@ -210,7 +210,6 @@ mod handle {
         Span, disjoint, input, span,
     };
     use crate::rbg::wipe_and_free;
-    use core::mem::MaybeUninit;
     use core::ptr::addr_of_mut;
     use oxicrypt_aes::{CbcKey, CcmKey, CtrKey, GcmKey, KwKey};
     use oxicrypt_cmac::CmacKey;
@@ -238,8 +237,9 @@ mod handle {
         key: K,
     }
 
-    /// A mode's Rust key type, its header kind and its C handle type.
-    pub(super) trait ModeKey: Sized {
+    /// A mode's Rust key type, its header kind and its C handle type. The
+    /// type's default is the empty key.
+    pub(super) trait ModeKey: Default {
         const KIND: u32;
         type Handle;
     }
@@ -341,11 +341,11 @@ mod handle {
             const { core::cell::Cell::new(0) };
     }
 
-    /// Allocates a `KeyHandle<K>`, writes its header, has `build` construct
-    /// the key in the allocation's `key` field, and writes the handle to
-    /// `out`. The key is expanded in the allocation and is not moved
-    /// afterwards. On an error the allocation is zeroed and released,
-    /// and `*out` is not written.
+    /// Allocates a `KeyHandle<K>`, writes its header and an empty key into
+    /// it, has `set` set the key where it lies in the allocation, and writes
+    /// the handle to `out`. The key is expanded in the allocation and is not
+    /// moved afterwards. On an error the key is dropped, the allocation is
+    /// zeroed and released, and `*out` is not written.
     ///
     /// # Safety
     ///
@@ -355,7 +355,7 @@ mod handle {
         key: *const u8,
         key_len: usize,
         out: *mut *mut K::Handle,
-        build: impl for<'s> FnOnce(&'s mut MaybeUninit<K>, &[u8]) -> Result<&'s mut K, Error>,
+        set: impl FnOnce(&mut K, &[u8]) -> Result<(), Error>,
     ) -> Result<(), R> {
         if out.is_null() {
             return Err(R::NullPointer);
@@ -385,27 +385,23 @@ mod handle {
         let handle = raw.cast::<KeyHandle<K>>();
         // SAFETY: `handle` is the fresh non-NULL allocation made above with
         // the size and alignment of `KeyHandle<K>`, so both field pointers
-        // are in bounds and aligned. `MaybeUninit<K>` has the layout of `K`,
-        // and the field is not read until `build` has initialised it.
+        // are in bounds, aligned and valid for a write, and the two writes
+        // initialise the whole `KeyHandle<K>` before a reference to its key
+        // is formed.
         // `key` passed `span` and `disjoint` above, so it is non-NULL or has
         // a length of 0 and shares no byte with `out`; it is valid for
         // `key_len` bytes by contract, and the allocation is fresh, so it
         // shares no byte with `key` either.
-        let constructed = unsafe {
+        let keyed = unsafe {
             addr_of_mut!((*handle).header).write(header_of::<K>());
-            let slot = &mut *addr_of_mut!((*handle).key).cast::<MaybeUninit<K>>();
-            build(slot, input(key, key_len)).map(|_| ())
+            addr_of_mut!((*handle).key).write(K::default());
+            set(&mut (*handle).key, input(key, key_len))
         };
-        if let Err(e) = constructed {
-            // SAFETY: on an error the key field holds either nothing or a
-            // zeroed key with no key material, so no destructor needs to run
-            // before the allocation is zeroized and freed. Viewed as a
-            // `MaybeUninit<KeyHandle<K>>`, which has the layout of
-            // `KeyHandle<K>` and is valid whatever its bytes, it is a live
-            // value whose drop does nothing, in the allocation made with
-            // that layout above; no other thread has seen it, and it is
-            // released once.
-            unsafe { wipe_and_free(handle.cast::<MaybeUninit<KeyHandle<K>>>()) };
+        if let Err(e) = keyed {
+            // SAFETY: both fields were written above, so `handle` is a live
+            // `KeyHandle<K>` in the allocation made with that layout above;
+            // no other thread has seen it, and it is released once.
+            unsafe { wipe_and_free(handle) };
             #[cfg(test)]
             LIVE_KEY_ALLOCS.set(LIVE_KEY_ALLOCS.get().saturating_sub(1));
             return Err(R::from(e));
@@ -663,7 +659,7 @@ pub unsafe extern "C" fn oxi_aes_gcm_key_new(
     out: *mut *mut OxiAesGcmKey,
 ) -> c_int {
     // SAFETY: `key` and `out` meet `key_new`'s contract by this function's.
-    code(unsafe { key_new(key, key_len, out, GcmKey::new_in_place) })
+    code(unsafe { key_new(key, key_len, out, GcmKey::set_key) })
 }
 
 /// Construct an AES-GCM key handle as [`oxi_aes_gcm_key_new`] does, with
@@ -690,8 +686,8 @@ pub unsafe extern "C" fn oxi_aes_gcm_key_new_with_count(
 ) -> c_int {
     // SAFETY: `key` and `out` meet `key_new`'s contract by this function's.
     code(unsafe {
-        key_new(key, key_len, out, |s, k| {
-            GcmKey::new_with_count_in_place(s, k, used)
+        key_new(key, key_len, out, |k: &mut GcmKey, bytes| {
+            k.set_key_with_count(bytes, used)
         })
     })
 }
@@ -719,8 +715,8 @@ pub unsafe extern "C" fn oxi_aes_gcm_key_new_with_limit(
 ) -> c_int {
     // SAFETY: `key` and `out` meet `key_new`'s contract by this function's.
     code(unsafe {
-        key_new(key, key_len, out, |s, k| {
-            GcmKey::new_with_limit_in_place(s, k, limit)
+        key_new(key, key_len, out, |k: &mut GcmKey, bytes| {
+            k.set_key_with_limit(bytes, limit)
         })
     })
 }
@@ -972,8 +968,8 @@ pub unsafe extern "C" fn oxi_aes_ccm_key_new(
 ) -> c_int {
     // SAFETY: `key` and `out` meet `key_new`'s contract by this function's.
     code(unsafe {
-        key_new(key, key_len, out, |s, k| {
-            CcmKey::new_in_place(s, k, tag_len)
+        key_new(key, key_len, out, |k: &mut CcmKey, bytes| {
+            k.set_key(bytes, tag_len)
         })
     })
 }
@@ -1001,8 +997,8 @@ pub unsafe extern "C" fn oxi_aes_ccm_key_new_with_count(
 ) -> c_int {
     // SAFETY: `key` and `out` meet `key_new`'s contract by this function's.
     code(unsafe {
-        key_new(key, key_len, out, |s, k| {
-            CcmKey::new_with_count_in_place(s, k, tag_len, used)
+        key_new(key, key_len, out, |k: &mut CcmKey, bytes| {
+            k.set_key_with_count(bytes, tag_len, used)
         })
     })
 }
@@ -1288,7 +1284,7 @@ pub unsafe extern "C" fn oxi_aes_cbc_key_new(
     out: *mut *mut OxiAesCbcKey,
 ) -> c_int {
     // SAFETY: `key` and `out` meet `key_new`'s contract by this function's.
-    code(unsafe { key_new(key, key_len, out, CbcKey::new_in_place) })
+    code(unsafe { key_new(key, key_len, out, CbcKey::set_key) })
 }
 
 /// Free an AES-CBC key handle, zeroizing its key schedule. NULL frees
@@ -1378,7 +1374,7 @@ pub unsafe extern "C" fn oxi_aes_ctr_key_new(
     out: *mut *mut OxiAesCtrKey,
 ) -> c_int {
     // SAFETY: `key` and `out` meet `key_new`'s contract by this function's.
-    code(unsafe { key_new(key, key_len, out, CtrKey::new_in_place) })
+    code(unsafe { key_new(key, key_len, out, CtrKey::set_key) })
 }
 
 /// Free an AES-CTR key handle, zeroizing its key schedule. NULL frees
@@ -1590,7 +1586,7 @@ pub unsafe extern "C" fn oxi_aes_kw_key_new(
     out: *mut *mut OxiAesKwKey,
 ) -> c_int {
     // SAFETY: `key` and `out` meet `key_new`'s contract by this function's.
-    code(unsafe { key_new(key, key_len, out, KwKey::new_in_place) })
+    code(unsafe { key_new(key, key_len, out, KwKey::set_key) })
 }
 
 /// Free an AES key-wrap key handle, zeroizing its key schedule. NULL frees
@@ -1883,8 +1879,8 @@ pub unsafe extern "C" fn oxi_aes_cmac_key_new(
 ) -> c_int {
     // SAFETY: `key` and `out` meet `key_new`'s contract by this function's.
     code(unsafe {
-        key_new(key, key_len, out, |s, k| {
-            CmacKey::new_in_place(s, k, mac_len)
+        key_new(key, key_len, out, |k: &mut CmacKey, bytes| {
+            k.set_key(bytes, mac_len)
         })
     })
 }
@@ -2910,9 +2906,10 @@ mod tests {
     /// leaves `*out` unchanged, so no handle is written and none is freed.
     /// The release is counted inside the free path itself, and with the
     /// `fault-injection` feature each released allocation reads as all zero
-    /// after it is zeroized. None of these constructors writes the key field
-    /// before refusing a length; the CMAC derivation failure, which does,
-    /// is `cmac_key_new_derive_failure_wipes_and_releases`. The flag the
+    /// after it is zeroized. The key is still empty when each setter refuses
+    /// the length; the CMAC derivation failure, which comes after key
+    /// material has been written, is
+    /// `cmac_key_new_derive_failure_wipes_and_releases`. The flag the
     /// `fault-injection` feature reads is process-wide, so the test runs in
     /// a process of its own.
     #[test]
@@ -2990,9 +2987,9 @@ mod tests {
     }
 
     /// Builds a handle through `new`, runs `check` on it and frees it
-    /// through `free`, and requires that construction zeroized no round-key
-    /// schedule and the free zeroized exactly one: the free runs the
-    /// destructor of the key built in place in the allocation.
+    /// through `free`, and requires that the free zeroized exactly one
+    /// round-key schedule: it runs the destructor of the key set in place in
+    /// the allocation.
     #[cfg(feature = "fault-injection")]
     fn pin_free_wipes_schedule<H>(
         name: &str,
@@ -3001,12 +2998,11 @@ mod tests {
         free: impl FnOnce(*mut H),
     ) {
         use oxicrypt_aes::seam::schedule_wipes;
-        let before = schedule_wipes();
         let mut h = ptr::null_mut();
         assert_eq!(new(&raw mut h), OK, "{name}");
         assert!(!h.is_null(), "{name}");
         check(h);
-        assert_eq!(schedule_wipes(), before, "{name}: construction");
+        let before = schedule_wipes();
         free(h);
         assert_eq!(
             schedule_wipes().checked_sub(before),
@@ -3087,11 +3083,12 @@ mod tests {
 
     /// A CMAC derivation that fails after the schedule is expanded, here a
     /// module error injected between the expansion and the subkey
-    /// derivation, returns 1 after writing the key field: the partly
-    /// derived key's schedule is zeroized once when the constructor replaces
-    /// it with a zeroed key, the allocation is zeroized and released,
-    /// and `*out` is unchanged. The error state is permanent, so the test
-    /// runs in a process of its own.
+    /// derivation, returns 1 after writing key material: the schedule is
+    /// zeroized four times, twice before the expansion (by the CMAC key's
+    /// setter and by the AES key's), once when the failure leaves the key
+    /// empty and once when the key is dropped. The allocation is zeroized
+    /// and released, and `*out` is unchanged. The error state is permanent,
+    /// so the test runs in a process of its own.
     #[cfg(feature = "fault-injection")]
     #[test]
     fn cmac_key_new_derive_failure_wipes_and_releases() {
@@ -3110,7 +3107,7 @@ mod tests {
                 let rc = unsafe { oxi_aes_cmac_key_new(KEY.as_ptr(), 32, 16, &raw mut out) };
                 assert_eq!(rc, R::NotOperational as c_int);
                 assert_eq!(out, ptr::dangling_mut());
-                assert_eq!(schedule_wipes() - wiped, 1);
+                assert_eq!(schedule_wipes() - wiped, 4);
                 assert_eq!(crate::rbg::WIPED_AND_FREED.get() - freed, 1);
                 assert_eq!(crate::rbg::last_freed_bytes_zero(), 1);
                 assert_eq!(handle::LIVE_KEY_ALLOCS.get(), allocs);

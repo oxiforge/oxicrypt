@@ -66,18 +66,19 @@
 use oxicrypt_module::require_self_test_started;
 use oxicrypt_module::{
     Error, Rbg, RbgError, SelfTestStarted, require_allowed, require_operational,
-    require_self_test_started_token,
+    require_operational_for_output, require_self_test_started_token,
 };
 use oxicrypt_zeroize::Zeroizing;
 
-use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::wipe::{WipedBlock, WipedBuffer, wipe_gcm_iv};
 
 #[cfg(any(test, feature = "testing-interfaces"))]
 use crate::block::ECB_SERVICES;
-use crate::block::{BLOCK_SIZE, CBC_SERVICES, CTR_SERVICES, EcbKey, GCM_SERVICES, KeySchedule};
+use crate::block::{
+    BLOCK_SIZE, CBC_SERVICES, CTR_SERVICES, EcbKey, GCM_SERVICES, KeySchedule, KeySize,
+};
 
 /// Minimal block-cipher primitive used by mode code.
 ///
@@ -153,121 +154,120 @@ impl BlockCipher for EcbKey {
 
 /// An AES key bound to CBC (SP 800-38A §6.2).
 ///
+/// Moving a key after [`CbcKey::set_key`] may leave a copy of its schedule
+/// at the old address, which nothing zeroizes. Set the key where it will
+/// stay.
+///
+/// A key cannot be cloned:
+///
 /// ```compile_fail,E0599
-/// let k = oxicrypt_aes::CbcKey::new(&[0u8; 16]).unwrap();
+/// let k = oxicrypt_aes::CbcKey::new();
 /// let k2 = k.clone();
+/// ```
+///
+/// It can be borrowed:
+///
+/// ```
+/// let k = oxicrypt_aes::CbcKey::new();
+/// let k2 = &k;
 /// ```
 pub struct CbcKey {
     pub(crate) schedule: KeySchedule,
 }
 
 impl CbcKey {
-    /// Builds a CBC key from 16, 24 or 32 bytes of key material.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::NotOperational`] unless the module is
-    /// `Operational`, [`Error::InvalidInput`] unless `key` is 16, 24 or 32
-    /// bytes, and [`Error::AlgorithmRestricted`] when the active profile
-    /// does not permit AES-CBC at that key size.
-    ///
-    /// The key is returned by value; a copy of the schedule that the move
-    /// leaves behind is not zeroized.
-    pub fn new(key: &[u8]) -> Result<Self, Error> {
-        let mut k = Self {
-            schedule: KeySchedule::admit(key.len(), CBC_SERVICES)?,
-        };
-        k.schedule.expand(key);
-        Ok(k)
+    /// An empty key: it holds no key bytes, and [`cbc_encrypt`] and
+    /// [`cbc_decrypt`] refuse it with [`Error::InvalidInput`] until
+    /// [`CbcKey::set_key`] succeeds.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            schedule: KeySchedule::new(),
+        }
     }
 
-    /// Builds the key as [`CbcKey::new`] does, in `slot`, and returns a
-    /// reference to it there: the schedule is expanded where the key will
-    /// stay, so the key is never moved.
+    /// Sets a key of 16, 24 or 32 bytes, expanding its schedule where this
+    /// value lies.
     ///
-    /// `slot` is treated as uninitialised; a value already in it is
-    /// overwritten without being dropped. On success the caller owns the
-    /// initialised value and must run its destructor in place, which
-    /// zeroizes the schedule. A `MaybeUninit` runs no destructor of its
-    /// own, so the caller embeds the slot in a type whose `Drop` runs the
-    /// value's, as the C key handle does, or calls
-    /// `MaybeUninit::assume_init_drop`; a slot left without its destructor
-    /// run leaves the schedule unwiped. On an error `slot` has not been
-    /// written.
+    /// A refusal of the checks changes nothing: a key already set stays
+    /// set. After them the old schedule is zeroized before the new one is
+    /// expanded.
     ///
     /// # Errors
     ///
-    /// The errors of [`CbcKey::new`].
-    #[doc(hidden)]
-    pub fn new_in_place<'a>(
-        slot: &'a mut MaybeUninit<Self>,
-        key: &[u8],
-    ) -> Result<&'a mut Self, Error> {
-        let k = slot.write(Self {
-            schedule: KeySchedule::admit(key.len(), CBC_SERVICES)?,
-        });
-        k.schedule.expand(key);
-        Ok(k)
+    /// In this order: [`Error::NotOperational`] unless the module is
+    /// `Operational`, [`Error::InvalidInput`] unless `key` is 16, 24 or 32
+    /// bytes, and [`Error::AlgorithmRestricted`] when the active profile
+    /// does not permit AES-CBC at that key size. The module state is read
+    /// again after the expansion: if the module has failed, the key is left
+    /// empty and [`Error::NotOperational`] is returned.
+    pub fn set_key(&mut self, key: &[u8]) -> Result<(), Error> {
+        self.schedule.set_for(key, CBC_SERVICES)
+    }
+}
+
+impl Default for CbcKey {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 /// An AES key bound to CTR (SP 800-38A §6.5).
 ///
+/// Moving a key after [`CtrKey::set_key`] may leave a copy of its schedule
+/// at the old address, which nothing zeroizes. Set the key where it will
+/// stay.
+///
+/// A key cannot be cloned:
+///
 /// ```compile_fail,E0599
-/// let k = oxicrypt_aes::CtrKey::new(&[0u8; 16]).unwrap();
+/// let k = oxicrypt_aes::CtrKey::new();
 /// let k2 = k.clone();
+/// ```
+///
+/// It can be borrowed:
+///
+/// ```
+/// let k = oxicrypt_aes::CtrKey::new();
+/// let k2 = &k;
 /// ```
 pub struct CtrKey {
     pub(crate) schedule: KeySchedule,
 }
 
 impl CtrKey {
-    /// Builds a CTR key from 16, 24 or 32 bytes of key material.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::NotOperational`] unless the module is
-    /// `Operational`, [`Error::InvalidInput`] unless `key` is 16, 24 or 32
-    /// bytes, and [`Error::AlgorithmRestricted`] when the active profile
-    /// does not permit AES-CTR at that key size.
-    ///
-    /// The key is returned by value; a copy of the schedule that the move
-    /// leaves behind is not zeroized.
-    pub fn new(key: &[u8]) -> Result<Self, Error> {
-        let mut k = Self {
-            schedule: KeySchedule::admit(key.len(), CTR_SERVICES)?,
-        };
-        k.schedule.expand(key);
-        Ok(k)
+    /// An empty key: it holds no key bytes, and [`ctr`] refuses it with
+    /// [`Error::InvalidInput`] until [`CtrKey::set_key`] succeeds.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            schedule: KeySchedule::new(),
+        }
     }
 
-    /// Builds the key as [`CtrKey::new`] does, in `slot`, and returns a
-    /// reference to it there: the schedule is expanded where the key will
-    /// stay, so the key is never moved.
+    /// Sets a key of 16, 24 or 32 bytes, expanding its schedule where this
+    /// value lies.
     ///
-    /// `slot` is treated as uninitialised; a value already in it is
-    /// overwritten without being dropped. On success the caller owns the
-    /// initialised value and must run its destructor in place, which
-    /// zeroizes the schedule. A `MaybeUninit` runs no destructor of its
-    /// own, so the caller embeds the slot in a type whose `Drop` runs the
-    /// value's, as the C key handle does, or calls
-    /// `MaybeUninit::assume_init_drop`; a slot left without its destructor
-    /// run leaves the schedule unwiped. On an error `slot` has not been
-    /// written.
+    /// A refusal of the checks changes nothing: a key already set stays
+    /// set. After them the old schedule is zeroized before the new one is
+    /// expanded.
     ///
     /// # Errors
     ///
-    /// The errors of [`CtrKey::new`].
-    #[doc(hidden)]
-    pub fn new_in_place<'a>(
-        slot: &'a mut MaybeUninit<Self>,
-        key: &[u8],
-    ) -> Result<&'a mut Self, Error> {
-        let k = slot.write(Self {
-            schedule: KeySchedule::admit(key.len(), CTR_SERVICES)?,
-        });
-        k.schedule.expand(key);
-        Ok(k)
+    /// In this order: [`Error::NotOperational`] unless the module is
+    /// `Operational`, [`Error::InvalidInput`] unless `key` is 16, 24 or 32
+    /// bytes, and [`Error::AlgorithmRestricted`] when the active profile
+    /// does not permit AES-CTR at that key size. The module state is read
+    /// again after the expansion: if the module has failed, the key is left
+    /// empty and [`Error::NotOperational`] is returned.
+    pub fn set_key(&mut self, key: &[u8]) -> Result<(), Error> {
+        self.schedule.set_for(key, CTR_SERVICES)
+    }
+}
+
+impl Default for CtrKey {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -280,21 +280,33 @@ const GCM_INVOCATION_LIMIT: u64 = 1 << 32;
 /// The key counts its encryptions. [`gcm_encrypt`] reserves one invocation
 /// before it draws an IV and returns [`ModeError::Module`] carrying
 /// [`Error::KeyExhausted`] once the count has reached the key's limit, 2^32
-/// (SP 800-38D §8.3) or the share set by [`GcmKey::new_with_limit`]. The
+/// (SP 800-38D §8.3) or the share set by [`GcmKey::set_key_with_limit`]. The
 /// reservation is not released when the IV draw fails, and [`gcm_decrypt`]
 /// does not count.
 ///
 /// The limit applies to the key bytes, which the module sees only within
 /// one instance. An operator who uses the same key in several processes or
 /// across a restart sums their counts ([`GcmKey::invocations`],
-/// [`GcmKey::new_with_count`]) and establishes a new key before the sum
+/// [`GcmKey::set_key_with_count`]) and establishes a new key before the sum
 /// reaches 2^32, or gives each instance a share with
-/// [`GcmKey::new_with_limit`] whose sum is at most 2^32. The same key bytes
-/// must never be constructed as a key of another mode.
+/// [`GcmKey::set_key_with_limit`] whose sum is at most 2^32. The same key
+/// bytes must never be set as a key of another mode.
+///
+/// Moving a key after it is set may leave a copy of its schedule at the old
+/// address, which nothing zeroizes. Set the key where it will stay.
+///
+/// A key cannot be cloned:
 ///
 /// ```compile_fail,E0599
-/// let k = oxicrypt_aes::GcmKey::new(&[0u8; 16]).unwrap();
+/// let k = oxicrypt_aes::GcmKey::new();
 /// let k2 = k.clone();
+/// ```
+///
+/// It can be borrowed:
+///
+/// ```
+/// let k = oxicrypt_aes::GcmKey::new();
+/// let k2 = &k;
 /// ```
 pub struct GcmKey {
     pub(crate) schedule: KeySchedule,
@@ -303,137 +315,81 @@ pub struct GcmKey {
 }
 
 impl GcmKey {
-    /// Builds a GCM key from 16, 24 or 32 bytes of key material, with a
-    /// count of 0 and a limit of 2^32 encryptions.
+    /// An empty key: it holds no key bytes, and [`gcm_encrypt`] and
+    /// [`gcm_decrypt`] refuse it with [`Error::InvalidInput`] until one of
+    /// the setters succeeds.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            schedule: KeySchedule::new(),
+            invocations: AtomicU64::new(0),
+            limit: 0,
+        }
+    }
+
+    /// Sets a key of 16, 24 or 32 bytes, with a count of 0 and a limit of
+    /// 2^32 encryptions, expanding its schedule where this value lies.
+    ///
+    /// A refusal of the checks changes nothing: a key already set stays
+    /// set, with its count and limit as they were. After them the old
+    /// schedule is zeroized before the new one is expanded.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] unless the module is
+    /// In this order: [`Error::NotOperational`] unless the module is
     /// `Operational`, [`Error::InvalidInput`] unless `key` is 16, 24 or 32
     /// bytes, and [`Error::AlgorithmRestricted`] when the active profile
-    /// does not permit AES-GCM at that key size.
-    ///
-    /// The key is returned by value, as are those of
-    /// [`GcmKey::new_with_count`] and [`GcmKey::new_with_limit`]; a copy of
-    /// the schedule that the move leaves behind is not zeroized.
-    pub fn new(key: &[u8]) -> Result<Self, Error> {
-        Self::build(key, 0, GCM_INVOCATION_LIMIT)
+    /// does not permit AES-GCM at that key size. The module state is read
+    /// again after the expansion: if the module has failed, the key is left
+    /// empty and [`Error::NotOperational`] is returned.
+    pub fn set_key(&mut self, key: &[u8]) -> Result<(), Error> {
+        self.set(key, 0, GCM_INVOCATION_LIMIT)
     }
 
-    /// Builds the key as [`GcmKey::new`] does, in `slot`, and returns a
-    /// reference to it there: the schedule is expanded where the key will
-    /// stay, so the key is never moved.
-    ///
-    /// `slot` is treated as uninitialised; a value already in it is
-    /// overwritten without being dropped. On success the caller owns the
-    /// initialised value and must run its destructor in place, which
-    /// zeroizes the schedule. A `MaybeUninit` runs no destructor of its
-    /// own, so the caller embeds the slot in a type whose `Drop` runs the
-    /// value's, as the C key handle does, or calls
-    /// `MaybeUninit::assume_init_drop`; a slot left without its destructor
-    /// run leaves the schedule unwiped. On an error `slot` has not been
-    /// written.
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`GcmKey::new`].
-    #[doc(hidden)]
-    pub fn new_in_place<'a>(
-        slot: &'a mut MaybeUninit<Self>,
-        key: &[u8],
-    ) -> Result<&'a mut Self, Error> {
-        Self::build_in_place(slot, key, 0, GCM_INVOCATION_LIMIT)
-    }
-
-    /// [`GcmKey::new_with_count`] in `slot`, as [`GcmKey::new_in_place`]
-    /// is [`GcmKey::new`] there.
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`GcmKey::new_with_count`].
-    #[doc(hidden)]
-    pub fn new_with_count_in_place<'a>(
-        slot: &'a mut MaybeUninit<Self>,
-        key: &[u8],
-        used: u64,
-    ) -> Result<&'a mut Self, Error> {
-        Self::build_in_place(slot, key, used, GCM_INVOCATION_LIMIT)
-    }
-
-    /// [`GcmKey::new_with_limit`] in `slot`, as [`GcmKey::new_in_place`]
-    /// is [`GcmKey::new`] there.
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`GcmKey::new_with_limit`].
-    #[doc(hidden)]
-    pub fn new_with_limit_in_place<'a>(
-        slot: &'a mut MaybeUninit<Self>,
-        key: &[u8],
-        limit: u64,
-    ) -> Result<&'a mut Self, Error> {
-        Self::build_in_place(slot, key, 0, limit)
-    }
-
-    /// Builds a GCM key as [`GcmKey::new`] does, with its count preloaded
-    /// to `used`: the encryptions an earlier instance of the same key bytes
+    /// Sets a key as [`GcmKey::set_key`] does, with its count starting at
+    /// `used`: the encryptions an earlier instance of the same key bytes
     /// performed, as read from [`GcmKey::invocations`].
     ///
     /// # Errors
     ///
-    /// The errors of [`GcmKey::new`], checked first, then
-    /// [`Error::InvalidInput`] when `used` is above 2^32.
-    pub fn new_with_count(key: &[u8], used: u64) -> Result<Self, Error> {
-        Self::build(key, used, GCM_INVOCATION_LIMIT)
+    /// The errors of [`GcmKey::set_key`], with [`Error::InvalidInput`] when
+    /// `used` is above 2^32 as the last check before the key is changed.
+    pub fn set_key_with_count(&mut self, key: &[u8], used: u64) -> Result<(), Error> {
+        self.set(key, used, GCM_INVOCATION_LIMIT)
     }
 
-    /// Builds a GCM key as [`GcmKey::new`] does, with a count of 0 and a
+    /// Sets a key as [`GcmKey::set_key`] does, with a count of 0 and a
     /// limit of `limit` encryptions: this instance's share of the 2^32
     /// permitted under the key bytes.
     ///
     /// # Errors
     ///
-    /// The errors of [`GcmKey::new`], checked first, then
-    /// [`Error::InvalidInput`] when `limit` is 0 or above 2^32.
-    pub fn new_with_limit(key: &[u8], limit: u64) -> Result<Self, Error> {
-        Self::build(key, 0, limit)
+    /// The errors of [`GcmKey::set_key`], with [`Error::InvalidInput`] when
+    /// `limit` is 0 or above 2^32 as the last check before the key is
+    /// changed.
+    pub fn set_key_with_limit(&mut self, key: &[u8], limit: u64) -> Result<(), Error> {
+        self.set(key, 0, limit)
     }
 
     /// The number of encryptions reserved under this key, including any
-    /// preloaded by [`GcmKey::new_with_count`].
+    /// preloaded by [`GcmKey::set_key_with_count`]; 0 when no key is set.
     pub fn invocations(&self) -> u64 {
         self.invocations.load(Ordering::Relaxed)
     }
 
-    /// The gates and argument checks of every constructor, returning the
-    /// key with a zeroed schedule for `key` to be expanded into.
-    fn admit(key: &[u8], used: u64, limit: u64) -> Result<Self, Error> {
-        let schedule = KeySchedule::admit(key.len(), GCM_SERVICES)?;
+    /// The body of every setter.
+    fn set(&mut self, key: &[u8], used: u64, limit: u64) -> Result<(), Error> {
+        let size = KeySize::admit(key.len(), GCM_SERVICES)?;
         if used > GCM_INVOCATION_LIMIT || limit == 0 || limit > GCM_INVOCATION_LIMIT {
             return Err(Error::InvalidInput);
         }
-        Ok(Self {
-            schedule,
-            invocations: AtomicU64::new(used),
-            limit,
-        })
-    }
-
-    fn build(key: &[u8], used: u64, limit: u64) -> Result<Self, Error> {
-        let mut k = Self::admit(key, used, limit)?;
-        k.schedule.expand(key);
-        Ok(k)
-    }
-
-    fn build_in_place<'a>(
-        slot: &'a mut MaybeUninit<Self>,
-        key: &[u8],
-        used: u64,
-        limit: u64,
-    ) -> Result<&'a mut Self, Error> {
-        let k = slot.write(Self::admit(key, used, limit)?);
-        k.schedule.expand(key);
-        Ok(k)
+        self.invocations = AtomicU64::new(0);
+        self.limit = 0;
+        self.schedule
+            .set(key, size, require_operational_for_output)?;
+        self.invocations = AtomicU64::new(used);
+        self.limit = limit;
+        Ok(())
     }
 
     /// Reserves one invocation, or refuses once the count has reached the
@@ -457,6 +413,12 @@ impl GcmKey {
                 Err(current) => used = current,
             }
         }
+    }
+}
+
+impl Default for GcmKey {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -600,15 +562,16 @@ impl core::fmt::Display for ModeError {
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-ECB at the key's size.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-ECB at the key's size.
 /// Returns [`ModeError::InvalidPayloadLength`] when `input` is empty, and
 /// [`ModeError::NotBlockAligned`] when the lengths differ or are not a
 /// multiple of 16.
 #[cfg(any(test, feature = "testing-interfaces"))]
 pub fn ecb_encrypt(key: &EcbKey, input: &[u8], output: &mut [u8]) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(ECB_SERVICES))?;
+    require_allowed(key.schedule.service(ECB_SERVICES)?)?;
     ecb_encrypt_core(&key.schedule, input, output)
 }
 
@@ -647,8 +610,9 @@ pub(crate) fn ecb_encrypt_core<B: BlockCipher>(
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-ECB at the key's size.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-ECB at the key's size.
 /// Returns [`ModeError::InvalidPayloadLength`] when `input` is empty, and
 /// [`ModeError::NotBlockAligned`] when the lengths differ or are not a
 /// multiple of 16. A module that enters its error state while the
@@ -657,7 +621,7 @@ pub(crate) fn ecb_encrypt_core<B: BlockCipher>(
 #[cfg(any(test, feature = "testing-interfaces"))]
 pub fn ecb_decrypt(key: &EcbKey, input: &[u8], output: &mut [u8]) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(ECB_SERVICES))?;
+    require_allowed(key.schedule.service(ECB_SERVICES)?)?;
     ecb_decrypt_core(&key.schedule, input, output)
 }
 
@@ -701,8 +665,9 @@ pub(crate) fn ecb_decrypt_core<B: BlockCipher>(
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-CBC at the key's size.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-CBC at the key's size.
 /// Returns [`ModeError::InvalidPayloadLength`] when `plaintext` is empty,
 /// and [`ModeError::NotBlockAligned`] when the lengths differ or are not
 /// a multiple of 16.
@@ -713,7 +678,7 @@ pub fn cbc_encrypt(
     ciphertext_out: &mut [u8],
 ) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(CBC_SERVICES))?;
+    require_allowed(key.schedule.service(CBC_SERVICES)?)?;
     cbc_encrypt_core(&key.schedule, iv, plaintext, ciphertext_out)
 }
 
@@ -752,8 +717,9 @@ pub(crate) fn cbc_encrypt_core<B: BlockCipher>(
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-CBC at the key's size.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-CBC at the key's size.
 /// Returns [`ModeError::InvalidPayloadLength`] when `ciphertext` is empty,
 /// and [`ModeError::NotBlockAligned`] when the lengths differ or are not
 /// a multiple of 16. A module that enters its error state while the
@@ -767,7 +733,7 @@ pub fn cbc_decrypt(
     plaintext_out: &mut [u8],
 ) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(CBC_SERVICES))?;
+    require_allowed(key.schedule.service(CBC_SERVICES)?)?;
     cbc_decrypt_core(&key.schedule, iv, ciphertext, plaintext_out)
 }
 
@@ -836,8 +802,9 @@ fn inc32(ctr: &mut [u8; 16]) {
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-CTR at the key's size.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-CTR at the key's size.
 /// Returns [`ModeError::LengthMismatch`] when `output` is shorter or
 /// longer than `input`. A module that enters its error state while the
 /// operation runs stops it with [`ModeError::Module`], and `output` is
@@ -849,7 +816,7 @@ pub fn ctr(
     output: &mut [u8],
 ) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(CTR_SERVICES))?;
+    require_allowed(key.schedule.service(CTR_SERVICES)?)?;
     ctr_core(&key.schedule, counter, input, output)
 }
 
@@ -1049,8 +1016,9 @@ pub struct GcmSealed {
 ///
 /// Checked in this order, each before any output is written:
 /// [`ModeError::Module`] carrying [`Error::NotOperational`] unless the
-/// module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-GCM at the key's size;
+/// module is `Operational`, [`Error::InvalidInput`] when no key is set, or
+/// [`Error::AlgorithmRestricted`] when the active profile does not permit
+/// AES-GCM at the key's size;
 /// [`ModeError::InvalidPayloadLength`] for a plaintext longer than
 /// 2^36 − 32 bytes and [`ModeError::InvalidAadLength`] for associated data
 /// longer than 2^61 − 1 bytes; [`ModeError::LengthMismatch`] when
@@ -1069,7 +1037,7 @@ pub struct GcmSealed {
 /// core the power-up self-test uses is private to this crate:
 ///
 /// ```compile_fail,E0603
-/// let key = oxicrypt_aes::EcbKey::new(&[0u8; 16]).unwrap();
+/// let key = oxicrypt_aes::EcbKey::new();
 /// let (mut ct, mut tag) = ([0u8; 16], [0u8; 16]);
 /// let iv = [0u8; 12];
 /// let _ = oxicrypt_aes::modes::gcm_encrypt_core(&key, &iv, b"", &[0u8; 16], &mut ct, &mut tag);
@@ -1082,7 +1050,7 @@ pub fn gcm_encrypt<R: Rbg>(
     ciphertext_out: &mut [u8],
 ) -> Result<GcmSealed, ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(GCM_SERVICES))?;
+    require_allowed(key.schedule.service(GCM_SERVICES)?)?;
     check_gcm_lengths(len_u64(aad), len_u64(plaintext))?;
     if plaintext.len() != ciphertext_out.len() {
         return Err(ModeError::LengthMismatch);
@@ -1215,8 +1183,9 @@ fn ghash_final(y: &mut [u8; 16], h: &[u8; 16], aad: &[u8], ciphertext: &[u8]) {
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit AES-GCM at the key's size; then, before
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit AES-GCM at the key's size; then, before
 /// any key material is used, [`ModeError::InvalidPayloadLength`] for a
 /// ciphertext longer than 2^36 − 32 bytes and
 /// [`ModeError::InvalidAadLength`] for associated data longer than
@@ -1236,7 +1205,7 @@ pub fn gcm_decrypt(
     plaintext_out: &mut [u8],
 ) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.schedule.service(GCM_SERVICES))?;
+    require_allowed(key.schedule.service(GCM_SERVICES)?)?;
     check_gcm_lengths(len_u64(aad), len_u64(ciphertext))?;
     gcm_decrypt_core(&key.schedule, iv, aad, ciphertext, tag, plaintext_out)
 }
@@ -1398,7 +1367,8 @@ mod tests {
     /// Two encryptions of [`PT`] under one key, returning each IV and
     /// whether each decrypts back to [`PT`] under that key.
     fn two_encryptions<R: Rbg>(drbg: &mut R) -> ([[u8; 12]; 2], [bool; 2]) {
-        let k = GcmKey::new(&KEY).unwrap();
+        let mut k = GcmKey::new();
+        k.set_key(&KEY).unwrap();
         let aad = [0x88u8; 13];
         let mut ivs = [[0u8; 12]; 2];
         let mut round_trips = [false; 2];
@@ -1480,7 +1450,8 @@ mod tests {
         );
 
         crate::test_support::start_module();
-        let k = GcmKey::new(&KEY).unwrap();
+        let mut k = GcmKey::new();
+        k.set_key(&KEY).unwrap();
         let mut ct = [SENTINEL; 37];
         let sealed = gcm_encrypt(&k, &mut CountingRbg(0), b"aad", &PT, &mut ct).unwrap();
         let mut back = [0u8; 37];
@@ -1497,7 +1468,8 @@ mod tests {
     #[test]
     fn drbg_refusal_before_output() {
         crate::test_support::start_module();
-        let k = GcmKey::new(&KEY).unwrap();
+        let mut k = GcmKey::new();
+        k.set_key(&KEY).unwrap();
         for e in [
             RbgError::Uninstantiated,
             RbgError::EntropyUnavailable,
@@ -1560,7 +1532,8 @@ mod tests {
     #[test]
     fn gcm_key_exhausts_at_2_32() {
         crate::test_support::start_module();
-        let k = GcmKey::new_with_count(&KEY, LIMIT - 1).unwrap();
+        let mut k = GcmKey::new();
+        k.set_key_with_count(&KEY, LIMIT - 1).unwrap();
         let mut drbg = TallyRbg::default();
         let mut ct = [SENTINEL; 37];
         let sealed = gcm_encrypt(&k, &mut drbg, b"", &PT, &mut ct).unwrap();
@@ -1586,7 +1559,8 @@ mod tests {
         const THREADS: usize = 16;
         const SHARE: u64 = 100_000;
         crate::test_support::start_module();
-        let k = GcmKey::new_with_limit(&KEY, SHARE).unwrap();
+        let mut k = GcmKey::new();
+        k.set_key_with_limit(&KEY, SHARE).unwrap();
         let start = std::sync::Barrier::new(THREADS);
         let taken: std::vec::Vec<u64> = std::thread::scope(|s| {
             let handles: std::vec::Vec<_> = (0..THREADS)
@@ -1622,7 +1596,8 @@ mod tests {
         const THREADS: usize = 8;
         const SHARE: u64 = 256;
         crate::test_support::start_module();
-        let k = GcmKey::new_with_limit(&KEY, SHARE).unwrap();
+        let mut k = GcmKey::new();
+        k.set_key_with_limit(&KEY, SHARE).unwrap();
         let start = std::sync::Barrier::new(THREADS);
         let sealed: std::vec::Vec<u64> = std::thread::scope(|s| {
             let handles: std::vec::Vec<_> = (0..THREADS)
@@ -1657,7 +1632,8 @@ mod tests {
     /// The ciphertext of [`PT`] padded with zeros to 48 bytes under ECB
     /// with [`KEY`], the key of [`crate::test_support::FailAt`].
     fn ecb_ciphertext() -> [u8; 48] {
-        let key = EcbKey::new(&KEY).unwrap();
+        let mut key = EcbKey::new();
+        key.set_key(&KEY).unwrap();
         let mut pt = [0u8; 48];
         pt[..37].copy_from_slice(&PT);
         let mut ct = [0u8; 48];
@@ -1671,7 +1647,8 @@ mod tests {
     fn ecb_decrypt_error_zeroizes_output() {
         use crate::test_support::{FAILED, FailAt};
         crate::test_support::start_module();
-        let cipher = FailAt::new(2);
+        let mut cipher = FailAt::new(2);
+        cipher.set_key();
         let mut out = [SENTINEL; 48];
         let r = super::ecb_decrypt_core(&cipher, &ecb_ciphertext(), &mut out);
         assert_eq!(r, Err(ModeError::Module(FAILED)));
@@ -1685,7 +1662,8 @@ mod tests {
     fn cbc_decrypt_error_zeroizes_output() {
         use crate::test_support::{FAILED, FailAt};
         crate::test_support::start_module();
-        let cipher = FailAt::new(2);
+        let mut cipher = FailAt::new(2);
+        cipher.set_key();
         let mut out = [SENTINEL; 48];
         let r = super::cbc_decrypt_core(&cipher, &[0x0f; 16], &ecb_ciphertext(), &mut out);
         assert_eq!(r, Err(ModeError::Module(FAILED)));
@@ -1699,7 +1677,8 @@ mod tests {
     fn ctr_error_zeroizes_output() {
         use crate::test_support::{FAILED, FailAt};
         crate::test_support::start_module();
-        let cipher = FailAt::new(2);
+        let mut cipher = FailAt::new(2);
+        cipher.set_key();
         let mut out = [SENTINEL; 37];
         let r = super::ctr_core(&cipher, &[0xf0; 16], &PT, &mut out);
         assert_eq!(r, Err(ModeError::Module(FAILED)));
@@ -1714,13 +1693,15 @@ mod tests {
     fn gcm_decrypt_error_after_tag_zeroizes_output() {
         use crate::test_support::{FAILED, FailAt};
         crate::test_support::start_module();
-        let key = EcbKey::new(&KEY).unwrap();
+        let mut key = EcbKey::new();
+        key.set_key(&KEY).unwrap();
         let iv = [0x2d; 12];
         let mut ct = [0u8; 37];
         let mut tag = [0u8; 16];
         super::gcm_encrypt_core(&key, &iv, b"aad", &PT, &mut ct, &mut tag).unwrap();
 
-        let cipher = FailAt::new(4);
+        let mut cipher = FailAt::new(4);
+        cipher.set_key();
         let mut out = [SENTINEL; 37];
         let r = super::gcm_decrypt_core(&cipher, &iv, b"aad", &ct, &tag, &mut out);
         assert_eq!(r, Err(ModeError::Module(FAILED)));
@@ -1737,7 +1718,8 @@ mod tests {
     #[test]
     fn gcm_count_readable_and_preloadable() {
         crate::test_support::start_module();
-        let k = GcmKey::new(&KEY).unwrap();
+        let mut k = GcmKey::new();
+        k.set_key(&KEY).unwrap();
         assert_eq!(k.invocations(), 0);
         let mut drbg = CountingRbg(0);
         let mut ct = [0u8; 37];
@@ -1751,34 +1733,35 @@ mod tests {
         gcm_decrypt(&k, &sealed.iv, b"", &ct, &sealed.tag, &mut back).unwrap();
         assert_eq!(k.invocations(), 3);
 
-        let preloaded = GcmKey::new_with_count(&KEY, 7).unwrap();
+        let mut preloaded = GcmKey::new();
+        preloaded.set_key_with_count(&KEY, 7).unwrap();
         assert_eq!(preloaded.invocations(), 7);
         assert_eq!(encrypt_once(&preloaded, &mut drbg).0, Ok(()));
         assert_eq!(preloaded.invocations(), 8);
     }
 
     /// A limit above 2^32 or of 0 and a preload above 2^32 are refused; a
-    /// key preloaded to 2^32 is built and refuses its first encryption; a
+    /// key preloaded to 2^32 is set and refuses its first encryption; a
     /// key with a share of three performs three and refuses the fourth.
     #[test]
     fn gcm_key_limit_and_count() {
         crate::test_support::start_module();
-        let refused = |r: Result<GcmKey, oxicrypt_module::Error>| {
-            matches!(r, Err(oxicrypt_module::Error::InvalidInput))
-        };
-        assert!(refused(GcmKey::new_with_limit(&KEY, LIMIT + 1)));
-        assert!(refused(GcmKey::new_with_limit(&KEY, 0)));
-        assert!(refused(GcmKey::new_with_count(&KEY, LIMIT + 1)));
-        assert!(refused(GcmKey::new_with_count(&KEY, u64::MAX)));
-        assert!(GcmKey::new_with_limit(&KEY, LIMIT).is_ok());
+        let refused = Err(oxicrypt_module::Error::InvalidInput);
+        let mut full = GcmKey::new();
+        assert_eq!(full.set_key_with_limit(&KEY, LIMIT + 1), refused);
+        assert_eq!(full.set_key_with_limit(&KEY, 0), refused);
+        assert_eq!(full.set_key_with_count(&KEY, LIMIT + 1), refused);
+        assert_eq!(full.set_key_with_count(&KEY, u64::MAX), refused);
+        assert_eq!(full.set_key_with_limit(&KEY, LIMIT), Ok(()));
 
         let mut drbg = TallyRbg::default();
-        let full = GcmKey::new_with_count(&KEY, LIMIT).unwrap();
+        full.set_key_with_count(&KEY, LIMIT).unwrap();
         assert_eq!(full.invocations(), LIMIT);
         assert_eq!(encrypt_once(&full, &mut drbg), (Err(EXHAUSTED), true));
         assert_eq!(drbg.draws, 0);
 
-        let share = GcmKey::new_with_limit(&KEY, 3).unwrap();
+        let mut share = GcmKey::new();
+        share.set_key_with_limit(&KEY, 3).unwrap();
         for _ in 0..3 {
             assert_eq!(encrypt_once(&share, &mut drbg).0, Ok(()));
         }
@@ -1793,7 +1776,8 @@ mod tests {
     #[test]
     fn gcm_failed_encryption_spends_invocation() {
         crate::test_support::start_module();
-        let k = GcmKey::new_with_limit(&KEY, 2).unwrap();
+        let mut k = GcmKey::new();
+        k.set_key_with_limit(&KEY, 2).unwrap();
 
         let mut short = [SENTINEL; 36];
         assert_eq!(
@@ -1821,7 +1805,8 @@ mod tests {
     fn ecb_roundtrip_aes128_single_block() {
         crate::test_support::start_module();
         let key = [0u8; 16];
-        let k = EcbKey::new(&key).unwrap();
+        let mut k = EcbKey::new();
+        k.set_key(&key).unwrap();
         let pt = [0x00; 16];
         let mut ct = [0u8; 16];
         let mut back = [0u8; 16];
@@ -1834,7 +1819,8 @@ mod tests {
     fn cbc_roundtrip_aes128() {
         crate::test_support::start_module();
         let key = [0x11u8; 16];
-        let k = CbcKey::new(&key).unwrap();
+        let mut k = CbcKey::new();
+        k.set_key(&key).unwrap();
         let iv = [0x22u8; 16];
         let pt = [0xaau8; 32];
         let mut ct = [0u8; 32];
@@ -1848,7 +1834,8 @@ mod tests {
     fn ctr_roundtrip_aes128() {
         crate::test_support::start_module();
         let key = [0x33u8; 16];
-        let k = CtrKey::new(&key).unwrap();
+        let mut k = CtrKey::new();
+        k.set_key(&key).unwrap();
         let icb = [0x44u8; 16];
         let pt = [0x55u8; 37];
         let mut ct = [0u8; 37];
@@ -1863,8 +1850,9 @@ mod tests {
     #[test]
     fn ecb_cbc_refuse_empty() {
         crate::test_support::start_module();
-        let ecb = EcbKey::new(&[0x11u8; 16]).unwrap();
-        let cbc = CbcKey::new(&[0x22u8; 16]).unwrap();
+        let (mut ecb, mut cbc) = (EcbKey::new(), CbcKey::new());
+        ecb.set_key(&[0x11u8; 16]).unwrap();
+        cbc.set_key(&[0x22u8; 16]).unwrap();
         let iv = [0x33u8; 16];
         let mut empty: [u8; 0] = [];
         assert_eq!(
@@ -1896,7 +1884,8 @@ mod tests {
     #[test]
     fn ctr_short_output_is_length_mismatch() {
         crate::test_support::start_module();
-        let k = CtrKey::new(&[0x33u8; 16]).unwrap();
+        let mut k = CtrKey::new();
+        k.set_key(&[0x33u8; 16]).unwrap();
         let icb = [0x44u8; 16];
         let pt = [0x55u8; 37];
         let mut short = [0xA5u8; 36];
@@ -1920,7 +1909,8 @@ mod tests {
     fn gcm_roundtrip_aes128() {
         crate::test_support::start_module();
         let key = [0x66u8; 16];
-        let k = GcmKey::new(&key).unwrap();
+        let mut k = GcmKey::new();
+        k.set_key(&key).unwrap();
         let aad = [0x88u8; 13];
         let pt = [0x99u8; 37];
         let mut ct = [0u8; 37];
@@ -1934,7 +1924,8 @@ mod tests {
     fn gcm_detects_tag_tamper() {
         crate::test_support::start_module();
         let key = [0u8; 16];
-        let k = GcmKey::new(&key).unwrap();
+        let mut k = GcmKey::new();
+        k.set_key(&key).unwrap();
         let pt = [0u8; 16];
         let mut ct = [0u8; 16];
         let mut back = [0u8; 16];
@@ -1985,7 +1976,8 @@ mod tests {
             &["success", "rbg-failure", "error-after-draw", "too-weak"],
             |setting| {
                 crate::test_support::start_module();
-                let k = GcmKey::new(&KEY).unwrap();
+                let mut k = GcmKey::new();
+                k.set_key(&KEY).unwrap();
                 let mut ct = [SENTINEL; 37];
                 assert_eq!(wipes(WipedBuffer::GcmIv), 0);
                 let (result, expected_wipes) = match setting {
@@ -2273,7 +2265,8 @@ mod tests {
             });
             // Call 1 computes H; call 3 is the second GCTR block.
             path("GCM encrypt, cipher error mid-GCTR", GCM_GCTR_ERROR, || {
-                let cipher = FailAt::new(3);
+                let mut cipher = FailAt::new(3);
+                cipher.set_key();
                 let mut ct = [0u8; 37];
                 let mut tag = [0u8; 16];
                 let r = gcm_encrypt_core(&cipher, &[0x2d; 12], b"aad", &PT, &mut ct, &mut tag);
@@ -2305,7 +2298,8 @@ mod tests {
             // first keystream block and call 4 MACs the first payload
             // block.
             path("CCM decrypt, cipher error mid-CBC-MAC", CCM_OPEN, || {
-                let cipher = FailAt::new(4);
+                let mut cipher = FailAt::new(4);
+                cipher.set_key();
                 let mut back = [SENTINEL; 37];
                 let r = ccm_decrypt_core(&cipher, &nonce, b"aad", &ct, &tag, &mut back);
                 assert_eq!(r, Err(ModeError::Module(FAILED)));
@@ -2321,7 +2315,8 @@ mod tests {
                 assert_eq!(ctr(key, &counter, &PT, &mut ct), Ok(()));
             });
             path("CTR, cipher error mid-stream", CTR, || {
-                let cipher = FailAt::new(2);
+                let mut cipher = FailAt::new(2);
+                cipher.set_key();
                 let mut ct = [0u8; 37];
                 let r = ctr_core(&cipher, &counter, &PT, &mut ct);
                 assert_eq!(r, Err(ModeError::Module(FAILED)));
@@ -2340,7 +2335,8 @@ mod tests {
                 assert_eq!((ecb_decrypt(ecb, &ct, &mut back), back), (Ok(()), pt));
             });
             path("ECB decrypt, cipher error mid-stream", ECB, || {
-                let cipher = FailAt::new(2);
+                let mut cipher = FailAt::new(2);
+                cipher.set_key();
                 let mut back = [SENTINEL; 48];
                 let r = ecb_decrypt_core(&cipher, &ct, &mut back);
                 assert_eq!(r, Err(ModeError::Module(FAILED)));
@@ -2415,7 +2411,8 @@ mod tests {
                     &format!("{name} wrap, cipher error mid-W"),
                     WRAP_REFUSED,
                     || {
-                        let cipher = FailAt::new(2);
+                        let mut cipher = FailAt::new(2);
+                        cipher.set_key();
                         let mut wrapped = [SENTINEL; 32];
                         let r = wrap(&cipher, &[0xc3u8; 24], &mut wrapped);
                         assert_eq!(r, Err(ModeError::Module(FAILED)), "{name}");
@@ -2453,8 +2450,9 @@ mod tests {
         /// error mid-stream in ECB decryption and CTR, mid-GCTR in GCM
         /// encryption, mid-CBC-MAC in CCM decryption and mid-W in each KW
         /// and KWP wrap; a KW and KWP wrap length refusal in each
-        /// direction, which wipes nothing; the drop of a key, which wipes
-        /// its round-key schedule once; and a module error after the GCM
+        /// direction, which wipes nothing; the setting of a key and the drop
+        /// of one, each of which wipes its round-key schedule once; and a
+        /// module error after the GCM
         /// IV draw. Not driven: the other parameter and length refusals,
         /// which return before any guard is built; cipher errors in ECB
         /// encryption, CBC, GCM decryption, CCM encryption, the CCM
@@ -2472,24 +2470,26 @@ mod tests {
                 &["all paths"],
                 |_| {
                     crate::test_support::start_module();
-                    let mut keys = None;
-                    path("key expansion", &[(KeyExpansionWord, AtLeastOnce)], || {
-                        keys = Some((
-                            GcmKey::new(&KEY).unwrap(),
-                            CcmKey::new(&KEY, 16).unwrap(),
-                            KwKey::new(&KEY).unwrap(),
-                            CtrKey::new(&KEY).unwrap(),
-                        ));
-                    });
-                    let (gcm, ccm, kw, ctr_key) = keys.unwrap();
-                    path("key drop", &[(RoundKeys, Exactly(1))], || {
-                        let key = EcbKey::new(&KEY).unwrap();
-                        drop(key);
-                    });
+                    let (mut gcm, mut ccm, mut kw) = (GcmKey::new(), CcmKey::new(), KwKey::new());
+                    let (mut ctr_key, mut cbc) = (CtrKey::new(), CbcKey::new());
+                    path(
+                        "key expansion",
+                        &[(KeyExpansionWord, AtLeastOnce), (RoundKeys, Exactly(5))],
+                        || {
+                            gcm.set_key(&KEY).unwrap();
+                            ccm.set_key(&KEY, 16).unwrap();
+                            kw.set_key(&KEY).unwrap();
+                            ctr_key.set_key(&KEY).unwrap();
+                            cbc.set_key(&KEY).unwrap();
+                        },
+                    );
+                    let mut ecb = EcbKey::new();
+                    ecb.set_key(&KEY).unwrap();
                     gcm_paths(&gcm);
                     ccm_paths(&ccm);
                     ctr_paths(&ctr_key);
-                    ecb_cbc_paths(&EcbKey::new(&KEY).unwrap(), &CbcKey::new(&KEY).unwrap());
+                    ecb_cbc_paths(&ecb, &cbc);
+                    path("key drop", &[(RoundKeys, Exactly(1))], || drop(ecb));
                     kw_paths(&kw);
                     path(
                         "GCM encrypt, module error after the IV draw",

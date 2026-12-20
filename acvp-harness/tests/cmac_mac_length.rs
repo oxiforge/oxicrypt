@@ -32,7 +32,9 @@ fn first_result(response: &JsonValue) -> &JsonValue {
 }
 
 fn expected_tag(mac_len_bytes: usize) -> Vec<u8> {
-    let key = CmacKey::new(&hex::decode(KEY).unwrap(), mac_len_bytes).unwrap();
+    let mut key = CmacKey::new();
+    key.set_key(&hex::decode(KEY).unwrap(), mac_len_bytes)
+        .unwrap();
     let mut tag = vec![0u8; mac_len_bytes];
     cmac(&key, &hex::decode(MESSAGE).unwrap(), &mut tag).unwrap();
     tag

@@ -5,7 +5,8 @@ use oxicrypt_module::initialize_with_tests;
 
 fn main() {
     initialize_with_tests(oxicrypt_integrity::KATS, oxicrypt_aes::KATS).unwrap();
-    let key = GcmKey::new(&[0u8; 32]).unwrap(); // use a real key
+    let mut key = GcmKey::new();
+    key.set_key(&[0u8; 32]).unwrap(); // use a real key
     let mut drbg = HmacDrbgSha256::new();
     drbg.instantiate_from_module(b"").unwrap();
     let plaintext = b"hello, world!   ";

@@ -80,11 +80,16 @@ fn generate_aes_lifecycle_slices() {
     let mut key_bytes = [0u8; 32];
     drbg.generate(None, &mut key_bytes).expect("drbg gen key");
     let key_hex = hex_upper(&key_bytes);
-    let ecb = oxicrypt_aes::EcbKey::new(&key_bytes).expect("AES key");
-    let cbc = oxicrypt_aes::CbcKey::new(&key_bytes).expect("AES key");
-    let ctr = oxicrypt_aes::CtrKey::new(&key_bytes).expect("AES key");
-    let gcm = oxicrypt_aes::GcmKey::new(&key_bytes).expect("AES key");
-    let kw = oxicrypt_aes::KwKey::new(&key_bytes).expect("AES key");
+    let mut ecb = oxicrypt_aes::EcbKey::new();
+    ecb.set_key(&key_bytes).expect("AES key");
+    let mut cbc = oxicrypt_aes::CbcKey::new();
+    cbc.set_key(&key_bytes).expect("AES key");
+    let mut ctr = oxicrypt_aes::CtrKey::new();
+    ctr.set_key(&key_bytes).expect("AES key");
+    let mut gcm = oxicrypt_aes::GcmKey::new();
+    gcm.set_key(&key_bytes).expect("AES key");
+    let mut kw = oxicrypt_aes::KwKey::new();
+    kw.set_key(&key_bytes).expect("AES key");
 
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../vendor/nist/acvp-server/gen-val/json-files");
@@ -485,7 +490,8 @@ fn generate_aes_lifecycle_slices() {
             drbg.generate(None, &mut pt).expect("drbg gen pt");
 
             let mut ct_with_tag = vec![0u8; pt.len() + tlen];
-            let ccm = oxicrypt_aes::CcmKey::new(&key_bytes, tlen).expect("AES key");
+            let mut ccm = oxicrypt_aes::CcmKey::new();
+            ccm.set_key(&key_bytes, tlen).expect("AES key");
             let (ct, tag) = ct_with_tag.split_at_mut(pt.len());
             oxicrypt_aes::ccm_encrypt(&ccm, &nonce, &aad, &pt, ct, tag).expect("ccm encrypt");
 

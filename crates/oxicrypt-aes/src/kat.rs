@@ -97,7 +97,8 @@ const FIPS197_CT256: [u8; 16] = [
 ];
 
 fn self_test_ecb_aes128() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&FIPS197_KEY128).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&FIPS197_KEY128).map_err(|_| SelfTestFailure)?;
     let mut blk = FIPS197_PT;
     k.encrypt_block(&mut blk).map_err(|_| SelfTestFailure)?;
     if blk != FIPS197_CT128 {
@@ -111,7 +112,8 @@ fn self_test_ecb_aes128() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_ecb_aes192() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&FIPS197_KEY192).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&FIPS197_KEY192).map_err(|_| SelfTestFailure)?;
     let mut blk = FIPS197_PT;
     k.encrypt_block(&mut blk).map_err(|_| SelfTestFailure)?;
     if blk != FIPS197_CT192 {
@@ -125,7 +127,8 @@ fn self_test_ecb_aes192() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_ecb_aes256() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&FIPS197_KEY256).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&FIPS197_KEY256).map_err(|_| SelfTestFailure)?;
     let mut blk = FIPS197_PT;
     k.encrypt_block(&mut blk).map_err(|_| SelfTestFailure)?;
     if blk != FIPS197_CT256 {
@@ -181,7 +184,8 @@ const CBC256_CT: [u8; 64] = [
 ];
 
 fn self_test_cbc_aes128() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&CBC128_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&CBC128_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 64];
     cbc_encrypt_core(&k, &SP38A_CBC_IV, &SP38A_PT, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != CBC128_CT {
@@ -196,7 +200,8 @@ fn self_test_cbc_aes128() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_cbc_aes192() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&CBC192_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&CBC192_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 64];
     cbc_encrypt_core(&k, &SP38A_CBC_IV, &SP38A_PT, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != CBC192_CT {
@@ -211,7 +216,8 @@ fn self_test_cbc_aes192() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_cbc_aes256() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&CBC256_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&CBC256_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 64];
     cbc_encrypt_core(&k, &SP38A_CBC_IV, &SP38A_PT, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != CBC256_CT {
@@ -256,7 +262,8 @@ const CTR256_CT: [u8; 64] = [
 ];
 
 fn self_test_ctr_aes128() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&CBC128_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&CBC128_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 64];
     ctr_core(&k, &SP38A_CTR_ICB, &SP38A_PT, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != CTR128_CT {
@@ -271,7 +278,8 @@ fn self_test_ctr_aes128() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_ctr_aes192() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&CBC192_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&CBC192_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 64];
     ctr_core(&k, &SP38A_CTR_ICB, &SP38A_PT, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != CTR192_CT {
@@ -286,7 +294,8 @@ fn self_test_ctr_aes192() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_ctr_aes256() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&CBC256_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&CBC256_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 64];
     ctr_core(&k, &SP38A_CTR_ICB, &SP38A_PT, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != CTR256_CT {
@@ -308,7 +317,8 @@ const CTR_PREFIX_LEN: usize = 56;
 // plaintext (SP 800-38A §6.5), so a prefix of the vector is the vector for
 // that prefix.
 fn self_test_ctr_aes256_prefix() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&CBC256_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&CBC256_KEY).map_err(|_| SelfTestFailure)?;
     let pt = &SP38A_PT[..CTR_PREFIX_LEN];
     let mut ct = [0u8; CTR_PREFIX_LEN];
     ctr_core(&k, &SP38A_CTR_ICB, pt, &mut ct).map_err(|_| SelfTestFailure)?;
@@ -381,7 +391,8 @@ const GCM256_TAG: [u8; 16] = [
 ];
 
 fn self_test_gcm_aes128() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&GCM128_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&GCM128_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 64];
     let mut tag = [0u8; 16];
     gcm_encrypt_core(&k, &GCM_IV, &[], &GCM_PT, &mut ct, &mut tag).map_err(|_| SelfTestFailure)?;
@@ -397,7 +408,8 @@ fn self_test_gcm_aes128() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_gcm_aes192() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&GCM192_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&GCM192_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 64];
     let mut tag = [0u8; 16];
     gcm_encrypt_core(&k, &GCM_IV, &[], &GCM_PT, &mut ct, &mut tag).map_err(|_| SelfTestFailure)?;
@@ -413,7 +425,8 @@ fn self_test_gcm_aes192() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_gcm_aes256() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&GCM256_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&GCM256_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 64];
     let mut tag = [0u8; 16];
     gcm_encrypt_core(&k, &GCM_IV, &[], &GCM_PT, &mut ct, &mut tag).map_err(|_| SelfTestFailure)?;
@@ -456,7 +469,8 @@ const GCM256_C16_TAG: [u8; 16] = [
 ];
 
 fn self_test_gcm_aes256_case16() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&GCM256_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&GCM256_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 60];
     let mut tag = [0u8; 16];
     gcm_encrypt_core(
@@ -484,7 +498,8 @@ fn self_test_gcm_aes256_case16() -> Result<(), SelfTestFailure> {
 // return FAIL (SP 800-38D §7.2) and write no plaintext, so the output, filled
 // with a non-zero pattern beforehand, must be left exactly as passed.
 fn self_test_gcm_aes256_rejected_tag() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&GCM256_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&GCM256_KEY).map_err(|_| SelfTestFailure)?;
     let mut tag = GCM256_C16_TAG;
     tag[0] ^= 0x01;
     let mut out = [0xa5u8; 60];
@@ -567,7 +582,8 @@ const RFC3394_46_CT: [u8; 40] = [
 ];
 
 fn self_test_kw_aes128_pt128() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&RFC3394_41_KEK).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&RFC3394_41_KEK).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 24];
     kw_wrap_core(&k, &RFC3394_PT_128, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != RFC3394_41_CT {
@@ -582,7 +598,8 @@ fn self_test_kw_aes128_pt128() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_kw_aes192_pt128() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&RFC3394_42_KEK).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&RFC3394_42_KEK).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 24];
     kw_wrap_core(&k, &RFC3394_PT_128, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != RFC3394_42_CT {
@@ -597,7 +614,8 @@ fn self_test_kw_aes192_pt128() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_kw_aes256_pt128() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&RFC3394_43_KEK).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&RFC3394_43_KEK).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 24];
     kw_wrap_core(&k, &RFC3394_PT_128, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != RFC3394_43_CT {
@@ -612,7 +630,8 @@ fn self_test_kw_aes256_pt128() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_kw_aes192_pt192() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&RFC3394_42_KEK).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&RFC3394_42_KEK).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 32];
     kw_wrap_core(&k, &RFC3394_PT_192, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != RFC3394_44_CT {
@@ -627,7 +646,8 @@ fn self_test_kw_aes192_pt192() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_kw_aes256_pt192() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&RFC3394_43_KEK).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&RFC3394_43_KEK).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 32];
     kw_wrap_core(&k, &RFC3394_PT_192, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != RFC3394_45_CT {
@@ -642,7 +662,8 @@ fn self_test_kw_aes256_pt192() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_kw_aes256_pt256() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&RFC3394_43_KEK).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&RFC3394_43_KEK).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 40];
     kw_wrap_core(&k, &RFC3394_PT_256, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != RFC3394_46_CT {
@@ -685,7 +706,8 @@ const ACVP_KW_INV_CT: [u8; 112] = [
 ];
 
 fn self_test_kw_inverse_aes256() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&ACVP_KW_INV_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&ACVP_KW_INV_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 112];
     kw_wrap_inverse_core(&k, &ACVP_KW_INV_PT, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != ACVP_KW_INV_CT {
@@ -706,7 +728,8 @@ fn self_test_kw_inverse_aes256() -> Result<(), SelfTestFailure> {
 /// [`ModeError::TagMismatch`] with the output, pre-filled with a non-zero
 /// byte, wiped to zero.
 fn self_test_kw_inverse_rejected_icv() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&ACVP_KW_INV_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&ACVP_KW_INV_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = ACVP_KW_INV_CT;
     ct[0] ^= 0x01;
     let mut out = [0xa5u8; 104];
@@ -745,7 +768,8 @@ const RFC5649_CT_20: [u8; 32] = [
 ];
 
 fn self_test_kwp_aes192_7() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&RFC5649_KEK).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&RFC5649_KEK).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 16];
     kwp_wrap_core(&k, &RFC5649_PT_7, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != RFC5649_CT_7 {
@@ -760,7 +784,8 @@ fn self_test_kwp_aes192_7() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_kwp_aes192_20() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&RFC5649_KEK).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&RFC5649_KEK).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 32];
     kwp_wrap_core(&k, &RFC5649_PT_20, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != RFC5649_CT_20 {
@@ -801,7 +826,8 @@ const ACVP_KWP_INV_CT: [u8; 96] = [
 ];
 
 fn self_test_kwp_inverse_aes256() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&ACVP_KWP_INV_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&ACVP_KWP_INV_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 96];
     kwp_wrap_inverse_core(&k, &ACVP_KWP_INV_PT, &mut ct).map_err(|_| SelfTestFailure)?;
     if ct != ACVP_KWP_INV_CT {
@@ -877,7 +903,8 @@ const CCM_VPT256_CT: [u8; 32] = [
 ];
 
 fn self_test_ccm_aes128() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&CCM_VPT128_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&CCM_VPT128_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 32];
     let (c, t) = ct.split_at_mut(16);
     ccm_encrypt_core(&k, &CCM_VPT128_NONCE, &CCM_VPT128_AAD, &CCM_VPT128_PT, c, t)
@@ -896,7 +923,8 @@ fn self_test_ccm_aes128() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_ccm_aes192() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&CCM_VPT192_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&CCM_VPT192_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 32];
     let (c, t) = ct.split_at_mut(16);
     ccm_encrypt_core(&k, &CCM_VPT192_NONCE, &CCM_VPT192_AAD, &CCM_VPT192_PT, c, t)
@@ -915,7 +943,8 @@ fn self_test_ccm_aes192() -> Result<(), SelfTestFailure> {
 }
 
 fn self_test_ccm_aes256() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&CCM_VPT256_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&CCM_VPT256_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 32];
     let (c, t) = ct.split_at_mut(16);
     ccm_encrypt_core(&k, &CCM_VPT256_NONCE, &CCM_VPT256_AAD, &CCM_VPT256_PT, c, t)
@@ -957,7 +986,8 @@ const CCM_VNT256_CT: [u8; 40] = [
 ];
 
 fn self_test_ccm_aes256_nonce7() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&CCM_VNT256_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&CCM_VNT256_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 40];
     let (c, t) = ct.split_at_mut(24);
     ccm_encrypt_core(&k, &CCM_VNT256_NONCE, &CCM_VNT256_AAD, &CCM_VNT256_PT, c, t)
@@ -980,7 +1010,8 @@ fn self_test_ccm_aes256_nonce7() -> Result<(), SelfTestFailure> {
 // output, filled with a non-zero pattern beforehand, must be left exactly
 // as passed.
 fn self_test_ccm_aes256_rejected_tag() -> Result<(), SelfTestFailure> {
-    let k = EcbKey::new(&CCM_VNT256_KEY).map_err(|_| SelfTestFailure)?;
+    let mut k = EcbKey::new();
+    k.set_key(&CCM_VNT256_KEY).map_err(|_| SelfTestFailure)?;
     let (c, t) = CCM_VNT256_CT.split_at(24);
     let mut tag = [0u8; 16];
     tag.copy_from_slice(t);
@@ -1194,7 +1225,7 @@ mod tests {
     }
 
     /// The KATs run as the power-up self-tests do: in `SelfTest`, where the
-    /// non-service constructor and the ungated cores they use admit the
+    /// non-service key setter and the ungated cores they use admit the
     /// call. Initialisation happens once per process, so the test runs in
     /// a process of its own.
     #[test]
@@ -1203,40 +1234,5 @@ mod tests {
             initialize_with_tests(UNSIGNED_TEST_BINARY, KATS).unwrap();
             assert_eq!(state(), State::Operational);
         });
-    }
-}
-
-/// Each key type's in-place constructor refuses a 15-byte key, and the GCM
-/// one a limit of 0. A key they build is constructed, used and freed
-/// through the C key handle, whose free runs the key's destructor in
-/// place, so no test here leaves a built key in a slot without one.
-#[cfg(test)]
-mod in_place_tests {
-    use super::GCM128_KEY;
-    use crate::test_support::start_module;
-    use crate::{CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey};
-    use core::mem::MaybeUninit;
-    use oxicrypt_module::Error;
-
-    const SHORT: [u8; 15] = [0x2b; 15];
-
-    #[test]
-    fn in_place_constructors_refuse_bad_arguments() {
-        start_module();
-        let refused = |r: Result<(), Error>| assert_eq!(r, Err(Error::InvalidInput));
-        refused(EcbKey::new_in_place(&mut MaybeUninit::uninit(), &SHORT).map(|_| ()));
-        refused(CbcKey::new_in_place(&mut MaybeUninit::uninit(), &SHORT).map(|_| ()));
-        refused(CtrKey::new_in_place(&mut MaybeUninit::uninit(), &SHORT).map(|_| ()));
-        refused(GcmKey::new_in_place(&mut MaybeUninit::uninit(), &SHORT).map(|_| ()));
-        refused(GcmKey::new_with_count_in_place(&mut MaybeUninit::uninit(), &SHORT, 7).map(|_| ()));
-        refused(GcmKey::new_with_limit_in_place(&mut MaybeUninit::uninit(), &SHORT, 3).map(|_| ()));
-        refused(
-            GcmKey::new_with_limit_in_place(&mut MaybeUninit::uninit(), &GCM128_KEY, 0).map(|_| ()),
-        );
-        refused(CcmKey::new_in_place(&mut MaybeUninit::uninit(), &SHORT, 16).map(|_| ()));
-        refused(
-            CcmKey::new_with_count_in_place(&mut MaybeUninit::uninit(), &SHORT, 16, 9).map(|_| ()),
-        );
-        refused(KwKey::new_in_place(&mut MaybeUninit::uninit(), &SHORT).map(|_| ()));
     }
 }

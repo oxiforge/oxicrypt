@@ -138,7 +138,8 @@ th.finalize_into(&mut out);
 use oxicrypt_aes::{GcmKey, gcm_encrypt, gcm_decrypt};
 use oxicrypt_drbg::HmacDrbgSha256;
 
-let key = GcmKey::new(&key_bytes)?;  // 16, 24 or 32 bytes
+let mut key = GcmKey::new();  // an empty key, refused until it is set
+key.set_key(&key_bytes)?;     // 16, 24 or 32 bytes
 let mut drbg = HmacDrbgSha256::new();
 drbg.instantiate_from_module(b"")?;
 let aad = b"additional authenticated data";
@@ -157,12 +158,16 @@ gcm_decrypt(&key, &sealed.iv, aad, &ciphertext, &sealed.tag, &mut recovered)?;
 Any of the module's DRBG types can be passed as `drbg`. Plaintext is
 limited to 2^36 − 32 bytes and AAD to 2^61 − 1 bytes.
 
+Set a key where it will stay. Moving a key after it is set may leave a copy
+at the old address that nothing zeroizes.
+
 ### AES-CTR (streaming cipher)
 
 ```rust
 use oxicrypt_aes::{CtrKey, ctr};
 
-let key = CtrKey::new(&key_bytes)?;
+let mut key = CtrKey::new();
+key.set_key(&key_bytes)?;
 let counter = [0u8; 16];  // Initial counter block
 let mut output = vec![0u8; plaintext.len()];
 ctr(&key, &counter, &plaintext, &mut output)?;
@@ -174,7 +179,8 @@ ctr(&key, &counter, &plaintext, &mut output)?;
 ```rust
 use oxicrypt_aes::{CbcKey, cbc_encrypt, cbc_decrypt};
 
-let key = CbcKey::new(&key_bytes)?;
+let mut key = CbcKey::new();
+key.set_key(&key_bytes)?;
 let iv = [0u8; 16];
 let mut ct = vec![0u8; plaintext.len()];  // Must be block-aligned
 cbc_encrypt(&key, &iv, &plaintext, &mut ct)?;
@@ -185,7 +191,8 @@ cbc_encrypt(&key, &iv, &plaintext, &mut ct)?;
 ```rust
 use oxicrypt_aes::{KwKey, kw_wrap, kw_unwrap};
 
-let kek = KwKey::new(&kek_bytes)?;
+let mut kek = KwKey::new();
+kek.set_key(&kek_bytes)?;
 let mut wrapped = vec![0u8; key_to_wrap.len() + 8];  // +8 for integrity check value
 kw_wrap(&kek, &key_to_wrap, &mut wrapped)?;
 ```

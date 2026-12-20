@@ -687,11 +687,12 @@ fn gcm_response_decrypts(label: &str, tc_id: i64, t: &JsonValue, inputs: &[Vec<u
     let (iv, ct, tag) = (field("iv"), field("ct"), field("tag"));
     let [key, aad, pt] = inputs;
     assert_eq!(iv.len(), 12, "{label}: IV length for tcId {tc_id}");
-    let key = oxicrypt_aes::GcmKey::new(key).unwrap();
+    let mut gcm_key = oxicrypt_aes::GcmKey::new();
+    gcm_key.set_key(key).unwrap();
     let tag: [u8; 16] = tag.try_into().unwrap();
     let mut back = vec![0u8; ct.len()];
     assert_eq!(
-        oxicrypt_aes::gcm_decrypt(&key, &iv, aad, &ct, &tag, &mut back),
+        oxicrypt_aes::gcm_decrypt(&gcm_key, &iv, aad, &ct, &tag, &mut back),
         Ok(()),
         "{label}: response for tcId {tc_id} does not decrypt"
     );

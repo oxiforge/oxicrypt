@@ -693,7 +693,7 @@ types:
   - name: GcmKey
     module: oxicrypt-aes
     kind: struct
-    description: AES key bound to GCM, built by GcmKey::new(key) from 16, 24 or 32 bytes and gated on the AES-GCM service for that size, whose atomic invocation count gcm_encrypt reserves before drawing an IV and which refuses with Module(KeyExhausted) once the count reaches its limit (2^32 per SP 800-38D section 8.3, or the share set by GcmKey::new_with_limit), decryption not counting; the operator must never construct the same key bytes as a key of another mode; not Clone.
+    description: AES key bound to GCM, made empty by GcmKey::new() and set in place by GcmKey::set_key(key) from 16, 24 or 32 bytes, gated on the AES-GCM service for that size, whose atomic invocation count gcm_encrypt reserves before drawing an IV and which refuses with Module(KeyExhausted) once the count reaches its limit (2^32 per SP 800-38D section 8.3, or the share set by GcmKey::set_key_with_limit), decryption not counting; the operator must never set the same key bytes as a key of another mode; not Clone.
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -714,7 +714,7 @@ types:
   - name: CcmKey
     module: oxicrypt-aes
     kind: struct
-    description: AES key bound to CCM with a tag length fixed at construction, built by CcmKey::new(key, tag_len) from 16, 24 or 32 bytes with tag_len in {8, 10, 12, 14, 16} and gated on the AES-CCM service for that size, not Clone, that charges each ccm_encrypt and ccm_decrypt the block-cipher invocations SP 800-38C's formatting fixes for its lengths, 1 + ceil((a_enc + aad_len) / 16) + 2 * ceil(pt_len / 16) + 1 for an encryption and 1 + ceil((a_enc + aad_len) / 16) + 3 * ceil(pt_len / 16) + 1 for a decryption with a_enc the 2-, 6- or 10-byte AAD length encoding (no AAD blocks when aad_len is 0), a failed decryption charged in full, and refuses with ModeError::Module(KeyExhausted) an operation that would take the count past 2^61 (SP 800-38C §5.1).
+    description: AES key bound to CCM with a tag length fixed when the key is set, made empty by CcmKey::new() and set in place by CcmKey::set_key(key, tag_len) from 16, 24 or 32 bytes with tag_len in {8, 10, 12, 14, 16}, gated on the AES-CCM service for that size, not Clone, that charges each ccm_encrypt and ccm_decrypt the block-cipher invocations SP 800-38C's formatting fixes for its lengths, 1 + ceil((a_enc + aad_len) / 16) + 2 * ceil(pt_len / 16) + 1 for an encryption and 1 + ceil((a_enc + aad_len) / 16) + 3 * ceil(pt_len / 16) + 1 for a decryption with a_enc the 2-, 6- or 10-byte AAD length encoding (no AAD blocks when aad_len is 0), a failed decryption charged in full, and refuses with ModeError::Module(KeyExhausted) an operation that would take the count past 2^61 (SP 800-38C §5.1).
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -723,7 +723,7 @@ types:
   - name: CbcKey
     module: oxicrypt-aes
     kind: struct
-    description: AES key bound to CBC, built by CbcKey::new(key) from 16, 24 or 32 bytes and gated on the AES-CBC service for that size; not Clone.
+    description: AES key bound to CBC, made empty by CbcKey::new() and set in place by CbcKey::set_key(key) from 16, 24 or 32 bytes, gated on the AES-CBC service for that size; not Clone.
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -732,7 +732,7 @@ types:
   - name: CtrKey
     module: oxicrypt-aes
     kind: struct
-    description: AES key bound to CTR, built by CtrKey::new(key) from 16, 24 or 32 bytes and gated on the AES-CTR service for that size; not Clone.
+    description: AES key bound to CTR, made empty by CtrKey::new() and set in place by CtrKey::set_key(key) from 16, 24 or 32 bytes, gated on the AES-CTR service for that size; not Clone.
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -741,7 +741,7 @@ types:
   - name: KwKey
     module: oxicrypt-aes
     kind: struct
-    description: AES key bound to KW and KWP in both cipher directions, built by KwKey::new(key) from 16, 24 or 32 bytes and gated on the AES-KW service for that size; not Clone.
+    description: AES key bound to KW and KWP in both cipher directions, made empty by KwKey::new() and set in place by KwKey::set_key(key) from 16, 24 or 32 bytes, gated on the AES-KW service for that size; not Clone.
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -750,7 +750,7 @@ types:
   - name: EcbKey
     module: oxicrypt-aes
     kind: struct
-    description: Hidden AES key for the raw block cipher, built by EcbKey::new(key) from 16, 24 or 32 bytes, or by EcbKey::zeroed(len) followed by EcbKey::expand_in_place(key), which expands the schedule where the key already lies; EcbKey::new and EcbKey::expand_in_place are non-service interfaces with no profile gate that admit the self-test state, used by the CASTs, CTR_DRBG and CMAC (CMAC through the in-place pair), and the key of the testing interfaces ecb_encrypt and ecb_decrypt; not Clone.
+    description: Hidden AES key for the raw block cipher, made empty by EcbKey::new() and set in place by EcbKey::set_key(key) from 16, 24 or 32 bytes; EcbKey::set_key is a non-service interface with no profile gate that admits the self-test state, used by the CASTs, CTR_DRBG and CMAC, and an EcbKey is the key of the testing interfaces ecb_encrypt and ecb_decrypt; not Clone.
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -806,7 +806,7 @@ types:
   - name: CipherFactory
     module: oxicrypt-drbg
     kind: trait
-    description: Sealed block-cipher parameter of CtrDrbg (const KEY_LEN, const SEED_LEN, const DRBG_SERVICE, type Cipher, from_key(key)), implemented only by Aes128Factory, Aes192Factory and Aes256Factory; a type outside oxicrypt-drbg cannot implement it.
+    description: Sealed block-cipher parameter of CtrDrbg (const KEY_LEN, const SEED_LEN, const DRBG_SERVICE, type Cipher, empty() for a cipher that holds no key, set_key(cipher, key) to key it in place), implemented only by Aes128Factory, Aes192Factory and Aes256Factory; a type outside oxicrypt-drbg cannot implement it.
 
   - name: SeedPathReport
     module: oxicrypt-drbg
@@ -1328,7 +1328,7 @@ types:
   - name: BlockCipher
     module: oxicrypt-aes
     kind: trait
-    description: Hidden per-block interface implemented by EcbKey, through which CTR_DRBG and CMAC run the AES block cipher; each block method checks the module state again and returns Err(NotOperational) unless the module is Operational, or is in SelfTest on the thread running the power-up self-tests.
+    description: Hidden per-block interface implemented by EcbKey, through which CTR_DRBG and CMAC run the AES block cipher; each block method checks the module state again and returns Err(NotOperational) unless the module is Operational, or is in SelfTest on the thread running the power-up self-tests, and Err(InvalidInput) when no key is set.
 
   - name: KdfError
     module: oxicrypt-kdf
@@ -4907,81 +4907,9 @@ functions:
 
   # ── AES-GCM ──────────────────────────────────────────────────────
 
-  - name: "GcmKey::new_with_count"
-    module: oxicrypt-aes
-    description: Build a GCM key as GcmKey::new does, with its invocation count preloaded to the encryptions earlier instances of the same key bytes performed, summed by the operator across processes and restarts.
-    signature: "pub fn new_with_count(key: &[u8], used: u64) -> Result<Self, Error>"
-    parameters:
-      - name: key
-        type: "&[u8]"
-        direction: in
-        description: AES key bytes.
-        constraints:
-          size: "16, 24 or 32"
-      - name: used
-        type: u64
-        direction: in
-        description: Encryptions already performed under these key bytes, as read from GcmKey::invocations.
-        constraints:
-          valid_range: "0..=2^32"
-    returns:
-      type: "Result<GcmKey, Error>"
-      description: A key whose count starts at used and whose limit is 2^32; a key built with used = 2^32 refuses every encryption.
-      error_variants:
-        - name: NotOperational
-          condition: Module not Operational.
-        - name: InvalidInput
-          condition: key is not 16, 24 or 32 bytes, or used is above 2^32 (checked after the module and profile gates).
-        - name: AlgorithmRestricted
-          condition: The active profile does not permit AES-GCM at the key's size.
-    preconditions:
-      - description: Module must be Operational.
-    thread_safety: thread-safe
-    security:
-      constant_time: false
-      handles_secrets: true
-      fips_approved: true
-      fips_gate: Operational
-
-  - name: "GcmKey::new_with_limit"
-    module: oxicrypt-aes
-    description: Build a GCM key as GcmKey::new does, with a count of 0 and a limit of limit encryptions, this instance's share of the 2^32 permitted under the key bytes; the module does not see other instances, so the operator keeps the sum of shares at or below 2^32.
-    signature: "pub fn new_with_limit(key: &[u8], limit: u64) -> Result<Self, Error>"
-    parameters:
-      - name: key
-        type: "&[u8]"
-        direction: in
-        description: AES key bytes.
-        constraints:
-          size: "16, 24 or 32"
-      - name: limit
-        type: u64
-        direction: in
-        description: The number of encryptions this instance may perform.
-        constraints:
-          valid_range: "1..=2^32"
-    returns:
-      type: "Result<GcmKey, Error>"
-      description: A key that refuses with KeyExhausted once it has performed limit encryptions.
-      error_variants:
-        - name: NotOperational
-          condition: Module not Operational.
-        - name: InvalidInput
-          condition: key is not 16, 24 or 32 bytes, or limit is 0 or above 2^32 (checked after the module and profile gates).
-        - name: AlgorithmRestricted
-          condition: The active profile does not permit AES-GCM at the key's size.
-    preconditions:
-      - description: Module must be Operational.
-    thread_safety: thread-safe
-    security:
-      constant_time: false
-      handles_secrets: true
-      fips_approved: true
-      fips_gate: Operational
-
   - name: "GcmKey::invocations"
     module: oxicrypt-aes
-    description: Read the number of encryptions reserved under this key, including any preloaded by GcmKey::new_with_count; decryptions are not counted.
+    description: Read the number of encryptions reserved under this key, including any preloaded by GcmKey::set_key_with_count; decryptions are not counted, and a key that is not set reads 0.
     signature: "pub fn invocations(&self) -> u64"
     parameters:
       - name: self
@@ -4998,17 +4926,101 @@ functions:
       fips_approved: false
       fips_gate: null
 
-  # ── AES in-place key constructors ───────────────────────────────
+  # ── AES keys: the empty key and the setters ─────────────────────
 
-  - name: "EcbKey::new_in_place"
+  - name: "EcbKey::new"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as EcbKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
-    signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8]) -> Result<&'a mut Self, Error>"
+    description: "Hidden function that makes an empty EcbKey, which holds no key bytes; the block cipher and the ECB testing interfaces refuse it with InvalidInput until EcbKey::set_key succeeds."
+    signature: "pub const fn new() -> Self"
+    returns:
+      type: EcbKey
+      description: A key that is not set; no module gate, since it holds no key.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: "CbcKey::new"
+    module: oxicrypt-aes
+    description: Make an empty CBC key, which holds no key bytes; cbc_encrypt and cbc_decrypt refuse it with InvalidInput until CbcKey::set_key succeeds.
+    signature: "pub const fn new() -> Self"
+    returns:
+      type: CbcKey
+      description: A key that is not set; no module gate, since it holds no key.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: "CtrKey::new"
+    module: oxicrypt-aes
+    description: Make an empty CTR key, which holds no key bytes; ctr refuses it with InvalidInput until CtrKey::set_key succeeds.
+    signature: "pub const fn new() -> Self"
+    returns:
+      type: CtrKey
+      description: A key that is not set; no module gate, since it holds no key.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: "GcmKey::new"
+    module: oxicrypt-aes
+    description: Make an empty GCM key, which holds no key bytes; gcm_encrypt and gcm_decrypt refuse it with InvalidInput until one of its setters succeeds, and its invocation count reads 0.
+    signature: "pub const fn new() -> Self"
+    returns:
+      type: GcmKey
+      description: A key that is not set; no module gate, since it holds no key.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: "CcmKey::new"
+    module: oxicrypt-aes
+    description: Make an empty CCM key, which holds no key bytes; ccm_encrypt and ccm_decrypt refuse it with InvalidInput until one of its setters succeeds, and its invocation count and tag length read 0.
+    signature: "pub const fn new() -> Self"
+    returns:
+      type: CcmKey
+      description: A key that is not set; no module gate, since it holds no key.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: "KwKey::new"
+    module: oxicrypt-aes
+    description: Make an empty key-wrapping key, which holds no key bytes; the KW and KWP functions refuse it with InvalidInput until KwKey::set_key succeeds.
+    signature: "pub const fn new() -> Self"
+    returns:
+      type: KwKey
+      description: A key that is not set; no module gate, since it holds no key.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: "EcbKey::set_key"
+    module: oxicrypt-aes
+    description: "Hidden non-service setter with no profile gate, which admits the self-test state; it expands the schedule where the key lies, so nothing moves it; a refusal of the checks changes nothing, so a key already set stays set with its settings as they were; after them the old schedule is zeroized before the new one is expanded, and the module state is read again after the expansion, a failed module leaving the key empty; moving the key after it is set may leave a copy at the old address that nothing zeroizes."
+    signature: "pub fn set_key(&mut self, key: &[u8]) -> Result<(), Error>"
     parameters:
-      - name: slot
-        type: "&'a mut MaybeUninit<EcbKey>"
-        direction: out
-        description: The key's final location, treated as uninitialised.
+      - name: self
+        type: "&mut EcbKey"
+        direction: inout
+        description: The key, set where it lies.
       - name: key
         type: "&[u8]"
         direction: in
@@ -5016,31 +5028,31 @@ functions:
         constraints:
           size: "16, 24 or 32"
     returns:
-      type: "Result<&'a mut EcbKey, Error>"
-      description: A reference to the key in slot.
+      type: "Result<(), Error>"
+      description: Ok when the key is set.
       error_variants:
         - name: NotOperational
-          condition: The module is neither Operational nor in SelfTest on the thread running the power-up self-tests.
+          condition: The module was neither Operational nor in SelfTest on the thread running the power-up self-tests, at the call or after the expansion.
         - name: InvalidInput
           condition: key is not 16, 24 or 32 bytes.
     postconditions:
-      - description: On Ok, the caller runs the key's destructor in place once; on Err, slot is not written.
-    thread_safety: thread-safe
+      - description: On Err the key is as it was, or empty when the module failed during the expansion.
+    thread_safety: not-thread-safe
     security:
       constant_time: false
       handles_secrets: true
       fips_approved: false
       fips_gate: null
 
-  - name: "CbcKey::new_in_place"
+  - name: "CbcKey::set_key"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as CbcKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
-    signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8]) -> Result<&'a mut Self, Error>"
+    description: "Set a CBC key; it expands the schedule where the key lies, so nothing moves it; a refusal of the checks changes nothing, so a key already set stays set with its settings as they were; after them the old schedule is zeroized before the new one is expanded, and the module state is read again after the expansion, a failed module leaving the key empty; moving the key after it is set may leave a copy at the old address that nothing zeroizes."
+    signature: "pub fn set_key(&mut self, key: &[u8]) -> Result<(), Error>"
     parameters:
-      - name: slot
-        type: "&'a mut MaybeUninit<CbcKey>"
-        direction: out
-        description: The key's final location, treated as uninitialised.
+      - name: self
+        type: "&mut CbcKey"
+        direction: inout
+        description: The key, set where it lies.
       - name: key
         type: "&[u8]"
         direction: in
@@ -5048,35 +5060,35 @@ functions:
         constraints:
           size: "16, 24 or 32"
     returns:
-      type: "Result<&'a mut CbcKey, Error>"
-      description: A reference to the key in slot.
+      type: "Result<(), Error>"
+      description: Ok when the key is set.
       error_variants:
         - name: NotOperational
-          condition: Module not Operational.
+          condition: The module was not Operational at the call, or failed during the expansion.
         - name: InvalidInput
-          condition: An argument CbcKey::new refuses with InvalidInput.
+          condition: key is not 16, 24 or 32 bytes.
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-CBC at the key's size.
     preconditions:
       - description: Module must be Operational.
     postconditions:
-      - description: On Ok, the caller runs the key's destructor in place once; on Err, slot is not written.
-    thread_safety: thread-safe
+      - description: On Err the key is as it was, or empty when the module failed during the expansion.
+    thread_safety: not-thread-safe
     security:
       constant_time: false
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
 
-  - name: "CtrKey::new_in_place"
+  - name: "CtrKey::set_key"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as CtrKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
-    signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8]) -> Result<&'a mut Self, Error>"
+    description: "Set a CTR key; it expands the schedule where the key lies, so nothing moves it; a refusal of the checks changes nothing, so a key already set stays set with its settings as they were; after them the old schedule is zeroized before the new one is expanded, and the module state is read again after the expansion, a failed module leaving the key empty; moving the key after it is set may leave a copy at the old address that nothing zeroizes."
+    signature: "pub fn set_key(&mut self, key: &[u8]) -> Result<(), Error>"
     parameters:
-      - name: slot
-        type: "&'a mut MaybeUninit<CtrKey>"
-        direction: out
-        description: The key's final location, treated as uninitialised.
+      - name: self
+        type: "&mut CtrKey"
+        direction: inout
+        description: The key, set where it lies.
       - name: key
         type: "&[u8]"
         direction: in
@@ -5084,35 +5096,35 @@ functions:
         constraints:
           size: "16, 24 or 32"
     returns:
-      type: "Result<&'a mut CtrKey, Error>"
-      description: A reference to the key in slot.
+      type: "Result<(), Error>"
+      description: Ok when the key is set.
       error_variants:
         - name: NotOperational
-          condition: Module not Operational.
+          condition: The module was not Operational at the call, or failed during the expansion.
         - name: InvalidInput
-          condition: An argument CtrKey::new refuses with InvalidInput.
+          condition: key is not 16, 24 or 32 bytes.
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-CTR at the key's size.
     preconditions:
       - description: Module must be Operational.
     postconditions:
-      - description: On Ok, the caller runs the key's destructor in place once; on Err, slot is not written.
-    thread_safety: thread-safe
+      - description: On Err the key is as it was, or empty when the module failed during the expansion.
+    thread_safety: not-thread-safe
     security:
       constant_time: false
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
 
-  - name: "GcmKey::new_in_place"
+  - name: "GcmKey::set_key"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as GcmKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
-    signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8]) -> Result<&'a mut Self, Error>"
+    description: "Set a GCM key with an invocation count of 0 and a limit of 2^32 encryptions (SP 800-38D section 8.3); it expands the schedule where the key lies, so nothing moves it; a refusal of the checks changes nothing, so a key already set stays set with its settings as they were; after them the old schedule is zeroized before the new one is expanded, and the module state is read again after the expansion, a failed module leaving the key empty; moving the key after it is set may leave a copy at the old address that nothing zeroizes."
+    signature: "pub fn set_key(&mut self, key: &[u8]) -> Result<(), Error>"
     parameters:
-      - name: slot
-        type: "&'a mut MaybeUninit<GcmKey>"
-        direction: out
-        description: The key's final location, treated as uninitialised.
+      - name: self
+        type: "&mut GcmKey"
+        direction: inout
+        description: The key, set where it lies.
       - name: key
         type: "&[u8]"
         direction: in
@@ -5120,35 +5132,35 @@ functions:
         constraints:
           size: "16, 24 or 32"
     returns:
-      type: "Result<&'a mut GcmKey, Error>"
-      description: A reference to the key in slot.
+      type: "Result<(), Error>"
+      description: Ok when the key is set.
       error_variants:
         - name: NotOperational
-          condition: Module not Operational.
+          condition: The module was not Operational at the call, or failed during the expansion.
         - name: InvalidInput
-          condition: An argument GcmKey::new refuses with InvalidInput.
+          condition: key is not 16, 24 or 32 bytes.
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-GCM at the key's size.
     preconditions:
       - description: Module must be Operational.
     postconditions:
-      - description: On Ok, the caller runs the key's destructor in place once; on Err, slot is not written.
-    thread_safety: thread-safe
+      - description: On Err the key is as it was, or empty when the module failed during the expansion.
+    thread_safety: not-thread-safe
     security:
       constant_time: false
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
 
-  - name: "GcmKey::new_with_count_in_place"
+  - name: "GcmKey::set_key_with_count"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as GcmKey::new_with_count does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
-    signature: "pub fn new_with_count_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8], used: u64) -> Result<&'a mut Self, Error>"
+    description: "Set a GCM key with a limit of 2^32 encryptions and its count starting at the encryptions earlier instances of the same key bytes performed, summed by the operator across processes and restarts; it expands the schedule where the key lies, so nothing moves it; a refusal of the checks changes nothing, so a key already set stays set with its settings as they were; after them the old schedule is zeroized before the new one is expanded, and the module state is read again after the expansion, a failed module leaving the key empty; moving the key after it is set may leave a copy at the old address that nothing zeroizes."
+    signature: "pub fn set_key_with_count(&mut self, key: &[u8], used: u64) -> Result<(), Error>"
     parameters:
-      - name: slot
-        type: "&'a mut MaybeUninit<GcmKey>"
-        direction: out
-        description: The key's final location, treated as uninitialised.
+      - name: self
+        type: "&mut GcmKey"
+        direction: inout
+        description: The key, set where it lies.
       - name: key
         type: "&[u8]"
         direction: in
@@ -5158,37 +5170,39 @@ functions:
       - name: used
         type: u64
         direction: in
-        description: Encryptions already performed under these key bytes; above 2^32 refused with InvalidInput.
+        description: Encryptions already performed under these key bytes, as read from GcmKey::invocations.
+        constraints:
+          valid_range: "0..=2^32"
     returns:
-      type: "Result<&'a mut GcmKey, Error>"
-      description: A reference to the key in slot.
+      type: "Result<(), Error>"
+      description: Ok when the key is set; one set with used = 2^32 refuses every encryption.
       error_variants:
         - name: NotOperational
-          condition: Module not Operational.
+          condition: The module was not Operational at the call, or failed during the expansion.
         - name: InvalidInput
-          condition: An argument GcmKey::new_with_count refuses with InvalidInput.
+          condition: key is not 16, 24 or 32 bytes, or used is above 2^32 (checked after the module and profile gates).
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-GCM at the key's size.
     preconditions:
       - description: Module must be Operational.
     postconditions:
-      - description: On Ok, the caller runs the key's destructor in place once; on Err, slot is not written.
-    thread_safety: thread-safe
+      - description: On Err the key is as it was, or empty when the module failed during the expansion.
+    thread_safety: not-thread-safe
     security:
       constant_time: false
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
 
-  - name: "GcmKey::new_with_limit_in_place"
+  - name: "GcmKey::set_key_with_limit"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as GcmKey::new_with_limit does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
-    signature: "pub fn new_with_limit_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8], limit: u64) -> Result<&'a mut Self, Error>"
+    description: "Set a GCM key with a count of 0 and a limit of limit encryptions, this instance's share of the 2^32 permitted under the key bytes; the module does not see other instances, so the operator keeps the sum of shares at or below 2^32; it expands the schedule where the key lies, so nothing moves it; a refusal of the checks changes nothing, so a key already set stays set with its settings as they were; after them the old schedule is zeroized before the new one is expanded, and the module state is read again after the expansion, a failed module leaving the key empty; moving the key after it is set may leave a copy at the old address that nothing zeroizes."
+    signature: "pub fn set_key_with_limit(&mut self, key: &[u8], limit: u64) -> Result<(), Error>"
     parameters:
-      - name: slot
-        type: "&'a mut MaybeUninit<GcmKey>"
-        direction: out
-        description: The key's final location, treated as uninitialised.
+      - name: self
+        type: "&mut GcmKey"
+        direction: inout
+        description: The key, set where it lies.
       - name: key
         type: "&[u8]"
         direction: in
@@ -5198,37 +5212,39 @@ functions:
       - name: limit
         type: u64
         direction: in
-        description: The number of encryptions this instance may perform; 0 or above 2^32 refused with InvalidInput.
+        description: The number of encryptions this instance may perform.
+        constraints:
+          valid_range: "1..=2^32"
     returns:
-      type: "Result<&'a mut GcmKey, Error>"
-      description: A reference to the key in slot.
+      type: "Result<(), Error>"
+      description: Ok when the key is set; it refuses with KeyExhausted once it has performed limit encryptions.
       error_variants:
         - name: NotOperational
-          condition: Module not Operational.
+          condition: The module was not Operational at the call, or failed during the expansion.
         - name: InvalidInput
-          condition: An argument GcmKey::new_with_limit refuses with InvalidInput.
+          condition: key is not 16, 24 or 32 bytes, or limit is 0 or above 2^32 (checked after the module and profile gates).
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-GCM at the key's size.
     preconditions:
       - description: Module must be Operational.
     postconditions:
-      - description: On Ok, the caller runs the key's destructor in place once; on Err, slot is not written.
-    thread_safety: thread-safe
+      - description: On Err the key is as it was, or empty when the module failed during the expansion.
+    thread_safety: not-thread-safe
     security:
       constant_time: false
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
 
-  - name: "CcmKey::new_in_place"
+  - name: "CcmKey::set_key"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as CcmKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
-    signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8], tag_len: usize) -> Result<&'a mut Self, Error>"
+    description: "Set a CCM key with its tag length and an invocation count of 0; it expands the schedule where the key lies, so nothing moves it; a refusal of the checks changes nothing, so a key already set stays set with its settings as they were; after them the old schedule is zeroized before the new one is expanded, and the module state is read again after the expansion, a failed module leaving the key empty; moving the key after it is set may leave a copy at the old address that nothing zeroizes."
+    signature: "pub fn set_key(&mut self, key: &[u8], tag_len: usize) -> Result<(), Error>"
     parameters:
-      - name: slot
-        type: "&'a mut MaybeUninit<CcmKey>"
-        direction: out
-        description: The key's final location, treated as uninitialised.
+      - name: self
+        type: "&mut CcmKey"
+        direction: inout
+        description: The key, set where it lies.
       - name: key
         type: "&[u8]"
         direction: in
@@ -5240,35 +5256,35 @@ functions:
         direction: in
         description: Tag length in bytes, one of 8, 10, 12, 14 or 16.
     returns:
-      type: "Result<&'a mut CcmKey, Error>"
-      description: A reference to the key in slot.
+      type: "Result<(), Error>"
+      description: Ok when the key is set.
       error_variants:
         - name: NotOperational
-          condition: Module not Operational.
+          condition: The module was not Operational at the call, or failed during the expansion.
         - name: InvalidInput
-          condition: An argument CcmKey::new refuses with InvalidInput.
+          condition: key is not 16, 24 or 32 bytes, or tag_len is not in the set (checked after the module and profile gates).
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-CCM at the key's size.
     preconditions:
       - description: Module must be Operational.
     postconditions:
-      - description: On Ok, the caller runs the key's destructor in place once; on Err, slot is not written.
-    thread_safety: thread-safe
+      - description: On Err the key is as it was, or empty when the module failed during the expansion.
+    thread_safety: not-thread-safe
     security:
       constant_time: false
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
 
-  - name: "CcmKey::new_with_count_in_place"
+  - name: "CcmKey::set_key_with_count"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as CcmKey::new_with_count does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
-    signature: "pub fn new_with_count_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8], tag_len: usize, used: u64) -> Result<&'a mut Self, Error>"
+    description: "Set a CCM key with its tag length and its count starting at the block-cipher invocations earlier instances of the same key bytes performed, summed by the operator across processes and restarts; it expands the schedule where the key lies, so nothing moves it; a refusal of the checks changes nothing, so a key already set stays set with its settings as they were; after them the old schedule is zeroized before the new one is expanded, and the module state is read again after the expansion, a failed module leaving the key empty; moving the key after it is set may leave a copy at the old address that nothing zeroizes."
+    signature: "pub fn set_key_with_count(&mut self, key: &[u8], tag_len: usize, used: u64) -> Result<(), Error>"
     parameters:
-      - name: slot
-        type: "&'a mut MaybeUninit<CcmKey>"
-        direction: out
-        description: The key's final location, treated as uninitialised.
+      - name: self
+        type: "&mut CcmKey"
+        direction: inout
+        description: The key, set where it lies.
       - name: key
         type: "&[u8]"
         direction: in
@@ -5282,37 +5298,39 @@ functions:
       - name: used
         type: u64
         direction: in
-        description: Block-cipher invocations already performed under these key bytes; above 2^61 refused with InvalidInput.
+        description: Block-cipher invocations already performed under these key bytes, as read from CcmKey::invocations.
+        constraints:
+          valid_range: "0..=2^61"
     returns:
-      type: "Result<&'a mut CcmKey, Error>"
-      description: A reference to the key in slot.
+      type: "Result<(), Error>"
+      description: Ok when the key is set; one set with used = 2^61 refuses every operation.
       error_variants:
         - name: NotOperational
-          condition: Module not Operational.
+          condition: The module was not Operational at the call, or failed during the expansion.
         - name: InvalidInput
-          condition: An argument CcmKey::new_with_count refuses with InvalidInput.
+          condition: key is not 16, 24 or 32 bytes, tag_len is not in the set, or used is above 2^61 (the last two checked after the module and profile gates).
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-CCM at the key's size.
     preconditions:
       - description: Module must be Operational.
     postconditions:
-      - description: On Ok, the caller runs the key's destructor in place once; on Err, slot is not written.
-    thread_safety: thread-safe
+      - description: On Err the key is as it was, or empty when the module failed during the expansion.
+    thread_safety: not-thread-safe
     security:
       constant_time: false
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
 
-  - name: "KwKey::new_in_place"
+  - name: "KwKey::set_key"
     module: oxicrypt-aes
-    description: "Hidden constructor that builds the key as KwKey::new does, in a MaybeUninit slot the caller provides, expanding the schedule there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is not written; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule unzeroized."
-    signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8]) -> Result<&'a mut Self, Error>"
+    description: "Set a key-wrapping key, for KW and KWP in both cipher directions; it expands the schedule where the key lies, so nothing moves it; a refusal of the checks changes nothing, so a key already set stays set with its settings as they were; after them the old schedule is zeroized before the new one is expanded, and the module state is read again after the expansion, a failed module leaving the key empty; moving the key after it is set may leave a copy at the old address that nothing zeroizes."
+    signature: "pub fn set_key(&mut self, key: &[u8]) -> Result<(), Error>"
     parameters:
-      - name: slot
-        type: "&'a mut MaybeUninit<KwKey>"
-        direction: out
-        description: The key's final location, treated as uninitialised.
+      - name: self
+        type: "&mut KwKey"
+        direction: inout
+        description: The key, set where it lies.
       - name: key
         type: "&[u8]"
         direction: in
@@ -5320,20 +5338,20 @@ functions:
         constraints:
           size: "16, 24 or 32"
     returns:
-      type: "Result<&'a mut KwKey, Error>"
-      description: A reference to the key in slot.
+      type: "Result<(), Error>"
+      description: Ok when the key is set.
       error_variants:
         - name: NotOperational
-          condition: Module not Operational.
+          condition: The module was not Operational at the call, or failed during the expansion.
         - name: InvalidInput
-          condition: An argument KwKey::new refuses with InvalidInput.
+          condition: key is not 16, 24 or 32 bytes.
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-KW at the key's size.
     preconditions:
       - description: Module must be Operational.
     postconditions:
-      - description: On Ok, the caller runs the key's destructor in place once; on Err, slot is not written.
-    thread_safety: thread-safe
+      - description: On Err the key is as it was, or empty when the module failed during the expansion.
+    thread_safety: not-thread-safe
     security:
       constant_time: false
       handles_secrets: true
@@ -5358,7 +5376,7 @@ functions:
 
   - name: "seam::schedule_wipes"
     module: oxicrypt-aes
-    description: "Hidden count of the AES round-key schedules zeroized by their key's Drop in this process so far, every key type and size counted; available with the fault-injection feature."
+    description: "Hidden count of the zeroizations of an AES round-key schedule in this process so far, every key type and size counted: one before a setter expands a key, one more when the module fails during it, and one when a key is dropped, set or not; available with the fault-injection feature."
     signature: "pub fn schedule_wipes() -> u64"
     returns:
       type: u64
@@ -5367,6 +5385,25 @@ functions:
     security:
       constant_time: false
       handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: "seam::schedule_is_zero"
+    module: oxicrypt-aes
+    description: "Hidden test hook that reports whether every byte of an EcbKey's round-key schedule is zero, read where the key lies; available with the fault-injection feature."
+    signature: "pub fn schedule_is_zero(key: &EcbKey) -> bool"
+    parameters:
+      - name: key
+        type: "&EcbKey"
+        direction: in
+        description: The key to inspect.
+    returns:
+      type: bool
+      description: True when the schedule is all zero, as that of an empty key is.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
       fips_approved: false
       fips_gate: null
 
@@ -5381,7 +5418,7 @@ functions:
       - name: key
         type: "&GcmKey"
         direction: in
-        description: "AES key bound to GCM, built from 16, 24 or 32 bytes."
+        description: "AES key bound to GCM, set from 16, 24 or 32 bytes."
       - name: drbg
         type: "&mut R where R: oxicrypt_module::Rbg"
         direction: inout
@@ -5409,7 +5446,7 @@ functions:
       description: The IV drawn from drbg and the authentication tag, with no output written on a state, profile, length, strength, buffer-length or generator refusal, and ciphertext_out possibly partly written after a module error during encryption.
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit AES-GCM at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-GCM at the key's size.
         - name: InvalidPayloadLength
           condition: Plaintext longer than 2^36 - 32 bytes.
         - name: InvalidAadLength
@@ -5459,7 +5496,7 @@ functions:
       - name: key
         type: "&GcmKey"
         direction: in
-        description: "AES key bound to GCM, built from 16, 24 or 32 bytes."
+        description: "AES key bound to GCM, set from 16, 24 or 32 bytes."
       - name: iv
         type: "&[u8]"
         direction: in
@@ -5490,7 +5527,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit AES-GCM at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-GCM at the key's size.
         - name: InvalidPayloadLength
           condition: Ciphertext longer than 2^36 - 32 bytes.
         - name: InvalidAadLength
@@ -5524,49 +5561,9 @@ functions:
 
   # ── AES-CCM (SP 800-38C) ──────────────────────────────────────────
 
-  - name: "CcmKey::new_with_count"
-    module: oxicrypt-aes
-    description: Build a CCM key as CcmKey::new does, with its invocation count preloaded to the block-cipher invocations earlier instances of the same key bytes performed, summed by the operator across processes and restarts.
-    signature: "pub fn new_with_count(key: &[u8], tag_len: usize, used: u64) -> Result<Self, Error>"
-    parameters:
-      - name: key
-        type: "&[u8]"
-        direction: in
-        description: AES key bytes.
-        constraints:
-          size: "16, 24 or 32"
-      - name: tag_len
-        type: usize
-        direction: in
-        description: Tag length in bytes, one of 8, 10, 12, 14 or 16, fixed for every call under the key.
-      - name: used
-        type: u64
-        direction: in
-        description: Block-cipher invocations already performed under these key bytes, as read from CcmKey::invocations.
-        constraints:
-          valid_range: "0..=2^61"
-    returns:
-      type: "Result<CcmKey, Error>"
-      description: A key whose count starts at used and whose limit is 2^61; a key built with used = 2^61 refuses every operation.
-      error_variants:
-        - name: NotOperational
-          condition: Module not Operational.
-        - name: InvalidInput
-          condition: key is not 16, 24 or 32 bytes, tag_len is not in the set, or used is above 2^61 (checked after the module and profile gates).
-        - name: AlgorithmRestricted
-          condition: The active profile does not permit AES-CCM at the key's size.
-    preconditions:
-      - description: Module must be Operational.
-    thread_safety: thread-safe
-    security:
-      constant_time: false
-      handles_secrets: true
-      fips_approved: true
-      fips_gate: Operational
-
   - name: "CcmKey::invocations"
     module: oxicrypt-aes
-    description: Read the number of block-cipher invocations reserved under this key by encryptions and decryptions, each decryption charged one ceil(pt_len / 16) more than an encryption of the same lengths and failed decryptions included, plus any preloaded by CcmKey::new_with_count.
+    description: Read the number of block-cipher invocations reserved under this key by encryptions and decryptions, each decryption charged one ceil(pt_len / 16) more than an encryption of the same lengths and failed decryptions included, plus any preloaded by CcmKey::set_key_with_count; a key that is not set reads 0.
     signature: "pub fn invocations(&self) -> u64"
     parameters:
       - name: self
@@ -5585,7 +5582,7 @@ functions:
 
   - name: "CcmKey::tag_len"
     module: oxicrypt-aes
-    description: Read the key's tag length in bytes, one of 8, 10, 12, 14 or 16, fixed at construction; the length ccm_encrypt writes and ccm_decrypt verifies.
+    description: Read the key's tag length in bytes, one of 8, 10, 12, 14 or 16, fixed when the key is set; the length ccm_encrypt writes and ccm_decrypt verifies, and 0 when no key is set.
     signature: "pub const fn tag_len(&self) -> usize"
     parameters:
       - name: self
@@ -5644,7 +5641,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, AlgorithmRestricted when the active profile does not permit AES-CCM at the key's size, or KeyExhausted when the encryption's invocations would take the key's count past 2^61.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, AlgorithmRestricted when the active profile does not permit AES-CCM at the key's size, or KeyExhausted when the encryption's invocations would take the key's count past 2^61.
         - name: InvalidTagLength
           condition: tag_out.len() is not the key's tag length (returned before the invocations are charged).
         - name: LengthMismatch
@@ -5708,7 +5705,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, AlgorithmRestricted when the active profile does not permit AES-CCM at the key's size, or KeyExhausted when the decryption's invocations would take the key's count past 2^61.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, AlgorithmRestricted when the active profile does not permit AES-CCM at the key's size, or KeyExhausted when the decryption's invocations would take the key's count past 2^61.
         - name: InvalidTagLength
           condition: tag.len() is not the key's tag length (returned before the invocations are charged).
         - name: LengthMismatch
@@ -5742,7 +5739,7 @@ functions:
       - name: key
         type: "&EcbKey"
         direction: in
-        description: "AES key for the raw block cipher, built from 16, 24 or 32 bytes."
+        description: "AES key for the raw block cipher, set from 16, 24 or 32 bytes."
       - name: input
         type: "&[u8]"
         direction: in
@@ -5755,7 +5752,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit AES-ECB at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-ECB at the key's size.
         - name: NotBlockAligned
           condition: "input.len() != output.len() or input.len() % 16 != 0"
         - name: InvalidPayloadLength
@@ -5778,7 +5775,7 @@ functions:
       - name: key
         type: "&EcbKey"
         direction: in
-        description: "AES key for the raw block cipher, built from 16, 24 or 32 bytes."
+        description: "AES key for the raw block cipher, set from 16, 24 or 32 bytes."
       - name: input
         type: "&[u8]"
         direction: in
@@ -5791,7 +5788,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit AES-ECB at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-ECB at the key's size.
         - name: NotBlockAligned
           condition: "input.len() != output.len() or input.len() % 16 != 0"
         - name: InvalidPayloadLength
@@ -5818,7 +5815,7 @@ functions:
       - name: key
         type: "&CbcKey"
         direction: in
-        description: "AES key bound to CBC, built from 16, 24 or 32 bytes."
+        description: "AES key bound to CBC, set from 16, 24 or 32 bytes."
       - name: iv
         type: "&[u8; 16]"
         direction: in
@@ -5837,7 +5834,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit AES-CBC at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-CBC at the key's size.
         - name: NotBlockAligned
           condition: "input.len() != output.len() or input.len() % 16 != 0"
         - name: InvalidPayloadLength
@@ -5860,7 +5857,7 @@ functions:
       - name: key
         type: "&CbcKey"
         direction: in
-        description: "AES key bound to CBC, built from 16, 24 or 32 bytes."
+        description: "AES key bound to CBC, set from 16, 24 or 32 bytes."
       - name: iv
         type: "&[u8; 16]"
         direction: in
@@ -5879,7 +5876,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit AES-CBC at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-CBC at the key's size.
         - name: NotBlockAligned
           condition: "input.len() != output.len() or input.len() % 16 != 0"
         - name: InvalidPayloadLength
@@ -5905,7 +5902,7 @@ functions:
       - name: key
         type: "&CtrKey"
         direction: in
-        description: "AES key bound to CTR, built from 16, 24 or 32 bytes."
+        description: "AES key bound to CTR, set from 16, 24 or 32 bytes."
       - name: counter
         type: "&[u8; 16]"
         direction: in
@@ -5924,7 +5921,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit AES-CTR at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-CTR at the key's size.
         - name: LengthMismatch
           condition: output.len() != input.len()
     postconditions:
@@ -5940,6 +5937,100 @@ functions:
 
   # ── AES-KW / AES-KWP — forward and inverse cipher directions ─────
 
+  - name: KW_DEFAULT_IV
+    module: oxicrypt-aes
+    kind: const
+    type: "[u8; 8]"
+    description: The KW integrity check value, eight copies of the byte 0xA6 (SP 800-38F §6.2, RFC 3394 §2.2.3.1).
+
+  - name: KWP_IV_PREFIX
+    module: oxicrypt-aes
+    kind: const
+    type: "[u8; 4]"
+    description: The KWP alternative initial value prefix A6 59 59 A6 (SP 800-38F §6.3, RFC 5649 §3), which the big-endian plaintext byte length follows.
+
+  - name: kw_unwrap
+    module: oxicrypt-aes
+    family: aes-mode-decrypt
+    description: AES-KW unwrap (RFC 3394 / SP 800-38F §6.2 KW-AD) of a kw_wrap output; returns TagMismatch on ICV verification failure; plaintext_out is zeroized on every error after the service gates.
+    signature: >-
+      pub fn kw_unwrap(key: &KwKey,
+      ciphertext: &[u8], plaintext_out: &mut [u8])
+      -> Result<(), ModeError>
+    parameters:
+      - name: key
+        type: "&KwKey"
+        direction: in
+        description: "AES key bound to KW and KWP, set from 16, 24 or 32 bytes."
+      - name: ciphertext
+        type: "&[u8]"
+        direction: in
+        description: "Wrapped input: a multiple of 8 bytes, at least 24."
+      - name: plaintext_out
+        type: "&mut [u8]"
+        direction: out
+        description: "Unwrapped output."
+        constraints:
+          size: "ciphertext.len() - 8"
+    returns:
+      type: "Result<(), ModeError>"
+      description: "Ok when the ICV verified."
+      error_variants:
+        - name: Module
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
+        - name: TagMismatch
+          condition: The ICV did not verify.
+        - name: LengthMismatch
+          condition: The ciphertext is shorter than 24 bytes or not a multiple of 8, or plaintext_out is not ciphertext.len() - 8 bytes.
+        - name: InvalidPayloadLength
+          condition: ciphertext of more than 2^54 semiblocks
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: kwp_unwrap
+    module: oxicrypt-aes
+    family: aes-mode-decrypt
+    description: AES-KWP unwrap (RFC 5649 / SP 800-38F §6.3 KWP-AD) of a kwp_wrap output; returns the plaintext length, or TagMismatch when the ICV prefix, the declared length or the padding does not verify; plaintext_out_scratch is zeroized on every error after the service gates.
+    signature: >-
+      pub fn kwp_unwrap(key: &KwKey,
+      ciphertext: &[u8], plaintext_out_scratch: &mut [u8])
+      -> Result<usize, ModeError>
+    parameters:
+      - name: key
+        type: "&KwKey"
+        direction: in
+        description: "AES key bound to KW and KWP, set from 16, 24 or 32 bytes."
+      - name: ciphertext
+        type: "&[u8]"
+        direction: in
+        description: "Wrapped input: a multiple of 8 bytes, at least 16."
+      - name: plaintext_out_scratch
+        type: "&mut [u8]"
+        direction: out
+        description: "Padded plaintext, of which the caller takes the first bytes up to the returned length."
+        constraints:
+          size: "ciphertext.len() - 8"
+    returns:
+      type: "Result<usize, ModeError>"
+      description: "The plaintext byte length declared in the wrapped input."
+      error_variants:
+        - name: Module
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
+        - name: TagMismatch
+          condition: The ICV prefix, the range of the declared length or the zero padding did not verify, checked together.
+        - name: LengthMismatch
+          condition: The ciphertext is shorter than 16 bytes or not a multiple of 8, or plaintext_out_scratch is not ciphertext.len() - 8 bytes.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
   - name: kw_wrap
     module: oxicrypt-aes
     family: aes-mode-encrypt
@@ -5952,7 +6043,7 @@ functions:
       - name: key
         type: "&KwKey"
         direction: in
-        description: "AES key bound to KW and KWP, built from 16, 24 or 32 bytes."
+        description: "AES key bound to KW and KWP, set from 16, 24 or 32 bytes."
       - name: plaintext
         type: "&[u8]"
         direction: in
@@ -5967,7 +6058,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
         - name: LengthMismatch
           condition: The plaintext is shorter than 16 bytes or not a multiple of 8, or ciphertext_out is not plaintext.len() + 8 bytes.
         - name: InvalidPayloadLength
@@ -5993,7 +6084,7 @@ functions:
       - name: key
         type: "&KwKey"
         direction: in
-        description: "AES key bound to KW and KWP, built from 16, 24 or 32 bytes."
+        description: "AES key bound to KW and KWP, set from 16, 24 or 32 bytes."
       - name: plaintext
         type: "&[u8]"
         direction: in
@@ -6009,7 +6100,7 @@ functions:
       description: "The wrapped length, ((plaintext.len() + 7) / 8) * 8 + 8 bytes."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
         - name: LengthMismatch
           condition: The plaintext is empty or longer than 2^32 - 1 bytes, or ciphertext_out is shorter than the wrapped length.
     postconditions:
@@ -6033,7 +6124,7 @@ functions:
       - name: key
         type: "&KwKey"
         direction: in
-        description: "AES key bound to KW and KWP, built from 16, 24 or 32 bytes."
+        description: "AES key bound to KW and KWP, set from 16, 24 or 32 bytes."
       - name: plaintext
         type: "&[u8]"
         direction: in
@@ -6047,7 +6138,7 @@ functions:
       description: "LengthMismatch if buffer sizes are wrong."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
         - name: LengthMismatch
           condition: The plaintext or output buffer length is not valid for KW-AE.
         - name: InvalidPayloadLength
@@ -6073,7 +6164,7 @@ functions:
       - name: key
         type: "&KwKey"
         direction: in
-        description: "AES key bound to KW and KWP, built from 16, 24 or 32 bytes."
+        description: "AES key bound to KW and KWP, set from 16, 24 or 32 bytes."
       - name: ciphertext
         type: "&[u8]"
         direction: in
@@ -6087,7 +6178,7 @@ functions:
       description: "TagMismatch on ICV failure; LengthMismatch on size error."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
         - name: TagMismatch
           condition: The ICV did not verify.
         - name: LengthMismatch
@@ -6113,7 +6204,7 @@ functions:
       - name: key
         type: "&KwKey"
         direction: in
-        description: "AES key bound to KW and KWP, built from 16, 24 or 32 bytes."
+        description: "AES key bound to KW and KWP, set from 16, 24 or 32 bytes."
       - name: plaintext
         type: "&[u8]"
         direction: in
@@ -6129,7 +6220,7 @@ functions:
       description: "The wrapped length, ((plaintext.len() + 7) / 8) * 8 + 8 bytes."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
         - name: LengthMismatch
           condition: The plaintext or output buffer length is not valid for KWP-AE.
     postconditions:
@@ -6153,7 +6244,7 @@ functions:
       - name: key
         type: "&KwKey"
         direction: in
-        description: "AES key bound to KW and KWP, built from 16, 24 or 32 bytes."
+        description: "AES key bound to KW and KWP, set from 16, 24 or 32 bytes."
       - name: ciphertext
         type: "&[u8]"
         direction: in
@@ -6167,7 +6258,7 @@ functions:
       description: "Recovered `mli` (plaintext byte length) on success; TagMismatch on ICV/pad failure; LengthMismatch on size error."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
         - name: TagMismatch
           condition: ICV prefix, length-indicator range or padding fault, accumulated into one mask
         - name: LengthMismatch
@@ -7222,7 +7313,7 @@ functions:
   - name: CmacKey
     module: oxicrypt-cmac
     kind: struct
-    description: AES key bound to CMAC with its subkeys K1 and K2 and a MAC length fixed at construction, built by CmacKey::new(key, mac_len) from 16, 24 or 32 bytes with mac_len in 8..=16, any other key or MAC length refused with InvalidInput, and gated on the CMAC-AES service for that size; SP 800-38B Appendix B recommends at most 2^48 messages per key, which the key does not count; not Clone.
+    description: AES key bound to CMAC with its subkeys K1 and K2 and a MAC length fixed when the key is set, made empty by CmacKey::new() and set in place by CmacKey::set_key(key, mac_len) from 16, 24 or 32 bytes with mac_len in 8..=16, any other key or MAC length refused with InvalidInput, gated on the CMAC-AES service for that size; SP 800-38B Appendix B recommends at most 2^48 messages per key, which the key does not count; not Clone.
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -7230,7 +7321,7 @@ functions:
 
   - name: "CmacKey::mac_len"
     module: oxicrypt-cmac
-    description: Read the key's MAC length in bytes, from 8 to 16, fixed at construction; the length cmac writes and cmac_verify compares.
+    description: Read the key's MAC length in bytes, from 8 to 16, fixed when the key is set; the length cmac writes and cmac_verify compares, and 0 when no key is set.
     signature: "pub const fn mac_len(&self) -> usize"
     parameters:
       - name: self
@@ -7247,15 +7338,35 @@ functions:
       fips_approved: false
       fips_gate: null
 
-  - name: "CmacKey::new_in_place"
+  - name: BLOCK_SIZE
     module: oxicrypt-cmac
-    description: "Hidden constructor that builds the key as CmacKey::new does, in a MaybeUninit slot the caller provides, deriving the schedule, K1 and K2 there so the key is not moved by the module's code; a value already in the slot is overwritten without being dropped, and on an error the slot is either unwritten or holds a key whose schedule and subkeys are zero, which needs no drop; on success the caller must run the key's destructor in place, for example by embedding the slot in a type whose Drop does so, as the C key handle does, since a slot left without its destructor run leaves the schedule and subkeys unzeroized."
-    signature: "pub fn new_in_place<'a>(slot: &'a mut MaybeUninit<Self>, key: &[u8], mac_len: usize) -> Result<&'a mut Self, Error>"
+    kind: const
+    type: usize
+    description: The AES block size in bytes, 16, which is the length of a full CMAC tag.
+
+  - name: "CmacKey::new"
+    module: oxicrypt-cmac
+    description: Make an empty CMAC key, which holds no key bytes; cmac and cmac_verify refuse it with InvalidInput until CmacKey::set_key succeeds, and its MAC length reads 0.
+    signature: "pub const fn new() -> Self"
+    returns:
+      type: CmacKey
+      description: A key that is not set; no module gate, since it holds no key.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: "CmacKey::set_key"
+    module: oxicrypt-cmac
+    description: "Set a CMAC key with its MAC length, deriving the schedule, K1 and K2 where the key lies, so nothing moves it; a refusal of the checks changes nothing, so a key already set stays set with its settings as they were; after them the old schedule and subkeys are zeroized before the new ones are derived, and the module state is read again after the derivation, a failed module leaving the key empty; moving the key after it is set may leave a copy at the old address that nothing zeroizes."
+    signature: "pub fn set_key(&mut self, key: &[u8], mac_len: usize) -> Result<(), Error>"
     parameters:
-      - name: slot
-        type: "&'a mut MaybeUninit<CmacKey>"
-        direction: out
-        description: The key's final location, treated as uninitialised.
+      - name: self
+        type: "&mut CmacKey"
+        direction: inout
+        description: The key, set where it lies.
       - name: key
         type: "&[u8]"
         direction: in
@@ -7267,8 +7378,8 @@ functions:
         direction: in
         description: MAC length in bytes, from 8 to 16.
     returns:
-      type: "Result<&'a mut CmacKey, Error>"
-      description: A reference to the key in slot.
+      type: "Result<(), Error>"
+      description: Ok when the key is set.
       error_variants:
         - name: NotOperational
           condition: Module not Operational, including a module that enters its error state during the derivation.
@@ -7279,8 +7390,8 @@ functions:
     preconditions:
       - description: Module must be Operational.
     postconditions:
-      - description: On Ok, the caller runs the key's destructor in place once; on Err, the slot holds no key material.
-    thread_safety: thread-safe
+      - description: On Err the key is as it was, or empty when the module failed during the derivation.
+    thread_safety: not-thread-safe
     security:
       constant_time: false
       handles_secrets: true
@@ -7326,7 +7437,7 @@ functions:
       description: Ok on success.
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational, or AlgorithmRestricted when the active profile does not permit CMAC at the key's size.
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit CMAC at the key's size.
         - name: LengthMismatch
           condition: mac_out.len() is not the key's MAC length.
     preconditions:
@@ -7340,7 +7451,8 @@ functions:
     example:
       language: rust
       code: |
-        let key = oxicrypt_cmac::CmacKey::new(&[0u8; 16], 16)?;
+        let mut key = oxicrypt_cmac::CmacKey::new();
+        key.set_key(&[0u8; 16], 16)?;
         let mut mac = [0u8; 16];
         oxicrypt_cmac::cmac(&key, b"message", &mut mac)?;
 
@@ -7369,7 +7481,7 @@ functions:
       description: Ok when mac is the tag of message under key truncated to the key's MAC length.
       error_variants:
         - name: Module
-          condition: NotOperational when the module is not Operational; AlgorithmRestricted when the profile forbids CMAC at the key's size.
+          condition: NotOperational when the module is not Operational; InvalidInput when no key is set; AlgorithmRestricted when the profile forbids CMAC at the key's size.
         - name: InvalidTagLength
           condition: mac.len() is not the key's MAC length.
         - name: TagMismatch
@@ -7385,7 +7497,8 @@ functions:
     example:
       language: rust
       code: |
-        let key = oxicrypt_cmac::CmacKey::new(&[0u8; 16], 16)?;
+        let mut key = oxicrypt_cmac::CmacKey::new();
+        key.set_key(&[0u8; 16], 16)?;
         let mut mac = [0u8; 16];
         oxicrypt_cmac::cmac(&key, b"message", &mut mac)?;
         oxicrypt_cmac::cmac_verify(&key, b"message", &mac)?;
@@ -8182,12 +8295,14 @@ functions:
       - description: The raw ECDH shared secret must not be used directly as a symmetric key; always derive through a KDF (HKDF, SP 800-56Cr2).
         wrong: |
           let key_bytes = compute_shared_secret_p256(&d, &pk)?;
-          let aes_key = GcmKey::new(&key_bytes)?;  // WRONG — no KDF
+          let mut aes_key = GcmKey::new();
+          aes_key.set_key(&key_bytes)?;  // WRONG — no KDF
         right: |
           let z = compute_shared_secret_p256(&d, &pk)?;
           let mut okm = [0u8; 32];
           hkdf_sha256(&salt, &z, &info, &mut okm)?;
-          let aes_key = GcmKey::new(&okm)?;
+          let mut aes_key = GcmKey::new();
+          aes_key.set_key(&okm)?;
 
   - name: compute_shared_secret_p384
     module: oxicrypt-ecdh
@@ -8464,12 +8579,14 @@ functions:
       - description: The raw DH shared secret must not be used directly as a symmetric key; always derive through a KDF (HKDF, SP 800-56Cr2).
         wrong: |
           let z = compute_shared_secret_3072(&x, &y)?;
-          let aes_key = GcmKey::new(&z[..32])?;  // WRONG — no KDF
+          let mut aes_key = GcmKey::new();
+          aes_key.set_key(&z[..32])?;  // WRONG — no KDF
         right: |
           let z = compute_shared_secret_3072(&x, &y)?;
           let mut okm = [0u8; 32];
           hkdf_sha256(&salt, &z, &info, &mut okm)?;
-          let aes_key = GcmKey::new(&okm)?;
+          let mut aes_key = GcmKey::new();
+          aes_key.set_key(&okm)?;
 
   - name: generate_keypair_3072
     module: oxicrypt-dh

@@ -367,7 +367,8 @@ impl core::fmt::Display for DrbgError {
 ///     const SEED_LEN: usize = 48;
 ///     const DRBG_SERVICE: Service = Service::CtrDrbgAes256;
 ///     type Cipher = EcbKey;
-///     fn from_key(_key: &[u8]) -> Result<EcbKey, Error> { Err(Error::InvalidInput) }
+///     fn empty() -> EcbKey { EcbKey::new() }
+///     fn set_key(cipher: &mut EcbKey, key: &[u8]) -> Result<(), Error> { cipher.set_key(key) }
 /// }
 /// ```
 pub trait CipherFactory: crate::sealed::Sealed {
@@ -377,26 +378,25 @@ pub trait CipherFactory: crate::sealed::Sealed {
     const SEED_LEN: usize;
     /// The FIPS module service gate associated with this cipher factory.
     const DRBG_SERVICE: Service;
-    /// Concrete `BlockCipher` implementation produced from a key.
+    /// Concrete `BlockCipher` implementation that holds the key.
     type Cipher: BlockCipher;
-    /// Instantiate a block cipher from exactly `KEY_LEN` bytes of
-    /// key material.
+    /// A block cipher that holds no key. It refuses every block with
+    /// [`Error::InvalidInput`] until [`CipherFactory::set_key`] succeeds.
+    fn empty() -> Self::Cipher;
+    /// Keys `cipher` where it lies with exactly `KEY_LEN` bytes of key
+    /// material, through the AES crate's non-service setter,
+    /// `EcbKey::set_key`. A key it already holds is zeroized first.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] unless
+    /// In this order: [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests); the cipher is built by the AES crate's non-service
-    /// constructor, `EcbKey::new`.
-    ///
-    /// # Panics
-    ///
-    /// In debug builds, panics if `key.len() != KEY_LEN`. In release
-    /// builds a shorter key panics at the slice and a longer key is
-    /// truncated to `KEY_LEN`. Callers in this crate always pass
-    /// `KEY_LEN` bytes.
-    fn from_key(key: &[u8]) -> Result<Self::Cipher, Error>;
+    /// self-tests), and [`Error::InvalidInput`] unless `key` is `KEY_LEN`
+    /// bytes, both of which leave `cipher` as it was. If the module fails
+    /// while the key is expanded, `cipher` is left without a key and
+    /// [`Error::NotOperational`] is returned.
+    fn set_key(cipher: &mut Self::Cipher, key: &[u8]) -> Result<(), Error>;
 }
 
 /// `CipherFactory` implementation for AES-128.
@@ -415,11 +415,11 @@ impl CipherFactory for Aes128Factory {
     const SEED_LEN: usize = 32;
     const DRBG_SERVICE: Service = Service::CtrDrbgAes128;
     type Cipher = EcbKey;
-    fn from_key(key: &[u8]) -> Result<Self::Cipher, Error> {
-        debug_assert_eq!(key.len(), Self::KEY_LEN);
-        let mut k = Zeroizing::new([0u8; 16]);
-        k.copy_from_slice(&key[..16]);
-        EcbKey::new(&k[..])
+    fn empty() -> Self::Cipher {
+        EcbKey::new()
+    }
+    fn set_key(cipher: &mut Self::Cipher, key: &[u8]) -> Result<(), Error> {
+        set_key_of_len(cipher, key, Self::KEY_LEN)
     }
 }
 
@@ -428,11 +428,11 @@ impl CipherFactory for Aes192Factory {
     const SEED_LEN: usize = 40;
     const DRBG_SERVICE: Service = Service::CtrDrbgAes192;
     type Cipher = EcbKey;
-    fn from_key(key: &[u8]) -> Result<Self::Cipher, Error> {
-        debug_assert_eq!(key.len(), Self::KEY_LEN);
-        let mut k = Zeroizing::new([0u8; 24]);
-        k.copy_from_slice(&key[..24]);
-        EcbKey::new(&k[..])
+    fn empty() -> Self::Cipher {
+        EcbKey::new()
+    }
+    fn set_key(cipher: &mut Self::Cipher, key: &[u8]) -> Result<(), Error> {
+        set_key_of_len(cipher, key, Self::KEY_LEN)
     }
 }
 
@@ -441,12 +441,23 @@ impl CipherFactory for Aes256Factory {
     const SEED_LEN: usize = 48;
     const DRBG_SERVICE: Service = Service::CtrDrbgAes256;
     type Cipher = EcbKey;
-    fn from_key(key: &[u8]) -> Result<Self::Cipher, Error> {
-        debug_assert_eq!(key.len(), Self::KEY_LEN);
-        let mut k = Zeroizing::new([0u8; 32]);
-        k.copy_from_slice(&key[..32]);
-        EcbKey::new(&k[..])
+    fn empty() -> Self::Cipher {
+        EcbKey::new()
     }
+    fn set_key(cipher: &mut Self::Cipher, key: &[u8]) -> Result<(), Error> {
+        set_key_of_len(cipher, key, Self::KEY_LEN)
+    }
+}
+
+/// The body of each factory's [`CipherFactory::set_key`]. The module state
+/// is checked before the length, so a module that is not operational reports
+/// that first.
+fn set_key_of_len(cipher: &mut EcbKey, key: &[u8], key_len: usize) -> Result<(), Error> {
+    require_self_test_started()?;
+    if key.len() != key_len {
+        return Err(Error::InvalidInput);
+    }
+    cipher.set_key(key)
 }
 
 /// CTR_DRBG instance parameterised by a [`CipherFactory`].
@@ -1207,7 +1218,8 @@ impl<F: CipherFactory> CtrDrbg<F> {
     fn update(&mut self, provided_data: &[u8]) -> Result<(), Error> {
         debug_assert_eq!(provided_data.len(), F::SEED_LEN);
         let started = require_self_test_started_token()?;
-        let cipher = F::from_key(&self.key[..F::KEY_LEN])?;
+        let mut cipher = F::empty();
+        F::set_key(&mut cipher, &self.key[..F::KEY_LEN])?;
         let mut temp = Zeroizing::new([0u8; MAX_SEED_LEN]);
         let mut produced = 0usize;
         while produced < F::SEED_LEN {
@@ -1234,7 +1246,8 @@ impl<F: CipherFactory> CtrDrbg<F> {
     /// Core output-generation loop from §10.2.1.5.
     fn generate_blocks(&mut self, out: &mut [u8]) -> Result<(), Error> {
         let started = require_self_test_started_token()?;
-        let cipher = F::from_key(&self.key[..F::KEY_LEN])?;
+        let mut cipher = F::empty();
+        F::set_key(&mut cipher, &self.key[..F::KEY_LEN])?;
         let mut produced = 0usize;
         while produced < out.len() {
             increment_counter(&mut self.v);
@@ -1289,7 +1302,8 @@ impl<F: CipherFactory> CtrDrbg<F> {
         for i in 0..F::KEY_LEN {
             k[i] = i as u8;
         }
-        let k_cipher = F::from_key(&k[..F::KEY_LEN])?;
+        let mut k_cipher = F::empty();
+        F::set_key(&mut k_cipher, &k[..F::KEY_LEN])?;
 
         // temp = BCC outputs, length = keylen + outlen
         let mut temp = Zeroizing::new([0u8; MAX_SEED_LEN]);
@@ -1311,7 +1325,8 @@ impl<F: CipherFactory> CtrDrbg<F> {
         }
 
         // K' = leftmost(temp, keylen), X = select(temp, keylen, outlen)
-        let k2_cipher = F::from_key(&temp[..F::KEY_LEN])?;
+        let mut k2_cipher = F::empty();
+        F::set_key(&mut k2_cipher, &temp[..F::KEY_LEN])?;
         let mut x = Zeroizing::new([0u8; OUTLEN]);
         x.copy_from_slice(&temp[F::KEY_LEN..F::KEY_LEN + OUTLEN]);
 
@@ -1415,6 +1430,38 @@ mod tests {
             b'A'..=b'F' => c - b'A' + 10,
             _ => 0xff,
         }
+    }
+
+    /// Each factory refuses the AES key lengths of the other two, and the
+    /// key its cipher holds still works.
+    #[test]
+    fn factory_set_key_refuses_other_key_lengths() {
+        fn check<F: CipherFactory>() {
+            let encrypt = |cipher: &F::Cipher| {
+                let started = require_self_test_started_token().unwrap();
+                let mut block = [0x99u8; 16];
+                cipher.encrypt_block_with(&started, &mut block).unwrap();
+                block
+            };
+            let mut cipher = F::empty();
+            F::set_key(&mut cipher, &[0x71; 32][..F::KEY_LEN]).unwrap();
+            let before = encrypt(&cipher);
+            let others = [16, 24, 32].into_iter().filter(|&len| len != F::KEY_LEN);
+            assert_eq!(others.clone().count(), 2);
+            for len in others {
+                assert_eq!(
+                    F::set_key(&mut cipher, &[0x2c; 32][..len]),
+                    Err(Error::InvalidInput),
+                    "{len} bytes for a {}-byte key",
+                    F::KEY_LEN
+                );
+                assert_eq!(encrypt(&cipher), before, "{len} bytes");
+            }
+        }
+        crate::test_support::start_module();
+        check::<Aes128Factory>();
+        check::<Aes192Factory>();
+        check::<Aes256Factory>();
     }
 
     #[test]

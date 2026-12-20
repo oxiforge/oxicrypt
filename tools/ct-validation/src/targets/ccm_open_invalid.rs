@@ -74,7 +74,8 @@ const SHAPES: [Shape; 2] = [
 /// Measure `open` on one shape under the paired-class protocol, reported
 /// as `name`.
 fn run_shape(name: &'static str, open: OpenFn, shape: &Shape, cfg: &RunConfig) -> VerdictReport {
-    let key = CcmKey::new(&KEY, TAG_LEN).expect("CCM key");
+    let mut key = CcmKey::new();
+    key.set_key(&KEY, TAG_LEN).expect("CCM key");
     let plaintext = vec![0x77u8; shape.ciphertext_len];
     let mut ciphertext = vec![0u8; shape.ciphertext_len];
     let mut tag = [0u8; TAG_LEN];

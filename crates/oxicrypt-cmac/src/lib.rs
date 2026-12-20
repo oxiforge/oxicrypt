@@ -7,8 +7,8 @@
 //! | AES-128/192/256-CMAC tag generation and verification | SP 800-38B §6.2, §6.3 | [`CmacKey`], MAC length fixed at 8 to 16 bytes | [`cmac()`], [`cmac_verify()`] |
 //!
 //! A [`CmacKey`] accepts a 16-, 24- or 32-byte key (AES-128, AES-192 or
-//! AES-256), is not `Clone`, and fixes its MAC length at construction,
-//! from 8 to 16 bytes, refusing any other with `InvalidInput`; [`cmac()`]
+//! AES-256), is not `Clone`, and fixes its MAC length when it is set, from
+//! 8 to 16 bytes, refusing any other with `InvalidInput`; [`cmac()`]
 //! returns the 128-bit tag truncated to it, and [`cmac_verify()`] accepts
 //! a MAC of exactly that length.
 //!
@@ -36,19 +36,16 @@
 //! # Sensitive security parameters
 //!
 //! - **CMAC key** — CSP. A [`CmacKey`] holds the AES round-key schedule
-//!   and the subkeys K1/K2 derived from it at construction, and zeroizes
-//!   them when dropped, the schedule by the `Drop` of the `oxicrypt-aes`
-//!   round-key types (`block.rs`). The intermediate L is wiped when
-//!   `derive_subkeys` returns, on error too. The hidden constructor
-//!   `CmacKey::new_in_place` builds the key in a `MaybeUninit` slot the
-//!   caller provides and derives the schedule, K1 and K2 there, so the key
-//!   is never moved. A `MaybeUninit` runs no destructor, so the caller must
-//!   run the key's destructor in place, as the C key handle's free does,
-//!   for the zeroize-on-drop to cover the one copy that exists; a slot
-//!   left without its destructor run leaves the key unwiped.
-//!   [`CmacKey::new`] returns the key by value, and a copy that
-//!   the move leaves behind is not zeroized. A copy the compiler makes
-//!   under optimisation is outside what the module can observe.
+//!   and the subkeys K1/K2 derived from it. `new()` makes a key that holds
+//!   no key bytes, and [`CmacKey::set_key`] derives all three where the key
+//!   lies, so no function of the module moves a key that is set. They are
+//!   zeroized before another key is set, when the module fails during
+//!   `set_key`, and when the key is dropped, the schedule by the `Drop` of
+//!   `oxicrypt-aes`'s key schedule (`block.rs`). The intermediate L is wiped
+//!   when `derive_subkeys` returns, on error too. A caller who moves a key
+//!   after setting it may leave a copy at the old address, which is not
+//!   zeroized, so a key is best set where it will stay. A copy the compiler
+//!   makes under optimisation is outside what the module can observe.
 //! - **Tag computation intermediates** — the CBC-MAC state, which ends as
 //!   the full 128-bit tag, and the final block masked with K1 or K2 are
 //!   wiped on every exit of [`cmac()`] and [`cmac_verify()`], and the
@@ -62,12 +59,17 @@
 //!
 //! # FIPS module gating
 //!
-//! Every public entry point, [`CmacKey::new`], [`cmac()`] and
-//! [`cmac_verify()`], calls
+//! [`CmacKey::set_key`], [`cmac()`] and [`cmac_verify()`] call
 //! [`oxicrypt_module::require_operational`] and then
 //! [`oxicrypt_module::require_allowed`] for `Service::CmacAes128`,
-//! `CmacAes192` or `CmacAes256` by the key's size. The KAT runners use a
-//! crate-private ungated constructor and core, which call
+//! `CmacAes192` or `CmacAes256` by the key's size. `set_key` reads the
+//! module state again once the key is derived, and leaves the key empty
+//! when the module has failed. Between the two gates [`cmac()`] and
+//! [`cmac_verify()`] refuse a key that is not set with
+//! [`oxicrypt_module::Error::InvalidInput`]. [`CmacKey::new`] and
+//! [`CmacKey::mac_len`] have no cryptographic effect and apply neither
+//! gate. The KAT runners use a
+//! crate-private ungated setter and core, which call
 //! [`oxicrypt_module::require_self_test_started`] instead, so the
 //! self-tests run during `SelfTest` and the call returns `NotOperational`
 //! unless the module is `Operational`, or is in `SelfTest` on the thread
@@ -110,6 +112,9 @@ pub use kat::KATS;
 
 #[cfg(test)]
 extern crate std;
+
+#[cfg(test)]
+mod set_key_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -176,7 +181,7 @@ mod gate_tests {
     /// An AES-128 key, which the CNSA 2.0 profile refuses.
     const KEY128: [u8; 16] = [0x2b; 16];
 
-    /// Under the CNSA 2.0 profile the constructor, [`cmac()`] and
+    /// Under the CNSA 2.0 profile the setter, [`cmac()`] and
     /// [`cmac_verify()`] refuse an AES-128 key with `AlgorithmRestricted`;
     /// under the unrestricted profile all three succeed.
     #[test]
@@ -190,18 +195,17 @@ mod gate_tests {
                     _ => AlgorithmProfile::Unrestricted,
                 };
                 initialize_with_profile(UNSIGNED_TEST_BINARY, &[], profile).unwrap();
-                // Built without the constructor's gate, and the tag computed
+                // Set without the setter's gate, and the tag computed
                 // without the service gates, so that the gates of `cmac` and
                 // `cmac_verify` themselves are the ones under test.
-                let key = CmacKey::new_ungated(&KEY128, 16).unwrap();
+                let mut key = CmacKey::new();
+                key.set_key_ungated(&KEY128, 16).unwrap();
                 let tag = crate::cmac::full_tag(&KEY128, b"message").unwrap();
                 let mut mac = [0u8; 16];
                 let results = [
                     (
-                        "CmacKey::new",
-                        CmacKey::new(&KEY128, 16)
-                            .map(|_| ())
-                            .map_err(ModeError::from),
+                        "CmacKey::set_key",
+                        CmacKey::new().set_key(&KEY128, 16).map_err(ModeError::from),
                     ),
                     ("cmac", cmac(&key, b"message", &mut mac)),
                     ("cmac_verify", cmac_verify(&key, b"message", &tag)),
@@ -230,42 +234,46 @@ mod gate_tests {
         start_module();
         let bytes = [0x5au8; 33];
         for len in [16, 24, 32] {
-            assert!(
-                CmacKey::new(&bytes[..len], 16).is_ok(),
+            assert_eq!(
+                CmacKey::new().set_key(&bytes[..len], 16),
+                Ok(()),
                 "refused {len} bytes"
             );
         }
         for len in [0, 15, 17, 31, 33] {
-            assert!(
-                matches!(CmacKey::new(&bytes[..len], 16), Err(Error::InvalidInput)),
+            assert_eq!(
+                CmacKey::new().set_key(&bytes[..len], 16),
+                Err(Error::InvalidInput),
                 "accepted {len} bytes"
             );
         }
     }
 
-    /// The MAC length is fixed at construction to 8..=16 bytes, and
+    /// The MAC length is fixed when the key is set to 8..=16 bytes, and
     /// [`cmac()`] writes exactly that many bytes, the leftmost of the full
     /// tag.
     #[test]
     fn cmac_key_fixes_mac_length() {
         start_module();
         for mac_len in [7, 17] {
-            assert!(
-                matches!(CmacKey::new(&KEY128, mac_len), Err(Error::InvalidInput)),
+            assert_eq!(
+                CmacKey::new().set_key(&KEY128, mac_len),
+                Err(Error::InvalidInput),
                 "accepted a MAC length of {mac_len}"
             );
         }
         for mac_len in 0..=17 {
             assert_eq!(
-                CmacKey::new(&KEY128, mac_len).is_ok(),
+                CmacKey::new().set_key(&KEY128, mac_len).is_ok(),
                 (8..=16).contains(&mac_len),
                 "{mac_len}"
             );
         }
-        let full_key = CmacKey::new(&KEY128, 16).unwrap();
+        let (mut full_key, mut short_key) = (CmacKey::new(), CmacKey::new());
+        full_key.set_key(&KEY128, 16).unwrap();
         let mut full = [0u8; 16];
         cmac(&full_key, b"message", &mut full).unwrap();
-        let short_key = CmacKey::new(&KEY128, 8).unwrap();
+        short_key.set_key(&KEY128, 8).unwrap();
         let mut short = [0u8; 8];
         cmac(&short_key, b"message", &mut short).unwrap();
         assert_eq!(short, full[..8]);
@@ -283,7 +291,8 @@ mod gate_tests {
     fn cmac_verify_rejects_one_bit_flip() {
         start_module();
         for mac_len in [8, 16] {
-            let key = CmacKey::new(&KEY128, mac_len).unwrap();
+            let mut key = CmacKey::new();
+            key.set_key(&KEY128, mac_len).unwrap();
             let mut tag = [0u8; 17];
             cmac(&key, b"message", &mut tag[..mac_len]).unwrap();
             assert_eq!(cmac_verify(&key, b"message", &tag[..mac_len]), Ok(()));

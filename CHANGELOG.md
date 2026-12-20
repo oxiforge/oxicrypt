@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Module` in the `oxicrypt` crate has seventeen key-derivation methods. Fifteen wrap the fifteen new C functions and return `Okm`: `hkdf_sha{256,384,512}`, `pbkdf2_hmac_sha{256,384,512}`, `kbkdf_counter_hmac_sha{256,384,512}`, `kbkdf_feedback_hmac_sha{256,384,512}` and `kbkdf_double_pipeline_hmac_sha{256,384,512}`. Two are for the TLS 1.3 key schedule only: `hkdf_sha256_extract` returns an `HkdfSha256Prk`, and `hkdf_sha256_expand` returns `Okm`. Each method that takes an output length refuses one above its bound with `Error::OutputTooLong` before allocating.
 - The `oxicrypt` crate has the `HkdfSha256Prk` type and the constants `HKDF_SHA256_PRK_LEN`, `HKDF_SHA256_MAX_OKM_LEN`, `HKDF_SHA512_MAX_OKM_LEN` and `KDF_MAX_OUT_LEN`.
 - The constant-time harness `tools/ct-validation` has the target `ccm_open_invalid`, which compares the time `ccm_decrypt` takes to refuse a malformed input with the time it takes to refuse a wrong tag, and with the `fixture` feature the control `ccm_open_invalid_leaky`, which must report a leak.
+- `GcmKey`, `CcmKey`, `CbcKey`, `CtrKey` and `KwKey` in `oxicrypt-aes` and `CmacKey` in `oxicrypt-cmac` have `new()` with no argument, which makes an empty key, and implement `Default`; `set_key` keys an empty key or replaces a set one (`CcmKey` also takes the tag length, `CmacKey` the MAC length), `set_key_with_count` does so on `GcmKey` and `CcmKey`, and `set_key_with_limit` on `GcmKey`. A setter zeroizes the key it replaces, changes nothing when it refuses its arguments, the profile or the module state at the call, and leaves the key empty when the module fails while it runs.
+- In an operational module, every mode function of `oxicrypt-aes`, and `cmac` and `cmac_verify` in `oxicrypt-cmac`, return `InvalidInput` for a key that is not set, and `invocations()`, `tag_len()` and `mac_len()` read 0 from one.
 
 ### Changed
 
@@ -89,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documented, in the README, `docs/integration.md` and `BUILD-PROVENANCE.txt`, that a program linking the static library on Linux or Android must be linked with `-Wl,-z,now`; the signer refuses one that is not. `docs/integration.md` also lists the system libraries to link on Linux.
 
 - **Breaking for Rust callers of `oxicrypt-aes` and `oxicrypt-cmac`:** `ecb_encrypt`, `ecb_decrypt`, `mix_columns_internal`, `inv_mix_columns_internal`, `ghash_mul_portable_internal` and `kwp_check_internal` in `oxicrypt-aes`, and `subkeys_from_l_internal` in `oxicrypt-cmac`, compile only with the crate's new default-off `testing-interfaces` feature, which no shipped build enables.
+- **Breaking for Rust code naming `CipherFactory` in `oxicrypt-drbg`:** `empty()` and `set_key(&mut cipher, key)` take the place of `from_key(key)`, and a key of the wrong length returns `InvalidInput`.
 - `ccm_decrypt` in `oxicrypt-aes` does the work of a wrong tag on a malformed input, a nonce outside 7 to 13 bytes or a ciphertext too long for its nonce: it makes the same block-cipher calls over the same lengths before it returns `TagMismatch`.
 
 ### Deprecated
@@ -105,6 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking for Rust code implementing `PrfHmac`:** its `KDF_SERVICE` constant is removed.
 - **Breaking for Rust callers of `oxicrypt-tls-kdf`:** `tls12_prf`, `tls12_master_secret` and their `_internal` forms are removed.
 - **Breaking for Rust code naming `Service::KbkdfCmacAes128`, `Service::KbkdfCmacAes192` or `Service::KbkdfCmacAes256`:** all three are removed, as no crate implements a CMAC-based KBKDF, and values 133, 134 and 135 are not reused. `KbkdfCmacAes256` is no longer in the `Cnsa1`, `Cnsa2` or `Migration` admitted sets.
+- **Breaking for Rust callers of `oxicrypt-aes` and `oxicrypt-cmac`:** the constructors that take key bytes are removed, `new(key)`, `new_with_count` and `new_with_limit`, with the hidden `new_in_place` forms and `EcbKey::new(key)`; write `let mut key = GcmKey::new(); key.set_key(&key_bytes)?;`, with `set_key_with_count` or `set_key_with_limit` where a count or limit was passed.
 
 ## [0.27.0] - 2026-11-27
 

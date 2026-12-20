@@ -665,13 +665,13 @@ function manifestNames(text: string): Map<string, Set<string>> {
 // ── guard sweep ──────────────────────────────────────────────────────────
 
 /// Public `*_internal` functions plus the extra guarded functions below.
-const GUARDED_COUNT = 163;
+const GUARDED_COUNT = 162;
 
 /// Service entry points of the KDF, TLS KDF, AES-mode and CMAC crates, approved
 /// or kept for a deprecated C function, and the ECB testing interfaces, which
 /// carry the same gates. They refuse until the module is operational, so they
 /// open with the service gate `require_operational()?`. No other function in the sweep may: an
-/// `*_internal` function, a non-service constructor and an output point a
+/// `*_internal` function, a non-service setter and an output point a
 /// CAST uses must admit `SelfTest`.
 const SERVICE_GATED: [string, string][] = [
   ...["ecb_encrypt", "ecb_decrypt", "cbc_encrypt", "cbc_decrypt", "ctr", "gcm_encrypt", "gcm_decrypt"].map(
@@ -683,7 +683,7 @@ const SERVICE_GATED: [string, string][] = [
     ["oxicrypt-aes/src/kw.rs", n],
     ["oxicrypt-aes/src/kw.rs", `${n}_inverse`],
   ]),
-  ["oxicrypt-cmac/src/cmac.rs", "new"],
+  ["oxicrypt-cmac/src/cmac.rs", "set_key"],
   ["oxicrypt-cmac/src/cmac.rs", "cmac"],
   ["oxicrypt-cmac/src/cmac.rs", "cmac_verify"],
   ["oxicrypt-kdf/src/lib.rs", "extract"],
@@ -724,10 +724,8 @@ const GUARDED_EXTRA: [string, string][] = [
   ["oxicrypt-hmac/src/lib.rs", "finalize"],
   ["oxicrypt-xof/src/lib.rs", "squeeze"],
   ["oxicrypt-xof/src/lib.rs", "finalize_into"],
-  // The AES non-service constructor the CASTs, CTR_DRBG and CMAC use, and
-  // the in-place expansion CMAC uses.
-  ["oxicrypt-aes/src/block.rs", "new"],
-  ["oxicrypt-aes/src/block.rs", "expand_in_place"],
+  // The AES non-service setter the CASTs, CTR_DRBG and CMAC use.
+  ["oxicrypt-aes/src/block.rs", "set_key"],
   ...SERVICE_GATED,
 ];
 

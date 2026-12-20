@@ -25,7 +25,7 @@
 //!
 //! SP 800-38B Appendix A recommends a Tlen of at least 64 bits, and
 //! permits less only with a documented risk analysis. A [`CmacKey`]
-//! fixes its MAC length at construction, between 8 and 16 bytes;
+//! fixes its MAC length when it is set, between 8 and 16 bytes;
 //! [`cmac()`] returns the full tag truncated to that length and
 //! [`cmac_verify()`] accepts a MAC of exactly that length.
 //!
@@ -49,14 +49,10 @@
     clippy::needless_range_loop
 )]
 
-use core::mem::MaybeUninit;
-
 use oxicrypt_aes::{BlockCipher, EcbKey, ModeError};
-#[cfg(any(test, feature = "testing-interfaces"))]
-use oxicrypt_module::require_self_test_started;
 use oxicrypt_module::{
     Error, SelfTestStarted, Service, require_allowed, require_operational,
-    require_self_test_started_token,
+    require_operational_for_output, require_self_test_started, require_self_test_started_token,
 };
 
 use crate::wipe::{WipedBlock, WipedBuffer};
@@ -78,120 +74,118 @@ const MAC_LEN_MIN: usize = 8;
 /// messages under one key; the key does not count them, so the caller
 /// keeps to that figure.
 ///
-/// The AES schedule, K1 and K2 are wiped when the key is dropped, the
-/// schedule by the `Drop` of the `oxicrypt-aes` round-key types
-/// (`block.rs`). They are derived where the key holds them. The hidden
-/// constructor `CmacKey::new_in_place` builds the key in a slot the
-/// caller provides, so the key is never moved and the copy dropped is the
-/// only one. A copy the compiler makes under optimisation is outside what
-/// the module can observe, as the crate's Sensitive security parameters
-/// section states.
+/// The AES schedule, K1 and K2 are derived where the key holds them, and
+/// are wiped before another key is set, when the module fails during
+/// [`CmacKey::set_key`], and when the key is dropped. Moving a key after it
+/// is set may leave a copy of them at the old address, which nothing
+/// zeroizes. Set the key where it will stay.
+///
+/// A key cannot be cloned:
 ///
 /// ```compile_fail,E0599
-/// let k = oxicrypt_cmac::CmacKey::new(&[0u8; 16], 16).unwrap();
+/// let k = oxicrypt_cmac::CmacKey::new();
 /// let k2 = k.clone();
+/// ```
+///
+/// It can be borrowed:
+///
+/// ```
+/// let k = oxicrypt_cmac::CmacKey::new();
+/// let k2 = &k;
 /// ```
 pub struct CmacKey {
     cipher: EcbKey,
     k1: WipedBlock,
     k2: WipedBlock,
     mac_len: usize,
-    service: Service,
+    /// The service of the key's size, or `None` when no key is set.
+    service: Option<Service>,
 }
 
 impl CmacKey {
-    /// Builds a CMAC key from 16, 24 or 32 bytes of key material, with a
-    /// MAC length of `mac_len` bytes, from 8 to 16.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::NotOperational`] unless the module is
-    /// `Operational`, [`Error::InvalidInput`] unless `key` is 16, 24 or 32
-    /// bytes and `mac_len` is in `8..=16`, and
-    /// [`Error::AlgorithmRestricted`] when the active profile does not
-    /// permit CMAC at that key size.
-    ///
-    /// The key is returned by value; a copy of the schedule, K1 and K2
-    /// that the move leaves behind is not zeroized.
-    pub fn new(key: &[u8], mac_len: usize) -> Result<Self, Error> {
-        require_operational()?;
-        require_allowed(service_for(key.len())?)?;
-        Self::new_ungated(key, mac_len)
+    /// An empty key: it holds no key bytes, and [`cmac()`] and
+    /// [`cmac_verify()`] refuse it with [`Error::InvalidInput`] until
+    /// [`CmacKey::set_key`] succeeds.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            cipher: EcbKey::new(),
+            k1: WipedBlock::new(WipedBuffer::K1),
+            k2: WipedBlock::new(WipedBuffer::K2),
+            mac_len: 0,
+            service: None,
+        }
     }
 
-    /// Builds the key as [`Self::new`] does, in `slot`, and returns a
-    /// reference to it there: the schedule, K1 and K2 are derived where
-    /// the key will stay, so the key is never moved.
+    /// Sets a key of 16, 24 or 32 bytes, with a MAC length of `mac_len`
+    /// bytes, from 8 to 16, deriving its schedule, K1 and K2 where this
+    /// value lies.
     ///
-    /// `slot` is treated as uninitialised; a value already in it is
-    /// overwritten without being dropped. On success the caller owns the
-    /// initialised value and must run its destructor in place, which
-    /// zeroizes the schedule, K1 and K2. A `MaybeUninit` runs no destructor
-    /// of its own, so the caller embeds the slot in a type whose `Drop`
-    /// runs the value's, as the C key handle does, or calls
-    /// `MaybeUninit::assume_init_drop`; a slot left without its destructor
-    /// run leaves the schedule and subkeys unwiped. On an error the slot
-    /// holds no key material: it is either unwritten or holds a key whose
-    /// schedule and subkeys are zero, which needs no drop.
+    /// A refusal of the checks changes nothing: a key already set stays
+    /// set, with its MAC length as it was. After them the old schedule,
+    /// K1 and K2 are zeroized before the new ones are derived.
     ///
     /// # Errors
     ///
-    /// The errors of [`Self::new`].
-    #[doc(hidden)]
-    pub fn new_in_place<'a>(
-        slot: &'a mut MaybeUninit<Self>,
+    /// In this order: [`Error::NotOperational`] unless the module is
+    /// `Operational`, [`Error::InvalidInput`] unless `key` is 16, 24 or 32
+    /// bytes, [`Error::AlgorithmRestricted`] when the active profile does
+    /// not permit CMAC at that key size, and [`Error::InvalidInput`] unless
+    /// `mac_len` is in `8..=16`. The module state is read again after the
+    /// derivation: if the module has failed, the key is left empty and
+    /// [`Error::NotOperational`] is returned.
+    pub fn set_key(&mut self, key: &[u8], mac_len: usize) -> Result<(), Error> {
+        require_operational()?;
+        let service = service_for(key.len())?;
+        require_allowed(service)?;
+        self.set(key, mac_len, service, require_operational_for_output)
+    }
+
+    /// [`Self::set_key`] without the service gates, for the power-up
+    /// self-tests: it admits the self-test state on the thread running
+    /// them, before and after the derivation.
+    pub(crate) fn set_key_ungated(&mut self, key: &[u8], mac_len: usize) -> Result<(), Error> {
+        require_self_test_started()?;
+        let service = service_for(key.len())?;
+        self.set(key, mac_len, service, require_self_test_started)
+    }
+
+    /// The body of both setters, from the check of the MAC length on.
+    /// `service` is the service of `key`'s size, and `recheck` the second
+    /// read of the module state.
+    fn set(
+        &mut self,
         key: &[u8],
         mac_len: usize,
-    ) -> Result<&'a mut Self, Error> {
-        require_operational()?;
-        require_allowed(service_for(key.len())?)?;
-        let k = slot.write(Self::zeroed(key.len(), mac_len)?);
-        k.derive_or_clear(key)?;
-        Ok(k)
-    }
-
-    /// Derives the key from `key` where `self` lies, or, on an error,
-    /// replaces `self` with a key whose schedule, K1 and K2 are zero.
-    /// Assigning drops the partly derived key, which wipes it.
-    fn derive_or_clear(&mut self, key: &[u8]) -> Result<(), Error> {
-        if let Err(e) = self.derive(key) {
-            if let Ok(blank) = Self::zeroed(key.len(), self.mac_len) {
-                *self = blank;
-            }
-            return Err(e);
-        }
-        Ok(())
-    }
-
-    /// [`Self::new`] without the service gates, for the power-up
-    /// self-tests.
-    pub(crate) fn new_ungated(key: &[u8], mac_len: usize) -> Result<Self, Error> {
-        let mut k = Self::zeroed(key.len(), mac_len)?;
-        k.derive(key)?;
-        Ok(k)
-    }
-
-    /// A key for `len` bytes of key material and a MAC length of
-    /// `mac_len`, its schedule, K1 and K2 all zero.
-    fn zeroed(len: usize, mac_len: usize) -> Result<Self, Error> {
-        let service = service_for(len)?;
+        service: Service,
+        recheck: fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         if !(MAC_LEN_MIN..=BLOCK_SIZE).contains(&mac_len) {
             return Err(Error::InvalidInput);
         }
-        Ok(Self {
-            cipher: EcbKey::zeroed(len)?,
-            k1: WipedBlock::new(WipedBuffer::K1),
-            k2: WipedBlock::new(WipedBuffer::K2),
-            mac_len,
-            service,
-        })
+        self.clear();
+        #[cfg(all(test, feature = "fault-injection"))]
+        crate::set_key_tests::setting::cleared(self);
+        if let Err(e) = self.derive(key).and_then(|()| recheck()) {
+            self.clear();
+            return Err(e);
+        }
+        self.mac_len = mac_len;
+        self.service = Some(service);
+        Ok(())
+    }
+
+    /// Leaves `self` without a key. Assigning drops the old value where it
+    /// lies, which wipes its schedule, K1 and K2.
+    fn clear(&mut self) {
+        *self = Self::new();
     }
 
     /// Expands `key` into the schedule and derives K1 and K2 from it, all
     /// where `self` lies.
     fn derive(&mut self, key: &[u8]) -> Result<(), Error> {
         let started = require_self_test_started_token()?;
-        self.cipher.expand_in_place(key)?;
+        self.cipher.set_key(key)?;
         #[cfg(feature = "fault-injection")]
         crate::seam::after_expansion();
         derive_subkeys(
@@ -199,11 +193,15 @@ impl CmacKey {
             &started,
             &mut self.k1.bytes,
             &mut self.k2.bytes,
-        )
+        )?;
+        #[cfg(all(test, feature = "fault-injection"))]
+        crate::set_key_tests::setting::derived();
+        Ok(())
     }
 
-    /// The MAC length in bytes, from 8 to 16, fixed at construction: the
-    /// length [`cmac()`] writes and [`cmac_verify()`] compares.
+    /// The MAC length in bytes, from 8 to 16, fixed when the key is set:
+    /// the length [`cmac()`] writes and [`cmac_verify()`] compares. 0 when
+    /// no key is set.
     pub const fn mac_len(&self) -> usize {
         self.mac_len
     }
@@ -212,6 +210,21 @@ impl CmacKey {
     #[cfg(test)]
     pub(crate) const fn subkeys(&self) -> (&[u8; BLOCK_SIZE], &[u8; BLOCK_SIZE]) {
         (&self.k1.bytes, &self.k2.bytes)
+    }
+
+    /// Whether every byte of the schedule, K1 and K2 is zero, read where
+    /// the key lies.
+    #[cfg(all(test, feature = "fault-injection"))]
+    pub(crate) fn is_zero(&self) -> bool {
+        oxicrypt_aes::seam::schedule_is_zero(&self.cipher)
+            && self.k1.bytes == [0u8; BLOCK_SIZE]
+            && self.k2.bytes == [0u8; BLOCK_SIZE]
+    }
+}
+
+impl Default for CmacKey {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -304,13 +317,13 @@ fn shift_with_rb(b: &[u8; BLOCK_SIZE], out: &mut [u8; BLOCK_SIZE]) {
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit CMAC at the key's size; and
-/// [`ModeError::LengthMismatch`] when `mac_out` is not the key's MAC
-/// length.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit CMAC at the key's size; and [`ModeError::LengthMismatch`] when
+/// `mac_out` is not the key's MAC length.
 pub fn cmac(key: &CmacKey, message: &[u8], mac_out: &mut [u8]) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.service)?;
+    require_allowed(key.service.ok_or(Error::InvalidInput)?)?;
     if mac_out.len() != key.mac_len {
         return Err(ModeError::LengthMismatch);
     }
@@ -333,13 +346,14 @@ pub fn cmac(key: &CmacKey, message: &[u8], mac_out: &mut [u8]) -> Result<(), Mod
 /// # Errors
 ///
 /// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, or [`Error::AlgorithmRestricted`] when the
-/// active profile does not permit CMAC at the key's size;
-/// [`ModeError::InvalidTagLength`] when `mac` is not the key's MAC length;
-/// and [`ModeError::TagMismatch`] when `mac` is not the tag.
+/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
+/// or [`Error::AlgorithmRestricted`] when the active profile does not
+/// permit CMAC at the key's size; [`ModeError::InvalidTagLength`] when
+/// `mac` is not the key's MAC length; and [`ModeError::TagMismatch`] when
+/// `mac` is not the tag.
 pub fn cmac_verify(key: &CmacKey, message: &[u8], mac: &[u8]) -> Result<(), ModeError> {
     require_operational()?;
-    require_allowed(key.service)?;
+    require_allowed(key.service.ok_or(Error::InvalidInput)?)?;
     if mac.len() != key.mac_len {
         return Err(ModeError::InvalidTagLength);
     }
@@ -415,10 +429,11 @@ fn cmac_core(key: &CmacKey, msg: &[u8], c: &mut [u8; BLOCK_SIZE]) -> Result<(), 
     Ok(())
 }
 
-/// The full CMAC tag of `msg` under `key`, built and computed without
-/// the service gates as the power-up self-tests run them.
+/// The full CMAC tag of `msg` under `key`, set and computed without the
+/// service gates as the power-up self-tests run them.
 pub(crate) fn full_tag(key: &[u8], msg: &[u8]) -> Result<[u8; BLOCK_SIZE], Error> {
-    let k = CmacKey::new_ungated(key, BLOCK_SIZE)?;
+    let mut k = CmacKey::new();
+    k.set_key_ungated(key, BLOCK_SIZE)?;
     let mut state = WipedBlock::new(WipedBuffer::MacState);
     cmac_core(&k, msg, &mut state.bytes)?;
     Ok(state.bytes)
@@ -490,83 +505,10 @@ mod tests {
             let (mut hook_k1, mut hook_k2) = ([0u8; BLOCK_SIZE], [0u8; BLOCK_SIZE]);
             subkeys_from_l_internal(&l, &mut hook_k1, &mut hook_k2).unwrap();
             assert_eq!((hook_k1, hook_k2), (k1, k2), "harness subkeys, {name}");
-            let cmac_key = CmacKey::new(key, 16).unwrap();
+            let mut cmac_key = CmacKey::new();
+            cmac_key.set_key(key, 16).unwrap();
             assert_eq!(cmac_key.subkeys(), (&k1, &k2), "subkeys of the key, {name}");
         }
-    }
-
-    /// The in-place constructor refuses a 15-byte key and a 7-byte MAC
-    /// length. A key it builds is constructed, used and freed through the
-    /// C key handle, whose free runs the key's destructor in place, so no
-    /// test here leaves a built key in a slot without one.
-    #[test]
-    fn new_in_place_refuses_bad_lengths() {
-        crate::test_support::start_module();
-        let key = [0x2bu8; 16];
-        let mut slot = core::mem::MaybeUninit::uninit();
-        assert!(matches!(
-            CmacKey::new_in_place(&mut slot, &key[..15], 16),
-            Err(oxicrypt_module::Error::InvalidInput)
-        ));
-        assert!(matches!(
-            CmacKey::new_in_place(&mut slot, &key, 7),
-            Err(oxicrypt_module::Error::InvalidInput)
-        ));
-    }
-
-    /// A derivation that fails after the schedule is expanded replaces the
-    /// key with one whose K1 and K2 are zero, and the assignment wipes the
-    /// partly derived key: its schedule once and K1 and K2 once each. The
-    /// failure is a module error injected between the expansion and the
-    /// subkey derivation, in a process of its own because the error state
-    /// is permanent. `new_in_place` takes the same branch and records the
-    /// same wipes.
-    #[cfg(feature = "fault-injection")]
-    #[test]
-    fn derive_failure_leaves_a_zeroed_key() {
-        use crate::wipe::{WipedBuffer, seam::wipes};
-        use oxicrypt_aes::seam::schedule_wipes;
-        use oxicrypt_module::{Error, State};
-
-        crate::test_support::isolated(
-            "cmac::tests::derive_failure_leaves_a_zeroed_key",
-            &["derive_or_clear", "new_in_place"],
-            |setting| {
-                crate::test_support::start_module();
-                let key = [0x2bu8; 16];
-                let mut k = CmacKey::zeroed(16, 12).unwrap();
-                let before = (
-                    schedule_wipes(),
-                    wipes(WipedBuffer::K1),
-                    wipes(WipedBuffer::K2),
-                );
-                crate::seam::error_after_next_expansion();
-                let refused = Err(Error::NotOperational {
-                    current: State::Error,
-                });
-                if setting == "derive_or_clear" {
-                    assert_eq!(k.derive_or_clear(&key), refused);
-                    assert_eq!(k.subkeys(), (&[0u8; 16], &[0u8; 16]));
-                    assert_eq!(k.mac_len(), 12);
-                } else {
-                    let mut slot = core::mem::MaybeUninit::uninit();
-                    assert!(matches!(
-                        CmacKey::new_in_place(&mut slot, &key, 12),
-                        Err(Error::NotOperational { .. })
-                    ));
-                }
-                let after = (
-                    schedule_wipes(),
-                    wipes(WipedBuffer::K1),
-                    wipes(WipedBuffer::K2),
-                );
-                assert_eq!(
-                    (after.0 - before.0, after.1 - before.1, after.2 - before.2),
-                    (1, 1, 1),
-                    "{setting}"
-                );
-            },
-        );
     }
 
     // NIST CMAC examples, AES-128 — Mlen = 0
@@ -647,8 +589,8 @@ mod tests {
         assert_eq!(full_tag(&key, &msg).unwrap(), expected);
     }
 
-    /// L is wiped once at construction, K1 and K2 when the key is
-    /// dropped, the CBC-MAC state and the masked final block on each
+    /// L is wiped once when the key is set, K1 and K2 before they are
+    /// derived and when the key is dropped, the CBC-MAC state and the masked final block on each
     /// call of [`crate::cmac()`] and [`crate::cmac_verify()`], a failing
     /// verification included, and the tag difference on each
     /// verification; a call refused for its MAC length wipes nothing. The
@@ -691,8 +633,9 @@ mod tests {
                     before = after;
                 };
 
-                let key = CmacKey::new(&[0x2b; 16], 16).unwrap();
-                step("construction", [1, 0, 0, 0, 0, 0]);
+                let mut key = CmacKey::new();
+                key.set_key(&[0x2b; 16], 16).unwrap();
+                step("set_key", [1, 1, 1, 0, 0, 0]);
                 let mut tag = [0u8; 16];
                 cmac(&key, b"message", &mut tag).unwrap();
                 step("cmac", [0, 0, 0, 1, 1, 0]);

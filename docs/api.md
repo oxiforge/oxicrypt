@@ -250,11 +250,33 @@ impl ParallelHashXof128 {
 
 ### Key types
 
-One key type per mode, none `Clone`, each built from a 16-, 24- or 32-byte
-key and gated on its mode's service for that size: `GcmKey::new(&[u8])`,
-`CcmKey::new(&[u8], tag_len)` (tag length 8, 10, 12, 14 or 16 bytes),
-`CbcKey::new(&[u8])`, `CtrKey::new(&[u8])`, `KwKey::new(&[u8])` (KW and
-KWP), each returning `Result<Self, Error>`.
+One key type per mode, none `Clone`: `GcmKey`, `CcmKey`, `CbcKey`, `CtrKey`
+and `KwKey` (KW and KWP). `new()` makes an empty key, which holds no key
+bytes. A setter takes a 16-, 24- or 32-byte key, is gated on the mode's
+service for that size, expands the key where it lies and returns
+`Result<(), Error>`.
+
+| Setter | Key type | Sets |
+|--------|----------|------|
+| `set_key(&mut self, key)` | `GcmKey`, `CbcKey`, `CtrKey`, `KwKey` | The key; for `GcmKey`, a count of 0 and a limit of 2^32 encryptions |
+| `set_key(&mut self, key, tag_len)` | `CcmKey` | The key and its tag length of 8, 10, 12, 14 or 16 bytes, with a count of 0 |
+| `set_key_with_count(&mut self, key, used)` | `GcmKey` | The key, with its count starting at `used` encryptions |
+| `set_key_with_count(&mut self, key, tag_len, used)` | `CcmKey` | The key and its tag length, with its count starting at `used` block-cipher invocations |
+| `set_key_with_limit(&mut self, key, limit)` | `GcmKey` | The key, with a limit of `limit` encryptions |
+
+A setter that refuses its arguments, the profile or the module state at the
+call changes nothing: a key already set stays set, with its count, limit and
+tag length as they were. After those checks it zeroizes the old key schedule,
+expands the new one and reads the module state again; a module that failed
+meanwhile leaves the key empty and the setter returns `NotOperational`. In an
+operational module every mode function refuses an empty key with
+`ModeError::Module(Error::InvalidInput)`, for empty input too; the module
+state is checked first. `invocations()` (`GcmKey`, `CcmKey`) and `tag_len()`
+(`CcmKey`) read 0 from an empty key.
+
+Dropping a key zeroizes it where it lies. Moving a key after it is set may
+leave a copy at the old address that nothing zeroizes, so put an empty key
+where it will stay and set it there.
 
 ### Mode operations
 

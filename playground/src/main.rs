@@ -93,7 +93,8 @@ fn main() {
     iv_drbg
         .instantiate_from_module(b"playground-gcm-iv")
         .expect("drbg instantiate");
-    let cipher = oxicrypt_aes::GcmKey::new(&aes_key).expect("valid key");
+    let mut cipher = oxicrypt_aes::GcmKey::new();
+    cipher.set_key(&aes_key).expect("valid key");
     let mut ciphertext = vec![0u8; plaintext.len()];
     let sealed = oxicrypt_aes::gcm_encrypt(&cipher, &mut iv_drbg, aad, plaintext, &mut ciphertext)
         .expect("gcm encrypt");

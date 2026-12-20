@@ -56,7 +56,7 @@ const PUBLIC: &[(&str, &str, &str)] = &[
 /// the new code.
 const SOURCES: &[(&str, &str, usize)] = &[
     ("src/hmac.rs", include_str!("../src/hmac.rs"), 14),
-    ("src/ctr.rs", include_str!("../src/ctr.rs"), 21),
+    ("src/ctr.rs", include_str!("../src/ctr.rs"), 18),
 ];
 
 /// The source before the first line that opens a test module with

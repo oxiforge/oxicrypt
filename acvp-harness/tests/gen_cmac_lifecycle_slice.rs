@@ -55,7 +55,8 @@ fn generate_cmac_lifecycle_slice() {
     let mut key_bytes = [0u8; 32];
     drbg.generate(None, &mut key_bytes).expect("drbg gen key");
     let key_hex = hex_upper(&key_bytes);
-    let cmac_key = oxicrypt_cmac::CmacKey::new(&key_bytes, 16).expect("CMAC key");
+    let mut cmac_key = oxicrypt_cmac::CmacKey::new();
+    cmac_key.set_key(&key_bytes, 16).expect("CMAC key");
 
     let mut gen_tests = Vec::new();
     let mut ver_valid_tests = Vec::new();

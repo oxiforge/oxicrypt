@@ -87,7 +87,7 @@ pub fn hmac_capability(algorithm: &str, mac_bits: i64) -> JsonValue {
 
 /// Build an ACVP registration block for CMAC-AES.
 ///
-/// `macLen` runs from 64 to 128 bits: `oxicrypt_cmac::CmacKey::new`
+/// `macLen` runs from 64 to 128 bits: `oxicrypt_cmac::CmacKey::set_key`
 /// accepts a MAC length of 8 to 16 bytes, the 64-bit floor being the
 /// minimum SP 800-38B Appendix A recommends.
 pub fn cmac_aes_capability() -> JsonValue {

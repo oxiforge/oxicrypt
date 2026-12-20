@@ -27,7 +27,8 @@ fn main() {
     let aad = b"additional authenticated data";
     let plaintext = b"Secrets worth protecting";
 
-    let cipher = oxicrypt_aes::GcmKey::new(&key).expect("valid key");
+    let mut cipher = oxicrypt_aes::GcmKey::new();
+    cipher.set_key(&key).expect("valid key");
     let mut ciphertext = vec![0u8; plaintext.len()];
     // The IV is drawn from the generator passed in and returned with the tag.
     let sealed = oxicrypt_aes::gcm_encrypt(&cipher, &mut drbg, aad, plaintext, &mut ciphertext)
