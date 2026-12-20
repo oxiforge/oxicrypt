@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Checks that every `unsafe` block in the DRBG's C interface, the platform
-# crate and the shared pointer helpers carries a `SAFETY` comment, by running
+# Checks that every `unsafe` block in the DRBG's and the AES C interface, the
+# platform crate, the AES acceleration crate and the shared pointer helper
+# carries a `SAFETY` comment, by running
 #
-#   cargo clippy -p oxicrypt-ffi -p oxicrypt-platform --all-targets \
-#     [--target <triple>] [--features <list>] \
+#   cargo clippy -p oxicrypt-ffi -p oxicrypt-platform -p oxicrypt-aes-accel \
+#     --all-targets [--target <triple>] [--features <list>] \
 #     -- --force-warn clippy::undocumented_unsafe_blocks
+#
+# and by reading the code clippy does not compile, as below.
 #
 # `--force-warn` reports the same blocks as `-W`, but keeps them warnings
 # under `RUSTFLAGS="-D warnings"`, which CI sets, so that every other warning
@@ -21,19 +24,24 @@
 # `aarch64-linux-android`. Each target's standard library must be installed
 # (`rustup target add`); clippy type-checks without linking. Each target is
 # checked twice: with default features, and with the `fault-injection`
-# features CI's test jobs build these two crates with, since blocks in the
-# DRBG tests compile only with them.
+# features CI's test jobs build these crates with, since blocks in the DRBG
+# and the AES tests compile only with them.
 #
 # When the host is Linux on x86_64, as CI's runner is, those targets
 # between them compile every platform arm of `oxicrypt-platform` that holds
 # an `unsafe` block: Linux through the host, macOS, Windows, and Android on
 # aarch64, whose arms differ from Linux in the errno call. On another host
 # the Linux arms are checked only when a Linux triple, such as
-# `x86_64-unknown-linux-gnu`, is named. Not compiled, so not checked: code under
-# `cfg(kani)`, which only the Kani verifier builds, code under `cfg(miri)`,
-# which only Miri builds, and any arm for an
-# operating system outside those four, none of which holds an `unsafe`
-# block today.
+# `x86_64-unknown-linux-gnu`, is named. The `unsafe` blocks of
+# `oxicrypt-aes-accel` are all for x86_64, which the Windows target compiles on
+# any host. Not compiled, so not checked: any arm for an operating system
+# outside those four, none of which holds an `unsafe` block today.
+#
+# Clippy compiles neither code under `cfg(kani)`, which only the Kani
+# verifier builds, nor code under `cfg(miri)`, which only Miri builds. The
+# first form reads those items in the watched files as text, before it runs
+# clippy, and fails when a line that opens an `unsafe` block is not directly
+# below a comment that holds `SAFETY:`. `unsafe_under_cfg` says how.
 #
 # The second form classifies a saved `--message-format=json` stream by the
 # same code as a run, for testing the classification on fixtures.
@@ -71,23 +79,105 @@ features='oxicrypt-ffi/fault-injection,oxicrypt-platform/fault-injection'
 watched_files=(
   crates/oxicrypt-ffi/src/rbg.rs
   crates/oxicrypt-ffi/src/drbg.rs
+  crates/oxicrypt-ffi/src/aes.rs
 )
 watched_dirs=(
+  crates/oxicrypt-ffi/src/aes/
   crates/oxicrypt-platform/
+  crates/oxicrypt-aes-accel/
 )
 
-# The shared pointer helpers, as `file:function`. The list is the one
-# `prd/drbg.md` gives under "Memory safety and verification".
+# The shared pointer helpers outside the watched files, as `file:function`.
+# `prd/drbg.md` lists the helpers under "Memory safety and verification"; the
+# others it names are in `crates/oxicrypt-ffi/src/aes.rs`.
 watched_helpers=(
-  crates/oxicrypt-ffi/src/aes.rs:span
-  crates/oxicrypt-ffi/src/aes.rs:disjoint
-  crates/oxicrypt-ffi/src/aes.rs:input
   crates/oxicrypt-ffi/src/lib.rs:slice_from_raw
 )
 
 for f in "${watched_files[@]}" "${watched_dirs[@]}"; do
   [ -e "$f" ] || { echo "watched path $f does not exist" >&2; exit 1; }
 done
+
+# Checks the `unsafe` blocks of the items and statements that a
+# `#[cfg(...)]` naming `kani` or `miri` selects, in every watched file, and
+# prints how many it found.
+#
+# An attribute runs to the line that closes its brackets, those inside strings
+# not counted, so one that rustfmt splits over lines is read whole. What a
+# `cfg` selects starts at the next line that is neither an attribute nor a
+# comment. It ends at that line when the line ends in `;` or `,`. Otherwise it
+# ends at the first later line at the attribute's own indentation that ends in
+# `;` or `,`, or that is a closing `}` with at most other closing brackets
+# after it, the layout rustfmt gives it. So the `)` that closes a parameter
+# list before a `where` does not end a function. A line in between that opens
+# an `unsafe` block must have a comment directly above it, and that comment
+# must hold `SAFETY:`. The check fails when it does not; when the item is a
+# module in another file, which it would not read; when the attribute negates
+# or joins its terms with `any`, or an attribute has more on its last line;
+# when the end is not found; and when no block is found at all, since `rbg.rs`
+# and `aes.rs` each hold one in their Kani proofs.
+unsafe_under_cfg() {
+  local files
+  files="$(find "${watched_files[@]}" "${watched_dirs[@]}" -type f -name '*.rs' | sort)"
+  # shellcheck disable=SC2086
+  awk '
+    function bad(what) { print "FAIL " FILENAME ":" FNR ": " what > "/dev/stderr"; failed = 1 }
+    function unfinished() {
+      if (state != 0 || attr != "") { print "FAIL " last ": the end of a cfg item or attribute was not found" > "/dev/stderr"; failed = 1 }
+      state = 0
+      attr = ""
+    }
+    # Whether the brackets of `text` balance, those inside strings not counted.
+    function closed(text) {
+      gsub(/\\./, "", text)
+      gsub(/"[^"]*"/, "", text)
+      return gsub(/[[(]/, "", text) <= gsub(/[])]/, "", text)
+    }
+    FNR == 1 { unfinished(); last = FILENAME; above = "" }
+    # Joins the lines of a `cfg`, and of any attribute below one that selects
+    # an item, and acts on the whole.
+    attr != "" || (state == 0 && /^[ \t]*#!?\[cfg\(/) || (state == 1 && /^[ \t]*#\[/) {
+      attr = attr $0 " "
+      if (!closed(attr)) next
+      whole = attr
+      attr = ""
+      above = ""
+      if (state == 1) {
+        if (whole !~ /\] $/) bad("an attribute with more on its last line")
+        next
+      }
+      if (whole !~ /[^a-z_](kani|miri)[^a-z_]/) next
+      if (whole !~ /\] $/ || whole ~ /^[ \t]*#!/ || whole ~ /not\(|any\(/) { bad("a form of cfg this check does not read"); next }
+      match(whole, /^[ \t]*/)
+      indent = substr(whole, 1, RLENGTH)
+      state = 1
+      next
+    }
+    state == 1 {
+      if ($0 ~ /^[ \t]*\/\//) { above = above $0; next }
+      if ($0 ~ /^[ \t]*(pub(\([a-z: ]+\))? )?mod [a-z_0-9]+;/) bad("a cfg module in another file")
+      state = 2
+      first = 1
+    }
+    state == 2 {
+      if ($0 ~ /^[ \t]*\/\//) { above = above $0; next }
+      if ($0 ~ /unsafe[ \t]*\{/) {
+        found++
+        if (above !~ /SAFETY:/) bad("unsafe block without a SAFETY comment above it")
+      } else if ($0 ~ /unsafe[ \t]*$/) bad("an unsafe block whose brace is on another line")
+      above = ""
+      if (first && $0 ~ /[;,]$/) state = 0
+      else if (!first && $0 ~ ("^" indent "([^ \t].*[;,]|}[])}]*)$")) state = 0
+      first = 0
+    }
+    END {
+      unfinished()
+      if (found == 0) { print "FAIL: no unsafe block under cfg(kani) or cfg(miri) was found; the positive control is absent" > "/dev/stderr"; failed = 1 }
+      print "cfg(kani) and cfg(miri): " found + 0 " unsafe blocks read"
+      exit failed
+    }
+  ' $files
+}
 
 # Prints one line "<file> <first line> <last line> <function>" per helper,
 # or fails naming the helper.
@@ -277,6 +367,7 @@ scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
 
 status=0
+unsafe_under_cfg || status=1
 for target in "${targets[@]}"; do
   target_args=()
   [ "$target" = host ] || target_args=(--target "$target")
@@ -289,7 +380,7 @@ for target in "${targets[@]}"; do
     echo "== $label"
     # `${a[@]+"${a[@]}"}` expands an empty array to nothing; bash before 4.4
     # treats a plain `"${a[@]}"` of an empty array as unbound under `set -u`.
-    if ! cargo clippy -p oxicrypt-ffi -p oxicrypt-platform --all-targets \
+    if ! cargo clippy -p oxicrypt-ffi -p oxicrypt-platform -p oxicrypt-aes-accel --all-targets \
       ${target_args[@]+"${target_args[@]}"} ${feature_args[@]+"${feature_args[@]}"} \
       --message-format=json -- --force-warn "$lint" >"$out"; then
       echo "FAIL $label: cargo clippy failed" >&2

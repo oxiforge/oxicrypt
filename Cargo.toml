@@ -109,6 +109,8 @@ unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
 unreachable_pub = "warn"
 unused_lifetimes = "warn"
+# `cargo kani` sets `cfg(kani)`, under which the proof harnesses compile.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [workspace.lints.clippy]
 # Treat clippy findings seriously in a crypto module.
@@ -142,9 +144,10 @@ arithmetic_side_effects = "warn"
 manifest = "docs/llm-api-manifest/llm-api.yaml"
 spec = "https://github.com/lamaspec/lama/blob/main/SPEC.md"
 
-# `cargo kani -p oxicrypt-ffi`, run from the workspace root, reads this table.
-# The `write_out` proof replaces the module-state check with a stub so that
-# both of its outcomes are explored.
+# `cargo kani`, run from the workspace root, reads this table. The proofs of
+# `write_out` and `write_all` in `oxicrypt-ffi` replace the module-state check
+# with a stub so that both of its outcomes are explored.
+# `scripts/check-kani-proofs.sh` runs every proof and holds the list of them.
 [workspace.metadata.kani.unstable]
 stubbing = true
 

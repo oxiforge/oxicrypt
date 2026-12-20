@@ -266,8 +266,9 @@ mod x86_64_aes_ni {
     /// below) and that SSE2 is available.
     #[target_feature(enable = "sse2")]
     unsafe fn load_rk(rk: &[u8], r: usize) -> __m128i {
-        // SAFETY: offset r*16 + 16 <= rk.len() per caller contract;
-        // `_mm_loadu_si128` has no alignment requirement.
+        // SAFETY: r*16 + 16 <= rk.len() by contract, so the 16 bytes read
+        // are inside `rk`; `_mm_loadu_si128` has no alignment requirement
+        // and needs only SSE2, which this function is compiled for.
         unsafe { _mm_loadu_si128(rk.as_ptr().add(r * 16).cast()) }
     }
 
@@ -289,8 +290,10 @@ mod x86_64_aes_ni {
         if !available() {
             return false;
         }
-        // SAFETY: as in `encrypt` — CPUID-confirmed aes+sse2, shape
-        // validated by the public wrapper.
+        // SAFETY: `available()` has confirmed via CPUID, on this machine,
+        // that the CPU supports aes and sse2, which `decrypt_aes_ni` is
+        // compiled for, and the public wrapper has validated the schedule
+        // shape it requires.
         unsafe { decrypt_aes_ni(rk, nr, block) };
         true
     }
@@ -303,8 +306,11 @@ mod x86_64_aes_ni {
     /// `rk.len() == 16 * (nr + 1)`.
     #[target_feature(enable = "aes,sse2")]
     unsafe fn encrypt_aes_ni(rk: &[u8], nr: usize, block: &mut [u8; 16]) {
-        // SAFETY: loads/stores are unaligned-tolerant; round indices
-        // are bounded by `nr` against the wrapper-validated length.
+        // SAFETY: every intrinsic needs only aes or sse2, which this
+        // function is compiled for. The load and the store access the 16
+        // bytes of `block` and have no alignment requirement. Each round
+        // index is at most `nr`, so `load_rk` stays inside the
+        // 16 * (nr + 1) bytes `rk` has by contract.
         unsafe {
             let mut b = _mm_loadu_si128(block.as_ptr().cast());
             b = _mm_xor_si128(b, load_rk(rk, 0));
@@ -326,7 +332,11 @@ mod x86_64_aes_ni {
     /// `rk.len() == 16 * (nr + 1)`.
     #[target_feature(enable = "aes,sse2")]
     unsafe fn decrypt_aes_ni(rk: &[u8], nr: usize, block: &mut [u8; 16]) {
-        // SAFETY: as in `encrypt_aes_ni`.
+        // SAFETY: every intrinsic needs only aes or sse2, which this
+        // function is compiled for. The load and the store access the 16
+        // bytes of `block` and have no alignment requirement. Each round
+        // index is at most `nr`, so `load_rk` stays inside the
+        // 16 * (nr + 1) bytes `rk` has by contract.
         unsafe {
             let mut b = _mm_loadu_si128(block.as_ptr().cast());
             b = _mm_xor_si128(b, load_rk(rk, nr));
@@ -445,8 +455,9 @@ mod x86_64_pclmul {
     /// is needed for the `_mm_shuffle_epi8` byte-reflect.
     #[target_feature(enable = "pclmulqdq,ssse3,sse2")]
     unsafe fn ghash_mul_pclmul(x: &[u8; 16], y: &[u8; 16], out: &mut [u8; 16]) {
-        // SAFETY: all loads/stores are unaligned-tolerant; the BSWAP
-        // shuffle mask is a fixed local array; every intrinsic below
+        // SAFETY: each load and the store access one of the 16-byte arrays
+        // `x`, `y`, `out` and `BSWAP` and have no alignment requirement;
+        // every intrinsic below
         // requires only the pclmulqdq+ssse3+sse2 features this function is
         // compiled for (ssse3 for `_mm_shuffle_epi8`).
         unsafe {

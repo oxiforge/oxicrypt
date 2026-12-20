@@ -67,17 +67,25 @@ struct Constructor {
     free: fn(*mut c_void),
 }
 
+// Every caller of a `new` passes a key that is NULL or points to `KEY`, whose
+// 32 bytes are at least the length it gives, and an `out` that is NULL or a
+// writable local. Every caller of a `free` passes the handle that the same
+// entry's `new` wrote, once, from the one thread that has it.
 const CONSTRUCTORS: [Constructor; 9] = [
     Constructor {
         name: "oxi_aes_cbc_key_new",
         invalid: 0,
+        // SAFETY: `k` is NULL or `n` readable bytes, `out` NULL or writable.
         new: |k, n, _, out| unsafe { oxi_aes_cbc_key_new(k, n, out.cast()) },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
         free: |h| unsafe { oxi_aes_cbc_key_free(h.cast()) },
     },
     Constructor {
         name: "oxi_aes_ccm_key_new",
         invalid: 2,
+        // SAFETY: `k` is NULL or `n` readable bytes, `out` NULL or writable.
         new: |k, n, v, out| unsafe { oxi_aes_ccm_key_new(k, n, [16, 7, 17][v], out.cast()) },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
         free: |h| unsafe { oxi_aes_ccm_key_free(h.cast()) },
     },
     Constructor {
@@ -85,48 +93,63 @@ const CONSTRUCTORS: [Constructor; 9] = [
         invalid: 3,
         new: |k, n, v, out| {
             let (tag_len, used) = [(16, 0), (7, 0), (17, 0), (16, (1 << 61) + 1)][v];
+            // SAFETY: `k` is NULL or `n` readable bytes, `out` NULL or
+            // writable.
             unsafe { oxi_aes_ccm_key_new_with_count(k, n, tag_len, used, out.cast()) }
         },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
         free: |h| unsafe { oxi_aes_ccm_key_free(h.cast()) },
     },
     Constructor {
         name: "oxi_aes_cmac_key_new",
         invalid: 2,
+        // SAFETY: `k` is NULL or `n` readable bytes, `out` NULL or writable.
         new: |k, n, v, out| unsafe { oxi_aes_cmac_key_new(k, n, [16, 7, 17][v], out.cast()) },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
         free: |h| unsafe { oxi_aes_cmac_key_free(h.cast()) },
     },
     Constructor {
         name: "oxi_aes_ctr_key_new",
         invalid: 0,
+        // SAFETY: `k` is NULL or `n` readable bytes, `out` NULL or writable.
         new: |k, n, _, out| unsafe { oxi_aes_ctr_key_new(k, n, out.cast()) },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
         free: |h| unsafe { oxi_aes_ctr_key_free(h.cast()) },
     },
     Constructor {
         name: "oxi_aes_gcm_key_new",
         invalid: 0,
+        // SAFETY: `k` is NULL or `n` readable bytes, `out` NULL or writable.
         new: |k, n, _, out| unsafe { oxi_aes_gcm_key_new(k, n, out.cast()) },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
         free: |h| unsafe { oxi_aes_gcm_key_free(h.cast()) },
     },
     Constructor {
         name: "oxi_aes_gcm_key_new_with_count",
         invalid: 1,
+        // SAFETY: `k` is NULL or `n` readable bytes, `out` NULL or writable.
         new: |k, n, v, out| unsafe {
             oxi_aes_gcm_key_new_with_count(k, n, [0, (1 << 32) + 1][v], out.cast())
         },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
         free: |h| unsafe { oxi_aes_gcm_key_free(h.cast()) },
     },
     Constructor {
         name: "oxi_aes_gcm_key_new_with_limit",
         invalid: 2,
+        // SAFETY: `k` is NULL or `n` readable bytes, `out` NULL or writable.
         new: |k, n, v, out| unsafe {
             oxi_aes_gcm_key_new_with_limit(k, n, [1, 0, (1 << 32) + 1][v], out.cast())
         },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
         free: |h| unsafe { oxi_aes_gcm_key_free(h.cast()) },
     },
     Constructor {
         name: "oxi_aes_kw_key_new",
         invalid: 0,
+        // SAFETY: `k` is NULL or `n` readable bytes, `out` NULL or writable.
         new: |k, n, _, out| unsafe { oxi_aes_kw_key_new(k, n, out.cast()) },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
         free: |h| unsafe { oxi_aes_kw_key_free(h.cast()) },
     },
 ];
@@ -235,8 +258,9 @@ struct Fixture {
     out: *mut u8,
     iv_out: *mut u8,
     tag_out: *mut u8,
-    /// `written`, or the count a query writes.
-    word: *mut usize,
+    /// The count a query writes, or `written`, which is a `usize` and so no
+    /// longer than this.
+    word: *mut u64,
     gcm_sealed: [*const u8; 3],
     ccm_sealed: [*const u8; 2],
     mac: *const u8,
@@ -251,6 +275,8 @@ fn leaked(len: usize) -> *mut u8 {
 /// A leaked copy of the first `len` bytes at `from`.
 fn kept(from: *const u8, len: usize) -> *const u8 {
     let to = leaked(len);
+    // SAFETY: every caller passes `len` bytes that an operation has written to
+    // a buffer of the fixture, and `to` is a fresh allocation of `len` bytes.
     unsafe { ptr::copy_nonoverlapping(from, to, len) };
     to
 }
@@ -272,7 +298,7 @@ impl Fixture {
             out,
             iv_out: out.wrapping_add(OUT_LEN),
             tag_out: out.wrapping_add(OUT_LEN + 12),
-            word: Box::leak(Box::new(0usize)),
+            word: Box::leak(Box::new(0u64)),
             gcm_sealed: [null(); 3],
             ccm_sealed: [null(); 2],
             mac: null(),
@@ -280,6 +306,8 @@ impl Fixture {
             kwp_wrapped: [null(); 2],
         };
         let k = KEY.as_ptr();
+        // SAFETY: `k` points to the 32 bytes of `KEY`, and each handle is
+        // written to a field of the local `fx`.
         unsafe {
             assert_eq!(oxi_aes_gcm_key_new(k, 32, &raw mut fx.gcm), OK);
             assert_eq!(oxi_aes_ccm_key_new(k, 32, 16, &raw mut fx.ccm), OK);
@@ -297,6 +325,12 @@ impl Fixture {
 
     fn seal_inputs(&mut self) {
         let (z, out, word) = (self.zeros, self.out, self.word);
+        // SAFETY: `new` has built every handle, and no other thread has one.
+        // Each input is at most 32 of the `IN_LEN` bytes at `z`. Each output
+        // is at most 40 of the `OUT_LEN` bytes at `out`, or `iv_out`,
+        // `tag_out` or `word`, which have at least the size the function
+        // writes; none overlaps another. The KWP wraps are given all `OUT_LEN`
+        // bytes as their capacity.
         unsafe {
             assert_eq!(oxi_drbg_instantiate(self.drbg, null(), 0), OK);
             let rc = oxi_aes_gcm_seal(
@@ -322,13 +356,16 @@ impl Fixture {
                 self.kw_wrapped[i] = kept(out, 40);
             }
             for (i, (wrap, _)) in KWP.iter().enumerate() {
-                assert_eq!(wrap.1(self.kw, z, 20, out, OUT_LEN, word), OK);
+                assert_eq!(wrap.1(self.kw, z, 20, out, OUT_LEN, word.cast()), OK);
                 self.kwp_wrapped[i] = kept(out, 32);
             }
         }
     }
 
     fn fill_outputs(&self) {
+        // SAFETY: `out` starts `OUT_LEN + 12 + 16` bytes that `new` leaked,
+        // and `word` is a leaked `u64`. Every bit pattern is a `u64`, and no
+        // reference to either is live.
         unsafe {
             ptr::write_bytes(self.out, SENTINEL, OUT_LEN + 12 + 16);
             ptr::write_bytes(self.word, SENTINEL, 1);
@@ -336,7 +373,10 @@ impl Fixture {
     }
 
     fn outputs_untouched(&self) -> bool {
+        // SAFETY: `out` starts `OUT_LEN + 12 + 16` initialised bytes that
+        // `new` leaked, and nothing writes them while this slice is live.
         let out = unsafe { core::slice::from_raw_parts(self.out, OUT_LEN + 12 + 16) };
+        // SAFETY: `word` is an aligned `u64` that `new` leaked.
         let word = unsafe { self.word.read() }.to_ne_bytes();
         out.iter().chain(&word).all(|&b| b == SENTINEL)
     }
@@ -394,6 +434,12 @@ fn call(op: &'static str, run: impl Fn() -> c_int + 'static) -> Call {
 fn valid_calls(fx: &Fixture) -> Vec<(usize, Call)> {
     let f = *fx;
     let z = f.zeros;
+    // SAFETY: the handles and buffers of a fixture live until the process
+    // ends, and one thread uses them. Each input is at most 32 of the `IN_LEN`
+    // bytes at `z`, or one of the sealed inputs at its own length. Each output
+    // is within the `OUT_LEN` bytes at `out`, or is `iv_out`, `tag_out` or
+    // `word`, which have at least the size the function writes. The same holds
+    // for the calls the loops below add.
     let mut calls = vec![
         (
             1,
@@ -442,25 +488,28 @@ fn valid_calls(fx: &Fixture) -> Vec<(usize, Call)> {
         (
             0,
             call("oxi_aes_gcm_key_invocations", move || unsafe {
-                oxi_aes_gcm_key_invocations(f.gcm, f.word.cast())
+                oxi_aes_gcm_key_invocations(f.gcm, f.word)
             }),
         ),
         (
             0,
             call("oxi_aes_ccm_key_invocations", move || unsafe {
-                oxi_aes_ccm_key_invocations(f.ccm, f.word.cast())
+                oxi_aes_ccm_key_invocations(f.ccm, f.word)
             }),
         ),
     ];
     for (op, cbc) in CBC {
+        // SAFETY: as above: 16 and 32 bytes at `z`, 32 at `out`.
         calls.push((1, call(op, move || unsafe { cbc(f.cbc, z, z, 32, f.out) })));
     }
     for (i, (wrap, unwrap)) in KW.into_iter().enumerate() {
         let ct = f.kw_wrapped[i];
+        // SAFETY: as above: 32 bytes at `z`, 40 at `out`.
         calls.push((
             1,
             call(wrap.0, move || unsafe { wrap.1(f.kw, z, 32, f.out) }),
         ));
+        // SAFETY: as above: the 40 bytes kept at `ct`, 32 at `out`.
         calls.push((
             1,
             call(unwrap.0, move || unsafe { unwrap.1(f.kw, ct, 40, f.out) }),
@@ -468,16 +517,19 @@ fn valid_calls(fx: &Fixture) -> Vec<(usize, Call)> {
     }
     for (i, (wrap, unwrap)) in KWP.into_iter().enumerate() {
         let ct = f.kwp_wrapped[i];
+        // SAFETY: as above: 20 bytes at `z`, the `OUT_LEN` at `out`, `word`.
         calls.push((
             1,
             call(wrap.0, move || unsafe {
-                wrap.1(f.kw, z, 20, f.out, OUT_LEN, f.word)
+                wrap.1(f.kw, z, 20, f.out, OUT_LEN, f.word.cast())
             }),
         ));
+        // SAFETY: as above: the 32 bytes kept at `ct`, the `OUT_LEN` at `out`,
+        // `word`.
         calls.push((
             1,
             call(unwrap.0, move || unsafe {
-                unwrap.1(f.kw, ct, 32, f.out, OUT_LEN, f.word)
+                unwrap.1(f.kw, ct, 32, f.out, OUT_LEN, f.word.cast())
             }),
         ));
     }
@@ -533,12 +585,16 @@ fn aead_pointer_refusals(fx: &Fixture) -> Vec<Refusal> {
         (INVALID, f.ccm.cast(), z),
         (INVALID, f.gcm, null()),
     ] {
+        // SAFETY: the handles and buffers of a fixture live until the process
+        // ends, and one thread uses them. `gcm` is NULL or a live key handle,
+        // `aad` is NULL or `z`, and every length is within its buffer.
         add(
             code,
             call("oxi_aes_gcm_seal", move || unsafe {
                 oxi_aes_gcm_seal(gcm, f.drbg, aad, 16, z, 32, f.out, f.iv_out, f.tag_out)
             }),
         );
+        // SAFETY: as for the seal above.
         add(
             code,
             call("oxi_aes_gcm_open", move || unsafe {
@@ -551,12 +607,15 @@ fn aead_pointer_refusals(fx: &Fixture) -> Vec<Refusal> {
         (INVALID, f.gcm.cast(), z),
         (INVALID, f.ccm, null()),
     ] {
+        // SAFETY: as for GCM: `ccm` is NULL or a live key handle, `nonce` is
+        // NULL or `z`, and every length is within its buffer.
         add(
             code,
             call("oxi_aes_ccm_seal", move || unsafe {
                 oxi_aes_ccm_seal(ccm, nonce, 13, z, 16, z, 32, f.out, f.tag_out)
             }),
         );
+        // SAFETY: as for the seal above.
         add(
             code,
             call("oxi_aes_ccm_open", move || unsafe {
@@ -569,17 +628,20 @@ fn aead_pointer_refusals(fx: &Fixture) -> Vec<Refusal> {
         (INVALID, f.ccm.cast(), f.gcm.cast(), false),
         (INVALID, f.gcm, f.ccm, true),
     ] {
+        // SAFETY: `gcm` is NULL or a live key handle, and `out` is `word` or
+        // the start of that handle, whose allocation is longer than 8 bytes.
         add(
             code,
             call("oxi_aes_gcm_key_invocations", move || unsafe {
-                let out = if over { gcm.cast() } else { f.word.cast() };
+                let out = if over { gcm.cast() } else { f.word };
                 oxi_aes_gcm_key_invocations(gcm, out)
             }),
         );
+        // SAFETY: as above, with `ccm`.
         add(
             code,
             call("oxi_aes_ccm_key_invocations", move || unsafe {
-                let out = if over { ccm.cast() } else { f.word.cast() };
+                let out = if over { ccm.cast() } else { f.word };
                 oxi_aes_ccm_key_invocations(ccm, out)
             }),
         );
@@ -612,12 +674,17 @@ fn other_pointer_refusals(fx: &Fixture) -> Vec<Refusal> {
         };
         let cbc_key = if foreign { other.cast() } else { f.cbc };
         for (op, cbc) in CBC {
+            // SAFETY: the handles and buffers of a fixture live until the
+            // process ends, and one thread uses them. `cbc_key` is NULL or a
+            // live key handle, `input` is NULL or `z`, and every length is
+            // within its buffer.
             add(
                 code,
                 call(op, move || unsafe { cbc(cbc_key, z, input, 32, f.out) }),
             );
         }
         let ctr_key = if foreign { other.cast() } else { f.ctr };
+        // SAFETY: as for CBC, with `ctr_key`.
         add(
             code,
             call("oxi_aes_ctr", move || unsafe {
@@ -625,12 +692,14 @@ fn other_pointer_refusals(fx: &Fixture) -> Vec<Refusal> {
             }),
         );
         let cmac_key = if foreign { other.cast() } else { f.cmac };
+        // SAFETY: as for CBC, with `cmac_key`; a MAC is 16 bytes at `out`.
         add(
             code,
             call("oxi_aes_cmac", move || unsafe {
                 oxi_aes_cmac(cmac_key, input, 32, f.out)
             }),
         );
+        // SAFETY: as for CBC, with `cmac_key`; the MAC is 16 bytes at `z`.
         add(
             code,
             call("oxi_aes_cmac_verify", move || unsafe {
@@ -639,16 +708,20 @@ fn other_pointer_refusals(fx: &Fixture) -> Vec<Refusal> {
         );
         let kw_key = if foreign { other.cast() } else { f.kw };
         for (op, kw) in KW.into_iter().flat_map(|(wrap, unwrap)| [wrap, unwrap]) {
+            // SAFETY: as for CBC, with `kw_key`; a wrap of 40 bytes is 48 at
+            // `out`.
             add(
                 code,
                 call(op, move || unsafe { kw(kw_key, input, 40, f.out) }),
             );
         }
         for (op, padded) in KWP.into_iter().flat_map(|(wrap, unwrap)| [wrap, unwrap]) {
+            // SAFETY: as for CBC, with `kw_key`, the `OUT_LEN` bytes at `out`
+            // and `word`.
             add(
                 code,
                 call(op, move || unsafe {
-                    padded(kw_key, input, 32, f.out, OUT_LEN, f.word)
+                    padded(kw_key, input, 32, f.out, OUT_LEN, f.word.cast())
                 }),
             );
         }
@@ -661,16 +734,23 @@ fn other_pointer_refusals(fx: &Fixture) -> Vec<Refusal> {
 fn drbg_refusals(fx: &Fixture) -> Vec<Refusal> {
     let f = *fx;
     let z = f.zeros;
+    // SAFETY: the handles and buffers of a fixture live until the process ends,
+    // one thread uses them, and every length is within its buffer.
     let seal = move || unsafe {
         oxi_aes_gcm_seal(f.gcm, f.drbg, z, 16, z, 32, f.out, f.iv_out, f.tag_out)
     };
     let held = move || {
+        // SAFETY: the DRBG handle is live, as for the seal above.
         unsafe { oxi_test_hold_busy(f.drbg, 1) };
         let rc = seal();
+        // SAFETY: as above.
         unsafe { oxi_test_hold_busy(f.drbg, 0) };
         rc
     };
     let inherited = move || {
+        // SAFETY: the DRBG handle is live until the process ends, and the
+        // field is atomic, so a shared reference to it may be held across the
+        // seal.
         let pid = unsafe { &(*f.drbg).pid };
         pid.store(current_process().wrapping_add(1), Ordering::SeqCst);
         let rc = seal();
@@ -706,6 +786,11 @@ fn length_refusals(fx: &Fixture) -> Vec<Refusal> {
         });
     };
     for (code, nonce_len, len) in [(NONCE_LENGTH, 6, 32), (PAYLOAD_LENGTH, 13, IN_LEN)] {
+        // SAFETY: the handles and buffers of a fixture live until the process
+        // ends, one thread uses them, and every input is within the `IN_LEN`
+        // bytes at `z`. The output of the longer payload is an address range
+        // that is not valid for writes: the call is refused for its length
+        // before it writes anything.
         add(
             code,
             call("oxi_aes_ccm_seal", move || unsafe {
@@ -725,6 +810,7 @@ fn length_refusals(fx: &Fixture) -> Vec<Refusal> {
     }
     for (op, cbc) in CBC {
         for (code, len) in [(PAYLOAD_LENGTH, 0), (NOT_ALIGNED, 31)] {
+            // SAFETY: as above: 16 and at most 31 bytes at `z`, 31 at `out`.
             add(
                 code,
                 call(op, move || unsafe { cbc(f.cbc, z, z, len, f.out) }),
@@ -732,21 +818,25 @@ fn length_refusals(fx: &Fixture) -> Vec<Refusal> {
         }
     }
     for (op, kw) in KW.into_iter().flat_map(|(wrap, unwrap)| [wrap, unwrap]) {
+        // SAFETY: as above: 12 bytes at `z`, at most 20 at `out`.
         add(LENGTH, call(op, move || unsafe { kw(f.kw, z, 12, f.out) }));
     }
     for (wrap, unwrap) in KWP {
         for (code, len, cap) in [(LENGTH, 0, OUT_LEN), (TOO_SMALL, 20, 31)] {
+            // SAFETY: as above: at most 20 bytes at `z`, at most the `OUT_LEN`
+            // at `out`, and `word`.
             add(
                 code,
                 call(wrap.0, move || unsafe {
-                    wrap.1(f.kw, z, len, f.out, cap, f.word)
+                    wrap.1(f.kw, z, len, f.out, cap, f.word.cast())
                 }),
             );
         }
+        // SAFETY: as above: 12 bytes at `z`, the `OUT_LEN` at `out`, `word`.
         add(
             LENGTH,
             call(unwrap.0, move || unsafe {
-                unwrap.1(f.kw, z, 12, f.out, OUT_LEN, f.word)
+                unwrap.1(f.kw, z, 12, f.out, OUT_LEN, f.word.cast())
             }),
         );
     }
@@ -757,6 +847,9 @@ fn length_refusals(fx: &Fixture) -> Vec<Refusal> {
             (AAD_LENGTH, 1 << 61, 32),
         ] {
             let aad = if aad_len == 16 { z } else { unused(2) };
+            // SAFETY: the handles, `z`, `iv_out` and `tag_out` are as above.
+            // The ranges from `unused` are not valid for reads or writes: the
+            // call is refused for a length before it reads or writes any.
             add(
                 code,
                 call("oxi_aes_gcm_seal", move || unsafe {
@@ -766,6 +859,7 @@ fn length_refusals(fx: &Fixture) -> Vec<Refusal> {
                     )
                 }),
             );
+            // SAFETY: as for the seal above.
             add(
                 code,
                 call("oxi_aes_gcm_open", move || unsafe {
@@ -775,6 +869,8 @@ fn length_refusals(fx: &Fixture) -> Vec<Refusal> {
         }
         for (wrap, unwrap) in KW {
             for (kw, len) in [(wrap, 1 << 57), (unwrap, (1 << 57) + 8)] {
+                // SAFETY: as for the GCM seal above: the length is refused
+                // before a range from `unused` is read or written.
                 add(
                     PAYLOAD_LENGTH,
                     call(kw.0, move || unsafe {
@@ -785,10 +881,13 @@ fn length_refusals(fx: &Fixture) -> Vec<Refusal> {
         }
         for (wrap, unwrap) in KWP {
             for (kw, len) in [(wrap, 1 << 32), (unwrap, (1 << 32) + 8)] {
+                // SAFETY: as for the GCM seal above: the length is refused
+                // before the range from `unused` is read. `out` has `OUT_LEN`
+                // bytes.
                 add(
                     PAYLOAD_LENGTH,
                     call(kw.0, move || unsafe {
-                        kw.1(f.kw, unused(0), len, f.out, OUT_LEN, f.word)
+                        kw.1(f.kw, unused(0), len, f.out, OUT_LEN, f.word.cast())
                     }),
                 );
             }
@@ -821,6 +920,8 @@ fn refused_without_allocating(fx: &Fixture, refusals: &[Refusal]) {
 
 fn counts(fx: &Fixture) -> (u64, u64) {
     let (mut gcm, mut ccm) = (0, 0);
+    // SAFETY: both handles are live until the process ends, and each count is
+    // written to a local.
     unsafe {
         assert_eq!(oxi_aes_gcm_key_invocations(fx.gcm, &raw mut gcm), OK);
         assert_eq!(oxi_aes_ccm_key_invocations(fx.ccm, &raw mut ccm), OK);
@@ -948,6 +1049,9 @@ fn aes_allocation_failure() {
             // The profile check of step 4: HMAC_DRBG with SHA-256.
             let f = Fixture::new(false);
             let z = f.zeros;
+            // SAFETY: the handles and buffers of a fixture live until the
+            // process ends, one thread uses them, and every length is within
+            // its buffer.
             let seal = move || unsafe {
                 oxi_aes_gcm_seal(f.gcm, f.drbg, z, 16, z, 32, f.out, f.iv_out, f.tag_out)
             };

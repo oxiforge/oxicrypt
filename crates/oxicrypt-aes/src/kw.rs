@@ -1054,6 +1054,134 @@ pub(crate) fn kwp_unwrap_inverse_core<B: BlockCipher>(
     wipe_on_error(result, WipedBuffer::KwUnwrapOutput, plaintext_out_scratch)
 }
 
+/// Kani proofs of the KW and KWP length limits and of the KWP integrity
+/// check, run by `cargo kani -p oxicrypt-aes`. The expected values are taken
+/// from SP 800-38F, over integers wide enough that no step can overflow.
+#[cfg(kani)]
+mod proofs {
+    use super::{
+        ModeError, SEMI, check_kw_ciphertext_len, check_kw_plaintext_len, check_kwp_ciphertext_len,
+        kwp_check, kwp_wrapped_len,
+    };
+    use crate::modes::proofs::same;
+
+    /// The result of a check that accepts the whole semiblock counts from
+    /// `min` to `max`, for a length of `bytes`.
+    fn semiblocks_within(bytes: u128, min: u128, max: u128) -> Result<(), ModeError> {
+        let bits = bytes * 8;
+        if bits % 64 != 0 || bits / 64 < min {
+            Err(ModeError::LengthMismatch)
+        } else if bits / 64 > max {
+            Err(ModeError::InvalidPayloadLength)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The KW limits are those of SP 800-38F §5.3.1 Table 1: a plaintext of
+    /// 2 to 2^54 − 1 semiblocks and a ciphertext of 3 to 2^54.
+    ///
+    /// Bound: none. The length is any `usize` of the 64-bit target the proof
+    /// runs on, which holds both limits.
+    #[kani::proof]
+    fn kw_length_limits() {
+        let len: usize = kani::any();
+        let max = 1u128 << 54;
+        let plaintext = semiblocks_within(len as u128, 2, max - 1);
+        assert!(same(&check_kw_plaintext_len(len), &plaintext));
+        let ciphertext = semiblocks_within(len as u128, 3, max);
+        assert!(same(&check_kw_ciphertext_len(len), &ciphertext));
+    }
+
+    /// A KWP plaintext is accepted from 1 to 2^32 − 8 bytes, and its wrapped
+    /// length is the plaintext padded to whole semiblocks and one semiblock
+    /// more (SP 800-38F §6.3 Algorithm 5). A KWP ciphertext is accepted from
+    /// 2 to 2^29 semiblocks. Every accepted length is within SP 800-38F
+    /// §5.3.1 Table 1, the length of the ciphertext a wrap makes included.
+    ///
+    /// Bound: none. The length is any `usize` of the 64-bit target the proof
+    /// runs on, which holds both limits. On a 32-bit target the wrapped
+    /// length can exceed a `usize`; the test
+    /// `kwp_length_arithmetic_does_not_wrap` covers that.
+    #[kani::proof]
+    fn kwp_length_limits() {
+        let len: usize = kani::any();
+        let wide = len as u128;
+        match kwp_wrapped_len(len) {
+            Ok(wrapped) => {
+                assert!(1 <= wide && wide <= (1 << 32) - 8);
+                let padded = wrapped as u128 - 8;
+                assert!(padded % 8 == 0 && wide <= padded && padded < wide + 8);
+                assert!(check_kwp_ciphertext_len(wrapped).is_ok());
+            }
+            Err(ModeError::LengthMismatch) => assert!(wide == 0),
+            Err(ModeError::InvalidPayloadLength) => assert!(wide > (1 << 32) - 8),
+            Err(_) => assert!(false, "an error the function does not document"),
+        }
+        let ciphertext = semiblocks_within(wide, 2, 1 << 29);
+        assert!(same(&check_kwp_ciphertext_len(len), &ciphertext));
+    }
+
+    /// For S = `aiv` || `padded`, the check accepts exactly when steps 4 to
+    /// 8 of SP 800-38F §6.3 Algorithm 6 do, and returns Plen.
+    fn kwp_check_is_algorithm_6<const N: usize>() {
+        let aiv: [u8; SEMI] = kani::any();
+        let padded: [u8; N] = kani::any();
+        let s = u64::from_be_bytes(aiv);
+        // Steps 4 and 5: MSB32(S), and int(LSB32(MSB64(S))).
+        let icv2 = s >> 32 == 0xA659_59A6;
+        let plen = i128::from(s % (1 << 32));
+        // Step 6: N is 8(n - 1), for the n semiblocks of S.
+        let padlen = N as i128 - plen;
+        let mut last = [0u8; 8];
+        last.copy_from_slice(&padded[N - 8..]);
+        // Steps 7 and 8: LSB of 8 * padlen bits, at most 56, is the last
+        // semiblock modulo 2^(8 * padlen).
+        let accepted = icv2
+            && 0 <= padlen
+            && padlen <= 7
+            && u128::from(u64::from_be_bytes(last)) % (1 << (8 * padlen)) == 0;
+        let expected = if accepted {
+            Ok(plen as usize)
+        } else {
+            Err(ModeError::TagMismatch)
+        };
+        assert!(same(&kwp_check(&aiv, &padded), &expected));
+    }
+
+    /// [`kwp_check_is_algorithm_6`] for one semiblock of padded plaintext.
+    ///
+    /// Bound: 8 bytes, every value of them and of the initial value. With
+    /// the next two it covers the three lengths `prd/aes.md` states: the
+    /// single-block case of Algorithm 6, the shortest that goes through W,
+    /// and one in which a semiblock precedes the seven octets that can be
+    /// padding and the one before them.
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn kwp_check_is_algorithm_6_for_8_bytes() {
+        kwp_check_is_algorithm_6::<8>();
+    }
+
+    /// [`kwp_check_is_algorithm_6`] for two semiblocks of padded plaintext.
+    ///
+    /// Bound: 16 bytes, every value of them and of the initial value.
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn kwp_check_is_algorithm_6_for_16_bytes() {
+        kwp_check_is_algorithm_6::<16>();
+    }
+
+    /// [`kwp_check_is_algorithm_6`] for three semiblocks of padded
+    /// plaintext.
+    ///
+    /// Bound: 24 bytes, every value of them and of the initial value.
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn kwp_check_is_algorithm_6_for_24_bytes() {
+        kwp_check_is_algorithm_6::<24>();
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {

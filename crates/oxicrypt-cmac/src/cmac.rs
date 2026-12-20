@@ -463,6 +463,33 @@ pub(crate) fn full_tag(key: &[u8], msg: &[u8]) -> Result<[u8; BLOCK_SIZE], Error
     Ok(state.bytes)
 }
 
+/// The Kani proof of the subkey doubling, run by
+/// `cargo kani -p oxicrypt-cmac`.
+#[cfg(kani)]
+mod proofs {
+    use super::{BLOCK_SIZE, shift_with_rb};
+
+    /// The doubling is steps 2 and 3 of SP 800-38B §6.1 on the block as a
+    /// 128-bit integer: L << 1 when the leftmost bit of L is 0, and
+    /// (L << 1) xor R_128 otherwise, with R_128 = 0^120 10000111 (§5.3).
+    ///
+    /// Bound: none. The block is any of the 2^128, and so is what `out`
+    /// holds before the call. The loop runs once for each of its 16 bytes.
+    #[kani::proof]
+    #[kani::unwind(17)]
+    fn doubling_is_its_definition() {
+        let (block, mut out): ([u8; BLOCK_SIZE], [u8; BLOCK_SIZE]) = kani::any();
+        let l = u128::from_be_bytes(block);
+        shift_with_rb(&block, &mut out);
+        let expected = if l < 1 << 127 {
+            l << 1
+        } else {
+            (l << 1) ^ 0b1000_0111
+        };
+        assert!(u128::from_be_bytes(out) == expected);
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {

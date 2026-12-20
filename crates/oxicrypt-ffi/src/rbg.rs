@@ -987,9 +987,10 @@ pub unsafe extern "C" fn oxi_entropy_on_demand_test(label_out: *mut *const c_cha
 /// Kani proofs of `out_of_range` and `write_out`, run by
 /// `cargo kani -p oxicrypt-ffi`.
 #[cfg(kani)]
-mod proofs {
+pub(crate) mod proofs {
     use super::{R, out_of_range, write_out};
     use core::ptr::without_provenance;
+    use core::sync::atomic::{AtomicUsize, Ordering};
     use oxicrypt_module::{Error, State};
 
     /// The length check refuses a range exactly when it is longer than
@@ -1003,21 +1004,43 @@ mod proofs {
         assert_eq!(out_of_range(without_provenance::<u8>(addr), len), expected);
     }
 
-    /// Either module state: operational, or the error state.
-    fn operational_or_not() -> Result<(), Error> {
+    /// How many state checks [`operational_or_not`] has answered.
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Which of them it refused first, counted from 0, or `usize::MAX`.
+    static REFUSED_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    /// Stands in for the state check: either module state, operational or the
+    /// error state, at each call. It records its answer for [`state_checks`].
+    pub(crate) fn operational_or_not() -> Result<(), Error> {
+        let check = CHECKS.fetch_add(1, Ordering::Relaxed);
         if kani::any() {
             Ok(())
         } else {
+            if REFUSED_AT.load(Ordering::Relaxed) == usize::MAX {
+                REFUSED_AT.store(check, Ordering::Relaxed);
+            }
             Err(Error::NotOperational {
                 current: State::Error,
             })
         }
     }
 
-    /// `write_out` copies exactly the `src.len()` bytes it is given to
-    /// `dst` when the module is operational, and writes nothing otherwise,
-    /// for lengths up to 64. The guard byte on each side of the
-    /// destination shows that nothing outside it is written.
+    /// How many state checks the harness has made, and which of them, counted
+    /// from 0, was the first refused.
+    pub(crate) fn state_checks() -> (usize, Option<usize>) {
+        let refused_at = REFUSED_AT.load(Ordering::Relaxed);
+        (
+            CHECKS.load(Ordering::Relaxed),
+            (refused_at != usize::MAX).then_some(refused_at),
+        )
+    }
+
+    /// `write_out` checks the module state once. When the check passes it
+    /// copies exactly the `src.len()` bytes it is given to `dst` and returns
+    /// `Ok`; when the check is refused it writes nothing and returns
+    /// `NotOperational`. The length is any up to 64. The guard byte on each
+    /// side of the destination shows that nothing outside it is written.
     #[kani::proof]
     #[kani::stub(oxicrypt_module::require_operational_for_output, operational_or_not)]
     #[kani::unwind(67)]
@@ -1031,12 +1054,15 @@ mod proofs {
         // SAFETY: the destination starts one byte into `buf` and has 65
         // bytes after it, at least `len`; `src` is a separate array.
         let result = unsafe { write_out(buf.as_mut_ptr().wrapping_add(1), given) };
+        let (checks, refused_at) = state_checks();
+        assert!(checks == 1);
+        let passed = refused_at.is_none();
+        assert!(result == refused_at.map_or(Ok(()), |_| Err(R::NotOperational)));
         for i in 0..66 {
-            let written = result.is_ok() && i >= 1 && i <= len;
+            let written = passed && i >= 1 && i <= len;
             let expected = if written { src[i - 1] } else { before[i] };
             assert_eq!(buf[i], expected);
         }
-        assert!(result.is_ok() || result == Err(R::NotOperational));
     }
 }
 

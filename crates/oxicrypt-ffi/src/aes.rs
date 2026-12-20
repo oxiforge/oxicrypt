@@ -2161,14 +2161,17 @@ unsafe fn cmac_check(
 #[cfg(all(test, feature = "fault-injection"))]
 mod fault_tests;
 
-/// Kani proofs of `span` and `shares_byte`, run by `cargo kani -p oxicrypt-ffi`.
+/// Kani proofs of `span`, `shares_byte` and `write_all`, run by
+/// `cargo kani -p oxicrypt-ffi`.
 #[cfg(kani)]
 mod proofs {
-    use super::{Null, R, shares_byte, span};
+    use super::{Null, R, shares_byte, span, write_all};
     use core::ptr::without_provenance;
 
     /// `shares_byte` reports an overlap exactly when some address lies in
-    /// both ranges, for every pair of ranges `span` accepts.
+    /// both ranges.
+    ///
+    /// Bound: the ranges `span` accepts, which are the ones its callers pass.
     #[kani::proof]
     fn shares_byte_is_exactly_a_common_byte() {
         let (a, a_len, b, b_len): (usize, usize, usize, usize) = kani::any();
@@ -2178,10 +2181,14 @@ mod proofs {
         assert_eq!(shares_byte((a, a_len), (b, b_len)), common);
     }
 
-    /// `span` accepts a range exactly when it does not wrap, is no longer
-    /// than `isize::MAX` and is not a NULL its kind refuses, and refuses the
-    /// rest with the documented code: a NULL required pointer whatever its
-    /// length, and a NULL pointer of another kind only with a length.
+    /// `span` accepts a range, unchanged, exactly when its end is an address
+    /// a `usize` holds, it is no longer than `isize::MAX` and it is not a
+    /// NULL its kind refuses, and refuses the rest with the documented code:
+    /// a NULL required pointer whatever its length, and a NULL pointer of
+    /// another kind only with a length.
+    ///
+    /// Bound: none. The address and the length are any `usize` of the 64-bit
+    /// target the proof runs on, and the NULL kind is any of the three.
     #[kani::proof]
     fn span_accepts_no_range_that_wraps() {
         let (addr, len, writable, kind): (usize, usize, bool, u8) = kani::any();
@@ -2190,7 +2197,8 @@ mod proofs {
             1 => Null::Optional,
             _ => Null::RequiredWithLength,
         };
-        let too_long = len > isize::MAX.unsigned_abs() || addr.checked_add(len).is_none();
+        let end = addr as u128 + len as u128;
+        let too_long = len > isize::MAX.unsigned_abs() || end > usize::MAX as u128;
         let refused_null = addr == 0 && (len > 0 || null == Null::Required);
         let ten = refused_null && null != Null::Optional;
         match span(without_provenance::<u8>(addr), len, writable, null) {
@@ -2202,8 +2210,98 @@ mod proofs {
             Err(e) => assert!(e == R::InvalidInput && !ten && (too_long || refused_null)),
         }
     }
+
+    /// `write_all` re-checks the module state once for each buffer. When every
+    /// check passes it copies every source and returns `Ok`. When one is
+    /// refused it makes no further check, the buffers before the refused one
+    /// are zero, that one and the later ones are as they were, and
+    /// `NotOperational` is returned. The stub records which check it refused,
+    /// and that decides what each buffer must hold. The guard byte on each
+    /// side of a destination shows that nothing outside it is written.
+    ///
+    /// Bound: three buffers of up to 16 bytes each, every length and every
+    /// content among them, and any outcome of each re-check. Three is the
+    /// most outputs a function of this file writes, so the refusal at the
+    /// first, at one between and at the last copy are all covered. A longer
+    /// buffer goes through the same copy and the same byte loop.
+    ///
+    /// Each destination is an array of its own, and not a row of one nested
+    /// array: Kani 0.68 reports a false failure for a copy of symbolic length
+    /// into such a row.
+    #[kani::proof]
+    #[kani::stub(
+        oxicrypt_module::require_operational_for_output,
+        crate::rbg::proofs::operational_or_not
+    )]
+    #[kani::unwind(19)]
+    fn write_all_refused_leaves_zero_or_untouched() {
+        let (a, b, c): ([u8; 16], [u8; 16], [u8; 16]) = kani::any();
+        let (a_len, b_len, c_len): (usize, usize, usize) = kani::any();
+        kani::assume(a_len <= 16 && b_len <= 16 && c_len <= 16);
+        let (a_old, b_old, c_old): ([u8; 18], [u8; 18], [u8; 18]) = kani::any();
+        let (mut a_out, mut b_out, mut c_out) = (a_old, b_old, c_old);
+        let outputs = [
+            (a_out.as_mut_ptr().wrapping_add(1), &a[..a_len]),
+            (b_out.as_mut_ptr().wrapping_add(1), &b[..b_len]),
+            (c_out.as_mut_ptr().wrapping_add(1), &c[..c_len]),
+        ];
+        // SAFETY: each destination starts one byte into an 18-byte array of
+        // its own, so it has 17 bytes, at least the 16 its source can have,
+        // and shares none with a source or with another destination.
+        let result = unsafe { write_all(&outputs) };
+        let a_is = Outcome::of(&a[..a_len], &a_old, &a_out);
+        let b_is = Outcome::of(&b[..b_len], &b_old, &b_out);
+        let c_is = Outcome::of(&c[..c_len], &c_old, &c_out);
+        let (checks, refused_at) = crate::rbg::proofs::state_checks();
+        match refused_at {
+            None => {
+                assert!(result == Ok(()) && checks == 3);
+                assert!(a_is.copied && b_is.copied && c_is.copied);
+            }
+            Some(at) => {
+                assert!(result == Err(R::NotOperational) && checks == at + 1);
+                assert!(if at > 0 { a_is.zero } else { a_is.same });
+                assert!(if at > 1 { b_is.zero } else { b_is.same });
+                assert!(c_is.same);
+            }
+        }
+    }
+
+    /// What a destination holds after `write_all`: its source, zeros, or
+    /// what it held before. An empty one holds all three.
+    struct Outcome {
+        copied: bool,
+        zero: bool,
+        same: bool,
+    }
+
+    impl Outcome {
+        /// Compares the `src.len()` bytes from index 1 of `new`, and asserts
+        /// that every other byte is as it was in `old`.
+        fn of(src: &[u8], old: &[u8; 18], new: &[u8; 18]) -> Self {
+            let mut outcome = Outcome {
+                copied: true,
+                zero: true,
+                same: true,
+            };
+            for k in 0..18 {
+                if k >= 1 && k <= src.len() {
+                    outcome.copied &= new[k] == src[k - 1];
+                    outcome.zero &= new[k] == 0;
+                    outcome.same &= new[k] == old[k];
+                } else {
+                    assert!(new[k] == old[k]);
+                }
+            }
+            outcome
+        }
+    }
 }
 
+// A `SAFETY` comment of this module calls a handle live when a constructor has
+// written it and no free has released it. No test here starts a thread or hands
+// a handle to one, so a live handle is used only by the thread that made it, as
+// every free requires.
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
@@ -2303,9 +2401,32 @@ mod tests {
         assert_eq!(null(1, Null::RequiredWithLength), Some(R::NullPointer));
     }
 
-    /// Makes the module operational. Initialisation is process-global and
-    /// idempotent here, so tests sharing a process each call it.
+    /// A deterministic stand-in for the seed path's draw: each call serves a
+    /// different byte pattern. The entropy source's counter reads do not run
+    /// under Miri.
+    #[cfg(feature = "fault-injection")]
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the seam's draw signature returns a result"
+    )]
+    fn fixed_draw(out: &mut [u8]) -> Result<(), oxicrypt_module::RbgError> {
+        use core::sync::atomic::{AtomicU8, Ordering};
+        static CALLS: AtomicU8 = AtomicU8::new(0);
+        let mut x = CALLS.fetch_add(1, Ordering::SeqCst);
+        for b in out {
+            x = x.wrapping_mul(29).wrapping_add(113);
+            *b = x;
+        }
+        Ok(())
+    }
+
+    /// Makes the module operational and, with the fault-injection feature,
+    /// replaces the seed path's draw with [`fixed_draw`]. Initialisation is
+    /// process-global and idempotent here, and no test of this module depends
+    /// on which draw it gets, so tests sharing a process each call it.
     fn setup() {
+        #[cfg(feature = "fault-injection")]
+        oxicrypt_drbg::seam::set_get_entropy(fixed_draw);
         match initialize_with_tests(UNSIGNED_TEST_BINARY, &[]) {
             Ok(()) | Err(Error::AlreadyInitialized) => {}
             Err(e) => panic!("module failed to initialise: {e:?}"),
@@ -2323,6 +2444,7 @@ mod tests {
     fn gcm_key() -> *mut OxiAesGcmKey {
         let mut h = ptr::null_mut();
         assert_eq!(
+            // SAFETY: `KEY` is 32 bytes and `h` is a writable local.
             unsafe { oxi_aes_gcm_key_new(KEY.as_ptr(), 32, &raw mut h) },
             OK
         );
@@ -2332,6 +2454,7 @@ mod tests {
     fn ccm_key() -> *mut OxiAesCcmKey {
         let mut h = ptr::null_mut();
         assert_eq!(
+            // SAFETY: `KEY` is 32 bytes and `h` is a writable local.
             unsafe { oxi_aes_ccm_key_new(KEY.as_ptr(), 32, 16, &raw mut h) },
             OK
         );
@@ -2341,6 +2464,7 @@ mod tests {
     fn cbc_key() -> *mut OxiAesCbcKey {
         let mut h = ptr::null_mut();
         assert_eq!(
+            // SAFETY: `KEY` is 32 bytes and `h` is a writable local.
             unsafe { oxi_aes_cbc_key_new(KEY.as_ptr(), 32, &raw mut h) },
             OK
         );
@@ -2350,6 +2474,7 @@ mod tests {
     fn kw_key() -> *mut OxiAesKwKey {
         let mut h = ptr::null_mut();
         assert_eq!(
+            // SAFETY: `KEY` is 32 bytes and `h` is a writable local.
             unsafe { oxi_aes_kw_key_new(KEY.as_ptr(), 32, &raw mut h) },
             OK
         );
@@ -2359,6 +2484,7 @@ mod tests {
     fn cmac_key() -> *mut OxiAesCmacKey {
         let mut h = ptr::null_mut();
         assert_eq!(
+            // SAFETY: `KEY` is 32 bytes and `h` is a writable local.
             unsafe { oxi_aes_cmac_key_new(KEY.as_ptr(), 32, 16, &raw mut h) },
             OK
         );
@@ -2367,6 +2493,8 @@ mod tests {
 
     fn drbg() -> *mut OxiDrbg {
         let mut d = ptr::null_mut();
+        // SAFETY: `d` is a writable local, and holds a live handle once the
+        // first assertion passes. The personalization is NULL with length 0.
         unsafe {
             assert_eq!(oxi_hmac_drbg_sha256_new_rbg(&raw mut d), OK);
             assert_eq!(oxi_drbg_instantiate(d, ptr::null(), 0), OK);
@@ -2376,6 +2504,11 @@ mod tests {
 
     fn seal(key: *const OxiAesGcmKey, d: *mut OxiDrbg, pt: &[u8], ct: &mut [u8]) -> c_int {
         let (mut iv, mut tag) = ([0u8; 12], [0u8; 16]);
+        assert_eq!(pt.len(), ct.len());
+        // SAFETY: every caller passes live handles that no other thread uses.
+        // `pt` and `ct` have the length given, and `iv` and `tag` the 12 and
+        // 16 bytes the function writes. The associated data is NULL with
+        // length 0.
         unsafe {
             oxi_aes_gcm_seal(
                 key,
@@ -2393,6 +2526,11 @@ mod tests {
 
     fn ccm_open(key: *const OxiAesCcmKey, nonce: &[u8], ct: &[u8], tag: &[u8]) -> (c_int, bool) {
         let mut pt = [0xA5_u8; 20];
+        assert!(ct.len() <= pt.len() && tag.len() == 16);
+        // SAFETY: every caller passes a live handle of a key with a 16-byte
+        // tag. `nonce` and `ct` are slices passed with their lengths, `tag`
+        // has the key's 16 bytes, and `pt` holds at least `ct.len()`. The
+        // associated data is NULL with length 0.
         let rc = unsafe {
             oxi_aes_ccm_open(
                 key,
@@ -2420,6 +2558,10 @@ mod tests {
         let nonce = [0x1c_u8; 13];
         let pt = [0x42_u8; 20];
         let (mut ct, mut tag) = ([0u8; 20], [0u8; 16]);
+        // SAFETY: the closure is called with live key handles only, one of
+        // them another mode's, whose kind is refused before a typed access.
+        // `nonce` is 13 bytes, `pt` and `ct` are 20, and `tag` is 16. The
+        // associated data is NULL with length 0.
         let ccm_seal = |key: *const OxiAesCcmKey, ct: &mut [u8; 20], tag: &mut [u8; 16]| unsafe {
             oxi_aes_ccm_seal(
                 key,
@@ -2440,11 +2582,14 @@ mod tests {
 
         let mut count = 7u64;
         assert_eq!(
+            // SAFETY: `ccm` is a live key handle, whose kind is refused before
+            // a typed access, and `count` is a writable local.
             unsafe { oxi_aes_gcm_key_invocations(ccm.cast(), &raw mut count) },
             INVALID
         );
         assert_eq!(count, 7);
         assert_eq!(
+            // SAFETY: `ccm` is a live handle and `count` is a writable local.
             unsafe { oxi_aes_ccm_key_invocations(ccm, &raw mut count) },
             OK
         );
@@ -2453,6 +2598,9 @@ mod tests {
         let (cbc, kw, cmac) = (cbc_key(), kw_key(), cmac_key());
         let block = [0u8; 16];
         let mut out = [0u8; 16];
+        // SAFETY: the closure is called with live key handles only, one of
+        // them another mode's, whose kind is refused before a typed access.
+        // `block` is the 16-byte IV and the 16-byte input, and `out` is 16.
         let cbc_rc = |key: *const OxiAesCbcKey, out: &mut [u8; 16]| unsafe {
             oxi_aes_cbc_encrypt(key, block.as_ptr(), block.as_ptr(), 16, out.as_mut_ptr())
         };
@@ -2460,18 +2608,27 @@ mod tests {
         assert_eq!(cbc_rc(cbc, &mut out), OK);
         let mut mac = [0u8; 16];
         assert_eq!(
+            // SAFETY: `cbc` is a live key handle, whose kind is refused before
+            // a typed access; `block` and `mac` are 16 bytes each.
             unsafe { oxi_aes_cmac(cbc.cast(), block.as_ptr(), 16, mac.as_mut_ptr()) },
             INVALID
         );
         assert_eq!(
+            // SAFETY: `cmac` is a live handle of a key with a 16-byte MAC;
+            // `block` and `mac` are 16 bytes each.
             unsafe { oxi_aes_cmac(cmac, block.as_ptr(), 16, mac.as_mut_ptr()) },
             OK
         );
 
         // A free of the wrong kind frees nothing: the handle still works.
+        // SAFETY: `gcm` is a live key handle, which a free of another kind
+        // leaves as it is.
         unsafe { oxi_aes_ccm_key_free(gcm.cast()) };
         let d = drbg();
         assert_eq!(seal(gcm, d, &pt, &mut ct), OK);
+        // SAFETY: each handle is live, is freed once by its own kind's
+        // function and is not used again. The last call passes NULL, which
+        // is ignored.
         unsafe {
             oxi_drbg_free(d);
             oxi_aes_gcm_key_free(gcm);
@@ -2491,14 +2648,19 @@ mod tests {
         let cbc = cbc_key();
         let iv = [0u8; 16];
         let mut buf = [0x33_u8; 32];
+        // SAFETY: `cbc` is live, `iv` is 16 bytes and `buf` is 32. The output
+        // is the input, which is refused before either is accessed.
         let rc =
             unsafe { oxi_aes_cbc_encrypt(cbc, iv.as_ptr(), buf.as_ptr(), 32, buf.as_mut_ptr()) };
         assert_eq!(rc, INVALID);
         assert_eq!(buf, [0x33; 32]);
         let mut out = [0u8; 32];
+        // SAFETY: `cbc` is live, `iv` is 16 bytes, and `buf` and `out` are 32
+        // bytes each.
         let rc =
             unsafe { oxi_aes_cbc_encrypt(cbc, iv.as_ptr(), buf.as_ptr(), 32, out.as_mut_ptr()) };
         assert_eq!(rc, OK, "the control: disjoint buffers encrypt");
+        // SAFETY: `cbc` is live and is not used again.
         unsafe { oxi_aes_cbc_key_free(cbc) };
     }
 
@@ -2512,6 +2674,11 @@ mod tests {
         let pt = [0x42_u8; 32];
         let mut ct = [0u8; 32];
         let mut iv = [0u8; 12];
+        // SAFETY: `gcm` and `d` are live and used by this thread only; `pt`
+        // and `ct` are 32 bytes and `iv` is 12. The closure is called with 16
+        // writable bytes of their own as `tag`, or with 16 inside `ct`, which
+        // is refused before either is accessed. The associated data is NULL
+        // with length 0.
         let seal_with_tag = |ct: &mut [u8; 32], iv: &mut [u8; 12], tag: *mut u8| unsafe {
             oxi_aes_gcm_seal(
                 gcm,
@@ -2525,11 +2692,13 @@ mod tests {
                 tag,
             )
         };
+        // SAFETY: offset 8 is inside the 32 bytes of `ct`.
         let inside = unsafe { ct.as_mut_ptr().add(8) };
         assert_eq!(seal_with_tag(&mut ct, &mut iv, inside), INVALID);
         assert_eq!((ct, iv), ([0u8; 32], [0u8; 12]));
         let mut count = 1u64;
         assert_eq!(
+            // SAFETY: `gcm` is live and `count` is a writable local.
             unsafe { oxi_aes_gcm_key_invocations(gcm, &raw mut count) },
             OK
         );
@@ -2537,6 +2706,8 @@ mod tests {
         let mut tag = [0u8; 16];
         assert_eq!(seal_with_tag(&mut ct, &mut iv, tag.as_mut_ptr()), OK);
         let mut back = [0u8; 32];
+        // SAFETY: `gcm` is live; `iv` is 12 bytes, `ct` and `back` are 32 and
+        // `tag` is 16; the associated data is NULL with length 0.
         let rc = unsafe {
             oxi_aes_gcm_open(
                 gcm,
@@ -2550,6 +2721,7 @@ mod tests {
             )
         };
         assert_eq!((rc, back), (OK, pt));
+        // SAFETY: both handles are live and are not used again.
         unsafe {
             oxi_drbg_free(d);
             oxi_aes_gcm_key_free(gcm);
@@ -2565,35 +2737,51 @@ mod tests {
         let cmac = cmac_key();
         let mut mac = [0u8; 16];
         assert_eq!(
+            // SAFETY: `cmac` is live and `mac` is the 16 bytes of its MAC; a
+            // NULL message is refused for its length before it is read.
             unsafe { oxi_aes_cmac(cmac, ptr::null(), 1, mac.as_mut_ptr()) },
             INVALID
         );
         assert_eq!(
+            // SAFETY: `cmac` is live; the NULL MAC is refused before any
+            // access.
             unsafe { oxi_aes_cmac(cmac, ptr::null(), 1, ptr::null_mut()) },
             R::NullPointer as c_int
         );
         assert_eq!(
+            // SAFETY: `cmac` is live, `mac` is the 16 bytes of its MAC, and a
+            // NULL message of length 0 is an empty one.
             unsafe { oxi_aes_cmac(cmac, ptr::null(), 0, mac.as_mut_ptr()) },
             OK
         );
         assert_eq!(
+            // SAFETY: `cmac` is live; the NULL MAC is refused before any
+            // access.
             unsafe { oxi_aes_cmac(cmac, ptr::null(), 0, ptr::null_mut()) },
             R::NullPointer as c_int
         );
         assert_eq!(
+            // SAFETY: the NULL handle is refused before any access; `mac` is
+            // 16 writable bytes.
             unsafe { oxi_aes_cmac(ptr::null(), ptr::null(), 0, mac.as_mut_ptr()) },
             R::NullPointer as c_int
         );
         assert_eq!(
+            // SAFETY: `cmac` is live; the NULL MAC is refused before the
+            // message, whose length is not the length of `mac`, is read.
             unsafe { oxi_aes_cmac(cmac, mac.as_ptr(), usize::MAX, ptr::null_mut()) },
             R::NullPointer as c_int
         );
         let other = [0u8; 1];
         assert_eq!(
+            // SAFETY: `cmac` is live and `mac` is the 16 bytes of its MAC; the
+            // length, which is not the length of `other`, is refused before
+            // the message is read.
             unsafe { oxi_aes_cmac(cmac, other.as_ptr(), usize::MAX, mac.as_mut_ptr()) },
             INVALID,
             "a length above isize::MAX"
         );
+        // SAFETY: `cmac` is live and is not used again.
         unsafe { oxi_aes_cmac_key_free(cmac) };
     }
 
@@ -2606,9 +2794,13 @@ mod tests {
         let secret = [0x5c_u8; 32];
         let mut wrapped = [0u8; 40];
         assert_eq!(
+            // SAFETY: `kw` is live, `secret` is 32 bytes and `wrapped` is the
+            // 40 bytes of its wrapped form.
             unsafe { oxi_aes_kw_wrap(kw, secret.as_ptr(), 32, wrapped.as_mut_ptr()) },
             OK
         );
+        // SAFETY: `kw` is live while the closure is called; `ct` is 40 bytes
+        // and `out` is the 32 bytes of its plaintext.
         let unwrap = |ct: &[u8; 40], out: &mut [u8; 32]| unsafe {
             oxi_aes_kw_unwrap(kw, ct.as_ptr(), 40, out.as_mut_ptr())
         };
@@ -2619,6 +2811,7 @@ mod tests {
         assert_eq!(out, [0xA5; 32], "a failed unwrap wrote to out");
         assert_eq!(unwrap(&wrapped, &mut out), OK);
         assert_eq!(out, secret, "the control: a verifying unwrap fills out");
+        // SAFETY: `kw` is live and is not used again.
         unsafe { oxi_aes_kw_key_free(kw) };
     }
 
@@ -2630,6 +2823,8 @@ mod tests {
         let kw = kw_key();
         let secret = [0x5c_u8; 20];
         let (mut wrapped, mut n) = ([0u8; 32], 0usize);
+        // SAFETY: `kw` is live, `secret` is 20 bytes, `wrapped` is the 32 of
+        // the capacity given, and `n` is a writable local.
         let rc = unsafe {
             oxi_aes_kwp_wrap(
                 kw,
@@ -2644,11 +2839,14 @@ mod tests {
         let mut bad = wrapped;
         bad[3] ^= 0x80;
         let (mut out, mut written) = ([0xA5_u8; 24], 99usize);
+        // SAFETY: `kw` is live, `bad` is 32 bytes, `out` is the 24 of the
+        // capacity given, and `written` is a writable local.
         let rc = unsafe {
             oxi_aes_kwp_unwrap(kw, bad.as_ptr(), 32, out.as_mut_ptr(), 24, &raw mut written)
         };
         assert_eq!(rc, R::TagMismatch as c_int);
         assert_eq!((out, written), ([0xA5; 24], 99));
+        // SAFETY: as above, with the 32 bytes of `wrapped`.
         let rc = unsafe {
             oxi_aes_kwp_unwrap(
                 kw,
@@ -2661,6 +2859,51 @@ mod tests {
         };
         assert_eq!((rc, written), (OK, 20));
         assert_eq!(out[..20], secret);
+        // SAFETY: `kw` is live and is not used again.
+        unsafe { oxi_aes_kw_key_free(kw) };
+    }
+
+    /// The four functions of the inverse cipher direction round-trip, and
+    /// their wrapped forms are not those of the forward direction.
+    #[test]
+    fn inverse_wraps_round_trip() {
+        setup();
+        let kw = kw_key();
+        let secret = [0x5c_u8; 32];
+        let (mut wrapped, mut forward, mut out) = ([0u8; 40], [0u8; 40], [0u8; 32]);
+        // SAFETY: `kw` is live, `secret` and `out` are 32 bytes, and `wrapped`
+        // and `forward` are the 40 of the wrapped form.
+        unsafe {
+            let rc = oxi_aes_kw_wrap_inverse(kw, secret.as_ptr(), 32, wrapped.as_mut_ptr());
+            assert_eq!(rc, OK);
+            let rc = oxi_aes_kw_wrap(kw, secret.as_ptr(), 32, forward.as_mut_ptr());
+            assert_eq!(rc, OK);
+            let rc = oxi_aes_kw_unwrap_inverse(kw, wrapped.as_ptr(), 40, out.as_mut_ptr());
+            assert_eq!(rc, OK);
+        }
+        assert_eq!(out, secret);
+        assert_ne!(wrapped, forward);
+
+        let (mut wrapped, mut forward, mut out) = ([0u8; 32], [0u8; 32], [0u8; 24]);
+        let (pt, ct) = (secret.as_ptr(), wrapped.as_mut_ptr());
+        let (other, back) = (forward.as_mut_ptr(), out.as_mut_ptr());
+        let mut lens = [0usize; 3];
+        let [ct_len, other_len, back_len] = &mut lens;
+        // SAFETY: `kw` is live; `pt` is 20 of the 32 bytes of `secret`; `ct`
+        // and `other` are 32 bytes and `back` is 24, the capacities given;
+        // the lengths are written to elements of `lens`.
+        unsafe {
+            let rc = oxi_aes_kwp_wrap_inverse(kw, pt, 20, ct, 32, ct_len);
+            assert_eq!(rc, OK);
+            let rc = oxi_aes_kwp_wrap(kw, pt, 20, other, 32, other_len);
+            assert_eq!(rc, OK);
+            let rc = oxi_aes_kwp_unwrap_inverse(kw, ct, 32, back, 24, back_len);
+            assert_eq!(rc, OK);
+        }
+        assert_eq!(lens, [32, 32, 20]);
+        assert_eq!(out[..20], secret[..20]);
+        assert_ne!(wrapped, forward);
+        // SAFETY: `kw` is live and is not used again.
         unsafe { oxi_aes_kw_key_free(kw) };
     }
 
@@ -2672,6 +2915,8 @@ mod tests {
         let kw = kw_key();
         let secret = [0x5c_u8; 20];
         let (mut out, mut written) = ([0xA5_u8; 32], 99usize);
+        // SAFETY: `kw` is live, `secret` is 20 bytes, `out` is longer than the
+        // capacity given, and `written` is a writable local.
         let rc = unsafe {
             oxi_aes_kwp_wrap(
                 kw,
@@ -2684,6 +2929,7 @@ mod tests {
         };
         assert_eq!(rc, R::BufferTooSmall as c_int);
         assert_eq!((out, written), ([0xA5; 32], 99));
+        // SAFETY: as above, with a capacity that is the length of `out`.
         let rc = unsafe {
             oxi_aes_kwp_wrap(
                 kw,
@@ -2695,6 +2941,7 @@ mod tests {
             )
         };
         assert_eq!((rc, written), (OK, 32));
+        // SAFETY: `kw` is live and is not used again.
         unsafe { oxi_aes_kw_key_free(kw) };
     }
 
@@ -2708,6 +2955,9 @@ mod tests {
         let nonce = [0x1c_u8; 14];
         let pt = [0x42_u8; 20];
         let (mut ct, mut tag) = ([0u8; 20], [0u8; 16]);
+        // SAFETY: `ccm` is live; the nonce is 13 of the 14 bytes of `nonce`,
+        // `pt` and `ct` are 20 bytes, and `tag` is the key's 16. The
+        // associated data is NULL with length 0.
         let rc = unsafe {
             oxi_aes_ccm_seal(
                 ccm,
@@ -2731,6 +2981,9 @@ mod tests {
         assert_eq!(ccm_open(ccm, &nonce[..13], &ct, &tag), (OK, false));
         for (nonce_len, want) in [(13, INVALID), (0, MISMATCH)] {
             let mut out = [0xA5_u8; 20];
+            // SAFETY: `ccm` is live, `ct` and `out` are 20 bytes and `tag` is
+            // 16. The NULL nonce is refused before it is read, or is empty.
+            // The associated data is NULL with length 0.
             let rc = unsafe {
                 oxi_aes_ccm_open(
                     ccm,
@@ -2746,6 +2999,7 @@ mod tests {
             };
             assert_eq!((rc, out), (want, [0xA5; 20]), "NULL nonce, {nonce_len}");
         }
+        // SAFETY: `ccm` is live and is not used again.
         unsafe { oxi_aes_ccm_key_free(ccm) };
     }
 
@@ -2761,12 +3015,16 @@ mod tests {
         setup();
         let mut gcm = ptr::null_mut();
         assert_eq!(
+            // SAFETY: the key is 16 of the 32 bytes of `KEY`, and `gcm` is a
+            // writable local.
             unsafe { oxi_aes_gcm_key_new_with_limit(KEY.as_ptr(), 16, 1, &raw mut gcm) },
             OK
         );
         let mut refused = ptr::null_mut();
         for limit in [0, (1 << 32) + 1] {
             assert_eq!(
+                // SAFETY: the key is 16 of the 32 bytes of `KEY`, and
+                // `refused` is a writable local.
                 unsafe {
                     oxi_aes_gcm_key_new_with_limit(KEY.as_ptr(), 16, limit, &raw mut refused)
                 },
@@ -2775,6 +3033,8 @@ mod tests {
             );
         }
         assert_eq!(
+            // SAFETY: the key is 16 of the 32 bytes of `KEY`, and `refused` is
+            // a writable local.
             unsafe {
                 oxi_aes_gcm_key_new_with_count(KEY.as_ptr(), 16, (1 << 32) + 1, &raw mut refused)
             },
@@ -2786,6 +3046,9 @@ mod tests {
         let mut ct = [0u8; 16];
         assert_eq!(seal(gcm, d, &pt, &mut ct), OK);
         let (mut second, mut iv, mut tag) = ([0xA5_u8; 16], [0xA5_u8; 12], [0xA5_u8; 16]);
+        // SAFETY: `gcm` and `d` are live and used by this thread only; `pt`,
+        // `second` and `tag` are 16 bytes and `iv` is 12; the associated data
+        // is NULL with length 0.
         let rc = unsafe {
             oxi_aes_gcm_seal(
                 gcm,
@@ -2803,10 +3066,12 @@ mod tests {
         assert_eq!((second, iv, tag), ([0xA5; 16], [0xA5; 12], [0xA5; 16]));
         let mut count = 0u64;
         assert_eq!(
+            // SAFETY: `gcm` is live and `count` is a writable local.
             unsafe { oxi_aes_gcm_key_invocations(gcm, &raw mut count) },
             OK
         );
         assert_eq!(count, 1);
+        // SAFETY: both handles are live and are not used again.
         unsafe {
             oxi_drbg_free(d);
             oxi_aes_gcm_key_free(gcm);
@@ -2820,11 +3085,16 @@ mod tests {
         setup();
         let mut ccm = ptr::null_mut();
         assert_eq!(
+            // SAFETY: the key is 16 of the 32 bytes of `KEY`, and `ccm` is a
+            // writable local.
             unsafe { oxi_aes_ccm_key_new_with_count(KEY.as_ptr(), 16, 8, 1 << 61, &raw mut ccm) },
             OK
         );
         let nonce = [0u8; 13];
         let (mut ct, mut tag) = ([0xA5_u8; 4], [0xA5_u8; 8]);
+        // SAFETY: `ccm` is live; `nonce` is 13 bytes, of which 4 are also the
+        // payload; `ct` is 4 bytes and `tag` is the key's 8. The associated
+        // data is NULL with length 0.
         let rc = unsafe {
             oxi_aes_ccm_seal(
                 ccm,
@@ -2840,6 +3110,7 @@ mod tests {
         };
         assert_eq!(rc, R::KeyExhausted as c_int);
         assert_eq!((ct, tag), ([0xA5; 4], [0xA5; 8]));
+        // SAFETY: `ccm` is live and is not used again.
         unsafe { oxi_aes_ccm_key_free(ccm) };
     }
 
@@ -2852,9 +3123,13 @@ mod tests {
         let msg = b"a message of some length";
         let mut mac = [0u8; 16];
         assert_eq!(
+            // SAFETY: `cmac` is live, `msg` is passed with its length, and
+            // `mac` is the key's 16 bytes.
             unsafe { oxi_aes_cmac(cmac, msg.as_ptr(), msg.len(), mac.as_mut_ptr()) },
             OK
         );
+        // SAFETY: `cmac` is live while the closure is called, `msg` is passed
+        // with its length, and `mac` is the key's 16 bytes.
         let verify = |mac: &[u8; 16]| unsafe {
             oxi_aes_cmac_verify(cmac, msg.as_ptr(), msg.len(), mac.as_ptr())
         };
@@ -2862,6 +3137,7 @@ mod tests {
         let mut flipped = mac;
         flipped[9] ^= 0x04;
         assert_eq!(verify(&flipped), R::TagMismatch as c_int);
+        // SAFETY: `cmac` is live and is not used again.
         unsafe { oxi_aes_cmac_key_free(cmac) };
     }
 
@@ -2878,6 +3154,9 @@ mod tests {
             };
             let bytes = [0x11_u8; 33];
             let key = bytes.as_ptr();
+            // SAFETY: `len` is at most the 33 bytes of `bytes`, and each
+            // handle is written to a local. Each free passes that handle, or
+            // the NULL a refused constructor left, once.
             unsafe {
                 let mut gcm = ptr::null_mut();
                 assert_eq!(
@@ -2932,6 +3211,7 @@ mod tests {
             let (ctr_key, cmac) = {
                 let mut t = ptr::null_mut();
                 assert_eq!(
+                    // SAFETY: `KEY` is 32 bytes and `t` is a writable local.
                     unsafe { oxi_aes_ctr_key_new(KEY.as_ptr(), 32, &raw mut t) },
                     OK
                 );
@@ -2942,12 +3222,16 @@ mod tests {
             let counter = [0u8; 16];
             let pt = [1u8; 16];
             let (mut ct, mut mac) = ([0u8; 16], [0u8; 16]);
+            // SAFETY: `ctr_key` is live; `counter`, `pt` and `ct` are 16 bytes
+            // each.
             let rc =
                 unsafe { oxi_aes_ctr(ctr_key, counter.as_ptr(), pt.as_ptr(), 16, ct.as_mut_ptr()) };
             assert_eq!(rc, refused);
+            // SAFETY: `cmac` is live; `pt` and `mac` are 16 bytes each.
             let rc = unsafe { oxi_aes_cmac(cmac, pt.as_ptr(), 16, mac.as_mut_ptr()) };
             assert_eq!(rc, refused);
             assert_eq!((ct, mac), ([0u8; 16], [0u8; 16]));
+            // SAFETY: both handles are live and are not used again.
             unsafe {
                 oxi_aes_ctr_key_free(ctr_key);
                 oxi_aes_cmac_key_free(cmac);
@@ -2960,12 +3244,14 @@ mod tests {
 
     fn gcm_count(key: *const OxiAesGcmKey) -> u64 {
         let mut n = u64::MAX;
+        // SAFETY: every caller passes a live handle; `n` is a writable local.
         assert_eq!(unsafe { oxi_aes_gcm_key_invocations(key, &raw mut n) }, OK);
         n
     }
 
     fn ccm_count(key: *const OxiAesCcmKey) -> u64 {
         let mut n = u64::MAX;
+        // SAFETY: every caller passes a live handle; `n` is a writable local.
         assert_eq!(unsafe { oxi_aes_ccm_key_invocations(key, &raw mut n) }, OK);
         n
     }
@@ -2981,6 +3267,10 @@ mod tests {
         let pt = [0x42_u8; 16];
         let aad = [7u8; 1];
         let (mut ct, mut iv, mut tag) = ([0u8; 16], [0u8; 12], [0u8; 16]);
+        // SAFETY: `gcm` is live and used by this thread only; `pt`, `ct` and
+        // `tag` are 16 bytes and `iv` is 12. The closure is called with 1
+        // readable byte and the live `d`, or with the key handle as one of
+        // the two, which is refused before either is accessed.
         let mut seal_with = |aad: *const u8, d: *mut OxiDrbg, ct: &mut [u8; 16]| unsafe {
             oxi_aes_gcm_seal(
                 gcm,
@@ -3008,6 +3298,7 @@ mod tests {
         assert_eq!(gcm_count(gcm), 0);
         assert_eq!(seal_with(aad.as_ptr(), d, &mut ct), OK, "the control");
         assert_eq!(gcm_count(gcm), 1);
+        // SAFETY: both handles are live and are not used again.
         unsafe {
             oxi_drbg_free(d);
             oxi_aes_gcm_key_free(gcm);
@@ -3024,6 +3315,9 @@ mod tests {
         let d = drbg();
         let pt = [0x42_u8; 32];
         let (mut ct, mut iv, mut tag) = ([0xA5_u8; 32], [0xA5_u8; 12], [0xA5_u8; 16]);
+        // SAFETY: `gcm` and `d` are live and used by this thread only; `pt`
+        // and `ct` are 32 bytes, `iv` is 12 and `tag` is 16; the associated
+        // data is NULL with length 0.
         let mut seal_all = || unsafe {
             oxi_aes_gcm_seal(
                 gcm,
@@ -3046,6 +3340,7 @@ mod tests {
         );
         assert_eq!(ct, [0u8; 32], "the copied ciphertext survived");
         assert_eq!((iv, tag), ([0xA5; 12], [0xA5; 16]));
+        // SAFETY: as above.
         let mut seal_all = || unsafe {
             oxi_aes_gcm_seal(
                 gcm,
@@ -3062,6 +3357,7 @@ mod tests {
         assert_eq!(seal_all(), OK, "the control: an unrefused seal");
         assert_ne!(ct, [0u8; 32]);
         assert_ne!((iv, tag), ([0xA5; 12], [0xA5; 16]));
+        // SAFETY: both handles are live and are not used again.
         unsafe {
             oxi_drbg_free(d);
             oxi_aes_gcm_key_free(gcm);
@@ -3076,15 +3372,19 @@ mod tests {
         let sentinel = ptr::dangling_mut::<OxiAesGcmKey>();
         let mut h = sentinel;
         counting::refuse_after(0);
+        // SAFETY: `KEY` is 32 bytes and `h` is a writable local.
         let rc = unsafe { oxi_aes_gcm_key_new(KEY.as_ptr(), 32, &raw mut h) };
         assert!(counting::was_refused(), "no allocation was asked for");
         assert_eq!(rc, R::Internal as c_int);
         assert_eq!(h, sentinel, "a failed construction wrote the handle");
         assert_eq!(
+            // SAFETY: as above.
             unsafe { oxi_aes_gcm_key_new(KEY.as_ptr(), 32, &raw mut h) },
             OK
         );
         assert_ne!(h, sentinel);
+        // SAFETY: `h` is the live handle the second call wrote, and is not
+        // used again.
         unsafe { oxi_aes_gcm_key_free(h) };
     }
 
@@ -3125,6 +3425,8 @@ mod tests {
         let mut ctr = ptr::dangling_mut::<OxiAesCtrKey>();
         let mut kw = ptr::dangling_mut::<OxiAesKwKey>();
         let mut cmac = ptr::dangling_mut::<OxiAesCmacKey>();
+        // SAFETY: `key` points to the 17 bytes of `bytes`, and each handle
+        // would be written to a local.
         unsafe {
             released(oxi_aes_gcm_key_new(key, 17, &raw mut gcm), "gcm");
             released(
@@ -3165,10 +3467,12 @@ mod tests {
         // handle is freed.
         let mut ok = ptr::null_mut();
         assert_eq!(
+            // SAFETY: `KEY` is 32 bytes and `ok` is a writable local.
             unsafe { oxi_aes_gcm_key_new(KEY.as_ptr(), 32, &raw mut ok) },
             OK
         );
         assert_eq!(handle::LIVE_KEY_ALLOCS.get(), before + 1);
+        // SAFETY: `ok` is live and is not used again.
         unsafe { oxi_aes_gcm_key_free(ok) };
         assert_eq!(handle::LIVE_KEY_ALLOCS.get(), before);
     }
@@ -3210,54 +3514,66 @@ mod tests {
             || {
                 setup();
                 let k = KEY.as_ptr();
+                // SAFETY: `pin_free_wipes_schedule` calls the first closure
+                // with the address of its own local, which receives the
+                // handle of a key of the 32 bytes at `k`, and the last one
+                // once, with that live handle, which it does not use again.
                 pin_free_wipes_schedule(
                     "gcm",
                     |o| unsafe { oxi_aes_gcm_key_new(k, 32, o) },
                     |h| assert_eq!(gcm_count(h), 0),
                     |h| unsafe { oxi_aes_gcm_key_free(h) },
                 );
+                // SAFETY: as for the first key.
                 pin_free_wipes_schedule(
                     "gcm with count",
                     |o| unsafe { oxi_aes_gcm_key_new_with_count(k, 32, 7, o) },
                     |h| assert_eq!(gcm_count(h), 7),
                     |h| unsafe { oxi_aes_gcm_key_free(h) },
                 );
+                // SAFETY: as for the first key.
                 pin_free_wipes_schedule(
                     "gcm with limit",
                     |o| unsafe { oxi_aes_gcm_key_new_with_limit(k, 32, 3, o) },
                     |_| {},
                     |h| unsafe { oxi_aes_gcm_key_free(h) },
                 );
+                // SAFETY: as for the first key.
                 pin_free_wipes_schedule(
                     "ccm",
                     |o| unsafe { oxi_aes_ccm_key_new(k, 32, 16, o) },
                     |h| assert_eq!(ccm_count(h), 0),
                     |h| unsafe { oxi_aes_ccm_key_free(h) },
                 );
+                // SAFETY: as for the first key.
                 pin_free_wipes_schedule(
                     "ccm with count",
                     |o| unsafe { oxi_aes_ccm_key_new_with_count(k, 32, 16, 9, o) },
                     |h| assert_eq!(ccm_count(h), 9),
                     |h| unsafe { oxi_aes_ccm_key_free(h) },
                 );
+                // SAFETY: as for the first key.
                 pin_free_wipes_schedule(
                     "cbc",
                     |o| unsafe { oxi_aes_cbc_key_new(k, 32, o) },
                     |_| {},
                     |h| unsafe { oxi_aes_cbc_key_free(h) },
                 );
+                // SAFETY: as for the first key.
                 pin_free_wipes_schedule(
                     "ctr",
                     |o| unsafe { oxi_aes_ctr_key_new(k, 32, o) },
                     |_| {},
                     |h| unsafe { oxi_aes_ctr_key_free(h) },
                 );
+                // SAFETY: as for the first key.
                 pin_free_wipes_schedule(
                     "kw",
                     |o| unsafe { oxi_aes_kw_key_new(k, 32, o) },
                     |_| {},
                     |h| unsafe { oxi_aes_kw_key_free(h) },
                 );
+                // SAFETY: as for the first key.
                 pin_free_wipes_schedule(
                     "cmac",
                     |o| unsafe { oxi_aes_cmac_key_new(k, 32, 16, o) },
@@ -3291,6 +3607,7 @@ mod tests {
                 );
                 let mut out = ptr::dangling_mut::<OxiAesCmacKey>();
                 oxicrypt_cmac::seam::error_after_next_expansion();
+                // SAFETY: `KEY` is 32 bytes and `out` is a writable local.
                 let rc = unsafe { oxi_aes_cmac_key_new(KEY.as_ptr(), 32, 16, &raw mut out) };
                 assert_eq!(rc, R::NotOperational as c_int);
                 assert_eq!(out, ptr::dangling_mut());
@@ -3302,19 +3619,22 @@ mod tests {
         );
     }
 
-    /// A CCM open whose `ct_len` the nonce's length field cannot represent
-    /// returns 22 and charges the count what a wrong tag over the same
-    /// length charges under a nonce whose length field can.
-    #[test]
-    fn ccm_open_unrepresentable_length_returns_22_charged_as_a_wrong_tag() {
-        setup();
+    /// Requires a CCM open of `len` bytes to return 22, write nothing and
+    /// charge the count the same amount for a nonce of each length of
+    /// `malformed`, which the open cannot accept with `len`, as for one of
+    /// `well_formed` bytes, for which only the tag is wrong.
+    fn pin_charged_as_a_wrong_tag(len: usize, well_formed: usize, malformed: &[usize]) {
         let ccm = ccm_key();
-        let nonce = [0x1c_u8; 13];
+        let nonce = [0x1c_u8; 14];
         let tag = [0u8; 16];
-        let ct = vec![0u8; 0x1_0000];
-        let mut pt = vec![0xA5_u8; 0x1_0000];
+        let ct = vec![0u8; len];
+        let mut pt = vec![0xA5_u8; len];
         let mut charge = |nonce_len: usize| {
+            assert!(nonce_len <= nonce.len());
             let before = ccm_count(ccm);
+            // SAFETY: `ccm` is live; the nonce is within the 14 bytes of
+            // `nonce`, `ct` and `pt` are `len` bytes each, and `tag` is the
+            // key's 16. The associated data is NULL with length 0.
             let rc = unsafe {
                 oxi_aes_ccm_open(
                     ccm,
@@ -3329,14 +3649,34 @@ mod tests {
                 )
             };
             assert_eq!(rc, MISMATCH, "{nonce_len}");
-            ccm_count(ccm) - before
+            ccm_count(ccm).checked_sub(before).unwrap()
         };
-        let wrong_tag = charge(12);
-        // 2^16 bytes are 2^12 blocks.
-        assert!(wrong_tag > 1 << 12);
-        assert_eq!(charge(13), wrong_tag);
+        let wrong_tag = charge(well_formed);
+        // The payload is formatted into blocks of 16 bytes.
+        assert!(wrong_tag > len.div_ceil(16) as u64);
+        for &nonce_len in malformed {
+            assert_eq!(charge(nonce_len), wrong_tag, "{nonce_len}");
+        }
         assert!(pt.iter().all(|&b| b == 0xA5));
+        // SAFETY: `ccm` is live and is not used again.
         unsafe { oxi_aes_ccm_key_free(ccm) };
+    }
+
+    /// A CCM open whose `ct_len` the nonce's length field cannot represent
+    /// returns 22 and charges the count what a wrong tag over the same
+    /// length charges under a nonce whose length field can.
+    #[test]
+    fn ccm_open_unrepresentable_length_returns_22_charged_as_a_wrong_tag() {
+        setup();
+        pin_charged_as_a_wrong_tag(0x1_0000, 12, &[13]);
+    }
+
+    /// A CCM open whose nonce is one byte too short or too long does the
+    /// same, over a short ciphertext.
+    #[test]
+    fn ccm_open_bad_nonce_length_returns_22_charged_as_a_wrong_tag() {
+        setup();
+        pin_charged_as_a_wrong_tag(20, 13, &[6, 14]);
     }
 
     /// A handle of another mode is refused with 5 by a symbol of each mode
@@ -3348,22 +3688,32 @@ mod tests {
         let (gcm, ccm, cbc, kw, cmac) = (gcm_key(), ccm_key(), cbc_key(), kw_key(), cmac_key());
         let mut ctr = ptr::null_mut();
         assert_eq!(
+            // SAFETY: `KEY` is 32 bytes and `ctr` is a writable local.
             unsafe { oxi_aes_ctr_key_new(KEY.as_ptr(), 32, &raw mut ctr) },
             OK
         );
         let block = [0x11_u8; 32];
         let mut out = [0u8; 40];
+        // SAFETY: the closure is called with live key handles only, one of
+        // them another mode's, whose kind is refused before a typed access.
+        // The counter block and the input are 16 of the 32 bytes of `block`,
+        // and `out` is 40.
         let ctr_rc = |key: *const OxiAesCtrKey, out: &mut [u8; 40]| unsafe {
             oxi_aes_ctr(key, block.as_ptr(), block.as_ptr(), 16, out.as_mut_ptr())
         };
         assert_eq!(ctr_rc(cbc.cast(), &mut out), INVALID, "ctr");
         assert_eq!(ctr_rc(ctr, &mut out), OK);
+        // SAFETY: as for `ctr_rc`: the input is the 32 bytes of `block`, and
+        // `out` is the 40 of its wrapped form.
         let kw_rc = |key: *const OxiAesKwKey, out: &mut [u8; 40]| unsafe {
             oxi_aes_kw_wrap(key, block.as_ptr(), 32, out.as_mut_ptr())
         };
         assert_eq!(kw_rc(ctr.cast(), &mut out), INVALID, "kw");
         assert_eq!(kw_rc(kw, &mut out), OK);
         let mut n = 0usize;
+        // SAFETY: as for `ctr_rc`: the input is 20 of the 32 bytes of
+        // `block`, `out` is the 40 of the capacity given, and `n` is
+        // writable.
         let padded_wrap = |key: *const OxiAesKwKey, out: &mut [u8; 40], n: &mut usize| unsafe {
             oxi_aes_kwp_wrap(key, block.as_ptr(), 20, out.as_mut_ptr(), 40, n)
         };
@@ -3374,6 +3724,9 @@ mod tests {
         assert_eq!(seal(ccm.cast(), d, &block[..16], &mut ct), INVALID, "gcm");
         assert_eq!(seal(gcm, d, &block[..16], &mut ct), OK);
         let mut pt = [0xA5_u8; 20];
+        // SAFETY: as for `ctr_rc`: the nonce, the ciphertext and the tag are
+        // 13, 20 and 16 of the 32 bytes of `block`, and `pt` is 20. The
+        // associated data is NULL with length 0.
         let ccm_rc = |key: *const OxiAesCcmKey, pt: &mut [u8; 20]| unsafe {
             oxi_aes_ccm_open(
                 key,
@@ -3393,6 +3746,8 @@ mod tests {
             MISMATCH,
             "the control reaches the tag check"
         );
+        // SAFETY: each handle is live, is freed once by its own kind's
+        // function and is not used again.
         unsafe {
             oxi_drbg_free(d);
             oxi_aes_gcm_key_free(gcm);
@@ -3426,15 +3781,23 @@ mod tests {
         for (op, name) in ops {
             let mut buf = [0x33_u8; 64];
             let base = buf.as_mut_ptr();
+            // SAFETY: `cbc` is live and `iv` is 16 bytes; the input and the
+            // output are 32 bytes each inside the 64 of `buf`, and their
+            // overlap is refused before either is accessed.
             let rc = unsafe { op(cbc, iv.as_ptr(), base, 32, base.add(16)) };
             assert_eq!(rc, INVALID, "{name}: out = in + 16");
+            // SAFETY: as above, with the 16-byte IV and the output inside
+            // `buf`; `input` is 32 bytes.
             let rc = unsafe { op(cbc, base, input.as_ptr(), 32, base.add(8)) };
             assert_eq!(rc, INVALID, "{name}: out over iv");
             assert_eq!(buf, [0x33; 64]);
             let mut out = [0u8; 32];
+            // SAFETY: `cbc` is live, `iv` is 16 bytes, and `input` and `out`
+            // are 32 bytes each.
             let rc = unsafe { op(cbc, iv.as_ptr(), input.as_ptr(), 32, out.as_mut_ptr()) };
             assert_eq!(rc, OK, "{name}: the control");
         }
+        // SAFETY: `cbc` is live and is not used again.
         unsafe { oxi_aes_cbc_key_free(cbc) };
     }
 
@@ -3449,9 +3812,14 @@ mod tests {
         let mut buf = [0u8; 64];
         let base = buf.as_mut_ptr();
         let (mut ct, mut iv, mut tag) = ([0u8; 16], [0u8; 12], [0u8; 16]);
+        // SAFETY: `gcm` and `d` are live and used by this thread only. The
+        // closure is called with ranges of 16, 16, 12 and 16 bytes inside
+        // local arrays; those that overlap are refused before any is
+        // accessed. The associated data is NULL with length 0.
         let seal_at = |pt: *const u8, ct: *mut u8, iv: *mut u8, tag: *mut u8| unsafe {
             oxi_aes_gcm_seal(gcm, d, ptr::null(), 0, pt, 16, ct, iv, tag)
         };
+        // SAFETY: offsets 8 and 10 are inside the 64 bytes of `buf`.
         unsafe {
             let rc = seal_at(pt.as_ptr(), ct.as_mut_ptr(), base, base.add(8));
             assert_eq!(rc, INVALID, "tag_out over iv_out");
@@ -3469,6 +3837,7 @@ mod tests {
             tag.as_mut_ptr(),
         );
         assert_eq!(rc, OK, "the control");
+        // SAFETY: both handles are live and are not used again.
         unsafe {
             oxi_drbg_free(d);
             oxi_aes_gcm_key_free(gcm);
@@ -3485,6 +3854,9 @@ mod tests {
         let pt = [0x42_u8; 16];
         let (mut ct, mut iv, mut tag) = ([0u8; 16], [0u8; 12], [0u8; 16]);
         let aad = [1u8; 1];
+        // SAFETY: `gcm` and `d` are live and used by this thread only; `pt`,
+        // `ct` and `tag` are 16 bytes and `iv` is 12. The associated data is
+        // 1 readable byte, or a NULL refused before it is read.
         let mut seal_aad = |aad: *const u8, ct: &mut [u8; 16]| unsafe {
             oxi_aes_gcm_seal(
                 gcm,
@@ -3503,6 +3875,9 @@ mod tests {
         let kw = kw_key();
         let mut out = [0u8; 32];
         let mut n = 0usize;
+        // SAFETY: `kw` is live, `pt` is 16 bytes and `out` is the 32 of the
+        // capacity given; `written` is a writable local, or a NULL refused
+        // before it is written.
         let wrap = |written: *mut usize, out: &mut [u8; 32]| unsafe {
             oxi_aes_kwp_wrap(kw, pt.as_ptr(), 16, out.as_mut_ptr(), 32, written)
         };
@@ -3510,6 +3885,7 @@ mod tests {
         assert_eq!(out, [0u8; 32]);
         assert_eq!(wrap(&raw mut n, &mut out), OK, "the control");
         assert_eq!(n, 24);
+        // SAFETY: each handle is live and is not used again.
         unsafe {
             oxi_drbg_free(d);
             oxi_aes_gcm_key_free(gcm);
@@ -3525,12 +3901,18 @@ mod tests {
         let kw = kw_key();
         let mut buf = [0x5c_u8; 48];
         let base = buf.as_mut_ptr();
+        // SAFETY: `kw` is live; the 32-byte input and the 40-byte output are
+        // inside the 48 bytes of `buf`, and their overlap is refused before
+        // either is accessed.
         let rc = unsafe { oxi_aes_kw_wrap(kw, base.add(8), 32, base) };
         assert_eq!(rc, INVALID);
         assert_eq!(buf, [0x5c; 48]);
         let mut out = [0u8; 40];
+        // SAFETY: `kw` is live, the input is 32 of the 48 bytes of `buf`, and
+        // `out` is the 40 of its wrapped form.
         let rc = unsafe { oxi_aes_kw_wrap(kw, buf.as_ptr(), 32, out.as_mut_ptr()) };
         assert_eq!(rc, OK, "the control");
+        // SAFETY: `kw` is live and is not used again.
         unsafe { oxi_aes_kw_key_free(kw) };
     }
 
@@ -3542,6 +3924,8 @@ mod tests {
         let kw = kw_key();
         let secret = [0x5c_u8; 20];
         let (mut wrapped, mut n) = ([0u8; 32], 0usize);
+        // SAFETY: `kw` is live, `secret` is 20 bytes, `wrapped` is the 32 of
+        // the capacity given, and `n` is a writable local.
         let rc = unsafe {
             oxi_aes_kwp_wrap(
                 kw,
@@ -3554,6 +3938,9 @@ mod tests {
         };
         assert_eq!((rc, n), (OK, 32));
         let (mut out, mut written) = ([0xA5_u8; 24], 99usize);
+        // SAFETY: `kw` is live, `wrapped` is 32 bytes, and `written` is a
+        // writable local. The closure is called with a capacity below the 24
+        // bytes of `out`.
         let mut unwrap = |cap: usize| unsafe {
             oxi_aes_kwp_unwrap(
                 kw,
@@ -3566,6 +3953,7 @@ mod tests {
         };
         assert_eq!(unwrap(19), R::BufferTooSmall as c_int);
         assert_eq!((out, written), ([0xA5; 24], 99));
+        // SAFETY: as above, with a capacity of 20.
         let rc = unsafe {
             oxi_aes_kwp_unwrap(
                 kw,
@@ -3578,6 +3966,7 @@ mod tests {
         };
         assert_eq!((rc, written), (OK, 20), "the control");
         assert_eq!(out[..20], secret);
+        // SAFETY: `kw` is live and is not used again.
         unsafe { oxi_aes_kw_key_free(kw) };
     }
 
@@ -3590,6 +3979,9 @@ mod tests {
         let d = drbg();
         let pt = [0x42_u8; 24];
         let (mut ct, mut iv, mut tag) = ([0u8; 24], [0u8; 12], [0u8; 16]);
+        // SAFETY: `gcm` and `d` are live and used by this thread only; `pt`
+        // and `ct` are 24 bytes, `iv` is 12 and `tag` is 16; the associated
+        // data is NULL with length 0.
         let rc = unsafe {
             oxi_aes_gcm_seal(
                 gcm,
@@ -3605,6 +3997,9 @@ mod tests {
         };
         assert_eq!(rc, OK);
         let mut back = [0xA5_u8; 24];
+        // SAFETY: `gcm` is live while the closure is called; `iv` is 12
+        // bytes, `ct` and `back` are 24 and `tag` is 16; the associated data
+        // is NULL with length 0.
         let mut open = |tag: &[u8; 16]| unsafe {
             oxi_aes_gcm_open(
                 gcm,
@@ -3622,6 +4017,7 @@ mod tests {
         assert_eq!(open(&flipped), MISMATCH);
         assert_eq!(open(&tag), OK, "the control");
         let mut refused = [0xA5_u8; 24];
+        // SAFETY: as above, with the 24 bytes of `refused`.
         let rc = unsafe {
             oxi_aes_gcm_open(
                 gcm,
@@ -3636,6 +4032,7 @@ mod tests {
         };
         assert_eq!((rc, refused), (MISMATCH, [0xA5; 24]));
         assert_eq!(back, pt);
+        // SAFETY: both handles are live and are not used again.
         unsafe {
             oxi_drbg_free(d);
             oxi_aes_gcm_key_free(gcm);
@@ -3657,6 +4054,7 @@ mod tests {
             ccm_count(ccm) > before,
             "a failed decryption was not counted"
         );
+        // SAFETY: `ccm` is live and is not used again.
         unsafe { oxi_aes_ccm_key_free(ccm) };
     }
 
@@ -3666,15 +4064,18 @@ mod tests {
     fn gcm_limit_and_count_boundaries() {
         setup();
         let mut h = ptr::null_mut();
+        // SAFETY: `KEY` is 32 bytes and `h` is a writable pointer.
         let new_with_limit = |limit: u64, h: &mut *mut OxiAesGcmKey| unsafe {
             oxi_aes_gcm_key_new_with_limit(KEY.as_ptr(), 32, limit, h)
         };
         assert_eq!(new_with_limit(1 << 32, &mut h), OK);
+        // SAFETY: `h` is live and is overwritten before it is used again.
         unsafe { oxi_aes_gcm_key_free(h) };
         h = ptr::null_mut();
         assert_eq!(new_with_limit((1 << 32) + 1, &mut h), INVALID);
         assert!(h.is_null());
         assert_eq!(
+            // SAFETY: `KEY` is 32 bytes and `h` is a writable local.
             unsafe { oxi_aes_gcm_key_new_with_count(KEY.as_ptr(), 32, 1 << 32, &raw mut h) },
             OK
         );
@@ -3683,6 +4084,7 @@ mod tests {
         let mut ct = [0xA5_u8; 16];
         assert_eq!(seal(h, d, &[0x42; 16], &mut ct), R::KeyExhausted as c_int);
         assert_eq!(ct, [0xA5; 16]);
+        // SAFETY: both handles are live and are not used again.
         unsafe {
             oxi_drbg_free(d);
             oxi_aes_gcm_key_free(h);

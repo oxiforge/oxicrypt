@@ -1370,6 +1370,91 @@ pub(crate) fn gcm_decrypt_core<B: BlockCipher>(
     Ok(())
 }
 
+/// Kani proofs of the GCM and CBC length limits and of the two counter
+/// increments, run by `cargo kani -p oxicrypt-aes`.
+#[cfg(kani)]
+pub(crate) mod proofs {
+    use super::{ModeError, check_cbc_len, check_gcm_lengths, inc32, inc128_for_ctr};
+    use core::mem::discriminant;
+
+    /// Whether `a` and `b` are the same result. Errors are compared by their
+    /// variant, which is the whole comparison here: every error these proofs
+    /// expect is a variant that holds no value. Derived equality also
+    /// compares the text [`ModeError::Module`] can hold, a loop the verifier
+    /// finds no bound for.
+    pub(crate) fn same<T: PartialEq>(a: &Result<T, ModeError>, b: &Result<T, ModeError>) -> bool {
+        match (a, b) {
+            (Ok(a), Ok(b)) => a == b,
+            (Err(a), Err(b)) => discriminant(a) == discriminant(b),
+            _ => false,
+        }
+    }
+
+    /// The GCM limits are those of SP 800-38D §5.2.1.1, in bits:
+    /// len(P) <= 2^39 − 256 and len(A) <= 2^64 − 1. The text is checked
+    /// first.
+    ///
+    /// Bound: none. The two lengths are any `usize` of the 64-bit target the
+    /// proof runs on, which holds both limits.
+    #[kani::proof]
+    fn gcm_length_limits() {
+        let (aad, text): (usize, usize) = kani::any();
+        let expected = if text as u128 * 8 > (1 << 39) - 256 {
+            Err(ModeError::InvalidPayloadLength)
+        } else if aad as u128 * 8 > (1 << 64) - 1 {
+            Err(ModeError::InvalidAadLength)
+        } else {
+            Ok(())
+        };
+        assert!(same(&check_gcm_lengths(aad, text), &expected));
+    }
+
+    /// A CBC text is one or more whole blocks of 128 bits (SP 800-38A §5.2).
+    ///
+    /// Bound: none. The length is any `usize` of the 64-bit target the proof
+    /// runs on.
+    #[kani::proof]
+    fn cbc_length_limits() {
+        let len: usize = kani::any();
+        let expected = match (len, len as u128 * 8 % 128) {
+            (0, _) => Err(ModeError::InvalidPayloadLength),
+            (_, 0) => Ok(()),
+            _ => Err(ModeError::NotBlockAligned),
+        };
+        assert!(same(&check_cbc_len(len), &expected));
+    }
+
+    /// `inc32` is inc_32 of SP 800-38D §6.2: the leftmost 96 bits as they
+    /// were, then int(LSB_32(X)) + 1 mod 2^32.
+    ///
+    /// Bound: none. The block is any of the 2^128.
+    #[kani::proof]
+    fn inc32_is_its_definition() {
+        let block: [u8; 16] = kani::any();
+        let x = u128::from_be_bytes(block);
+        let low = x % (1 << 32);
+        let mut out = block;
+        inc32(&mut out);
+        assert!(u128::from_be_bytes(out) == (x - low) + (low + 1) % (1 << 32));
+    }
+
+    /// `inc128_for_ctr` is the standard incrementing function of SP 800-38A
+    /// Appendix B.1 over the whole block: x + 1 mod 2^128.
+    ///
+    /// Bound: none. The block is any of the 2^128, and the loop runs at most
+    /// once for each of its 16 bytes.
+    #[kani::proof]
+    #[kani::unwind(17)]
+    fn inc128_is_its_definition() {
+        let block: [u8; 16] = kani::any();
+        let x = u128::from_be_bytes(block);
+        let mut out = block;
+        inc128_for_ctr(&mut out);
+        let expected = if x == u128::MAX { 0 } else { x + 1 };
+        assert!(u128::from_be_bytes(out) == expected);
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {

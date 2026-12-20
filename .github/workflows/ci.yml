@@ -107,13 +107,15 @@ jobs:
       - run: rustup target add aarch64-apple-darwin aarch64-unknown-linux-gnu
       - run: cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
       - run: cargo clippy --workspace --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
-      # Every `unsafe` block in `rbg.rs`, `drbg.rs`, `oxicrypt-platform` and
-      # the shared pointer helpers of `oxicrypt-ffi` carries a `SAFETY`
-      # comment, with default and `fault-injection` features, on the host,
-      # macOS, Windows and Android on aarch64: together the targets that
-      # compile each `cfg` arm of `oxicrypt-platform` holding an `unsafe`
-      # block. Code under `cfg(kani)` or `cfg(miri)` is not compiled here. The script holds
-      # the list of what it watches and fails closed.
+      # Every `unsafe` block in the AES and DRBG files of `oxicrypt-ffi`, in
+      # `oxicrypt-platform`, in `oxicrypt-aes-accel` and in the shared
+      # pointer helper carries a `SAFETY` comment, with default and
+      # `fault-injection` features, on the host, macOS, Windows and Android
+      # on aarch64: together the targets that compile each `cfg` arm of
+      # `oxicrypt-platform` holding an `unsafe` block. Code under
+      # `cfg(kani)` or `cfg(miri)` is not compiled here, and the script
+      # reads it as text. The script holds the list of what it watches and
+      # fails closed.
       - run: rustup target add x86_64-pc-windows-msvc aarch64-linux-android
       - run: ./scripts/check-unsafe-safety-comments.sh
 
@@ -835,8 +837,8 @@ jobs:
             target/release/c-integration/signed/liboxicrypt_ffi.so \
             target/release/oxicrypt-integrity-sign
 
-  # The lock-protected static cell behind the DRBG seed path, the AES mode
-  # cores and the DRBG functions of the C interface are checked for
+  # The lock-protected static cell behind the DRBG seed path, the AES modes,
+  # CMAC, and the AES and DRBG functions of the C interface are checked for
   # undefined behaviour under Miri; the SpinCell tests build the cell with a
   # reduced spin bound.
   miri:
@@ -864,6 +866,8 @@ jobs:
             --skip tests::spincell_child_wipes_parent_contents 2>&1 | tee /tmp/miri-platform.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-platform.log \
             || { echo "the oxicrypt-platform Miri run passed no tests" >&2; exit 1; }
+      # `testing-interfaces` builds the module as the ACVP tests do, with the
+      # ECB and raw functions public.
       # The first seven skipped tests run their bodies through
       # `test_support::isolated`, which re-executes the test binary as a
       # child process; Miri cannot spawn a process and aborts the run. They
@@ -883,10 +887,24 @@ jobs:
       # 20-byte payload run under Miri in
       # `ccm_substitute_nonce_never_verifies`, and the long payload is checked
       # by the test job.
+      # `ccm_decrypt_one_error_for_all_invalid_inputs_long_payload` is skipped
+      # for its cost under interpretation: it opens 65,536 bytes, about 8,200
+      # block operations. The other invalid inputs run under Miri in
+      # `ccm_decrypt_one_error_for_all_invalid_inputs`, and the long payload
+      # is checked by the test job.
+      # `ccm_invocation_accounting_long_aad` is skipped for its cost under
+      # interpretation: four passes over 0xFF00 bytes of associated data,
+      # about 16,300 block operations in all. The other lengths run under
+      # Miri in `ccm_invocation_accounting`, and the long associated data is
+      # checked by the test job.
+      # `kwp_length_limits` runs in part: its calls of the four public KWP
+      # functions on inputs up to 2^32 + 8 bytes are compiled out under Miri,
+      # which would allocate the whole input. The length functions they call
+      # run under Miri at the same limits, and the test job makes the calls.
       # Fail closed on a run that passes no test.
       - run: |
           set -o pipefail
-          cargo +nightly miri test -p oxicrypt-aes --lib -- \
+          cargo +nightly miri test -p oxicrypt-aes --features testing-interfaces --lib -- \
             --skip all_kats_pass \
             --skip forbidden_mode_refused_under_cnsa_profile \
             --skip held_token_refused_after_error_state \
@@ -895,18 +913,33 @@ jobs:
             --skip set_key_states_module_failed \
             --skip ecb_key_self_test_admission \
             --skip ccm_aad_length_encoding_boundary \
-            --skip ccm_substitute_nonce_never_verifies_long_payload 2>&1 | tee /tmp/miri-aes.log
+            --skip ccm_substitute_nonce_never_verifies_long_payload \
+            --skip ccm_decrypt_one_error_for_all_invalid_inputs_long_payload \
+            --skip ccm_invocation_accounting_long_aad 2>&1 | tee /tmp/miri-aes.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-aes.log \
             || { echo "the oxicrypt-aes Miri run passed no tests" >&2; exit 1; }
-      # The DRBG unit tests of oxicrypt-ffi, `rbg::tests::` and
-      # `drbg::tests::`. Most call `in_own_process`, which runs the test alone
-      # in a child process of the test binary; Miri cannot start a process.
-      # So each test runs in a Miri process of its own, with the variable
-      # that marks the child set, and its body runs in place as it would in
-      # the child. `fault-injection` supplies the seam that replaces the seed
+      # The two skipped tests run their bodies through the crate's own
+      # `test_support::isolated`, which starts a child process, as in the
+      # step above. They run in the test job. The other six callers are
+      # behind `fault-injection` and compiled out of this step.
+      # Fail closed on a run that passes no test.
+      - run: |
+          set -o pipefail
+          cargo +nightly miri test -p oxicrypt-cmac --features testing-interfaces --lib -- \
+            --skip all_kats_pass \
+            --skip forbidden_mode_refused_under_cnsa_profile 2>&1 | tee /tmp/miri-cmac.log
+          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-cmac.log \
+            || { echo "the oxicrypt-cmac Miri run passed no tests" >&2; exit 1; }
+      # The AES and DRBG unit tests of oxicrypt-ffi, `aes::tests::`,
+      # `rbg::tests::` and `drbg::tests::`. Many run alone in a child process
+      # of the test binary, through `in_own_process`; Miri cannot start a
+      # process. So each test runs in a Miri process of its own, with the
+      # variable that marks the child set, and its body runs in place as it
+      # would in the child. `fault-injection` supplies the seam that replaces the seed
       # path's draw, because Miri cannot execute the entropy source's counter
       # reads.
-      # Skipped, each of which runs in the test job:
+      # Skipped here. The `c-integration` job runs every test of the crate with
+      # `fault-injection`, these among them:
       # - `rbg::tests::drbg_header_statements` and
       #   `rbg::tests::no_raw_output_copies` read the crate's source files,
       #   which Miri's isolation refuses. They run no unsafe code.
@@ -914,15 +947,23 @@ jobs:
       #   `rbg::tests::label_index_knows_the_environment_row_label` and
       #   `rbg::tests::label_index_knows_the_reported_label` draw from the
       #   entropy source itself, whose counter reads Miri cannot execute.
+      # - `aes::tests::ccm_open_unrepresentable_length_returns_22_charged_as_a_wrong_tag`
+      #   is skipped for its cost under interpretation: it opens 65,536 bytes
+      #   twice, about 16,400 block operations in all. The same assertions on
+      #   20 bytes run under Miri in
+      #   `aes::tests::ccm_open_bad_nonce_length_returns_22_charged_as_a_wrong_tag`.
+      # - The tests of `aes::fault_tests::` are not selected. They put every
+      #   exported AES function through each refusal, and `aes::tests::` enters
+      #   each of those functions under Miri.
       # Fail closed: every test must report one pass, and each module must
       # have at least one test.
       - run: |
           set -euo pipefail
           args=(-p oxicrypt-ffi --features fault-injection --lib)
-          skip='^rbg::tests::(drbg_header_statements|no_raw_output_copies|inherited_handle_is_taken_over_by_one_thread|label_index_knows_the_environment_row_label|label_index_knows_the_reported_label)$'
+          skip='^(rbg::tests::(drbg_header_statements|no_raw_output_copies|inherited_handle_is_taken_over_by_one_thread|label_index_knows_the_environment_row_label|label_index_knows_the_reported_label)|aes::tests::ccm_open_unrepresentable_length_returns_22_charged_as_a_wrong_tag)$'
           listed="$(cargo +nightly miri test "${args[@]}" -- --list)"
-          tests="$(sed -n 's/: test$//p' <<<"$listed" | grep -E '^d?rbg::tests::' | grep -Ev "$skip" || true)"
-          for m in rbg drbg; do
+          tests="$(sed -n 's/: test$//p' <<<"$listed" | grep -E '^(aes|d?rbg)::tests::' | grep -Ev "$skip" || true)"
+          for m in aes rbg drbg; do
             n="$(grep -c "^$m::tests::" <<<"$tests" || true)"
             [ "$n" -gt 0 ] || { echo "no $m::tests:: test to run under Miri" >&2; exit 1; }
             echo "$m::tests:: $n tests"

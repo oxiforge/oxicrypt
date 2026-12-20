@@ -894,6 +894,120 @@ fn ccm_open<C: BlockCipher>(
     Ok(())
 }
 
+/// Kani proofs of the CCM limits and of the blocks of SP 800-38C Appendix A,
+/// run by `cargo kani -p oxicrypt-aes`.
+#[cfg(kani)]
+mod proofs {
+    use super::{B, ModeError, NonceBlock, check_ccm_lengths, malformed, validate_params};
+    use crate::modes::proofs::same;
+
+    /// The CCM limits: a nonce of 7 to 13 bytes, a payload under 2^(8q)
+    /// bytes for q = 15 − n, associated data of at most 2^64 − 2^16 − 1
+    /// bytes and a tag of 8, 10, 12, 14 or 16 bytes. Each is refused with its
+    /// own error, and [`malformed`] flags exactly a nonce, a payload or
+    /// associated data that the encryption refuses.
+    ///
+    /// Every accepted set of lengths is one SP 800-38C Appendix A.1 allows:
+    /// n in 7..=13 with n + q = 15, p below 2^(8q), a below 2^64 and t in
+    /// {4, 6, 8, 10, 12, 14, 16}.
+    ///
+    /// Bound: none. The four lengths are any `usize` of the 64-bit target
+    /// the proof runs on.
+    #[kani::proof]
+    fn ccm_length_limits() {
+        let (nonce, aad, payload, tag): (usize, usize, usize, usize) = kani::any();
+        let nonce_ok = 7 <= nonce && nonce <= 13;
+        let payload_ok = nonce_ok && (payload as u128) < 1u128 << (8 * (15 - nonce));
+        let aad_ok = aad as u128 <= (1u128 << 64) - (1 << 16) - 1;
+        let tag_ok = tag == 8 || tag == 10 || tag == 12 || tag == 14 || tag == 16;
+        let lengths = if !nonce_ok {
+            Err(ModeError::InvalidNonceLength)
+        } else if !payload_ok {
+            Err(ModeError::InvalidPayloadLength)
+        } else {
+            Ok(())
+        };
+        assert!(same(&check_ccm_lengths(nonce, payload), &lengths));
+        let all = if lengths.is_err() {
+            lengths
+        } else if !tag_ok {
+            Err(ModeError::InvalidTagLength)
+        } else if !aad_ok {
+            Err(ModeError::InvalidAadLength)
+        } else {
+            Ok(())
+        };
+        assert!(same(&validate_params(nonce, aad, payload, tag), &all));
+        let accepted = nonce_ok && payload_ok && aad_ok;
+        assert!(malformed(nonce, aad, payload) == u8::from(!accepted));
+    }
+
+    /// Any nonce of 7 to 13 bytes, as an array and a length, and any integer
+    /// its length field of q = 15 − n octets holds.
+    fn nonce_and_field() -> ([u8; 13], usize, u64) {
+        let (nonce, len, field): ([u8; 13], usize, u64) = kani::any();
+        kani::assume(7 <= len && len <= 13);
+        kani::assume(u128::from(field) < 1u128 << (8 * (15 - len)));
+        (nonce, len, field)
+    }
+
+    /// Reads `block` back by the layout B0 and the counter blocks share
+    /// (SP 800-38C Appendix A, Tables 2 and 3): q from bits 0 to 2 of octet
+    /// 0, the nonce in octets 1 to 15 − q, and the integer in the last q
+    /// octets. Asserts the nonce and returns octet 0 without q, and the
+    /// integer.
+    fn decode(block: [u8; B], nonce: &[u8; 13], len: usize) -> (u8, u128) {
+        let q = usize::from(block[0] % 8) + 1;
+        assert!(q == 15 - len);
+        for k in 0..13 {
+            assert!(k >= len || block[1 + k] == nonce[k]);
+        }
+        let field = u128::from_be_bytes(block) % (1u128 << (8 * q));
+        (block[0] / 8, field)
+    }
+
+    /// B0 decodes to the associated-data flag, the tag length, the nonce and
+    /// the payload length it was built from (SP 800-38C Appendix A.2.1,
+    /// Tables 1 and 2), with its Reserved bit 0.
+    ///
+    /// Bound: the nonce lengths and tag lengths the module offers, and the
+    /// payload lengths the length field of each holds, which are the calls
+    /// `validate_params` accepts. Every nonce and payload length among them
+    /// is covered.
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn ccm_b0_decodes() {
+        let (nonce, len, plen) = nonce_and_field();
+        let (adata, tlen): (bool, usize) = kani::any();
+        kani::assume(tlen == 8 || tlen == 10 || tlen == 12 || tlen == 14 || tlen == 16);
+        let block = NonceBlock::new(&nonce[..len]).b0(adata, tlen, plen);
+        let (flags, q_field) = decode(block, &nonce, len);
+        // Octet 0 without its low three bits: [(t - 2) / 2] in three bits,
+        // then Adata, then Reserved.
+        assert!(2 * usize::from(flags % 8) + 2 == tlen);
+        assert!((flags / 8) % 2 == u8::from(adata));
+        assert!(flags / 16 == 0);
+        assert!(q_field == u128::from(plen));
+    }
+
+    /// Each counter block decodes to the nonce and the counter it was built
+    /// from (SP 800-38C Appendix A.3, Tables 3 and 4), with bits 3 to 7 of
+    /// its first octet 0.
+    ///
+    /// Bound: the nonce lengths the module offers, and the counters the
+    /// length field of each holds. The counter of a payload `validate_params`
+    /// accepts is at most its length in blocks, so it is among them.
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn ccm_counter_block_decodes() {
+        let (nonce, len, counter) = nonce_and_field();
+        let block = NonceBlock::new(&nonce[..len]).ctr(counter);
+        let (flags, i) = decode(block, &nonce, len);
+        assert!(flags == 0);
+        assert!(i == u128::from(counter));
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
@@ -1177,15 +1291,6 @@ mod tests {
                 "nonce length {nonce_len}"
             );
         }
-        // A 13-byte nonce leaves a 2-byte length field, so 2^16 bytes of
-        // payload cannot be represented.
-        let long = std::vec![0u8; 1 << 16];
-        let mut long_out = std::vec![SENTINEL; 1 << 16];
-        assert_eq!(
-            ccm_decrypt(&k, &NONCE, b"aad", &long, &tag, &mut long_out),
-            Err(ModeError::TagMismatch)
-        );
-        assert!(long_out.iter().all(|&b| b == SENTINEL));
         let mut bad_tag = tag.clone();
         bad_tag[0] ^= 1;
         assert_eq!(
@@ -1212,6 +1317,9 @@ mod tests {
             ccm_encrypt(&k, &NONCE[..6], b"aad", &pt, &mut ct_out, &mut tag_out),
             Err(ModeError::InvalidNonceLength)
         );
+        // A 13-byte nonce leaves a 2-byte length field, so 2^16 bytes of
+        // payload cannot be represented.
+        let long = std::vec![0u8; 1 << 16];
         let mut long_ct = std::vec![0u8; 1 << 16];
         assert_eq!(
             ccm_encrypt(&k, &NONCE, b"aad", &long, &mut long_ct, &mut tag_out),
@@ -1225,6 +1333,23 @@ mod tests {
             ccm_encrypt(&k, &NONCE, b"aad", &pt, &mut ct_out, &mut tag_out[..15]),
             Err(ModeError::InvalidTagLength)
         );
+    }
+
+    /// A ciphertext of 2^16 bytes, which the 2-byte length field of a 13-byte
+    /// nonce cannot represent, returns the `TagMismatch` of the other invalid
+    /// inputs with the output unwritten.
+    #[test]
+    fn ccm_decrypt_one_error_for_all_invalid_inputs_long_payload() {
+        crate::test_support::start_module();
+        let mut k = CcmKey::new();
+        k.set_key(&KEY, 16).unwrap();
+        let long = std::vec![0u8; 1 << 16];
+        let mut out = std::vec![SENTINEL; 1 << 16];
+        assert_eq!(
+            ccm_decrypt(&k, &NONCE, b"aad", &long, &[0u8; 16], &mut out),
+            Err(ModeError::TagMismatch)
+        );
+        assert!(out.iter().all(|&b| b == SENTINEL));
     }
 
     /// A malformed input makes the block-cipher calls of a wrong tag over
@@ -1445,10 +1570,11 @@ mod tests {
 
     /// Each operation is charged the block-cipher calls that a successful
     /// operation of its direction and lengths makes, counted through
-    /// [`Counting`]: with no AAD, with AAD under each length encoding,
+    /// [`Counting`]: with no AAD, with AAD under the 2-byte length encoding,
     /// with an empty payload, with a partial block, on a failed
-    /// decryption and on an invalid input. The caller's buffer errors
-    /// spend nothing.
+    /// decryption and on an invalid input. The charge of the 10-byte
+    /// encoding is checked against a constant, and the caller's buffer
+    /// errors spend nothing.
     #[test]
     fn ccm_invocation_accounting() {
         crate::test_support::start_module();
@@ -1498,17 +1624,16 @@ mod tests {
         );
         assert_eq!(charge(&k), full, "invalid input");
 
-        let aad6 = std::vec![6u8; 0xff00];
-        let (ct, tag) = seal(&k, &aad6, b"");
+        let (empty, empty_tag) = seal(&k, &aad2, b"");
         assert_eq!(
             charge(&k),
-            encrypt_calls(&k, &aad6, b""),
-            "6-byte AAD encoding, empty payload"
+            encrypt_calls(&k, &aad2, b""),
+            "encrypt, empty payload"
         );
-        ccm_decrypt(&k, &NONCE, &aad6, &ct, &tag, &mut []).unwrap();
+        ccm_decrypt(&k, &NONCE, &aad2, &empty, &empty_tag, &mut []).unwrap();
         assert_eq!(
             charge(&k),
-            decrypt_calls(&k, &aad6, &ct, &tag),
+            decrypt_calls(&k, &aad2, &empty, &empty_tag),
             "decrypt, empty payload"
         );
 
@@ -1539,6 +1664,25 @@ mod tests {
             Err(ModeError::LengthMismatch)
         );
         assert_eq!(k.invocations(), before);
+    }
+
+    /// [`ccm_invocation_accounting`] for 0xFF00 bytes of AAD, the shortest
+    /// that takes the 6-byte length encoding.
+    #[test]
+    fn ccm_invocation_accounting_long_aad() {
+        crate::test_support::start_module();
+        let mut k = CcmKey::new();
+        k.set_key(&KEY, 16).unwrap();
+        let aad = std::vec![6u8; 0xff00];
+        let (ct, tag) = seal(&k, &aad, b"");
+        let sealed = k.invocations();
+        assert_eq!(sealed, encrypt_calls(&k, &aad, b""), "encrypt");
+        ccm_decrypt(&k, &NONCE, &aad, &ct, &tag, &mut []).unwrap();
+        assert_eq!(
+            k.invocations() - sealed,
+            decrypt_calls(&k, &aad, &ct, &tag),
+            "decrypt"
+        );
     }
 
     /// A key preloaded to 2^61 less one operation's invocations performs
