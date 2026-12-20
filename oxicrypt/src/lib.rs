@@ -141,8 +141,9 @@
 //! double-pipeline mode; each with HMAC-SHA-256, HMAC-SHA-384 or
 //! HMAC-SHA-512, returning [`Okm`].
 //! AES keys are handles of one mode each ([`AesGcmKey`], [`AesCcmKey`],
-//! [`AesCbcKey`], [`AesCtrKey`], [`AesKwKey`], [`AesCmacKey`]), built from 16,
-//! 24 or 32 key bytes. AES-GCM encryption takes a [`Drbg`], from which the
+//! [`AesCbcKey`], [`AesCtrKey`], [`AesXtsKey`], [`AesKwKey`], [`AesCmacKey`]),
+//! built from 16, 24 or 32 key bytes, or for AES-XTS from the 32 or 64 of its
+//! two keys. AES-GCM encryption takes a [`Drbg`], from which the
 //! module draws each 96-bit IV, and returns the IV with the tag in
 //! [`GcmSealed`]. Where a C function takes an output, tag or MAC without its
 //! length, the AES method checks the slice's size, and on a module that is
@@ -346,6 +347,10 @@
 //! - `oxi_aes_cmac_key_free`
 //! - `oxi_aes_cmac`
 //! - `oxi_aes_cmac_verify`
+//! - `oxi_aes_xts_key_new`
+//! - `oxi_aes_xts_key_free`
+//! - `oxi_aes_xts_encrypt`
+//! - `oxi_aes_xts_decrypt`
 //! - `oxi_hmac_drbg_sha256_new_rbg`
 //! - `oxi_hmac_drbg_sha384_new_rbg`
 //! - `oxi_hmac_drbg_sha512_new_rbg`
@@ -426,7 +431,8 @@ mod tests;
 pub use error::{DetailError, Error, InitError, Site};
 pub use module::{Fingerprint, IntegrityStatus, Module, Profile};
 pub use ops::{
-    AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, Drbg, DrbgKind, GcmSealed,
+    AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, AesXtsKey, Drbg, DrbgKind,
+    GcmSealed,
 };
 pub use secret::{
     HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,

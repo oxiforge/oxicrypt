@@ -46,5 +46,5 @@ Not covered, because the profile and the module state belong to the whole proces
 - `Internal = 255`: AddressSanitizer stops the run when an allocation fails.
 - Handles used by two threads, or inherited across a fork.
 - A length that its function accepts but that is above 2^17 bytes, which the target puts no memory behind.
-- A CBC or CTR key constructor that ignores part of its key: those modes authenticate nothing, so another key opens a ciphertext to other bytes and not to a refusal. The vectors of the module's own tests cover it.
+- A CBC, CTR or XTS key constructor that ignores part of its key: those modes authenticate nothing, so another key opens a ciphertext to other bytes and not to a refusal. The vectors of the module's own tests cover it.
 - A KWP ciphertext whose integrity value has the right 4-byte prefix and a wrong length indicator or non-zero padding. Every KWP ciphertext the target offers was either made by a wrap or fails at the prefix, so an unwrap that skips the other two checks goes unreported. The tests `kwp_unwrap_single_exit_masked_padding`, `kwp_unwrap_single_block_masked_padding` and `kwp_check_internal_refuses_each_fault` in `crates/oxicrypt-aes/src/kw.rs` cover them.

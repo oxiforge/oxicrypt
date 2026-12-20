@@ -186,6 +186,25 @@ let mut ct = vec![0u8; plaintext.len()];  // Must be block-aligned
 cbc_encrypt(&key, &iv, &plaintext, &mut ct)?;
 ```
 
+### AES-XTS (storage encryption)
+
+```rust
+use oxicrypt_aes::{XtsKey, xts_decrypt, xts_encrypt};
+
+// 64 bytes are two independent AES-256 keys, Key_1 then Key_2. Every data
+// unit under this key is one 512-byte sector.
+let mut key = XtsKey::new();
+key.set_key(&two_keys, 512)?;
+let mut ct = vec![0u8; sector.len()];
+xts_encrypt(&key, sector_number, &sector, &mut ct)?;
+let mut pt = vec![0u8; ct.len()];
+xts_decrypt(&key, sector_number, &ct, &mut pt)?;
+```
+
+The data unit number is a `u128`. XTS gives confidentiality for storage and
+authenticates nothing: a changed ciphertext decrypts to other plaintext and no
+error.
+
 ### Key wrapping (SP 800-38F)
 
 ```rust

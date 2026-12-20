@@ -585,7 +585,7 @@ fn selftest_runs_the_whole_inventory_and_indicates_pass() {
 
 /// The ML-KEM self-tests run at power-up as a group of their own, listed
 /// directly after ML-DSA, and the printed total is every inventory group plus
-/// the integrity group and the entropy source's line: 117 for this inventory.
+/// the integrity group and the entropy source's line: 119 for this inventory.
 #[test]
 fn selftest_lists_ml_kem_group() {
     let oxi = scratch("selftest-ml-kem");
@@ -622,8 +622,8 @@ fn selftest_lists_ml_kem_group() {
 
     let expected = oxicrypt_integrity::KATS.len() + 1 + power_up::power_up_tests().len();
     assert_eq!(
-        expected, 117,
-        "the power-up set is {expected} self-tests, not 117; oxi/README.md's sample is stale"
+        expected, 119,
+        "the power-up set is {expected} self-tests, not 119; oxi/README.md's sample is stale"
     );
     let total = format!("{expected} of {expected} self-tests passed");
     assert!(

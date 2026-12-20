@@ -30,9 +30,9 @@
  * 1. Its pointers. A NULL required pointer returns OXI_RESULT_NULL_POINTER
  *    (10), before any other check: the key handle, the DRBG handle, the key
  *    bytes of a `_key_new` whatever `key_len` is, and every buffer of fixed
- *    size (an IV, a counter, a tag, a MAC, `iv_out`, `tag_out`, `written`,
- *    and the `out` of a `_key_new` or `_key_invocations`). Then
- *    OXI_RESULT_INVALID_INPUT (5) is returned for
+ *    size (an IV, a counter, a data unit number, a tag, a MAC, `iv_out`,
+ *    `tag_out`, `written`, and the `out` of a `_key_new` or
+ *    `_key_invocations`). Then OXI_RESULT_INVALID_INPUT (5) is returned for
  *    - a key handle of another mode;
  *    - any other pointer that is NULL with a non-zero length, the CCM nonce
  *      included: NULL with a length of 0 is an empty buffer;
@@ -106,9 +106,11 @@ typedef enum {
    length out of range or above `SIZE_MAX / 2`, overlapping ranges, a range past the top of
    the address space, a key handle of another mode, or a DRBG handle inherited across
    `fork`. An `oxi_aes_*_key_new*` function returns it for a key length other than 16, 24 or
-   32 and for a tag length, MAC length, count or limit out of range. The AES functions, and
-   the DRBG functions for their optional inputs, return it for a NULL pointer with a non-zero
-   length where the pointer may be NULL with a length of 0.
+   32, for AES-XTS other than 32 or 64, and for a tag length, MAC length, data unit length,
+   count or limit out of range; `oxi_aes_xts_key_new` also returns it for a key whose two
+   halves are equal. The AES functions, and the DRBG functions for their optional inputs,
+   return it for a NULL pointer with a non-zero length where the pointer may be NULL with a
+   length of 0.
    */
   OXI_RESULT_INVALID_INPUT = 5,
   /*
@@ -199,7 +201,8 @@ typedef enum {
    An AES-KW or AES-KWP input is too short or not a multiple of 8
    bytes: a KW plaintext below 16 bytes, a KW ciphertext below 24, a
    KWP ciphertext below 16, or any of these that is not a multiple of
-   8; or an empty KWP plaintext.
+   8; or an empty KWP plaintext. Or an AES-XTS input is not of the
+   key's data unit length.
    */
   OXI_RESULT_LENGTH_MISMATCH = 23,
   /*
@@ -386,6 +389,21 @@ typedef struct OxiAesGcmKey OxiAesGcmKey;
  that no other thread is using the handle.
  */
 typedef struct OxiAesKwKey OxiAesKwKey;
+
+/*
+ Opaque AES-XTS key handle: a key of 32 or 64 bytes, Key1 then Key2, and
+ its data unit length. Built by [`oxi_aes_xts_key_new`], released by
+ [`oxi_aes_xts_key_free`], and refused with `InvalidInput = 5` by the
+ symbols of every other mode, which read the allocation's leading
+ `OxiKeyHeader` (a mode kind and a magic this crate writes at
+ construction) before any typed access.
+
+ Any number of threads may call the mode's functions with the same handle
+ at the same time: every function takes the handle shared, and no call
+ changes any state through it. [`oxi_aes_xts_key_free`] alone requires
+ that no other thread is using the handle.
+ */
+typedef struct OxiAesXtsKey OxiAesXtsKey;
 
 /*
  Opaque CTR_DRBG-AES-128 handle. See `OxiHmacDrbgSha256` for the
@@ -8379,6 +8397,97 @@ int oxi_aes_ctr(const OxiAesCtrKey *key,
                 const uint8_t *in,
                 uintptr_t len,
                 uint8_t *out);
+
+/*
+ Construct an AES-XTS key handle (SP 800-38E, IEEE Std 1619) from
+ `key_len` bytes of key material, Key1 then Key2, with a data unit length
+ of `data_unit_len` bytes, fixed for the key.
+
+ On success the handle is written to `*out`; release it with
+ [`oxi_aes_xts_key_free`]. A NULL `key` or `out` returns
+ `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+ `key` returns `InvalidInput = 5`. A module that is not operational
+ returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+ Then a `key_len` other than 32 (XTS-AES-128) or 64 (XTS-AES-256) returns
+ `InvalidInput = 5`, a key size the active profile does not permit
+ `AlgorithmRestricted = 6`, and a `data_unit_len` outside 16 to
+ 16,777,216 bytes, or a Key1 equal to Key2, `InvalidInput = 5`. The module
+ state is read again before the handle is written: when the module has
+ failed, the key is zeroized and released and `NotOperational = 1` is
+ returned. On any failure `*out` is unchanged.
+
+ # Safety
+
+ `key` must be NULL or valid for reads of `key_len` bytes; `out` must be
+ NULL or valid for a write of one pointer.
+ */
+int oxi_aes_xts_key_new(const uint8_t *key,
+                        uintptr_t key_len,
+                        uintptr_t data_unit_len,
+                        OxiAesXtsKey **out);
+
+/*
+ Free an AES-XTS key handle, zeroizing both key schedules. NULL frees
+ nothing. A handle of another mode frees nothing and stays live, to be
+ freed by its own mode's `_key_free`.
+
+ # Safety
+
+ `key` must be NULL or a live key handle that no other thread is using.
+ An AES-XTS handle is dangling once the call returns.
+ */
+void oxi_aes_xts_key_free(OxiAesXtsKey *key);
+
+/*
+ AES-XTS encryption of one data unit (SP 800-38E, IEEE Std 1619 §5.3),
+ for storage confidentiality only: it authenticates nothing.
+
+ Buffers: `data_unit`, 16 bytes, the data unit's number as a
+ little-endian integer; `in`, `len` bytes, the data unit; `out`, `len`
+ writable bytes. A NULL `key` or `data_unit` returns `NullPointer = 10`.
+ No range may overlap `out` or the handle: an overlap, in-place encryption
+ included, returns `InvalidInput = 5`, as do a handle of another mode and
+ a NULL `in` or `out` with a non-zero `len`. A module that is not
+ operational returns `NotOperational = 1`.
+
+ A `len` other than the key's data unit length then returns
+ `LengthMismatch = 23`. Staging memory that cannot be had returns
+ `Internal = 255`. The module state is read again before `out` is
+ written: when the module has failed, `NotOperational = 1` is returned.
+ `out` is written only on success.
+
+ # Safety
+
+ `key` must be NULL or a live key handle, and every non-NULL buffer valid
+ for its stated length.
+ */
+int oxi_aes_xts_encrypt(const OxiAesXtsKey *key,
+                        const uint8_t *data_unit,
+                        const uint8_t *in,
+                        uintptr_t len,
+                        uint8_t *out);
+
+/*
+ AES-XTS decryption of one data unit (SP 800-38E, IEEE Std 1619 §5.4).
+ An altered ciphertext decrypts to a different plaintext and no error.
+
+ The buffers and codes of [`oxi_aes_xts_encrypt`], with `in` the
+ ciphertext and `out` the plaintext: `NullPointer = 10` for a NULL `key`
+ or `data_unit`, `InvalidInput = 5`, `NotOperational = 1`,
+ `LengthMismatch = 23` for a `len` other than the key's data unit length,
+ `Internal = 255`, and `NotOperational = 1` when the module has failed
+ before `out` is written.
+
+ # Safety
+
+ `key` must be NULL or a live key handle, and every non-NULL buffer valid
+ for its stated length.
+ */
+int oxi_aes_xts_decrypt(const OxiAesXtsKey *key,
+                        const uint8_t *data_unit,
+                        const uint8_t *in,
+                        uintptr_t len,
+                        uint8_t *out);
 
 /*
  Construct an AES key-wrap key handle from `key_len` bytes of key

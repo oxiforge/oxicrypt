@@ -469,6 +469,57 @@ fn aes_ctr_aft_round_trip() {
     );
 }
 
+/// NIST's sample cases with each test holding only the data unit number
+/// field its group's `tweakMode` names, so the handler cannot read the
+/// other one. Every group is answered: both key sizes, both directions and
+/// both tweak modes, 72 cases in all.
+#[test]
+fn aes_xts_aft_round_trip() {
+    ensure_initialized().unwrap();
+    let slice =
+        load("../vendor/nist/acvp-server/gen-val/json-files/ACVP-AES-XTS-2.0/kat-slice.json");
+    let expected = collect_aes_expected(&slice);
+    assert_eq!(expected.len(), 72);
+
+    let mut prompt = slice;
+    strip_aes_answers_in_place(&mut prompt);
+    let JsonValue::Object(root) = &mut prompt else {
+        panic!("the slice is not an object");
+    };
+    let Some((_, JsonValue::Array(groups))) = root.iter_mut().find(|(k, _)| k == "testGroups")
+    else {
+        panic!("the slice has no testGroups");
+    };
+    let mut kinds = std::collections::HashSet::new();
+    for g in groups.iter_mut() {
+        let text = |name: &str| g.get(name).and_then(JsonValue::as_str).unwrap().to_string();
+        let (direction, tweak) = (text("direction"), text("tweakMode"));
+        let key_len = g.get("keyLen").and_then(JsonValue::as_u64).unwrap();
+        strip_field(
+            g,
+            match tweak.as_str() {
+                "hex" => "sequenceNumber",
+                "number" => "tweakValue",
+                other => panic!("tweakMode {other}"),
+            },
+        );
+        kinds.insert((direction, tweak, key_len));
+    }
+    assert_eq!(kinds.len(), 8, "{kinds:?}");
+
+    let registry = dispatch::with_default_handlers();
+    let response = dispatch::process(&prompt, &registry).unwrap();
+    let answered: HashMap<i64, String> = collect_aes_response(&response).into_iter().collect();
+    assert_eq!(answered.len(), expected.len());
+    for (tc_id, field, value) in expected {
+        assert_eq!(
+            answered[&tc_id],
+            value.to_ascii_uppercase(),
+            "{field} of tcId {tc_id}"
+        );
+    }
+}
+
 // The AES AEAD and key-wrap modes have richer response shapes than
 // ECB/CBC/CTR:
 //

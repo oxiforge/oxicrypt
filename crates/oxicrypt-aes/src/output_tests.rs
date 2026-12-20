@@ -26,10 +26,10 @@ use crate::seam::{FailurePoint, fail_at};
 use crate::set_key_tests::FixedRbg;
 use crate::test_support::{FAILED, isolated, start_module};
 use crate::{
-    CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, cbc_decrypt, cbc_encrypt,
+    CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, XtsKey, cbc_decrypt, cbc_encrypt,
     ccm_decrypt, ccm_encrypt, ctr, ecb_decrypt, ecb_encrypt, gcm_decrypt, gcm_encrypt, kw_unwrap,
     kw_unwrap_inverse, kw_wrap, kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse, kwp_wrap,
-    kwp_wrap_inverse,
+    kwp_wrap_inverse, xts_decrypt, xts_encrypt,
 };
 
 const KEY: [u8; 32] = [0x71; 32];
@@ -141,7 +141,7 @@ const fn key_wrap(
 }
 
 /// Every public mode function.
-const FUNCTIONS: [Function; 17] = [
+const FUNCTIONS: [Function; 19] = [
     block_mode(
         "ecb_encrypt",
         |_| {
@@ -282,7 +282,41 @@ const FUNCTIONS: [Function; 17] = [
         48,
         48,
     ),
+    // The tweak and three blocks of data, the last two of which are written
+    // together.
+    Function {
+        before: (FailurePoint::BlockCall, 1),
+        partway: &[(FailurePoint::BlockCall, 2), (FailurePoint::BlockCall, 3)],
+        ..block_mode(
+            "xts_encrypt",
+            |_| {
+                let mut key = XtsKey::new();
+                set_xts_key(&mut key);
+                uncounted(move |out, _| xts_encrypt(&key, 7, &PARTIAL, out))
+            },
+            45,
+        )
+    },
+    Function {
+        before: (FailurePoint::BlockCall, 1),
+        partway: &[(FailurePoint::BlockCall, 2), (FailurePoint::BlockCall, 3)],
+        ..block_mode(
+            "xts_decrypt",
+            |_| {
+                let mut key = XtsKey::new();
+                set_xts_key(&mut key);
+                uncounted(move |out, _| xts_decrypt(&key, 7, &PARTIAL, out))
+            },
+            45,
+        )
+    },
 ];
+
+/// Sets `key` for data units of the length of [`PARTIAL`].
+fn set_xts_key(key: &mut XtsKey) {
+    key.set_key(&[[0x71; 32], [0x2c; 32]].concat(), PARTIAL.len())
+        .unwrap();
+}
 
 fn set_ccm_key(key: &mut Rc<CcmKey>) {
     let key = Rc::get_mut(key).unwrap();
@@ -391,7 +425,7 @@ impl Guarded {
 }
 
 fn function(name: &str) -> &'static Function {
-    static TABLE: [Function; 17] = FUNCTIONS;
+    static TABLE: [Function; 19] = FUNCTIONS;
     TABLE.iter().find(|f| f.name == name).unwrap()
 }
 
@@ -416,7 +450,7 @@ fn each_in_a_process(test: &str, settings: &[String], body: impl Fn(&str)) {
 
 /// The crate's source files by module name, those of its tests left out.
 /// The crate root is `lib`.
-const SOURCES: [(&str, &str); 8] = [
+const SOURCES: [(&str, &str); 10] = [
     ("block", include_str!("block.rs")),
     ("ccm", include_str!("ccm.rs")),
     ("kat", include_str!("kat.rs")),
@@ -425,6 +459,8 @@ const SOURCES: [(&str, &str); 8] = [
     ("modes", include_str!("modes.rs")),
     ("observe", include_str!("observe.rs")),
     ("wipe", include_str!("wipe.rs")),
+    ("xts", include_str!("xts.rs")),
+    ("xts_alpha", include_str!("xts_alpha.rs")),
 ];
 const TEST_MODULES: [&str; 2] = ["output_tests", "set_key_tests"];
 
@@ -475,13 +511,14 @@ fn source_functions() -> BTreeSet<&'static str> {
 
 /// The hidden functions that return a [`ModeError`] for a length alone, and
 /// take no key and no buffer.
-const LENGTH_CHECKS: [&str; 7] = [
+const LENGTH_CHECKS: [&str; 8] = [
     "check_cbc_len",
     "check_ccm_lengths",
     "check_gcm_lengths",
     "check_kw_ciphertext_len",
     "check_kw_plaintext_len",
     "check_kwp_ciphertext_len",
+    "check_xts_len",
     "kwp_wrapped_len",
 ];
 
@@ -489,7 +526,7 @@ const LENGTH_CHECKS: [&str; 7] = [
 /// the source that return a [`ModeError`].
 fn covers_source() {
     let mut listed: BTreeSet<&str> = FUNCTIONS.iter().map(|f| f.name).collect();
-    assert_eq!(listed.len(), 17);
+    assert_eq!(listed.len(), 19);
     listed.extend(LENGTH_CHECKS);
     assert_eq!(listed, source_functions());
 }

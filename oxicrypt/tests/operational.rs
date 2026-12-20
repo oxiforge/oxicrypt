@@ -1724,6 +1724,12 @@ fn aes_key_lengths_are_16_24_or_32_and_cnsa2_refuses_aes_128_and_192() {
         assert_eq!(m.aes_kw_key(k).map(drop), restricted, "{n}");
         assert_eq!(m.aes_cmac_key(k, 16).map(drop), restricted, "{n}");
     }
+    // XTS-AES-128, whose key is two AES-128 keys.
+    let xts_128 = [[1u8; 16], [2; 16]].concat();
+    assert_eq!(
+        m.aes_xts_key(&xts_128, 16).map(drop),
+        Err(Error::AlgorithmRestricted)
+    );
 }
 
 #[test]
@@ -1926,6 +1932,11 @@ fn handle_debug_prints_only_the_type_name() {
     assert_eq!(format!("{:?}", m.aes_ccm_key(&k, 16).unwrap()), "AesCcmKey");
     assert_eq!(format!("{:?}", m.aes_cbc_key(&k).unwrap()), "AesCbcKey");
     assert_eq!(format!("{:?}", m.aes_ctr_key(&k).unwrap()), "AesCtrKey");
+    let two_keys = [[1u8; 32], [2; 32]].concat();
+    assert_eq!(
+        format!("{:?}", m.aes_xts_key(&two_keys, 16).unwrap()),
+        "AesXtsKey"
+    );
     assert_eq!(format!("{:?}", m.aes_kw_key(&k).unwrap()), "AesKwKey");
     assert_eq!(
         format!("{:?}", m.aes_cmac_key(&k, 16).unwrap()),

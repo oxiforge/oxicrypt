@@ -75,6 +75,10 @@
 #define LONG_AAD ((const uint8_t *)(UPPER_HALF + UPPER_HALF / 2))
 
 static const uint8_t KEY[32] = {0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe};
+/* An XTS-AES-256 key: Key_1 is KEY and Key_2 is zero, so they differ. The
+ * second has equal halves. */
+static const uint8_t XTS_KEY[64] = {0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe};
+static const uint8_t XTS_EQUAL[64] = {0};
 static const uint8_t IV[16] = {0x12, 0x16, 0x42, 0xc4, 0x21, 0x8b, 0x39, 0x1c};
 static const uint8_t AAD[16] = {0x71, 0x8d, 0x13};
 
@@ -100,6 +104,7 @@ static OxiAesGcmKey *gcm, *gcm_spent;
 static OxiAesCcmKey *ccm, *ccm_spent;
 static OxiAesCbcKey *cbc;
 static OxiAesCtrKey *ctr;
+static OxiAesXtsKey *xts;
 static OxiAesKwKey *kw;
 static OxiAesCmacKey *cmac;
 
@@ -119,7 +124,7 @@ typedef struct {
     const void *key;
     const void *foreign;
     uintptr_t key_len;
-    uintptr_t size;  /* tag_len or mac_len */
+    uintptr_t size;  /* tag_len, mac_len or data_unit_len */
     uint64_t number; /* used or limit */
     OxiDrbg *drbg;
     const uint8_t *iv;
@@ -162,9 +167,9 @@ static const struct {
 } REASONS[] = {
     {F_KEY, "both are the key pointer"},
     {F_KEY_LEN, "both are key_len"},
-    {F_PARAMETER, "both are the tag length, MAC length, count or limit"},
+    {F_PARAMETER, "both are the tag, MAC or data unit length, count or limit"},
     {F_DRBG, "both are the DRBG handle"},
-    {F_IV, "both are the IV, counter or nonce pointer"},
+    {F_IV, "both are the IV, counter, nonce or data unit number pointer"},
     {F_IV_LEN, "both need a nonce length, and no length is both"},
     {F_AAD, "both are the aad pointer"},
     {F_AAD_LEN, "both are aad_len"},
@@ -208,7 +213,7 @@ FAULT(null_key, "NULL key", 10, NUL, F_KEY, a->key = NULL)
 FAULT(null_key_empty, "NULL key, key_len 0", 10, NUL, F_KEY | F_KEY_LEN,
       (a->key = NULL, a->key_len = 0))
 FAULT(null_drbg, "NULL DRBG", 10, NUL, F_DRBG, a->drbg = NULL)
-FAULT(null_iv, "NULL IV or counter", 10, NUL, F_IV, a->iv = NULL)
+FAULT(null_iv, "NULL IV, counter or data unit number", 10, NUL, F_IV, a->iv = NULL)
 FAULT(null_iv_out, "NULL iv_out", 10, NUL, F_IV_OUT, a->iv_out = NULL)
 FAULT(null_tag, "NULL tag or MAC", 10, NUL, F_TAG, a->tag = NULL)
 FAULT(null_word, "NULL out or written", 10, NUL, F_WORD, a->word = NULL)
@@ -242,6 +247,9 @@ FAULT(word_over_handle, "out over the handle", 11, INV, F_KEY | F_WORD,
 /* Step 3. */
 FAULT(bad_key_len, "17-byte key", 30, INV, F_KEY_LEN, a->key_len = 17)
 FAULT(refused_key, "16-byte key the profile refuses", 31, RESTRICTED, F_KEY_LEN, a->key_len = 16)
+/* XTS takes no 16-byte key. Its smaller key, for AES-128, is 32 bytes. */
+FAULT(refused_xts_key, "32-byte XTS key the profile refuses", 31, RESTRICTED, F_KEY_LEN,
+      a->key_len = 32)
 
 /* Step 4. */
 FAULT(drbg_refused, "DRBG the profile refuses", 40, RESTRICTED, F_DRBG, a->drbg = refused)
@@ -267,6 +275,8 @@ FAULT(bad_gcm_count, "count 2^32 + 1", 50, INV, F_PARAMETER,
 FAULT(bad_ccm_count, "count 2^61 + 1", 50, INV, F_PARAMETER,
       a->number = ((uint64_t)1 << 61) + 1)
 FAULT(bad_limit, "limit 0", 50, INV, F_PARAMETER, a->number = 0)
+FAULT(xts_short_unit, "data unit length 15", 50, INV, F_PARAMETER, a->size = 15)
+FAULT(xts_equal_halves, "XTS key of equal halves", 50, INV, F_KEY, a->key = XTS_EQUAL)
 FAULT(short_nonce, "6-byte nonce", 50, OXI_RESULT_INVALID_NONCE_LENGTH, F_IV_LEN,
       a->iv_len = 6)
 /* Under a 13-byte nonce: a nonce of no valid length has no such limit. */
@@ -276,7 +286,8 @@ FAULT(cbc_empty, "empty CBC input", 50, PAYLOAD, F_IN_LEN | F_IN_PRESENT, a->in_
 FAULT(cbc_ragged, "31-byte CBC input", 51, OXI_RESULT_NOT_BLOCK_ALIGNED, F_IN_LEN,
       a->in_len = 31)
 FAULT(wrap_short, "12-byte input", 50, LEN, F_IN_LEN, a->in_len = SHORT_INPUT)
-FAULT(wrap_empty, "empty plaintext", 50, LEN, F_IN_LEN | F_IN_PRESENT, a->in_len = 0)
+FAULT(wrap_empty, "empty input", 50, LEN, F_IN_LEN | F_IN_PRESENT, a->in_len = 0)
+FAULT(xts_wrong_len, "31-byte input for a 32-byte data unit", 50, LEN, F_IN_LEN, a->in_len = 31)
 FAULT(small_cap, "out_cap 8", 52, OXI_RESULT_BUFFER_TOO_SMALL, F_CAP, a->cap = 8)
 #if SIZE_MAX > 0xFFFFFFFFu
 #define POW2(n) ((uintptr_t)1 << (n))
@@ -333,6 +344,9 @@ CALL(oxi_aes_cbc_encrypt, a->key, a->iv, a->in, a->in_len, a->out)
 CALL(oxi_aes_cbc_decrypt, a->key, a->iv, a->in, a->in_len, a->out)
 CALL(oxi_aes_ctr_key_new, a->key, a->key_len, a->word)
 CALL(oxi_aes_ctr, a->key, a->iv, a->in, a->in_len, a->out)
+CALL(oxi_aes_xts_key_new, a->key, a->key_len, a->size, a->word)
+CALL(oxi_aes_xts_encrypt, a->key, a->iv, a->in, a->in_len, a->out)
+CALL(oxi_aes_xts_decrypt, a->key, a->iv, a->in, a->in_len, a->out)
 CALL(oxi_aes_kw_key_new, a->key, a->key_len, a->word)
 CALL(oxi_aes_kw_wrap, a->key, a->in, a->in_len, a->out)
 CALL(oxi_aes_kw_unwrap, a->key, a->in, a->in_len, a->out)
@@ -380,7 +394,12 @@ static Args with_iv(Args a, const uint8_t *iv) {
     return a;
 }
 
-#define VALID(id, value)                                                                 \
+static Args with_key_len(Args a, uintptr_t key_len) {
+    a.key_len = key_len;
+    return a;
+}
+
+#define VALID(id, value)                                                                \
     static Args valid_##id(void) { return value; }
 VALID(new_key, base(KEY, PLAIN, 32))
 VALID(gcm_count, base(gcm, PLAIN, 32))
@@ -391,6 +410,8 @@ VALID(ccm_seal, base(ccm, PLAIN, 32))
 VALID(ccm_open, with_tag(base(ccm, CCM_CT, 32), ccm_tag))
 VALID(cbc, base(cbc, PLAIN, 32))
 VALID(ctr, base(ctr, PLAIN, 32))
+VALID(new_xts_key, with_key_len(base(XTS_KEY, PLAIN, 32), sizeof(XTS_KEY)))
+VALID(xts, base(xts, PLAIN, 32))
 VALID(kw_wrap, base(kw, PLAIN, 32))
 VALID(kw_unwrap, base(kw, KW_CT, 40))
 VALID(kw_unwrap_inverse, base(kw, KW_CT_INVERSE, 40))
@@ -441,6 +462,13 @@ static const Row ROWS[] = {
     ROW(oxi_aes_cbc_decrypt, cbc, IN_OUT_FAULTS, &null_iv, &null_out, &cbc_empty, &cbc_ragged),
     ROW(oxi_aes_ctr_key_new, new_key, NEW_KEY_FAULTS),
     ROW(oxi_aes_ctr, ctr, IN_OUT_FAULTS, &null_iv, &null_out),
+    ROW(oxi_aes_xts_key_new, new_xts_key, &null_key, &null_key_empty, &null_word, &huge_key_len,
+        &wrapping_key, &wrapping_word, &out_over_key, &bad_key_len, &refused_xts_key,
+        &xts_short_unit, &xts_equal_halves),
+    ROW(oxi_aes_xts_encrypt, xts, IN_OUT_FAULTS, &null_iv, &null_out, &wrap_empty,
+        &xts_wrong_len),
+    ROW(oxi_aes_xts_decrypt, xts, IN_OUT_FAULTS, &null_iv, &null_out, &wrap_empty,
+        &xts_wrong_len),
     ROW(oxi_aes_kw_key_new, new_key, NEW_KEY_FAULTS),
     ROW(oxi_aes_kw_wrap, kw_wrap, KW_FAULTS, ON_64_BIT(&kw_wrap_long, &kw_wrap_long_ragged)),
     ROW(oxi_aes_kw_unwrap, kw_unwrap, KW_FAULTS,
@@ -464,7 +492,7 @@ static const Row ROWS[] = {
         &huge_in_len, &wrapping_in, &in_over_handle, &bad_tag),
 };
 
-_Static_assert(COUNT(ROWS) == 28, "a row for each oxi_aes_* function that returns int");
+_Static_assert(COUNT(ROWS) == 31, "a row for each oxi_aes_* function that returns int");
 
 /* Whether a fault needs the CNSA 2.0 profile. */
 static int needs_cnsa2(const Fault *f) {
@@ -528,11 +556,11 @@ typedef struct {
  * prints before entering the new ones. */
 static const Pairs EXPECTED[2][2] = {
 #if SIZE_MAX > 0xFFFFFFFFu
-    {{703, 81, 212}, {287, 0, 0}},
-    {{93, 0, 48}, {12, 0, 0}},
+    {{756, 92, 239}, {317, 0, 0}},
+    {{100, 0, 51}, {13, 0, 0}},
 #else
-    {{537, 81, 180}, {269, 0, 0}},
-    {{87, 0, 48}, {12, 0, 0}},
+    {{590, 92, 207}, {299, 0, 0}},
+    {{94, 0, 51}, {13, 0, 0}},
 #endif
 };
 
@@ -675,6 +703,7 @@ static int under_profile(int cnsa2, int unused) {
         oxi_aes_ccm_key_new(KEY, n, 16, &ccm) != 0 ||
         oxi_aes_ccm_key_new_with_count(KEY, n, 16, (uint64_t)1 << 61, &ccm_spent) != 0 ||
         oxi_aes_cbc_key_new(KEY, n, &cbc) != 0 || oxi_aes_ctr_key_new(KEY, n, &ctr) != 0 ||
+        oxi_aes_xts_key_new(XTS_KEY, sizeof(XTS_KEY), 32, &xts) != 0 ||
         oxi_aes_kw_key_new(KEY, n, &kw) != 0 ||
         oxi_aes_cmac_key_new(KEY, n, 16, &cmac) != 0 ||
         oxi_hmac_drbg_sha384_new_rbg(&d) != 0 || oxi_drbg_instantiate(d, NULL, 0) != 0 ||

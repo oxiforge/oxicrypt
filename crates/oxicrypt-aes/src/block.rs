@@ -9,9 +9,8 @@
 //!
 //! This module implements only the raw block operation
 //! (`encrypt_block` / `decrypt_block` on a single 16-byte state)
-//! and the FIPS 197 key schedule. Modes of operation (ECB, CBC,
-//! CTR, GCM) live in sibling modules and layer on top of this
-//! primitive.
+//! and the FIPS 197 key schedule. The modes of operation live in
+//! sibling modules and layer on top of this primitive.
 //!
 //! # Side-channel posture
 //!
@@ -418,19 +417,16 @@ impl KeySchedule {
     }
 
     /// Zeroizes the schedule and leaves it without a key.
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         wipe(WipedBuffer::RoundKeys, &mut self.rk);
         self.size = None;
     }
 
-    /// Zeroizes the schedule, expands `key` into it where it lies (FIPS
-    /// 197 §5.2) and reads the module state again with `recheck`. `size` is
-    /// the size of `key`.
+    /// Zeroizes the schedule, then sets `key` as [`Self::expand`] does.
     ///
     /// # Errors
     ///
-    /// Returns the error of `recheck`, and leaves the schedule zeroized and
-    /// without a key.
+    /// Those of [`Self::expand`].
     pub(crate) fn set(
         &mut self,
         key: &[u8],
@@ -438,6 +434,23 @@ impl KeySchedule {
         recheck: fn() -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.clear();
+        self.expand(key, size, recheck)
+    }
+
+    /// Expands `key` into the schedule where it lies (FIPS 197 §5.2) and
+    /// reads the module state again with `recheck`. `size` is the size of
+    /// `key`, and the schedule must be empty: [`Self::clear`] comes before.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `recheck`, and leaves the schedule zeroized and
+    /// without a key.
+    pub(crate) fn expand(
+        &mut self,
+        key: &[u8],
+        size: KeySize,
+        recheck: fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         observe::schedule_cleared(&self.rk);
         let (nk, nr) = size.words_and_rounds();
         expand_key(key, nk, nr, &mut self.rk[..BLOCK_SIZE * (nr + 1)]);
@@ -474,6 +487,15 @@ impl KeySchedule {
             Some(size) => Ok(size.service(services)),
             None => Err(Error::InvalidInput),
         }
+    }
+
+    /// The size of the key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] when no key is set.
+    pub(crate) fn size(&self) -> Result<KeySize, Error> {
+        self.size.ok_or(Error::InvalidInput)
     }
 
     /// The expanded round keys and the round count `Nr`.

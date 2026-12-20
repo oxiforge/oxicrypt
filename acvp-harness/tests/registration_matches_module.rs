@@ -5,8 +5,10 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use acvp_harness::handlers::caps::{aes_ccm_capability, aes_gcm_capability, cmac_aes_capability};
-use acvp_harness::{ensure_initialized, json, json::JsonValue};
+use acvp_harness::handlers::caps::{
+    aes_ccm_capability, aes_gcm_capability, aes_xts_capability, cmac_aes_capability,
+};
+use acvp_harness::{dispatch, ensure_initialized, json, json::JsonValue};
 
 fn numbers(v: &JsonValue) -> Vec<u64> {
     v.as_array()
@@ -114,6 +116,66 @@ fn cmac_mac_length_floor_is_the_cmac_key_floor() {
                 .is_err()
         );
     }
+}
+
+/// Every field of the AES-XTS registration, the handler the registered name
+/// and revision reach, and the module's answer at the ends of the
+/// registered payload range and one byte below it. The published case that
+/// handler answers is NIST's tcId 125.
+#[test]
+fn xts_registration() {
+    ensure_initialized().unwrap();
+    let cap = aes_xts_capability();
+    let text = |name: &str| cap.get(name).and_then(JsonValue::as_str).unwrap();
+    let texts = |name: &str| -> Vec<&str> {
+        let values = cap.get(name).and_then(JsonValue::as_array).unwrap();
+        values.iter().map(|v| v.as_str().unwrap()).collect()
+    };
+    assert_eq!(text("algorithm"), "ACVP-AES-XTS");
+    assert_eq!(text("revision"), "2.0");
+    assert_eq!(texts("direction"), ["encrypt", "decrypt"]);
+    assert_eq!(numbers(cap.get("keyLen").unwrap()), [128, 256]);
+    assert_eq!(texts("tweakMode"), ["hex", "number"]);
+    assert_eq!(
+        cap.get("dataUnitLenMatchesPayload")
+            .and_then(JsonValue::as_bool),
+        Some(true)
+    );
+    assert!(cap.get("dataUnitLen").is_none());
+    let domain = cap.get("payloadLen").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(domain.len(), 1);
+    let field = |name: &str| domain[0].get(name).and_then(JsonValue::as_u64).unwrap();
+    assert_eq!(
+        (field("min"), field("max"), field("increment")),
+        (128, 65536, 8)
+    );
+
+    let key: Vec<u8> = (0..64).collect();
+    for key_len in [32, 64] {
+        let set = |unit: usize| oxicrypt_aes::XtsKey::new().set_key(&key[..key_len], unit);
+        assert!(set(16).is_ok() && set(8192).is_ok());
+        assert!(set(15).is_err());
+    }
+
+    let registry = dispatch::with_default_handlers();
+    let handler = registry
+        .find(text("algorithm"), None, text("revision"))
+        .unwrap();
+    assert_eq!(handler.acvp_capabilities(), Some(aes_xts_capability()));
+    let group = json::parse(
+        r#"{"tgId": 1, "testType": "AFT", "direction": "encrypt", "keyLen": 128,
+            "tweakMode": "number", "tests": [{"tcId": 125, "payloadLen": 184,
+            "key": "C3D3DC0B7A345CCFE48B232075E47299EBF11E5C40E1BFE42ACF96E1840B7353",
+            "sequenceNumber": 202,
+            "pt": "EAFDBD330511BAA1C912EA24B7B1303507AB3AABE6621C"}]}"#,
+    )
+    .unwrap();
+    let answer = handler.handle_group(&group).unwrap();
+    let results = answer.get("tests").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(
+        results[0].get("ct").and_then(JsonValue::as_str),
+        Some("B0C68B8A8C230A35676338546D361E15178B8CC3426E31")
+    );
 }
 
 #[test]

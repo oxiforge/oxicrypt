@@ -91,6 +91,8 @@ const KW_MAX_CIPHERTEXT: usize = 1 << 57;
 const KW_MAX_PLAINTEXT: usize = KW_MAX_CIPHERTEXT - 8;
 const KWP_MAX_CIPHERTEXT: usize = 1 << 32;
 const KWP_MAX_PLAINTEXT: usize = KWP_MAX_CIPHERTEXT - 8;
+/// SP 800-38E §4: 2^20 blocks.
+const XTS_MAX_DATA_UNIT: u64 = 1 << 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -100,6 +102,7 @@ enum Mode {
     Ctr,
     Kw,
     Cmac,
+    Xts,
 }
 
 impl Mode {
@@ -109,7 +112,7 @@ impl Mode {
         match self {
             Mode::Gcm => GCM_LIMIT,
             Mode::Ccm => CCM_LIMIT,
-            Mode::Cbc | Mode::Ctr | Mode::Kw | Mode::Cmac => 0,
+            Mode::Cbc | Mode::Ctr | Mode::Kw | Mode::Cmac | Mode::Xts => 0,
         }
     }
 }
@@ -127,6 +130,9 @@ enum Extra {
     Used(u64),
     /// An invocation limit, from 1 to this.
     Limit(u64),
+    /// A data unit length, from 16 to `XTS_MAX_DATA_UNIT`, most often one of
+    /// these.
+    DataUnit(&'static [u64]),
 }
 
 impl Extra {
@@ -135,6 +141,7 @@ impl Extra {
             Extra::Tag(lengths) => lengths.contains(&value),
             Extra::Used(max) => value <= max,
             Extra::Limit(max) => value != 0 && value <= max,
+            Extra::DataUnit(_) => (16..=XTS_MAX_DATA_UNIT).contains(&value),
         }
     }
 
@@ -152,6 +159,14 @@ impl Extra {
             (Extra::Used(max) | Extra::Limit(max), 1) if !valid => max + 1 + b % 4,
             (Extra::Used(_) | Extra::Limit(_), 2) if !valid => 0,
             (Extra::Used(_) | Extra::Limit(_), _) => 1 + b,
+            (Extra::DataUnit(_), 0) if !valid => [
+                0,
+                15,
+                XTS_MAX_DATA_UNIT,
+                XTS_MAX_DATA_UNIT + 1,
+                (1 << 32) + 16,
+            ][b as usize % 5],
+            (Extra::DataUnit(lengths), _) => lengths[b as usize % lengths.len()],
         };
         assert!(!valid || self.accepts(value));
         value
@@ -177,10 +192,14 @@ const NEW_CODES: &[c_int] = &[
 ];
 
 const AES_KEYS: &[usize] = &[16, 24, 32];
+/// Two keys of AES-128 or AES-256.
+const XTS_KEYS: &[usize] = &[32, 64];
 /// SP 800-38C Appendix A.1, less the lengths under 64 bits.
 const CCM_TAGS: Extra = Extra::Tag(&[8, 10, 12, 14, 16]);
 /// SP 800-38B Appendix A.2, of 64 bits or more.
 const CMAC_TAGS: Extra = Extra::Tag(&[8, 9, 10, 11, 12, 13, 14, 15, 16]);
+/// Without and with a partial last block.
+const XTS_DATA_UNITS: Extra = Extra::DataUnit(&[16, 17, 31, 32, 33, 48]);
 
 /// One constructor: its name, the C types of its arguments between `key_len`
 /// and `out`, and its description.
@@ -221,6 +240,7 @@ const CONSTRUCTORS: &[Constructor] = &[
     constructor!(oxi_aes_ctr_key_new() Ctr, AES_KEYS, &[]),
     constructor!(oxi_aes_kw_key_new() Kw, AES_KEYS, &[]),
     constructor!(oxi_aes_cmac_key_new(usize 0) Cmac, AES_KEYS, &[CMAC_TAGS]),
+    constructor!(oxi_aes_xts_key_new(usize 0) Xts, XTS_KEYS, &[XTS_DATA_UNITS]),
 ];
 
 // ── Free functions ───────────────────────────────────────────────────
@@ -251,6 +271,7 @@ const FREES: &[Free] = &[
     free!(oxi_aes_ctr_key_free Ctr),
     free!(oxi_aes_kw_key_free Kw),
     free!(oxi_aes_cmac_key_free Cmac),
+    free!(oxi_aes_xts_key_free Xts),
 ];
 
 // ── Operations and count queries ─────────────────────────────────────
@@ -359,7 +380,8 @@ struct Operation {
     /// The length arguments in the order of the C signature.
     sizes: &'static [Size],
     codes: &'static [c_int],
-    /// The check of the lengths, the fifth of the header's steps.
+    /// The check of the lengths, the fifth of the header's steps, without the
+    /// XTS one, which is against the key's data unit length.
     check: fn(&[usize]) -> c_int,
     charge: Charge,
     /// Whether the function returns `TagMismatch` for an input that its
@@ -458,6 +480,14 @@ const CBC_CODES: &[c_int] = &[
 ];
 /// The codes of `oxi_aes_ctr` and `oxi_aes_cmac`.
 const ANY_LENGTH_CODES: &[c_int] = &[OK, NULL_POINTER, INVALID_INPUT, NOT_OPERATIONAL, INTERNAL];
+const XTS_CODES: &[c_int] = &[
+    OK,
+    NULL_POINTER,
+    INVALID_INPUT,
+    NOT_OPERATIONAL,
+    LENGTH_MISMATCH,
+    INTERNAL,
+];
 const KW_WRAP_CODES: &[c_int] = &[
     OK,
     NULL_POINTER,
@@ -534,6 +564,8 @@ const CCM_SIZES: &[Size] = &[
 ];
 const CBC_SIZES: &[Size] = &[Size::Among(&[0, 15, 16, 17, 32, 48, (1 << 40) + 1])];
 const ANY_SIZES: &[Size] = &[Size::Among(&[0, 1, 8, 15, 16, 17, 32])];
+/// The data unit lengths of `XTS_DATA_UNITS`, and none.
+const XTS_SIZES: &[Size] = &[Size::Among(&[0, 16, 17, 31, 32, 33, 48])];
 const KW_WRAP_SIZES: &[Size] = &[Size::Among(&[
     0,
     8,
@@ -820,6 +852,30 @@ const OPERATIONS: &[Operation] = &[
             returns: Some(1),
         }),
     }),
+    operation!(oxi_aes_xts_encrypt(ptr 0, ptr 1, len 0, ptr 2) {
+        mode: Mode::Xts,
+        params: &[In(Fixed(16)), In(Var(0)), Out(Var(0))],
+        sizes: XTS_SIZES,
+        codes: XTS_CODES,
+        check: no_check,
+        charge: Charge::None,
+        authenticates: false,
+        reverse: Some(Reverse {
+            name: "oxi_aes_xts_decrypt",
+            inputs: &[0, 2],
+            returns: Some(1),
+        }),
+    }),
+    operation!(oxi_aes_xts_decrypt(ptr 0, ptr 1, len 0, ptr 2) {
+        mode: Mode::Xts,
+        params: &[In(Fixed(16)), In(Var(0)), Out(Var(0))],
+        sizes: XTS_SIZES,
+        codes: XTS_CODES,
+        check: no_check,
+        charge: Charge::None,
+        authenticates: false,
+        reverse: None,
+    }),
     kw_wrap!(oxi_aes_kw_wrap, "oxi_aes_kw_unwrap"),
     kw_unwrap!(oxi_aes_kw_unwrap),
     kwp_wrap!(oxi_aes_kwp_wrap, "oxi_aes_kwp_unwrap"),
@@ -919,7 +975,7 @@ struct Key {
     h: *mut c_void,
     mode: Mode,
     bytes: Vec<u8>,
-    /// The tag or MAC length, 0 for a mode without one.
+    /// The tag, MAC or data unit length, 0 for a mode without one.
     tag: usize,
     used: u64,
     limit: u64,
@@ -1024,8 +1080,14 @@ impl State {
         // alone, so a constructor that drops the end of its key makes two
         // keys open the same ciphertexts.
         let variant = input.byte() % 4;
+        // An XTS key may be refused for its two halves being equal.
+        let equal_halves = c.mode == Mode::Xts && !valid && input.one_in(8);
         let key_material = || {
             let mut bytes = pattern((c.mode as u8) << 4, key_len);
+            if equal_halves {
+                bytes.copy_within(..key_len / 2, key_len - key_len / 2);
+                return bytes;
+            }
             let flipped = match variant {
                 2 => bytes.last_mut(),
                 3 => bytes.first_mut(),
@@ -1071,7 +1133,9 @@ impl State {
         };
 
         let refused = key.len > isize::MAX as usize || matches!(key.place, Place::Unbacked);
-        let accepted = c.extras.iter().zip(&extras).all(|(e, &v)| e.accepts(v));
+        let (key_1, key_2) = key_bytes.split_at(key_bytes.len() / 2);
+        let accepted = c.extras.iter().zip(&extras).all(|(e, &v)| e.accepts(v))
+            && (c.mode != Mode::Xts || key_1 != key_2);
         let want = if key.ptr.is_null() || out.is_null() {
             NULL_POINTER
         } else if refused || overlap || !c.key_lens.contains(&key_len) || !accepted {
@@ -1118,7 +1182,7 @@ impl State {
         };
         for (e, &value) in c.extras.iter().zip(&extras) {
             match e {
-                Extra::Tag(_) => key.tag = value as usize,
+                Extra::Tag(_) | Extra::DataUnit(_) => key.tag = value as usize,
                 Extra::Used(_) => key.used = value,
                 Extra::Limit(_) => key.limit = value,
             }
@@ -1471,13 +1535,36 @@ impl State {
             if !others.is_empty() && input.one_in(2) {
                 self.open(others[pick(input, others.len())], key, &record);
             } else if let Some(k) = self.other_key(input, op.mode, &record) {
+                if op.mode == Mode::Cmac && self.keys[k].bytes == record.key {
+                    self.record_mac(op, k, &record.inputs[0]);
+                }
                 self.open(op, k, &record);
             }
         }
     }
 
-    /// A key of `mode` whose bytes or tag length differ from those `record`
-    /// was made under, or half of the time a new key.
+    /// Records the MAC that `key` makes of `message`, for `verify` to open
+    /// one made under the same key bytes. A shorter MAC under them,
+    /// zero-filled to the length of this key's, is this MAC when the bytes
+    /// it lacks are zero, and is then to be accepted. Under other key bytes
+    /// nothing is recorded: the library's answer would be taken for the
+    /// truth about a handle that holds the wrong key.
+    fn record_mac(&mut self, verify: &Operation, key: usize, message: &[u8]) {
+        let make = OPERATIONS
+            .iter()
+            .find(|o| o.reverse.as_ref().is_some_and(|r| r.name == verify.name))
+            .expect("a MAC function has a verification");
+        let args = [
+            Arg::fresh(message.to_vec()),
+            Arg::fresh(vec![SENTINEL; self.keys[key].tag]),
+        ];
+        let made = self.perform(make, Some(key), None, &args, &[message.len()]);
+        self.records.extend(made);
+    }
+
+    /// A key of `mode` whose bytes differ from those `record` was made under,
+    /// or whose tag, MAC or data unit length does, or half of the time a new
+    /// key.
     fn other_key(&mut self, input: &mut Input<'_>, mode: Mode, record: &Record) -> Option<usize> {
         let others: Vec<usize> = (0..self.keys.len())
             .filter(|&i| {
@@ -1559,6 +1646,9 @@ impl State {
         if rbg.is_some_and(|r| self.rbgs[r].held) {
             return Some(BUSY);
         }
+        if op.mode == Mode::Xts && n[0] != key.tag {
+            return Some(LENGTH_MISMATCH);
+        }
         Some((op.check)(n)).filter(|&rc| rc != OK)
     }
 
@@ -1596,7 +1686,7 @@ impl State {
         // `check_ccm_lengths` in a seal, `check_cbc_len`,
         // `check_kw_plaintext_len`, `check_kw_ciphertext_len`,
         // `kwp_wrapped_len` and its comparison with `out_cap`,
-        // `check_kwp_ciphertext_len`). `oxi_aes_ccm_open`, `oxi_aes_ctr` and
+        // `check_kwp_ciphertext_len`, `check_xts_len`). `oxi_aes_ccm_open`, `oxi_aes_ctr` and
         // the CMAC functions have no length check, so they get one only
         // with a refusal of the first kind.
         if refusal.is_none() && args.iter().any(|a| matches!(a.place, Place::Unbacked)) {

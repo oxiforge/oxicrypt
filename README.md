@@ -178,7 +178,7 @@ every platform but Android:
 tar -xzf oxicrypt-cli-<version>-<platform>.tar.gz
 cd oxicrypt-cli-<version>-<platform>
 ./oxi --integrity     # the module verifies its own image, and reports what it covered
-./oxi selftest        # every self-test, named with the NIST vector it checks (currently 117)
+./oxi selftest        # every self-test, named with the NIST vector it checks (currently 119)
 ```
 
 Signed per platform, with a provenance record inside the tarball. `oxi` also
@@ -240,7 +240,7 @@ sequencing.
 |--------|-----------|----------|
 | Hashing | SHA-1, SHA-2 (224/256/384/512/512-224/512-256), SHA-3 (224/256/384/512), SHAKE128, SHAKE256 | FIPS 180-4, FIPS 202 |
 | MAC | HMAC over all 11 approved hashes, AES-CMAC (128/192/256) | FIPS 198-1, SP 800-38B |
-| Symmetric | AES-128/192/256 in CBC, CTR, GCM, CCM, KW, KWP modes; ECB is compiled only for testing, with the default-off `testing-interfaces` feature | FIPS 197, SP 800-38A/C/D/F |
+| Symmetric | AES-128/192/256 in CBC, CTR, GCM, CCM, KW, KWP modes; XTS-AES-128/256 for storage; ECB is compiled only for testing, with the default-off `testing-interfaces` feature | FIPS 197, SP 800-38A/C/D/E/F |
 | DRBG | CTR_DRBG (AES-128/192/256), Hash_DRBG (SHA-256/384/512), HMAC_DRBG (SHA-256/384/512) | SP 800-90A Rev. 1 |
 | KDF | SP 800-108r1 (counter/feedback/double-pipeline), SP 800-56C Rev 2 KDA-HKDF, TLS 1.2 KDF with the extended master secret (HMAC-SHA-256/384/512), TLS 1.3 KDF (HMAC-SHA-256/384), PBKDF2 | SP 800-108, SP 800-56Cr2, SP 800-132, SP 800-135r1, RFC 7627, RFC 8446 |
 | SP 800-185 | cSHAKE, KMAC, TupleHash, ParallelHash (+ XOF variants) | SP 800-185 |
@@ -257,7 +257,7 @@ sequencing.
 | Integrity | ML-DSA-87 signature (FIPS 204) over the module's typed extent, every file-backed byte the loader maps, verified with a public key embedded at build time | ISO/IEC 19790:2012 §7.10.2.2 (technique CAST: IG 10.2.A) |
 
 The self-test harness (`acvp-harness`) runs a known-answer test for every
-algorithm at power-up. Its power-up self-tests (currently 186) include CAVP-sourced vectors (with 9 SP 800-90A §9.3
+algorithm at power-up. Its power-up self-tests (currently 188) include CAVP-sourced vectors (with 9 SP 800-90A §9.3
 prediction-resistance DRBG KATs), plus 3 SP 800-90A §11.3 DRBG health
 tests, each traceable to its published source.
 
@@ -301,7 +301,7 @@ crates/
   oxicrypt-maxwell       Out-of-boundary SP 800-90B entropy-assessment tool (EA-parity estimators, IID battery, restart analysis)
   oxicrypt-zeroize       Volatile zeroization for sensitive security parameters
 
-acvp-harness/           ACVP protocol handler with 82 registered algorithm handlers
+acvp-harness/           ACVP protocol handler with 83 registered algorithm handlers
 benches/                Criterion benchmarks for hot paths (SHA, AES-GCM, HMAC, ECDSA, etc.)
 tools/ct-validation/    dudect-style constant-time timing validation
 tools/acvp-gen/         KAT constant generator from vendored vectors (Python)
@@ -350,7 +350,7 @@ stay `no_std` in the default build.
 **Constant-time discipline.** At Level 1, FIPS 140-3 does not require
 side-channel resistance, but oxicrypt discloses its posture and actively
 validates it. A dudect-style timing harness (`tools/ct-validation`) runs
-Welch's t-test across sixteen CSP-touching primitives. Two real timing leaks
+Welch's t-test across seventeen CSP-touching primitives. Two real timing leaks
 were discovered and fixed by this harness.
 
 ### Performance features
@@ -397,7 +397,7 @@ see the design-of-record at [`docs/design/avx2-keccak.md`](docs/design/avx2-kecc
 ## ACVP harness
 
 The ACVP harness is a zero-dependency binary that processes NIST ACVP vector
-sets end-to-end. It currently has 82 registered algorithm handlers covering
+sets end-to-end. It currently has 83 registered algorithm handlers covering
 all test types the demo server is expected to send:
 
 | Test type | Algorithms |
@@ -410,8 +410,10 @@ all test types the demo server is expected to send:
 | LDT | SHA-3 family, SHAKE family |
 | GDT | RSA SigVer, RSA SigGen |
 
-121 ACVP round-trip tests plus 7 CAVP SHS round-trip tests check that the
-handlers they cover reproduce the vendored answer fields byte-for-byte, and
+122 ACVP round-trip tests plus 7 CAVP SHS round-trip tests check the answers
+of the handlers they cover against the vendored answer fields byte-for-byte,
+except that a GCM encryption must decrypt to the case's plaintext and that of
+a Monte Carlo result only the entries the slice holds are compared, and
 1 further test in `acvp-harness/tests/round_trip.rs` checks that a response
 carries the request's `algorithm` and `revision` fields. The figures are the `#[test]` functions in
 `acvp-harness/tests/round_trip.rs` and `acvp-harness/tests/shs_round_trip.rs`,
@@ -509,7 +511,7 @@ verdict table are in §12.1 of the security policy.
 
 A target times one primitive on two input classes, interleaved in one loop, and compares the two timing distributions with Welch's t-test. The first class is one fixed input; the second is drawn afresh on each call, as random bytes or from a set the target states. `--samples` counts both classes together. `ccm_open_invalid` runs the full sample count for each of its two shapes of malformed input, and for the second shape the drawn input is always the same. The test runs at seven percentile crops, each cutting both classes at one value taken from the two classes pooled, and the largest `|t|` decides. Exit codes: 0 when every target is CLEAN (or WARN without `--strict`), 1 on a LEAK or a repeated WARN under `--strict`, 2 on a usage error, an unknown target or a module that did not start. The lowest samples of each class are dropped before the crops. When that or a crop leaves a class fewer than two samples, possible when `--samples` is very small, the run stops with no verdict for that target: the release binary aborts, which a Linux shell reports as 134.
 
-The controls build with the `fixture` feature and run by name: `cargo run -p ct-validation --release --features fixture -- --strict cmac_verify_leaky` must exit 1, as must `ccm_open_invalid_leaky`, and `-- --strict aa`, whose two classes are identical, is the baseline to read a LEAK against.
+The controls build with the `fixture` feature and run by name: `cargo run -p ct-validation --release --features fixture -- --strict cmac_verify_leaky` must exit 1, as must `ccm_open_invalid_leaky` and `xts_tweak_leaky`, and `-- --strict aa`, whose two classes are identical, is the baseline to read a LEAK against.
 
 ## Documentation
 
@@ -561,8 +563,8 @@ PSS, OAEP, keygen with CRT + Bellcore verify-after-sign),
 DH-3072 (RFC 3526 Group 15), ML-KEM-512/-768/-1024 (FIPS 203),
 ML-DSA-44/-65/-87 (FIPS 204), SLH-DSA full family — SHA2 + SHAKE — (FIPS 205), LMS — verification across the SP 800-208 §4.1–§4.4 grid (80 pairs) — and XMSS
 (SP 800-208). CNSA 2.0 / CNSA 1.0 / Migration algorithm-profile gating enforced
-across all algorithm crates and the C ABI (`oxicrypt-ffi`). 82 ACVP
-handlers, 186 power-up self-tests and 128 ACVP/CAVP round-trip tests, all
+across all algorithm crates and the C ABI (`oxicrypt-ffi`). 83 ACVP
+handlers, 188 power-up self-tests and 129 ACVP/CAVP round-trip tests, all
 green at this release.
 
 **Phase 3 (current)** — ACVP demo-server grading, gap resolution, and
@@ -600,9 +602,9 @@ whose name is fixed by the LAMA specification. Status codes are
 `OxiResult` discriminants (0 = `Ok`; non-zero values are distinct
 failure modes — see `crates/oxicrypt-ffi/src/error.rs`). Each AES
 mode has its own opaque key handle (`OxiAesGcmKey`, `OxiAesCcmKey`,
-`OxiAesCbcKey`, `OxiAesCtrKey`, `OxiAesKwKey` for KW and KWP,
-`OxiAesCmacKey`), built from a 16-, 24- or 32-byte key by its mode's
-`_key_new` and released by its `_key_free` (NULL-safe); a handle passed
+`OxiAesCbcKey`, `OxiAesCtrKey`, `OxiAesXtsKey`, `OxiAesKwKey` for KW and
+KWP, `OxiAesCmacKey`), built from a 16-, 24- or 32-byte key, or for XTS
+from the 32 or 64 bytes of its two keys, by its mode's `_key_new` and released by its `_key_free` (NULL-safe); a handle passed
 to another mode's function returns `InvalidInput`. `oxi_aes_gcm_seal`
 draws each 96-bit IV from a caller's DRBG handle and returns it.
 
@@ -687,6 +689,9 @@ companion `test_aes_modes` covers the AES-256 non-GCM mode suite
 `oxicrypt-cmac` self-tests. Its empty and 64-byte CMAC cases use
 Examples #1 and #4 of NIST's CMAC-AES256 examples, which no self-test
 runs, and its KWP cases are round trips and a tampered ciphertext.
+`test_aes_xts` runs cases of NIST's `ACVP-AES-XTS` sample with a partial
+last block for both key sizes and directions, and three more tests cover
+the XTS key refusals, the data unit length and the data unit number.
 
 The `oxicrypt-ffi` crate currently exposes:
 
@@ -695,7 +700,7 @@ The `oxicrypt-ffi` crate currently exposes:
 | Module lifecycle | `oxi_init`, `oxi_active_profile`, `oxi_is_operational` | FIPS 140-3 |
 | Hash one-shots | SHA-2 family + SHA-3 family | FIPS 180-4, FIPS 202 |
 | HMAC one-shots | HMAC over 7 SHA-2/SHA-3 hashes | FIPS 198-1 |
-| AES-128/192/256 (one opaque key handle per mode) | GCM with a module-drawn IV, CCM, CBC, CTR, KW, KWP, CMAC — `oxi_aes_*` | FIPS 197, SP 800-38A/B/C/D/F |
+| AES-128/192/256 (one opaque key handle per mode) | GCM with a module-drawn IV, CCM, CBC, CTR, XTS (128 and 256 only), KW, KWP, CMAC — `oxi_aes_*` | FIPS 197, SP 800-38A/B/C/D/E/F |
 | KDF | One-call HKDF, PBKDF2 and SP 800-108 counter / feedback / double-pipeline (SHA-256/384/512) + HKDF extract/expand for the TLS 1.3 key schedule (SHA-256/384; the SHA-512 pair is deprecated) + TLS 1.2 extended master secret / key expansion (SHA-256/384/512) + TLS 1.3 HKDF-Expand-Label / Derive-Secret (SHA-256/384) | SP 800-56C Rev. 2 §5, RFC 5869, SP 800-132, SP 800-108 Rev. 1, RFC 7627, RFC 5246 §6.3, RFC 8446 §7.1 |
 | ECDSA | P-256 / P-384 stateless (`derive_public_key`, `sign_with_k`, `verify`) + DRBG-driven handle (`new_generate`, `public_key`, `sign_sha*`, `free`) | FIPS 186-5, IG 10.3.A |
 | EdDSA | Ed25519 deterministic keygen / sign / verify | RFC 8032, FIPS 186-5 §7.4, §7.6 and §7.7 |

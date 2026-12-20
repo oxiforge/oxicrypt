@@ -763,21 +763,51 @@ def write_aes_slice(
     algorithm: str,
     groups: list[dict],
     src_sha256: str,
+    *,
+    revision: str = "1.0",
+    selection: str | None = None,
 ) -> None:
+    """Write the slice. ``selection`` says which cases of the source it
+    keeps, for a slice that a filter makes."""
     d = out_dir / "acvp-server" / "gen-val" / "json-files" / algo_dir
     d.mkdir(parents=True, exist_ok=True)
+    source = {
+        "repo": "usnistgov/ACVP-Server",
+        "commit": ACVP_COMMIT,
+        "path": f"gen-val/json-files/{algo_dir}/internalProjection.json",
+        "internalProjection_sha256": src_sha256,
+    }
+    if selection is not None:
+        source["selection"] = selection
     slim = {
-        "_source": {
-            "repo": "usnistgov/ACVP-Server",
-            "commit": ACVP_COMMIT,
-            "path": f"gen-val/json-files/{algo_dir}/internalProjection.json",
-            "internalProjection_sha256": src_sha256,
-        },
+        "_source": source,
         "algorithm": algorithm,
-        "revision": "1.0",
+        "revision": revision,
         "testGroups": groups,
     }
     (d / "kat-slice.json").write_text(json.dumps(slim, indent=2) + "\n")
+
+
+def pick_aes_xts_groups(doc: dict) -> tuple[list[dict], str]:
+    """Every case the module answers, in its own group, and the sentence
+    that says which they are: whole bytes, and one data unit that is the
+    payload. Groups left empty are dropped."""
+    groups = []
+    for g in doc["testGroups"]:
+        tests = [
+            t
+            for t in g["tests"]
+            if t["payloadLen"] % 8 == 0 and t["dataUnitLen"] == t["payloadLen"]
+        ]
+        if tests:
+            groups.append({**g, "tests": tests})
+    kept = sum(len(g["tests"]) for g in groups)
+    total = sum(len(g["tests"]) for g in doc["testGroups"])
+    return groups, (
+        f"the {kept} of {total} cases whose payloadLen is a whole number of "
+        "bytes and whose dataUnitLen equals it; the capability registers only "
+        "those"
+    )
 
 
 def write_kda_hkdf_slice(
@@ -1050,9 +1080,9 @@ GENERATED_HEADER = """\
 //     SP 800-108 Rev. 1 KBKDF (Counter, Feedback, Double-Pipeline
 //     Iteration modes), SP 800-56C Rev 2 Two-Step KDA-HKDF, and
 //     (slim kat-slice only, not compiled into generated.rs)
-//     ACVP-AES-{ECB,CBC,CTR,GCM,CCM,KW,KWP}-1.0 AFT groups for the
-//     acvp-harness round-trip dispatcher, pinned to commit
-//     """ + ACVP_COMMIT + """.
+//     ACVP-AES-{ECB,CBC,CTR,GCM,CCM,KW,KWP}-1.0 and ACVP-AES-XTS-2.0
+//     AFT groups for the acvp-harness round-trip dispatcher, pinned to
+//     commit """ + ACVP_COMMIT + """.
 """
 
 
@@ -1679,6 +1709,27 @@ def main() -> int:
             f'{key} = {{ dir = "{algo_dir}", groups = {len(groups)}, '
             f'tests = {total_tests}, sha256 = "{sha}" }}'
         )
+
+    src = args.acvp_cache / "ACVP-AES-XTS-2.0.json"
+    if not src.exists():
+        print(f"missing ACVP file: {src}", file=sys.stderr)
+        return 1
+    sha = sha256_file(src)
+    groups, selection = pick_aes_xts_groups(json.loads(src.read_text()))
+    write_aes_slice(
+        vendor,
+        "ACVP-AES-XTS-2.0",
+        "ACVP-AES-XTS",
+        groups,
+        sha,
+        revision="2.0",
+        selection=selection,
+    )
+    total_tests = sum(len(g["tests"]) for g in groups)
+    manifest.append(
+        f'ACVP_AES_XTS_2_0 = {{ dir = "ACVP-AES-XTS-2.0", groups = {len(groups)}, '
+        f'tests = {total_tests}, sha256 = "{sha}" }}'
+    )
     manifest.append("")
 
     manifest_path = vendor / "MANIFEST.toml"

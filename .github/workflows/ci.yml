@@ -676,6 +676,7 @@ jobs:
                    kw::tests::kw_wrap_fail_leaves_buffer_wiped \
                    kw::tests::kwp_over_limit_makes_no_block_call \
                    modes::tests::intermediates::intermediates_zeroized_on_all_paths \
+                   modes::tests::intermediates::xts_intermediates_zeroized \
                    modes::tests::iv_bytes_never_outside_zeroizing_storage \
                    observe::tests::verification_does_not_carry_into_the_next_decryption \
                    output_tests::final_state_check \
@@ -886,10 +887,18 @@ jobs:
             || { echo "the oxicrypt-platform Miri run passed no tests" >&2; exit 1; }
       # `testing-interfaces` builds the module as the ACVP tests do, with the
       # ECB and raw functions public.
-      # The first seven skipped tests run their bodies through
+      # `xts_cavp`, `xts_acvp_stealing` and `kats_xts_are_the_vendored_cases`
+      # are skipped because they read the vendored NIST files, which Miri's
+      # isolation refuses, and `xts_longest_data_unit` for its cost under
+      # interpretation, about 3,000,000 block operations. The XTS code they
+      # drive runs under Miri in `xts_data_unit_number` and
+      # `xts_data_unit_length`. `xts_profiles` and
+      # `xts_data_unit_length_before_cipher` start a child process, as do
+      # the next seven. All six run in the test job.
+      # The next seven skipped tests run their bodies through
       # `test_support::isolated`, which re-executes the test binary as a
       # child process; Miri cannot spawn a process and aborts the run. They
-      # run in the test job. The other eight callers of `isolated` are behind
+      # run in the test job. The other callers of `isolated` are behind
       # `fault-injection` and compiled out of this step.
       # `ccm_aad_length_encoding_boundary` is skipped for its cost under
       # interpretation: each of its two cases puts about 65 KB of associated
@@ -923,6 +932,12 @@ jobs:
       - run: |
           set -o pipefail
           cargo +nightly miri test -p oxicrypt-aes --features testing-interfaces --lib -- \
+            --skip xts_cavp \
+            --skip xts_acvp_stealing \
+            --skip kats_xts_are_the_vendored_cases \
+            --skip xts_longest_data_unit \
+            --skip xts_profiles \
+            --skip xts_data_unit_length_before_cipher \
             --skip all_kats_pass \
             --skip forbidden_mode_refused_under_cnsa_profile \
             --skip held_token_refused_after_error_state \

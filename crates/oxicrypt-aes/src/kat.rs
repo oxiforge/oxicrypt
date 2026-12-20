@@ -34,8 +34,11 @@
 //!     sample vectors `ACVP-AES-KW-1.0` (tgId 31, tcId 3001) and
 //!     `ACVP-AES-KWP-1.0` (tgId 21, tcId 2001), `kwCipher: inverse`,
 //!     `keyLen: 256`.
+//!   * **XTS** — the NIST ACVP-Server sample vectors `ACVP-AES-XTS-2.0`,
+//!     `keyLen: 256`: tgId 5, tcId 237 (encrypt, 27 bytes) and tgId 15,
+//!     tcId 702 (decrypt, 21 bytes).
 //!
-//! [`KATS`] holds 31 entries.
+//! [`KATS`] holds 33 entries.
 
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
@@ -50,6 +53,7 @@ use crate::kw::{
 use crate::modes::{
     ModeError, cbc_decrypt_core, cbc_encrypt_core, ctr_core, gcm_decrypt_core, gcm_encrypt_core,
 };
+use crate::xts::{Direction, xts_core};
 
 // Shared SP 800-38A Appendix F plaintext (4 blocks, used by both CBC
 // and CTR vectors for all three key sizes).
@@ -1024,6 +1028,90 @@ fn self_test_ccm_aes256_rejected_tag() -> Result<(), SelfTestFailure> {
     Ok(())
 }
 
+// NIST ACVP-Server sample, ACVP-AES-XTS revision 2.0, tgId 5, tcId 237:
+// XTS-AES-256 encryption of one block and 11 bytes, the tweak as 16 bytes.
+// KEY is Key_1 followed by Key_2.
+
+const ACVP_XTS_ENC_KEY: [u8; 64] = [
+    0xdc, 0xf8, 0xc5, 0xf5, 0xac, 0x2f, 0xf9, 0x07, 0x19, 0xdf, 0x2d, 0xcb, 0xbe, 0xe1, 0x59, 0xc5,
+    0x3c, 0x44, 0xe8, 0x0b, 0xcf, 0xa9, 0x5c, 0x71, 0x8c, 0x65, 0x9c, 0x4e, 0x8f, 0x6f, 0xc0, 0xa4,
+    0xc8, 0x5a, 0x9e, 0x3c, 0x16, 0x52, 0x7e, 0x66, 0xbd, 0xd9, 0x24, 0xc1, 0x3e, 0xc8, 0x31, 0x49,
+    0x87, 0xf0, 0xf3, 0xe8, 0x90, 0x89, 0x00, 0x7b, 0x34, 0xdc, 0x47, 0x2b, 0x95, 0xb7, 0xe0, 0x3e,
+];
+const ACVP_XTS_ENC_TWEAK: [u8; 16] = [
+    0x7e, 0xb2, 0x09, 0x7b, 0x64, 0xcc, 0x3b, 0xcc, 0xad, 0x39, 0x60, 0x84, 0x27, 0xec, 0xc1, 0xa5,
+];
+const ACVP_XTS_ENC_PT: [u8; 27] = [
+    0xa0, 0x6b, 0x93, 0xf0, 0x2a, 0xe1, 0xb5, 0x2f, 0x2d, 0x79, 0x95, 0xd0, 0x24, 0x91, 0x4d, 0xd4,
+    0x90, 0x32, 0x06, 0x70, 0xad, 0x61, 0x0f, 0x5b, 0x4b, 0xc9, 0x1e,
+];
+const ACVP_XTS_ENC_CT: [u8; 27] = [
+    0x87, 0xe9, 0x6f, 0xcd, 0x94, 0xd7, 0x3b, 0xa5, 0xe2, 0xcf, 0xe4, 0x5a, 0x96, 0xbe, 0x46, 0x9c,
+    0x2a, 0x13, 0xce, 0x2f, 0x62, 0x1c, 0xd7, 0x6f, 0xc1, 0xc8, 0x75,
+];
+
+// The same sample, tgId 15, tcId 702: XTS-AES-256 decryption of one block
+// and 5 bytes in the data unit number 47, least significant byte first.
+
+const ACVP_XTS_DEC_KEY: [u8; 64] = [
+    0x68, 0x38, 0xb4, 0x6d, 0x0a, 0x41, 0xd3, 0x46, 0x85, 0x20, 0xba, 0xef, 0x2f, 0x28, 0xda, 0xcd,
+    0x77, 0x0a, 0x7f, 0x2e, 0x2a, 0x53, 0x32, 0x83, 0x45, 0xbc, 0xd0, 0x10, 0xd4, 0x07, 0x99, 0xbb,
+    0x1e, 0x2e, 0xd2, 0xe1, 0x27, 0xc0, 0xcb, 0x99, 0x9f, 0x4d, 0x49, 0x46, 0xd1, 0x02, 0x6f, 0xa9,
+    0x0b, 0x93, 0x44, 0xd1, 0x1d, 0x59, 0x22, 0x3b, 0x1a, 0xdc, 0x2d, 0xd6, 0xdb, 0x73, 0x94, 0xce,
+];
+const ACVP_XTS_DEC_TWEAK: [u8; 16] = [
+    0x2f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+const ACVP_XTS_DEC_PT: [u8; 21] = [
+    0xdd, 0x38, 0x70, 0xcb, 0x70, 0xe3, 0x9e, 0x96, 0xf1, 0xb7, 0x04, 0x04, 0x03, 0x0d, 0xab, 0xfe,
+    0x2d, 0x1a, 0x54, 0xcc, 0x89,
+];
+const ACVP_XTS_DEC_CT: [u8; 21] = [
+    0x67, 0x8c, 0xf2, 0x9f, 0xd1, 0xe6, 0x60, 0xbc, 0xdc, 0x9d, 0x87, 0x4c, 0x8e, 0x4c, 0x5f, 0x72,
+    0x92, 0xab, 0x83, 0x68, 0xd5,
+];
+
+fn self_test_xts_aes256_encrypt() -> Result<(), SelfTestFailure> {
+    xts_known_answer(
+        Direction::Encrypt,
+        &ACVP_XTS_ENC_KEY,
+        &ACVP_XTS_ENC_TWEAK,
+        &ACVP_XTS_ENC_PT,
+        &ACVP_XTS_ENC_CT,
+    )
+}
+
+fn self_test_xts_aes256_decrypt() -> Result<(), SelfTestFailure> {
+    xts_known_answer(
+        Direction::Decrypt,
+        &ACVP_XTS_DEC_KEY,
+        &ACVP_XTS_DEC_TWEAK,
+        &ACVP_XTS_DEC_CT,
+        &ACVP_XTS_DEC_PT,
+    )
+}
+
+/// Passes when the data unit `input` gives `expected` under `key`, which is
+/// Key_1 followed by Key_2.
+fn xts_known_answer<const N: usize>(
+    direction: Direction,
+    key: &[u8; 64],
+    tweak: &[u8; 16],
+    input: &[u8; N],
+    expected: &[u8; N],
+) -> Result<(), SelfTestFailure> {
+    let (key_1, key_2) = key.split_at(32);
+    let (mut data, mut tweaks) = (EcbKey::new(), EcbKey::new());
+    data.set_key(key_1).map_err(|_| SelfTestFailure)?;
+    tweaks.set_key(key_2).map_err(|_| SelfTestFailure)?;
+    let mut output = [0u8; N];
+    xts_core(direction, &data, &tweaks, tweak, input, &mut output).map_err(|_| SelfTestFailure)?;
+    if output != *expected {
+        return Err(SelfTestFailure);
+    }
+    Ok(())
+}
+
 /// The power-up self-tests of this crate, in the order they run.
 pub const KATS: &[KatEntry] = &[
     KatEntry {
@@ -1150,13 +1238,25 @@ pub const KATS: &[KatEntry] = &[
         name: "AES-256-CCM rejected-tag CAST",
         run: self_test_ccm_aes256_rejected_tag,
     },
+    KatEntry {
+        name: "XTS-AES-256 KAT (NIST ACVP-Server sample tcId 237, encrypt, partial last block)",
+        run: self_test_xts_aes256_encrypt,
+    },
+    KatEntry {
+        name: "XTS-AES-256 KAT (NIST ACVP-Server sample tcId 702, decrypt, partial last block)",
+        run: self_test_xts_aes256_decrypt,
+    },
 ];
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
-    use super::KATS;
+    use super::{
+        ACVP_XTS_DEC_CT, ACVP_XTS_DEC_KEY, ACVP_XTS_DEC_PT, ACVP_XTS_DEC_TWEAK, ACVP_XTS_ENC_CT,
+        ACVP_XTS_ENC_KEY, ACVP_XTS_ENC_PT, ACVP_XTS_ENC_TWEAK, KATS,
+    };
     use crate::test_support::{UNSIGNED_TEST_BINARY, isolated, start_module};
+    use crate::xts::{Direction, vectors::acvp_cases};
     use oxicrypt_module::{State, initialize_with_tests, state};
 
     /// Initialises the module with an empty self-test inventory and runs
@@ -1175,7 +1275,32 @@ mod tests {
 
     #[test]
     fn kats_inventory_count() {
-        assert_eq!(KATS.len(), 31);
+        assert_eq!(KATS.len(), 33);
+    }
+
+    /// The constants of the two XTS entries are the cases of the vendored
+    /// NIST sample that their names state, and each entry passes.
+    #[test]
+    fn kats_xts_are_the_vendored_cases() {
+        let cases = acvp_cases();
+        let case = |id| cases.iter().find(|c| c.id == id).unwrap();
+        let (enc, dec) = (case(237), case(702));
+        assert!(matches!(enc.direction, Direction::Encrypt));
+        assert!(matches!(dec.direction, Direction::Decrypt));
+        assert_eq!(enc.key, ACVP_XTS_ENC_KEY);
+        assert_eq!(enc.tweak, ACVP_XTS_ENC_TWEAK);
+        assert_eq!(enc.pt, ACVP_XTS_ENC_PT);
+        assert_eq!(enc.ct, ACVP_XTS_ENC_CT);
+        assert_eq!(dec.key, ACVP_XTS_DEC_KEY);
+        assert_eq!(dec.tweak, ACVP_XTS_DEC_TWEAK);
+        assert_eq!(dec.pt, ACVP_XTS_DEC_PT);
+        assert_eq!(dec.ct, ACVP_XTS_DEC_CT);
+        run_named(
+            "XTS-AES-256 KAT (NIST ACVP-Server sample tcId 237, encrypt, partial last block)",
+        );
+        run_named(
+            "XTS-AES-256 KAT (NIST ACVP-Server sample tcId 702, decrypt, partial last block)",
+        );
     }
 
     #[test]

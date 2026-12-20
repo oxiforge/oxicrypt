@@ -1,7 +1,8 @@
 //! C ABI for the AES modes: one opaque key handle type per mode, each built
-//! once from 16, 24 or 32 key bytes and holding that mode's Rust key, so the
-//! key's profile gate, its fixed tag or MAC length and its invocation count
-//! apply to every call on the handle.
+//! once from its key bytes and holding that mode's Rust key, so the key's
+//! profile gate, its fixed tag, MAC or data unit length and its invocation
+//! count apply to every call on the handle. A key is 16, 24 or 32 bytes, and
+//! an XTS key, which is two AES keys, 32 or 64.
 //!
 //! # Lifecycle
 //!
@@ -44,8 +45,9 @@
 //! 1. Its pointers, the NULL ones first. A NULL required pointer returns
 //!    `NullPointer = 10`: the key handle, the DRBG handle, the key bytes of
 //!    a `_key_new` whatever `key_len` is, and every buffer of fixed size
-//!    (an IV, a counter, a tag, a MAC, `iv_out`, `tag_out`, `written`, and
-//!    the `out` of a `_key_new` or `_key_invocations`). Then
+//!    (an IV, a counter, a data unit number, a tag, a MAC, `iv_out`,
+//!    `tag_out`, `written`, and the `out` of a `_key_new` or
+//!    `_key_invocations`). Then
 //!    `InvalidInput = 5` for a handle whose header names another mode or
 //!    whose magic is wrong; a NULL optional pointer, which is every other
 //!    pointer, the CCM nonce included, with a non-zero length; a length
@@ -81,8 +83,11 @@
 //!      `InvalidPayloadLength = 26` for one that is too long. A KWP wrap
 //!      then returns `BufferTooSmall = 11` for an `out_cap` below the
 //!      wrapped length.
+//!    - XTS: `LengthMismatch = 23` for an input whose length is not the
+//!      key's data unit length.
 //!    - A `_key_new`: `InvalidInput = 5` for a tag length, MAC length,
-//!      count or limit outside its range.
+//!      data unit length, count or limit outside its range, and for an XTS
+//!      key whose two halves are equal.
 //! 6. The operation itself: `Internal = 255` when no memory can be had for
 //!    the staged output, `KeyExhausted = 34`, the DRBG's own codes on a GCM
 //!    seal (`Uninstantiated = 8` for a handle never instantiated, `Busy = 32`
@@ -121,10 +126,12 @@ use oxicrypt_aes::kw::{
     check_kw_ciphertext_len, check_kw_plaintext_len, check_kwp_ciphertext_len, kwp_wrapped_len,
 };
 use oxicrypt_aes::modes::{check_cbc_len, check_gcm_lengths};
+use oxicrypt_aes::xts::check_xts_len;
 use oxicrypt_aes::{
-    CbcKey, CcmKey, CtrKey, GcmKey, KwKey, ModeError, cbc_decrypt, cbc_encrypt, ccm_decrypt,
-    ccm_encrypt, ctr, gcm_decrypt, gcm_encrypt, kw_unwrap, kw_unwrap_inverse, kw_wrap,
-    kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse, kwp_wrap, kwp_wrap_inverse,
+    CbcKey, CcmKey, CtrKey, GcmKey, KwKey, ModeError, XtsKey, cbc_decrypt, cbc_encrypt,
+    ccm_decrypt, ccm_encrypt, ctr, gcm_decrypt, gcm_encrypt, kw_unwrap, kw_unwrap_inverse, kw_wrap,
+    kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse, kwp_wrap, kwp_wrap_inverse, xts_decrypt,
+    xts_encrypt,
 };
 use oxicrypt_cmac::{CmacKey, cmac, cmac_verify};
 use oxicrypt_module::require_operational;
@@ -219,17 +226,32 @@ pub struct OxiAesCmacKey {
     _opaque: [u8; 0],
 }
 
+/// Opaque AES-XTS key handle: a key of 32 or 64 bytes, Key1 then Key2, and
+/// its data unit length. Built by [`oxi_aes_xts_key_new`], released by
+/// [`oxi_aes_xts_key_free`], and refused with `InvalidInput = 5` by the
+/// symbols of every other mode, which read the allocation's leading
+/// `OxiKeyHeader` (a mode kind and a magic this crate writes at
+/// construction) before any typed access.
+///
+/// Any number of threads may call the mode's functions with the same handle
+/// at the same time: every function takes the handle shared, and no call
+/// changes any state through it. [`oxi_aes_xts_key_free`] alone requires
+/// that no other thread is using the handle.
+pub struct OxiAesXtsKey {
+    _opaque: [u8; 0],
+}
+
 /// The key handles: their header, their allocation, and the functions that
 /// build, check and free them. A mode function reaches a handle's Rust key
 /// only through [`handle::handle_key`], once the header has matched.
 mod handle {
     use super::{
         Null, OxiAesCbcKey, OxiAesCcmKey, OxiAesCmacKey, OxiAesCtrKey, OxiAesGcmKey, OxiAesKwKey,
-        R, Span, admitted, input, span,
+        OxiAesXtsKey, R, Span, admitted, input, span,
     };
     use crate::rbg::wipe_and_free;
     use core::ptr::addr_of_mut;
-    use oxicrypt_aes::{CbcKey, CcmKey, CtrKey, GcmKey, KwKey};
+    use oxicrypt_aes::{CbcKey, CcmKey, CtrKey, GcmKey, KwKey, XtsKey};
     use oxicrypt_cmac::CmacKey;
     use oxicrypt_module::{Error, require_operational_for_output};
     use std::alloc::{Layout, alloc};
@@ -298,6 +320,7 @@ mod handle {
         CtrKey => OxiAesCtrKey, 4;
         KwKey => OxiAesKwKey, 5;
         CmacKey => OxiAesCmacKey, 6;
+        XtsKey => OxiAesXtsKey, 7;
     }
 
     /// The header a live handle of `K`'s mode carries.
@@ -1289,17 +1312,23 @@ unsafe fn ccm_open(
     unsafe { write_out(pt, &staged_pt) }
 }
 
-// ── CBC and CTR ──────────────────────────────────────────────────────
+// ── CBC, CTR and XTS ─────────────────────────────────────────────────
 
-/// A CBC or CTR operation: a 16-byte IV or counter block, an input and an
-/// output of the input's length.
+/// A CBC, CTR or XTS operation: a 16-byte IV, counter block or data unit
+/// number, an input and an output of the input's length.
 type BlockMode<K> = fn(&K, &[u8; 16], &[u8], &mut [u8]) -> Result<(), ModeError>;
 
-/// The length check of step 5 for a CBC operation. CTR accepts every length
-/// and has none.
-type LenCheck = fn(usize) -> Result<(), ModeError>;
+/// The length check of step 5 for a CBC or XTS operation. CTR accepts every
+/// length and has none.
+type LenCheck<K> = fn(&K, usize) -> Result<(), ModeError>;
 
-/// Runs a CBC or CTR operation through the check order and the staged
+/// CBC's length check, which depends on nothing in the key.
+const CBC_LEN: LenCheck<CbcKey> = |_, len| check_cbc_len(len);
+
+/// XTS's length check, against the data unit length of the key.
+const XTS_LEN: LenCheck<XtsKey> = |key, len| check_xts_len(key.data_unit_len(), len);
+
+/// Runs a CBC, CTR or XTS operation through the check order and the staged
 /// output.
 ///
 /// # Safety
@@ -1312,7 +1341,7 @@ unsafe fn block_mode<K: ModeKey>(
     input_ptr: *const u8,
     len: usize,
     out: *mut u8,
-    check_len: Option<LenCheck>,
+    check_len: Option<LenCheck<K>>,
     op: BlockMode<K>,
 ) -> Result<(), R> {
     // SAFETY: `key` is NULL or a live handle by contract, as `handle_key`
@@ -1328,7 +1357,7 @@ unsafe fn block_mode<K: ModeKey>(
         ],
     )?;
     if let Some(check) = check_len {
-        check(len).map_err(R::from)?;
+        check(k, len).map_err(R::from)?;
     }
     // SAFETY: `admitted` found `iv` non-NULL, `input_ptr` non-NULL or empty,
     // and neither sharing a byte with `out` or the handle; each is valid for
@@ -1413,7 +1442,7 @@ pub unsafe extern "C" fn oxi_aes_cbc_encrypt(
 ) -> c_int {
     // SAFETY: every pointer meets `block_mode`'s contract, which is this
     // function's.
-    code(unsafe { block_mode(key, iv, r#in, len, out, Some(check_cbc_len), cbc_encrypt) })
+    code(unsafe { block_mode(key, iv, r#in, len, out, Some(CBC_LEN), cbc_encrypt) })
 }
 
 /// AES-CBC decryption (SP 800-38A §6.2).
@@ -1439,7 +1468,7 @@ pub unsafe extern "C" fn oxi_aes_cbc_decrypt(
 ) -> c_int {
     // SAFETY: every pointer meets `block_mode`'s contract, which is this
     // function's.
-    code(unsafe { block_mode(key, iv, r#in, len, out, Some(check_cbc_len), cbc_decrypt) })
+    code(unsafe { block_mode(key, iv, r#in, len, out, Some(CBC_LEN), cbc_decrypt) })
 }
 
 /// Construct an AES-CTR key handle from `key_len` bytes of key material.
@@ -1516,6 +1545,138 @@ pub unsafe extern "C" fn oxi_aes_ctr(
     // SAFETY: every pointer meets `block_mode`'s contract, which is this
     // function's.
     code(unsafe { block_mode(key, counter, r#in, len, out, None, ctr) })
+}
+
+/// Construct an AES-XTS key handle (SP 800-38E, IEEE Std 1619) from
+/// `key_len` bytes of key material, Key1 then Key2, with a data unit length
+/// of `data_unit_len` bytes, fixed for the key.
+///
+/// On success the handle is written to `*out`; release it with
+/// [`oxi_aes_xts_key_free`]. A NULL `key` or `out` returns
+/// `NullPointer = 10`, whatever `key_len` is, and an `out` that overlaps
+/// `key` returns `InvalidInput = 5`. A module that is not operational
+/// returns `NotOperational = 1`, and a failed allocation `Internal = 255`.
+/// Then a `key_len` other than 32 (XTS-AES-128) or 64 (XTS-AES-256) returns
+/// `InvalidInput = 5`, a key size the active profile does not permit
+/// `AlgorithmRestricted = 6`, and a `data_unit_len` outside 16 to
+/// 16,777,216 bytes, or a Key1 equal to Key2, `InvalidInput = 5`. The module
+/// state is read again before the handle is written: when the module has
+/// failed, the key is zeroized and released and `NotOperational = 1` is
+/// returned. On any failure `*out` is unchanged.
+///
+/// # Safety
+///
+/// `key` must be NULL or valid for reads of `key_len` bytes; `out` must be
+/// NULL or valid for a write of one pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_xts_key_new(
+    key: *const u8,
+    key_len: usize,
+    data_unit_len: usize,
+    out: *mut *mut OxiAesXtsKey,
+) -> c_int {
+    // SAFETY: `key` and `out` meet `key_new`'s contract by this function's.
+    code(unsafe {
+        key_new(key, key_len, out, |k: &mut XtsKey, bytes| {
+            k.set_key(bytes, data_unit_len)
+        })
+    })
+}
+
+/// Free an AES-XTS key handle, zeroizing both key schedules. NULL frees
+/// nothing. A handle of another mode frees nothing and stays live, to be
+/// freed by its own mode's `_key_free`.
+///
+/// # Safety
+///
+/// `key` must be NULL or a live key handle that no other thread is using.
+/// An AES-XTS handle is dangling once the call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_xts_key_free(key: *mut OxiAesXtsKey) {
+    // SAFETY: `key` is NULL or a live handle no other thread uses, by
+    // contract, as `key_free` requires.
+    unsafe { key_free::<XtsKey>(key) };
+}
+
+/// AES-XTS encryption of one data unit (SP 800-38E, IEEE Std 1619 §5.3),
+/// for storage confidentiality only: it authenticates nothing.
+///
+/// Buffers: `data_unit`, 16 bytes, the data unit's number as a
+/// little-endian integer; `in`, `len` bytes, the data unit; `out`, `len`
+/// writable bytes. A NULL `key` or `data_unit` returns `NullPointer = 10`.
+/// No range may overlap `out` or the handle: an overlap, in-place encryption
+/// included, returns `InvalidInput = 5`, as do a handle of another mode and
+/// a NULL `in` or `out` with a non-zero `len`. A module that is not
+/// operational returns `NotOperational = 1`.
+///
+/// A `len` other than the key's data unit length then returns
+/// `LengthMismatch = 23`. Staging memory that cannot be had returns
+/// `Internal = 255`. The module state is read again before `out` is
+/// written: when the module has failed, `NotOperational = 1` is returned.
+/// `out` is written only on success.
+///
+/// # Safety
+///
+/// `key` must be NULL or a live key handle, and every non-NULL buffer valid
+/// for its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_xts_encrypt(
+    key: *const OxiAesXtsKey,
+    data_unit: *const u8,
+    r#in: *const u8,
+    len: usize,
+    out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `block_mode`'s contract, which is this
+    // function's.
+    code(unsafe {
+        block_mode(
+            key,
+            data_unit,
+            r#in,
+            len,
+            out,
+            Some(XTS_LEN),
+            |k, number, input, output| xts_encrypt(k, u128::from_le_bytes(*number), input, output),
+        )
+    })
+}
+
+/// AES-XTS decryption of one data unit (SP 800-38E, IEEE Std 1619 §5.4).
+/// An altered ciphertext decrypts to a different plaintext and no error.
+///
+/// The buffers and codes of [`oxi_aes_xts_encrypt`], with `in` the
+/// ciphertext and `out` the plaintext: `NullPointer = 10` for a NULL `key`
+/// or `data_unit`, `InvalidInput = 5`, `NotOperational = 1`,
+/// `LengthMismatch = 23` for a `len` other than the key's data unit length,
+/// `Internal = 255`, and `NotOperational = 1` when the module has failed
+/// before `out` is written.
+///
+/// # Safety
+///
+/// `key` must be NULL or a live key handle, and every non-NULL buffer valid
+/// for its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_xts_decrypt(
+    key: *const OxiAesXtsKey,
+    data_unit: *const u8,
+    r#in: *const u8,
+    len: usize,
+    out: *mut u8,
+) -> c_int {
+    // SAFETY: every pointer meets `block_mode`'s contract, which is this
+    // function's.
+    code(unsafe {
+        block_mode(
+            key,
+            data_unit,
+            r#in,
+            len,
+            out,
+            Some(XTS_LEN),
+            |k, number, input, output| xts_decrypt(k, u128::from_le_bytes(*number), input, output),
+        )
+    })
 }
 
 // ── KW and KWP ───────────────────────────────────────────────────────
@@ -2321,6 +2482,14 @@ mod tests {
     }];
 
     const KEY: [u8; 32] = [0x0b; 32];
+    /// An XTS key whose first 32 bytes, and first 48, also have two halves
+    /// that differ.
+    static XTS_KEY: [u8; 64] = {
+        let mut key = [0x0b; 64];
+        key[16] = 0x0c;
+        key[32] = 0x0d;
+        key
+    };
     const OK: c_int = R::Ok as c_int;
     const INVALID: c_int = R::InvalidInput as c_int;
 
@@ -2486,6 +2655,17 @@ mod tests {
         assert_eq!(
             // SAFETY: `KEY` is 32 bytes and `h` is a writable local.
             unsafe { oxi_aes_cmac_key_new(KEY.as_ptr(), 32, 16, &raw mut h) },
+            OK
+        );
+        h
+    }
+
+    /// An XTS handle with a data unit of 20 bytes.
+    fn xts_key() -> *mut OxiAesXtsKey {
+        let mut h = ptr::null_mut();
+        assert_eq!(
+            // SAFETY: `XTS_KEY` is 64 bytes and `h` is a writable local.
+            unsafe { oxi_aes_xts_key_new(XTS_KEY.as_ptr(), 64, 20, &raw mut h) },
             OK
         );
         h
@@ -3141,8 +3321,8 @@ mod tests {
         unsafe { oxi_aes_cmac_key_free(cmac) };
     }
 
-    /// Every key constructor accepts 16, 24 and 32 key bytes and refuses
-    /// every other length with 5.
+    /// Every key constructor accepts 16, 24 and 32 key bytes, that of XTS 32
+    /// and 64, and refuses every other length with 5.
     #[test]
     fn key_lengths_accepted() {
         setup();
@@ -3196,6 +3376,21 @@ mod tests {
                     "cmac {len}"
                 );
                 oxi_aes_cmac_key_free(cmac);
+            }
+        }
+        for len in [0, 16, 24, 31, 32, 33, 48, 63, 64] {
+            let want = if matches!(len, 32 | 64) { OK } else { INVALID };
+            let mut xts = ptr::null_mut();
+            // SAFETY: `len` is at most the 64 bytes of `XTS_KEY` and `xts`
+            // is a writable local. The free passes the handle written, or
+            // the NULL a refused constructor left, once.
+            unsafe {
+                assert_eq!(
+                    oxi_aes_xts_key_new(XTS_KEY.as_ptr(), len, 16, &raw mut xts),
+                    want,
+                    "xts {len}"
+                );
+                oxi_aes_xts_key_free(xts);
             }
         }
     }
@@ -3425,6 +3620,7 @@ mod tests {
         let mut ctr = ptr::dangling_mut::<OxiAesCtrKey>();
         let mut kw = ptr::dangling_mut::<OxiAesKwKey>();
         let mut cmac = ptr::dangling_mut::<OxiAesCmacKey>();
+        let mut xts = ptr::dangling_mut::<OxiAesXtsKey>();
         // SAFETY: `key` points to the 17 bytes of `bytes`, and each handle
         // would be written to a local.
         unsafe {
@@ -3446,8 +3642,9 @@ mod tests {
             released(oxi_aes_ctr_key_new(key, 17, &raw mut ctr), "ctr");
             released(oxi_aes_kw_key_new(key, 17, &raw mut kw), "kw");
             released(oxi_aes_cmac_key_new(key, 17, 16, &raw mut cmac), "cmac");
+            released(oxi_aes_xts_key_new(key, 17, 16, &raw mut xts), "xts");
         }
-        assert_eq!(crate::rbg::WIPED_AND_FREED.get() - freed_before, 9);
+        assert_eq!(crate::rbg::WIPED_AND_FREED.get() - freed_before, 10);
         assert_eq!(gcm, ptr::dangling_mut());
         assert_eq!(gcm_count, ptr::dangling_mut());
         assert_eq!(gcm_limit, ptr::dangling_mut());
@@ -3457,6 +3654,7 @@ mod tests {
         assert_eq!(ctr, ptr::dangling_mut());
         assert_eq!(kw, ptr::dangling_mut());
         assert_eq!(cmac, ptr::dangling_mut());
+        assert_eq!(xts, ptr::dangling_mut());
         assert_eq!(
             handle::LIVE_KEY_ALLOCS.get(),
             before,
@@ -3477,12 +3675,24 @@ mod tests {
         assert_eq!(handle::LIVE_KEY_ALLOCS.get(), before);
     }
 
-    /// Builds a handle through `new`, runs `check` on it and frees it
-    /// through `free`, and requires that the free zeroized exactly one
-    /// round-key schedule: it runs the destructor of the key set in place in
-    /// the allocation.
+    /// [`pin_free_wipes`] for a key of one round-key schedule.
     #[cfg(feature = "fault-injection")]
     fn pin_free_wipes_schedule<H>(
+        name: &str,
+        new: impl FnOnce(*mut *mut H) -> c_int,
+        check: impl FnOnce(*mut H),
+        free: impl FnOnce(*mut H),
+    ) {
+        pin_free_wipes(1, name, new, check, free);
+    }
+
+    /// Builds a handle through `new`, runs `check` on it and frees it
+    /// through `free`, and requires that the free zeroized exactly
+    /// `schedules` round-key schedules: it runs the destructor of the key
+    /// set in place in the allocation.
+    #[cfg(feature = "fault-injection")]
+    fn pin_free_wipes<H>(
+        schedules: u64,
         name: &str,
         new: impl FnOnce(*mut *mut H) -> c_int,
         check: impl FnOnce(*mut H),
@@ -3497,15 +3707,16 @@ mod tests {
         free(h);
         assert_eq!(
             schedule_wipes().checked_sub(before),
-            Some(1),
+            Some(schedules),
             "{name}: free"
         );
     }
 
     /// Every kind of key handle, from each of its `_key_new` functions,
-    /// has its round-key schedule zeroized once when its `_key_free` runs,
-    /// and the handles built with a preloaded count report it. The
-    /// zeroization counter is process-global, so the test runs in a process of its own.
+    /// has its round-key schedule, an XTS key both of its schedules, zeroized
+    /// once when its `_key_free` runs, and the handles built with a preloaded
+    /// count report it. The zeroization counter is process-global, so the
+    /// test runs in a process of its own.
     #[cfg(feature = "fault-injection")]
     #[test]
     fn every_key_handle_free_wipes_its_schedule_once() {
@@ -3579,6 +3790,15 @@ mod tests {
                     |o| unsafe { oxi_aes_cmac_key_new(k, 32, 16, o) },
                     |_| {},
                     |h| unsafe { oxi_aes_cmac_key_free(h) },
+                );
+                // SAFETY: as for the first key, with the 64 bytes of
+                // `XTS_KEY`.
+                pin_free_wipes(
+                    2,
+                    "xts",
+                    |o| unsafe { oxi_aes_xts_key_new(XTS_KEY.as_ptr(), 64, 16, o) },
+                    |_| {},
+                    |h| unsafe { oxi_aes_xts_key_free(h) },
                 );
             },
         );
@@ -3703,6 +3923,21 @@ mod tests {
         };
         assert_eq!(ctr_rc(cbc.cast(), &mut out), INVALID, "ctr");
         assert_eq!(ctr_rc(ctr, &mut out), OK);
+        let xts = xts_key();
+        // SAFETY: as for `ctr_rc`: the data unit number is 16 and the data
+        // unit 20 of the 32 bytes of `block`.
+        let xts_rc = |key: *const OxiAesXtsKey, out: &mut [u8; 40]| unsafe {
+            oxi_aes_xts_encrypt(key, block.as_ptr(), block.as_ptr(), 20, out.as_mut_ptr())
+        };
+        assert_eq!(xts_rc(ctr.cast(), &mut out), INVALID, "xts");
+        assert_eq!(xts_rc(xts, &mut out), OK);
+        // SAFETY: as for `xts_rc`.
+        let xts_open = |key: *const OxiAesXtsKey, out: &mut [u8; 40]| unsafe {
+            oxi_aes_xts_decrypt(key, block.as_ptr(), block.as_ptr(), 20, out.as_mut_ptr())
+        };
+        assert_eq!(xts_open(ctr.cast(), &mut out), INVALID, "xts decrypt");
+        assert_eq!(xts_open(xts, &mut out), OK);
+        assert_eq!(ctr_rc(xts.cast(), &mut out), INVALID, "ctr of xts");
         // SAFETY: as for `ctr_rc`: the input is the 32 bytes of `block`, and
         // `out` is the 40 of its wrapped form.
         let kw_rc = |key: *const OxiAesKwKey, out: &mut [u8; 40]| unsafe {
@@ -3756,6 +3991,7 @@ mod tests {
             oxi_aes_ctr_key_free(ctr);
             oxi_aes_kw_key_free(kw);
             oxi_aes_cmac_key_free(cmac);
+            oxi_aes_xts_key_free(xts);
         }
     }
 

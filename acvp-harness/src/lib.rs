@@ -24,8 +24,8 @@
 //!   SHA-512/256) in [`handlers::shs`], which are not in
 //!   [`dispatch::Registry`].
 //!
-//! The registry holds 82 handlers (pinned by `dispatch::tests`), covering
-//! AES (7 modes), CMAC, SHA-1, SHA-2, SHA-3, SHAKE, HMAC, ML-KEM,
+//! The registry holds 83 handlers (pinned by `dispatch::tests`), covering
+//! AES (8 modes), CMAC, SHA-1, SHA-2, SHA-3, SHAKE, HMAC, ML-KEM,
 //! DRBG (3 families), KDFs (HKDF, KBKDF, TLS 1.2, TLS 1.3,
 //! PBKDF), SP 800-185 derived functions (cSHAKE, KMAC, TupleHash,
 //! ParallelHash), ECDSA, EdDSA, RSA, KAS-ECC-SSC,

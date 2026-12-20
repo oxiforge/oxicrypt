@@ -140,11 +140,12 @@ pub(crate) mod setting {
     }
 
     pub(super) fn cleared(schedule: &[u8]) {
-        CLEARED.set(Some(schedule.iter().all(|&b| b == 0)));
+        let before = CLEARED.get().unwrap_or(true);
+        CLEARED.set(Some(before && schedule.iter().all(|&b| b == 0)));
     }
 
-    /// Whether every schedule byte was zero when the last expansion on this
-    /// thread began, or `None` when none began since the last call.
+    /// Whether every byte of the schedule was zero when each expansion on
+    /// this thread since the last call began, or `None` when none began.
     pub(crate) fn take_cleared() -> Option<bool> {
         CLEARED.take()
     }

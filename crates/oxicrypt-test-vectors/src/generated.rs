@@ -18,9 +18,9 @@
 //     SP 800-108 Rev. 1 KBKDF (Counter, Feedback, Double-Pipeline
 //     Iteration modes), SP 800-56C Rev 2 Two-Step KDA-HKDF, and
 //     (slim kat-slice only, not compiled into generated.rs)
-//     ACVP-AES-{ECB,CBC,CTR,GCM,CCM,KW,KWP}-1.0 AFT groups for the
-//     acvp-harness round-trip dispatcher, pinned to commit
-//     3611942ea10c070dd8bc6afec5682d56c307de8a.
+//     ACVP-AES-{ECB,CBC,CTR,GCM,CCM,KW,KWP}-1.0 and ACVP-AES-XTS-2.0
+//     AFT groups for the acvp-harness round-trip dispatcher, pinned to
+//     commit 3611942ea10c070dd8bc6afec5682d56c307de8a.
 
 // ===== SHA-1 / SHA-2 family (NIST CAVP SHS) =====
 

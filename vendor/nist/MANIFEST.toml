@@ -17,6 +17,18 @@ SHA_512 = { file = "cavp-shs/shabytetestvectors/SHA512ShortMsg.rsp", len_bits = 
 SHA_512_224 = { file = "cavp-shs/shabytetestvectors/SHA512_224ShortMsg.rsp", len_bits = 8, sha256 = "9b11fb25ff08d8c708e098a22d013c5d38c068d1e398eb573d2055c053bffe75" }
 SHA_512_256 = { file = "cavp-shs/shabytetestvectors/SHA512_256ShortMsg.rsp", len_bits = 8, sha256 = "d8d5008b73f90cb92a8f8d4d9af745809ceef47af4cbeb2ee245cc6b153f5223" }
 
+# The archive and its four response files. The two folders hold the same
+# kind of cases: one gives the tweak as a data unit number, the other as
+# 16 bytes.
+[cavp_xts]
+zip_url = "https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/aes/XTSTestVectors.zip"
+zip_file = "cavp-xts/XTSTestVectors.zip"
+zip_sha256 = "67bb04b018182f65530596786e7783f817d2e56509bf3b1f066609b8e3e29c36"
+XTS_AES_128_number = { file = "cavp-xts/format tweak value input - data unit seq no/XTSGenAES128.rsp", sha256 = "2e319865dc54b5b5fefa71c6700b9e8b1d31643f782e97eed6706c6b2bf60f6f" }
+XTS_AES_256_number = { file = "cavp-xts/format tweak value input - data unit seq no/XTSGenAES256.rsp", sha256 = "8b72c26e9a9405524e4139bba36619fff80e1ef3ef1f317bf36f5e968a133fd1" }
+XTS_AES_128_hex = { file = "cavp-xts/format tweak value input - 128 hex str/XTSGenAES128.rsp", sha256 = "deb876f9b3c861286733962bc20561504b4dd1022f656d03ac2fe6b3ef26ea62" }
+XTS_AES_256_hex = { file = "cavp-xts/format tweak value input - 128 hex str/XTSGenAES256.rsp", sha256 = "3476dffb2707016e3c0c995061fe71c2ba2b2e579eda9d3bbf5f55cff8575795" }
+
 [acvp_server.sha3]
 SHA3_224 = { dir = "SHA3-224-2.0", tgId = 1, tcId = 312, sha256 = "9ae4b1480d15526b29498d442125dfcfe80d74fe74c1b56fa840b1fae702ae34" }
 SHA3_256 = { dir = "SHA3-256-2.0", tgId = 1, tcId = 87, sha256 = "dba4689436c7e440e61dc517210def3e8e09e50c0e9eff29ea66d89bdd0f2c63" }
@@ -169,6 +181,7 @@ ACVP_AES_GCM_1_0 = { dir = "ACVP-AES-GCM-1.0", groups = 2, tests = 6, sha256 = "
 ACVP_AES_CCM_1_0 = { dir = "ACVP-AES-CCM-1.0", groups = 6, tests = 18, sha256 = "cb5dbd94b8eb6257ccb8d62b98f97277a29902a4be431ccdd1c932b0d34b6756" }
 ACVP_AES_KW_1_0 = { dir = "ACVP-AES-KW-1.0", groups = 6, tests = 18, sha256 = "0dbc9c1ff82d56ef21513fc396ba3d458ab8872d85bdac25052887ca2f25da9d" }
 ACVP_AES_KWP_1_0 = { dir = "ACVP-AES-KWP-1.0", groups = 6, tests = 18, sha256 = "701c7ff377042d6b3cbe269a5fb7a42889c7f8f40ec923258e22c18319829ed4" }
+ACVP_AES_XTS_2_0 = { dir = "ACVP-AES-XTS-2.0", groups = 8, tests = 72, sha256 = "3278b3311259bf7b206d7e66ce4bbe2ef5f21953174a2d39b9bf805be85aa68c" }
 
 [acvp_server.cmac]
 CMAC_AES_1_0 = { dir = "CMAC-AES-1.0", groups = 6, tests = 18, sha256 = "b48bb17651c070584bb6bfa97cf6846298e904f1a81cc2880016ef79880e6d1d" }

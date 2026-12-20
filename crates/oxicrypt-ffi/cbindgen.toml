@@ -33,9 +33,9 @@ after_includes = """
  * 1. Its pointers. A NULL required pointer returns OXI_RESULT_NULL_POINTER
  *    (10), before any other check: the key handle, the DRBG handle, the key
  *    bytes of a `_key_new` whatever `key_len` is, and every buffer of fixed
- *    size (an IV, a counter, a tag, a MAC, `iv_out`, `tag_out`, `written`,
- *    and the `out` of a `_key_new` or `_key_invocations`). Then
- *    OXI_RESULT_INVALID_INPUT (5) is returned for
+ *    size (an IV, a counter, a data unit number, a tag, a MAC, `iv_out`,
+ *    `tag_out`, `written`, and the `out` of a `_key_new` or
+ *    `_key_invocations`). Then OXI_RESULT_INVALID_INPUT (5) is returned for
  *    - a key handle of another mode;
  *    - any other pointer that is NULL with a non-zero length, the CCM nonce
  *      included: NULL with a length of 0 is an empty buffer;

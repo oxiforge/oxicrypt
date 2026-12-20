@@ -323,6 +323,8 @@ pub fn with_default_handlers() -> Registry {
     r.register(Box::new(handlers::aes::AesCcmHandler));
     r.register(Box::new(handlers::aes::AesKwHandler));
     r.register(Box::new(handlers::aes::AesKwpHandler));
+    // AES-XTS (SP 800-38E, revision 2.0)
+    r.register(Box::new(handlers::aes::AesXtsHandler));
     // DRBG families (ctrDRBG / hashDRBG / hmacDRBG)
     r.register(Box::new(handlers::drbg::CtrDrbgHandler));
     r.register(Box::new(handlers::drbg::HashDrbgHandler));
@@ -507,6 +509,7 @@ mod tests {
         assert!(r.find("ACVP-AES-CCM", None, "1.0").is_some());
         assert!(r.find("ACVP-AES-KW", None, "1.0").is_some());
         assert!(r.find("ACVP-AES-KWP", None, "1.0").is_some());
+        assert!(r.find("ACVP-AES-XTS", None, "2.0").is_some());
 
         assert!(r.find("CMAC-AES", None, "1.0").is_some());
         // DRBG families
@@ -595,7 +598,7 @@ mod tests {
         assert!(r.find("KDA", Some("HKDF"), "1.0").is_none());
         // The count is asserted so a handler cannot be added or dropped
         // unnoticed.
-        assert_eq!(r.len(), 82);
+        assert_eq!(r.len(), 83);
         assert!(!r.is_empty());
     }
 

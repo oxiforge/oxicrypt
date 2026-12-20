@@ -833,6 +833,13 @@ pub(crate) struct Inventory {
         unsafe extern "C" fn(*const OxiAesCmacKey, *const u8, usize, *mut u8) -> c_int,
     pub(crate) oxi_aes_cmac_verify:
         unsafe extern "C" fn(*const OxiAesCmacKey, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_aes_xts_key_new:
+        unsafe extern "C" fn(*const u8, usize, usize, *mut *mut OxiAesXtsKey) -> c_int,
+    pub(crate) oxi_aes_xts_key_free: unsafe extern "C" fn(*mut OxiAesXtsKey),
+    pub(crate) oxi_aes_xts_encrypt:
+        unsafe extern "C" fn(*const OxiAesXtsKey, *const u8, *const u8, usize, *mut u8) -> c_int,
+    pub(crate) oxi_aes_xts_decrypt:
+        unsafe extern "C" fn(*const OxiAesXtsKey, *const u8, *const u8, usize, *mut u8) -> c_int,
     pub(crate) oxi_hmac_drbg_sha256_new: unsafe extern "C" fn(*mut *mut OxiHmacDrbgSha256) -> c_int,
     pub(crate) oxi_hmac_drbg_sha256_free: unsafe extern "C" fn(*mut OxiHmacDrbgSha256),
     pub(crate) oxi_hmac_drbg_sha256_generate:
@@ -1225,6 +1232,10 @@ pub(crate) static INVENTORY: Inventory = Inventory {
     oxi_aes_cmac_key_free,
     oxi_aes_cmac,
     oxi_aes_cmac_verify,
+    oxi_aes_xts_key_new,
+    oxi_aes_xts_key_free,
+    oxi_aes_xts_encrypt,
+    oxi_aes_xts_decrypt,
     oxi_hmac_drbg_sha256_new,
     oxi_hmac_drbg_sha256_free,
     oxi_hmac_drbg_sha256_generate,
@@ -1288,8 +1299,8 @@ pub(crate) static INVENTORY: Inventory = Inventory {
 };
 
 impl Inventory {
-    /// The addresses of the table's 358 functions, none of them null.
-    pub(crate) fn addresses(&self) -> [usize; 358] {
+    /// The addresses of the table's 362 functions, none of them null.
+    pub(crate) fn addresses(&self) -> [usize; 362] {
         [
             self.lama_manifest as usize,
             self.oxi_abi_version as usize,
@@ -1589,6 +1600,10 @@ impl Inventory {
             self.oxi_aes_cmac_key_free as usize,
             self.oxi_aes_cmac as usize,
             self.oxi_aes_cmac_verify as usize,
+            self.oxi_aes_xts_key_new as usize,
+            self.oxi_aes_xts_key_free as usize,
+            self.oxi_aes_xts_encrypt as usize,
+            self.oxi_aes_xts_decrypt as usize,
             self.oxi_hmac_drbg_sha256_new as usize,
             self.oxi_hmac_drbg_sha256_free as usize,
             self.oxi_hmac_drbg_sha256_generate as usize,

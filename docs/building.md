@@ -129,7 +129,7 @@ cargo test -p acvp-harness
 cargo test -p oxicrypt-sha
 ```
 
-The workspace test suite includes 121 ACVP round-trip tests, 7 CAVP SHS
+The workspace test suite includes 122 ACVP round-trip tests, 7 CAVP SHS
 round-trip tests, an ACVP envelope test, and unit tests across all algorithm
 crates.
 
@@ -208,7 +208,7 @@ cargo run -p ct-validation --release -- --strict ghash
 
 A target times one primitive on two input classes, interleaved in one loop, and compares the two timing distributions with Welch's t-test. The first class is one fixed input; the second is drawn afresh on each call, as random bytes or from a set the target states. `--samples` counts both classes together. `ccm_open_invalid` runs the full sample count for each of its two shapes of malformed input, and for the second shape the drawn input is always the same. The test runs at seven percentile crops, each cutting both classes at one value taken from the two classes pooled, and the largest `|t|` decides. Exit codes: 0 when every target is CLEAN (or WARN without `--strict`), 1 on a LEAK or a repeated WARN under `--strict`, 2 on a usage error, an unknown target or a module that did not start. The lowest samples of each class are dropped before the crops. When that or a crop leaves a class fewer than two samples, possible when `--samples` is very small, the run stops with no verdict for that target: the release binary aborts, which a Linux shell reports as 134.
 
-The controls build with the `fixture` feature and run by name: `cargo run -p ct-validation --release --features fixture -- --strict cmac_verify_leaky` must exit 1, as must `ccm_open_invalid_leaky`, and `-- --strict aa`, whose two classes are identical, is the baseline to read a LEAK against.
+The controls build with the `fixture` feature and run by name: `cargo run -p ct-validation --release --features fixture -- --strict cmac_verify_leaky` must exit 1, as must `ccm_open_invalid_leaky` and `xts_tweak_leaky`, and `-- --strict aa`, whose two classes are identical, is the baseline to read a LEAK against.
 
 The Security Policy holds the full methodology and verdict table;
 [`security-policy/README.md`](security-policy/README.md) explains how to

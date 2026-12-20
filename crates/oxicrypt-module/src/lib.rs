@@ -1118,7 +1118,7 @@ pub enum Service {
     CmacAes192 = 61,
     CmacAes256 = 62,
 
-    // ----- oxicrypt-aes: FIPS 197 / SP 800-38A/C/D/F -----
+    // ----- oxicrypt-aes: FIPS 197 / SP 800-38A/C/D/E/F -----
     Aes128Ecb = 70,
     Aes128Cbc = 71,
     Aes128Ctr = 72,
@@ -1126,6 +1126,8 @@ pub enum Service {
     Aes128Ccm = 74,
     Aes128Kw = 75,
     Aes128Kwp = 76,
+    /// XTS-AES-128, whose key is two AES-128 keys (32 bytes).
+    Aes128Xts = 77,
     Aes192Ecb = 80,
     Aes192Cbc = 81,
     Aes192Ctr = 82,
@@ -1133,6 +1135,9 @@ pub enum Service {
     Aes192Ccm = 84,
     Aes192Kw = 85,
     Aes192Kwp = 86,
+    /// XTS-AES-256, whose key is two AES-256 keys (64 bytes). There is no
+    /// XTS-AES-192.
+    Aes256Xts = 87,
     Aes256Ecb = 90,
     Aes256Cbc = 91,
     Aes256Ctr = 92,
@@ -1473,6 +1478,7 @@ impl fmt::Display for Service {
             Self::Aes128Ccm => "AES-128-CCM",
             Self::Aes128Kw => "AES-128-KW",
             Self::Aes128Kwp => "AES-128-KWP",
+            Self::Aes128Xts => "XTS-AES-128",
             Self::Aes192Ecb => "AES-192-ECB",
             Self::Aes192Cbc => "AES-192-CBC",
             Self::Aes192Ctr => "AES-192-CTR",
@@ -1487,6 +1493,7 @@ impl fmt::Display for Service {
             Self::Aes256Ccm => "AES-256-CCM",
             Self::Aes256Kw => "AES-256-KW",
             Self::Aes256Kwp => "AES-256-KWP",
+            Self::Aes256Xts => "XTS-AES-256",
             Self::Aes128 => "AES-128",
             Self::Aes192 => "AES-192",
             Self::Aes256 => "AES-256",
@@ -1914,6 +1921,7 @@ const fn is_cnsa2_allowed(service: Service) -> bool {
             | Service::Aes256Ccm
             | Service::Aes256Kw
             | Service::Aes256Kwp
+            | Service::Aes256Xts
             | Service::Aes256
             // SHA-384 and SHA-512
             | Service::Sha384
@@ -2000,6 +2008,7 @@ const fn is_cnsa1_allowed(service: Service) -> bool {
             | Service::Aes256Ccm
             | Service::Aes256Kw
             | Service::Aes256Kwp
+            | Service::Aes256Xts
             // ECDH — SP 800-56A Rev 2, "Use Curve P-384 to protect up to TOP SECRET"
             | Service::EcdhP384
             // ECDSA — FIPS PUB 186-4, "Use Curve P-384 to protect up to TOP SECRET"
@@ -2802,7 +2811,7 @@ mod tests {
     /// `match` with no wildcard over the same names, so a variant added to
     /// `Service` but not listed here does not compile, and a name listed
     /// twice is an unreachable pattern, which `-D warnings` rejects.
-    const ALL_SERVICES: [Service; 282] = every_service![
+    const ALL_SERVICES: [Service; 284] = every_service![
         Service::Sha1,
         Service::Sha224,
         Service::Sha256,
@@ -2851,6 +2860,7 @@ mod tests {
         Service::Aes128Ccm,
         Service::Aes128Kw,
         Service::Aes128Kwp,
+        Service::Aes128Xts,
         Service::Aes192Ecb,
         Service::Aes192Cbc,
         Service::Aes192Ctr,
@@ -2865,6 +2875,7 @@ mod tests {
         Service::Aes256Ccm,
         Service::Aes256Kw,
         Service::Aes256Kwp,
+        Service::Aes256Xts,
         Service::Aes128,
         Service::Aes192,
         Service::Aes256,
@@ -3089,7 +3100,7 @@ mod tests {
 
     /// CNSA 1.0 permits exactly the CNSSP-15 (October 2016) Annex B suite and
     /// the supporting services it needs at matching strength.
-    const EXPECTED_CNSA1: [Service; 33] = [
+    const EXPECTED_CNSA1: [Service; 34] = [
         Service::Sha384,
         Service::HmacSha384,
         Service::CmacAes256,
@@ -3100,6 +3111,7 @@ mod tests {
         Service::Aes256Ccm,
         Service::Aes256Kw,
         Service::Aes256Kwp,
+        Service::Aes256Xts,
         Service::Aes256,
         Service::CtrDrbgAes256,
         Service::HashDrbgSha384,
@@ -3127,7 +3139,7 @@ mod tests {
 
     /// CNSA 2.0's non-LMS membership. The 80 LMS services are asserted by
     /// count rather than listed, because `LMS_SERVICES` already enumerates them.
-    const EXPECTED_CNSA2_NON_LMS: [Service; 31] = [
+    const EXPECTED_CNSA2_NON_LMS: [Service; 32] = [
         Service::Sha384,
         Service::Sha512,
         Service::HmacSha384,
@@ -3140,6 +3152,7 @@ mod tests {
         Service::Aes256Ccm,
         Service::Aes256Kw,
         Service::Aes256Kwp,
+        Service::Aes256Xts,
         Service::Aes256,
         Service::CtrDrbgAes256,
         Service::HashDrbgSha384,

@@ -95,15 +95,16 @@ mod tls13;
 include!("abi_version.rs");
 pub use aes::{
     OxiAesCbcKey, OxiAesCcmKey, OxiAesCmacKey, OxiAesCtrKey, OxiAesGcmKey, OxiAesKwKey,
-    oxi_aes_cbc_decrypt, oxi_aes_cbc_encrypt, oxi_aes_cbc_key_free, oxi_aes_cbc_key_new,
-    oxi_aes_ccm_key_free, oxi_aes_ccm_key_invocations, oxi_aes_ccm_key_new,
+    OxiAesXtsKey, oxi_aes_cbc_decrypt, oxi_aes_cbc_encrypt, oxi_aes_cbc_key_free,
+    oxi_aes_cbc_key_new, oxi_aes_ccm_key_free, oxi_aes_ccm_key_invocations, oxi_aes_ccm_key_new,
     oxi_aes_ccm_key_new_with_count, oxi_aes_ccm_open, oxi_aes_ccm_seal, oxi_aes_cmac,
     oxi_aes_cmac_key_free, oxi_aes_cmac_key_new, oxi_aes_cmac_verify, oxi_aes_ctr,
     oxi_aes_ctr_key_free, oxi_aes_ctr_key_new, oxi_aes_gcm_key_free, oxi_aes_gcm_key_invocations,
     oxi_aes_gcm_key_new, oxi_aes_gcm_key_new_with_count, oxi_aes_gcm_key_new_with_limit,
     oxi_aes_gcm_open, oxi_aes_gcm_seal, oxi_aes_kw_key_free, oxi_aes_kw_key_new, oxi_aes_kw_unwrap,
     oxi_aes_kw_unwrap_inverse, oxi_aes_kw_wrap, oxi_aes_kw_wrap_inverse, oxi_aes_kwp_unwrap,
-    oxi_aes_kwp_unwrap_inverse, oxi_aes_kwp_wrap, oxi_aes_kwp_wrap_inverse,
+    oxi_aes_kwp_unwrap_inverse, oxi_aes_kwp_wrap, oxi_aes_kwp_wrap_inverse, oxi_aes_xts_decrypt,
+    oxi_aes_xts_encrypt, oxi_aes_xts_key_free, oxi_aes_xts_key_new,
 };
 pub use drbg::{
     OxiCtrDrbgAes128, OxiCtrDrbgAes192, OxiCtrDrbgAes256, OxiHashDrbgSha256, OxiHashDrbgSha384,

@@ -74,9 +74,11 @@ pub enum OxiResult {
     /// length out of range or above `SIZE_MAX / 2`, overlapping ranges, a range past the top of
     /// the address space, a key handle of another mode, or a DRBG handle inherited across
     /// `fork`. An `oxi_aes_*_key_new*` function returns it for a key length other than 16, 24 or
-    /// 32 and for a tag length, MAC length, count or limit out of range. The AES functions, and
-    /// the DRBG functions for their optional inputs, return it for a NULL pointer with a non-zero
-    /// length where the pointer may be NULL with a length of 0.
+    /// 32, for AES-XTS other than 32 or 64, and for a tag length, MAC length, data unit length,
+    /// count or limit out of range; `oxi_aes_xts_key_new` also returns it for a key whose two
+    /// halves are equal. The AES functions, and the DRBG functions for their optional inputs,
+    /// return it for a NULL pointer with a non-zero length where the pointer may be NULL with a
+    /// length of 0.
     InvalidInput = 5,
     /// The active algorithm profile does not admit the service, or the DRBG passed to it. The
     /// profile cannot change without a process restart.
@@ -153,7 +155,8 @@ pub enum OxiResult {
     /// An AES-KW or AES-KWP input is too short or not a multiple of 8
     /// bytes: a KW plaintext below 16 bytes, a KW ciphertext below 24, a
     /// KWP ciphertext below 16, or any of these that is not a multiple of
-    /// 8; or an empty KWP plaintext.
+    /// 8; or an empty KWP plaintext. Or an AES-XTS input is not of the
+    /// key's data unit length.
     LengthMismatch = 23,
     /// `oxi_aes_ccm_seal` was given a nonce outside 7 to 13 bytes.
     /// `oxi_aes_ccm_open` returns `TagMismatch = 22` for one.

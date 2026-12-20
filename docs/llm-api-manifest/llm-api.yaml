@@ -117,7 +117,7 @@ modules:
       - oxicrypt-aes
 
   - name: oxicrypt-aes
-    description: AES block cipher (FIPS 197) and CBC/CTR/GCM/CCM/KW/KWP modes, each mode taking a non-Clone key type bound to it and gated on that mode's service, whose SSPs are the AES keys and the GCM IV of an encryption, a CSP from its draw inside gcm_encrypt until the encryption consumes it and a PSP after (SP 800-38D section 9.1 item 2), all other IVs, counters and nonces being public parameters; a default-off testing-interfaces feature compiles ecb_encrypt, ecb_decrypt and the raw functions the constant-time harness measures.
+    description: AES block cipher (FIPS 197) and CBC/CTR/GCM/CCM/XTS/KW/KWP modes, each mode taking a non-Clone key type bound to it and gated on that mode's service, whose SSPs are the AES keys and the GCM IV of an encryption, a CSP from its draw inside gcm_encrypt until the encryption consumes it and a PSP after (SP 800-38D section 9.1 item 2), all other IVs, counters and nonces being public parameters; a default-off testing-interfaces feature compiles ecb_encrypt, ecb_decrypt and the raw functions the constant-time harness measures.
     no_std: true
     depends_on: [oxicrypt-module]
 
@@ -267,7 +267,7 @@ modules:
     depends_on: []
 
   - name: acvp-harness
-    description: ACVP protocol harness and transport client; 82 handlers dispatch NIST ACVP vector sets offline or online against the demo server.
+    description: ACVP protocol harness and transport client; 83 handlers dispatch NIST ACVP vector sets offline or online against the demo server.
     no_std: false
     entry_points:
       - "acvp-harness dispatch <prompt.json> <response.json>"
@@ -650,7 +650,7 @@ types:
       - name: TagMismatch
         description: A GCM or CCM tag, a CMAC, a KW or KWP integrity check value or a signature did not verify; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce.
       - name: LengthMismatch
-        description: An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, or a KWP plaintext is empty.
+        description: An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, or an AES-XTS input is not of the key's data unit length.
       - name: InvalidNonceLength
         description: oxi_aes_ccm_seal was given a nonce outside 7 to 13 bytes.
       - name: InvalidTagLength
@@ -746,6 +746,15 @@ types:
       zeroize_on_drop: true
       constant_time: false
 
+  - name: XtsKey
+    module: oxicrypt-aes
+    kind: struct
+    description: "Two AES keys bound to XTS (SP 800-38E, IEEE Std 1619-2007) with the length of the data units they protect, made empty by XtsKey::new() and set in place by XtsKey::set_key(key, data_unit_len) from 32 bytes (XTS-AES-128) or 64 bytes (XTS-AES-256), Key_1 then Key_2, gated on the XTS-AES service for that size; the two keys are established independently of each other (FIPS 140-3 IG C.I) and used for storage only, in one key scope, which are the caller's duties; not Clone."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: false
+
   - name: KwKey
     module: oxicrypt-aes
     kind: struct
@@ -776,7 +785,7 @@ types:
       - name: TagMismatch
         description: A GCM or CCM tag, a CMAC, or a KW or KWP integrity check value did not verify; a CCM decryption also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce.
       - name: LengthMismatch
-        description: Input, output or buffer length not valid for the mode (GCM, CCM, CTR, KW, KWP).
+        description: Input, output or buffer length not valid for the mode (GCM, CCM, CTR, XTS, KW, KWP), for XTS an input that is not of the key's data unit length included.
       - name: InvalidNonceLength
         description: The nonce of a CCM encryption is outside 7 to 13 bytes.
       - name: InvalidTagLength
@@ -1645,6 +1654,11 @@ types:
     module: oxicrypt-ffi
     description: "Opaque AES-CTR key handle whose first field is a module-written header naming its mode, refused with InvalidInput by the symbols of every other mode and zeroized on free."
 
+  - name: OxiAesXtsKey
+    kind: opaque
+    module: oxicrypt-ffi
+    description: "Opaque AES-XTS key handle, holding two AES keys and a data unit length, whose first field is a module-written header naming its mode, refused with InvalidInput by the symbols of every other mode and zeroized on free."
+
   - name: OxiAesKwKey
     kind: opaque
     module: oxicrypt-ffi
@@ -2293,7 +2307,7 @@ types:
       - name: TagMismatch
         description: "Code 22 from an AES function: a GCM or CCM tag, a CMAC, or a KW or KWP integrity check value did not verify; a CCM decryption also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce."
       - name: LengthMismatch
-        description: "Code 23: an AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, or a KWP plaintext is empty; or an output slice that is not the length the operation writes, refused before calling."
+        description: "Code 23: an AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, or an AES-XTS input is not of the key's data unit length; or an output slice that is not the length the operation writes, refused before calling."
       - name: InvalidNonceLength
         description: "Code 24: the nonce of an AES-CCM encryption is outside 7 to 13 bytes."
       - name: InvalidTagLength
@@ -2418,6 +2432,15 @@ types:
     module: oxicrypt
     kind: opaque
     description: "An AES-CTR key held by the library, freed exactly once when dropped; Send and Sync."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: false
+
+  - name: AesXtsKey
+    module: oxicrypt
+    kind: opaque
+    description: "An AES-XTS key held by the library with its data unit length, freed exactly once when dropped; Send and Sync."
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -5029,6 +5052,85 @@ functions:
       fips_approved: false
       fips_gate: null
 
+  - name: "XtsKey::new"
+    module: oxicrypt-aes
+    description: Make an empty XTS key, which holds no key bytes; xts_encrypt and xts_decrypt refuse it with InvalidInput until XtsKey::set_key succeeds, and its data unit length reads 0.
+    signature: "pub const fn new() -> Self"
+    returns:
+      type: XtsKey
+      description: A key that is not set; no module gate, since it holds no key.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: "XtsKey::set_key"
+    module: oxicrypt-aes
+    description: "Set an XTS key with its data unit length; it expands the two schedules where the key lies, so nothing moves them; a refusal of the checks changes nothing, so a key already set stays set with its settings as they were; after them the old schedules are zeroized before the new ones are expanded, and the module state is read again after each expansion, a failed module leaving the key empty; moving the key after it is set may leave a copy at the old address that nothing zeroizes."
+    signature: "pub fn set_key(&mut self, key: &[u8], data_unit_len: usize) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: "&mut XtsKey"
+        direction: inout
+        description: The key, set where it lies.
+      - name: key
+        type: "&[u8]"
+        direction: in
+        description: "Key_1, which encrypts the data, then Key_2, which encrypts the data unit number, of equal length and established independently of each other."
+        constraints:
+          size: "32 or 64"
+      - name: data_unit_len
+        type: usize
+        direction: in
+        description: "The length in bytes of every data unit the key encrypts."
+        constraints:
+          valid_range: "16..=2^24"
+    returns:
+      type: "Result<(), Error>"
+      description: Ok when the key is set.
+      error_variants:
+        - name: NotOperational
+          condition: The module was not Operational.
+        - name: InvalidInput
+          condition: key is not 32 or 64 bytes.
+        - name: AlgorithmRestricted
+          condition: The active profile does not permit XTS-AES at the key's size.
+        - name: InvalidInput
+          condition: "data_unit_len is outside 16..=2^24 (SP 800-38E section 4), or Key_1 equals Key_2 (FIPS 140-3 IG C.I)."
+        - name: NotOperational
+          condition: The module entered its error state during an expansion; the key is left empty.
+    preconditions:
+      - description: Module must be Operational.
+    postconditions:
+      - description: On Err the key is as it was, or empty when the module failed during the expansion.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "XtsKey::data_unit_len"
+    module: oxicrypt-aes
+    description: Read the key's data unit length in bytes, fixed when the key is set; the length of every input xts_encrypt and xts_decrypt accept, and 0 when no key is set.
+    signature: "pub const fn data_unit_len(&self) -> usize"
+    parameters:
+      - name: self
+        type: "&XtsKey"
+        direction: in
+        description: The key.
+    returns:
+      type: usize
+      description: The data unit length in bytes; no module gate, since the length is not a service output.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
   - name: "KwKey::new"
     module: oxicrypt-aes
     description: Make an empty key-wrapping key, which holds no key bytes; the KW and KWP functions refuse it with InvalidInput until KwKey::set_key succeeds.
@@ -5443,6 +5545,23 @@ functions:
           condition: "text_len is 0 (SP 800-38A section 5.2)."
         - name: NotBlockAligned
           condition: "text_len is not a multiple of 16."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: check_xts_len
+    module: oxicrypt-aes
+    description: "Hidden XTS input length check, the one comparison of an input with the key's data unit length, called by xts_encrypt, xts_decrypt and the C interface; it reads two lengths and no key, and is not a service."
+    signature: "pub fn check_xts_len(data_unit_len: usize, text_len: usize) -> Result<(), ModeError>"
+    returns:
+      type: "Result<(), ModeError>"
+      description: "Ok for an input of the key's data unit length."
+      error_variants:
+        - name: LengthMismatch
+          condition: "text_len is not data_unit_len."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -6189,6 +6308,94 @@ functions:
       fips_gate: Operational
     pitfalls:
       - description: The initial counter block must be unique per (key, message) pair; reusing one XORs two plaintexts together, making both trivially recoverable.
+
+  # ── AES-XTS (SP 800-38E, IEEE Std 1619-2007) ──────────────────────
+
+  - name: xts_encrypt
+    module: oxicrypt-aes
+    family: aes-mode-encrypt
+    description: "XTS-AES encryption of one data unit (IEEE Std 1619-2007 section 5.3.2) into a ciphertext of the same length, for storage confidentiality only: it authenticates nothing."
+    signature: >-
+      pub fn xts_encrypt(key: &XtsKey, data_unit: u128,
+      plaintext: &[u8], ciphertext_out: &mut [u8]) -> Result<(), ModeError>
+    parameters:
+      - name: key
+        type: "&XtsKey"
+        direction: in
+        description: "Key_1 and Key_2 bound to XTS, set from 32 or 64 bytes with a data unit length."
+      - name: data_unit
+        type: u128
+        direction: in
+        description: "The number of the data unit; a key's data units are numbered consecutively and the numbers are not to wrap, which is the caller's duty."
+      - name: plaintext
+        type: "&[u8]"
+        direction: in
+        description: "Plaintext, exactly the key's data unit length."
+      - name: ciphertext_out
+        type: "&mut [u8]"
+        direction: out
+        description: "Output buffer, as long as plaintext."
+    returns:
+      type: "Result<(), ModeError>"
+      error_variants:
+        - name: Module
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
+        - name: LengthMismatch
+          condition: "plaintext is not of the key's data unit length, or ciphertext_out.len() != plaintext.len()"
+        - name: Module
+          condition: NotOperational when the module enters its error state during the call, seen at the next block or at the check after the last.
+    postconditions:
+      - description: If Err, ciphertext_out is as it was, except that a module that fails after the first block is written, or before the state check after the last block, leaves it zeroized.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    pitfalls:
+      - description: The same data unit encrypted twice under one key and number gives the same ciphertext, and a change to a ciphertext is not detected.
+
+  - name: xts_decrypt
+    module: oxicrypt-aes
+    family: aes-mode-decrypt
+    description: "XTS-AES decryption of one data unit (IEEE Std 1619-2007 section 5.4.2); a ciphertext that was altered, or given with another number or key, decrypts to other plaintext and no error."
+    signature: >-
+      pub fn xts_decrypt(key: &XtsKey, data_unit: u128,
+      ciphertext: &[u8], plaintext_out: &mut [u8]) -> Result<(), ModeError>
+    parameters:
+      - name: key
+        type: "&XtsKey"
+        direction: in
+        description: "Key_1 and Key_2 bound to XTS, set from 32 or 64 bytes with a data unit length."
+      - name: data_unit
+        type: u128
+        direction: in
+        description: "The number the data unit was encrypted under."
+      - name: ciphertext
+        type: "&[u8]"
+        direction: in
+        description: "Ciphertext, exactly the key's data unit length."
+      - name: plaintext_out
+        type: "&mut [u8]"
+        direction: out
+        description: "Output buffer, as long as ciphertext."
+    returns:
+      type: "Result<(), ModeError>"
+      error_variants:
+        - name: Module
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
+        - name: LengthMismatch
+          condition: "ciphertext is not of the key's data unit length, or plaintext_out.len() != ciphertext.len()"
+        - name: Module
+          condition: NotOperational when the module enters its error state during the call, seen at the next block or at the check after the last.
+    postconditions:
+      - description: If Err, plaintext_out is as it was, except that a module that fails after the first block is written, or before the state check after the last block, leaves it zeroized.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
 
   # ── AES-KW / AES-KWP — forward and inverse cipher directions ─────
 
@@ -14368,7 +14575,7 @@ functions:
       handles_secrets: true
       fips_approved: true
 
-  # AES modes: one opaque key handle type per mode, built from 16, 24 or 32 key bytes.
+  # AES modes: one opaque key handle type per mode, built from 16, 24 or 32 key bytes, or for AES-XTS from the 32 or 64 of its two keys.
 
   - name: oxi_aes_gcm_key_new
     module: oxicrypt-ffi
@@ -15756,6 +15963,158 @@ functions:
           condition: "The module entered its error state while the call ran, in place of the result."
     security:
       constant_time: false  # Mirrors oxicrypt_cmac::cmac_verify: the compare has no early exit and the harness target cmac_verify measures that a refused MAC's timing does not depend on where it differs; nothing else about the comparison's timing is measured.
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_aes_xts_key_new
+    module: oxicrypt-ffi
+    description: "Constructs an AES-XTS key handle from key_len bytes of key material, Key1 then Key2, with a data unit length of data_unit_len bytes fixed for the key, writing it through out for release with oxi_aes_xts_key_free."
+    signature: "int oxi_aes_xts_key_new(const uint8_t *key, uintptr_t key_len, uintptr_t data_unit_len, OxiAesXtsKey **out)"
+    parameters:
+      - name: key
+        type: "const uint8_t *"
+        direction: in
+        description: "key_len bytes of key material, the two halves established independently of each other."
+      - name: key_len
+        type: "uintptr_t"
+        direction: in
+        description: "32 (XTS-AES-128) or 64 (XTS-AES-256)."
+      - name: data_unit_len
+        type: "uintptr_t"
+        direction: in
+        description: "16 to 16,777,216."
+      - name: out
+        type: "OxiAesXtsKey **"
+        direction: out
+        description: "Receives the handle on success."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: "key or out was NULL, whatever key_len is."
+        - name: InvalidInput
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 32 or 64."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit this service at the key's size."
+        - name: InvalidInput
+          condition: "data_unit_len is outside 16 to 16,777,216, or Key1 equals Key2."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_aes_xts_key_free
+    module: oxicrypt-ffi
+    description: "Frees an AES-XTS key handle after zeroizing both its key schedules, and frees nothing for NULL or a handle of another mode, which stays live to be freed by its own mode's _key_free."
+    signature: "void oxi_aes_xts_key_free(OxiAesXtsKey *key)"
+    parameters:
+      - name: key
+        type: "OxiAesXtsKey *"
+        direction: in
+        description: "Handle from oxi_aes_xts_key_new, or NULL."
+    returns:
+      type: void
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_aes_xts_encrypt
+    module: oxicrypt-ffi
+    description: "AES-XTS encryption (SP 800-38E, IEEE Std 1619 §5.3) of one data unit, for storage confidentiality only and with no authentication, writing out only on success."
+    signature: "int oxi_aes_xts_encrypt(const OxiAesXtsKey *key, const uint8_t *data_unit, const uint8_t *in, uintptr_t len, uint8_t *out)"
+    parameters:
+      - name: key
+        type: "const OxiAesXtsKey *"
+        direction: in
+        description: "Live OxiAesXtsKey handle."
+      - name: data_unit
+        type: "const uint8_t *"
+        direction: in
+        description: "16 bytes, the data unit's number as a little-endian integer."
+      - name: in
+        type: "const uint8_t *"
+        direction: in
+      - name: len
+        type: "uintptr_t"
+        direction: in
+        description: "The key's data unit length."
+      - name: out
+        type: "uint8_t *"
+        direction: out
+        description: "len writable bytes, disjoint from in, data_unit and the handle."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+        - name: LengthMismatch
+          condition: "len is not the key's data unit length."
+        - name: Internal
+          condition: "The module could not allocate its staging buffer."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
+    security:
+      constant_time: false  # The AES S-box is indexed by secret data; the tweak multiplication is measured by the harness target xts_tweak.
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_aes_xts_decrypt
+    module: oxicrypt-ffi
+    description: "AES-XTS decryption (SP 800-38E, IEEE Std 1619 §5.4) of one data unit, writing out only on success; an altered ciphertext decrypts to a different plaintext and no error."
+    signature: "int oxi_aes_xts_decrypt(const OxiAesXtsKey *key, const uint8_t *data_unit, const uint8_t *in, uintptr_t len, uint8_t *out)"
+    parameters:
+      - name: key
+        type: "const OxiAesXtsKey *"
+        direction: in
+        description: "Live OxiAesXtsKey handle."
+      - name: data_unit
+        type: "const uint8_t *"
+        direction: in
+        description: "16 bytes, the data unit's number as a little-endian integer."
+      - name: in
+        type: "const uint8_t *"
+        direction: in
+      - name: len
+        type: "uintptr_t"
+        direction: in
+        description: "The key's data unit length."
+      - name: out
+        type: "uint8_t *"
+        direction: out
+        description: "len writable bytes, disjoint from in, data_unit and the handle."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+        - name: InvalidInput
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+        - name: LengthMismatch
+          condition: "len is not the key's data unit length."
+        - name: Internal
+          condition: "The module could not allocate its staging buffer."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
+    security:
+      constant_time: false  # The AES S-box is indexed by secret data; the tweak multiplication is measured by the harness target xts_tweak.
       handles_secrets: true
       fips_approved: true
 
@@ -26148,6 +26507,78 @@ functions:
       handles_secrets: true
       fips_approved: false
 
+  - name: "Module::aes_xts_key"
+    module: oxicrypt
+    description: "An AES-XTS key handle from the 32 or 64 bytes of Key_1 then Key_2, with a data unit length fixed for the key; calls oxi_aes_xts_key_new."
+    signature: "pub fn Module::aes_xts_key(self, key: &[u8], data_unit_len: usize) -> Result<AesXtsKey, Error>"
+    returns:
+      type: "Result<AesXtsKey, Error>"
+      description: "The key handle."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of an invalid key or data unit length."
+        - name: Internal
+          condition: "The library could not allocate the handle."
+        - name: InvalidInput
+          condition: "The key is not 32 or 64 bytes."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not allow the key size."
+        - name: InvalidInput
+          condition: "data_unit_len is outside 16 to 16,777,216, or Key_1 equals Key_2."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::aes_xts_encrypt"
+    module: oxicrypt
+    description: "AES-XTS encryption of the data unit of number data_unit into a caller slice of the input's length, for storage confidentiality only; calls oxi_aes_xts_encrypt, and out is zeroed on every error."
+    signature: "pub fn Module::aes_xts_encrypt(self, key: &AesXtsKey, data_unit: u128, data: &[u8], out: &mut [u8]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when out was written."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of every length."
+        - name: LengthMismatch
+          condition: "out is not the input's length, refused before calling, or data is not of the key's data unit length."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::aes_xts_decrypt"
+    module: oxicrypt
+    description: "AES-XTS decryption of the data unit of number data_unit into a caller slice of the input's length, altered data decrypting to other bytes and no error; calls oxi_aes_xts_decrypt, and out is zeroed on every error."
+    signature: "pub fn Module::aes_xts_decrypt(self, key: &AesXtsKey, data_unit: u128, data: &[u8], out: &mut [u8]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when out was written."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of every length."
+        - name: LengthMismatch
+          condition: "out is not the input's length, refused before calling, or data is not of the key's data unit length."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
   - name: "Module::aes_kw_key"
     module: oxicrypt
     description: "An AES key-wrap key handle for KW and KWP in both cipher directions; calls oxi_aes_kw_key_new."
@@ -28028,7 +28459,7 @@ error_types:
         user_action: Remove the duplicate call; the first init's outcome is authoritative and no state changed.
       - name: InvalidInput
         value: 5
-        description: "An input was refused before any cryptographic result: a value outside its domain, such as an out-of-range scalar or a point not on the curve, overlapping buffers, a range past the end of the address space, a length above SIZE_MAX / 2, a key handle of another mode, a DRBG handle inherited across fork, in an oxi_aes_*_key_new* function a key length other than 16, 24 or 32 or a tag length, MAC length, count or limit out of range, or, in the AES functions and for the optional inputs of the DRBG functions, a NULL pointer with a non-zero length where the pointer may be NULL with a length of 0."
+        description: "An input was refused before any cryptographic result: a value outside its domain, such as an out-of-range scalar or a point not on the curve, overlapping buffers, a range past the end of the address space, a length above SIZE_MAX / 2, a key handle of another mode, a DRBG handle inherited across fork, in an oxi_aes_*_key_new* function a key length other than 16, 24 or 32 (for AES-XTS other than 32 or 64), a tag length, MAC length, data unit length, count or limit out of range, or an AES-XTS key whose two halves are equal, or, in the AES functions and for the optional inputs of the DRBG functions, a NULL pointer with a non-zero length where the pointer may be NULL with a length of 0."
         recoverable: true
         user_action: Check the encoding and length of each input against the function's parameter constraints; this is raised before any cryptographic comparison. Re-instantiate an inherited DRBG handle in the child.
       - name: AlgorithmRestricted
@@ -28083,7 +28514,7 @@ error_types:
         user_action: Reject the message or signature. Do not retry and do not use any output; the AES functions write none.
       - name: LengthMismatch
         value: 23
-        description: "An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes: a KW plaintext below 16 bytes, a KW ciphertext below 24, a KWP ciphertext below 16, or any of these that is not a multiple of 8; or an empty KWP plaintext."
+        description: "An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes: a KW plaintext below 16 bytes, a KW ciphertext below 24, a KWP ciphertext below 16, or any of these that is not a multiple of 8; an empty KWP plaintext; or an AES-XTS input that is not of the key's data unit length."
         recoverable: true
         user_action: Pass an input of an allowed length.
       - name: InvalidNonceLength
@@ -28869,8 +29300,8 @@ constants:
   - name: KATS
     module: oxicrypt-aes
     type: "&[KatEntry]"
-    value: "31 entries"
-    description: Power-up KAT slice for this crate, encrypt-and-decrypt known-answer tests for ECB, CBC, CTR, GCM and CCM at each key size plus six KW and two KWP tests, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
+    value: "33 entries"
+    description: Power-up KAT slice for this crate, 30 known-answer tests (three ECB, three CBC, four CTR, four GCM, four CCM, seven KW and three KWP, each in both directions, and one XTS-AES-256 encryption and one decryption, each with a partial last block) and three rejection tests (a wrong GCM tag, KW integrity check value and CCM tag), passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
 
   - name: KATS
     module: oxicrypt-cmac

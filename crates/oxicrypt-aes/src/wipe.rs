@@ -107,6 +107,18 @@ pub(crate) enum WipedBuffer {
     /// copy into the returned value (SP 800-38D §7.1 step 6; secret per
     /// §5.3 until it is output).
     GcmSealTag,
+    /// A tweak block T of XTS, the encrypted data unit number times a
+    /// power of α (IEEE Std 1619-2007 §5.3.1 step 1), which with the
+    /// cipher's input or output gives the plaintext or ciphertext block.
+    XtsTweak,
+    /// The 16-byte working block of an XTS encryption or decryption, which
+    /// holds a plaintext block on the way in or out, alone or XORed with
+    /// the tweak (IEEE Std 1619-2007 §5.3.1, §5.4.1).
+    XtsBlock,
+    /// The result for the last whole block of an XTS data unit that ends in
+    /// a partial block, CC of an encryption and PP of a decryption, whose
+    /// last bytes are stolen (IEEE Std 1619-2007 §5.3.2 and §5.4.2 step 4).
+    XtsStolen,
     /// The expanded round-key schedule of an AES key (FIPS 197 §5.2),
     /// wiped when the key is dropped.
     RoundKeys,

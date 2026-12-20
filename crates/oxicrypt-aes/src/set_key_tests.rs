@@ -1,8 +1,9 @@
 //! The states a key type passes through: empty, set, refused and failed.
 //!
 //! Every setter of every key type runs through the same checks, which read
-//! the schedule's bytes where the key lies. The tests named
-//! `*_in_process` and `empty_key_refused` start the module and leave it `Operational`, so they run
+//! the bytes of its schedules where the key lies. The tests named
+//! `*_in_process` and `empty_key_refused` start the module and leave it
+//! `Operational`, so they run
 //! together in one process and under Miri. The others enter a one-way state
 //! and run through [`isolated`], which starts a process and so cannot run
 //! under Miri.
@@ -26,10 +27,10 @@ use crate::observe::setting;
 use crate::seam::{FailurePoint, fail_at};
 use crate::test_support::{FAILED, UNSIGNED_TEST_BINARY, isolated, start_module};
 use crate::{
-    CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, cbc_decrypt, cbc_encrypt,
+    CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, XtsKey, cbc_decrypt, cbc_encrypt,
     ccm_decrypt, ccm_encrypt, ctr, ecb_decrypt, ecb_encrypt, gcm_decrypt, gcm_encrypt, kw_unwrap,
     kw_unwrap_inverse, kw_wrap, kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse, kwp_wrap,
-    kwp_wrap_inverse,
+    kwp_wrap_inverse, xts_decrypt, xts_encrypt,
 };
 
 /// The key set first: AES-256, which every profile permits.
@@ -62,14 +63,20 @@ impl Rbg for FixedRbg {
 trait KeyType: Default {
     /// Whether the setter applies an algorithm profile.
     const PROFILE_GATED: bool = true;
+    const FIRST: &'static [u8] = &FIRST;
+    const SECOND: &'static [u8] = &SECOND;
+    const KEY128: &'static [u8] = &KEY128;
+    /// Lengths that are no key length of the type.
+    const REFUSED_LENS: &'static [usize] = &[0, 15, 17, 31, 33];
 
-    fn schedule(&self) -> &KeySchedule;
+    /// The schedules, in the order the setters expand them.
+    fn schedules(&self) -> Vec<&KeySchedule>;
 
-    /// Sets [`FIRST`] with settings that differ from those of every call in
+    /// Sets [`Self::FIRST`] with settings that differ from those of every call in
     /// the setter tables, so a refused call that writes one shows.
     fn set_first(&mut self) -> Result<(), Error>;
 
-    /// The values the key holds beside its schedule.
+    /// The values the key holds beside its schedules.
     fn settings(&self) -> Vec<u64> {
         Vec::new()
     }
@@ -81,8 +88,8 @@ trait KeyType: Default {
 impl KeyType for EcbKey {
     const PROFILE_GATED: bool = false;
 
-    fn schedule(&self) -> &KeySchedule {
-        &self.schedule
+    fn schedules(&self) -> Vec<&KeySchedule> {
+        std::vec![&self.schedule]
     }
 
     fn set_first(&mut self) -> Result<(), Error> {
@@ -98,8 +105,8 @@ impl KeyType for EcbKey {
 }
 
 impl KeyType for CbcKey {
-    fn schedule(&self) -> &KeySchedule {
-        &self.schedule
+    fn schedules(&self) -> Vec<&KeySchedule> {
+        std::vec![&self.schedule]
     }
 
     fn set_first(&mut self) -> Result<(), Error> {
@@ -114,8 +121,8 @@ impl KeyType for CbcKey {
 }
 
 impl KeyType for CtrKey {
-    fn schedule(&self) -> &KeySchedule {
-        &self.schedule
+    fn schedules(&self) -> Vec<&KeySchedule> {
+        std::vec![&self.schedule]
     }
 
     fn set_first(&mut self) -> Result<(), Error> {
@@ -130,8 +137,8 @@ impl KeyType for CtrKey {
 }
 
 impl KeyType for KwKey {
-    fn schedule(&self) -> &KeySchedule {
-        &self.schedule
+    fn schedules(&self) -> Vec<&KeySchedule> {
+        std::vec![&self.schedule]
     }
 
     fn set_first(&mut self) -> Result<(), Error> {
@@ -146,8 +153,8 @@ impl KeyType for KwKey {
 }
 
 impl KeyType for GcmKey {
-    fn schedule(&self) -> &KeySchedule {
-        &self.schedule
+    fn schedules(&self) -> Vec<&KeySchedule> {
+        std::vec![&self.schedule]
     }
 
     /// With a limit of 1000 and a count of 1.
@@ -171,8 +178,8 @@ impl KeyType for GcmKey {
 }
 
 impl KeyType for CcmKey {
-    fn schedule(&self) -> &KeySchedule {
-        &self.schedule
+    fn schedules(&self) -> Vec<&KeySchedule> {
+        std::vec![&self.schedule]
     }
 
     /// With a tag length of 8 and a count of 5.
@@ -192,17 +199,54 @@ impl KeyType for CcmKey {
     }
 }
 
+/// `[a; 32]` followed by `[b; 32]`, as Key_1 and Key_2 of XTS.
+const fn halves(a: u8, b: u8) -> [u8; 64] {
+    let mut key = [a; 64];
+    key.split_at_mut(32).1.copy_from_slice(&[b; 32]);
+    key
+}
+
+impl KeyType for XtsKey {
+    const FIRST: &'static [u8] = &halves(0x71, 0x17);
+    const SECOND: &'static [u8] = &halves(0x2c, 0xc2);
+    /// The end of one half and the start of the other.
+    const KEY128: &'static [u8] = halves(0x2b, 0xb2).split_at(16).1.split_at(32).0;
+    /// 16 and 24 are key lengths of the other types, and 48 bytes would
+    /// hold two AES-192 keys.
+    const REFUSED_LENS: &'static [usize] = &[0, 15, 16, 24, 31, 33, 48, 63, 65];
+
+    fn schedules(&self) -> Vec<&KeySchedule> {
+        std::vec![&self.data, &self.tweak]
+    }
+
+    /// For data units of 17 bytes.
+    fn set_first(&mut self) -> Result<(), Error> {
+        self.set_key(Self::FIRST, 17)
+    }
+
+    fn settings(&self) -> Vec<u64> {
+        std::vec![self.data_unit_len() as u64]
+    }
+
+    fn encrypt(&self) -> Result<Vec<u8>, ModeError> {
+        let mut ct = std::vec![0u8; self.data_unit_len()];
+        xts_encrypt(self, 1, &PT[..self.data_unit_len()], &mut ct)?;
+        Ok(ct)
+    }
+}
+
 /// One setter of `K`, with any parameter beside the key fixed.
 struct Setter<K: 'static> {
     name: &'static str,
     set: fn(&mut K, &[u8]) -> Result<(), Error>,
     /// [`KeyType::settings`] after a successful call.
     settings: &'static [u64],
-    /// Calls with a parameter other than the key out of range.
+    /// Calls refused for another reason than the key's length.
     refused: &'static [Refused<K>],
 }
 
-/// A call that sets the given key with another parameter out of range.
+/// A call with another parameter out of range, or with a key of the given
+/// one's length whose value is refused.
 type Refused<K> = fn(&mut K, &[u8]) -> Result<(), Error>;
 
 const ECB: Setter<EcbKey> = Setter {
@@ -270,17 +314,32 @@ const CCM: [Setter<CcmKey>; 2] = [
     },
 ];
 
-/// The setters, by name, for a test that takes one per process.
-const SETTER_NAMES: [&str; 9] = [
-    ECB.name,
-    CBC.name,
-    CTR.name,
-    KW.name,
-    GCM[0].name,
-    GCM[1].name,
-    GCM[2].name,
-    CCM[0].name,
-    CCM[1].name,
+const XTS: Setter<XtsKey> = Setter {
+    name: "XtsKey::set_key",
+    set: |k, key| k.set_key(key, 32),
+    settings: &[32],
+    refused: &[
+        |k, key| k.set_key(key, 15),
+        |k, key| k.set_key(key, (1 << 24) + 1),
+        // Equal halves.
+        |k, key| k.set_key(&[0x2c; 64][..key.len()], 32),
+    ],
+};
+
+/// Each expansion of each setter, by the setter's name and the expansions
+/// before it, for a test that takes one per process.
+const EXPANSIONS: [&str; 11] = [
+    "EcbKey::set_key 0",
+    "CbcKey::set_key 0",
+    "CtrKey::set_key 0",
+    "KwKey::set_key 0",
+    "GcmKey::set_key 0",
+    "GcmKey::set_key_with_count 0",
+    "GcmKey::set_key_with_limit 0",
+    "CcmKey::set_key 0",
+    "CcmKey::set_key_with_count 0",
+    "XtsKey::set_key 0",
+    "XtsKey::set_key 1",
 ];
 
 /// A check that applies to every setter of every key type.
@@ -299,14 +358,23 @@ fn for_every_setter(check: &impl Check) {
     for setter in &CCM {
         check.run(setter);
     }
+    check.run(&XTS);
+}
+
+/// The bytes of the key's schedules, one after the other.
+fn schedule_bytes<K: KeyType>(key: &K) -> Vec<u8> {
+    let schedules = key.schedules();
+    schedules.iter().flat_map(|s| *s.bytes()).collect()
 }
 
 fn assert_empty<K: KeyType>(key: &K, name: &str) {
-    assert!(
-        key.schedule().bytes().iter().all(|&b| b == 0),
-        "{name}: an empty key holds schedule bytes"
-    );
-    assert_eq!(key.schedule().round_keys(), Err(Error::InvalidInput));
+    for schedule in key.schedules() {
+        assert!(
+            schedule.bytes().iter().all(|&b| b == 0),
+            "{name}: an empty key holds schedule bytes"
+        );
+        assert_eq!(schedule.round_keys(), Err(Error::InvalidInput));
+    }
     assert!(
         key.settings().iter().all(|&v| v == 0),
         "{name}: an empty key reads {:?}",
@@ -322,12 +390,13 @@ fn assert_unchanged<K: KeyType>(
     expected: Error,
     refuse: impl FnOnce(&mut K) -> Result<(), Error>,
 ) {
-    let (bytes, settings) = (*key.schedule().bytes(), key.settings());
-    assert!(bytes.iter().any(|&b| b != 0), "{name}: no key is set");
+    let (bytes, settings) = (schedule_bytes(key), key.settings());
+    let is_set = |key: &K| key.schedules().iter().all(|s| s.round_keys().is_ok());
+    assert!(is_set(key), "{name}: no key is set");
     assert_eq!(refuse(key), Err(expected), "{name}");
     assert_eq!(key.settings(), settings, "{name}: a refusal changed these");
-    assert_eq!(*key.schedule().bytes(), bytes, "{name}");
-    assert!(key.schedule().round_keys().is_ok(), "{name}");
+    assert_eq!(schedule_bytes(key), bytes, "{name}");
+    assert!(is_set(key), "{name}");
 }
 
 /// In-process checks of one setter: the empty key, each argument refusal,
@@ -346,35 +415,42 @@ impl Check for Arguments {
         );
         assert_empty(&key, name);
 
-        (setter.set)(&mut key, &FIRST).unwrap();
+        (setter.set)(&mut key, K::FIRST).unwrap();
         assert_eq!(key.settings(), setter.settings, "{name}");
 
         key.set_first().unwrap();
         let first = key.encrypt().unwrap();
-        for len in [0, 15, 17, 31, 33] {
+        // Halves of any of these lengths differ, so that the length alone
+        // refuses an XTS key.
+        let bytes: Vec<u8> = (0..65).collect();
+        for &len in K::REFUSED_LENS {
             assert_unchanged(&mut key, name, Error::InvalidInput, |k| {
-                (setter.set)(k, &[0x2c; 33][..len])
+                (setter.set)(k, &bytes[..len])
             });
             assert_eq!(key.encrypt().unwrap(), first, "{name}: the key changed");
         }
         for refused in setter.refused {
-            assert_unchanged(&mut key, name, Error::InvalidInput, |k| refused(k, &SECOND));
+            assert_unchanged(&mut key, name, Error::InvalidInput, |k| {
+                refused(k, K::SECOND)
+            });
             assert_eq!(key.encrypt().unwrap(), first, "{name}: the key changed");
         }
 
         // A shorter key follows a longer one, so bytes of the old schedule
         // past the end of the new one show too.
         let _ = setting::take_cleared();
-        (setter.set)(&mut key, &KEY128).unwrap();
+        (setter.set)(&mut key, K::KEY128).unwrap();
         assert_eq!(
             setting::take_cleared(),
             Some(true),
-            "{name}: the old schedule was not zeroized before the expansion"
+            "{name}: an old schedule was not zeroized before the expansion"
         );
-        assert!(key.schedule().bytes()[16 * 11..].iter().all(|&b| b == 0));
+        for schedule in key.schedules() {
+            assert!(schedule.bytes()[16 * 11..].iter().all(|&b| b == 0));
+        }
         assert_eq!(key.settings(), setter.settings, "{name}");
         let mut fresh = K::default();
-        (setter.set)(&mut fresh, &KEY128).unwrap();
+        (setter.set)(&mut fresh, K::KEY128).unwrap();
         assert_eq!(key.encrypt().unwrap(), fresh.encrypt().unwrap(), "{name}");
         assert_ne!(key.encrypt().unwrap(), first, "{name}: the old key remains");
     }
@@ -397,17 +473,17 @@ impl Check for Profile {
         key.set_first().unwrap();
         let first = key.encrypt().unwrap();
         if !K::PROFILE_GATED {
-            assert_eq!((setter.set)(&mut key, &KEY128), Ok(()), "{name}");
+            assert_eq!((setter.set)(&mut key, K::KEY128), Ok(()), "{name}");
             return;
         }
         for call in [setter.set].iter().chain(setter.refused) {
-            let before = (*key.schedule().bytes(), key.settings());
-            let refusal = call(&mut key, &KEY128);
+            let before = (schedule_bytes(&key), key.settings());
+            let refusal = call(&mut key, K::KEY128);
             assert!(
                 matches!(refusal, Err(Error::AlgorithmRestricted { .. })),
                 "{name}: {refusal:?}"
             );
-            assert_eq!((*key.schedule().bytes(), key.settings()), before, "{name}");
+            assert_eq!((schedule_bytes(&key), key.settings()), before, "{name}");
             assert_eq!(key.encrypt().unwrap(), first, "{name}: the key changed");
         }
     }
@@ -426,27 +502,35 @@ fn set_key_states_profile_refused() {
 }
 
 /// The named setter's failed derivation: the module fails once the schedule
-/// is expanded, and the key is left empty. The opening state check then
-/// refuses a key that is set, before any other check, and changes nothing.
-struct Failure<'a>(&'a str);
+/// after `expanded` others is expanded, and the key is left empty. The
+/// opening state check then refuses a key that is set, before any other
+/// check, and changes nothing.
+struct Failure<'a> {
+    setter: &'a str,
+    expanded: usize,
+}
 
 impl Check for Failure<'_> {
     fn run<K: KeyType>(&self, setter: &Setter<K>) {
         let name = setter.name;
-        if name != self.0 {
+        if name != self.setter {
             return;
         }
         let (mut key, mut live) = (K::default(), K::default());
-        (setter.set)(&mut key, &FIRST).unwrap();
+        (setter.set)(&mut key, K::FIRST).unwrap();
         live.set_first().unwrap();
 
-        fail_at(FailurePoint::KeyExpanded, 0);
-        assert_eq!((setter.set)(&mut key, &SECOND), Err(FAILED), "{name}");
+        let schedules = key.schedules().len();
+        let last = std::format!("{name} {}", schedules - 1);
+        assert!(EXPANSIONS.contains(&last.as_str()), "{last} is not listed");
+
+        fail_at(FailurePoint::KeyExpanded, self.expanded.try_into().unwrap());
+        assert_eq!((setter.set)(&mut key, K::SECOND), Err(FAILED), "{name}");
         assert_eq!(state(), State::Error);
         assert_empty(&key, name);
 
         for call in [setter.set].iter().chain(setter.refused) {
-            assert_unchanged(&mut live, name, FAILED, |k| call(k, &SECOND));
+            assert_unchanged(&mut live, name, FAILED, |k| call(k, K::SECOND));
             assert_unchanged(&mut live, name, FAILED, |k| call(k, &[0x2c; 15]));
         }
     }
@@ -456,11 +540,13 @@ impl Check for Failure<'_> {
 fn set_key_states_module_failed() {
     isolated(
         "set_key_tests::set_key_states_module_failed",
-        &SETTER_NAMES,
-        |name| {
+        &EXPANSIONS,
+        |expansion| {
+            let (setter, expanded) = expansion.split_once(' ').unwrap();
+            let expanded = expanded.parse().unwrap();
             start_module();
-            for_every_setter(&Failure(name));
-            assert_eq!(state(), State::Error, "no setter is named {name}");
+            for_every_setter(&Failure { setter, expanded });
+            assert_eq!(state(), State::Error, "no setter is named {setter}");
         },
     );
 }
@@ -473,6 +559,7 @@ fn empty_key_refused() {
     let refused = Err(ModeError::Module(Error::InvalidInput));
     let (ecb, cbc, ctr_key) = (EcbKey::new(), CbcKey::new(), CtrKey::new());
     let (gcm, ccm, kw) = (GcmKey::new(), CcmKey::new(), KwKey::new());
+    let xts = XtsKey::new();
     let block = [0x0fu8; 16];
     let tag = [0x0eu8; 16];
     for len in [0, 32] {
@@ -520,7 +607,10 @@ fn empty_key_refused() {
                 "kwp_unwrap_inverse",
                 kwp_unwrap_inverse(&kw, wrap_in, out).map(|_| ()),
             ),
+            ("xts_encrypt", xts_encrypt(&xts, 1, input, out)),
+            ("xts_decrypt", xts_decrypt(&xts, 1, input, out)),
         ];
+        assert_eq!(results.len(), 19);
         for (name, result) in results {
             assert_eq!(result, refused, "{name}, {len} bytes");
         }

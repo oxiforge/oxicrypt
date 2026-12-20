@@ -1,19 +1,23 @@
-//! AES AFT handlers for all seven ACVP modes (ACVP `ACVP-AES-*-1.0`).
+//! AES AFT handlers for eight ACVP modes (ACVP `ACVP-AES-*`).
 //!
-//! Handlers for ECB, CBC, CTR, GCM, CCM,
-//! KW and KWP.
+//! Handlers for ECB, CBC, CTR, GCM, CCM, KW, KWP and XTS.
 //!
 //! Each ACVP AFT group declares a `direction` (`encrypt` / `decrypt`)
 //! and a `keyLen` (128, 192, or 256 bits); every test carries `key`
 //! plus mode-specific fields (plaintext, ciphertext, IV/nonce, AAD,
-//! tag, etc.).
+//! tag, etc.). For XTS `keyLen` is 128 or 256, the size of each of the
+//! two AES keys, and `key` holds both.
 //!
-//! All seven handlers live on the default dispatch key
-//! `(algorithm, None, "1.0")` — ACVP-AES-* is a single-field family
+//! The handlers live on the dispatch key `(algorithm, None, "1.0")`, XTS
+//! on `(algorithm, None, "2.0")` — ACVP-AES-* is a single-field family
 //! in the three-tuple `(algorithm, Option<mode>, revision)` axis.
 //!
 //! Scope:
 //!
+//! - XTS takes whole-byte payloads that are one data unit: the handler
+//!   refuses a `payloadLen` that is not a multiple of 8 and a
+//!   `dataUnitLen` that differs from it, and the registration asks for
+//!   neither.
 //! - CTR only receives byte-aligned payloads. The vendored slice
 //!   filters tests whose `payloadLen` is a multiple of 8.
 //! - The vendored GCM slice holds only 96-bit IV, 128-bit tag groups;
@@ -31,10 +35,10 @@ use crate::dispatch::{AlgorithmHandler, DispatchError};
 use crate::hex;
 use crate::json::JsonValue;
 use oxicrypt_aes::{
-    BLOCK_SIZE, CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, cbc_decrypt, cbc_encrypt,
-    ccm_decrypt, ccm_encrypt, ctr, ecb_decrypt, ecb_encrypt, gcm_decrypt, gcm_encrypt, kw_unwrap,
-    kw_unwrap_inverse, kw_wrap, kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse, kwp_wrap,
-    kwp_wrap_inverse,
+    BLOCK_SIZE, CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, XtsKey, cbc_decrypt,
+    cbc_encrypt, ccm_decrypt, ccm_encrypt, ctr, ecb_decrypt, ecb_encrypt, gcm_decrypt, gcm_encrypt,
+    kw_unwrap, kw_unwrap_inverse, kw_wrap, kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse,
+    kwp_wrap, kwp_wrap_inverse, xts_decrypt, xts_encrypt,
 };
 
 /// AES block-cipher mode tag for dispatch.
@@ -47,6 +51,7 @@ enum AesMode {
     Ccm,
     Kw,
     Kwp,
+    Xts,
 }
 
 /// AES-ECB AFT dispatcher.
@@ -69,6 +74,9 @@ pub struct AesKwHandler;
 
 /// AES-KWP AFT dispatcher (SP 800-38F key wrap with padding).
 pub struct AesKwpHandler;
+
+/// AES-XTS AFT dispatcher (SP 800-38E).
+pub struct AesXtsHandler;
 
 impl AlgorithmHandler for AesEcbHandler {
     fn algorithm(&self) -> &'static str {
@@ -175,6 +183,21 @@ impl AlgorithmHandler for AesKwpHandler {
     }
 }
 
+impl AlgorithmHandler for AesXtsHandler {
+    fn algorithm(&self) -> &'static str {
+        "ACVP-AES-XTS"
+    }
+    fn revision(&self) -> &'static str {
+        "2.0"
+    }
+    fn acvp_capabilities(&self) -> Option<JsonValue> {
+        Some(super::caps::aes_xts_capability())
+    }
+    fn handle_group(&self, group: &JsonValue) -> Result<JsonValue, DispatchError> {
+        handle_aes_group(group, AesMode::Xts)
+    }
+}
+
 /// Direction parsed from the group header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Direction {
@@ -190,6 +213,17 @@ enum KwCipher {
     Forward,
     /// `kwCipher = "inverse"` — W function uses AES inverse cipher.
     Inverse,
+}
+
+/// How the tests of an AES-XTS group give the data unit number, parsed
+/// from the group's `tweakMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TweakMode {
+    /// `tweakMode = "hex"`: `tweakValue` is 16 bytes, the least
+    /// significant first.
+    Hex,
+    /// `tweakMode = "number"`: `sequenceNumber` is an integer.
+    Number,
 }
 
 /// Walk an AES group: an ECB or CBC MCT group goes to the MCT engine,
@@ -244,7 +278,7 @@ fn handle_aes_group(group: &JsonValue, mode: AesMode) -> Result<JsonValue, Dispa
 
 /// Group-level metadata extracted from the ACVP test-group header.
 /// For ECB/CBC/CTR every `Option` field is `None` and `gcm_iv_internal`
-/// is `false`; for AEAD/wrap modes the relevant fields are populated.
+/// is `false`; for the other modes the relevant fields are populated.
 struct GroupMeta {
     /// GCM: tag size in bytes.
     gcm_tag: Option<usize>,
@@ -257,6 +291,8 @@ struct GroupMeta {
     ccm_tag: Option<usize>,
     /// KW/KWP: which AES cipher direction drives the W function.
     kw_cipher: Option<KwCipher>,
+    /// XTS: which field of a test holds the data unit number.
+    xts_tweak: Option<TweakMode>,
 }
 
 impl GroupMeta {
@@ -279,6 +315,7 @@ impl GroupMeta {
                     ccm_nonce: None,
                     ccm_tag: None,
                     kw_cipher: None,
+                    xts_tweak: None,
                 })
             }
             AesMode::Ccm => {
@@ -301,6 +338,7 @@ impl GroupMeta {
                     ccm_nonce: Some((iv_bits / 8) as usize),
                     ccm_tag: Some((tag_bits / 8) as usize),
                     kw_cipher: None,
+                    xts_tweak: None,
                 })
             }
             AesMode::Kw | AesMode::Kwp => {
@@ -323,6 +361,30 @@ impl GroupMeta {
                     ccm_nonce: None,
                     ccm_tag: None,
                     kw_cipher: Some(kw_cipher),
+                    xts_tweak: None,
+                })
+            }
+            AesMode::Xts => {
+                let tweak = match group
+                    .get("tweakMode")
+                    .and_then(JsonValue::as_str)
+                    .ok_or(DispatchError::MissingField("tweakMode"))?
+                {
+                    "hex" => TweakMode::Hex,
+                    "number" => TweakMode::Number,
+                    _ => {
+                        return Err(DispatchError::Crypto(
+                            "AES-XTS: unrecognised `tweakMode` (expected \"hex\" or \"number\")",
+                        ));
+                    }
+                };
+                Ok(Self {
+                    gcm_tag: None,
+                    gcm_iv_internal: false,
+                    ccm_nonce: None,
+                    ccm_tag: None,
+                    kw_cipher: None,
+                    xts_tweak: Some(tweak),
                 })
             }
             _ => Ok(Self {
@@ -331,6 +393,7 @@ impl GroupMeta {
                 ccm_nonce: None,
                 ccm_tag: None,
                 kw_cipher: None,
+                xts_tweak: None,
             }),
         }
     }
@@ -352,7 +415,7 @@ fn parse_direction(group: &JsonValue) -> Result<Direction, DispatchError> {
 
 /// Execute a single AFT test case and return its response object.
 ///
-/// For simple modes (ECB/CBC/CTR): `{tcId, ct}` or `{tcId, pt}`.
+/// For simple modes (ECB/CBC/CTR/XTS): `{tcId, ct}` or `{tcId, pt}`.
 /// For GCM encrypt: `{tcId, iv, ct, tag}`, with the IV the module drew.
 /// For GCM/CCM/KW/KWP decrypt: `{tcId, testPassed}` (+ `pt` if passed).
 /// For CCM encrypt: `{tcId, ct}` (ct includes appended tag).
@@ -373,13 +436,20 @@ fn run_aes_test(
         .and_then(JsonValue::as_str)
         .ok_or(DispatchError::MissingField("key"))?;
     let key_bytes = hex::decode(key_hex)?;
-    if key_bytes.len() as u64 * 8 != key_len_bits {
+    let aes_keys: u64 = if mode == AesMode::Xts { 2 } else { 1 };
+    if Some(key_bytes.len() as u64 * 8) != key_len_bits.checked_mul(aes_keys) {
         return Err(DispatchError::Crypto(
             "AES AFT: `key` byte length does not match group `keyLen`",
         ));
     }
 
     match mode {
+        AesMode::Xts => {
+            let tweak = meta.xts_tweak.ok_or(DispatchError::Crypto(
+                "AES-XTS: missing tweakMode group metadata",
+            ))?;
+            return run_xts_test(tc_id, &key_bytes, direction, t, tweak);
+        }
         AesMode::Gcm => {
             return run_gcm_test(tc_id, &key_bytes, key_len_bits, direction, t, meta);
         }
@@ -500,10 +570,10 @@ fn run_mode(
             k.set_key(key)?;
             run_ctr(&k, t, input, &mut out)?;
         }
-        // AEAD / wrap modes are dispatched directly from run_aes_test
+        // The other modes are dispatched directly from run_aes_test
         // and never reach run_mode.
-        AesMode::Gcm | AesMode::Ccm | AesMode::Kw | AesMode::Kwp => {
-            unreachable!("AEAD/wrap modes handled before run_mode")
+        AesMode::Gcm | AesMode::Ccm | AesMode::Kw | AesMode::Kwp | AesMode::Xts => {
+            unreachable!("AEAD/wrap/XTS modes handled before run_mode")
         }
     }
     Ok(out)
@@ -873,6 +943,70 @@ fn dispatch_ccm_decrypt(
             "oxicrypt_aes::ccm_decrypt returned Err",
         )),
     }
+}
+
+/// One AES-XTS test: a single data unit of `payloadLen` bits.
+fn run_xts_test(
+    tc_id: i64,
+    key_bytes: &[u8],
+    direction: Direction,
+    t: &JsonValue,
+    tweak: TweakMode,
+) -> Result<JsonValue, DispatchError> {
+    let payload_bits = t
+        .get("payloadLen")
+        .and_then(JsonValue::as_u64)
+        .ok_or(DispatchError::MissingField("payloadLen"))?;
+    if payload_bits % 8 != 0 {
+        return Err(DispatchError::Unsupported(
+            "AES-XTS: non-byte-aligned payloadLen",
+        ));
+    }
+    if let Some(unit) = t.get("dataUnitLen")
+        && unit.as_u64() != Some(payload_bits)
+    {
+        return Err(DispatchError::Unsupported(
+            "AES-XTS: dataUnitLen differs from payloadLen",
+        ));
+    }
+    let (input_field, output_field) = match direction {
+        Direction::Encrypt => ("pt", "ct"),
+        Direction::Decrypt => ("ct", "pt"),
+    };
+    let input = decode_hex_field(t, input_field)?;
+    if payload_bits / 8 != input.len() as u64 {
+        return Err(DispatchError::Crypto(
+            "AES-XTS: `payloadLen` disagrees with the decoded input byte length",
+        ));
+    }
+    let data_unit = match tweak {
+        TweakMode::Hex => u128::from_le_bytes(
+            decode_hex_field(t, "tweakValue")?
+                .as_slice()
+                .try_into()
+                .map_err(|_| DispatchError::Crypto("AES-XTS: `tweakValue` is not 16 bytes"))?,
+        ),
+        TweakMode::Number => u128::from(
+            t.get("sequenceNumber")
+                .and_then(JsonValue::as_u64)
+                .ok_or(DispatchError::MissingField("sequenceNumber"))?,
+        ),
+    };
+    let mut key = XtsKey::new();
+    key.set_key(key_bytes, input.len())?;
+    let mut out = vec![0u8; input.len()];
+    match direction {
+        Direction::Encrypt => xts_encrypt(&key, data_unit, &input, &mut out),
+        Direction::Decrypt => xts_decrypt(&key, data_unit, &input, &mut out),
+    }
+    .map_err(|_| DispatchError::Crypto("oxicrypt_aes::xts_* returned Err"))?;
+    Ok(JsonValue::Object(vec![
+        ("tcId".to_string(), JsonValue::Number(tc_id)),
+        (
+            output_field.to_string(),
+            JsonValue::String(hex::encode_upper(&out)),
+        ),
+    ]))
 }
 
 fn run_kw_test(

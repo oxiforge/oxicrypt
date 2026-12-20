@@ -92,11 +92,12 @@
 //!
 //! ## Targets and current verdicts
 //!
-//! The sixteen primitives wired into [`targets`] are the targets listed
+//! The seventeen primitives wired into [`targets`] are the targets listed
 //! below, on the RSA, P-256, P-384 and Ed25519 private-key sides, the
 //! portable GHASH and AES round arithmetic, the CMAC subkey derivation
-//! and tag comparison, the KWP integrity check, and the refusal of a
-//! malformed CCM input. The set is `targets::all_target_names`:
+//! and tag comparison, the KWP integrity check, the refusal of a
+//! malformed CCM input, and the XTS tweak multiplication. The set is
+//! `targets::all_target_names`:
 //!
 //! | Target                      | Primitive                                               |
 //! |-----------------------------|---------------------------------------------------------|
@@ -116,6 +117,12 @@
 //! | `kwp_unwrap`                | `oxicrypt_aes::kw::kwp_check_internal`                  |
 //! | `cmac_verify`               | `oxicrypt_cmac::cmac_verify`                            |
 //! | `ccm_open_invalid`          | `oxicrypt_aes::ccm_decrypt`, malformed against wrong tag |
+//! | `xts_tweak`                 | `mul_alpha` of `crates/oxicrypt-aes/src/xts_alpha.rs`   |
+//!
+//! `xts_tweak` compiles that source file into this crate by its path,
+//! because the function is private to `oxicrypt-aes`. It measures the
+//! module's source as this crate's build compiles it, and not the copy
+//! inlined into `xts_encrypt` and `xts_decrypt`.
 //!
 //! `ccm_open_invalid` measures two shapes of malformed input, a nonce
 //! length outside 7 to 13 and a ciphertext too long for its nonce, at the
@@ -123,13 +130,14 @@
 //! tag comes under the nonce a malformed input is processed with, so it
 //! compares the two paths and not the effect of the nonce's bytes.
 //!
-//! With the `fixture` feature the harness also builds three controls, run
+//! With the `fixture` feature the harness also builds four controls, run
 //! by name only. `cmac_verify_leaky` is `cmac_verify`'s classes and call
 //! with a comparison that stops at the first differing byte, and must
 //! report a leak. `ccm_open_invalid_leaky` is `ccm_open_invalid`'s shapes
 //! and call with a malformed input refused before any block-cipher call;
 //! it reports the smaller worst |t| of the two shapes, and must report a
-//! leak. `aa` verifies the same correct tag in both classes, so
+//! leak. `xts_tweak_leaky` is `xts_tweak`'s classes and chain with a
+//! branch on the carry, and must report a leak. `aa` verifies the same correct tag in both classes, so
 //! a `Leak` it reports is the harness's or the host's, the baseline for
 //! reading a `--strict` `Leak` on another target.
 //!

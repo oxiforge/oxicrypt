@@ -1561,6 +1561,7 @@ mod tests {
                 "oxi_aes_gcm_key_new_with_limit",
                 "oxi_aes_ccm_key_new",
                 "oxi_aes_cmac_key_new",
+                "oxi_aes_xts_key_new",
             ],
             "NullPointer InvalidInput NotOperational Internal InvalidInput \
              AlgorithmRestricted InvalidInput NotOperational",
@@ -1614,6 +1615,11 @@ mod tests {
         ),
         (
             AES_C,
+            &["oxi_aes_xts_encrypt", "oxi_aes_xts_decrypt"],
+            "NullPointer InvalidInput NotOperational LengthMismatch Internal NotOperational",
+        ),
+        (
+            AES_C,
             &["oxi_aes_kw_wrap", "oxi_aes_kw_wrap_inverse"],
             "NullPointer InvalidInput NotOperational LengthMismatch InvalidPayloadLength \
              Internal NotOperational",
@@ -1657,6 +1663,7 @@ mod tests {
                 "GcmKey::set_key_with_count",
                 "GcmKey::set_key_with_limit",
                 "CcmKey::set_key",
+                "XtsKey::set_key",
             ],
             "NotOperational InvalidInput AlgorithmRestricted InvalidInput NotOperational",
         ),
@@ -1681,6 +1688,7 @@ mod tests {
             &["check_cbc_len"],
             "InvalidPayloadLength NotBlockAligned",
         ),
+        (AES_CRATE, &["check_xts_len"], "LengthMismatch"),
         (
             AES_CRATE,
             &["check_gcm_lengths"],
@@ -1714,7 +1722,7 @@ mod tests {
         ),
         (
             AES_CRATE,
-            &["ctr"],
+            &["ctr", "xts_encrypt", "xts_decrypt"],
             "NotOperational InvalidInput LengthMismatch NotOperational",
         ),
         (
@@ -1786,6 +1794,7 @@ mod tests {
                 "Module::aes_gcm_key_with_limit",
                 "Module::aes_ccm_key",
                 "Module::aes_cmac_key",
+                "Module::aes_xts_key",
             ],
             "NotOperational Internal InvalidInput AlgorithmRestricted InvalidInput \
              NotOperational NullPointer",
@@ -1847,7 +1856,12 @@ mod tests {
         ),
         (
             AES_MODULE,
-            &["Module::aes_ctr", "Module::aes_cmac"],
+            &[
+                "Module::aes_ctr",
+                "Module::aes_cmac",
+                "Module::aes_xts_encrypt",
+                "Module::aes_xts_decrypt",
+            ],
             "NotOperational LengthMismatch Internal NotOperational",
         ),
         (
@@ -2178,7 +2192,7 @@ mod tests {
         let returning = |ty: &str| c_fns.iter().filter(|(ret, _)| *ret == ty).count();
         assert_eq!(
             (c_fns.len(), returning("int"), returning("void")),
-            (34, 28, 6),
+            (38, 31, 7),
             "the AES functions the header declares: {c_fns:?}"
         );
 
@@ -2191,7 +2205,7 @@ mod tests {
                 in_module(CMAC_CRATE),
                 in_module(AES_MODULE)
             ),
-            (33, 3, 30),
+            (37, 3, 33),
             "the fallible AES and CMAC functions of the crates"
         );
 
@@ -2267,7 +2281,7 @@ mod tests {
             }
         }
         assert!(faults.is_empty(), "{}", faults.join("\n"));
-        assert_eq!(checked.len(), 94);
+        assert_eq!(checked.len(), 104);
     }
 
     /// The three warnings a caller acts on are in the documentation. The
@@ -2306,7 +2320,7 @@ mod tests {
         assert_eq!(
             key_types.iter().map(String::as_str).collect::<Vec<_>>(),
             [
-                "CbcKey", "CcmKey", "CmacKey", "CtrKey", "EcbKey", "GcmKey", "KwKey"
+                "CbcKey", "CcmKey", "CmacKey", "CtrKey", "EcbKey", "GcmKey", "KwKey", "XtsKey"
             ]
         );
 

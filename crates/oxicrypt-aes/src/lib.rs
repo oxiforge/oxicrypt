@@ -1,4 +1,5 @@
-//! AES block cipher and modes per FIPS 197 and SP 800-38A, 38C, 38D and 38F.
+//! AES block cipher and modes per FIPS 197, SP 800-38A, 38C, 38D, 38E and
+//! 38F, and IEEE Std 1619-2007.
 //!
 //! # Approved services
 //!
@@ -10,9 +11,12 @@
 //! | CCM authenticated encrypt/decrypt | SP 800-38C | [`CcmKey`] | [`ccm_encrypt`] / [`ccm_decrypt`] |
 //! | Key Wrap (KW)           | SP 800-38F §6.2 / RFC 3394 | [`KwKey`] | [`kw_wrap`] (forward cipher) / [`kw_unwrap`] (inverse cipher); [`kw_wrap_inverse`] (inverse cipher) / [`kw_unwrap_inverse`] (forward cipher), §5.1 |
 //! | Key Wrap with Padding (KWP) | SP 800-38F §6.3 / RFC 5649 | [`KwKey`] | [`kwp_wrap`] (forward cipher) / [`kwp_unwrap`] (inverse cipher); [`kwp_wrap_inverse`] (inverse cipher) / [`kwp_unwrap_inverse`] (forward cipher), §5.1 |
+//! | XTS encrypt/decrypt of one data unit, for storage only | SP 800-38E / IEEE Std 1619-2007 §5 | [`XtsKey`] | [`xts_encrypt`] / [`xts_decrypt`] |
 //!
-//! Each key type is bound to one mode, accepts a 16-, 24- or 32-byte key
-//! (AES-128, AES-192 or AES-256), and is not `Clone`.
+//! Each key type is bound to one mode and is not `Clone`. [`XtsKey`]
+//! accepts a 32- or 64-byte key, which is two AES-128 or two AES-256 keys.
+//! The others accept a 16-, 24- or 32-byte key (AES-128, AES-192 or
+//! AES-256).
 //!
 //! CCM decryption accepts a ciphertext that is the tag alone
 //! (`Clen = Tlen`) and decrypts it to an empty payload once the tag
@@ -54,7 +58,7 @@
 //!
 //! # Power-up self-tests
 //!
-//! [`KATS`] holds 31 entries, 28 positive and 3 negative:
+//! [`KATS`] holds 33 entries, 30 positive and 3 negative:
 //!
 //! | Mode | AES-128 | AES-192 | AES-256 | Entries |
 //! |------|---------|---------|---------|---------|
@@ -65,11 +69,14 @@
 //! | CCM | 1 | 1 | 2 + 1 negative | 5 |
 //! | KW  | 1 | 2 | 4 + 1 negative | 8 |
 //! | KWP | 0 | 2 | 1 | 3 |
+//! | XTS | 0 | - | 2 | 2 |
 //!
-//! Each positive entry encrypts (or wraps) the published plaintext,
-//! checks the ciphertext, then decrypts (or unwraps) it and checks the
-//! plaintext, so a failure in either direction fails the entry
-//! (FIPS 140-3 IG 10.3.A). The second AES-256 CTR entry ends inside a
+//! Each positive entry but those of XTS encrypts (or wraps) the published
+//! plaintext, checks the ciphertext, then decrypts (or unwraps) it and
+//! checks the plaintext, so a failure in either direction fails the entry
+//! (FIPS 140-3 IG 10.3.A). Of the two XTS entries one encrypts and the
+//! other decrypts, each a data unit that ends in a partial block, where the
+//! two directions take the last two tweaks in opposite orders. The second AES-256 CTR entry ends inside a
 //! block, the second AES-256 GCM entry has a 20-byte AAD and a plaintext
 //! that ends inside a block, and the second AES-256 CCM entry has a
 //! 7-byte nonce and a payload that ends inside a block. The KW entries at AES-256 are three
@@ -86,18 +93,19 @@
 //! prints none and refers to NIST's published example values. The CBC and
 //! CTR vectors come from SP 800-38A Appendix F.2 / F.5. The others are the
 //! McGrew-Viega GCM Appendix B test cases, the NIST CAVP CCM vectors,
-//! the RFC 3394 §4 and RFC 5649 §6 examples, and the NIST ACVP-Server KW
-//! and KWP sample vectors.
+//! the RFC 3394 §4 and RFC 5649 §6 examples, and the NIST ACVP-Server KW,
+//! KWP and XTS sample vectors.
 //!
 //! ```
-//! assert_eq!(oxicrypt_aes::KATS.len(), 31);
+//! assert_eq!(oxicrypt_aes::KATS.len(), 33);
 //! ```
 //!
 //! # Sensitive security parameters
 //!
 //! - **AES key** ([`GcmKey`], [`CcmKey`], [`CbcKey`], [`CtrKey`],
-//!   [`KwKey`], `EcbKey`) — CSP.
-//!   The key struct stores the expanded round-key schedule; the
+//!   [`KwKey`], [`XtsKey`], `EcbKey`) — CSP.
+//!   The key struct stores the expanded round-key schedule, and an
+//!   [`XtsKey`] two, one for each of its AES keys; the
 //!   caller's original key bytes are not retained beyond the setter's
 //!   call. `new()` makes a key that holds no key bytes, and each setter
 //!   expands the schedule where the key lies, so no function of the module
@@ -124,6 +132,9 @@
 //!   (SP 800-38A Appendix B), and makes each CBC IV unpredictable to an
 //!   adversary before its message is encrypted (SP 800-38A Appendix C).
 //!   Reusing a GCM IV or a CCM nonce under one key breaks authenticity.
+//! - **XTS data unit number** — a public parameter. The caller gives each
+//!   data unit of a key its own number, one after the other (IEEE Std
+//!   1619-2007 §5.1).
 //! - **GCM/CCM authentication tags** — public outputs; `*_decrypt`
 //!   entry points return a single error variant on any mismatch (no early-return
 //!   distinguisher between "wrong tag" and "wrong ciphertext").
@@ -134,7 +145,7 @@
 //! |--------------|----------|
 //! | GCM: the GHASH subkey H, the pre-counter block J0, the counter block, the keystream block, the GHASH accumulator S, CIPH_K(J0) and the computed tag | on every exit of [`gcm_encrypt`] and [`gcm_decrypt`] |
 //! | GCM encryption: the tag between the core writing it and its copy into [`GcmSealed`] (`GcmSealTag`) | on every exit of [`gcm_encrypt`] after the IV draw |
-//! | CBC, CTR, GCM, CCM and, with `testing-interfaces`, ECB, in both directions: the caller's output buffer, the tag buffer of [`ccm_encrypt`] included | on a block refused after the first byte was written, and on a refusal by the final state check |
+//! | CBC, CTR, GCM, CCM, XTS and, with `testing-interfaces`, ECB, in both directions: the caller's output buffer, the tag buffer of [`ccm_encrypt`] included | on a block refused after the first byte was written, and on a refusal by the final state check |
 //! | GHASH multiplication: the operands V and Z, and the product of the accelerated path | on every exit of each multiplication |
 //! | ECB, with `testing-interfaces`: the 16-byte working block (`EcbBlock`) | on every exit of `ecb_encrypt` and `ecb_decrypt` |
 //! | CBC: the 16-byte working block (`CbcBlock`) | on every exit of [`cbc_encrypt`] and [`cbc_decrypt`] |
@@ -144,6 +155,7 @@
 //! | KW and KWP: the register A and the 16-byte working block, in wrap and unwrap | on every exit of each wrap and unwrap |
 //! | KW and KWP wrap: the caller's output buffer (`KwWrapOutput`), which holds the key being wrapped before W runs | every byte the wrap wrote, on an error after the service gates and the length checks |
 //! | KW and KWP unwrap: the caller's output buffer | on every refusal after the service gates |
+//! | XTS: the tweak blocks (`XtsTweak`), the 16-byte working block (`XtsBlock`) and the block whose bytes are stolen (`XtsStolen`) | on every exit of [`xts_encrypt`] and [`xts_decrypt`] |
 //! | Key expansion: the word `temp` (FIPS 197 §5.2) | after each expansion step |
 //!
 //! # FIPS module gating
@@ -155,11 +167,13 @@
 //! [`GcmKey::set_key`], [`GcmKey::set_key_with_count`],
 //! [`GcmKey::set_key_with_limit`], [`CcmKey::set_key`],
 //! [`CcmKey::set_key_with_count`], [`CbcKey::set_key`],
-//! [`CtrKey::set_key`] and [`KwKey::set_key`], and every mode function. A
-//! setter reads the module state again once the schedule is expanded, and
+//! [`CtrKey::set_key`], [`KwKey::set_key`] and [`XtsKey::set_key`], and
+//! every mode function. A
+//! setter reads the module state again once a schedule is expanded, and
 //! leaves the key empty when the module has failed. `new()` on each key type
-//! and the accessors [`GcmKey::invocations`], [`CcmKey::invocations`] and
-//! [`CcmKey::tag_len`] have no cryptographic effect and apply neither gate.
+//! and the accessors [`GcmKey::invocations`], [`CcmKey::invocations`],
+//! [`CcmKey::tag_len`] and [`XtsKey::data_unit_len`] have no cryptographic
+//! effect and apply neither gate.
 //! Between the two gates a mode function refuses a key that is not set with
 //! [`oxicrypt_module::Error::InvalidInput`]. The KWP functions gate on the
 //! KWP service although their key is a [`KwKey`], set under the KW
@@ -194,14 +208,17 @@
 //! data-dependent memory access. GHASH multiplication (SP 800-38D §6.3
 //! Algorithm 1), the GF(2^8) multiplication of MixColumns and
 //! InvMixColumns, the KWP unwrap integrity scan (SP 800-38F §6.3
-//! Algorithm 6) and the CMAC subkey derivation of `oxicrypt-cmac`
+//! Algorithm 6), the multiplication of the XTS tweak by α (IEEE Std
+//! 1619-2007 §5.2) and the CMAC subkey derivation of `oxicrypt-cmac`
 //! (SP 800-38B §6.1) are branch-free on secret data at the source level,
 //! on the portable path only: each conditional step is applied under a
-//! mask of all ones or all zeros, and the masks of GHASH, MixColumns and
-//! the CMAC subkey derivation pass through `core::hint::black_box`. That
+//! mask of all ones or all zeros, and the masks of GHASH, MixColumns, the
+//! XTS tweak and the CMAC subkey derivation pass through
+//! `core::hint::black_box`. That
 //! the compiled code keeps the property is not guaranteed; the
 //! constant-time harness `tools/ct-validation` measures it with its
-//! targets `ghash`, `aes_gmul`, `kwp_unwrap` and `cmac_subkey`. Its target
+//! targets `ghash`, `aes_gmul`, `kwp_unwrap`, `xts_tweak` and
+//! `cmac_subkey`. Its target
 //! `cmac_verify` measures that the time of a refused MAC in
 //! `oxicrypt-cmac`'s `cmac_verify` does not depend on where the MAC
 //! differs from the tag. Its target `ccm_open_invalid` compares the time
@@ -224,6 +241,8 @@ pub mod kw;
 pub mod modes;
 mod observe;
 mod wipe;
+pub mod xts;
+mod xts_alpha;
 
 /// What tests observe of a key schedule, and the points at which they fail
 /// the module, with the `fault-injection` feature or in this crate's own
@@ -285,7 +304,9 @@ pub mod seam {
     /// checks pass wipes once before it expands the key and once more when
     /// the module fails, and the drop of a key wipes once, whether or not a
     /// key was set, so the count is of wipes, not of populated schedules
-    /// wiped.
+    /// wiped. An XTS key has two schedules, so its setter wipes two before
+    /// it expands the key, its drop wipes two, and a setter whose module
+    /// fails wipes three more: the schedule just expanded, then both.
     #[cfg(feature = "fault-injection")]
     pub fn schedule_wipes() -> u64 {
         crate::wipe::seam::wipes(crate::wipe::WipedBuffer::RoundKeys)
@@ -311,6 +332,7 @@ pub use modes::{
 };
 #[cfg(any(test, feature = "testing-interfaces"))]
 pub use modes::{ecb_decrypt, ecb_encrypt};
+pub use xts::{XtsKey, xts_decrypt, xts_encrypt};
 
 #[cfg(test)]
 extern crate std;
@@ -442,10 +464,10 @@ mod gate_tests {
     use crate::block::{KeySchedule, KeySize};
     use crate::test_support::{UNSIGNED_TEST_BINARY, isolated, start_module};
     use crate::{
-        BlockCipher, CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, cbc_decrypt,
+        BlockCipher, CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, XtsKey, cbc_decrypt,
         cbc_encrypt, ccm_decrypt, ccm_encrypt, ctr, ecb_decrypt, ecb_encrypt, gcm_decrypt,
         gcm_encrypt, kw_unwrap, kw_unwrap_inverse, kw_wrap, kw_wrap_inverse, kwp_unwrap,
-        kwp_unwrap_inverse, kwp_wrap, kwp_wrap_inverse,
+        kwp_unwrap_inverse, kwp_wrap, kwp_wrap_inverse, xts_decrypt, xts_encrypt,
     };
     use oxicrypt_module::{
         AlgorithmProfile, Error, State, enter_error_state, initialize_with_profile,
@@ -455,6 +477,9 @@ mod gate_tests {
 
     /// An AES-128 key, which the CNSA 2.0 profile refuses in every mode.
     const KEY128: [u8; 16] = [0x2b; 16];
+
+    /// An XTS-AES-128 key.
+    const XTS_KEY128: [u8; 32] = *b"the data unit's key;its number's";
 
     /// A generator of one fixed byte value, reporting 256 bits.
     struct FixedRbg;
@@ -480,8 +505,8 @@ mod gate_tests {
             .unwrap();
     }
 
-    /// The setters of every approved key type, each with any further
-    /// parameter fixed.
+    /// The setters of every approved key type but [`XtsKey`], whose key
+    /// lengths are its own, each with any further parameter fixed.
     const SETTERS: [(&str, Setter); 8] = [
         ("GcmKey::set_key", |k| GcmKey::new().set_key(k)),
         ("GcmKey::set_key_with_count", |k| {
@@ -577,6 +602,15 @@ mod gate_tests {
             "kwp_unwrap_inverse",
             kwp_unwrap_inverse(&kw, &wrapped, &mut unwrapped).map(|_| ()),
         ));
+
+        let mut xts = XtsKey::new();
+        let set = xts.set_key(&XTS_KEY128, 32).map_err(ModeError::from);
+        r.push(("XtsKey::set_key", set));
+        set_ungated(&mut xts.data);
+        set_ungated(&mut xts.tweak);
+        xts.data_unit_len = 32;
+        r.push(("xts_encrypt", xts_encrypt(&xts, 1, &pt, &mut ct)));
+        r.push(("xts_decrypt", xts_decrypt(&xts, 1, &ct, &mut back)));
         r
     }
 
@@ -595,7 +629,7 @@ mod gate_tests {
                 };
                 initialize_with_profile(UNSIGNED_TEST_BINARY, &[], profile).unwrap();
                 let results = every_entry_point();
-                assert_eq!(results.len(), 25);
+                assert_eq!(results.len(), 28);
                 for (name, result) in results {
                     if profile == AlgorithmProfile::Cnsa2 {
                         assert!(
@@ -642,8 +676,8 @@ mod gate_tests {
         );
     }
 
-    /// Every key type accepts a 16-, 24- or 32-byte key and refuses any
-    /// other length with `InvalidInput`.
+    /// Every key type but [`XtsKey`] accepts a 16-, 24- or 32-byte key and
+    /// refuses any other length with `InvalidInput`.
     #[test]
     fn key_lengths_accepted() {
         start_module();

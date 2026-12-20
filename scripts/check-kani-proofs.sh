@@ -35,6 +35,8 @@ oxicrypt-aes modes::proofs::cbc_length_limits
 oxicrypt-aes modes::proofs::gcm_length_limits
 oxicrypt-aes modes::proofs::inc128_is_its_definition
 oxicrypt-aes modes::proofs::inc32_is_its_definition
+oxicrypt-aes xts::proofs::mul_alpha_is_its_definition
+oxicrypt-aes xts::proofs::xts_length_limits
 oxicrypt-cmac cmac::proofs::doubling_is_its_definition
 oxicrypt-ffi aes::proofs::shares_byte_is_exactly_a_common_byte
 oxicrypt-ffi aes::proofs::span_accepts_no_range_that_wraps

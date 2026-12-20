@@ -33,7 +33,7 @@ Two flavors of mapping note live here:
 
 ### Symmetric ciphers
 
-- [`aes.md`](aes.md) — AES block-cipher modes (FIPS 197 + SP 800-38A/C/D/F).
+- [`aes.md`](aes.md) — AES block-cipher modes (FIPS 197 + SP 800-38A/C/D/E/F).
 
 ### Asymmetric signatures and keys
 

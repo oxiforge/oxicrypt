@@ -15,13 +15,10 @@ GitHub issue and is removed from here**.
 
 ## Designs
 
-*(design-first epics — one-line pointers to their PRD under `prd/`; the first two entries below predate that rule and keep their `docs/design/` records.)*
+*(design-first epics — one-line pointers to their PRD under `prd/`; the entries below predate that rule and keep their `docs/design/` records.)*
 
 - **AVX2/AVX-512 Keccak** — tracked in [#110](https://github.com/oxiforge/oxicrypt/issues/110); design-of-record at [`docs/design/avx2-keccak.md`](docs/design/avx2-keccak.md).
 - **ESV submission client (`esv-harness`)** — design-of-record at [`docs/design/esv-harness.md`](docs/design/esv-harness.md).
-- **DRBG family against SP 800-90A and the Implementation Guidance** — input handling, reseeding, self-tests, seeding and the C handles; PRD at [`prd/drbg.md`](prd/drbg.md).
-- **AES family against SP 800-38A to 38F and the Implementation Guidance** — the module state check before output, failed encryptions, CCM failures, key construction, KWP lengths, the C order of checks and, last, AES-XTS; PRD at [`prd/aes.md`](prd/aes.md).
-- **Key derivation in its approved domain** — HKDF, SP 800-108 and PBKDF2 refusals, identifiers, state re-check and C functions; PRD at [`prd/key-derivation-approved-services.md`](prd/key-derivation-approved-services.md).
 
 ## Features
 
@@ -36,7 +33,7 @@ GitHub issue and is removed from here**.
 - **Typed Rust wrappers for every exported function in the `oxicrypt` crate.** High priority. The
   `oxicrypt` crate is the Rust interface to the signed shared library: a program that uses it runs
   the validated module instead of compiling the module's crates into itself. The crate declares all
-  358 exported C functions and offers a safe, typed Rust function for part of them. A Rust program
+  362 exported C functions and offers a safe, typed Rust function for part of them. A Rust program
   reaches the rest only by building the `oxicrypt-*` crates in, and that program is not the
   validated module. With a wrapper for each exported function, the whole module is usable from safe
   Rust through the signed library, which decides whether a Rust project that needs the validated

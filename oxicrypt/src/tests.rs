@@ -321,7 +321,7 @@ fn sys_functions() -> BTreeMap<String, Signature> {
 fn sys_declares_exactly_the_header() {
     let header = header_functions();
     let sys = sys_functions();
-    assert_eq!(header.len(), 358, "the header's export count changed");
+    assert_eq!(header.len(), 362, "the header's export count changed");
     assert!(header.contains_key("lama_manifest"));
     assert_eq!(
         header["oxi_aes_gcm_key_new"],
@@ -897,7 +897,9 @@ mod forbidden_traits {
         MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
         Plaintext, SharedSecret, Tls12MasterSecret,
     };
-    use crate::{AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, Drbg};
+    use crate::{
+        AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, AesXtsKey, Drbg,
+    };
     use core::hash::Hash;
 
     assert_not_impl!(AesGcmKey: Clone, Copy);
@@ -906,6 +908,7 @@ mod forbidden_traits {
     assert_not_impl!(AesCtrKey: Clone, Copy);
     assert_not_impl!(AesKwKey: Clone, Copy);
     assert_not_impl!(AesCmacKey: Clone, Copy);
+    assert_not_impl!(AesXtsKey: Clone, Copy);
     assert_not_impl!(Drbg: Clone, Copy, Sync);
     assert_not_impl!(HkdfSha256Prk: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(HkdfSha384Prk: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);

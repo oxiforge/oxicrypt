@@ -42,6 +42,7 @@ opaque!(
     OxiAesCtrKey,
     OxiAesGcmKey,
     OxiAesKwKey,
+    OxiAesXtsKey,
     OxiCtrDrbgAes128,
     OxiCtrDrbgAes192,
     OxiCtrDrbgAes256,
@@ -1846,6 +1847,27 @@ unsafe extern "C" {
         msg: *const u8,
         msg_len: usize,
         mac: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_aes_xts_key_new(
+        key: *const u8,
+        key_len: usize,
+        data_unit_len: usize,
+        out: *mut *mut OxiAesXtsKey,
+    ) -> c_int;
+    pub(crate) fn oxi_aes_xts_key_free(key: *mut OxiAesXtsKey);
+    pub(crate) fn oxi_aes_xts_encrypt(
+        key: *const OxiAesXtsKey,
+        data_unit: *const u8,
+        r#in: *const u8,
+        len: usize,
+        out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_aes_xts_decrypt(
+        key: *const OxiAesXtsKey,
+        data_unit: *const u8,
+        r#in: *const u8,
+        len: usize,
+        out: *mut u8,
     ) -> c_int;
     pub(crate) fn oxi_hmac_drbg_sha256_new(out_handle: *mut *mut OxiHmacDrbgSha256) -> c_int;
     pub(crate) fn oxi_hmac_drbg_sha256_free(handle: *mut OxiHmacDrbgSha256);

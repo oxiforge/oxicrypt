@@ -450,7 +450,9 @@ pub enum ModeError {
     TagMismatch,
     /// GCM/CCM/CTR: buffer length mismatch between the input and the
     /// output. KW/KWP: a length the mode does not accept, below its
-    /// minimum, not a multiple of 8, or an output of the wrong size.
+    /// minimum, not a multiple of 8, or an output of the wrong size. XTS:
+    /// an input that is not as long as the key's data unit, or an output
+    /// that is not as long as the input.
     LengthMismatch,
     /// CCM: nonce length is outside the SP 800-38C range (7..=13).
     InvalidNonceLength,
@@ -2214,12 +2216,15 @@ mod tests {
         use crate::ccm::ccm_decrypt_core;
         use crate::kw::{kw_wrap_core, kw_wrap_inverse_core, kwp_wrap_core, kwp_wrap_inverse_core};
         use crate::modes::{ctr_core, ecb_decrypt_core, gcm_encrypt_core};
+        use crate::seam::{FailurePoint, fail_at};
         use crate::test_support::{FAILED, FailAt};
         use crate::wipe::WipedBuffer::{self, *};
         use crate::wipe::seam::wipes;
+        use crate::xts::{Direction, xts_core};
         use crate::{
-            CcmKey, KwKey, ccm_decrypt, ccm_encrypt, kw_unwrap, kw_unwrap_inverse, kw_wrap,
+            CcmKey, KwKey, XtsKey, ccm_decrypt, ccm_encrypt, kw_unwrap, kw_unwrap_inverse, kw_wrap,
             kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse, kwp_wrap, kwp_wrap_inverse,
+            xts_decrypt, xts_encrypt,
         };
         use oxicrypt_module::{Rbg, RbgError, enter_error_state};
         use std::format;
@@ -2227,7 +2232,7 @@ mod tests {
 
         /// A new [`WipedBuffer`] variant does not compile until it has an
         /// arm here, which names its position in the list.
-        fn design() -> [WipedBuffer; 27] {
+        fn design() -> [WipedBuffer; 30] {
             let design = [
                 GcmIv,
                 GcmHashKey,
@@ -2255,6 +2260,9 @@ mod tests {
                 EcbBlock,
                 CbcBlock,
                 GcmSealTag,
+                XtsTweak,
+                XtsBlock,
+                XtsStolen,
                 RoundKeys,
             ];
             for (i, buffer) in design.into_iter().enumerate() {
@@ -2285,7 +2293,10 @@ mod tests {
                     EcbBlock => 23,
                     CbcBlock => 24,
                     GcmSealTag => 25,
-                    RoundKeys => 26,
+                    XtsTweak => 26,
+                    XtsBlock => 27,
+                    XtsStolen => 28,
+                    RoundKeys => 29,
                 };
                 assert_eq!(position, i, "{buffer:?}");
             }
@@ -2384,6 +2395,17 @@ mod tests {
             (KwBlock, Exactly(1)),
             (KwRegister, Exactly(1)),
             (KwUnwrapOutput, Exactly(1)),
+        ];
+        const XTS: &[(WipedBuffer, Expect)] = &[
+            (XtsTweak, Exactly(1)),
+            (XtsBlock, Exactly(1)),
+            (XtsStolen, Exactly(0)),
+        ];
+        /// A partial last block takes the tweaks of two blocks at once.
+        const XTS_PARTIAL: &[(WipedBuffer, Expect)] = &[
+            (XtsTweak, Exactly(2)),
+            (XtsBlock, Exactly(1)),
+            (XtsStolen, Exactly(1)),
         ];
         /// The module error is detected on entry to the GCM core, before
         /// H or J0 is built.
@@ -2624,13 +2646,102 @@ mod tests {
             }
         }
 
-        /// The secret intermediates of the ECB, CBC, CTR, GCM, CCM, KW and
-        /// KWP paths are wiped through the seam (SP 800-38A §6.1, §6.2 and
-        /// §6.5, SP 800-38D §5.3, SP 800-38C §6, SP 800-38F §6). The exits
+        /// Sets `key` for data units of `len` bytes.
+        fn set_xts_key(key: &mut XtsKey, len: usize) {
+            key.set_key(&[[0x71; 32], [0x2c; 32]].concat(), len)
+                .unwrap();
+        }
+
+        /// XTS in `direction` over a data unit of `len` bytes, 32 to 48: a
+        /// success, and a refusal of each block call on the data in turn.
+        /// The refusal of the first leaves the caller's output as it was.
+        /// Each later one comes after a block is written, and leaves the
+        /// output zero.
+        fn xts_paths(direction: Direction, len: usize) {
+            let wiped = if len % 16 == 0 { XTS } else { XTS_PARTIAL };
+            let mut key = XtsKey::new();
+            set_xts_key(&mut key, len);
+            let input = &[0x99u8; 48][..len];
+            let name = format!("XTS {direction:?}, {len} bytes");
+            path(&name, wiped, || {
+                assert_eq!(xts(direction, &key, input, &mut [0u8; 48][..len]), Ok(()));
+            });
+            for refused in 1..=len.div_ceil(16) as u64 {
+                let name = format!("{name}, data block call {refused} refused");
+                // The first block is whole and comes before any stealing.
+                let wiped = if refused == 1 { XTS } else { wiped };
+                path(&name, wiped, || {
+                    let (mut data, mut tweak) = (FailAt::new(refused), FailAt::new(u64::MAX));
+                    data.set_key();
+                    tweak.set_key();
+                    let mut out = [SENTINEL; 48];
+                    let r = xts_core(direction, &data, &tweak, &[7; 16], input, &mut out[..len]);
+                    assert_eq!(r, Err(ModeError::Module(FAILED)), "{name}");
+                    let calls = (data.calls.get(), tweak.calls.get());
+                    assert_eq!(calls, (refused, 1), "{name}");
+                    let left = if refused == 1 { SENTINEL } else { 0 };
+                    assert!(out[..len].iter().all(|&b| b == left), "{name}: {out:?}");
+                });
+            }
+        }
+
+        fn xts(
+            direction: Direction,
+            key: &XtsKey,
+            input: &[u8],
+            out: &mut [u8],
+        ) -> Result<(), ModeError> {
+            match direction {
+                Direction::Encrypt => xts_encrypt(key, 7, input, out),
+                Direction::Decrypt => xts_decrypt(key, 7, input, out),
+            }
+        }
+
+        /// The tweak, the working block and the stolen bytes of XTS are
+        /// wiped in each direction, with and without a partial last block:
+        /// on success, when the cipher refuses any one block of the data,
+        /// the last of the two that the stolen bytes pass between included,
+        /// and when the final state check refuses the result. A refused
+        /// block leaves the output zero, or as it was when no block had been
+        /// written. Each setting runs in a process of its
+        /// own, whose module the last of these fails.
+        #[test]
+        fn xts_intermediates_zeroized() {
+            crate::test_support::isolated(
+                "modes::tests::intermediates::xts_intermediates_zeroized",
+                &["encrypt 48", "encrypt 45", "decrypt 48", "decrypt 45"],
+                |setting| {
+                    let (direction, len) = setting.split_once(' ').unwrap();
+                    let direction = match direction {
+                        "encrypt" => Direction::Encrypt,
+                        _ => Direction::Decrypt,
+                    };
+                    let len: usize = len.parse().unwrap();
+                    crate::test_support::start_module();
+                    xts_paths(direction, len);
+
+                    let mut key = XtsKey::new();
+                    set_xts_key(&mut key, len);
+                    let wiped = if len % 16 == 0 { XTS } else { XTS_PARTIAL };
+                    path(&format!("XTS {setting}, refused at the end"), wiped, || {
+                        fail_at(FailurePoint::Computed, 0);
+                        let mut out = [SENTINEL; 48];
+                        let r = xts(direction, &key, &[0x99; 48][..len], &mut out[..len]);
+                        assert_eq!(r, Err(ModeError::Module(FAILED)), "{setting}");
+                    });
+                },
+            );
+        }
+
+        /// The secret intermediates of the ECB, CBC, CTR, GCM, CCM, KW, KWP
+        /// and XTS paths are wiped through the seam (SP 800-38A §6.1, §6.2 and
+        /// §6.5, SP 800-38D §5.3, SP 800-38C §6, SP 800-38F §6, IEEE Std
+        /// 1619-2007 §5). The exits
         /// driven are: success of every operation; a GCM and a CCM tag
         /// mismatch; a KW and KWP ICV failure in each direction; a cipher
         /// error mid-stream in ECB decryption and CTR, mid-GCTR in GCM
-        /// encryption, mid-CBC-MAC in CCM decryption and mid-W in each KW
+        /// encryption, mid-CBC-MAC in CCM decryption, at each data block of
+        /// an XTS data unit with a partial block and mid-W in each KW
         /// and KWP wrap; a KW and KWP wrap length refusal in each
         /// direction, which wipes nothing; the setting of a key and the drop
         /// of one, each of which wipes its round-key schedule once; and a
@@ -2673,6 +2784,9 @@ mod tests {
                     ecb_cbc_paths(&ecb, &cbc);
                     path("key drop", &[(RoundKeys, Exactly(1))], || drop(ecb));
                     kw_paths(&kw);
+                    for direction in [Direction::Encrypt, Direction::Decrypt] {
+                        xts_paths(direction, 45);
+                    }
                     path(
                         "GCM encrypt, module error after the IV draw",
                         GCM_MODULE_ERROR,

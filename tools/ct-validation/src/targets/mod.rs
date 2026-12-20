@@ -30,6 +30,9 @@ pub mod kwp_unwrap;
 pub mod oaep_decode;
 pub mod rsa_mont1024_pow_secret;
 pub mod rsa_mont2048_pow_secret;
+pub mod xts_tweak;
+#[cfg(feature = "fixture")]
+pub mod xts_tweak_leaky;
 
 use crate::measure::RunConfig;
 use crate::stats::VerdictReport;
@@ -56,6 +59,7 @@ pub fn all_target_names() -> &'static [&'static str] {
         "kwp_unwrap",
         "cmac_verify",
         "ccm_open_invalid",
+        "xts_tweak",
     ]
 }
 
@@ -67,10 +71,15 @@ pub fn is_known_target(name: &str) -> bool {
 }
 
 /// The control targets built with the `fixture` feature, run by name
-/// only: `cmac_verify_leaky` and `ccm_open_invalid_leaky` must report a
-/// leak, and `aa` gives both classes the same work and data, the baseline
-/// for reading a `LEAK`.
-pub const FIXTURE_TARGET_NAMES: &[&str] = &["cmac_verify_leaky", "ccm_open_invalid_leaky", "aa"];
+/// only: `cmac_verify_leaky`, `ccm_open_invalid_leaky` and
+/// `xts_tweak_leaky` must report a leak, and `aa` gives both classes the
+/// same work and data, the baseline for reading a `LEAK`.
+pub const FIXTURE_TARGET_NAMES: &[&str] = &[
+    "cmac_verify_leaky",
+    "ccm_open_invalid_leaky",
+    "xts_tweak_leaky",
+    "aa",
+];
 
 /// Brings the module to `Operational` for a test that calls a target's
 /// preflight; a second call in the same process is a no-op.
@@ -114,6 +123,9 @@ pub fn run_by_name(name: &str, cfg: &RunConfig) -> Option<VerdictReport> {
         "kwp_unwrap" => Some(kwp_unwrap::run(cfg)),
         "cmac_verify" => Some(cmac_verify::run(cfg)),
         "ccm_open_invalid" => Some(ccm_open_invalid::run(cfg)),
+        "xts_tweak" => Some(xts_tweak::run(cfg)),
+        #[cfg(feature = "fixture")]
+        "xts_tweak_leaky" => Some(xts_tweak_leaky::run(cfg)),
         #[cfg(feature = "fixture")]
         "ccm_open_invalid_leaky" => Some(ccm_open_invalid_leaky::run(cfg)),
         #[cfg(feature = "fixture")]

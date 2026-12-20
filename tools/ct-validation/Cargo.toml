@@ -22,9 +22,10 @@ oxicrypt-cmac = { workspace = true, features = ["testing-interfaces"] }
 
 [features]
 # Builds the control targets: `cmac_verify_leaky`, whose comparison stops
-# at the first differing byte, and `ccm_open_invalid_leaky`, which refuses
-# a malformed input early, so that the harness can be shown to fail on a
-# data-dependent exit, and `aa`, whose classes are identical, so
+# at the first differing byte, `ccm_open_invalid_leaky`, which refuses
+# a malformed input early, and `xts_tweak_leaky`, which branches on a bit
+# of the tweak, so that the harness can be shown to fail on a
+# data-dependent exit or branch, and `aa`, whose classes are identical, so
 # that a leak the harness or host makes can be told from one in a target.
 fixture = []
 

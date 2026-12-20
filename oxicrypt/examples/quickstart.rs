@@ -82,6 +82,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &mut out,
     )?;
     println!("aes-256-ctr: {}", hex(&out[..16]));
+    xts_round_trip(module, &block)?;
 
     let kek = module.aes_kw_key(&[7u8; 32])?;
     let mut wrapped = [0u8; 40];
@@ -125,6 +126,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     weak.instantiate(b"quickstart")?;
     let refused = module.ml_kem_1024_keygen(&mut weak);
     println!("ml-kem-1024 with ctr_drbg-aes128: {:?}", refused.err());
+    Ok(())
+}
+
+#[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
+fn xts_round_trip(module: oxicrypt::Module, block: &[u8; 32]) -> Result<(), oxicrypt::Error> {
+    let key = module.aes_xts_key(&[[4u8; 32], [5u8; 32]].concat(), 32)?;
+    let (mut sector, mut opened) = ([0u8; 32], [0u8; 32]);
+    module.aes_xts_encrypt(&key, 0, block, &mut sector)?;
+    module.aes_xts_decrypt(&key, 0, &sector, &mut opened)?;
+    println!("xts-aes-256 round trip: {}", opened == *block);
     Ok(())
 }
 

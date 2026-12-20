@@ -193,7 +193,7 @@ const DRBG_SYMBOLS: [&str; 33] = [
 
 /// The AES functions of the C interface: the constructor, free and
 /// operations of each mode's key handle.
-const AES_SYMBOLS: [&str; 34] = [
+const AES_SYMBOLS: [&str; 38] = [
     "oxi_aes_gcm_key_new",
     "oxi_aes_gcm_key_new_with_count",
     "oxi_aes_gcm_key_new_with_limit",
@@ -228,6 +228,10 @@ const AES_SYMBOLS: [&str; 34] = [
     "oxi_aes_cmac_key_free",
     "oxi_aes_cmac",
     "oxi_aes_cmac_verify",
+    "oxi_aes_xts_key_new",
+    "oxi_aes_xts_key_free",
+    "oxi_aes_xts_encrypt",
+    "oxi_aes_xts_decrypt",
 ];
 
 fn header_text() -> String {
@@ -238,7 +242,7 @@ fn header_text() -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-const HEADER_OXI_FUNCTIONS: usize = 357;
+const HEADER_OXI_FUNCTIONS: usize = 361;
 
 const PQ_SYMBOLS: [&str; 24] = [
     "oxi_ml_dsa_44_keygen_rbg",

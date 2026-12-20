@@ -7,8 +7,8 @@
  * oxi_aes_gcm_key_new) and in the function's own documentation:
  *
  *   - a NULL key handle, NULL key bytes whatever their length, or a NULL
- *     pointer to a buffer of fixed size (an IV, counter, tag, MAC,
- *     `written`, the DRBG handle, the `out` of a _key_new or
+ *     pointer to a buffer of fixed size (an IV, counter, data unit number,
+ *     tag, MAC, `written`, the DRBG handle, the `out` of a _key_new or
  *     _key_invocations) returns NullPointer = 10;
  *   - any other NULL pointer with a non-zero length returns
  *     InvalidInput = 5;
@@ -17,8 +17,9 @@
  *   - an output that shares a byte with an input, with another output or
  *     with a handle, and an input that shares a byte with a handle, return
  *     InvalidInput = 5;
- *   - a _key_new given a 15-byte key, or a tag, MAC, count or limit its
- *     documentation refuses, returns InvalidInput = 5.
+ *   - a _key_new given a 15-byte key, or a tag length, MAC length, data
+ *     unit length, count, limit or key its documentation refuses, returns
+ *     InvalidInput = 5.
  *
  * Every refusal runs twice, with the outputs filled 0xA5 and then 0x5A,
  * and fails if any byte of an output, of an input or of the first 16 bytes
@@ -82,6 +83,7 @@ static OxiAesGcmKey *gcm;
 static OxiAesCcmKey *ccm;
 static OxiAesCbcKey *cbc;
 static OxiAesCtrKey *ctr;
+static OxiAesXtsKey *xts;
 static OxiAesKwKey *kw;
 static OxiAesCmacKey *cmac;
 
@@ -94,14 +96,14 @@ static void expect(const char *name, const char *check, int rc, int want) {
     }
 }
 
-#define HANDLES 7
+#define HANDLES 8
 #define HANDLE_PREFIX 16
 static const uint8_t FILLS[2] = { 0xA5, 0x5A };
 static uint8_t in_before[sizeof(in.b)];
 static uint8_t handles_before[HANDLES][HANDLE_PREFIX];
 
 static const uint8_t *handle_bytes(size_t i) {
-    const void *h[HANDLES] = { gcm, ccm, cbc, ctr, kw, cmac, drbg };
+    const void *h[HANDLES] = { gcm, ccm, cbc, ctr, xts, kw, cmac, drbg };
     return h[i];
 }
 
@@ -233,6 +235,20 @@ static int row_oxi_aes_ctr_key_new(void) {
     const char *n = "oxi_aes_ctr_key_new";
     KEY_NEW_ARMS(oxi_aes_ctr_key_new, OxiAesCtrKey, );
     KEY_NEW_CONTROL(oxi_aes_ctr_key_new, OxiAesCtrKey, oxi_aes_ctr_key_free, );
+    return row_done(n);
+}
+
+/* The 32 bytes of KEY are an XTS-AES-128 key, two keys of 16 bytes. */
+static int row_oxi_aes_xts_key_new(void) {
+    const char *n = "oxi_aes_xts_key_new";
+    static const uint8_t equal_halves[32] = { 0 };
+    KEY_NEW_ARMS(oxi_aes_xts_key_new, OxiAesXtsKey, 16,);
+    CHECK("data_unit_len 15", INV, oxi_aes_xts_key_new(KEY, 32, 15, KEY_OUT(OxiAesXtsKey)));
+    CHECK("data_unit_len 2^24 + 1", INV,
+          oxi_aes_xts_key_new(KEY, 32, ((uintptr_t)1 << 24) + 1, KEY_OUT(OxiAesXtsKey)));
+    CHECK("equal key halves", INV,
+          oxi_aes_xts_key_new(equal_halves, 32, 16, KEY_OUT(OxiAesXtsKey)));
+    KEY_NEW_CONTROL(oxi_aes_xts_key_new, OxiAesXtsKey, oxi_aes_xts_key_free, 16,);
     return row_done(n);
 }
 
@@ -461,10 +477,13 @@ static int row_oxi_aes_ccm_open(void) {
     return row_done(n);
 }
 
-/* oxi_aes_cbc_encrypt, oxi_aes_cbc_decrypt and oxi_aes_ctr: a 16-byte IV
- * or counter block, an input and an output of the input's length. A
- * (NULL, 0) input returns ZERO_RC: InvalidPayloadLength = 26 for CBC,
- * whose length must be positive, and 0 for CTR, which takes any length. */
+/* oxi_aes_cbc_encrypt, oxi_aes_cbc_decrypt, oxi_aes_ctr,
+ * oxi_aes_xts_encrypt and oxi_aes_xts_decrypt: a 16-byte IV, counter block
+ * or data unit number, named `iv` here, an input and an output of the
+ * input's length. A (NULL, 0) input returns ZERO_RC:
+ * InvalidPayloadLength = 26 for CBC, whose length must be positive, 0 for
+ * CTR, which takes any length, and LengthMismatch = 23 for XTS, whose key
+ * has a data unit length of 32. */
 #define BLOCK_ROW(sym, handle, ZERO_RC)                                                  \
     static int row_##sym(void) {                                                         \
         const char *n = #sym;                                                            \
@@ -491,6 +510,8 @@ static int row_oxi_aes_ccm_open(void) {
 BLOCK_ROW(oxi_aes_cbc_encrypt, cbc, OXI_RESULT_INVALID_PAYLOAD_LENGTH)
 BLOCK_ROW(oxi_aes_cbc_decrypt, cbc, OXI_RESULT_INVALID_PAYLOAD_LENGTH)
 BLOCK_ROW(oxi_aes_ctr, ctr, 0)
+BLOCK_ROW(oxi_aes_xts_encrypt, xts, LEN)
+BLOCK_ROW(oxi_aes_xts_decrypt, xts, LEN)
 
 /* KW wrap and unwrap, forward and inverse cipher. PREP leaves a valid input
  * of IN_LEN bytes at I_DATA. A KW input is at least 16 bytes to wrap and 24
@@ -638,6 +659,9 @@ static int (*const ROWS[])(void) = {
     row_oxi_aes_cbc_decrypt,
     row_oxi_aes_ctr_key_new,
     row_oxi_aes_ctr,
+    row_oxi_aes_xts_key_new,
+    row_oxi_aes_xts_encrypt,
+    row_oxi_aes_xts_decrypt,
     row_oxi_aes_kw_key_new,
     row_oxi_aes_kw_wrap,
     row_oxi_aes_kw_unwrap,
@@ -662,6 +686,7 @@ int main(void) {
         oxi_aes_ccm_key_new(KEY, sizeof(KEY), 16, &ccm) != 0 ||
         oxi_aes_cbc_key_new(KEY, sizeof(KEY), &cbc) != 0 ||
         oxi_aes_ctr_key_new(KEY, sizeof(KEY), &ctr) != 0 ||
+        oxi_aes_xts_key_new(KEY, sizeof(KEY), 32, &xts) != 0 ||
         oxi_aes_kw_key_new(KEY, sizeof(KEY), &kw) != 0 ||
         oxi_aes_cmac_key_new(KEY, sizeof(KEY), 16, &cmac) != 0) {
         fprintf(stderr, "test_buffer_contract: setup failed\n");
@@ -677,6 +702,7 @@ int main(void) {
     oxi_aes_ccm_key_free(ccm);
     oxi_aes_cbc_key_free(cbc);
     oxi_aes_ctr_key_free(ctr);
+    oxi_aes_xts_key_free(xts);
     oxi_aes_kw_key_free(kw);
     oxi_aes_cmac_key_free(cmac);
     oxi_drbg_free(drbg);

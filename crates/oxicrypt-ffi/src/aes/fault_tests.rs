@@ -32,6 +32,15 @@ const BUSY: c_int = R::Busy as c_int;
 const INTERNAL: c_int = R::Internal as c_int;
 
 const KEY: [u8; 32] = [0x0b; 32];
+/// An XTS key whose first 32 bytes are one too: the halves of both differ.
+static XTS_KEY: [u8; 64] = {
+    let mut key = [0x0b; 64];
+    key[16] = 0x0c;
+    key[32] = 0x0d;
+    key
+};
+/// An XTS key, and a 32-byte one at its start, whose halves are equal.
+static XTS_EQUAL: [u8; 64] = [0x0b; 64];
 const SENTINEL: u8 = 0xA5;
 
 fn init(profile: AlgorithmProfile) {
@@ -67,11 +76,32 @@ struct Constructor {
     free: fn(*mut c_void),
 }
 
-// Every caller of a `new` passes a key that is NULL or points to `KEY`, whose
-// 32 bytes are at least the length it gives, and an `out` that is NULL or a
-// writable local. Every caller of a `free` passes the handle that the same
-// entry's `new` wrote, once, from the one thread that has it.
-const CONSTRUCTORS: [Constructor; 9] = [
+impl Constructor {
+    fn is_xts(&self) -> bool {
+        self.name == "oxi_aes_xts_key_new"
+    }
+
+    /// A key of the AES-256 service, whose length every profile permits.
+    fn key(&self) -> &'static [u8] {
+        if self.is_xts() { &XTS_KEY } else { &KEY }
+    }
+
+    /// The key length of the AES-128 service, which CNSA does not permit.
+    fn len_128(&self) -> usize {
+        if self.is_xts() { 32 } else { 16 }
+    }
+
+    /// The round-key schedules of one key.
+    fn schedules(&self) -> u64 {
+        if self.is_xts() { 2 } else { 1 }
+    }
+}
+
+// Every caller of a `new` passes a key that is NULL or points to the entry's
+// `key`, whose bytes are at least the length it gives, and an `out` that is
+// NULL or a writable local. Every caller of a `free` passes the handle that
+// the same entry's `new` wrote, once, from the one thread that has it.
+const CONSTRUCTORS: [Constructor; 10] = [
     Constructor {
         name: "oxi_aes_cbc_key_new",
         invalid: 0,
@@ -152,12 +182,26 @@ const CONSTRUCTORS: [Constructor; 9] = [
         // SAFETY: `h` is the live handle `new` wrote, not used again.
         free: |h| unsafe { oxi_aes_kw_key_free(h.cast()) },
     },
+    Constructor {
+        name: "oxi_aes_xts_key_new",
+        invalid: 3,
+        new: |k, n, v, out| {
+            // Value 3 is a key whose halves are equal.
+            let k = if v == 3 { XTS_EQUAL.as_ptr() } else { k };
+            let data_unit_len = [32, 15, (1 << 24) + 1, 32][v];
+            // SAFETY: `k` is NULL, `n` readable bytes, or the 64 bytes of
+            // `XTS_EQUAL`, which are at least `n`. `out` is NULL or writable.
+            unsafe { oxi_aes_xts_key_new(k, n, data_unit_len, out.cast()) }
+        },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
+        free: |h| unsafe { oxi_aes_xts_key_free(h.cast()) },
+    },
 ];
 
 /// A constructor whose module fails after the setter's last check returns
 /// 1, leaves a sentinel in `*out`, and zeroizes the key and releases the
-/// allocation: one more schedule is zeroized than in a construction that
-/// succeeds, and the allocation reads as all zero before its release. The
+/// allocation: each schedule of the key is zeroized once more than in a
+/// construction that succeeds, and the allocation reads as all zero before its release. The
 /// error state is permanent, so each constructor runs in a process of its
 /// own.
 #[test]
@@ -175,7 +219,8 @@ fn aes_key_new_final_state_check() {
     let sentinel = ptr::dangling_mut::<c_void>();
     let mut out = sentinel;
     let before = schedule_wipes();
-    assert_eq!((c.new)(KEY.as_ptr(), 32, 0, &raw mut out), OK);
+    let (key, key_len) = (c.key().as_ptr(), c.key().len());
+    assert_eq!((c.new)(key, key_len, 0, &raw mut out), OK);
     assert_ne!(out, sentinel);
     let wiped_by_success = schedule_wipes() - before;
     (c.free)(out);
@@ -185,7 +230,7 @@ fn aes_key_new_final_state_check() {
     let before = schedule_wipes();
     out = sentinel;
     handle::FAIL_AFTER_KEY_SET.set(true);
-    let rc = (c.new)(KEY.as_ptr(), 32, 0, &raw mut out);
+    let rc = (c.new)(key, key_len, 0, &raw mut out);
     assert!(
         !handle::FAIL_AFTER_KEY_SET.get(),
         "the setter did not return"
@@ -193,7 +238,7 @@ fn aes_key_new_final_state_check() {
     assert_eq!(state(), State::Error);
     assert_eq!(rc, NOT_OPERATIONAL);
     assert_eq!(out, sentinel, "the handle was written");
-    assert_eq!(schedule_wipes() - before, wiped_by_success + 1);
+    assert_eq!(schedule_wipes() - before, wiped_by_success + c.schedules());
     assert_eq!(WIPED_AND_FREED.get() - freed, 1);
     assert_eq!(last_freed_bytes_zero(), 1);
     assert_eq!(handle::LIVE_KEY_ALLOCS.get(), allocs);
@@ -231,7 +276,7 @@ fn construct(
 /// The same call with a NULL `out`, the allocation refused.
 fn construct_without_out(c: &Constructor) -> c_int {
     counting::refuse_after(0);
-    let rc = (c.new)(KEY.as_ptr(), 32, 0, null_mut());
+    let rc = (c.new)(c.key().as_ptr(), c.key().len(), 0, null_mut());
     assert!(!counting::was_refused(), "{}: allocated", c.name);
     rc
 }
@@ -251,6 +296,8 @@ struct Fixture {
     ctr: *mut OxiAesCtrKey,
     kw: *mut OxiAesKwKey,
     cmac: *mut OxiAesCmacKey,
+    /// A key with a data unit of 33 bytes.
+    xts: *mut OxiAesXtsKey,
     drbg: *mut OxiDrbg,
     /// `IN_LEN` zero bytes.
     zeros: *const u8,
@@ -282,7 +329,8 @@ fn kept(from: *const u8, len: usize) -> *const u8 {
 }
 
 impl Fixture {
-    /// Builds every handle from a 32-byte key, which each profile permits.
+    /// Builds every handle from a key each profile permits: 32 bytes, and 64
+    /// for XTS.
     /// With `sealed`, makes the valid inputs too.
     fn new(sealed: bool) -> Self {
         let out = leaked(OUT_LEN + 12 + 16);
@@ -293,6 +341,7 @@ impl Fixture {
             ctr: null_mut(),
             kw: null_mut(),
             cmac: null_mut(),
+            xts: null_mut(),
             drbg: null_mut(),
             zeros: leaked(IN_LEN),
             out,
@@ -306,9 +355,11 @@ impl Fixture {
             kwp_wrapped: [null(); 2],
         };
         let k = KEY.as_ptr();
-        // SAFETY: `k` points to the 32 bytes of `KEY`, and each handle is
-        // written to a field of the local `fx`.
+        // SAFETY: `k` points to the 32 bytes of `KEY`, `XTS_KEY` is 64, and
+        // each handle is written to a field of the local `fx`.
         unsafe {
+            let rc = oxi_aes_xts_key_new(XTS_KEY.as_ptr(), 64, 33, &raw mut fx.xts);
+            assert_eq!(rc, OK);
             assert_eq!(oxi_aes_gcm_key_new(k, 32, &raw mut fx.gcm), OK);
             assert_eq!(oxi_aes_ccm_key_new(k, 32, 16, &raw mut fx.ccm), OK);
             assert_eq!(oxi_aes_cbc_key_new(k, 32, &raw mut fx.cbc), OK);
@@ -416,6 +467,13 @@ const CBC: [Named<CbcFn>; 2] = [
     ("oxi_aes_cbc_decrypt", oxi_aes_cbc_decrypt),
 ];
 
+type XtsFn =
+    unsafe extern "C" fn(*const OxiAesXtsKey, *const u8, *const u8, usize, *mut u8) -> c_int;
+const XTS: [Named<XtsFn>; 2] = [
+    ("oxi_aes_xts_encrypt", oxi_aes_xts_encrypt),
+    ("oxi_aes_xts_decrypt", oxi_aes_xts_decrypt),
+];
+
 /// One call of an operation on a [`Fixture`].
 struct Call {
     op: &'static str,
@@ -502,6 +560,10 @@ fn valid_calls(fx: &Fixture) -> Vec<(usize, Call)> {
         // SAFETY: as above: 16 and 32 bytes at `z`, 32 at `out`.
         calls.push((1, call(op, move || unsafe { cbc(f.cbc, z, z, 32, f.out) })));
     }
+    for (op, xts) in XTS {
+        // SAFETY: as above: 16 and 33 bytes at `z`, 33 at `out`.
+        calls.push((1, call(op, move || unsafe { xts(f.xts, z, z, 33, f.out) })));
+    }
     for (i, (wrap, unwrap)) in KW.into_iter().enumerate() {
         let ct = f.kw_wrapped[i];
         // SAFETY: as above: 32 bytes at `z`, 40 at `out`.
@@ -551,6 +613,7 @@ fn refusals(fx: &Fixture) -> Vec<Refusal> {
     all.extend(other_pointer_refusals(fx));
     all.extend(drbg_refusals(fx));
     all.extend(length_refusals(fx));
+    all.extend(xts_length_refusals(fx));
     all
 }
 
@@ -683,6 +746,14 @@ fn other_pointer_refusals(fx: &Fixture) -> Vec<Refusal> {
                 call(op, move || unsafe { cbc(cbc_key, z, input, 32, f.out) }),
             );
         }
+        let xts_key = if foreign { other.cast() } else { f.xts };
+        for (op, xts) in XTS {
+            // SAFETY: as for CBC, with `xts_key` and 33 bytes at `out`.
+            add(
+                code,
+                call(op, move || unsafe { xts(xts_key, z, input, 33, f.out) }),
+            );
+        }
         let ctr_key = if foreign { other.cast() } else { f.ctr };
         // SAFETY: as for CBC, with `ctr_key`.
         add(
@@ -771,9 +842,33 @@ fn drbg_refusals(fx: &Fixture) -> Vec<Refusal> {
     ]
 }
 
-/// Step 5: each length code of each operation. The lengths no buffer can
-/// have are passed over addresses in the upper half of the address space,
-/// which no call reads: each is refused before the buffer is used.
+/// Step 5 of XTS: no input, and one byte on each side of the key's data unit
+/// length of 33.
+fn xts_length_refusals(fx: &Fixture) -> Vec<Refusal> {
+    let f = *fx;
+    let mut all = Vec::new();
+    for (op, xts) in XTS {
+        for len in [0, 32, 34] {
+            // SAFETY: the handles and buffers of a fixture live until the
+            // process ends, one thread uses them, and the call takes 16 and
+            // at most 34 bytes at `zeros` and 34 at `out`.
+            let call = call(op, move || unsafe {
+                xts(f.xts, f.zeros, f.zeros, len, f.out)
+            });
+            all.push(Refusal {
+                step: 5,
+                code: LENGTH,
+                call,
+            });
+        }
+    }
+    all
+}
+
+/// Step 5 of the other modes: each length code of each operation. The lengths
+/// no buffer can have are passed over addresses in the upper half of the
+/// address space, which no call reads: each is refused before the buffer is
+/// used.
 fn length_refusals(fx: &Fixture) -> Vec<Refusal> {
     let f = *fx;
     let z = f.zeros;
@@ -930,14 +1025,14 @@ fn counts(fx: &Fixture) -> (u64, u64) {
 }
 
 fn constructors_without_memory() {
-    let k = KEY.as_ptr();
     for c in &CONSTRUCTORS {
         let name = c.name;
+        let (k, key_len) = (c.key().as_ptr(), c.key().len());
         let run = |args, refuse, allocates| construct(c, args, refuse, allocates);
-        assert_eq!(run((k, 32, 0), true, true), INTERNAL, "{name}");
-        assert_eq!(run((k, 32, 0), false, true), OK, "{name}: control");
+        assert_eq!(run((k, key_len, 0), true, true), INTERNAL, "{name}");
+        assert_eq!(run((k, key_len, 0), false, true), OK, "{name}: control");
         assert_eq!(construct_without_out(c), NULL, "{name}: NULL out");
-        for len in [0, 32] {
+        for len in [0, key_len] {
             assert_eq!(run((null(), len, 0), true, false), NULL, "{name}: NULL key");
             assert_eq!(
                 run((null(), len, 0), false, false),
@@ -949,13 +1044,13 @@ fn constructors_without_memory() {
         assert_eq!(run(short, true, true), INTERNAL, "{name}: key length");
         assert_eq!(run(short, false, true), INVALID, "{name}: key length");
         for value in 1..=c.invalid {
-            let args = (k, 32, value);
+            let args = (k, key_len, value);
             assert_eq!(run(args, true, true), INTERNAL, "{name}: value {value}");
             assert_eq!(run(args, false, true), INVALID, "{name}: value {value}");
         }
     }
     let invalid: Vec<_> = CONSTRUCTORS.iter().map(|c| c.invalid).collect();
-    assert_eq!(invalid, [0, 2, 3, 2, 0, 0, 1, 2, 0]);
+    assert_eq!(invalid, [0, 2, 3, 2, 0, 0, 1, 2, 0, 3]);
 }
 
 fn operations_without_memory(fx: &Fixture) {
@@ -963,7 +1058,7 @@ fn operations_without_memory(fx: &Fixture) {
     let mut names: Vec<_> = valid.iter().map(|(_, c)| c.op).collect();
     names.sort_unstable();
     assert_eq!(names, declared(false));
-    assert_eq!(valid.iter().filter(|(n, _)| *n > 0).count(), 16);
+    assert_eq!(valid.iter().filter(|(n, _)| *n > 0).count(), 18);
     for (stages, c) in &valid {
         for skip in 0..*stages {
             fx.fill_outputs();
@@ -1017,8 +1112,8 @@ fn refusals_cover_every_operation(refusals: &[Refusal]) {
 /// Memory that cannot be had returns 255 with the outputs untouched and no
 /// invocation spent, from every constructor and every operation that stages
 /// an output, and from a constructor before its key length, profile, tag or
-/// MAC length, count and limit are checked but after its pointers and the
-/// module state. A refusal at steps 1 to 5 of an operation allocates
+/// MAC length, data unit length, key halves, count and limit are checked but
+/// after its pointers and the module state. A refusal at steps 1 to 5 of an operation allocates
 /// nothing. The module state and its profile belong to the process, so the
 /// cases run in a process each.
 #[test]
@@ -1038,10 +1133,9 @@ fn aes_allocation_failure() {
         }
         Some("restricted") => {
             init(AlgorithmProfile::Cnsa2);
-            let k = KEY.as_ptr();
             for c in &CONSTRUCTORS {
                 for value in 0..=c.invalid {
-                    let args = (k, 16, value);
+                    let args = (c.key().as_ptr(), c.len_128(), value);
                     assert_eq!(construct(c, args, true, true), INTERNAL, "{}", c.name);
                     assert_eq!(construct(c, args, false, true), RESTRICTED, "{}", c.name);
                 }
@@ -1076,8 +1170,8 @@ fn aes_allocation_failure() {
             assert_eq!(step_2.len(), declared(false).len());
             oxicrypt_module::enter_error_state("the refusals of step 2");
             refused_without_allocating(&fx, &step_2);
-            let args = (KEY.as_ptr(), 32, 0);
             for c in &CONSTRUCTORS {
+                let args = (c.key().as_ptr(), c.key().len(), 0);
                 for refuse in [true, false] {
                     let rc = construct(c, args, refuse, false);
                     assert_eq!(rc, NOT_OPERATIONAL, "{}", c.name);

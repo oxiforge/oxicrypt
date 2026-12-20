@@ -160,11 +160,12 @@ int oxi_hmac_sha256(const uint8_t *key_ptr,
 
 /*
  * One opaque key handle type per mode: OxiAesGcmKey, OxiAesCcmKey,
- * OxiAesCbcKey, OxiAesCtrKey, OxiAesKwKey (KW and KWP, forward and
- * inverse cipher) and OxiAesCmacKey. Each is built from 16, 24 or 32 key
- * bytes by its mode's _key_new and released by its mode's _key_free; a
- * handle passed to another mode's function returns InvalidInput = 5. The
- * header declares the 34 oxi_aes_* functions; AES-GCM is shown here.
+ * OxiAesCbcKey, OxiAesCtrKey, OxiAesXtsKey, OxiAesKwKey (KW and KWP,
+ * forward and inverse cipher) and OxiAesCmacKey. Each is built from 16, 24
+ * or 32 key bytes, or for OxiAesXtsKey from the 32 or 64 of its two keys,
+ * by its mode's _key_new and released by its mode's _key_free; a handle
+ * passed to another mode's function returns InvalidInput = 5. The header
+ * declares the 38 oxi_aes_* functions; AES-GCM is shown here.
  */
 typedef struct OxiAesGcmKey OxiAesGcmKey;
 

@@ -71,7 +71,8 @@ pub enum Error {
     /// its nonce.
     TagMismatch,
     /// Code 23: an AES-KW or AES-KWP input is too short or not a multiple of
-    /// 8 bytes, or a KWP plaintext is empty. Also returned by the crate,
+    /// 8 bytes, a KWP plaintext is empty, or an AES-XTS input is not of the
+    /// key's data unit length. Also returned by the crate,
     /// without calling the library, when a caller's output slice is not the
     /// length the operation writes.
     LengthMismatch,

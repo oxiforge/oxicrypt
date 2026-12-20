@@ -215,7 +215,7 @@ fn an_over_long_drbg_request_on_a_module_not_operational_is_not_operational() {
 /// gives it. The slice is a byte too short, or a byte too long where the name
 /// says so. The KWP methods pass their output's length to the library, which
 /// refuses it.
-const AES_SIZE_CALLS: [(&str, &str); 22] = [
+const AES_SIZE_CALLS: [(&str, &str); 24] = [
     ("aes_gcm_seal", "LengthMismatch output=zeroed"),
     ("aes_gcm_open", "LengthMismatch output=zeroed"),
     ("aes_ccm_seal ciphertext", "LengthMismatch output=zeroed"),
@@ -230,6 +230,8 @@ const AES_SIZE_CALLS: [(&str, &str); 22] = [
     ("aes_cbc_encrypt", "LengthMismatch output=zeroed"),
     ("aes_cbc_decrypt", "LengthMismatch output=zeroed"),
     ("aes_ctr", "LengthMismatch output=zeroed"),
+    ("aes_xts_encrypt", "LengthMismatch output=zeroed"),
+    ("aes_xts_decrypt", "LengthMismatch output=zeroed"),
     ("aes_kw_wrap", "LengthMismatch output=zeroed"),
     ("aes_kw_wrap long", "LengthMismatch output=zeroed"),
     ("aes_kw_unwrap", "LengthMismatch output=zeroed"),
@@ -244,7 +246,7 @@ const AES_SIZE_CALLS: [(&str, &str); 22] = [
 ];
 
 /// The AES key constructors, in the order `probe aes-empty-keys` calls them.
-const AES_KEY_METHODS: [&str; 9] = [
+const AES_KEY_METHODS: [&str; 10] = [
     "aes_gcm_key",
     "aes_gcm_key_with_count",
     "aes_gcm_key_with_limit",
@@ -252,6 +254,7 @@ const AES_KEY_METHODS: [&str; 9] = [
     "aes_ccm_key_with_count",
     "aes_cbc_key",
     "aes_ctr_key",
+    "aes_xts_key",
     "aes_kw_key",
     "aes_cmac_key",
 ];
@@ -354,7 +357,7 @@ fn every_aes_method_is_listed() {
         "the drop of `Plaintext` is not `wipe(&mut self.bytes);`"
     );
     found.sort_unstable();
-    assert_eq!(found.len(), 30);
+    assert_eq!(found.len(), 33);
 
     let mut listed: Vec<&str> = AES_SIZE_CALLS
         .iter()

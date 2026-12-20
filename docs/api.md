@@ -250,29 +250,30 @@ impl ParallelHashXof128 {
 
 ### Key types
 
-One key type per mode, none `Clone`: `GcmKey`, `CcmKey`, `CbcKey`, `CtrKey`
-and `KwKey` (KW and KWP). `new()` makes an empty key, which holds no key
-bytes. A setter takes a 16-, 24- or 32-byte key, is gated on the mode's
-service for that size, expands the key where it lies and returns
-`Result<(), Error>`.
+One key type per mode, none `Clone`: `GcmKey`, `CcmKey`, `CbcKey`, `CtrKey`,
+`XtsKey` and `KwKey` (KW and KWP). `new()` makes an empty key, which holds no
+key bytes. A setter takes a 16-, 24- or 32-byte key, or for `XtsKey` the 32 or
+64 bytes of its two keys, is gated on the mode's service for that size,
+expands the key where it lies and returns `Result<(), Error>`.
 
 | Setter | Key type | Sets |
 |--------|----------|------|
 | `set_key(&mut self, key)` | `GcmKey`, `CbcKey`, `CtrKey`, `KwKey` | The key; for `GcmKey`, a count of 0 and a limit of 2^32 encryptions |
 | `set_key(&mut self, key, tag_len)` | `CcmKey` | The key and its tag length of 8, 10, 12, 14 or 16 bytes, with a count of 0 |
+| `set_key(&mut self, key, data_unit_len)` | `XtsKey` | Key_1 then Key_2, which must differ, and the length of every data unit, 16 to 2^24 bytes |
 | `set_key_with_count(&mut self, key, used)` | `GcmKey` | The key, with its count starting at `used` encryptions |
 | `set_key_with_count(&mut self, key, tag_len, used)` | `CcmKey` | The key and its tag length, with its count starting at `used` block-cipher invocations |
 | `set_key_with_limit(&mut self, key, limit)` | `GcmKey` | The key, with a limit of `limit` encryptions |
 
 A setter that refuses its arguments, the profile or the module state at the
-call changes nothing: a key already set stays set, with its count, limit and
-tag length as they were. After those checks it zeroizes the old key schedule,
+call changes nothing: a key already set stays set, with its count, limit, tag
+length and data unit length as they were. After those checks it zeroizes the old key schedule,
 expands the new one and reads the module state again; a module that failed
 meanwhile leaves the key empty and the setter returns `NotOperational`. In an
 operational module every mode function refuses an empty key with
 `ModeError::Module(Error::InvalidInput)`, for empty input too; the module
-state is checked first. `invocations()` (`GcmKey`, `CcmKey`) and `tag_len()`
-(`CcmKey`) read 0 from an empty key.
+state is checked first. `invocations()` (`GcmKey`, `CcmKey`), `tag_len()`
+(`CcmKey`) and `data_unit_len()` (`XtsKey`) read 0 from an empty key.
 
 Dropping a key zeroizes it where it lies. Moving a key after it is set may
 leave a copy at the old address that nothing zeroizes, so put an empty key
@@ -284,6 +285,7 @@ where it will stay and set it there.
 |----------|------|-------|
 | `cbc_encrypt`, `cbc_decrypt` | CBC | 16-byte IV, block-aligned |
 | `ctr` | CTR | 16-byte initial counter block, any length |
+| `xts_encrypt`, `xts_decrypt` | XTS | One data unit of the key's data unit length, under its number, a `u128`; storage confidentiality only, with no authentication |
 | `gcm_encrypt`, `gcm_decrypt` | GCM | Encrypt takes an `oxicrypt-drbg` DRBG as `drbg` and returns the 12-byte IV drawn from `drbg` and the 16-byte tag as `GcmSealed`; decrypt takes that IV and tag; at most 2^36 − 32 bytes of text and 2^61 − 1 of AAD |
 | `ccm_encrypt`, `ccm_decrypt` | CCM | 7- to 13-byte nonce, the key's tag length; under a nonce of `n` bytes, a payload below 2^(8 · (15 − n)) bytes |
 | `kw_wrap`, `kw_unwrap` | KW | SP 800-38F key wrap; multiples of 8 bytes, a plaintext of 2 to 2^54 − 1 semiblocks and a ciphertext of 3 to 2^54 |
@@ -293,7 +295,8 @@ where it will stay and set it there.
 A text, payload, plaintext or ciphertext over its limit is
 `InvalidPayloadLength`, except that `ccm_decrypt` returns `TagMismatch`. A KW
 or KWP length that is too short, or that should be a multiple of 8 and is
-not, is `LengthMismatch`.
+not, is `LengthMismatch`, and so is an XTS input that is not of the key's data
+unit length.
 
 Each mode function takes its mode's key and is gated on its mode's service
 at the key's size; the KWP functions gate on the KWP service.

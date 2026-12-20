@@ -114,12 +114,13 @@ capabilities:
         }
 
   - category: "Symmetric encryption"
-    algorithms: ["AES-128/192/256 in CBC, CTR, GCM, CCM, KW, KWP"]
+    algorithms: ["AES-128/192/256 in CBC, CTR, GCM, CCM, KW, KWP", "XTS-AES-128/256"]
     standards:
       - FIPS 197
       - SP 800-38A
       - SP 800-38C
       - SP 800-38D
+      - SP 800-38E
       - SP 800-38F
     quickstart:
       language: "rust"

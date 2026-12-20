@@ -165,13 +165,13 @@ entropy source (1)
 sha (11)
   ok    SHA-256 KAT (NIST CAVP SHA256ShortMsg Len=8)
   ...
-aes (31)
+aes (33)
   ok    AES-256-GCM KAT (McGrew-Viega test case 15, encrypt+decrypt)
   ...
 ml-kem (4)
   ok    ML-KEM-1024 CAST (key generation, FIPS 203, NIST ACVP vector)
   ...
-117 of 117 self-tests passed
+119 of 119 self-tests passed
 self-test indicator: PASS
 ```
 

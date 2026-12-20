@@ -1768,6 +1768,100 @@ impl Module {
         status_or_wipe(code, Site::Other, out)
     }
 
+    /// An AES-XTS key handle (SP 800-38E, IEEE Std 1619) for a key of 32
+    /// bytes (XTS-AES-128) or 64 bytes (XTS-AES-256), Key_1 then Key_2, and
+    /// data units of `data_unit_len` bytes, fixed for the key. Calls
+    /// `oxi_aes_xts_key_new`.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::Internal`] when the library cannot allocate the handle;
+    /// [`Error::InvalidInput`] for another key length;
+    /// [`Error::AlgorithmRestricted`] for a key size the active profile does
+    /// not allow; [`Error::InvalidInput`] for a `data_unit_len` outside 16 to
+    /// 16,777,216 and for a Key_1 equal to Key_2; [`Error::NotOperational`]
+    /// when the module fails while the key is built; and
+    /// [`Error::NullPointer`] if the library reports success without
+    /// returning a handle.
+    pub fn aes_xts_key(self, key: &[u8], data_unit_len: usize) -> Result<AesXtsKey, Error> {
+        let mut handle: *mut sys::OxiAesXtsKey = ptr::null_mut();
+        // SAFETY: U1; U2 for `key`; `out` points to a live local.
+        let code = unsafe {
+            sys::oxi_aes_xts_key_new(key.as_ptr(), key.len(), data_unit_len, &raw mut handle)
+        };
+        owned(code, handle).map(|ptr| AesXtsKey { ptr })
+    }
+
+    /// AES-XTS encryption (IEEE Std 1619 §5.3) of the data unit `data`, whose
+    /// number is `data_unit`, into `out`, which must be the same length. It
+    /// gives confidentiality for storage only and authenticates nothing.
+    /// Calls `oxi_aes_xts_encrypt`. `out` is zeroed on every error.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::LengthMismatch`] for an `out` of another length, or a `data`
+    /// that is not of the key's data unit length; and [`Error::Internal`]
+    /// when the library cannot allocate its staging memory. A module that
+    /// fails during the call returns [`Error::NotOperational`].
+    pub fn aes_xts_encrypt(
+        self,
+        key: &AesXtsKey,
+        data_unit: u128,
+        data: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), Error> {
+        same_len(out, data.len())?;
+        let number = data_unit.to_le_bytes();
+        // SAFETY: U1; U4 for `key`; U3 for `number`; U2 for `data`; U9,
+        // `out` has `data.len()` writable bytes, checked above.
+        let code = unsafe {
+            sys::oxi_aes_xts_encrypt(
+                key.ptr.as_ptr(),
+                number.as_ptr(),
+                input(data),
+                data.len(),
+                out.as_mut_ptr(),
+            )
+        };
+        status_or_wipe(code, Site::Other, out)
+    }
+
+    /// AES-XTS decryption (IEEE Std 1619 §5.4) of the data unit `data`,
+    /// whose number is `data_unit`, into `out`, with the lengths of
+    /// [`Module::aes_xts_encrypt`]. Data that was altered, or given with
+    /// another number or key, decrypts to other bytes and no error. Calls
+    /// `oxi_aes_xts_decrypt`. `out` is zeroed on every error.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::aes_xts_encrypt`], in its order:
+    /// [`Error::NotOperational`], [`Error::LengthMismatch`],
+    /// [`Error::Internal`] and [`Error::NotOperational`].
+    pub fn aes_xts_decrypt(
+        self,
+        key: &AesXtsKey,
+        data_unit: u128,
+        data: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), Error> {
+        same_len(out, data.len())?;
+        let number = data_unit.to_le_bytes();
+        // SAFETY: U1; U4 for `key`; U3 for `number`; U2 for `data`; U9,
+        // `out` has `data.len()` writable bytes, checked above.
+        let code = unsafe {
+            sys::oxi_aes_xts_decrypt(
+                key.ptr.as_ptr(),
+                number.as_ptr(),
+                input(data),
+                data.len(),
+                out.as_mut_ptr(),
+            )
+        };
+        status_or_wipe(code, Site::Other, out)
+    }
+
     /// An AES key-wrap key handle for a key of 16, 24 or 32 bytes, for KW and
     /// KWP (SP 800-38F) in the forward and the inverse-cipher variants.
     /// Calls `oxi_aes_kw_key_new`.
@@ -2672,6 +2766,35 @@ impl Drop for AesCtrKey {
 impl core::fmt::Debug for AesCtrKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("AesCtrKey")
+    }
+}
+
+/// An AES-XTS key held by the library with its data unit length, built by
+/// [`Module::aes_xts_key`].
+///
+/// Freed exactly once, when dropped; the library zeroes both key schedules.
+pub struct AesXtsKey {
+    ptr: NonNull<sys::OxiAesXtsKey>,
+}
+
+// SAFETY: U7, the header's contract on `OxiAesXtsKey`: any number of
+// threads may use one handle at once, and only `_key_free`, called once from
+// `Drop`, needs it unshared.
+unsafe impl Send for AesXtsKey {}
+// SAFETY: U7, as for `Send`.
+unsafe impl Sync for AesXtsKey {}
+
+impl Drop for AesXtsKey {
+    fn drop(&mut self) {
+        // SAFETY: U4, `ptr` came from a successful `_key_new` of this mode, is
+        // private to this type and is freed only here.
+        unsafe { sys::oxi_aes_xts_key_free(self.ptr.as_ptr()) };
+    }
+}
+
+impl core::fmt::Debug for AesXtsKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("AesXtsKey")
     }
 }
 

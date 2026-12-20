@@ -1,6 +1,6 @@
 [package]
 name = "oxicrypt-aes"
-description = "AES block cipher and modes (CBC, CTR, GCM, CCM, KW, KWP) per FIPS 197 / SP 800-38{A,B,C,D,F}"
+description = "AES block cipher and modes (CBC, CTR, GCM, CCM, XTS, KW, KWP) per FIPS 197 / SP 800-38{A,B,C,D,E,F}"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

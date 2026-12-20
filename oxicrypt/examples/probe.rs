@@ -175,6 +175,7 @@ fn aes_sizes(profile: oxicrypt::Profile) -> Result<bool, oxicrypt::Error> {
     let ccm = m.aes_ccm_key(&[2; 32], 16)?;
     let cbc = m.aes_cbc_key(&[3; 32])?;
     let ctr = m.aes_ctr_key(&[4; 32])?;
+    let xts = m.aes_xts_key(&[[9; 32], [10; 32]].concat(), 16)?;
     let kw = m.aes_kw_key(&[5; 32])?;
     let cmac = m.aes_cmac_key(&[6; 32], 16)?;
     let mut drbg = m.drbg(oxicrypt::DrbgKind::HmacSha512)?;
@@ -216,6 +217,12 @@ fn aes_sizes(profile: oxicrypt::Profile) -> Result<bool, oxicrypt::Error> {
         m.aes_cbc_decrypt(&cbc, &block, &block, out)
     });
     refused("aes_ctr", 15, |out| m.aes_ctr(&ctr, &block, &block, out));
+    refused("aes_xts_encrypt", 15, |out| {
+        m.aes_xts_encrypt(&xts, 1, &block, out)
+    });
+    refused("aes_xts_decrypt", 15, |out| {
+        m.aes_xts_decrypt(&xts, 1, &block, out)
+    });
     refused("aes_kw_wrap", 23, |out| m.aes_kw_wrap(&kw, &block, out));
     refused("aes_kw_wrap long", 25, |out| {
         m.aes_kw_wrap(&kw, &block, out)
@@ -276,6 +283,7 @@ fn aes_empty_keys(profile: oxicrypt::Profile) -> bool {
     });
     refused("aes_cbc_key", 0, |_| m.aes_cbc_key(&[]).map(drop));
     refused("aes_ctr_key", 0, |_| m.aes_ctr_key(&[]).map(drop));
+    refused("aes_xts_key", 0, |_| m.aes_xts_key(&[], 16).map(drop));
     refused("aes_kw_key", 0, |_| m.aes_kw_key(&[]).map(drop));
     refused("aes_cmac_key", 0, |_| m.aes_cmac_key(&[], 16).map(drop));
     true

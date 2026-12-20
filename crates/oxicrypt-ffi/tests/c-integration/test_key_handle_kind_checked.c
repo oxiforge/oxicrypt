@@ -108,6 +108,7 @@ int main(void) {
     OxiAesCcmKey *ccm = NULL;
     OxiAesCbcKey *cbc = NULL;
     OxiAesCtrKey *ctr = NULL;
+    OxiAesXtsKey *xts = NULL;
     OxiAesKwKey *kw = NULL;
     OxiAesCmacKey *cmac = NULL;
     uint8_t gcm_ct[32], gcm_iv[12], gcm_tag[16], ccm_ct[32], ccm_tag[16], cmac_mac[16];
@@ -118,6 +119,7 @@ int main(void) {
         oxi_aes_ccm_key_new(KEY, sizeof(KEY), 16, &ccm) != 0 ||
         oxi_aes_cbc_key_new(KEY, sizeof(KEY), &cbc) != 0 ||
         oxi_aes_ctr_key_new(KEY, sizeof(KEY), &ctr) != 0 ||
+        oxi_aes_xts_key_new(KEY, sizeof(KEY), sizeof(PT), &xts) != 0 ||
         oxi_aes_kw_key_new(KEY, sizeof(KEY), &kw) != 0 ||
         oxi_aes_cmac_key_new(KEY, sizeof(KEY), 16, &cmac) != 0 ||
         oxi_aes_gcm_seal(gcm, drbg, NULL, 0, PT, sizeof(PT), gcm_ct, gcm_iv, gcm_tag) != 0 ||
@@ -180,6 +182,16 @@ int main(void) {
     FREE_ROW("oxi_aes_ctr_key_free", oxi_aes_ctr_key_free((OxiAesCtrKey *)cbc),
              oxi_aes_cbc_encrypt(cbc, BLOCK16, PT, sizeof(PT), O_DATA));
 
+    /* XTS */
+    ROW("oxi_aes_xts_encrypt",
+        oxi_aes_xts_encrypt((const OxiAesXtsKey *)cbc, BLOCK16, PT, sizeof(PT), O_DATA),
+        oxi_aes_xts_encrypt(xts, BLOCK16, PT, sizeof(PT), O_DATA));
+    ROW("oxi_aes_xts_decrypt",
+        oxi_aes_xts_decrypt((const OxiAesXtsKey *)ctr, BLOCK16, PT, sizeof(PT), O_DATA),
+        oxi_aes_xts_decrypt(xts, BLOCK16, PT, sizeof(PT), O_DATA));
+    FREE_ROW("oxi_aes_xts_key_free", oxi_aes_xts_key_free((OxiAesXtsKey *)cbc),
+             oxi_aes_cbc_encrypt(cbc, BLOCK16, PT, sizeof(PT), O_DATA));
+
     /* KW and KWP, forward and inverse cipher */
     ROW("oxi_aes_kw_wrap", oxi_aes_kw_wrap((const OxiAesKwKey *)cmac, PT, 16, O_DATA),
         oxi_aes_kw_wrap(kw, PT, 16, O_DATA));
@@ -224,6 +236,7 @@ int main(void) {
     oxi_aes_ccm_key_free(ccm);
     oxi_aes_cbc_key_free(cbc);
     oxi_aes_ctr_key_free(ctr);
+    oxi_aes_xts_key_free(xts);
     oxi_aes_kw_key_free(kw);
     oxi_aes_cmac_key_free(cmac);
     oxi_drbg_free(drbg);

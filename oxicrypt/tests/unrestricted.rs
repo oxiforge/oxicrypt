@@ -554,6 +554,112 @@ fn aes_128_and_192_ctr_known_answers_both_ways() {
     }
 }
 
+/// Key, data unit number, plaintext and ciphertext.
+type XtsCase = (&'static str, u128, &'static str, &'static str);
+
+// NIST ACVP-Server, ACVP-AES-XTS 2.0, tcId 125 and 503 of XTS-AES-128 and
+// 237 and 702 of XTS-AES-256, each with a partial last block: the first of
+// each pair is an encryption and the second a decryption.
+const XTS_CASES: [XtsCase; 4] = [
+    (
+        "c3d3dc0b7a345ccfe48b232075e47299ebf11e5c40e1bfe42acf96e1840b7353",
+        0xca,
+        "eafdbd330511baa1c912ea24b7b1303507ab3aabe6621c",
+        "b0c68b8a8c230a35676338546d361e15178b8cc3426e31",
+    ),
+    (
+        "0e00f2017e1fba4bd287e57b95d197e57bd0e7253be250b31380426cdd19dde5",
+        0xd0,
+        "0df94f3f3eb892dbfad8fa149d5e275af6e81e0f9578861668354385a6",
+        "7b3af90fb25385a545804d183a624931d1b02aeb5654f2070fa55503c5",
+    ),
+    (
+        "dcf8c5f5ac2ff90719df2dcbbee159c53c44e80bcfa95c718c659c4e8f6fc0a4\
+         c85a9e3c16527e66bdd924c13ec8314987f0f3e89089007b34dc472b95b7e03e",
+        0xa5c1_ec27_8460_39ad_cc3b_cc64_7b09_b27e,
+        "a06b93f02ae1b52f2d7995d024914dd490320670ad610f5b4bc91e",
+        "87e96fcd94d73ba5e2cfe45a96be469c2a13ce2f621cd76fc1c875",
+    ),
+    (
+        "6838b46d0a41d3468520baef2f28dacd770a7f2e2a53328345bcd010d40799bb\
+         1e2ed2e127c0cb999f4d4946d1026fa90b9344d11d59223b1adc2dd6db7394ce",
+        0x2f,
+        "dd3870cb70e39e96f1b70404030dabfe2d1a54cc89",
+        "678cf29fd1e660bcdc9d874c8e4c5f7292ab8368d5",
+    ),
+];
+
+#[test]
+fn aes_xts_known_answers_both_ways() {
+    let m = module();
+    for (key, number, pt, ct) in XTS_CASES {
+        let (pt, ct) = (common::unhex(pt), common::unhex(ct));
+        let key = m.aes_xts_key(&common::unhex(key), pt.len()).unwrap();
+        let mut out = vec![0u8; pt.len()];
+        m.aes_xts_encrypt(&key, number, &pt, &mut out).unwrap();
+        assert_eq!(out, ct);
+        m.aes_xts_decrypt(&key, number, &ct, &mut out).unwrap();
+        assert_eq!(out, pt);
+    }
+}
+
+/// The numbers 1, 2^64 and one of sixteen different bytes, for both key
+/// sizes and directions, against the outputs the `oxicrypt-aes` test
+/// `xts_data_unit_number` pins for them: the key is the bytes 0, 1, 2, ...
+/// and the input of both directions the 33 bytes from 0x80 up.
+#[test]
+fn aes_xts_data_unit_number() {
+    const MIXED: u128 = 0x2d3a_4754_616e_7b88_95a2_afbc_c9d6_e3f0;
+    let cases = [
+        (
+            32,
+            1,
+            "570ccfd021c72391ea364c08cf89512329492a713f185e4eaac4ae8064251d239e",
+            "233d6915aa718fa470bb66d5304a5889bfc58e6cbca89fb35a3ee857223276afdc",
+        ),
+        (
+            32,
+            1 << 64,
+            "a7408c09b42a91b176d799e88e1728da51678bd9668d1e65317ae5f518d83bcbff",
+            "25c788e0d4550b479cf65f7e4555a67354a5ba196aae962630686095f724a92051",
+        ),
+        (
+            32,
+            MIXED,
+            "2ad177c2c4d11209041365b115b12c2433ec99ac11f1c2f040a881df05307464db",
+            "751a5f69ce3f8e8f3797a2a6678584d858f8a2fd075a1370784682227b8294f92c",
+        ),
+        (
+            64,
+            1,
+            "b95340cb93c42db4ed039c440c99cdd0de0b185c19b88a3244fc5a856314d5d0a4",
+            "4d3db05d31a2f259c288ab70a9d824144a7e376a4d5b34982bc0f64ddd1f952c9a",
+        ),
+        (
+            64,
+            1 << 64,
+            "58231e2209879d8118f2ecaaf8097cf0148ff0c8c351098b945ec3ff416714ec21",
+            "898670c9dcf9a3c237f5aa4b0a83e403a1d3ec4e27280bc212ee060a300a71db9d",
+        ),
+        (
+            64,
+            MIXED,
+            "6f2bddea19568455be5d3cc7239c66c1379c7c3d7e76d720853857bf59f97364e7",
+            "19aacd1298ee4abb0a2cab11d4cadfc581ee77729c44351a3008785e4dbf52c281",
+        ),
+    ];
+    let m = module();
+    let (key, data): (Vec<u8>, Vec<u8>) = ((0..64).collect(), (0x80..0xa1).collect());
+    for (key_len, number, encrypted, decrypted) in cases {
+        let key = m.aes_xts_key(&key[..key_len], data.len()).unwrap();
+        let mut out = vec![0u8; data.len()];
+        m.aes_xts_encrypt(&key, number, &data, &mut out).unwrap();
+        assert_eq!(out, common::unhex(encrypted), "{number:#x}");
+        m.aes_xts_decrypt(&key, number, &data, &mut out).unwrap();
+        assert_eq!(out, common::unhex(decrypted), "{number:#x}");
+    }
+}
+
 /// Key, nonce, AAD, plaintext, and the ciphertext followed by the tag.
 type CcmCase = (
     &'static str,

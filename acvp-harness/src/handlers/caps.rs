@@ -285,6 +285,23 @@ pub fn aes_kwp_capability() -> JsonValue {
     ])
 }
 
+/// Build an ACVP registration block for AES-XTS.
+///
+/// `keyLen` is the size of each of the two AES keys. Each payload is one
+/// data unit, so `dataUnitLenMatchesPayload` is true and no `dataUnitLen`
+/// is registered.
+pub fn aes_xts_capability() -> JsonValue {
+    obj(vec![
+        ("algorithm", str_val("ACVP-AES-XTS")),
+        ("revision", str_val("2.0")),
+        ("direction", str_array(&["encrypt", "decrypt"])),
+        ("keyLen", num_array(&[128, 256])),
+        ("payloadLen", range_domain(128, 65536, 8)),
+        ("tweakMode", str_array(&["hex", "number"])),
+        ("dataUnitLenMatchesPayload", JsonValue::Bool(true)),
+    ])
+}
+
 /// Build an ACVP registration block for CTR_DRBG.
 pub fn ctr_drbg_capability() -> JsonValue {
     obj(vec![

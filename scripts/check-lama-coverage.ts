@@ -665,7 +665,7 @@ function manifestNames(text: string): Map<string, Set<string>> {
 // ── guard sweep ──────────────────────────────────────────────────────────
 
 /// Public `*_internal` functions plus the extra guarded functions below.
-const GUARDED_COUNT = 162;
+const GUARDED_COUNT = 164;
 
 /// Service entry points of the KDF, TLS KDF, AES-mode and CMAC crates, approved
 /// or kept for a deprecated C function, and the ECB testing interfaces, which
@@ -679,6 +679,8 @@ const SERVICE_GATED: [string, string][] = [
   ),
   ["oxicrypt-aes/src/ccm.rs", "ccm_encrypt"],
   ["oxicrypt-aes/src/ccm.rs", "ccm_decrypt"],
+  ["oxicrypt-aes/src/xts.rs", "xts_encrypt"],
+  ["oxicrypt-aes/src/xts.rs", "xts_decrypt"],
   ...["kw_wrap", "kw_unwrap", "kwp_wrap", "kwp_unwrap"].flatMap((n): [string, string][] => [
     ["oxicrypt-aes/src/kw.rs", n],
     ["oxicrypt-aes/src/kw.rs", `${n}_inverse`],
