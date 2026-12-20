@@ -1,9 +1,10 @@
 //! Links the fuzz targets against `liboxicrypt_ffi.a`.
 //!
-//! The archive is built outside this crate by `run-drbg-handles.sh`, with
-//! the target's sanitizer, and the script passes its directory in
-//! `OXICRYPT_FFI_STATICLIB_DIR`. `oxicrypt-ffi` builds only
-//! a `cdylib` and a `staticlib`, so it cannot be a Cargo dependency.
+//! The archive is built outside this crate by `run-handles.sh`, which each
+//! target's own script runs, with the target's sanitizer, and the script
+//! passes its directory in `OXICRYPT_FFI_STATICLIB_DIR`. `oxicrypt-ffi`
+//! builds only a `cdylib` and a `staticlib`, so it cannot be a Cargo
+//! dependency.
 
 #![allow(clippy::panic)] // a missing archive must stop the build
 
@@ -12,7 +13,8 @@ fn main() {
     let Some(dir) = std::env::var_os("OXICRYPT_FFI_STATICLIB_DIR") else {
         panic!(
             "OXICRYPT_FFI_STATICLIB_DIR is not set: build and run the fuzz targets with \
-             run-drbg-handles.sh, which builds the instrumented archive and signs the target"
+             run-drbg-handles.sh or run-aes-handles.sh, which build the instrumented archive \
+             and sign the target"
         );
     };
     let dir = std::path::PathBuf::from(dir);

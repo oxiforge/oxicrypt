@@ -17,6 +17,13 @@ members = ["."]
 libfuzzer-sys = "0.4"
 
 [[bin]]
+name = "aes_handles"
+path = "fuzz_targets/aes_handles.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "drbg_handles"
 path = "fuzz_targets/drbg_handles.rs"
 test = false

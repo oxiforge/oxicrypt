@@ -20,24 +20,22 @@
 
 use core::ffi::{c_int, c_void};
 use core::ptr;
-use std::sync::Once;
 
 use libfuzzer_sys::fuzz_target;
 
-type NewFn = unsafe extern "C" fn(*mut *mut c_void) -> c_int;
-type FreeFn = unsafe extern "C" fn(*mut c_void);
+mod shared;
+
+use shared::{
+    ARENA, Arg, BUSY, ENTROPY_UNAVAILABLE, FreeFn, INTERNAL, INVALID_INPUT, Input, NOT_OPERATIONAL,
+    NULL_POINTER, NewFn, OK, Place, SENTINEL, UNINSTANTIATED, UNTOUCHED, expect_eq, expect_in,
+    freed_bytes_zero, initialise, operational, oxi_drbg_free, oxi_drbg_generate,
+    oxi_drbg_instantiate, oxi_test_fail_next_draw_busy, oxi_test_hold_busy, shares_byte,
+};
+
 type InputFn = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> c_int;
 type GenerateFn = unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut u8, usize) -> c_int;
 
-const OK: c_int = 0;
-const NOT_OPERATIONAL: c_int = 1;
-const INVALID_INPUT: c_int = 5;
-const UNINSTANTIATED: c_int = 8;
-const NULL_POINTER: c_int = 10;
 const OUTPUT_TOO_LONG: c_int = 12;
-const BUSY: c_int = 32;
-const ENTROPY_UNAVAILABLE: c_int = 33;
-const INTERNAL: c_int = 255;
 
 /// The codes each function's documentation in `oxicrypt.h` names.
 const NEW_CODES: &[c_int] = &[OK, NULL_POINTER, INTERNAL];
@@ -80,37 +78,13 @@ const STRENGTH_CODES: &[c_int] = &[
 /// The largest request any DRBG serves, SP 800-90A Table 2 and 3
 /// `max_number_of_bits_per_request` (2^19 bits).
 const MAX_REQUEST: usize = 65_536;
-const ARENA: usize = 4096;
 const MAX_HANDLES: usize = 8;
 const MAX_OPS: usize = 64;
-const SENTINEL: u8 = 0xa5;
-
-/// The handle pointer a constructor must leave in place when it fails.
-const UNTOUCHED: *mut c_void = 0x5a5a_5a50 as *mut c_void;
 
 unsafe extern "C" {
-    fn oxi_init(profile: c_int) -> c_int;
-    fn oxi_drbg_instantiate(h: *mut c_void, perso: *const u8, perso_len: usize) -> c_int;
     fn oxi_drbg_reseed(h: *mut c_void, additional: *const u8, additional_len: usize) -> c_int;
-    fn oxi_drbg_generate(
-        h: *mut c_void,
-        additional: *const u8,
-        additional_len: usize,
-        out: *mut u8,
-        out_len: usize,
-    ) -> c_int;
     fn oxi_drbg_strength_bits(h: *const c_void, out: *mut u32) -> c_int;
-    fn oxi_drbg_free(h: *mut c_void);
-    fn oxi_test_hold_busy(h: *mut c_void, on: c_int);
     fn oxi_test_fail_next_alloc();
-    fn oxi_test_fail_next_draw_busy(skip: c_int);
-    fn oxi_test_last_freed_bytes_zero() -> c_int;
-    fn oxi_is_operational() -> c_int;
-}
-
-fn operational() -> bool {
-    // SAFETY: takes no pointer or length, so no caller invariant applies.
-    unsafe { oxi_is_operational() == 1 }
 }
 
 /// Checks a service call that passed its pointer checks against the module
@@ -226,31 +200,6 @@ fn rbg_ops(new_rbg: NewFn) -> Ops {
     }
 }
 
-/// Reads the input a byte at a time; an exhausted input reads as zeros.
-struct Input<'a> {
-    data: &'a [u8],
-}
-
-impl Input<'_> {
-    fn byte(&mut self) -> u8 {
-        match self.data.split_first() {
-            Some((b, rest)) => {
-                self.data = rest;
-                *b
-            }
-            None => 0,
-        }
-    }
-
-    fn u16(&mut self) -> u16 {
-        u16::from_le_bytes([self.byte(), self.byte()])
-    }
-
-    fn is_empty(&self) -> bool {
-        self.data.is_empty()
-    }
-}
-
 struct Slot {
     drbg: usize,
     typed: bool,
@@ -269,44 +218,14 @@ impl Slot {
     }
 }
 
-/// Where a pointer argument points.
-enum Place {
-    Null,
-    /// An allocation of exactly the length passed, so one byte past it is
-    /// outside every allocation.
-    Fresh(Vec<u8>),
-    /// A range of the shared arena, which other arguments may overlap.
-    Arena(usize),
-    /// A range starting inside the handle the call is made on.
-    Handle(usize),
-    /// A valid pointer with a length above `PTRDIFF_MAX`.
-    Huge,
-    /// A range that passes the end of the address space.
-    TopOfSpace,
-}
-
-/// A pointer argument and its length.
-struct Arg {
-    place: Place,
-    ptr: *mut u8,
-    len: usize,
-}
-
 impl Arg {
     /// True when the function must refuse this range before reading or
     /// writing it.
     fn malformed(&self) -> bool {
         match self.place {
             Place::Null => self.len > 0,
-            Place::Handle(_) | Place::Huge | Place::TopOfSpace => true,
+            Place::Handle | Place::Unbacked => true,
             Place::Fresh(_) | Place::Arena(_) => false,
-        }
-    }
-
-    fn range(&self) -> Option<(usize, usize)> {
-        match self.place {
-            Place::Arena(off) => Some((off, self.len)),
-            _ => None,
         }
     }
 }
@@ -331,70 +250,30 @@ fn length(input: &mut Input<'_>, limit: usize) -> usize {
 fn arg(input: &mut Input<'_>, arena: &mut [u8], h: *mut c_void, limit: usize, fill: u8) -> Arg {
     let len = length(input, limit);
     match input.byte() % 16 {
-        0 => Arg {
-            place: Place::Null,
-            ptr: ptr::null_mut(),
-            len,
-        },
-        1..=6 => {
-            let mut v = vec![fill; len];
-            let ptr = v.as_mut_ptr();
-            Arg {
-                place: Place::Fresh(v),
-                ptr,
-                len,
-            }
-        }
+        0 => Arg::null(len),
+        1..=6 => Arg::fresh(vec![fill; len]),
         7..=11 => {
             let off = usize::from(input.u16()) % ARENA;
-            let len = len.min(ARENA - off);
-            // SAFETY: `off < ARENA`, within the arena.
-            let ptr = unsafe { arena.as_mut_ptr().add(off) };
-            Arg {
-                place: Place::Arena(off),
-                ptr,
-                len,
-            }
+            Arg::arena(arena, off, len.min(ARENA - off))
         }
         12 | 13 if !h.is_null() => {
             let off = usize::from(input.byte() % 16);
-            let len = 1 + usize::from(input.byte() % 16);
-            Arg {
-                place: Place::Handle(off),
-                ptr: h.cast::<u8>().wrapping_add(off),
-                len,
-            }
+            Arg::in_handle(h, off, 1 + usize::from(input.byte() % 16))
         }
+        // A valid pointer with a length above `PTRDIFF_MAX`.
         14 => Arg {
-            place: Place::Huge,
+            place: Place::Unbacked,
             ptr: arena.as_mut_ptr(),
             len: (isize::MAX as usize) + 1 + usize::from(input.byte()),
         },
+        // A range that passes the end of the address space.
         15 => {
             let back = 1 + usize::from(input.byte() % 64);
-            Arg {
-                place: Place::TopOfSpace,
-                ptr: ptr::without_provenance_mut(usize::MAX - back + 1),
-                len: back + 1 + usize::from(input.byte()),
-            }
+            let len = back + 1 + usize::from(input.byte());
+            Arg::unbacked(usize::MAX - back + 1, len)
         }
-        _ => Arg {
-            place: Place::Null,
-            ptr: ptr::null_mut(),
-            len: 0,
-        },
+        _ => Arg::null(0),
     }
-}
-
-fn expect_in(what: &str, drbg: &str, rc: c_int, codes: &[c_int]) {
-    assert!(
-        codes.contains(&rc),
-        "{what} ({drbg}) returned {rc}, which its documentation does not name; documented: {codes:?}"
-    );
-}
-
-fn expect_eq(what: &str, drbg: &str, rc: c_int, want: c_int) {
-    assert_eq!(rc, want, "{what} ({drbg}) returned {rc}, expected {want}");
 }
 
 /// Checks that a `Fresh` allocation still holds its fill.
@@ -402,10 +281,6 @@ fn unchanged_fill(what: &str, a: &Arg, fill: u8) {
     if let Place::Fresh(v) = &a.place {
         assert!(v.iter().all(|&b| b == fill), "{what} wrote to its input");
     }
-}
-
-fn shares_byte(a: (usize, usize), b: (usize, usize)) -> bool {
-    a.1 > 0 && b.1 > 0 && a.0 < b.0 + b.1 && b.0 < a.0 + a.1
 }
 
 struct State {
@@ -425,11 +300,11 @@ impl State {
 
     fn construct(&mut self, input: &mut Input<'_>) {
         let drbg = usize::from(input.byte()) % DRBGS.len();
-        let typed = input.byte() % 2 == 0;
+        let typed = input.one_in(2);
         let d = &DRBGS[drbg];
         let new = if typed { d.typed.new } else { d.new_rbg };
         let what = if typed { "typed _new" } else { "_new_rbg" };
-        if input.byte() % 16 == 0 {
+        if input.one_in(16) {
             // SAFETY: a NULL `out` is a documented argument.
             let rc = unsafe { new(ptr::null_mut()) };
             expect_eq(what, d.name, rc, NULL_POINTER);
@@ -466,17 +341,13 @@ impl State {
             Some(i) => free_slot(self.slots.swap_remove(i)),
             None => {
                 let d = &DRBGS[usize::from(input.byte()) % DRBGS.len()];
-                let free = if input.byte() % 2 == 0 {
+                let free = if input.one_in(2) {
                     d.typed.free
                 } else {
                     oxi_drbg_free
                 };
-                // SAFETY: takes no pointer or length, so no caller invariant applies.
-                unsafe { oxi_test_last_freed_bytes_zero() };
                 // SAFETY: NULL is a documented argument.
-                unsafe { free(ptr::null_mut()) };
-                // SAFETY: takes no pointer or length, so no caller invariant applies.
-                let zero = unsafe { oxi_test_last_freed_bytes_zero() };
+                let zero = unsafe { freed_bytes_zero(free, ptr::null_mut()) };
                 assert_eq!(zero, -1, "freeing NULL ({}) released an allocation", d.name);
             }
         }
@@ -499,7 +370,7 @@ impl State {
             }
             None => {
                 let d = &DRBGS[usize::from(input.byte()) % DRBGS.len()];
-                let ops = if input.byte() % 2 == 0 {
+                let ops = if input.one_in(2) {
                     d.typed
                 } else {
                     rbg_ops(d.new_rbg)
@@ -544,7 +415,7 @@ impl State {
             }
             None => {
                 let d = &DRBGS[usize::from(input.byte()) % DRBGS.len()];
-                let ops = if input.byte() % 2 == 0 {
+                let ops = if input.one_in(2) {
                     d.typed
                 } else {
                     rbg_ops(d.new_rbg)
@@ -555,11 +426,10 @@ impl State {
         let fill = input.byte();
         let add = arg(input, &mut self.arena, h, limit, fill);
         let alias = match add.place {
-            _ if input.byte() % 8 != 0 => None,
+            _ if !input.one_in(8) => None,
             Place::Arena(off) => Some(Place::Arena(off)),
-            Place::Handle(off) => Some(Place::Handle(off)),
-            Place::Huge => Some(Place::Huge),
-            Place::TopOfSpace => Some(Place::TopOfSpace),
+            Place::Handle => Some(Place::Handle),
+            Place::Unbacked => Some(Place::Unbacked),
             Place::Null | Place::Fresh(_) => None,
         };
         let out = match alias {
@@ -696,12 +566,8 @@ fn free_slot(slot: Slot) {
         // SAFETY: `slot.h` is a live `_new_rbg` handle.
         unsafe { oxi_test_hold_busy(slot.h, 0) };
     }
-    // SAFETY: takes no pointer or length, so no caller invariant applies.
-    unsafe { oxi_test_last_freed_bytes_zero() };
     // SAFETY: `slot.h` is a live handle of this type, freed once.
-    unsafe { (ops.free)(slot.h) };
-    // SAFETY: takes no pointer or length, so no caller invariant applies.
-    let zero = unsafe { oxi_test_last_freed_bytes_zero() };
+    let zero = unsafe { freed_bytes_zero(ops.free, slot.h) };
     assert_eq!(
         zero, 1,
         "freeing a handle ({name}) did not zeroize all of it: {zero}"
@@ -709,14 +575,7 @@ fn free_slot(slot: Slot) {
 }
 
 fuzz_target!(
-    init: {
-        static INIT: Once = Once::new();
-        INIT.call_once(|| {
-            // SAFETY: power-up of the module, profile 0 (Unrestricted).
-            let rc = unsafe { oxi_init(0) };
-            assert_eq!(rc, OK, "oxi_init failed with {rc}: is the target signed?");
-        });
-    },
+    init: initialise(),
     |data: &[u8]| {
         let mut input = Input { data };
         let mut state = State { arena: vec![0; ARENA], slots: Vec::new() };
