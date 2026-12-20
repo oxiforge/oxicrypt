@@ -34,9 +34,10 @@
 //!
 //! The build script reads, at build time only:
 //!
-//! - `OXICRYPT_LIB_DIR`: the directory holding the signed shared library
-//!   (`liboxicrypt_ffi.so`, `liboxicrypt_ffi.dylib`, or on Windows the import
-//!   library `oxicrypt_ffi.dll.lib` (MSVC) or `liboxicrypt_ffi.dll.a` (GNU)).
+//! - `OXICRYPT_LIB_DIR`: the absolute path of the directory holding the
+//!   signed shared library (`liboxicrypt_ffi.so`, `liboxicrypt_ffi.dylib`,
+//!   or on Windows the import library `oxicrypt_ffi.dll.lib` (MSVC) or
+//!   `liboxicrypt_ffi.dll.a` (GNU)). A relative path is refused.
 //!   The static archive `liboxicrypt_ffi.a` / `oxicrypt_ffi.lib` is never
 //!   linked, because it would compile the module into the program. On
 //!   Linux, Android and Windows the shared library is linked by its exact

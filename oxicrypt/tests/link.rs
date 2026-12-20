@@ -87,7 +87,8 @@ impl Consumer {
     fn build(&self, vars: &[(&str, &OsStr)], fingerprint: bool) -> Output {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| env!("CARGO").to_owned());
         let mut cmd = Command::new(cargo);
-        cmd.args(["build", "--offline", "--quiet"])
+        // Not `--quiet`, which hides the build script's warnings.
+        cmd.args(["build", "--offline"])
             .current_dir(&self.root)
             .env("CARGO_TARGET_DIR", self.root.join("target"));
         for var in [
@@ -194,6 +195,7 @@ fn negative_link_tests_and_the_external_consumer() {
     assert!(!out.status.success());
     for option in [
         "set OXICRYPT_LIB_FINGERPRINT",
+        "keys/release-integrity-verify.pub",
         "OXICRYPT_LIB_UNPINNED=1",
         "OXICRYPT_LIB_OPTIONAL=1",
     ] {
@@ -212,6 +214,19 @@ fn negative_link_tests_and_the_external_consumer() {
         "{}",
         stderr(&out)
     );
+    assert!(
+        stderr(&out).contains("OXICRYPT_LIB_DIR is not set"),
+        "{}",
+        stderr(&out)
+    );
+
+    // A relative directory is refused, naming the path tried.
+    let out = consumer.build(&[("OXICRYPT_LIB_DIR", OsStr::new("both"))], true);
+    assert!(!out.status.success(), "a relative directory was accepted");
+    let tried = Path::new(env!("CARGO_MANIFEST_DIR")).join("both");
+    for part in ["is a relative path", &tried.display().to_string()] {
+        assert!(stderr(&out).contains(part), "{part}: {}", stderr(&out));
+    }
 
     // No directory, both on the default search path: the shared library.
     let out = consumer.build(&[("LIBRARY_PATH", both.as_os_str())], true);

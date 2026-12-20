@@ -432,10 +432,50 @@ fn the_workspace_manifest_states_the_crate_version() {
 fn linux_links_the_shared_library_by_exact_name() {
     let c = select::choice("linux", "gnu").unwrap();
     assert_eq!(select::link_lib(&c), "dylib:+verbatim=liboxicrypt_ffi.so");
-    let archive_only = select::check_dir(&c, |n| n == "liboxicrypt_ffi.a");
-    assert!(archive_only.unwrap_err().contains("liboxicrypt_ffi.so"));
-    assert!(select::check_dir(&c, |n| n.starts_with("liboxicrypt_ffi.")).is_ok());
+    let archive_only = select::check_dir(&c, "/opt/lib", |n| n == "liboxicrypt_ffi.a");
+    let refusal = archive_only.unwrap_err();
+    assert!(refusal.contains("OXICRYPT_LIB_DIR (/opt/lib) does not hold liboxicrypt_ffi.so"));
+    assert!(select::check_dir(&c, "/opt/lib", |n| n.starts_with("liboxicrypt_ffi.")).is_ok());
     assert!(select::check_no_dir(&c).is_ok());
+}
+
+#[test]
+fn a_relative_directory_is_refused_with_the_path_tried() {
+    let base = std::env::temp_dir();
+    let refusal = select::check_absolute("../bundle", &base).unwrap_err();
+    assert!(refusal.contains("OXICRYPT_LIB_DIR=../bundle is a relative path"));
+    assert!(refusal.contains(&base.join("../bundle").display().to_string()));
+    assert!(refusal.contains("absolute path"));
+    assert!(select::check_absolute(&base.display().to_string(), &base).is_ok());
+}
+
+#[test]
+fn the_no_fingerprint_message_says_where_the_release_key_is_published_first() {
+    let message = select::no_fingerprint();
+    let signer = message.find("oxicrypt-integrity-sign --show").unwrap();
+    for place in [
+        env!("CARGO_PKG_REPOSITORY"),
+        "README.md",
+        "keys/release-integrity-verify.pub",
+    ] {
+        assert!(message.find(place).unwrap() < signer, "{place}: {message}");
+    }
+    // The README states the fingerprint; the message does not carry one.
+    let carries = |text: &str| {
+        text.match_indices("sha256:")
+            .any(|(i, _)| select::parse_fingerprint(text.get(i..i + 71).unwrap_or("")).is_ok())
+    };
+    assert!(carries(&workspace_file("README.md")));
+    assert!(!carries(message), "{message}");
+}
+
+#[test]
+fn an_unset_directory_is_named_in_a_warning() {
+    let c = select::choice("linux", "gnu").unwrap();
+    let warning = select::no_dir_warning(&c);
+    assert!(warning.contains("OXICRYPT_LIB_DIR is not set"));
+    assert!(warning.contains("liboxicrypt_ffi.so"));
+    assert!(!warning.contains('\n'), "cargo reads one line");
 }
 
 #[test]
@@ -445,20 +485,20 @@ fn windows_links_the_import_library_never_the_archive() {
         select::link_lib(&msvc),
         "dylib:+verbatim=oxicrypt_ffi.dll.lib"
     );
-    assert!(select::check_dir(&msvc, |n| n == "oxicrypt_ffi.lib").is_err());
+    assert!(select::check_dir(&msvc, "C:\\lib", |n| n == "oxicrypt_ffi.lib").is_err());
     let gnu = select::choice("windows", "gnu").unwrap();
     assert_eq!(
         select::link_lib(&gnu),
         "dylib:+verbatim=liboxicrypt_ffi.dll.a"
     );
-    assert!(select::check_dir(&gnu, |n| n == "liboxicrypt_ffi.a").is_err());
+    assert!(select::check_dir(&gnu, "C:\\lib", |n| n == "liboxicrypt_ffi.a").is_err());
 }
 
 #[test]
 fn macos_refuses_an_ambiguous_or_unset_directory() {
     let c = select::choice("macos", "").unwrap();
-    assert!(select::check_dir(&c, |n| n == "liboxicrypt_ffi.dylib").is_ok());
-    assert!(select::check_dir(&c, |n| n.starts_with("liboxicrypt_ffi.")).is_err());
+    assert!(select::check_dir(&c, "/opt/lib", |n| n == "liboxicrypt_ffi.dylib").is_ok());
+    assert!(select::check_dir(&c, "/opt/lib", |n| n.starts_with("liboxicrypt_ffi.")).is_err());
     assert!(select::check_no_dir(&c).is_err());
     assert!(select::choice("freebsd", "").is_err());
 }

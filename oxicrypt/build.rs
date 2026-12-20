@@ -2,8 +2,8 @@
 //!
 //! Reads, at build time only:
 //!
-//! - `OXICRYPT_LIB_DIR`: the directory holding the shared library (and on
-//!   Windows its import library). The file is chosen by name; a static
+//! - `OXICRYPT_LIB_DIR`: the absolute path of the directory holding the shared
+//!   library (and on Windows its import library). The file is chosen by name; a static
 //!   archive is never linked.
 //! - `OXICRYPT_LIB_FINGERPRINT=sha256:<64 hex digits>`: the fingerprint of the
 //!   verifying key the library embeds. `Module::init` refuses a library that
@@ -84,40 +84,37 @@ fn main() {
             "oxicrypt: OXICRYPT_LIB_FINGERPRINT and OXICRYPT_LIB_UNPINNED=1 are both \
              set; choose one",
         ),
-        (None, false) => refuse(
-            "oxicrypt: set OXICRYPT_LIB_FINGERPRINT=sha256:<64 hex digits> to the \
-             fingerprint `oxicrypt-integrity-sign --show <library>` prints, or \
-             OXICRYPT_LIB_UNPINNED=1 to accept any honestly signed library, or, with no \
-             OXICRYPT_LIB_DIR, OXICRYPT_LIB_OPTIONAL=1 to build this crate without linking \
-             the library (its unit tests only)",
-        ),
+        (None, false) => refuse(select::no_fingerprint()),
     }
 
-    match dir {
-        Some(dir) => {
-            let path = Path::new(&dir);
-            select::check_dir(&choice, |name| path.join(name).is_file())
-                .unwrap_or_else(|e| refuse(&e));
-            let shown = path.display();
-            // Run again when the directory's contents change: the choice
-            // above depends on which files it holds.
-            println!("cargo:rerun-if-changed={shown}");
-            println!("cargo:rustc-link-search=native={shown}");
-            println!("cargo:rustc-cfg=oxicrypt_lib");
-            println!("cargo:rustc-env=OXICRYPT_BINDINGS_LIB_DIR={shown}");
-            // A run-time search path for this package's own linked targets:
-            // the unit-test binary, the integration tests and the examples.
-            // It never reaches a dependent program, whose link arguments are
-            // its own. RUNPATH rather than RPATH, so the loader's environment
-            // still overrides it, which the control tests rely on.
-            if matches!(os.as_str(), "linux" | "android") {
-                println!("cargo:rustc-link-arg=-Wl,--enable-new-dtags");
-                println!("cargo:rustc-link-arg=-Wl,-rpath,{shown}");
-            } else if matches!(os.as_str(), "macos" | "ios") {
-                println!("cargo:rustc-link-arg=-Wl,-rpath,{shown}");
-            }
+    if let Some(dir) = dir {
+        let path = Path::new(&dir);
+        let here = env::current_dir().unwrap_or_default();
+        select::check_absolute(&dir, &here).unwrap_or_else(|e| refuse(&e));
+        select::check_dir(&choice, &dir, |name| path.join(name).is_file())
+            .unwrap_or_else(|e| refuse(&e));
+        let shown = path.display();
+        // Run again when the directory's contents change: the choice
+        // above depends on which files it holds.
+        println!("cargo:rerun-if-changed={shown}");
+        println!("cargo:rustc-link-search=native={shown}");
+        println!("cargo:rustc-cfg=oxicrypt_lib");
+        println!("cargo:rustc-env=OXICRYPT_BINDINGS_LIB_DIR={shown}");
+        // A run-time search path for this package's own linked targets:
+        // the unit-test binary, the integration tests and the examples.
+        // It never reaches a dependent program, whose link arguments are
+        // its own. RUNPATH rather than RPATH, so the loader's environment
+        // still overrides it, which the control tests rely on.
+        if matches!(os.as_str(), "linux" | "android") {
+            println!("cargo:rustc-link-arg=-Wl,--enable-new-dtags");
+            println!("cargo:rustc-link-arg=-Wl,-rpath,{shown}");
+        } else if matches!(os.as_str(), "macos" | "ios") {
+            println!("cargo:rustc-link-arg=-Wl,-rpath,{shown}");
         }
-        None => select::check_no_dir(&choice).unwrap_or_else(|e| refuse(&e)),
+    } else {
+        select::check_no_dir(&choice).unwrap_or_else(|e| refuse(&e));
+        // Cargo shows the warning of a crates.io dependency only with `-vv`.
+        println!("cargo:warning={}", select::no_dir_warning(&choice));
     }
     println!("cargo:rustc-link-lib={}", select::link_lib(&choice));
 }
