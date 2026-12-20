@@ -30,10 +30,15 @@
 # STUB_DRBG_INSTANTIATE_FAILS is set. There each example whose toolchain is
 # present must pass and each other must be reported as skipped, and each
 # program with its expected digest altered must exit 1 printing both values.
-# Those cases need the toolchains the script names (cc, python3 or python,
-# go and the C compiler `go env CC` names, node and npm, java and javac 22 or
-# later, dotnet with a .NET SDK 10 or later) and network access for the
-# packages npm and dotnet fetch. When OXICRYPT_TEST_BUNDLE and
+# Those cases need the toolchains the script names (cargo and a rustc no
+# older than the Rust example's rust-version, cc, python3 or python, go and
+# the C compiler `go env CC` names, node and npm, java and javac 22 or later,
+# dotnet with a .NET SDK 10 or later) and network access for the crates.io
+# index cargo reads and the packages npm and dotnet fetch. On Linux with
+# cargo they also build, sign and run the Rust program that has the module
+# compiled in: examples/rust/embedded/run.sh must print the lines of
+# examples/README.md, the same program unsigned must refuse to start, and one
+# with its expected digest altered must exit 1 printing both values. When OXICRYPT_TEST_BUNDLE and
 # OXICRYPT_TEST_FAULT_BUNDLE also name library archives, a signed library and
 # a signed library built with the fault-injection feature, and
 # OXICRYPT_TEST_SIGNER names the oxicrypt-integrity-sign that signed them,
@@ -46,8 +51,8 @@
 # crosscheck mode must pass against it, and must fail for every example when
 # the archive's `oxi` flips byte 0 of the signature before verifying it.
 # With OXICRYPT_TEST_REQUIRE_BUILT=1 the suite fails unless those cases ran
-# and every one of the six languages ran.
-# check-example-inputs.sh runs against copies of examples/ whose six how-tos
+# and every one of the seven languages ran.
+# check-example-inputs.sh runs against copies of examples/ whose how-tos
 # are replaced by stand-ins stating only the fixed inputs, as
 # examples/README.md states them, and against the repository's own files.
 # The crosscheck mode runs against the stub toolchains and a stub `oxi`
@@ -571,7 +576,7 @@ FFI_ONE="$T/ffi/one/oxicrypt-ffi-v9.9.9-linux-x86_64.tar.gz"
 out_examples="$(PATH="$T/minpath" archive_check examples "$FFI_ONE" 2>&1)" && status=0 || status=$?
 check "archive examples: no toolchain on PATH exits 1" [ "$status" = 1 ]
 check "archive examples: no toolchain on PATH is named" grep -qxF "FAILED: no example toolchain on PATH" <<<"$out_examples"
-for skip in "c (no cc or gcc on PATH)" "python (no python3 or python on PATH)" "go (no go on PATH)" \
+for skip in "rust (no cargo on PATH)" "c (no cc or gcc on PATH)" "python (no python3 or python on PATH)" "go (no go on PATH)" \
     "node (no node on PATH)" "java (no java on PATH)" "csharp (no dotnet on PATH)"; do
     check "archive examples: skip: $skip" grep -qxF "skip: $skip" <<<"$out_examples"
 done
@@ -681,16 +686,62 @@ stub_path="$T/toolstub-nocc:$T/minpath"
 expect "archive examples: go without the C compiler cgo needs is skipped" 0 \
     "skip: go (no stub-cc on PATH for cgo)" \
     stub_examples 1.24.0 "10.0.100 [/stub/sdk]" ""
-stub_path="$T/toolstub:$T/minpath"
+
+# The Rust stubs: a rustc of $STUB_RUSTC_VERSION, and a cargo whose `run`
+# prints the nine lines. Its `build` writes the lock file a build against the
+# checkout's crate leaves, or, with $STUB_CARGO_REGISTRY set, the one a build
+# against crates.io leaves, so it runs on a copy of the tree.
+mkdir -p "$T/ruststub"
+cat > "$T/ruststub/rustc" <<'STUB'
+#!/usr/bin/env bash
+echo "rustc ${STUB_RUSTC_VERSION:-1.95.0} (stub)"
+STUB
+fail_or_lines rust > "$T/ruststub/cargo-program"
+cat > "$T/ruststub/cargo" <<'STUB'
+#!/usr/bin/env bash
+case " $* " in
+    *" build "*)
+        echo 'version = 4' > Cargo.lock
+        [ -z "${STUB_CARGO_REGISTRY:-}" ] || echo 'source = "registry+stub"' >> Cargo.lock ;;
+    *) exec "$(dirname "$0")/cargo-program" "$@" ;;
+esac
+STUB
+chmod +x "$T/ruststub/"*
+ln -s "$(command -v uname)" "$T/ruststub/uname"
 
 # examples_tree <name>: a copy of release-archive-check.sh and examples/
 # under $T/trees/<name>, for the cases that change a file the script or an
-# example reads.
+# example reads. The crates the Rust examples build against in a checkout are
+# links to the repository's.
 examples_tree() {
     mkdir -p "$T/trees/$1/scripts"
     cp "$HERE/release-archive-check.sh" "$T/trees/$1/scripts/"
     cp -R "$HERE/../examples" "$T/trees/$1/examples"
+    for link in oxicrypt crates; do ln -s "$(cd "$HERE/.." && pwd)/$link" "$T/trees/$1/$link"; done
 }
+examples_tree rust-stub
+stub_rust() {
+    env PATH="$T/ruststub:$T/minpath" OXICRYPT_LIB_FINGERPRINT="sha256:$(printf '%064d' 0)" OXICRYPT_EXAMPLES_REQUIRED="$1" \
+        "$T/trees/rust-stub/scripts/release-archive-check.sh" examples "$FFI_ONE"
+}
+expect "archive examples: a suitable rustc runs the Rust example" 0 "examples/rust (exit 0):" stub_rust rust
+export STUB_RUSTC_VERSION=1.94.9
+expect "archive examples: an older rustc is skipped, naming both" 0 \
+    "skip: rust (rustc 1.94.9 on PATH, examples/rust/library/Cargo.toml needs 1.95 or later)" \
+    env PATH="$T/ruststub:$T/toolstub:$T/minpath" "$HERE/release-archive-check.sh" examples "$FFI_ONE"
+expect "archive examples: a required rust with an older rustc fails" 1 \
+    "FAILED: examples/rust is required here and rustc 1.94.9 on PATH" stub_rust rust
+unset STUB_RUSTC_VERSION
+export STUB_CARGO_REGISTRY=1
+expect "archive examples: the Rust example built against the published crate in a checkout fails" 1 \
+    "run.sh: library/Cargo.toml does not name the version of this checkout, so its crate was not built" stub_rust rust
+unset STUB_CARGO_REGISTRY
+# The bundle of these cases holds no BUILD-PROVENANCE.txt.
+expect "archive examples: the Rust example without a fingerprint fails" 1 \
+    "has no BUILD-PROVENANCE.txt; set OXICRYPT_LIB_FINGERPRINT" \
+    env PATH="$T/ruststub:$T/minpath" "$T/trees/rust-stub/scripts/release-archive-check.sh" examples "$FFI_ONE"
+stub_path="$T/toolstub:$T/minpath"
+
 examples_tree altered-line
 sed -i.orig 's/^ml-dsa-87 verify ok$/ml-dsa-87 verify okay/' "$T/trees/altered-line/examples/README.md"
 check "examples: one expected line altered: the copy differs in one line" \
@@ -729,6 +780,9 @@ fail_or_lines node > "$T/toolstub/node"
 # names for examples/<language> is on PATH, at a version it accepts.
 example_runs() {
     case "$1" in
+        rust) command -v cargo >/dev/null && command -v rustc >/dev/null \
+            && printf '%s\n%s\n' "$(sed -nE 's/^rust-version = "([0-9.]+)"$/\1/p' "$HERE/../examples/rust/library/Cargo.toml")" \
+                "$(rustc --version | sed -nE 's/^rustc ([0-9.]+).*/\1/p')" | sort -V -C ;;
         go) command -v go >/dev/null && command -v "$(go env CC)" >/dev/null \
             && awk -v have="$(go version | sed -nE 's/^go version go([0-9.]+).*/\1/p')" \
                 -v need="$(sed -nE 's/^go ([0-9.]+)$/\1/p' "$HERE/../examples/go/go.mod")" 'BEGIN {
@@ -772,7 +826,26 @@ each_prints() {
     done
 }
 
+# embedded_files <dir> <secret>: <dir> holds exactly the six files of
+# examples/README.md, each of its length. With the `oxi` of
+# $OXICRYPT_TEST_CLI it also verifies the signature and decapsulates the
+# ciphertext to <secret>.
+embedded_files() {
+    local f dir="$1" cli
+    [ "$(cd "$dir" && wc -c ct.bin dk.bin ek.bin message.txt pk.bin sig.bin | awk '{ print $1 }' | tr '\n' ' ')" \
+        = "1568 3168 1568 43 2592 4627 13566 " ] || return 1
+    [ "$(find "$dir" -mindepth 1 | grep -c '')" = 6 ] || return 1
+    [ -n "${OXICRYPT_TEST_CLI:-}" ] || return 0
+    cli="$T/embedded-cli"
+    [ -d "$cli" ] || { mkdir "$cli" && tar -xzf "$OXICRYPT_TEST_CLI" -C "$cli" --strip-components 1; } || return 1
+    (cd "$dir" && "$cli/oxi" ml-dsa verify 87 --pk pk.bin --sig sig.bin message.txt) || return 1
+    [ "$("$cli/oxi" ml-kem decaps 1024 --dk "$dir/dk.bin" --ct "$dir/ct.bin")" = "$2" ]
+}
+# refuses <command...>: the command fails.
+refuses() { ! "$@"; }
+
 examples_ran=""
+embedded_ran="not run (needs OXICRYPT_TEST_EXAMPLES=1, Linux and cargo)"
 built_library="not run (set OXICRYPT_TEST_EXAMPLES=1, OXICRYPT_TEST_BUNDLE, OXICRYPT_TEST_FAULT_BUNDLE and OXICRYPT_TEST_SIGNER, and OXICRYPT_TEST_CLI for crosscheck)"
 if [ "${OXICRYPT_TEST_EXAMPLES:-}" = 1 ]; then
     # The examples' stand-in: the shipped header, and functions with the
@@ -790,6 +863,11 @@ if [ "${OXICRYPT_TEST_EXAMPLES:-}" = 1 ]; then
 #include "oxicrypt.h"
 struct OxiDrbg { uint64_t state; };
 static int init_failed;
+int oxi_abi_version(void) { return OXI_ABI_VERSION; }
+const char *lama_manifest(void) { return ""; }
+int oxi_is_operational(void) { return !init_failed; }
+int oxi_active_profile(void) { return 0; }
+int oxi_integrity_status_detail(uint8_t *out, uintptr_t n, uintptr_t *written) { (void)out; (void)n; *written = 0; return 0; }
 static uint64_t next(uint64_t *s) {
     uint64_t z = (*s += 0x9e3779b97f4a7c15ULL);
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -807,6 +885,11 @@ int oxi_sha256(const uint8_t *d, uintptr_t n, uint8_t *out) {
     return 0;
 }
 int oxi_hmac_drbg_sha256_new_rbg(OxiDrbg **out) { *out = calloc(1, sizeof **out); return *out ? 0 : 255; }
+/* The oxicrypt crate refers to all nine constructors from one table. */
+#define NOT_USED(name) int name(OxiDrbg **out) { (void)out; return 255; }
+NOT_USED(oxi_hmac_drbg_sha384_new_rbg) NOT_USED(oxi_hmac_drbg_sha512_new_rbg)
+NOT_USED(oxi_hash_drbg_sha256_new_rbg) NOT_USED(oxi_hash_drbg_sha384_new_rbg) NOT_USED(oxi_hash_drbg_sha512_new_rbg)
+NOT_USED(oxi_ctr_drbg_aes128_new_rbg) NOT_USED(oxi_ctr_drbg_aes192_new_rbg) NOT_USED(oxi_ctr_drbg_aes256_new_rbg)
 int oxi_drbg_instantiate(OxiDrbg *h, const uint8_t *p, uintptr_t n) {
     if (getenv("STUB_DRBG_INSTANTIATE_FAILS")) return 33;
     h->state = fnv(0xcbf29ce484222325ULL, p, n);
@@ -849,14 +932,16 @@ int oxi_ml_kem_1024_decapsulate(const uint8_t *dk, const uint8_t *ct, uint8_t *s
 }
 C
     } > "$T/ffi/examples-stub.c"
-    cc -Wall -Wextra -Werror -shared -fPIC -Wl,-soname,"liboxicrypt_ffi.so.$ABI" -I"$EX" \
+    cc -Wall -Wextra -Werror -shared -fPIC -DOXI_ABI_VERSION="$ABI" -Wl,-soname,"liboxicrypt_ffi.so.$ABI" -I"$EX" \
         -o "$EX/liboxicrypt_ffi.so.$ABI" "$T/ffi/examples-stub.c"
     ln -s "liboxicrypt_ffi.so.$ABI" "$EX/liboxicrypt_ffi.so"
+    # The fingerprint the stand-in's oxi_integrity_key_fingerprint writes.
+    printf '  verify key: sha256:%s\n' "$(printf '%064d' 0 | tr 0 a)" > "$EX/BUILD-PROVENANCE.txt"
     EX_STAND="$T/ffi/examples/oxicrypt-ffi-v9.9.9-linux-x86_64.tar.gz"
     tar -czf "$EX_STAND" -C "$T/ffi/examples" oxicrypt-ffi-v9.9.9-linux-x86_64
 
     out_examples="$(archive_check examples "$EX_STAND" 2>&1)" && status=0 || status=$?
-    for language in c python go node java csharp; do
+    for language in rust c python go node java csharp; do
         if example_runs "$language"; then
             examples_ran="$examples_ran $language"
             check "archive examples: $language runs against the stand-in" \
@@ -884,17 +969,105 @@ C
     # Each program's expected digest, and only that, is altered in a copy.
     examples_tree altered-value
     altered=0
-    for program in c/example.c python/example.py go/main.go node/example.js java/Example.java csharp/Program.cs; do
+    for program in rust/library/src/main.rs rust/embedded/src/main.rs \
+        c/example.c python/example.py go/main.go node/example.js java/Example.java csharp/Program.cs; do
         f="$T/trees/altered-value/examples/$program"
         [ "$(grep -c ba7816bf "$f")" = 1 ] && sed -i.orig 's/ba7816bf/ca7816bf/' "$f" \
             && [ "$(grep -c ca7816bf "$f")" = 1 ] && altered=$((altered + 1))
     done
-    check "examples: altered expected value: each of the six programs altered once" [ "$altered" = 6 ]
+    check "examples: altered expected value: each of the eight programs altered once" [ "$altered" = 8 ]
     out_examples="$("$T/trees/altered-value/scripts/release-archive-check.sh" examples "$EX_STAND" 2>&1)" && status=0 || status=$?
     check "examples: altered expected value exits 1" [ "$status" = 1 ]
     each_prints "examples: altered expected value exits 1" "$out_examples" \
         "expected: sha256 abc ca7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" \
         "     got: sha256 abc ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+    # The Rust program with the module compiled in. It takes no bundle, so
+    # release-archive-check.sh does not run it.
+    if example_runs rust && [ "$(uname -s)" = Linux ]; then
+        embedded_ran=run
+        mkdir "$T/embedded-out" "$T/unsigned-out"
+        want="$(sed -n '/^sha256 abc /,/^ml-kem-1024 decaps-tampered /p' "$HERE/../examples/README.md")"
+        check "embedded: examples/README.md has the eight fixed lines" [ "$(grep -c '' <<<"$want")" = 8 ]
+        out_examples="$(CARGO_TARGET_DIR="$T/embedded-target" "$HERE/../examples/rust/embedded/run.sh" "$T/embedded-out" 2> "$T/embedded.err")" \
+            && status=0 || status=$?
+        check "embedded: the signed program exits 0" [ "$status" = 0 ]
+        [ "$status" = 0 ] || cat "$T/embedded.err" >&2
+        check "embedded: the signed program prints the eight fixed lines" [ "$(sed -n 1,8p <<<"$out_examples")" = "$want" ]
+        check "embedded: the signed program prints the shared secret last" \
+            grep -qE '^ml-kem-1024 ss [0-9a-f]{64}$' <<<"$(sed -n '9,$p' <<<"$out_examples")"
+        check "embedded: the signed program prints nine lines" [ "$(grep -c '' <<<"$out_examples")" = 9 ]
+        check "embedded: the six files hold what the program printed" \
+            embedded_files "$T/embedded-out" "$(sed -n 's/^ml-kem-1024 ss //p' <<<"$out_examples")"
+        out_examples="$("$T/embedded-target/release/oxicrypt-embedded-example" "$T/unsigned-out" 2>&1)" && status=0 || status=$?
+        check "embedded: the unsigned program exits 1" [ "$status" = 1 ]
+        check "embedded: the unsigned program prints integrity status 3" \
+            grep -qxF "integrity status 3 (SlotInvalid)" <<<"$out_examples"
+        check "embedded: the unsigned program says to sign it" \
+            grep -qF "sign this program with \`oxicrypt-integrity-sign --sign\`" <<<"$out_examples"
+        check "embedded: the unsigned program prints no result" [ "$(grep -c '^sha256' <<<"$out_examples")" = 0 ]
+        check "embedded: the unsigned program writes no file" [ -z "$(ls -A "$T/unsigned-out")" ]
+        out_examples="$(CARGO_TARGET_DIR="$T/embedded-target" "$T/trees/altered-value/examples/rust/embedded/run.sh" 2>&1)" \
+            && status=0 || status=$?
+        check "embedded: an altered expected value exits 1" [ "$status" = 1 ]
+        check "embedded: an altered expected value prints the expected line" grep -qxF \
+            "expected: sha256 abc ca7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" <<<"$out_examples"
+        # A program that writes six empty files and prints the right lines.
+        examples_tree empty-files
+        f="$T/trees/empty-files/examples/rust/embedded/src/main.rs"
+        sed -i.orig 's/file\.write_all(bytes)$/file.write_all(\&bytes[..0])/' "$f"
+        check "embedded: empty files: the copy differs in one line" [ "$(diff "$f.orig" "$f" | grep -c '^>')" = 1 ]
+        mkdir "$T/empty-out"
+        out_examples="$(CARGO_TARGET_DIR="$T/embedded-target" "$T/trees/empty-files/examples/rust/embedded/run.sh" "$T/empty-out" 2>/dev/null)" \
+            && status=0 || status=$?
+        check "embedded: empty files: the program itself exits 0" [ "$status:$(grep -c '' <<<"$out_examples")" = 0:9 ]
+        check "embedded: empty files fail the content check" \
+            refuses embedded_files "$T/empty-out" "$(sed -n 's/^ml-kem-1024 ss //p' <<<"$out_examples")"
+        # A build target in cargo's configuration moves the program to another
+        # directory; no CARGO_TARGET_DIR, so an older build cannot stand in.
+        examples_tree build-target
+        mkdir "$T/trees/build-target/examples/rust/embedded/.cargo"
+        printf '[build]\ntarget = "%s"\n' "$(rustc -vV | sed -n 's/^host: //p')" \
+            > "$T/trees/build-target/examples/rust/embedded/.cargo/config.toml"
+        out_examples="$(env -u CARGO_TARGET_DIR "$T/trees/build-target/examples/rust/embedded/run.sh" 2>"$T/embedded.err")" \
+            && status=0 || status=$?
+        check "embedded: a configured build target: nine lines, exit 0" [ "$status:$(grep -c '' <<<"$out_examples")" = 0:9 ]
+        [ "$status" = 0 ] || cat "$T/embedded.err" >&2
+        check "embedded: a configured build target: nothing is built in target/release" \
+            [ ! -e "$T/trees/build-target/examples/rust/embedded/target/release/oxicrypt-embedded-example" ]
+        # Both Rust programs name a missing output directory before anything
+        # else: each is run where the module would refuse to start, the one
+        # unsigned and the other against a failing oxi_init. The control is a
+        # copy of both without the check.
+        examples_tree no-dir-check
+        for program in library embedded; do
+            f="$T/trees/no-dir-check/examples/rust/$program/src/main.rs"
+            sed -i.orig '/^    if !out\.is_dir() {$/,/^    }$/d' "$f"
+            check "$program: no directory check: the copy lacks its three lines" [ "$(diff "$f.orig" "$f" | grep -c '^<')" = 3 ]
+        done
+        for tree in "$HERE/.." "$T/trees/no-dir-check"; do
+            for program in library embedded; do
+                bundle=()
+                runner="$tree/examples/rust/embedded/run.sh"
+                if [ "$program" = library ]; then
+                    bundle=("$EX")
+                    runner="$tree/examples/rust/run.sh"
+                fi
+                CARGO_TARGET_DIR="$T/embedded-target" "$runner" ${bundle[@]+"${bundle[@]}"} > /dev/null 2> "$T/embedded.err" \
+                    && status=0 || status=$?
+                [ "$status" = 0 ] || cat "$T/embedded.err" >&2
+                out_examples="$(STUB_OXI_INIT_FAILS=1 "$T/embedded-target/release/oxicrypt-$program-example" \
+                    ${bundle[@]+"${bundle[@]}"} "$T/no-such-dir" 2>&1)" && status="$status:0" || status="$status:$?"
+                if [ "$tree" = "$HERE/.." ]; then
+                    check "$program: a missing output directory exits 1 and is all it prints" \
+                        [ "$status:$out_examples" = "0:1:$T/no-such-dir: no such directory" ]
+                else
+                    check "$program: without the check the module's refusal comes first" \
+                        [ "$status:$(grep -c 'the module refused to start' <<<"$out_examples")" = 0:1:1 ]
+                fi
+            done
+        done
+    fi
 
     if [ -n "${OXICRYPT_TEST_BUNDLE:-}" ] && [ -n "${OXICRYPT_TEST_FAULT_BUNDLE:-}" ] && [ -n "${OXICRYPT_TEST_SIGNER:-}" ]; then
         built_library="run"
@@ -971,12 +1144,14 @@ else
     echo "examples cases: toolchains not exercised (set OXICRYPT_TEST_EXAMPLES=1)"
 fi
 echo "examples cases against a built library: $built_library"
+echo "the embedded Rust program: $embedded_ran"
 # OXICRYPT_TEST_REQUIRE_BUILT=1 makes cases that could not run a failure, so
 # a job meant to run them cannot pass by skipping them.
 if [ "${OXICRYPT_TEST_REQUIRE_BUILT:-}" = 1 ]; then
     check "required: the built-library cases ran" [ "$built_library" = run ]
     check "required: the crosscheck cases ran" [ -n "${OXICRYPT_TEST_CLI:-}" ]
-    for language in c python go node java csharp; do
+    check "required: the embedded Rust program ran" [ "$embedded_ran" = run ]
+    for language in rust c python go node java csharp; do
         check "required: examples/$language ran" grep -qw -- "$language" <<<"$examples_ran"
     done
 fi
@@ -1468,11 +1643,11 @@ check "caller-entropy sites: lists a production call and skips a cfg(test) block
         = 'fixture/src/lib.rs:2: drbg.instantiate(&[0; 32], &[0; 16], b"outside");' ]
 
 # --- check-example-inputs.sh --------------------------------------------------
-# A copy of examples/ whose six how-tos are stand-ins holding only the
+# A copy of examples/ whose how-tos are stand-ins holding only the
 # fixed-input rows of examples/README.md, so the agreement logic is tested
 # independently of the how-tos' text.
 
-OK_INPUTS="ok: the message, the personalization string and both flipped bytes agree across 13 files"
+OK_INPUTS="ok: the message, the personalization string and both flipped bytes agree across 16 files"
 ROWS="$(grep -E '^\| `(MESSAGE|PERSONALIZATION|SIG_FLIP_BYTE|CT_FLIP_BYTE)` \|' "$HERE/../examples/README.md")" || true
 check "example inputs: examples/README.md has the four rows" [ "$(grep -c '' <<<"$ROWS")" = 4 ]
 # inputs_tree <name>: the completed copy, at $T/inputs/<name>.
@@ -1480,12 +1655,12 @@ inputs_tree() {
     local language
     mkdir -p "$T/inputs/$1"
     cp -R "$HERE/../examples/." "$T/inputs/$1/"
-    for language in c python go node java csharp; do
+    for language in rust c python go node java csharp; do
         printf '# How-to\n\n| Constant | Value |\n|---|---|\n%s\n' "$ROWS" > "$T/inputs/$1/$language/README.md"
     done
 }
 inputs_tree agree
-expect "example inputs: thirteen agreeing files pass" 0 "$OK_INPUTS" \
+expect "example inputs: sixteen agreeing files pass" 0 "$OK_INPUTS" \
     "$HERE/check-example-inputs.sh" "$T/inputs/agree"
 inputs_tree position
 sed -i.orig -E 's/^CT_FLIP_BYTE = 0$/CT_FLIP_BYTE = 1/' "$T/inputs/position/python/example.py"
@@ -1503,6 +1678,15 @@ sed -i.orig 's/lazy dog/lazy cat/' "$T/inputs/message/go/main.go"
 expect "example inputs: an edited message exits 1" 1 \
     "FAILED: go/main.go states MESSAGE as \"The quick brown fox jumps over the lazy cat\"" \
     "$HERE/check-example-inputs.sh" "$T/inputs/message"
+inputs_tree rust
+sed -i.orig 's/lazy dog/lazy cat/' "$T/inputs/rust/rust/library/src/main.rs"
+sed -i.orig 's/^const CT_FLIP_BYTE: usize = 0;$/const CT_FLIP_BYTE: usize = 2;/' "$T/inputs/rust/rust/embedded/src/main.rs"
+expect "example inputs: an edited message in the Rust library program exits 1" 1 \
+    "FAILED: rust/library/src/main.rs states MESSAGE as \"The quick brown fox jumps over the lazy cat\"" \
+    "$HERE/check-example-inputs.sh" "$T/inputs/rust"
+expect "example inputs: an edited position in the embedded Rust program exits 1" 1 \
+    "FAILED: rust/embedded/src/main.rs states CT_FLIP_BYTE as \"2\", README.md as \"0\"" \
+    "$HERE/check-example-inputs.sh" "$T/inputs/rust"
 inputs_tree twice
 printf '\nconst SIG_FLIP_BYTE_TOO = 0;\nconst SIG_FLIP_BYTE = 3;\n' >> "$T/inputs/twice/node/example.js"
 expect "example inputs: a value stated twice differently exits 1" 1 \

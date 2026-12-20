@@ -172,7 +172,7 @@ ml-kem-1024 decaps-tampered differs
 ml-kem-1024 ss <64 lowercase hex digits>
 ```
 
-The tampered ciphertext decapsulates without an error, to a different secret. FIPS 203 implicit rejection (§6.3) keeps a tampered ciphertext from revealing anything through the result; a real protocol detects the mismatch by key confirmation, not by an error from decapsulation. The program writes the encapsulation key, the decapsulation key and the ciphertext to `out/ek.bin`, `out/dk.bin` (readable and writable by its owner only) and `out/ct.bin`, and fills the buffers holding the secret key, the decapsulation key and the shared secrets with zeros before it exits; the hex string it prints for the shared secret is a JavaScript string, which cannot be wiped.
+The tampered ciphertext decapsulates without an error, to a different secret. FIPS 203 implicit rejection (§6.3) keeps a tampered ciphertext from revealing anything through the result; a real protocol detects the mismatch by key confirmation, not by an error from decapsulation. The program writes the encapsulation key, the decapsulation key and the ciphertext to `out/ek.bin`, `out/dk.bin` and `out/ct.bin`, and fills the buffers holding the secret key, the decapsulation key and the shared secrets with zeros before it exits; the hex string it prints for the shared secret is a JavaScript string, which cannot be wiped. On Unix `dk.bin` is readable and writable by its owner only; on Windows it takes the access control list of its directory.
 
 ## Check your output against `oxi`
 

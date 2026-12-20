@@ -47,6 +47,8 @@ members = [
 ]
 exclude = [
     "playground",
+    "examples/rust/library",
+    "examples/rust/embedded",
 ]
 
 [workspace.package]

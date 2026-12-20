@@ -1,0 +1,23 @@
+[package]
+name = "oxicrypt-embedded-example"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+# A workspace of its own, whatever directory it is copied into.
+[workspace]
+
+# The module, compiled into this program: the boundary, the integrity test
+# and the algorithms the program uses. oxicrypt-hmac and oxicrypt-xof are here
+# so that their self-tests can be named in the power-up inventory.
+[dependencies]
+oxicrypt-module = "0.28.0"
+oxicrypt-integrity = "0.28.0"
+oxicrypt-drbg = "0.28.0"
+oxicrypt-hmac = "0.28.0"
+oxicrypt-ml-dsa = "0.28.0"
+oxicrypt-ml-kem = "0.28.0"
+oxicrypt-sha = "0.28.0"
+oxicrypt-xof = "0.28.0"
+oxicrypt-zeroize = "0.28.0"

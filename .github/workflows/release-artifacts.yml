@@ -333,7 +333,7 @@ jobs:
             # Every example, on every leg that runs them: the setup steps
             # before the examples install each toolchain, so a missing one
             # fails the release rather than skipping its example.
-            examples_required: c python go node java csharp
+            examples_required: rust c python go node java csharp
           # Built on an arm64 runner, so the artifact that ships is loaded and
           # run by the job that built it.
           - name: linux-aarch64
@@ -345,7 +345,7 @@ jobs:
             cdylib: liboxicrypt_ffi.so
             staticlib: liboxicrypt_ffi.a
             load: host
-            examples_required: c python go node java csharp
+            examples_required: rust c python go node java csharp
           # macOS runner labels are retired upstream, and a retired label
           # does not fail: the job queues indefinitely. Check
           # https://github.com/actions/runner-images for the current set
@@ -359,7 +359,7 @@ jobs:
             cdylib: liboxicrypt_ffi.dylib
             staticlib: liboxicrypt_ffi.a
             load: host
-            examples_required: c python go node java csharp
+            examples_required: rust c python go node java csharp
           - name: macos-aarch64
             runner: macos-15
             format: macho
@@ -369,7 +369,7 @@ jobs:
             cdylib: liboxicrypt_ffi.dylib
             staticlib: liboxicrypt_ffi.a
             load: host
-            examples_required: c python go node java csharp
+            examples_required: rust c python go node java csharp
           - name: windows-x86_64
             runner: windows-latest
             format: pe
@@ -383,7 +383,7 @@ jobs:
             load: host
             # The Windows image carries the MinGW gcc that cgo and the C
             # example build with.
-            examples_required: c python go node java csharp
+            examples_required: rust c python go node java csharp
           - name: android-x86_64
             runner: ubuntu-latest
             format: android

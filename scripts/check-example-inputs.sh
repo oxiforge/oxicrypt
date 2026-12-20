@@ -7,18 +7,20 @@
 #
 # <examples-dir> defaults to the repository's examples/. It must hold
 # README.md and, for each of c, python, go, node, java and csharp, the
-# program and a README.md, the language's how-to: thirteen files.
+# program and a README.md, the language's how-to; and, for rust, its two
+# programs and the one how-to they share: sixteen files.
 #
 # From a program the values are read from the declarations of the constants
 # MESSAGE and PERSONALIZATION (the first quoted string after `<name> =`,
-# `<name>[] =` or `<name> :=`), SIG_FLIP_BYTE and CT_FLIP_BYTE (the integer
-# after `<name> =` or `<name> :=`). From a Markdown file they are read from
+# `<name>[] =`, `<name> :=` or `<name>: <type> =`), SIG_FLIP_BYTE and
+# CT_FLIP_BYTE (the integer after `<name> =`, `<name> :=` or
+# `<name>: <type> =`). From a Markdown file they are read from
 # the table rows that begin `| \`<name>\` |`: the first backtick span of the
 # second cell for MESSAGE and PERSONALIZATION, and the first integer of the
 # second cell for SIG_FLIP_BYTE and CT_FLIP_BYTE. A file that is missing,
 # that states a value nowhere, or that states it twice with two values,
 # fails as `FAILED: <file> <reason>`, and so does a value that differs from
-# examples/README.md's. Exit 0 when all thirteen files state the same four
+# examples/README.md's. Exit 0 when all sixteen files state the same four
 # values, 1 otherwise.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -28,6 +30,7 @@ dir="${1:-$here/../examples}"
 dir="$(cd "$dir" && pwd)"
 
 files=(README.md
+    rust/library/src/main.rs rust/embedded/src/main.rs rust/README.md
     c/example.c c/README.md
     python/example.py python/README.md
     go/main.go go/README.md
@@ -48,9 +51,9 @@ value() {
             ;;
         *)
             if [ "$name" = MESSAGE ] || [ "$name" = PERSONALIZATION ]; then
-                found="$(sed -nE "s/(^|.*[^A-Za-z0-9_])${name}(\\[\\])?[[:space:]]*:?=[^\"'=]*[\"']([^\"']*)[\"'].*/\\3/p" "$dir/$file")"
+                found="$(sed -nE "s/(^|.*[^A-Za-z0-9_])${name}(\\[\\])?[[:space:]]*(:[^=\"']*)?=[^\"'=]*[\"']([^\"']*)[\"'].*/\\4/p" "$dir/$file")"
             else
-                found="$(sed -nE "s/(^|.*[^A-Za-z0-9_])${name}[[:space:]]*:?=[[:space:]]*([0-9]+)([^0-9A-Za-z_]|\$).*/\\2/p" "$dir/$file")"
+                found="$(sed -nE "s/(^|.*[^A-Za-z0-9_])${name}[[:space:]]*(:[^=]*)?=[[:space:]]*([0-9]+)([^0-9A-Za-z_]|\$).*/\\3/p" "$dir/$file")"
             fi
             ;;
     esac

@@ -10,8 +10,11 @@ Each directory holds a program that loads the oxicrypt C library from an extract
 
 No program supplies a seed or reads the operating system's entropy: every key and every encapsulation draws from the DRBG the module seeded.
 
+Rust has a second program, [`rust/embedded/`](rust/embedded/), which loads no library: it makes the same calls on the module compiled into itself, and must be signed before it starts. [`rust/README.md`](rust/README.md) compares the two ways.
+
 | Directory | Language | Binding |
 |---|---|---|
+| [`rust/`](rust/) | Rust | the `oxicrypt` crate, linked against the shared library |
 | [`c/`](c/) | C | the header `oxicrypt.h`, linked against the shared library |
 | [`python/`](python/) | Python | `ctypes` |
 | [`go/`](go/) | Go | cgo against `oxicrypt.h` |
@@ -52,9 +55,9 @@ The first eight lines are fixed. The ninth is the shared secret of this run, fre
 
 `<program> <bundle-dir> decaps <dk-file> <ct-file>` decapsulates the ciphertext in `<ct-file>` under the decapsulation key in `<dk-file>` and prints only `ml-kem-1024 ss <64 lowercase hex digits>`.
 
-A program exits 0 only when it printed every line. It exits 1 at the first result that differs from its expected line, printing the expected and the actual line; and it exits 1 printing the return code when `oxi_init`, `oxi_drbg_instantiate` or any other call fails, with the integrity status and the verify key's fingerprint when the module refused to start. A wrong number of arguments exits 2.
+A program exits 0 only when it printed every line. It exits 1 at the first result that differs from its expected line, printing the expected and the actual line; and it exits 1 printing the return code when `oxi_init`, `oxi_drbg_instantiate` or any other call fails, with the integrity status when the module refused to start and, except in `rust/library/`, the verify key's fingerprint (the `oxicrypt` crate reports a fingerprint at that point only when it is not the one the program names). A wrong number of arguments exits 2.
 
-Each directory's `run.sh <bundle-dir> [out-dir]` builds the program if it needs building and runs it against the bundle. Without `<out-dir>` it writes the files to a temporary directory and removes it afterwards; with one it leaves them there. The release workflow runs all six examples (C, Python, Go, Node.js, Java and C#) against every library it ships for a platform its runner can execute (Linux, macOS and Windows), installs each toolchain before they run, and fails the release if any of the six is missing or does not pass. The Android libraries are not run by the examples.
+Each directory's `run.sh <bundle-dir> [out-dir]` builds the program if it needs building and runs it against the bundle. Without `<out-dir>` it writes the files to a temporary directory and removes it afterwards; with one it leaves them there. The release workflow runs all seven examples (Rust, C, Python, Go, Node.js, Java and C#) against every library it ships for a platform its runner can execute (Linux, macOS and Windows), installs each toolchain before they run, and fails the release if any of the seven is missing or does not pass. The `rust/embedded/` program takes no bundle: `rust/embedded/run.sh [out-dir]` builds, signs and runs it, and continuous integration runs that on Linux. The Android libraries are not run by the examples.
 
 ## A known answer from NIST
 

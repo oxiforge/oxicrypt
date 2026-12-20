@@ -1166,10 +1166,11 @@ jobs:
 
   # The release workflow's tag check and draft attach run only on a tag push,
   # which no pull request makes. Their fixture tests run here instead, with
-  # the six examples run against a signed library bundle, a signed
-  # fault-injection bundle and a signed CLI archive built here, so the
-  # tamper, entropy-failure and crosscheck cases run on every change to code or to the
-  # top-level README.md.
+  # the seven examples, Rust among them, run against a signed library bundle,
+  # a signed fault-injection bundle and a signed CLI archive built here, so
+  # the tamper, entropy-failure and crosscheck cases run on every change to
+  # code or to the top-level README.md. The Rust program with the module
+  # compiled in is built, signed and run here too.
   release-scripts:
     name: release scripts
     runs-on: ubuntu-latest
@@ -1226,6 +1227,8 @@ jobs:
             ln -s "$file" "$d/liboxicrypt_ffi.so"
             cp crates/oxicrypt-ffi/include/oxicrypt.h LICENSE-APACHE LICENSE-MIT "$d/"
             "$signer" --verify "$d/$file"
+            # The line of a release's provenance file the Rust example reads.
+            "$signer" --show "$d/$file" | grep '^  verify key: sha256:' > "$d/BUILD-PROVENANCE.txt"
             tar -czf "$w.tar.gz" -C "$w" oxicrypt-ffi-v0.0.0-linux-x86_64
           }
           pack target/release/liboxicrypt_ffi.so bundle

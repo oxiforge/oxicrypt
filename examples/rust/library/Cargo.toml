@@ -1,0 +1,13 @@
+[package]
+name = "oxicrypt-library-example"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+# A workspace of its own, whatever directory it is copied into.
+[workspace]
+
+# The crate that calls the signed shared library. It holds no module code.
+[dependencies]
+oxicrypt = "0.28.0"

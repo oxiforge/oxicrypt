@@ -89,8 +89,10 @@
 #          runs. An example that fails is reported as
 #          `FAILED: examples/<language> <reason>`, naming the first line that
 #          differs. An example whose toolchain is not on PATH is skipped with
-#          `skip: <language> (<reason>)`: c needs `cc` or `gcc`, python needs
-#          `python3` or `python`, go needs a `go` at least as new as
+#          `skip: <language> (<reason>)`: rust needs `cargo` and a `rustc` at
+#          least as new as the `rust-version` of
+#          examples/rust/library/Cargo.toml, c needs `cc` or `gcc`, python
+#          needs `python3` or `python`, go needs a `go` at least as new as
 #          the `go` directive of examples/go/go.mod and the C compiler
 #          `go env CC` names, node needs `node` and `npm`, java needs `java`
 #          and a `javac` of 22 or later, csharp needs `dotnet` listing a .NET
@@ -160,6 +162,19 @@ run_program() {
     out="$("$@" 2>&1 | tr -d '\r'; exit "${PIPESTATUS[0]}")"
     rc=$?
     printf '%s (exit %s):\n%s\n' "$what" "$rc" "$out"
+}
+
+# at_least <have> <need>: the dotted version <have> is <need> or later. An
+# empty <have> is not.
+at_least() {
+    [ -n "$1" ] && awk -v have="$1" -v need="$2" 'BEGIN {
+        nh = split(have, h, "."); nn = split(need, w, ".")
+        for (i = 1; i <= (nh > nn ? nh : nn); i++) {
+            if (h[i] + 0 > w[i] + 0) exit 0
+            if (h[i] + 0 < w[i] + 0) exit 1
+        }
+        exit 0
+    }'
 }
 
 # run_example <what> <run.sh> <bundle-dir> <fixed lines> [<out-dir>]: runs
@@ -709,6 +724,7 @@ case "$mode" in
             language="$(basename "$example")"
             seen="$seen $language "
             case "$language" in
+                rust) tools="cargo rustc" ;;
                 c | python) tools="" ;;
                 go) tools="go" ;;
                 node) tools="node npm" ;;
@@ -726,19 +742,22 @@ case "$mode" in
             if [ "$language" = c ] && ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1; then
                 skip="no cc or gcc on PATH"
             fi
+            if [ -z "$skip" ] && [ "$language" = rust ]; then
+                # From the project's directory, where a toolchain file applies.
+                rust_have="$(cd "$example/library" && rustc --version 2>&1 | tr -d '\r' | sed -nE 's/^rustc ([0-9]+(\.[0-9]+)*).*/\1/p')"
+                rust_need="$(tr -d '\r' < "$example/library/Cargo.toml" | sed -nE 's/^rust-version = "([0-9]+(\.[0-9]+)*)"$/\1/p')"
+                if [ -z "$rust_need" ]; then
+                    skip="examples/rust/library/Cargo.toml has no rust-version"
+                elif ! at_least "$rust_have" "$rust_need"; then
+                    skip="rustc ${rust_have:-of unknown version} on PATH, examples/rust/library/Cargo.toml needs $rust_need or later"
+                fi
+            fi
             if [ -z "$skip" ] && [ "$language" = go ]; then
                 go_have="$(go version 2>&1 | tr -d '\r' | sed -nE 's/^go version go([0-9]+(\.[0-9]+)*).*/\1/p')"
                 go_need="$(tr -d '\r' < "$example/go.mod" | sed -nE 's/^go ([0-9]+(\.[0-9]+)*)[[:space:]]*$/\1/p')"
                 if [ -z "$go_need" ]; then
                     skip="examples/go/go.mod has no go directive"
-                elif [ -z "$go_have" ] || ! awk -v have="$go_have" -v need="$go_need" 'BEGIN {
-                        nh = split(have, h, "."); nn = split(need, w, ".")
-                        for (i = 1; i <= (nh > nn ? nh : nn); i++) {
-                            if (h[i] + 0 > w[i] + 0) exit 0
-                            if (h[i] + 0 < w[i] + 0) exit 1
-                        }
-                        exit 0
-                    }'; then
+                elif ! at_least "$go_have" "$go_need"; then
                     skip="go ${go_have:-of unknown version} on PATH, examples/go/go.mod needs $go_need or later"
                 fi
             fi
