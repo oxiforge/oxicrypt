@@ -541,11 +541,12 @@ slim-slice strategy — per-algorithm `kat-slice.json` files plus a
 of `MANIFEST.toml` that names its own `commit` was cut from that commit
 instead. `PBKDF-1.0/kat-slice.json` is not issued by NIST:
 `scripts/gen-kdf-vectors.py` computes it with Python's `hashlib`,
-independently of the module, and its `MANIFEST.toml` row says so. Every
-KAT carries a citation to its source document (FIPS 197 Appendix C,
-SP 800-38A Appendix F, McGrew-Viega Appendix B, SP 800-38B Appendix D,
-RFC 3394 §4, RFC 5649 §6, NIST CAVP CCMVS VPT vectors, and the
-ACVP-Server slim slices).
+independently of the module, and its `MANIFEST.toml` row says so. A KAT
+taken from a published example cites its source document: SP 800-38A
+Appendix F, McGrew-Viega Appendix B, NIST's CMAC examples, RFC 3394 §4,
+RFC 5649 §6, the NIST CAVP CCMVS vectors, and the ACVP-Server slim
+slices. The AES single-block KATs and the CMAC KATs over a 40-byte
+message cite none.
 
 ## Roadmap
 
@@ -680,11 +681,12 @@ The harness exercises the McGrew/Viega "GCM" reference Case 15
 (AES-256) — the same vector the underlying primitive's power-up KAT
 trusts — plus decrypt round-trip and tag-tamper rejection. The
 companion `test_aes_modes` covers the AES-256 non-GCM mode suite
-(CBC, CTR, CCM, CMAC, KW, KWP) against the same KAT vectors the
-underlying `oxicrypt-aes` and `oxicrypt-cmac` self-tests use
-(SP 800-38A F.2.5 / F.5.5, SP 800-38B D.3, RFC 3394 §4.3 + §4.6,
-plus round-trip + AIV-tamper for KWP), so every C-side mode test
-is verified against a value the Rust core's self-test trusts.
+(CBC, CTR, CCM, CMAC, KW, KWP). Its CBC (SP 800-38A F.2.5), CTR
+(F.5.5), CCM and KW (RFC 3394 §4.3 and §4.6) cases and its 16- and
+40-byte CMAC cases use the vectors of the `oxicrypt-aes` and
+`oxicrypt-cmac` self-tests. Its empty and 64-byte CMAC cases use
+Examples #1 and #4 of NIST's CMAC-AES256 examples, which no self-test
+runs, and its KWP cases are round trips and a tampered ciphertext.
 
 The `oxicrypt-ffi` crate currently exposes:
 

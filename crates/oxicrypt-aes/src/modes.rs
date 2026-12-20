@@ -353,8 +353,12 @@ impl GcmKey {
     ///
     /// # Errors
     ///
-    /// The errors of [`GcmKey::set_key`], with [`Error::InvalidInput`] when
-    /// `used` is above 2^32 as the last check before the key is changed.
+    /// Those of [`GcmKey::set_key`], in its order:
+    /// [`Error::NotOperational`], [`Error::InvalidInput`] for the length of
+    /// `key` and [`Error::AlgorithmRestricted`]. The last check before the
+    /// key is changed returns [`Error::InvalidInput`] when `used` is above
+    /// 2^32. A module that fails during the expansion leaves the key empty
+    /// and returns [`Error::NotOperational`].
     pub fn set_key_with_count(&mut self, key: &[u8], used: u64) -> Result<(), Error> {
         self.set(key, used, GCM_INVOCATION_LIMIT)
     }
@@ -365,9 +369,12 @@ impl GcmKey {
     ///
     /// # Errors
     ///
-    /// The errors of [`GcmKey::set_key`], with [`Error::InvalidInput`] when
-    /// `limit` is 0 or above 2^32 as the last check before the key is
-    /// changed.
+    /// Those of [`GcmKey::set_key`], in its order:
+    /// [`Error::NotOperational`], [`Error::InvalidInput`] for the length of
+    /// `key` and [`Error::AlgorithmRestricted`]. The last check before the
+    /// key is changed returns [`Error::InvalidInput`] when `limit` is 0 or
+    /// above 2^32. A module that fails during the expansion leaves the key
+    /// empty and returns [`Error::NotOperational`].
     pub fn set_key_with_limit(&mut self, key: &[u8], limit: u64) -> Result<(), Error> {
         self.set(key, 0, limit)
     }
@@ -436,7 +443,10 @@ pub enum ModeError {
     /// GCM: IV length is not 12 bytes (only the 96-bit IV form is
     /// implemented).
     InvalidIvLength,
-    /// GCM/CCM: authentication tag did not verify.
+    /// GCM/CCM: the authentication tag did not verify; for a CCM decryption
+    /// also a nonce outside 7 to 13 bytes or a ciphertext too long for its
+    /// nonce. CMAC: the MAC did not verify. KW/KWP: the integrity check
+    /// value did not verify.
     TagMismatch,
     /// GCM/CCM/CTR: buffer length mismatch between the input and the
     /// output. KW/KWP: a length the mode does not accept, below its
@@ -444,7 +454,8 @@ pub enum ModeError {
     LengthMismatch,
     /// CCM: nonce length is outside the SP 800-38C range (7..=13).
     InvalidNonceLength,
-    /// CCM: the tag buffer's length is not the key's tag length.
+    /// CCM/CMAC: the tag or MAC buffer's length is not the one the key was
+    /// set for.
     InvalidTagLength,
     /// CCM: plaintext is too long for the chosen nonce length
     /// (`Plen >= 2^(8*(15 - Nlen))`). GCM: plaintext or ciphertext is
@@ -455,11 +466,10 @@ pub enum ModeError {
     /// 2^32 − 8 bytes or whose wrapped length does not fit in a `usize`,
     /// or a ciphertext longer than 2^32 bytes.
     InvalidPayloadLength,
-    /// CCM: associated data is longer than
-    /// [`CCM_MAX_AAD_LEN`](crate::ccm::CCM_MAX_AAD_LEN), 2^64 − 2^16 − 1
-    /// bytes, the module's own limit, within the `Alen < 2^64` of SP
-    /// 800-38C Appendix A.1. GCM: associated data is longer than 2^61 − 1
-    /// bytes (SP 800-38D §5.2.1.1).
+    /// GCM: associated data is longer than 2^61 − 1 bytes (SP 800-38D
+    /// §5.2.1.1). No CCM function returns it: CCM's limit,
+    /// [`CCM_MAX_AAD_LEN`](crate::ccm::CCM_MAX_AAD_LEN), is above the
+    /// length of any slice.
     InvalidAadLength,
     /// The random bit generator produced no output; its own error is
     /// carried unchanged.
@@ -527,7 +537,7 @@ impl core::fmt::Display for ModeError {
             ),
             Self::InvalidNonceLength => write!(
                 f,
-                "CCM nonce must be 7..=13 bytes (SP 800-38C §A.2.1); \
+                "CCM nonce must be 7..=13 bytes (SP 800-38C Appendix A.1); \
                  pass a nonce in that range"
             ),
             Self::InvalidTagLength => write!(
@@ -600,11 +610,11 @@ pub(crate) fn refused_block(e: Error, written: usize, output: &mut [u8]) -> Mode
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-ECB at the key's size.
-/// Returns [`ModeError::InvalidPayloadLength`] when `input` is empty, and
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, [`Error::InvalidInput`] when no key
+/// is set, or [`Error::AlgorithmRestricted`] when the active profile does
+/// not permit AES-ECB at the key's size, which [`EcbKey::set_key`] does not
+/// check; [`ModeError::InvalidPayloadLength`] when `input` is empty; and
 /// [`ModeError::NotBlockAligned`] when the lengths differ or are not a
 /// multiple of 16. These errors leave `output` as it was.
 /// A module that enters its error state during the call ends it with
@@ -655,11 +665,11 @@ pub(crate) fn ecb_encrypt_core<B: BlockCipher>(
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-ECB at the key's size.
-/// Returns [`ModeError::InvalidPayloadLength`] when `input` is empty, and
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, [`Error::InvalidInput`] when no key
+/// is set, or [`Error::AlgorithmRestricted`] when the active profile does
+/// not permit AES-ECB at the key's size, which [`EcbKey::set_key`] does not
+/// check; [`ModeError::InvalidPayloadLength`] when `input` is empty; and
 /// [`ModeError::NotBlockAligned`] when the lengths differ or are not a
 /// multiple of 16. These errors leave `output` as it was.
 /// A module that enters its error state during the call ends it with
@@ -708,8 +718,9 @@ pub(crate) fn ecb_decrypt_core<B: BlockCipher>(
 ///
 /// # Errors
 ///
-/// [`ModeError::InvalidPayloadLength`] for a `text_len` of 0, and
-/// [`ModeError::NotBlockAligned`] for one that is not a multiple of 16.
+/// In this order: [`ModeError::InvalidPayloadLength`] for a `text_len` of
+/// 0, and [`ModeError::NotBlockAligned`] for one that is not a multiple of
+/// 16.
 #[doc(hidden)]
 pub fn check_cbc_len(text_len: usize) -> Result<(), ModeError> {
     if text_len == 0 {
@@ -731,13 +742,11 @@ pub fn check_cbc_len(text_len: usize) -> Result<(), ModeError> {
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-CBC at the key's size.
-/// Returns [`ModeError::InvalidPayloadLength`] when `plaintext` is empty,
-/// and [`ModeError::NotBlockAligned`] when the lengths differ or are not
-/// a multiple of 16. These errors leave `ciphertext_out` as it was.
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; [`ModeError::InvalidPayloadLength`] when `plaintext` is
+/// empty; and [`ModeError::NotBlockAligned`] when the lengths differ or are
+/// not a multiple of 16. These errors leave `ciphertext_out` as it was.
 /// A module that enters its error state during the call ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the last one. `ciphertext_out` is then zeroized, or left as it was when
@@ -788,13 +797,11 @@ pub(crate) fn cbc_encrypt_core<B: BlockCipher>(
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-CBC at the key's size.
-/// Returns [`ModeError::InvalidPayloadLength`] when `ciphertext` is empty,
-/// and [`ModeError::NotBlockAligned`] when the lengths differ or are not
-/// a multiple of 16. These errors leave `plaintext_out` as it was.
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; [`ModeError::InvalidPayloadLength`] when `ciphertext` is
+/// empty; and [`ModeError::NotBlockAligned`] when the lengths differ or are
+/// not a multiple of 16. These errors leave `plaintext_out` as it was.
 /// A module that enters its error state during the call ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the last one. `plaintext_out` is then zeroized, or left as it was when
@@ -872,11 +879,9 @@ fn inc32(ctr: &mut [u8; 16]) {
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-CTR at the key's size.
-/// Returns [`ModeError::LengthMismatch`] when `output` is shorter or
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; and [`ModeError::LengthMismatch`] when `output` is shorter or
 /// longer than `input`. These errors leave `output` as it was.
 /// A module that enters its error state during the call ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
@@ -1054,9 +1059,9 @@ const GCM_IV_MIN_STRENGTH_BITS: u32 = 96;
 ///
 /// # Errors
 ///
-/// [`ModeError::InvalidPayloadLength`] for a `text_len` above 2^36 − 32
-/// bytes, then [`ModeError::InvalidAadLength`] for an `aad_len` above
-/// 2^61 − 1 bytes.
+/// In this order: [`ModeError::InvalidPayloadLength`] for a `text_len`
+/// above 2^36 − 32 bytes, and [`ModeError::InvalidAadLength`] for an
+/// `aad_len` above 2^61 − 1 bytes.
 #[doc(hidden)]
 pub fn check_gcm_lengths(aad_len: usize, text_len: usize) -> Result<(), ModeError> {
     if text_len as u64 > GCM_MAX_TEXT_LEN {
@@ -1092,9 +1097,7 @@ pub struct GcmSealed {
 ///
 /// Checked in this order, each before any output is written:
 /// [`ModeError::Module`] carrying [`Error::NotOperational`] unless the
-/// module is `Operational`, [`Error::InvalidInput`] when no key is set, or
-/// [`Error::AlgorithmRestricted`] when the active profile does not permit
-/// AES-GCM at the key's size;
+/// module is `Operational`, or [`Error::InvalidInput`] when no key is set;
 /// [`ModeError::InvalidPayloadLength`] for a plaintext longer than
 /// 2^36 − 32 bytes and [`ModeError::InvalidAadLength`] for associated data
 /// longer than 2^61 − 1 bytes; [`ModeError::LengthMismatch`] when
@@ -1267,14 +1270,12 @@ fn ghash_final(y: &mut [u8; 16], h: &[u8; 16], aad: &[u8], ciphertext: &[u8]) {
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-GCM at the key's size; then, before
-/// any key material is used, [`ModeError::InvalidPayloadLength`] for a
-/// ciphertext longer than 2^36 − 32 bytes and
-/// [`ModeError::InvalidAadLength`] for associated data longer than
-/// 2^61 − 1 bytes; [`ModeError::InvalidIvLength`] when `iv` is not 12
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; then, before any key material is used,
+/// [`ModeError::InvalidPayloadLength`] for a ciphertext longer than
+/// 2^36 − 32 bytes and [`ModeError::InvalidAadLength`] for associated data
+/// longer than 2^61 − 1 bytes; [`ModeError::InvalidIvLength`] when `iv` is not 12
 /// bytes; [`ModeError::LengthMismatch`] when `plaintext_out` is not as
 /// long as `ciphertext`; and [`ModeError::TagMismatch`] when the tag does
 /// not verify. These errors leave `plaintext_out` as it was.
@@ -1283,8 +1284,8 @@ fn ghash_final(y: &mut [u8; 16], h: &[u8; 16], aad: &[u8], ciphertext: &[u8]) {
 /// [`Error::NotOperational`]. A block refused before any plaintext was
 /// written leaves `plaintext_out` as it was, and one refused later
 /// zeroizes it. The state is read again after the tag comparison and any
-/// decryption: a refusal there replaces the success or the
-/// [`ModeError::TagMismatch`], and zeroizes `plaintext_out` in both cases.
+/// decryption: a refusal there replaces the success or the refusal of a
+/// wrong tag, and zeroizes `plaintext_out` in both cases.
 pub fn gcm_decrypt(
     key: &GcmKey,
     iv: &[u8],

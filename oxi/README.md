@@ -166,7 +166,7 @@ sha (11)
   ok    SHA-256 KAT (NIST CAVP SHA256ShortMsg Len=8)
   ...
 aes (31)
-  ok    AES-256-GCM KAT (SP 800-38D / McGrew-Viega Case 15, encrypt+decrypt)
+  ok    AES-256-GCM KAT (McGrew-Viega test case 15, encrypt+decrypt)
   ...
 ml-kem (4)
   ok    ML-KEM-1024 CAST (key generation, FIPS 203, NIST ACVP vector)

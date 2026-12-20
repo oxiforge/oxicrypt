@@ -8,8 +8,8 @@
 //! | CTR mode                | SP 800-38A §6.5 | [`CtrKey`] | [`ctr`] |
 //! | GCM authenticated encrypt/decrypt | SP 800-38D (96-bit IV, 128-bit tag); encryption draws the whole IV from a caller-owned DRBG (§8.2.2) and returns it with the tag in [`GcmSealed`], the approved sources being the DRBG types of the `oxicrypt-drbg` crate, any other [`oxicrypt_module::Rbg`] implementation being outside the approved service; decryption takes the IV the encrypting party returned | [`GcmKey`] | [`gcm_encrypt`] (key, [`oxicrypt_module::Rbg`], AAD, plaintext, `ciphertext_out`) / [`gcm_decrypt`] (key, IV, AAD, ciphertext, tag, `plaintext_out`) |
 //! | CCM authenticated encrypt/decrypt | SP 800-38C | [`CcmKey`] | [`ccm_encrypt`] / [`ccm_decrypt`] |
-//! | Key Wrap (KW)           | SP 800-38F §6.2 / RFC 3394 | [`KwKey`] | [`kw_wrap`] / [`kw_unwrap`] (forward cipher), [`kw_wrap_inverse`] / [`kw_unwrap_inverse`] (inverse cipher) |
-//! | Key Wrap with Padding (KWP) | SP 800-38F §6.3 / RFC 5649 | [`KwKey`] | [`kwp_wrap`] / [`kwp_unwrap`] (forward cipher), [`kwp_wrap_inverse`] / [`kwp_unwrap_inverse`] (inverse cipher) |
+//! | Key Wrap (KW)           | SP 800-38F §6.2 / RFC 3394 | [`KwKey`] | [`kw_wrap`] (forward cipher) / [`kw_unwrap`] (inverse cipher); [`kw_wrap_inverse`] (inverse cipher) / [`kw_unwrap_inverse`] (forward cipher), §5.1 |
+//! | Key Wrap with Padding (KWP) | SP 800-38F §6.3 / RFC 5649 | [`KwKey`] | [`kwp_wrap`] (forward cipher) / [`kwp_unwrap`] (inverse cipher); [`kwp_wrap_inverse`] (inverse cipher) / [`kwp_unwrap_inverse`] (forward cipher), §5.1 |
 //!
 //! Each key type is bound to one mode, accepts a 16-, 24- or 32-byte key
 //! (AES-128, AES-192 or AES-256), and is not `Clone`.
@@ -18,9 +18,10 @@
 //! (`Clen = Tlen`) and decrypts it to an empty payload once the tag
 //! verifies, departing from SP 800-38C §6.2 step 1, which rejects
 //! `Clen ≤ Tlen`, because this crate's encryption of an empty payload
-//! produces `C = T`. CCM accepts associated data of at most
-//! [`ccm::CCM_MAX_AAD_LEN`] bytes, 2^64 − 2^16 − 1, within the
-//! `Alen < 2^64` of SP 800-38C Appendix A.1.
+//! produces the encrypted MAC alone, `T XOR MSB_Tlen(S0)`. CCM accepts
+//! associated data of at most [`ccm::CCM_MAX_AAD_LEN`] bytes,
+//! 2^64 − 2^16 − 1, within the byte length `a < 2^64` of SP 800-38C
+//! Appendix A.1.
 //!
 //! ```
 //! assert_eq!(oxicrypt_aes::ccm::CCM_MAX_AAD_LEN, u64::MAX - (1 << 16));
@@ -81,11 +82,12 @@
 //! unwritten, and the CCM one decrypts the 7-byte-nonce vector with
 //! byte 0 of its tag flipped and requires the output unwritten.
 //!
-//! Vectors come from the NIST AES example vectors that FIPS 197
-//! Appendix C points to, SP 800-38A Appendix F.2 / F.5, the
+//! The ECB vectors are single-block known answers; FIPS 197 Appendix C
+//! prints none and refers to NIST's published example values. The CBC and
+//! CTR vectors come from SP 800-38A Appendix F.2 / F.5. The others are the
 //! McGrew-Viega GCM Appendix B test cases, the NIST CAVP CCM vectors,
-//! RFC 3394 and RFC 5649, and the NIST ACVP-Server KW and KWP sample
-//! vectors.
+//! the RFC 3394 §4 and RFC 5649 §6 examples, and the NIST ACVP-Server KW
+//! and KWP sample vectors.
 //!
 //! ```
 //! assert_eq!(oxicrypt_aes::KATS.len(), 31);
@@ -161,7 +163,10 @@
 //! Between the two gates a mode function refuses a key that is not set with
 //! [`oxicrypt_module::Error::InvalidInput`]. The KWP functions gate on the
 //! KWP service although their key is a [`KwKey`], set under the KW
-//! service. Each mode function calls an ungated crate-private core, which
+//! service. The second gate of a mode function other than ECB's never
+//! refuses a call: the setter passed the same gate, every profile that
+//! admits KW at a key size admits KWP at it, and the profile does not
+//! change once the module is initialised. Each mode function calls an ungated crate-private core, which
 //! the power-up self-tests in [`KATS`] call directly during `SelfTest`.
 //!
 //! After that core's last computation, which for a function that verifies

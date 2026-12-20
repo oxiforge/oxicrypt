@@ -15,8 +15,9 @@
 //!     shift and the XOR of the block-size-specific constant
 //!     R_b = 0x87 for 128-bit blocks, masked by the shifted-out bit.
 //!   * **MAC generation** (§6.2 "MAC Generation Algorithm"):
-//!     split the message into n 128-bit blocks (with zero-padding of
-//!     the final block if needed, including for the empty message),
+//!     split the message into n 128-bit blocks (an incomplete final
+//!     block, the empty message's included, is padded with a 1 bit and
+//!     then 0 bits),
 //!     XOR the final block with K1 (if the last block was complete)
 //!     or K2 (if it was padded), and CBC-MAC with IV = 0^128. The
 //!     tag is the final CBC output truncated to Tlen.
@@ -319,10 +320,9 @@ fn shift_with_rb(b: &[u8; BLOCK_SIZE], out: &mut [u8; BLOCK_SIZE]) {
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit CMAC at the key's size; and [`ModeError::LengthMismatch`] when
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; and [`ModeError::LengthMismatch`] when
 /// `mac_out` is not the key's MAC length. These errors leave `mac_out` as
 /// it was.
 ///
@@ -360,17 +360,16 @@ pub fn cmac(key: &CmacKey, message: &[u8], mac_out: &mut [u8]) -> Result<(), Mod
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit CMAC at the key's size; [`ModeError::InvalidTagLength`] when
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; [`ModeError::InvalidTagLength`] when
 /// `mac` is not the key's MAC length; and [`ModeError::TagMismatch`] when
 /// `mac` is not the tag.
 ///
 /// A module that enters its error state during the call ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the comparison, where it replaces the success or the
-/// [`ModeError::TagMismatch`].
+/// refusal of a wrong MAC.
 pub fn cmac_verify(key: &CmacKey, message: &[u8], mac: &[u8]) -> Result<(), ModeError> {
     require_operational()?;
     require_allowed(key.service.ok_or(Error::InvalidInput)?)?;
@@ -469,19 +468,19 @@ pub(crate) fn full_tag(key: &[u8], msg: &[u8]) -> Result<[u8; BLOCK_SIZE], Error
 mod tests {
     use super::{BLOCK_SIZE, CmacKey, full_tag, shift_with_rb, subkeys_from_l_internal};
 
-    /// K1 and K2 of the SP 800-38B §D.1 AES-128 and §D.3 AES-256
-    /// examples, both from the key and from the example's L. AES-128's L
-    /// has its top bit clear and its K1 has it set; AES-256's L has it
-    /// set, so each value of the shifted-out bit reaches the R_b mask.
+    /// K1 and K2 of NIST's CMAC-AES128 and CMAC-AES256 examples, both from
+    /// the key and from the examples' L. AES-128's L has its top bit clear
+    /// and its K1 has it set; AES-256's L has it set, so each value of the
+    /// shifted-out bit reaches the R_b mask.
     #[test]
-    fn subkeys_match_sp800_38b_examples() {
+    fn subkeys_match_nist_cmac_examples() {
         /// An example's name, key, L, K1 and K2.
         type Example = (&'static str, &'static [u8], [u8; 16], [u8; 16], [u8; 16]);
 
         crate::test_support::start_module();
         let cases: [Example; 2] = [
             (
-                "D.1 AES-128",
+                "CMAC-AES128",
                 &[
                     0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09,
                     0xcf, 0x4f, 0x3c,
@@ -500,7 +499,7 @@ mod tests {
                 ],
             ),
             (
-                "D.3 AES-256",
+                "CMAC-AES256",
                 &[
                     0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe, 0x2b, 0x73, 0xae, 0xf0, 0x85,
                     0x7d, 0x77, 0x81, 0x1f, 0x35, 0x2c, 0x07, 0x3b, 0x61, 0x08, 0xd7, 0x2d, 0x98,
@@ -536,9 +535,9 @@ mod tests {
         }
     }
 
-    // NIST CMAC examples, AES-128 — Mlen = 0
+    // NIST AES_CMAC examples, CMAC-AES128 Example #1, the empty message
     #[test]
-    fn sp38b_d1_example1_aes128_empty() {
+    fn aes128_empty_message() {
         crate::test_support::start_module();
         let key: [u8; 16] = [
             0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf,
@@ -551,9 +550,9 @@ mod tests {
         assert_eq!(full_tag(&key, &[]).unwrap(), expected);
     }
 
-    // NIST CMAC examples, AES-128 — Mlen = 128
+    // NIST AES_CMAC examples, CMAC-AES128 Example #2, a 16-byte message
     #[test]
-    fn sp38b_d1_example2_aes128_one_block() {
+    fn aes128_one_block() {
         crate::test_support::start_module();
         let key: [u8; 16] = [
             0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf,
@@ -570,9 +569,9 @@ mod tests {
         assert_eq!(full_tag(&key, &msg).unwrap(), expected);
     }
 
-    // NIST CMAC examples, AES-192 — Mlen = 512
+    // NIST AES_CMAC examples, CMAC-AES192 Example #4, a 64-byte message
     #[test]
-    fn sp38b_d2_example4_aes192_four_blocks() {
+    fn aes192_four_blocks() {
         crate::test_support::start_module();
         let key: [u8; 24] = [
             0x8e, 0x73, 0xb0, 0xf7, 0xda, 0x0e, 0x64, 0x52, 0xc8, 0x10, 0xf3, 0x2b, 0x80, 0x90,
@@ -592,10 +591,10 @@ mod tests {
         assert_eq!(full_tag(&key, &msg).unwrap(), expected);
     }
 
-    // NIST CMAC examples, AES-256 — Mlen = 320
-    // (Partial final block — exercises the K2 subkey path.)
+    // A 40-byte message, whose partial final block takes the K2 path. NIST's
+    // AES_CMAC document has no example of this length.
     #[test]
-    fn sp38b_d3_example3_aes256_partial_block() {
+    fn aes256_partial_block() {
         crate::test_support::start_module();
         let key: [u8; 32] = [
             0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe, 0x2b, 0x73, 0xae, 0xf0, 0x85, 0x7d,

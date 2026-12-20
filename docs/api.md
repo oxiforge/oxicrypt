@@ -288,7 +288,7 @@ where it will stay and set it there.
 | `ccm_encrypt`, `ccm_decrypt` | CCM | 7- to 13-byte nonce, the key's tag length; under a nonce of `n` bytes, a payload below 2^(8 · (15 − n)) bytes |
 | `kw_wrap`, `kw_unwrap` | KW | SP 800-38F key wrap; multiples of 8 bytes, a plaintext of 2 to 2^54 − 1 semiblocks and a ciphertext of 3 to 2^54 |
 | `kwp_wrap`, `kwp_unwrap` | KWP | Key wrap with padding; a plaintext of 1 to 2^32 − 8 bytes, and a ciphertext of 16 to 2^32 bytes that is a multiple of 8 |
-| `kw_wrap_inverse`, `kw_unwrap_inverse`, `kwp_wrap_inverse`, `kwp_unwrap_inverse` | KW, KWP | Inverse-cipher direction, with the same lengths |
+| `kw_wrap_inverse`, `kw_unwrap_inverse`, `kwp_wrap_inverse`, `kwp_unwrap_inverse` | KW, KWP | The AES inverse cipher as the designated cipher function (SP 800-38F §5.1): a wrap runs the inverse cipher and an unwrap the forward cipher, with the same lengths |
 
 A text, payload, plaintext or ciphertext over its limit is
 `InvalidPayloadLength`, except that `ccm_decrypt` returns `TagMismatch`. A KW

@@ -1,8 +1,8 @@
 //! C ABI error codes and mapping from per-crate Error types.
 //!
 //! Each Rust error variant maps to an `OxiResult` discriminant.
-//! `OxiResult::Internal = 255` is reserved for "should-never-happen"
-//! cases.
+//! `OxiResult::Internal = 255` is for memory that could not be allocated
+//! and for cases that should not happen.
 //!
 //! Discriminants are banded by source crate so reviewers can locate
 //! the originating failure mode at a glance:
@@ -22,9 +22,14 @@
 //!   also returned by a DRBG handle another thread is using)
 //! - 34:          `KeyExhausted` (`oxicrypt_module::Error`), a call that the
 //!   key's invocation limit does not allow
-//! - 255:         Catch-all `Internal` (reserved)
+//! - 255:         `Internal`: memory that could not be allocated, and every
+//!   case that should not happen
 //!
-//! Three codes are mapped but returned by no exported function:
+//! Two AES codes are mapped but returned by no exported function,
+//! `InvalidIvLength = 21` and `InvalidTagLength = 25`: the C interface takes
+//! no IV length, and the tag or MAC length is the key's.
+//!
+//! Three DRBG codes are mapped but returned by no exported function:
 //! `ReseedRequired = 9`, `EntropyInputTooShort = 29` and
 //! `NonceTooShort = 30`. They are unreachable because the C interface takes no
 //! entropy input or nonce. Every C DRBG instantiate and reseed function
@@ -66,10 +71,15 @@ pub enum OxiResult {
     /// otherwise.
     AlreadyInitialized = 4,
     /// An argument the function does not accept: an invalid domain element (scalar, point), a
-    /// length out of range, overlapping ranges, a range past the top of the address space, or a
-    /// key handle of another mode.
+    /// length out of range or above `SIZE_MAX / 2`, overlapping ranges, a range past the top of
+    /// the address space, a key handle of another mode, or a DRBG handle inherited across
+    /// `fork`. An `oxi_aes_*_key_new*` function returns it for a key length other than 16, 24 or
+    /// 32 and for a tag length, MAC length, count or limit out of range. The AES functions, and
+    /// the DRBG functions for their optional inputs, return it for a NULL pointer with a non-zero
+    /// length where the pointer may be NULL with a length of 0.
     InvalidInput = 5,
-    /// Service blocked by the active algorithm profile. Requires process restart with different profile.
+    /// The active algorithm profile does not admit the service, or the DRBG passed to it. The
+    /// profile cannot change without a process restart.
     AlgorithmRestricted = 6,
     /// A service the module names but does not provide.
     NotImplemented = 7,
@@ -89,9 +99,13 @@ pub enum OxiResult {
     ReseedRequired = 9,
 
     // FFI-layer errors, and the output bound shared by several crates
-    /// Caller passed a NULL pointer where one is required.
+    /// Caller passed a NULL pointer where one is required, or a NULL pointer with a non-zero
+    /// length. The AES functions, and the DRBG functions for their optional inputs, return
+    /// `InvalidInput = 5` in the second case.
     NullPointer = 10,
-    /// Caller-allocated output buffer is smaller than the documented minimum.
+    /// Caller-allocated output buffer is smaller than the documented minimum. For AES-KWP,
+    /// `out_cap` is below the wrapped length or, once the key has verified, below the unwrapped
+    /// length. Nothing is written.
     BufferTooSmall = 11,
     /// Output bound exceeded. It is returned for:
     ///
@@ -116,30 +130,48 @@ pub enum OxiResult {
     OutputTooLong = 12,
 
     // AES-mode errors (oxicrypt_aes::ModeError)
-    /// Input length is not aligned to the cipher block size (where required).
+    /// An AES-CBC input is not a multiple of 16 bytes. An empty one returns
+    /// `InvalidPayloadLength = 26`.
     NotBlockAligned = 20,
-    /// IV length doesn't match the mode's specification (e.g. GCM requires exactly 12 bytes).
+    /// An IV length is not the mode's. No exported function returns it: the
+    /// C interface takes no IV length.
     InvalidIvLength = 21,
     /// Cryptographic verification mismatched.
     ///
-    /// Covers BOTH AEAD tag verification (AES-GCM, AES-CCM, AES-KW, AES-KWP)
-    /// AND signature verification (ECDSA `Ok(false)` from FIPS 186-5 §6.4.2,
+    /// Covers the tag of AES-GCM and AES-CCM, a CMAC, the integrity check
+    /// value of AES-KW and AES-KWP, and
+    /// signature verification (ECDSA `Ok(false)` from FIPS 186-5 §6.4.2,
     /// and the other `_verify` functions). The semantic is uniform: "the
     /// cryptographic verification primitive ran cleanly but the result
     /// disagrees with the claimed value." Distinct from
     /// [`OxiResult::InvalidInput`] (= 5), which signals input that failed
-    /// to decode BEFORE any cryptographic comparison. The AES mode
-    /// symbols write no output when they return this code.
+    /// to decode BEFORE any cryptographic comparison. `oxi_aes_ccm_open`
+    /// also returns it for a nonce outside 7 to 13 bytes and for a
+    /// ciphertext too long for its nonce. The AES functions write no
+    /// output when they return this code.
     TagMismatch = 22,
-    /// Input/output buffer length pair is mismatched (e.g. plaintext.len() != ciphertext.len()).
+    /// An AES-KW or AES-KWP input is too short or not a multiple of 8
+    /// bytes: a KW plaintext below 16 bytes, a KW ciphertext below 24, a
+    /// KWP ciphertext below 16, or any of these that is not a multiple of
+    /// 8; or an empty KWP plaintext.
     LengthMismatch = 23,
-    /// Nonce length doesn't match the mode's specification.
+    /// `oxi_aes_ccm_seal` was given a nonce outside 7 to 13 bytes.
+    /// `oxi_aes_ccm_open` returns `TagMismatch = 22` for one.
     InvalidNonceLength = 24,
-    /// Tag length doesn't match the mode's specification.
+    /// A tag or MAC length is not the key's. No exported function returns
+    /// it: the C interface takes the length from the key, and a constructor
+    /// given a length its mode does not allow returns `InvalidInput = 5`.
     InvalidTagLength = 25,
-    /// Payload length exceeds the mode's allowed maximum.
+    /// An AES input is longer than the mode allows: a GCM text above
+    /// 2^36 − 32 bytes, an `oxi_aes_ccm_seal` payload of 2^(8 × (15 − n))
+    /// bytes or more under a nonce of n bytes, a KW plaintext of 2^54
+    /// semiblocks of 8 bytes or more, a KW ciphertext above 2^54
+    /// semiblocks, a KWP plaintext above 2^32 − 8 bytes or a KWP ciphertext
+    /// above 2^32. Or an AES-CBC input is empty.
     InvalidPayloadLength = 26,
-    /// AAD length exceeds the mode's allowed maximum.
+    /// The associated data of an AES-GCM call is longer than 2^61 − 1
+    /// bytes. No AES-CCM function returns it: associated data above
+    /// `SIZE_MAX / 2` bytes returns `InvalidInput = 5`.
     InvalidAadLength = 27,
     /// The module was initialised without the pre-operational software
     /// integrity test, so it was never verified against its integrity
@@ -189,8 +221,10 @@ pub enum OxiResult {
     /// the count as it was, so a shorter message may still succeed.
     KeyExhausted = 34,
 
-    /// Catch-all for "should-never-happen" cases, including an error variant
-    /// this mapping does not name.
+    /// Memory could not be allocated, for the handle in a constructor or for
+    /// the buffer in which an operation stages its output, as every AES
+    /// operation but `oxi_aes_cmac_verify` does. Or a case that should not
+    /// happen, including an error variant this mapping does not name.
     Internal = 255,
 }
 

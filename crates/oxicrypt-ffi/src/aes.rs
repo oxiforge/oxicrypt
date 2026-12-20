@@ -661,10 +661,10 @@ unsafe fn key_invocations<K: ModeKey>(
 /// Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, and
 /// a key size the active profile does not permit `AlgorithmRestricted = 6`.
 /// The module state is read again before the handle is written: when the
-/// module has failed, the key is zeroized and released and 1 is returned.
-/// On any failure `*out` is unchanged. The buffer contract of every
-/// `oxi_aes_*` function, this one included, is stated at the top of this
-/// header.
+/// module has failed, the key is zeroized and released and
+/// `NotOperational = 1` is returned. On any failure `*out` is unchanged.
+/// The buffer contract of every `oxi_aes_*` function, this one included, is
+/// stated at the top of this header.
 ///
 /// # Safety
 ///
@@ -684,13 +684,16 @@ pub unsafe extern "C" fn oxi_aes_gcm_key_new(
 /// its count preloaded to `used`: the encryptions earlier instances of the
 /// same key bytes performed, as read from [`oxi_aes_gcm_key_invocations`].
 ///
-/// The codes are those of [`oxi_aes_gcm_key_new`], a NULL `key` returning
-/// 10 whatever `key_len` is and a module that is not operational 1, and
-/// after them `InvalidInput = 5` for a `used` above 2^32. A `used` of 2^32
-/// builds a key that is already exhausted. On any failure `*out` is
-/// unchanged. The operator sums the counts of every instance of one key and
-/// establishes a new key before the sum reaches 2^32; the module sees one
-/// instance only.
+/// The codes are those of [`oxi_aes_gcm_key_new`], in its order:
+/// `NullPointer = 10` for a NULL `key`, whatever `key_len` is, or `out`;
+/// `InvalidInput = 5`; `NotOperational = 1`; `Internal = 255` for a failed
+/// allocation; `InvalidInput = 5` for the `key_len`; and
+/// `AlgorithmRestricted = 6`. After them a `used` above 2^32 returns
+/// `InvalidInput = 5`, and a module that fails while the key is built
+/// `NotOperational = 1`. A `used` of 2^32 builds a key that is already
+/// exhausted. On any failure `*out` is unchanged. The operator sums the
+/// counts of every instance of one key and establishes a new key before the
+/// sum reaches 2^32; the module sees one instance only.
 ///
 /// # Safety
 ///
@@ -714,11 +717,15 @@ pub unsafe extern "C" fn oxi_aes_gcm_key_new_with_count(
 /// a count of 0 and a limit of `limit` encryptions: this instance's share
 /// of the 2^32 permitted under the key bytes.
 ///
-/// The codes are those of [`oxi_aes_gcm_key_new`], a NULL `key` returning
-/// 10 whatever `key_len` is and a module that is not operational 1, and
-/// after them `InvalidInput = 5` for a `limit` of 0 or above 2^32. On any
-/// failure `*out` is unchanged. The operator keeps the sum of the shares of
-/// one key at or below 2^32; the module does not see the other instances.
+/// The codes are those of [`oxi_aes_gcm_key_new`], in its order:
+/// `NullPointer = 10` for a NULL `key`, whatever `key_len` is, or `out`;
+/// `InvalidInput = 5`; `NotOperational = 1`; `Internal = 255` for a failed
+/// allocation; `InvalidInput = 5` for the `key_len`; and
+/// `AlgorithmRestricted = 6`. After them a `limit` of 0 or above 2^32
+/// returns `InvalidInput = 5`, and a module that fails while the key is
+/// built `NotOperational = 1`. On any failure `*out` is unchanged. The
+/// operator keeps the sum of the shares of one key at or below 2^32; the
+/// module does not see the other instances.
 ///
 /// # Safety
 ///
@@ -802,8 +809,10 @@ pub unsafe extern "C" fn oxi_aes_gcm_key_free(key: *mut OxiAesGcmKey) {
 /// `Uninstantiated = 8`, one whose reseed finds the entropy source busy
 /// returns `Busy = 32`, which costs the invocation that a handle in use
 /// does not, and one whose reseed fails returns `EntropyUnavailable = 33`
-/// with the module in its error state. On success the ciphertext, the IV
-/// and the tag are written. On any failure nothing of them survives in the
+/// with the module in its error state. The module state is read again
+/// before each output is written: when the module has failed,
+/// `NotOperational = 1` is returned. On success the ciphertext, the IV and
+/// the tag are written. On any failure nothing of them survives in the
 /// caller's buffers: an output copied before a later copy is refused is
 /// zeroed.
 ///
@@ -902,11 +911,12 @@ unsafe fn gcm_seal(
 /// a handle of another mode and a NULL pointer with a non-zero length. A
 /// module that is not operational returns `NotOperational = 1`.
 ///
-/// The length bounds of [`oxi_aes_gcm_seal`] then apply to `ct_len` and
-/// `aad_len`, with its codes 26 and 27. Staging memory that cannot be had
-/// returns `Internal = 255`, and a tag that does not verify
-/// `TagMismatch = 22`. The module state is read again after the comparison:
-/// when the module has failed, 1 is returned in place of 0 and of 22.
+/// Ciphertext longer than 2^36 − 32 bytes then returns
+/// `InvalidPayloadLength = 26`, and AAD longer than 2^61 − 1 bytes
+/// `InvalidAadLength = 27`. Staging memory that cannot be had returns
+/// `Internal = 255`, and a tag that does not verify `TagMismatch = 22`. The
+/// module state is read again after the comparison: when the module has
+/// failed, `NotOperational = 1` is returned in place of 0 and of 22.
 /// Decryption does not count against the key's limit. The plaintext is
 /// written only on success; on any failure nothing is.
 ///
@@ -996,8 +1006,8 @@ unsafe fn gcm_open(
 /// key size the active profile does not permit `AlgorithmRestricted = 6`,
 /// and a `tag_len` other than 8, 10, 12, 14 or 16 `InvalidInput = 5`. The
 /// module state is read again before the handle is written: when the module
-/// has failed, the key is zeroized and released and 1 is returned. On any
-/// failure `*out` is unchanged.
+/// has failed, the key is zeroized and released and `NotOperational = 1` is
+/// returned. On any failure `*out` is unchanged.
 ///
 /// # Safety
 ///
@@ -1023,9 +1033,13 @@ pub unsafe extern "C" fn oxi_aes_ccm_key_new(
 /// instances of the same key bytes performed, as read from
 /// [`oxi_aes_ccm_key_invocations`].
 ///
-/// The codes are those of [`oxi_aes_ccm_key_new`], a NULL `key` returning
-/// 10 whatever `key_len` is and a module that is not operational 1, and
-/// after them `InvalidInput = 5` for a `used` above 2^61. On any failure
+/// The codes are those of [`oxi_aes_ccm_key_new`], in its order:
+/// `NullPointer = 10` for a NULL `key`, whatever `key_len` is, or `out`;
+/// `InvalidInput = 5`; `NotOperational = 1`; `Internal = 255` for a failed
+/// allocation; `InvalidInput = 5` for the `key_len`;
+/// `AlgorithmRestricted = 6`; and `InvalidInput = 5` for the `tag_len`.
+/// After them a `used` above 2^61 returns `InvalidInput = 5`, and a module
+/// that fails while the key is built `NotOperational = 1`. On any failure
 /// `*out` is unchanged.
 ///
 /// # Safety
@@ -1102,7 +1116,9 @@ pub unsafe extern "C" fn oxi_aes_ccm_key_free(key: *mut OxiAesCcmKey) {
 /// `InvalidPayloadLength = 26`, neither charging the key's count. Staging
 /// memory that cannot be had returns `Internal = 255`, and an encryption
 /// that would take the key's count past 2^61 block-cipher invocations
-/// `KeyExhausted = 34`. The ciphertext and tag are written only on success.
+/// `KeyExhausted = 34`. The module state is read again before each output is
+/// written: when the module has failed, `NotOperational = 1` is returned.
+/// The ciphertext and tag are written only on success.
 /// On any failure nothing of them survives in the caller's buffers: a
 /// ciphertext copied before the tag's copy is refused is zeroed.
 ///
@@ -1198,9 +1214,9 @@ unsafe fn ccm_seal(
 /// cannot represent, and a tag that does not verify. Each is counted as a
 /// wrong tag over the same lengths is, and does the same block-cipher work.
 /// The module state is read again after the comparison: when the module has
-/// failed, 1 is returned in place of 0 and of 22. The tag is verified
-/// before any plaintext exists outside the module, and `pt` is written only
-/// on success.
+/// failed, `NotOperational = 1` is returned in place of 0 and of 22. The
+/// tag is verified before any plaintext exists outside the module, and `pt`
+/// is written only on success.
 ///
 /// # Safety
 ///
@@ -1335,8 +1351,8 @@ unsafe fn block_mode<K: ModeKey>(
 /// Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, and
 /// a key size the active profile does not permit `AlgorithmRestricted = 6`.
 /// The module state is read again before the handle is written: when the
-/// module has failed, the key is zeroized and released and 1 is returned.
-/// On any failure `*out` is unchanged.
+/// module has failed, the key is zeroized and released and
+/// `NotOperational = 1` is returned. On any failure `*out` is unchanged.
 ///
 /// # Safety
 ///
@@ -1379,7 +1395,9 @@ pub unsafe extern "C" fn oxi_aes_cbc_key_free(key: *mut OxiAesCbcKey) {
 ///
 /// A `len` of 0 then returns `InvalidPayloadLength = 26`, and one that is
 /// not a multiple of 16 `NotBlockAligned = 20`. Staging memory that cannot
-/// be had returns `Internal = 255`. `out` is written only on success.
+/// be had returns `Internal = 255`. The module state is read again before
+/// `out` is written: when the module has failed, `NotOperational = 1` is
+/// returned. `out` is written only on success.
 ///
 /// # Safety
 ///
@@ -1401,8 +1419,11 @@ pub unsafe extern "C" fn oxi_aes_cbc_encrypt(
 /// AES-CBC decryption (SP 800-38A §6.2).
 ///
 /// The buffers and codes of [`oxi_aes_cbc_encrypt`], with `in` the
-/// ciphertext and `out` the plaintext. A NULL `key` returns 10; a module
-/// that is not operational returns 1.
+/// ciphertext and `out` the plaintext: `NullPointer = 10` for a NULL `key`
+/// or `iv`, `InvalidInput = 5`, `NotOperational = 1`,
+/// `InvalidPayloadLength = 26` for a `len` of 0, `NotBlockAligned = 20` for
+/// one that is not a multiple of 16, `Internal = 255`, and
+/// `NotOperational = 1` when the module has failed before `out` is written.
 ///
 /// # Safety
 ///
@@ -1431,8 +1452,8 @@ pub unsafe extern "C" fn oxi_aes_cbc_decrypt(
 /// Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, and
 /// a key size the active profile does not permit `AlgorithmRestricted = 6`.
 /// The module state is read again before the handle is written: when the
-/// module has failed, the key is zeroized and released and 1 is returned.
-/// On any failure `*out` is unchanged.
+/// module has failed, the key is zeroized and released and
+/// `NotOperational = 1` is returned. On any failure `*out` is unchanged.
 ///
 /// # Safety
 ///
@@ -1475,7 +1496,9 @@ pub unsafe extern "C" fn oxi_aes_ctr_key_free(key: *mut OxiAesCtrKey) {
 /// `InvalidInput = 5`, as do a handle of another mode and a NULL `in` or
 /// `out` with a non-zero `len`. A module that is not operational returns
 /// `NotOperational = 1`, and staging memory that cannot be had
-/// `Internal = 255`. No counter block may repeat under one key (SP 800-38A
+/// `Internal = 255`. The module state is read again before `out` is
+/// written: when the module has failed, `NotOperational = 1` is returned.
+/// No counter block may repeat under one key (SP 800-38A
 /// Appendix B); that is the caller's duty. `out` is written only on success.
 ///
 /// # Safety
@@ -1642,8 +1665,8 @@ unsafe fn kwp(
 /// Then a `key_len` other than 16, 24 or 32 returns `InvalidInput = 5`, and
 /// a key size the active profile does not permit `AlgorithmRestricted = 6`.
 /// The module state is read again before the handle is written: when the
-/// module has failed, the key is zeroized and released and 1 is returned.
-/// On any failure `*out` is unchanged.
+/// module has failed, the key is zeroized and released and
+/// `NotOperational = 1` is returned. On any failure `*out` is unchanged.
 ///
 /// # Safety
 ///
@@ -1685,7 +1708,9 @@ pub unsafe extern "C" fn oxi_aes_kw_key_free(key: *mut OxiAesKwKey) {
 /// `pt_len` below 16 or not a multiple of 8 then returns
 /// `LengthMismatch = 23`, one of 2^54 semiblocks or more
 /// `InvalidPayloadLength = 26`, and staging memory that cannot be had
-/// `Internal = 255`. `out` is written only on success.
+/// `Internal = 255`. The module state is read again before `out` is
+/// written: when the module has failed, `NotOperational = 1` is returned.
+/// `out` is written only on success.
 ///
 /// # Safety
 ///
@@ -1714,9 +1739,9 @@ pub unsafe extern "C" fn oxi_aes_kw_wrap(
 /// `InvalidPayloadLength = 26`, staging memory that cannot be had
 /// `Internal = 255`, and an integrity check value that does not verify
 /// `TagMismatch = 22`. The module state is read again after the comparison:
-/// when the module has failed, 1 is returned in place of 0 and of 22. On
-/// any failure nothing is written to `out`: the unwrapped key is copied out
-/// only once it has verified.
+/// when the module has failed, `NotOperational = 1` is returned in place of
+/// 0 and of 22. On any failure nothing is written to `out`: the unwrapped
+/// key is copied out only once it has verified.
 ///
 /// # Safety
 ///
@@ -1745,8 +1770,10 @@ pub unsafe extern "C" fn oxi_aes_kw_unwrap(
 /// `NotOperational = 1`. A `pt_len` of 0 then returns
 /// `LengthMismatch = 23`, one above 2^32 − 8 `InvalidPayloadLength = 26`, an
 /// `out_cap` below the wrapped length `BufferTooSmall = 11`, and staging
-/// memory that cannot be had `Internal = 255`. `out` and `written` are
-/// written only on success. On any failure nothing of them survives in the
+/// memory that cannot be had `Internal = 255`. The module state is read
+/// again before each output is written: when the module has failed,
+/// `NotOperational = 1` is returned. `out` and `written` are written only on
+/// success. On any failure nothing of them survives in the
 /// caller's buffers: an `out` copied before the copy of `written` is refused
 /// is zeroed.
 ///
@@ -1795,10 +1822,10 @@ pub unsafe extern "C" fn oxi_aes_kwp_wrap(
 /// `Internal = 255`, an integrity check value or padding that does not
 /// verify `TagMismatch = 22`, and an `out_cap` below the unwrapped length
 /// `BufferTooSmall = 11`. `out_cap` is compared with the unwrapped length
-/// only after verification, so `TagMismatch = 22` takes precedence over
-/// `BufferTooSmall = 11`. The module state is read again after the
-/// comparison: when the module has failed, 1 is returned in place of 0, of
-/// 22 and of 11. The unwrapped key is copied out only once it has verified,
+/// only after verification, so 22 takes precedence over 11. The module
+/// state is read again after the comparison: when the module has failed,
+/// `NotOperational = 1` is returned in place of 0, of 22 and of 11. The
+/// unwrapped key is copied out only once it has verified,
 /// and on any failure nothing of `out` or `written` survives in the
 /// caller's buffers: an `out` copied before the copy of `written` is
 /// refused is zeroed.
@@ -1833,9 +1860,13 @@ pub unsafe extern "C" fn oxi_aes_kwp_unwrap(
     })
 }
 
-/// AES-KW wrap with the inverse cipher (SP 800-38F §6.4, KW-AE with
-/// CIPH⁻¹). The buffers and codes of [`oxi_aes_kw_wrap`]. A NULL `key`
-/// returns 10; a module that is not operational returns 1.
+/// AES-KW wrap with the inverse cipher as the designated cipher function
+/// (SP 800-38F §5.1 and §6.2, KW-AE).
+///
+/// The buffers and codes of [`oxi_aes_kw_wrap`]: `NullPointer = 10` for a
+/// NULL `key`, `InvalidInput = 5`, `NotOperational = 1`,
+/// `LengthMismatch = 23`, `InvalidPayloadLength = 26`, `Internal = 255`, and
+/// `NotOperational = 1` when the module has failed before `out` is written.
 ///
 /// # Safety
 ///
@@ -1851,12 +1882,15 @@ pub unsafe extern "C" fn oxi_aes_kw_wrap_inverse(
     code(unsafe { kw(key, pt, pt_len, out, Direction::Wrap, kw_wrap_inverse) })
 }
 
-/// AES-KW unwrap with the forward cipher (SP 800-38F §6.4, the inverse of
-/// [`oxi_aes_kw_wrap_inverse`]). The buffers and codes of
-/// [`oxi_aes_kw_unwrap`]; on any failure nothing is written to `out`. A
-/// NULL `key` returns 10; a module that is not operational returns 1. The
-/// module state is read again after the comparison: when the module has
-/// failed, 1 is returned in place of 0 and of 22.
+/// AES-KW unwrap with the forward cipher, the inverse of
+/// [`oxi_aes_kw_wrap_inverse`] (SP 800-38F §5.1 and §6.2, KW-AD).
+///
+/// The buffers and codes of [`oxi_aes_kw_unwrap`]: `NullPointer = 10` for a
+/// NULL `key`, `InvalidInput = 5`, `NotOperational = 1`,
+/// `LengthMismatch = 23`, `InvalidPayloadLength = 26`, `Internal = 255` and
+/// `TagMismatch = 22`. The module state is read again after the comparison:
+/// when the module has failed, `NotOperational = 1` is returned in place of
+/// 0 and of 22. On any failure nothing is written to `out`.
 ///
 /// # Safety
 ///
@@ -1872,9 +1906,14 @@ pub unsafe extern "C" fn oxi_aes_kw_unwrap_inverse(
     code(unsafe { kw(key, ct, ct_len, out, Direction::Unwrap, kw_unwrap_inverse) })
 }
 
-/// AES-KWP wrap with the inverse cipher (SP 800-38F §6.4, KWP-AE with
-/// CIPH⁻¹). The buffers and codes of [`oxi_aes_kwp_wrap`]. A NULL `key`
-/// returns 10; a module that is not operational returns 1.
+/// AES-KWP wrap with the inverse cipher as the designated cipher function
+/// (SP 800-38F §5.1 and §6.3, KWP-AE).
+///
+/// The buffers and codes of [`oxi_aes_kwp_wrap`]: `NullPointer = 10` for a
+/// NULL `key` or `written`, `InvalidInput = 5`, `NotOperational = 1`,
+/// `LengthMismatch = 23`, `InvalidPayloadLength = 26`,
+/// `BufferTooSmall = 11`, `Internal = 255`, and `NotOperational = 1` when
+/// the module has failed before an output is written.
 ///
 /// # Safety
 ///
@@ -1904,14 +1943,17 @@ pub unsafe extern "C" fn oxi_aes_kwp_wrap_inverse(
     })
 }
 
-/// AES-KWP unwrap with the forward cipher (SP 800-38F §6.4, the inverse of
-/// [`oxi_aes_kwp_wrap_inverse`]). The buffers and codes of
-/// [`oxi_aes_kwp_unwrap`], including its precedence of `TagMismatch = 22`
-/// over `BufferTooSmall = 11`; on any failure nothing of `out` or `written`
-/// survives in the caller's buffers. A NULL `key` returns 10; a module that
-/// is not operational returns 1. The module state is read again after the
-/// comparison: when the module has failed, 1 is returned in place of 0, of
-/// 22 and of 11.
+/// AES-KWP unwrap with the forward cipher, the inverse of
+/// [`oxi_aes_kwp_wrap_inverse`] (SP 800-38F §5.1 and §6.3, KWP-AD).
+///
+/// The buffers and codes of [`oxi_aes_kwp_unwrap`]: `NullPointer = 10` for
+/// a NULL `key` or `written`, `InvalidInput = 5`, `NotOperational = 1`,
+/// `LengthMismatch = 23`, `InvalidPayloadLength = 26`, `Internal = 255`,
+/// `TagMismatch = 22`, and `BufferTooSmall = 11` only once the key has
+/// verified. The module state is read again after the comparison: when the
+/// module has failed, `NotOperational = 1` is returned in place of 0, of 22
+/// and of 11. On any failure nothing of `out` or `written` survives in the
+/// caller's buffers.
 ///
 /// # Safety
 ///
@@ -1955,9 +1997,9 @@ pub unsafe extern "C" fn oxi_aes_kwp_unwrap_inverse(
 /// key size the active profile does not permit `AlgorithmRestricted = 6`,
 /// and a `mac_len` outside 8 to 16 `InvalidInput = 5`. The module state is
 /// read again before the handle is written: when the module has failed, the
-/// key is zeroized and released and 1 is returned. On any failure `*out` is
-/// unchanged. SP 800-38B Appendix B recommends at most 2^48 messages under
-/// one key.
+/// key is zeroized and released and `NotOperational = 1` is returned. On any
+/// failure `*out` is unchanged. SP 800-38B Appendix B recommends at most
+/// 2^48 messages under one key.
 ///
 /// # Safety
 ///
@@ -2001,7 +2043,9 @@ pub unsafe extern "C" fn oxi_aes_cmac_key_free(key: *mut OxiAesCmacKey) {
 /// returns `InvalidInput = 5`, as do a handle of another mode and a NULL
 /// `msg` with a non-zero `msg_len`. A module that is not operational returns
 /// `NotOperational = 1`, and staging memory that cannot be had
-/// `Internal = 255`. `mac` is written only on success.
+/// `Internal = 255`. The module state is read again before `mac` is
+/// written: when the module has failed, `NotOperational = 1` is returned.
+/// `mac` is written only on success.
 ///
 /// # Safety
 ///
@@ -2064,7 +2108,8 @@ unsafe fn cmac_compute(
 /// a non-zero `msg_len`. A module that is not operational returns
 /// `NotOperational = 1`. A MAC that does not verify returns
 /// `TagMismatch = 22`. The module state is read again after the comparison:
-/// when the module has failed, 1 is returned in place of 0 and of 22.
+/// when the module has failed, `NotOperational = 1` is returned in place of
+/// 0 and of 22.
 /// Nothing is written.
 ///
 /// # Safety

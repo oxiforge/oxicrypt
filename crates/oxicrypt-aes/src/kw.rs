@@ -22,8 +22,8 @@
 //!     block encrypt (when the padded input fits in 16 bytes) or feeds
 //!     the result into the standard KW wrapping function.
 //!
-//! Each mode is exposed in two cipher directions, both defined by
-//! SP 800-38F §5.1 / §6.2:
+//! Each mode is exposed in two cipher directions. SP 800-38F §5.1 lets the
+//! designated cipher function of §6.2 and §6.3 be either direction of AES:
 //!
 //!   * **Forward cipher** (the default, ACVP `kwCipher = "cipher"`):
 //!     the W function uses the AES forward cipher (encrypt) for wrap
@@ -186,7 +186,7 @@ const KWP_MAX_PLAINTEXT_LEN: u64 = KWP_MAX_CIPHERTEXT_LEN - SEMI as u64;
 ///
 /// # Errors
 ///
-/// [`ModeError::LengthMismatch`] for an empty plaintext, and
+/// In this order: [`ModeError::LengthMismatch`] for an empty plaintext, and
 /// [`ModeError::InvalidPayloadLength`] for one longer than 2^32 − 8 bytes
 /// or one whose wrapped length does not fit in a `usize` (on a 32-bit
 /// target, one longer than 2^32 − 16 bytes).
@@ -210,9 +210,9 @@ pub fn kwp_wrapped_len(plaintext_len: usize) -> Result<usize, ModeError> {
 ///
 /// # Errors
 ///
-/// [`ModeError::LengthMismatch`] below 16 bytes or for a length that is
-/// not a multiple of 8, and then [`ModeError::InvalidPayloadLength`] above
-/// 2^32 bytes.
+/// In this order: [`ModeError::LengthMismatch`] below 16 bytes or for a
+/// length that is not a multiple of 8, and
+/// [`ModeError::InvalidPayloadLength`] above 2^32 bytes.
 #[doc(hidden)]
 pub fn check_kwp_ciphertext_len(ciphertext_len: usize) -> Result<(), ModeError> {
     if ciphertext_len < 2 * SEMI || ciphertext_len % SEMI != 0 {
@@ -273,9 +273,9 @@ fn kw_unwrap_semiblock_bound(ciphertext_semiblocks: u64) -> Result<(), ModeError
 ///
 /// # Errors
 ///
-/// [`ModeError::LengthMismatch`] below 16 bytes or for a length that is
-/// not a multiple of 8, and [`ModeError::InvalidPayloadLength`] at 2^54
-/// semiblocks or more.
+/// In this order: [`ModeError::LengthMismatch`] below 16 bytes or for a
+/// length that is not a multiple of 8, and
+/// [`ModeError::InvalidPayloadLength`] at 2^54 semiblocks or more.
 #[doc(hidden)]
 pub fn check_kw_plaintext_len(plaintext_len: usize) -> Result<(), ModeError> {
     kw_wrap_semiblock_bound(semiblocks(plaintext_len)?)
@@ -286,9 +286,9 @@ pub fn check_kw_plaintext_len(plaintext_len: usize) -> Result<(), ModeError> {
 ///
 /// # Errors
 ///
-/// [`ModeError::LengthMismatch`] below 24 bytes or for a length that is
-/// not a multiple of 8, and [`ModeError::InvalidPayloadLength`] above 2^54
-/// semiblocks.
+/// In this order: [`ModeError::LengthMismatch`] below 24 bytes or for a
+/// length that is not a multiple of 8, and
+/// [`ModeError::InvalidPayloadLength`] above 2^54 semiblocks.
 #[doc(hidden)]
 pub fn check_kw_ciphertext_len(ciphertext_len: usize) -> Result<(), ModeError> {
     kw_unwrap_semiblock_bound(semiblocks(ciphertext_len)?)
@@ -426,15 +426,14 @@ fn ct_eq8(a: &[u8; SEMI], b: &[u8; SEMI]) -> bool {
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-KW at the key's size.
-/// Returns [`ModeError::InvalidPayloadLength`] when `plaintext` is 2^54
-/// semiblocks or longer, and [`ModeError::LengthMismatch`] when it is
-/// shorter than 16 bytes or not a multiple of 8, or `ciphertext_out` is
-/// not `plaintext.len() + 8` bytes. These errors leave `ciphertext_out` as
-/// it was.
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; [`ModeError::LengthMismatch`] when `plaintext` is shorter
+/// than 16 bytes or not a multiple of 8;
+/// [`ModeError::InvalidPayloadLength`] when it is 2^54 semiblocks or
+/// longer; and [`ModeError::LengthMismatch`] when `ciphertext_out` is not
+/// `plaintext.len() + 8` bytes. These errors leave `ciphertext_out` as it
+/// was.
 /// A module that enters its error state during the wrap ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the last one, and `ciphertext_out` is then zeroized, so no part of the
@@ -498,19 +497,18 @@ fn kw_wrap_into<B: BlockCipher>(
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-KW at the key's size.
-/// Returns [`ModeError::TagMismatch`] if the ICV did not verify,
-/// [`ModeError::InvalidPayloadLength`] when `ciphertext` is longer than
-/// 2^54 semiblocks, and [`ModeError::LengthMismatch`] when it is shorter
-/// than 24 bytes or not a multiple of 8, or `plaintext_out` is not
-/// `ciphertext.len() - 8` bytes.
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; [`ModeError::LengthMismatch`] when `ciphertext` is shorter
+/// than 24 bytes or not a multiple of 8;
+/// [`ModeError::InvalidPayloadLength`] when it is longer than 2^54
+/// semiblocks; [`ModeError::LengthMismatch`] when `plaintext_out` is not
+/// `ciphertext.len() - 8` bytes; and [`ModeError::TagMismatch`] if the ICV
+/// did not verify.
 /// A module that enters its error state during the unwrap ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the ICV is compared, where it replaces the success or the
-/// [`ModeError::TagMismatch`].
+/// refusal of a key that did not verify.
 pub fn kw_unwrap(
     key: &KwKey,
     ciphertext: &[u8],
@@ -567,14 +565,12 @@ fn kw_unwrap_into<B: BlockCipher>(
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-KWP at the key's size.
-/// Returns [`ModeError::LengthMismatch`] when `plaintext` is empty,
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; [`ModeError::LengthMismatch`] when `plaintext` is empty;
 /// [`ModeError::InvalidPayloadLength`] when it is longer than 2^32 − 8
 /// bytes or when its wrapped length does not fit in a `usize` (on a 32-bit
-/// target, when it is longer than 2^32 − 16 bytes), and then
+/// target, when it is longer than 2^32 − 16 bytes); and
 /// [`ModeError::LengthMismatch`] when `ciphertext_out` is shorter than the
 /// wrapped length. These errors leave `ciphertext_out` as it was.
 /// A module that enters its error state during the wrap ends it with
@@ -665,7 +661,8 @@ fn kwp_wrap_into<B: BlockCipher>(
         block(cipher, started, &mut blk.bytes)?;
         ciphertext_out.copy_from_slice(&blk.bytes);
     } else {
-        // SP 800-38F §6.3 Algorithm 5 step 6: C = W(S), S = AIV || padded_PT.
+        // SP 800-38F §6.3 Algorithm 5 step 5: if len(P) > 64, then
+        // C = W(S), S = AIV || padded_PT.
         ciphertext_out[SEMI..SEMI + mli].copy_from_slice(plaintext);
         for b in &mut ciphertext_out[SEMI + mli..] {
             *b = 0;
@@ -692,11 +689,9 @@ fn kwp_wrap_into<B: BlockCipher>(
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-KWP at the key's size.
-/// Returns, before any block-cipher call, [`ModeError::LengthMismatch`]
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; before any block-cipher call, [`ModeError::LengthMismatch`]
 /// when `ciphertext` is shorter than 16 bytes or not a multiple of 8,
 /// [`ModeError::InvalidPayloadLength`] when it is longer than 2^32 bytes,
 /// and [`ModeError::LengthMismatch`] when `plaintext_out_scratch` is not
@@ -707,7 +702,7 @@ fn kwp_wrap_into<B: BlockCipher>(
 /// A module that enters its error state during the unwrap ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the integrity check, where it replaces the success or the
-/// [`ModeError::TagMismatch`].
+/// refusal of a key that did not verify.
 pub fn kwp_unwrap(
     key: &KwKey,
     ciphertext: &[u8],
@@ -806,9 +801,10 @@ pub fn kwp_check_internal(aiv: &[u8; SEMI], padded: &[u8]) -> Result<usize, Mode
     kwp_check(aiv, padded)
 }
 
-// The inverse-cipher direction (SP 800-38F §6.2, ACVP kwCipher = "inverse")
-// inverts only the AES block direction, so these copies of W and W^-1 differ
-// from the forward ones in the block call alone.
+// With the inverse cipher as the designated cipher function (SP 800-38F §5.1,
+// with §6.2 and §6.3, ACVP kwCipher = "inverse") only the AES block direction
+// is inverted, so these copies of W and W^-1 differ from the forward ones in
+// the block call alone.
 
 /// [`w_core`] over the AES inverse cipher.
 fn w_core_inverse_cipher<B: BlockCipher>(
@@ -861,21 +857,20 @@ fn w_core_inverse_cipher_inv<B: BlockCipher>(
     Ok(())
 }
 
-/// AES-KW wrap with the inverse cipher direction (SP 800-38F §6.2,
-/// ACVP `kwCipher = "inverse"`).
+/// AES-KW wrap with the AES inverse cipher (SP 800-38F §5.1 and §6.2, ACVP
+/// `kwCipher = "inverse"`).
 ///
 /// Same input/output contract as [`kw_wrap`], including its bound of
 /// fewer than 2^54 plaintext semiblocks.
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-KW at the key's size.
-/// Returns [`ModeError::InvalidPayloadLength`] and
-/// [`ModeError::LengthMismatch`] as [`kw_wrap`] does. These errors leave
-/// `ciphertext_out` as it was.
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; and, as [`kw_wrap`] returns them,
+/// [`ModeError::LengthMismatch`] and [`ModeError::InvalidPayloadLength`] for
+/// `plaintext` and [`ModeError::LengthMismatch`] for `ciphertext_out`. These
+/// errors leave `ciphertext_out` as it was.
 /// A module that enters its error state during the wrap ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the last one, and `ciphertext_out` is then zeroized, so no part of the
@@ -907,8 +902,9 @@ pub(crate) fn kw_wrap_inverse_core<B: BlockCipher>(
     wipe_on_error(result, WipedBuffer::KwWrapOutput, ciphertext_out)
 }
 
-/// AES-KW unwrap with the inverse cipher direction (SP 800-38F §6.2,
-/// ACVP `kwCipher = "inverse"`).
+/// AES-KW unwrap with the AES forward cipher, the inverse of
+/// [`kw_wrap_inverse`] (SP 800-38F §5.1 and §6.2, ACVP
+/// `kwCipher = "inverse"`).
 ///
 /// Same input/output contract as [`kw_unwrap`], including its bound of
 /// at most 2^54 ciphertext semiblocks and the zeroized output on every
@@ -916,18 +912,17 @@ pub(crate) fn kw_wrap_inverse_core<B: BlockCipher>(
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-KW at the key's size.
-/// Returns [`ModeError::TagMismatch`] on ICV mismatch, including the case
-/// where the input was wrapped with the forward cipher direction, and
-/// [`ModeError::InvalidPayloadLength`] and [`ModeError::LengthMismatch`]
-/// as [`kw_unwrap`] does.
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; as [`kw_unwrap`] returns them, [`ModeError::LengthMismatch`]
+/// and [`ModeError::InvalidPayloadLength`] for `ciphertext` and
+/// [`ModeError::LengthMismatch`] for `plaintext_out`; and
+/// [`ModeError::TagMismatch`] on ICV mismatch, including the case where the
+/// input was wrapped with the forward cipher direction.
 /// A module that enters its error state during the unwrap ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the ICV is compared, where it replaces the success or the
-/// [`ModeError::TagMismatch`].
+/// refusal of a key that did not verify.
 pub fn kw_unwrap_inverse(
     key: &KwKey,
     ciphertext: &[u8],
@@ -954,8 +949,8 @@ pub(crate) fn kw_unwrap_inverse_core<B: BlockCipher>(
     wipe_on_error(result, WipedBuffer::KwUnwrapOutput, plaintext_out)
 }
 
-/// AES-KWP wrap with the inverse cipher direction (SP 800-38F §6.3,
-/// ACVP `kwCipher = "inverse"`).
+/// AES-KWP wrap with the AES inverse cipher (SP 800-38F §5.1 and §6.3, ACVP
+/// `kwCipher = "inverse"`).
 ///
 /// Same input/output contract as [`kwp_wrap`].
 ///
@@ -965,13 +960,12 @@ pub(crate) fn kw_unwrap_inverse_core<B: BlockCipher>(
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-KWP at the key's size.
-/// Returns [`ModeError::InvalidPayloadLength`] and
-/// [`ModeError::LengthMismatch`] as [`kwp_wrap`] does. These errors leave
-/// `ciphertext_out` as it was.
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; and, as [`kwp_wrap`] returns them,
+/// [`ModeError::LengthMismatch`] and [`ModeError::InvalidPayloadLength`] for
+/// `plaintext` and [`ModeError::LengthMismatch`] for `ciphertext_out`. These
+/// errors leave `ciphertext_out` as it was.
 /// A module that enters its error state during the wrap ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the last one, and the wrapped length at the front of `ciphertext_out` is
@@ -1008,8 +1002,9 @@ pub(crate) fn kwp_wrap_inverse_core<B: BlockCipher>(
     wipe_on_error(result, WipedBuffer::KwWrapOutput, ciphertext_out)
 }
 
-/// AES-KWP unwrap with the inverse cipher direction (SP 800-38F §6.3,
-/// ACVP `kwCipher = "inverse"`).
+/// AES-KWP unwrap with the AES forward cipher, the inverse of
+/// [`kwp_wrap_inverse`] (SP 800-38F §5.1 and §6.3, ACVP
+/// `kwCipher = "inverse"`).
 ///
 /// Same input/output contract as [`kwp_unwrap`], including the zeroized
 /// output on every error after the service gates and the single
@@ -1017,18 +1012,19 @@ pub(crate) fn kwp_wrap_inverse_core<B: BlockCipher>(
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-KWP at the key's size.
-/// Returns [`ModeError::TagMismatch`] on ICV-prefix mismatch, a declared
-/// `mli` out of range, a non-zero padding octet, or input wrapped with the
-/// forward cipher direction, and [`ModeError::InvalidPayloadLength`] and
-/// [`ModeError::LengthMismatch`] as [`kwp_unwrap`] does.
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; as [`kwp_unwrap`] returns them,
+/// [`ModeError::LengthMismatch`] and [`ModeError::InvalidPayloadLength`] for
+/// `ciphertext` and [`ModeError::LengthMismatch`] for
+/// `plaintext_out_scratch`; and
+/// [`ModeError::TagMismatch`] on ICV-prefix mismatch, a declared `mli` out
+/// of range, a non-zero padding octet, or input wrapped with the forward
+/// cipher direction.
 /// A module that enters its error state during the unwrap ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
 /// the integrity check, where it replaces the success or the
-/// [`ModeError::TagMismatch`].
+/// refusal of a key that did not verify.
 pub fn kwp_unwrap_inverse(
     key: &KwKey,
     ciphertext: &[u8],

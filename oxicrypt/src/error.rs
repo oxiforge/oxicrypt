@@ -42,7 +42,8 @@ pub enum Error {
     AlreadyInitialized,
     /// Code 5: an input was refused.
     InvalidInput,
-    /// Code 6: the active algorithm profile does not permit the service.
+    /// Code 6: the active algorithm profile does not permit the service, or
+    /// the DRBG passed to it.
     AlgorithmRestricted,
     /// Code 7: the service is not implemented.
     NotImplemented,
@@ -52,31 +53,40 @@ pub enum Error {
     ReseedRequired,
     /// Code 10: a required pointer was null.
     NullPointer,
-    /// Code 11: an output buffer was smaller than the documented minimum.
+    /// Code 11: an output buffer was smaller than the documented minimum,
+    /// or than the wrapped or unwrapped length of AES-KWP.
     BufferTooSmall,
     /// Code 12: more output was requested than the algorithm permits. Also
     /// returned by the crate, without calling the library, when a requested
     /// length exceeds the bound for an output the crate allocates.
     OutputTooLong,
-    /// Code 20: an input was not a whole number of blocks.
+    /// Code 20: an AES-CBC input was not a multiple of 16 bytes.
     NotBlockAligned,
-    /// Code 21: an IV length was not the mode's.
+    /// Code 21: an IV length was not the mode's. The library returns it from
+    /// no function.
     InvalidIvLength,
-    /// Code 22 from an AEAD decryption: the authentication tag did not verify.
+    /// Code 22 from an AES function: a GCM or CCM tag, a CMAC, or a KW or KWP
+    /// integrity check value did not verify. A CCM decryption also returns it
+    /// for a nonce outside 7 to 13 bytes and for a ciphertext too long for
+    /// its nonce.
     TagMismatch,
-    /// Code 23: an input and output buffer differ in length. Also returned by
-    /// the crate, without calling the library, when a caller's output slice
-    /// is not the input's length.
+    /// Code 23: an AES-KW or AES-KWP input is too short or not a multiple of
+    /// 8 bytes, or a KWP plaintext is empty. Also returned by the crate,
+    /// without calling the library, when a caller's output slice is not the
+    /// length the operation writes.
     LengthMismatch,
-    /// Code 24: a nonce length was not the mode's.
+    /// Code 24: the nonce of an AES-CCM encryption is outside 7 to 13 bytes.
     InvalidNonceLength,
-    /// Code 25: a tag length was not the mode's. Also returned by the crate,
-    /// without calling the library, when a tag or MAC slice is not the key's
-    /// fixed length.
+    /// Code 25: a tag length was not the mode's. The library returns it from
+    /// no function. The crate returns it, without calling the library, when a
+    /// tag or MAC slice is not the key's fixed length.
     InvalidTagLength,
-    /// Code 26: a payload was longer than the mode permits.
+    /// Code 26: an AES input was longer than the mode permits, or an AES-CBC
+    /// input was empty. Also returned by the crate, without calling the
+    /// library, for a GCM text too long to allocate an output for.
     InvalidPayloadLength,
-    /// Code 27: associated data was longer than the mode permits.
+    /// Code 27: the associated data of an AES-GCM call is longer than
+    /// 2^61 − 1 bytes.
     InvalidAadLength,
     /// Code 28: the module was initialised without its integrity test.
     IntegrityUnverified,
@@ -105,7 +115,9 @@ pub enum Error {
     /// count past 2^61 block-cipher invocations (SP 800-38C §5.1) and leaves
     /// the count as it was, so a shorter message may still succeed.
     KeyExhausted,
-    /// Code 255: an internal error of the library.
+    /// Code 255: the library could not allocate a handle or its staging
+    /// memory, or met a case that should not happen. Also returned by the
+    /// crate when the library reports a result that cannot be right.
     Internal,
     /// Code 22 from a signature verification: the signature did not verify,
     /// or the signature or key did not decode.
@@ -242,7 +254,9 @@ impl fmt::Display for Error {
             }
             Self::Busy => f.write_str("DRBG handle or seed path busy; retry after a pause"),
             Self::EntropyUnavailable => f.write_str("entropy source failed"),
-            Self::KeyExhausted => f.write_str("key has reached its mode's invocation limit"),
+            Self::KeyExhausted => {
+                f.write_str("key cannot serve the call within its invocation limit")
+            }
             Self::Internal => f.write_str("internal error in the library"),
             Self::SignatureInvalid => f.write_str("signature did not verify"),
             Self::Unknown(code) => write!(f, "unknown status code {code}"),

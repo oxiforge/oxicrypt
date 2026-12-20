@@ -7,15 +7,17 @@
 //! truncated keystream prefix, a flipped byte) says so at its
 //! definition. The sources:
 //!
-//!   * **ECB** — the NIST AES example vectors that FIPS 197 Appendix C
-//!     points to (AES-128/192/256, single block).
+//!   * **ECB** — single-block known answers for AES-128/192/256. FIPS 197
+//!     Appendix C prints none and refers to NIST's published example
+//!     values.
 //!   * **CBC** — SP 800-38A Appendix F.2 (AES-128 in F.2.1, AES-192
 //!     in F.2.3, AES-256 in F.2.5).
 //!   * **CTR** — SP 800-38A Appendix F.5 (AES-128 in F.5.1, AES-192
 //!     in F.5.3, AES-256 in F.5.5), and the first 56 bytes of F.5.5,
 //!     which end inside a block.
-//!   * **GCM** — NIST-published "GCM Test Vectors" (McGrew & Viega
-//!     AES-GCM reference Appendix B):
+//!   * **GCM** — the AES test vectors of McGrew and Viega's GCM
+//!     specification, the submission to NIST, Appendix B (SP 800-38D
+//!     prints none):
 //!     - AES-128 Test Case 3
 //!     - AES-192 Test Case 9
 //!     - AES-256 Test Case 15
@@ -63,49 +65,44 @@ const SP38A_PT: [u8; 64] = [
     0xf6, 0x9f, 0x24, 0x45, 0xdf, 0x4f, 0x9b, 0x17, 0xad, 0x2b, 0x41, 0x7b, 0xe6, 0x6c, 0x37, 0x10,
 ];
 
-// ECB: the NIST AES example vectors (FIPS 197 Appendix C).
-
-// Appendix C uses a single 16-byte plaintext with key=0x000102..0f.
-const FIPS197_PT: [u8; 16] = [
+// ECB: one 16-byte plaintext, under the key bytes 0x00, 0x01, 0x02 and so on.
+const ONE_BLOCK_PT: [u8; 16] = [
     0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
 ];
 
-// AES-128 — NIST AES example vectors, AES-128
-const FIPS197_KEY128: [u8; 16] = [
+const ONE_BLOCK_KEY128: [u8; 16] = [
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
 ];
-const FIPS197_CT128: [u8; 16] = [
+const ONE_BLOCK_CT128: [u8; 16] = [
     0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a,
 ];
 
-// AES-192 — NIST AES example vectors, AES-192
-const FIPS197_KEY192: [u8; 24] = [
+const ONE_BLOCK_KEY192: [u8; 24] = [
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
     0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
 ];
-const FIPS197_CT192: [u8; 16] = [
+const ONE_BLOCK_CT192: [u8; 16] = [
     0xdd, 0xa9, 0x7c, 0xa4, 0x86, 0x4c, 0xdf, 0xe0, 0x6e, 0xaf, 0x70, 0xa0, 0xec, 0x0d, 0x71, 0x91,
 ];
 
-// AES-256 — NIST AES example vectors, AES-256
-const FIPS197_KEY256: [u8; 32] = [
+const ONE_BLOCK_KEY256: [u8; 32] = [
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
     0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
 ];
-const FIPS197_CT256: [u8; 16] = [
+const ONE_BLOCK_CT256: [u8; 16] = [
     0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89,
 ];
 
 fn self_test_ecb_aes128() -> Result<(), SelfTestFailure> {
     let mut k = EcbKey::new();
-    k.set_key(&FIPS197_KEY128).map_err(|_| SelfTestFailure)?;
-    let mut blk = FIPS197_PT;
+    k.set_key(&ONE_BLOCK_KEY128).map_err(|_| SelfTestFailure)?;
+    let mut blk = ONE_BLOCK_PT;
     k.encrypt_block(&mut blk).map_err(|_| SelfTestFailure)?;
-    if blk != FIPS197_CT128 {
+    if blk != ONE_BLOCK_CT128 {
         return Err(SelfTestFailure);
     }
     k.decrypt_block(&mut blk).map_err(|_| SelfTestFailure)?;
-    if blk != FIPS197_PT {
+    if blk != ONE_BLOCK_PT {
         return Err(SelfTestFailure);
     }
     Ok(())
@@ -113,14 +110,14 @@ fn self_test_ecb_aes128() -> Result<(), SelfTestFailure> {
 
 fn self_test_ecb_aes192() -> Result<(), SelfTestFailure> {
     let mut k = EcbKey::new();
-    k.set_key(&FIPS197_KEY192).map_err(|_| SelfTestFailure)?;
-    let mut blk = FIPS197_PT;
+    k.set_key(&ONE_BLOCK_KEY192).map_err(|_| SelfTestFailure)?;
+    let mut blk = ONE_BLOCK_PT;
     k.encrypt_block(&mut blk).map_err(|_| SelfTestFailure)?;
-    if blk != FIPS197_CT192 {
+    if blk != ONE_BLOCK_CT192 {
         return Err(SelfTestFailure);
     }
     k.decrypt_block(&mut blk).map_err(|_| SelfTestFailure)?;
-    if blk != FIPS197_PT {
+    if blk != ONE_BLOCK_PT {
         return Err(SelfTestFailure);
     }
     Ok(())
@@ -128,14 +125,14 @@ fn self_test_ecb_aes192() -> Result<(), SelfTestFailure> {
 
 fn self_test_ecb_aes256() -> Result<(), SelfTestFailure> {
     let mut k = EcbKey::new();
-    k.set_key(&FIPS197_KEY256).map_err(|_| SelfTestFailure)?;
-    let mut blk = FIPS197_PT;
+    k.set_key(&ONE_BLOCK_KEY256).map_err(|_| SelfTestFailure)?;
+    let mut blk = ONE_BLOCK_PT;
     k.encrypt_block(&mut blk).map_err(|_| SelfTestFailure)?;
-    if blk != FIPS197_CT256 {
+    if blk != ONE_BLOCK_CT256 {
         return Err(SelfTestFailure);
     }
     k.decrypt_block(&mut blk).map_err(|_| SelfTestFailure)?;
-    if blk != FIPS197_PT {
+    if blk != ONE_BLOCK_PT {
         return Err(SelfTestFailure);
     }
     Ok(())
@@ -1031,15 +1028,15 @@ fn self_test_ccm_aes256_rejected_tag() -> Result<(), SelfTestFailure> {
 /// boot sequence via `oxicrypt_module::initialize_with_tests`.
 pub const KATS: &[KatEntry] = &[
     KatEntry {
-        name: "AES-128-ECB KAT (FIPS 197 Appendix C.1, encrypt+decrypt)",
+        name: "AES-128-ECB KAT (one block, encrypt+decrypt)",
         run: self_test_ecb_aes128,
     },
     KatEntry {
-        name: "AES-192-ECB KAT (FIPS 197 Appendix C.2, encrypt+decrypt)",
+        name: "AES-192-ECB KAT (one block, encrypt+decrypt)",
         run: self_test_ecb_aes192,
     },
     KatEntry {
-        name: "AES-256-ECB KAT (FIPS 197 Appendix C.3, encrypt+decrypt)",
+        name: "AES-256-ECB KAT (one block, encrypt+decrypt)",
         run: self_test_ecb_aes256,
     },
     KatEntry {
@@ -1071,15 +1068,15 @@ pub const KATS: &[KatEntry] = &[
         run: self_test_ctr_aes256_prefix,
     },
     KatEntry {
-        name: "AES-128-GCM KAT (SP 800-38D / McGrew-Viega Case 3, encrypt+decrypt)",
+        name: "AES-128-GCM KAT (McGrew-Viega test case 3, encrypt+decrypt)",
         run: self_test_gcm_aes128,
     },
     KatEntry {
-        name: "AES-192-GCM KAT (SP 800-38D / McGrew-Viega Case 9, encrypt+decrypt)",
+        name: "AES-192-GCM KAT (McGrew-Viega test case 9, encrypt+decrypt)",
         run: self_test_gcm_aes192,
     },
     KatEntry {
-        name: "AES-256-GCM KAT (SP 800-38D / McGrew-Viega Case 15, encrypt+decrypt)",
+        name: "AES-256-GCM KAT (McGrew-Viega test case 15, encrypt+decrypt)",
         run: self_test_gcm_aes256,
     },
     KatEntry {

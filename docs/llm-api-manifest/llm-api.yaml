@@ -628,9 +628,9 @@ types:
       - name: AlreadyInitialized
         description: oxi_init called more than once.
       - name: InvalidInput
-        description: Cryptographic input is not a valid domain element.
+        description: "An argument the function does not accept: an invalid domain element, a length out of range, overlapping ranges, a range past the end of the address space, a NULL optional pointer with a non-zero length, a key handle of another mode, or a DRBG handle inherited across fork."
       - name: AlgorithmRestricted
-        description: Service blocked by the active algorithm profile.
+        description: The active algorithm profile does not admit the service, or the DRBG passed to it.
       - name: NotImplemented
         description: Service is in the Service enum but implementation is a stub.
       - name: Uninstantiated
@@ -638,35 +638,43 @@ types:
       - name: ReseedRequired
         description: The reseed counter passed the SP 800-90A reseed interval on an instance that does not reseed itself, a state no exported function reaches.
       - name: NullPointer
-        description: Caller passed a NULL pointer where one is required.
+        description: Caller passed a NULL pointer where one is required, or with a non-zero length; the AES functions, and the DRBG functions for their optional inputs, return InvalidInput in the second case.
       - name: BufferTooSmall
         description: Caller-allocated output buffer is smaller than the documented minimum.
       - name: OutputTooLong
         description: "Requested output exceeds the function's bound: above 65,536 bytes (2^19 bits, SP 800-90A Rev. 1 Tables 2 and 3) from oxi_drbg_generate, oxi_hmac_drbg_<hash>_generate, oxi_hash_drbg_<hash>_generate and oxi_ctr_drbg_<aes>_generate_df; above 255*HashLen (RFC 5869 section 2.3) from oxi_hkdf_<hash>, oxi_hkdf_sha256_expand, oxi_hkdf_sha384_expand and oxi_tls13_hkdf_expand_label_<hash>; above 256 bytes from oxi_tls12_key_expansion_<hash>; above 16,320 bytes from oxi_pbkdf2_hmac_<hash> and each oxi_kbkdf_* function."
       - name: NotBlockAligned
-        description: Input length is not aligned to the cipher block size.
+        description: An AES-CBC input is not a multiple of 16 bytes.
       - name: InvalidIvLength
-        description: IV length doesn't match mode specification (e.g.
+        description: An IV length is not the mode's; no exported function returns it.
       - name: TagMismatch
-        description: AEAD tag verification failed.
+        description: A GCM or CCM tag, a CMAC, a KW or KWP integrity check value or a signature did not verify; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce.
       - name: LengthMismatch
-        description: Input/output buffer lengths don't match.
+        description: An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, or a KWP plaintext is empty.
       - name: InvalidNonceLength
-        description: Nonce length doesn't match mode specification.
+        description: oxi_aes_ccm_seal was given a nonce outside 7 to 13 bytes.
       - name: InvalidTagLength
-        description: Tag length doesn't match mode specification.
+        description: A tag or MAC length is not the key's; no exported function returns it.
       - name: InvalidPayloadLength
-        description: Payload length exceeds the mode's allowed maximum.
+        description: An AES input is longer than the mode allows, or an AES-CBC input is empty.
       - name: InvalidAadLength
-        description: AAD length exceeds the mode's allowed maximum.
+        description: The associated data of an AES-GCM call is longer than 2^61 - 1 bytes; no AES-CCM function returns it.
       - name: IntegrityUnverified
         description: The module was initialised without the pre-operational software integrity test, so it was never verified against its signature.
       - name: EntropyInputTooShort
         description: A DRBG instantiate or reseed was given an entropy input shorter than min_length for the instantiated security strength.
       - name: NonceTooShort
         description: A DRBG instantiate was given a nonce shorter than security_strength/2 bits.
+      - name: RbgTooWeak
+        description: The DRBG passed to a service is below the security strength the service requires.
+      - name: Busy
+        description: The DRBG handle is in use by another call, or the module's seed path was held past its wait bound.
+      - name: EntropyUnavailable
+        description: The entropy source failed while seeding or testing, and the module has entered its error state.
+      - name: KeyExhausted
+        description: An AES-GCM or AES-CCM key cannot serve the call within the number of invocations its mode permits.
       - name: Internal
-        description: Catch-all for should-never-happen cases.
+        description: Memory could not be allocated for a handle or for the buffer in which an operation stages its output, or a case that should not happen.
 
   - name: Sha256
     module: oxicrypt-sha
@@ -762,21 +770,21 @@ types:
     description: "Error type for AES mode operations, non-exhaustive; mode_error_variants yields one value of every variant."
     variants:
       - name: NotBlockAligned
-        description: Input length is not a multiple of 16 bytes.
+        description: An ECB or CBC input length is not a multiple of 16 bytes, or the output length differs from it.
       - name: InvalidIvLength
-        description: IV/nonce is wrong size for the mode.
+        description: A GCM IV is not 12 bytes.
       - name: TagMismatch
-        description: GCM/CCM authentication tag verification failed.
+        description: A GCM or CCM tag, a CMAC, or a KW or KWP integrity check value did not verify; a CCM decryption also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce.
       - name: LengthMismatch
         description: Input, output or buffer length not valid for the mode (GCM, CCM, CTR, KW, KWP).
       - name: InvalidNonceLength
-        description: CCM nonce outside valid range.
+        description: The nonce of a CCM encryption is outside 7 to 13 bytes.
       - name: InvalidTagLength
-        description: CCM tag length outside valid range.
+        description: A CCM tag or CMAC buffer is not the length the key was set for.
       - name: InvalidPayloadLength
         description: Payload exceeds the mode's maximum, or an ECB or CBC input is empty.
       - name: InvalidAadLength
-        description: AAD exceeds mode's maximum.
+        description: The associated data of a GCM operation is longer than 2^61 - 1 bytes; no CCM function returns it.
       - name: Rbg
         description: The random bit generator produced no output; carries its oxicrypt_module::RbgError unchanged.
       - name: RbgTooWeak
@@ -2263,9 +2271,9 @@ types:
       - name: AlreadyInitialized
         description: "Code 4."
       - name: InvalidInput
-        description: "Code 5."
+        description: "Code 5: an input was refused."
       - name: AlgorithmRestricted
-        description: "Code 6."
+        description: "Code 6: the active algorithm profile does not permit the service, or the DRBG passed to it."
       - name: NotImplemented
         description: "Code 7."
       - name: Uninstantiated
@@ -2273,27 +2281,27 @@ types:
       - name: ReseedRequired
         description: "Code 9."
       - name: NullPointer
-        description: "Code 10."
+        description: "Code 10: a required pointer was null."
       - name: BufferTooSmall
-        description: "Code 11."
+        description: "Code 11: an output buffer was smaller than the documented minimum, or than the wrapped or unwrapped length of AES-KWP."
       - name: OutputTooLong
         description: "Code 12, or a requested length over a bound the crate checks before allocating or calling."
       - name: NotBlockAligned
-        description: "Code 20."
+        description: "Code 20: an AES-CBC input was not a multiple of 16 bytes."
       - name: InvalidIvLength
-        description: "Code 21."
+        description: "Code 21, which the library returns from no function."
       - name: TagMismatch
-        description: "Code 22 from an AEAD decryption."
+        description: "Code 22 from an AES function: a GCM or CCM tag, a CMAC, or a KW or KWP integrity check value did not verify; a CCM decryption also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce."
       - name: LengthMismatch
-        description: "Code 23, or an output slice whose length is not the input's, refused before calling."
+        description: "Code 23: an AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, or a KWP plaintext is empty; or an output slice that is not the length the operation writes, refused before calling."
       - name: InvalidNonceLength
-        description: "Code 24."
+        description: "Code 24: the nonce of an AES-CCM encryption is outside 7 to 13 bytes."
       - name: InvalidTagLength
-        description: "Code 25."
+        description: "Code 25, which the library returns from no function; the crate returns it, without calling the library, when a tag or MAC slice is not the key's fixed length."
       - name: InvalidPayloadLength
-        description: "Code 26."
+        description: "Code 26: an AES input was longer than the mode permits, or an AES-CBC input was empty; or a GCM text too long to allocate an output for, refused before calling."
       - name: InvalidAadLength
-        description: "Code 27."
+        description: "Code 27: the associated data of an AES-GCM call is longer than 2^61 - 1 bytes."
       - name: IntegrityUnverified
         description: "Code 28."
       - name: EntropyInputTooShort
@@ -2309,7 +2317,7 @@ types:
       - name: KeyExhausted
         description: "Code 34: the key cannot serve the call within the number of invocations its mode permits under one key; the output slice is zeroed; an AES-GCM key has reached its limit and stays exhausted, while an AES-CCM key refuses a call that would take its count past 2^61 block-cipher invocations and leaves the count as it was, so a shorter message may still succeed."
       - name: Internal
-        description: "Code 255."
+        description: "Code 255: the library could not allocate a handle or its staging memory, or met a case that should not happen; or the library reported a result that cannot be right."
       - name: SignatureInvalid
         description: "Code 22 from a signature verification."
       - name: Unknown
@@ -5055,9 +5063,11 @@ functions:
       description: Ok when the key is set.
       error_variants:
         - name: NotOperational
-          condition: The module was neither Operational nor in SelfTest on the thread running the power-up self-tests, at the call or after the expansion.
+          condition: The module was neither Operational nor in SelfTest on the thread running the power-up self-tests.
         - name: InvalidInput
           condition: key is not 16, 24 or 32 bytes.
+        - name: NotOperational
+          condition: The module entered its error state during the expansion; the key is left empty.
     postconditions:
       - description: On Err the key is as it was, or empty when the module failed during the expansion.
     thread_safety: not-thread-safe
@@ -5087,11 +5097,13 @@ functions:
       description: Ok when the key is set.
       error_variants:
         - name: NotOperational
-          condition: The module was not Operational at the call, or failed during the expansion.
+          condition: The module was not Operational.
         - name: InvalidInput
           condition: key is not 16, 24 or 32 bytes.
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-CBC at the key's size.
+        - name: NotOperational
+          condition: The module entered its error state during the expansion; the key is left empty.
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -5123,11 +5135,13 @@ functions:
       description: Ok when the key is set.
       error_variants:
         - name: NotOperational
-          condition: The module was not Operational at the call, or failed during the expansion.
+          condition: The module was not Operational.
         - name: InvalidInput
           condition: key is not 16, 24 or 32 bytes.
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-CTR at the key's size.
+        - name: NotOperational
+          condition: The module entered its error state during the expansion; the key is left empty.
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -5159,11 +5173,13 @@ functions:
       description: Ok when the key is set.
       error_variants:
         - name: NotOperational
-          condition: The module was not Operational at the call, or failed during the expansion.
+          condition: The module was not Operational.
         - name: InvalidInput
           condition: key is not 16, 24 or 32 bytes.
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-GCM at the key's size.
+        - name: NotOperational
+          condition: The module entered its error state during the expansion; the key is left empty.
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -5201,11 +5217,15 @@ functions:
       description: Ok when the key is set; one set with used = 2^32 refuses every encryption.
       error_variants:
         - name: NotOperational
-          condition: The module was not Operational at the call, or failed during the expansion.
+          condition: The module was not Operational.
         - name: InvalidInput
-          condition: key is not 16, 24 or 32 bytes, or used is above 2^32 (checked after the module and profile gates).
+          condition: key is not 16, 24 or 32 bytes.
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-GCM at the key's size.
+        - name: InvalidInput
+          condition: used is above 2^32.
+        - name: NotOperational
+          condition: The module entered its error state during the expansion; the key is left empty.
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -5243,11 +5263,15 @@ functions:
       description: Ok when the key is set; it refuses with KeyExhausted once it has performed limit encryptions.
       error_variants:
         - name: NotOperational
-          condition: The module was not Operational at the call, or failed during the expansion.
+          condition: The module was not Operational.
         - name: InvalidInput
-          condition: key is not 16, 24 or 32 bytes, or limit is 0 or above 2^32 (checked after the module and profile gates).
+          condition: key is not 16, 24 or 32 bytes.
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-GCM at the key's size.
+        - name: InvalidInput
+          condition: limit is 0 or above 2^32.
+        - name: NotOperational
+          condition: The module entered its error state during the expansion; the key is left empty.
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -5283,11 +5307,15 @@ functions:
       description: Ok when the key is set.
       error_variants:
         - name: NotOperational
-          condition: The module was not Operational at the call, or failed during the expansion.
+          condition: The module was not Operational.
         - name: InvalidInput
-          condition: key is not 16, 24 or 32 bytes, or tag_len is not in the set (checked after the module and profile gates).
+          condition: key is not 16, 24 or 32 bytes.
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-CCM at the key's size.
+        - name: InvalidInput
+          condition: tag_len is not 8, 10, 12, 14 or 16.
+        - name: NotOperational
+          condition: The module entered its error state during the expansion; the key is left empty.
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -5329,11 +5357,15 @@ functions:
       description: Ok when the key is set; one set with used = 2^61 refuses every operation.
       error_variants:
         - name: NotOperational
-          condition: The module was not Operational at the call, or failed during the expansion.
+          condition: The module was not Operational.
         - name: InvalidInput
-          condition: key is not 16, 24 or 32 bytes, tag_len is not in the set, or used is above 2^61 (the last two checked after the module and profile gates).
+          condition: key is not 16, 24 or 32 bytes.
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-CCM at the key's size.
+        - name: InvalidInput
+          condition: tag_len is not 8, 10, 12, 14 or 16, or used is above 2^61.
+        - name: NotOperational
+          condition: The module entered its error state during the expansion; the key is left empty.
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -5365,11 +5397,13 @@ functions:
       description: Ok when the key is set.
       error_variants:
         - name: NotOperational
-          condition: The module was not Operational at the call, or failed during the expansion.
+          condition: The module was not Operational.
         - name: InvalidInput
           condition: key is not 16, 24 or 32 bytes.
         - name: AlgorithmRestricted
           condition: The active profile does not permit AES-KW at the key's size.
+        - name: NotOperational
+          condition: The module entered its error state during the expansion; the key is left empty.
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -5644,7 +5678,7 @@ functions:
       description: The IV drawn from drbg and the authentication tag, or an error, with which no IV and no tag are returned.
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-GCM at the key's size.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: InvalidPayloadLength
           condition: Plaintext longer than 2^36 - 32 bytes.
         - name: InvalidAadLength
@@ -5654,9 +5688,11 @@ functions:
         - name: RbgTooWeak
           condition: drbg.strength_bits() is below 96.
         - name: Module
-          condition: KeyExhausted when the key's invocation count has reached its limit; checked after RbgTooWeak and before the IV is drawn.
+          condition: KeyExhausted when the key's invocation count has reached its limit; checked before the IV is drawn.
         - name: Rbg
           condition: The DRBG produced no IV; carries its RbgError unchanged, for example Uninstantiated. The reserved invocation is not released.
+        - name: Module
+          condition: NotOperational when the module enters its error state after the draw, seen at the next block or at the check after the tag is computed.
     preconditions:
       - description: Module must be Operational.
       - description: drbg is instantiated and healthy.
@@ -5725,7 +5761,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-GCM at the key's size.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: InvalidPayloadLength
           condition: Ciphertext longer than 2^36 - 32 bytes.
         - name: InvalidAadLength
@@ -5736,6 +5772,8 @@ functions:
           condition: plaintext_out.len() != ciphertext.len()
         - name: TagMismatch
           condition: Authentication tag verification failed (constant-time compare).
+        - name: Module
+          condition: NotOperational when the module enters its error state during the call, in place of the success or the refusal of a wrong tag.
     preconditions:
       - description: Module must be Operational.
       - description: Tag, IV, and AAD must match what was used during encryption.
@@ -5839,7 +5877,7 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, AlgorithmRestricted when the active profile does not permit AES-CCM at the key's size, or KeyExhausted when the encryption's invocations would take the key's count past 2^61.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: InvalidTagLength
           condition: tag_out.len() is not the key's tag length (returned before the invocations are charged).
         - name: LengthMismatch
@@ -5848,8 +5886,8 @@ functions:
           condition: nonce.len() is outside 7..=13 (returned before the invocations are charged).
         - name: InvalidPayloadLength
           condition: plaintext.len() is not representable in the 15 - nonce.len() byte length field (returned before the invocations are charged).
-        - name: InvalidAadLength
-          condition: aad.len() is above CCM_MAX_AAD_LEN, 2^64 - 2^16 - 1, the module's own limit (returned before the invocations are charged).
+        - name: Module
+          condition: KeyExhausted when the encryption's invocations would take the key's count past 2^61; the count is left as it was. NotOperational when the module enters its error state during the call, with the charge spent.
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -5904,18 +5942,22 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, AlgorithmRestricted when the active profile does not permit AES-CCM at the key's size, or KeyExhausted when the decryption's invocations would take the key's count past 2^61.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: InvalidTagLength
           condition: tag.len() is not the key's tag length (returned before the invocations are charged).
         - name: LengthMismatch
           condition: plaintext_out.len() != ciphertext.len() (returned before the invocations are charged).
+        - name: Module
+          condition: KeyExhausted when the decryption's invocations would take the key's count past 2^61; the count is left as it was.
         - name: TagMismatch
           condition: Any invalid input, after the invocations are charged in full - a nonce length outside 7..=13, a payload length the nonce's length field cannot represent, or a tag that does not verify (compared with no early exit). The first two make the same block-cipher calls over the same lengths as the third, and return this error even when the tag matches under the fixed nonce they are processed with. The constant-time harness times the whole call in its target ccm_open_invalid; no target varies where a wrong CCM tag differs.
+        - name: Module
+          condition: NotOperational when the module enters its error state during the call, with the charge spent, in place of the success or the refusal of an invalid input.
     preconditions:
       - description: Module must be Operational.
     postconditions:
       - description: If Ok, plaintext_out contains the verified payload.
-      - description: An empty ciphertext with a verifying tag (Clen = Tlen) returns Ok with an empty payload, where SP 800-38C §6.2 step 1 returns INVALID; the crate's encryption of an empty payload produces C = T.
+      - description: An empty ciphertext with a verifying tag (Clen = Tlen) returns Ok with an empty payload, where SP 800-38C §6.2 step 1 returns INVALID; the crate's encryption of an empty payload produces the encrypted MAC alone, T XOR MSB_Tlen(S0).
       - description: If Err, plaintext_out is as it was, except that a module that fails after the first block is written, or before the state check after the tag comparison and any second pass, leaves it zeroized; that check returns NotOperational in place of a success and of a TagMismatch.
       - description: Each TagMismatch is an INVALID result the operator counts under the key (SP 800-38C Appendix B); the module does not count them.
     thread_safety: thread-safe
@@ -5951,11 +5993,13 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-ECB at the key's size.
-        - name: NotBlockAligned
-          condition: "input.len() != output.len() or input.len() % 16 != 0"
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-ECB at the key's size.
         - name: InvalidPayloadLength
           condition: input is empty (SP 800-38A Appendix A).
+        - name: NotBlockAligned
+          condition: "input.len() != output.len() or input.len() % 16 != 0"
+        - name: Module
+          condition: NotOperational when the module enters its error state during the call, seen at the next block or at the check after the last.
     postconditions:
       - description: If Err, output is as it was, except that a module that fails after the first block is written, or before the state check after the last block, leaves it zeroized.
     thread_safety: thread-safe
@@ -5989,11 +6033,13 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-ECB at the key's size.
-        - name: NotBlockAligned
-          condition: "input.len() != output.len() or input.len() % 16 != 0"
+          condition: NotOperational unless the module is Operational, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-ECB at the key's size.
         - name: InvalidPayloadLength
           condition: input is empty (SP 800-38A Appendix A).
+        - name: NotBlockAligned
+          condition: "input.len() != output.len() or input.len() % 16 != 0"
+        - name: Module
+          condition: NotOperational when the module enters its error state during the call, seen at the next block or at the check after the last.
     postconditions:
       - description: If Err, output is as it was, except that a module that fails after the first block is written, or before the state check after the last block, leaves it zeroized.
     thread_safety: thread-safe
@@ -6035,11 +6081,13 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-CBC at the key's size.
-        - name: NotBlockAligned
-          condition: "input.len() != output.len() or input.len() % 16 != 0"
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: InvalidPayloadLength
           condition: input is empty (SP 800-38A Appendix A).
+        - name: NotBlockAligned
+          condition: "input.len() != output.len() or input.len() % 16 != 0"
+        - name: Module
+          condition: NotOperational when the module enters its error state during the call, seen at the next block or at the check after the last.
     postconditions:
       - description: If Err, ciphertext_out is as it was, except that a module that fails after the first block is written, or before the state check after the last block, leaves it zeroized.
     thread_safety: thread-safe
@@ -6079,11 +6127,13 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-CBC at the key's size.
-        - name: NotBlockAligned
-          condition: "input.len() != output.len() or input.len() % 16 != 0"
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: InvalidPayloadLength
           condition: input is empty (SP 800-38A Appendix A).
+        - name: NotBlockAligned
+          condition: "input.len() != output.len() or input.len() % 16 != 0"
+        - name: Module
+          condition: NotOperational when the module enters its error state during the call, seen at the next block or at the check after the last.
     postconditions:
       - description: If Err, plaintext_out is as it was, except that a module that fails after the first block is written, or before the state check after the last block, leaves it zeroized.
     thread_safety: thread-safe
@@ -6124,9 +6174,11 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-CTR at the key's size.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: LengthMismatch
           condition: output.len() != input.len()
+        - name: Module
+          condition: NotOperational when the module enters its error state during the call, seen at the next block or at the check after the last.
     postconditions:
       - description: If Err, output is as it was, except that a module that fails after the first block is written, or before the state check after the last block, leaves it zeroized.
     thread_safety: thread-safe
@@ -6180,13 +6232,17 @@ functions:
       description: "Ok when the ICV verified."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
+        - name: LengthMismatch
+          condition: The ciphertext is shorter than 24 bytes or not a multiple of 8.
+        - name: InvalidPayloadLength
+          condition: The ciphertext is longer than 2^54 semiblocks.
+        - name: LengthMismatch
+          condition: plaintext_out is not ciphertext.len() - 8 bytes.
         - name: TagMismatch
           condition: The ICV did not verify.
-        - name: LengthMismatch
-          condition: The ciphertext is shorter than 24 bytes or not a multiple of 8, or plaintext_out is not ciphertext.len() - 8 bytes.
-        - name: InvalidPayloadLength
-          condition: ciphertext of more than 2^54 semiblocks
+        - name: Module
+          condition: NotOperational when the module enters its error state during the unwrap, in place of the success or the refusal of a wrong ICV.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -6222,13 +6278,17 @@ functions:
       description: "The plaintext byte length declared in the wrapped input."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
+        - name: LengthMismatch
+          condition: The ciphertext is shorter than 16 bytes or not a multiple of 8.
+        - name: InvalidPayloadLength
+          condition: The ciphertext is longer than 2^32 bytes.
+        - name: LengthMismatch
+          condition: plaintext_out_scratch is not ciphertext.len() - 8 bytes; the last check before any cipher call.
         - name: TagMismatch
           condition: The ICV prefix, the range of the declared length or the zero padding did not verify, checked together.
-        - name: LengthMismatch
-          condition: The ciphertext is shorter than 16 bytes or not a multiple of 8, or plaintext_out_scratch is not ciphertext.len() - 8 bytes.
-        - name: InvalidPayloadLength
-          condition: "The ciphertext is longer than 2^32 bytes, refused before any cipher call."
+        - name: Module
+          condition: NotOperational when the module enters its error state during the unwrap, in place of the success or the refusal of a wrong ICV.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -6263,11 +6323,15 @@ functions:
       type: "Result<(), ModeError>"
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: LengthMismatch
-          condition: The plaintext is shorter than 16 bytes or not a multiple of 8, or ciphertext_out is not plaintext.len() + 8 bytes.
+          condition: The plaintext is shorter than 16 bytes or not a multiple of 8.
         - name: InvalidPayloadLength
-          condition: "plaintext of 2^54 semiblocks or more (SP 800-38F section 5.3.1 Table 1)"
+          condition: "The plaintext is 2^54 semiblocks or longer (SP 800-38F section 5.3.1 Table 1)."
+        - name: LengthMismatch
+          condition: ciphertext_out is not plaintext.len() + 8 bytes.
+        - name: Module
+          condition: NotOperational when the module enters its error state during the wrap, seen at the next block or at the check after the last.
     postconditions:
       - description: If Err, a state, profile, key or length refusal writes nothing, and a module that fails during the wrap or before the state check after it leaves the wrapped length of ciphertext_out zeroized.
     thread_safety: thread-safe
@@ -6305,11 +6369,15 @@ functions:
       description: "The wrapped length, ((plaintext.len() + 7) / 8) * 8 + 8 bytes."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: LengthMismatch
-          condition: The plaintext is empty, or ciphertext_out is shorter than the wrapped length.
+          condition: The plaintext is empty.
         - name: InvalidPayloadLength
-          condition: "The plaintext is longer than 2^32 - 8 bytes, or its wrapped length does not fit in a usize; checked before the size of ciphertext_out."
+          condition: "The plaintext is longer than 2^32 - 8 bytes, or its wrapped length does not fit in a usize."
+        - name: LengthMismatch
+          condition: ciphertext_out is shorter than the wrapped length.
+        - name: Module
+          condition: NotOperational when the module enters its error state during the wrap, seen at the next block or at the check after the last.
     postconditions:
       - description: If Err, a state, profile, key or length refusal writes nothing, and a module that fails during the wrap or before the state check after it leaves the wrapped length of ciphertext_out zeroized.
     thread_safety: thread-safe
@@ -6322,7 +6390,7 @@ functions:
   - name: kw_wrap_inverse
     module: oxicrypt-aes
     family: aes-mode-encrypt
-    description: AES-KW wrap (RFC 3394 / SP 800-38F §6.2 KW-AE) with the inverse cipher direction (ACVP kwCipher = "inverse"); the W function uses the AES inverse cipher, ICV A6A6A6A6A6A6A6A6 unchanged.
+    description: AES-KW wrap (SP 800-38F §5.1 and §6.2, KW-AE) with the AES inverse cipher (ACVP kwCipher = "inverse"), ICV A6A6A6A6A6A6A6A6 unchanged.
     signature: >-
       pub fn kw_wrap_inverse(key: &KwKey,
       plaintext: &[u8], ciphertext_out: &mut [u8])
@@ -6345,11 +6413,15 @@ functions:
       description: "LengthMismatch if buffer sizes are wrong."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: LengthMismatch
-          condition: The plaintext or output buffer length is not valid for KW-AE.
+          condition: The plaintext is shorter than 16 bytes or not a multiple of 8.
         - name: InvalidPayloadLength
-          condition: "plaintext of 2^54 semiblocks or more (SP 800-38F section 5.3.1 Table 1)"
+          condition: "The plaintext is 2^54 semiblocks or longer (SP 800-38F section 5.3.1 Table 1)."
+        - name: LengthMismatch
+          condition: ciphertext_out is not plaintext.len() + 8 bytes.
+        - name: Module
+          condition: NotOperational when the module enters its error state during the wrap, seen at the next block or at the check after the last.
     postconditions:
       - description: If Err, a state, profile, key or length refusal writes nothing, and a module that fails during the wrap or before the state check after it leaves the wrapped length of ciphertext_out zeroized.
     thread_safety: thread-safe
@@ -6362,7 +6434,7 @@ functions:
   - name: kw_unwrap_inverse
     module: oxicrypt-aes
     family: aes-mode-decrypt
-    description: AES-KW unwrap (SP 800-38F §6.2 KW-AD) with the inverse cipher direction (ACVP kwCipher = "inverse"); returns TagMismatch on ICV verification failure; plaintext_out is zeroized on every error after the service gates, a refusal by the state check after the integrity check included, whose NotOperational is returned in place of a success or a TagMismatch.
+    description: AES-KW unwrap (SP 800-38F §5.1 and §6.2, KW-AD) with the AES forward cipher, the inverse of kw_wrap_inverse (ACVP kwCipher = "inverse"); returns TagMismatch on ICV verification failure; plaintext_out is zeroized on every error after the service gates, a refusal by the state check after the integrity check included, whose NotOperational is returned in place of a success or a TagMismatch.
     signature: >-
       pub fn kw_unwrap_inverse(key: &KwKey,
       ciphertext: &[u8], plaintext_out: &mut [u8])
@@ -6385,13 +6457,17 @@ functions:
       description: "TagMismatch on ICV failure; LengthMismatch on size error."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KW at the key's size.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
+        - name: LengthMismatch
+          condition: The ciphertext is shorter than 24 bytes or not a multiple of 8.
+        - name: InvalidPayloadLength
+          condition: The ciphertext is longer than 2^54 semiblocks.
+        - name: LengthMismatch
+          condition: plaintext_out is not ciphertext.len() - 8 bytes.
         - name: TagMismatch
           condition: The ICV did not verify.
-        - name: LengthMismatch
-          condition: The ciphertext or output buffer length is not valid for KW-AD.
-        - name: InvalidPayloadLength
-          condition: ciphertext of more than 2^54 semiblocks
+        - name: Module
+          condition: NotOperational when the module enters its error state during the unwrap, in place of the success or the refusal of a wrong ICV.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -6402,7 +6478,7 @@ functions:
   - name: kwp_wrap_inverse
     module: oxicrypt-aes
     family: aes-mode-encrypt
-    description: AES-KWP wrap (RFC 5649 / SP 800-38F §6.3 KWP-AE) with the inverse cipher direction (ACVP kwCipher = "inverse"); alternative IV A65959A6 || [mli]_32 unchanged.
+    description: AES-KWP wrap (SP 800-38F §5.1 and §6.3, KWP-AE) with the AES inverse cipher (ACVP kwCipher = "inverse"), alternative IV A65959A6 || [mli]_32 unchanged.
     signature: >-
       pub fn kwp_wrap_inverse(key: &KwKey,
       plaintext: &[u8], ciphertext_out: &mut [u8])
@@ -6427,11 +6503,15 @@ functions:
       description: "The wrapped length, ((plaintext.len() + 7) / 8) * 8 + 8 bytes."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: LengthMismatch
-          condition: The plaintext is empty, or ciphertext_out is shorter than the wrapped length.
+          condition: The plaintext is empty.
         - name: InvalidPayloadLength
-          condition: "The plaintext is longer than 2^32 - 8 bytes, or its wrapped length does not fit in a usize; checked before the size of ciphertext_out."
+          condition: "The plaintext is longer than 2^32 - 8 bytes, or its wrapped length does not fit in a usize."
+        - name: LengthMismatch
+          condition: ciphertext_out is shorter than the wrapped length.
+        - name: Module
+          condition: NotOperational when the module enters its error state during the wrap, seen at the next block or at the check after the last.
     postconditions:
       - description: If Err, a state, profile, key or length refusal writes nothing, and a module that fails during the wrap or before the state check after it leaves the wrapped length of ciphertext_out zeroized.
     thread_safety: thread-safe
@@ -6444,7 +6524,7 @@ functions:
   - name: kwp_unwrap_inverse
     module: oxicrypt-aes
     family: aes-mode-decrypt
-    description: AES-KWP unwrap (SP 800-38F §6.3 KWP-AD) with the inverse cipher direction (ACVP kwCipher = "inverse"); returns TagMismatch on ICV-prefix mismatch, inconsistent mli, or non-zero pad, and returns the recovered plaintext byte length on success; plaintext_out_scratch is zeroized on every error after the service gates, a refusal by the state check after the integrity check included, whose NotOperational is returned in place of a success or a TagMismatch.
+    description: AES-KWP unwrap (SP 800-38F §5.1 and §6.3, KWP-AD) with the AES forward cipher, the inverse of kwp_wrap_inverse (ACVP kwCipher = "inverse"); returns TagMismatch on ICV-prefix mismatch, inconsistent mli, or non-zero pad, and returns the recovered plaintext byte length on success; plaintext_out_scratch is zeroized on every error after the service gates, a refusal by the state check after the integrity check included, whose NotOperational is returned in place of a success or a TagMismatch.
     signature: >-
       pub fn kwp_unwrap_inverse(key: &KwKey,
       ciphertext: &[u8], plaintext_out_scratch: &mut [u8])
@@ -6467,13 +6547,17 @@ functions:
       description: "Recovered `mli` (plaintext byte length) on success; TagMismatch on ICV/pad failure; LengthMismatch on size error."
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit AES-KWP at the key's size.
-        - name: TagMismatch
-          condition: ICV prefix, length-indicator range or padding fault, accumulated into one mask
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: LengthMismatch
-          condition: The ciphertext is shorter than 16 bytes or not a multiple of 8, or plaintext_out_scratch is not ciphertext.len() - 8 bytes.
+          condition: The ciphertext is shorter than 16 bytes or not a multiple of 8.
         - name: InvalidPayloadLength
-          condition: "The ciphertext is longer than 2^32 bytes; refused before any cipher call."
+          condition: The ciphertext is longer than 2^32 bytes.
+        - name: LengthMismatch
+          condition: plaintext_out_scratch is not ciphertext.len() - 8 bytes; the last check before any cipher call.
+        - name: TagMismatch
+          condition: The ICV prefix, the range of the declared length or the zero padding did not verify, checked together.
+        - name: Module
+          condition: NotOperational when the module enters its error state during the unwrap, in place of the success or the refusal of a wrong ICV.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -7593,11 +7677,15 @@ functions:
       description: Ok when the key is set.
       error_variants:
         - name: NotOperational
-          condition: Module not Operational, including a module that enters its error state during the derivation.
+          condition: The module was not Operational.
         - name: InvalidInput
-          condition: key is not 16, 24 or 32 bytes, or mac_len is outside 8..=16.
+          condition: key is not 16, 24 or 32 bytes.
         - name: AlgorithmRestricted
           condition: The active profile does not permit CMAC at the key's size.
+        - name: InvalidInput
+          condition: mac_len is outside 8..=16, checked after the module state and the profile.
+        - name: NotOperational
+          condition: The module entered its error state during the derivation; the key is left empty.
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -7648,9 +7736,11 @@ functions:
       description: Ok on success.
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the last computation, InvalidInput when no key is set, or AlgorithmRestricted when the active profile does not permit CMAC at the key's size.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: LengthMismatch
           condition: mac_out.len() is not the key's MAC length.
+        - name: Module
+          condition: NotOperational when the module enters its error state during the call, seen at the next block or at the check after the last.
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -7694,11 +7784,13 @@ functions:
       description: Ok when mac is the tag of message under key truncated to the key's MAC length.
       error_variants:
         - name: Module
-          condition: NotOperational unless the module is Operational at the call, at every block and at the state check after the comparison, where it replaces the success or the TagMismatch; InvalidInput when no key is set; AlgorithmRestricted when the profile forbids CMAC at the key's size.
+          condition: NotOperational unless the module is Operational, or InvalidInput when no key is set.
         - name: InvalidTagLength
           condition: mac.len() is not the key's MAC length.
         - name: TagMismatch
           condition: mac is not the tag.
+        - name: Module
+          condition: NotOperational when the module enters its error state during the call, in place of the success or the refusal of a wrong MAC.
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -14302,13 +14394,17 @@ functions:
         - name: NullPointer
           condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
         - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 16, 24 or 32."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14357,13 +14453,19 @@ functions:
         - name: NullPointer
           condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
         - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 16, 24 or 32."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
+        - name: InvalidInput
+          condition: "used is above 2^32."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14396,13 +14498,19 @@ functions:
         - name: NullPointer
           condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
         - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 16, 24 or 32."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
+        - name: InvalidInput
+          condition: "limit is 0 or above 2^32."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14426,11 +14534,11 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+          condition: "key or out was NULL."
         - name: InvalidInput
-          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
+          condition: "The handle is of another mode, a range wraps the address space, or out overlaps the handle."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs."
     security:
       constant_time: false
       handles_secrets: false
@@ -14464,13 +14572,19 @@ functions:
         - name: NullPointer
           condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
         - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 16, 24 or 32."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
+        - name: InvalidInput
+          condition: "tag_len is not 8, 10, 12, 14 or 16."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14523,13 +14637,19 @@ functions:
         - name: NullPointer
           condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
         - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 16, 24 or 32."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
+        - name: InvalidInput
+          condition: "tag_len is not 8, 10, 12, 14 or 16, or used is above 2^61."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14553,11 +14673,11 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: NullPointer
-          condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
+          condition: "key or out was NULL."
         - name: InvalidInput
-          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
+          condition: "The handle is of another mode, a range wraps the address space, or out overlaps the handle."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs."
     security:
       constant_time: false
       handles_secrets: false
@@ -14587,13 +14707,17 @@ functions:
         - name: NullPointer
           condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
         - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 16, 24 or 32."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14639,13 +14763,17 @@ functions:
         - name: NullPointer
           condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
         - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 16, 24 or 32."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14691,13 +14819,17 @@ functions:
         - name: NullPointer
           condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
         - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 16, 24 or 32."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14721,7 +14853,7 @@ functions:
 
   - name: oxi_aes_cmac_key_new
     module: oxicrypt-ffi
-    description: "Constructs an CMAC key handle from key_len bytes of key material with a MAC length of mac_len bytes fixed for the key, writing it through out for release with oxi_aes_cmac_key_free."
+    description: "Constructs a CMAC key handle from key_len bytes of key material with a MAC length of mac_len bytes fixed for the key, writing it through out for release with oxi_aes_cmac_key_free."
     signature: "int oxi_aes_cmac_key_new(const uint8_t *key, uintptr_t key_len, uintptr_t mac_len, OxiAesCmacKey **out)"
     parameters:
       - name: key
@@ -14747,13 +14879,19 @@ functions:
         - name: NullPointer
           condition: "key or out was NULL, whatever key_len is."
         - name: InvalidInput
-          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key; and, after the allocation, key_len is not 16, 24 or 32, or a tag or MAC length, count or limit is outside its range."
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key."
         - name: NotOperational
-          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, before the call or while it runs; *out is unchanged."
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
         - name: Internal
-          condition: "The module could not allocate the handle; *out is unchanged. It is returned before key_len, the profile and the other arguments are checked."
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 16, 24 or 32."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit this service at the key's size."
+        - name: InvalidInput
+          condition: "mac_len is outside 8 to 16."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
     security:
       constant_time: false
       handles_secrets: true
@@ -14777,7 +14915,7 @@ functions:
 
   - name: oxi_aes_gcm_seal
     module: oxicrypt-ffi
-    description: "AES-GCM authenticated encryption (SP 800-38D) under a 96-bit IV the module draws from the caller's DRBG handle, writing the ciphertext, IV and tag only on success."
+    description: "AES-GCM authenticated encryption (SP 800-38D) under a 96-bit IV the module draws from the caller's DRBG handle, writing the ciphertext, IV and tag only on success, and zeroing what it has already copied when a later copy is refused."
     signature: "int oxi_aes_gcm_seal(const OxiAesGcmKey *key, OxiDrbg *drbg, const uint8_t *aad, uintptr_t aad_len, const uint8_t *plaintext, uintptr_t pt_len, uint8_t *ciphertext, uint8_t *iv_out, uint8_t *tag_out)"
     parameters:
       - name: key
@@ -14819,13 +14957,15 @@ functions:
         - name: NullPointer
           condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
         - name: InvalidInput
-          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle; or, checked after the module state, the DRBG handle was inherited from another process."
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
         - name: AlgorithmRestricted
           condition: "The active algorithm profile does not permit the DRBG behind the handle."
+        - name: InvalidInput
+          condition: "The DRBG handle was inherited from another process."
         - name: Busy
-          condition: "The DRBG handle is in use by another call, which spends no invocation of the key; or the DRBG was due a reseed and found the entropy source busy, which spends one."
+          condition: "The DRBG handle is in use by another call; no invocation of the key is spent."
         - name: InvalidPayloadLength
           condition: "The plaintext is longer than 2^36 - 32 bytes."
         - name: InvalidAadLength
@@ -14836,8 +14976,12 @@ functions:
           condition: "The key's invocation count has reached its limit; nothing was written."
         - name: Uninstantiated
           condition: "The DRBG handle was never instantiated; one invocation is spent."
+        - name: Busy
+          condition: "The DRBG was due a reseed and found the entropy source busy; one invocation is spent."
         - name: EntropyUnavailable
           condition: "The DRBG was due a reseed and the entropy draw failed; the module is in its Error state."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -14880,22 +15024,22 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: "The cryptographic verification ran cleanly and the result disagreed with the claimed value."
         - name: NullPointer
           condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
         - name: InvalidInput
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
         - name: InvalidPayloadLength
-          condition: "The payload length exceeds the mode's bound, or is 0 where the mode requires a positive length."
+          condition: "The ciphertext is longer than 2^36 - 32 bytes."
         - name: InvalidAadLength
-          condition: "The associated data exceeds the mode's bound."
+          condition: "The associated data is longer than 2^61 - 1 bytes."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: TagMismatch
+          condition: "The tag did not verify; nothing was written."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -14903,7 +15047,7 @@ functions:
 
   - name: oxi_aes_ccm_seal
     module: oxicrypt-ffi
-    description: "AES-CCM authenticated encryption (SP 800-38C) under a caller nonce unique under the key, writing the ciphertext and a tag of the key's tag length only on success."
+    description: "AES-CCM authenticated encryption (SP 800-38C) under a caller nonce unique under the key, writing the ciphertext and a tag of the key's tag length only on success, and zeroing the ciphertext already copied when the copy of the tag is refused."
     signature: "int oxi_aes_ccm_seal(const OxiAesCcmKey *key, const uint8_t *nonce, uintptr_t nonce_len, const uint8_t *aad, uintptr_t aad_len, const uint8_t *pt, uintptr_t pt_len, uint8_t *ct, uint8_t *tag)"
     parameters:
       - name: key
@@ -14947,16 +15091,16 @@ functions:
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
         - name: InvalidNonceLength
           condition: "The nonce length is outside 7 to 13 bytes."
         - name: InvalidPayloadLength
-          condition: "The payload length does not fit the length field the nonce length leaves."
+          condition: "The payload is 2^(8 * (15 - n)) bytes or more under a nonce of n bytes."
         - name: Internal
-          condition: "The C library could not allocate its staging buffer."
+          condition: "The module could not allocate its staging buffer."
         - name: KeyExhausted
           condition: "The encryption would take the key's count past 2^61 block-cipher invocations; nothing was written and the count is unchanged, so a shorter message may still succeed."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -15002,20 +15146,20 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: "The cryptographic verification ran cleanly and the result disagreed with the claimed value."
         - name: NullPointer
           condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
         - name: InvalidInput
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
-        - name: KeyExhausted
-          condition: "The decryption would take the key's count past 2^61 block-cipher invocations; nothing was written and the count is unchanged, so a shorter message may still succeed."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: KeyExhausted
+          condition: "The decryption would take the key's count past 2^61 block-cipher invocations; nothing was written and the count is unchanged, so a shorter message may still succeed."
+        - name: TagMismatch
+          condition: "The tag did not verify, the nonce is outside 7 to 13 bytes, or the ciphertext is too long for the nonce; nothing was written."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -15054,14 +15198,14 @@ functions:
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
-        - name: NotBlockAligned
-          condition: "The input length is not a multiple of 16."
         - name: InvalidPayloadLength
-          condition: "The payload length exceeds the mode's bound, or is 0 where the mode requires a positive length."
+          condition: "len is 0."
+        - name: NotBlockAligned
+          condition: "len is not a multiple of 16."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -15100,14 +15244,14 @@ functions:
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
-        - name: NotBlockAligned
-          condition: "The input length is not a multiple of 16."
         - name: InvalidPayloadLength
-          condition: "The payload length exceeds the mode's bound, or is 0 where the mode requires a positive length."
+          condition: "len is 0."
+        - name: NotBlockAligned
+          condition: "len is not a multiple of 16."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -15146,10 +15290,10 @@ functions:
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -15184,14 +15328,14 @@ functions:
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
-          condition: "A length the mode does not accept."
+          condition: "pt_len is below 16 or not a multiple of 8."
         - name: InvalidPayloadLength
-          condition: "The payload length exceeds the mode's bound, or is 0 where the mode requires a positive length."
+          condition: "The plaintext is 2^54 semiblocks of 8 bytes or more."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -15220,22 +15364,22 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: "The cryptographic verification ran cleanly and the result disagreed with the claimed value."
         - name: NullPointer
           condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
         - name: InvalidInput
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
-          condition: "A length the mode does not accept."
+          condition: "ct_len is below 24 or not a multiple of 8."
         - name: InvalidPayloadLength
-          condition: "The payload length exceeds the mode's bound, or is 0 where the mode requires a positive length."
+          condition: "The ciphertext is longer than 2^54 semiblocks of 8 bytes."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: TagMismatch
+          condition: "The integrity check value did not verify; nothing was written."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -15243,7 +15387,7 @@ functions:
 
   - name: oxi_aes_kwp_wrap
     module: oxicrypt-ffi
-    description: "AES-KWP wrap (SP 800-38F §6.3) of 1 to 2^32 - 8 bytes, writing the wrapped key to out and its length to written only on success."
+    description: "AES-KWP wrap (SP 800-38F §6.3) of 1 to 2^32 - 8 bytes, writing the wrapped key to out and its length to written only on success, and zeroing the bytes already copied to out when the copy to written is refused."
     signature: "int oxi_aes_kwp_wrap(const OxiAesKwKey *key, const uint8_t *pt, uintptr_t pt_len, uint8_t *out, uintptr_t out_cap, uintptr_t *written)"
     parameters:
       - name: key
@@ -15272,22 +15416,22 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: BufferTooSmall
-          condition: "out_cap is below the result's length; nothing was written."
         - name: NullPointer
           condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
         - name: InvalidInput
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
           condition: "pt_len is 0."
         - name: InvalidPayloadLength
-          condition: "pt_len is above 2^32 - 8; checked before out_cap."
+          condition: "pt_len is above 2^32 - 8."
+        - name: BufferTooSmall
+          condition: "out_cap is below the wrapped length; nothing was written."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -15324,24 +15468,24 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: "The cryptographic verification ran cleanly and the result disagreed with the claimed value."
-        - name: BufferTooSmall
-          condition: "out_cap is below the result's length; nothing was written."
         - name: NullPointer
           condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
         - name: InvalidInput
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
           condition: "ct_len is below 16 or not a multiple of 8."
         - name: InvalidPayloadLength
           condition: "ct_len is above 2^32; refused before any cipher call."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: TagMismatch
+          condition: "The integrity check value, the encoded length or the padding did not verify; nothing was written."
+        - name: BufferTooSmall
+          condition: "The key verified and out_cap is below the unwrapped length; nothing was written."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -15349,7 +15493,7 @@ functions:
 
   - name: oxi_aes_kw_wrap_inverse
     module: oxicrypt-ffi
-    description: "AES-KW wrap with the inverse cipher (SP 800-38F §6.4) (SP 800-38F §6.2) of pt_len bytes, a multiple of 8 of at least 16, into pt_len + 8 bytes written only on success."
+    description: "AES-KW wrap with the inverse cipher (SP 800-38F §5.1 and §6.2) of pt_len bytes, a multiple of 8 of at least 16, into pt_len + 8 bytes written only on success."
     signature: "int oxi_aes_kw_wrap_inverse(const OxiAesKwKey *key, const uint8_t *pt, uintptr_t pt_len, uint8_t *out)"
     parameters:
       - name: key
@@ -15376,14 +15520,14 @@ functions:
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
-          condition: "A length the mode does not accept."
+          condition: "pt_len is below 16 or not a multiple of 8."
         - name: InvalidPayloadLength
-          condition: "The payload length exceeds the mode's bound, or is 0 where the mode requires a positive length."
+          condition: "The plaintext is 2^54 semiblocks of 8 bytes or more."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -15391,7 +15535,7 @@ functions:
 
   - name: oxi_aes_kw_unwrap_inverse
     module: oxicrypt-ffi
-    description: "AES-KW unwrap with the inverse cipher (SP 800-38F §6.4) (SP 800-38F §6.2) of ct_len bytes into ct_len - 8 bytes, written to out only once the integrity check value has verified; the module state is read again after that comparison, and NotOperational is returned in place of TagMismatch when the module has failed."
+    description: "AES-KW unwrap with the forward cipher, the inverse of oxi_aes_kw_wrap_inverse (SP 800-38F §5.1 and §6.2), of ct_len bytes into ct_len - 8 bytes, written to out only once the integrity check value has verified; the module state is read again after that comparison, and NotOperational is returned in place of TagMismatch when the module has failed."
     signature: "int oxi_aes_kw_unwrap_inverse(const OxiAesKwKey *key, const uint8_t *ct, uintptr_t ct_len, uint8_t *out)"
     parameters:
       - name: key
@@ -15412,22 +15556,22 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: "The cryptographic verification ran cleanly and the result disagreed with the claimed value."
         - name: NullPointer
           condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
         - name: InvalidInput
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
-          condition: "A length the mode does not accept."
+          condition: "ct_len is below 24 or not a multiple of 8."
         - name: InvalidPayloadLength
-          condition: "The payload length exceeds the mode's bound, or is 0 where the mode requires a positive length."
+          condition: "The ciphertext is longer than 2^54 semiblocks of 8 bytes."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: TagMismatch
+          condition: "The integrity check value did not verify; nothing was written."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -15435,7 +15579,7 @@ functions:
 
   - name: oxi_aes_kwp_wrap_inverse
     module: oxicrypt-ffi
-    description: "AES-KWP wrap with the inverse cipher (SP 800-38F §6.4) (SP 800-38F §6.3) of 1 to 2^32 - 8 bytes, writing the wrapped key to out and its length to written only on success."
+    description: "AES-KWP wrap with the inverse cipher (SP 800-38F §5.1 and §6.3) of 1 to 2^32 - 8 bytes, writing the wrapped key to out and its length to written only on success, and zeroing the bytes already copied to out when the copy to written is refused."
     signature: "int oxi_aes_kwp_wrap_inverse(const OxiAesKwKey *key, const uint8_t *pt, uintptr_t pt_len, uint8_t *out, uintptr_t out_cap, uintptr_t *written)"
     parameters:
       - name: key
@@ -15464,22 +15608,22 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: BufferTooSmall
-          condition: "out_cap is below the result's length; nothing was written."
         - name: NullPointer
           condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
         - name: InvalidInput
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
           condition: "pt_len is 0."
         - name: InvalidPayloadLength
-          condition: "pt_len is above 2^32 - 8; checked before out_cap."
+          condition: "pt_len is above 2^32 - 8."
+        - name: BufferTooSmall
+          condition: "out_cap is below the wrapped length; nothing was written."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -15487,7 +15631,7 @@ functions:
 
   - name: oxi_aes_kwp_unwrap_inverse
     module: oxicrypt-ffi
-    description: "AES-KWP unwrap with the inverse cipher (SP 800-38F §6.4) (SP 800-38F §6.3) of 16 to 2^32 bytes, writing the unwrapped key to out and its length to written only once the integrity check value and padding have verified; the module state is read again after that check, and NotOperational is returned in place of TagMismatch when the module has failed."
+    description: "AES-KWP unwrap with the forward cipher, the inverse of oxi_aes_kwp_wrap_inverse (SP 800-38F §5.1 and §6.3), of 16 to 2^32 bytes, writing the unwrapped key to out and its length to written only once the integrity check value and padding have verified; the module state is read again after that check, and NotOperational is returned in place of TagMismatch when the module has failed."
     signature: "int oxi_aes_kwp_unwrap_inverse(const OxiAesKwKey *key, const uint8_t *ct, uintptr_t ct_len, uint8_t *out, uintptr_t out_cap, uintptr_t *written)"
     parameters:
       - name: key
@@ -15516,24 +15660,24 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: "The cryptographic verification ran cleanly and the result disagreed with the claimed value."
-        - name: BufferTooSmall
-          condition: "out_cap is below the result's length; nothing was written."
         - name: NullPointer
           condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
         - name: InvalidInput
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
         - name: LengthMismatch
           condition: "ct_len is below 16 or not a multiple of 8."
         - name: InvalidPayloadLength
           condition: "ct_len is above 2^32; refused before any cipher call."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: TagMismatch
+          condition: "The integrity check value, the encoded length or the padding did not verify; nothing was written."
+        - name: BufferTooSmall
+          condition: "The key verified and out_cap is below the unwrapped length; nothing was written."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: true
       handles_secrets: true
@@ -15568,10 +15712,10 @@ functions:
           condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
         - name: Internal
           condition: "The module could not allocate its staging buffer."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: false  # Mirrors oxicrypt_cmac::cmac: the AES S-box is indexed by secret data; the CMAC subkey derivation is measured branch-free by the harness target cmac_subkey.
       handles_secrets: true
@@ -15600,16 +15744,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: "The cryptographic verification ran cleanly and the result disagreed with the claimed value."
         - name: NullPointer
           condition: "A required pointer was NULL: a handle, or a pointer to a buffer of fixed size."
         - name: InvalidInput
-          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a writable range overlaps another range or a handle."
+          condition: "The handle is of another mode, an optional pointer was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or a range overlaps the handle."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
-        - name: AlgorithmRestricted
-          condition: "The active algorithm profile does not permit this service at the key's size."
+        - name: TagMismatch
+          condition: "The MAC did not verify."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran, in place of the result."
     security:
       constant_time: false  # Mirrors oxicrypt_cmac::cmac_verify: the compare has no early exit and the harness target cmac_verify measures that a refused MAC's timing does not depend on where it differs; nothing else about the comparison's timing is measured.
       handles_secrets: true
@@ -25534,10 +25678,16 @@ functions:
       error_variants:
         - name: NotOperational
           condition: "The module is not operational; reported ahead of a key of the wrong length."
+        - name: Internal
+          condition: "The library could not allocate the handle."
         - name: InvalidInput
           condition: "The key is not 16, 24 or 32 bytes."
         - name: AlgorithmRestricted
           condition: "The active profile does not allow the key size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25554,10 +25704,18 @@ functions:
       error_variants:
         - name: NotOperational
           condition: "The module is not operational; reported ahead of an invalid key length or count."
+        - name: Internal
+          condition: "The library could not allocate the handle."
         - name: InvalidInput
-          condition: "The key is not 16, 24 or 32 bytes, or used is above 2^32."
+          condition: "The key is not 16, 24 or 32 bytes."
         - name: AlgorithmRestricted
           condition: "The active profile does not allow the key size."
+        - name: InvalidInput
+          condition: "used is above 2^32."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25574,10 +25732,18 @@ functions:
       error_variants:
         - name: NotOperational
           condition: "The module is not operational; reported ahead of an invalid key length or limit."
+        - name: Internal
+          condition: "The library could not allocate the handle."
         - name: InvalidInput
-          condition: "The key is not 16, 24 or 32 bytes, or limit is 0 or above 2^32."
+          condition: "The key is not 16, 24 or 32 bytes."
         - name: AlgorithmRestricted
           condition: "The active profile does not allow the key size."
+        - name: InvalidInput
+          condition: "limit is 0 or above 2^32."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25612,16 +25778,26 @@ functions:
           condition: "The module is not operational; reported ahead of a ciphertext_out of the wrong length."
         - name: LengthMismatch
           condition: "ciphertext_out is not the plaintext's length, refused before calling."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not allow the DRBG."
+        - name: InvalidInput
+          condition: "The DRBG was inherited from another process."
         - name: InvalidPayloadLength
           condition: "The plaintext is longer than 2^36 - 32 bytes, refused by the library."
         - name: InvalidAadLength
           condition: "The AAD is longer than 2^61 - 1 bytes, refused by the library."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
         - name: KeyExhausted
           condition: "The key has reached its limit; no IV is drawn."
         - name: Uninstantiated
-          condition: "The DRBG was not instantiated."
-        - name: AlgorithmRestricted
-          condition: "The active profile does not allow the key size or the DRBG."
+          condition: "The DRBG was never instantiated."
+        - name: Busy
+          condition: "The DRBG was due a reseed and found the entropy source busy; one invocation of the key is spent."
+        - name: EntropyUnavailable
+          condition: "The DRBG was due a reseed and the entropy draw failed; the module is in its error state."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25644,8 +25820,12 @@ functions:
           condition: "The ciphertext is longer than 2^36 - 32 bytes, refused by the library."
         - name: InvalidAadLength
           condition: "The AAD is longer than 2^61 - 1 bytes, refused by the library."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
         - name: TagMismatch
           condition: "The tag did not verify."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25664,6 +25844,24 @@ functions:
           condition: "The module is not operational; reported ahead of a plaintext over the limit."
         - name: InvalidPayloadLength
           condition: "The plaintext is over the SP 800-38D limit, refused before allocating."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not allow the DRBG."
+        - name: InvalidInput
+          condition: "The DRBG was inherited from another process."
+        - name: InvalidAadLength
+          condition: "The AAD is longer than 2^61 - 1 bytes, refused by the library."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: KeyExhausted
+          condition: "The key has reached its limit; no IV is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG was never instantiated."
+        - name: Busy
+          condition: "The DRBG was due a reseed and found the entropy source busy; one invocation of the key is spent."
+        - name: EntropyUnavailable
+          condition: "The DRBG was due a reseed and the entropy draw failed; the module is in its error state."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25682,8 +25880,14 @@ functions:
           condition: "The module is not operational; reported ahead of a ciphertext over the limit."
         - name: InvalidPayloadLength
           condition: "The ciphertext is over the SP 800-38D limit, refused before allocating."
+        - name: InvalidAadLength
+          condition: "The AAD is longer than 2^61 - 1 bytes, refused by the library."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
         - name: TagMismatch
           condition: "The tag did not verify."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25700,10 +25904,18 @@ functions:
       error_variants:
         - name: NotOperational
           condition: "The module is not operational; reported ahead of an invalid key or tag length."
+        - name: Internal
+          condition: "The library could not allocate the handle."
         - name: InvalidInput
-          condition: "The key is not 16, 24 or 32 bytes, or tag_len is not 8, 10, 12, 14 or 16."
+          condition: "The key is not 16, 24 or 32 bytes."
         - name: AlgorithmRestricted
           condition: "The active profile does not allow the key size."
+        - name: InvalidInput
+          condition: "tag_len is not 8, 10, 12, 14 or 16."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25720,10 +25932,18 @@ functions:
       error_variants:
         - name: NotOperational
           condition: "The module is not operational; reported ahead of an invalid key length, tag length or count."
+        - name: Internal
+          condition: "The library could not allocate the handle."
         - name: InvalidInput
-          condition: "The key or tag length is invalid, or used is above 2^61."
+          condition: "The key is not 16, 24 or 32 bytes."
         - name: AlgorithmRestricted
           condition: "The active profile does not allow the key size."
+        - name: InvalidInput
+          condition: "tag_len is not 8, 10, 12, 14 or 16, or used is above 2^61."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25762,10 +25982,12 @@ functions:
           condition: "The nonce is not 7 to 13 bytes."
         - name: InvalidPayloadLength
           condition: "The nonce's length field cannot represent the plaintext length."
-        - name: InvalidAadLength
-          condition: "The AAD is above 2^64 - 2^16 - 1 bytes, the module's own limit."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
         - name: KeyExhausted
           condition: "The encryption would take the key past 2^61 block-cipher invocations."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25786,10 +26008,14 @@ functions:
           condition: "plaintext_out is not the ciphertext's length, refused before calling."
         - name: InvalidTagLength
           condition: "tag is not the key's tag length, refused before calling."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
         - name: KeyExhausted
           condition: "The decryption would take the key past 2^61 block-cipher invocations."
         - name: TagMismatch
           condition: "Any invalid input the library sees: a tag that does not verify, a nonce outside 7 to 13 bytes, or a length the nonce's length field cannot represent."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25806,10 +26032,16 @@ functions:
       error_variants:
         - name: NotOperational
           condition: "The module is not operational; reported ahead of a key of the wrong length."
+        - name: Internal
+          condition: "The library could not allocate the handle."
         - name: InvalidInput
           condition: "The key is not 16, 24 or 32 bytes."
         - name: AlgorithmRestricted
           condition: "The active profile does not allow the key size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25828,10 +26060,14 @@ functions:
           condition: "The module is not operational; reported ahead of an out of the wrong length."
         - name: LengthMismatch
           condition: "out is not the input's length, refused before calling."
-        - name: NotBlockAligned
-          condition: "The input is not a multiple of 16 bytes."
         - name: InvalidPayloadLength
           condition: "The input is empty."
+        - name: NotBlockAligned
+          condition: "The input is not a multiple of 16 bytes."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25850,10 +26086,14 @@ functions:
           condition: "The module is not operational; reported ahead of an out of the wrong length."
         - name: LengthMismatch
           condition: "out is not the input's length, refused before calling."
-        - name: NotBlockAligned
-          condition: "The input is not a multiple of 16 bytes."
         - name: InvalidPayloadLength
           condition: "The input is empty."
+        - name: NotBlockAligned
+          condition: "The input is not a multiple of 16 bytes."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25870,10 +26110,16 @@ functions:
       error_variants:
         - name: NotOperational
           condition: "The module is not operational; reported ahead of a key of the wrong length."
+        - name: Internal
+          condition: "The library could not allocate the handle."
         - name: InvalidInput
           condition: "The key is not 16, 24 or 32 bytes."
         - name: AlgorithmRestricted
           condition: "The active profile does not allow the key size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25892,6 +26138,10 @@ functions:
           condition: "The module is not operational; reported ahead of an out of the wrong length."
         - name: LengthMismatch
           condition: "out is not the input's length, refused before calling."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25908,10 +26158,16 @@ functions:
       error_variants:
         - name: NotOperational
           condition: "The module is not operational; reported ahead of a key of the wrong length."
+        - name: Internal
+          condition: "The library could not allocate the handle."
         - name: InvalidInput
           condition: "The key is not 16, 24 or 32 bytes."
         - name: AlgorithmRestricted
           condition: "The active profile does not allow the key size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25932,6 +26188,10 @@ functions:
           condition: "out is not plaintext.len() + 8 bytes (refused before calling), or the plaintext is shorter than 16 bytes or not a multiple of 8."
         - name: InvalidPayloadLength
           condition: "The plaintext is 2^54 semiblocks of 8 bytes or longer."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25952,8 +26212,12 @@ functions:
           condition: "out is not ciphertext.len() - 8 bytes (refused before calling), or the ciphertext is shorter than 24 bytes or not a multiple of 8."
         - name: InvalidPayloadLength
           condition: "The ciphertext is longer than 2^54 semiblocks of 8 bytes."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
         - name: TagMismatch
           condition: "The integrity check value did not verify."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25974,6 +26238,10 @@ functions:
           condition: "out is not plaintext.len() + 8 bytes (refused before calling), or the plaintext is shorter than 16 bytes or not a multiple of 8."
         - name: InvalidPayloadLength
           condition: "The plaintext is 2^54 semiblocks of 8 bytes or longer."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25994,8 +26262,12 @@ functions:
           condition: "out is not ciphertext.len() - 8 bytes (refused before calling), or the ciphertext is shorter than 24 bytes or not a multiple of 8."
         - name: InvalidPayloadLength
           condition: "The ciphertext is longer than 2^54 semiblocks of 8 bytes."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
         - name: TagMismatch
           condition: "The integrity check value did not verify."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -26012,12 +26284,18 @@ functions:
       error_variants:
         - name: NotOperational
           condition: "The module is not operational; reported ahead of every length."
-        - name: BufferTooSmall
-          condition: "out is shorter than the wrapped length."
         - name: LengthMismatch
           condition: "The plaintext is empty."
         - name: InvalidPayloadLength
           condition: "The plaintext is longer than 2^32 - 8 bytes."
+        - name: BufferTooSmall
+          condition: "out is shorter than the wrapped length."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+        - name: Internal
+          condition: "The library reported a length that out does not have."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -26034,14 +26312,20 @@ functions:
       error_variants:
         - name: NotOperational
           condition: "The module is not operational; reported ahead of every length."
-        - name: TagMismatch
-          condition: "The integrity check value or padding did not verify; takes precedence over BufferTooSmall."
-        - name: BufferTooSmall
-          condition: "out is shorter than the unwrapped length."
         - name: LengthMismatch
           condition: "The ciphertext is shorter than 16 bytes or not a multiple of 8."
         - name: InvalidPayloadLength
           condition: "The ciphertext is longer than 2^32 bytes."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: TagMismatch
+          condition: "The integrity check value or padding did not verify; takes precedence over BufferTooSmall."
+        - name: BufferTooSmall
+          condition: "out is shorter than the unwrapped length."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+        - name: Internal
+          condition: "The library reported a length that out does not have."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -26058,12 +26342,18 @@ functions:
       error_variants:
         - name: NotOperational
           condition: "The module is not operational; reported ahead of every length."
-        - name: BufferTooSmall
-          condition: "out is shorter than the wrapped length."
         - name: LengthMismatch
           condition: "The plaintext is empty."
         - name: InvalidPayloadLength
           condition: "The plaintext is longer than 2^32 - 8 bytes."
+        - name: BufferTooSmall
+          condition: "out is shorter than the wrapped length."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+        - name: Internal
+          condition: "The library reported a length that out does not have."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -26080,14 +26370,20 @@ functions:
       error_variants:
         - name: NotOperational
           condition: "The module is not operational; reported ahead of every length."
-        - name: TagMismatch
-          condition: "The integrity check value or padding did not verify; takes precedence over BufferTooSmall."
-        - name: BufferTooSmall
-          condition: "out is shorter than the unwrapped length."
         - name: LengthMismatch
           condition: "The ciphertext is shorter than 16 bytes or not a multiple of 8."
         - name: InvalidPayloadLength
           condition: "The ciphertext is longer than 2^32 bytes."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: TagMismatch
+          condition: "The integrity check value or padding did not verify; takes precedence over BufferTooSmall."
+        - name: BufferTooSmall
+          condition: "out is shorter than the unwrapped length."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+        - name: Internal
+          condition: "The library reported a length that out does not have."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -26104,10 +26400,18 @@ functions:
       error_variants:
         - name: NotOperational
           condition: "The module is not operational; reported ahead of an invalid key or MAC length."
+        - name: Internal
+          condition: "The library could not allocate the handle."
         - name: InvalidInput
-          condition: "The key is not 16, 24 or 32 bytes, or mac_len is outside 8 to 16."
+          condition: "The key is not 16, 24 or 32 bytes."
         - name: AlgorithmRestricted
           condition: "The active profile does not allow the key size."
+        - name: InvalidInput
+          condition: "mac_len is outside 8 to 16."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -26126,6 +26430,10 @@ functions:
           condition: "The module is not operational; reported ahead of a mac_out of the wrong length."
         - name: LengthMismatch
           condition: "mac_out is not the key's MAC length, refused before calling."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -26146,6 +26454,8 @@ functions:
           condition: "mac is not the key's MAC length, refused before calling."
         - name: TagMismatch
           condition: "The MAC did not verify."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -27576,23 +27886,49 @@ error_types:
     module: oxicrypt-aes
     variants:
       - name: NotBlockAligned
-        description: Input not a multiple of 16 bytes (ECB/CBC).
+        description: An ECB or CBC input is not a multiple of 16 bytes.
         recoverable: true
-        user_action: Pad input to block boundary.
+        user_action: Pad the input to a block boundary.
+      - name: InvalidIvLength
+        description: A GCM IV is not 12 bytes.
+        recoverable: true
+        user_action: Pass the 12-byte IV that the encryption returned.
       - name: TagMismatch
-        description: GCM/CCM decryption authentication failed.
+        description: "A GCM or CCM tag, a CMAC, or the integrity check value of a KW or KWP unwrap did not verify. ccm_decrypt also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce."
         recoverable: false
-        user_action: >-
-          The ciphertext or AAD was tampered with, or the wrong key/IV
-          was used. Do NOT use the plaintext output.
+        user_action: Reject the message. Do not use any output.
       - name: LengthMismatch
-        description: Buffer length not valid for the mode.
+        description: "An input and output differ in length, a KW or KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, or a KW or KWP output buffer is not the length the operation writes."
         recoverable: true
-        user_action: Resize output buffer to match input length.
+        user_action: Pass an input of an allowed length and an output buffer of the length the function documents.
+      - name: InvalidNonceLength
+        description: The nonce of a CCM encryption is outside 7 to 13 bytes.
+        recoverable: true
+        user_action: Pass a nonce of an allowed length.
+      - name: InvalidTagLength
+        description: A tag or MAC is not the length the key was set for.
+        recoverable: true
+        user_action: Pass a buffer of the key's tag or MAC length.
+      - name: InvalidPayloadLength
+        description: An input is longer than the mode allows, or an ECB or CBC input is empty.
+        recoverable: true
+        user_action: Split a long payload across messages, and give ECB and CBC at least one block.
+      - name: InvalidAadLength
+        description: The associated data of a GCM operation is longer than 2^61 - 1 bytes.
+        recoverable: true
+        user_action: Shorten the associated data.
+      - name: Rbg
+        description: The generator passed to gcm_encrypt produced no output; carries its oxicrypt_module::RbgError.
+        recoverable: true
+        user_action: Act on the error carried. A key invocation was spent.
+      - name: RbgTooWeak
+        description: The generator passed to gcm_encrypt is below the 96 bits of security strength the IV requires.
+        recoverable: true
+        user_action: Pass a generator of sufficient strength.
       - name: Module
-        description: The module refused the operation, for example with NotOperational once it has entered the error state.
+        description: The module refused the operation, for example with NotOperational once it has entered the error state, or with KeyExhausted when the key cannot serve the call within its invocation limit.
         recoverable: false
-        user_action: Initialise the module before use; after it enters the Error state, restart the process.
+        user_action: Initialise the module before use; after it enters the Error state, restart the process. For KeyExhausted, establish a new key.
 
   - name: DrbgError
     module: oxicrypt-drbg
@@ -27668,9 +28004,9 @@ error_types:
         user_action: None; the operation completed and any output buffer is valid.
       - name: NotOperational
         value: 1
-        description: A service was called while the module was not in the Operational state.
+        description: "The module is not operational: oxi_init has not succeeded, or the module has entered its error state."
         recoverable: true
-        user_action: Call oxi_init() and check it returns Ok before calling any other oxi_* function.
+        user_action: Before initialisation, call oxi_init() and check it returns Ok. After a failure, stop using the library and restart the process.
       - name: SelfTestFailed
         value: 2
         description: A power-up known-answer test returned incorrect output during oxi_init().
@@ -27692,12 +28028,12 @@ error_types:
         user_action: Remove the duplicate call; the first init's outcome is authoritative and no state changed.
       - name: InvalidInput
         value: 5
-        description: An input was not a valid domain element, such as an out-of-range scalar or a point not on the curve.
+        description: "An input was refused before any cryptographic result: a value outside its domain, such as an out-of-range scalar or a point not on the curve, overlapping buffers, a range past the end of the address space, a length above SIZE_MAX / 2, a key handle of another mode, a DRBG handle inherited across fork, in an oxi_aes_*_key_new* function a key length other than 16, 24 or 32 or a tag length, MAC length, count or limit out of range, or, in the AES functions and for the optional inputs of the DRBG functions, a NULL pointer with a non-zero length where the pointer may be NULL with a length of 0."
         recoverable: true
-        user_action: Check the encoding and length of each input against the function's parameter constraints; this is raised before any cryptographic comparison.
+        user_action: Check the encoding and length of each input against the function's parameter constraints; this is raised before any cryptographic comparison. Re-instantiate an inherited DRBG handle in the child.
       - name: AlgorithmRestricted
         value: 6
-        description: The requested service is blocked by the algorithm profile active in this process.
+        description: The algorithm profile active in this process does not admit the service, or the DRBG passed to it.
         recoverable: false
         user_action: Restart the process and select a profile that permits the service; the active profile cannot be changed in place.
       - name: NotImplemented
@@ -27717,12 +28053,12 @@ error_types:
         user_action: Not returned through the C interface. The oxicrypt_drbg testing interface returns it from generate on an instance instantiated with a caller-supplied entropy input; reseed that instance through the same interface.
       - name: NullPointer
         value: 10
-        description: A NULL pointer was passed where the function requires a valid one.
+        description: A required pointer was NULL, or a NULL pointer came with a non-zero length, for which the AES functions, and the DRBG functions for their optional inputs, return InvalidInput instead.
         recoverable: true
         user_action: Pass a valid pointer for every parameter the signature does not document as optional.
       - name: BufferTooSmall
         value: 11
-        description: A caller-allocated output buffer is smaller than the documented minimum for the operation.
+        description: A caller-allocated output buffer is smaller than the documented minimum for the operation, which for AES-KWP is the wrapped length or, once the key has verified, the unwrapped length.
         recoverable: true
         user_action: Allocate at least the size named in the function's parameter constraints and retry; nothing was written.
       - name: OutputTooLong
@@ -27732,46 +28068,44 @@ error_types:
         user_action: Request fewer bytes in one call, and issue multiple calls if more output is needed.
       - name: NotBlockAligned
         value: 20
-        description: An input length is not a multiple of the cipher block size where the mode requires alignment.
+        description: An AES-CBC input is not a multiple of 16 bytes; an empty one returns InvalidPayloadLength.
         recoverable: true
         user_action: Pad the input to a multiple of 16 bytes, or use a mode that does not require block alignment.
       - name: InvalidIvLength
         value: 21
-        description: The IV length does not match the mode's specification.
+        description: An IV length is not the mode's; the C interface takes no IV length, so no exported function returns it.
         recoverable: true
-        user_action: Supply an IV of exactly the length the mode requires; AES-GCM requires 12 bytes.
+        user_action: None at this interface.
       - name: TagMismatch
         value: 22
-        description: "A cryptographic verification ran cleanly and disagreed with the claimed value, covering AEAD tag and signature verification alike, and distinct from InvalidInput which is raised before any comparison happens."
+        description: "A cryptographic verification ran and failed: an AES-GCM or AES-CCM tag, a CMAC, an AES-KW or AES-KWP unwrap, or a signature; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce."
         recoverable: false
-        user_action: >-
-          Treat the message as inauthentic and discard it. Any AEAD plaintext
-          output buffer holds UNDEFINED contents and must not be read.
+        user_action: Reject the message or signature. Do not retry and do not use any output; the AES functions write none.
       - name: LengthMismatch
         value: 23
-        description: An input and output buffer length pair disagree where the mode requires them to be equal.
+        description: "An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes: a KW plaintext below 16 bytes, a KW ciphertext below 24, a KWP ciphertext below 16, or any of these that is not a multiple of 8; or an empty KWP plaintext."
         recoverable: true
-        user_action: Size the output buffer to match the input length exactly.
+        user_action: Pass an input of an allowed length.
       - name: InvalidNonceLength
         value: 24
-        description: The nonce length does not match the mode's specification.
+        description: oxi_aes_ccm_seal was given a nonce outside 7 to 13 bytes, for which oxi_aes_ccm_open returns TagMismatch.
         recoverable: true
-        user_action: Supply a nonce of exactly the length the mode requires.
+        user_action: Pass a nonce of an allowed length.
       - name: InvalidTagLength
         value: 25
-        description: The tag length does not match the mode's specification.
+        description: "A tag or MAC length is not the key's; the C interface takes the length from the key, so no exported function returns it, and a constructor given a length its mode does not allow returns InvalidInput."
         recoverable: true
-        user_action: Request a tag length the mode permits.
+        user_action: None at this interface.
       - name: InvalidPayloadLength
         value: 26
-        description: The payload length exceeds the mode's allowed maximum.
+        description: "An AES-CBC input is empty, or an AES input is longer than the mode allows: a GCM text above 2^36 - 32 bytes, an oxi_aes_ccm_seal payload of 2^(8 * (15 - n)) bytes or more under a nonce of n bytes, a KW plaintext of 2^54 semiblocks of 8 bytes or more, a KW ciphertext above 2^54 semiblocks, a KWP plaintext above 2^32 - 8 bytes or a KWP ciphertext above 2^32."
         recoverable: true
-        user_action: Split the payload across multiple operations, each within the mode's maximum.
+        user_action: Split a long payload across messages, and give CBC at least one block.
       - name: InvalidAadLength
         value: 27
-        description: The additional-authenticated-data length exceeds the mode's allowed maximum.
+        description: "The associated data of an AES-GCM call is longer than 2^61 - 1 bytes; no AES-CCM function returns it, and associated data above SIZE_MAX / 2 bytes returns InvalidInput in both."
         recoverable: true
-        user_action: Reduce the AAD to within the mode's maximum.
+        user_action: Shorten the associated data.
       - name: IntegrityUnverified
         value: 28
         description: The module was initialised without the pre-operational software integrity test in its inventory, so it was never verified against its signature rather than having failed a test.
@@ -27787,11 +28121,31 @@ error_types:
         description: A DRBG instantiate was given a nonce shorter than security_strength/2 bits, the module's nonce floor (permitted by SP 800-90A Rev. 1 section 9.1 step 8; a nonce of that length can meet the entropy condition of section 8.6.7, and a shorter one meeting only its uniqueness condition is refused).
         recoverable: true
         user_action: Retry with a nonce of at least half the security strength.
+      - name: RbgTooWeak
+        value: 31
+        description: The DRBG passed to a service is below the security strength the service requires; nothing was drawn.
+        recoverable: true
+        user_action: Pass a DRBG of sufficient strength.
+      - name: Busy
+        value: 32
+        description: "The DRBG handle is in use by another call, or the module's seed path was held by another thread past its wait bound; no output was written."
+        recoverable: true
+        user_action: Retry after a pause, or use one handle per thread. A call that finds the handle in use changes nothing. When the seed path was busy, an oxi_aes_gcm_seal whose DRBG was due a reseed has spent one invocation of its key, and an instantiation leaves its DRBG handle uninstantiated.
+      - name: EntropyUnavailable
+        value: 33
+        description: The entropy source failed while seeding or testing, and the module has entered its error state.
+        recoverable: false
+        user_action: Stop using the library and restart the process.
+      - name: KeyExhausted
+        value: 34
+        description: "An AES-GCM or AES-CCM key cannot serve the call within the number of invocations its mode permits; nothing was written and no IV was drawn."
+        recoverable: true
+        user_action: Establish a new key. A GCM key has reached its limit, 2^32 encryptions or the lower limit it was given, and stays exhausted. A CCM key refuses a call that would take its count past 2^61 block-cipher invocations and leaves the count as it was, so a shorter message may still succeed.
       - name: Internal
         value: 255
-        description: A should-never-happen case reached the catch-all arm.
-        recoverable: false
-        user_action: Report this with the calling sequence; reaching Internal indicates a defect in the module, not in the call.
+        description: Memory could not be allocated, for the handle in a constructor or for the buffer in which an operation stages its output, as every AES operation but oxi_aes_cmac_verify does; or a case that should not happen, including an error the mapping does not name.
+        recoverable: true
+        user_action: Treat the call as failed, and report it with the calling sequence if memory was not short.
 
   - name: IntegrityError
     module: oxicrypt-integrity

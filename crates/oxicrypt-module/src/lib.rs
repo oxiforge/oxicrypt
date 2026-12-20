@@ -572,7 +572,7 @@ impl fmt::Display for Error {
             Self::Rbg(e) => write!(f, "random bit generator: {e}"),
             Self::RbgTooWeak => f.write_str("random bit generator strength below the requirement"),
             Self::KeyExhausted => f.write_str(
-                "the key has reached its invocation limit and refuses further encryption; \
+                "the key cannot serve this call within its invocation limit; \
                  establish a new key",
             ),
         }
@@ -3835,7 +3835,7 @@ mod tests {
         assert!(
             Error::KeyExhausted
                 .to_string()
-                .contains("reached its invocation limit"),
+                .contains("cannot serve this call within its invocation limit"),
             "{}",
             Error::KeyExhausted
         );

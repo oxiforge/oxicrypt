@@ -603,7 +603,7 @@ fn aes_128_and_192_ccm_known_answers_both_ways() {
     }
 }
 
-/// SP 800-38B Appendix D.1, Example 2: AES-128, Mlen = 128.
+/// NIST's CMAC examples, CMAC-AES128 Example #2: a 16-byte message.
 const CMAC128_KEY: &str = "2b7e151628aed2a6abf7158809cf4f3c";
 const CMAC128_MSG: &str = "6bc1bee22e409f96e93d7e117393172a";
 const CMAC128_TAG: &str = "070a16b46b4d4144f79bdd9dd04a287c";

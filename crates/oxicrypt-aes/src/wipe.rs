@@ -92,7 +92,7 @@ pub(crate) enum WipedBuffer {
     KwWrapOutput,
     /// The 16-byte block of a CCM encryption's CBC-MAC that holds a
     /// plaintext block, zero-padded, before it is absorbed (SP 800-38C
-    /// §6.1 step 2, the blocks B_i of the payload).
+    /// §6.1 steps 1 and 3, the blocks B_i of the payload).
     CcmPlaintextBlock,
     /// The 16-byte working block of an ECB encryption or decryption,
     /// which holds a plaintext block on the way in or out (SP 800-38A

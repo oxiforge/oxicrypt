@@ -1216,9 +1216,17 @@ impl Module {
 
     /// An AES-GCM key handle for a key of 16, 24 or 32 bytes, with a count of
     /// 0 and a limit of 2^32 encryptions (SP 800-38D §8.3). Calls
-    /// `oxi_aes_gcm_key_new`; another key length is [`Error::InvalidInput`].
-    /// A key size the active profile does not allow is
-    /// [`Error::AlgorithmRestricted`].
+    /// `oxi_aes_gcm_key_new`.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::Internal`] when the library cannot allocate the handle;
+    /// [`Error::InvalidInput`] for another key length;
+    /// [`Error::AlgorithmRestricted`] for a key size the active profile does
+    /// not allow; [`Error::NotOperational`] when the module fails while the
+    /// key is built; and [`Error::NullPointer`] if the library reports
+    /// success without returning a handle.
     pub fn aes_gcm_key(self, key: &[u8]) -> Result<AesGcmKey, Error> {
         let mut handle: *mut sys::OxiAesGcmKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
@@ -1228,11 +1236,16 @@ impl Module {
 
     /// An AES-GCM key handle as [`Module::aes_gcm_key`] builds it, with its
     /// count preloaded to `used`, the encryptions earlier instances of the
-    /// same key bytes performed. Calls `oxi_aes_gcm_key_new_with_count`; a
-    /// `used` above 2^32 is [`Error::InvalidInput`], and 2^32 builds a key
-    /// that is already exhausted.
-    /// A key size the active profile does not allow is
-    /// [`Error::AlgorithmRestricted`].
+    /// same key bytes performed; 2^32 builds a key that is already exhausted.
+    /// Calls `oxi_aes_gcm_key_new_with_count`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::aes_gcm_key`], in its order:
+    /// [`Error::NotOperational`], [`Error::Internal`],
+    /// [`Error::InvalidInput`] and [`Error::AlgorithmRestricted`]; then
+    /// [`Error::InvalidInput`] for a `used` above 2^32; and
+    /// [`Error::NotOperational`] and [`Error::NullPointer`] as there.
     pub fn aes_gcm_key_with_count(self, key: &[u8], used: u64) -> Result<AesGcmKey, Error> {
         let mut handle: *mut sys::OxiAesGcmKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
@@ -1245,10 +1258,15 @@ impl Module {
     /// An AES-GCM key handle as [`Module::aes_gcm_key`] builds it, with a
     /// limit of `limit` encryptions: this instance's share of the 2^32
     /// permitted under the key bytes. Calls
-    /// `oxi_aes_gcm_key_new_with_limit`; a `limit` of 0 or above 2^32 is
-    /// [`Error::InvalidInput`].
-    /// A key size the active profile does not allow is
-    /// [`Error::AlgorithmRestricted`].
+    /// `oxi_aes_gcm_key_new_with_limit`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::aes_gcm_key`], in its order:
+    /// [`Error::NotOperational`], [`Error::Internal`],
+    /// [`Error::InvalidInput`] and [`Error::AlgorithmRestricted`]; then
+    /// [`Error::InvalidInput`] for a `limit` of 0 or above 2^32; and
+    /// [`Error::NotOperational`] and [`Error::NullPointer`] as there.
     pub fn aes_gcm_key_with_limit(self, key: &[u8], limit: u64) -> Result<AesGcmKey, Error> {
         let mut handle: *mut sys::OxiAesGcmKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
@@ -1261,6 +1279,10 @@ impl Module {
     /// The number of encryptions reserved under `key`, including any
     /// preloaded by [`Module::aes_gcm_key_with_count`]. Calls
     /// `oxi_aes_gcm_key_invocations`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotOperational`] only.
     pub fn aes_gcm_invocations(self, key: &AesGcmKey) -> Result<u64, Error> {
         let mut n = 0u64;
         // SAFETY: U1; U4 for `key`; `out` points to a live local.
@@ -1274,14 +1296,23 @@ impl Module {
     /// (SP 800-38D §8.2.2). Calls `oxi_aes_gcm_seal` and returns the IV and
     /// the tag.
     ///
-    /// A length mismatch is refused without encrypting:
-    /// [`Error::NotOperational`] unless the module is operational, else
-    /// [`Error::LengthMismatch`]. The library refuses a plaintext over
-    /// 2^36 − 32 bytes with [`Error::InvalidPayloadLength`] and additional
-    /// data over 2^61 − 1 bytes with [`Error::InvalidAadLength`] (SP
-    /// 800-38D §5.2.1.1). A key at its limit is [`Error::KeyExhausted`],
-    /// with no IV drawn, and the DRBG's own errors are those of
-    /// [`Drbg::generate`]. `ciphertext_out` is zeroed on every error.
+    /// `ciphertext_out` is zeroed on every error.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::LengthMismatch`] for a `ciphertext_out` of another length;
+    /// [`Error::AlgorithmRestricted`] for a DRBG the active profile does not
+    /// allow; [`Error::InvalidInput`] for one inherited from another
+    /// process; [`Error::InvalidPayloadLength`] for a plaintext over
+    /// 2^36 − 32 bytes and [`Error::InvalidAadLength`] for additional data
+    /// over 2^61 − 1 bytes (SP 800-38D §5.2.1.1); [`Error::Internal`] when
+    /// the library cannot allocate its staging memory;
+    /// [`Error::KeyExhausted`] for a key at its limit, with no IV drawn;
+    /// [`Error::Uninstantiated`] for a DRBG never instantiated; and, from
+    /// the DRBG reseeding itself, [`Error::Busy`], which costs one
+    /// invocation of the key, or [`Error::EntropyUnavailable`]. A module
+    /// that fails during the call returns [`Error::NotOperational`].
     pub fn aes_gcm_seal(
         self,
         key: &AesGcmKey,
@@ -1324,14 +1355,19 @@ impl Module {
     }
 
     /// AES-GCM decryption of `ciphertext` into `plaintext_out`, which must be
-    /// the same length. Calls `oxi_aes_gcm_open`.
+    /// the same length. Calls `oxi_aes_gcm_open`. `plaintext_out` is zeroed
+    /// on every error.
     ///
-    /// A length mismatch is refused without decrypting:
-    /// [`Error::NotOperational`] unless the module is operational, else
-    /// [`Error::LengthMismatch`]. The library refuses inputs over the SP
-    /// 800-38D limits as for [`Module::aes_gcm_seal`]. A tag that does not
-    /// verify is [`Error::TagMismatch`]. `plaintext_out` is zeroed on every
-    /// error.
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::LengthMismatch`] for a `plaintext_out` of another length;
+    /// [`Error::InvalidPayloadLength`] for a ciphertext over 2^36 − 32 bytes
+    /// and [`Error::InvalidAadLength`] for additional data over 2^61 − 1
+    /// bytes (SP 800-38D §5.2.1.1); [`Error::Internal`] when the library
+    /// cannot allocate its staging memory; and [`Error::TagMismatch`] for a
+    /// tag that does not verify. A module that fails during the call returns
+    /// [`Error::NotOperational`].
     pub fn aes_gcm_open(
         self,
         key: &AesGcmKey,
@@ -1360,10 +1396,18 @@ impl Module {
         status_or_wipe(code, Site::AeadDecrypt, plaintext_out)
     }
 
-    /// [`Module::aes_gcm_seal`] into a vector it allocates. A plaintext over
-    /// 2^36 − 32 bytes is refused before the allocation:
-    /// [`Error::NotOperational`] unless the module is operational, else
-    /// [`Error::InvalidPayloadLength`].
+    /// [`Module::aes_gcm_seal`] into a vector it allocates.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: before the allocation,
+    /// [`Error::NotOperational`] and [`Error::InvalidPayloadLength`] for a
+    /// plaintext over 2^36 − 32 bytes; then those of
+    /// [`Module::aes_gcm_seal`], [`Error::AlgorithmRestricted`],
+    /// [`Error::InvalidInput`], [`Error::InvalidAadLength`],
+    /// [`Error::Internal`], [`Error::KeyExhausted`],
+    /// [`Error::Uninstantiated`], [`Error::Busy`],
+    /// [`Error::EntropyUnavailable`] and [`Error::NotOperational`].
     pub fn aes_gcm_seal_vec(
         self,
         key: &AesGcmKey,
@@ -1379,10 +1423,16 @@ impl Module {
     }
 
     /// [`Module::aes_gcm_open`] into a [`Plaintext`] it allocates, which is
-    /// zeroized when dropped, and before this method returns on an error. A
-    /// ciphertext over 2^36 − 32 bytes is refused before the allocation:
-    /// [`Error::NotOperational`] unless the module is operational, else
-    /// [`Error::InvalidPayloadLength`].
+    /// zeroized when dropped, and before this method returns on an error.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: before the allocation,
+    /// [`Error::NotOperational`] and [`Error::InvalidPayloadLength`] for a
+    /// ciphertext over 2^36 − 32 bytes; then those of
+    /// [`Module::aes_gcm_open`], [`Error::InvalidAadLength`],
+    /// [`Error::Internal`], [`Error::TagMismatch`] and
+    /// [`Error::NotOperational`].
     pub fn aes_gcm_open_vec(
         self,
         key: &AesGcmKey,
@@ -1400,11 +1450,18 @@ impl Module {
 
     /// An AES-CCM key handle for a key of 16, 24 or 32 bytes with a tag
     /// length of `tag_len` bytes, fixed for the key (SP 800-38C §5.3), and an
-    /// invocation count of 0. Calls `oxi_aes_ccm_key_new`; a key length
-    /// other than 16, 24 or 32, or a `tag_len` other than 8, 10, 12, 14 or
-    /// 16, is [`Error::InvalidInput`].
-    /// A key size the active profile does not allow is
-    /// [`Error::AlgorithmRestricted`].
+    /// invocation count of 0. Calls `oxi_aes_ccm_key_new`.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::Internal`] when the library cannot allocate the handle;
+    /// [`Error::InvalidInput`] for another key length;
+    /// [`Error::AlgorithmRestricted`] for a key size the active profile does
+    /// not allow; [`Error::InvalidInput`] for a `tag_len` other than 8, 10,
+    /// 12, 14 or 16; [`Error::NotOperational`] when the module fails while
+    /// the key is built; and [`Error::NullPointer`] if the library reports
+    /// success without returning a handle.
     pub fn aes_ccm_key(self, key: &[u8], tag_len: usize) -> Result<AesCcmKey, Error> {
         let mut handle: *mut sys::OxiAesCcmKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
@@ -1416,10 +1473,16 @@ impl Module {
     /// An AES-CCM key handle as [`Module::aes_ccm_key`] builds it, with its
     /// count preloaded to `used`, the block-cipher invocations earlier
     /// instances of the same key bytes performed. Calls
-    /// `oxi_aes_ccm_key_new_with_count`; a `used` above 2^61 is
-    /// [`Error::InvalidInput`].
-    /// A key size the active profile does not allow is
-    /// [`Error::AlgorithmRestricted`].
+    /// `oxi_aes_ccm_key_new_with_count`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::aes_ccm_key`], in its order:
+    /// [`Error::NotOperational`], [`Error::Internal`],
+    /// [`Error::InvalidInput`], [`Error::AlgorithmRestricted`] and
+    /// [`Error::InvalidInput`] for `tag_len`; then [`Error::InvalidInput`]
+    /// for a `used` above 2^61; and [`Error::NotOperational`] and
+    /// [`Error::NullPointer`] as there.
     pub fn aes_ccm_key_with_count(
         self,
         key: &[u8],
@@ -1443,6 +1506,10 @@ impl Module {
     /// The number of block-cipher invocations reserved under `key`,
     /// including any preloaded by [`Module::aes_ccm_key_with_count`]. Calls
     /// `oxi_aes_ccm_key_invocations`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotOperational`] only.
     pub fn aes_ccm_invocations(self, key: &AesCcmKey) -> Result<u64, Error> {
         let mut n = 0u64;
         // SAFETY: U1; U4 for `key`; `out` points to a live local.
@@ -1455,17 +1522,19 @@ impl Module {
     /// `ciphertext_out`, which must be the same length, and its tag into
     /// `tag_out`, which must be the key's [`tag_len`](AesCcmKey::tag_len),
     /// under `nonce`, which must be unique under the key. Calls
-    /// `oxi_aes_ccm_seal`.
+    /// `oxi_aes_ccm_seal`. Both outputs are zeroed on every error.
     ///
-    /// An output of another length is refused without encrypting:
-    /// [`Error::NotOperational`] unless the module is operational, else
-    /// [`Error::LengthMismatch`]. A nonce length outside 7 to 13 is
-    /// [`Error::InvalidNonceLength`], a payload the nonce's length field
-    /// cannot represent [`Error::InvalidPayloadLength`], AAD above the
-    /// module's own limit of 2^64 − 2^16 − 1 bytes
-    /// [`Error::InvalidAadLength`], and an encryption that would take the
-    /// key past 2^61 block-cipher invocations [`Error::KeyExhausted`]. Both
-    /// outputs are zeroed on every error.
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::LengthMismatch`] for an output of another length;
+    /// [`Error::InvalidNonceLength`] for a nonce outside 7 to 13 bytes;
+    /// [`Error::InvalidPayloadLength`] for a payload the nonce's length
+    /// field cannot represent; [`Error::Internal`] when the library cannot
+    /// allocate its staging memory; and [`Error::KeyExhausted`] for an
+    /// encryption that would take the key past 2^61 block-cipher
+    /// invocations. A module that fails during the call returns
+    /// [`Error::NotOperational`].
     pub fn aes_ccm_seal(
         self,
         key: &AesCcmKey,
@@ -1508,18 +1577,20 @@ impl Module {
 
     /// AES-CCM decryption (SP 800-38C §6.2) of `ciphertext`, without its
     /// tag, into `plaintext_out`, which must be the same length. Calls
-    /// `oxi_aes_ccm_open`.
+    /// `oxi_aes_ccm_open`. `plaintext_out` is zeroed on every error.
     ///
-    /// An output of another length, or a `tag` that is not the key's
-    /// [`tag_len`](AesCcmKey::tag_len), is refused without decrypting:
-    /// [`Error::NotOperational`] unless the module is operational, else
-    /// [`Error::LengthMismatch`] for the output, then
-    /// [`Error::InvalidTagLength`] for the tag. Every invalid input the
-    /// library sees is [`Error::TagMismatch`], as the library reports it: a
-    /// tag that does not verify, a nonce length outside 7 to 13, and a
-    /// payload length the nonce's length field cannot represent. A
-    /// decryption that would take the key past 2^61 block-cipher invocations is
-    /// [`Error::KeyExhausted`]. `plaintext_out` is zeroed on every error.
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::LengthMismatch`] for a `plaintext_out` of another length;
+    /// [`Error::InvalidTagLength`] for a `tag` that is not the key's
+    /// [`tag_len`](AesCcmKey::tag_len); [`Error::Internal`] when the library
+    /// cannot allocate its staging memory; [`Error::KeyExhausted`] for a
+    /// decryption that would take the key past 2^61 block-cipher
+    /// invocations; and [`Error::TagMismatch`] for every invalid input the
+    /// library sees: a tag that does not verify, a nonce length outside 7 to
+    /// 13, and a payload length the nonce's length field cannot represent. A
+    /// module that fails during the call returns [`Error::NotOperational`].
     pub fn aes_ccm_open(
         self,
         key: &AesCcmKey,
@@ -1555,9 +1626,17 @@ impl Module {
     }
 
     /// An AES-CBC key handle for a key of 16, 24 or 32 bytes. Calls
-    /// `oxi_aes_cbc_key_new`; another key length is [`Error::InvalidInput`].
-    /// A key size the active profile does not allow is
-    /// [`Error::AlgorithmRestricted`].
+    /// `oxi_aes_cbc_key_new`.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::Internal`] when the library cannot allocate the handle;
+    /// [`Error::InvalidInput`] for another key length;
+    /// [`Error::AlgorithmRestricted`] for a key size the active profile does
+    /// not allow; [`Error::NotOperational`] when the module fails while the
+    /// key is built; and [`Error::NullPointer`] if the library reports
+    /// success without returning a handle.
     pub fn aes_cbc_key(self, key: &[u8]) -> Result<AesCbcKey, Error> {
         let mut handle: *mut sys::OxiAesCbcKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
@@ -1567,13 +1646,18 @@ impl Module {
 
     /// AES-CBC encryption (SP 800-38A §6.2) of `data` into `out`, which must
     /// be the same length, under `iv`, which must be unpredictable
-    /// (SP 800-38A Appendix C). Calls `oxi_aes_cbc_encrypt`.
+    /// (SP 800-38A Appendix C). Calls `oxi_aes_cbc_encrypt`. `out` is zeroed
+    /// on every error.
     ///
-    /// An output of another length is refused without encrypting:
-    /// [`Error::NotOperational`] unless the module is operational, else
-    /// [`Error::LengthMismatch`]. A `data` that is not a multiple of 16 bytes is
-    /// [`Error::NotBlockAligned`], an empty one
-    /// [`Error::InvalidPayloadLength`]. `out` is zeroed on every error.
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::LengthMismatch`] for an `out` of another length;
+    /// [`Error::InvalidPayloadLength`] for an empty `data`;
+    /// [`Error::NotBlockAligned`] for one that is not a multiple of 16
+    /// bytes; and [`Error::Internal`] when the library cannot allocate its
+    /// staging memory. A module that fails during the call returns
+    /// [`Error::NotOperational`].
     pub fn aes_cbc_encrypt(
         self,
         key: &AesCbcKey,
@@ -1597,8 +1681,15 @@ impl Module {
     }
 
     /// AES-CBC decryption (SP 800-38A §6.2) of `data` into `out`, with the
-    /// lengths and errors of [`Module::aes_cbc_encrypt`]. Calls
-    /// `oxi_aes_cbc_decrypt`.
+    /// lengths of [`Module::aes_cbc_encrypt`]. Calls `oxi_aes_cbc_decrypt`.
+    /// `out` is zeroed on every error.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::aes_cbc_encrypt`], in its order:
+    /// [`Error::NotOperational`], [`Error::LengthMismatch`],
+    /// [`Error::InvalidPayloadLength`], [`Error::NotBlockAligned`],
+    /// [`Error::Internal`] and [`Error::NotOperational`].
     pub fn aes_cbc_decrypt(
         self,
         key: &AesCbcKey,
@@ -1622,9 +1713,17 @@ impl Module {
     }
 
     /// An AES-CTR key handle for a key of 16, 24 or 32 bytes. Calls
-    /// `oxi_aes_ctr_key_new`; another key length is [`Error::InvalidInput`].
-    /// A key size the active profile does not allow is
-    /// [`Error::AlgorithmRestricted`].
+    /// `oxi_aes_ctr_key_new`.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::Internal`] when the library cannot allocate the handle;
+    /// [`Error::InvalidInput`] for another key length;
+    /// [`Error::AlgorithmRestricted`] for a key size the active profile does
+    /// not allow; [`Error::NotOperational`] when the module fails while the
+    /// key is built; and [`Error::NullPointer`] if the library reports
+    /// success without returning a handle.
     pub fn aes_ctr_key(self, key: &[u8]) -> Result<AesCtrKey, Error> {
         let mut handle: *mut sys::OxiAesCtrKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
@@ -1636,11 +1735,15 @@ impl Module {
     /// same length, with the keystream from the initial counter block
     /// `counter`, incremented as one 128-bit big-endian integer. Encryption
     /// and decryption are the same call; no counter block may repeat under
-    /// one key. Calls `oxi_aes_ctr`.
+    /// one key. Calls `oxi_aes_ctr`. `out` is zeroed on every error.
     ///
-    /// An output of another length is refused without running the cipher:
-    /// [`Error::NotOperational`] unless the module is operational, else
-    /// [`Error::LengthMismatch`]. `out` is zeroed on every error.
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::LengthMismatch`] for an `out` of another length; and
+    /// [`Error::Internal`] when the library cannot allocate its staging
+    /// memory. A module that fails during the call returns
+    /// [`Error::NotOperational`].
     pub fn aes_ctr(
         self,
         key: &AesCtrKey,
@@ -1665,10 +1768,17 @@ impl Module {
 
     /// An AES key-wrap key handle for a key of 16, 24 or 32 bytes, for KW and
     /// KWP (SP 800-38F) in the forward and the inverse-cipher variants.
-    /// Calls `oxi_aes_kw_key_new`; another key length is
-    /// [`Error::InvalidInput`].
-    /// A key size the active profile does not allow is
-    /// [`Error::AlgorithmRestricted`].
+    /// Calls `oxi_aes_kw_key_new`.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::Internal`] when the library cannot allocate the handle;
+    /// [`Error::InvalidInput`] for another key length;
+    /// [`Error::AlgorithmRestricted`] for a key size the active profile does
+    /// not allow; [`Error::NotOperational`] when the module fails while the
+    /// key is built; and [`Error::NullPointer`] if the library reports
+    /// success without returning a handle.
     pub fn aes_kw_key(self, key: &[u8]) -> Result<AesKwKey, Error> {
         let mut handle: *mut sys::OxiAesKwKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
@@ -1677,15 +1787,18 @@ impl Module {
     }
 
     /// AES-KW wrap (SP 800-38F §6.2, KW-AE) of `plaintext` into `out`, which
-    /// must be `plaintext.len() + 8` bytes. Calls `oxi_aes_kw_wrap`.
-    ///
-    /// An output of another length is refused without wrapping:
-    /// [`Error::NotOperational`] unless the module is operational, else
-    /// [`Error::LengthMismatch`]. KW accepts a plaintext that is a multiple of 8 of at
-    /// least 16 bytes and fewer than 2^54 semiblocks: one shorter than 16
-    /// bytes or not a multiple of 8 is [`Error::LengthMismatch`], and one of
-    /// 2^54 semiblocks or more [`Error::InvalidPayloadLength`]. `out` is
+    /// must be `plaintext.len() + 8` bytes. Calls `oxi_aes_kw_wrap`. `out` is
     /// zeroed on every error.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::LengthMismatch`] for an `out` of another length, and for a
+    /// plaintext shorter than 16 bytes or not a multiple of 8;
+    /// [`Error::InvalidPayloadLength`] for one of 2^54 semiblocks or more;
+    /// and [`Error::Internal`] when the library cannot allocate its staging
+    /// memory. A module that fails during the call returns
+    /// [`Error::NotOperational`].
     pub fn aes_kw_wrap(
         self,
         key: &AesKwKey,
@@ -1703,14 +1816,18 @@ impl Module {
 
     /// AES-KW unwrap (SP 800-38F §6.2, KW-AD) of `ciphertext` into `out`,
     /// which must be `ciphertext.len() - 8` bytes. Calls `oxi_aes_kw_unwrap`.
+    /// `out` is zeroed on every error.
     ///
-    /// An output of another length is refused without unwrapping:
-    /// [`Error::NotOperational`] unless the module is operational, else
-    /// [`Error::LengthMismatch`]. An integrity check value that does not verify is
-    /// [`Error::TagMismatch`]. A ciphertext shorter than 24 bytes or not a
-    /// multiple of 8 is [`Error::LengthMismatch`], and one longer than 2^54
-    /// semiblocks [`Error::InvalidPayloadLength`]. `out` is zeroed on every
-    /// error.
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::LengthMismatch`] for an `out` of another length, and for a
+    /// ciphertext shorter than 24 bytes or not a multiple of 8;
+    /// [`Error::InvalidPayloadLength`] for one longer than 2^54 semiblocks;
+    /// [`Error::Internal`] when the library cannot allocate its staging
+    /// memory; and [`Error::TagMismatch`] for an integrity check value that
+    /// does not verify. A module that fails during the call returns
+    /// [`Error::NotOperational`].
     pub fn aes_kw_unwrap(
         self,
         key: &AesKwKey,
@@ -1726,9 +1843,16 @@ impl Module {
         )
     }
 
-    /// AES-KW wrap with the inverse cipher (SP 800-38F §6.4), with the
-    /// lengths and errors of [`Module::aes_kw_wrap`]. Calls
-    /// `oxi_aes_kw_wrap_inverse`.
+    /// AES-KW wrap with the inverse cipher (SP 800-38F §5.1 and §6.2), with
+    /// the lengths of [`Module::aes_kw_wrap`]. Calls
+    /// `oxi_aes_kw_wrap_inverse`. `out` is zeroed on every error.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::aes_kw_wrap`], in its order:
+    /// [`Error::NotOperational`], [`Error::LengthMismatch`],
+    /// [`Error::InvalidPayloadLength`], [`Error::Internal`] and
+    /// [`Error::NotOperational`].
     pub fn aes_kw_wrap_inverse(
         self,
         key: &AesKwKey,
@@ -1744,9 +1868,17 @@ impl Module {
         )
     }
 
-    /// AES-KW unwrap with the forward cipher (SP 800-38F §6.4, the inverse of
-    /// [`Module::aes_kw_wrap_inverse`]), with the lengths and errors of
-    /// [`Module::aes_kw_unwrap`]. Calls `oxi_aes_kw_unwrap_inverse`.
+    /// AES-KW unwrap with the forward cipher, the inverse of
+    /// [`Module::aes_kw_wrap_inverse`] (SP 800-38F §5.1 and §6.2), with the
+    /// lengths of [`Module::aes_kw_unwrap`]. Calls
+    /// `oxi_aes_kw_unwrap_inverse`. `out` is zeroed on every error.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::aes_kw_unwrap`], in its order:
+    /// [`Error::NotOperational`], [`Error::LengthMismatch`],
+    /// [`Error::InvalidPayloadLength`], [`Error::Internal`],
+    /// [`Error::TagMismatch`] and [`Error::NotOperational`].
     pub fn aes_kw_unwrap_inverse(
         self,
         key: &AesKwKey,
@@ -1765,12 +1897,18 @@ impl Module {
     /// AES-KWP wrap (SP 800-38F §6.3, KWP-AE) of `plaintext`, 1 to 2^32 − 8
     /// bytes, into the front of `out`. Calls `oxi_aes_kwp_wrap` with `out`'s
     /// length as its capacity and returns the wrapped length,
-    /// `((plaintext.len() + 7) / 8) * 8 + 8`.
+    /// `((plaintext.len() + 7) / 8) * 8 + 8`. `out` is zeroed on every error.
     ///
-    /// An empty plaintext is [`Error::LengthMismatch`], one over 2^32 − 8
-    /// bytes [`Error::InvalidPayloadLength`], and then an `out` shorter than
-    /// the wrapped length [`Error::BufferTooSmall`]. `out` is zeroed on
-    /// every error.
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::LengthMismatch`] for an empty plaintext;
+    /// [`Error::InvalidPayloadLength`] for one over 2^32 − 8 bytes;
+    /// [`Error::BufferTooSmall`] for an `out` shorter than the wrapped
+    /// length; and [`Error::Internal`] when the library cannot allocate its
+    /// staging memory. A module that fails during the call returns
+    /// [`Error::NotOperational`], and a library that reports a length `out`
+    /// does not have [`Error::Internal`].
     pub fn aes_kwp_wrap(
         self,
         key: &AesKwKey,
@@ -1782,14 +1920,21 @@ impl Module {
 
     /// AES-KWP unwrap (SP 800-38F §6.3, KWP-AD) of `ciphertext` into the
     /// front of `out`. Calls `oxi_aes_kwp_unwrap` with `out`'s length as its
-    /// capacity and returns the unwrapped length.
+    /// capacity and returns the unwrapped length. `out` is zeroed on every
+    /// error.
     ///
-    /// A ciphertext shorter than 16 bytes or not a multiple of 8 is
-    /// [`Error::LengthMismatch`], and one longer than 2^32 bytes
-    /// [`Error::InvalidPayloadLength`]. An integrity check value or padding
-    /// that does not verify is [`Error::TagMismatch`], which takes
-    /// precedence over an `out` shorter than the unwrapped length,
-    /// [`Error::BufferTooSmall`]. `out` is zeroed on every error.
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::LengthMismatch`] for a ciphertext shorter than 16 bytes or
+    /// not a multiple of 8; [`Error::InvalidPayloadLength`] for one longer
+    /// than 2^32 bytes; [`Error::Internal`] when the library cannot allocate
+    /// its staging memory; [`Error::TagMismatch`] for an integrity check
+    /// value or padding that does not verify; and, only then,
+    /// [`Error::BufferTooSmall`] for an `out` shorter than the unwrapped
+    /// length. A module that fails during the call returns
+    /// [`Error::NotOperational`], and a library that reports a length `out`
+    /// does not have [`Error::Internal`].
     pub fn aes_kwp_unwrap(
         self,
         key: &AesKwKey,
@@ -1799,9 +1944,17 @@ impl Module {
         kwp_call(sys::oxi_aes_kwp_unwrap, key, ciphertext, out)
     }
 
-    /// AES-KWP wrap with the inverse cipher (SP 800-38F §6.4), with the
-    /// lengths and errors of [`Module::aes_kwp_wrap`]. Calls
-    /// `oxi_aes_kwp_wrap_inverse`.
+    /// AES-KWP wrap with the inverse cipher (SP 800-38F §5.1 and §6.3), with
+    /// the lengths of [`Module::aes_kwp_wrap`]. Calls
+    /// `oxi_aes_kwp_wrap_inverse`. `out` is zeroed on every error.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::aes_kwp_wrap`], in its order:
+    /// [`Error::NotOperational`], [`Error::LengthMismatch`],
+    /// [`Error::InvalidPayloadLength`], [`Error::BufferTooSmall`],
+    /// [`Error::Internal`], [`Error::NotOperational`] and
+    /// [`Error::Internal`] again.
     pub fn aes_kwp_wrap_inverse(
         self,
         key: &AesKwKey,
@@ -1811,9 +1964,18 @@ impl Module {
         kwp_call(sys::oxi_aes_kwp_wrap_inverse, key, plaintext, out)
     }
 
-    /// AES-KWP unwrap with the forward cipher (SP 800-38F §6.4, the inverse
-    /// of [`Module::aes_kwp_wrap_inverse`]), with the lengths and errors of
-    /// [`Module::aes_kwp_unwrap`]. Calls `oxi_aes_kwp_unwrap_inverse`.
+    /// AES-KWP unwrap with the forward cipher, the inverse of
+    /// [`Module::aes_kwp_wrap_inverse`] (SP 800-38F §5.1 and §6.3), with the
+    /// lengths of [`Module::aes_kwp_unwrap`]. Calls
+    /// `oxi_aes_kwp_unwrap_inverse`. `out` is zeroed on every error.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::aes_kwp_unwrap`], in its order:
+    /// [`Error::NotOperational`], [`Error::LengthMismatch`],
+    /// [`Error::InvalidPayloadLength`], [`Error::Internal`],
+    /// [`Error::TagMismatch`], [`Error::BufferTooSmall`],
+    /// [`Error::NotOperational`] and [`Error::Internal`] again.
     pub fn aes_kwp_unwrap_inverse(
         self,
         key: &AesKwKey,
@@ -1825,10 +1987,18 @@ impl Module {
 
     /// A CMAC key handle (SP 800-38B) for a key of 16, 24 or 32 bytes with a
     /// MAC length of `mac_len` bytes, fixed for the key. Calls
-    /// `oxi_aes_cmac_key_new`; a key length other than 16, 24 or 32, or a
-    /// `mac_len` outside 8 to 16, is [`Error::InvalidInput`].
-    /// A key size the active profile does not allow is
-    /// [`Error::AlgorithmRestricted`].
+    /// `oxi_aes_cmac_key_new`.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::Internal`] when the library cannot allocate the handle;
+    /// [`Error::InvalidInput`] for another key length;
+    /// [`Error::AlgorithmRestricted`] for a key size the active profile does
+    /// not allow; [`Error::InvalidInput`] for a `mac_len` outside 8 to 16;
+    /// [`Error::NotOperational`] when the module fails while the key is
+    /// built; and [`Error::NullPointer`] if the library reports success without
+    /// returning a handle.
     pub fn aes_cmac_key(self, key: &[u8], mac_len: usize) -> Result<AesCmacKey, Error> {
         let mut handle: *mut sys::OxiAesCmacKey = ptr::null_mut();
         // SAFETY: U1; U2 for `key`; `out` points to a live local.
@@ -1839,10 +2009,15 @@ impl Module {
 
     /// The CMAC (SP 800-38B §6.2) of `msg` into `mac_out`, which must be the
     /// key's [`mac_len`](AesCmacKey::mac_len). Calls `oxi_aes_cmac`.
+    /// `mac_out` is zeroed on every error.
     ///
-    /// An output of another length is refused without computing the MAC:
-    /// [`Error::NotOperational`] unless the module is operational, else
-    /// [`Error::LengthMismatch`]. `mac_out` is zeroed on every error.
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::LengthMismatch`] for a `mac_out` of another length; and
+    /// [`Error::Internal`] when the library cannot allocate its staging
+    /// memory. A module that fails during the call returns
+    /// [`Error::NotOperational`].
     pub fn aes_cmac(self, key: &AesCmacKey, msg: &[u8], mac_out: &mut [u8]) -> Result<(), Error> {
         same_len(mac_out, key.mac_len)?;
         // SAFETY: U1; U4 for `key`; U2 for `msg`; U9, `mac_out` has the
@@ -1859,11 +2034,15 @@ impl Module {
     }
 
     /// Verifies `mac` as the CMAC of `msg` (SP 800-38B §6.3). Calls
-    /// `oxi_aes_cmac_verify`. A `mac` that is not the key's
-    /// [`mac_len`](AesCmacKey::mac_len) is refused without computing the
-    /// MAC: [`Error::NotOperational`] unless the module is operational, else
-    /// [`Error::InvalidTagLength`]. A MAC that does not verify is
-    /// [`Error::TagMismatch`].
+    /// `oxi_aes_cmac_verify`.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`];
+    /// [`Error::InvalidTagLength`] for a `mac` that is not the key's
+    /// [`mac_len`](AesCmacKey::mac_len), without computing the MAC; and
+    /// [`Error::TagMismatch`] for a MAC that does not verify. A module that
+    /// fails during the call returns [`Error::NotOperational`].
     pub fn aes_cmac_verify(self, key: &AesCmacKey, msg: &[u8], mac: &[u8]) -> Result<(), Error> {
         if mac.len() != key.mac_len {
             return Err(refusal(Error::InvalidTagLength));

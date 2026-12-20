@@ -7,10 +7,9 @@
  *                   [Plen = 16], Count = 160 (16-byte tag, 13-byte nonce,
  *                   32-byte AAD, 16-byte plaintext)
  *   - CMAC-AES-256: Examples 1, 2 and 4 (Mlen 0, 128 and 512 bits) of NIST's
- *                   CMAC-AES256 worked examples, the Appendix D set that
- *                   SP 800-38B's 2016 update moved to the NIST examples page;
- *                   Example 3 is the 320-bit message of the revised Appendix
- *                   D.3 (the message lengths RFC 4493 uses)
+ *                   CMAC-AES256 worked examples, on the examples page that
+ *                   SP 800-38B Appendix D refers to; and a 320-bit message,
+ *                   which those examples do not have
  *   - KW-AES-256:   RFC 3394 §4.3 (128-bit key data) and §4.6 (256-bit)
  *   - KWP-AES-256:  round trip only; the RFC 5649 examples are AES-192
  *
@@ -40,7 +39,7 @@ static void expect_bytes(const char *check, const uint8_t *got, const uint8_t *w
     }
 }
 
-/* SP 800-38A Appendix F plaintext, also the SP 800-38B Appendix D message. */
+/* SP 800-38A Appendix F plaintext, also the message of NIST's CMAC examples. */
 static const uint8_t MSG64[64] = {
     0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96,
     0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a,
@@ -52,7 +51,8 @@ static const uint8_t MSG64[64] = {
     0xad, 0x2b, 0x41, 0x7b, 0xe6, 0x6c, 0x37, 0x10,
 };
 
-/* The AES-256 key of the SP 800-38A F tables and SP 800-38B D.3. */
+/* The key of the SP 800-38A F tables for AES-256 and of NIST's CMAC-AES256
+ * examples. */
 static const uint8_t KEY256_SP38[32] = {
     0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe,
     0x2b, 0x73, 0xae, 0xf0, 0x85, 0x7d, 0x77, 0x81,
@@ -176,7 +176,7 @@ static const uint8_t CMAC_EX2_TAG[16] = { /* Mlen = 128 */
     0x28, 0xa7, 0x02, 0x3f, 0x45, 0x2e, 0x8f, 0x82,
     0xbd, 0x4b, 0xf2, 0x8d, 0x8c, 0x37, 0xc3, 0x5c,
 };
-static const uint8_t CMAC_EX3_TAG[16] = { /* Mlen = 320 */
+static const uint8_t CMAC_40_TAG[16] = { /* Mlen = 320 */
     0xaa, 0xf3, 0xd8, 0xf1, 0xde, 0x56, 0x40, 0xc2,
     0x32, 0xf5, 0xb1, 0x69, 0xb9, 0xc9, 0x11, 0xe6,
 };
@@ -200,10 +200,10 @@ static void test_cmac(void) {
     expect_bytes("cmac Example 2 MAC", mac, CMAC_EX2_TAG, sizeof(mac));
     expect("cmac_verify Example 2", oxi_aes_cmac_verify(key, MSG64, 16, CMAC_EX2_TAG), 0);
 
-    /* Example 3, a partial last block: subkey K2. */
-    expect("cmac Example 3", oxi_aes_cmac(key, MSG64, 40, mac), 0);
-    expect_bytes("cmac Example 3 MAC", mac, CMAC_EX3_TAG, sizeof(mac));
-    expect("cmac_verify Example 3", oxi_aes_cmac_verify(key, MSG64, 40, CMAC_EX3_TAG), 0);
+    /* 40 bytes, a partial last block: subkey K2. */
+    expect("cmac 40 bytes", oxi_aes_cmac(key, MSG64, 40, mac), 0);
+    expect_bytes("cmac 40 bytes MAC", mac, CMAC_40_TAG, sizeof(mac));
+    expect("cmac_verify 40 bytes", oxi_aes_cmac_verify(key, MSG64, 40, CMAC_40_TAG), 0);
 
     /* Example 4, four full blocks: subkey K1. */
     expect("cmac Example 4", oxi_aes_cmac(key, MSG64, 64, mac), 0);
@@ -211,7 +211,7 @@ static void test_cmac(void) {
     expect("cmac_verify Example 4", oxi_aes_cmac_verify(key, MSG64, 64, CMAC_EX4_TAG), 0);
 
     uint8_t bad[16];
-    memcpy(bad, CMAC_EX3_TAG, sizeof(bad));
+    memcpy(bad, CMAC_40_TAG, sizeof(bad));
     bad[15] ^= 0x01;
     expect("cmac_verify under a flipped MAC", oxi_aes_cmac_verify(key, MSG64, 40, bad),
            OXI_RESULT_TAG_MISMATCH);

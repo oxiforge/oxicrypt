@@ -2296,8 +2296,9 @@ fn aes_kw_and_kwp_inverse_round_trip() {
     assert_eq!(&back[..k], &pt[..20]);
 }
 
-// SP 800-38B Appendix D.3: AES-256, Mlen = 128 and Mlen = 320 over the
-// SP 800-38A plaintext.
+// AES-256 CMACs of the first 16 and the first 40 bytes of the SP 800-38A
+// plaintext. The first is NIST's CMAC-AES256 Example #2; NIST's examples have
+// none of 40 bytes.
 const CMAC256_TAG_128: &str = "28a7023f452e8f82bd4bf28d8c37c35c";
 const CMAC256_TAG_320: &str = "aaf3d8f1de5640c232f5b169b9c911e6";
 

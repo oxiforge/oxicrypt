@@ -57,6 +57,10 @@ after_includes = """
  * had returns OXI_RESULT_INTERNAL (255). A `_key_new` allocates its handle
  * after step 2, so 255 comes before the codes of steps 3 and 5.
  *
+ * The module state is read again before an output is written and before the
+ * result of a verification is returned: if the module has failed,
+ * OXI_RESULT_NOT_OPERATIONAL (1) is returned in its place.
+ *
  * On any refusal every output buffer is left unwritten, except that when a
  * function has several outputs and a later copy is refused, the outputs
  * already copied are zeroed.

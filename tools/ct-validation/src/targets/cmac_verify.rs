@@ -20,7 +20,7 @@ use crate::stats::VerdictReport;
 use oxicrypt_aes::ModeError;
 use oxicrypt_cmac::{CmacKey, cmac, cmac_verify};
 
-/// The AES-128 key of SP 800-38B §D.1.
+/// The key of NIST's CMAC-AES128 examples.
 pub(crate) const KEY: [u8; 16] = [
     0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c,
 ];

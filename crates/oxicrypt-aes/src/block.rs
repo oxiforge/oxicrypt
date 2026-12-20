@@ -85,7 +85,7 @@ pub(crate) const KWP_SERVICES: [Service; 3] =
 /// `Nb = 4` (128-bit block).
 pub const BLOCK_SIZE: usize = 16;
 
-/// Forward S-box (FIPS 197 §5.1.1 figure 7).
+/// Forward S-box (FIPS 197 §5.1.1 Table 4).
 const SBOX: [u8; 256] = [
     0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
     0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
@@ -105,7 +105,7 @@ const SBOX: [u8; 256] = [
     0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
 ];
 
-/// Inverse S-box (FIPS 197 §5.3.2 figure 14).
+/// Inverse S-box (FIPS 197 §5.3.2 Table 6).
 const INV_SBOX: [u8; 256] = [
     0x52, 0x09, 0x6a, 0xd5, 0x30, 0x36, 0xa5, 0x38, 0xbf, 0x40, 0xa3, 0x9e, 0x81, 0xf3, 0xd7, 0xfb,
     0x7c, 0xe3, 0x39, 0x82, 0x9b, 0x2f, 0xff, 0x87, 0x34, 0x8e, 0x43, 0x44, 0xc4, 0xde, 0xe9, 0xcb,
@@ -720,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn fips197_appendix_c1_aes128() {
+    fn one_block_known_answer_aes128() {
         crate::test_support::start_module();
         let key = [
             0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
@@ -744,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn fips197_appendix_c2_aes192() {
+    fn one_block_known_answer_aes192() {
         crate::test_support::start_module();
         let key = [
             0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
@@ -768,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn fips197_appendix_c3_aes256() {
+    fn one_block_known_answer_aes256() {
         crate::test_support::start_module();
         let key = [
             0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
@@ -793,12 +793,11 @@ mod tests {
     }
 }
 
-// The accel crate cannot host the FIPS 197 correctness KATs itself:
+// The accel crate cannot host the AES known-answer tests itself:
 // an AES block KAT needs the expanded key schedule, which is private
 // to this crate. With `accel-aes` enabled, the public block methods
 // (which dispatch to AES-NI when CPUID allows) must agree byte-for-byte
-// with the portable generic cipher and with the FIPS 197 Appendix C
-// known answers.
+// with the portable generic cipher and with the one-block known answers.
 #[cfg(all(test, feature = "accel-aes"))]
 #[allow(
     clippy::unwrap_used,
@@ -809,16 +808,16 @@ mod tests {
 mod accel_cross_path_tests {
     use super::*;
 
-    /// the NIST AES example vectors common plaintext.
+    /// The plaintext of the one-block known answers.
     const PT: [u8; 16] = [
         0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
         0xff,
     ];
 
     #[test]
-    fn fips197_appendix_c_through_dispatch() {
+    fn one_block_known_answers_through_dispatch() {
         crate::test_support::start_module();
-        // C.1 — AES-128.
+        // AES-128.
         let key128: [u8; 16] = core::array::from_fn(|i| i as u8);
         let expect128: [u8; 16] = [
             0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4,
@@ -828,11 +827,11 @@ mod accel_cross_path_tests {
         k.set_key(&key128).unwrap();
         let mut b = PT;
         k.encrypt_block(&mut b).unwrap();
-        assert_eq!(b, expect128, "AES-128 App C.1 ciphertext");
+        assert_eq!(b, expect128, "AES-128 ciphertext");
         k.decrypt_block(&mut b).unwrap();
-        assert_eq!(b, PT, "AES-128 App C.1 round-trip");
+        assert_eq!(b, PT, "AES-128 round-trip");
 
-        // C.2 — AES-192.
+        // AES-192.
         let key192: [u8; 24] = core::array::from_fn(|i| i as u8);
         let expect192: [u8; 16] = [
             0xdd, 0xa9, 0x7c, 0xa4, 0x86, 0x4c, 0xdf, 0xe0, 0x6e, 0xaf, 0x70, 0xa0, 0xec, 0x0d,
@@ -842,11 +841,11 @@ mod accel_cross_path_tests {
         k.set_key(&key192).unwrap();
         let mut b = PT;
         k.encrypt_block(&mut b).unwrap();
-        assert_eq!(b, expect192, "AES-192 App C.2 ciphertext");
+        assert_eq!(b, expect192, "AES-192 ciphertext");
         k.decrypt_block(&mut b).unwrap();
-        assert_eq!(b, PT, "AES-192 App C.2 round-trip");
+        assert_eq!(b, PT, "AES-192 round-trip");
 
-        // C.3 — AES-256.
+        // AES-256.
         let key256: [u8; 32] = core::array::from_fn(|i| i as u8);
         let expect256: [u8; 16] = [
             0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49,
@@ -856,9 +855,9 @@ mod accel_cross_path_tests {
         k.set_key(&key256).unwrap();
         let mut b = PT;
         k.encrypt_block(&mut b).unwrap();
-        assert_eq!(b, expect256, "AES-256 App C.3 ciphertext");
+        assert_eq!(b, expect256, "AES-256 ciphertext");
         k.decrypt_block(&mut b).unwrap();
-        assert_eq!(b, PT, "AES-256 App C.3 round-trip");
+        assert_eq!(b, PT, "AES-256 round-trip");
     }
 
     #[test]

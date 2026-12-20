@@ -30,8 +30,9 @@
 //!
 //! # Power-up self-tests
 //!
-//! [`KATS`] exposes two KATs per AES key size (six entries total),
-//! drawn from NIST's CMAC examples (linked from SP 800-38B Appendix D).
+//! [`KATS`] exposes two KATs per AES key size (six entries total). The
+//! 16-byte messages are drawn from NIST's CMAC examples (linked from
+//! SP 800-38B Appendix D), which have none of the 40-byte ones.
 //!
 //! # Sensitive security parameters
 //!

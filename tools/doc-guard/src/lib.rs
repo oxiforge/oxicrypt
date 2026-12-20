@@ -1019,8 +1019,13 @@ mod tests {
             .map(|(i, _)| i)
             .collect();
         assert_eq!(found.len(), 1, "{anchor:?} must match exactly one line");
+        doc_above_line(&lines, found[0])
+    }
+
+    /// The rustdoc above line `at` of `lines`, as [`doc_above`] reads it.
+    fn doc_above_line(lines: &[&str], at: usize) -> String {
         let mut doc = Vec::new();
-        for line in lines[..found[0]].iter().rev() {
+        for line in lines[..at].iter().rev() {
             let line = line.trim_start();
             if let Some(text) = line.strip_prefix("///") {
                 doc.push(text.trim());
@@ -1255,6 +1260,34 @@ mod tests {
         &after[..end]
     }
 
+    /// Fails unless `named` reads exactly `order` from the `# Errors`
+    /// section of the rustdoc `doc`, with its line breaks as spaces, and the
+    /// section says its errors are in order when there is more than one.
+    fn assert_errors_in_order<S>(
+        doc: &str,
+        what: &str,
+        order: &[S],
+        named: impl Fn(&str) -> Vec<String>,
+    ) where
+        S: std::fmt::Debug,
+        String: PartialEq<S>,
+    {
+        let errors = errors_section(doc, what).replace('\n', " ");
+        let lower = errors.to_lowercase();
+        assert!(
+            order.len() < 2
+                || ["in this order", "in its order", "in the order"]
+                    .iter()
+                    .any(|phrase| lower.contains(phrase)),
+            "{what}: the `# Errors` section does not say its errors are in order"
+        );
+        assert_eq!(
+            named(&errors),
+            order,
+            "{what}: the `# Errors` section is not in the order the code checks"
+        );
+    }
+
     /// A DRBG generate function, followed from its public entry to the
     /// function that holds its checks. Each link is a function and the call
     /// in its body that leads to the next; the errors a link names before
@@ -1474,36 +1507,833 @@ mod tests {
             let anchor = chain.links[0].0;
             let what = format!("{} {anchor:?}", chain.file);
             let doc = doc_above(&read_doc(chain.file), anchor);
-            let errors = errors_section(&doc, &what);
-            assert!(
-                errors.contains("order"),
-                "{what}: the `# Errors` section does not say its errors are in order"
-            );
-            let prose = errors.replace('\n', " ");
-            assert_eq!(
-                error_sequence(&prose, "DrbgError", |helper| helper.1),
-                code,
-                "{what}: the `# Errors` section and the code's checks disagree on the order"
-            );
+            assert_errors_in_order(&doc, &what, &code, |errors| {
+                error_sequence(errors, "DrbgError", |helper| helper.1)
+            });
             checked += 1;
         }
         for (rel, anchor, order) in DRBG_ERROR_ORDER {
             let what = format!("{rel} {anchor:?}");
             let doc = doc_above(&read_doc(rel), anchor);
-            let errors = errors_section(&doc, &what);
-            assert!(
-                errors.contains("order"),
-                "{what}: the `# Errors` section does not say its errors are in order"
-            );
             let ty = order[0].split_once("::").map_or("", |(ty, _)| ty);
-            assert_eq!(
-                variants_named(errors, ty),
-                order,
-                "{what}: the `# Errors` section is not in the order the code checks"
-            );
+            assert_errors_in_order(&doc, &what, order, |errors| variants_named(errors, ty));
             checked += 1;
         }
         assert_eq!(checked, 11);
+    }
+
+    const MANIFEST: &str = "docs/llm-api-manifest/llm-api.yaml";
+
+    /// The packages that hold the AES and CMAC functions: the C interface,
+    /// the two algorithm crates and the `Module` methods of `oxicrypt`.
+    const AES_C: &str = "oxicrypt-ffi";
+    const AES_CRATE: &str = "oxicrypt-aes";
+    const CMAC_CRATE: &str = "oxicrypt-cmac";
+    const AES_MODULE: &str = "oxicrypt";
+
+    /// The errors every function in a group of AES and CMAC functions
+    /// returns, in the order its code checks them: the package, the
+    /// functions as the manifest names them, and the errors by variant, one
+    /// for each step. An error returned at several steps stands at each of
+    /// them, the state check after the work (`NotOperational`) included. An
+    /// error a crate function returns inside `ModeError::Module` is written
+    /// as the `oxicrypt_module::Error` variant it carries.
+    ///
+    /// The table holds names and their order. Whether the condition written
+    /// beside a name is the one the code checks needs a reader.
+    const AES_ERROR_ORDER: &[(&str, &[&str], &str)] = &[
+        (
+            AES_C,
+            &[
+                "oxi_aes_gcm_key_new",
+                "oxi_aes_cbc_key_new",
+                "oxi_aes_ctr_key_new",
+                "oxi_aes_kw_key_new",
+            ],
+            "NullPointer InvalidInput NotOperational Internal InvalidInput \
+             AlgorithmRestricted NotOperational",
+        ),
+        (
+            AES_C,
+            &[
+                "oxi_aes_gcm_key_new_with_count",
+                "oxi_aes_gcm_key_new_with_limit",
+                "oxi_aes_ccm_key_new",
+                "oxi_aes_cmac_key_new",
+            ],
+            "NullPointer InvalidInput NotOperational Internal InvalidInput \
+             AlgorithmRestricted InvalidInput NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_ccm_key_new_with_count"],
+            "NullPointer InvalidInput NotOperational Internal InvalidInput \
+             AlgorithmRestricted InvalidInput InvalidInput NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_gcm_key_invocations", "oxi_aes_ccm_key_invocations"],
+            "NullPointer InvalidInput NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_gcm_seal"],
+            "NullPointer InvalidInput NotOperational AlgorithmRestricted InvalidInput Busy \
+             InvalidPayloadLength InvalidAadLength Internal KeyExhausted Uninstantiated Busy \
+             EntropyUnavailable NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_gcm_open"],
+            "NullPointer InvalidInput NotOperational InvalidPayloadLength InvalidAadLength \
+             Internal TagMismatch NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_ccm_seal"],
+            "NullPointer InvalidInput NotOperational InvalidNonceLength InvalidPayloadLength \
+             Internal KeyExhausted NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_ccm_open"],
+            "NullPointer InvalidInput NotOperational Internal KeyExhausted TagMismatch \
+             NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_cbc_encrypt", "oxi_aes_cbc_decrypt"],
+            "NullPointer InvalidInput NotOperational InvalidPayloadLength NotBlockAligned \
+             Internal NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_ctr", "oxi_aes_cmac"],
+            "NullPointer InvalidInput NotOperational Internal NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_kw_wrap", "oxi_aes_kw_wrap_inverse"],
+            "NullPointer InvalidInput NotOperational LengthMismatch InvalidPayloadLength \
+             Internal NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_kw_unwrap", "oxi_aes_kw_unwrap_inverse"],
+            "NullPointer InvalidInput NotOperational LengthMismatch InvalidPayloadLength \
+             Internal TagMismatch NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_kwp_wrap", "oxi_aes_kwp_wrap_inverse"],
+            "NullPointer InvalidInput NotOperational LengthMismatch InvalidPayloadLength \
+             BufferTooSmall Internal NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_kwp_unwrap", "oxi_aes_kwp_unwrap_inverse"],
+            "NullPointer InvalidInput NotOperational LengthMismatch InvalidPayloadLength \
+             Internal TagMismatch BufferTooSmall NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_cmac_verify"],
+            "NullPointer InvalidInput NotOperational TagMismatch NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &[
+                "CbcKey::set_key",
+                "CtrKey::set_key",
+                "GcmKey::set_key",
+                "KwKey::set_key",
+            ],
+            "NotOperational InvalidInput AlgorithmRestricted NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &[
+                "GcmKey::set_key_with_count",
+                "GcmKey::set_key_with_limit",
+                "CcmKey::set_key",
+            ],
+            "NotOperational InvalidInput AlgorithmRestricted InvalidInput NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["CcmKey::set_key_with_count"],
+            "NotOperational InvalidInput AlgorithmRestricted InvalidInput InvalidInput \
+             NotOperational",
+        ),
+        (
+            CMAC_CRATE,
+            &["CmacKey::set_key"],
+            "NotOperational InvalidInput AlgorithmRestricted InvalidInput NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["EcbKey::set_key"],
+            "NotOperational InvalidInput NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["check_cbc_len"],
+            "InvalidPayloadLength NotBlockAligned",
+        ),
+        (
+            AES_CRATE,
+            &["check_gcm_lengths"],
+            "InvalidPayloadLength InvalidAadLength",
+        ),
+        (
+            AES_CRATE,
+            &["check_ccm_lengths"],
+            "InvalidNonceLength InvalidPayloadLength",
+        ),
+        (
+            AES_CRATE,
+            &[
+                "check_kw_plaintext_len",
+                "check_kw_ciphertext_len",
+                "kwp_wrapped_len",
+                "check_kwp_ciphertext_len",
+            ],
+            "LengthMismatch InvalidPayloadLength",
+        ),
+        (
+            AES_CRATE,
+            &["ecb_encrypt", "ecb_decrypt"],
+            "NotOperational InvalidInput AlgorithmRestricted InvalidPayloadLength \
+             NotBlockAligned NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["cbc_encrypt", "cbc_decrypt"],
+            "NotOperational InvalidInput InvalidPayloadLength NotBlockAligned NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["ctr"],
+            "NotOperational InvalidInput LengthMismatch NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["gcm_encrypt"],
+            "NotOperational InvalidInput InvalidPayloadLength InvalidAadLength LengthMismatch \
+             RbgTooWeak KeyExhausted Rbg NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["gcm_decrypt"],
+            "NotOperational InvalidInput InvalidPayloadLength InvalidAadLength InvalidIvLength \
+             LengthMismatch TagMismatch NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["ccm_encrypt"],
+            "NotOperational InvalidInput InvalidTagLength LengthMismatch InvalidNonceLength \
+             InvalidPayloadLength KeyExhausted NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["ccm_decrypt"],
+            "NotOperational InvalidInput InvalidTagLength LengthMismatch KeyExhausted \
+             TagMismatch NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["kw_wrap", "kw_wrap_inverse", "kwp_wrap", "kwp_wrap_inverse"],
+            "NotOperational InvalidInput LengthMismatch InvalidPayloadLength LengthMismatch \
+             NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &[
+                "kw_unwrap",
+                "kw_unwrap_inverse",
+                "kwp_unwrap",
+                "kwp_unwrap_inverse",
+            ],
+            "NotOperational InvalidInput LengthMismatch InvalidPayloadLength LengthMismatch \
+             TagMismatch NotOperational",
+        ),
+        (
+            CMAC_CRATE,
+            &["cmac"],
+            "NotOperational InvalidInput LengthMismatch NotOperational",
+        ),
+        (
+            CMAC_CRATE,
+            &["cmac_verify"],
+            "NotOperational InvalidInput InvalidTagLength TagMismatch NotOperational",
+        ),
+        (
+            AES_MODULE,
+            &[
+                "Module::aes_gcm_key",
+                "Module::aes_cbc_key",
+                "Module::aes_ctr_key",
+                "Module::aes_kw_key",
+            ],
+            "NotOperational Internal InvalidInput AlgorithmRestricted NotOperational \
+             NullPointer",
+        ),
+        (
+            AES_MODULE,
+            &[
+                "Module::aes_gcm_key_with_count",
+                "Module::aes_gcm_key_with_limit",
+                "Module::aes_ccm_key",
+                "Module::aes_cmac_key",
+            ],
+            "NotOperational Internal InvalidInput AlgorithmRestricted InvalidInput \
+             NotOperational NullPointer",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_ccm_key_with_count"],
+            "NotOperational Internal InvalidInput AlgorithmRestricted InvalidInput \
+             InvalidInput NotOperational NullPointer",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_gcm_invocations", "Module::aes_ccm_invocations"],
+            "NotOperational",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_gcm_seal"],
+            "NotOperational LengthMismatch AlgorithmRestricted InvalidInput \
+             InvalidPayloadLength InvalidAadLength Internal KeyExhausted Uninstantiated Busy \
+             EntropyUnavailable NotOperational",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_gcm_seal_vec"],
+            "NotOperational InvalidPayloadLength AlgorithmRestricted InvalidInput \
+             InvalidAadLength Internal KeyExhausted Uninstantiated Busy EntropyUnavailable \
+             NotOperational",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_gcm_open"],
+            "NotOperational LengthMismatch InvalidPayloadLength InvalidAadLength Internal \
+             TagMismatch NotOperational",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_gcm_open_vec"],
+            "NotOperational InvalidPayloadLength InvalidAadLength Internal TagMismatch \
+             NotOperational",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_ccm_seal"],
+            "NotOperational LengthMismatch InvalidNonceLength InvalidPayloadLength Internal \
+             KeyExhausted NotOperational",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_ccm_open"],
+            "NotOperational LengthMismatch InvalidTagLength Internal KeyExhausted TagMismatch \
+             NotOperational",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_cbc_encrypt", "Module::aes_cbc_decrypt"],
+            "NotOperational LengthMismatch InvalidPayloadLength NotBlockAligned Internal \
+             NotOperational",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_ctr", "Module::aes_cmac"],
+            "NotOperational LengthMismatch Internal NotOperational",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_kw_wrap", "Module::aes_kw_wrap_inverse"],
+            "NotOperational LengthMismatch InvalidPayloadLength Internal NotOperational",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_kw_unwrap", "Module::aes_kw_unwrap_inverse"],
+            "NotOperational LengthMismatch InvalidPayloadLength Internal TagMismatch \
+             NotOperational",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_kwp_wrap", "Module::aes_kwp_wrap_inverse"],
+            "NotOperational LengthMismatch InvalidPayloadLength BufferTooSmall Internal \
+             NotOperational Internal",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_kwp_unwrap", "Module::aes_kwp_unwrap_inverse"],
+            "NotOperational LengthMismatch InvalidPayloadLength Internal TagMismatch \
+             BufferTooSmall NotOperational Internal",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_cmac_verify"],
+            "NotOperational InvalidTagLength TagMismatch NotOperational",
+        ),
+    ];
+
+    /// Whether `word` is an error of [`AES_ERROR_ORDER`].
+    fn is_aes_error(word: &str) -> bool {
+        AES_ERROR_ORDER
+            .iter()
+            .any(|(_, _, order)| order.split_whitespace().any(|error| error == word))
+    }
+
+    /// The variants `text` names as `Error::Variant` or `ModeError::Variant`,
+    /// without the type, in order and with every repeat. `ModeError::Module`
+    /// is left out: the error it carries is named beside it.
+    fn mode_errors_named(text: &str) -> Vec<String> {
+        let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        text.match_indices("Error::")
+            .filter_map(|(at, matched)| {
+                let before = &text[..at];
+                let prefix = &before[before.trim_end_matches(ident).len()..];
+                let rest = &text[at.saturating_add(matched.len())..];
+                let name = &rest[..rest.find(|c: char| !ident(c)).unwrap_or(rest.len())];
+                let wrapper = prefix == "Mode" && name == "Module";
+                (matches!(prefix, "" | "Mode") && !wrapper && !name.is_empty())
+                    .then(|| name.to_owned())
+            })
+            .collect()
+    }
+
+    /// The first sentence of `text` that names an error of
+    /// [`AES_ERROR_ORDER`] and says that it is not returned.
+    fn denied_error(text: &str) -> Option<String> {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        flat.split(". ")
+            .find(|sentence| {
+                ["never return", "not return", "no longer return"]
+                    .iter()
+                    .any(|denial| sentence.contains(denial))
+                    && sentence
+                        .split(|c: char| !c.is_ascii_alphabetic())
+                        .any(is_aes_error)
+            })
+            .map(str::to_owned)
+    }
+
+    /// Every function the C header `header` declares whose name starts with
+    /// `oxi_aes_`: its return type, empty when that is on another line, and
+    /// its name.
+    fn header_aes_fns(header: &str) -> Vec<(&str, &str)> {
+        header
+            .lines()
+            .filter(|line| line.starts_with(|c: char| c.is_ascii_alphabetic()))
+            .filter_map(|line| {
+                let (returns, name) = line.split_at(line.find("oxi_aes_")?);
+                Some((returns.trim_end(), &name[..name.find('(')?]))
+            })
+            .collect()
+    }
+
+    /// A `pub fn` as [`pub_fns`] reads it.
+    struct PubFn {
+        /// `Type::name` for one in an `impl Type` block.
+        name: String,
+        doc: String,
+        fallible: bool,
+        body: String,
+    }
+
+    /// Every `pub` function of `src` outside its `mod tests` block, whatever
+    /// qualifiers stand before its `fn`. It is fallible when `Result` is in
+    /// the text after its first `->`. A type alias whose name lacks that
+    /// word, a function a macro writes and a trait's methods are not seen.
+    fn pub_fns(src: &str) -> Vec<PubFn> {
+        let lines: Vec<&str> = src.lines().collect();
+        let mut owner = None;
+        let mut in_tests = false;
+        let mut found = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            if let Some(header) = line.strip_prefix("impl ") {
+                owner = header.strip_suffix(" {");
+            } else if *line == "mod tests {" {
+                in_tests = true;
+            } else if *line == "}" {
+                owner = None;
+                in_tests = false;
+            }
+            let item = line.trim_start();
+            let Some((qualifiers, rest)) = item
+                .strip_prefix("pub ")
+                .and_then(|item| item.split_once("fn "))
+                .filter(|_| !in_tests)
+            else {
+                continue;
+            };
+            let qualifier = |word: &str| {
+                matches!(word, "const" | "async" | "unsafe" | "extern") || word.starts_with('"')
+            };
+            if !qualifiers.split_whitespace().all(qualifier) {
+                continue;
+            }
+            let name = rest.split(['(', '<']).next().unwrap_or(rest);
+            let closes = format!("{}}}", &line[..line.len().saturating_sub(item.len())]);
+            let body = lines[i..]
+                .iter()
+                .take_while(|l| **l != closes)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let signature = body.split('{').next().unwrap_or(&body);
+            found.push(PubFn {
+                name: owner.map_or_else(|| name.to_owned(), |ty| format!("{ty}::{name}")),
+                doc: doc_above_line(&lines, i),
+                fallible: signature
+                    .split_once("->")
+                    .is_some_and(|(_, returns)| returns.contains("Result")),
+                body,
+            });
+        }
+        found
+    }
+
+    /// A function entry of the manifest.
+    struct ManifestFn<'a> {
+        module: &'a str,
+        name: &'a str,
+        /// Its `error_variants` rows, each its name and its condition.
+        rows: Vec<(&'a str, String)>,
+    }
+
+    /// Every function entry of `manifest`.
+    fn manifest_fns(manifest: &str) -> Vec<ManifestFn<'_>> {
+        let (_, functions) = manifest
+            .split_once("\nfunctions:")
+            .expect("the manifest has a `functions` list");
+        let (functions, _) = functions
+            .split_once("\nerror_types:\n")
+            .expect("`error_types` follows `functions`");
+        functions
+            .split("\n  - name: ")
+            .skip(1)
+            .map(|entry| {
+                let mut lines = entry.lines();
+                let name = lines.next().unwrap_or("").trim_matches('"');
+                let module = lines
+                    .next()
+                    .and_then(|line| line.strip_prefix("    module: "))
+                    .unwrap_or_else(|| panic!("{name}: `module` does not follow `name`"));
+                let listed = entry
+                    .split_once("\n      error_variants:\n")
+                    .map_or("", |(_, listed)| listed);
+                let mut rows: Vec<(&str, String)> = Vec::new();
+                for line in listed.lines().take_while(|l| l.starts_with("        ")) {
+                    if let Some(row) = line.strip_prefix("        - name: ") {
+                        rows.push((row, String::new()));
+                    } else if let Some((_, condition)) = rows.last_mut() {
+                        condition.push_str(line.trim());
+                        condition.push(' ');
+                    }
+                }
+                ManifestFn { module, name, rows }
+            })
+            .collect()
+    }
+
+    /// The errors that manifest rows list, in order and with every repeat. A
+    /// `Module` row stands for the `oxicrypt_module::Error` variants its
+    /// condition names: its words that are errors of [`AES_ERROR_ORDER`] or
+    /// have a second capital.
+    fn listed_errors(rows: &[(&str, String)]) -> Vec<String> {
+        let variant = |word: &&str| {
+            is_aes_error(word)
+                || (word.starts_with(|c: char| c.is_ascii_uppercase())
+                    && word.contains(|c: char| c.is_ascii_lowercase())
+                    && word.chars().skip(1).any(|c| c.is_ascii_uppercase()))
+        };
+        rows.iter()
+            .flat_map(|(name, condition)| {
+                if *name != "Module" {
+                    return vec![(*name).to_owned()];
+                }
+                condition
+                    .split(|c: char| !c.is_ascii_alphabetic())
+                    .filter(variant)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Whether a manifest entry is of an AES or CMAC function. The entries of
+    /// constants and types, whose last name does not start in lower case, and
+    /// of the test seams are not.
+    fn is_aes_fn(entry: &ManifestFn) -> bool {
+        match entry.module {
+            AES_C => entry.name.starts_with("oxi_aes_"),
+            AES_MODULE => entry.name.starts_with("Module::aes_"),
+            AES_CRATE | CMAC_CRATE => {
+                let last = entry.name.rsplit("::").next().unwrap_or(entry.name);
+                last.starts_with(|c: char| c.is_ascii_lowercase())
+                    && !entry.name.starts_with("seam::")
+            }
+            _ => false,
+        }
+    }
+
+    /// What is wrong in the manifest with the function `name` of the package
+    /// `module`, which returns the errors `order`.
+    fn manifest_faults(
+        manifest: &[ManifestFn],
+        module: &str,
+        name: &str,
+        order: &[&str],
+    ) -> Vec<String> {
+        let mut entries = manifest
+            .iter()
+            .filter(|entry| entry.module == module && entry.name == name);
+        let (Some(entry), None) = (entries.next(), entries.next()) else {
+            return vec!["not exactly one manifest entry".to_owned()];
+        };
+        let mut faults = Vec::new();
+        let mut due = order.to_vec();
+        due.dedup();
+        let listed = listed_errors(&entry.rows);
+        if listed != due {
+            faults.push(format!(
+                "the manifest lists {listed:?}, the code returns {order:?}"
+            ));
+        }
+        for (_, condition) in &entry.rows {
+            if let Some(denial) = denied_error(condition) {
+                faults.push(format!("the manifest denies an error: {denial}"));
+            }
+        }
+        faults
+    }
+
+    /// Every public function of the two algorithm crates, and every one of
+    /// `oxicrypt` that is a `Module::aes_*` method or calls an `oxi_aes_*`
+    /// function, each with its package. The hidden `_internal` ones are left
+    /// out.
+    fn aes_pub_fns() -> Vec<(&'static str, PubFn)> {
+        let root = repo_root();
+        let mut found = Vec::new();
+        for path in workspace_rs_files() {
+            let rel = path.strip_prefix(&root).expect("under the root");
+            let module = if rel.starts_with("crates/oxicrypt-aes/src") {
+                AES_CRATE
+            } else if rel.starts_with("crates/oxicrypt-cmac/src") {
+                CMAC_CRATE
+            } else if rel.starts_with("oxicrypt/src") {
+                AES_MODULE
+            } else {
+                continue;
+            };
+            let src = fs::read_to_string(&path).expect("source is readable");
+            found.extend(
+                pub_fns(&src)
+                    .into_iter()
+                    .filter(|f| !f.name.ends_with("_internal"))
+                    .filter(|f| {
+                        module != AES_MODULE
+                            || f.name.starts_with("Module::aes_")
+                            || f.body.contains("oxi_aes_")
+                    })
+                    .map(|f| (module, f)),
+            );
+        }
+        found
+    }
+
+    /// The header comment of every `oxi_aes_*` function that returns a code,
+    /// and the `# Errors` section of every AES and CMAC function that
+    /// returns a `Result`, in `oxicrypt-aes`, `oxicrypt-cmac` and
+    /// `oxicrypt`'s `Module`, name exactly the errors of
+    /// [`AES_ERROR_ORDER`], step by step, and the function's manifest entry
+    /// lists the same, with one row for steps that follow each other and
+    /// return the same error (`prd/aes.md`, The C interface). None of the
+    /// three says of an error that it is not returned, and no other part of
+    /// a rustdoc names an error that its `# Errors` section lacks.
+    ///
+    /// The functions are read from the header and the sources, so one that
+    /// [`AES_ERROR_ORDER`] lacks fails, and so does a manifest entry of an
+    /// AES or CMAC function that neither declares. The hidden `_internal`
+    /// functions, which the manifest does not carry, are left out; [`pub_fns`]
+    /// states what it does not see.
+    ///
+    /// The order itself is read from the code by hand. Of the C functions,
+    /// the codes up to the length checks are held to it by the
+    /// `c-integration` case `test_aes_order_of_checks.c`; no test holds the
+    /// order of the Rust functions' errors. The conditions, in the
+    /// documentation and in the manifest, need a reader.
+    #[test]
+    fn aes_error_order_documented() {
+        let header = read_doc(FFI_HEADER);
+        let codes = read_doc("crates/oxicrypt-ffi/src/error.rs");
+        let manifest = read_doc(MANIFEST);
+        let manifest = manifest_fns(&manifest);
+
+        let c_fns = header_aes_fns(&header);
+        let returning = |ty: &str| c_fns.iter().filter(|(ret, _)| *ret == ty).count();
+        assert_eq!(
+            (c_fns.len(), returning("int"), returning("void")),
+            (34, 28, 6),
+            "the AES functions the header declares: {c_fns:?}"
+        );
+
+        let (documented, infallible): (Vec<_>, Vec<_>) =
+            aes_pub_fns().into_iter().partition(|(_, f)| f.fallible);
+        let in_module = |module: &str| documented.iter().filter(|(m, _)| *m == module).count();
+        assert_eq!(
+            (
+                in_module(AES_CRATE),
+                in_module(CMAC_CRATE),
+                in_module(AES_MODULE)
+            ),
+            (33, 3, 30),
+            "the fallible AES and CMAC functions of the crates"
+        );
+
+        let mut faults = Vec::new();
+        let mut checked = BTreeSet::new();
+        for (module, names, order) in AES_ERROR_ORDER {
+            let order: Vec<&str> = order.split_whitespace().collect();
+            for name in *names {
+                let what = format!("{module} `{name}`");
+                assert!(checked.insert(what.clone()), "{what} is listed twice");
+                if *module == AES_C {
+                    let Some((comment, _)) = header_contract(&header, name) else {
+                        faults.push(format!("{what}: no declaration under a comment"));
+                        continue;
+                    };
+                    let named = named_codes(comment);
+                    for (error, value) in &named {
+                        if !codes.contains(&format!("\n    {error} = {value},\n")) {
+                            faults.push(format!("{what}: {error} is not {value}"));
+                        }
+                    }
+                    let named: Vec<String> = named.into_iter().map(|(error, _)| error).collect();
+                    if named != order {
+                        faults.push(format!(
+                            "{what}: the header states {named:?}, the code returns {order:?}"
+                        ));
+                    }
+                    if let Some(denial) = denied_error(comment) {
+                        faults.push(format!("{what}: the header denies an error: {denial}"));
+                    }
+                } else if let Some((_, PubFn { doc, .. })) = documented
+                    .iter()
+                    .find(|(m, f)| m == module && f.name == *name)
+                {
+                    assert_errors_in_order(doc, &what, &order, mode_errors_named);
+                    if let Some(denial) = denied_error(errors_section(doc, &what)) {
+                        faults.push(format!("{what}: `# Errors` denies an error: {denial}"));
+                    }
+                    for error in mode_errors_named(doc) {
+                        if !order.contains(&error.as_str()) {
+                            faults.push(format!("{what}: {error} is not in `# Errors`"));
+                        }
+                    }
+                } else {
+                    faults.push(format!("{what}: no such public function"));
+                }
+                faults.extend(
+                    manifest_faults(&manifest, module, name, &order)
+                        .into_iter()
+                        .map(|fault| format!("{what}: {fault}")),
+                );
+            }
+        }
+        for what in c_fns
+            .iter()
+            .filter(|(ret, _)| *ret == "int")
+            .map(|(_, name)| format!("{AES_C} `{name}`"))
+            .chain(documented.iter().map(|(m, f)| format!("{m} `{}`", f.name)))
+        {
+            if !checked.contains(&what) {
+                faults.push(format!("{what}: not in AES_ERROR_ORDER"));
+            }
+        }
+        for ManifestFn { module, name, .. } in manifest.iter().filter(|f| is_aes_fn(f)) {
+            let what = format!("{module} `{name}`");
+            let declared = checked.contains(&what)
+                || (*module == AES_C && c_fns.contains(&("void", *name)))
+                || infallible
+                    .iter()
+                    .any(|(m, f)| m == module && f.name == *name);
+            if !declared {
+                faults.push(format!("{what}: a manifest entry of no public function"));
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+        assert_eq!(checked.len(), 94);
+    }
+
+    /// The three warnings a caller acts on are in the documentation. The
+    /// rustdoc of every AES and CMAC key type says that moving a set key may
+    /// leave a copy of it at the old address, which nothing zeroizes. The
+    /// header says that a `Busy` from the DRBG reseeding itself costs an
+    /// invocation of the key, and that when a later copy is refused the
+    /// outputs already copied are zeroed.
+    #[test]
+    fn aes_documented_statements() {
+        let mut missing = Vec::new();
+        let mut key_types = BTreeSet::new();
+        for dir in ["crates/oxicrypt-aes/src", "crates/oxicrypt-cmac/src"] {
+            let src = read_source_dir(dir);
+            let lines: Vec<&str> = src.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                let Some(name) = line
+                    .strip_prefix("pub struct ")
+                    .and_then(|rest| rest.strip_suffix(" {"))
+                    .filter(|name| name.ends_with("Key"))
+                else {
+                    continue;
+                };
+                key_types.insert(name.to_owned());
+                let doc = normalized(&doc_above_line(&lines, i));
+                for statement in [
+                    "Moving a key after ",
+                    " at the old address, which nothing zeroizes. Set the key where it will stay.",
+                ] {
+                    if !doc.contains(statement) {
+                        missing.push(format!("{name}: {statement:?}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            key_types.iter().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "CbcKey", "CcmKey", "CmacKey", "CtrKey", "EcbKey", "GcmKey", "KwKey"
+            ]
+        );
+
+        let header = read_doc(FFI_HEADER);
+        let flat = |comment: &str| {
+            comment
+                .split_whitespace()
+                .filter(|word| *word != "*")
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let (seal, _) = header_contract(&header, "oxi_aes_gcm_seal").expect("declared once");
+        let reseed = "one whose reseed finds the entropy source busy returns `Busy = 32`, which \
+                      costs the invocation that a handle in use does not";
+        if !flat(seal).contains(reseed) {
+            missing.push(format!("oxi_aes_gcm_seal: {reseed:?}"));
+        }
+        let (_, contract) = header
+            .split_once("Buffer contract of every oxi_aes_* function.")
+            .expect("the header states the buffer contract");
+        let contract = contract.split("*/").next().unwrap_or(contract);
+        let later_copy = "On any refusal every output buffer is left unwritten, except that when \
+                          a function has several outputs and a later copy is refused, the outputs \
+                          already copied are zeroed.";
+        if !flat(contract).contains(later_copy) {
+            missing.push(format!("the buffer contract: {later_copy:?}"));
+        }
+        assert!(missing.is_empty(), "missing: {}", missing.join("\n"));
     }
 
     /// ISC-125, the meaning half. The policy draws a distinction — α is the

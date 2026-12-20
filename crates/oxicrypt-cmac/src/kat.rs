@@ -2,17 +2,15 @@
 //!
 //! # Source traceability
 //!
-//! All vectors in this module are reproduced verbatim from NIST
-//! SP 800-38B "Recommendation for Block Cipher Modes of Operation:
-//! The CMAC Mode for Authentication", Appendix D "Examples". Each
-//! KAT entry names its source example inline.
+//! Two message lengths are tested at each key size:
 //!
-//!   * **AES-128**: Mlen = 128 (single full block — exercises the K1
-//!     subkey path) and Mlen = 320 (two full blocks + partial —
-//!     exercises the K2 subkey padding path).
-//!   * **AES-192**: the same two message lengths, different published
-//!     expected tags.
-//!   * **AES-256**: the same two message lengths.
+//!   * **16 bytes**, one full block, the K1 subkey path: Example #2 of
+//!     each key size in NIST's "Block Cipher Modes of Operation: CMAC
+//!     Mode for Authentication" worked examples (the `AES_CMAC` document
+//!     of the examples page that SP 800-38B Appendix D refers to).
+//!   * **40 bytes**, two full blocks and a partial one, the K2 subkey
+//!     padding path. That document has no example of this length; its
+//!     Example #3 is 20 bytes long.
 //!
 //! Testing one K1-path KAT and one K2-path KAT per key size ensures
 //! every AES width drives every CMAC subkey path through the block
@@ -35,7 +33,7 @@ const D_MSG: [u8; 64] = [
     0xf6, 0x9f, 0x24, 0x45, 0xdf, 0x4f, 0x9b, 0x17, 0xad, 0x2b, 0x41, 0x7b, 0xe6, 0x6c, 0x37, 0x10,
 ];
 
-// AES-128: the NIST CMAC examples.
+// AES-128.
 
 const D1_KEY: [u8; 16] = [
     0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c,
@@ -60,7 +58,7 @@ fn kat_aes128_example2() -> Result<(), SelfTestFailure> {
     }
 }
 
-fn kat_aes128_example3() -> Result<(), SelfTestFailure> {
+fn kat_aes128_40_bytes() -> Result<(), SelfTestFailure> {
     let got = full_tag(&D1_KEY, &D_MSG[..40]).map_err(|_| SelfTestFailure)?;
     if got == D1_EX3_TAG {
         Ok(())
@@ -69,7 +67,7 @@ fn kat_aes128_example3() -> Result<(), SelfTestFailure> {
     }
 }
 
-// AES-192: the NIST CMAC examples.
+// AES-192.
 
 const D2_KEY: [u8; 24] = [
     0x8e, 0x73, 0xb0, 0xf7, 0xda, 0x0e, 0x64, 0x52, 0xc8, 0x10, 0xf3, 0x2b, 0x80, 0x90, 0x79, 0xe5,
@@ -95,7 +93,7 @@ fn kat_aes192_example2() -> Result<(), SelfTestFailure> {
     }
 }
 
-fn kat_aes192_example3() -> Result<(), SelfTestFailure> {
+fn kat_aes192_40_bytes() -> Result<(), SelfTestFailure> {
     let got = full_tag(&D2_KEY, &D_MSG[..40]).map_err(|_| SelfTestFailure)?;
     if got == D2_EX3_TAG {
         Ok(())
@@ -104,7 +102,7 @@ fn kat_aes192_example3() -> Result<(), SelfTestFailure> {
     }
 }
 
-// AES-256: the NIST CMAC examples.
+// AES-256.
 
 const D3_KEY: [u8; 32] = [
     0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe, 0x2b, 0x73, 0xae, 0xf0, 0x85, 0x7d, 0x77, 0x81,
@@ -130,7 +128,7 @@ fn kat_aes256_example2() -> Result<(), SelfTestFailure> {
     }
 }
 
-fn kat_aes256_example3() -> Result<(), SelfTestFailure> {
+fn kat_aes256_40_bytes() -> Result<(), SelfTestFailure> {
     let got = full_tag(&D3_KEY, &D_MSG[..40]).map_err(|_| SelfTestFailure)?;
     if got == D3_EX3_TAG {
         Ok(())
@@ -142,28 +140,28 @@ fn kat_aes256_example3() -> Result<(), SelfTestFailure> {
 /// Power-up KAT entries for this crate. Consumed by `acvp-harness`.
 pub const KATS: &[KatEntry] = &[
     KatEntry {
-        name: "AES-128-CMAC KAT (SP 800-38B Appendix D.1 Example 2, Mlen=128, K1 path)",
+        name: "AES-128-CMAC KAT (NIST AES_CMAC examples, CMAC-AES128 Example #2, 16-byte message, K1 path)",
         run: kat_aes128_example2,
     },
     KatEntry {
-        name: "AES-128-CMAC KAT (SP 800-38B Appendix D.1 Example 3, Mlen=320, K2 path)",
-        run: kat_aes128_example3,
+        name: "AES-128-CMAC KAT (40-byte message, K2 path)",
+        run: kat_aes128_40_bytes,
     },
     KatEntry {
-        name: "AES-192-CMAC KAT (SP 800-38B Appendix D.2 Example 2, Mlen=128, K1 path)",
+        name: "AES-192-CMAC KAT (NIST AES_CMAC examples, CMAC-AES192 Example #2, 16-byte message, K1 path)",
         run: kat_aes192_example2,
     },
     KatEntry {
-        name: "AES-192-CMAC KAT (SP 800-38B Appendix D.2 Example 3, Mlen=320, K2 path)",
-        run: kat_aes192_example3,
+        name: "AES-192-CMAC KAT (40-byte message, K2 path)",
+        run: kat_aes192_40_bytes,
     },
     KatEntry {
-        name: "AES-256-CMAC KAT (SP 800-38B Appendix D.3 Example 2, Mlen=128, K1 path)",
+        name: "AES-256-CMAC KAT (NIST AES_CMAC examples, CMAC-AES256 Example #2, 16-byte message, K1 path)",
         run: kat_aes256_example2,
     },
     KatEntry {
-        name: "AES-256-CMAC KAT (SP 800-38B Appendix D.3 Example 3, Mlen=320, K2 path)",
-        run: kat_aes256_example3,
+        name: "AES-256-CMAC KAT (40-byte message, K2 path)",
+        run: kat_aes256_40_bytes,
     },
 ];
 

@@ -22,10 +22,10 @@
 //!
 //!   1. Format the CBC-MAC input as
 //!      `B0 || format(A) || zeropad(P)` and CBC-MAC it with IV = 0
-//!      to obtain the raw tag `Y_r`.
+//!      to obtain `Y_r` and the MAC `T = MSB_Tlen(Y_r)`.
 //!   2. Derive the CTR keystream starting from block index 1 and XOR
-//!      it with the plaintext. The tag output is
-//!      `T = MSB_Tlen(Y_r XOR S_0)`, where `S_0 = CIPH_K(Ctr_0)`.
+//!      it with the plaintext. The tag output is the encrypted MAC,
+//!      `T XOR MSB_Tlen(S0)`, where `S0 = CIPH_K(Ctr_0)`.
 //!
 //! Decryption (§6.2 "CCM Decryption-Verification Process") verifies
 //! first. Each payload block is decrypted into a 16-byte local and
@@ -71,17 +71,18 @@
 //!
 //! # Parameter validation
 //!
-//! The call sites enforce the full SP 800-38C Appendix A.1 parameter matrix:
+//! The call sites enforce the conditions of SP 800-38C Appendix A.1 on the
+//! byte lengths `n` of the nonce, `t` of the MAC, `p` of the payload and `a`
+//! of the associated data:
 //!
-//!   * Nonce length `Nlen` ∈ {7, 8, 9, 10, 11, 12, 13}.
-//!   * Tag length `Tlen` ∈ {8, 10, 12, 14, 16}: 64 bits or more, since
-//!     shorter tags need the analysis of SP 800-38C Appendix B.
-//!   * Plaintext length `Plen` < `2^(8*(15 - Nlen))` (equivalently, `P`
-//!     must be representable in the L-byte length field `Q`).
-//!   * Associated-data length `Alen` at most [`CCM_MAX_AAD_LEN`],
-//!     2^64 − 2^16 − 1 bytes, within the `Alen < 2^64` of SP 800-38C
-//!     Appendix A.1; the 10-byte `0xFFFF`-prefixed encoding covers
-//!     `Alen` from 2^32.
+//!   * `n` ∈ {7, 8, 9, 10, 11, 12, 13}.
+//!   * `t` ∈ {8, 10, 12, 14, 16}: 64 bits or more, since shorter tags need
+//!     the analysis of SP 800-38C Appendix B.
+//!   * `p` < `2^(8*(15 - n))` (equivalently, `p` must be representable in
+//!     the L-byte length field `Q`).
+//!   * `a` at most [`CCM_MAX_AAD_LEN`], 2^64 − 2^16 − 1, within the
+//!     `a < 2^64` of Appendix A.1; the 10-byte `0xFFFF`-prefixed encoding
+//!     covers `a` from 2^32.
 //!
 //! On encryption, out-of-range values return dedicated [`ModeError`]
 //! variants rather than panicking; on decryption they return
@@ -208,8 +209,13 @@ impl CcmKey {
     ///
     /// # Errors
     ///
-    /// The errors of [`CcmKey::set_key`], with [`Error::InvalidInput`] when
-    /// `used` is above 2^61 as the last check before the key is changed.
+    /// Those of [`CcmKey::set_key`], in its order:
+    /// [`Error::NotOperational`], [`Error::InvalidInput`] for the length of
+    /// `key`, [`Error::AlgorithmRestricted`], and [`Error::InvalidInput`]
+    /// for `tag_len`. The last check before the key is changed returns
+    /// [`Error::InvalidInput`] when `used` is above 2^61. A module that
+    /// fails during the expansion leaves the key empty and returns
+    /// [`Error::NotOperational`].
     pub fn set_key_with_count(
         &mut self,
         key: &[u8],
@@ -341,8 +347,9 @@ fn ccm_payload_too_long(nonce_len: usize, payload_len: usize) -> bool {
 ///
 /// # Errors
 ///
-/// [`ModeError::InvalidNonceLength`] for a `nonce_len` outside 7 to 13, and
-/// [`ModeError::InvalidPayloadLength`] for a `payload_len` of
+/// In this order: [`ModeError::InvalidNonceLength`] for a `nonce_len`
+/// outside 7 to 13, and [`ModeError::InvalidPayloadLength`] for a
+/// `payload_len` of
 /// 2^(8 × (15 − `nonce_len`)) bytes or more.
 #[doc(hidden)]
 pub fn check_ccm_lengths(nonce_len: usize, payload_len: usize) -> Result<(), ModeError> {
@@ -404,10 +411,10 @@ impl NonceBlock {
     /// ```text
     /// B0[0]   = flags
     ///         = (Adata?64:0)                // bit 6
-    ///         | (((Tlen-2)/2) << 3)         // bits 3..5: (t-2)/2
+    ///         | (((t-2)/2) << 3)            // bits 3..5, t the MAC's bytes
     ///         | (L-1)                       // bits 0..2
-    /// B0[1..1+Nlen] = N
-    /// B0[1+Nlen..16] = Q  // Plen as L-byte big-endian
+    /// B0[1..1+n] = N    // n bytes
+    /// B0[1+n..16] = Q   // the payload's byte length, L bytes big-endian
     /// ```
     fn b0(self, adata_present: bool, tlen: usize, plen: u64) -> [u8; B] {
         let a_flag: u8 = if adata_present { 0x40 } else { 0 };
@@ -498,8 +505,8 @@ fn ccm_mac_header<C: BlockCipher>(
 
     // Absorb associated data per §A.2.2.
     if !aad.is_empty() {
-        // Length prefix: 2 bytes if Alen < 2^16 - 2^8, otherwise 6
-        // bytes (0xFFFE||a_be32) if Alen < 2^32, otherwise 10 bytes
+        // Length prefix: 2 bytes if a < 2^16 - 2^8, otherwise 6
+        // bytes (0xFFFE||a_be32) if a < 2^32, otherwise 10 bytes
         // (0xFFFF||a_be64).
         let alen = aad.len() as u64;
         // First partial block: [length_prefix || leading AAD bytes].
@@ -544,13 +551,13 @@ fn ccm_mac_header<C: BlockCipher>(
 
 /// Longest CCM associated data, in bytes: 2^64 − 2^16 − 1.
 ///
-/// SP 800-38C Appendix A.1 allows any `Alen < 2^64`. The module accepts at
-/// most this many bytes, so that the formatted associated data (a length
+/// SP 800-38C Appendix A.1 allows any byte length `a < 2^64`. The module
+/// accepts at most this many bytes, so that the formatted associated data (a length
 /// prefix of up to 10 octets, the data, and up to 15 octets of zero
 /// padding) has a length that fits in a `u64`. The margin is deliberately
-/// far larger than the 25 octets that needs. [`ccm_encrypt`] refuses a
-/// longer AAD with [`ModeError::InvalidAadLength`] and [`ccm_decrypt`]
-/// with [`ModeError::TagMismatch`].
+/// far larger than the 25 octets that needs. No slice is longer, so
+/// neither [`ccm_encrypt`] nor [`ccm_decrypt`] ever refuses a call for the
+/// length of its associated data.
 ///
 /// ```
 /// assert_eq!(oxicrypt_aes::ccm::CCM_MAX_AAD_LEN, u64::MAX - (1 << 16));
@@ -602,18 +609,17 @@ fn malformed(nonce_len: usize, aad_len: usize, payload_len: usize) -> u8 {
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-CCM at the key's size;
-/// [`ModeError::InvalidTagLength`] when `tag_out` is not the key's tag
-/// length; [`ModeError::LengthMismatch`] when `ciphertext_out` is not the
-/// plaintext's length; [`ModeError::Module`] carrying
-/// [`Error::KeyExhausted`] when the encryption's invocations would take
-/// the key's count past 2^61; and the parameter errors of SP 800-38C
-/// Appendix A.1. The buffer and parameter errors are returned before the
-/// invocations are charged, so a refused call spends none of the key's
-/// count. All of these errors leave both outputs as they were.
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; [`ModeError::InvalidTagLength`] when `tag_out` is not the
+/// key's tag length; [`ModeError::LengthMismatch`] when `ciphertext_out` is
+/// not the plaintext's length; [`ModeError::InvalidNonceLength`] for a
+/// nonce outside 7 to 13 bytes and [`ModeError::InvalidPayloadLength`] for
+/// a plaintext its length field cannot represent (SP 800-38C Appendix A.1);
+/// and [`ModeError::Module`] carrying [`Error::KeyExhausted`] when the
+/// encryption's invocations would take the key's count past 2^61. A call
+/// refused with any of these errors spends none of the key's count and
+/// leaves both outputs as they were.
 ///
 /// A module that enters its error state during the encryption ends it with
 /// [`Error::NotOperational`], at the next block or at the state check after
@@ -702,7 +708,7 @@ pub(crate) fn ccm_encrypt_core<C: BlockCipher>(
         i += 1;
     }
 
-    // T = MSB_Tlen(Y XOR S0).
+    // The tag output: T XOR MSB_Tlen(S0), with the MAC T = MSB_Tlen(Y).
     for k in 0..tlen {
         tag_out[k] = y.bytes[k] ^ s0.bytes[k];
     }
@@ -711,8 +717,8 @@ pub(crate) fn ccm_encrypt_core<C: BlockCipher>(
 
 /// Decrypt and verify a CCM ciphertext.
 ///
-/// `ciphertext` is the payload ciphertext `C` and `tag` the transmitted
-/// tag `T`, whose length must be the key's tag length. On success writes
+/// `ciphertext` is the encrypted payload and `tag` the transmitted tag,
+/// the encrypted MAC, whose length must be the key's tag length. On success writes
 /// the recovered plaintext, `ciphertext.len()` bytes, into
 /// `plaintext_out`.
 ///
@@ -736,7 +742,7 @@ pub(crate) fn ccm_encrypt_core<C: BlockCipher>(
 /// `ciphertext` with a tag is accepted and decrypts to an empty payload
 /// once the tag verifies, departing from §6.2 step 1, which rejects
 /// `Clen = Tlen`, because this crate's encryption of an empty payload
-/// produces `C = T`.
+/// produces the encrypted MAC alone, `T XOR MSB_Tlen(S0)`.
 ///
 /// The decryption is charged the invocations of [`ccm_encrypt`] for the
 /// same lengths and one more per payload block, for the keystream of the
@@ -746,17 +752,15 @@ pub(crate) fn ccm_encrypt_core<C: BlockCipher>(
 ///
 /// # Errors
 ///
-/// Returns [`ModeError::Module`] carrying [`Error::NotOperational`] unless
-/// the module is `Operational`, [`Error::InvalidInput`] when no key is set,
-/// or [`Error::AlgorithmRestricted`] when the active profile does not
-/// permit AES-CCM at the key's size;
-/// [`ModeError::InvalidTagLength`] when `tag` is not the key's tag
-/// length; [`ModeError::LengthMismatch`] when `plaintext_out` is not the
+/// In this order: [`ModeError::Module`] carrying [`Error::NotOperational`]
+/// unless the module is `Operational`, or [`Error::InvalidInput`] when no
+/// key is set; [`ModeError::InvalidTagLength`] when `tag` is not the key's
+/// tag length; [`ModeError::LengthMismatch`] when `plaintext_out` is not the
 /// ciphertext's length; [`ModeError::Module`] carrying
 /// [`Error::KeyExhausted`] when the decryption's invocations would take
 /// the key's count past 2^61; and [`ModeError::TagMismatch`] for every
 /// invalid input. The buffer errors are returned before the invocations
-/// are charged, and [`ModeError::TagMismatch`] after it. All of these
+/// are charged, and an invalid input after it. All of these
 /// errors leave `plaintext_out` as it was.
 ///
 /// A module that enters its error state during the decryption ends it with
@@ -764,7 +768,7 @@ pub(crate) fn ccm_encrypt_core<C: BlockCipher>(
 /// any plaintext was written leaves `plaintext_out` as it was, and one
 /// refused later zeroizes it. The state is read again after the tag
 /// comparison and any second pass: a refusal there replaces the success or
-/// the [`ModeError::TagMismatch`], and zeroizes `plaintext_out` in both
+/// the refusal of an invalid input, and zeroizes `plaintext_out` in both
 /// cases.
 pub fn ccm_decrypt(
     key: &CcmKey,
