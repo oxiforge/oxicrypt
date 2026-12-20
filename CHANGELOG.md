@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-20
+
 ### Added
 
 - `oxi_slh_dsa_<set>_keygen_rbg(rbg, pk_out, sk_out)` for each of the twelve SLH-DSA parameter sets generates a key pair from an `OxiDrbg` handle, and returns `RbgTooWeak = 31` for a DRBG below `8n` bits of strength. `OXI_ABI_VERSION` stays 4.
@@ -18,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `oxicrypt-slh-dsa` zeroizes the buffers of key generation, signing and verification (FIPS 205 §3.1), which costs about 5 to 8 percent more time on SHA2-128f and SHA2-256s.
 - `oxicrypt-slh-dsa` has two cargo features, both default off and enabled by no shipped build: `testing-interfaces`, which compiles `keygen_internal` and `sign_internal`, and `fault-injection`, which compiles the `seam` module that makes the next pairwise consistency test fail.
 - `scripts/check-slh-dsa-pct-call.sh <liboxicrypt_ffi.so>` checks that each of the twelve `oxi_slh_dsa_<set>_keygen_rbg` functions in an x86-64 release library calls the pairwise consistency comparison and branches on its result.
-- `oxi_tls12_extended_master_secret_sha{256,384,512}` and `oxi_tls12_key_expansion_sha{256,384,512}` are six new C functions for the TLS 1.2 KDF.
-- `Module` in the `oxicrypt` crate has ten TLS methods: `tls12_extended_master_secret_sha{256,384,512}`, `tls12_key_expansion_sha{256,384,512}`, `tls13_hkdf_expand_label_sha256` and `tls13_hkdf_expand_label_sha384`, and `tls13_derive_secret_sha256` and `tls13_derive_secret_sha384`.
+- `oxi_tls12_extended_master_secret_sha{256,384,512}` and `oxi_tls12_key_expansion_sha{256,384,512}` are six new C functions for the TLS 1.2 KDF. Key expansion returns `OutputTooLong = 12` for a `key_block_len` above 256, and the extended master secret returns `InvalidInput = 5` for a `pre_master_secret_len` under 14.
+- `Module` in the `oxicrypt` crate has ten TLS methods: `tls12_extended_master_secret_sha{256,384,512}`, `tls12_key_expansion_sha{256,384,512}`, `tls13_hkdf_expand_label_sha256` and `tls13_hkdf_expand_label_sha384`, and `tls13_derive_secret_sha256` and `tls13_derive_secret_sha384`. They return `Error::InvalidInput` for a pre-master secret under 14 bytes, a TLS 1.3 secret shorter than the hash length, a `len` of 0, and, for the two Derive-Secret methods, a `len` or `transcript_hash` of other than the hash length.
 - The `oxicrypt` crate has the `Tls12MasterSecret` type and the constants `TLS12_MASTER_SECRET_LEN`, `TLS12_KEY_BLOCK_MAX_LEN`, `TLS13_SHA256_MAX_OKM_LEN` and `TLS13_SHA384_MAX_OKM_LEN`.
 - `Service` in `oxicrypt-module` has 21 KDF identifiers, one per KDF family and hash, at values 390 to 415: `HkdfSha224`, `HkdfSha512_224`, `HkdfSha512_256`, `HkdfSha3_224`, `HkdfSha3_256`, `HkdfSha3_384`, `HkdfSha3_512`, `KbkdfHmacSha1`, `KbkdfHmacSha224`, `KbkdfHmacSha512_224`, `KbkdfHmacSha512_256`, `KbkdfHmacSha3_224`, `KbkdfHmacSha3_256`, `KbkdfHmacSha3_384`, `KbkdfHmacSha3_512`, `Pbkdf2HmacSha512_224`, `Pbkdf2HmacSha512_256`, `Pbkdf2HmacSha3_224`, `Pbkdf2HmacSha3_256`, `Pbkdf2HmacSha3_384` and `Pbkdf2HmacSha3_512`. No CNSA profile admits any of them.
 - `oxicrypt-kdf` has `Hkdf::derive(salt, ikm, info, okm)`, the HKDF key-derivation service (SP 800-56C Rev. 2 §5.1) in one call, over the ten HKDF hashes; the PRK stays inside the call and is zeroized before it returns.
@@ -66,7 +68,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking for Rust callers of `oxicrypt-tls-kdf`:** `tls12_extended_master_secret(pre_master_secret, session_hash: &[u8; L], master_secret_out: &mut [u8; 48])` writes the master secret to `master_secret_out`, returns `KdfError`, and refuses a `pre_master_secret` under 14 bytes with `KdfError::Module(Error::InvalidInput)`; the new `tls12_key_expansion` derives the key block and returns `KdfError::OutputTooLong` for a key block above 256 bytes.
 - **Breaking for Rust callers of `oxicrypt-tls-kdf`:** `tls13_hkdf_expand_label` and `tls13_derive_secret`, and their `_internal` forms, return `KdfError`; they refuse a secret shorter than the hash length and an empty `out` with `KdfError::Module(Error::InvalidInput)`, and `tls13_derive_secret` refuses an `out` or a transcript hash of other than `Hash.length` bytes the same way; `tls13_hkdf_expand_label` returns `KdfError::OutputTooLong` for an `out` above 255 hash lengths; each leaves `out` as passed. Successful outputs are unchanged.
 - **Breaking for C callers of the TLS 1.3 KDF:** `oxi_tls13_hkdf_expand_label_sha256`, `oxi_tls13_hkdf_expand_label_sha384`, `oxi_tls13_derive_secret_sha256` and `oxi_tls13_derive_secret_sha384` return `InvalidInput = 5` for a buffer whose range runs past the top of the address space, an `out` that shares a byte with an input, a `secret_len` below the hash length (32 or 48) and an `out_len` of 0, where they returned `Ok = 0` for the last, and the two Derive-Secret functions also for an `out_len` or `transcript_hash_len` of other than the hash length. `oxi_tls13_hkdf_expand_label_sha256` and `oxi_tls13_hkdf_expand_label_sha384` return `OutputTooLong = 12` for an `out_len` above 255 hash lengths, in place of `InvalidInput = 5`. None of the four writes to `out` for `NotOperational = 1` before the derivation, `AlgorithmRestricted = 6` or `InvalidInput = 5`, where each zeroed it. Declarations and signatures are unchanged, and `OXI_ABI_VERSION` stays 4.
-- **Breaking for callers of the TLS functions and methods added since the last release:** `oxi_tls12_key_expansion_sha256`, `oxi_tls12_key_expansion_sha384` and `oxi_tls12_key_expansion_sha512` return `OutputTooLong = 12`, in place of `InvalidInput = 5`, for a `key_block_len` above 256; `oxi_tls12_extended_master_secret_sha256`, `oxi_tls12_extended_master_secret_sha384` and `oxi_tls12_extended_master_secret_sha512` return `InvalidInput = 5` for a `pre_master_secret_len` under 14; and the TLS methods of `Module` in the `oxicrypt` crate return `Error::InvalidInput` for a pre-master secret under 14 bytes, a TLS 1.3 secret shorter than the hash length, a `len` of 0, and, for the two Derive-Secret methods, a `len` or `transcript_hash` of other than the hash length.
 - **Breaking for Rust callers of `oxicrypt-tls-kdf`:** the TLS 1.2 functions accept only HMAC-SHA-256, HMAC-SHA-384 and HMAC-SHA-512, and the TLS 1.3 functions only HMAC-SHA-256 and HMAC-SHA-384, checked at compile time. HMAC-SHA-1 is refused.
 - **Breaking for Rust code naming `Service::Tls12Kdf` or `Service::Tls13Kdf`:** both are removed, and values 240 and 241 are reserved. The services are `Tls12KdfSha256`, `Tls12KdfSha384`, `Tls12KdfSha512`, `Tls13KdfSha256` and `Tls13KdfSha384`.
 - The four TLS functions of `oxicrypt-tls-kdf` check the module state again once the derivation completes; a module that has left the operational state gets `NotOperational` and an output of zeros.
@@ -1245,7 +1246,8 @@ fix, and the first new primitive (TLS 1.3 KDF) — and retires that train.
 ### Changed
 - Workspace version `0.0.0` → `0.1.0`.
 
-[Unreleased]: https://github.com/oxiforge/oxicrypt/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/oxiforge/oxicrypt/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/oxiforge/oxicrypt/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/oxiforge/oxicrypt/compare/v0.26.1...v0.27.0
 [0.26.1]: https://github.com/oxiforge/oxicrypt/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/oxiforge/oxicrypt/compare/v0.25.0...v0.26.0
@@ -1277,4 +1279,3 @@ fix, and the first new primitive (TLS 1.3 KDF) — and retires that train.
 [0.3.0]: https://github.com/oxiforge/oxicrypt/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/oxiforge/oxicrypt/compare/v0.1.0.1...v0.2.0
 [0.1.0]: https://github.com/oxiforge/oxicrypt/releases/tag/v0.1.0.1
-</content>
