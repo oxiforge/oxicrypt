@@ -17,7 +17,10 @@ GitHub issue and is removed from here**.
 
 *(design-first epics — one-line pointers to their PRD under `prd/`; the entries below predate that rule and keep their `docs/design/` records.)*
 
-- **AVX2/AVX-512 Keccak** — tracked in [#110](https://github.com/oxiforge/oxicrypt/issues/110); design-of-record at [`docs/design/avx2-keccak.md`](docs/design/avx2-keccak.md).
+- **AVX2/AVX-512 Keccak** — design-of-record at [`docs/design/avx2-keccak.md`](docs/design/avx2-keccak.md). The batched sponge and the AVX2 4-way permutation are built in `oxicrypt-keccak-accel`. What remains: an eight-way permutation, which is a new operation with its own portable implementation, self-tests, dispatch sites and callers ([`prd/module.md`](prd/module.md), "Adding an implementation").
+- **ML-DSA: the batched matrix expansion.** The ML-DSA review adds a self-test of the batched expansion and decides how that expansion is selected, before `accel-keccak` of `oxicrypt-ml-dsa` may be on in the validated configuration ([`prd/hash-and-hmac.md`](prd/hash-and-hmac.md), Open risk R8).
+- **Accelerators outside the known list of IG 2.3.C.** The testing laboratory is asked whether the AVX2 four-way permutation and the carry-less GHASH multiplication, whose instructions the list does not name, are accelerators to claim, need a request to add them to the list, or are second implementations with nothing to claim ([`prd/module.md`](prd/module.md), Open risk R2).
+- **The hash family: SHA-2, SHA-3, SHAKE and HMAC** — [`prd/hash-and-hmac.md`](prd/hash-and-hmac.md). It covers the wiping of block copies, message schedules and working variables in `oxicrypt-sha`, the state checks, the into forms, and the C functions for SHAKE and for streaming.
 - **ESV submission client (`esv-harness`)** — design-of-record at [`docs/design/esv-harness.md`](docs/design/esv-harness.md).
 
 ## Features
@@ -45,8 +48,9 @@ GitHub issue and is removed from here**.
   suite's numbers back a live assessment it should also be exercised on real collected entropy
   (a source's own samples). Becomes one or more issues once scoped.
 - **ARMv8 crypto-extension paths (SHA-Ext + AES-Ext).** The x86 SHA-NI / AES-NI acceleration
-  paths exist; the aarch64 equivalents are pending an aarch64 CI runner — becomes an issue once
-  the runner exists.
+  paths exist; each aarch64 path arrives by the steps of "Adding an implementation" in
+  [`prd/module.md`](prd/module.md), which include a CI job on an aarch64 runner — becomes an
+  issue once the runner exists.
 - **PKCS#11 provider crate (`oxicrypt-pkcs11`).** Deployment-surface work so oxicrypt can serve
   as a drop-in for HSM-offload integrations; becomes an issue when scoped.
 - **AWS-LC interop test suite.** Run AWS-LC clients against oxicrypt and vice versa to flag
@@ -62,9 +66,15 @@ GitHub issue and is removed from here**.
   receives a reason from each of its callers. Stored and exposed through a query in Rust and C, it
   tells an operator which self-test or pairwise consistency test failed, beside the result code
   the failing call already returns.
-- **Zeroize block copies and the message schedule in `oxicrypt-sha`.** The streaming types zeroize their
-  state and buffer on drop. `update` and finalization also copy each block into a local, and the
-  portable compression builds a message schedule from it. Neither is zeroized. Zeroizing both covers the
-  hash layer under every caller that hashes a secret: HMAC, the DRBGs, ML-DSA, ML-KEM and SLH-DSA,
-  whose standard asks that intermediate data be destroyed (FIPS 205 §3.1). It sits in the inner
-  loop of every hash, so it starts with a PRD and a benchmark.
+- **Digests and MACs written into caller storage in the remaining crates.** [`prd/hash-and-hmac.md`](prd/hash-and-hmac.md) adds forms of every hash, HMAC and SHAKE function that write into storage the caller owns and can zeroize, and moves key derivation, the DRBGs and the integrity test to them. Each crate below moves in the review of its own family, and its line is removed then.
+  - `oxicrypt-entropy`: the conditioned-seed digest (`pipeline.rs:234`).
+  - `oxicrypt-eddsa`: the Ed25519 digest sites (`ed25519.rs:81`, `:100`, `:111`).
+  - `oxicrypt-ecdsa`: the ECDSA digest site (`p384_ecdsa.rs:238`).
+  - `oxicrypt-rsa`: the RSA digest site (`pss.rs:71`).
+  - `oxicrypt-ml-kem`: its digest and XOF sites, and its calls of the hidden squeeze forms that return nothing, which move to a squeeze that returns `Result`.
+  - `oxicrypt-ml-dsa`: its digest and XOF sites, and its calls of the hidden squeeze forms that return nothing, which move to a squeeze that returns `Result`.
+  - `oxicrypt-slh-dsa`: its digest and XOF sites, and its calls of the hidden squeeze forms that return nothing, which move to a squeeze that returns `Result`.
+  - `oxicrypt-lms`: its digest sites.
+  - `oxicrypt-xmss`: its digest sites.
+  - Remove the by-value `finalize` and `finalize_with` of the hash types in the release that follows the last of these moves.
+  - Remove the hidden squeeze forms that return nothing (`Shake128::squeeze_with`, `Shake256::squeeze_with`, `Sponge4::squeeze_4`) in the same release. Until then a call out of order on one of them puts the module in its error state, because the form has no error to return.

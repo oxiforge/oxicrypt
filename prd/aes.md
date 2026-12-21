@@ -29,7 +29,7 @@ This is the specification of the AES family: the block cipher, the modes CBC, CT
 - `crates/oxicrypt-ffi/include/oxicrypt.h`: `oxi_aes_*`
 - `oxicrypt/src/ops.rs`: `aes_*`
 
-`oxicrypt-aes-accel` runs AES and GHASH on x86_64 processor instructions, behind the default-off feature `accel-aes`. The validated configuration does not compile it. It is reviewed here because its code is the family's.
+`oxicrypt-aes-accel` holds the accelerated implementations of the AES block function and of the GHASH multiplication. It is compiled into every build of the module, and the acceleration setting of `prd/module.md` decides whether the dispatch sites of `oxicrypt-aes` run it. It is self-tested at power-up and is part of the validated configuration. This document covers its self-tests, its use of the setting, its module shape and its zeroization, because its code is the family's.
 
 ## Standards
 
@@ -69,8 +69,8 @@ This is the specification of the AES family: the block cipher, the modes CBC, CT
 | No verdict in the error state | `ISO.IEC.19790-2012` 7.10.1 | "The cryptographic module shall not [10.09] perform any cryptographic operations or output control and data via the control and data output interface while in an error state." | A verification makes the final state check too, so the module never vouches for data once it has failed. |
 | Every copy of a key can be zeroized | `ISO.IEC.19790-2012` 7.9.7 | "A module shall [09.28] provide methods to zeroise all unprotected SSPs and key components within the module." | Keys are built where they stay. No constructor returns one by value. |
 | What the Security Policy lists | `ISO.IEC.19790-2012` A.2.11 | "the approved security functions, physical ports, and logical interfaces available to the users of the cryptographic module" | ECB leaves the approved services, because the signed library does not export it. |
-| Self-tests | `NIST.FIPS-140-3-IG` 10.3.A, Resolution, item 1.d | "If item (i) is self-tested, then this covers the requirements for items (ii) and (iii); if item (ii) is self-tested, it covers items (iii)." | The 31 AES and 6 CMAC self-tests meet and exceed the requirement. None is removed. XTS needs none of its own either; two are added so that its tweak arithmetic and ciphertext stealing run at power-up, as every other mode's code does. |
-| The accelerated path | `NIST.FIPS-140-3-IG` 2.3.C | "To claim PAA/PAI in a submission, it shall be a “known” one from this IG." | The module claims no processor acceleration, and the Security Policy cites this section. |
+| Self-tests | `NIST.FIPS-140-3-IG` 10.3.A, Resolution, item 1.d | "If item (i) is self-tested, then this covers the requirements for items (ii) and (iii); if item (ii) is self-tested, it covers items (iii)." | The AES and CMAC self-tests of the modes meet and exceed the requirement for the modes. None is removed. XTS needs none of its own either; two are added so that its tweak arithmetic and ciphertext stealing run at power-up, as every other mode's code does. |
+| An authenticated mode on each AES implementation | `NIST.FIPS-140-3-IG` 10.3.A, Resolution, item 1.d | "a module shall perform a CAST on at least one authenticated encryption mode for each underlying algorithm implementation (i.e. AES and Triple-DES) that is contained in the module." | The requirement is met per implementation of the AES block function: the self-test entry of each one runs an AES-256-GCM known answer on that implementation, beside its one-block encryption and decryption. The mode self-tests run at power-up on the portable implementation only, so they do not meet it for an accelerated one. |
 | Key transport | `NIST.FIPS-140-3-IG` D.G | "Approved key wrapping algorithms are specified in SP 800-38F." | The Security Policy's key-transport rows for KW, KWP, GCM and CCM each cite SP 800-38F. |
 
 ## Problem
@@ -174,7 +174,33 @@ A **data unit** is the piece of storage encrypted by one call, usually a sector.
 
 The module accepts XTS keys and does not generate them. A caller that wants one draws Key_1 and Key_2 from a module DRBG in two separate requests.
 
-**Self-tests.** Two join the AES group: one XTS-AES-256 encryption and one decryption, each with a partial last block. The group holds 33 entries, and every statement of a self-test total rises by two.
+**Self-tests.** Two join the AES group: one XTS-AES-256 encryption and one decryption, each with a partial last block. With them the group holds 33 algorithm self-tests. Its total is those plus one per entry of `oxicrypt_aes::IMPLEMENTATIONS`, and every statement of a self-test total reads that way, by the rule of Counts in `prd/module.md`.
+
+### Accelerated implementations
+
+The operations of `oxicrypt-aes` with more than one implementation are the AES block function, whose dispatch sites are `encrypt_block_with` and `decrypt_block_with` in `block.rs`, and the GHASH multiplication, whose dispatch site is `gf_mul` in `modes.rs`. The rules they follow are those of `prd/module.md` ("Dispatch, probes and self-tests: the rules every family follows"); this section states only what is AES's own.
+
+| Operation | Implementations, in dispatch order | List name and module of each accelerated one |
+|---|---|---|
+| AES block encryption and decryption | AES-NI; portable | `aes-ni`, `oxicrypt_aes_accel::aes_ni` |
+| GHASH multiplication | Carry-less multiplication; portable (`gf_mul_portable`) | `pclmul`, `oxicrypt_aes_accel::pclmul` |
+
+- **Use of the setting.** Each dispatch site follows the rule of `prd/module.md`. The module-state checks the sites make today stay where they are.
+- **The list.** `oxicrypt_aes::IMPLEMENTATIONS` holds one entry for each implementation the table names, in its order.
+- **The modules.** `aes_ni` holds `available`, `tested`, `self_test` and the serving functions `encrypt_block` and `decrypt_block`; `pclmul` holds the same three and the serving function `ghash_mul`. The serving functions keep the parameters of the crate-level `encrypt_block`, `decrypt_block` and `ghash_mul`, which they replace, as `aes_ni::available` and `pclmul::available` replace `aes_block_available` and `ghash_available`.
+- **Probes.** `aes_ni::available` requires the SSE2 and AES bits of CPUID leaf 1. `pclmul::available` requires the PCLMULQDQ, SSSE3 and SSE2 bits of the same leaf. Neither makes an operating-system check: the instructions use only the SSE register state, which every x86-64 operating system saves and restores. Each decision is the pure function of the words read that `prd/module.md` requires.
+- **Self-tests.** `oxicrypt_aes::KATS` gains one entry per listed implementation:
+
+| Entry | What it runs |
+|---|---|
+| AES block, one entry per implementation | Two known answers on the implementation under test. The vector of the AES-256 one-block self-test: the entry expands the key with the crate's key schedule, calls the implementation's block encryption and block decryption and compares both results, which tests the inverse cipher. Then the vector of the AES-256-GCM self-test (McGrew-Viega test case 15), encrypted and decrypted by the crate-private cores below with the implementation's block encryption and the portable multiplication; ciphertext, tag and recovered plaintext are compared. |
+| GHASH multiplication, one entry per implementation | The same AES-256-GCM vector, encrypted and decrypted by the same cores with the multiplication under test and the portable block encryption. Ciphertext, tag and recovered plaintext are compared. |
+
+- **The cores.** `gcm_encrypt_core` and `gcm_decrypt_core` are crate-private and generic over the block cipher. They gain the multiplication as a parameter. The GCM services call them with the key type whose block calls go through the dispatch sites and with `gf_mul`; each entry calls them with a crate-private block cipher that runs one named implementation and with one named multiplication. The mode code a caller reaches is therefore the code the entries run, and its working values are wiped as they are today.
+- **Zeroization.** `aes_ni` and `pclmul` follow the rule of `prd/module.md`: the round keys that the block decryption derives, the byte-reversed hash subkey and block, and the temporaries of the multiplication are held in an aggregate zeroized on every path, with `zeroize_m128`. `oxicrypt-aes-accel` gains a dependency on `oxicrypt-zeroize`.
+- **Feature.** The cargo feature `accel-aes` of `oxicrypt-aes` is removed and the dependency on `oxicrypt-aes-accel` is unconditional. The oracle test modules that the feature gated, in `block.rs` and `modes.rs`, compile in every test build.
+- **Cost.** The throughput cases of Numbers are run with the setting off and with it on, before and after the change, and recorded with them.
+- **Algorithm testing.** `prd/module.md` states how the ACVP harness runs every AES vector set under both settings.
 
 **Documents and checks that count the functions.** `docs/c-api-design.md` names `OxiAesXtsKey` among the handle types and states 38 `oxi_aes_*` functions. The row checks of the C integration `Makefile`, and the cases `test_buffer_contract` and `test_key_handle_kind_checked` they read, cover the four new functions: the constructor and the two operations join `test_buffer_contract`, which then has 31 rows, and the two operations and the free join `test_key_handle_kind_checked`, which then has 28. `oxicrypt/tests/pins.rs` holds 38 AES symbols and 361 header functions. The guard sweep of `scripts/check-lama-coverage.ts` lists the two operations as service-gated, and its count is 164.
 
@@ -321,9 +347,14 @@ The last column says what this change does with each function. "Test-only" funct
 | `cmac_verify` | n/a | n/a | n/a | Y | Y | n/a | N | n/a | Y | Y | Y | n/a | in scope |
 | `mix_columns_internal`, `inv_mix_columns_internal`, `ghash_mul_portable_internal`, `kwp_check_internal`, `subkeys_from_l_internal` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | Y | Y | n/a | becomes a testing interface |
 | `mode_error_variants` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | consistent |
-| `aes_block_available`, `ghash_available` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | consistent |
-| `encrypt_block`, `decrypt_block`, `ghash_mul` (`oxicrypt-aes-accel`) | n/a | n/a | n/a | n/a | Y | n/a | n/a | Y | N | Y | n/a | n/a | out of scope: registers cannot be cleared from Rust |
+| `aes_block_available`, `ghash_available` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | replaced by `aes_ni::available` and `pclmul::available` |
+| `encrypt_block`, `decrypt_block`, `ghash_mul` (`oxicrypt-aes-accel`) | n/a | n/a | n/a | n/a | Y | n/a | n/a | Y | N | Y | n/a | n/a | in scope |
+| New: the modules `oxicrypt_aes_accel::aes_ni` and `oxicrypt_aes_accel::pclmul`, each with `available`, `tested`, its serving functions and `self_test` | n/a | n/a | n/a | n/a | Y | n/a | n/a | Y | Y | Y | n/a | n/a | consistent |
 | `schedule_wipes`, `error_after_next_expansion` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | test-only |
+| `fail_at`, `reached`, `schedule_is_zero` (the `seam` module of `oxicrypt-aes`) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | test-only |
+| `check_cbc_len`, `check_gcm_lengths`, `check_ccm_lengths`, `check_xts_len`, `check_kw_plaintext_len`, `check_kw_ciphertext_len`, `check_kwp_ciphertext_len`, `kwp_wrapped_len` (hidden length checks that read lengths and no key) | n/a | n/a | n/a | n/a | Y | n/a | n/a | n/a | n/a | Y | Y | n/a | consistent |
+| Dispatch sites `encrypt_block_with`, `decrypt_block_with`, `gf_mul` | n/a | n/a | n/a | Y | n/a | n/a | n/a | n/a | Y | Y | n/a | n/a | consistent, reads the acceleration setting |
+| New: the implementation self-test entries of "Accelerated implementations" and `IMPLEMENTATIONS` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | Y | n/a | n/a | consistent |
 | `oxi_aes_gcm_key_new`, `oxi_aes_gcm_key_new_with_count`, `oxi_aes_gcm_key_new_with_limit`, `oxi_aes_ccm_key_new`, `oxi_aes_ccm_key_new_with_count`, `oxi_aes_cbc_key_new`, `oxi_aes_ctr_key_new`, `oxi_aes_kw_key_new`, `oxi_aes_cmac_key_new` | Y | Y | N | Y | Y | n/a | N | Y | Y | Y | N | Y | in scope |
 | `oxi_aes_gcm_key_invocations`, `oxi_aes_ccm_key_invocations` | Y | Y | N | Y | n/a | n/a | Y | Y | n/a | Y | Y | Y | in scope |
 | `oxi_aes_gcm_key_free`, `oxi_aes_ccm_key_free`, `oxi_aes_cbc_key_free`, `oxi_aes_ctr_key_free`, `oxi_aes_kw_key_free`, `oxi_aes_cmac_key_free` | Y | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | Y | n/a | Y | consistent |
@@ -379,7 +410,7 @@ The Security Policy is held outside this repository. Its edits are one pull requ
 - **Keys.** Each is set in place, and the statement that constructors leave an unwiped copy is replaced: no module function moves a key, and a Rust caller that moves one may leave a copy. Cipher state held in registers and scalar locals inside one block operation is disclosed as outside what the module can zeroize.
 - **Handles.** The description of `OxiHandle` no longer covers AES handles, which have a mode header and need exclusive use to be freed.
 - **Non-service functions.** The hidden `EcbKey` functions are described as they are. The five raw functions leave the production build. The statement that the per-block functions do not repeat the state check is corrected: they do.
-- **Processor acceleration (IG 2.3.C).** None is claimed, and the accelerated crate is not in the validated build.
+- **Processor acceleration (IG 2.3.C).** `prd/module.md` lists the statements on the setting, the accelerators claimed, the implementations per algorithm, their self-tests and register contents, and quotes the known list. This family supplies the rows of the implementation table that "Accelerated implementations" names, AES-NI as the accelerator its block function uses, and carry-less multiplication as the instructions of its accelerated GHASH multiplication, which the known list does not name. The self-test list states that each implementation of the AES block function runs an AES-256-GCM known answer of its own, and gives the total of the AES group as the algorithm self-tests plus one per implementation.
 - **Key transport (IG D.G).** The GCM and CCM rows cite SP 800-38F.
 - **Names.** `kw_wrap_inverse` and its three siblings, and `ctr`, under their real names. KWP's integrity check is described as it is: four bytes, a length range and the padding.
 
@@ -412,6 +443,8 @@ For callers of the `oxicrypt` crate:
 - `aes_gcm_open_vec` returns `Plaintext`, not `Vec<u8>`.
 - On a module that is not operational, a wrong buffer size returns `NotOperational`.
 
+The removal of `accel-aes` ("Accelerated implementations") breaks a build that names it, as `prd/module.md` states. The crate-level functions of `oxicrypt-aes-accel` are replaced by the modules `aes_ni` and `pclmul`, whose serving functions return `false` until the module's self-test has passed in the process, and the crate depends on `oxicrypt-zeroize`. A caller who changes nothing runs the portable AES code, as a default build does today.
+
 `CHANGELOG.md` states each of these.
 
 ## Rulings
@@ -428,12 +461,18 @@ For callers of the `oxicrypt` crate:
 - Not offered: CCM tags and CMAC lengths under 64 bits, GCM tags under 128 bits, and CCM AAD over 2^64 − 2^16 − 1 bytes.
 - Counts across processes and forked children: the operator's, as SP 800-38D §8.3 allows for local limits. An inherited key keeps working, unlike an inherited DRBG, because a child draws its IVs from a DRBG seeded with fresh entropy, so the chance of a repeat stays within the bound of SP 800-38D §8 while the summed count stays within 2^32.
 - Failed verifications: counted by the operator. The standards recommend a limit and leave its value to the application.
+- Accelerated AES: compiled into the module and selected by the acceleration setting, as `prd/module.md` rules.
+- An authenticated mode per AES implementation: each block-function entry runs the AES-256-GCM vector on its implementation, by IG 10.3.A item 1.d, and keeps its one-block decryption for the inverse cipher.
+- The multiplication in a block-function entry (rule 2): the portable one, so that each entry runs one implementation under test and a failure names it.
+- The GHASH self-test vector (rule 2): the AES-256-GCM vector the group already uses, run with the multiplication under test and the portable block function, because no NIST-issued vector exists for a single GHASH multiplication.
+- Names of the accelerated modules (rule 2): `aes_ni` and `pclmul`, with the list names `aes-ni` and `pclmul`.
 
 **What is out of scope**
 
 - Staging the output of `kw_unwrap`, `kw_unwrap_inverse`, `kwp_unwrap` and `kwp_unwrap_inverse` in Rust: they work in the caller's output buffer, which holds unverified data until the integrity check and is zeroized if it fails. The crate has no allocator, so it has nowhere else to put a key of any length, and the caller cannot read a buffer it has lent. The C functions stage the output.
-- A module state check inside `encrypt_block`, `decrypt_block` and `ghash_mul` of `oxicrypt-aes-accel`, and clearing the processor registers they use: `oxicrypt-aes`, their only caller, checks the state before every cipher block and before any output, and Rust gives no way to clear a register that the compiler allocates.
-- Kani, fuzzing and Miri for `oxicrypt-aes-accel`: it is not in the validated build, and Kani does not model its processor instructions. Its tests compare it with the portable code.
+- A module state check inside the serving functions of `oxicrypt-aes-accel`: `oxicrypt-aes`, their only caller, checks the state before every cipher block and before any output. Their working values in memory are zeroized by the rule of `prd/module.md`; processor registers are the limit stated there.
+- Kani, fuzzing and Miri for `oxicrypt-aes-accel`: Kani and Miri do not model its processor instructions. Its tests compare it with the portable code, each of its implementations is self-tested at power-up, and the CI jobs that `prd/module.md` requires run each on a processor that has the instructions.
+- A review of the other code of `oxicrypt-aes-accel`: this document adds its self-tests, its use of the setting, the module shape and the zeroization that the rules of `prd/module.md` require of every accelerated crate, and reviews none of its other code again.
 - Requiring the operational state at `EcbKey::set_key`, at the crate-private `CmacKey` form and at the five functions that become testing interfaces (issue #315): they keep `require_self_test_started`, as `AGENTS.md` rules today, since the self-tests reach the cipher through them.
 - Closing the window between the final state check and the release of the output: it needs output to be serialized against state changes across the whole library, and belongs to the module's own specification, as `prd/drbg.md` rules for `write_out`.
 
@@ -443,6 +482,7 @@ For callers of the `oxicrypt` crate:
 |---|---|---|
 | R1 | The laboratory or CMVP does not accept a CCM decryption that returns an empty payload | the question, with both sentences and the step, put to the laboratory before submission; refusing empty payloads in both directions is one length check |
 | R2 | A malformed CCM input can still be told from a wrong tag by timing | a `ccm_open_invalid` target in `tools/ct-validation`, run on a prototype before the rest of the build |
+| R3 | The inverse cipher of each AES block implementation is self-tested as one raw block decryption, which the example of IG 10.3.A Resolution item 1.c accepts. A laboratory may read GeneralNote5 as asking for a known answer of a mode that uses the inverse cipher, on each implementation | the question put to the laboratory before submission. If it asks for one, each block-function entry also runs the KW inverse-cipher known answer on its implementation: `kw_wrap_inverse_core` and `kw_unwrap_inverse_core` (`crates/oxicrypt-aes/src/kw.rs`) are crate-private and generic over `BlockCipher`, as the GCM cores are, so the entry needs no new core and adds no entry to the list |
 
 ## Out of scope
 
@@ -450,5 +490,6 @@ For callers of the `oxicrypt` crate:
 - GCM IVs built by a protocol (IG C.H Scenario 1). No function claims it.
 - Generating XTS keys, the key backup format of IEEE Std 1619-2007 clause 7, XTS on the accelerated path beyond the block function it already offers, and any on-disk format.
 - SP 800-38E Revision 1. It is a draft that moves the reference to the 2025 edition of the IEEE standard. XTS is checked against it when it is final.
-- Validating the accelerated path, which needs both paths tested (IG 2.3.C) and its own self-tests.
+- The acceleration setting, the list of implementations, the validated configuration and the testing of both executions: `prd/module.md`.
+- A new review of the code of `oxicrypt-aes-accel` beyond what the rules of `prd/module.md` change in it. A further accelerated implementation of either operation arrives by the steps of "Adding an implementation" there.
 - The DRBGs that supply the GCM IV, and the shared range check, in `prd/drbg.md`.
