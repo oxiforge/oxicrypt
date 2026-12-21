@@ -570,12 +570,12 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           SIGNING_KEY="$INTEGRITY_SIGNING_KEY" bash crates/oxicrypt-ffi/tests/c-integration/require-ok.sh \
-            test-cdylib test_buffer_contract test_aes_length_limits
+            test-cdylib test_buffer_contract test_aes_length_limits test_implementation_info
       - name: C tests as signed static-linked executables
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           SIGNING_KEY="$INTEGRITY_SIGNING_KEY" bash crates/oxicrypt-ffi/tests/c-integration/require-ok.sh \
-            test-staticlib test_buffer_contract test_aes_length_limits
+            test-staticlib test_buffer_contract test_aes_length_limits test_implementation_info
       - name: Refusal test against unsigned artifacts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -C crates/oxicrypt-ffi/tests/c-integration SIGNING_KEY="$INTEGRITY_SIGNING_KEY" test-unsigned
@@ -585,7 +585,7 @@ jobs:
         run: |
           SIGNING_KEY="$INTEGRITY_SIGNING_KEY" bash crates/oxicrypt-ffi/tests/c-integration/require-ok.sh \
             test-fault test_aes_cmac_verify_final_state_check test_aes_order_of_checks \
-            test_aes_gcm_seal_busy_accounting test_aes_ccm_open_malformed
+            test_aes_gcm_seal_busy_accounting test_aes_ccm_open_malformed test_init_accel
       # The Rust tests behind the same feature: the header-against-exports
       # check, the DRBG handle wipe on free, the allocation-failure code, the
       # AES constructors' final state check, what the AES functions allocate,
@@ -861,7 +861,7 @@ jobs:
   # undefined behaviour under Miri; the SpinCell tests build the cell with a
   # reduced spin bound.
   miri:
-    name: "Miri: SpinCell, AES and DRBG interface soundness"
+    name: "Miri: SpinCell, module setting, AES and DRBG interface soundness"
     runs-on: ubuntu-latest
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
@@ -885,6 +885,25 @@ jobs:
             --skip tests::spincell_child_wipes_parent_contents 2>&1 | tee /tmp/miri-platform.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-platform.log \
             || { echo "the oxicrypt-platform Miri run passed no tests" >&2; exit 1; }
+      # Every unit test of oxicrypt-zeroize.
+      # Fail closed on a run that passes no test.
+      - run: |
+          set -o pipefail
+          cargo +nightly miri test -p oxicrypt-zeroize --lib 2>&1 | tee /tmp/miri-zeroize.log
+          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-zeroize.log \
+            || { echo "the oxicrypt-zeroize Miri run passed no tests" >&2; exit 1; }
+      # The unit tests of the acceleration setting and of the implementation
+      # status, over a list built in the test. The integration tests of both
+      # start a child process, which Miri cannot do; the test job runs them.
+      # Fail closed on a filter that matches no test.
+      - run: |
+          set -o pipefail
+          for filter in tests::acceleration_ tests::implementation_status_; do
+            cargo +nightly miri test -p oxicrypt-module --lib -- "$filter" 2>&1 \
+              | tee /tmp/miri-module.log
+            grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-module.log \
+              || { echo "no $filter test of oxicrypt-module passed under Miri" >&2; exit 1; }
+          done
       # `testing-interfaces` builds the module as the ACVP tests do, with the
       # ECB and raw functions public.
       # `xts_cavp`, `xts_acvp_stealing` and `kats_xts_are_the_vendored_cases`
@@ -963,8 +982,9 @@ jobs:
             --skip forbidden_mode_refused_under_cnsa_profile 2>&1 | tee /tmp/miri-cmac.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-cmac.log \
             || { echo "the oxicrypt-cmac Miri run passed no tests" >&2; exit 1; }
-      # The AES and DRBG unit tests of oxicrypt-ffi, `aes::tests::`,
-      # `rbg::tests::` and `drbg::tests::`. Many run alone in a child process
+      # The AES, DRBG and module-setting unit tests of oxicrypt-ffi,
+      # `aes::tests::`, `rbg::tests::`, `drbg::tests::` and
+      # `settings_tests::`. Many run alone in a child process
       # of the test binary, through `in_own_process`; Miri cannot start a
       # process. So each test runs in a Miri process of its own, with the
       # variable that marks the child set, and its body runs in place as it
@@ -995,11 +1015,11 @@ jobs:
           args=(-p oxicrypt-ffi --features fault-injection --lib)
           skip='^(rbg::tests::(drbg_header_statements|no_raw_output_copies|inherited_handle_is_taken_over_by_one_thread|label_index_knows_the_environment_row_label|label_index_knows_the_reported_label)|aes::tests::ccm_open_unrepresentable_length_returns_22_charged_as_a_wrong_tag)$'
           listed="$(cargo +nightly miri test "${args[@]}" -- --list)"
-          tests="$(sed -n 's/: test$//p' <<<"$listed" | grep -E '^(aes|d?rbg)::tests::' | grep -Ev "$skip" || true)"
-          for m in aes rbg drbg; do
-            n="$(grep -c "^$m::tests::" <<<"$tests" || true)"
-            [ "$n" -gt 0 ] || { echo "no $m::tests:: test to run under Miri" >&2; exit 1; }
-            echo "$m::tests:: $n tests"
+          tests="$(sed -n 's/: test$//p' <<<"$listed" | grep -E '^((aes|d?rbg)::tests|settings_tests)::' | grep -Ev "$skip" || true)"
+          for m in aes::tests rbg::tests drbg::tests settings_tests; do
+            n="$(grep -c "^$m::" <<<"$tests" || true)"
+            [ "$n" -gt 0 ] || { echo "no $m:: test to run under Miri" >&2; exit 1; }
+            echo "$m:: $n tests"
           done
           export OXICRYPT_STATE_GUARD_CHILD=1
           export MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD

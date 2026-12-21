@@ -750,7 +750,7 @@ The `oxicrypt-ffi` crate currently exposes:
 
 | Family | Surface | Standard |
 |--------|---------|----------|
-| Module lifecycle | `oxi_init`, `oxi_active_profile`, `oxi_is_operational` | FIPS 140-3 |
+| Module lifecycle | `oxi_init`, `oxi_init_accel`, `oxi_active_profile`, `oxi_active_acceleration`, `oxi_is_operational`, `oxi_implementation_count`, `oxi_implementation_info` | FIPS 140-3 |
 | Hash one-shots | SHA-2 family + SHA-3 family | FIPS 180-4, FIPS 202 |
 | HMAC one-shots | HMAC over 7 SHA-2/SHA-3 hashes | FIPS 198-1 |
 | AES-128/192/256 (one opaque key handle per mode) | GCM with a module-drawn IV, CCM, CBC, CTR, XTS (128 and 256 only), KW, KWP, CMAC — `oxi_aes_*` | FIPS 197, SP 800-38A/B/C/D/E/F |

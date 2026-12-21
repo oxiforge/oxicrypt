@@ -243,7 +243,7 @@ fn header_text() -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-const HEADER_OXI_FUNCTIONS: usize = 361;
+const HEADER_OXI_FUNCTIONS: usize = 365;
 
 const PQ_SYMBOLS: [&str; 24] = [
     "oxi_ml_dsa_44_keygen_rbg",

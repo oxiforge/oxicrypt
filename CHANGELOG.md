@@ -11,8 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A module-wide acceleration setting, off by default, fixed with the algorithm profile by the first initialisation in a process; no accelerated implementation is listed yet, so off and on run the same code.
+- `oxicrypt-module` has `Acceleration`, `initialize_with`, `acceleration()`, `Implementation`, `ImplementationStatus` and `implementation_status()`.
+- The C functions `oxi_init_accel`, `oxi_active_acceleration`, `oxi_implementation_count` and `oxi_implementation_info`; `OXI_ABI_VERSION` stays 4.
+- The `oxicrypt` crate has `Acceleration`, `ImplementationInfo`, `ImplementationStatus`, `Module::init_with`, `Module::init_unpinned_with`, `Module::profile`, `Module::acceleration` and `Module::implementations`.
+- `oxicrypt-zeroize` has `zeroize_m128` and `zeroize_m256` on x86-64.
+
 ### Changed
 
+- **Breaking:** the `oxicrypt` crate requires a library that exports `oxi_init_accel`; 0.28.0 does not.
+- **Breaking:** `Module::init` and `Module::init_unpinned` request acceleration off and return `Error::AccelerationMismatch` when the library is already initialised with it on.
 - The `oxicrypt` crate's build refuses a relative `OXICRYPT_LIB_DIR` and shows the path it would have read. Its refusal without `OXICRYPT_LIB_FINGERPRINT` says where the project publishes its release key's fingerprint, and a build without `OXICRYPT_LIB_DIR` that links the library warns that the variable is not set (cargo shows a crates.io dependency's warning only with `-vv`).
 
 ## [0.28.0] - 2026-12-20

@@ -1,10 +1,10 @@
 # oxicrypt-ffi fuzz targets
 
-A cargo-fuzz crate, outside the main workspace, that fuzzes the C interface through the static library `liboxicrypt_ffi.a`. It has two targets, `drbg_handles` and `aes_handles`. `fuzz_targets/shared.rs` holds what they share.
+A cargo-fuzz crate, outside the main workspace, that fuzzes the C interface through the static library `liboxicrypt_ffi.a`. Its targets are `drbg_handles`, `aes_handles` and `module_settings`. `fuzz_targets/shared.rs` holds what they share.
 
 ## Running a target
 
-Each target calls `oxi_init`, which runs the integrity self-test, so it only runs signed. `cargo fuzz run` stops in `build.rs` unless `OXICRYPT_FFI_STATICLIB_DIR` names a built `liboxicrypt_ffi.a`, and a target built that way runs unsigned and fails at `oxi_init`. Use the target's script, which builds the instrumented library and the target, signs the target with a key pair generated in the run directory, and runs it. Both scripts run `run-handles.sh`.
+Each target calls `oxi_init`, which runs the integrity self-test, so it only runs signed. `cargo fuzz run` stops in `build.rs` unless `OXICRYPT_FFI_STATICLIB_DIR` names a built `liboxicrypt_ffi.a`, and a target built that way runs unsigned and fails at `oxi_init`. Use the target's script, which builds the instrumented library and the target, signs the target with a key pair generated in the run directory, and runs it. Every script runs `run-handles.sh`.
 
 ```text
 crates/oxicrypt-ffi/fuzz/run-drbg-handles.sh <dir> [libFuzzer argument ...]
@@ -14,9 +14,13 @@ crates/oxicrypt-ffi/fuzz/run-drbg-handles.sh --coverage <dir>
 crates/oxicrypt-ffi/fuzz/run-aes-handles.sh <dir> [libFuzzer argument ...]
 crates/oxicrypt-ffi/fuzz/run-aes-handles.sh <dir> -max_total_time=3600
 crates/oxicrypt-ffi/fuzz/run-aes-handles.sh --coverage <dir>
+
+crates/oxicrypt-ffi/fuzz/run-module-settings.sh <dir> [libFuzzer argument ...]
+crates/oxicrypt-ffi/fuzz/run-module-settings.sh <dir> -max_total_time=3600
+crates/oxicrypt-ffi/fuzz/run-module-settings.sh --coverage <dir>
 ```
 
-`<dir>` must lie outside the source tree, and each target needs its own. It holds the key pair (`keys/`), the signed targets (`bin/`), the corpus (`corpus/`, which `run-aes-handles.sh` starts with 256 random inputs when it is empty), crash inputs (`artifacts/`) and, after `--coverage`, the per-function call counts of the corpus (`coverage/functions.txt`). `--coverage` exits non-zero, and names them, when the corpus never enters a function of the target's family that `include/oxicrypt.h` declares. Delete `<dir>` when the run is over: it holds a private key.
+`<dir>` must lie outside the source tree, and each target needs its own. It holds the key pair (`keys/`), the signed targets (`bin/`), the corpus (`corpus/`, which `run-aes-handles.sh` and `run-module-settings.sh` start with 256 random inputs when it is empty), crash inputs (`artifacts/`) and, after `--coverage`, the per-function call counts of the corpus (`coverage/functions.txt`). `--coverage` exits non-zero, and names them, when the corpus never enters a function of the target's family that `include/oxicrypt.h` declares. Delete `<dir>` when the run is over: it holds a private key.
 
 Requires a nightly toolchain and `cargo-fuzz`, and for `--coverage` the `llvm-tools` component and `python3`.
 
@@ -48,3 +52,11 @@ Not covered, because the profile and the module state belong to the whole proces
 - A length that its function accepts but that is above 2^17 bytes, which the target puts no memory behind.
 - A CBC, CTR or XTS key constructor that ignores part of its key: those modes authenticate nothing, so another key opens a ciphertext to other bytes and not to a refusal. The vectors of the module's own tests cover it.
 - A KWP ciphertext whose integrity value has the right 4-byte prefix and a wrong length indicator or non-zero padding. Every KWP ciphertext the target offers was either made by a wrap or fails at the prefix, so an unwrap that skips the other two checks goes unreported. The tests `kwp_unwrap_single_exit_masked_padding`, `kwp_unwrap_single_block_masked_padding` and `kwp_check_internal_refuses_each_fault` in `crates/oxicrypt-aes/src/kw.rs` cover them.
+
+## module_settings
+
+Drives `oxi_init`, `oxi_init_accel`, `oxi_active_profile`, `oxi_active_acceleration`, `oxi_implementation_count` and `oxi_implementation_info` over sequences of calls decoded from the input: profile and setting codes in and out of range, NULL pointers, and indexes on both sides of the count. It fails when a call returns a code other than that of its first failing check, when a refused `oxi_implementation_info` writes to a target, or when a reader returns anything but the profile and setting of the call that initialised the module.
+
+The module initialises once per process, so the inputs of a run before the first initialisation meet it powered off and the later ones operational. The target prints `module initialised` when it happens. An input that fails after an earlier one initialised the module may need that input to reproduce. The error state is not reached: the target's power-up does not fail.
+
+A library that lists no implementation never returns `0` or `NotOperational = 1` from `oxi_implementation_info`, and the target then checks neither.

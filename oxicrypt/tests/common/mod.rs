@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use oxicrypt::{InitError, Module, Profile};
+use oxicrypt::{Acceleration, InitError, Module, Profile};
 
 /// `Module::init`, or `Module::init_unpinned` in a crate built unpinned.
 #[allow(clippy::result_large_err)]
@@ -20,10 +20,22 @@ pub(crate) fn init(profile: Profile) -> Result<Module, InitError> {
     result
 }
 
+/// `Module::init_with`, or `Module::init_unpinned_with` in a crate built
+/// unpinned.
+#[allow(clippy::result_large_err)]
+pub(crate) fn init_with(profile: Profile, acceleration: Acceleration) -> Result<Module, InitError> {
+    #[cfg(oxicrypt_pinned)]
+    let result = Module::init_with(profile, acceleration);
+    #[cfg(not(oxicrypt_pinned))]
+    let result = Module::init_unpinned_with(profile, acceleration);
+    result
+}
+
 /// Runs the ignored test `name` of this test binary in a process of its own
 /// and asserts that exactly that one test ran there and passed. The module's
-/// profile is fixed for a process at its first initialisation, so a test
-/// that needs a profile other than its binary's runs this way.
+/// profile and acceleration setting are fixed for a process at its first
+/// initialisation, so a test that needs others than its binary's runs this
+/// way.
 pub(crate) fn run_in_child(name: &str) {
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--ignored", "--test-threads=1"])

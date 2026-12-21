@@ -70,11 +70,13 @@
  status: `Ok = 0` is success, and non-zero values are distinct failure
  modes.
 
- Four functions return a value of their own instead, never an `OxiResult`:
+ These functions return a value of their own instead, never an `OxiResult`:
  `oxi_abi_version` (the ABI number), `oxi_active_profile` (a profile code),
- `oxi_is_operational` (1 or 0) and `oxi_integrity_status` (the integrity
- indicator). `lama_manifest` returns a string, and the `_free` functions
- return nothing.
+ `oxi_active_acceleration` (the acceleration setting, 0 or 1),
+ `oxi_implementation_count` (a count), `oxi_is_operational` (1 or 0) and
+ `oxi_integrity_status` (the integrity indicator). `lama_manifest` returns
+ a string, and the `_free` functions return nothing.
+
  Layout is fixed (`#[repr(C)]`) so the C-side typedef has stable
  discriminants across cbindgen regenerations.
  */
@@ -666,24 +668,77 @@ int oxi_abi_version(void);
  code to a profile.
 
  Initialisation happens once per process, and **the first init's
- outcome is authoritative**. A later call runs no self-test and
- returns that outcome: [`OxiResult::Ok`] if the first call succeeded,
- and [`OxiResult::NotOperational`] if it failed, because a failed
- initialisation is terminal until the process restarts. The active
+ outcome is authoritative**. A later call runs no self-test: it
+ returns [`OxiResult::Ok`] while the module is operational, and
+ [`OxiResult::NotOperational`] once it is in its error state, which is
+ terminal until the process restarts. A call made while another is
+ running the self-tests waits for them, then does the same. The active
  profile is the one the first successful call selected; a later call
  passing a *different* profile selector is accepted and the
  *original* profile remains active. Callers that need to verify which
  profile is in effect must call [`oxi_active_profile`] after
  `oxi_init` returns.
 
- Must be called before any cryptographic `oxi_*` function.
- Returns `0` on success or a non-zero `OxiResult` discriminant.
+ This is [`oxi_init_accel`] with the acceleration setting 0, off. A
+ caller that needs to know the setting in force, because another
+ component of the process may have initialised the module first, calls
+ [`oxi_active_acceleration`].
+
+ One initialiser must be called before any cryptographic `oxi_*`
+ function. Returns `0` on success or a non-zero `OxiResult` discriminant:
+ - [`OxiResult::InvalidInput`] — `profile` is not 0 to 3. This is checked
+   first, whatever the module state.
+ - [`OxiResult::SelfTestFailed`] — a self-test this call ran failed, which
+   puts the module in its error state.
+ - [`OxiResult::NotOperational`] — the module is in its error state: an
+   earlier or concurrent initialisation failed, or a conditional
+   self-test or the entropy source has, whether before this call or
+   while it ran the self-tests.
 
  # Safety
 
  No pointers; always safe to call.
  */
 int oxi_init(int profile);
+
+/*
+ Initialise the FIPS module with the given algorithm profile and
+ acceleration setting, running all power-up KATs.
+
+ `profile` takes the values [`oxi_init`] lists. `acceleration` governs the
+ implementations [`oxi_implementation_info`] lists:
+
+ - `0` — off: every operation runs its portable implementation
+ - `1` — on: every operation runs the first of its accelerated
+   implementations, in list order, whose own self-test has passed in this
+   process, and its portable implementation when there is none
+
+ As with the profile, the first successful init fixes the setting for the
+ life of the process, and a later call that names another setting changes
+ nothing. [`oxi_active_acceleration`] reads the setting in force.
+
+ The two arguments are checked first, in this order, whatever the module
+ state:
+ - [`OxiResult::InvalidInput`] — `profile` is not 0 to 3.
+ - [`OxiResult::InvalidInput`] — `acceleration` is not 0 or 1.
+
+ The module state decides the rest. A call that finds the module
+ operational or in its error state runs no self-test, and one made while
+ another is running the self-tests waits for them and runs none:
+ - [`OxiResult::Ok`] — the module is operational, through this call or an
+   earlier or concurrent one.
+ - [`OxiResult::SelfTestFailed`] — a self-test this call ran failed, which
+   puts the module in its error state.
+ - [`OxiResult::NotOperational`] — the module is in its error state: an
+   earlier or concurrent initialisation failed, or a conditional
+   self-test or the entropy source has, whether before this call or
+   while it ran the self-tests.
+
+ # Safety
+
+ No pointers; always safe to call.
+ */
+int oxi_init_accel(int profile, int acceleration);
 
 /*
  Query the active algorithm profile.
@@ -699,6 +754,72 @@ int oxi_init(int profile);
  No pointers; always safe to call.
  */
 int oxi_active_profile(void);
+
+/*
+ Query the acceleration setting in force.
+
+ Accepted in every module state. Returns:
+ - `0` — off, which is also the value before initialisation and once a
+   failed one has returned
+ - `1` — on
+
+ While an initialisation that selected on is failing, because the module
+ entered its error state during the self-tests, another thread can read
+ `1` until that call returns.
+
+ # Safety
+
+ No pointers; always safe to call.
+ */
+int oxi_active_acceleration(void);
+
+/*
+ The number of implementations [`oxi_implementation_info`] lists.
+
+ Accepted in every module state. It is fixed for a build of the library
+ and may differ between two, so a caller reads it rather than assuming a
+ value. It may be 0.
+
+ # Safety
+
+ No pointers; always safe to call.
+ */
+uintptr_t oxi_implementation_count(void);
+
+/*
+ Describe one implementation of an operation that has more than one.
+
+ `index` runs from 0 to [`oxi_implementation_count`] less one. The entries
+ of one operation are adjacent, in the order the module tries them, the
+ portable one last. On success this writes:
+
+ - `*algorithm` — the name of the operation
+ - `*name` — the name of the implementation, `portable` for the portable
+   one
+ - `*status` — `0`, not tested: the processor cannot run it, and it is not
+   used; `1`, its own self-test passed in this process and the operation
+   runs another implementation; `2`, its self-test passed and the
+   operation runs it under the setting in force
+
+ Both names are NUL-terminated strings that live as long as the loaded
+ library and must not be freed or written.
+
+ Returns, in the order checked, and on any code but `0` nothing is
+ written:
+ - [`OxiResult::NullPointer`] — `algorithm`, `name` or `status` is null.
+ - [`OxiResult::InvalidInput`] — `index` is not below the count.
+ - [`OxiResult::NotOperational`] — the module is not operational.
+ - [`OxiResult::Ok`] — the three values were written.
+
+ # Safety
+
+ `algorithm`, `name` and `status` must each be NULL or valid and aligned
+ for the write of one value of its type, and no two of them may overlap.
+ */
+int oxi_implementation_info(uintptr_t index,
+                            const char **algorithm,
+                            const char **name,
+                            int *status);
 
 /*
  Query whether the module is in the `Operational` state.

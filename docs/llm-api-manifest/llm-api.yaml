@@ -247,7 +247,7 @@ modules:
       - oxicrypt-sha
 
   - name: oxicrypt-zeroize
-    description: "Volatile-write zeroization for CSP buffers: zeroize() for byte slices, zeroize_u32() for u32 arrays, zeroize_i16() for i16 arrays, zeroize_i32() for i32 arrays, zeroize_u64() for u64 arrays, and the Zeroizing<T> wrapper that zeroizes its byte buffer on drop."
+    description: "Volatile-write zeroization for CSP buffers: zeroize() for byte slices, zeroize_u32() for u32 arrays, zeroize_i16() for i16 arrays, zeroize_i32() for i32 arrays, zeroize_u64() for u64 arrays, zeroize_m128() and zeroize_m256() for x86-64 vector arrays, and the Zeroizing<T> wrapper that zeroizes its byte buffer on drop."
     no_std: true
     depends_on: []
 
@@ -579,7 +579,7 @@ types:
   - name: AlgorithmProfile
     module: oxicrypt-module
     kind: enum
-    description: Runtime algorithm restriction profile, set once via initialize_with_profile(); Unrestricted is the default.
+    description: Runtime algorithm restriction profile, set once via initialize_with_profile() or initialize_with(); Unrestricted is the default.
     variants:
       - name: Unrestricted
         description: All FIPS-approved algorithms available.
@@ -589,6 +589,49 @@ types:
         description: "CNSA 1.0 per CNSSP-15 (October 2016) Annex B: AES-256, ECDH and ECDSA on P-384, SHA-384, and Diffie-Hellman and RSA at a minimum 3072-bit modulus."
       - name: Migration
         description: "Both suites at once, for a deployment migrating between them; not a CNSA profile and not defined by any standard."
+
+  - name: Acceleration
+    module: oxicrypt-module
+    kind: enum
+    description: "The module-wide setting, fixed at initialization, of whether the implementations listed as Implementation entries may run when accelerated; Off is the default, and there is no choice per algorithm or per implementation."
+    variants:
+      - name: "Off"
+        description: "0: each operation runs its portable implementation."
+      - name: "On"
+        description: "1: each operation runs the first of its accelerated implementations, in list order, whose own self-test has passed in this process, and its portable implementation when there is none."
+
+  - name: Implementation
+    module: oxicrypt-module
+    kind: struct
+    description: "One implementation of an operation that has more than one; an algorithm crate lists the entries of an operation in the order they are tried, the portable one last."
+    fields:
+      - name: algorithm
+        type: "&'static CStr"
+        description: The operation; entries with equal names are implementations of one operation.
+      - name: name
+        type: "&'static CStr"
+        description: "portable for a portable implementation, and a name unique in the module for an accelerated one."
+      - name: accelerated
+        type: bool
+        description: Whether it uses processor instructions that only some processors have.
+      - name: tested
+        type: "fn() -> bool"
+        description: Whether its own self-test has passed in this process.
+      - name: self_test
+        type: "&'static str"
+        description: The KatEntry name of the self-test that runs it.
+
+  - name: ImplementationStatus
+    module: oxicrypt-module
+    kind: enum
+    description: What implementation_status() reports of an Implementation.
+    variants:
+      - name: NotTested
+        description: "0: its own self-test has not passed in this process; an accelerated implementation in this status is not used."
+      - name: Tested
+        description: "1: its self-test passed, and its operation runs another implementation."
+      - name: Selected
+        description: "2: its self-test passed, and its operation runs it under the stored setting."
 
   - name: Service
     module: oxicrypt-module
@@ -615,7 +658,7 @@ types:
   - name: OxiResult
     module: oxicrypt-ffi
     kind: enum
-    description: "C ABI status code returned by every oxi_* function that returns an int status (all but oxi_abi_version, oxi_active_profile, oxi_is_operational and oxi_integrity_status, which return values of their own, lama_manifest and the _free functions), banded by source crate, #[repr(C)] for stable discriminants and exported into oxicrypt.h as the OXI_RESULT_* constants."
+    description: "C ABI status code returned by every oxi_* function that returns an int status (all but oxi_abi_version, oxi_active_profile, oxi_active_acceleration, oxi_implementation_count, oxi_is_operational and oxi_integrity_status, which return values of their own, lama_manifest and the _free functions), banded by source crate, #[repr(C)] for stable discriminants and exported into oxicrypt.h as the OXI_RESULT_* constants."
     variants:
       - name: Ok
         description: Operation succeeded.
@@ -2220,6 +2263,43 @@ types:
       - name: Unknown
         description: "Any other code; Unknown of a known code is that profile."
 
+  - name: Acceleration
+    module: oxicrypt
+    kind: enum
+    description: "The module's acceleration setting."
+    variants:
+      - name: "Off"
+        description: "Code 0: every operation runs its portable implementation."
+      - name: "On"
+        description: "Code 1: every operation runs the first of its accelerated implementations, in list order, whose own self-test passed in this process, and its portable implementation when there is none."
+
+  - name: ImplementationStatus
+    module: oxicrypt
+    kind: enum
+    description: "What the library reports of one implementation."
+    variants:
+      - name: NotTested
+        description: "0: not tested; the processor cannot run it, and it is not used."
+      - name: Tested
+        description: "1: its own self-test passed, and the operation runs another implementation."
+      - name: Selected
+        description: "2: its own self-test passed, and the operation runs it under the setting in force."
+
+  - name: ImplementationInfo
+    module: oxicrypt
+    kind: struct
+    description: "One implementation of an operation that has more than one, as Module::implementations reports it."
+    fields:
+      - name: algorithm
+        type: String
+        description: The name of the operation.
+      - name: name
+        type: String
+        description: The name of the implementation, portable for the portable one.
+      - name: status
+        type: ImplementationStatus
+        description: Whether it was self-tested, and whether the operation runs it.
+
   - name: IntegrityStatus
     module: oxicrypt
     kind: enum
@@ -2342,6 +2422,8 @@ types:
         description: "A library without oxi_abi_version states another release version than the crate's."
       - name: ProfileMismatch
         description: "The library is initialised with another profile than the one requested."
+      - name: AccelerationMismatch
+        description: "The library is initialised with the requested profile and the other acceleration setting."
       - name: KeyFingerprint
         description: "The library embeds another verifying key than the pinned one."
 
@@ -2899,6 +2981,45 @@ functions:
     side_effects:
       - description: Sets global module state and algorithm profile. Once per process, under the same single-winner rule as initialize_with_tests.
 
+  - name: initialize_with
+    module: oxicrypt-module
+    description: Initialize the module with an algorithm restriction profile and an acceleration setting, and run the integrity group and all power-up KATs; initialize_with_tests and initialize_with_profile pass Acceleration::Off.
+    signature: "pub fn initialize_with(integrity: &[KatEntry], tests: &[KatEntry], profile: AlgorithmProfile, acceleration: Acceleration) -> Result<(), Error>"
+    parameters:
+      - name: integrity
+        type: "&[KatEntry]"
+        direction: in
+        description: The pre-operational integrity group, oxicrypt_integrity::KATS; an empty slice is refused.
+      - name: tests
+        type: "&[KatEntry]"
+        direction: in
+        description: The concatenated KATS slices of every approved algorithm crate the binary links.
+      - name: profile
+        type: AlgorithmProfile
+        direction: in
+        description: "Algorithm restriction policy: Unrestricted, Cnsa2, Cnsa1, or Migration."
+      - name: acceleration
+        type: Acceleration
+        direction: in
+        description: "Whether listed accelerated implementations may run, Off or On."
+    returns:
+      type: "Result<(), Error>"
+      description: Ok(()) if every entry passes.
+      error_variants:
+        - name: AlreadyInitialized
+          condition: Another call already brought the module to Operational, or brought it there while this call waited; its profile and setting stay.
+        - name: AlreadyFailed
+          condition: Another call's initialisation already failed, or failed while this call waited; the module stays in Error or IntegrityUnverified.
+        - name: NotOperational
+          condition: A conditional self-test latched Error while the power-up tests ran, or the call came from inside a self-test on the initialising thread (current SelfTest; nothing changes).
+        - name: IntegrityNotAttested
+          condition: The integrity slice was empty.
+        - name: SelfTestFailed
+          condition: Any KatEntry::run() returned Err, or the platform gave the calling thread no id the module can record (test is THREAD_ID_CHECK; the module latches Error).
+    thread_safety: thread-safe
+    side_effects:
+      - description: Sets global module state, algorithm profile and acceleration setting. Once per process, under the same single-winner rule as initialize_with_tests; a failed initialization leaves the profile Unrestricted and the setting Off.
+
   - name: require_allowed
     module: oxicrypt-module
     description: "Guard for algorithm-profile enforcement: Ok(()) if the service is permitted under the active profile, Err(AlgorithmRestricted) otherwise."
@@ -2921,7 +3042,45 @@ functions:
     signature: "pub fn active_profile() -> AlgorithmProfile"
     returns:
       type: AlgorithmProfile
-      description: "The profile set by initialize_with_profile, or Unrestricted when the module was initialized without one."
+      description: "The profile set by initialize_with_profile or initialize_with, or Unrestricted when the module was initialized without one."
+
+  - name: acceleration
+    module: oxicrypt-module
+    description: Returns the stored acceleration setting; accepted in every module state.
+    signature: "pub fn acceleration() -> Acceleration"
+    returns:
+      type: Acceleration
+      description: "The setting stored by a successful initialize_with; Off before initialization, while the self-tests run and after a failed initialization."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: implementation_status
+    module: oxicrypt-module
+    description: Reports whether a listed implementation was self-tested and whether its operation runs it under the stored setting.
+    signature: "pub fn implementation_status(list: &[Implementation], entry: &Implementation) -> Result<ImplementationStatus, Error>"
+    parameters:
+      - name: list
+        type: "&[Implementation]"
+        direction: in
+        description: A list holding every implementation of the entry's operation, in the order they are tried.
+      - name: entry
+        type: "&Implementation"
+        direction: in
+        description: An element of list.
+    returns:
+      type: "Result<ImplementationStatus, Error>"
+      description: The entry's status.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
 
   - name: require_operational
     module: oxicrypt-module
@@ -12584,7 +12743,7 @@ functions:
 
   - name: oxi_init
     module: oxicrypt-ffi
-    description: "Initialise the FIPS module with the given algorithm profile, running all power-up KATs."
+    description: "Initialise the FIPS module with the given algorithm profile and acceleration off, running all power-up KATs; oxi_init_accel(profile, 0)."
     signature: "int oxi_init(int profile)"
     parameters:
       - name: profile
@@ -12596,12 +12755,45 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: InvalidInput
-          condition: An argument was not a valid domain element, such as a scalar out of range or a point not on the curve.
+          condition: profile is not 0 to 3; nothing is initialised.
         - name: SelfTestFailed
-          condition: A power-up known-answer test returned incorrect output during oxi_init.
+          condition: A power-up self-test of this call failed, the integrity test included.
+        - name: NotOperational
+          condition: "The module is in its error state: an earlier or concurrent initialisation failed, or a conditional self-test or the entropy source has."
     preconditions: []
     postconditions:
-      - description: Module is in Operational state with the selected profile (on Ok).
+      - description: Module is in Operational state with the profile of the first successful initialisation (on Ok).
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_init_accel
+    module: oxicrypt-ffi
+    description: "Initialise the FIPS module with the given algorithm profile and acceleration setting, running all power-up KATs; the first initialisation fixes both for the process, and a later call returns its outcome and changes neither."
+    signature: "int oxi_init_accel(int profile, int acceleration)"
+    parameters:
+      - name: profile
+        type: int
+        direction: in
+        description: "0 = Unrestricted, 1 = CNSA 2.0, 2 = CNSA 1.0, 3 = Migration."
+      - name: acceleration
+        type: int
+        direction: in
+        description: "0 = off, every operation runs its portable implementation; 1 = on, an operation runs the first of its listed accelerated implementations whose own self-test passed, and its portable one when there is none."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: InvalidInput
+          condition: profile is not 0 to 3, or acceleration is not 0 or 1; nothing is initialised.
+        - name: SelfTestFailed
+          condition: A power-up self-test of this call failed, the integrity test included.
+        - name: NotOperational
+          condition: "The module is in its error state: an earlier or concurrent initialisation failed, or a conditional self-test or the entropy source has."
+    preconditions: []
+    postconditions:
+      - description: Module is in Operational state with the profile and setting of the first successful initialisation (on Ok).
     security:
       constant_time: false
       handles_secrets: false
@@ -12614,7 +12806,7 @@ functions:
     parameters: []
     returns:
       type: int
-      description: "The ABI number, 1 for this interface."
+      description: "The ABI number, 4 for this interface."
     preconditions: []
     security:
       constant_time: false
@@ -12628,9 +12820,73 @@ functions:
     parameters: []
     returns:
       type: int
-      description: "0 = Unrestricted, 1 = CNSA 2.0, 2 = CNSA 1.0, 3 = Migration."
-    preconditions:
-      - description: Module must be initialized.
+      description: "0 = Unrestricted, 1 = CNSA 2.0, 2 = CNSA 1.0, 3 = Migration; 0 before a successful initialisation, so call it after one."
+    preconditions: []
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_active_acceleration
+    module: oxicrypt-ffi
+    description: "Query the acceleration setting in force; accepted in every module state."
+    signature: "int oxi_active_acceleration(void)"
+    parameters: []
+    returns:
+      type: int
+      description: "0 = off, also before initialisation and after a failed one, 1 = on."
+    preconditions: []
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_implementation_count
+    module: oxicrypt-ffi
+    description: "The number of implementations oxi_implementation_info lists; accepted in every module state, fixed for a build of the library, and possibly 0."
+    signature: "uintptr_t oxi_implementation_count(void)"
+    parameters: []
+    returns:
+      type: uintptr_t
+      description: "The length of the list."
+    preconditions: []
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_implementation_info
+    module: oxicrypt-ffi
+    description: "Describe one implementation of an operation that has more than one: the names of the operation and the implementation, and whether the implementation was self-tested and is the one the operation runs; the entries of one operation are adjacent, in the order the module tries them, the portable one last."
+    signature: "int oxi_implementation_info(uintptr_t index, const char **algorithm, const char **name, int *status)"
+    parameters:
+      - name: index
+        type: uintptr_t
+        direction: in
+        description: "0 to oxi_implementation_count() less one."
+      - name: algorithm
+        type: "const char **"
+        direction: out
+        description: "Receives the operation's name, a NUL-terminated string that lives as long as the library and must not be freed."
+      - name: name
+        type: "const char **"
+        direction: out
+        description: "Receives the implementation's name, portable for the portable one, under the same terms."
+      - name: status
+        type: "int *"
+        direction: out
+        description: "Receives 0 (not tested; the processor cannot run it), 1 (tested, and the operation runs another implementation) or 2 (tested, and the operation runs it)."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below, checked in that order; on an error nothing is written."
+      error_variants:
+        - name: NullPointer
+          condition: algorithm, name or status is null.
+        - name: InvalidInput
+          condition: index is not below the count.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+    preconditions: []
     security:
       constant_time: false
       handles_secrets: false
@@ -23845,6 +24101,46 @@ functions:
       handles_secrets: true
       fips_approved: false
 
+  - name: zeroize_m128
+    module: oxicrypt-zeroize
+    description: Overwrite every element of a slice of 128-bit vectors with zero using volatile stores; available on x86-64 only.
+    signature: 'pub fn zeroize_m128(buf: &mut [__m128i])'
+    parameters:
+    - name: buf
+      type: '&mut [__m128i]'
+      direction: inout
+      description: Vector array to clear, such as the message words of an accelerated hash.
+    returns:
+      type: ()
+      description: No value; the effect is entirely on buf.
+    postconditions:
+    - description: Every byte of buf is 0.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: false
+
+  - name: zeroize_m256
+    module: oxicrypt-zeroize
+    description: Overwrite every element of a slice of 256-bit vectors with zero using volatile stores; available on x86-64 only.
+    signature: 'pub fn zeroize_m256(buf: &mut [__m256i])'
+    parameters:
+    - name: buf
+      type: '&mut [__m256i]'
+      direction: inout
+      description: Vector array to clear, such as the interleaved states of an accelerated permutation.
+    returns:
+      type: ()
+      description: No value; the effect is entirely on buf.
+    postconditions:
+    - description: Every byte of buf is 0.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: false
+
   - name: Zeroizing::new
     module: oxicrypt-zeroize
     description: Wrap a byte buffer whose contents are a critical security parameter; the wrapper zeroizes its bytes with a volatile store when dropped.
@@ -25250,7 +25546,7 @@ functions:
 
   - name: "Module::init"
     module: oxicrypt
-    description: "Initialise the loaded library with profile and check its version, oxi_init status, operational state, pinned verifying-key fingerprint and active profile, present when the crate was built with OXICRYPT_LIB_FINGERPRINT."
+    description: "Initialise the loaded library with profile and acceleration off, and check its version, oxi_init_accel status, operational state, integrity indicator, pinned verifying-key fingerprint, active profile and acceleration setting, present when the crate was built with OXICRYPT_LIB_FINGERPRINT."
     signature: "pub fn Module::init(profile: Profile) -> Result<Module, InitError>"
     returns:
       type: "Result<Module, InitError>"
@@ -25263,13 +25559,15 @@ functions:
         - name: SelfTestFailed
           condition: "The library's power-up self-tests failed."
         - name: NotOperational
-          condition: "An earlier initialisation of the library failed."
+          condition: "The library is in its error state: an earlier or concurrent initialisation failed, or a conditional self-test or the entropy source has."
         - name: InvalidInput
           condition: "The profile code is unknown to the library."
         - name: KeyFingerprint
           condition: "The library embeds another verifying key than the pinned one."
         - name: ProfileMismatch
           condition: "The library is initialised with another profile."
+        - name: AccelerationMismatch
+          condition: "The library is initialised with the same profile and acceleration on."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -25291,11 +25589,93 @@ functions:
         - name: SelfTestFailed
           condition: "The library's power-up self-tests failed."
         - name: NotOperational
-          condition: "An earlier initialisation of the library failed."
+          condition: "The library is in its error state: an earlier or concurrent initialisation failed, or a conditional self-test or the entropy source has."
         - name: InvalidInput
           condition: "The profile code is unknown to the library."
         - name: ProfileMismatch
           condition: "The library is initialised with another profile."
+        - name: AccelerationMismatch
+          condition: "The library is initialised with the same profile and acceleration on."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::init_with"
+    module: oxicrypt
+    description: "As Module::init, requesting the acceleration setting named, which the first initialisation of the loaded library fixes with the profile; present when the crate was built with OXICRYPT_LIB_FINGERPRINT."
+    signature: "pub fn Module::init_with(profile: Profile, acceleration: Acceleration) -> Result<Module, InitError>"
+    returns:
+      type: "Result<Module, InitError>"
+      description: "The token, or why the library was refused; the errors of Module::init."
+      error_variants:
+        - name: ProfileMismatch
+          condition: "The library is initialised with another profile, whatever its setting."
+        - name: AccelerationMismatch
+          condition: "The library is initialised with the same profile and the other setting."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::init_unpinned_with"
+    module: oxicrypt
+    description: "As Module::init_with without the fingerprint check; present only when the crate was built with OXICRYPT_LIB_UNPINNED=1."
+    signature: "pub fn Module::init_unpinned_with(profile: Profile, acceleration: Acceleration) -> Result<Module, InitError>"
+    returns:
+      type: "Result<Module, InitError>"
+      description: "The token, or why the library was refused; the errors of Module::init_unpinned."
+      error_variants:
+        - name: ProfileMismatch
+          condition: "The library is initialised with another profile, whatever its setting."
+        - name: AccelerationMismatch
+          condition: "The library is initialised with the same profile and the other setting."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::profile"
+    module: oxicrypt
+    description: "The profile the library reports as active, read live."
+    signature: "pub fn Module::profile(self) -> Profile"
+    returns:
+      type: "Profile"
+      description: "The active profile."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::acceleration"
+    module: oxicrypt
+    description: "The acceleration setting the library reports in force, read live."
+    signature: "pub fn Module::acceleration(self) -> Acceleration"
+    returns:
+      type: "Acceleration"
+      description: "The setting in force."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::implementations"
+    module: oxicrypt
+    description: "The implementations the library lists for operations that have more than one, in the library's order, read live; the list may be empty."
+    signature: "pub fn Module::implementations(self) -> Result<Vec<ImplementationInfo>, Error>"
+    returns:
+      type: "Result<Vec<ImplementationInfo>, Error>"
+      description: "One value per entry of the library's list."
+      error_variants:
+        - name: NotOperational
+          condition: "The list is not empty and the module has left its operational state."
+        - name: Internal
+          condition: "The library reported a null name or a status its header does not define."
     thread_safety: thread-safe
     security:
       constant_time: false

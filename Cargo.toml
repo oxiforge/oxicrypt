@@ -149,8 +149,9 @@ manifest = "docs/llm-api-manifest/llm-api.yaml"
 spec = "https://github.com/lamaspec/lama/blob/main/SPEC.md"
 
 # `cargo kani`, run from the workspace root, reads this table. The proofs of
-# `write_out` and `write_all` in `oxicrypt-ffi` replace the module-state check
-# with a stub so that both of its outcomes are explored.
+# `write_out`, `write_all` and `oxi_implementation_info` in `oxicrypt-ffi`
+# replace the module-state check with a stub so that both of its outcomes are
+# explored, and the last also replaces the module's implementation list.
 # `scripts/check-kani-proofs.sh` runs every proof and holds the list of them.
 [workspace.metadata.kani.unstable]
 stubbing = true

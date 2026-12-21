@@ -112,6 +112,15 @@
 //! # fn main() {}
 //! ```
 //!
+//! [`Module::init_with`] also names the module's acceleration setting, which
+//! governs the implementations [`Module::implementations`] lists;
+//! [`Module::init`] requests [`Acceleration::Off`]. The first initialisation
+//! in a process fixes the profile and the setting. A later one that names
+//! another profile is refused with [`Error::ProfileMismatch`], and one that
+//! names the same profile and the other setting with
+//! [`Error::AccelerationMismatch`]. [`Module::profile`] and
+//! [`Module::acceleration`] read both back.
+//!
 //! ML-DSA (44, 65, 87) and ML-KEM (512, 768, 1024) key generation and ML-KEM
 //! encapsulation take a [`Drbg`], from which the module draws the seeds and
 //! `m`; the crate generates no randomness of its own. The module refuses a
@@ -257,7 +266,8 @@
 //!         | E::EntropyInputTooShort | E::NonceTooShort | E::RbgTooWeak | E::Busy
 //!         | E::EntropyUnavailable | E::KeyExhausted | E::Internal | E::SignatureInvalid
 //!         | E::Unknown(_) | E::LibraryAbi { .. } | E::LibraryVersion { .. }
-//!         | E::ProfileMismatch { .. } | E::KeyFingerprint { .. } => false,
+//!         | E::ProfileMismatch { .. } | E::AccelerationMismatch { .. }
+//!         | E::KeyFingerprint { .. } => false,
 //!     }
 //! }
 //! ```
@@ -278,8 +288,11 @@
 //!
 //! <!-- wrapped:begin -->
 //! - `lama_manifest`
-//! - `oxi_init`
+//! - `oxi_init_accel`
 //! - `oxi_active_profile`
+//! - `oxi_active_acceleration`
+//! - `oxi_implementation_count`
+//! - `oxi_implementation_info`
 //! - `oxi_is_operational`
 //! - `oxi_integrity_status`
 //! - `oxi_integrity_status_detail`
@@ -431,7 +444,10 @@ mod sys;
 mod tests;
 
 pub use error::{DetailError, Error, InitError, Site};
-pub use module::{Fingerprint, IntegrityStatus, Module, Profile};
+pub use module::{
+    Acceleration, Fingerprint, ImplementationInfo, ImplementationStatus, IntegrityStatus, Module,
+    Profile,
+};
 pub use ops::{
     AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, AesXtsKey, Drbg, DrbgKind,
     GcmSealed,

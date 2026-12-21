@@ -21,6 +21,7 @@
 //!
 //! Every function with an `int` status returns an [`OxiResult`]
 //! discriminant; `oxi_abi_version`, `oxi_active_profile`,
+//! `oxi_active_acceleration`, `oxi_implementation_count`,
 //! `oxi_is_operational` and `oxi_integrity_status` return a value of their
 //! own, `lama_manifest` a string, and the `_free` functions nothing.
 //! `OxiResult::Ok = 0` is success; non-zero values are
@@ -48,7 +49,8 @@
 //!
 //! # Initialisation
 //!
-//! The module must be initialised by calling [`oxi_init`] before
+//! The module must be initialised by calling [`oxi_init`] or
+//! [`oxi_init_accel`] before
 //! any cryptographic function. This runs all power-up KATs.
 //! Calling a cryptographic function before init returns
 //! [`OxiResult::NotOperational`].
@@ -69,6 +71,13 @@
 //! [`OxiResult::AlgorithmRestricted`].
 //! [`oxi_active_profile`] queries the current profile;
 //! [`oxi_is_operational`] queries the module state.
+//!
+//! # Acceleration setting
+//!
+//! [`oxi_init_accel`] takes the acceleration setting beside the profile:
+//! 0 for off, which [`oxi_init`] selects, and 1 for on.
+//! [`oxi_active_acceleration`] queries it, and [`oxi_implementation_count`]
+//! and [`oxi_implementation_info`] list the implementations it governs.
 
 // This crate is the FFI boundary — unsafe is required by definition.
 #![allow(unsafe_code, clippy::missing_safety_doc)]
@@ -85,6 +94,8 @@ mod pq;
 #[cfg(test)]
 mod pq_tests;
 mod rbg;
+#[cfg(test)]
+mod settings_tests;
 #[cfg(feature = "fault-injection")]
 mod test_api;
 #[cfg(test)]
@@ -151,11 +162,11 @@ pub use test_api::{
 use crate::error::{OxiResult as R, status_kdf, status_module};
 use crate::handle::OxiHandle;
 use crate::rbg::{DrbgKind, write_out};
-use core::ffi::c_int;
+use core::ffi::{c_char, c_int};
 #[cfg(test)]
-use kat_tests::initialize_with_profile;
+use kat_tests::initialize_with;
 #[cfg(not(test))]
-use oxicrypt_module::initialize_with_profile;
+use oxicrypt_module::initialize_with;
 
 // ── Helpers ──────────────────────────────────────────────────────
 
@@ -263,8 +274,8 @@ unsafe fn staged_output(
 
 // ── Module lifecycle ─────────────────────────────────────────────
 
-/// The integrity self-test and the algorithm self-tests [`oxi_init`] passes
-/// to `initialize_with_profile`, in that order.
+/// The integrity self-test and the algorithm self-tests [`oxi_init_accel`]
+/// passes to `initialize_with`, in that order.
 ///
 /// The algorithm self-tests are the `KATS` of every approved algorithm crate
 /// this library links, listed in `power_up.rs`. `kat_tests` reads
@@ -272,7 +283,7 @@ unsafe fn staged_output(
 /// crate is missing, and checks that `oxi_init` passes exactly this pair.
 ///
 /// The integrity self-test (`oxicrypt_integrity::KATS`) is the required
-/// integrity argument to `initialize_with_profile`. `oxicrypt_integrity`
+/// integrity argument to `initialize_with`. `oxicrypt_integrity`
 /// verifies the artifact that contains it — it locates its slot by that
 /// slot's own runtime address, so a cdylib verifies itself rather than
 /// its host.
@@ -369,24 +380,78 @@ pub extern "C" fn oxi_abi_version() -> c_int {
 /// code to a profile.
 ///
 /// Initialisation happens once per process, and **the first init's
-/// outcome is authoritative**. A later call runs no self-test and
-/// returns that outcome: [`OxiResult::Ok`] if the first call succeeded,
-/// and [`OxiResult::NotOperational`] if it failed, because a failed
-/// initialisation is terminal until the process restarts. The active
+/// outcome is authoritative**. A later call runs no self-test: it
+/// returns [`OxiResult::Ok`] while the module is operational, and
+/// [`OxiResult::NotOperational`] once it is in its error state, which is
+/// terminal until the process restarts. A call made while another is
+/// running the self-tests waits for them, then does the same. The active
 /// profile is the one the first successful call selected; a later call
 /// passing a *different* profile selector is accepted and the
 /// *original* profile remains active. Callers that need to verify which
 /// profile is in effect must call [`oxi_active_profile`] after
 /// `oxi_init` returns.
 ///
-/// Must be called before any cryptographic `oxi_*` function.
-/// Returns `0` on success or a non-zero `OxiResult` discriminant.
+/// This is [`oxi_init_accel`] with the acceleration setting 0, off. A
+/// caller that needs to know the setting in force, because another
+/// component of the process may have initialised the module first, calls
+/// [`oxi_active_acceleration`].
+///
+/// One initialiser must be called before any cryptographic `oxi_*`
+/// function. Returns `0` on success or a non-zero `OxiResult` discriminant:
+/// - [`OxiResult::InvalidInput`] — `profile` is not 0 to 3. This is checked
+///   first, whatever the module state.
+/// - [`OxiResult::SelfTestFailed`] — a self-test this call ran failed, which
+///   puts the module in its error state.
+/// - [`OxiResult::NotOperational`] — the module is in its error state: an
+///   earlier or concurrent initialisation failed, or a conditional
+///   self-test or the entropy source has, whether before this call or
+///   while it ran the self-tests.
 ///
 /// # Safety
 ///
 /// No pointers; always safe to call.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_init(profile: c_int) -> c_int {
+    oxi_init_accel(profile, 0)
+}
+
+/// Initialise the FIPS module with the given algorithm profile and
+/// acceleration setting, running all power-up KATs.
+///
+/// `profile` takes the values [`oxi_init`] lists. `acceleration` governs the
+/// implementations [`oxi_implementation_info`] lists:
+///
+/// - `0` — off: every operation runs its portable implementation
+/// - `1` — on: every operation runs the first of its accelerated
+///   implementations, in list order, whose own self-test has passed in this
+///   process, and its portable implementation when there is none
+///
+/// As with the profile, the first successful init fixes the setting for the
+/// life of the process, and a later call that names another setting changes
+/// nothing. [`oxi_active_acceleration`] reads the setting in force.
+///
+/// The two arguments are checked first, in this order, whatever the module
+/// state:
+/// - [`OxiResult::InvalidInput`] — `profile` is not 0 to 3.
+/// - [`OxiResult::InvalidInput`] — `acceleration` is not 0 or 1.
+///
+/// The module state decides the rest. A call that finds the module
+/// operational or in its error state runs no self-test, and one made while
+/// another is running the self-tests waits for them and runs none:
+/// - [`OxiResult::Ok`] — the module is operational, through this call or an
+///   earlier or concurrent one.
+/// - [`OxiResult::SelfTestFailed`] — a self-test this call ran failed, which
+///   puts the module in its error state.
+/// - [`OxiResult::NotOperational`] — the module is in its error state: an
+///   earlier or concurrent initialisation failed, or a conditional
+///   self-test or the entropy source has, whether before this call or
+///   while it ran the self-tests.
+///
+/// # Safety
+///
+/// No pointers; always safe to call.
+#[unsafe(no_mangle)]
+pub extern "C" fn oxi_init_accel(profile: c_int, acceleration: c_int) -> c_int {
     // A library built for fault-injection testing arms the seams named in
     // `OXI_FAULT`; a value it cannot arm is ignored.
     #[cfg(feature = "fault-injection")]
@@ -398,14 +463,19 @@ pub extern "C" fn oxi_init(profile: c_int) -> c_int {
         3 => oxicrypt_module::AlgorithmProfile::Migration,
         _ => return R::InvalidInput as c_int,
     };
+    let a = match acceleration {
+        0 => oxicrypt_module::Acceleration::Off,
+        1 => oxicrypt_module::Acceleration::On,
+        _ => return R::InvalidInput as c_int,
+    };
     // A second call on an operational module returns before
-    // `power_up_set` allocates a list `initialize_with_profile` would
+    // `power_up_set` allocates a list `initialize_with` would
     // discard.
     if oxicrypt_module::is_operational() {
         return R::Ok as c_int;
     }
     let (integrity, tests) = power_up_set();
-    match initialize_with_profile(integrity, &tests, p) {
+    match initialize_with(integrity, &tests, p, a) {
         Ok(()) | Err(oxicrypt_module::Error::AlreadyInitialized) => R::Ok as c_int,
         Err(e) => status_module(Err(e)),
     }
@@ -429,6 +499,225 @@ pub extern "C" fn oxi_active_profile() -> c_int {
         oxicrypt_module::AlgorithmProfile::Cnsa2 => 1,
         oxicrypt_module::AlgorithmProfile::Cnsa1 => 2,
         oxicrypt_module::AlgorithmProfile::Migration => 3,
+    }
+}
+
+/// Query the acceleration setting in force.
+///
+/// Accepted in every module state. Returns:
+/// - `0` — off, which is also the value before initialisation and once a
+///   failed one has returned
+/// - `1` — on
+///
+/// While an initialisation that selected on is failing, because the module
+/// entered its error state during the self-tests, another thread can read
+/// `1` until that call returns.
+///
+/// # Safety
+///
+/// No pointers; always safe to call.
+#[unsafe(no_mangle)]
+pub extern "C" fn oxi_active_acceleration() -> c_int {
+    match oxicrypt_module::acceleration() {
+        oxicrypt_module::Acceleration::Off => 0,
+        oxicrypt_module::Acceleration::On => 1,
+    }
+}
+
+/// The module's implementation lists.
+fn implementation_lists() -> &'static [&'static [oxicrypt_module::Implementation]] {
+    power_up::IMPLEMENTATIONS
+}
+
+/// The number of implementations [`oxi_implementation_info`] lists.
+///
+/// Accepted in every module state. It is fixed for a build of the library
+/// and may differ between two, so a caller reads it rather than assuming a
+/// value. It may be 0.
+///
+/// # Safety
+///
+/// No pointers; always safe to call.
+#[unsafe(no_mangle)]
+pub extern "C" fn oxi_implementation_count() -> usize {
+    implementation_count_in(implementation_lists())
+}
+
+/// The body of [`oxi_implementation_count`], over the lists it is given.
+fn implementation_count_in(lists: &[&[oxicrypt_module::Implementation]]) -> usize {
+    lists.iter().map(|list| list.len()).sum()
+}
+
+/// Describe one implementation of an operation that has more than one.
+///
+/// `index` runs from 0 to [`oxi_implementation_count`] less one. The entries
+/// of one operation are adjacent, in the order the module tries them, the
+/// portable one last. On success this writes:
+///
+/// - `*algorithm` — the name of the operation
+/// - `*name` — the name of the implementation, `portable` for the portable
+///   one
+/// - `*status` — `0`, not tested: the processor cannot run it, and it is not
+///   used; `1`, its own self-test passed in this process and the operation
+///   runs another implementation; `2`, its self-test passed and the
+///   operation runs it under the setting in force
+///
+/// Both names are NUL-terminated strings that live as long as the loaded
+/// library and must not be freed or written.
+///
+/// Returns, in the order checked, and on any code but `0` nothing is
+/// written:
+/// - [`OxiResult::NullPointer`] — `algorithm`, `name` or `status` is null.
+/// - [`OxiResult::InvalidInput`] — `index` is not below the count.
+/// - [`OxiResult::NotOperational`] — the module is not operational.
+/// - [`OxiResult::Ok`] — the three values were written.
+///
+/// # Safety
+///
+/// `algorithm`, `name` and `status` must each be NULL or valid and aligned
+/// for the write of one value of its type, and no two of them may overlap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_implementation_info(
+    index: usize,
+    algorithm: *mut *const c_char,
+    name: *mut *const c_char,
+    status: *mut c_int,
+) -> c_int {
+    // SAFETY: the three pointers are NULL or valid and aligned for one write
+    // by this function's contract, which is the callee's.
+    unsafe { implementation_info_in(implementation_lists(), index, algorithm, name, status) }
+}
+
+/// The body of [`oxi_implementation_info`], over the lists it is given.
+///
+/// # Safety
+///
+/// As [`oxi_implementation_info`].
+unsafe fn implementation_info_in(
+    lists: &[&[oxicrypt_module::Implementation]],
+    index: usize,
+    algorithm: *mut *const c_char,
+    name: *mut *const c_char,
+    status: *mut c_int,
+) -> c_int {
+    if algorithm.is_null() || name.is_null() || status.is_null() {
+        return R::NullPointer as c_int;
+    }
+    // The implementations of one operation are all in one slice, so the
+    // slice that holds the entry is the list its status is computed over.
+    let entry = lists
+        .iter()
+        .flat_map(|list| list.iter().map(move |entry| (*list, entry)))
+        .nth(index);
+    let Some((list, entry)) = entry else {
+        return R::InvalidInput as c_int;
+    };
+    let value = match oxicrypt_module::implementation_status(list, entry) {
+        Ok(oxicrypt_module::ImplementationStatus::NotTested) => 0,
+        Ok(oxicrypt_module::ImplementationStatus::Tested) => 1,
+        Ok(oxicrypt_module::ImplementationStatus::Selected) => 2,
+        Err(e) => return status_module(Err(e)),
+    };
+    // SAFETY: each pointer is non-NULL after the first check, and so valid
+    // and aligned for the write of one value by contract.
+    unsafe {
+        algorithm.write(entry.algorithm.as_ptr());
+        name.write(entry.name.as_ptr());
+        status.write(value);
+    }
+    R::Ok as c_int
+}
+
+/// `cargo kani -p oxicrypt-ffi`.
+#[cfg(kani)]
+mod proofs {
+    use super::{R, oxi_implementation_info};
+    use core::ffi::{CStr, c_char, c_int};
+    use core::ptr::{null_mut, without_provenance};
+    use oxicrypt_module::{Error, Implementation, State};
+
+    fn any_answer() -> bool {
+        kani::any()
+    }
+
+    const fn entry(name: &'static CStr, accelerated: bool) -> Implementation {
+        Implementation {
+            algorithm: c"op",
+            name,
+            accelerated,
+            tested: any_answer,
+            self_test: "a self-test",
+        }
+    }
+
+    static LIST: [Implementation; 2] = [entry(c"a", true), entry(c"portable", false)];
+    static LISTS: [&[Implementation]; 1] = [&LIST];
+
+    /// Stands in for the module's list: two entries whose `tested` returns
+    /// any value.
+    fn two_entries() -> &'static [&'static [Implementation]] {
+        &LISTS
+    }
+
+    /// Stands in for the state check: any module state.
+    fn any_state() -> Result<(), Error> {
+        let current = match kani::any::<u8>() {
+            0 => return Ok(()),
+            1 => State::PowerOff,
+            2 => State::SelfTest,
+            3 => State::IntegrityUnverified,
+            _ => State::Error,
+        };
+        Err(Error::NotOperational { current })
+    }
+
+    /// For every index and every combination of NULL and non-NULL
+    /// out-pointers, over any module state: a NULL returns `NullPointer`,
+    /// before an index past the list returns `InvalidInput`; after a call
+    /// that does not return 0 each target holds the value it held before;
+    /// and after one that does they hold the entry's own strings and a
+    /// status of 0, 1 or 2. Only the final values are compared, so a write
+    /// that was undone before the call returned would not show.
+    #[kani::proof]
+    #[kani::stub(oxicrypt_module::require_operational, any_state)]
+    #[kani::stub(super::implementation_lists, two_entries)]
+    #[kani::unwind(12)]
+    fn implementation_info_writes_only_on_success() {
+        let index: usize = kani::any();
+        let null: [bool; 3] = kani::any();
+        let before: (*const c_char, *const c_char, c_int) = (
+            without_provenance(kani::any()),
+            without_provenance(kani::any()),
+            kani::any(),
+        );
+        let (mut algorithm, mut name, mut status) = before;
+        // SAFETY: each pointer is NULL or that of a live local of its type.
+        let code = unsafe {
+            oxi_implementation_info(
+                index,
+                if null[0] {
+                    null_mut()
+                } else {
+                    &raw mut algorithm
+                },
+                if null[1] { null_mut() } else { &raw mut name },
+                if null[2] { null_mut() } else { &raw mut status },
+            )
+        };
+        if null[0] || null[1] || null[2] {
+            assert!(code == R::NullPointer as c_int);
+        } else if index >= LIST.len() {
+            assert!(code == R::InvalidInput as c_int);
+        } else {
+            assert!(code == R::Ok as c_int || code == R::NotOperational as c_int);
+        }
+        if code == R::Ok as c_int {
+            assert!(algorithm == LIST[index].algorithm.as_ptr());
+            assert!(name == LIST[index].name.as_ptr());
+            assert!((0..=2).contains(&status));
+        } else {
+            assert!((algorithm, name, status) == before);
+        }
     }
 }
 
@@ -14475,8 +14764,8 @@ mod lms_verify_any_tests {
 #[cfg(test)]
 #[allow(clippy::panic, clippy::expect_used)]
 mod kat_tests {
-    use super::{oxi_init, power_up_set};
-    use oxicrypt_module::{AlgorithmProfile, Error, KatEntry};
+    use super::{oxi_init, oxi_init_accel, power_up_set};
+    use oxicrypt_module::{Acceleration, AlgorithmProfile, Error, KatEntry};
     use std::collections::BTreeSet;
     use std::sync::{Mutex, PoisonError};
 
@@ -14489,7 +14778,7 @@ mod kat_tests {
         ),
         (
             "oxicrypt_integrity",
-            "its KAT is the separate integrity argument to initialize_with_profile",
+            "its KAT is the separate integrity argument to initialize_with",
         ),
         (
             "oxicrypt_imageread",
@@ -14554,21 +14843,27 @@ mod kat_tests {
     /// `oxi_init` passed to the module.
     static PASSED: Mutex<Option<(Vec<&'static str>, Vec<&'static str>)>> = Mutex::new(None);
 
+    /// The profile and the setting the most recent initialiser passed to the
+    /// module.
+    static SELECTED: Mutex<Option<(AlgorithmProfile, Acceleration)>> = Mutex::new(None);
+
     fn names(kats: &[KatEntry]) -> Vec<&'static str> {
         kats.iter().map(|k| k.name).collect()
     }
 
-    /// `oxi_init` calls this in place of
-    /// `oxicrypt_module::initialize_with_profile` in this crate's tests. It
+    /// `oxi_init_accel` calls this in place of
+    /// `oxicrypt_module::initialize_with` in this crate's tests. It
     /// records what it was given, then forwards the call unchanged.
-    pub(super) fn initialize_with_profile(
+    pub(super) fn initialize_with(
         integrity: &[KatEntry],
         tests: &[KatEntry],
         profile: AlgorithmProfile,
+        acceleration: Acceleration,
     ) -> Result<(), Error> {
         *PASSED.lock().unwrap_or_else(PoisonError::into_inner) =
             Some((names(integrity), names(tests)));
-        oxicrypt_module::initialize_with_profile(integrity, tests, profile)
+        *SELECTED.lock().unwrap_or_else(PoisonError::into_inner) = Some((profile, acceleration));
+        oxicrypt_module::initialize_with(integrity, tests, profile, acceleration)
     }
 
     /// Every workspace package in this crate's normal-dependency closure with
@@ -14721,11 +15016,43 @@ mod kat_tests {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-            .expect("oxi_init did not call initialize_with_profile");
+            .expect("oxi_init did not call initialize_with");
         let (want_integrity, want_tests) = power_up_set();
         assert_eq!(integrity, names(want_integrity));
         assert_eq!(tests, names(&want_tests));
         assert!(!tests.is_empty());
+    }
+
+    /// Each initialiser hands the module the profile and the setting its
+    /// codes name, and `oxi_init` hands it `Off`.
+    #[test]
+    fn the_initialisers_pass_the_profile_and_the_setting_they_name() {
+        if !crate::test_process::in_own_process(
+            "kat_tests::the_initialisers_pass_the_profile_and_the_setting_they_name",
+        ) {
+            return;
+        }
+        let selected = || {
+            SELECTED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+        };
+        // The first call fails, on the integrity test of an unsigned binary,
+        // so every later one reaches the module too.
+        for (code, profile) in [
+            (0, AlgorithmProfile::Unrestricted),
+            (1, AlgorithmProfile::Cnsa2),
+            (2, AlgorithmProfile::Cnsa1),
+            (3, AlgorithmProfile::Migration),
+        ] {
+            let _ = oxi_init(code);
+            assert_eq!(selected(), Some((profile, Acceleration::Off)));
+            let _ = oxi_init_accel(code, 0);
+            assert_eq!(selected(), Some((profile, Acceleration::Off)));
+            let _ = oxi_init_accel(code, 1);
+            assert_eq!(selected(), Some((profile, Acceleration::On)));
+        }
     }
 }
 

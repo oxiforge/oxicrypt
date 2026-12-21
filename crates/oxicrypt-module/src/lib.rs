@@ -56,6 +56,12 @@
 //!   Migration).
 //!   Set once at initialization via
 //!   [`initialize_with_profile`].
+//! - [`Acceleration`] — the module-wide choice of whether the listed
+//!   accelerated implementations may run. Set once at initialization via
+//!   [`initialize_with`] and read back with [`acceleration`].
+//! - [`Implementation`] and [`implementation_status`] — the shape in which
+//!   an algorithm crate lists the implementations of its operations, and
+//!   which of them were self-tested and are in use.
 //! - [`Service`] — per-algorithm-and-parameter enumeration of
 //!   the module's approved services and of its AES-ECB testing
 //!   interfaces, which are not services. Used with
@@ -114,6 +120,17 @@
 //! regardless of profile — the profile only restricts
 //! post-initialization service access.
 //!
+//! # Acceleration setting
+//!
+//! [`initialize_with`] takes an [`Acceleration`] beside the profile. It
+//! governs the implementations the module lists as [`Implementation`]
+//! entries: with `Off` each operation runs its portable implementation,
+//! and with `On` the first of its accelerated ones whose own self-test has
+//! passed in this process. The setting is stored and governed as the
+//! profile is: once, after every self-test has passed, by the call that
+//! initializes the module. Until then it reads `Off`. The module reads no
+//! environment variable.
+//!
 //! # Sensitive security parameters (SSPs)
 //!
 //! This crate holds **no SSPs** of its own. It only gates
@@ -168,6 +185,7 @@ compile_error!(
      power-up self-tests are published as one AtomicU64"
 );
 
+use core::ffi::CStr;
 use core::fmt;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
@@ -465,12 +483,14 @@ pub enum Error {
     /// module: the test inventory handed to [`initialize_with_tests`]
     /// did not include `oxicrypt_integrity::KATS`.
     IntegrityNotAttested,
-    /// [`initialize_with_tests`] or [`initialize_with_profile`] was called
+    /// [`initialize_with`], [`initialize_with_tests`] or
+    /// [`initialize_with_profile`] was called
     /// on a module that is already `Operational`, or that becomes
     /// `Operational` when the initialisation another thread is running
     /// completes. The module is ready; nothing was re-run.
     AlreadyInitialized,
-    /// [`initialize_with_tests`] or [`initialize_with_profile`] was called
+    /// [`initialize_with`], [`initialize_with_tests`] or
+    /// [`initialize_with_profile`] was called
     /// on a module whose initialisation has already failed, so that it is
     /// in `Error` or `IntegrityUnverified`, including when the
     /// initialisation another thread was running fails while this call
@@ -747,15 +767,21 @@ pub struct KatEntry {
 /// visible in source at every call site, where it can be audited against
 /// the Security Policy's test inventory.
 pub fn initialize_with_tests(integrity: &[KatEntry], tests: &[KatEntry]) -> Result<(), Error> {
-    initialize(integrity, tests, AlgorithmProfile::Unrestricted)
+    initialize_with(
+        integrity,
+        tests,
+        AlgorithmProfile::Unrestricted,
+        Acceleration::Off,
+    )
 }
 
-/// The body of [`initialize_with_tests`] and [`initialize_with_profile`].
+/// The body of [`initialize_with`], and so of [`initialize_with_tests`] and
+/// [`initialize_with_profile`].
 ///
-/// `profile` is stored only by the caller that wins the
+/// `profile` and `acceleration` are stored only by the caller that wins the
 /// `PowerOff -> SelfTest` CAS, and only once its self-tests pass, so a
-/// later or concurrent call cannot change the profile the winning call
-/// selected, and a failed initialisation leaves the default.
+/// later or concurrent call cannot change what the winning call selected,
+/// and a failed initialisation leaves both defaults.
 ///
 /// The winning call publishes `SelfTest` and its own thread id in one
 /// word, so [`require_self_test_started`] admits only this thread while
@@ -767,8 +793,9 @@ fn initialize(
     integrity: &[KatEntry],
     tests: &[KatEntry],
     profile: AlgorithmProfile,
+    acceleration: Acceleration,
 ) -> Result<(), Error> {
-    initialize_as(caller_owner_id(), integrity, tests, profile)
+    initialize_as(caller_owner_id(), integrity, tests, profile, acceleration)
 }
 
 /// [`initialize`] for a caller whose owner id is `owner`, as
@@ -778,6 +805,7 @@ fn initialize_as(
     integrity: &[KatEntry],
     tests: &[KatEntry],
     profile: AlgorithmProfile,
+    acceleration: Acceleration,
 ) -> Result<(), Error> {
     // Claim the SelfTest phase. Only the first caller in the process
     // lifetime succeeds. A caller with no thread id to record cannot own
@@ -826,19 +854,22 @@ fn initialize_as(
     // `require_operational` checks the state alone and does not repeat the
     // integrity requirement.
     //
-    // The profile is published here, by the call that won the CAS and
-    // passed every test, before the state that makes it readable by a
-    // service. A module that fails initialisation keeps the default.
+    // The profile and the acceleration setting are published here, by the
+    // call that won the CAS and passed every test, before the state that
+    // makes them readable by a service. If that last transition fails, both
+    // go back to their defaults before this call returns.
     //
     // The transition is conditional on this call's own claim, so a
     // conditional self-test that latched `Error` while the tests ran is
     // never overwritten.
     PROFILE.store(profile as u8, Ordering::Release);
+    ACCELERATION.store(acceleration as u8, Ordering::Release);
     if STATE
         .compare_exchange(claim, OPERATIONAL, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
         PROFILE.store(AlgorithmProfile::Unrestricted as u8, Ordering::Release);
+        ACCELERATION.store(Acceleration::Off as u8, Ordering::Release);
         return Err(Error::NotOperational { current: state() });
     }
     Ok(())
@@ -1046,7 +1077,195 @@ pub fn initialize_with_profile(
     tests: &[KatEntry],
     profile: AlgorithmProfile,
 ) -> Result<(), Error> {
-    initialize(integrity, tests, profile)
+    initialize_with(integrity, tests, profile, Acceleration::Off)
+}
+
+/// The module-wide choice, made at initialization, of whether the listed
+/// accelerated implementations may run.
+///
+/// It governs the implementations listed as [`Implementation`] entries, all
+/// of them at once: there is no choice per algorithm or per implementation.
+/// It is fixed once set, as the [`AlgorithmProfile`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Acceleration {
+    /// Each operation runs its portable implementation. This is the
+    /// default, and the setting [`initialize_with_tests`] and
+    /// [`initialize_with_profile`] select.
+    Off = 0,
+    /// Each operation runs the first of its accelerated implementations, in
+    /// list order, whose own self-test has passed in this process, and its
+    /// portable implementation when there is none.
+    On = 1,
+}
+
+impl Acceleration {
+    /// The setting a stored byte encodes. Any byte but 1 reads as `Off`, so
+    /// a corrupted byte never selects an accelerated implementation.
+    const fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::On,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// Global acceleration setting. Written where [`PROFILE`] is, by the
+/// initialising call that wins the `PowerOff -> SelfTest` transition once
+/// its self-tests pass, and reset to `Off` where the profile is reset; read
+/// by [`acceleration`].
+static ACCELERATION: AtomicU8 = AtomicU8::new(Acceleration::Off as u8);
+
+/// Returns the stored acceleration setting.
+///
+/// Accepted in every module state. It is `Off` until an initialization that
+/// selected `On` has passed every self-test, so it is `Off` while the
+/// self-tests run, and it is `Off` once a failed initialization has
+/// returned. While such a call is failing, because the module entered its
+/// error state during the self-tests, another thread can read `On` beside
+/// [`State::Error`] until that call returns.
+pub fn acceleration() -> Acceleration {
+    Acceleration::from_u8(ACCELERATION.load(Ordering::Acquire))
+}
+
+/// Initializes the module with an algorithm profile and an acceleration
+/// setting, and runs every supplied power-up KAT.
+///
+/// This is [`initialize_with_profile`] with the setting added; that
+/// function and [`initialize_with_tests`] pass [`Acceleration::Off`]. The
+/// calling context [`initialize_with_profile`] describes applies here too.
+///
+/// The first initialization is authoritative. The call that wins the
+/// `PowerOff -> SelfTest` transition stores `profile` and `acceleration`
+/// once, after every self-test has passed; a later call that names another
+/// profile or setting returns [`Error::AlreadyInitialized`] and changes
+/// neither. Once a failed initialization has returned, the profile is
+/// `Unrestricted` and the setting `Off`.
+///
+/// # Errors
+///
+/// - [`Error::IntegrityNotAttested`] — `integrity` is empty.
+/// - [`Error::SelfTestFailed`] — naming the first entry that failed, or
+///   [`THREAD_ID_CHECK`] on a platform that gives the calling thread no id
+///   the module can record.
+/// - [`Error::NotOperational`] — a self-test made this call on the thread
+///   running the self-tests, or the module entered its error state before
+///   the self-tests finished.
+/// - [`Error::AlreadyInitialized`] — an earlier or concurrent call
+///   succeeded.
+/// - [`Error::AlreadyFailed`] — an earlier or concurrent call failed.
+///
+/// # Examples
+///
+/// ```no_run
+/// use oxicrypt_module::{Acceleration, AlgorithmProfile, KatEntry, acceleration, initialize_with};
+///
+/// # fn start(integrity: &[KatEntry], tests: &[KatEntry]) -> Result<(), oxicrypt_module::Error> {
+/// initialize_with(integrity, tests, AlgorithmProfile::Unrestricted, Acceleration::On)?;
+/// assert_eq!(acceleration(), Acceleration::On);
+/// # Ok(())
+/// # }
+/// ```
+pub fn initialize_with(
+    integrity: &[KatEntry],
+    tests: &[KatEntry],
+    profile: AlgorithmProfile,
+    acceleration: Acceleration,
+) -> Result<(), Error> {
+    initialize(integrity, tests, profile, acceleration)
+}
+
+/// One implementation of an operation that has more than one.
+///
+/// An algorithm crate with such an operation lists its implementations in a
+/// constant beside its `KATS`. The entries of one operation stand in the
+/// order they are tried, the portable one last.
+#[derive(Debug, Clone, Copy)]
+pub struct Implementation {
+    /// The operation. Entries with equal names here are implementations of
+    /// one operation.
+    pub algorithm: &'static CStr,
+    /// The implementation: `portable` for a portable one, and a name unique
+    /// in the module for an accelerated one.
+    pub name: &'static CStr,
+    /// Whether the implementation uses processor instructions that only
+    /// some processors have.
+    pub accelerated: bool,
+    /// Whether the implementation's own self-test has passed in this
+    /// process.
+    pub tested: fn() -> bool,
+    /// The [`KatEntry::name`] of the self-test that runs this
+    /// implementation.
+    pub self_test: &'static str,
+}
+
+/// What [`implementation_status`] reports of an [`Implementation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ImplementationStatus {
+    /// The implementation's own self-test has not passed in this process:
+    /// the processor cannot run it, or the self-tests the module was
+    /// initialized with did not include it. An accelerated implementation
+    /// in this status is not used. A portable one still is.
+    NotTested = 0,
+    /// Its self-test passed, and its operation runs another implementation
+    /// under the stored [`Acceleration`].
+    Tested = 1,
+    /// Its self-test passed, and it is the one its operation runs under the
+    /// stored [`Acceleration`].
+    Selected = 2,
+}
+
+/// Reports whether `entry` was self-tested and whether its operation runs
+/// it.
+///
+/// `entry` is an element of `list`, and `list` holds every implementation
+/// of its operation. The status is computed from the entries' `tested`
+/// functions and the stored [`acceleration`]. With the setting on, the
+/// first entry of the operation whose `tested` returns true is
+/// [`ImplementationStatus::Selected`]; with it off, the portable entry is.
+///
+/// # Errors
+///
+/// [`Error::NotOperational`] unless the module is operational, because the
+/// setting is stored only then.
+pub fn implementation_status(
+    list: &[Implementation],
+    entry: &Implementation,
+) -> Result<ImplementationStatus, Error> {
+    require_operational()?;
+    if !(entry.tested)() {
+        return Ok(ImplementationStatus::NotTested);
+    }
+    let selected = match acceleration() {
+        Acceleration::Off => !entry.accelerated,
+        // Compared by name, not by address: the address of a constant slice
+        // may differ between two uses of it.
+        Acceleration::On => list
+            .iter()
+            .find(|other| other.algorithm == entry.algorithm && (other.tested)())
+            .is_some_and(|first| first.name == entry.name),
+    };
+    Ok(if selected {
+        ImplementationStatus::Selected
+    } else {
+        ImplementationStatus::Tested
+    })
+}
+
+/// `cargo kani -p oxicrypt-module`.
+#[cfg(kani)]
+mod proofs {
+    use super::Acceleration;
+
+    /// For every byte, the stored setting decodes to `On` exactly when the
+    /// byte is 1.
+    #[kani::proof]
+    fn acceleration_decodes_every_byte() {
+        let raw: u8 = kani::any();
+        let on = Acceleration::from_u8(raw) == Acceleration::On;
+        assert_eq!(on, raw == 1);
+    }
 }
 
 /// Enumeration of the module's approved services and of its AES-ECB
@@ -2069,7 +2288,7 @@ const fn is_cnsa1_allowed(service: Service) -> bool {
 /// a decoy. Editing this module still defeats it.
 #[cfg(test)]
 pub(crate) mod state_lock {
-    use super::{AlgorithmProfile, Ordering, PROFILE, STATE, State};
+    use super::{ACCELERATION, Acceleration, AlgorithmProfile, Ordering, PROFILE, STATE, State};
 
     static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -2091,6 +2310,7 @@ pub(crate) mod state_lock {
         pub(crate) fn reset(&self) {
             STATE.store(State::PowerOff as u64, Ordering::Release);
             PROFILE.store(AlgorithmProfile::Unrestricted as u8, Ordering::Release);
+            ACCELERATION.store(Acceleration::Off as u8, Ordering::Release);
         }
     }
 
@@ -2126,13 +2346,16 @@ extern crate std;
 mod tests {
     use super::state_lock::reset_for_test;
     use super::{
-        AlgorithmProfile, Error, KatEntry, LMS_SERVICES, PCT_M, PCT_MESSAGE, RbgError, SelfTest,
-        SelfTestFailure, Service, State, active_profile, enter_error_state,
+        Acceleration, AlgorithmProfile, Error, Implementation, ImplementationStatus, KatEntry,
+        LMS_SERVICES, PCT_M, PCT_MESSAGE, RbgError, SelfTest, SelfTestFailure, Service, State,
+        acceleration, active_profile, enter_error_state, implementation_status, initialize_with,
         initialize_with_profile, initialize_with_tests, is_allowed, is_lms_service, is_operational,
         lms_block_contains, require_allowed, require_operational, require_operational_for_output,
         require_self_test_started, state,
     };
     use alloc::string::ToString;
+    use alloc::vec::Vec;
+    use core::ffi::CStr;
     use core::sync::atomic::Ordering;
 
     /// Stands in for the pre-operational integrity test.
@@ -2447,7 +2670,8 @@ mod tests {
                     super::owner_id(raw),
                     UNSIGNED_TEST_BINARY,
                     &tests,
-                    AlgorithmProfile::Unrestricted
+                    AlgorithmProfile::Unrestricted,
+                    super::Acceleration::Off
                 ),
                 Err(Error::SelfTestFailed {
                     test: super::THREAD_ID_CHECK
@@ -2640,6 +2864,141 @@ mod tests {
             other => panic!("expected IntegrityNotAttested, got {other:?}"),
         }
         assert_eq!(active_profile(), AlgorithmProfile::Unrestricted);
+    }
+
+    /// Each of the 256 values of the stored byte: 1 is `On`, every other
+    /// `Off`.
+    #[test]
+    fn acceleration_decodes_every_stored_byte() {
+        let _guard = reset_for_test();
+        for raw in 0..=u8::MAX {
+            super::ACCELERATION.store(raw, Ordering::Release);
+            let expected = if raw == 1 {
+                Acceleration::On
+            } else {
+                Acceleration::Off
+            };
+            assert_eq!(acceleration(), expected, "stored byte {raw}");
+        }
+    }
+
+    #[test]
+    fn acceleration_is_stored_with_the_profile() {
+        let guard = reset_for_test();
+        assert_eq!(acceleration(), Acceleration::Off);
+        initialize_with(
+            UNSIGNED_TEST_BINARY,
+            &[],
+            AlgorithmProfile::Cnsa2,
+            Acceleration::On,
+        )
+        .unwrap();
+        assert_eq!(acceleration(), Acceleration::On);
+        assert_eq!(active_profile(), AlgorithmProfile::Cnsa2);
+        assert_eq!(
+            initialize_with_profile(UNSIGNED_TEST_BINARY, &[], AlgorithmProfile::Cnsa1),
+            Err(Error::AlreadyInitialized)
+        );
+        assert_eq!(acceleration(), Acceleration::On);
+
+        guard.reset();
+        initialize_with_tests(UNSIGNED_TEST_BINARY, &[]).unwrap();
+        assert_eq!(acceleration(), Acceleration::Off);
+    }
+
+    #[allow(clippy::unnecessary_wraps)]
+    fn latches_error_then_passes() -> Result<(), SelfTestFailure> {
+        enter_error_state("a conditional self-test fired during initialisation");
+        Ok(())
+    }
+
+    /// A failed self-test, an empty integrity list and a failed final
+    /// transition each leave the setting `Off`.
+    #[test]
+    fn acceleration_is_off_after_a_failed_initialisation() {
+        let guard = reset_for_test();
+        let on = |integrity, run| {
+            guard.reset();
+            let tests = [KatEntry { name: "case", run }];
+            let outcome =
+                initialize_with(integrity, &tests, AlgorithmProfile::Cnsa2, Acceleration::On);
+            assert_eq!(acceleration(), Acceleration::Off);
+            assert_eq!(active_profile(), AlgorithmProfile::Unrestricted);
+            outcome
+        };
+        assert_eq!(
+            on(UNSIGNED_TEST_BINARY, always_fail),
+            Err(Error::SelfTestFailed { test: "case" })
+        );
+        assert_eq!(on(&[], always_pass), Err(Error::IntegrityNotAttested));
+        assert_eq!(
+            on(UNSIGNED_TEST_BINARY, latches_error_then_passes),
+            Err(Error::NotOperational {
+                current: State::Error
+            })
+        );
+    }
+
+    /// Two operations: one with two tested accelerated implementations, one
+    /// whose only accelerated implementation is not tested.
+    const IMPLEMENTATIONS: &[Implementation] = &[
+        implementation(c"one", c"one-a", true, || true),
+        implementation(c"one", c"one-b", true, || true),
+        implementation(c"one", c"portable", false, || true),
+        implementation(c"two", c"two-a", true, || false),
+        implementation(c"two", c"portable", false, || true),
+    ];
+
+    const fn implementation(
+        algorithm: &'static CStr,
+        name: &'static CStr,
+        accelerated: bool,
+        tested: fn() -> bool,
+    ) -> Implementation {
+        Implementation {
+            algorithm,
+            name,
+            accelerated,
+            tested,
+            self_test: "a self-test",
+        }
+    }
+
+    fn statuses() -> Vec<Result<ImplementationStatus, Error>> {
+        IMPLEMENTATIONS
+            .iter()
+            .map(|entry| implementation_status(IMPLEMENTATIONS, entry))
+            .collect()
+    }
+
+    #[test]
+    fn implementation_status_follows_the_setting_and_the_tested_state() {
+        use ImplementationStatus::{NotTested, Selected, Tested};
+        let guard = reset_for_test();
+        let refused = Err(Error::NotOperational {
+            current: State::PowerOff,
+        });
+        assert_eq!(statuses(), [refused; 5]);
+        for (setting, expected) in [
+            (
+                Acceleration::Off,
+                [Tested, Tested, Selected, NotTested, Selected],
+            ),
+            (
+                Acceleration::On,
+                [Selected, Tested, Tested, NotTested, Selected],
+            ),
+        ] {
+            guard.reset();
+            initialize_with(
+                UNSIGNED_TEST_BINARY,
+                &[],
+                AlgorithmProfile::Unrestricted,
+                setting,
+            )
+            .unwrap();
+            assert_eq!(statuses(), expected.map(Ok), "{setting:?}");
+        }
     }
 
     #[test]

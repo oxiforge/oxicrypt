@@ -22,6 +22,8 @@
 //! probe aes-vec-forms <profile>        Module::init, then aes_gcm_seal_vec
 //!                                      and aes_gcm_open_vec, each result
 //!                                      dropped before the next line
+//! probe implementations <profile>      Module::init, then each entry of
+//!                                      Module::implementations
 //! ```
 //!
 //! A profile is a C ABI code, or `u<code>` for `Profile::Unknown(code)`.
@@ -315,6 +317,27 @@ fn aes_vec_forms(profile: oxicrypt::Profile) -> Result<bool, oxicrypt::Error> {
     Ok(true)
 }
 
+/// After a successful initialisation: one line per entry the library lists,
+/// or the error in their place.
+#[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
+fn implementations(profile: oxicrypt::Profile) -> bool {
+    let Some(module) = init_module(profile) else {
+        return false;
+    };
+    match module.implementations() {
+        Ok(list) => {
+            for entry in &list {
+                println!("{}: {} {:?}", entry.algorithm, entry.name, entry.status);
+            }
+            true
+        }
+        Err(e) => {
+            println!("implementations: {e:?}");
+            false
+        }
+    }
+}
+
 /// `result`'s value, or the error printed and `false`.
 #[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
 fn completed(result: Result<bool, oxicrypt::Error>) -> bool {
@@ -349,6 +372,7 @@ fn main() -> ExitCode {
         (Some("aes-sizes"), Some((profile, []))) => completed(aes_sizes(*profile)),
         (Some("aes-empty-keys"), Some((profile, []))) => aes_empty_keys(*profile),
         (Some("aes-vec-forms"), Some((profile, []))) => completed(aes_vec_forms(*profile)),
+        (Some("implementations"), Some((profile, []))) => implementations(*profile),
         (Some("c-first"), Some((first, rest))) => {
             let first = first.code();
             // SAFETY: the C ABI's declaration; no pointers.
@@ -369,7 +393,7 @@ fn main() -> ExitCode {
         _ => {
             println!(
                 "usage: probe init|c-first|threads|services|drbg-over-long|aes-sizes|\
-                 aes-empty-keys|aes-vec-forms <profile>..."
+                 aes-empty-keys|aes-vec-forms|implementations <profile>..."
             );
             false
         }

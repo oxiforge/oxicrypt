@@ -1,6 +1,6 @@
 //! What the fuzz targets of the C interface share: the input decoder, the
 //! pointer arguments and where they point, the checks on a call's result,
-//! and the C functions both targets call.
+//! and the C functions the two handle targets call.
 
 use core::ffi::{c_int, c_void};
 use core::ptr;

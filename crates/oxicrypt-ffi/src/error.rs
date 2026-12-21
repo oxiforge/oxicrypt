@@ -46,11 +46,13 @@ use core::ffi::c_int;
 /// status: `Ok = 0` is success, and non-zero values are distinct failure
 /// modes.
 ///
-/// Four functions return a value of their own instead, never an `OxiResult`:
+/// These functions return a value of their own instead, never an `OxiResult`:
 /// `oxi_abi_version` (the ABI number), `oxi_active_profile` (a profile code),
-/// `oxi_is_operational` (1 or 0) and `oxi_integrity_status` (the integrity
-/// indicator). `lama_manifest` returns a string, and the `_free` functions
-/// return nothing.
+/// `oxi_active_acceleration` (the acceleration setting, 0 or 1),
+/// `oxi_implementation_count` (a count), `oxi_is_operational` (1 or 0) and
+/// `oxi_integrity_status` (the integrity indicator). `lama_manifest` returns
+/// a string, and the `_free` functions return nothing.
+///
 /// Layout is fixed (`#[repr(C)]`) so the C-side typedef has stable
 /// discriminants across cbindgen regenerations.
 #[repr(C)]

@@ -76,7 +76,7 @@ TESTS := test_init test_aes_gcm test_aes_modes test_handles \
          test_pq_rbg_entry_points test_pq_input_checks test_concurrent_services \
          test_slh_dsa_keygen_rbg_codes test_slh_dsa_seeded_keygen_still_runs \
          test_tls12_kdf_codes test_tls13_kdf_codes test_kdf_codes test_kdf_bounds \
-         test_hkdf_legacy_codes
+         test_hkdf_legacy_codes test_implementation_info
 
 # Compiled against the previous release's oxicrypt.h, read from git at
 # $(PREVIOUS_RELEASE), and run in test-cdylib only: it checks the SONAME of
@@ -274,7 +274,7 @@ FAULT_TESTS := test_pq_rbg_entry_points test_pq_input_checks test_concurrent_ser
                test_typed_from_module_replace test_typed_uninstantiated_codes \
                test_inherited_handle_reinstantiate test_drbg_fork_two_threads \
                test_entropy_on_demand_codes test_drbg_generate_additional_bounds \
-               test_slh_dsa_keygen_rbg_codes $(SLH_PCT_TESTS) \
+               test_slh_dsa_keygen_rbg_codes test_init_accel $(SLH_PCT_TESTS) \
                $(DRBG_HANDLE_TESTS)
 # Must reach the output check through the test hold, never through a delay.
 HANDSHAKE_TEST := test_output_inhibited_after_failure
@@ -307,6 +307,8 @@ TYPED_CONTRACT_CHECK = if [ $$t = $(TYPED_CONTRACT_TEST) ]; then \
 	  fi
 FAULT_LIB_DIR := $(CARGO_TARGET_DIR)/fault/release
 FAULT_SO := $(OUT_DIR)/fault/signed/liboxicrypt_ffi.so
+# Loaded by test_init_accel in the process that needs a failing self-test.
+FAULT_UNSIGNED_SO := $(OUT_DIR)/fault/unsigned/liboxicrypt_ffi.so
 FAULT_BINS := $(addprefix $(OUT_DIR)/fault/bin/,$(FAULT_TESTS))
 
 # The dynamically linked tests ask the loader for the library's SONAME,
@@ -406,7 +408,7 @@ test-unsigned: $(OUT_DIR)/cdylib/$(REFUSAL_TEST) $(SIGNED_SO) $(UNSIGNED_SO) $(U
 # differ from the typed DRBG functions oxicrypt.h declares, and
 # test_aes_order_of_checks when its rows differ from the oxi_aes_*
 # functions that return int.
-test-fault: $(FAULT_BINS) $(FAULT_SO)
+test-fault: $(FAULT_BINS) $(FAULT_SO) $(FAULT_UNSIGNED_SO)
 	@# A sleep or a slow-write delay can end before the call reaches the output check, so the handshake test must not use one.
 	@if grep -nE 'sleep\(|nanosleep|usleep|slow-write' $(HANDSHAKE_TEST).c; then \
 	  echo "FAILED: $(HANDSHAKE_TEST).c waits on a delay; use oxi_test_park_before_output and oxi_test_is_parked"; \
@@ -419,7 +421,7 @@ test-fault: $(FAULT_BINS) $(FAULT_SO)
 	@failed=0; \
 	for t in $(FAULT_TESTS); do \
 	  echo "Running $$t (cdylib, signed, fault injection)..."; \
-	  out=$$(OXI_FAULT= LD_LIBRARY_PATH=$(dir $(FAULT_SO)) $(OUT_DIR)/fault/bin/$$t); rc=$$?; \
+	  out=$$(OXI_FAULT= UNSIGNED_LIB_DIR=$(dir $(FAULT_UNSIGNED_SO)) LD_LIBRARY_PATH=$(dir $(FAULT_SO)) $(OUT_DIR)/fault/bin/$$t); rc=$$?; \
 	  [ -n "$$out" ] && echo "$$out"; \
 	  if [ $$rc -ne 0 ]; then echo "FAILED: $$t (exit $$rc)"; failed=$$((failed + 1)); continue; fi; \
 	  if [ $$t = $(CONTRACT_TEST) ]; then \
@@ -450,6 +452,12 @@ $(FAULT_SO): fault-lib $(SIGN)
 	cp $(FAULT_LIB_DIR)/liboxicrypt_ffi.so $(dir $@)$$name.tmp && \
 	$(SIGN_CMD) $(dir $@)$$name.tmp && \
 	mv $(dir $@)$$name.tmp $(dir $@)$$name && \
+	ln -sfn $$name $@
+
+$(FAULT_UNSIGNED_SO): fault-lib
+	@mkdir -p $(dir $@)
+	name=$$($(LIB_FILE_NAME) $(FAULT_LIB_DIR)/liboxicrypt_ffi.so) || exit 1; \
+	cp $(FAULT_LIB_DIR)/liboxicrypt_ffi.so $(dir $@)$$name && \
 	ln -sfn $$name $@
 
 $(OUT_DIR)/fault/bin/%: %.c fault-lib

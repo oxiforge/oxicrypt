@@ -140,7 +140,7 @@ fn assert_outside_the_image(binary: &Path) {
     let undefined = tool("nm", &["-D", "--undefined-only"], binary);
     let undefined = String::from_utf8_lossy(&undefined.stdout).into_owned();
     assert!(
-        undefined.lines().any(|l| l.ends_with(" oxi_init")),
+        undefined.lines().any(|l| l.ends_with(" oxi_init_accel")),
         "{undefined}"
     );
     let defined = tool("nm", &["--defined-only"], binary);

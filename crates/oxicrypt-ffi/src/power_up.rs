@@ -1,9 +1,10 @@
-//! The algorithm self-tests `oxi_init` runs at power-up.
+//! The algorithm self-tests `oxi_init` runs at power-up, and the
+//! implementations `oxi_implementation_info` lists.
 //!
 //! `oxicrypt-bench`'s `power_up` benchmark compiles this file as well, so the
 //! set it times is the set `oxi_init` runs.
 
-use oxicrypt_module::KatEntry;
+use oxicrypt_module::{Implementation, KatEntry};
 
 /// The `KATS` slice of every approved algorithm crate this library links,
 /// directly or through another dependency, in the order `oxi_init` runs them.
@@ -30,6 +31,15 @@ pub(crate) const ALGORITHM_SELF_TESTS: &[&[KatEntry]] = &[
     oxicrypt_lms::KATS,
     oxicrypt_xmss::KATS,
 ];
+
+/// The implementation list of every algorithm crate this library links that
+/// has one. The entries, slice by slice, are the module's list, and their
+/// position in it is the index `oxi_implementation_info` takes.
+#[allow(
+    dead_code,
+    reason = "the `power_up` benchmark compiles this file and does not read it"
+)]
+pub(crate) const IMPLEMENTATIONS: &[&[Implementation]] = &[];
 
 /// [`ALGORITHM_SELF_TESTS`] as one flat list.
 pub(crate) fn algorithm_self_tests() -> Vec<KatEntry> {

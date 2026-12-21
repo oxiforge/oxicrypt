@@ -1,6 +1,6 @@
 //! Initialisation of the library and the `Module` token.
 
-use core::ffi::{CStr, c_int};
+use core::ffi::{CStr, c_char, c_int};
 use core::fmt;
 use std::sync::OnceLock;
 
@@ -51,6 +51,76 @@ impl Profile {
             other => Self::Unknown(other),
         }
     }
+}
+
+/// The module's acceleration setting: whether an operation that has more
+/// than one implementation may run an accelerated one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Acceleration {
+    /// Code 0: every operation runs its portable implementation.
+    Off,
+    /// Code 1: every operation runs the first of its accelerated
+    /// implementations, in the order [`Module::implementations`] lists them,
+    /// whose own self-test passed in this process, and its portable
+    /// implementation when there is none.
+    On,
+}
+
+impl Acceleration {
+    /// The code the C ABI uses for this setting.
+    const fn code(self) -> c_int {
+        match self {
+            Self::Off => 0,
+            Self::On => 1,
+        }
+    }
+
+    /// The setting `oxi_active_acceleration` reports. The header defines 0
+    /// and 1; any other value reads as off, as in the library.
+    pub(crate) const fn from_code(code: c_int) -> Self {
+        match code {
+            1 => Self::On,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// What the library reports of one implementation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImplementationStatus {
+    /// 0: not tested, because the processor cannot run it. It is not used.
+    NotTested,
+    /// 1: its own self-test passed in this process, and the operation runs
+    /// another implementation.
+    Tested,
+    /// 2: its own self-test passed, and the operation runs it under the
+    /// setting in force.
+    Selected,
+}
+
+impl ImplementationStatus {
+    /// The status a C ABI value names, or `None` for a value the header does
+    /// not define.
+    pub(crate) const fn from_code(code: c_int) -> Option<Self> {
+        match code {
+            0 => Some(Self::NotTested),
+            1 => Some(Self::Tested),
+            2 => Some(Self::Selected),
+            _ => None,
+        }
+    }
+}
+
+/// One implementation of an operation that has more than one, as
+/// [`Module::implementations`] reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImplementationInfo {
+    /// The name of the operation.
+    pub algorithm: String,
+    /// The name of the implementation, `portable` for the portable one.
+    pub name: String,
+    /// Whether it was self-tested, and whether the operation runs it.
+    pub status: ImplementationStatus,
 }
 
 /// The pre-operational integrity test's indicator, as `oxi_integrity_status`
@@ -153,9 +223,10 @@ impl fmt::Debug for Fingerprint {
 
 /// Proof that the library this program loaded is initialised.
 ///
-/// Returned only by a successful [`Module::init`] (or
-/// [`Module::init_unpinned`]); every service is a method on it, so a call
-/// before initialisation does not compile. It does not make a service
+/// Returned only by a successful initialiser ([`Module::init`],
+/// [`Module::init_with`], [`Module::init_unpinned`] or
+/// [`Module::init_unpinned_with`]); every service is a method on it, so a
+/// call before initialisation does not compile. It does not make a service
 /// infallible: a conditional self-test can move the library to its error
 /// state between calls, after which every service returns
 /// [`Error::NotOperational`].
@@ -164,7 +235,7 @@ pub struct Module {
     _private: (),
 }
 
-/// Which verifying key `init_with` accepts.
+/// Which verifying key `Module::initialize` accepts.
 #[derive(Clone, Copy)]
 enum Pin {
     /// Only the key whose fingerprint is these 64 hex digits.
@@ -189,19 +260,23 @@ impl Module {
     /// [`Error::LibraryAbi`]; a library without that function must be this
     /// crate's own release version, else [`Error::LibraryVersion`] (checked
     /// once per loaded library, before anything but `lama_manifest` is
-    /// called). Then `oxi_init(profile)` must return 0, else the code it
-    /// returned is reported with the integrity indicator and detail as the
-    /// library reports them after this call; the library must report itself
-    /// operational; its integrity indicator must read
+    /// called). Then `oxi_init_accel(profile, 0)` must return 0, else the
+    /// code it returned is reported with the integrity indicator and detail
+    /// as the library reports them after this call; the library must report
+    /// itself operational; its integrity indicator must read
     /// [`IntegrityStatus::Passed`], else [`Error::IntegrityUnverified`]; the
     /// verifying key it embeds must have the fingerprint pinned at build
-    /// time; and its active profile must be `profile`. Operational state, the
-    /// indicator and the active profile are read on every call, never cached.
+    /// time; its active profile must be `profile`; and its acceleration
+    /// setting must be [`Acceleration::Off`]. Operational state, the
+    /// indicator, the active profile and the setting are read on every call,
+    /// never cached.
     ///
     /// The first call runs the library's power-up self-tests and blocks for
     /// their duration. Later calls are cheap, and every caller sharing the
     /// loaded library shares its one initialisation: a later call with
-    /// another profile is refused with [`Error::ProfileMismatch`]. A failed
+    /// another profile is refused with [`Error::ProfileMismatch`], and one
+    /// that finds the library initialised with acceleration on with
+    /// [`Error::AccelerationMismatch`]. A failed
     /// initialisation is terminal for the loaded library until the process
     /// restarts; this function never retries it.
     ///
@@ -209,13 +284,28 @@ impl Module {
     #[cfg(any(oxicrypt_pinned, doc))]
     #[allow(clippy::result_large_err)] // not a hot path; the size is immaterial
     pub fn init(profile: Profile) -> Result<Self, InitError> {
+        Self::init_with(profile, Acceleration::Off)
+    }
+
+    /// As [`Module::init`], requesting the acceleration setting
+    /// `acceleration`.
+    ///
+    /// The setting is fixed, as the profile is, by the first initialisation
+    /// of the loaded library. A later call that names another setting is
+    /// refused with [`Error::AccelerationMismatch`], or with
+    /// [`Error::ProfileMismatch`] when the profile differs too.
+    ///
+    /// Present when the crate was built with `OXICRYPT_LIB_FINGERPRINT`.
+    #[cfg(any(oxicrypt_pinned, doc))]
+    #[allow(clippy::result_large_err)] // not a hot path; the size is immaterial
+    pub fn init_with(profile: Profile, acceleration: Acceleration) -> Result<Self, InitError> {
         #[cfg(oxicrypt_pinned)]
         let pin = Pin::Required(PIN);
         // A documentation build without a pin compiles a body that accepts
         // no library.
         #[cfg(not(oxicrypt_pinned))]
         let pin = Pin::Required("");
-        Self::init_with(profile, pin)
+        Self::initialize(profile, acceleration, pin)
     }
 
     /// As [`Module::init`], accepting a library that embeds any verifying key.
@@ -224,12 +314,29 @@ impl Module {
     #[cfg(any(oxicrypt_unpinned, doc))]
     #[allow(clippy::result_large_err)] // not a hot path; the size is immaterial
     pub fn init_unpinned(profile: Profile) -> Result<Self, InitError> {
-        Self::init_with(profile, Pin::Unpinned)
+        Self::initialize(profile, Acceleration::Off, Pin::Unpinned)
+    }
+
+    /// As [`Module::init_with`], accepting a library that embeds any
+    /// verifying key.
+    ///
+    /// Present only when the crate was built with `OXICRYPT_LIB_UNPINNED=1`.
+    #[cfg(any(oxicrypt_unpinned, doc))]
+    #[allow(clippy::result_large_err)] // not a hot path; the size is immaterial
+    pub fn init_unpinned_with(
+        profile: Profile,
+        acceleration: Acceleration,
+    ) -> Result<Self, InitError> {
+        Self::initialize(profile, acceleration, Pin::Unpinned)
     }
 
     #[cfg_attr(not(any(oxicrypt_pinned, oxicrypt_unpinned)), allow(dead_code))]
     #[allow(clippy::result_large_err)] // not a hot path; the size is immaterial
-    fn init_with(profile: Profile, pin: Pin) -> Result<Self, InitError> {
+    fn initialize(
+        profile: Profile,
+        acceleration: Acceleration,
+        pin: Pin,
+    ) -> Result<Self, InitError> {
         // `Unknown(1)` and `Cnsa2` send the same code, so they must be the
         // same request.
         let profile = Profile::from_code(profile.code());
@@ -247,9 +354,9 @@ impl Module {
             detail: Ok(None),
         })?;
         // SAFETY: U1; no pointers.
-        let code = unsafe { sys::oxi_init(profile.code()) };
+        let code = unsafe { sys::oxi_init_accel(profile.code(), acceleration.code()) };
         status(code, Site::Other).map_err(refused)?;
-        // A correct library returns 0 from `oxi_init` only when it is
+        // A correct library returns 0 from `oxi_init_accel` only when it is
         // operational; this refusal holds if it is not, which the control
         // tests provoke with an overriding shared object.
         // SAFETY: U1; no pointers.
@@ -268,15 +375,44 @@ impl Module {
                 return Err(refused(Error::KeyFingerprint { found, expected }));
             }
         }
-        // SAFETY: U1; no pointers.
-        let active = Profile::from_code(unsafe { sys::oxi_active_profile() });
+        let active = active_profile();
         if active != profile {
             return Err(refused(Error::ProfileMismatch {
                 active,
                 requested: profile,
             }));
         }
+        let active = active_acceleration();
+        if active != acceleration {
+            return Err(refused(Error::AccelerationMismatch {
+                active,
+                requested: acceleration,
+            }));
+        }
         Ok(Self { _private: () })
+    }
+
+    /// The profile the library reports as active, read live.
+    #[must_use]
+    pub fn profile(self) -> Profile {
+        active_profile()
+    }
+
+    /// The acceleration setting the library reports in force, read live.
+    #[must_use]
+    pub fn acceleration(self) -> Acceleration {
+        active_acceleration()
+    }
+
+    /// The implementations the library lists for operations that have more
+    /// than one, in the library's order, read live. The list may be empty.
+    ///
+    /// Returns [`Error::NotOperational`] when the list is not empty and the
+    /// module has left its operational state.
+    pub fn implementations(self) -> Result<Vec<ImplementationInfo>, Error> {
+        // SAFETY: U1; no pointers.
+        let count = unsafe { sys::oxi_implementation_count() };
+        (0..count).map(implementation).collect()
     }
 
     /// Whether the library is in its operational state now, read live.
@@ -309,6 +445,40 @@ impl Module {
 pub(crate) fn is_operational() -> bool {
     // SAFETY: U1; no pointers.
     unsafe { sys::oxi_is_operational() == 1 }
+}
+
+fn active_profile() -> Profile {
+    // SAFETY: U1; no pointers.
+    Profile::from_code(unsafe { sys::oxi_active_profile() })
+}
+
+fn active_acceleration() -> Acceleration {
+    // SAFETY: U1; no pointers.
+    Acceleration::from_code(unsafe { sys::oxi_active_acceleration() })
+}
+
+/// Entry `index` of the library's list. A null name or a status the header
+/// does not define is a result that cannot be right, [`Error::Internal`].
+fn implementation(index: usize) -> Result<ImplementationInfo, Error> {
+    let mut algorithm: *const c_char = core::ptr::null();
+    let mut name: *const c_char = core::ptr::null();
+    let mut code: c_int = -1;
+    // SAFETY: U1; U3, each pointer is to a live local of the type written.
+    let result = unsafe {
+        sys::oxi_implementation_info(index, &raw mut algorithm, &raw mut name, &raw mut code)
+    };
+    status(result, Site::Other)?;
+    if algorithm.is_null() || name.is_null() {
+        return Err(Error::Internal);
+    }
+    // SAFETY: U5, the header states both strings are NUL-terminated and live
+    // as long as the library; they are copied before use.
+    let (algorithm, name) = unsafe { (CStr::from_ptr(algorithm), CStr::from_ptr(name)) };
+    Ok(ImplementationInfo {
+        algorithm: algorithm.to_string_lossy().into_owned(),
+        name: name.to_string_lossy().into_owned(),
+        status: ImplementationStatus::from_code(code).ok_or(Error::Internal)?,
+    })
 }
 
 fn integrity_status() -> IntegrityStatus {

@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use crate::module::{Fingerprint, IntegrityStatus, Profile};
+use crate::module::{Acceleration, Fingerprint, IntegrityStatus, Profile};
 
 /// Which kind of C function returned a status code.
 ///
@@ -27,8 +27,8 @@ pub enum Site {
 /// Variants up to [`Error::Internal`] are the library's status codes, in the
 /// order and with the meaning of `OxiResult` in the C ABI.
 /// [`Error::SignatureInvalid`] is code 22 from a signature verification,
-/// [`Error::Unknown`] is any code the crate does not recognise, and the last
-/// four are the crate's own checks.
+/// [`Error::Unknown`] is any code the crate does not recognise, and the
+/// variants after it are the crate's own checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -153,6 +153,17 @@ pub enum Error {
         active: Profile,
         /// The profile this call requested.
         requested: Profile,
+    },
+    /// The library is initialised with the requested profile and the other
+    /// acceleration setting. [`Module::init`](crate::Module::init) and
+    /// [`Module::init_unpinned`](crate::Module::init_unpinned) request off,
+    /// so either returns this when another component of the process
+    /// initialised the library with acceleration on.
+    AccelerationMismatch {
+        /// The setting the library reports in force.
+        active: Acceleration,
+        /// The setting this call requested.
+        requested: Acceleration,
     },
     /// The library embeds another verifying key than the one this crate was
     /// built to accept.
@@ -283,6 +294,11 @@ impl fmt::Display for Error {
                 f,
                 "library is initialised with profile {active:?}, not the requested {requested:?}"
             ),
+            Self::AccelerationMismatch { active, requested } => write!(
+                f,
+                "library is initialised with acceleration {active:?}, not the requested \
+                 {requested:?}"
+            ),
             Self::KeyFingerprint { found, expected } => write!(
                 f,
                 "library embeds verifying key {found}, not the pinned {expected}"
@@ -296,7 +312,7 @@ impl std::error::Error for Error {}
 /// Why [`Module::init`](crate::Module::init) did not return a token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitError {
-    /// The refusal: the status code `oxi_init` returned, or the crate's own
+    /// The refusal: the status code `oxi_init_accel` returned, or the crate's own
     /// check that failed.
     pub code: Error,
     /// The integrity test's indicator as the library reported it after this

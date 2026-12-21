@@ -36,7 +36,7 @@ GitHub issue and is removed from here**.
 - **Typed Rust wrappers for every exported function in the `oxicrypt` crate.** High priority. The
   `oxicrypt` crate is the Rust interface to the signed shared library: a program that uses it runs
   the validated module instead of compiling the module's crates into itself. The crate declares all
-  362 exported C functions and offers a safe, typed Rust function for part of them. A Rust program
+  366 exported C functions and offers a safe, typed Rust function for part of them. A Rust program
   reaches the rest only by building the `oxicrypt-*` crates in, and that program is not the
   validated module. With a wrapper for each exported function, the whole module is usable from safe
   Rust through the signed library, which decides whether a Rust project that needs the validated

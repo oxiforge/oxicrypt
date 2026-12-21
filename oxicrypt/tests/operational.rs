@@ -4,7 +4,8 @@
 //! needing another profile are in `unrestricted.rs`, except those of the TLS
 //! services and the key-derivation methods CNSA 2.0 does not admit: their
 //! tests here run them in a child process of this binary initialised with
-//! `Profile::Unrestricted`.
+//! `Profile::Unrestricted`. The acceleration setting's tests also run in
+//! child processes, each initialised as its arm needs.
 
 #![cfg(oxicrypt_lib)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -12,13 +13,15 @@
 
 mod common;
 
-use common::{acvp, array, init, unhex};
+use core::ffi::{CStr, c_char, c_int};
+
+use common::{acvp, array, init, init_with, unhex};
 use oxicrypt::{
-    Drbg, DrbgKind, Error, HKDF_SHA384_MAX_OKM_LEN, HkdfSha256Prk, HkdfSha384Prk, IntegrityStatus,
-    ML_DSA_MAX_CONTEXT_LEN, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
-    MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
-    MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Module, Okm,
-    Profile, Tls12MasterSecret,
+    Acceleration, Drbg, DrbgKind, Error, HKDF_SHA384_MAX_OKM_LEN, HkdfSha256Prk, HkdfSha384Prk,
+    ImplementationStatus, IntegrityStatus, ML_DSA_MAX_CONTEXT_LEN, MlDsa44SecretKey, MlDsa44Seed,
+    MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey,
+    MlKem512Seed, MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed,
+    Module, Okm, Profile, Tls12MasterSecret,
 };
 
 fn module() -> Module {
@@ -57,6 +60,123 @@ fn init_is_idempotent_and_a_mismatch_poisons_nothing() {
     );
     assert_eq!(refused.integrity, Some(IntegrityStatus::Passed));
     module();
+}
+
+// ----- the acceleration setting, each arm a child process -----
+
+const INITIALISES: &str = "the signed fixture library initialises";
+
+#[test]
+fn acceleration_setting_on_first() {
+    common::run_in_child("acceleration_setting_on_first_child");
+}
+
+/// The setting is read back, and an initialiser that requests off finds it
+/// on, `Module::init` and its unpinned counterpart included.
+#[test]
+#[ignore = "run by acceleration_setting_on_first in a process initialised with acceleration on"]
+fn acceleration_setting_on_first_child() {
+    let m = init_with(Profile::Migration, Acceleration::On).expect(INITIALISES);
+    assert_eq!(m.acceleration(), Acceleration::On);
+    assert_eq!(m.profile(), Profile::Migration);
+    let mismatch = Error::AccelerationMismatch {
+        active: Acceleration::On,
+        requested: Acceleration::Off,
+    };
+    let refused = init(Profile::Migration).unwrap_err();
+    assert_eq!(refused.code, mismatch);
+    assert_eq!(refused.integrity, Some(IntegrityStatus::Passed));
+    let refused = init_with(Profile::Migration, Acceleration::Off).unwrap_err();
+    assert_eq!(refused.code, mismatch);
+    let m = init_with(Profile::Migration, Acceleration::On).unwrap();
+    assert_eq!(m.acceleration(), Acceleration::On);
+}
+
+#[test]
+fn acceleration_setting_off_first() {
+    common::run_in_child("acceleration_setting_off_first_child");
+}
+
+#[test]
+#[ignore = "run by acceleration_setting_off_first in a process of its own"]
+fn acceleration_setting_off_first_child() {
+    let m = init(Profile::Cnsa2).expect(INITIALISES);
+    assert_eq!(m.acceleration(), Acceleration::Off);
+    assert_eq!(m.profile(), Profile::Cnsa2);
+    let refused = init_with(Profile::Cnsa2, Acceleration::On).unwrap_err();
+    assert_eq!(
+        refused.code,
+        Error::AccelerationMismatch {
+            active: Acceleration::Off,
+            requested: Acceleration::On,
+        }
+    );
+    init(Profile::Cnsa2).unwrap();
+    init_with(Profile::Cnsa2, Acceleration::Off).unwrap();
+}
+
+#[test]
+fn acceleration_setting_profile_is_compared_first() {
+    common::run_in_child("acceleration_setting_profile_is_compared_first_child");
+}
+
+/// A request that differs in both is a profile mismatch, from each
+/// initialiser.
+#[test]
+#[ignore = "run by acceleration_setting_profile_is_compared_first in a process of its own"]
+fn acceleration_setting_profile_is_compared_first_child() {
+    init_with(Profile::Cnsa2, Acceleration::On).expect(INITIALISES);
+    let mismatch = Error::ProfileMismatch {
+        active: Profile::Cnsa2,
+        requested: Profile::Unrestricted,
+    };
+    let refused = init_with(Profile::Unrestricted, Acceleration::Off).unwrap_err();
+    assert_eq!(refused.code, mismatch);
+    assert_eq!(init(Profile::Unrestricted).unwrap_err().code, mismatch);
+}
+
+#[test]
+fn acceleration_setting_implementations() {
+    common::run_in_child("acceleration_setting_implementations_child");
+}
+
+/// `Module::implementations` against the library's own two list functions.
+#[test]
+#[ignore = "run by acceleration_setting_implementations in a process initialised with acceleration on"]
+fn acceleration_setting_implementations_child() {
+    unsafe extern "C" {
+        fn oxi_implementation_count() -> usize;
+        fn oxi_implementation_info(
+            index: usize,
+            algorithm: *mut *const c_char,
+            name: *mut *const c_char,
+            status: *mut c_int,
+        ) -> c_int;
+    }
+
+    let m = init_with(Profile::Unrestricted, Acceleration::On).expect(INITIALISES);
+    let list = m.implementations().unwrap();
+    // SAFETY: the C ABI's declaration; no pointers.
+    assert_eq!(list.len(), unsafe { oxi_implementation_count() });
+    for (index, entry) in list.iter().enumerate() {
+        let (mut algorithm, mut name) = (core::ptr::null(), core::ptr::null());
+        let mut status = -1;
+        // SAFETY: the C ABI's declaration; each pointer is to a live local.
+        let code = unsafe {
+            oxi_implementation_info(index, &raw mut algorithm, &raw mut name, &raw mut status)
+        };
+        assert_eq!(code, 0);
+        // SAFETY: on code 0 both are NUL-terminated strings of the library.
+        let (algorithm, name) = unsafe { (CStr::from_ptr(algorithm), CStr::from_ptr(name)) };
+        assert_eq!(entry.algorithm, algorithm.to_str().unwrap());
+        assert_eq!(entry.name, name.to_str().unwrap());
+        let expected = match entry.status {
+            ImplementationStatus::NotTested => 0,
+            ImplementationStatus::Tested => 1,
+            ImplementationStatus::Selected => 2,
+        };
+        assert_eq!(status, expected);
+    }
 }
 
 /// The release key fingerprint the crate documentation prints is the SHA-256

@@ -64,7 +64,16 @@ unsafe extern "C" {
     pub(crate) fn lama_manifest() -> *const c_char;
     pub(crate) fn oxi_abi_version() -> c_int;
     pub(crate) fn oxi_init(profile: c_int) -> c_int;
+    pub(crate) fn oxi_init_accel(profile: c_int, acceleration: c_int) -> c_int;
     pub(crate) fn oxi_active_profile() -> c_int;
+    pub(crate) fn oxi_active_acceleration() -> c_int;
+    pub(crate) fn oxi_implementation_count() -> usize;
+    pub(crate) fn oxi_implementation_info(
+        index: usize,
+        algorithm: *mut *const c_char,
+        name: *mut *const c_char,
+        status: *mut c_int,
+    ) -> c_int;
     pub(crate) fn oxi_is_operational() -> c_int;
     pub(crate) fn oxi_integrity_status() -> c_int;
     pub(crate) fn oxi_integrity_key_fingerprint(out: *mut u8, out_len: usize) -> c_int;

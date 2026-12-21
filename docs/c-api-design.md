@@ -44,7 +44,9 @@ inside the boundary. Security Policy §1 states the boundary membership;
 4. **Error codes, not exceptions.** A service function returns its status
    as an `int` holding an `OxiResult` discriminant, `0` for success. The
    queries return a value instead: `oxi_abi_version` the ABI number,
-   `oxi_active_profile` the profile, `oxi_is_operational` 1 or 0, and
+   `oxi_active_profile` the profile, `oxi_active_acceleration` the
+   acceleration setting, `oxi_implementation_count` the length of the
+   implementation list, `oxi_is_operational` 1 or 0, and
    `oxi_integrity_status` the integrity test's status indicator. The
    `_free` functions return nothing, and `lama_manifest` returns a string. On error, output
    parameters are untouched, except where a function's comment states
@@ -125,8 +127,27 @@ typedef enum {
  */
 int oxi_init(int profile);
 
-/* The profile the first successful oxi_init selected. */
+/*
+ * oxi_init with the acceleration setting, 0 off or 1 on; oxi_init passes 0.
+ * Any other setting returns InvalidInput = 5 without initializing. As with
+ * the profile, the first call fixes the setting for the process.
+ */
+int oxi_init_accel(int profile, int acceleration);
+
+/* The profile the first successful initialization selected. */
 int oxi_active_profile(void);
+
+/* The acceleration setting in force; 0 before a successful initialization. */
+int oxi_active_acceleration(void);
+
+/*
+ * The implementations of the operations that have more than one: how many
+ * the library lists, and the operation, name and status (0 not tested,
+ * 1 tested, 2 the one the operation runs) of each.
+ */
+uintptr_t oxi_implementation_count(void);
+int oxi_implementation_info(uintptr_t index, const char **algorithm,
+                            const char **name, int *status);
 
 /* Returns 1 if the module is operational, 0 otherwise. */
 int oxi_is_operational(void);

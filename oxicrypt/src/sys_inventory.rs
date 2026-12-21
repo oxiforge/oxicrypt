@@ -11,7 +11,12 @@ pub(crate) struct Inventory {
     pub(crate) lama_manifest: unsafe extern "C" fn() -> *const c_char,
     pub(crate) oxi_abi_version: unsafe extern "C" fn() -> c_int,
     pub(crate) oxi_init: unsafe extern "C" fn(c_int) -> c_int,
+    pub(crate) oxi_init_accel: unsafe extern "C" fn(c_int, c_int) -> c_int,
     pub(crate) oxi_active_profile: unsafe extern "C" fn() -> c_int,
+    pub(crate) oxi_active_acceleration: unsafe extern "C" fn() -> c_int,
+    pub(crate) oxi_implementation_count: unsafe extern "C" fn() -> usize,
+    pub(crate) oxi_implementation_info:
+        unsafe extern "C" fn(usize, *mut *const c_char, *mut *const c_char, *mut c_int) -> c_int,
     pub(crate) oxi_is_operational: unsafe extern "C" fn() -> c_int,
     pub(crate) oxi_integrity_status: unsafe extern "C" fn() -> c_int,
     pub(crate) oxi_integrity_key_fingerprint: unsafe extern "C" fn(*mut u8, usize) -> c_int,
@@ -937,7 +942,11 @@ pub(crate) static INVENTORY: Inventory = Inventory {
     lama_manifest,
     oxi_abi_version,
     oxi_init,
+    oxi_init_accel,
     oxi_active_profile,
+    oxi_active_acceleration,
+    oxi_implementation_count,
+    oxi_implementation_info,
     oxi_is_operational,
     oxi_integrity_status,
     oxi_integrity_key_fingerprint,
@@ -1299,13 +1308,17 @@ pub(crate) static INVENTORY: Inventory = Inventory {
 };
 
 impl Inventory {
-    /// The addresses of the table's 362 functions, none of them null.
-    pub(crate) fn addresses(&self) -> [usize; 362] {
+    /// The addresses of the table's 366 functions, none of them null.
+    pub(crate) fn addresses(&self) -> [usize; 366] {
         [
             self.lama_manifest as usize,
             self.oxi_abi_version as usize,
             self.oxi_init as usize,
+            self.oxi_init_accel as usize,
             self.oxi_active_profile as usize,
+            self.oxi_active_acceleration as usize,
+            self.oxi_implementation_count as usize,
+            self.oxi_implementation_info as usize,
             self.oxi_is_operational as usize,
             self.oxi_integrity_status as usize,
             self.oxi_integrity_key_fingerprint as usize,

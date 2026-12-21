@@ -11,67 +11,21 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod common;
+
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
+use common::{UNSIGNED_TEST_BINARY, isolated};
 use oxicrypt_module::{
     Error, KatEntry, SelfTestFailure, State, enter_error_state, initialize_with_tests,
     is_operational, require_operational, require_self_test_started, state,
 };
 use oxicrypt_sha::sha256::{Sha256, sha256};
 
-/// Set in the child process that runs one test on its own.
-const CHILD: &str = "OXICRYPT_SELFTEST_GATE_CHILD";
-
 /// How long any wait in these tests may take before it counts as a hang.
 const DEADLINE: Duration = Duration::from_secs(30);
-
-/// How long a child process may take, covering every wait inside it.
-const CHILD_DEADLINE: Duration = Duration::from_mins(1);
-
-/// Runs `body` in a process of its own.
-///
-/// Unless it is already the child, the test
-/// re-executes this binary for itself alone and checks that exactly that
-/// test ran and passed there. A child that has not finished within
-/// [`CHILD_DEADLINE`] is killed and the test fails, so a regression that hangs
-/// is reported rather than stalling the run.
-fn isolated(name: &str, body: impl FnOnce()) {
-    if std::env::var_os(CHILD).is_some() {
-        body();
-        return;
-    }
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([name, "--exact", "--test-threads=1"])
-        .env(CHILD, "1")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > CHILD_DEADLINE {
-            child.kill().unwrap();
-            panic!("{name} did not finish in its own process within {CHILD_DEADLINE:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let out = child.wait_with_output().unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success() && stdout.contains("test result: ok. 1 passed"),
-        "{name} did not pass in its own process:\n{stdout}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// Stands in for the pre-operational integrity test, which cannot pass in an
-/// unsigned test binary.
-const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
-    name: "integrity not verifiable in an unsigned test binary",
-    run: || Ok(()),
-}];
 
 /// The guarded `*_internal` function every test probes.
 fn internal() -> Result<(), Error> {

@@ -29,3 +29,10 @@ path = "fuzz_targets/drbg_handles.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "module_settings"
+path = "fuzz_targets/module_settings.rs"
+test = false
+doc = false
+bench = false

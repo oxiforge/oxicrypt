@@ -154,8 +154,8 @@ fn services_without_a_shim() {
     assert!(ok);
 }
 
-/// `oxi_init` returns 0 but the library reports itself not operational: the
-/// crate's own check after `oxi_init` must refuse.
+/// `oxi_init_accel` returns 0 but the library reports itself not operational:
+/// the crate's own check after it must refuse.
 #[test]
 fn init_refuses_a_library_that_is_not_operational_after_init() {
     let so = shim("notop", "int oxi_is_operational(void) { return 0; }\n");
@@ -168,9 +168,9 @@ fn init_refuses_a_library_that_is_not_operational_after_init() {
 }
 
 /// A shim that tells the crate the library is initialised under `Cnsa2`,
-/// while the library itself never runs `oxi_init` and is not operational.
-/// The library reports no key fingerprint before `oxi_init`, so the shim
-/// reports the fixture's.
+/// while the library itself never runs `oxi_init_accel` and is not
+/// operational. The library reports no key fingerprint before it is
+/// initialised, so the shim reports the fixture's.
 fn shim_without_init(name: &str) -> PathBuf {
     let hex = common::fixture_fingerprint();
     let hex = hex.strip_prefix("sha256:").unwrap();
@@ -180,7 +180,8 @@ fn shim_without_init(name: &str) -> PathBuf {
         .collect();
     let source = format!(
         "#include <stdint.h>\n#include <string.h>\n\
-         int oxi_init(int profile) {{ (void)profile; return 0; }}\n\
+         int oxi_init_accel(int profile, int acceleration)\n\
+         {{ (void)profile; (void)acceleration; return 0; }}\n\
          int oxi_is_operational(void) {{ return 1; }}\n\
          int oxi_integrity_status(void) {{ return 1; }}\n\
          int oxi_active_profile(void) {{ return 1; }}\n\
@@ -503,7 +504,7 @@ fn aes_gcm_open_vec_frees_its_plaintext_zeroized() {
     assert!(ok);
 }
 
-/// `oxi_init` returns 0 but the integrity indicator is not `Passed`: the
+/// `oxi_init_accel` returns 0 but the integrity indicator is not `Passed`: the
 /// crate requires both.
 #[test]
 fn init_requires_the_integrity_indicator_to_read_passed() {
@@ -517,6 +518,60 @@ fn init_requires_the_integrity_indicator_to_read_passed() {
         ["init Cnsa2: err code=IntegrityUnverified integrity=Some(NotRun) detail=none"]
     );
     assert!(!ok);
+}
+
+/// `Module::implementations` against a library that lists three entries, the
+/// last of which returns `code` and, for 0, writes `name` and `status`.
+fn implementations_with(case: &str, code: i32, name: &str, status: i32) -> Vec<String> {
+    let source = format!(
+        "#include <stddef.h>\n#include <stdint.h>\n\
+         uintptr_t oxi_implementation_count(void) {{ return 3; }}\n\
+         int oxi_implementation_info(uintptr_t index, const char **algorithm,\n\
+             const char **name, int *status)\n\
+         {{ if (index > 2) return 5;\n\
+            if (index == 2 && {code} != 0) return {code};\n\
+            *algorithm = index == 0 ? \"first\" : \"second\";\n\
+            *name = index == 0 ? \"fast\" : index == 1 ? \"faster\" : {name};\n\
+            *status = index == 2 ? {status} : (int)index;\n\
+            return 0; }}\n"
+    );
+    let so = shim(&format!("impl{case}"), &source);
+    run_with_shim(&so, &["implementations", "1"]).0
+}
+
+/// `Module::implementations` returns every entry the library lists, in its
+/// order, and maps each status value the header defines.
+#[test]
+fn implementations_returns_each_entry_of_the_library() {
+    assert_eq!(
+        implementations_with("ok", 0, "\"portable\"", 2),
+        [
+            "init Cnsa2: ok",
+            "first: fast NotTested",
+            "second: faster Tested",
+            "second: portable Selected",
+        ]
+    );
+}
+
+/// An entry the library refuses, or reports with a null name or a status the
+/// header does not define, is an error and no part of the list is returned.
+#[test]
+fn implementations_refuses_an_entry_that_cannot_be_right() {
+    for (case, code, name, status, error) in [
+        ("state", 1, "\"portable\"", 2, "NotOperational"),
+        ("null", 0, "NULL", 2, "Internal"),
+        ("status", 0, "\"portable\"", 3, "Internal"),
+    ] {
+        assert_eq!(
+            implementations_with(case, code, name, status),
+            [
+                "init Cnsa2: ok".to_owned(),
+                format!("implementations: {error}")
+            ],
+            "{case}"
+        );
+    }
 }
 
 /// The library leaves its operational state after initialisation:
