@@ -45,12 +45,18 @@ fn bool_pair() -> JsonValue {
     JsonValue::Array(vec![JsonValue::Bool(true), JsonValue::Bool(false)])
 }
 
+/// The `performLargeDataTest` lengths in GiB: every value ACVP allows
+/// (`draft-ietf-acvp-sub-sha` §7.2 Table 2, `draft-ietf-acvp-sub-sha3`
+/// §7.2 Table 2).
+const LARGE_DATA_GIB: [i64; 4] = [1, 2, 4, 8];
+
 /// Build an ACVP registration block for a SHA-3 hash algorithm.
 pub fn sha3_capability(algorithm: &str, _digest_bits: i64) -> JsonValue {
     obj(vec![
         ("algorithm", str_val(algorithm)),
         ("revision", str_val("2.0")),
         ("messageLength", range_domain(0, 65536, 8)),
+        ("performLargeDataTest", num_array(&LARGE_DATA_GIB)),
     ])
 }
 
@@ -61,6 +67,7 @@ pub fn sha2_capability(algorithm: &str, _digest_bits: i64) -> JsonValue {
         ("algorithm", str_val(algorithm)),
         ("revision", str_val("1.0")),
         ("messageLength", range_domain(0, 65536, 8)),
+        ("performLargeDataTest", num_array(&LARGE_DATA_GIB)),
     ])
 }
 
@@ -75,13 +82,19 @@ pub fn shake_capability(algorithm: &str) -> JsonValue {
     ])
 }
 
-/// Build an ACVP registration block for an HMAC algorithm.
+/// Build an ACVP registration block for an HMAC algorithm whose full
+/// output is `mac_bits` long.
+///
+/// `keyLen` starts at 112 bits, the shortest HMAC key SP 800-131A Rev. 2
+/// §10 approves for MAC generation. The full output is the only `macLen`,
+/// written as a literal, as the DRBG lengths are: the demo server refused
+/// a DRBG registration whose range had equal minimum and maximum.
 pub fn hmac_capability(algorithm: &str, mac_bits: i64) -> JsonValue {
     obj(vec![
         ("algorithm", str_val(algorithm)),
         ("revision", str_val("1.0")),
-        ("keyLen", range_domain(8, 524_288, 8)),
-        ("macLen", range_domain(32, mac_bits, 8)),
+        ("keyLen", range_domain(112, 524_288, 8)),
+        ("macLen", num_array(&[mac_bits])),
     ])
 }
 
@@ -2272,6 +2285,73 @@ mod tests {
                 (n("min"), n("max"), n("increment"))
             })
             .collect()
+    }
+
+    /// Each capability is read from the handler registry, as a session
+    /// reads it, and compared whole, so an extra or missing field fails.
+    #[test]
+    fn hash_family_capabilities_match_the_prd() {
+        const HASHES: [(&str, &str); 11] = [
+            ("SHA-1", "1.0"),
+            ("SHA2-224", "1.0"),
+            ("SHA2-256", "1.0"),
+            ("SHA2-384", "1.0"),
+            ("SHA2-512", "1.0"),
+            ("SHA2-512/224", "1.0"),
+            ("SHA2-512/256", "1.0"),
+            ("SHA3-224", "2.0"),
+            ("SHA3-256", "2.0"),
+            ("SHA3-384", "2.0"),
+            ("SHA3-512", "2.0"),
+        ];
+        const SHAKES: [&str; 2] = ["SHAKE-128", "SHAKE-256"];
+        const HMACS: [(&str, i64); 11] = [
+            ("HMAC-SHA-1", 160),
+            ("HMAC-SHA2-224", 224),
+            ("HMAC-SHA2-256", 256),
+            ("HMAC-SHA2-384", 384),
+            ("HMAC-SHA2-512", 512),
+            ("HMAC-SHA2-512/224", 224),
+            ("HMAC-SHA2-512/256", 256),
+            ("HMAC-SHA3-224", 224),
+            ("HMAC-SHA3-256", 256),
+            ("HMAC-SHA3-384", 384),
+            ("HMAC-SHA3-512", 512),
+        ];
+        const MESSAGE: &str = r#""messageLength":[{"min":0,"max":65536,"increment":8}]"#;
+
+        let mut expected = Vec::new();
+        for (name, revision) in HASHES {
+            expected.push(format!(
+                r#"{{"algorithm":"{name}","revision":"{revision}",{MESSAGE},"performLargeDataTest":[1,2,4,8]}}"#
+            ));
+        }
+        for name in SHAKES {
+            expected.push(format!(
+                r#"{{"algorithm":"{name}","revision":"FIPS202",{MESSAGE},"outputLen":[{{"min":16,"max":65536,"increment":8}}]}}"#
+            ));
+        }
+        for (name, mac_bits) in HMACS {
+            expected.push(format!(
+                r#"{{"algorithm":"{name}","revision":"1.0","keyLen":[{{"min":112,"max":524288,"increment":8}}],"macLen":[{mac_bits}]}}"#
+            ));
+        }
+
+        let mut registered = Vec::new();
+        crate::dispatch::with_default_handlers().for_each_handler(|h| {
+            if ["SHA", "HMAC-"]
+                .iter()
+                .any(|p| h.algorithm().starts_with(p))
+            {
+                let cap = h.acvp_capabilities_filtered(None).unwrap();
+                registered.push(crate::json::to_compact_string(&cap));
+            }
+        });
+
+        expected.sort();
+        registered.sort();
+        assert_eq!(registered, expected);
+        assert_eq!(registered.len(), 24);
     }
 
     #[test]

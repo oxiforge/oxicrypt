@@ -456,11 +456,11 @@ all test types the demo server is expected to send:
 | Test type | Algorithms |
 |-----------|-----------|
 | AFT | All registered algorithms |
-| MCT | SHA-3 family, AES-ECB, AES-CBC, cSHAKE-128/256, TupleHash-128/256, ParallelHash-128/256 |
+| MCT | SHA-1, SHA-2 family, SHA-3 family, AES-ECB, AES-CBC, cSHAKE-128/256, TupleHash-128/256, ParallelHash-128/256 |
 | MVT | All 11 HMAC variants, KMAC-128/256, KMACXOF-128/256 |
 | CTR | AES-CTR (counter-overflow/uniqueness) |
 | VOT | SHAKE-128, SHAKE-256 |
-| LDT | SHA-3 family, SHAKE family |
+| LDT | SHA-1, SHA-2 family, SHA-3 family |
 | GDT | RSA SigVer, RSA SigGen |
 
 122 ACVP round-trip tests plus 7 CAVP SHS round-trip tests check the answers

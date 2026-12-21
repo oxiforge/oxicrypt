@@ -1,42 +1,25 @@
 //! SHA3-224 / SHA3-384 / SHA3-512 AFT + MCT + LDT handlers.
 //!
 //! Targets ACVP `algorithm = "SHA3-{224,384,512}"`, `revision = "2.0"`,
-//! `testType ∈ {"AFT", "MCT", "LDT"}`. SHA3-256 lives in its own
-//! [`super::sha3_256`] module; this module provides the other three
-//! fixed-output members of the SHA-3 family, completing the
-//! dispatcher.
+//! `testType ∈ {"AFT", "MCT", "LDT"}`. [`super::sha3_256`] serves
+//! SHA3-256 through the group driver of this module.
 //!
-//! All three variants share the exact envelope shape exercised by
-//! [`super::sha3_256`]: each AFT test case carries a bit-length `len`
-//! and a hex-encoded `msg`, and produces a hex-encoded `md`. oxicrypt's
-//! `oxicrypt_sha::sha3` API is byte-oriented, so non-byte-aligned `len`
-//! values error out — the vendored ACVP slices at pinned commit
-//! `3611942ea10c070dd8bc6afec5682d56c307de8a` only use byte-aligned
-//! lengths for AFT, so this is not a functional gap.
-//!
-//! SHA-3 MCT (Monte Carlo Test) implements the ACVP SHA-3 §6.2 inner
-//! loop: `MD[0] = Seed; for j = 0..999: MD[j+1] = SHA3(MD[j]);
-//! Output[i] = MD[1000]; MD[0] = MD[1000]` for 100 outer iterations.
-//! Each MCT group has a single test carrying an initial `msg` (the
-//! seed) and the response carries a `resultsArray` with one `md`
-//! entry per outer iteration.
-//!
-//! SHA-3 LDT (Large Data Test) hashes a large message constructed by
-//! repeating a short content pattern to a specified `fullLength`.
-//! Uses the incremental `Sha3::update` API to stream chunks without
-//! materializing the entire expanded message in memory.
+//! An AFT case carries a bit-length `len` and a hex-encoded `msg`, and
+//! produces a hex-encoded `md`. The `oxicrypt_sha::sha3` API is
+//! byte-oriented, so a `len` that is not a multiple of 8 is an error.
 
+use super::large_data::{self, LargeDataHash};
 use crate::dispatch::{AlgorithmHandler, DispatchError};
 use crate::hex;
 use crate::json::JsonValue;
 
-/// SHA3-224 AFT dispatcher.
+/// SHA3-224 ACVP handler.
 pub struct Sha3_224Handler;
 
-/// SHA3-384 AFT dispatcher.
+/// SHA3-384 ACVP handler.
 pub struct Sha3_384Handler;
 
-/// SHA3-512 AFT dispatcher.
+/// SHA3-512 ACVP handler.
 pub struct Sha3_512Handler;
 
 impl AlgorithmHandler for Sha3_224Handler {
@@ -52,18 +35,12 @@ impl AlgorithmHandler for Sha3_224Handler {
     fn handle_group(&self, group: &JsonValue) -> Result<JsonValue, DispatchError> {
         handle_hash_group(
             group,
-            "SHA3-224",
             |msg| {
                 oxicrypt_sha::sha3::sha3_224(msg)
                     .map(|d| d.to_vec())
                     .map_err(|_| DispatchError::Crypto("oxicrypt_sha::sha3::sha3_224 returned Err"))
             },
-            |content, full_bytes| {
-                ldt_stream::<
-                    { oxicrypt_sha::sha3::SHA3_224_RATE },
-                    { oxicrypt_sha::sha3::SHA3_224_DIGEST_SIZE },
-                >(content, full_bytes)
-            },
+            oxicrypt_sha::sha3::Sha3_224::new_internal,
         )
     }
 }
@@ -81,18 +58,12 @@ impl AlgorithmHandler for Sha3_384Handler {
     fn handle_group(&self, group: &JsonValue) -> Result<JsonValue, DispatchError> {
         handle_hash_group(
             group,
-            "SHA3-384",
             |msg| {
                 oxicrypt_sha::sha3::sha3_384(msg)
                     .map(|d| d.to_vec())
                     .map_err(|_| DispatchError::Crypto("oxicrypt_sha::sha3::sha3_384 returned Err"))
             },
-            |content, full_bytes| {
-                ldt_stream::<
-                    { oxicrypt_sha::sha3::SHA3_384_RATE },
-                    { oxicrypt_sha::sha3::SHA3_384_DIGEST_SIZE },
-                >(content, full_bytes)
-            },
+            oxicrypt_sha::sha3::Sha3_384::new_internal,
         )
     }
 }
@@ -110,38 +81,29 @@ impl AlgorithmHandler for Sha3_512Handler {
     fn handle_group(&self, group: &JsonValue) -> Result<JsonValue, DispatchError> {
         handle_hash_group(
             group,
-            "SHA3-512",
             |msg| {
                 oxicrypt_sha::sha3::sha3_512(msg)
                     .map(|d| d.to_vec())
                     .map_err(|_| DispatchError::Crypto("oxicrypt_sha::sha3::sha3_512 returned Err"))
             },
-            |content, full_bytes| {
-                ldt_stream::<
-                    { oxicrypt_sha::sha3::SHA3_512_RATE },
-                    { oxicrypt_sha::sha3::SHA3_512_DIGEST_SIZE },
-                >(content, full_bytes)
-            },
+            oxicrypt_sha::sha3::Sha3_512::new_internal,
         )
     }
 }
 
 /// Shared group driver: dispatches AFT, MCT, and LDT groups for a
-/// SHA-3 variant. `label` is currently unused; it is threaded through
-/// for future diagnostics.
+/// SHA-3 variant.
 ///
-/// `compute` is the one-shot hash function (for AFT/MCT).
-/// `ldt_compute` is the streaming LDT hash function that takes a
-/// content pattern and the total message length in bytes.
-pub(crate) fn handle_hash_group<F, L>(
+/// `compute` is the one-shot hash function, used by AFT and MCT; `new`
+/// makes the hash object each LDT case uses.
+pub(crate) fn handle_hash_group<F, H>(
     group: &JsonValue,
-    label: &'static str,
     mut compute: F,
-    mut ldt_compute: L,
+    new: fn() -> Result<H, oxicrypt_module::Error>,
 ) -> Result<JsonValue, DispatchError>
 where
     F: FnMut(&[u8]) -> Result<Vec<u8>, DispatchError>,
-    L: FnMut(&[u8], u64) -> Result<Vec<u8>, DispatchError>,
+    H: LargeDataHash,
 {
     let tg_id = group
         .get("tgId")
@@ -160,7 +122,7 @@ where
                 .ok_or(DispatchError::MissingField("tests"))?;
             let mut results: Vec<JsonValue> = Vec::with_capacity(tests.len());
             for t in tests {
-                results.push(run_aft_case(t, label, &mut compute)?);
+                results.push(run_aft_case(t, &mut compute)?);
             }
             Ok(JsonValue::Object(vec![
                 ("tgId".to_string(), JsonValue::Number(tg_id)),
@@ -175,7 +137,7 @@ where
                 .ok_or(DispatchError::MissingField("tests"))?;
             let mut results: Vec<JsonValue> = Vec::with_capacity(tests.len());
             for t in tests {
-                results.push(run_ldt_case(t, &mut ldt_compute)?);
+                results.push(large_data::run_case(t, new()?)?);
             }
             Ok(JsonValue::Object(vec![
                 ("tgId".to_string(), JsonValue::Number(tg_id)),
@@ -186,11 +148,7 @@ where
     }
 }
 
-fn run_aft_case<F>(
-    t: &JsonValue,
-    label: &'static str,
-    compute: &mut F,
-) -> Result<JsonValue, DispatchError>
+fn run_aft_case<F>(t: &JsonValue, compute: &mut F) -> Result<JsonValue, DispatchError>
 where
     F: FnMut(&[u8]) -> Result<Vec<u8>, DispatchError>,
 {
@@ -203,7 +161,6 @@ where
         .and_then(JsonValue::as_u64)
         .ok_or(DispatchError::MissingField("len"))?;
     if !len_bits.is_multiple_of(8) {
-        let _ = label; // label kept for future diagnostic plumbing
         return Err(DispatchError::Unsupported(
             "SHA-3 AFT with non-byte-aligned `len`",
         ));
@@ -236,19 +193,9 @@ const MCT_OUTER: usize = 100;
 /// Number of inner iterations per outer iteration.
 const MCT_INNER: usize = 1000;
 
-/// Handle a complete SHA-3 MCT group. Each group has exactly one test
-/// carrying an initial `msg` (the seed). The handler runs the SHA-3
-/// MCT algorithm and emits a `resultsArray` with `MCT_OUTER` entries.
-///
-/// SHA-3 MCT algorithm (ACVP SHA-3 §6.2):
-/// ```text
-/// MD[0] = Seed
-/// For i = 0..MCT_OUTER:
-///     For j = 0..MCT_INNER:
-///         MD[j+1] = SHA3(MD[j])
-///     Output[i] = MD[MCT_INNER]
-///     MD[0] = Output[i]
-/// ```
+/// Runs the SHA-3 Monte Carlo test of `draft-ietf-acvp-sub-sha3` §6.2.1
+/// for a group of exactly one test, whose `msg` is the seed, and returns
+/// a `resultsArray` of `MCT_OUTER` digests.
 #[allow(clippy::similar_names)] // tg_id vs tc_id
 fn handle_mct_group<F>(
     tg_id: i64,
@@ -298,98 +245,4 @@ where
         ("tgId".to_string(), JsonValue::Number(tg_id)),
         ("tests".to_string(), JsonValue::Array(vec![test_result])),
     ]))
-}
-
-// ---- LDT engine (SHA-3) -------------------------------------------------
-
-/// Handle a single LDT test case. Parses the `largeMsg` object to
-/// extract `content`, `contentLength`, `fullLength`, and
-/// `expansionTechnique`, then delegates to `ldt_compute`.
-fn run_ldt_case<L>(t: &JsonValue, ldt_compute: &mut L) -> Result<JsonValue, DispatchError>
-where
-    L: FnMut(&[u8], u64) -> Result<Vec<u8>, DispatchError>,
-{
-    let tc_id = t
-        .get("tcId")
-        .and_then(JsonValue::as_i64)
-        .ok_or(DispatchError::MissingField("tcId"))?;
-
-    let large_msg = t
-        .get("largeMsg")
-        .ok_or(DispatchError::MissingField("largeMsg"))?;
-
-    let content_hex = large_msg
-        .get("content")
-        .and_then(JsonValue::as_str)
-        .ok_or(DispatchError::MissingField("largeMsg.content"))?;
-    let content_length_bits = large_msg
-        .get("contentLength")
-        .and_then(JsonValue::as_u64)
-        .ok_or(DispatchError::MissingField("largeMsg.contentLength"))?;
-    let full_length_bits = large_msg
-        .get("fullLength")
-        .and_then(JsonValue::as_u64)
-        .ok_or(DispatchError::MissingField("largeMsg.fullLength"))?;
-    let technique = large_msg
-        .get("expansionTechnique")
-        .and_then(JsonValue::as_str)
-        .ok_or(DispatchError::MissingField("largeMsg.expansionTechnique"))?;
-
-    if technique != "repeating" {
-        return Err(DispatchError::Unsupported(
-            "LDT: only 'repeating' expansion technique is supported",
-        ));
-    }
-    if content_length_bits % 8 != 0 || full_length_bits % 8 != 0 {
-        return Err(DispatchError::Unsupported(
-            "LDT: non-byte-aligned lengths are not supported",
-        ));
-    }
-
-    let content = hex::decode(content_hex)?;
-    let content_bytes = (content_length_bits / 8) as usize;
-    if content.len() < content_bytes {
-        return Err(DispatchError::Crypto(
-            "LDT: content hex shorter than declared contentLength",
-        ));
-    }
-    let pattern = &content[..content_bytes];
-
-    let full_bytes = full_length_bits / 8;
-    let md = ldt_compute(pattern, full_bytes)?;
-
-    Ok(JsonValue::Object(vec![
-        ("tcId".to_string(), JsonValue::Number(tc_id)),
-        ("md".to_string(), JsonValue::String(hex::encode_upper(&md))),
-    ]))
-}
-
-/// Streaming LDT hasher: feeds the repeating `pattern` into an
-/// incremental `Sha3<RATE, OUT>` hasher until `full_bytes` total
-/// bytes have been absorbed. Streams in chunks to avoid materializing
-/// the full expanded message.
-pub(crate) fn ldt_stream<const RATE: usize, const OUT: usize>(
-    pattern: &[u8],
-    full_bytes: u64,
-) -> Result<Vec<u8>, DispatchError> {
-    if pattern.is_empty() {
-        return Err(DispatchError::Crypto("LDT: empty content pattern"));
-    }
-    let mut hasher = oxicrypt_sha::sha3::Sha3::<RATE, OUT>::new_internal()?;
-    let pat_len = pattern.len() as u64;
-    let mut remaining = full_bytes;
-
-    // Feed full copies of the pattern.
-    while remaining >= pat_len {
-        hasher.update(pattern);
-        remaining -= pat_len;
-    }
-    // Feed the fractional tail (if fullLength is not a multiple of contentLength).
-    if remaining > 0 {
-        let tail = usize::try_from(remaining)
-            .map_err(|_| DispatchError::Crypto("LDT: remaining overflows usize"))?;
-        hasher.update(&pattern[..tail]);
-    }
-
-    Ok(hasher.finalize()?.to_vec())
 }

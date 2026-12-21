@@ -22,15 +22,16 @@
 //! rather than `"1.0"`, matching the directory name under
 //! `gen-val/json-files/` on the pinned commit.
 
+use super::large_data::{self, ShakeOutput};
 use crate::dispatch::{AlgorithmHandler, DispatchError};
 use crate::hex;
 use crate::json::JsonValue;
 use oxicrypt_xof::{Shake128, Shake256};
 
-/// SHAKE128 AFT dispatcher.
+/// SHAKE128 ACVP handler.
 pub struct Shake128Handler;
 
-/// SHAKE256 AFT dispatcher.
+/// SHAKE256 ACVP handler.
 pub struct Shake256Handler;
 
 impl AlgorithmHandler for Shake128Handler {
@@ -299,9 +300,7 @@ where
 
 // ---- LDT engine (SHAKE XOF) --------------------------------------------
 
-/// SHAKE LDT (Large Data Test): absorbs a repeating pattern of
-/// `contentLength` bits up to `fullLength` bits via the incremental
-/// XOF API, then squeezes `outLen / 8` bytes.
+/// Answers an LDT group, squeezing `outLen / 8` bytes for each case.
 #[allow(clippy::cast_possible_truncation)]
 fn handle_shake_ldt(group: &JsonValue, security_bits: usize) -> Result<JsonValue, DispatchError> {
     let group_id = group
@@ -315,10 +314,6 @@ fn handle_shake_ldt(group: &JsonValue, security_bits: usize) -> Result<JsonValue
 
     let mut results: Vec<JsonValue> = Vec::with_capacity(tests.len());
     for t in tests {
-        let tc_id = t
-            .get("tcId")
-            .and_then(JsonValue::as_i64)
-            .ok_or(DispatchError::MissingField("tcId"))?;
         let out_len_bits = t
             .get("outLen")
             .and_then(JsonValue::as_u64)
@@ -330,113 +325,19 @@ fn handle_shake_ldt(group: &JsonValue, security_bits: usize) -> Result<JsonValue
         }
         let out_bytes = (out_len_bits / 8) as usize;
 
-        let large_msg = t
-            .get("largeMsg")
-            .ok_or(DispatchError::MissingField("largeMsg"))?;
-        let content_hex = large_msg
-            .get("content")
-            .and_then(JsonValue::as_str)
-            .ok_or(DispatchError::MissingField("largeMsg.content"))?;
-        let content_length_bits = large_msg
-            .get("contentLength")
-            .and_then(JsonValue::as_u64)
-            .ok_or(DispatchError::MissingField("largeMsg.contentLength"))?;
-        let full_length_bits = large_msg
-            .get("fullLength")
-            .and_then(JsonValue::as_u64)
-            .ok_or(DispatchError::MissingField("largeMsg.fullLength"))?;
-        let technique = large_msg
-            .get("expansionTechnique")
-            .and_then(JsonValue::as_str)
-            .ok_or(DispatchError::MissingField("largeMsg.expansionTechnique"))?;
-
-        if technique != "repeating" {
-            return Err(DispatchError::Unsupported(
-                "SHAKE LDT: only 'repeating' expansion technique is supported",
-            ));
-        }
-        if !content_length_bits.is_multiple_of(8) || !full_length_bits.is_multiple_of(8) {
-            return Err(DispatchError::Unsupported(
-                "SHAKE LDT: non-byte-aligned lengths are not supported",
-            ));
-        }
-
-        let content = hex::decode(content_hex)?;
-        let content_bytes = (content_length_bits / 8) as usize;
-        if content.len() < content_bytes {
-            return Err(DispatchError::Crypto(
-                "SHAKE LDT: content hex shorter than declared contentLength",
-            ));
-        }
-        let pattern = &content[..content_bytes];
-
-        let full_bytes = full_length_bits / 8;
-        let md = shake_ldt_stream(security_bits, pattern, full_bytes, out_bytes)?;
-
-        results.push(JsonValue::Object(vec![
-            ("tcId".to_string(), JsonValue::Number(tc_id)),
-            ("md".to_string(), JsonValue::String(hex::encode_upper(&md))),
-        ]));
+        results.push(match security_bits {
+            128 => large_data::run_case(t, ShakeOutput(Shake128::new()?, out_bytes))?,
+            256 => large_data::run_case(t, ShakeOutput(Shake256::new()?, out_bytes))?,
+            _ => {
+                return Err(DispatchError::Unsupported(
+                    "SHAKE LDT: unsupported security level",
+                ));
+            }
+        });
     }
 
     Ok(JsonValue::Object(vec![
         ("tgId".to_string(), JsonValue::Number(group_id)),
         ("tests".to_string(), JsonValue::Array(results)),
     ]))
-}
-
-/// Streaming LDT absorber for SHAKE XOFs: feeds the repeating `pattern`
-/// into an incremental SHAKE instance until `full_bytes` total bytes have
-/// been absorbed, then finalizes and squeezes `out_bytes` bytes.
-fn shake_ldt_stream(
-    security_bits: usize,
-    pattern: &[u8],
-    full_bytes: u64,
-    out_bytes: usize,
-) -> Result<Vec<u8>, DispatchError> {
-    if pattern.is_empty() {
-        return Err(DispatchError::Crypto("SHAKE LDT: empty content pattern"));
-    }
-    let pat_len = pattern.len() as u64;
-    let mut remaining = full_bytes;
-
-    match security_bits {
-        128 => {
-            let mut xof =
-                Shake128::new().map_err(|_| DispatchError::Crypto("Shake128::new returned Err"))?;
-            while remaining >= pat_len {
-                xof.update(pattern);
-                remaining -= pat_len;
-            }
-            if remaining > 0 {
-                let tail = usize::try_from(remaining)
-                    .map_err(|_| DispatchError::Crypto("LDT: remaining overflows usize"))?;
-                xof.update(&pattern[..tail]);
-            }
-            xof.finalize();
-            let mut out = vec![0u8; out_bytes];
-            xof.squeeze(&mut out)?;
-            Ok(out)
-        }
-        256 => {
-            let mut xof =
-                Shake256::new().map_err(|_| DispatchError::Crypto("Shake256::new returned Err"))?;
-            while remaining >= pat_len {
-                xof.update(pattern);
-                remaining -= pat_len;
-            }
-            if remaining > 0 {
-                let tail = usize::try_from(remaining)
-                    .map_err(|_| DispatchError::Crypto("LDT: remaining overflows usize"))?;
-                xof.update(&pattern[..tail]);
-            }
-            xof.finalize();
-            let mut out = vec![0u8; out_bytes];
-            xof.squeeze(&mut out)?;
-            Ok(out)
-        }
-        _ => Err(DispatchError::Unsupported(
-            "SHAKE LDT: unsupported security level",
-        )),
-    }
 }

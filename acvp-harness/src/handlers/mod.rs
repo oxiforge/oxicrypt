@@ -11,7 +11,8 @@
 //! keep in step.
 //!
 //! Hashing and XOFs: [`sha2`], [`sha3`], [`sha3_256`], [`shake`],
-//! [`shs`]. Keyed hashing and MACs: [`hmac`], [`hmac_sha2_256`],
+//! [`shs`], with their large-data cases in `large_data`.
+//! Keyed hashing and MACs: [`hmac`], [`hmac_sha2_256`],
 //! [`cmac`], [`kmac`]. SP 800-185 derived functions: [`cshake`],
 //! [`tuplehash`], [`parallelhash`], with the shared customization-field
 //! rule in [`xof_common`]. Block ciphers and AEAD: [`aes`]. Random bit
@@ -48,6 +49,7 @@ pub mod kbkdf;
 pub mod kda_hkdf;
 pub mod kmac;
 pub mod kts_ifc;
+mod large_data;
 pub mod lms;
 pub mod ml_dsa;
 pub mod ml_kem;
