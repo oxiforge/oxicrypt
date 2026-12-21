@@ -11102,6 +11102,287 @@ int xoxi_ctr_drbg_aes192_instantiate_from_module(void);
         }
     }
 
+    // ----- the hash, HMAC and Hash_DRBG benchmark cases -----
+
+    /// A case of the benchmark suite: a function its file registers with
+    /// criterion, and the code that function's body holds.
+    struct BenchmarkCase {
+        name: &'static str,
+        file: &'static str,
+        function: &'static str,
+        code: &'static [&'static str],
+    }
+
+    const fn benchmark_case(
+        name: &'static str,
+        file: &'static str,
+        function: &'static str,
+        code: &'static [&'static str],
+    ) -> BenchmarkCase {
+        BenchmarkCase {
+            name,
+            file,
+            function,
+            code,
+        }
+    }
+
+    const HASH_BENCH: &str = "benches/benches/hash.rs";
+    const HMAC_BENCH: &str = "benches/benches/hmac.rs";
+    const DRBG_BENCH: &str = "benches/benches/drbg.rs";
+
+    const UPDATE_LOOP: &str = "for _ in 0..chunks { h.update(black_box(&chunk)); }";
+
+    /// The function that times a hash passed to it, and the code its body holds.
+    const ONESHOT_HELPER: &str = "bench_oneshot";
+    const ONESHOT_HELPER_CODE: [&str; 2] = [
+        "for size in [64, 1024, 16384] {",
+        "b.iter(|| hash(black_box(d))",
+    ];
+
+    /// The cases ISC-461 lists.
+    const HASH_BENCHMARK_CASES: [BenchmarkCase; 15] = [
+        benchmark_case("SHA-1", HASH_BENCH, "bench_sha1", &["Sha1"]),
+        benchmark_case("SHA-224", HASH_BENCH, "bench_sha2_variants", &["sha224"]),
+        benchmark_case("SHA-384", HASH_BENCH, "bench_sha2_variants", &["sha384"]),
+        benchmark_case(
+            "SHA-512/224",
+            HASH_BENCH,
+            "bench_sha2_variants",
+            &["sha512_224"],
+        ),
+        benchmark_case(
+            "SHA-512/256",
+            HASH_BENCH,
+            "bench_sha2_variants",
+            &["sha512_256"],
+        ),
+        benchmark_case(
+            "streaming SHA-512",
+            HASH_BENCH,
+            "bench_sha512_streaming",
+            &[
+                "Sha512::new()",
+                "chunk = vec![0xCDu8; 4096];",
+                "chunks: usize = 256;",
+                UPDATE_LOOP,
+            ],
+        ),
+        benchmark_case(
+            "sub-block SHA-256",
+            HASH_BENCH,
+            "bench_sha256_sub_block",
+            &[
+                "Sha256::new()",
+                "chunk = [0xCDu8; 16];",
+                "chunks: usize = 64;",
+                UPDATE_LOOP,
+            ],
+        ),
+        benchmark_case("55 bytes", HASH_BENCH, "bench_sha256_oneshot", &["55"]),
+        benchmark_case("56 bytes", HASH_BENCH, "bench_sha256_oneshot", &["56"]),
+        benchmark_case("64 bytes", HASH_BENCH, "bench_sha256_oneshot", &["64"]),
+        benchmark_case("111 bytes", HASH_BENCH, "bench_sha512_oneshot", &["111"]),
+        benchmark_case("112 bytes", HASH_BENCH, "bench_sha512_oneshot", &["112"]),
+        benchmark_case("128 bytes", HASH_BENCH, "bench_sha512_oneshot", &["128"]),
+        benchmark_case(
+            "HMAC-SHA-512",
+            HMAC_BENCH,
+            "bench_hmac_sha512",
+            &["HmacSha512"],
+        ),
+        benchmark_case(
+            "Hash_DRBG",
+            DRBG_BENCH,
+            "bench_hash_drbg_generate",
+            &[
+                "HashDrbgSha256",
+                "calls_per_seed = (RESEED_OUTPUT_BITS / (8 * size as u64)).max(1);",
+                "b.iter_custom(",
+                "while left > 0 { drbg.reseed_from_module(",
+                "let calls = left.min(calls_per_seed); let start = Instant::now(); \
+                 for _ in 0..calls { drbg.generate(",
+                "elapsed += start.elapsed();",
+            ],
+        ),
+    ];
+
+    /// The identifiers, numbers and punctuation characters of `text`.
+    fn code_tokens(text: &str) -> Vec<&str> {
+        text.split_inclusive(|c: char| !c.is_alphanumeric() && c != '_')
+            .flat_map(|part| {
+                let word = part.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
+                [word, part[word.len()..].trim()]
+            })
+            .filter(|token| !token.is_empty())
+            .collect()
+    }
+
+    /// Whether `text` holds `code`, whole tokens compared and layout ignored.
+    fn has_code(text: &str, code: &str) -> bool {
+        let wanted = code_tokens(code);
+        assert!(!wanted.is_empty(), "no code to look for");
+        code_tokens(text)
+            .windows(wanted.len())
+            .any(|w| w == wanted.as_slice())
+    }
+
+    /// The names of the `cases` that `read` shows no benchmark for: the
+    /// function is absent, its body or that of the helper it calls lacks some
+    /// of the code, or no `criterion_group!` that `criterion_main!` names
+    /// registers it. Comments and string literals do not count.
+    fn missing_benchmark_cases(
+        cases: &[BenchmarkCase],
+        read: impl Fn(&str) -> String,
+    ) -> Vec<&'static str> {
+        cases
+            .iter()
+            .filter(|case| {
+                assert!(!case.code.is_empty(), "{} names no code", case.name);
+                let source = rust_code(&read(case.file)).expect("a benchmark file parses");
+                let holds = |function: &str, code: &[&str]| {
+                    named_fn_body(&source, function)
+                        .is_some_and(|body| code.iter().all(|code| has_code(body, code)))
+                };
+                let in_body = holds(case.function, case.code)
+                    && (!holds(case.function, &[ONESHOT_HELPER])
+                        || holds(ONESHOT_HELPER, &ONESHOT_HELPER_CODE));
+                let arguments = |call: &str| -> Vec<&str> {
+                    source
+                        .split(call)
+                        .skip(1)
+                        .filter_map(|rest| rest.split(')').next())
+                        .collect()
+                };
+                let run = arguments("criterion_main!(");
+                let registered = arguments("criterion_group!(")
+                    .iter()
+                    .filter_map(|group| group.split_once(','))
+                    .any(|(group, functions)| {
+                        run.iter().any(|groups| has_code(groups, group))
+                            && has_code(functions, case.function)
+                    });
+                !(in_body && registered)
+            })
+            .map(|case| case.name)
+            .collect()
+    }
+
+    #[test]
+    fn hash_benchmark_cases_exist() {
+        let missing = missing_benchmark_cases(&HASH_BENCHMARK_CASES, read_doc);
+        assert!(
+            missing.is_empty(),
+            "the benchmark suite has no case for: {}",
+            missing.join(", ")
+        );
+    }
+
+    /// Whether `bench` and `drbg` each declare `RESEED_OUTPUT_BITS`, with the
+    /// same value as written.
+    fn reseed_limits_agree(bench: &str, drbg: &str) -> bool {
+        let limit = |src: &str| {
+            let code = code_only(src);
+            let (_, rest) = code.split_once("const RESEED_OUTPUT_BITS: u64 =")?;
+            let (value, _) = rest.split_once(';')?;
+            Some(value.trim().to_owned())
+        };
+        limit(bench).is_some_and(|value| limit(drbg) == Some(value))
+    }
+
+    #[test]
+    fn hash_drbg_benchmark_reseed_limit_matches_the_crate() {
+        const CRATE_FILE: &str = "crates/oxicrypt-drbg/src/ctr.rs";
+        assert!(
+            reseed_limits_agree(&read_doc(DRBG_BENCH), &read_doc(CRATE_FILE)),
+            "`RESEED_OUTPUT_BITS` differs between {DRBG_BENCH} and {CRATE_FILE}, or one lacks it"
+        );
+    }
+
+    #[test]
+    fn changed_reseed_limit_is_reported() {
+        let bench = "const RESEED_OUTPUT_BITS: u64 = 1 << 17;\n";
+        let drbg = "pub(crate) const RESEED_OUTPUT_BITS: u64 = 1 << 17;\n";
+        let changed = |src: &str| src.replace("17", "16");
+        assert!(reseed_limits_agree(bench, drbg));
+        assert!(!reseed_limits_agree(&changed(bench), drbg));
+        assert!(!reseed_limits_agree(bench, &changed(drbg)));
+        assert!(!reseed_limits_agree("", ""));
+    }
+
+    #[test]
+    fn missing_benchmark_case_is_reported() {
+        const FIXTURE: &str = "
+fn bench_a(c: &mut Criterion) {
+    for size in [55, 64] {
+        run(c, \"sha224\", sha224, size);
+    }
+}
+fn bench_c(c: &mut Criterion) {
+    let chunk = [0xCDu8; 16];
+    let chunks: usize = 64;
+    let mut h = Sha256::new();
+    for _ in 0..chunks {
+        h.update(black_box(&chunk));
+    }
+}
+fn bench_oneshot(c: &mut Criterion, hash: impl Fn(&[u8])) {
+    for size in [64, 1024, 16384] {
+        b.iter(|| hash(black_box(d)));
+    }
+}
+fn bench_d(c: &mut Criterion) {
+    bench_oneshot(c, sha384);
+}
+criterion_group!(benches, bench_a, bench_c, bench_d);
+criterion_main!(benches);
+";
+        let cases = [
+            benchmark_case("digest", "a.rs", "bench_a", &["sha224"]),
+            benchmark_case("length", "a.rs", "bench_a", &["55"]),
+            benchmark_case(
+                "updates",
+                "a.rs",
+                "bench_c",
+                &[
+                    "Sha256::new()",
+                    "chunk = [0xCDu8; 16];",
+                    "chunks: usize = 64;",
+                    UPDATE_LOOP,
+                ],
+            ),
+            benchmark_case("helper", "a.rs", "bench_d", &["sha384"]),
+        ];
+        let missing = |src: &str| missing_benchmark_cases(&cases, |_| src.to_owned());
+
+        assert!(missing(FIXTURE).is_empty());
+        for (from, to, expected) in [
+            ("sha224, size", "sha256, size", vec!["digest"]),
+            ("[55, 64]", "[64]", vec!["length"]),
+            ("[55, 64]", "[155, 64]", vec!["length"]),
+            ("[55, 64]", "[/* 55, */ 64]", vec!["length"]),
+            ("        run(", "        // run(", vec!["digest"]),
+            ("fn bench_a(", "fn bench_b(", vec!["digest", "length"]),
+            ("benches, bench_a", "benches", vec!["digest", "length"]),
+            ("0xCDu8; 16", "0xCDu8; 4096", vec!["updates"]),
+            ("usize = 64", "usize = 1", vec!["updates"]),
+            ("for _ in 0..chunks {", "{", vec!["updates"]),
+            ("h.update(", "// h.update(", vec!["updates"]),
+            ("Sha256::new", "Sha512::new", vec!["updates"]),
+            ("hash(black_box(d))", "black_box(d)", vec!["helper"]),
+            ("[64, 1024, 16384]", "[0usize; 0]", vec!["helper"]),
+            (
+                "bench_c, bench_d);",
+                "bench_d);\ncriterion_group!(idle, bench_c);",
+                vec!["updates"],
+            ),
+        ] {
+            let changed = FIXTURE.replace(from, to);
+            assert_ne!(changed, FIXTURE, "`{from}` is not in the fixture");
+            assert_eq!(missing(&changed), expected, "`{from}` made `{to}`");
+        }
+    }
+
     // ----- SLH-DSA buffers under FIPS 205 §3.1 -----
 
     /// The source check of FIPS 205 §3.1 over the SLH-DSA implementation,
