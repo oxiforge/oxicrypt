@@ -17,32 +17,33 @@ NIST's demonstration server does not advertise it, so it cannot be submitted for
 | | |
 |---|--:|
 | Algorithm families | **20** |
-| ACVP services graded | **78** |
-| Vector sets graded | **171** |
-| NIST test sessions | 168 |
-| Period | 2026-04-27 to 2026-12-11 |
+| ACVP services graded | **79** |
+| Vector sets graded | **182** |
+| NIST test sessions | 179 |
+| Period | 2026-04-27 to 2026-12-21 |
 
 ## What was graded
 
 One row per ACVP service — the (algorithm, mode, revision) tuple NIST registers and grades.
 
-**AES** — 7 services
+**AES** — 8 services
 
 | Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
-| `ACVP-AES-CBC` | — | 1.0 | 1 | — |
-| `ACVP-AES-CCM` | — | 1.0 | 2 | 6570 |
-| `ACVP-AES-CTR` | — | 1.0 | 1 | — |
-| `ACVP-AES-ECB` | — | 1.0 | 1 | — |
-| `ACVP-AES-GCM` | — | 1.0 | 2 | 540 |
-| `ACVP-AES-KW` | — | 1.0 | 2 | 7200 |
-| `ACVP-AES-KWP` | — | 1.0 | 2 | 7200 |
+| `ACVP-AES-CBC` | — | 1.0 | 2 | 2156 |
+| `ACVP-AES-CCM` | — | 1.0 | 3 | 13140 |
+| `ACVP-AES-CTR` | — | 1.0 | 2 | 2630 |
+| `ACVP-AES-ECB` | — | 1.0 | 2 | 2144 |
+| `ACVP-AES-GCM` | — | 1.0 | 3 | 1080 |
+| `ACVP-AES-KW` | — | 1.0 | 3 | 14400 |
+| `ACVP-AES-KWP` | — | 1.0 | 3 | 14400 |
+| `ACVP-AES-XTS` | — | 2.0 | 1 | 400 |
 
 **CMAC** — 1 service
 
 | Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
-| `CMAC-AES` | — | 1.0 | 2 | 756 |
+| `CMAC-AES` | — | 1.0 | 3 | 1512 |
 
 **DRBG** — 3 services
 
@@ -97,7 +98,7 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 
 | Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
-| `KDF` | — | 1.0 | 3 | 1300 |
+| `KDF` | — | 1.0 | 4 | 3455 |
 
 **KDA-HKDF** — 1 service
 
@@ -142,7 +143,7 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 
 | Algorithm | Mode | Revision | Vector sets passed | Cases |
 |---|---|---|--:|--:|
-| `PBKDF` | — | 1.0 | 1 | — |
+| `PBKDF` | — | 1.0 | 2 | 110 |
 
 **RSA** — 5 services
 
@@ -207,7 +208,7 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 | `kdf-components` | tls | 1.0 | 1 | — |
 
 <details>
-<summary>Full session record — all 171 graded vector sets, with the NIST identifiers</summary>
+<summary>Full session record — all 182 graded vector sets, with the NIST identifiers</summary>
 
 | Graded | Session | Vector set | Algorithm | Mode | Revision | Verdict | Cases |
 |---|--:|--:|---|---|---|---|--:|
@@ -382,6 +383,17 @@ One row per ACVP service — the (algorithm, mode, revision) tuple NIST register
 | 2026-11-28 | 791220 | 4182298 | `ACVP-AES-KWP` | — | 1.0 | passed | 7200 |
 | 2026-12-11 | 794150 | 4214421 | `TLS-v1.2` | KDF | RFC7627 | passed | 300 |
 | 2026-12-11 | 794152 | 4214441 | `TLS-v1.3` | KDF | RFC8446 | passed | 250 |
+| 2026-12-16 | 795023 | 4225834 | `KDF` | — | 1.0 | passed | 2155 |
+| 2026-12-16 | 795024 | 4225835 | `PBKDF` | — | 1.0 | passed | 110 |
+| 2026-12-21 | 795600 | 4235201 | `ACVP-AES-XTS` | — | 2.0 | passed | 400 |
+| 2026-12-21 | 795603 | 4235206 | `CMAC-AES` | — | 1.0 | passed | 756 |
+| 2026-12-21 | 795604 | 4235207 | `ACVP-AES-ECB` | — | 1.0 | passed | 2144 |
+| 2026-12-21 | 795605 | 4235208 | `ACVP-AES-CBC` | — | 1.0 | passed | 2156 |
+| 2026-12-21 | 795606 | 4235209 | `ACVP-AES-CTR` | — | 1.0 | passed | 2630 |
+| 2026-12-21 | 795607 | 4235210 | `ACVP-AES-GCM` | — | 1.0 | passed | 540 |
+| 2026-12-21 | 795608 | 4235211 | `ACVP-AES-CCM` | — | 1.0 | passed | 6570 |
+| 2026-12-21 | 795609 | 4235212 | `ACVP-AES-KW` | — | 1.0 | passed | 7200 |
+| 2026-12-21 | 795610 | 4235213 | `ACVP-AES-KWP` | — | 1.0 | passed | 7200 |
 
 </details>
 
@@ -395,7 +407,7 @@ session and has held since.
 There is **1 exception after that date**, listed in the table
 above rather than smoothed over: vector set 3851852 on 2026-05-11.
 
-**Case counts are partial.** A count appears only where the full verdict body was retained — 98 of 171 sets, and 24 of 59 algorithms. It is
+**Case counts are partial.** A count appears only where the full verdict body was retained — 109 of 182 sets, and 29 of 60 algorithms. It is
 left blank rather than estimated elsewhere, so the project's overall test-case total cannot be
 rebuilt from this page and is not claimed here.
 
