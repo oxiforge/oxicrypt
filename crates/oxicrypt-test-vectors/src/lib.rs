@@ -9,7 +9,7 @@
 //!
 //! ## Sources
 //!
-//!   * NIST CAVP Secure Hash Standard (SHS) byte-oriented ShortMsg
+//!   * NIST CAVP Secure Hash Standard (SHS) byte-oriented LongMsg
 //!     test vectors for SHA-1 and the SHA-2 family. Vendored under
 //!     `vendor/nist/cavp-shs/shabytetestvectors/`.
 //!   * NIST ACVP-Server `gen-val/json-files/<algorithm>/internalProjection.json`

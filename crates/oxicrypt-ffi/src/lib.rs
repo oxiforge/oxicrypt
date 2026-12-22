@@ -14925,6 +14925,27 @@ mod kat_tests {
             .collect()
     }
 
+    /// Whether `kats` begins with every self-test of the hash functions, then
+    /// of the XOFs, then of HMAC, each crate's in its own order.
+    fn starts_with_the_hash_family(kats: &[KatEntry]) -> bool {
+        let family = [oxicrypt_sha::KATS, oxicrypt_xof::KATS, oxicrypt_hmac::KATS].concat();
+        !family.is_empty() && names(kats).starts_with(&names(&family))
+    }
+
+    /// `oxi_init` tests the hash functions, the XOFs and HMAC before every
+    /// algorithm built on them.
+    #[test]
+    fn power_up_set_tests_the_hash_family_first() {
+        let (_, kats) = power_up_set();
+        assert!(starts_with_the_hash_family(&kats));
+
+        // A list with another algorithm first, or with HMAC before the XOFs.
+        let drbg_first = [oxicrypt_drbg::KATS, &kats[..]].concat();
+        assert!(!starts_with_the_hash_family(&drbg_first));
+        let hmac_second = [oxicrypt_sha::KATS, oxicrypt_hmac::KATS, oxicrypt_xof::KATS].concat();
+        assert!(!starts_with_the_hash_family(&hmac_second));
+    }
+
     /// `oxi_init` runs what `power_up_set` returns. Every approved
     /// algorithm crate this library links must have all of its KATs in
     /// that set, each exactly once, and nothing else may be in it.

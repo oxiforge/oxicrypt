@@ -30057,7 +30057,7 @@ constants:
   - name: SHA256_CAST_NAME
     module: oxicrypt-integrity
     type: '&str'
-    value: '"SHA-256 CAST (NIST CAVP SHA256ShortMsg Len=8, integrity key fingerprint)"'
+    value: '"SHA-256 CAST (NIST CAVP SHA256LongMsg Len=1304, integrity key fingerprint)"'
     description: The integrity group's SHA-256 CAST name; distinct from the name oxicrypt_sha::KATS gives the same test.
 
   - name: SIGNATURE_CONTEXT

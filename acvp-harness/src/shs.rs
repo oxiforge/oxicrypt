@@ -52,8 +52,8 @@
 //!
 //! # Algorithm coverage
 //!
-//! Seven handlers are registered, one per file vendored under
-//! `[cavp_shs]` in `vendor/nist/MANIFEST.toml`:
+//! Seven handlers are registered, one per algorithm of the files vendored
+//! under `[cavp_shs]` in `vendor/nist/MANIFEST.toml`:
 //!
 //! - `SHA-1`   (20 bytes)
 //! - `SHA-224` (28 bytes)

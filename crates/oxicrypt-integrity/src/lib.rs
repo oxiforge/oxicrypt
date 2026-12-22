@@ -913,7 +913,7 @@ pub const ML_DSA_CAST_NAME: &str =
 /// `oxicrypt_sha::KATS` gives the same test, so an inventory that lists
 /// both tells them apart.
 pub const SHA256_CAST_NAME: &str =
-    "SHA-256 CAST (NIST CAVP SHA256ShortMsg Len=8, integrity key fingerprint)";
+    "SHA-256 CAST (NIST CAVP SHA256LongMsg Len=1304, integrity key fingerprint)";
 
 /// Pre-operational integrity test, in the shape the module runner wants.
 ///
@@ -1034,6 +1034,36 @@ mod tests {
             KATS[2].run,
             super::integrity_self_test as Run
         ));
+    }
+
+    /// The SHA-256 CAST's name gives the identity `vendor/nist/MANIFEST.toml`
+    /// records for the vector it runs, as the name `oxicrypt_sha::KATS` has
+    /// for the same test does. `cast_constants_are_the_generated_vectors` in
+    /// `oxicrypt-sha` compares the compiled vector with that record.
+    #[test]
+    fn sha256_cast_name_matches_vector() {
+        let manifest = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../vendor/nist/MANIFEST.toml"),
+        )
+        .unwrap();
+        let row = manifest
+            .lines()
+            .find(|line| line.starts_with("SHA_256 = "))
+            .unwrap();
+        let between = |from: &str, to: &str| {
+            let (_, rest) = row.split_once(from).unwrap();
+            rest.split_once(to).unwrap().0
+        };
+        let file = between("shabytetestvectors/", ".rsp");
+        let bits = between("len_bits = ", ",");
+        let vector = std::format!("(NIST CAVP {file} Len={bits}");
+        assert_eq!(
+            super::SHA256_CAST_NAME,
+            std::format!("SHA-256 CAST {vector}, integrity key fingerprint)")
+        );
+        let service = std::format!("SHA-256 KAT {vector})");
+        assert!(oxicrypt_sha::KATS.iter().any(|k| k.name == service));
     }
 
     /// Each CAST runs, end to end, the algorithm crate's own known-answer

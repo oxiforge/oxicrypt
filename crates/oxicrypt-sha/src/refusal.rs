@@ -1,5 +1,5 @@
-//! Why an object refuses its output call, and the module-state read of an
-//! absorbing call.
+//! Why an object refuses its output call, and the two checks of an
+//! absorbing call: the module state and the message length.
 
 use oxicrypt_module::{Error, State};
 
@@ -29,6 +29,15 @@ pub(crate) fn admit_absorb() -> Result<(), Refusal> {
     match oxicrypt_module::state() {
         State::SelfTest | State::Operational => Ok(()),
         current => Err(Refusal::State(current)),
+    }
+}
+
+/// The length in bytes of a message of `total` bytes after `added` more,
+/// refused when it passes `max`.
+pub(crate) fn extended_len(total: u64, added: usize, max: u64) -> Result<u64, Refusal> {
+    match total.checked_add(added as u64) {
+        Some(sum) if sum <= max => Ok(sum),
+        _ => Err(Refusal::Input),
     }
 }
 

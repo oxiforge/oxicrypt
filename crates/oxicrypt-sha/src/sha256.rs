@@ -8,7 +8,8 @@
 //! are constants or the buffer length, always below the block length.
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
-use crate::refusal::{Refusal, admit_absorb, fail_by_value_form};
+use crate::CAST_SPLIT;
+use crate::refusal::{Refusal, admit_absorb, extended_len, fail_by_value_form};
 use oxicrypt_module::{
     Error, SelfTestFailure, SelfTestStarted, Service, require_allowed, require_operational,
     require_operational_for_output, require_self_test_started, require_self_test_started_token,
@@ -126,13 +127,13 @@ impl Sha256State {
             self.refuse(why);
             return;
         }
-        self.total_len = match self.total_len.checked_add(data.len() as u64) {
-            Some(total) if total <= MAX_MESSAGE => total,
-            _ => {
-                self.refuse(Refusal::Input);
+        match extended_len(self.total_len, data.len(), MAX_MESSAGE) {
+            Ok(total) => self.total_len = total,
+            Err(why) => {
+                self.refuse(why);
                 return;
             }
-        };
+        }
 
         let (head, data) =
             data.split_at(data.len().min((BLOCK_SIZE - self.buffer_len) % BLOCK_SIZE));
@@ -204,7 +205,7 @@ impl Sha256State {
         );
     }
 
-    #[cfg(any(test, feature = "fault-injection"))]
+    #[cfg(any(test, kani, feature = "fault-injection"))]
     #[allow(clippy::cast_possible_truncation)]
     pub(crate) fn preset_message_len(&mut self, bytes: u64) {
         self.total_len = bytes;
@@ -538,16 +539,28 @@ pub fn sha256_into(data: &[u8], out: &mut [u8; DIGEST_SIZE]) -> Result<(), Error
     h.finalize_into(out)
 }
 
-/// Power-up known-answer test of SHA-256, over a NIST CAVP short-message
-/// vector (`SHA256ShortMsg.rsp`, Len=8).
+/// Power-up known-answer test of SHA-256, over a NIST CAVP long-message
+/// vector (`SHA256LongMsg.rsp`, Len=1304).
 pub fn self_test() -> Result<(), SelfTestFailure> {
+    vector_self_test(
+        &oxicrypt_test_vectors::SHA_256_MSG,
+        &oxicrypt_test_vectors::SHA_256_MD,
+    )
+}
+
+/// [`self_test`] over the message `msg` with the digest `md`, `pub` for the
+/// test that fails the module with a corrupted vector.
+#[doc(hidden)]
+pub fn vector_self_test(msg: &[u8], md: &[u8; DIGEST_SIZE]) -> Result<(), SelfTestFailure> {
     let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
     let mut h = Sha256::new_internal().map_err(|_| SelfTestFailure)?;
-    h.update(&oxicrypt_test_vectors::SHA_256_MSG);
+    let (head, tail) = msg.split_at_checked(CAST_SPLIT).ok_or(SelfTestFailure)?;
+    h.update(head);
+    h.update(tail);
     let mut digest = [0u8; DIGEST_SIZE];
     h.finalize_into_with(&started, &mut digest)
         .map_err(|_| SelfTestFailure)?;
-    if digest == oxicrypt_test_vectors::SHA_256_MD {
+    if digest == *md {
         Ok(())
     } else {
         Err(SelfTestFailure)
@@ -591,15 +604,6 @@ mod tests {
         assert_eq!(
             digest_of::<Sha256>(&[b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"]),
             hex("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
-        );
-    }
-
-    #[test]
-    fn kat_one_million_a() {
-        // NIST SHA-256 long-message example.
-        assert_eq!(
-            digest_of::<Sha256>(&[&[b'a'; 1000][..]; 1000]),
-            hex("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
         );
     }
 

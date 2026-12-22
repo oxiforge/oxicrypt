@@ -4,7 +4,8 @@
 //! See `sha256.rs` for the reason for the lint allows.
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
-use crate::refusal::{Refusal, admit_absorb, fail_by_value_form};
+use crate::CAST_SPLIT;
+use crate::refusal::{Refusal, admit_absorb, extended_len, fail_by_value_form};
 use oxicrypt_module::{
     Error, SelfTestFailure, SelfTestStarted, Service, require_allowed, require_operational,
     require_operational_for_output, require_self_test_started, require_self_test_started_token,
@@ -15,6 +16,10 @@ pub const DIGEST_SIZE: usize = 64;
 
 /// Input block length of SHA-512 in bytes.
 pub const BLOCK_SIZE: usize = 128;
+
+/// The longest message in bytes, the bound of the byte counter. FIPS 180-4
+/// §5.1.2 allows up to 2^128 − 1 bits.
+pub(crate) const MAX_MESSAGE: u64 = u64::MAX;
 
 /// Bytes of the big-endian message length that ends the last block
 /// (FIPS 180-4 §5.1.2).
@@ -191,7 +196,7 @@ impl Sha512State {
     }
 
     /// Absorbs `data`, or refuses the object when the module state does not
-    /// admit it or the message would pass 2^64 − 1 bytes.
+    /// admit it or the message would pass [`MAX_MESSAGE`].
     pub(crate) fn update(&mut self, data: &[u8]) {
         if self.refused.is_some() {
             return;
@@ -200,11 +205,12 @@ impl Sha512State {
             self.refuse(why);
             return;
         }
-        if let Some(total) = self.total_len.checked_add(data.len() as u64) {
-            self.total_len = total;
-        } else {
-            self.refuse(Refusal::Input);
-            return;
+        match extended_len(self.total_len, data.len(), MAX_MESSAGE) {
+            Ok(total) => self.total_len = total,
+            Err(why) => {
+                self.refuse(why);
+                return;
+            }
         }
 
         let (head, data) =
@@ -278,7 +284,7 @@ impl Sha512State {
         );
     }
 
-    #[cfg(any(test, feature = "fault-injection"))]
+    #[cfg(any(test, kani, feature = "fault-injection"))]
     #[allow(clippy::cast_possible_truncation)]
     pub(crate) fn preset_message_len(&mut self, bytes: u64) {
         self.total_len = bytes;
@@ -518,16 +524,26 @@ pub fn sha512_into(data: &[u8], out: &mut [u8; DIGEST_SIZE]) -> Result<(), Error
     h.finalize_into(out)
 }
 
-/// Power-up known-answer test of SHA-512, over a NIST CAVP short-message
-/// vector (`SHA512ShortMsg.rsp`, Len=8).
+/// Power-up known-answer test of SHA-512, over a NIST CAVP long-message
+/// vector (`SHA512LongMsg.rsp`, Len=2608).
 pub fn self_test() -> Result<(), SelfTestFailure> {
+    vector_self_test(
+        &oxicrypt_test_vectors::SHA_512_MSG,
+        &oxicrypt_test_vectors::SHA_512_MD,
+    )
+}
+
+/// [`self_test`] over the message `msg` with the digest `md`.
+pub(crate) fn vector_self_test(msg: &[u8], md: &[u8; DIGEST_SIZE]) -> Result<(), SelfTestFailure> {
     let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
     let mut h = Sha512::new_internal().map_err(|_| SelfTestFailure)?;
-    h.update(&oxicrypt_test_vectors::SHA_512_MSG);
+    let (head, tail) = msg.split_at_checked(CAST_SPLIT).ok_or(SelfTestFailure)?;
+    h.update(head);
+    h.update(tail);
     let mut digest = [0u8; DIGEST_SIZE];
     h.finalize_into_with(&started, &mut digest)
         .map_err(|_| SelfTestFailure)?;
-    if digest == oxicrypt_test_vectors::SHA_512_MD {
+    if digest == *md {
         Ok(())
     } else {
         Err(SelfTestFailure)

@@ -9,13 +9,20 @@ url = "https://github.com/usnistgov/ACVP-Server"
 zip_url = "https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/shs/shabytetestvectors.zip"
 
 [cavp_shs.vectors]
-SHA_1 = { file = "cavp-shs/shabytetestvectors/SHA1ShortMsg.rsp", len_bits = 8, sha256 = "be0991ddc5372932d55804b11713c9140d10435ef4b316a0773e3506eec79cda" }
-SHA_224 = { file = "cavp-shs/shabytetestvectors/SHA224ShortMsg.rsp", len_bits = 8, sha256 = "0dad6656c08f77252f6ccb789e42284fd61fc53bba30e83162800aa3d2aa939f" }
-SHA_256 = { file = "cavp-shs/shabytetestvectors/SHA256ShortMsg.rsp", len_bits = 8, sha256 = "75e1cb83994638481808e225b9eb0c1ebd0c232d952ac42b61abce6363be283c" }
-SHA_384 = { file = "cavp-shs/shabytetestvectors/SHA384ShortMsg.rsp", len_bits = 8, sha256 = "7ea7bcf00fadc20949fae63703e40681ddf288fea808471cb3cbc95f3ec16811" }
-SHA_512 = { file = "cavp-shs/shabytetestvectors/SHA512ShortMsg.rsp", len_bits = 8, sha256 = "e53a36c03609e5a3e3cc4b6e117a499db7864c23ec825c6cec99503a45f40764" }
-SHA_512_224 = { file = "cavp-shs/shabytetestvectors/SHA512_224ShortMsg.rsp", len_bits = 8, sha256 = "9b11fb25ff08d8c708e098a22d013c5d38c068d1e398eb573d2055c053bffe75" }
-SHA_512_256 = { file = "cavp-shs/shabytetestvectors/SHA512_256ShortMsg.rsp", len_bits = 8, sha256 = "d8d5008b73f90cb92a8f8d4d9af745809ceef47af4cbeb2ee245cc6b153f5223" }
+SHA_1 = { file = "cavp-shs/shabytetestvectors/SHA1LongMsg.rsp", len_bits = 1304, sha256 = "c765dbc1609e9046b12f60a5285a88128dab4315080c94ce9f2a57a7b0b980be" }
+SHA_224 = { file = "cavp-shs/shabytetestvectors/SHA224LongMsg.rsp", len_bits = 1304, sha256 = "d37115e5d2286dde969c5e1b2275cd83ecb066366d7a38bb6b2b3adb4a88de89" }
+SHA_256 = { file = "cavp-shs/shabytetestvectors/SHA256LongMsg.rsp", len_bits = 1304, sha256 = "6fac36f37360bcf74ffcf4465c18e30d6d5a04cc90885b901fc3130c16060974" }
+SHA_384 = { file = "cavp-shs/shabytetestvectors/SHA384LongMsg.rsp", len_bits = 2608, sha256 = "536171765a4278c000ac3c9913edb2eed0ca7ccd5a10b72ed79fdfe7901a6d6a" }
+SHA_512 = { file = "cavp-shs/shabytetestvectors/SHA512LongMsg.rsp", len_bits = 2608, sha256 = "b1f3f05d5c209777954d49521d7ea1349447c36a0c52849e044bc397a27dd410" }
+SHA_512_224 = { file = "cavp-shs/shabytetestvectors/SHA512_224LongMsg.rsp", len_bits = 2608, sha256 = "fb578ff1f68713e7dbcfac052bd641a948002b15c7dccb008e5ef1dba9f8a47d" }
+SHA_512_256 = { file = "cavp-shs/shabytetestvectors/SHA512_256LongMsg.rsp", len_bits = 2608, sha256 = "d2454ce8dfcd7ea9b9ffbe44d35564ca82d2d6744fb4b36f5e056c6064fb0792" }
+SHA_1_ShortMsg = { file = "cavp-shs/shabytetestvectors/SHA1ShortMsg.rsp", sha256 = "be0991ddc5372932d55804b11713c9140d10435ef4b316a0773e3506eec79cda" }
+SHA_224_ShortMsg = { file = "cavp-shs/shabytetestvectors/SHA224ShortMsg.rsp", sha256 = "0dad6656c08f77252f6ccb789e42284fd61fc53bba30e83162800aa3d2aa939f" }
+SHA_256_ShortMsg = { file = "cavp-shs/shabytetestvectors/SHA256ShortMsg.rsp", sha256 = "75e1cb83994638481808e225b9eb0c1ebd0c232d952ac42b61abce6363be283c" }
+SHA_384_ShortMsg = { file = "cavp-shs/shabytetestvectors/SHA384ShortMsg.rsp", sha256 = "7ea7bcf00fadc20949fae63703e40681ddf288fea808471cb3cbc95f3ec16811" }
+SHA_512_ShortMsg = { file = "cavp-shs/shabytetestvectors/SHA512ShortMsg.rsp", sha256 = "e53a36c03609e5a3e3cc4b6e117a499db7864c23ec825c6cec99503a45f40764" }
+SHA_512_224_ShortMsg = { file = "cavp-shs/shabytetestvectors/SHA512_224ShortMsg.rsp", sha256 = "9b11fb25ff08d8c708e098a22d013c5d38c068d1e398eb573d2055c053bffe75" }
+SHA_512_256_ShortMsg = { file = "cavp-shs/shabytetestvectors/SHA512_256ShortMsg.rsp", sha256 = "d8d5008b73f90cb92a8f8d4d9af745809ceef47af4cbeb2ee245cc6b153f5223" }
 
 # The archive and its four response files. The two folders hold the same
 # kind of cases: one gives the tweak as a data unit number, the other as
@@ -30,10 +37,10 @@ XTS_AES_128_hex = { file = "cavp-xts/format tweak value input - 128 hex str/XTSG
 XTS_AES_256_hex = { file = "cavp-xts/format tweak value input - 128 hex str/XTSGenAES256.rsp", sha256 = "3476dffb2707016e3c0c995061fe71c2ba2b2e579eda9d3bbf5f55cff8575795" }
 
 [acvp_server.sha3]
-SHA3_224 = { dir = "SHA3-224-2.0", tgId = 1, tcId = 312, sha256 = "9ae4b1480d15526b29498d442125dfcfe80d74fe74c1b56fa840b1fae702ae34" }
-SHA3_256 = { dir = "SHA3-256-2.0", tgId = 1, tcId = 87, sha256 = "dba4689436c7e440e61dc517210def3e8e09e50c0e9eff29ea66d89bdd0f2c63" }
-SHA3_384 = { dir = "SHA3-384-2.0", tgId = 1, tcId = 197, sha256 = "e9eae46bd676dc82e911dcc3af92ef0093e0118615b62ab431086fce47574396" }
-SHA3_512 = { dir = "SHA3-512-2.0", tgId = 1, tcId = 51, sha256 = "b0521468a178f7fd362d63319aa69b708885d08f0c71cee99ac70729f5bdf64b" }
+SHA3_224 = { dir = "SHA3-224-2.0", tgId = 1, tcId = 107, sha256 = "9ae4b1480d15526b29498d442125dfcfe80d74fe74c1b56fa840b1fae702ae34" }
+SHA3_256 = { dir = "SHA3-256-2.0", tgId = 1, tcId = 434, sha256 = "dba4689436c7e440e61dc517210def3e8e09e50c0e9eff29ea66d89bdd0f2c63" }
+SHA3_384 = { dir = "SHA3-384-2.0", tgId = 1, tcId = 160, sha256 = "e9eae46bd676dc82e911dcc3af92ef0093e0118615b62ab431086fce47574396" }
+SHA3_512 = { dir = "SHA3-512-2.0", tgId = 1, tcId = 210, sha256 = "b0521468a178f7fd362d63319aa69b708885d08f0c71cee99ac70729f5bdf64b" }
 
 [acvp_server.sha3_mct]
 SHA3_224_MCT = { dir = "SHA3-224-2.0", file = "mct-slice.json", groups = 1, tests = 1, results_kept = 5, sha256 = "e609404612921ce3af2c15a63fe5c0fd81060be7b83fbc40a2049c88bc1a61d2" }

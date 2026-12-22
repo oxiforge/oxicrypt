@@ -400,11 +400,13 @@ validates it. A dudect-style timing harness (`tools/ct-validation`) runs
 Welch's t-test across seventeen CSP-touching primitives. Two real timing leaks
 were discovered and fixed by this harness.
 
-Kani proofs, run by hand, cover single functions of AES (XTS included) and CMAC
-and the C interface's address-range checks, not the whole module;
-[`prd/aes.md`](prd/aes.md#memory-safety-and-verification) has the list and the
-limits. CI runs AES, CMAC and DRBG tests under Miri. The C interface's AES and
-DRBG functions have [fuzz targets](crates/oxicrypt-ffi/fuzz/).
+Kani proofs, run by hand, cover single functions of AES (XTS included), CMAC and
+the hash functions and the C interface's address-range checks, not the whole
+module; [`prd/aes.md`](prd/aes.md#memory-safety-and-verification) and
+[`prd/hash-and-hmac.md`](prd/hash-and-hmac.md#memory-safety-and-verification)
+have the lists and the limits. CI runs AES, CMAC, DRBG, hash and SHAKE tests
+under Miri. The C interface's AES and DRBG functions have
+[fuzz targets](crates/oxicrypt-ffi/fuzz/).
 
 ### Performance features
 

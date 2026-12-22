@@ -8,7 +8,7 @@
 //! constructors.
 //!
 //! The lint allows cover the lane arithmetic of FIPS 202, whose bounds are
-//! constants or the rate offset, never above the rate.
+//! constants or the rate offset, always below the rate.
 #![allow(
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects,
@@ -17,6 +17,7 @@
 )]
 
 use crate::refusal::{Refusal, admit_absorb};
+use core::ops::Range;
 use oxicrypt_module::{Error, SelfTestStarted, require_self_test_started};
 
 /// Width of the Keccak state, in lanes. Each lane is a `u64`.
@@ -134,6 +135,9 @@ pub fn keccak_f1600(state: &mut [u64; LANES]) {
 enum Phase {
     Absorbing,
     Squeezing,
+    /// Squeezing, with the whole rate written out: the next byte of output
+    /// needs a permutation.
+    Spent,
     Refused(Refusal),
 }
 
@@ -142,7 +146,7 @@ impl Phase {
     const fn squeeze_refusal(self) -> Option<Refusal> {
         match self {
             Self::Absorbing => Some(Refusal::Input),
-            Self::Squeezing => None,
+            Self::Squeezing | Self::Spent => None,
             Self::Refused(why) => Some(why),
         }
     }
@@ -178,7 +182,7 @@ const fn rate_is_valid(rate: usize) -> bool {
 #[derive(Clone)]
 pub struct Sponge<const RATE_BYTES: usize> {
     state: [u64; LANES],
-    /// Bytes absorbed or squeezed since the last permutation.
+    /// Position in the rate of the next byte, always below `RATE_BYTES`.
     offset: usize,
     phase: Phase,
 }
@@ -271,15 +275,11 @@ impl<const RATE_BYTES: usize> Sponge<RATE_BYTES> {
     pub fn squeeze(&mut self, mut out: &mut [u8]) -> Result<(), Error> {
         self.check_squeezing()?;
         while !out.is_empty() {
-            if self.offset == RATE_BYTES {
+            let run = next_run::<RATE_BYTES>(&mut self.offset, &mut self.phase, out.len(), || {
                 keccak_f1600(&mut self.state);
-                self.offset = 0;
-            }
-            let (now, rest) = out.split_at_mut(out.len().min(RATE_BYTES - self.offset));
-            for byte in now {
-                *byte = read_byte(&self.state, self.offset);
-                self.offset += 1;
-            }
+            });
+            let (now, rest) = out.split_at_mut(run.len());
+            read_run(&self.state, run.start, now);
             out = rest;
         }
         Ok(())
@@ -355,9 +355,60 @@ fn read_byte(state: &[u64; LANES], pos: usize) -> u8 {
     ((state[pos / 8] >> ((pos % 8) * 8)) & 0xff) as u8
 }
 
+/// Writes the bytes of the rate from `pos` on into `out`.
+#[inline]
+fn read_run(state: &[u64; LANES], pos: usize, out: &mut [u8]) {
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = read_byte(state, pos + i);
+    }
+}
+
+/// The bytes of the rate that a squeeze with `left` bytes to write, not 0,
+/// reads next: from `offset`, up to `left` of them and up to the end of the
+/// rate. If the rate is spent, calls `permute` first.
+///
+/// Moves `offset` past the run. At the end of the rate the phase becomes
+/// [`Phase::Spent`] and the position 0.
+#[inline]
+fn next_run<const RATE_BYTES: usize>(
+    offset: &mut usize,
+    phase: &mut Phase,
+    left: usize,
+    permute: impl FnOnce(),
+) -> Range<usize> {
+    if matches!(phase, Phase::Spent) {
+        permute();
+        *phase = Phase::Squeezing;
+    }
+    let start: usize = *offset;
+    let end: usize = start + left.min(RATE_BYTES - start);
+    *offset = end;
+    if end == RATE_BYTES {
+        *offset = 0;
+        *phase = Phase::Spent;
+    }
+    start..end
+}
+
 // ------------------------------------------------------------------------
 // Batched 4-way sponge
 // ------------------------------------------------------------------------
+
+/// Permutes the four states.
+#[inline]
+fn permute4(states: &mut [[u64; LANES]; 4]) {
+    // Returns `false` with the states untouched on a processor without
+    // AVX2.
+    #[cfg(feature = "accel-keccak")]
+    if oxicrypt_keccak_accel::keccak_f1600_x4(states) {
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::seam::count_calls(crate::seam::Function::Keccak, 4);
+        return;
+    }
+    for state in states {
+        keccak_f1600(state);
+    }
+}
 
 /// Four [`Sponge`]s over inputs of one length and outputs of one length,
 /// permuted together. The output equals that of four separate sponges.
@@ -370,8 +421,8 @@ fn read_byte(state: &[u64; LANES], pos: usize) -> u8 {
 #[derive(Clone)]
 pub struct Sponge4<const RATE_BYTES: usize> {
     states: [[u64; LANES]; 4],
-    /// Bytes absorbed or squeezed since the last permutation, the same for
-    /// the four states.
+    /// Position in the rate of the next byte, the same for the four states
+    /// and always below `RATE_BYTES`.
     offset: usize,
     phase: Phase,
 }
@@ -436,7 +487,7 @@ impl<const RATE_BYTES: usize> Sponge4<RATE_BYTES> {
             }
             self.offset += 1;
             if self.offset == RATE_BYTES {
-                self.permute4();
+                permute4(&mut self.states);
                 self.offset = 0;
             }
         }
@@ -453,7 +504,7 @@ impl<const RATE_BYTES: usize> Sponge4<RATE_BYTES> {
             xor_byte(state, self.offset, domain);
             xor_byte(state, RATE_BYTES - 1, 0x80);
         }
-        self.permute4();
+        permute4(&mut self.states);
         self.offset = 0;
         self.phase = Phase::Squeezing;
     }
@@ -481,31 +532,15 @@ impl<const RATE_BYTES: usize> Sponge4<RATE_BYTES> {
             oxicrypt_module::enter_error_state("sponge call order");
             return;
         }
-        for pos in 0..len {
-            if self.offset == RATE_BYTES {
-                self.permute4();
-                self.offset = 0;
+        let mut done = 0;
+        while done < len {
+            let run = next_run::<RATE_BYTES>(&mut self.offset, &mut self.phase, len - done, || {
+                permute4(&mut self.states);
+            });
+            for (state, out) in self.states.iter().zip(&mut outs) {
+                read_run(state, run.start, &mut out[done..done + run.len()]);
             }
-            for stream in 0..4 {
-                outs[stream][pos] = read_byte(&self.states[stream], self.offset);
-            }
-            self.offset += 1;
-        }
-    }
-
-    /// Permutes the four states.
-    #[inline]
-    fn permute4(&mut self) {
-        // Returns `false` with the states untouched on a processor without
-        // AVX2.
-        #[cfg(feature = "accel-keccak")]
-        if oxicrypt_keccak_accel::keccak_f1600_x4(&mut self.states) {
-            #[cfg(any(test, feature = "fault-injection"))]
-            crate::seam::count_calls(crate::seam::Function::Keccak, 4);
-            return;
-        }
-        for state in &mut self.states {
-            keccak_f1600(state);
+            done += run.len();
         }
     }
 
@@ -553,6 +588,9 @@ impl<const RATE_BYTES: usize> crate::seam::Inspect for Sponge4<RATE_BYTES> {
     }
 }
 
+#[cfg(kani)]
+mod proofs;
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -560,7 +598,6 @@ mod tests {
     use crate::common::{ensure_initialized, isolated};
     use crate::seam::Inspect;
     use oxicrypt_module::{Error, State, enter_error_state};
-    use std::vec::Vec;
 
     const RATE: usize = 136;
 
@@ -569,6 +606,7 @@ mod tests {
     enum At {
         Absorbing,
         Squeezing,
+        Spent,
         Refused,
     }
 
@@ -578,6 +616,10 @@ mod tests {
         match phase {
             At::Absorbing => {}
             At::Squeezing => sp.finalize(0x1f),
+            At::Spent => {
+                sp.finalize(0x1f);
+                sp.squeeze(&mut [0; RATE]).unwrap();
+            }
             At::Refused => {
                 sp.finalize(0x1f);
                 sp.finalize(0x1f);
@@ -595,11 +637,35 @@ mod tests {
         assert!(sp.reads_zero());
     }
 
+    /// Four streams, each unlike the others, squeezed by a whole rate, by
+    /// nothing and by one byte. `tests/sponge4_matches_single.rs` compares
+    /// more lengths.
+    #[test]
+    fn sponge4_streams_match_single_sponges() {
+        ensure_initialized();
+        let inputs: [&[u8]; 4] = [b"one", b"two", b"abc", b"xyz"];
+        let mut four = Sponge4::<RATE>::new();
+        four.absorb_4(inputs);
+        four.finalize_4(0x1f);
+        let mut outs = [[0; RATE + 1]; 4];
+        four.squeeze_4(outs.each_mut().map(|out| &mut out[..RATE]));
+        four.squeeze_4(outs.each_mut().map(|out| &mut out[RATE..RATE]));
+        four.squeeze_4(outs.each_mut().map(|out| &mut out[RATE..]));
+        for (input, out) in inputs.iter().zip(outs) {
+            let mut single = Sponge::<RATE>::new();
+            single.absorb(input);
+            single.finalize(0x1f);
+            let mut expected = [0; RATE + 1];
+            single.squeeze(&mut expected).unwrap();
+            assert_eq!(out, expected);
+        }
+    }
+
     #[test]
     fn sponge_phases() {
         ensure_initialized();
         let mut pairs = 0;
-        for phase in [At::Absorbing, At::Squeezing, At::Refused] {
+        for phase in [At::Absorbing, At::Squeezing, At::Spent, At::Refused] {
             // absorb
             let mut sp = sponge_at(phase);
             sp.absorb(b"more");
@@ -624,7 +690,7 @@ mod tests {
 
             // squeeze
             let mut sp = sponge_at(phase);
-            if matches!(phase, At::Squeezing) {
+            if matches!(phase, At::Squeezing | At::Spent) {
                 assert_eq!(sp.squeeze(&mut []), Ok(()));
                 assert_eq!(sp.squeeze(&mut [0; 40]), Ok(()));
             } else {
@@ -633,7 +699,7 @@ mod tests {
             }
             pairs += 1;
         }
-        assert_eq!(pairs, 9);
+        assert_eq!(pairs, 12);
 
         // SHAKE256 of the empty string (NIST SHA-3 examples).
         let mut sp = Sponge::<RATE>::new();
@@ -658,54 +724,5 @@ mod tests {
                 },
             );
         });
-    }
-
-    /// splitmix64, for reproducible inputs.
-    fn fill(seed: &mut u64, buf: &mut [u8]) {
-        for b in buf {
-            *seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut z = *seed;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            *b = ((z ^ (z >> 31)) & 0xff) as u8;
-        }
-    }
-
-    /// Compares [`Sponge4`] with four [`Sponge`]s over input lengths either
-    /// side of the rate and outputs of up to three rates.
-    fn sponge4_equals_4x_single<const R: usize>(mut seed: u64) {
-        ensure_initialized();
-        for domain in [0x1f, 0x06] {
-            for in_len in [0, 1, R - 1, R, R + 5, 2 * R + 3] {
-                for out_len in [1, R, 3 * R + 7] {
-                    let inputs: [Vec<u8>; 4] = core::array::from_fn(|_| {
-                        let mut input = std::vec![0u8; in_len];
-                        fill(&mut seed, &mut input);
-                        input
-                    });
-                    let single = inputs.each_ref().map(|input| {
-                        let mut out = std::vec![0u8; out_len];
-                        let mut sp = Sponge::<R>::new();
-                        sp.absorb(input);
-                        sp.finalize(domain);
-                        sp.squeeze(&mut out).unwrap();
-                        out
-                    });
-
-                    let mut batch: [Vec<u8>; 4] = core::array::from_fn(|_| std::vec![0u8; out_len]);
-                    let mut sp4 = Sponge4::<R>::new();
-                    sp4.absorb_4(inputs.each_ref().map(Vec::as_slice));
-                    sp4.finalize_4(domain);
-                    sp4.squeeze_4(batch.each_mut().map(Vec::as_mut_slice));
-                    assert_eq!(batch, single, "R={R} in_len={in_len} out_len={out_len}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn sponge4_matches_4x_single() {
-        sponge4_equals_4x_single::<168>(0x5301_4b45_0000_0001);
-        sponge4_equals_4x_single::<136>(0x5301_4b45_0000_0002);
     }
 }

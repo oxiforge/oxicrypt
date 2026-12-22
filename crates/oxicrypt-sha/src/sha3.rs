@@ -1,6 +1,7 @@
 //! SHA3-224, SHA3-256, SHA3-384 and SHA3-512 per FIPS 202 §6.1, over the
 //! sponge of `keccak`.
 
+use crate::CAST_SPLIT;
 use crate::keccak::Sponge;
 use crate::refusal::{Refusal, fail_by_value_form};
 use oxicrypt_module::{
@@ -190,6 +191,27 @@ impl<const RATE: usize, const OUT: usize> crate::seam::Inspect for Sha3<RATE, OU
     }
 }
 
+/// The known-answer test of each SHA-3 function, over the message `msg` with
+/// the digest `md`.
+pub(crate) fn vector_self_test<const RATE: usize, const OUT: usize>(
+    msg: &[u8],
+    md: &[u8; OUT],
+) -> Result<(), SelfTestFailure> {
+    let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
+    let mut h = Sha3::<RATE, OUT>::new_internal().map_err(|_| SelfTestFailure)?;
+    let (head, tail) = msg.split_at_checked(CAST_SPLIT).ok_or(SelfTestFailure)?;
+    h.update(head);
+    h.update(tail);
+    let mut digest = [0u8; OUT];
+    h.finalize_into_with(&started, &mut digest)
+        .map_err(|_| SelfTestFailure)?;
+    if digest == *md {
+        Ok(())
+    } else {
+        Err(SelfTestFailure)
+    }
+}
+
 // ========================================================================
 // SHA3-224
 // ========================================================================
@@ -246,19 +268,12 @@ pub fn sha3_224_into(data: &[u8], out: &mut [u8; SHA3_224_DIGEST_SIZE]) -> Resul
 }
 
 /// Power-up known-answer test of SHA3-224, over a NIST ACVP-Server vector
-/// (`SHA3-224-2.0`).
+/// (`SHA3-224-2.0`, tcId 107).
 pub fn self_test_224() -> Result<(), SelfTestFailure> {
-    let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
-    let mut h = Sha3_224::new_internal().map_err(|_| SelfTestFailure)?;
-    h.update(&oxicrypt_test_vectors::SHA3_224_MSG);
-    let mut digest = [0u8; SHA3_224_DIGEST_SIZE];
-    h.finalize_into_with(&started, &mut digest)
-        .map_err(|_| SelfTestFailure)?;
-    if digest == oxicrypt_test_vectors::SHA3_224_MD {
-        Ok(())
-    } else {
-        Err(SelfTestFailure)
-    }
+    vector_self_test::<SHA3_224_RATE, SHA3_224_DIGEST_SIZE>(
+        &oxicrypt_test_vectors::SHA3_224_MSG,
+        &oxicrypt_test_vectors::SHA3_224_MD,
+    )
 }
 
 // ========================================================================
@@ -317,19 +332,12 @@ pub fn sha3_256_into(data: &[u8], out: &mut [u8; SHA3_256_DIGEST_SIZE]) -> Resul
 }
 
 /// Power-up known-answer test of SHA3-256, over a NIST ACVP-Server vector
-/// (`SHA3-256-2.0`).
+/// (`SHA3-256-2.0`, tcId 434).
 pub fn self_test_256() -> Result<(), SelfTestFailure> {
-    let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
-    let mut h = Sha3_256::new_internal().map_err(|_| SelfTestFailure)?;
-    h.update(&oxicrypt_test_vectors::SHA3_256_MSG);
-    let mut digest = [0u8; SHA3_256_DIGEST_SIZE];
-    h.finalize_into_with(&started, &mut digest)
-        .map_err(|_| SelfTestFailure)?;
-    if digest == oxicrypt_test_vectors::SHA3_256_MD {
-        Ok(())
-    } else {
-        Err(SelfTestFailure)
-    }
+    vector_self_test::<SHA3_256_RATE, SHA3_256_DIGEST_SIZE>(
+        &oxicrypt_test_vectors::SHA3_256_MSG,
+        &oxicrypt_test_vectors::SHA3_256_MD,
+    )
 }
 
 // ========================================================================
@@ -388,19 +396,12 @@ pub fn sha3_384_into(data: &[u8], out: &mut [u8; SHA3_384_DIGEST_SIZE]) -> Resul
 }
 
 /// Power-up known-answer test of SHA3-384, over a NIST ACVP-Server vector
-/// (`SHA3-384-2.0`).
+/// (`SHA3-384-2.0`, tcId 160).
 pub fn self_test_384() -> Result<(), SelfTestFailure> {
-    let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
-    let mut h = Sha3_384::new_internal().map_err(|_| SelfTestFailure)?;
-    h.update(&oxicrypt_test_vectors::SHA3_384_MSG);
-    let mut digest = [0u8; SHA3_384_DIGEST_SIZE];
-    h.finalize_into_with(&started, &mut digest)
-        .map_err(|_| SelfTestFailure)?;
-    if digest == oxicrypt_test_vectors::SHA3_384_MD {
-        Ok(())
-    } else {
-        Err(SelfTestFailure)
-    }
+    vector_self_test::<SHA3_384_RATE, SHA3_384_DIGEST_SIZE>(
+        &oxicrypt_test_vectors::SHA3_384_MSG,
+        &oxicrypt_test_vectors::SHA3_384_MD,
+    )
 }
 
 // ========================================================================
@@ -459,19 +460,12 @@ pub fn sha3_512_into(data: &[u8], out: &mut [u8; SHA3_512_DIGEST_SIZE]) -> Resul
 }
 
 /// Power-up known-answer test of SHA3-512, over a NIST ACVP-Server vector
-/// (`SHA3-512-2.0`).
+/// (`SHA3-512-2.0`, tcId 210).
 pub fn self_test_512() -> Result<(), SelfTestFailure> {
-    let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
-    let mut h = Sha3_512::new_internal().map_err(|_| SelfTestFailure)?;
-    h.update(&oxicrypt_test_vectors::SHA3_512_MSG);
-    let mut digest = [0u8; SHA3_512_DIGEST_SIZE];
-    h.finalize_into_with(&started, &mut digest)
-        .map_err(|_| SelfTestFailure)?;
-    if digest == oxicrypt_test_vectors::SHA3_512_MD {
-        Ok(())
-    } else {
-        Err(SelfTestFailure)
-    }
+    vector_self_test::<SHA3_512_RATE, SHA3_512_DIGEST_SIZE>(
+        &oxicrypt_test_vectors::SHA3_512_MSG,
+        &oxicrypt_test_vectors::SHA3_512_MD,
+    )
 }
 
 #[cfg(test)]

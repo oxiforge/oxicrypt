@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** a SHA-2 message over 2^61 − 1 bytes (SHA-224, SHA-256) or 2^64 − 1 bytes (SHA-512 family) returns `Error::InvalidInput`.
 - **Breaking:** the output calls of the hash and SHAKE types return `Error::NotOperational`, and no output, when the module fails during the computation.
 - `oxicrypt-sha` zeroizes, in its portable code, the message schedule, the working variables and each buffered block of the hash functions, and the scratch arrays of the Keccak permutation.
+- The power-up self-test of each hash function runs a NIST vector longer than one block (for SHA-3, than its rate), fed in two updates, and each self-test name gives its vector.
+- `oxi selftest` runs the XOF self-tests before the HMAC self-tests.
 - `oxicrypt-xof` zeroizes the block buffer of ParallelHash after each block, on a refused call and on drop, and the inner digest of each block.
 - `HashAlg::digest_parts` in `oxicrypt-drbg` returns `Error::NotOperational`, and no digest, when the module fails during the computation.
 - The `oxicrypt` crate's build refuses a relative `OXICRYPT_LIB_DIR` and shows the path it would have read. Its refusal without `OXICRYPT_LIB_FINGERPRINT` says where the project publishes its release key's fingerprint, and a build without `OXICRYPT_LIB_DIR` that links the library warns that the variable is not set (cargo shows a crates.io dependency's warning only with `-vv`).

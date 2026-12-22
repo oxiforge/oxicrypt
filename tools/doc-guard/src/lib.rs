@@ -42,6 +42,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     mod acceleration_surface;
+    mod hash_casts;
     mod hash_sources;
     mod validated_configuration;
 

@@ -31,7 +31,9 @@
 //! # Power-up self-tests
 //!
 //! [`KATS`] holds one known-answer test per algorithm, over NIST CAVP
-//! (SHA-1, SHA-2) and ACVP-Server (SHA-3) vectors.
+//! (SHA-1, SHA-2) and ACVP-Server (SHA-3) vectors. Each message is longer
+//! than one block, or than the rate, and goes in as two updates that part
+//! inside a block; the whole digest is compared.
 //!
 //! # Sensitive security parameters
 //!
@@ -90,6 +92,8 @@ use oxicrypt_module::KatEntry;
 mod doctests;
 #[doc(hidden)]
 pub mod keccak;
+#[cfg(kani)]
+mod proofs;
 mod refusal;
 #[cfg(any(test, feature = "fault-injection"))]
 #[doc(hidden)]
@@ -149,51 +153,56 @@ pub use sha512_t::{
     DIGEST_SIZE_224 as SHA512_224_DIGEST_SIZE, DIGEST_SIZE_256 as SHA512_256_DIGEST_SIZE,
 };
 
+/// The bytes each known-answer test of [`KATS`] feeds in its first update.
+/// The split lies inside a block, or inside the rate, of every algorithm, so
+/// both updates pass bytes through the buffered path.
+const CAST_SPLIT: usize = 100;
+
 /// Power-up known-answer tests for every algorithm this crate implements,
 /// for the module's full test inventory.
 pub const KATS: &[KatEntry] = &[
     KatEntry {
-        name: "SHA-1 KAT (NIST CAVP SHA1ShortMsg Len=8)",
+        name: "SHA-1 KAT (NIST CAVP SHA1LongMsg Len=1304)",
         run: sha1::self_test,
     },
     KatEntry {
-        name: "SHA-224 KAT (NIST CAVP SHA224ShortMsg Len=8)",
+        name: "SHA-224 KAT (NIST CAVP SHA224LongMsg Len=1304)",
         run: sha224::self_test,
     },
     KatEntry {
-        name: "SHA-256 KAT (NIST CAVP SHA256ShortMsg Len=8)",
+        name: "SHA-256 KAT (NIST CAVP SHA256LongMsg Len=1304)",
         run: sha256::self_test,
     },
     KatEntry {
-        name: "SHA-384 KAT (NIST CAVP SHA384ShortMsg Len=8)",
+        name: "SHA-384 KAT (NIST CAVP SHA384LongMsg Len=2608)",
         run: sha384::self_test,
     },
     KatEntry {
-        name: "SHA-512 KAT (NIST CAVP SHA512ShortMsg Len=8)",
+        name: "SHA-512 KAT (NIST CAVP SHA512LongMsg Len=2608)",
         run: sha512::self_test,
     },
     KatEntry {
-        name: "SHA-512/224 KAT (NIST CAVP SHA512_224ShortMsg Len=8)",
+        name: "SHA-512/224 KAT (NIST CAVP SHA512_224LongMsg Len=2608)",
         run: sha512_t::self_test_224,
     },
     KatEntry {
-        name: "SHA-512/256 KAT (NIST CAVP SHA512_256ShortMsg Len=8)",
+        name: "SHA-512/256 KAT (NIST CAVP SHA512_256LongMsg Len=2608)",
         run: sha512_t::self_test_256,
     },
     KatEntry {
-        name: "SHA3-224 KAT (NIST ACVP-Server SHA3-224-2.0)",
+        name: "SHA3-224 KAT (NIST ACVP-Server SHA3-224-2.0 tcId 107)",
         run: sha3::self_test_224,
     },
     KatEntry {
-        name: "SHA3-256 KAT (NIST ACVP-Server SHA3-256-2.0)",
+        name: "SHA3-256 KAT (NIST ACVP-Server SHA3-256-2.0 tcId 434)",
         run: sha3::self_test_256,
     },
     KatEntry {
-        name: "SHA3-384 KAT (NIST ACVP-Server SHA3-384-2.0)",
+        name: "SHA3-384 KAT (NIST ACVP-Server SHA3-384-2.0 tcId 160)",
         run: sha3::self_test_384,
     },
     KatEntry {
-        name: "SHA3-512 KAT (NIST ACVP-Server SHA3-512-2.0)",
+        name: "SHA3-512 KAT (NIST ACVP-Server SHA3-512-2.0 tcId 210)",
         run: sha3::self_test_512,
     },
 ];

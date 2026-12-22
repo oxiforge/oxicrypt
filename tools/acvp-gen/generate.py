@@ -16,7 +16,9 @@ Sources:
     https://github.com/usnistgov/ACVP-Server
 
 Selection policy: for each hash, MAC and KDF variant we pick a single
-byte-aligned AFT (Algorithm Functional Test) case; the AES slices keep
+byte-aligned AFT (Algorithm Functional Test) or long-message case, for
+SHA-3 the shortest above the rate and for SHA-1 and SHA-2 the shortest that
+takes every path of `update` in the self-test; the AES slices keep
 the cases their `pick_aes_*` function describes. Whenever ACVP
 tests only a truncated output (HMAC, truncated KBKDF), the KAT in
 Rust truncates the primitive output to the ACVP macLen / keyOutLength
@@ -44,6 +46,10 @@ from pathlib import Path
 
 # ACVP-Server commit pinned for this generator run.
 ACVP_COMMIT = "3611942ea10c070dd8bc6afec5682d56c307de8a"
+
+# The bytes a hash self-test feeds in its first update: `CAST_SPLIT` of
+# crates/oxicrypt-sha/src/lib.rs.
+CAST_SPLIT = 100
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -75,7 +81,7 @@ def rust_usize_const(name: str, value: int, comment: str) -> str:
 
 
 def parse_shs_rsp(path: Path) -> list[dict]:
-    """Parse a CAVS ShortMsg.rsp file into a list of {Len, Msg, MD}."""
+    """Parse a CAVS message-test .rsp file into a list of {Len, Msg, MD}."""
     out: list[dict] = []
     current: dict = {}
     with path.open() as f:
@@ -98,33 +104,60 @@ def parse_shs_rsp(path: Path) -> list[dict]:
     return out
 
 
-def pick_shs_vector(path: Path) -> dict:
-    """Pick the first byte-aligned ShortMsg test case with a non-empty msg."""
-    tests = parse_shs_rsp(path)
-    for tc in tests:
-        if tc["Len"] > 0 and tc["Len"] % 8 == 0:
-            tc["msg_bytes"] = bytes.fromhex(tc["Msg"])
-            tc["md_bytes"] = bytes.fromhex(tc["MD"])
-            return tc
-    raise RuntimeError(f"no byte-aligned ShortMsg in {path}")
+def takes_every_path(msg_bytes: int, block_bytes: int) -> bool:
+    """Whether a message fed as `CAST_SPLIT` bytes and the rest completes a
+    buffered block, passes a whole block that is not buffered, and leaves a
+    remainder."""
+    first, second = CAST_SPLIT, msg_bytes - CAST_SPLIT
+    if second <= 0:
+        return False
+    buffered = first % block_bytes
+    fill = block_bytes - buffered
+    if buffered == 0 or second < fill:
+        return False
+    direct = first // block_bytes + (second - fill) // block_bytes
+    return direct > 0 and (second - fill) % block_bytes > 0
 
 
-def pick_sha3_vector(json_path: Path) -> dict:
+def pick_shs_vector(path: Path, block_bytes: int) -> dict:
+    """Pick the shortest byte-aligned case that `takes_every_path` accepts."""
+    tests = [
+        tc
+        for tc in parse_shs_rsp(path)
+        if tc["Len"] % 8 == 0 and takes_every_path(tc["Len"] // 8, block_bytes)
+    ]
+    if not tests:
+        raise RuntimeError(f"no case of {path} takes every path of the self-test")
+    tc = min(tests, key=lambda t: t["Len"])
+    tc["msg_bytes"] = bytes.fromhex(tc["Msg"])
+    tc["md_bytes"] = bytes.fromhex(tc["MD"])
+    return tc
+
+
+def pick_sha3_vector(json_path: Path, rate_bytes: int) -> dict:
+    """Pick the shortest byte-aligned AFT case whose message is longer than
+    the rate, so that the self-test permutes while absorbing."""
     d = json.loads(json_path.read_text())
     tg = d["testGroups"][0]
-    for tc in tg["tests"]:
-        ml = int(tc["len"])
-        if 0 < ml <= 64 and ml % 8 == 0:
-            return {
-                "algorithm": d["algorithm"],
-                "revision": d["revision"],
-                "tgId": tg["tgId"],
-                "tcId": tc["tcId"],
-                "len_bits": ml,
-                "msg_bytes": bytes.fromhex(tc["msg"]),
-                "md_bytes": bytes.fromhex(tc["md"]),
-            }
-    raise RuntimeError(f"no byte-aligned SHA-3 test in {json_path}")
+    if tg["testType"] != "AFT":
+        raise RuntimeError(f"the first group of {json_path} is not AFT")
+    tests = [
+        tc
+        for tc in tg["tests"]
+        if int(tc["len"]) % 8 == 0 and int(tc["len"]) > 8 * rate_bytes
+    ]
+    if not tests:
+        raise RuntimeError(f"no byte-aligned case above {rate_bytes} bytes in {json_path}")
+    tc = min(tests, key=lambda t: (int(t["len"]), int(t["tcId"])))
+    return {
+        "algorithm": d["algorithm"],
+        "revision": d["revision"],
+        "tgId": tg["tgId"],
+        "tcId": tc["tcId"],
+        "len_bits": int(tc["len"]),
+        "msg_bytes": bytes.fromhex(tc["msg"]),
+        "md_bytes": bytes.fromhex(tc["md"]),
+    }
 
 
 def pick_shake_vector(json_path: Path, prefer_max_out: int = 600) -> dict:
@@ -866,20 +899,22 @@ def write_kda_hkdf_slice(
 
 
 SHA_CAVP_FILES = [
-    ("SHA_1", "SHA1ShortMsg.rsp", "SHA-1"),
-    ("SHA_224", "SHA224ShortMsg.rsp", "SHA-224"),
-    ("SHA_256", "SHA256ShortMsg.rsp", "SHA-256"),
-    ("SHA_384", "SHA384ShortMsg.rsp", "SHA-384"),
-    ("SHA_512", "SHA512ShortMsg.rsp", "SHA-512"),
-    ("SHA_512_224", "SHA512_224ShortMsg.rsp", "SHA-512/224"),
-    ("SHA_512_256", "SHA512_256ShortMsg.rsp", "SHA-512/256"),
+    # (stem, long-message file, display, block length in bytes)
+    ("SHA_1", "SHA1LongMsg.rsp", "SHA-1", 64),
+    ("SHA_224", "SHA224LongMsg.rsp", "SHA-224", 64),
+    ("SHA_256", "SHA256LongMsg.rsp", "SHA-256", 64),
+    ("SHA_384", "SHA384LongMsg.rsp", "SHA-384", 128),
+    ("SHA_512", "SHA512LongMsg.rsp", "SHA-512", 128),
+    ("SHA_512_224", "SHA512_224LongMsg.rsp", "SHA-512/224", 128),
+    ("SHA_512_256", "SHA512_256LongMsg.rsp", "SHA-512/256", 128),
 ]
 
 SHA3_ACVP_DIRS = [
-    ("SHA3_224", "SHA3-224-2.0"),
-    ("SHA3_256", "SHA3-256-2.0"),
-    ("SHA3_384", "SHA3-384-2.0"),
-    ("SHA3_512", "SHA3-512-2.0"),
+    # (stem, acvp_dir, rate in bytes)
+    ("SHA3_224", "SHA3-224-2.0", 144),
+    ("SHA3_256", "SHA3-256-2.0", 136),
+    ("SHA3_384", "SHA3-384-2.0", 104),
+    ("SHA3_512", "SHA3-512-2.0", 72),
 ]
 
 SHAKE_ACVP_DIRS = [
@@ -1075,7 +1110,7 @@ GENERATED_HEADER = """\
 //
 // Sources:
 //   * NIST CAVP Secure Hash Standard byte test vectors for SHA-1
-//     and the SHA-2 family (SHS ShortMsg).
+//     and the SHA-2 family (SHS LongMsg).
 //   * NIST ACVP-Server gen-val/json-files for SHA-3, SHAKE, HMAC,
 //     SP 800-108 Rev. 1 KBKDF (Counter, Feedback, Double-Pipeline
 //     Iteration modes), SP 800-56C Rev 2 Two-Step KDA-HKDF, and
@@ -1229,16 +1264,26 @@ def main() -> int:
 
     rust_parts.append("// ===== SHA-1 / SHA-2 family (NIST CAVP SHS) =====\n")
     manifest.append("[cavp_shs.vectors]")
-    for stem, filename, display in SHA_CAVP_FILES:
+    # The short-message files are vendored for the harness and hold no
+    # self-test vector.
+    short_rows: list[str] = []
+    for stem, filename, display, block_bytes in SHA_CAVP_FILES:
+        short = filename.replace("LongMsg", "ShortMsg")
+        for name in (filename, short):
+            src = args.cavp_shs / name
+            if not src.exists():
+                print(f"missing CAVP file: {src}", file=sys.stderr)
+                return 1
+            dst = vendor / "cavp-shs" / "shabytetestvectors" / name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(src.read_bytes())
+        short_rows.append(
+            f'{stem}_ShortMsg = {{ file = "cavp-shs/shabytetestvectors/{short}", '
+            f'sha256 = "{sha256_file(args.cavp_shs / short)}" }}'
+        )
         src = args.cavp_shs / filename
-        if not src.exists():
-            print(f"missing CAVP file: {src}", file=sys.stderr)
-            return 1
         sha = sha256_file(src)
-        tc = pick_shs_vector(src)
-        dst = vendor / "cavp-shs" / "shabytetestvectors" / filename
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(src.read_bytes())
+        tc = pick_shs_vector(src, block_bytes)
         rust_parts.append(
             f"// {display} — CAVP {filename} Len={tc['Len']}\n"
             f"// Source: vendor/nist/cavp-shs/shabytetestvectors/{filename}\n"
@@ -1263,17 +1308,18 @@ def main() -> int:
             f'{stem} = {{ file = "cavp-shs/shabytetestvectors/{filename}", '
             f'len_bits = {tc["Len"]}, sha256 = "{sha}" }}'
         )
+    manifest.extend(short_rows)
     manifest.append("")
 
     rust_parts.append("// ===== SHA-3 family (NIST ACVP-Server) =====\n")
     manifest.append("[acvp_server.sha3]")
-    for stem, algo_dir in SHA3_ACVP_DIRS:
+    for stem, algo_dir, rate_bytes in SHA3_ACVP_DIRS:
         src = args.acvp_cache / f"{algo_dir}.json"
         if not src.exists():
             print(f"missing ACVP file: {src}", file=sys.stderr)
             return 1
         sha = sha256_file(src)
-        tc = pick_sha3_vector(src)
+        tc = pick_sha3_vector(src, rate_bytes)
         write_sha3_slice(vendor, algo_dir, tc, sha)
         display = tc["algorithm"]
         rust_parts.append(

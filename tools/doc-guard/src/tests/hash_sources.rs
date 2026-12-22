@@ -26,14 +26,14 @@ const TOKEN_CALL: &str = "require_self_test_started_token()?;";
 // ----- readers -----
 
 /// `text` with each run of white space made one space.
-fn collapsed(text: &str) -> String {
+pub(super) fn collapsed(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The code of `src`: comments, literals and test items blanked, every byte
 /// offset kept. A statement or a field under a test attribute stays, read as
 /// code.
-fn production_code(src: &str) -> String {
+pub(super) fn production_code(src: &str) -> String {
     without_test_items(&statement_attributes_blanked(&blank_comments_and_literals(
         src,
     )))
@@ -63,7 +63,7 @@ fn owner(text: &str, at: usize) -> String {
 }
 
 /// The bodies, braces included, of the functions of `text` named `name`.
-fn bodies<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+pub(super) fn bodies<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
     functions(text)
         .into_iter()
         .filter(|(n, ..)| n == name)
@@ -73,7 +73,7 @@ fn bodies<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
 
 /// Where `name` is called in `text`, as a method, a path or a plain function,
 /// its definitions left out.
-fn calls(text: &str, name: &str) -> Vec<usize> {
+pub(super) fn calls(text: &str, name: &str) -> Vec<usize> {
     text.match_indices(name)
         .map(|(at, _)| at)
         .filter(|&at| {
@@ -100,7 +100,7 @@ fn shake_region(src: &str) -> String {
 
 /// `src` with `from` replaced by `to`, failing when it is not there: a
 /// control over an unchanged copy shows nothing.
-fn changed(src: &str, from: &str, to: &str) -> String {
+pub(super) fn changed(src: &str, from: &str, to: &str) -> String {
     assert!(src.contains(from), "the source no longer holds `{from}`");
     src.replacen(from, to, 1)
 }
@@ -132,7 +132,7 @@ const HASH_CORES: [Core; 9] = [
         buffers: &["compress_buffer"],
         reviewed: &[
             ("finalize_with", "out", RETURNED),
-            ("self_test", "digest", VECTOR),
+            ("vector_self_test", "digest", VECTOR),
         ],
     },
     Core {
@@ -144,7 +144,7 @@ const HASH_CORES: [Core; 9] = [
             ("finalize", "out", RETURNED),
             ("finalize_with", "out", RETURNED),
             ("sha224", "out", RETURNED),
-            ("self_test", "digest", VECTOR),
+            ("vector_self_test", "digest", VECTOR),
         ],
     },
     Core {
@@ -156,7 +156,7 @@ const HASH_CORES: [Core; 9] = [
             ("finalize", "out", RETURNED),
             ("finalize_with", "out", RETURNED),
             ("sha256", "out", RETURNED),
-            ("self_test", "digest", VECTOR),
+            ("vector_self_test", "digest", VECTOR),
         ],
     },
     Core {
@@ -168,7 +168,7 @@ const HASH_CORES: [Core; 9] = [
             ("finalize", "out", RETURNED),
             ("finalize_with", "out", RETURNED),
             ("sha384", "out", RETURNED),
-            ("self_test", "digest", VECTOR),
+            ("vector_self_test", "digest", VECTOR),
         ],
     },
     Core {
@@ -180,7 +180,7 @@ const HASH_CORES: [Core; 9] = [
             ("finalize", "out", RETURNED),
             ("finalize_with", "out", RETURNED),
             ("sha512", "out", RETURNED),
-            ("self_test", "digest", VECTOR),
+            ("vector_self_test", "digest", VECTOR),
         ],
     },
     Core {
@@ -193,8 +193,8 @@ const HASH_CORES: [Core; 9] = [
             ("finalize_with", "out", RETURNED),
             ("sha512_224", "out", RETURNED),
             ("sha512_256", "out", RETURNED),
-            ("self_test_224", "digest", VECTOR),
-            ("self_test_256", "digest", VECTOR),
+            ("vector_self_test_224", "digest", VECTOR),
+            ("vector_self_test_256", "digest", VECTOR),
         ],
     },
     Core {
@@ -209,10 +209,7 @@ const HASH_CORES: [Core; 9] = [
             ("sha3_256", "out", RETURNED),
             ("sha3_384", "out", RETURNED),
             ("sha3_512", "out", RETURNED),
-            ("self_test_224", "digest", VECTOR),
-            ("self_test_256", "digest", VECTOR),
-            ("self_test_384", "digest", VECTOR),
-            ("self_test_512", "digest", VECTOR),
+            ("vector_self_test", "digest", VECTOR),
         ],
     },
     Core {
@@ -233,7 +230,15 @@ const HASH_CORES: [Core; 9] = [
 
 /// Calls in these files whose results are not arrays: lengths, borrowed
 /// slices and the combinators of `Result` and `Option`.
-const NON_ARRAY_CALLS: [&str; 5] = ["as_chunks", "len", "map_err", "or_else", "split_at"];
+const NON_ARRAY_CALLS: [&str; 7] = [
+    "as_chunks",
+    "len",
+    "map_err",
+    "ok_or",
+    "or_else",
+    "split_at",
+    "split_at_checked",
+];
 
 /// The zeroizing bindings the hash cores hold: one aggregate for each
 /// compression function and the permutation, and one buffer for each

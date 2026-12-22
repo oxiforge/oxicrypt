@@ -857,12 +857,12 @@ jobs:
             target/release/c-integration/signed/liboxicrypt_ffi.so \
             target/release/oxicrypt-integrity-sign
 
-  # The lock-protected static cell behind the DRBG seed path, the AES modes,
-  # CMAC, and the AES and DRBG functions of the C interface are checked for
-  # undefined behaviour under Miri; the SpinCell tests build the cell with a
-  # reduced spin bound.
+  # The lock-protected static cell behind the DRBG seed path, the hash
+  # functions, SHAKE, the AES modes, CMAC, and the AES and DRBG functions of
+  # the C interface are checked for undefined behaviour under Miri; the
+  # SpinCell tests build the cell with a reduced spin bound.
   miri:
-    name: "Miri: SpinCell, module setting, AES and DRBG interface soundness"
+    name: "Miri: SpinCell, module setting, hash functions, AES and DRBG interface soundness"
     runs-on: ubuntu-latest
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
@@ -905,6 +905,36 @@ jobs:
             grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-module.log \
               || { echo "no $filter test of oxicrypt-module passed under Miri" >&2; exit 1; }
           done
+      # Every unit test of oxicrypt-sha. The skipped tests, matched by their
+      # whole names, run in the test job: the last reads the vendored NIST
+      # files, which Miri's isolation refuses, and the others start a child
+      # process, which Miri cannot do.
+      # Fail closed on a run that passes no test.
+      - run: |
+          set -o pipefail
+          cargo +nightly miri test -p oxicrypt-sha --lib -- --exact \
+            --skip keccak::tests::sponge_phases \
+            --skip sha1::tests::length_bound_refuses_without_digest \
+            --skip sha256::tests::length_bound_refuses_without_digest \
+            --skip sha512::tests::length_bound_refuses_without_digest \
+            --skip tests::final_state_check \
+            --skip tests::token_forms_read_no_state \
+            --skip tests::cast_constants_are_the_generated_vectors 2>&1 | tee /tmp/miri-sha.log
+          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-sha.log \
+            || { echo "the oxicrypt-sha Miri run passed no tests" >&2; exit 1; }
+      # Every unit test of oxicrypt-xof. The skipped tests, matched by their
+      # whole names, start a child process, which Miri cannot do. They run in
+      # the test job.
+      # Fail closed on a run that passes no test.
+      - run: |
+          set -o pipefail
+          cargo +nightly miri test -p oxicrypt-xof --lib -- --exact \
+            --skip output_tests::hidden_forms_enter_error_state \
+            --skip output_tests::parallelhash_zeroizes_its_block_buffer \
+            --skip output_tests::final_state_check \
+            --skip output_tests::squeeze_returns_during_the_self_tests 2>&1 | tee /tmp/miri-xof.log
+          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-xof.log \
+            || { echo "the oxicrypt-xof Miri run passed no tests" >&2; exit 1; }
       # `testing-interfaces` builds the module as the ACVP tests do, with the
       # ECB and raw functions public.
       # `xts_cavp`, `xts_acvp_stealing` and `kats_xts_are_the_vendored_cases`

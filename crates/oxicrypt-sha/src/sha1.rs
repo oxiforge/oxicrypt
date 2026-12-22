@@ -7,7 +7,8 @@
 //! See `sha256.rs` for the reason for the lint allows.
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
-use crate::refusal::{Refusal, admit_absorb, fail_by_value_form};
+use crate::CAST_SPLIT;
+use crate::refusal::{Refusal, admit_absorb, extended_len, fail_by_value_form};
 use oxicrypt_module::{
     Error, SelfTestFailure, SelfTestStarted, Service, require_allowed, require_operational,
     require_self_test_started, require_self_test_started_token,
@@ -123,13 +124,13 @@ impl Sha1 {
             self.refuse(why);
             return;
         }
-        self.total_len = match self.total_len.checked_add(data.len() as u64) {
-            Some(total) if total <= MAX_MESSAGE => total,
-            _ => {
-                self.refuse(Refusal::Input);
+        match extended_len(self.total_len, data.len(), MAX_MESSAGE) {
+            Ok(total) => self.total_len = total,
+            Err(why) => {
+                self.refuse(why);
                 return;
             }
-        };
+        }
 
         let (head, data) =
             data.split_at(data.len().min((BLOCK_SIZE - self.buffer_len) % BLOCK_SIZE));
@@ -207,7 +208,7 @@ impl Sha1 {
 
     /// Sets the byte counter to `bytes` and the buffer to `bytes` modulo
     /// the block length zero bytes, for a test at the length bound.
-    #[cfg(any(test, feature = "fault-injection"))]
+    #[cfg(any(test, kani, feature = "fault-injection"))]
     #[doc(hidden)]
     #[allow(clippy::cast_possible_truncation)]
     pub fn preset_message_len(&mut self, bytes: u64) {
@@ -218,7 +219,7 @@ impl Sha1 {
 
     /// Pads and compresses the last blocks (FIPS 180-4 §5.1.1), leaving the
     /// digest in `state`.
-    fn pad(&mut self) -> Result<(), Error> {
+    pub(crate) fn pad(&mut self) -> Result<(), Error> {
         if let Some(why) = self.refused {
             return Err(why.error());
         }
@@ -231,7 +232,7 @@ impl Sha1 {
         Ok(())
     }
 
-    fn write(&self, out: &mut [u8; DIGEST_SIZE]) {
+    pub(crate) fn write(&self, out: &mut [u8; DIGEST_SIZE]) {
         for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(&self.state) {
             *bytes = word.to_be_bytes();
         }
@@ -394,16 +395,26 @@ pub fn sha1(_data: &[u8]) -> Result<[u8; DIGEST_SIZE], Error> {
     })
 }
 
-/// Power-up known-answer test of SHA-1, over a NIST CAVP short-message
-/// vector (`SHA1ShortMsg.rsp`, Len=8).
+/// Power-up known-answer test of SHA-1, over a NIST CAVP long-message
+/// vector (`SHA1LongMsg.rsp`, Len=1304).
 pub fn self_test() -> Result<(), SelfTestFailure> {
+    vector_self_test(
+        &oxicrypt_test_vectors::SHA_1_MSG,
+        &oxicrypt_test_vectors::SHA_1_MD,
+    )
+}
+
+/// [`self_test`] over the message `msg` with the digest `md`.
+pub(crate) fn vector_self_test(msg: &[u8], md: &[u8; DIGEST_SIZE]) -> Result<(), SelfTestFailure> {
     let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
     let mut h = Sha1::new_internal().map_err(|_| SelfTestFailure)?;
-    h.update(&oxicrypt_test_vectors::SHA_1_MSG);
+    let (head, tail) = msg.split_at_checked(CAST_SPLIT).ok_or(SelfTestFailure)?;
+    h.update(head);
+    h.update(tail);
     let mut digest = [0u8; DIGEST_SIZE];
     h.finalize_into_with(&started, &mut digest)
         .map_err(|_| SelfTestFailure)?;
-    if digest == oxicrypt_test_vectors::SHA_1_MD {
+    if digest == *md {
         Ok(())
     } else {
         Err(SelfTestFailure)
@@ -447,15 +458,6 @@ mod tests {
         assert_eq!(
             digest_of::<Sha1>(&[b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"]),
             hex("84983e441c3bd26ebaae4aa1f95129e5e54670f1")
-        );
-    }
-
-    #[test]
-    fn kat_one_million_a() {
-        // NIST SHA-1 long-message example.
-        assert_eq!(
-            digest_of::<Sha1>(&[&[b'a'; 1000][..]; 1000]),
-            hex("34aa973cd4c4daa4f61eeb2bdbad27316534016f")
         );
     }
 

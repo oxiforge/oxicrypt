@@ -1,6 +1,7 @@
 //! SHA-384 per FIPS 180-4 §6.5: SHA-512 with another initial hash value,
 //! truncated to 48 bytes.
 
+use crate::CAST_SPLIT;
 use crate::refusal::{Refusal, fail_by_value_form};
 use crate::sha512::{BLOCK_SIZE as SHA512_BLOCK, Sha512State};
 use oxicrypt_module::{
@@ -221,16 +222,26 @@ pub fn sha384_into(data: &[u8], out: &mut [u8; DIGEST_SIZE]) -> Result<(), Error
     h.finalize_into(out)
 }
 
-/// Power-up known-answer test of SHA-384, over a NIST CAVP short-message
-/// vector (`SHA384ShortMsg.rsp`, Len=8).
+/// Power-up known-answer test of SHA-384, over a NIST CAVP long-message
+/// vector (`SHA384LongMsg.rsp`, Len=2608).
 pub fn self_test() -> Result<(), SelfTestFailure> {
+    vector_self_test(
+        &oxicrypt_test_vectors::SHA_384_MSG,
+        &oxicrypt_test_vectors::SHA_384_MD,
+    )
+}
+
+/// [`self_test`] over the message `msg` with the digest `md`.
+pub(crate) fn vector_self_test(msg: &[u8], md: &[u8; DIGEST_SIZE]) -> Result<(), SelfTestFailure> {
     let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
     let mut h = Sha384::new_internal().map_err(|_| SelfTestFailure)?;
-    h.update(&oxicrypt_test_vectors::SHA_384_MSG);
+    let (head, tail) = msg.split_at_checked(CAST_SPLIT).ok_or(SelfTestFailure)?;
+    h.update(head);
+    h.update(tail);
     let mut digest = [0u8; DIGEST_SIZE];
     h.finalize_into_with(&started, &mut digest)
         .map_err(|_| SelfTestFailure)?;
-    if digest == oxicrypt_test_vectors::SHA_384_MD {
+    if digest == *md {
         Ok(())
     } else {
         Err(SelfTestFailure)

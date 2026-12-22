@@ -375,3 +375,169 @@ fn preset_message_len_matches_fed_zeros() {
     ensure_initialized();
     assert_eq!(each_counted!(preset_reads_back()), 7);
 }
+
+/// A self-test of [`crate::KATS`].
+struct Cast {
+    /// The name of its vector's row in `vendor/nist/MANIFEST.toml`.
+    row: &'static str,
+    /// The block length, or the rate.
+    block: usize,
+    /// The length of the whole digest.
+    len: usize,
+    msg: &'static [u8],
+    md: &'static [u8],
+    run: fn(&[u8], &[u8]) -> Result<(), SelfTestFailure>,
+}
+
+macro_rules! cast {
+    ($row:literal, $type:ty, $run:path) => {
+        Cast {
+            row: $row,
+            block: <$type>::BLOCK,
+            len: <$type>::LEN,
+            msg: <$type>::VECTOR.0,
+            md: <$type>::VECTOR.1,
+            run: |msg, md| $run(msg, md.try_into().unwrap()),
+        }
+    };
+}
+
+const CASTS: [Cast; 11] = [
+    cast!("SHA_1", crate::Sha1, crate::sha1::vector_self_test),
+    cast!("SHA_224", crate::Sha224, crate::sha224::vector_self_test),
+    cast!("SHA_256", crate::Sha256, crate::sha256::vector_self_test),
+    cast!("SHA_384", crate::Sha384, crate::sha384::vector_self_test),
+    cast!("SHA_512", crate::Sha512, crate::sha512::vector_self_test),
+    cast!(
+        "SHA_512_224",
+        crate::Sha512_224,
+        crate::sha512_t::vector_self_test_224
+    ),
+    cast!(
+        "SHA_512_256",
+        crate::Sha512_256,
+        crate::sha512_t::vector_self_test_256
+    ),
+    cast!(
+        "SHA3_224",
+        crate::sha3::Sha3_224,
+        crate::sha3::vector_self_test::<144, 28>
+    ),
+    cast!(
+        "SHA3_256",
+        crate::sha3::Sha3_256,
+        crate::sha3::vector_self_test::<136, 32>
+    ),
+    cast!(
+        "SHA3_384",
+        crate::sha3::Sha3_384,
+        crate::sha3::vector_self_test::<104, 48>
+    ),
+    cast!(
+        "SHA3_512",
+        crate::sha3::Sha3_512,
+        crate::sha3::vector_self_test::<72, 64>
+    ),
+];
+
+/// Each message is split inside a block. Its second part completes that block
+/// and ends inside another, and one of the two parts holds a whole block
+/// besides. Each expected value is a whole digest.
+#[test]
+fn cast_shapes() {
+    assert_eq!(crate::KATS.len(), CASTS.len());
+    let split = crate::CAST_SPLIT;
+    for cast in &CASTS {
+        let held = split % cast.block;
+        assert_ne!(held, 0, "{}", cast.row);
+        let past = cast.msg.len() - split;
+        let past = past.checked_sub(cast.block - held).unwrap();
+        assert_ne!(past % cast.block, 0, "{}", cast.row);
+        assert!(split / cast.block + past / cast.block > 0, "{}", cast.row);
+        assert_eq!(cast.md.len(), cast.len, "{}", cast.row);
+    }
+}
+
+#[test]
+fn cast_fails_on_any_flipped_byte() {
+    ensure_initialized();
+    for cast in &CASTS {
+        assert_eq!((cast.run)(cast.msg, cast.md), Ok(()), "{}", cast.row);
+        // Under Miri the first and the last byte, in every function.
+        let step = if cfg!(miri) { cast.md.len() - 1 } else { 1 };
+        for at in (0..cast.md.len()).step_by(step) {
+            let mut md = cast.md.to_vec();
+            md[at] ^= 0x01;
+            assert_eq!(
+                (cast.run)(cast.msg, &md),
+                Err(SelfTestFailure),
+                "{} byte {at}",
+                cast.row
+            );
+        }
+        // A message the split does not divide.
+        assert_eq!((cast.run)(b"short", cast.md), Err(SelfTestFailure));
+    }
+}
+
+/// The value after `key` and up to `end` in `text`.
+fn field<'a>(text: &'a str, key: &str, end: char) -> &'a str {
+    let (_, rest) = text.split_once(key).unwrap();
+    rest.split(end).next().unwrap().trim()
+}
+
+/// Each compiled vector is the case of the vendored NIST file its manifest
+/// row names, and the entry of [`crate::KATS`] at its place is named after
+/// that row.
+#[test]
+fn cast_constants_are_the_generated_vectors() {
+    let nist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/nist");
+    let read = |file: &str| std::fs::read_to_string(nist.join(file)).unwrap();
+    let manifest = read("MANIFEST.toml");
+    assert_eq!(crate::KATS.len(), CASTS.len());
+    for (cast, kat) in CASTS.iter().zip(crate::KATS) {
+        let row = manifest
+            .lines()
+            .find(|line| line.starts_with(&format!("{} = ", cast.row)))
+            .unwrap();
+        // `SHA_512_224` is the row of SHA-512/224.
+        let algorithm = cast.row.replacen('_', "-", 1).replace('_', "/");
+        let (source, msg, md) = if row.contains("len_bits") {
+            let bits = field(row, "len_bits = ", ',');
+            assert_eq!(bits.parse(), Ok(cast.msg.len() * 8), "{}", cast.row);
+            let path = field(row, "file = \"", '"');
+            let (_, stem) = path.trim_end_matches(".rsp").rsplit_once('/').unwrap();
+            let file = read(path).replace('\r', "");
+            let case = file
+                .split_once(&format!("\nLen = {bits}\n"))
+                .map(|(_, case)| case)
+                .unwrap();
+            (
+                format!("CAVP {stem} Len={bits}"),
+                field(case, "Msg = ", '\n').to_lowercase(),
+                field(case, "MD = ", '\n').to_lowercase(),
+            )
+        } else {
+            let dir = field(row, "dir = \"", '"');
+            let file = read(&format!(
+                "acvp-server/gen-val/json-files/{dir}/kat-slice.json"
+            ));
+            let group = field(row, "tgId = ", ',');
+            assert_eq!(field(&file, "\"tgId\": ", ','), group, "{}", cast.row);
+            let id = field(row, "tcId = ", ',');
+            assert_eq!(field(&file, "\"tcId\": ", ','), id, "{}", cast.row);
+            assert_eq!(
+                field(&file, "\"len\": ", ',').parse(),
+                Ok(cast.msg.len() * 8)
+            );
+            (
+                format!("ACVP-Server {dir} tcId {id}"),
+                field(&file, "\"msg\": \"", '"').to_lowercase(),
+                field(&file, "\"md\": \"", '"').to_lowercase(),
+            )
+        };
+        assert_eq!(kat.name, format!("{algorithm} KAT (NIST {source})"));
+        assert_eq!(crate::common::hex(&msg), cast.msg, "{}", cast.row);
+        assert_eq!(crate::common::hex(&md), cast.md, "{}", cast.row);
+    }
+}

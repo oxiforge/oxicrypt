@@ -36,7 +36,7 @@ const KINDS: [(DrbgKind, u32); 9] = [
 #[test]
 fn module_sha256_known_answers() {
     let m = module();
-    // NIST CAVP SHA256ShortMsg.rsp, Len = 8, via oxicrypt-test-vectors.
+    // NIST CAVP SHA256LongMsg.rsp, Len = 1304, via oxicrypt-test-vectors.
     assert_eq!(
         m.sha256(&oxicrypt_test_vectors::SHA_256_MSG).unwrap(),
         oxicrypt_test_vectors::SHA_256_MD

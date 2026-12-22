@@ -160,12 +160,12 @@ vector each is checked against:
 $ oxi selftest
 integrity (3)
   ok    ML-DSA-87 CAST (signature verification, FIPS 204, integrity technique)
-  ok    SHA-256 CAST (NIST CAVP SHA256ShortMsg Len=8, integrity key fingerprint)
+  ok    SHA-256 CAST (NIST CAVP SHA256LongMsg Len=1304, integrity key fingerprint)
   ok    Module image integrity (ML-DSA-87 signature over the typed extent)
 entropy source (1)
   ok    jitter source, environment row OE-1; assurance only on the tested machine
 sha (11)
-  ok    SHA-256 KAT (NIST CAVP SHA256ShortMsg Len=8)
+  ok    SHA-256 KAT (NIST CAVP SHA256LongMsg Len=1304)
   ...
 aes (33)
   ok    AES-256-GCM KAT (McGrew-Viega test case 15, encrypt+decrypt)

@@ -223,7 +223,7 @@ fn sha256_is_refused_under_cnsa2() {
 #[test]
 fn sha384_known_answers() {
     let m = module();
-    // NIST CAVP SHA384ShortMsg.rsp, Len = 8, via oxicrypt-test-vectors.
+    // NIST CAVP SHA384LongMsg.rsp, Len = 2608, via oxicrypt-test-vectors.
     assert_eq!(
         m.sha384(&oxicrypt_test_vectors::SHA_384_MSG).unwrap(),
         oxicrypt_test_vectors::SHA_384_MD

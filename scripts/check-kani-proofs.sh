@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs the Kani proofs of the AES modes, of CMAC, of the C interface and of
-# the module's acceleration setting, by
+# Runs the Kani proofs of the AES modes, of CMAC, of the C interface, of the
+# module's acceleration setting and of the hash functions, by
 #
 #   cargo kani -p <crate> --output-format terse
 #
@@ -46,6 +46,9 @@ oxicrypt-ffi proofs::implementation_info_writes_only_on_success
 oxicrypt-ffi rbg::proofs::out_of_range_is_exactly_too_long_or_wrapping
 oxicrypt-ffi rbg::proofs::write_out_writes_only_the_bytes_given
 oxicrypt-module proofs::acceleration_decodes_every_byte
+oxicrypt-sha keccak::proofs::sponge_offsets_stay_in_rate
+oxicrypt-sha proofs::sha2_counter_refuses_exactly_past_bound
+oxicrypt-sha proofs::sha2_padding_stays_in_buffer
 '
 
 if [ "$#" -gt 0 ]; then

@@ -1,6 +1,7 @@
 //! SHA-512/224 and SHA-512/256 per FIPS 180-4 §6.6 and §6.7: SHA-512 with
 //! other initial hash values, truncated to 28 and 32 bytes.
 
+use crate::CAST_SPLIT;
 use crate::refusal::{Refusal, fail_by_value_form};
 use crate::sha512::{BLOCK_SIZE as SHA512_BLOCK, Sha512State};
 use oxicrypt_module::{
@@ -227,15 +228,28 @@ pub fn sha512_224_into(data: &[u8], out: &mut [u8; DIGEST_SIZE_224]) -> Result<(
 }
 
 /// Power-up known-answer test of SHA-512/224, over a NIST CAVP
-/// short-message vector (`SHA512_224ShortMsg.rsp`, Len=8).
+/// long-message vector (`SHA512_224LongMsg.rsp`, Len=2608).
 pub fn self_test_224() -> Result<(), SelfTestFailure> {
+    vector_self_test_224(
+        &oxicrypt_test_vectors::SHA_512_224_MSG,
+        &oxicrypt_test_vectors::SHA_512_224_MD,
+    )
+}
+
+/// [`self_test_224`] over the message `msg` with the digest `md`.
+pub(crate) fn vector_self_test_224(
+    msg: &[u8],
+    md: &[u8; DIGEST_SIZE_224],
+) -> Result<(), SelfTestFailure> {
     let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
     let mut h = Sha512_224::new_internal().map_err(|_| SelfTestFailure)?;
-    h.update(&oxicrypt_test_vectors::SHA_512_224_MSG);
+    let (head, tail) = msg.split_at_checked(CAST_SPLIT).ok_or(SelfTestFailure)?;
+    h.update(head);
+    h.update(tail);
     let mut digest = [0u8; DIGEST_SIZE_224];
     h.finalize_into_with(&started, &mut digest)
         .map_err(|_| SelfTestFailure)?;
-    if digest == oxicrypt_test_vectors::SHA_512_224_MD {
+    if digest == *md {
         Ok(())
     } else {
         Err(SelfTestFailure)
@@ -461,15 +475,28 @@ pub fn sha512_256_into(data: &[u8], out: &mut [u8; DIGEST_SIZE_256]) -> Result<(
 }
 
 /// Power-up known-answer test of SHA-512/256, over a NIST CAVP
-/// short-message vector (`SHA512_256ShortMsg.rsp`, Len=8).
+/// long-message vector (`SHA512_256LongMsg.rsp`, Len=2608).
 pub fn self_test_256() -> Result<(), SelfTestFailure> {
+    vector_self_test_256(
+        &oxicrypt_test_vectors::SHA_512_256_MSG,
+        &oxicrypt_test_vectors::SHA_512_256_MD,
+    )
+}
+
+/// [`self_test_256`] over the message `msg` with the digest `md`.
+pub(crate) fn vector_self_test_256(
+    msg: &[u8],
+    md: &[u8; DIGEST_SIZE_256],
+) -> Result<(), SelfTestFailure> {
     let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
     let mut h = Sha512_256::new_internal().map_err(|_| SelfTestFailure)?;
-    h.update(&oxicrypt_test_vectors::SHA_512_256_MSG);
+    let (head, tail) = msg.split_at_checked(CAST_SPLIT).ok_or(SelfTestFailure)?;
+    h.update(head);
+    h.update(tail);
     let mut digest = [0u8; DIGEST_SIZE_256];
     h.finalize_into_with(&started, &mut digest)
         .map_err(|_| SelfTestFailure)?;
-    if digest == oxicrypt_test_vectors::SHA_512_256_MD {
+    if digest == *md {
         Ok(())
     } else {
         Err(SelfTestFailure)
