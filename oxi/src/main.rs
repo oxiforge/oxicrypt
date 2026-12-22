@@ -160,9 +160,10 @@ fn usage() -> ExitCode {
     eprintln!("  a seed on the command line is visible to anyone who can read the process list.");
     eprintln!();
     eprintln!("Algorithms:");
-    eprintln!("  sha1, sha224, sha256, sha384, sha512");
+    eprintln!("  sha224, sha256, sha384, sha512");
     eprintln!("  sha512-224, sha512-256");
     eprintln!("  sha3-224, sha3-256, sha3-384, sha3-512");
+    eprintln!("  sha1, accepted by hmac only");
     eprintln!();
     eprintln!("Exit codes:");
     eprintln!("  0  success");

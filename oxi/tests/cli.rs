@@ -286,6 +286,30 @@ fn signing_makes_the_next_invocation_operational() {
     assert_eq!(code, 0, "a service must run once signed: {stderr}");
 }
 
+/// The module refuses SHA-1 as a digest in every profile and offers it
+/// within HMAC.
+#[test]
+fn hash_sha1_reports_the_refusal_and_prints_no_digest() {
+    let oxi = scratch("sha1");
+    sign(&oxi);
+
+    let (code, stdout, stderr) = run(&oxi, &["hash", "sha1", OXI]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(stdout, "");
+    let refusal = oxicrypt_module::Error::AlgorithmRestricted {
+        service: oxicrypt_module::Service::Sha1,
+    };
+    assert_eq!(stderr, format!("oxi hash: {refusal}\n"));
+
+    let key = "0b".repeat(20);
+    let (code, stdout, stderr) = run(&oxi, &["hmac", "sha1", &key, OXI]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stdout.is_empty());
+
+    let (_, _, usage) = run(&oxi, &["--help"]);
+    assert!(usage.contains("sha1, accepted by hmac only"), "{usage}");
+}
+
 /// A binary built without a verifying key says so, and says how to build one
 /// that has one, rather than reporting a missing signature.
 #[test]

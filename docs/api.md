@@ -10,7 +10,7 @@ build the rustdoc with `cargo doc --workspace --no-deps`.
 |-------|---------|----------|
 | `oxicrypt-module` | Module state machine, self-test runner | Yes |
 | `oxicrypt-integrity` | Pre-operational software integrity check (§7.10.2.2) | No (`std`) |
-| `oxicrypt-sha` | SHA-1, SHA-2, SHA-3 hash families | Yes |
+| `oxicrypt-sha` | SHA-2 and SHA-3 hash families, and SHA-1 for HMAC | Yes |
 | `oxicrypt-xof` | SHAKE, cSHAKE, KMAC, TupleHash, ParallelHash | Yes |
 | `oxicrypt-hmac` | HMAC over all 11 approved hashes | Yes |
 | `oxicrypt-cmac` | AES-CMAC (SP 800-38B) | Yes |
@@ -85,24 +85,37 @@ PowerOff ──initialize_with_tests()──> SelfTest ──(all KATs pass)─�
 
 | Function | Output | Standard |
 |----------|--------|----------|
-| `sha1(data)` | `[u8; 20]` | FIPS 180-4 |
 | `sha224(data)` | `[u8; 28]` | FIPS 180-4 |
 | `sha256(data)` | `[u8; 32]` | FIPS 180-4 |
 | `sha384(data)` | `[u8; 48]` | FIPS 180-4 |
 | `sha512(data)` | `[u8; 64]` | FIPS 180-4 |
+| `sha512_224(data)` | `[u8; 28]` | FIPS 180-4 |
+| `sha512_256(data)` | `[u8; 32]` | FIPS 180-4 |
 | `sha3_224(data)` | `[u8; 28]` | FIPS 202 |
 | `sha3_256(data)` | `[u8; 32]` | FIPS 202 |
 | `sha3_384(data)` | `[u8; 48]` | FIPS 202 |
 | `sha3_512(data)` | `[u8; 64]` | FIPS 202 |
 
+These return the digest by value and are for public input. For a secret,
+each has an `_into` form, such as
+`sha256_into(data: &[u8], out: &mut [u8; 32]) -> Result<(), Error>`, which
+leaves `out` unchanged on an error.
+
 ### Streaming hashers
 
-All hashers share the same interface: `new() -> Result<Self, Error>`,
-`update(&mut self, data: &[u8])`, `finalize(self) -> [u8; N]`.
+All hashers share the same interface:
+`update(&mut self, data: &[u8])`,
+`finalize_into(self, out: &mut [u8; N]) -> Result<(), Error>` and, for
+public input, `finalize(self) -> Result<[u8; N], Error>`. The SHA-2 types are
+built with `new() -> Result<Self, Error>`, and the SHA-3 types with
+`new_224` to `new_512`.
 
-Types: `Sha1`, `Sha224`, `Sha256`, `Sha384`, `Sha512`,
-`sha512_t::Sha512_224`, `sha512_t::Sha512_256`,
-`Sha3_224`, `Sha3_256`, `Sha3_384`, `Sha3_512`.
+Types: `Sha224`, `Sha256`, `Sha384`, `Sha512`, `Sha512_224`, `Sha512_256`,
+`sha3::Sha3_224`, `sha3::Sha3_256`, `sha3::Sha3_384`, `sha3::Sha3_512`.
+
+SHA-1 is not a service as a digest: `Sha1::new` and `sha1` return
+`Error::AlgorithmRestricted` under every profile. HMAC-SHA-1 and the key
+derivation over it use it internally.
 
 ## HMAC — `oxicrypt_hmac`
 

@@ -20,10 +20,12 @@
 //!   representation SP 800-90A specifies.
 //! * The reseed interval is hardcoded at `2^48`, the value SP 800-90A
 //!   Table 2 gives for every hash variant.
-//! * Hash algorithm hand-off uses the `_internal` constructors
-//!   exported by `oxicrypt-sha`, which skip the operational gate so that
-//!   DRBG self-tests can run during `SelfTest`, and return
-//!   `NotOperational` unless the module is `Operational`, or is in
+//! * Hash algorithm hand-off uses the `_internal` constructors and the
+//!   `finalize_into_with` forms of `oxicrypt-sha`, which skip the
+//!   operational gate so that DRBG self-tests can run during `SelfTest`.
+//!   Each digest call takes the token those forms need, and reads the
+//!   module state again before it copies the digest out. Either read
+//!   returns `NotOperational` unless the module is `Operational`, or is in
 //!   `SelfTest` on the thread running the power-up self-tests.
 //!
 //! # Testing interfaces
@@ -72,7 +74,7 @@ use core::marker::PhantomData;
 
 use oxicrypt_module::{
     Error, Rbg, RbgError, Service, require_allowed, require_operational,
-    require_operational_for_output, require_self_test_started,
+    require_operational_for_output, require_self_test_started, require_self_test_started_token,
 };
 use oxicrypt_sha::sha256::Sha256;
 use oxicrypt_sha::sha384::Sha384;
@@ -146,10 +148,10 @@ pub trait HashAlg: crate::sealed::Sealed {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] unless
+    /// Returns [`Error::NotOperational`], with `out` unwritten, unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests); the hash is built by `oxicrypt-sha`'s `new_internal`.
+    /// self-tests), both at entry and after the digest is computed.
     fn digest_parts(parts: &[&[u8]], out: &mut [u8]) -> Result<(), Error>;
 }
 
@@ -164,16 +166,27 @@ impl crate::sealed::Sealed for Sha256Alg {}
 impl crate::sealed::Sealed for Sha384Alg {}
 impl crate::sealed::Sealed for Sha512Alg {}
 
+/// The state read between the last computation of a digest and its copy into
+/// the caller's buffer.
+fn recheck_state() -> Result<(), Error> {
+    #[cfg(test)]
+    oxicrypt_sha::seam::reach(oxicrypt_sha::seam::Checkpoint::Release);
+    require_self_test_started()
+}
+
 impl HashAlg for Sha256Alg {
     const OUTLEN: usize = 32;
     const SEEDLEN: usize = 55; // 440 bits
     const DRBG_SERVICE: Service = Service::HashDrbgSha256;
     fn digest_parts(parts: &[&[u8]], out: &mut [u8]) -> Result<(), Error> {
+        let started = require_self_test_started_token()?;
         let mut ctx = Sha256::new_internal()?;
         for p in parts {
             ctx.update(p);
         }
-        let digest = Wiped(ctx.finalize()?);
+        let mut digest = Wiped([0; 32]);
+        ctx.finalize_into_with(&started, &mut digest.0)?;
+        recheck_state()?;
         out[..32].copy_from_slice(&digest);
         Ok(())
     }
@@ -184,11 +197,14 @@ impl HashAlg for Sha384Alg {
     const SEEDLEN: usize = 111; // 888 bits
     const DRBG_SERVICE: Service = Service::HashDrbgSha384;
     fn digest_parts(parts: &[&[u8]], out: &mut [u8]) -> Result<(), Error> {
+        let started = require_self_test_started_token()?;
         let mut ctx = Sha384::new_internal()?;
         for p in parts {
             ctx.update(p);
         }
-        let digest = Wiped(ctx.finalize()?);
+        let mut digest = Wiped([0; 48]);
+        ctx.finalize_into_with(&started, &mut digest.0)?;
+        recheck_state()?;
         out[..48].copy_from_slice(&digest);
         Ok(())
     }
@@ -199,11 +215,14 @@ impl HashAlg for Sha512Alg {
     const SEEDLEN: usize = 111; // 888 bits
     const DRBG_SERVICE: Service = Service::HashDrbgSha512;
     fn digest_parts(parts: &[&[u8]], out: &mut [u8]) -> Result<(), Error> {
+        let started = require_self_test_started_token()?;
         let mut ctx = Sha512::new_internal()?;
         for p in parts {
             ctx.update(p);
         }
-        let digest = Wiped(ctx.finalize()?);
+        let mut digest = Wiped([0; 64]);
+        ctx.finalize_into_with(&started, &mut digest.0)?;
+        recheck_state()?;
         out[..64].copy_from_slice(&digest);
         Ok(())
     }
@@ -918,6 +937,41 @@ mod tests {
         assert_eq!(super::wipe_witness::take(), Some(true));
         // Control: nothing dropped, nothing recorded.
         assert_eq!(super::wipe_witness::take(), None);
+    }
+
+    /// A module that fails while a digest is computed gets no digest from a
+    /// direct call of `digest_parts`.
+    #[test]
+    fn digest_parts_rechecks_the_state() {
+        use crate::common::{ensure_initialized, isolated_case};
+        use oxicrypt_sha::seam::{Checkpoint, fail_module_at};
+
+        fn case<A: HashAlg>(name: &str) {
+            isolated_case(
+                module_path!(),
+                "digest_parts_rechecks_the_state",
+                name,
+                || {
+                    ensure_initialized();
+                    let mut out = [0x5a_u8; 64];
+                    A::digest_parts(&[b"a", b"bc"], &mut out).unwrap();
+                    assert_ne!(out, [0x5a; 64]);
+
+                    let mut out = [0x5a_u8; 64];
+                    fail_module_at(Checkpoint::Release);
+                    assert_eq!(
+                        A::digest_parts(&[b"a", b"bc"], &mut out),
+                        Err(Error::NotOperational {
+                            current: oxicrypt_module::State::Error
+                        })
+                    );
+                    assert_eq!(out, [0x5a; 64]);
+                },
+            );
+        }
+        case::<Sha256Alg>("SHA-256");
+        case::<Sha384Alg>("SHA-384");
+        case::<Sha512Alg>("SHA-512");
     }
 
     /// Hash_df finishes at 255 blocks, the most its one-byte counter

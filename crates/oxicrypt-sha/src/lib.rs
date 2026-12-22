@@ -1,11 +1,11 @@
-//! Approved hash functions: SHA-1, the SHA-2 family, and the
-//! SHA-3 family.
+//! Approved hash functions: the SHA-2 family and the SHA-3 family, and
+//! SHA-1 for HMAC.
 //!
 //! # Approved algorithms
 //!
 //! | Algorithm | Standard | Module |
 //! |-----------|----------|--------|
-//! | SHA-1       | FIPS 180-4 §6.1 | [`sha1`](mod@sha1) |
+//! | SHA-1, within HMAC only | FIPS 180-4 §6.1 | [`sha1`](mod@sha1) |
 //! | SHA-224     | FIPS 180-4 §6.3 | [`sha224`](mod@sha224) |
 //! | SHA-256     | FIPS 180-4 §6.2 | [`sha256`](mod@sha256) |
 //! | SHA-384     | FIPS 180-4 §6.5 | [`sha384`](mod@sha384) |
@@ -17,56 +17,83 @@
 //! | SHA3-384    | FIPS 202 §6.1  | [`sha3`]    |
 //! | SHA3-512    | FIPS 202 §6.1  | [`sha3`]    |
 //!
-//! SHA-1 is retained as an **approved hash for legacy use and
-//! non-digital-signature KDF/HMAC contexts** per SP 800-131A
-//! Rev. 2. It is **not** approved for new digital-signature
-//! generation; `oxicrypt-rsa` and `oxicrypt-ecdsa` do not expose any
-//! SHA-1 sign path.
+//! SHA-1 is not offered as a digest: [`Sha1::new`] and [`sha1()`] are
+//! refused in every profile. HMAC-SHA-1 and the key derivation functions
+//! over it use it through the hidden forms of [`Sha1`].
+//!
+//! # Message length
+//!
+//! SHA-1, SHA-224 and SHA-256 accept at most 2^61 − 1 bytes and the
+//! SHA-512 family 2^64 − 1. A longer message yields
+//! [`Error::InvalidInput`](oxicrypt_module::Error::InvalidInput) and no
+//! digest. SHA-3 has no bound.
 //!
 //! # Power-up self-tests
 //!
-//! [`KATS`] exposes one [`oxicrypt_module::KatEntry`] per algorithm,
-//! driven by short-message vectors sourced from NIST CAVP
-//! (SHA-1, SHA-2 family) and ACVP-Server (SHA-3 family).
+//! [`KATS`] holds one known-answer test per algorithm, over NIST CAVP
+//! (SHA-1, SHA-2) and ACVP-Server (SHA-3) vectors.
 //!
 //! # Sensitive security parameters
 //!
-//! Hash functions are keyless public primitives; their outputs are public.
-//! However, when hash state is used as the inner state of an HMAC
-//! construction (key absorbed via ipad), it becomes a CSP. All
-//! SHA-1/SHA-2 streaming types implement `Drop` to volatile-zeroize
-//! `state` and `buffer` fields via `oxicrypt-zeroize`. The `Sponge`
-//! type (used by SHA-3 and SHAKE, and by KMAC via `oxicrypt-xof`) also
-//! implements `Drop` to zeroize the 200-byte Keccak state.
+//! A hash function has no key, but its input and digest can be secret, and
+//! as the inner state of an HMAC its state is a CSP. Every hash type and
+//! the Keccak sponge zeroize their state and buffer on drop; each
+//! compression function and the permutation zeroize their named
+//! intermediates; a block compressed from a buffer is zeroized there. Copies
+//! the compiler makes in registers or on the stack are outside what the
+//! code can zeroize. The `_into` functions write a digest straight into the
+//! caller's storage; the functions that return an array are for public
+//! input.
 //!
 //! # FIPS module gating
 //!
-//! Hash primitives that are used directly by callers gate on
-//! [`oxicrypt_module::require_operational`]. Internal consumers
-//! (HMAC, KDFs, DRBGs) reach into the hidden `*_internal`
-//! surface so they keep working during `SelfTest`.
+//! Constructors and one-shot functions gate on
+//! [`oxicrypt_module::require_operational`] and
+//! [`oxicrypt_module::require_allowed`]. An update reads the module state
+//! before it compresses, and an output function checks it before and after
+//! the computation. Other algorithm crates and the self-tests use hidden
+//! forms that also run during the power-up self-tests.
+//!
+//! # The `fault-injection` feature (default OFF)
+//!
+//! It compiles the `seam` module and `preset_message_len`, the entry points
+//! of tests that fail the module inside a call or start at the length
+//! bound.
 //!
 //! # Usage
 //!
-//! All one-shot hash functions and streaming hasher types are
-//! re-exported at the crate root for convenience:
-//!
 //! ```ignore
-//! use oxicrypt_sha::sha256;       // one-shot function (re-export)
-//! use oxicrypt_sha::Sha256;       // streaming hasher  (re-export)
 //! use oxicrypt_module::initialize_with_tests;
 //!
-//! initialize_with_tests(oxicrypt_integrity::KATS, oxicrypt_sha::KATS).unwrap();
-//! let digest = sha256(b"abc").unwrap();
+//! initialize_with_tests(oxicrypt_integrity::KATS, oxicrypt_sha::KATS)?;
+//! let digest = oxicrypt_sha::sha256(b"abc")?;
+//!
+//! let mut hasher = oxicrypt_sha::Sha256::new()?;
+//! hasher.update(b"abc");
+//! let mut out = [0; 32];
+//! hasher.finalize_into(&mut out)?;
 //! ```
 
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(any(test, feature = "fault-injection"))]
+extern crate std;
+
+// The shared test files name the crate as an integration test does.
+#[cfg(test)]
+extern crate self as oxicrypt_sha;
+
 use oxicrypt_module::KatEntry;
 
+#[cfg(doctest)]
+mod doctests;
 #[doc(hidden)]
 pub mod keccak;
+mod refusal;
+#[cfg(any(test, feature = "fault-injection"))]
+#[doc(hidden)]
+pub mod seam;
 pub mod sha1;
 pub mod sha224;
 pub mod sha256;
@@ -75,25 +102,34 @@ pub mod sha384;
 pub mod sha512;
 pub mod sha512_t;
 
-// ── Crate-root re-exports ────────────────────────────────────────
-//
-// Agents (and humans) expect `use oxicrypt_sha::sha256` to resolve
-// to the one-shot hash function, not a submodule.  Re-exporting the
-// most commonly used items at the crate root eliminates the most
-// frequent first-attempt import failure.
+#[cfg(test)]
+#[path = "../tests/digests/mod.rs"]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod common;
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::integer_division,
+    clippy::cast_possible_truncation,
+    clippy::arithmetic_side_effects,
+    clippy::unnecessary_wraps
+)]
+mod tests;
 
-// SHA-2 one-shot functions
+// One-shot functions. Each shares its name with its module, and the path
+// `oxicrypt_sha::sha256` resolves to either as the call needs.
 pub use sha1::sha1;
-pub use sha224::sha224;
-pub use sha256::sha256;
-pub use sha384::sha384;
-pub use sha512::sha512;
-pub use sha512_t::{sha512_224, sha512_256};
+pub use sha3::{
+    sha3_224, sha3_224_into, sha3_256, sha3_256_into, sha3_384, sha3_384_into, sha3_512,
+    sha3_512_into,
+};
+pub use sha224::{sha224, sha224_into};
+pub use sha256::{sha256, sha256_into};
+pub use sha384::{sha384, sha384_into};
+pub use sha512::{sha512, sha512_into};
+pub use sha512_t::{sha512_224, sha512_224_into, sha512_256, sha512_256_into};
 
-// SHA-3 one-shot functions
-pub use sha3::{sha3_224, sha3_256, sha3_384, sha3_512};
-
-// Streaming hasher types
 pub use sha1::Sha1;
 pub use sha224::Sha224;
 pub use sha256::Sha256;
@@ -101,17 +137,8 @@ pub use sha384::Sha384;
 pub use sha512::Sha512;
 pub use sha512_t::{Sha512_224, Sha512_256};
 
-// Digest and block sizes.
-//
-// Each is algorithm-prefixed rather than re-exported under its bare name.
-// `DIGEST_SIZE` is defined in six of the submodules above with six different
-// values, so `oxicrypt_sha::DIGEST_SIZE` — the path a caller forms first — has
-// no correct answer and cannot be made to resolve. Prefixing gives every size a
-// name at the crate root that means exactly one thing, and follows what
-// `sha512_t` already does internally with `DIGEST_SIZE_224`.
-//
-// The bare names remain available on their modules, so
-// `oxicrypt_sha::sha256::DIGEST_SIZE` is unaffected.
+// Digest and block sizes, prefixed because each module's own `DIGEST_SIZE`
+// has another value.
 pub use sha1::{BLOCK_SIZE as SHA1_BLOCK_SIZE, DIGEST_SIZE as SHA1_DIGEST_SIZE};
 pub use sha224::{BLOCK_SIZE as SHA224_BLOCK_SIZE, DIGEST_SIZE as SHA224_DIGEST_SIZE};
 pub use sha256::{BLOCK_SIZE as SHA256_BLOCK_SIZE, DIGEST_SIZE as SHA256_DIGEST_SIZE};
@@ -122,11 +149,8 @@ pub use sha512_t::{
     DIGEST_SIZE_224 as SHA512_224_DIGEST_SIZE, DIGEST_SIZE_256 as SHA512_256_DIGEST_SIZE,
 };
 
-/// Power-up KATs for every algorithm this crate implements.
-///
-/// Callers that are assembling the full module test inventory should
-/// concatenate `KATS` from every algorithm crate and pass the merged
-/// slice to `oxicrypt_module::initialize_with_tests`.
+/// Power-up known-answer tests for every algorithm this crate implements,
+/// for the module's full test inventory.
 pub const KATS: &[KatEntry] = &[
     KatEntry {
         name: "SHA-1 KAT (NIST CAVP SHA1ShortMsg Len=8)",

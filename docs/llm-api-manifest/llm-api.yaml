@@ -91,7 +91,7 @@ modules:
     depends_on: []
 
   - name: oxicrypt-sha
-    description: SHA-1, SHA-2, and SHA-3 hash functions with one-shot and streaming APIs, plus a batched Sponge4 four-way Keccak sponge; default-off accel-sha dispatches SHA-256/SHA-224 to oxicrypt-sha-accel on x86_64 SHA-NI, and default-off accel-keccak dispatches Sponge4 to oxicrypt-keccak-accel on x86_64 AVX2.
+    description: SHA-2 and SHA-3 hash functions with one-shot and streaming APIs, SHA-1 for HMAC-SHA-1 only, plus a batched Sponge4 four-way Keccak sponge; default-off accel-sha dispatches SHA-256/SHA-224 to oxicrypt-sha-accel on x86_64 SHA-NI, and default-off accel-keccak dispatches Sponge4 to oxicrypt-keccak-accel on x86_64 AVX2.
     no_std: true
     depends_on: [oxicrypt-module]
 
@@ -390,11 +390,15 @@ modules:
 
 families:
   - name: sha-oneshot
-    description: One-shot hash functions taking a message slice and returning a fixed-size digest array.
+    description: One-shot hash functions taking a message slice and returning a fixed-size digest array by value, for public input; for a secret use the _into function of the same name.
+    applies_to: functions
+
+  - name: sha-oneshot-into
+    description: One-shot hash functions taking a message slice and writing the digest into the caller's array, which is unchanged on an error.
     applies_to: functions
 
   - name: sha-streaming-hasher
-    description: Incremental hasher types exposing new/update/finalize with zeroize-on-drop state.
+    description: Incremental hasher types exposing new/update/finalize_into, and finalize for public input, with zeroize-on-drop state.
     applies_to: types
 
   - name: xof-streaming-hasher
@@ -1011,9 +1015,37 @@ types:
     module: oxicrypt-sha
     family: sha-streaming-hasher
     kind: struct
-    description: Streaming SHA-1 hasher with new/update/finalize; digest is [u8; 20].
+    description: SHA-1 state for HMAC-SHA-1; Sha1::new returns AlgorithmRestricted under every profile and no public method returns a digest.
     security:
       contains_secret: false
+      zeroize_on_drop: true
+      constant_time: true
+
+  - name: "sha3::Sha3"
+    module: oxicrypt-sha
+    family: sha-streaming-hasher
+    kind: struct
+    description: Streaming SHA-3 hasher Sha3<RATE, OUT>, named through the aliases Sha3_224, Sha3_256, Sha3_384 and Sha3_512; another rate and length does not compile.
+    security:
+      contains_secret: false
+      zeroize_on_drop: true
+      constant_time: true
+
+  - name: "keccak::Sponge"
+    module: oxicrypt-sha
+    kind: struct
+    description: Hidden Keccak sponge Sponge<RATE_BYTES> for the algorithm crates that build on it, called in the order absorb, finalize, squeeze; a call out of order zeroizes the state and refuses the sponge.
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: true
+
+  - name: "keccak::Sponge4"
+    module: oxicrypt-sha
+    kind: struct
+    description: Hidden batch of four Keccak sponges Sponge4<RATE_BYTES> over inputs of one length, called in the order absorb_4, finalize_4, squeeze_4; a call out of order, or slices of unequal length, zeroizes the states and refuses the object.
+    security:
+      contains_secret: true
       zeroize_on_drop: true
       constant_time: true
 
@@ -3180,13 +3212,15 @@ functions:
         description: Data to hash.
         constraints:
           nullability: required
-          valid_range: "0..=2^64 - 1 bytes"
+          valid_range: "0..=2^61 - 1 bytes"
     returns:
       type: "Result<[u8; 32], Error>"
       description: 32-byte SHA-256 digest.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA-256 is blocked by the active profile.
     preconditions:
       - description: Module must be Operational.
         check: "oxicrypt_module::require_operational()"
@@ -3217,7 +3251,9 @@ functions:
       description: A new SHA-256 hasher ready to absorb data.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: The module is not Operational.
+        - name: AlgorithmRestricted
+          condition: SHA-256 is blocked by the active profile.
     preconditions:
       - description: Module must be Operational.
         check: "oxicrypt_module::require_operational()"
@@ -3226,7 +3262,7 @@ functions:
     sequencing:
       must_call_after:
         - update
-        - finalize
+        - finalize_into
     thread_safety: not-thread-safe
     security:
       constant_time: true
@@ -3236,7 +3272,7 @@ functions:
 
   - name: "Sha256::update"
     module: oxicrypt-sha
-    description: Feed data into the streaming hasher.
+    description: Feed data into the streaming hasher, of any hash type, except that a call outside the Operational and SelfTest states, or one that takes a SHA-1 or SHA-2 message past its length bound, absorbs nothing and zeroizes the hasher, whose output call then returns the error.
     signature: "pub fn update(&mut self, data: &[u8])"
     parameters:
       - name: self
@@ -3253,7 +3289,7 @@ functions:
     preconditions:
       - description: Hasher was created via Sha256::new().
     postconditions:
-      - description: Internal state updated with the provided data.
+      - description: Internal state updated with the provided data, or zeroized when the call is refused.
     thread_safety: not-thread-safe
     security:
       constant_time: true
@@ -3261,9 +3297,48 @@ functions:
       fips_approved: true
       fips_gate: Operational
 
+  - name: "Sha256::finalize_into"
+    module: oxicrypt-sha
+    description: Consume the hasher and write the digest into the caller's array; the form for a secret.
+    signature: "pub fn finalize_into(self, out: &mut [u8; 32]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: Sha256
+        direction: in
+        description: The hasher to finalize.
+      - name: out
+        type: "&mut [u8; 32]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 32-byte SHA-256 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation, or an update found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: The message passed 2^61 - 1 bytes.
+    preconditions:
+      - description: Module must be Operational.
+    postconditions:
+      - description: The hasher is consumed and zeroized.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    example:
+      language: rust
+      code: |
+        let mut h = oxicrypt_sha::Sha256::new()?;
+        h.update(b"hello world");
+        let mut digest = [0u8; 32];
+        h.finalize_into(&mut digest)?;
+
   - name: "Sha256::finalize"
     module: oxicrypt-sha
-    description: Consume the hasher and return the digest.
+    description: Consume the hasher and return the digest by value, for public input; for a secret use Sha256::finalize_into.
     signature: "pub fn finalize(self) -> Result<[u8; 32], Error>"
     parameters:
       - name: self
@@ -3275,7 +3350,9 @@ functions:
       description: 32-byte SHA-256 digest.
       error_variants:
         - name: NotOperational
-          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, including after it entered the Error state since the object was built.
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, before or after the computation, or an update found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: The message passed 2^61 - 1 bytes.
     preconditions:
       - description: Hasher was created and optionally updated.
     postconditions:
@@ -3301,27 +3378,26 @@ functions:
 
   - name: sha1
     module: oxicrypt-sha
-    family: sha-oneshot
-    description: One-shot SHA-1 hash.
+    description: SHA-1 as a digest, which is not a service of the module and refuses every call under every profile.
     signature: "pub fn sha1(data: &[u8]) -> Result<[u8; 20], Error>"
     parameters:
       - name: data
         type: "&[u8]"
         direction: in
-        description: Data to hash.
+        description: Not read.
     returns:
       type: "Result<[u8; 20], Error>"
-      description: 20-byte SHA-1 digest.
+      description: Always an error.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
-    preconditions:
-      - description: Module must be Operational.
+          condition: The module is not Operational.
+        - name: AlgorithmRestricted
+          condition: The module is Operational, whatever the profile.
     thread_safety: thread-safe
     security:
       constant_time: true
       handles_secrets: false
-      fips_approved: true
+      fips_approved: false
       fips_gate: Operational
 
   - name: sha224
@@ -3339,7 +3415,9 @@ functions:
       description: 28-byte SHA-224 digest.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA-224 is blocked by the active profile.
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -3364,7 +3442,7 @@ functions:
       description: 48-byte SHA-384 digest.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: The module is not Operational before or after the computation.
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -3389,7 +3467,9 @@ functions:
       description: 64-byte SHA-512 digest.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA-512 is blocked by the active profile.
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -3414,7 +3494,9 @@ functions:
       description: 28-byte SHA-512/224 digest.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA-512/224 is blocked by the active profile.
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -3439,7 +3521,9 @@ functions:
       description: 32-byte SHA-512/256 digest.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA-512/256 is blocked by the active profile.
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -3464,7 +3548,9 @@ functions:
       description: 28-byte SHA3-224 digest.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA3-224 is blocked by the active profile.
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -3489,7 +3575,9 @@ functions:
       description: 32-byte SHA3-256 digest.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA3-256 is blocked by the active profile.
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -3514,7 +3602,9 @@ functions:
       description: 48-byte SHA3-384 digest.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA3-384 is blocked by the active profile.
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -3539,7 +3629,9 @@ functions:
       description: 64-byte SHA3-512 digest.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA3-512 is blocked by the active profile.
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -3548,6 +3640,531 @@ functions:
       handles_secrets: false
       fips_approved: true
       fips_gate: Operational
+
+  - name: sha224_into
+    module: oxicrypt-sha
+    family: sha-oneshot-into
+    description: One-shot SHA-224 of `data` into `out`; the form for a secret.
+    signature: "pub fn sha224_into(data: &[u8], out: &mut [u8; 28]) -> Result<(), Error>"
+    parameters:
+      - name: data
+        type: "&[u8]"
+        direction: in
+        description: Data to hash.
+      - name: out
+        type: "&mut [u8; 28]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 28-byte SHA-224 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA-224 is blocked by the active profile.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: sha256_into
+    module: oxicrypt-sha
+    family: sha-oneshot-into
+    description: One-shot SHA-256 of `data` into `out`; the form for a secret.
+    signature: "pub fn sha256_into(data: &[u8], out: &mut [u8; 32]) -> Result<(), Error>"
+    parameters:
+      - name: data
+        type: "&[u8]"
+        direction: in
+        description: Data to hash.
+      - name: out
+        type: "&mut [u8; 32]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 32-byte SHA-256 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA-256 is blocked by the active profile.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: sha384_into
+    module: oxicrypt-sha
+    family: sha-oneshot-into
+    description: One-shot SHA-384 of `data` into `out`; the form for a secret.
+    signature: "pub fn sha384_into(data: &[u8], out: &mut [u8; 48]) -> Result<(), Error>"
+    parameters:
+      - name: data
+        type: "&[u8]"
+        direction: in
+        description: Data to hash.
+      - name: out
+        type: "&mut [u8; 48]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 48-byte SHA-384 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: sha512_into
+    module: oxicrypt-sha
+    family: sha-oneshot-into
+    description: One-shot SHA-512 of `data` into `out`; the form for a secret.
+    signature: "pub fn sha512_into(data: &[u8], out: &mut [u8; 64]) -> Result<(), Error>"
+    parameters:
+      - name: data
+        type: "&[u8]"
+        direction: in
+        description: Data to hash.
+      - name: out
+        type: "&mut [u8; 64]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 64-byte SHA-512 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA-512 is blocked by the active profile.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: sha512_224_into
+    module: oxicrypt-sha
+    family: sha-oneshot-into
+    description: One-shot SHA-512/224 of `data` into `out`; the form for a secret.
+    signature: "pub fn sha512_224_into(data: &[u8], out: &mut [u8; 28]) -> Result<(), Error>"
+    parameters:
+      - name: data
+        type: "&[u8]"
+        direction: in
+        description: Data to hash.
+      - name: out
+        type: "&mut [u8; 28]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 28-byte SHA-512/224 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA-512/224 is blocked by the active profile.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: sha512_256_into
+    module: oxicrypt-sha
+    family: sha-oneshot-into
+    description: One-shot SHA-512/256 of `data` into `out`; the form for a secret.
+    signature: "pub fn sha512_256_into(data: &[u8], out: &mut [u8; 32]) -> Result<(), Error>"
+    parameters:
+      - name: data
+        type: "&[u8]"
+        direction: in
+        description: Data to hash.
+      - name: out
+        type: "&mut [u8; 32]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 32-byte SHA-512/256 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA-512/256 is blocked by the active profile.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: sha3_224_into
+    module: oxicrypt-sha
+    family: sha-oneshot-into
+    description: One-shot SHA3-224 of `data` into `out`; the form for a secret.
+    signature: "pub fn sha3_224_into(data: &[u8], out: &mut [u8; 28]) -> Result<(), Error>"
+    parameters:
+      - name: data
+        type: "&[u8]"
+        direction: in
+        description: Data to hash.
+      - name: out
+        type: "&mut [u8; 28]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 28-byte SHA3-224 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA3-224 is blocked by the active profile.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: sha3_256_into
+    module: oxicrypt-sha
+    family: sha-oneshot-into
+    description: One-shot SHA3-256 of `data` into `out`; the form for a secret.
+    signature: "pub fn sha3_256_into(data: &[u8], out: &mut [u8; 32]) -> Result<(), Error>"
+    parameters:
+      - name: data
+        type: "&[u8]"
+        direction: in
+        description: Data to hash.
+      - name: out
+        type: "&mut [u8; 32]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 32-byte SHA3-256 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA3-256 is blocked by the active profile.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: sha3_384_into
+    module: oxicrypt-sha
+    family: sha-oneshot-into
+    description: One-shot SHA3-384 of `data` into `out`; the form for a secret.
+    signature: "pub fn sha3_384_into(data: &[u8], out: &mut [u8; 48]) -> Result<(), Error>"
+    parameters:
+      - name: data
+        type: "&[u8]"
+        direction: in
+        description: Data to hash.
+      - name: out
+        type: "&mut [u8; 48]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 48-byte SHA3-384 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA3-384 is blocked by the active profile.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: sha3_512_into
+    module: oxicrypt-sha
+    family: sha-oneshot-into
+    description: One-shot SHA3-512 of `data` into `out`; the form for a secret.
+    signature: "pub fn sha3_512_into(data: &[u8], out: &mut [u8; 64]) -> Result<(), Error>"
+    parameters:
+      - name: data
+        type: "&[u8]"
+        direction: in
+        description: Data to hash.
+      - name: out
+        type: "&mut [u8; 64]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 64-byte SHA3-512 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHA3-512 is blocked by the active profile.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha224::finalize_into"
+    module: oxicrypt-sha
+    description: Sha256::finalize_into for SHA-224.
+    signature: "pub fn finalize_into(self, out: &mut [u8; 28]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: Sha224
+        direction: in
+        description: The hasher to finalize.
+      - name: out
+        type: "&mut [u8; 28]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 28-byte SHA-224 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation, or an update found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: The message passed 2^61 - 1 bytes.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha384::finalize_into"
+    module: oxicrypt-sha
+    description: Sha256::finalize_into for SHA-384.
+    signature: "pub fn finalize_into(self, out: &mut [u8; 48]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: Sha384
+        direction: in
+        description: The hasher to finalize.
+      - name: out
+        type: "&mut [u8; 48]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 48-byte SHA-384 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation, or an update found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: The message passed 2^64 - 1 bytes.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha512::finalize_into"
+    module: oxicrypt-sha
+    description: Sha256::finalize_into for SHA-512.
+    signature: "pub fn finalize_into(self, out: &mut [u8; 64]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: Sha512
+        direction: in
+        description: The hasher to finalize.
+      - name: out
+        type: "&mut [u8; 64]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 64-byte SHA-512 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation, or an update found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: The message passed 2^64 - 1 bytes.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha512_224::finalize_into"
+    module: oxicrypt-sha
+    description: Sha256::finalize_into for SHA-512/224.
+    signature: "pub fn finalize_into(self, out: &mut [u8; 28]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: Sha512_224
+        direction: in
+        description: The hasher to finalize.
+      - name: out
+        type: "&mut [u8; 28]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 28-byte SHA-512/224 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation, or an update found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: The message passed 2^64 - 1 bytes.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha512_256::finalize_into"
+    module: oxicrypt-sha
+    description: Sha256::finalize_into for SHA-512/256.
+    signature: "pub fn finalize_into(self, out: &mut [u8; 32]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: Sha512_256
+        direction: in
+        description: The hasher to finalize.
+      - name: out
+        type: "&mut [u8; 32]"
+        direction: out
+        description: Receives the digest; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The 32-byte SHA-512/256 digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation, or an update found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: The message passed 2^64 - 1 bytes.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "sha3::Sha3::finalize_into"
+    module: oxicrypt-sha
+    description: Sha256::finalize_into for the four SHA-3 types Sha3_224, Sha3_256, Sha3_384 and Sha3_512; SHA-3 has no message length bound.
+    signature: "pub fn finalize_into(self, out: &mut [u8; OUT]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: "Sha3<RATE, OUT>"
+        direction: in
+        description: The hasher to finalize.
+      - name: out
+        type: "&mut [u8; OUT]"
+        direction: out
+        description: Receives the digest of OUT bytes; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The digest is in `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation, or an update found it outside the Operational and SelfTest states.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "keccak::Sponge::squeeze"
+    module: oxicrypt-sha
+    description: Hidden function that writes the next out.len() bytes of a sponge's output, for an algorithm crate that builds on the sponge; reads no module state.
+    signature: "pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: "&mut Sponge<RATE_BYTES>"
+        direction: in-out
+        description: The sponge, after finalize.
+      - name: out
+        type: "&mut [u8]"
+        direction: out
+        description: Receives the output; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: The output is in `out`.
+      error_variants:
+        - name: InvalidInput
+          condition: The sponge is not finalized, or a call came out of order; its state is zeroized.
+        - name: NotOperational
+          condition: An absorb found the module outside the Operational and SelfTest states; the sponge's state is zeroized.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: false
+      fips_gate: null
+
+  - name: "keccak::Sponge4::squeeze_4"
+    module: oxicrypt-sha
+    description: Hidden function that writes the next bytes of four sponges' output into four slices of one length and reads no module state; out of order, or with slices of unequal length, it zeroizes the states, fills every slice with zeros and puts the module in its Error state.
+    signature: "pub fn squeeze_4(&mut self, outs: [&mut [u8]; 4])"
+    parameters:
+      - name: self
+        type: "&mut Sponge4<RATE_BYTES>"
+        direction: in-out
+        description: The four sponges, after finalize_4.
+      - name: outs
+        type: "[&mut [u8]; 4]"
+        direction: out
+        description: Receives the output of each sponge.
+    returns:
+      type: "()"
+      description: No return value.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: false
+      fips_gate: null
 
   # ── HMAC ──────────────────────────────────────────────────────────
 
@@ -3967,7 +4584,7 @@ functions:
     preconditions:
       - description: XOF was created and finalize() has NOT been called.
     postconditions:
-      - description: Internal sponge state updated with the provided data.
+      - description: Internal sponge state updated with the provided data. After finalize(), or outside the Operational and SelfTest states, the state is zeroized instead and the next squeeze() returns an error.
     sequencing:
       mutually_exclusive: [squeeze]
     thread_safety: not-thread-safe
@@ -3981,7 +4598,7 @@ functions:
         wrong: |
           let mut x = Shake128::new()?;
           x.finalize();
-          x.update(b"data");  // debug-assert failure: already finalized
+          x.update(b"data");  // refused: the next squeeze returns InvalidInput
         right: |
           let mut x = Shake128::new()?;
           x.update(b"data");
@@ -4004,7 +4621,7 @@ functions:
     preconditions:
       - description: finalize() has not already been called.
     postconditions:
-      - description: XOF is in the squeeze phase; squeeze() is now legal and update() is not.
+      - description: XOF is in the squeeze phase; squeeze() is now legal and update() is not. A second finalize(), or one outside the Operational and SelfTest states, zeroizes the state instead and the next squeeze() returns an error.
     sequencing:
       must_call_before: [update]
       must_call_after: [squeeze]
@@ -4036,10 +4653,11 @@ functions:
       description: Output is written to `out`.
       error_variants:
         - name: NotOperational
-          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, including after it entered the Error state since the object was built.
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, before or after the output is computed, or an update() or finalize() found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: finalize() was not called, or a call came out of order; `out` is unchanged and the state zeroized.
     preconditions:
       - description: finalize() must have been called.
-        check: "internal: debug_assert!(finalized)"
     postconditions:
       - description: out is filled with the next out.len() bytes of XOF output.
     thread_safety: not-thread-safe
@@ -4054,7 +4672,7 @@ functions:
           let mut x = Shake128::new()?;
           x.update(b"data");
           let mut out = [0u8; 32];
-          x.squeeze(&mut out)?;  // debug-assert failure: not finalized
+          x.squeeze(&mut out)?;  // returns InvalidInput: not finalized
         right: |
           let mut x = Shake128::new()?;
           x.update(b"data");
@@ -4272,7 +4890,7 @@ functions:
       description: The tag is written to `tag`.
       error_variants:
         - name: NotOperational
-          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, including after it entered the Error state since the object was built.
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, or an update found it outside the Operational and SelfTest states; `tag` holds no output.
     preconditions:
       - description: Instance created via new(); finalize_into not already called.
     postconditions:
@@ -4507,7 +5125,7 @@ functions:
       type: "Result<(), Error>"
       error_variants:
         - name: NotOperational
-          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, including after it entered the Error state since the object was built.
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, or an update found it outside the Operational and SelfTest states; `out` holds no output.
     preconditions:
       - description: At least the intended tuple elements were added via update().
     postconditions:
@@ -4703,7 +5321,7 @@ functions:
       type: "Result<(), Error>"
       error_variants:
         - name: NotOperational
-          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, including after it entered the Error state since the object was built.
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, or an update found it outside the Operational and SelfTest states; `out` holds no output.
     preconditions:
       - description: Instance created via new(block_size, s); data optionally fed via update().
     postconditions:

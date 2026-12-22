@@ -41,6 +41,10 @@
 //   - `*_self_test` functions (a name that is `self_test` or ends in
 //     `_self_test`), which the crate's `KATS` slice already carries.
 //
+// Excluded besides: a module named `seam` that is `#[doc(hidden)]` and stands
+// behind a `cfg` on a feature. It holds test entry points, and no shipped
+// build compiles it.
+//
 // Macros: a module-level invocation of a `macro_rules!` macro defined in the
 // same crate is expanded approximately, by scanning every arm's body as if it
 // were written at the invocation site. An item whose name comes from a macro
@@ -59,7 +63,8 @@
 // `require_self_test_started()?;` as the first statement of its body (or
 // `let started = require_self_test_started_token()?;`, which runs that guard
 // and keeps its proof), or, for a function in SERVICE_GATED,
-// `require_operational()?;`, and the number of such functions must equal
+// `require_operational()?;`, or, for a listed `new_with`, a
+// `&SelfTestStarted` parameter, and the number of such functions must equal
 // GUARDED_COUNT. The count stops the
 // sweep passing because it found fewer functions than exist. `--guard-sweep`
 // runs only this sweep over another directory with another expected count;
@@ -341,6 +346,10 @@ function parseModBody(toks: Tok[], i: number, mod: Mod, ctx: Ctx): number {
         continue;
       }
       const after = toks[i + 2]?.t;
+      if (name === "seam" && /\bdoc \( hidden \)/.test(a) && /\bcfg \(.*\bfeature = /.test(a)) {
+        i = skipItem(toks, i + 2);
+        continue;
+      }
       if (isTest || pathAttr) {
         i = skipItem(toks, i + 2);
         if (pathAttr && !isTest) ctx.warnings.push(`${mod.file}: #[path] module ${name} not followed`);
@@ -665,7 +674,7 @@ function manifestNames(text: string): Map<string, Set<string>> {
 // ── guard sweep ──────────────────────────────────────────────────────────
 
 /// Public `*_internal` functions plus the extra guarded functions below.
-const GUARDED_COUNT = 164;
+const GUARDED_COUNT = 176;
 
 /// Service entry points of the KDF, TLS KDF, AES-mode and CMAC crates, approved
 /// or kept for a deprecated C function, and the ECB testing interfaces, which
@@ -701,6 +710,9 @@ const SERVICE_GATED: [string, string][] = [
   ].map((n): [string, string] => ["oxicrypt-tls-kdf/src/lib.rs", n]),
 ];
 
+/// The constructor that runs no guard and takes the token that proves one ran.
+const TOKEN_CONSTRUCTOR = "new_with";
+
 /// Guarded functions not named `*_internal`: `[path suffix, name]`.
 const GUARDED_EXTRA: [string, string][] = [
   // CSP and public-key accessors.
@@ -715,17 +727,19 @@ const GUARDED_EXTRA: [string, string][] = [
   ["oxicrypt-rsa/src/rsa_wide_impl.rs", "modulus_bytes"],
   ["oxicrypt-rsa/src/rsa_wide_impl.rs", "public_exponent"],
   // Hash, XOF and MAC output points.
-  ["oxicrypt-sha/src/sha1.rs", "finalize"],
-  ["oxicrypt-sha/src/sha224.rs", "finalize"],
-  ["oxicrypt-sha/src/sha256.rs", "finalize"],
-  ["oxicrypt-sha/src/sha384.rs", "finalize"],
-  ["oxicrypt-sha/src/sha512.rs", "finalize"],
-  ["oxicrypt-sha/src/sha512_t.rs", "finalize"],
-  ["oxicrypt-sha/src/sha3.rs", "finalize"],
+  ...["sha224", "sha256", "sha384", "sha512", "sha512_t", "sha3"].flatMap((file): [string, string][] => [
+    [`oxicrypt-sha/src/${file}.rs`, "finalize"],
+    [`oxicrypt-sha/src/${file}.rs`, "finalize_into"],
+  ]),
   ["oxicrypt-lms/src/hash.rs", "finalize"],
   ["oxicrypt-hmac/src/lib.rs", "finalize"],
   ["oxicrypt-xof/src/lib.rs", "squeeze"],
   ["oxicrypt-xof/src/lib.rs", "finalize_into"],
+  // Hash, sponge and XOF constructors that take the token.
+  ["oxicrypt-sha/src/sha256.rs", TOKEN_CONSTRUCTOR],
+  ["oxicrypt-sha/src/sha512.rs", TOKEN_CONSTRUCTOR],
+  ["oxicrypt-sha/src/keccak.rs", TOKEN_CONSTRUCTOR],
+  ["oxicrypt-xof/src/lib.rs", TOKEN_CONSTRUCTOR],
   // The AES non-service setter the CASTs, CTR_DRBG and CMAC use.
   ["oxicrypt-aes/src/block.rs", "set_key"],
   ...SERVICE_GATED,
@@ -885,7 +899,10 @@ function guardSweep(dir: string): [number, string[]] {
       const body = src.slice(open + 1).replace(/^(?:\s|\/\/[^\n]*\n)*/, "");
       checked++;
       const isService = SERVICE_GATED.some(([suffix, n]) => f.endsWith(suffix) && n === m[1]);
-      if (!guard.test(body) && !(isService && serviceGate.test(body))) {
+      const takesToken =
+        m[1] === TOKEN_CONSTRUCTOR &&
+        /:\s*&(?:oxicrypt_module::)?SelfTestStarted\b/.test(src.slice(m.index!, i));
+      if (!guard.test(body) && !takesToken && !(isService && serviceGate.test(body))) {
         const line = src.slice(0, m.index!).split("\n").length;
         failures.push(`${f}:${line} ${m[1]}`);
       }

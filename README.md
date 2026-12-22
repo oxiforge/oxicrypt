@@ -285,7 +285,7 @@ sequencing.
 
 | Family | Algorithms | Standard |
 |--------|-----------|----------|
-| Hashing | SHA-1, SHA-2 (224/256/384/512/512-224/512-256), SHA-3 (224/256/384/512), SHAKE128, SHAKE256 | FIPS 180-4, FIPS 202 |
+| Hashing | SHA-2 (224/256/384/512/512-224/512-256), SHA-3 (224/256/384/512), SHAKE128, SHAKE256 | FIPS 180-4, FIPS 202 |
 | MAC | HMAC over all 11 approved hashes, AES-CMAC (128/192/256) | FIPS 198-1, SP 800-38B |
 | Symmetric | AES-128/192/256 in CBC, CTR, GCM, CCM, KW, KWP modes; XTS-AES-128/256 for storage; ECB is compiled only for testing, with the default-off `testing-interfaces` feature | FIPS 197, SP 800-38A/C/D/E/F |
 | DRBG | CTR_DRBG (AES-128/192/256), Hash_DRBG (SHA-256/384/512), HMAC_DRBG (SHA-256/384/512) | SP 800-90A Rev. 1 |
@@ -318,7 +318,7 @@ crates — plus tools:
 crates/
   oxicrypt-module        State machine, algorithm-profile gating, self-test runner
   oxicrypt-integrity     Pre-operational software integrity check (§7.10.2.2)
-  oxicrypt-sha           SHA-1, SHA-2, SHA-3 hash families
+  oxicrypt-sha           SHA-2 and SHA-3 hash families, and SHA-1 for HMAC
   oxicrypt-sha-accel     x86_64 SHA-NI SHA-256 acceleration (default-off `accel-sha` feature)
   oxicrypt-keccak-accel  x86_64 AVX2 4-way batched Keccak-f[1600] acceleration (default-off `accel-keccak` feature)
   oxicrypt-xof           SHAKE128, SHAKE256, cSHAKE, KMAC, TupleHash, ParallelHash

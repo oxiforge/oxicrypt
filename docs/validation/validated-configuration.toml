@@ -96,6 +96,7 @@ features = [
   { crate = "oxicrypt-rsa", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-sha", feature = "accel-keccak", on = [], reason = "The library is built without the crate that holds accelerated Keccak code." },
   { crate = "oxicrypt-sha", feature = "accel-sha", on = [], reason = "The library is built without the crate that holds accelerated SHA-256 code." },
+  { crate = "oxicrypt-sha", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-slh-dsa", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-slh-dsa", feature = "parallel", on = [], reason = "It creates threads, and the module is single-threaded." },
   { crate = "oxicrypt-slh-dsa", feature = "testing-interfaces", on = [], reason = "Interfaces for algorithm testing, not services of the module." },

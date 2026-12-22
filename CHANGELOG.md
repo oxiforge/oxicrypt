@@ -18,12 +18,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The C functions `oxi_init_accel`, `oxi_active_acceleration`, `oxi_implementation_count` and `oxi_implementation_info`; `OXI_ABI_VERSION` stays 4.
 - The `oxicrypt` crate has `Acceleration`, `ImplementationInfo`, `ImplementationStatus`, `Module::init_with`, `Module::init_unpinned_with`, `Module::profile`, `Module::acceleration` and `Module::implementations`.
 - `oxicrypt-zeroize` has `zeroize_m128` and `zeroize_m256` on x86-64.
+- `oxicrypt-sha` has `finalize_into` on the ten SHA-2 and SHA-3 types and a one-shot `*_into` function for each, which write the digest into the caller's array only on success. Use the by-value forms for public input only.
+- `oxicrypt-sha` has the cargo feature `fault-injection`, default off, for tests.
 
 ### Changed
 
 - **Breaking:** the `oxicrypt` crate requires a library that exports `oxi_init_accel`; 0.28.0 does not.
 - **Breaking:** `Module::init` and `Module::init_unpinned` request acceleration off and return `Error::AccelerationMismatch` when the library is already initialised with it on.
+- **Breaking:** `sha1` and `Sha1::new` return `Error::AlgorithmRestricted` in every profile, `Sha1::finalize` is removed, and the unrestricted profile no longer admits `Service::Sha1`. HMAC-SHA-1 and the key derivation over it are unchanged.
+- **Breaking:** `oxi hash sha1` prints the module's refusal and exits with code 1. `oxi hmac sha1` is unchanged.
+- **Breaking:** `Sponge::squeeze` in `oxicrypt-sha` returns `Result<(), Error>`.
+- **Breaking:** `Sha3` compiles only for the rate and digest length of a SHA-3 function, and `Sponge` and `Sponge4` only for a rate that is a multiple of 8 from 8 to 192.
+- **Breaking:** outside the operational and self-test states, `update` on a hash or XOF object and `finalize` on a SHAKE object zeroize the object, and its output call returns an error.
+- **Breaking:** a SHA-2 message over 2^61 − 1 bytes (SHA-224, SHA-256) or 2^64 − 1 bytes (SHA-512 family) returns `Error::InvalidInput`.
+- **Breaking:** the output calls of the hash and SHAKE types return `Error::NotOperational`, and no output, when the module fails during the computation.
+- `oxicrypt-sha` zeroizes, in its portable code, the message schedule, the working variables and each buffered block of the hash functions, and the scratch arrays of the Keccak permutation.
+- `oxicrypt-xof` zeroizes the block buffer of ParallelHash after each block, on a refused call and on drop, and the inner digest of each block.
+- `HashAlg::digest_parts` in `oxicrypt-drbg` returns `Error::NotOperational`, and no digest, when the module fails during the computation.
 - The `oxicrypt` crate's build refuses a relative `OXICRYPT_LIB_DIR` and shows the path it would have read. Its refusal without `OXICRYPT_LIB_FINGERPRINT` says where the project publishes its release key's fingerprint, and a build without `OXICRYPT_LIB_DIR` that links the library warns that the variable is not set (cargo shows a crates.io dependency's warning only with `-vv`).
+
+### Fixed
+
+- Refused a SHAKE, SP 800-185 or sponge call made out of order in every build, with `Error::InvalidInput` where the call returns a `Result`; release builds through 0.28.0 returned wrong bytes and reported success.
 
 ## [0.28.0] - 2026-12-20
 

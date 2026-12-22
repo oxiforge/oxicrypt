@@ -1586,9 +1586,6 @@ oxicrypt-sha fn sha3::self_test_384
 oxicrypt-sha fn sha3::self_test_512
 oxicrypt-sha fn sha512_t::self_test_224
 oxicrypt-sha fn sha512_t::self_test_256
-oxicrypt-sha struct keccak::Sponge
-oxicrypt-sha struct keccak::Sponge4
-oxicrypt-sha struct sha3::Sha3
 oxicrypt-slh-dsa const slh_dsa_sha2_128f::A
 oxicrypt-slh-dsa const slh_dsa_sha2_128f::D
 oxicrypt-slh-dsa const slh_dsa_sha2_128f::H

@@ -2,7 +2,7 @@
 //!
 //! These handlers implement the CAVP SHS envelope (see
 //! [`crate::shs`]). They are trivial wrappers around the
-//! byte-oriented entry points in [`oxicrypt_sha`]; the dispatcher has
+//! byte-oriented functions of [`oxicrypt_sha`]; the dispatcher has
 //! already sliced `msg` to the declared bit length, so each handler's
 //! only job is to delegate to the right primitive and box the result
 //! into a `Vec<u8>` so the response emitter can hex-encode it.
@@ -10,7 +10,7 @@
 //! The seven handlers registered by
 //! [`crate::shs::with_default_shs_handlers`] are, in order:
 //!
-//! - `SHA-1`        (`oxicrypt_sha::sha1::sha1`)
+//! - `SHA-1`        (the hidden forms of `oxicrypt_sha::sha1::Sha1`)
 //! - `SHA-224`      (`oxicrypt_sha::sha224::sha224`)
 //! - `SHA-256`      (`oxicrypt_sha::sha256::sha256`)
 //! - `SHA-384`      (`oxicrypt_sha::sha384::sha384`)
@@ -20,9 +20,9 @@
 //!
 //! SHA-1 is wired because the CAVP SHS zip bundles it alongside the
 //! SHA-2 family, and the lab will expect all seven files to be
-//! dispatchable; its status in the module's approved-service list is
-//! governed by the security policy's §9 / §12 sections, not by
-//! whether a handler exists here.
+//! dispatchable. The module refuses SHA-1 as a digest in every profile
+//! and approves it only within HMAC, so its handler goes past the service
+//! interface.
 
 use crate::dispatch::DispatchError;
 use crate::shs::ShsHandler;
@@ -38,9 +38,7 @@ impl ShsHandler for Sha1Handler {
         20
     }
     fn compute(&self, msg: &[u8]) -> Result<Vec<u8>, DispatchError> {
-        oxicrypt_sha::sha1::sha1(msg)
-            .map(|d| d.to_vec())
-            .map_err(|_| DispatchError::Crypto("oxicrypt_sha::sha1::sha1 returned Err"))
+        super::sha2::sha1_digest(msg)
     }
 }
 

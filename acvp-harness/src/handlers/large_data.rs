@@ -31,8 +31,20 @@ macro_rules! impl_large_data_hash {
     )+};
 }
 
+/// `Sha1` has no public form that returns a digest.
+impl LargeDataHash for oxicrypt_sha::sha1::Sha1 {
+    fn update(&mut self, data: &[u8]) {
+        self.update(data);
+    }
+    fn finalize(self) -> Result<Vec<u8>, DispatchError> {
+        let started = oxicrypt_module::require_self_test_started_token()?;
+        let mut digest = [0u8; 20];
+        self.finalize_into_with(&started, &mut digest)?;
+        Ok(digest.to_vec())
+    }
+}
+
 impl_large_data_hash!(
-    oxicrypt_sha::sha1::Sha1,
     oxicrypt_sha::sha224::Sha224,
     oxicrypt_sha::sha256::Sha256,
     oxicrypt_sha::sha384::Sha384,

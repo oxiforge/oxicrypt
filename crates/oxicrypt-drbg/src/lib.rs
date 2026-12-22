@@ -143,6 +143,10 @@
 #[cfg(test)]
 extern crate std;
 
+#[cfg(test)]
+#[path = "../../oxicrypt-sha/tests/common/mod.rs"]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod common;
 pub mod ctr;
 #[cfg(test)]
 mod generate_tests;

@@ -40,6 +40,14 @@ pub struct Sha2_512_224Handler;
 /// SHA2-512/256 ACVP handler.
 pub struct Sha2_512_256Handler;
 
+/// The SHA-1 digest of `msg`, through the hidden forms, because the module
+/// refuses SHA-1 as a digest in every profile.
+pub(super) fn sha1_digest(msg: &[u8]) -> Result<Vec<u8>, DispatchError> {
+    let mut hasher = oxicrypt_sha::sha1::Sha1::new_internal()?;
+    hasher.update(msg);
+    LargeDataHash::finalize(hasher)
+}
+
 impl AlgorithmHandler for Sha1Handler {
     fn algorithm(&self) -> &'static str {
         "SHA-1"
@@ -51,15 +59,7 @@ impl AlgorithmHandler for Sha1Handler {
         Some(super::caps::sha2_capability("SHA-1", 160))
     }
     fn handle_group(&self, group: &JsonValue) -> Result<JsonValue, DispatchError> {
-        handle_sha2_group(
-            group,
-            |msg| {
-                let mut hasher = oxicrypt_sha::sha1::Sha1::new_internal()?;
-                hasher.update(msg);
-                Ok(hasher.finalize()?.to_vec())
-            },
-            oxicrypt_sha::sha1::Sha1::new_internal,
-        )
+        handle_sha2_group(group, sha1_digest, oxicrypt_sha::sha1::Sha1::new_internal)
     }
 }
 

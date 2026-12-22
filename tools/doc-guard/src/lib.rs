@@ -42,6 +42,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     mod acceleration_surface;
+    mod hash_sources;
     mod validated_configuration;
 
     /// The out-of-boundary crate set. The canonical statement of the module
@@ -5322,7 +5323,8 @@ documented here only for completeness:
     /// description checks derive rather than restate.
     ///
     /// Everything below rests on two structural facts: `Unrestricted` permits
-    /// every service, and `Migration` is exactly the union of the two suites.
+    /// every service but SHA-1 as a digest, and `Migration` is exactly the
+    /// union of the two suites.
     /// Both are single arms in `is_allowed`. If either is rewritten, the
     /// invariants the documents are held to stop following from the code, and
     /// they would go on passing — describing a module that had changed
@@ -5341,7 +5343,7 @@ documented here only for completeness:
         ));
         let collapsed = body.split_whitespace().collect::<Vec<_>>().join(" ");
         for arm in [
-            "AlgorithmProfile::Unrestricted => true,",
+            "AlgorithmProfile::Unrestricted => !matches!(service, Service::Sha1),",
             "AlgorithmProfile::Migration => is_cnsa1_allowed(service) || is_cnsa2_allowed(service),",
         ] {
             assert!(
@@ -5537,7 +5539,7 @@ documented here only for completeness:
             if !tokens.contains("U") {
                 faults.push(format!(
                     "{line}: {service} omits U, but `is_allowed` permits every service under \
-                     Unrestricted"
+                     Unrestricted except SHA-1 as a digest"
                 ));
             }
             let cnsa = tokens.contains("C1") || tokens.contains("C2");
@@ -5610,13 +5612,13 @@ documented here only for completeness:
     /// The §4.2 service table agrees with the three predicates that decide
     /// profile membership.
     ///
-    /// Four assertions, each derived rather than restated. Every service is
-    /// available under `Unrestricted`, because `is_allowed` returns `true` for
-    /// it unconditionally. `Migration` appears exactly where a CNSA profile
-    /// does, because it is defined as the union of the two. Where the entry
-    /// point resolves to services, the CNSA claims are checked against those services in both directions.
-    /// Where it does not, a coarser condition applies: the row must name a crate
-    /// the gate reaches at all.
+    /// Four assertions, each derived rather than restated. Every row has to
+    /// name `Unrestricted`, under which `is_allowed` refuses only SHA-1 as a
+    /// digest. `Migration` appears exactly where a CNSA profile does, because
+    /// it is defined as the union of the two. Where the entry point resolves
+    /// to services, the CNSA claims are checked against those services in
+    /// both directions. Where it does not, a coarser condition applies: the
+    /// row must name a crate the gate reaches at all.
     ///
     /// The coarse condition is genuinely weaker and the difference matters. A
     /// row for PBKDF2 promoted to `U, C1, C2, M` satisfies it, because
@@ -5727,7 +5729,8 @@ documented here only for completeness:
             }
             if !set.contains("Unrestricted") {
                 faults.push(format!(
-                    "llm-api.yaml:{line_no} omits Unrestricted, which permits every service"
+                    "llm-api.yaml:{line_no} omits Unrestricted, which permits every service but \
+                     SHA-1 as a digest"
                 ));
             }
             let cnsa = set.contains("Cnsa1") || set.contains("Cnsa2");
@@ -11414,7 +11417,7 @@ criterion_main!(benches);
 
         /// A buffer allowed to stay plain: the function or aggregate it is in,
         /// its binding or field name, and one sentence saying why.
-        type Reviewed = (&'static str, &'static str, &'static str);
+        pub(super) type Reviewed = (&'static str, &'static str, &'static str);
 
         /// The reviewed list for `slh_dsa_impl.rs`. Empty: every array local and
         /// aggregate field on the key generation, signing and verification paths
@@ -11619,7 +11622,7 @@ criterion_main!(benches);
         /// keywords, so an `unsafe { … }` or `async { … }` block is taken as
         /// an item. `None` when any other word follows, such as a field
         /// name or a `let`.
-        fn item_after(text: &str, from: usize) -> Option<&str> {
+        pub(super) fn item_after(text: &str, from: usize) -> Option<&str> {
             let b = text.as_bytes();
             let skip_ws = |mut at: usize| {
                 while b.get(at).is_some_and(u8::is_ascii_whitespace) {
@@ -11702,7 +11705,7 @@ criterion_main!(benches);
 
         /// Every `fn` in `text` with its declared return type (empty for none),
         /// and the byte range of its body.
-        fn functions(text: &str) -> Vec<(String, String, usize, usize)> {
+        pub(super) fn functions(text: &str) -> Vec<(String, String, usize, usize)> {
             let mut out = Vec::new();
             let mut from = 0usize;
             while let Some(p) = text[from..].find("fn ") {
@@ -11934,11 +11937,15 @@ criterion_main!(benches);
         ];
 
         /// Every `let` binding of an owned array in `src` outside test items,
-        /// with the innermost function it is in.
-        fn array_locals(src: &str) -> Vec<Buffer> {
+        /// with the innermost function it is in. `non_array` names further
+        /// calls defined outside `src` whose results are not arrays.
+        fn array_locals(src: &str, non_array: &[&str]) -> Vec<Buffer> {
             let text = without_test_items(&blank_comments_and_literals(src));
             let fns = functions(&text);
-            let mut returns: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let mut returns: BTreeMap<String, Vec<String>> = non_array
+                .iter()
+                .map(|name| ((*name).to_string(), vec![String::new()]))
+                .collect();
             for (name, ret, _, _) in &fns {
                 returns.entry(name.clone()).or_default().push(ret.clone());
             }
@@ -12001,9 +12008,18 @@ criterion_main!(benches);
             None
         }
 
+        /// Whether a `cfg` attribute stands on the item or statement of `text`
+        /// that `at` is in.
+        fn under_cfg(text: &str, at: usize) -> bool {
+            let start = text[..at].rfind([';', '{', '}']).map_or(0, |p| p + 1);
+            text[start..at].contains("cfg")
+        }
+
         /// Fields of `struct name { .. }` in `text` that are neither `Zeroizing`
-        /// nor zeroized whole by `impl Drop for name`, as `(name, field)`.
-        fn unwiped_fields(text: &str, name: &str) -> Vec<(String, String)> {
+        /// nor zeroized whole by `impl Drop for name`, as `(name, field)`. A
+        /// wipe that a `cfg` attribute can remove, or inside a block of its
+        /// own, does not count.
+        pub(super) fn unwiped_fields(text: &str, name: &str) -> Vec<(String, String)> {
             let missing = || vec![(name.to_string(), "<missing>".to_string())];
             let Some(at) = text.find(&format!("struct {name} {{")) else {
                 return missing();
@@ -12014,6 +12030,7 @@ criterion_main!(benches);
             };
             let drop_body = text
                 .find(&format!("impl Drop for {name} {{"))
+                .filter(|&d| !under_cfg(text, d))
                 .and_then(|d| {
                     let o = d + text[d..].find('{')?;
                     Some(&text[o..=matching_close(text, o)?])
@@ -12030,9 +12047,13 @@ criterion_main!(benches);
                 // The whole field, closed by the call's `)`: a sub-slice
                 // such as `&mut self.bytes[..4]` does not count.
                 let whole = format!("&mut self.{fname})");
-                let wiped = drop_body
-                    .lines()
-                    .any(|l| l.contains("zeroize") && l.contains(&whole));
+                let wiped = drop_body.match_indices(&whole).any(|(at, _)| {
+                    let before = &drop_body[..at];
+                    let line = before.rfind('\n').map_or(before, |p| &before[p..]);
+                    // The braces of the `impl` and of `drop`.
+                    let direct = before.matches('{').count() == before.matches('}').count() + 2;
+                    line.contains("zeroize") && direct && !under_cfg(drop_body, at)
+                });
                 let zeroizing = ty.trim_start().starts_with("Zeroizing<");
                 if !zeroizing && !wiped {
                     out.push((name.to_string(), fname));
@@ -12070,8 +12091,23 @@ criterion_main!(benches);
             helpers: &[&str],
             reviewed: &[Reviewed],
         ) -> Vec<String> {
+            plain_buffers(src, &[], aggregates, helpers, reviewed)
+        }
+
+        /// Every owned array of `src` that is neither zeroizing nor in
+        /// `reviewed`, every field of `aggregates` that is not zeroized, every
+        /// entry of `reviewed` that matches nothing or lacks its reason, and
+        /// every function of `helpers` whose return type is not zeroizing.
+        /// `non_array` is that of [`array_locals`].
+        pub(super) fn plain_buffers(
+            src: &str,
+            non_array: &[&str],
+            aggregates: &[&str],
+            helpers: &[&str],
+            reviewed: &[Reviewed],
+        ) -> Vec<String> {
             let text = without_test_items(&blank_comments_and_literals(src));
-            let mut plain: Vec<(String, String, String)> = array_locals(src)
+            let mut plain: Vec<(String, String, String)> = array_locals(src, non_array)
                 .into_iter()
                 .filter(|b| b.kind == BufferKind::Plain)
                 .map(|b| (b.owner, b.name, format!("line {}", b.line)))
@@ -12160,7 +12196,7 @@ criterion_main!(benches);
         /// of `src` finds no zeroizing binding, and the number of zeroizing
         /// bindings it finds.
         fn scan_coverage(src: &str) -> (Vec<&'static str>, usize) {
-            let zeroizing: Vec<Buffer> = array_locals(src)
+            let zeroizing: Vec<Buffer> = array_locals(src, &[])
                 .into_iter()
                 .filter(|b| b.kind == BufferKind::Zeroizing)
                 .collect();
@@ -12208,7 +12244,7 @@ criterion_main!(benches);
         fn buffer_check_passes_its_clean_fixture() {
             let faults = buffer_violations(BUFFER_FIXTURE, &["Agg"], &["prf"], &[]);
             assert!(faults.is_empty(), "{faults:?}");
-            let locals = array_locals(BUFFER_FIXTURE);
+            let locals = array_locals(BUFFER_FIXTURE, &[]);
             assert_eq!(locals.len(), 1, "{locals:?}");
             assert_eq!(
                 (locals[0].owner.as_str(), locals[0].name.as_str()),

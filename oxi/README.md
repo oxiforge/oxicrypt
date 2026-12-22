@@ -57,13 +57,15 @@ oxi ml-kem encaps <512|768|1024> --ek FILE --ct FILE [--ss FILE]
 oxi ml-kem decaps <512|768|1024> --dk FILE --ct FILE [--ss FILE]
 ```
 
-Algorithms: `sha1`, `sha224`, `sha256`, `sha384`, `sha512`, `sha512-224`,
-`sha512-256`, `sha3-224`, `sha3-256`, `sha3-384`, `sha3-512`.
+Algorithms: `sha224`, `sha256`, `sha384`, `sha512`, `sha512-224`,
+`sha512-256`, `sha3-224`, `sha3-256`, `sha3-384`, `sha3-512`, and for `hmac`
+only `sha1`: the module refuses SHA-1 as a digest, and `oxi hash sha1`
+reports that refusal and exits with code 1.
 
 `oxi --help` lists the exit codes, including `--integrity`'s `4`: the image
 matches, but a later algorithm self-test failed.
 
-`hmac` takes the same eleven, which is also the set `oxi selftest` reports.
+`oxi selftest` reports a self-test for each of the eleven.
 
 ## Signatures and key establishment
 

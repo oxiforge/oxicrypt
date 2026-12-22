@@ -35,6 +35,33 @@ accel-sha = ["dep:oxicrypt-sha-accel"]
 # the portable 4× path runs. Default builds carry no accel dependency and
 # are byte-for-byte the portable baseline.
 accel-keccak = ["dep:oxicrypt-keccak-accel"]
+# Test entry points: `oxicrypt_sha::seam`, and `preset_message_len` on the
+# hash types with a message length bound.
+fault-injection = []
+
+[[test]]
+name = "absorb_reads_module_state"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "entry_gate"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "length_bound_forms"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "output_entry_check"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "sha1_cast_runs_under_every_profile"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "sponge4_refusals"
+required-features = ["fault-injection"]
 
 [package.metadata.lama]
 # Registry discovery (LAMA SPEC.md, "Package registry discovery"). Must be a

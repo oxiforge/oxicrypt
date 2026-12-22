@@ -40,15 +40,18 @@ terminal: the module cannot recover, and the process must be restarted.
 Every approved service entry point, such as `Sha256::new` or `sha256`,
 calls `require_operational()`, which refuses unless the module is
 `Operational`. A method that releases output from an object built
-earlier, such as `Sha256::finalize`, calls `require_self_test_started()`,
-which admits `Operational`, and `SelfTest` only on the thread running the
-power-up self-tests. Either way you get a `NotOperational` error rather
-than silent misbehavior if initialization fails.
+earlier, such as `Sha256::finalize_into`, first runs the check of
+`require_self_test_started()`, which admits `Operational`, and `SelfTest`
+only on the thread running the power-up self-tests. `finalize_into` checks
+again before it writes the output and then admits `Operational` only.
+Either way you get a `NotOperational` error rather than silent misbehavior
+if initialization fails.
 
-## Hashing (SHA-1, SHA-2, SHA-3)
+## Hashing (SHA-2, SHA-3)
 
-oxicrypt provides both one-shot functions and streaming hashers for all
-approved hash algorithms.
+oxicrypt provides both one-shot functions and streaming hashers for the
+SHA-2 and SHA-3 hash functions. SHA-1 is not offered as a digest: it serves
+only inside HMAC and the key derivation over it.
 
 ### One-shot hashing
 
@@ -67,13 +70,22 @@ use oxicrypt_sha::Sha256;
 let mut hasher = Sha256::new()?;
 hasher.update(b"hello ");
 hasher.update(b"world");
-let digest = hasher.finalize()?;  // [u8; 32]
+let mut digest = [0u8; 32];
+hasher.finalize_into(&mut digest)?;
 ```
 
-All SHA-2 and SHA-3 variants follow the same pattern: `Sha1`, `Sha224`,
-`Sha256`, `Sha384`, `Sha512`, `Sha3_224`, `Sha3_256`, `Sha3_384`,
-`Sha3_512`. Truncated SHA-512 variants are available as
-`sha512_t::Sha512_224` and `sha512_t::Sha512_256`.
+`finalize()` and the one-shot functions above return the digest by value and
+are for public input. For a secret, use `finalize_into` or `sha256_into`,
+with an output your code zeroizes.
+
+A SHA-2 message has a length bound, 2^61 - 1 bytes for SHA-256 and
+2^64 - 1 for SHA-512. An `update` past it, or one in a module that has
+failed, zeroizes the hasher, and the finalize returns the error.
+
+All SHA-2 and SHA-3 variants follow the same pattern: `Sha224`, `Sha256`,
+`Sha384`, `Sha512`, and `Sha3_224`, `Sha3_256`, `Sha3_384` and `Sha3_512`
+from `oxicrypt_sha::sha3`, which are built with `new_224` to `new_512`.
+Truncated SHA-512 variants are available as `Sha512_224` and `Sha512_256`.
 
 ## HMAC
 

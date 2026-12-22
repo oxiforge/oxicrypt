@@ -463,7 +463,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          for run in oxicrypt-aes: oxicrypt-cmac: oxicrypt-drbg: oxicrypt-module: \
+          for run in oxicrypt-aes: oxicrypt-cmac: oxicrypt-drbg: oxicrypt-module: oxicrypt-sha: \
                      oxicrypt-aes:testing-interfaces oxicrypt-cmac:testing-interfaces \
                      oxicrypt-drbg:testing-interfaces; do
             pkg="${run%%:*}"; feature="${run##*:}"

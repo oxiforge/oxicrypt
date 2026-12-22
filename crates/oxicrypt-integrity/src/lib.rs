@@ -481,9 +481,12 @@ impl std::error::Error for IntegrityError {}
 pub fn key_fingerprint(
     key: &[u8; key::VERIFY_KEY_LEN],
 ) -> Result<[u8; 32], oxicrypt_module::Error> {
-    let mut hash = oxicrypt_sha::sha256::Sha256::new_internal()?;
+    let started = oxicrypt_module::require_self_test_started_token()?;
+    let mut hash = oxicrypt_sha::sha256::Sha256::new_with(&started);
     hash.update(key);
-    hash.finalize()
+    let mut fingerprint = oxicrypt_zeroize::Zeroizing::new([0u8; 32]);
+    hash.finalize_into_with(&started, &mut fingerprint)?;
+    Ok(*fingerprint)
 }
 
 /// Formats a fingerprint as `sha256:` and 64 lowercase hex digits.

@@ -1,43 +1,24 @@
-//! SHA-512 per FIPS 180-4 §6.4.
+//! SHA-512 per FIPS 180-4 §6.4, and the streaming state and compression
+//! function it shares with SHA-384, SHA-512/224 and SHA-512/256.
 //!
-//! Pure-Rust and `no_std`. This module hosts the
-//! 64-bit compression function used by SHA-384, SHA-512, SHA-512/224,
-//! and SHA-512/256. The differences between those four variants are:
-//!
-//! * a different initial hash value H(0), and
-//! * a different output truncation.
-//!
-//! The compression function, message schedule, K constants, padding
-//! (128-bit length field), and block size (128 bytes) are identical.
-//! `compress512` is exposed at the crate level so the three SHA-384
-//! / SHA-512-t wrappers can share it.
-//!
-//! See `sha256.rs` for a full commentary on the `indexing_slicing`,
-//! `arithmetic_side_effects`, `many_single_char_names`, and
-//! `needless_range_loop` allows; the same rationale applies here.
-#![allow(
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    clippy::many_single_char_names,
-    clippy::needless_range_loop
-)]
+//! See `sha256.rs` for the reason for the lint allows.
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+use crate::refusal::{Refusal, admit_absorb, fail_by_value_form};
 use oxicrypt_module::{
-    Error, SelfTestFailure, Service, require_allowed, require_operational,
-    require_self_test_started,
+    Error, SelfTestFailure, SelfTestStarted, Service, require_allowed, require_operational,
+    require_operational_for_output, require_self_test_started, require_self_test_started_token,
 };
 
 /// Output length of SHA-512 in bytes.
 pub const DIGEST_SIZE: usize = 64;
 
-/// Input block length of SHA-512 in bytes (1024 bits).
+/// Input block length of SHA-512 in bytes.
 pub const BLOCK_SIZE: usize = 128;
 
-/// Length-field size in bytes. SHA-512 uses a 128-bit big-endian
-/// length field at the end of the final block. Our `total_len`
-/// counter is a `u64` of bytes, so the upper 64 bits are always
-/// zero in practice; we still pad them out per the spec.
-pub(crate) const LEN_FIELD: usize = 16;
+/// Bytes of the big-endian message length that ends the last block
+/// (FIPS 180-4 §5.1.2).
+const LEN_FIELD: usize = 16;
 
 /// SHA-512 initial hash value H(0) from FIPS 180-4 §5.3.5.
 const H0: [u64; 8] = [
@@ -76,9 +57,7 @@ const K: [u64; 80] = [
     0x4cc5_d4be_cb3e_42b6, 0x597f_299c_fc65_7e2a, 0x5fcb_6fab_3ad6_faec, 0x6c44_198c_4a47_5817,
 ];
 
-// ------------------------------------------------------------------------
-// SHA-512 logical functions (FIPS 180-4 §4.1.3)
-// ------------------------------------------------------------------------
+// Logical functions (FIPS 180-4 §4.1.3).
 
 #[inline]
 fn ch(x: u64, y: u64, z: u64) -> u64 {
@@ -110,81 +89,94 @@ fn small_sigma1(x: u64) -> u64 {
     x.rotate_right(19) ^ x.rotate_right(61) ^ (x >> 6)
 }
 
-/// SHA-512 compression function — one 1024-bit block.
-///
-/// Shared by SHA-512, SHA-384, SHA-512/224, and SHA-512/256.
-pub(crate) fn compress512(state: &mut [u64; 8], block: &[u8; BLOCK_SIZE]) {
-    // 1. Prepare the message schedule W[0..80].
-    let mut w = [0u64; 80];
-    for i in 0..16 {
-        let off = i * 8;
-        w[i] = u64::from_be_bytes([
-            block[off],
-            block[off + 1],
-            block[off + 2],
-            block[off + 3],
-            block[off + 4],
-            block[off + 5],
-            block[off + 6],
-            block[off + 7],
-        ]);
+/// Every named intermediate of one compression, zeroized when it drops.
+struct Scratch {
+    /// The message schedule W.
+    w: [u64; 80],
+    /// The working variables a to h.
+    v: [u64; 8],
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        oxicrypt_zeroize::zeroize_u64(&mut self.w);
+        oxicrypt_zeroize::zeroize_u64(&mut self.v);
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::seam::count_wipe(
+            crate::seam::Wipe::Sha512Scratch,
+            self.w.iter().chain(&self.v).all(|w| *w == 0),
+        );
+    }
+}
+
+/// SHA-512 compression function over one block (FIPS 180-4 §6.4.2).
+fn compress512(state: &mut [u64; 8], block: &[u8; BLOCK_SIZE]) {
+    #[cfg(any(test, feature = "fault-injection"))]
+    crate::seam::count_calls(crate::seam::Function::Sha512, 1);
+
+    let mut s = Scratch {
+        w: [0; 80],
+        v: *state,
+    };
+    for (word, bytes) in s.w.iter_mut().zip(block.as_chunks::<8>().0) {
+        *word = u64::from_be_bytes(*bytes);
     }
     for i in 16..80 {
-        w[i] = small_sigma1(w[i - 2])
-            .wrapping_add(w[i - 7])
-            .wrapping_add(small_sigma0(w[i - 15]))
-            .wrapping_add(w[i - 16]);
+        s.w[i] = small_sigma1(s.w[i - 2])
+            .wrapping_add(s.w[i - 7])
+            .wrapping_add(small_sigma0(s.w[i - 15]))
+            .wrapping_add(s.w[i - 16]);
     }
 
-    let mut a = state[0];
-    let mut b = state[1];
-    let mut c = state[2];
-    let mut d = state[3];
-    let mut e = state[4];
-    let mut f = state[5];
-    let mut g = state[6];
-    let mut h = state[7];
-
-    for i in 0..80 {
-        let t1 = h
-            .wrapping_add(big_sigma1(e))
-            .wrapping_add(ch(e, f, g))
-            .wrapping_add(K[i])
-            .wrapping_add(w[i]);
-        let t2 = big_sigma0(a).wrapping_add(maj(a, b, c));
-        h = g;
-        g = f;
-        f = e;
-        e = d.wrapping_add(t1);
-        d = c;
-        c = b;
-        b = a;
-        a = t1.wrapping_add(t2);
+    for i in (0..80).step_by(8) {
+        round(&mut s, i, [0, 1, 2, 3, 4, 5, 6, 7]);
+        round(&mut s, i + 1, [7, 0, 1, 2, 3, 4, 5, 6]);
+        round(&mut s, i + 2, [6, 7, 0, 1, 2, 3, 4, 5]);
+        round(&mut s, i + 3, [5, 6, 7, 0, 1, 2, 3, 4]);
+        round(&mut s, i + 4, [4, 5, 6, 7, 0, 1, 2, 3]);
+        round(&mut s, i + 5, [3, 4, 5, 6, 7, 0, 1, 2]);
+        round(&mut s, i + 6, [2, 3, 4, 5, 6, 7, 0, 1]);
+        round(&mut s, i + 7, [1, 2, 3, 4, 5, 6, 7, 0]);
     }
 
-    state[0] = state[0].wrapping_add(a);
-    state[1] = state[1].wrapping_add(b);
-    state[2] = state[2].wrapping_add(c);
-    state[3] = state[3].wrapping_add(d);
-    state[4] = state[4].wrapping_add(e);
-    state[5] = state[5].wrapping_add(f);
-    state[6] = state[6].wrapping_add(g);
-    state[7] = state[7].wrapping_add(h);
+    for (h, v) in state.iter_mut().zip(&s.v) {
+        *h = h.wrapping_add(*v);
+    }
+}
+
+/// Round `i`, with the positions of the working variables a to h in `v`. The
+/// positions rotate from round to round in place of the words.
+// Inlined so that the positions are constants, not data passed to a call.
+#[allow(clippy::inline_always, clippy::many_single_char_names)]
+#[inline(always)]
+fn round(s: &mut Scratch, i: usize, [a, b, c, d, e, f, g, h]: [usize; 8]) {
+    // T1, then the new e, then the new a.
+    s.v[h] = s.v[h]
+        .wrapping_add(big_sigma1(s.v[e]))
+        .wrapping_add(ch(s.v[e], s.v[f], s.v[g]))
+        .wrapping_add(K[i])
+        .wrapping_add(s.w[i]);
+    s.v[d] = s.v[d].wrapping_add(s.v[h]);
+    s.v[h] = s.v[h]
+        .wrapping_add(big_sigma0(s.v[a]))
+        .wrapping_add(maj(s.v[a], s.v[b], s.v[c]));
 }
 
 // ------------------------------------------------------------------------
-// Shared streaming buffer (used by all four 64-bit variants)
+// Streaming state of the four 64-bit functions
 // ------------------------------------------------------------------------
 
-/// Streaming state shared by SHA-384, SHA-512, and the truncated
-/// SHA-512/t variants. Only the initial `state` and the final
-/// truncation differ between them.
+/// The streaming state of SHA-384, SHA-512, SHA-512/224 and SHA-512/256,
+/// which differ in the initial hash value and in how much of `state` they
+/// write.
 #[derive(Clone)]
 pub(crate) struct Sha512State {
-    pub(crate) state: [u64; 8],
-    pub(crate) buffer: [u8; BLOCK_SIZE],
-    pub(crate) buffer_len: usize,
-    pub(crate) total_len: u64,
+    state: [u64; 8],
+    /// The bytes not yet compressed, then zeros.
+    buffer: [u8; BLOCK_SIZE],
+    buffer_len: usize,
+    total_len: u64,
+    refused: Option<Refusal>,
 }
 
 impl Sha512State {
@@ -194,75 +186,126 @@ impl Sha512State {
             buffer: [0; BLOCK_SIZE],
             buffer_len: 0,
             total_len: 0,
+            refused: None,
         }
     }
 
-    pub(crate) fn update(&mut self, mut data: &[u8]) {
-        self.total_len = self.total_len.wrapping_add(data.len() as u64);
-
-        if self.buffer_len > 0 {
-            let need = BLOCK_SIZE - self.buffer_len;
-            if data.len() < need {
-                self.buffer[self.buffer_len..self.buffer_len + data.len()].copy_from_slice(data);
-                self.buffer_len += data.len();
-                return;
-            }
-            let (head, tail) = data.split_at(need);
-            self.buffer[self.buffer_len..BLOCK_SIZE].copy_from_slice(head);
-            let block = self.buffer;
-            compress512(&mut self.state, &block);
-            self.buffer_len = 0;
-            data = tail;
+    /// Absorbs `data`, or refuses the object when the module state does not
+    /// admit it or the message would pass 2^64 − 1 bytes.
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        if self.refused.is_some() {
+            return;
+        }
+        if let Err(why) = admit_absorb() {
+            self.refuse(why);
+            return;
+        }
+        if let Some(total) = self.total_len.checked_add(data.len() as u64) {
+            self.total_len = total;
+        } else {
+            self.refuse(Refusal::Input);
+            return;
         }
 
-        while data.len() >= BLOCK_SIZE {
-            let (block, rest) = data.split_at(BLOCK_SIZE);
-            let mut fixed = [0u8; BLOCK_SIZE];
-            fixed.copy_from_slice(block);
-            compress512(&mut self.state, &fixed);
-            data = rest;
+        let (head, data) =
+            data.split_at(data.len().min((BLOCK_SIZE - self.buffer_len) % BLOCK_SIZE));
+        self.buffer[self.buffer_len..self.buffer_len + head.len()].copy_from_slice(head);
+        self.buffer_len += head.len();
+        if self.buffer_len == BLOCK_SIZE {
+            self.compress_buffer();
         }
 
-        if !data.is_empty() {
-            self.buffer[..data.len()].copy_from_slice(data);
-            self.buffer_len = data.len();
+        let (blocks, tail) = data.as_chunks::<BLOCK_SIZE>();
+        for block in blocks {
+            compress512(&mut self.state, block);
+        }
+        if !tail.is_empty() {
+            self.buffer[..tail.len()].copy_from_slice(tail);
+            self.buffer_len = tail.len();
         }
     }
 
-    /// Pads and compresses the final block(s), leaving `state` as the
-    /// final H. Callers then serialize / truncate as needed.
-    pub(crate) fn finalize_state(&mut self) {
-        let bit_len: u64 = self.total_len.wrapping_mul(8);
-
+    /// Pads and compresses the last blocks (FIPS 180-4 §5.1.2), leaving the
+    /// digest in `state`, or returns the error of a refused object.
+    pub(crate) fn pad(&mut self) -> Result<(), Error> {
+        if let Some(why) = self.refused {
+            return Err(why.error());
+        }
         self.buffer[self.buffer_len] = 0x80;
-        self.buffer_len += 1;
-
-        if self.buffer_len > BLOCK_SIZE - LEN_FIELD {
-            for b in &mut self.buffer[self.buffer_len..BLOCK_SIZE] {
-                *b = 0;
-            }
-            let block = self.buffer;
-            compress512(&mut self.state, &block);
-            self.buffer_len = 0;
+        if self.buffer_len >= BLOCK_SIZE - LEN_FIELD {
+            self.compress_buffer();
         }
-        for b in &mut self.buffer[self.buffer_len..BLOCK_SIZE - LEN_FIELD] {
-            *b = 0;
+        self.buffer[BLOCK_SIZE - LEN_FIELD..]
+            .copy_from_slice(&(u128::from(self.total_len) * 8).to_be_bytes());
+        self.compress_buffer();
+        Ok(())
+    }
+
+    /// Writes the leading bytes of `state` that `out` has room for.
+    pub(crate) fn write(&self, out: &mut [u8]) {
+        for (bytes, word) in out.chunks_mut(8).zip(&self.state) {
+            bytes.copy_from_slice(&word.to_be_bytes()[..bytes.len()]);
         }
+    }
 
-        // 128-bit big-endian length: upper 64 bits are zero because we
-        // count bytes in a u64. The lower 64 bits are the bit length.
-        self.buffer[BLOCK_SIZE - LEN_FIELD..BLOCK_SIZE - 8].copy_from_slice(&[0u8; 8]);
-        self.buffer[BLOCK_SIZE - 8..BLOCK_SIZE].copy_from_slice(&bit_len.to_be_bytes());
+    /// Zeroizes the state where it lies and refuses it.
+    pub(crate) fn refuse(&mut self, why: Refusal) {
+        self.wipe();
+        self.refused = Some(why);
+    }
 
-        let block = self.buffer;
-        compress512(&mut self.state, &block);
+    /// Compresses the buffer and zeroizes it.
+    fn compress_buffer(&mut self) {
+        compress512(&mut self.state, &self.buffer);
+        oxicrypt_zeroize::zeroize(&mut self.buffer);
+        self.buffer_len = 0;
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::seam::count_wipe(
+            crate::seam::Wipe::Block,
+            self.buffer.iter().all(|b| *b == 0),
+        );
+    }
+
+    fn wipe(&mut self) {
+        oxicrypt_zeroize::zeroize_u64(&mut self.state);
+        oxicrypt_zeroize::zeroize(&mut self.buffer);
+        oxicrypt_zeroize::zeroize_u64(core::slice::from_mut(&mut self.total_len));
+        self.buffer_len = 0;
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::seam::count_wipe(
+            crate::seam::Wipe::Object,
+            crate::seam::Inspect::reads_zero(self),
+        );
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn preset_message_len(&mut self, bytes: u64) {
+        self.total_len = bytes;
+        self.buffer = [0; BLOCK_SIZE];
+        self.buffer_len = (bytes % BLOCK_SIZE as u64) as usize;
     }
 }
 
 impl Drop for Sha512State {
     fn drop(&mut self) {
-        oxicrypt_zeroize::zeroize_u64(&mut self.state);
-        oxicrypt_zeroize::zeroize(&mut self.buffer);
+        self.wipe();
+    }
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+impl crate::seam::Inspect for Sha512State {
+    fn chaining(&self) -> std::vec::Vec<u8> {
+        self.state.iter().flat_map(|w| w.to_be_bytes()).collect()
+    }
+    fn buffer(&self) -> std::vec::Vec<u8> {
+        self.buffer.to_vec()
+    }
+    fn fill(&self) -> usize {
+        self.buffer_len
+    }
+    fn counted(&self) -> u64 {
+        self.total_len
     }
 }
 
@@ -271,26 +314,34 @@ impl Drop for Sha512State {
 // ------------------------------------------------------------------------
 
 /// SHA-512 streaming hasher.
+///
+/// A message is at most 2^64 − 1 bytes.
 #[derive(Clone)]
 pub struct Sha512 {
     inner: Sha512State,
 }
 
 impl Sha512 {
-    /// Creates a new SHA-512 hasher, enforcing the module boundary.
+    /// Creates a new SHA-512 hasher.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::Sha512`].
     pub fn new() -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::Sha512)?;
         Ok(Self::new_unguarded())
     }
 
-    /// Constructor without the operational and profile gates.
+    /// Constructor without the operational and profile gates, for the
+    /// power-up self-test and for algorithm crates that compose this hash.
     ///
-    /// Used by power-up KATs and by other algorithm crates that compose
-    /// this hash. Returns [`Error::NotOperational`] unless
-    /// [`require_self_test_started`] admits the call: in `Operational`, or in
-    /// `SelfTest` on the thread running the power-up self-tests. Public
-    /// callers use the gated constructor instead.
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless [`require_self_test_started`]
+    /// admits the call.
     #[doc(hidden)]
     pub fn new_internal() -> Result<Self, Error> {
         require_self_test_started()?;
@@ -302,12 +353,18 @@ impl Sha512 {
     /// checked the module state once at its own entry point.
     #[doc(hidden)]
     #[must_use]
-    pub const fn new_with(_started: &oxicrypt_module::SelfTestStarted) -> Self {
+    pub const fn new_with(_started: &SelfTestStarted) -> Self {
         Self::new_unguarded()
     }
 
-    /// The initial state, for this crate's own use once a gate or guard
-    /// has passed.
+    /// The initial state, built without a read of the module state.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn initial_state() -> Self {
+        Self::new_unguarded()
+    }
+
+    /// The initial state, once a gate or guard has passed.
     pub(crate) const fn new_unguarded() -> Self {
         Self {
             inner: Sha512State::with_iv(H0),
@@ -315,189 +372,252 @@ impl Sha512 {
     }
 
     /// Feeds `data` into the hasher.
+    ///
+    /// Outside the operational and self-test states, or when `data` takes
+    /// the message past 2^64 − 1 bytes, it compresses nothing, zeroizes the
+    /// hasher and refuses it; the output call returns the error.
     pub fn update(&mut self, data: &[u8]) {
         self.inner.update(data);
     }
 
-    /// Finalizes and returns the 64-byte digest.
+    /// Writes the 64-byte digest into `out`, only on success.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call (in
-    /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so a hasher built before a failure produces no digest after it.
-    pub fn finalize(self) -> Result<[u8; DIGEST_SIZE], Error> {
-        require_self_test_started()?;
-        Ok(self.finalize_unchecked())
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// before and after the computation, or when an update found it outside
+    /// the operational and self-test states, and [`Error::InvalidInput`]
+    /// when the message passed 2^64 − 1 bytes.
+    pub fn finalize_into(mut self, out: &mut [u8; DIGEST_SIZE]) -> Result<(), Error> {
+        let _started = require_self_test_started_token()?;
+        self.inner.pad()?;
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::seam::reach(crate::seam::Checkpoint::Release);
+        require_operational_for_output()?;
+        self.inner.write(out);
+        Ok(())
     }
 
-    /// [`Self::finalize`] for another algorithm crate that checked the
-    /// module state once at its own entry point and holds the proof.
+    /// Returns the 64-byte digest. It is for public input; for a secret use
+    /// [`Self::finalize_into`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::finalize_into`], except that it also returns a digest on
+    /// the thread running the power-up self-tests.
+    pub fn finalize(mut self) -> Result<[u8; DIGEST_SIZE], Error> {
+        let _started = require_self_test_started_token()?;
+        self.inner.pad()?;
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::seam::reach(crate::seam::Checkpoint::Release);
+        require_self_test_started()?;
+        let mut out = [0u8; DIGEST_SIZE];
+        self.inner.write(&mut out);
+        Ok(out)
+    }
+
+    /// [`Self::finalize_into`] for a caller that holds proof of its own
+    /// state check and makes the release check itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] when the message passed 2^64 − 1
+    /// bytes and [`Error::NotOperational`] when an update found the module
+    /// outside the operational and self-test states. `out` is then
+    /// unchanged.
+    #[doc(hidden)]
+    pub fn finalize_into_with(
+        mut self,
+        _started: &SelfTestStarted,
+        out: &mut [u8; DIGEST_SIZE],
+    ) -> Result<(), Error> {
+        self.inner.pad()?;
+        self.inner.write(out);
+        Ok(())
+    }
+
+    /// [`Self::finalize_into_with`] for a hasher that cannot be moved: it
+    /// zeroizes the hasher where it lies and leaves it refused.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::finalize_into_with`], and [`Error::InvalidInput`] on a
+    /// hasher this function has already finalized.
+    #[doc(hidden)]
+    pub fn finalize_in_place(
+        &mut self,
+        _started: &SelfTestStarted,
+        out: &mut [u8; DIGEST_SIZE],
+    ) -> Result<(), Error> {
+        self.inner.pad()?;
+        self.inner.write(out);
+        self.inner.refuse(Refusal::Input);
+        Ok(())
+    }
+
+    /// The by-value form of [`Self::finalize_into_with`]. It is for public
+    /// input; for a secret use [`Self::finalize_into_with`].
+    ///
+    /// For a hasher that refuses it returns zeros and puts the module in its
+    /// error state.
     #[doc(hidden)]
     #[must_use]
-    pub fn finalize_with(self, _started: &oxicrypt_module::SelfTestStarted) -> [u8; DIGEST_SIZE] {
-        self.finalize_unchecked()
-    }
-
-    /// The finalization step, for this crate's own use once a gate or
-    /// guard has passed.
-    pub(crate) fn finalize_unchecked(mut self) -> [u8; DIGEST_SIZE] {
-        self.inner.finalize_state();
+    pub fn finalize_with(mut self, _started: &SelfTestStarted) -> [u8; DIGEST_SIZE] {
         let mut out = [0u8; DIGEST_SIZE];
-        for (chunk, word) in out.chunks_exact_mut(8).zip(self.inner.state.iter()) {
-            chunk.copy_from_slice(&word.to_be_bytes());
+        if self.inner.pad().is_ok() {
+            self.inner.write(&mut out);
+        } else {
+            fail_by_value_form();
         }
         out
     }
+
+    /// Sets the byte counter to `bytes` and the buffer to `bytes` modulo
+    /// the block length zero bytes, for a test at the length bound.
+    #[cfg(any(test, feature = "fault-injection"))]
+    #[doc(hidden)]
+    pub fn preset_message_len(&mut self, bytes: u64) {
+        self.inner.preset_message_len(bytes);
+    }
 }
 
-/// One-shot SHA-512.
+impl core::fmt::Debug for Sha512 {
+    /// Prints the type name and none of the state.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Sha512").finish_non_exhaustive()
+    }
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+crate::seam::inspect_inner!(Sha512);
+
+/// One-shot SHA-512. It is for public input; for a secret use
+/// [`sha512_into`].
+///
+/// # Errors
+///
+/// As [`sha512_into`].
 pub fn sha512(data: &[u8]) -> Result<[u8; DIGEST_SIZE], Error> {
     let mut h = Sha512::new()?;
     h.update(data);
-    Ok(h.finalize_unchecked())
+    let mut out = [0u8; DIGEST_SIZE];
+    h.finalize_into(&mut out)?;
+    Ok(out)
 }
 
-// ------------------------------------------------------------------------
-// Power-up self-test
-// ------------------------------------------------------------------------
-
-/// Expected digest for the NIST SHA-512 example:
-/// SHA-512("abc"). Retained for the cross-check tests below; the
-/// power-up KAT uses a NIST CAVP SHS vector via `oxicrypt_test_vectors`.
-#[cfg(test)]
-const KAT_ABC_DIGEST: [u8; DIGEST_SIZE] = [
-    0xdd, 0xaf, 0x35, 0xa1, 0x93, 0x61, 0x7a, 0xba, //
-    0xcc, 0x41, 0x73, 0x49, 0xae, 0x20, 0x41, 0x31, //
-    0x12, 0xe6, 0xfa, 0x4e, 0x89, 0xa9, 0x7e, 0xa2, //
-    0x0a, 0x9e, 0xee, 0xe6, 0x4b, 0x55, 0xd3, 0x9a, //
-    0x21, 0x92, 0x99, 0x2a, 0x27, 0x4f, 0xc1, 0xa8, //
-    0x36, 0xba, 0x3c, 0x23, 0xa3, 0xfe, 0xeb, 0xbd, //
-    0x45, 0x4d, 0x44, 0x23, 0x64, 0x3c, 0xe8, 0x0e, //
-    0x2a, 0x9a, 0xc9, 0x4f, 0xa5, 0x4c, 0xa4, 0x9f, //
-];
-
-/// Power-up KAT for SHA-512.
+/// One-shot SHA-512 of `data` into `out`, written only on success.
 ///
-/// Sourced from NIST CAVP SHS (`SHA512ShortMsg.rsp`, Len=8) via
-/// `oxicrypt-test-vectors`.
+/// # Errors
+///
+/// Returns [`Error::NotOperational`] unless the module is operational
+/// before and after the computation and [`Error::AlgorithmRestricted`]
+/// under a profile that does not permit [`Service::Sha512`].
+pub fn sha512_into(data: &[u8], out: &mut [u8; DIGEST_SIZE]) -> Result<(), Error> {
+    let mut h = Sha512::new()?;
+    h.update(data);
+    h.finalize_into(out)
+}
+
+/// Power-up known-answer test of SHA-512, over a NIST CAVP short-message
+/// vector (`SHA512ShortMsg.rsp`, Len=8).
 pub fn self_test() -> Result<(), SelfTestFailure> {
-    let mut h = Sha512::new_unguarded();
+    let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
+    let mut h = Sha512::new_internal().map_err(|_| SelfTestFailure)?;
     h.update(&oxicrypt_test_vectors::SHA_512_MSG);
-    if h.finalize_unchecked() == oxicrypt_test_vectors::SHA_512_MD {
+    let mut digest = [0u8; DIGEST_SIZE];
+    h.finalize_into_with(&started, &mut digest)
+        .map_err(|_| SelfTestFailure)?;
+    if digest == oxicrypt_test_vectors::SHA_512_MD {
         Ok(())
     } else {
         Err(SelfTestFailure)
     }
 }
 
-// ------------------------------------------------------------------------
-// Unit tests
-// ------------------------------------------------------------------------
-
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{DIGEST_SIZE, KAT_ABC_DIGEST, Sha512, self_test, sha512};
-    use oxicrypt_module::{KatEntry, initialize_with_tests};
-
-    fn hex64(s: &str) -> [u8; DIGEST_SIZE] {
-        assert_eq!(s.len(), DIGEST_SIZE * 2);
-        let mut out = [0u8; DIGEST_SIZE];
-        let bytes = s.as_bytes();
-        for i in 0..DIGEST_SIZE {
-            out[i] = (nibble(bytes[2 * i]) << 4) | nibble(bytes[2 * i + 1]);
-        }
-        out
-    }
-
-    fn nibble(c: u8) -> u8 {
-        match c {
-            b'0'..=b'9' => c - b'0',
-            b'a'..=b'f' => c - b'a' + 10,
-            b'A'..=b'F' => c - b'A' + 10,
-            _ => panic!("bad hex char: {c}"),
-        }
-    }
-
-    /// Stands in for the pre-operational integrity test.
-    ///
-    /// A `cargo test` binary is never signed, so the real integrity test
-    /// cannot pass inside one. The module requires an integrity group to
-    /// initialise at all, so a test that needs a gated service declares
-    /// this stub — visibly, at the call site — rather than the module
-    /// offering any way to skip the requirement.
-    const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
-        name: "integrity not verifiable in an unsigned test binary",
-        run: || Ok(()),
-    }];
-
-    fn ensure_initialized() {
-        let _ = initialize_with_tests(
-            UNSIGNED_TEST_BINARY,
-            &[KatEntry {
-                name: "sha512-unit-test-bootstrap",
-                run: self_test,
-            }],
-        );
-    }
+    use super::{BLOCK_SIZE, H0, Sha512, Sha512State, compress512, self_test};
+    use crate::common::{digest_of, ensure_initialized, hex, length_bound_arms};
+    use oxicrypt_module::require_self_test_started_token;
 
     #[test]
     fn self_test_passes() {
+        ensure_initialized();
         self_test().unwrap();
     }
 
     #[test]
-    fn kat_abc_appendix_c1() {
-        let mut h = Sha512::new_unguarded();
-        h.update(b"abc");
-        assert_eq!(h.finalize_unchecked(), KAT_ABC_DIGEST);
+    fn kat_abc() {
+        // NIST SHA-512 one-block example.
+        assert_eq!(
+            digest_of::<Sha512>(&[b"abc"]),
+            hex(
+                "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+                 2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+            )
+        );
     }
 
     #[test]
-    fn kat_two_block_appendix_c2() {
-        // NIST SHA-512 two-block example: "abcdefgh...stu" (112 bytes)
-        let msg: &[u8] = b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmn\
-                          hijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
-        let expected = hex64(
-            "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018\
-             501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909",
+    fn kat_two_block() {
+        // NIST SHA-512 two-block example.
+        assert_eq!(
+            digest_of::<Sha512>(
+                &[b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmn\
+                  hijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"]
+            ),
+            hex(
+                "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018\
+                 501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909"
+            )
         );
-        let mut h = Sha512::new_unguarded();
-        h.update(msg);
-        assert_eq!(h.finalize_unchecked(), expected);
     }
 
     #[test]
     fn kat_empty_string() {
-        // NIST CAVP: SHA-512("")
-        let expected = hex64(
-            "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce\
-             47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+        // NIST CAVP SHA512ShortMsg, Len=0.
+        assert_eq!(
+            digest_of::<Sha512>(&[b""]),
+            hex(
+                "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce\
+                 47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
+            )
         );
-        let mut h = Sha512::new_unguarded();
-        h.update(b"");
-        assert_eq!(h.finalize_unchecked(), expected);
     }
 
     #[test]
-    fn streaming_matches_one_shot() {
-        let msg: &[u8] = b"The quick brown fox jumps over the lazy dog, \
-                          and we are feeding this in three uneven chunks \
-                          to make sure the block boundary handling works.";
+    fn length_bound_refuses_without_digest() {
         ensure_initialized();
-        let one_shot = sha512(msg).unwrap();
+        // At the bound, 2^64 − 1 bytes, the length field holds
+        // 2^67 − 8 bits. The last three blocks are written by hand.
+        let mut state = H0;
+        let mut block = [0u8; BLOCK_SIZE];
+        block[127] = 0xa5;
+        compress512(&mut state, &block);
+        block = [0xa5; BLOCK_SIZE];
+        block[127] = 0x80;
+        compress512(&mut state, &block);
+        block = [0; BLOCK_SIZE];
+        block[112..].copy_from_slice(&[
+            0, 0, 0, 0, 0, 0, 0, 7, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xf8,
+        ]);
+        compress512(&mut state, &block);
+        let mut expected = [0u8; 64];
+        Sha512State::with_iv(state).write(&mut expected);
 
         let mut h = Sha512::new().unwrap();
-        h.update(&msg[..11]);
-        h.update(&msg[11..73]);
-        h.update(&msg[73..]);
-        assert_eq!(h.finalize_unchecked(), one_shot);
-    }
+        h.preset_message_len(u64::MAX - 128);
+        h.update(&[0xa5; BLOCK_SIZE]);
+        let mut out = [0u8; 64];
+        h.finalize_into_with(&require_self_test_started_token().unwrap(), &mut out)
+            .unwrap();
+        assert_eq!(out, expected);
 
-    #[test]
-    fn digest_size_is_64() {
-        assert_eq!(DIGEST_SIZE, 64);
+        length_bound_arms::<Sha512>(
+            module_path!(),
+            "length_bound_refuses_without_digest",
+            u64::MAX,
+        );
     }
 }

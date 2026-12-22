@@ -30,7 +30,6 @@ library:
 capabilities:
   - category: "Hashing"
     algorithms:
-      - SHA-1
       - SHA-224
       - SHA-256
       - SHA-384

@@ -19,6 +19,12 @@ workspace = true
 oxicrypt-module = { workspace = true }
 oxicrypt-sha = { workspace = true }
 oxicrypt-test-vectors = { workspace = true }
+oxicrypt-zeroize = { workspace = true }
+
+[dev-dependencies]
+# The test entry points of the hash crate. A path without a version, so that
+# the published manifest omits it.
+oxicrypt-sha = { path = "../oxicrypt-sha", features = ["fault-injection"] }
 
 [package.metadata.lama]
 # Registry discovery (LAMA SPEC.md, "Package registry discovery"). Must be a

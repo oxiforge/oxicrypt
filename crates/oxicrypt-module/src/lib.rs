@@ -85,9 +85,9 @@
 //!
 //! Four profiles are defined:
 //!
-//! - **Unrestricted** — all FIPS-approved algorithms are
-//!   available. This is the default, matching the behavior of
-//!   [`initialize_with_tests`].
+//! - **Unrestricted** — every service is available but SHA-1 as a
+//!   digest, which no profile permits. This is the default, and the
+//!   profile [`initialize_with_tests`] selects.
 //! - **CNSA 2.0** — CNSSP-15 (March 2025) Annex B: AES-256,
 //!   SHA-384 or SHA-512, ML-KEM-1024, ML-DSA-87, and the
 //!   SP 800-208 stateful hash-based signatures for software and
@@ -109,7 +109,8 @@
 //! - **Migration** — both suites at once, for a deployment
 //!   moving between them. It is **not** a CNSA profile and no
 //!   standard defines it; it is the union of the two above, and
-//!   is narrower than Unrestricted, which refuses nothing.
+//!   is narrower than Unrestricted, which refuses only
+//!   standalone SHA-1.
 //!
 //! **The profiles do not nest.** Neither CNSA suite contains the
 //! other: CNSA 1.0 admits ECDSA, RSA and Diffie-Hellman that
@@ -507,10 +508,10 @@ pub enum Error {
     /// than silently substituting a default.
     InvalidInput,
     /// A service was invoked that is not permitted under the active
-    /// [`AlgorithmProfile`]. The module is still operational — the
-    /// algorithm exists but is restricted by policy. Switch to a
-    /// less restrictive profile (which requires a process restart)
-    /// or use an alternative algorithm that is permitted.
+    /// [`AlgorithmProfile`]. The module is still operational. Use an
+    /// algorithm the profile permits, or select a profile that permits
+    /// this one, which takes a process restart. No profile permits
+    /// [`Service::Sha1`].
     AlgorithmRestricted {
         /// The specific service that was blocked.
         service: Service,
@@ -938,6 +939,16 @@ impl Drop for UnwindToError {
 /// module will reject every subsequent [`require_operational`] call
 /// for the remainder of the process lifetime.
 ///
+/// A hidden form of a hash or an XOF that returns no error also calls it,
+/// after filling its output with zeros:
+///
+/// - `hash message length bound`: a by-value finalize of a hash object
+///   whose message passed the length bound of its function, or that an
+///   update refused for the module state.
+/// - `sponge call order`: a squeeze of a sponge before it is finalized,
+///   after a call out of order or for the module state, or a four-way
+///   squeeze into outputs of unequal length.
+///
 /// The transition is irreversible: recovery is a process restart.
 /// ISO/IEC 19790:2012 §7.10.1 forbids cryptographic operations and the
 /// output of control and data in an error state.
@@ -975,8 +986,9 @@ pub const PCT_M: [u8; 32] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AlgorithmProfile {
-    /// All FIPS-approved algorithms are available. This is the
-    /// default, and the profile [`initialize_with_tests`] selects.
+    /// Every service but SHA-1 as a digest ([`Service::Sha1`]), which no
+    /// profile permits. This is the default, and the profile
+    /// [`initialize_with_tests`] selects.
     Unrestricted = 0,
     /// CNSA 2.0 — CNSSP-15 (March 2025) Annex B: AES-256, ML-KEM-1024,
     /// ML-DSA-87, SHA-384 or SHA-512, and the SP 800-208 stateful
@@ -998,10 +1010,9 @@ pub enum AlgorithmProfile {
     /// for a deployment migrating between them that must run classical and
     /// post-quantum algorithms side by side.
     ///
-    /// It is narrower than [`Unrestricted`](Self::Unrestricted), which
-    /// refuses nothing: SHA-1, AES-128, RSA-2048 and P-256 are all refused
-    /// here. It admits no Keccak-family algorithm, because neither suite
-    /// does.
+    /// It is narrower than [`Unrestricted`](Self::Unrestricted): SHA-256,
+    /// AES-128, RSA-2048 and P-256 are all refused here. It admits no
+    /// Keccak-family algorithm, because neither suite does.
     Migration = 3,
 }
 
@@ -1966,7 +1977,9 @@ pub fn require_allowed(service: Service) -> Result<(), Error> {
 /// profile.
 const fn is_allowed(profile: AlgorithmProfile, service: Service) -> bool {
     match profile {
-        AlgorithmProfile::Unrestricted => true,
+        // SHA-1 is approved here only inside HMAC and the key derivation
+        // over it, each a service of its own.
+        AlgorithmProfile::Unrestricted => !matches!(service, Service::Sha1),
         AlgorithmProfile::Cnsa2 => is_cnsa2_allowed(service),
         AlgorithmProfile::Cnsa1 => is_cnsa1_allowed(service),
         // Derived from the two suites rather than enumerated a third time:
@@ -3010,9 +3023,68 @@ mod tests {
     }
 
     #[test]
-    fn unrestricted_allows_all_services() {
+    fn unrestricted_allows_every_service_but_sha1() {
+        for svc in ALL_SERVICES {
+            assert_eq!(
+                is_allowed(AlgorithmProfile::Unrestricted, svc),
+                svc != Service::Sha1,
+                "{svc}"
+            );
+        }
+    }
+
+    const PROFILES: [AlgorithmProfile; 4] = [
+        AlgorithmProfile::Unrestricted,
+        AlgorithmProfile::Cnsa2,
+        AlgorithmProfile::Cnsa1,
+        AlgorithmProfile::Migration,
+    ];
+
+    #[test]
+    fn profile_none_permits_sha1() {
+        for profile in PROFILES {
+            assert!(!is_allowed(profile, Service::Sha1), "{profile}");
+        }
+        assert!(is_allowed(
+            AlgorithmProfile::Unrestricted,
+            Service::HmacSha1
+        ));
+    }
+
+    #[test]
+    fn profile_membership_of_shake_and_hmac() {
+        use AlgorithmProfile::{Cnsa1, Cnsa2, Migration, Unrestricted};
+        let permitting = |svc| PROFILES.map(|profile| is_allowed(profile, svc));
+        for svc in [Service::Shake128, Service::Shake256] {
+            assert_eq!(permitting(svc), [true, false, false, false], "{svc}");
+        }
+
+        let hmac = [
+            Service::HmacSha1,
+            Service::HmacSha224,
+            Service::HmacSha256,
+            Service::HmacSha384,
+            Service::HmacSha512,
+            Service::HmacSha512_224,
+            Service::HmacSha512_256,
+            Service::HmacSha3_224,
+            Service::HmacSha3_256,
+            Service::HmacSha3_384,
+            Service::HmacSha3_512,
+        ];
+        for svc in hmac {
+            assert!(is_allowed(Unrestricted, svc), "{svc}");
+            let cnsa1 = svc == Service::HmacSha384;
+            let cnsa2 = cnsa1 || svc == Service::HmacSha512;
+            assert_eq!(is_allowed(Cnsa1, svc), cnsa1, "{svc}");
+            assert_eq!(is_allowed(Cnsa2, svc), cnsa2, "{svc}");
+            assert_eq!(is_allowed(Migration, svc), cnsa2, "{svc}");
+        }
+    }
+
+    #[test]
+    fn unrestricted_allows_a_service_of_each_kind() {
         let spot = [
-            Service::Sha1,
             Service::Sha256,
             Service::Aes128Ecb,
             Service::Aes256Gcm,
@@ -3566,8 +3638,8 @@ mod tests {
         }
 
         // An unknown discriminant must not resolve to a permissive profile.
-        // `Unrestricted` refuses nothing, so it is the one answer that would
-        // turn a corrupted byte into an open module.
+        // `Unrestricted` refuses SHA-1 alone, so it is the one answer that
+        // would turn a corrupted byte into an open module.
         for raw in [4u8, 9, 200, 255] {
             assert_ne!(
                 AlgorithmProfile::from_u8(raw),
@@ -3626,10 +3698,13 @@ mod tests {
             );
         }
 
-        // Control: Unrestricted permits everything, so a gate that refused
+        // Control: Unrestricted refuses SHA-1 alone, so a gate that refused
         // everything could not have satisfied the assertions above.
         for svc in ALL_SERVICES {
-            assert!(is_allowed(AlgorithmProfile::Unrestricted, svc));
+            assert_eq!(
+                is_allowed(AlgorithmProfile::Unrestricted, svc),
+                svc != Service::Sha1
+            );
         }
     }
 
@@ -3773,7 +3848,6 @@ mod tests {
         // Refused by both, so refused here. This is what makes Migration a
         // gate rather than a synonym for Unrestricted.
         for svc in [
-            Service::Sha1,
             Service::Sha256,
             Service::Aes128Gcm,
             Service::RsaPssSign2048,
@@ -4051,10 +4125,16 @@ mod tests {
     }
 
     #[test]
-    fn require_allowed_passes_everything_in_unrestricted() {
+    fn require_allowed_refuses_only_sha1_in_unrestricted() {
         let _guard = reset_for_test();
         initialize_with_tests(UNSIGNED_TEST_BINARY, &[]).unwrap();
-        require_allowed(Service::Sha1).unwrap();
+        assert_eq!(
+            require_allowed(Service::Sha1),
+            Err(Error::AlgorithmRestricted {
+                service: Service::Sha1
+            })
+        );
+        require_allowed(Service::HmacSha1).unwrap();
         require_allowed(Service::Aes128Ecb).unwrap();
         require_allowed(Service::Ed25519Sign).unwrap();
         require_allowed(Service::MlKem1024Encaps).unwrap();

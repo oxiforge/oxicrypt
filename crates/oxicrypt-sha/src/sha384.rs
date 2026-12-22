@@ -1,20 +1,17 @@
-//! SHA-384 per FIPS 180-4 §6.5.
-//!
-//! SHA-384 uses the SHA-512 compression function with a different
-//! initial hash value and truncates the output to the leftmost 384
-//! bits (48 bytes / 6 64-bit words).
-#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+//! SHA-384 per FIPS 180-4 §6.5: SHA-512 with another initial hash value,
+//! truncated to 48 bytes.
 
+use crate::refusal::{Refusal, fail_by_value_form};
 use crate::sha512::{BLOCK_SIZE as SHA512_BLOCK, Sha512State};
 use oxicrypt_module::{
-    Error, SelfTestFailure, Service, require_allowed, require_operational,
-    require_self_test_started,
+    Error, SelfTestFailure, SelfTestStarted, Service, require_allowed, require_operational,
+    require_operational_for_output, require_self_test_started, require_self_test_started_token,
 };
 
 /// Output length of SHA-384 in bytes.
 pub const DIGEST_SIZE: usize = 48;
 
-/// Input block length of SHA-384 in bytes — same as SHA-512.
+/// Input block length of SHA-384 in bytes, the same as SHA-512.
 pub const BLOCK_SIZE: usize = SHA512_BLOCK;
 
 /// SHA-384 initial hash value H(0) from FIPS 180-4 §5.3.4.
@@ -30,34 +27,47 @@ const H0: [u64; 8] = [
 ];
 
 /// SHA-384 streaming hasher.
+///
+/// A message is at most 2^64 − 1 bytes.
 #[derive(Clone)]
 pub struct Sha384 {
     inner: Sha512State,
 }
 
 impl Sha384 {
-    /// Creates a new SHA-384 hasher, enforcing the module boundary.
+    /// Creates a new SHA-384 hasher.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational.
+    /// Every profile permits [`Service::Sha384`].
     pub fn new() -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::Sha384)?;
         Ok(Self::new_unguarded())
     }
 
-    /// Constructor without the operational and profile gates.
+    /// Constructor without the operational and profile gates, for the
+    /// power-up self-test and for algorithm crates that compose this hash.
     ///
-    /// Used by power-up KATs and by other algorithm crates that compose
-    /// this hash. Returns [`Error::NotOperational`] unless
-    /// [`require_self_test_started`] admits the call: in `Operational`, or in
-    /// `SelfTest` on the thread running the power-up self-tests. Public
-    /// callers use the gated constructor instead.
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless [`require_self_test_started`]
+    /// admits the call.
     #[doc(hidden)]
     pub fn new_internal() -> Result<Self, Error> {
         require_self_test_started()?;
         Ok(Self::new_unguarded())
     }
 
-    /// The initial state, for this crate's own use once a gate or guard
-    /// has passed.
+    /// The initial state, built without a read of the module state.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn initial_state() -> Self {
+        Self::new_unguarded()
+    }
+
+    /// The initial state, once a gate or guard has passed.
     pub(crate) const fn new_unguarded() -> Self {
         Self {
             inner: Sha512State::with_iv(H0),
@@ -65,71 +75,162 @@ impl Sha384 {
     }
 
     /// Feeds `data` into the hasher.
+    ///
+    /// Outside the operational and self-test states, or when `data` takes
+    /// the message past 2^64 − 1 bytes, it compresses nothing, zeroizes the
+    /// hasher and refuses it; the output call returns the error.
     pub fn update(&mut self, data: &[u8]) {
         self.inner.update(data);
     }
 
-    /// Finalizes and returns the 48-byte digest.
+    /// Writes the 48-byte digest into `out`, only on success.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call (in
-    /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so a hasher built before a failure produces no digest after it.
-    pub fn finalize(self) -> Result<[u8; DIGEST_SIZE], Error> {
-        require_self_test_started()?;
-        Ok(self.finalize_unchecked())
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// before and after the computation, or when an update found it outside
+    /// the operational and self-test states, and [`Error::InvalidInput`]
+    /// when the message passed 2^64 − 1 bytes.
+    pub fn finalize_into(mut self, out: &mut [u8; DIGEST_SIZE]) -> Result<(), Error> {
+        let _started = require_self_test_started_token()?;
+        self.inner.pad()?;
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::seam::reach(crate::seam::Checkpoint::Release);
+        require_operational_for_output()?;
+        self.inner.write(out);
+        Ok(())
     }
 
-    /// [`Self::finalize`] for another algorithm crate that checked the
-    /// module state once at its own entry point and holds the proof.
+    /// Returns the 48-byte digest. It is for public input; for a secret use
+    /// [`Self::finalize_into`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::finalize_into`], except that it also returns a digest on
+    /// the thread running the power-up self-tests.
+    pub fn finalize(mut self) -> Result<[u8; DIGEST_SIZE], Error> {
+        let _started = require_self_test_started_token()?;
+        self.inner.pad()?;
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::seam::reach(crate::seam::Checkpoint::Release);
+        require_self_test_started()?;
+        let mut out = [0u8; DIGEST_SIZE];
+        self.inner.write(&mut out);
+        Ok(out)
+    }
+
+    /// [`Self::finalize_into`] for a caller that holds proof of its own
+    /// state check and makes the release check itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] when the message passed 2^64 − 1
+    /// bytes and [`Error::NotOperational`] when an update found the module
+    /// outside the operational and self-test states. `out` is then
+    /// unchanged.
+    #[doc(hidden)]
+    pub fn finalize_into_with(
+        mut self,
+        _started: &SelfTestStarted,
+        out: &mut [u8; DIGEST_SIZE],
+    ) -> Result<(), Error> {
+        self.inner.pad()?;
+        self.inner.write(out);
+        Ok(())
+    }
+
+    /// [`Self::finalize_into_with`] for a hasher that cannot be moved: it
+    /// zeroizes the hasher where it lies and leaves it refused.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::finalize_into_with`], and [`Error::InvalidInput`] on a
+    /// hasher this function has already finalized.
+    #[doc(hidden)]
+    pub fn finalize_in_place(
+        &mut self,
+        _started: &SelfTestStarted,
+        out: &mut [u8; DIGEST_SIZE],
+    ) -> Result<(), Error> {
+        self.inner.pad()?;
+        self.inner.write(out);
+        self.inner.refuse(Refusal::Input);
+        Ok(())
+    }
+
+    /// The by-value form of [`Self::finalize_into_with`]. It is for public
+    /// input; for a secret use [`Self::finalize_into_with`].
+    ///
+    /// For a hasher that refuses it returns zeros and puts the module in its
+    /// error state.
     #[doc(hidden)]
     #[must_use]
-    pub fn finalize_with(self, _started: &oxicrypt_module::SelfTestStarted) -> [u8; DIGEST_SIZE] {
-        self.finalize_unchecked()
-    }
-
-    /// The finalization step, for this crate's own use once a gate or
-    /// guard has passed.
-    pub(crate) fn finalize_unchecked(mut self) -> [u8; DIGEST_SIZE] {
-        self.inner.finalize_state();
+    pub fn finalize_with(mut self, _started: &SelfTestStarted) -> [u8; DIGEST_SIZE] {
         let mut out = [0u8; DIGEST_SIZE];
-        for (chunk, word) in out.chunks_exact_mut(8).zip(self.inner.state.iter().take(6)) {
-            chunk.copy_from_slice(&word.to_be_bytes());
+        if self.inner.pad().is_ok() {
+            self.inner.write(&mut out);
+        } else {
+            fail_by_value_form();
         }
         out
     }
+
+    /// Sets the byte counter to `bytes` and the buffer to `bytes` modulo
+    /// the block length zero bytes, for a test at the length bound.
+    #[cfg(any(test, feature = "fault-injection"))]
+    #[doc(hidden)]
+    pub fn preset_message_len(&mut self, bytes: u64) {
+        self.inner.preset_message_len(bytes);
+    }
 }
 
-/// One-shot SHA-384.
+impl core::fmt::Debug for Sha384 {
+    /// Prints the type name and none of the state.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Sha384").finish_non_exhaustive()
+    }
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+crate::seam::inspect_inner!(Sha384);
+
+/// One-shot SHA-384. It is for public input; for a secret use
+/// [`sha384_into`].
+///
+/// # Errors
+///
+/// As [`sha384_into`].
 pub fn sha384(data: &[u8]) -> Result<[u8; DIGEST_SIZE], Error> {
     let mut h = Sha384::new()?;
     h.update(data);
-    Ok(h.finalize_unchecked())
+    let mut out = [0u8; DIGEST_SIZE];
+    h.finalize_into(&mut out)?;
+    Ok(out)
 }
 
-/// Expected digest for the NIST SHA-384 example:
-/// SHA-384("abc"). Retained for the cross-check tests below; the
-/// power-up KAT uses a NIST CAVP SHS vector via `oxicrypt_test_vectors`.
-#[cfg(test)]
-const KAT_ABC_DIGEST: [u8; DIGEST_SIZE] = [
-    0xcb, 0x00, 0x75, 0x3f, 0x45, 0xa3, 0x5e, 0x8b, //
-    0xb5, 0xa0, 0x3d, 0x69, 0x9a, 0xc6, 0x50, 0x07, //
-    0x27, 0x2c, 0x32, 0xab, 0x0e, 0xde, 0xd1, 0x63, //
-    0x1a, 0x8b, 0x60, 0x5a, 0x43, 0xff, 0x5b, 0xed, //
-    0x80, 0x86, 0x07, 0x2b, 0xa1, 0xe7, 0xcc, 0x23, //
-    0x58, 0xba, 0xec, 0xa1, 0x34, 0xc8, 0x25, 0xa7, //
-];
-
-/// Power-up KAT for SHA-384.
+/// One-shot SHA-384 of `data` into `out`, written only on success.
 ///
-/// Sourced from NIST CAVP SHS (`SHA384ShortMsg.rsp`, Len=8) via
-/// `oxicrypt-test-vectors`.
+/// # Errors
+///
+/// Returns [`Error::NotOperational`] unless the module is operational
+/// before and after the computation. Every profile permits
+/// [`Service::Sha384`].
+pub fn sha384_into(data: &[u8], out: &mut [u8; DIGEST_SIZE]) -> Result<(), Error> {
+    let mut h = Sha384::new()?;
+    h.update(data);
+    h.finalize_into(out)
+}
+
+/// Power-up known-answer test of SHA-384, over a NIST CAVP short-message
+/// vector (`SHA384ShortMsg.rsp`, Len=8).
 pub fn self_test() -> Result<(), SelfTestFailure> {
-    let mut h = Sha384::new_unguarded();
+    let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
+    let mut h = Sha384::new_internal().map_err(|_| SelfTestFailure)?;
     h.update(&oxicrypt_test_vectors::SHA_384_MSG);
-    if h.finalize_unchecked() == oxicrypt_test_vectors::SHA_384_MD {
+    let mut digest = [0u8; DIGEST_SIZE];
+    h.finalize_into_with(&started, &mut digest)
+        .map_err(|_| SelfTestFailure)?;
+    if digest == oxicrypt_test_vectors::SHA_384_MD {
         Ok(())
     } else {
         Err(SelfTestFailure)
@@ -137,103 +238,53 @@ pub fn self_test() -> Result<(), SelfTestFailure> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{DIGEST_SIZE, KAT_ABC_DIGEST, Sha384, self_test, sha384};
-    use oxicrypt_module::{KatEntry, initialize_with_tests};
-
-    fn hex(s: &str) -> [u8; DIGEST_SIZE] {
-        assert_eq!(s.len(), DIGEST_SIZE * 2);
-        let mut out = [0u8; DIGEST_SIZE];
-        let bytes = s.as_bytes();
-        for i in 0..DIGEST_SIZE {
-            out[i] = (nibble(bytes[2 * i]) << 4) | nibble(bytes[2 * i + 1]);
-        }
-        out
-    }
-
-    fn nibble(c: u8) -> u8 {
-        match c {
-            b'0'..=b'9' => c - b'0',
-            b'a'..=b'f' => c - b'a' + 10,
-            b'A'..=b'F' => c - b'A' + 10,
-            _ => panic!("bad hex char: {c}"),
-        }
-    }
-
-    /// Stands in for the pre-operational integrity test.
-    ///
-    /// A `cargo test` binary is never signed, so the real integrity test
-    /// cannot pass inside one. The module requires an integrity group to
-    /// initialise at all, so a test that needs a gated service declares
-    /// this stub — visibly, at the call site — rather than the module
-    /// offering any way to skip the requirement.
-    const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
-        name: "integrity not verifiable in an unsigned test binary",
-        run: || Ok(()),
-    }];
-
-    fn ensure_initialized() {
-        let _ = initialize_with_tests(
-            UNSIGNED_TEST_BINARY,
-            &[KatEntry {
-                name: "sha384-unit-test-bootstrap",
-                run: self_test,
-            }],
-        );
-    }
+    use super::{Sha384, self_test};
+    use crate::common::{digest_of, ensure_initialized, hex};
 
     #[test]
     fn self_test_passes() {
+        ensure_initialized();
         self_test().unwrap();
     }
 
     #[test]
-    fn kat_abc_appendix_d1() {
-        let mut h = Sha384::new_unguarded();
-        h.update(b"abc");
-        assert_eq!(h.finalize_unchecked(), KAT_ABC_DIGEST);
+    fn kat_abc() {
+        // NIST SHA-384 one-block example.
+        assert_eq!(
+            digest_of::<Sha384>(&[b"abc"]),
+            hex(
+                "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed\
+                 8086072ba1e7cc2358baeca134c825a7"
+            )
+        );
     }
 
     #[test]
     fn kat_empty_string() {
-        // NIST CAVP: SHA-384("")
-        let expected = hex(
-            "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da\
-             274edebfe76f65fbd51ad2f14898b95b",
+        // NIST CAVP SHA384ShortMsg, Len=0.
+        assert_eq!(
+            digest_of::<Sha384>(&[b""]),
+            hex(
+                "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da\
+                 274edebfe76f65fbd51ad2f14898b95b"
+            )
         );
-        let mut h = Sha384::new_unguarded();
-        h.update(b"");
-        assert_eq!(h.finalize_unchecked(), expected);
     }
 
     #[test]
-    fn kat_two_block_appendix_d2() {
-        // NIST SHA-384 two-block example
-        let msg: &[u8] = b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmn\
-                          hijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
-        let expected = hex(
-            "09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712\
-             fcc7c71a557e2db966c3e9fa91746039",
+    fn kat_two_block() {
+        // NIST SHA-384 two-block example.
+        assert_eq!(
+            digest_of::<Sha384>(
+                &[b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmn\
+                  hijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"]
+            ),
+            hex(
+                "09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712\
+                 fcc7c71a557e2db966c3e9fa91746039"
+            )
         );
-        let mut h = Sha384::new_unguarded();
-        h.update(msg);
-        assert_eq!(h.finalize_unchecked(), expected);
-    }
-
-    #[test]
-    fn streaming_matches_one_shot() {
-        let msg: &[u8] = b"The quick brown fox jumps over the lazy dog";
-        ensure_initialized();
-        let one_shot = sha384(msg).unwrap();
-        let mut h = Sha384::new().unwrap();
-        h.update(&msg[..20]);
-        h.update(&msg[20..]);
-        assert_eq!(h.finalize_unchecked(), one_shot);
-    }
-
-    #[test]
-    fn digest_size_is_48() {
-        assert_eq!(DIGEST_SIZE, 48);
     }
 }

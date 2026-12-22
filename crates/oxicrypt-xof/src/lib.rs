@@ -57,6 +57,11 @@
 //! `new(block_size, s) → update* → finalize_into`; ParallelHashXOF
 //! uses `new(block_size, s) → update* → finalize → squeeze*`.
 //!
+//! A call out of this order zeroizes the state, and the next output call
+//! returns [`Error::InvalidInput`] and writes nothing. An update reads the
+//! module state and absorbs nothing outside the operational and self-test
+//! states.
+//!
 //! # Power-up self-tests
 //!
 //! [`KATS`] exposes one pinned SHAKE128, one pinned SHAKE256,
@@ -72,8 +77,9 @@
 //!   absorbed into the sponge state at construction; the caller
 //!   retains ownership of the original key buffer.
 //!
-//! SHAKE, cSHAKE, TupleHash and ParallelHash are keyless public
-//! primitives; all their inputs and outputs are public.
+//! SHAKE, cSHAKE, TupleHash and ParallelHash have no key, but their input
+//! and output can be secret. The sponge zeroizes its state on drop and when
+//! it refuses a call, and ParallelHash its block buffer with it.
 //!
 //! # FIPS module gating
 //!
@@ -88,9 +94,20 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+#[cfg(test)]
+extern crate std;
+
+#[cfg(test)]
+#[path = "../../oxicrypt-sha/tests/common/mod.rs"]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod common;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod output_tests;
+
 use oxicrypt_module::{
-    Error, KatEntry, SelfTestFailure, Service, require_allowed, require_operational,
-    require_self_test_started,
+    Error, KatEntry, SelfTestFailure, SelfTestStarted, Service, enter_error_state, require_allowed,
+    require_operational, require_self_test_started, require_self_test_started_token,
 };
 use oxicrypt_sha::keccak::Sponge;
 
@@ -107,38 +124,53 @@ pub const SHAKE256_RATE: usize = 136;
 #[derive(Clone)]
 struct ShakeCore<const RATE: usize> {
     sponge: Sponge<RATE>,
-    finalized: bool,
 }
 
 impl<const RATE: usize> ShakeCore<RATE> {
     fn new_internal() -> Result<Self, Error> {
         Ok(Self {
             sponge: Sponge::new_internal()?,
-            finalized: false,
         })
     }
 
-    const fn new_with(started: &oxicrypt_module::SelfTestStarted) -> Self {
+    const fn new_with(started: &SelfTestStarted) -> Self {
         Self {
             sponge: Sponge::new_with(started),
-            finalized: false,
         }
     }
 
     fn update(&mut self, data: &[u8]) {
-        debug_assert!(!self.finalized);
         self.sponge.absorb(data);
     }
 
     fn finalize(&mut self) {
-        debug_assert!(!self.finalized);
+        // The sponge's own finalize reads no module state; an empty absorb
+        // reads it, and refuses the sponge as an update would.
+        self.sponge.absorb(&[]);
         self.sponge.finalize(SHAKE_DOMAIN);
-        self.finalized = true;
     }
 
-    fn squeeze(&mut self, out: &mut [u8]) {
-        debug_assert!(self.finalized);
-        self.sponge.squeeze(out);
+    fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
+        self.sponge.squeeze(out)
+    }
+
+    /// Squeezes, then makes the release check of the public types: on its
+    /// refusal `out` reads zero.
+    fn squeeze_released(&mut self, out: &mut [u8]) -> Result<(), Error> {
+        self.squeeze(out)?;
+        #[cfg(test)]
+        oxicrypt_sha::seam::reach(oxicrypt_sha::seam::Checkpoint::Release);
+        require_self_test_started().inspect_err(|_| oxicrypt_zeroize::zeroize(out))
+    }
+}
+
+/// The answer of a hidden form that returns nothing to a refused core, which
+/// has zeroized its state: fills `out` with zeros and puts the module in its
+/// error state, so that no caller takes the output for a result.
+fn fail_module_on_refusal(result: Result<(), Error>, out: &mut [u8]) {
+    if result.is_err() {
+        oxicrypt_zeroize::zeroize(out);
+        enter_error_state("sponge call order");
     }
 }
 
@@ -191,38 +223,52 @@ impl Shake128 {
         })
     }
 
-    /// Feeds `data` into the XOF. Legal only before `finalize`.
+    /// Absorbs `data`.
+    ///
+    /// Outside the operational and self-test states, or after
+    /// [`finalize`](Self::finalize), it absorbs nothing, zeroizes the state,
+    /// and the next [`squeeze`](Self::squeeze) returns an error.
     pub fn update(&mut self, data: &[u8]) {
         self.core.update(data);
     }
 
-    /// Finalizes the absorb phase. After this call, no more `update`s
-    /// are legal; `squeeze` may be called one or more times to read
+    /// Ends the message, so that [`squeeze`](Self::squeeze) can read the
     /// output.
+    ///
+    /// Outside the operational and self-test states, or when called again,
+    /// it zeroizes the state, and the next squeeze returns an error.
     pub fn finalize(&mut self) {
         self.core.finalize();
     }
 
-    /// Squeezes `out.len()` bytes of output. May be called repeatedly
-    /// after `finalize`.
+    /// Writes the next `out.len()` bytes of the output into `out`.
+    /// Successive calls return successive bytes.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call (in
-    /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// The checks come in this order, and after any error `out` holds no
+    /// output:
+    ///
+    /// - [`Error::NotOperational`] unless
+    ///   [`oxicrypt_module::require_self_test_started`] admits the call, both
+    ///   at entry and after the output is computed.
+    /// - [`Error::InvalidInput`] before [`finalize`](Self::finalize) or after
+    ///   a call out of order, and [`Error::NotOperational`] when `update` or
+    ///   `finalize` found the module outside the operational and self-test
+    ///   states.
     pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
-        require_self_test_started()?;
-        self.core.squeeze(out);
-        Ok(())
+        let _started = require_self_test_started_token()?;
+        self.core.squeeze_released(out)
     }
 
     /// [`Self::squeeze`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn squeeze_with(&mut self, _started: &oxicrypt_module::SelfTestStarted, out: &mut [u8]) {
-        self.core.squeeze(out);
+    pub fn squeeze_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.squeeze(out), out);
     }
 }
 
@@ -286,35 +332,52 @@ impl Shake256 {
         })
     }
 
-    /// Feeds `data` into the XOF. Legal only before `finalize`.
+    /// Absorbs `data`.
+    ///
+    /// Outside the operational and self-test states, or after
+    /// [`finalize`](Self::finalize), it absorbs nothing, zeroizes the state,
+    /// and the next [`squeeze`](Self::squeeze) returns an error.
     pub fn update(&mut self, data: &[u8]) {
         self.core.update(data);
     }
 
-    /// Finalizes the absorb phase.
+    /// Ends the message, so that [`squeeze`](Self::squeeze) can read the
+    /// output.
+    ///
+    /// Outside the operational and self-test states, or when called again,
+    /// it zeroizes the state, and the next squeeze returns an error.
     pub fn finalize(&mut self) {
         self.core.finalize();
     }
 
-    /// Squeezes `out.len()` bytes of output.
+    /// Writes the next `out.len()` bytes of the output into `out`.
+    /// Successive calls return successive bytes.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call (in
-    /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// The checks come in this order, and after any error `out` holds no
+    /// output:
+    ///
+    /// - [`Error::NotOperational`] unless
+    ///   [`oxicrypt_module::require_self_test_started`] admits the call, both
+    ///   at entry and after the output is computed.
+    /// - [`Error::InvalidInput`] before [`finalize`](Self::finalize) or after
+    ///   a call out of order, and [`Error::NotOperational`] when `update` or
+    ///   `finalize` found the module outside the operational and self-test
+    ///   states.
     pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
-        require_self_test_started()?;
-        self.core.squeeze(out);
-        Ok(())
+        let _started = require_self_test_started_token()?;
+        self.core.squeeze_released(out)
     }
 
     /// [`Self::squeeze`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn squeeze_with(&mut self, _started: &oxicrypt_module::SelfTestStarted, out: &mut [u8]) {
-        self.core.squeeze(out);
+    pub fn squeeze_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.squeeze(out), out);
     }
 }
 
@@ -368,8 +431,7 @@ fn left_encode(x: usize, out: &mut [u8; 9]) -> usize {
 #[derive(Clone)]
 struct CShakeCore<const RATE: usize> {
     sponge: Sponge<RATE>,
-    finalized: bool,
-    /// True when N="" and S="", meaning we must behave as plain SHAKE.
+    /// True when N="" and S="", where cSHAKE is defined as SHAKE.
     is_plain_shake: bool,
 }
 
@@ -380,7 +442,6 @@ impl<const RATE: usize> CShakeCore<RATE> {
         let is_plain_shake = n.is_empty() && s.is_empty();
         let mut core = Self {
             sponge: Sponge::new_internal()?,
-            finalized: false,
             is_plain_shake,
         };
         if !is_plain_shake {
@@ -424,24 +485,20 @@ impl<const RATE: usize> CShakeCore<RATE> {
     }
 
     fn update(&mut self, data: &[u8]) {
-        debug_assert!(!self.finalized);
         self.sponge.absorb(data);
     }
 
     fn finalize(&mut self) {
-        debug_assert!(!self.finalized);
         let domain = if self.is_plain_shake {
             SHAKE_DOMAIN
         } else {
             CSHAKE_DOMAIN
         };
         self.sponge.finalize(domain);
-        self.finalized = true;
     }
 
-    fn squeeze(&mut self, out: &mut [u8]) {
-        debug_assert!(self.finalized);
-        self.sponge.squeeze(out);
+    fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
+        self.sponge.squeeze(out)
     }
 }
 
@@ -471,7 +528,8 @@ impl CShake128 {
         })
     }
 
-    /// Feeds `data` into the XOF. Legal only before `finalize`.
+    /// Feeds `data` into the XOF. After `finalize` it zeroizes the state,
+    /// and the next `squeeze` returns an error.
     pub fn update(&mut self, data: &[u8]) {
         self.core.update(data);
     }
@@ -488,18 +546,22 @@ impl CShake128 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.squeeze(out);
-        Ok(())
+        self.core.squeeze(out)
     }
 
     /// [`Self::squeeze`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn squeeze_with(&mut self, _started: &oxicrypt_module::SelfTestStarted, out: &mut [u8]) {
-        self.core.squeeze(out);
+    pub fn squeeze_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.squeeze(out), out);
     }
 }
 
@@ -543,7 +605,8 @@ impl CShake256 {
         })
     }
 
-    /// Feeds `data` into the XOF. Legal only before `finalize`.
+    /// Feeds `data` into the XOF. After `finalize` it zeroizes the state,
+    /// and the next `squeeze` returns an error.
     pub fn update(&mut self, data: &[u8]) {
         self.core.update(data);
     }
@@ -560,18 +623,22 @@ impl CShake256 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.squeeze(out);
-        Ok(())
+        self.core.squeeze(out)
     }
 
     /// [`Self::squeeze`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn squeeze_with(&mut self, _started: &oxicrypt_module::SelfTestStarted, out: &mut [u8]) {
-        self.core.squeeze(out);
+    pub fn squeeze_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.squeeze(out), out);
     }
 }
 
@@ -682,13 +749,13 @@ impl<const RATE: usize> KmacCore<RATE> {
 
     /// Finalize: append `right_encode(tag_len_bits)`, then finalize the
     /// underlying cSHAKE and squeeze `tag.len()` bytes.
-    fn finalize_into(&mut self, tag: &mut [u8]) {
+    fn finalize_into(&mut self, tag: &mut [u8]) -> Result<(), Error> {
         let mut buf = [0u8; 9];
         #[allow(clippy::arithmetic_side_effects)]
         let len = right_encode(tag.len() * 8, &mut buf);
         self.cshake.update(&buf[..len]);
         self.cshake.finalize();
-        self.cshake.squeeze(tag);
+        self.cshake.squeeze(tag)
     }
 
     /// Finalize in XOF mode: append `right_encode(0)`, then finalize
@@ -701,8 +768,8 @@ impl<const RATE: usize> KmacCore<RATE> {
     }
 
     /// Squeeze output bytes (XOF mode only, after `finalize_xof`).
-    fn squeeze(&mut self, out: &mut [u8]) {
-        self.cshake.squeeze(out);
+    fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
+        self.cshake.squeeze(out)
     }
 }
 
@@ -741,22 +808,22 @@ impl Kmac128 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn finalize_into(&mut self, tag: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.finalize_into(tag);
-        Ok(())
+        self.core.finalize_into(tag)
     }
 
     /// [`Self::finalize_into`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `tag` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn finalize_into_with(
-        &mut self,
-        _started: &oxicrypt_module::SelfTestStarted,
-        tag: &mut [u8],
-    ) {
-        self.core.finalize_into(tag);
+    pub fn finalize_into_with(&mut self, _started: &SelfTestStarted, tag: &mut [u8]) {
+        fail_module_on_refusal(self.core.finalize_into(tag), tag);
     }
 }
 
@@ -808,22 +875,22 @@ impl Kmac256 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn finalize_into(&mut self, tag: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.finalize_into(tag);
-        Ok(())
+        self.core.finalize_into(tag)
     }
 
     /// [`Self::finalize_into`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `tag` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn finalize_into_with(
-        &mut self,
-        _started: &oxicrypt_module::SelfTestStarted,
-        tag: &mut [u8],
-    ) {
-        self.core.finalize_into(tag);
+    pub fn finalize_into_with(&mut self, _started: &SelfTestStarted, tag: &mut [u8]) {
+        fail_module_on_refusal(self.core.finalize_into(tag), tag);
     }
 }
 
@@ -888,18 +955,22 @@ impl KmacXof128 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.squeeze(out);
-        Ok(())
+        self.core.squeeze(out)
     }
 
     /// [`Self::squeeze`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn squeeze_with(&mut self, _started: &oxicrypt_module::SelfTestStarted, out: &mut [u8]) {
-        self.core.squeeze(out);
+    pub fn squeeze_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.squeeze(out), out);
     }
 }
 
@@ -961,18 +1032,22 @@ impl KmacXof256 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.squeeze(out);
-        Ok(())
+        self.core.squeeze(out)
     }
 
     /// [`Self::squeeze`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn squeeze_with(&mut self, _started: &oxicrypt_module::SelfTestStarted, out: &mut [u8]) {
-        self.core.squeeze(out);
+    pub fn squeeze_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.squeeze(out), out);
     }
 }
 
@@ -1031,13 +1106,13 @@ impl<const RATE: usize> TupleHashCore<RATE> {
     /// Finalize for fixed-output: append `right_encode(out_len_bits)`,
     /// then finalize the underlying cSHAKE and squeeze `out.len()`
     /// bytes.
-    fn finalize_into(&mut self, out: &mut [u8]) {
+    fn finalize_into(&mut self, out: &mut [u8]) -> Result<(), Error> {
         let mut buf = [0u8; 9];
         #[allow(clippy::arithmetic_side_effects)]
         let len = right_encode(out.len() * 8, &mut buf);
         self.cshake.update(&buf[..len]);
         self.cshake.finalize();
-        self.cshake.squeeze(out);
+        self.cshake.squeeze(out)
     }
 
     /// Finalize for XOF: append `right_encode(0)`, then finalize the
@@ -1049,8 +1124,8 @@ impl<const RATE: usize> TupleHashCore<RATE> {
     }
 
     /// Squeeze output bytes (XOF mode only, after `finalize_xof`).
-    fn squeeze(&mut self, out: &mut [u8]) {
-        self.cshake.squeeze(out);
+    fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
+        self.cshake.squeeze(out)
     }
 }
 
@@ -1092,22 +1167,22 @@ impl TupleHash128 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn finalize_into(&mut self, out: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.finalize_into(out);
-        Ok(())
+        self.core.finalize_into(out)
     }
 
     /// [`Self::finalize_into`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn finalize_into_with(
-        &mut self,
-        _started: &oxicrypt_module::SelfTestStarted,
-        out: &mut [u8],
-    ) {
-        self.core.finalize_into(out);
+    pub fn finalize_into_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.finalize_into(out), out);
     }
 }
 
@@ -1146,22 +1221,22 @@ impl TupleHash256 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn finalize_into(&mut self, out: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.finalize_into(out);
-        Ok(())
+        self.core.finalize_into(out)
     }
 
     /// [`Self::finalize_into`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn finalize_into_with(
-        &mut self,
-        _started: &oxicrypt_module::SelfTestStarted,
-        out: &mut [u8],
-    ) {
-        self.core.finalize_into(out);
+    pub fn finalize_into_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.finalize_into(out), out);
     }
 }
 
@@ -1207,18 +1282,22 @@ impl TupleHashXof128 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.squeeze(out);
-        Ok(())
+        self.core.squeeze(out)
     }
 
     /// [`Self::squeeze`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn squeeze_with(&mut self, _started: &oxicrypt_module::SelfTestStarted, out: &mut [u8]) {
-        self.core.squeeze(out);
+    pub fn squeeze_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.squeeze(out), out);
     }
 }
 
@@ -1263,18 +1342,22 @@ impl TupleHashXof256 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.squeeze(out);
-        Ok(())
+        self.core.squeeze(out)
     }
 
     /// [`Self::squeeze`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn squeeze_with(&mut self, _started: &oxicrypt_module::SelfTestStarted, out: &mut [u8]) {
-        self.core.squeeze(out);
+    pub fn squeeze_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.squeeze(out), out);
     }
 }
 
@@ -1310,7 +1393,8 @@ struct ParallelHashCore<const RATE: usize, const INNER_LEN: usize> {
     /// An empty inner SHAKE, built at construction and copied for each
     /// block, so absorbing data constructs no sponge of its own.
     inner: ShakeCore<RATE>,
-    /// Per-block buffer. Blocks are flushed when `buf_pos == block_size`.
+    /// The bytes of the block not yet hashed, then zeros. Blocks are
+    /// flushed when `buf_pos == block_size`.
     buf: [u8; 8192],
     /// Current write position in `buf`.
     buf_pos: usize,
@@ -1351,8 +1435,11 @@ impl<const RATE: usize, const INNER_LEN: usize> ParallelHashCore<RATE, INNER_LEN
     /// hashed through the inner SHAKE and the result absorbed into the
     /// outer cSHAKE; a trailing partial block is buffered.
     fn update(&mut self, data: &[u8]) {
+        // A partial block stays in `buf`, so an empty absorb gives the outer
+        // sponge its state read and its check of the call order.
+        self.outer.update(&[]);
         let mut offset = 0;
-        while offset < data.len() {
+        while offset < data.len() && !self.outer.sponge.is_refused() {
             let space = self.block_size - self.buf_pos;
             let chunk = if data.len() - offset < space {
                 data.len() - offset
@@ -1367,25 +1454,42 @@ impl<const RATE: usize, const INNER_LEN: usize> ParallelHashCore<RATE, INNER_LEN
                 self.flush_block();
             }
         }
+        if self.outer.sponge.is_refused() {
+            self.wipe_buffer();
+        }
+    }
+
+    /// Zeroizes the bytes held in `buf`. The bytes after them are zero.
+    fn wipe_buffer(&mut self) {
+        oxicrypt_zeroize::zeroize(&mut self.buf[..self.buf_pos]);
+        self.buf_pos = 0;
+        #[cfg(test)]
+        oxicrypt_sha::seam::count_wipe(
+            oxicrypt_sha::seam::Wipe::Block,
+            self.buf.iter().all(|b| *b == 0),
+        );
     }
 
     /// Hash the current block buffer through inner SHAKE and absorb
-    /// the INNER_LEN-byte result into the outer cSHAKE.
+    /// the INNER_LEN-byte result into the outer cSHAKE, then zeroize
+    /// both.
     fn flush_block(&mut self) {
         let mut inner = self.inner.clone();
         inner.update(&self.buf[..self.buf_pos]);
         inner.finalize();
-        let mut h = [0u8; 64]; // max INNER_LEN is 64
-        inner.squeeze(&mut h[..INNER_LEN]);
+        let mut h = oxicrypt_zeroize::Zeroizing::new([0u8; 64]); // max INNER_LEN is 64
+        // The inner sponge can refuse only for the module state, which the
+        // outer update reads too, so the refusal reaches the output call.
+        let _ = inner.squeeze(&mut h[..INNER_LEN]);
         self.outer.update(&h[..INNER_LEN]);
         self.block_count += 1;
-        self.buf_pos = 0;
+        self.wipe_buffer();
     }
 
     /// Finalize for fixed-length output. Flushes the trailing partial
     /// block (if any), appends `right_encode(n) || right_encode(L)`,
     /// finalizes the outer cSHAKE, and squeezes `out.len()` bytes.
-    fn finalize_into(&mut self, out: &mut [u8]) {
+    fn finalize_into(&mut self, out: &mut [u8]) -> Result<(), Error> {
         // Flush trailing partial block
         if self.buf_pos > 0 {
             self.flush_block();
@@ -1398,7 +1502,7 @@ impl<const RATE: usize, const INNER_LEN: usize> ParallelHashCore<RATE, INNER_LEN
         let len = right_encode(out.len() * 8, &mut buf);
         self.outer.update(&buf[..len]);
         self.outer.finalize();
-        self.outer.squeeze(out);
+        self.outer.squeeze(out)
     }
 
     /// Finalize for XOF output. Flushes the trailing partial block
@@ -1417,9 +1521,16 @@ impl<const RATE: usize, const INNER_LEN: usize> ParallelHashCore<RATE, INNER_LEN
     }
 
     /// Squeeze `out.len()` bytes from the XOF. Only valid after
-    /// `finalize_xof`.
-    fn squeeze(&mut self, out: &mut [u8]) {
-        self.outer.squeeze(out);
+    /// `finalize_xof`; before it, the outer sponge refuses and the block
+    /// buffer is zeroized with it.
+    fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
+        self.outer.squeeze(out).inspect_err(|_| self.wipe_buffer())
+    }
+}
+
+impl<const RATE: usize, const INNER_LEN: usize> Drop for ParallelHashCore<RATE, INNER_LEN> {
+    fn drop(&mut self) {
+        self.wipe_buffer();
     }
 }
 
@@ -1462,22 +1573,22 @@ impl ParallelHash128 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn finalize_into(&mut self, out: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.finalize_into(out);
-        Ok(())
+        self.core.finalize_into(out)
     }
 
     /// [`Self::finalize_into`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn finalize_into_with(
-        &mut self,
-        _started: &oxicrypt_module::SelfTestStarted,
-        out: &mut [u8],
-    ) {
-        self.core.finalize_into(out);
+    pub fn finalize_into_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.finalize_into(out), out);
     }
 }
 
@@ -1518,22 +1629,22 @@ impl ParallelHash256 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn finalize_into(&mut self, out: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.finalize_into(out);
-        Ok(())
+        self.core.finalize_into(out)
     }
 
     /// [`Self::finalize_into`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn finalize_into_with(
-        &mut self,
-        _started: &oxicrypt_module::SelfTestStarted,
-        out: &mut [u8],
-    ) {
-        self.core.finalize_into(out);
+    pub fn finalize_into_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.finalize_into(out), out);
     }
 }
 
@@ -1580,18 +1691,22 @@ impl ParallelHashXof128 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.squeeze(out);
-        Ok(())
+        self.core.squeeze(out)
     }
 
     /// [`Self::squeeze`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn squeeze_with(&mut self, _started: &oxicrypt_module::SelfTestStarted, out: &mut [u8]) {
-        self.core.squeeze(out);
+    pub fn squeeze_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.squeeze(out), out);
     }
 }
 
@@ -1635,18 +1750,22 @@ impl ParallelHashXof256 {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no output after it.
+    /// self-tests), so an object built before a failure produces no output
+    /// after it. Returns [`Error::InvalidInput`], with the output unwritten,
+    /// after a call out of order.
     pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
         require_self_test_started()?;
-        self.core.squeeze(out);
-        Ok(())
+        self.core.squeeze(out)
     }
 
     /// [`Self::squeeze`] for another algorithm crate that checked the
     /// module state once at its own entry point and holds the proof.
+    ///
+    /// Out of order it zeroizes the state, fills `out` with zeros and puts
+    /// the module in its error state.
     #[doc(hidden)]
-    pub fn squeeze_with(&mut self, _started: &oxicrypt_module::SelfTestStarted, out: &mut [u8]) {
-        self.core.squeeze(out);
+    pub fn squeeze_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
+        fail_module_on_refusal(self.core.squeeze(out), out);
     }
 }
 
@@ -1686,11 +1805,11 @@ const KAT_SHAKE256_EMPTY_64: [u8; 64] = [
 /// via `oxicrypt-test-vectors`; the selected tgId/tcId and the vendored
 /// slice file's SHA-256 are recorded in `vendor/nist/MANIFEST.toml`.
 pub fn self_test_128() -> Result<(), SelfTestFailure> {
-    let mut x = Shake128::new_unguarded().map_err(|_| SelfTestFailure)?;
+    let mut x = Shake128::new_internal().map_err(|_| SelfTestFailure)?;
     x.update(&oxicrypt_test_vectors::SHAKE128_MSG);
     x.finalize();
     let mut out = [0u8; oxicrypt_test_vectors::SHAKE128_OUT.len()];
-    x.core.squeeze(&mut out);
+    x.squeeze(&mut out).map_err(|_| SelfTestFailure)?;
     if out == oxicrypt_test_vectors::SHAKE128_OUT {
         Ok(())
     } else {
@@ -1703,11 +1822,11 @@ pub fn self_test_128() -> Result<(), SelfTestFailure> {
 /// Sourced from NIST ACVP-Server `SHAKE-256-FIPS202/internalProjection.json`
 /// via `oxicrypt-test-vectors`.
 pub fn self_test_256() -> Result<(), SelfTestFailure> {
-    let mut x = Shake256::new_unguarded().map_err(|_| SelfTestFailure)?;
+    let mut x = Shake256::new_internal().map_err(|_| SelfTestFailure)?;
     x.update(&oxicrypt_test_vectors::SHAKE256_MSG);
     x.finalize();
     let mut out = [0u8; oxicrypt_test_vectors::SHAKE256_OUT.len()];
-    x.core.squeeze(&mut out);
+    x.squeeze(&mut out).map_err(|_| SelfTestFailure)?;
     if out == oxicrypt_test_vectors::SHAKE256_OUT {
         Ok(())
     } else {
@@ -1734,7 +1853,7 @@ pub fn self_test_cshake128() -> Result<(), SelfTestFailure> {
     x.update(&KAT_CSHAKE128_INPUT);
     x.finalize();
     let mut out = [0u8; 32];
-    x.core.squeeze(&mut out);
+    x.core.squeeze(&mut out).map_err(|_| SelfTestFailure)?;
     if out == KAT_CSHAKE128_EXPECTED {
         Ok(())
     } else {
@@ -1762,7 +1881,7 @@ pub fn self_test_cshake256() -> Result<(), SelfTestFailure> {
     x.update(&KAT_CSHAKE256_INPUT);
     x.finalize();
     let mut out = [0u8; 64];
-    x.core.squeeze(&mut out);
+    x.core.squeeze(&mut out).map_err(|_| SelfTestFailure)?;
     if out == KAT_CSHAKE256_EXPECTED {
         Ok(())
     } else {
@@ -1791,7 +1910,9 @@ pub fn self_test_kmac128() -> Result<(), SelfTestFailure> {
     let mut m = Kmac128::new_internal(&KAT_KMAC128_KEY, b"").map_err(|_| SelfTestFailure)?;
     m.update(&KAT_KMAC128_INPUT);
     let mut tag = [0u8; 32];
-    m.core.finalize_into(&mut tag);
+    m.core
+        .finalize_into(&mut tag)
+        .map_err(|_| SelfTestFailure)?;
     if tag == KAT_KMAC128_EXPECTED {
         Ok(())
     } else {
@@ -1821,7 +1942,9 @@ pub fn self_test_kmac256() -> Result<(), SelfTestFailure> {
     let mut m = Kmac256::new_internal(&KAT_KMAC128_KEY, b"").map_err(|_| SelfTestFailure)?;
     m.update(&x);
     let mut tag = [0u8; 64];
-    m.core.finalize_into(&mut tag);
+    m.core
+        .finalize_into(&mut tag)
+        .map_err(|_| SelfTestFailure)?;
     if tag == KAT_KMAC256_EXPECTED {
         Ok(())
     } else {
@@ -1850,7 +1973,7 @@ pub fn self_test_kmacxof128() -> Result<(), SelfTestFailure> {
     m.update(&KAT_KMAC128_INPUT);
     m.finalize();
     let mut out = [0u8; 32];
-    m.core.squeeze(&mut out);
+    m.core.squeeze(&mut out).map_err(|_| SelfTestFailure)?;
     if out == KAT_KMACXOF128_EXPECTED {
         Ok(())
     } else {
@@ -1883,7 +2006,7 @@ pub fn self_test_kmacxof256() -> Result<(), SelfTestFailure> {
     m.update(&x);
     m.finalize();
     let mut out = [0u8; 64];
-    m.core.squeeze(&mut out);
+    m.core.squeeze(&mut out).map_err(|_| SelfTestFailure)?;
     if out == KAT_KMACXOF256_EXPECTED {
         Ok(())
     } else {
@@ -1907,7 +2030,9 @@ pub fn self_test_tuplehash128() -> Result<(), SelfTestFailure> {
     h.update(&[0x00, 0x01, 0x02]);
     h.update(&[0x10, 0x11, 0x12, 0x13, 0x14, 0x15]);
     let mut out = [0u8; 32];
-    h.core.finalize_into(&mut out);
+    h.core
+        .finalize_into(&mut out)
+        .map_err(|_| SelfTestFailure)?;
     if out == KAT_TUPLEHASH128_EXPECTED {
         Ok(())
     } else {
@@ -1931,7 +2056,9 @@ pub fn self_test_tuplehash256() -> Result<(), SelfTestFailure> {
     h.update(&[0x00, 0x01, 0x02]);
     h.update(&[0x10, 0x11, 0x12, 0x13, 0x14, 0x15]);
     let mut out = [0u8; 64];
-    h.core.finalize_into(&mut out);
+    h.core
+        .finalize_into(&mut out)
+        .map_err(|_| SelfTestFailure)?;
     if out == KAT_TUPLEHASH256_EXPECTED {
         Ok(())
     } else {
@@ -1963,7 +2090,9 @@ pub fn self_test_parallelhash128() -> Result<(), SelfTestFailure> {
     let mut h = ParallelHash128::new_internal(8, b"").map_err(|_| SelfTestFailure)?;
     h.update(&KAT_PH128_DATA);
     let mut out = [0u8; 32];
-    h.core.finalize_into(&mut out);
+    h.core
+        .finalize_into(&mut out)
+        .map_err(|_| SelfTestFailure)?;
     if out == KAT_PH128_EXPECTED {
         Ok(())
     } else {
@@ -1991,7 +2120,9 @@ pub fn self_test_parallelhash256() -> Result<(), SelfTestFailure> {
     let mut h = ParallelHash256::new_internal(8, b"").map_err(|_| SelfTestFailure)?;
     h.update(&KAT_PH128_DATA);
     let mut out = [0u8; 64];
-    h.core.finalize_into(&mut out);
+    h.core
+        .finalize_into(&mut out)
+        .map_err(|_| SelfTestFailure)?;
     if out == KAT_PH256_EXPECTED {
         Ok(())
     } else {
