@@ -274,9 +274,10 @@ non-publication rather than a license, and the bounds of that are stated honestl
 Resolution order is `$OXICRYPT_SECURITY_POLICY` — the file itself, or a directory containing
 `security-policy.md` — then `~/repos/oxicrypt-policy/security-policy.md`.
 
-`$OXICRYPT_DOC_GUARD_ROOT`, when set, makes the TLS checks in `tools/doc-guard` read their source
-from another tree. It exists for controls that run those checks against a changed copy, and
-`doc_guard_root_is_unset` fails while it is set.
+`$OXICRYPT_DOC_GUARD_ROOT`, when set, makes the TLS, validated-configuration and
+acceleration-surface checks in `tools/doc-guard` read their source from another tree. It exists for
+controls that run those checks against a changed copy, and `doc_guard_root_is_unset` fails while it
+is set.
 
 This is the same *shape* as the EA datasets above, with one deliberate difference. The
 `tools/doc-guard` tests that assert the policy against the workspace *skip* when it is
