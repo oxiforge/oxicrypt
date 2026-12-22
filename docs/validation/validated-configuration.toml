@@ -1,0 +1,112 @@
+# The validated configuration of oxicrypt: the build of the library that is
+# submitted for validation.
+#
+# `cargo test -p doc-guard --lib validated_build_matches_its_definition` holds
+# the build to this file. `scripts/check-unsafe-safety-comments.sh` reads the
+# accelerated crates from it, so each entry of `crates` stays on one line with
+# its keys in the order below.
+
+# The module creates no thread, and no thread-pool crate is in the library's
+# dependency graph.
+single_threaded = true
+
+# The release targets. Each library is built from `package` with `profile` by
+# `build`, a command of `.github/workflows/release-artifacts.yml` as written
+# there. In it `$T` is the target, and `matrix.zig_target` is the target with
+# the glibc version it is linked for. The environment the workflow sets for a
+# command is not restated here. The command-line tool a command may also name is
+# not part of the module, but Cargo turns on for both the features either asks
+# for, so the library matches this file both alone and with every package its
+# command names.
+targets = [
+  { triple = "x86_64-unknown-linux-gnu", package = "oxicrypt-ffi", profile = "release", build = "cargo zigbuild --release --target '${{ matrix.zig_target }}' -p oxicrypt-ffi -p oxicrypt-cli" },
+  { triple = "aarch64-unknown-linux-gnu", package = "oxicrypt-ffi", profile = "release", build = "cargo zigbuild --release --target '${{ matrix.zig_target }}' -p oxicrypt-ffi -p oxicrypt-cli" },
+  { triple = "x86_64-apple-darwin", package = "oxicrypt-ffi", profile = "release", build = 'cargo build --release --target "$T" -p oxicrypt-ffi -p oxicrypt-cli' },
+  { triple = "aarch64-apple-darwin", package = "oxicrypt-ffi", profile = "release", build = 'cargo build --release --target "$T" -p oxicrypt-ffi -p oxicrypt-cli' },
+  { triple = "x86_64-pc-windows-msvc", package = "oxicrypt-ffi", profile = "release", build = 'cargo build --release --target "$T" -p oxicrypt-ffi -p oxicrypt-cli' },
+  { triple = "x86_64-linux-android", package = "oxicrypt-ffi", profile = "release", build = 'cargo build --release --target "$T" -p oxicrypt-ffi' },
+  { triple = "aarch64-linux-android", package = "oxicrypt-ffi", profile = "release", build = 'cargo build --release --target "$T" -p oxicrypt-ffi' },
+]
+
+# The crates inside the cryptographic boundary. `accelerated` marks a crate
+# that holds accelerated implementations and no portable one. `in_library`
+# says whether the crate is in the library's dependency graph; the code of a
+# crate that is not is absent from the library. `oxicrypt-ffi`, the C interface
+# the library is built from, is outside the boundary and has no line.
+crates = [
+  { name = "oxicrypt-aes", accelerated = false, in_library = true },
+  { name = "oxicrypt-aes-accel", accelerated = true, in_library = false },
+  { name = "oxicrypt-cmac", accelerated = false, in_library = true },
+  { name = "oxicrypt-dh", accelerated = false, in_library = true },
+  { name = "oxicrypt-drbg", accelerated = false, in_library = true },
+  { name = "oxicrypt-ecdh", accelerated = false, in_library = true },
+  { name = "oxicrypt-ecdsa", accelerated = false, in_library = true },
+  { name = "oxicrypt-eddsa", accelerated = false, in_library = true },
+  { name = "oxicrypt-entropy", accelerated = false, in_library = true },
+  { name = "oxicrypt-hmac", accelerated = false, in_library = true },
+  { name = "oxicrypt-imageread", accelerated = false, in_library = true },
+  { name = "oxicrypt-integrity", accelerated = false, in_library = true },
+  { name = "oxicrypt-kdf", accelerated = false, in_library = true },
+  { name = "oxicrypt-keccak-accel", accelerated = true, in_library = false },
+  { name = "oxicrypt-lms", accelerated = false, in_library = true },
+  { name = "oxicrypt-ml-dsa", accelerated = false, in_library = true },
+  { name = "oxicrypt-ml-kem", accelerated = false, in_library = true },
+  { name = "oxicrypt-module", accelerated = false, in_library = true },
+  { name = "oxicrypt-platform", accelerated = false, in_library = true },
+  { name = "oxicrypt-rsa", accelerated = false, in_library = true },
+  { name = "oxicrypt-sha", accelerated = false, in_library = true },
+  { name = "oxicrypt-sha-accel", accelerated = true, in_library = false },
+  { name = "oxicrypt-slh-dsa", accelerated = false, in_library = true },
+  { name = "oxicrypt-test-vectors", accelerated = false, in_library = true },
+  { name = "oxicrypt-timer", accelerated = false, in_library = true },
+  { name = "oxicrypt-tls-kdf", accelerated = false, in_library = true },
+  { name = "oxicrypt-xmss", accelerated = false, in_library = true },
+  { name = "oxicrypt-xof", accelerated = false, in_library = true },
+  { name = "oxicrypt-zeroize", accelerated = false, in_library = true },
+]
+
+# Every cargo feature that a crate above or `oxicrypt-ffi` declares. `on` names
+# the release targets the feature is on for; it is off for every other one.
+# `default` has no line: it is Cargo's name for the features built when none is
+# requested, and any feature it held would be on.
+features = [
+  { crate = "oxicrypt-aes", feature = "accel-aes", on = [], reason = "The library is built without the crate that holds accelerated AES and GHASH code." },
+  { crate = "oxicrypt-aes", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-aes", feature = "testing-interfaces", on = [], reason = "Interfaces for algorithm testing, not services of the module." },
+  { crate = "oxicrypt-cmac", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-cmac", feature = "testing-interfaces", on = [], reason = "Interfaces for algorithm testing, not services of the module." },
+  { crate = "oxicrypt-drbg", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-drbg", feature = "testing-interfaces", on = [], reason = "Interfaces for algorithm testing, not services of the module." },
+  { crate = "oxicrypt-ecdh", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-ecdsa", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-eddsa", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-entropy", feature = "collection", on = [], reason = "Tooling outside the boundary that records raw noise data." },
+  { crate = "oxicrypt-entropy", feature = "rand-core", on = [], reason = "An interface to a third-party trait, which no crate of the library uses." },
+  { crate = "oxicrypt-entropy", feature = "raw-counter", on = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-linux-android", "aarch64-linux-android"], reason = "The processor's counter is the timer of the entropy source; oxicrypt-drbg turns it on for x86-64 and AArch64." },
+  { crate = "oxicrypt-entropy", feature = "std", on = [], reason = "A timer that reads the operating system's clock, which the library does not use." },
+  { crate = "oxicrypt-ffi", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-ml-dsa", feature = "accel-keccak", on = [], reason = "It adds the crate that holds accelerated Keccak code, and the batched matrix expansion it selects has no self-test of its own." },
+  { crate = "oxicrypt-ml-dsa", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-ml-dsa", feature = "parallel", on = [], reason = "It creates threads, and the module is single-threaded." },
+  { crate = "oxicrypt-ml-dsa", feature = "testing-interfaces", on = [], reason = "Interfaces for algorithm testing, not services of the module." },
+  { crate = "oxicrypt-ml-kem", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-ml-kem", feature = "parallel", on = [], reason = "It creates threads, and the module is single-threaded." },
+  { crate = "oxicrypt-ml-kem", feature = "testing-interfaces", on = [], reason = "Interfaces for algorithm testing, not services of the module." },
+  { crate = "oxicrypt-platform", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-rsa", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-sha", feature = "accel-keccak", on = [], reason = "The library is built without the crate that holds accelerated Keccak code." },
+  { crate = "oxicrypt-sha", feature = "accel-sha", on = [], reason = "The library is built without the crate that holds accelerated SHA-256 code." },
+  { crate = "oxicrypt-slh-dsa", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-slh-dsa", feature = "parallel", on = [], reason = "It creates threads, and the module is single-threaded." },
+  { crate = "oxicrypt-slh-dsa", feature = "testing-interfaces", on = [], reason = "Interfaces for algorithm testing, not services of the module." },
+]
+
+# The entries of every `IMPLEMENTATIONS` list, one line each, in list order:
+# `crate` is the crate that has the list, `operation` and `name` are the entry's
+# `algorithm` and `name`, and `module` is the module of the accelerated crate
+# that holds the code, written as a Rust path; a portable entry has no `module`.
+implementations = []
+
+# Implementations whose code is in an accelerated crate of the library and
+# which the library must not run: the keys of `implementations`, and `reason`.
+excluded = []

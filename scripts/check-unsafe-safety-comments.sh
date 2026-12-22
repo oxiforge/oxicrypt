@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Checks that every `unsafe` block in the DRBG's and the AES C interface, the
-# platform crate, the AES acceleration crate and the shared pointer helper
+# platform crate, the accelerated crates and the shared pointer helper
 # carries a `SAFETY` comment, by running
 #
-#   cargo clippy -p oxicrypt-ffi -p oxicrypt-platform -p oxicrypt-aes-accel \
+#   cargo clippy -p oxicrypt-ffi -p oxicrypt-platform -p <accelerated crate>... \
 #     --all-targets [--target <triple>] [--features <list>] \
 #     -- --force-warn clippy::undocumented_unsafe_blocks
 #
-# and by reading the code clippy does not compile, as below.
+# and by reading the code clippy does not compile, as below. The accelerated
+# crates are those `docs/validation/validated-configuration.toml` marks so.
 #
 # `--force-warn` reports the same blocks as `-W`, but keeps them warnings
 # under `RUSTFLAGS="-D warnings"`, which CI sets, so that every other warning
@@ -32,9 +33,10 @@
 # an `unsafe` block: Linux through the host, macOS, Windows, and Android on
 # aarch64, whose arms differ from Linux in the errno call. On another host
 # the Linux arms are checked only when a Linux triple, such as
-# `x86_64-unknown-linux-gnu`, is named. The `unsafe` blocks of
-# `oxicrypt-aes-accel` are all for x86_64, which the Windows target compiles on
-# any host. Not compiled, so not checked: any arm for an operating system
+# `x86_64-unknown-linux-gnu`, is named. The `unsafe` blocks of the
+# accelerated crates are compiled for x86_64 by the Windows target, on any
+# host, and for aarch64 by the macOS and Android targets. Not compiled, so not
+# checked: any arm for another architecture, or for an operating system
 # outside those four, none of which holds an `unsafe` block.
 #
 # Clippy compiles neither code under `cfg(kani)`, which only the Kani
@@ -62,10 +64,12 @@
 # object holding a span; when a span names a path with a backslash, as a
 # Windows host reports them, since the watch lists compare paths separated
 # by `/` only; when a span names a path inside the repository that
-# is not a file in it; when a watched file or helper cannot be found; and when a
-# run reports no warning of the lint at all. `oxicrypt-ffi` has undocumented
-# blocks outside the watched code, and they are the positive control that
-# shows the lint ran; once they are all documented, this check needs another.
+# is not a file in it; when a watched file or helper cannot be found; when the
+# definition's list of crates does not read, is not the only place that lists a
+# crate, or marks none as accelerated; and when a run reports no warning of the
+# lint at all. `oxicrypt-ffi` has undocumented blocks outside the watched code,
+# and they are the positive control that shows the lint ran; once they are all
+# documented, this check needs another.
 
 set -euo pipefail
 
@@ -74,6 +78,39 @@ root="$(pwd -P)"
 
 lint='clippy::undocumented_unsafe_blocks'
 features='oxicrypt-ffi/fault-injection,oxicrypt-platform/fault-injection'
+
+# The accelerated crates, one name per line. The definition must hold one
+# `crates` list, closed, whose every line has the one form the file states, and
+# no line of a crate outside it.
+definition='docs/validation/validated-configuration.toml'
+accelerated="$(awk '
+  function refuse(problem) {
+    print FILENAME ":" FNR ": " problem > "/dev/stderr"
+    bad = 1
+  }
+  /^crates = \[$/ && !lists++ { inside = 1; next }
+  inside && /^\]$/ { inside = 0; next }
+  inside {
+    if ($0 !~ /^  \{ name = "[a-z0-9-]+", accelerated = (true|false), in_library = (true|false) \},$/) {
+      refuse("not a line of the crate list")
+    } else if (/ accelerated = true,/) {
+      split($0, part, "\"")
+      print part[2]
+      found = 1
+    }
+    next
+  }
+  /^[ \t]*#/ { next }
+  /^[ \t]*crates[ \t]*=/ { refuse("a second list of crates") }
+  /accelerated[ \t]*=|in_library[ \t]*=/ { refuse("a crate outside the crate list") }
+  END {
+    if (inside) refuse("the crate list is not closed")
+    exit bad || !found
+  }
+' "$definition")" || { echo "the accelerated crates were not read from $definition" >&2; exit 1; }
+
+# The packages clippy checks.
+packages=(-p oxicrypt-ffi -p oxicrypt-platform)
 
 # Whole files and directories: every warning in them counts.
 watched_files=(
@@ -84,8 +121,11 @@ watched_files=(
 watched_dirs=(
   crates/oxicrypt-ffi/src/aes/
   crates/oxicrypt-platform/
-  crates/oxicrypt-aes-accel/
 )
+while IFS= read -r name; do
+  packages+=(-p "$name")
+  watched_dirs+=("crates/$name/")
+done <<<"$accelerated"
 
 # The shared pointer helpers outside the watched files, as `file:function`.
 # `prd/drbg.md` lists the helpers under "Memory safety and verification"; the
@@ -380,7 +420,7 @@ for target in "${targets[@]}"; do
     echo "== $label"
     # `${a[@]+"${a[@]}"}` expands an empty array to nothing; bash before 4.4
     # treats a plain `"${a[@]}"` of an empty array as unbound under `set -u`.
-    if ! cargo clippy -p oxicrypt-ffi -p oxicrypt-platform -p oxicrypt-aes-accel --all-targets \
+    if ! cargo clippy "${packages[@]}" --all-targets \
       ${target_args[@]+"${target_args[@]}"} ${feature_args[@]+"${feature_args[@]}"} \
       --message-format=json -- --force-warn "$lint" >"$out"; then
       echo "FAIL $label: cargo clippy failed" >&2

@@ -123,3 +123,21 @@ fn on_selects_the_first_tested_entry_of_each_operation() {
         },
     );
 }
+
+#[test]
+fn three_implementations_of_one_operation() {
+    const ONE_OPERATION: [Implementation; 3] = [
+        entry(c"one", c"one-a", true, no),
+        entry(c"one", c"one-b", true, yes),
+        entry(c"one", c"portable", false, yes),
+    ];
+    isolated("three_implementations_of_one_operation", || {
+        initialize(&[], Acceleration::On).unwrap();
+        assert_eq!(
+            ONE_OPERATION
+                .each_ref()
+                .map(|entry| implementation_status(&ONE_OPERATION, entry)),
+            [NotTested, Selected, Tested].map(Ok)
+        );
+    });
+}

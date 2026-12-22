@@ -41,6 +41,9 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    mod acceleration_surface;
+    mod validated_configuration;
+
     /// The out-of-boundary crate set. The canonical statement of the module
     /// boundary is security-policy.md §1; `policy_states_the_as_built_accounting`
     /// asserts the policy still names exactly these crates and no more,
@@ -5782,9 +5785,10 @@ documented here only for completeness:
 
     // ----- TLS key derivation: the crate, the C header and the policy -----
 
-    /// The workspace root `read_source` and `read_source_dir` read from:
+    /// The workspace root the TLS, validated-configuration and
+    /// acceleration-surface checks read from:
     /// `$OXICRYPT_DOC_GUARD_ROOT` when it is set and not empty, otherwise
-    /// this checkout. The variable runs the checks that use them against another
+    /// this checkout. The variable runs those checks against another
     /// checkout of the workspace. A run with it set to a non-empty value
     /// fails `doc_guard_root_is_unset` by design, so it can never pass as a
     /// whole.
@@ -5807,8 +5811,9 @@ documented here only for completeness:
         let root = std::env::var(DOC_GUARD_ROOT_VAR).unwrap_or_default();
         assert!(
             root.is_empty(),
-            "{DOC_GUARD_ROOT_VAR} is set to {root:?}: the TLS checks read that tree, not this \
-             workspace, so this run is not evidence about the workspace"
+            "{DOC_GUARD_ROOT_VAR} is set to {root:?}: the TLS, validated-configuration and \
+             acceleration-surface checks read that tree, not this workspace, so this run is not \
+             evidence about the workspace"
         );
     }
 
@@ -12040,7 +12045,7 @@ criterion_main!(benches);
         }
 
         /// `body` split at commas outside brackets, empty pieces dropped.
-        fn split_top_level(body: &str) -> Vec<&str> {
+        pub(super) fn split_top_level(body: &str) -> Vec<&str> {
             let mut out = Vec::new();
             let (mut depth, mut start) = (0i32, 0usize);
             for (j, c) in body.char_indices() {

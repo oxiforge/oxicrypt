@@ -75,6 +75,7 @@ picking a home or copying the fact into several places.
 | **CMVP security claims** — approved services, SSPs, self-tests, state machine, side-channel posture | **the Security Policy** (withheld — `docs/security-policy/README.md`) | rustdoc/README carry a pointer |
 | **Public API surface** (per crate) | **`docs/llm-api-manifest/llm-api.yaml`** | the full LAMA manifest |
 | **API-discovery summary** | **root `lama.yaml`** — concise capabilities + manifest pointer, conformant to the LAMA spec; no milestone/coverage/status | pointer only |
+| **Validated configuration** — release targets, module crates, cargo features, implementations per operation | **`docs/validation/validated-configuration.toml`** | `tools/doc-guard` holds the build to it; pointer only |
 | **Compliance target** (FIPS 140-3 IG revision) | **`ISA.md`** + `docs/security-policy/` | never restated as an inline constant |
 | **Project vocabulary** — terms that have caused a confusion, and what each excludes; the validated / certified / approved / vetted distinction above all | **`ISA.md` § Language** | `ISC-42` is its falsifier; `README.md` states the three validation stages and their status |
 | **Release history** — what shipped, when, under which tag | **git tags + `CHANGELOG.md`** | README/lama.yaml carry a pointer, never a milestone table |

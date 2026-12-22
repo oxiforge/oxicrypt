@@ -107,14 +107,15 @@ jobs:
       - run: cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
       - run: cargo clippy --workspace --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
       # Every `unsafe` block in the AES and DRBG files of `oxicrypt-ffi`, in
-      # `oxicrypt-platform`, in `oxicrypt-aes-accel` and in the shared
+      # `oxicrypt-platform`, in the accelerated crates and in the shared
       # pointer helper carries a `SAFETY` comment, with default and
       # `fault-injection` features, on the host, macOS, Windows and Android
       # on aarch64: together the targets that compile each `cfg` arm of
       # `oxicrypt-platform` holding an `unsafe` block. Code under
       # `cfg(kani)` or `cfg(miri)` is not compiled here, and the script
-      # reads it as text. The script holds the list of what it watches and
-      # fails closed.
+      # reads it as text. The script reads the accelerated crates from
+      # `docs/validation/validated-configuration.toml`, holds the list of
+      # the rest of what it watches, and fails closed.
       - run: rustup target add x86_64-pc-windows-msvc aarch64-linux-android
       - run: ./scripts/check-unsafe-safety-comments.sh
 
