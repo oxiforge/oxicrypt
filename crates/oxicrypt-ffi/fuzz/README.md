@@ -1,6 +1,6 @@
 # oxicrypt-ffi fuzz targets
 
-A cargo-fuzz crate, outside the main workspace, that fuzzes the C interface through the static library `liboxicrypt_ffi.a`. Its targets are `drbg_handles`, `aes_handles` and `module_settings`. `fuzz_targets/shared.rs` holds what they share.
+A cargo-fuzz crate, outside the main workspace, that fuzzes the C interface through the static library `liboxicrypt_ffi.a`. Its targets are `drbg_handles`, `aes_handles`, `hash_handles` and `module_settings`. `fuzz_targets/shared.rs` holds what they share.
 
 ## Running a target
 
@@ -15,12 +15,16 @@ crates/oxicrypt-ffi/fuzz/run-aes-handles.sh <dir> [libFuzzer argument ...]
 crates/oxicrypt-ffi/fuzz/run-aes-handles.sh <dir> -max_total_time=3600
 crates/oxicrypt-ffi/fuzz/run-aes-handles.sh --coverage <dir>
 
+crates/oxicrypt-ffi/fuzz/run-hash-handles.sh <dir> [libFuzzer argument ...]
+crates/oxicrypt-ffi/fuzz/run-hash-handles.sh <dir> -max_total_time=3600
+crates/oxicrypt-ffi/fuzz/run-hash-handles.sh --coverage <dir>
+
 crates/oxicrypt-ffi/fuzz/run-module-settings.sh <dir> [libFuzzer argument ...]
 crates/oxicrypt-ffi/fuzz/run-module-settings.sh <dir> -max_total_time=3600
 crates/oxicrypt-ffi/fuzz/run-module-settings.sh --coverage <dir>
 ```
 
-`<dir>` must lie outside the source tree, and each target needs its own. It holds the key pair (`keys/`), the signed targets (`bin/`), the corpus (`corpus/`, which `run-aes-handles.sh` and `run-module-settings.sh` start with 256 random inputs when it is empty), crash inputs (`artifacts/`) and, after `--coverage`, the per-function call counts of the corpus (`coverage/functions.txt`). `--coverage` exits non-zero, and names them, when the corpus never enters a function of the target's family that `include/oxicrypt.h` declares. Delete `<dir>` when the run is over: it holds a private key.
+`<dir>` must lie outside the source tree, and each target needs its own. It holds the key pair (`keys/`), the signed targets (`bin/`), the corpus (`corpus/`, which `run-aes-handles.sh`, `run-hash-handles.sh` and `run-module-settings.sh` start with 256 random inputs when it is empty), crash inputs (`artifacts/`) and, after `--coverage`, the per-function call counts of the corpus (`coverage/functions.txt`). `--coverage` exits non-zero, and names them, when the corpus never enters a function of the target's family that `include/oxicrypt.h` declares. Delete `<dir>` when the run is over: it holds a private key.
 
 Requires a nightly toolchain and `cargo-fuzz`, and for `--coverage` the `llvm-tools` component and `python3`.
 
@@ -52,6 +56,28 @@ Not covered, because the profile and the module state belong to the whole proces
 - A length that its function accepts but that is above 2^17 bytes, which the target puts no memory behind.
 - A CBC, CTR or XTS key constructor that ignores part of its key: those modes authenticate nothing, so another key opens a ciphertext to other bytes and not to a refusal. The vectors of the module's own tests cover it.
 - A KWP ciphertext whose integrity value has the right 4-byte prefix and a wrong length indicator or non-zero padding. Every KWP ciphertext the target offers was either made by a wrap or fails at the prefix, so an unwrap that skips the other two checks goes unreported. The tests `kwp_unwrap_single_exit_masked_padding`, `kwp_unwrap_single_block_masked_padding` and `kwp_check_internal_refuses_each_fault` in `crates/oxicrypt-aes/src/kw.rs` cover them.
+
+## hash_handles
+
+Drives every hash, HMAC and SHAKE function of `include/oxicrypt.h` over sequences of calls decoded from the input: the 19 one-shot functions, and the constructors and the update, finalize, squeeze and free functions of `OxiHash`, `OxiHmac` and `OxiShake`. Handles are live, held, squeezing, finalized, NULL, of another of the three types, or an AES key handle. Pointers are NULL, lengths lie on both sides of each block, digest, key and request limit, ranges pass the end of the address space, and buffers overlap each other or a handle, up to its last byte.
+
+The target predicts the code of every call from the header's order of checks, and fails when the call returns any other. It also fails when:
+
+- a failed call writes to its output, or any call writes to an input or outside its output;
+- a digest, MAC or output of a handle, over a message split across updates, differs from that of the one-shot function, or the reverse;
+- a finalize succeeds on a finalized handle;
+- a free releases a handle of another type, or releases a handle without zeroizing all of it.
+
+The inputs compared before and after a call are the data and the key. The comparison of outputs is between a handle and the one-shot function of the same library, so an error common to both passes it. The known-answer test `tests/c-integration/test_hash_known_answers.c` ties both to vectors NIST issued and, for HMAC, also to vectors computed independently of the module.
+
+To add an algorithm, add its line to `algorithms!` in `fuzz_targets/hash_handles.rs`, which declares its functions too.
+
+Not covered:
+
+- `AlgorithmRestricted = 6` and `NotOperational = 1`: the target runs under profile 0, Unrestricted, on an operational module.
+- `Internal = 255`: AddressSanitizer stops the run when an allocation fails.
+- Handles used by two threads, or inherited across a fork.
+- `InvalidInput = 5` for a message past its length bound, of at least 2^61 − 65 bytes.
 
 ## module_settings
 

@@ -569,16 +569,21 @@ const HMAC_DRBG: &str = "crates/oxicrypt-drbg/src/hmac.rs";
 const SEED: &str = "crates/oxicrypt-drbg/src/seed.rs";
 const KDF: &str = "crates/oxicrypt-kdf/src/lib.rs";
 const TLS_KDF: &str = "crates/oxicrypt-tls-kdf/src/lib.rs";
+/// The C functions of the family, and the copy to the caller they end with.
+const FFI_HASH: &str = "crates/oxicrypt-ffi/src/hash.rs";
+const FFI_WRITE_OUT: &str = "crates/oxicrypt-ffi/src/rbg.rs";
 
 /// The reads an entry of `checked_in` makes, with the text around the name
 /// that returns the refusal: the release check of a service, that of
-/// Hash_DRBG's digests, which also run during the self-tests, and the checks
-/// a service passes to a body it shares with the self-tests.
-const RELEASE_CHECKS: [(&str, &str, &str); 4] = [
+/// Hash_DRBG's digests, which also run during the self-tests, the checks
+/// a service passes to a body it shares with the self-tests, and the C
+/// interface's copy to the caller, as the value of the function.
+const RELEASE_CHECKS: [(&str, &str, &str); 5] = [
     ("", RELEASE_CHECK, "()?;"),
     ("", "recheck_state", "()?;"),
     ("", "output", "()?;"),
     (".and_then(|()| ", "output_check", "()"),
+    ("unsafe { ", "write_out", "(out, digest) }\n}"),
 ];
 const RELEASE_CHECK: &str = "require_operational_for_output";
 
@@ -618,7 +623,15 @@ const fn derivation(
     }
 }
 
-const CALLERS: [Caller; 27] = [
+const CALLERS: [Caller; 28] = [
+    Caller {
+        file: FFI_HASH,
+        function: "digest_in_place",
+        form: "finalize_in_place",
+        calls: 1,
+        checked_in: &[(FFI_HASH, "finalize")],
+        exception: "",
+    },
     Caller {
         file: KDF,
         function: "prf_finalize",
@@ -1008,13 +1021,11 @@ fn caller_faults(files: &[(String, String)]) -> Vec<String> {
     faults
 }
 
-/// Every call of a form that reads no module state, outside the three crates
-/// that define them, is listed with the state read that follows it in its
-/// service or with the reason it has none.
-#[test]
-fn token_form_callers_are_listed() {
+/// Every Rust source of the workspace, as its path from the root and its
+/// text.
+fn workspace_sources() -> Vec<(String, String)> {
     let root = repo_root();
-    let mut files: Vec<(String, String)> = workspace_rs_files()
+    workspace_rs_files()
         .iter()
         .map(|path| {
             let rel = path.strip_prefix(&root).expect("a file of the workspace");
@@ -1023,7 +1034,15 @@ fn token_form_callers_are_listed() {
                 fs::read_to_string(path).expect("a readable source"),
             )
         })
-        .collect();
+        .collect()
+}
+
+/// Every call of a form that reads no module state, outside the three crates
+/// that define them, is listed with the state read that follows it in its
+/// service or with the reason it has none.
+#[test]
+fn token_form_callers_are_listed() {
+    let mut files = workspace_sources();
     let faults = caller_faults(&files);
     assert!(
         faults.is_empty(),
@@ -1116,10 +1135,33 @@ fn token_form_callers_are_listed() {
             "        .and_then(|()| output_check().map_err(KdfError::Module));",
             "        .and_then(|()| Ok(()));",
         ),
+        (
+            FFI_HASH,
+            "unsafe { write_out(out, digest) }",
+            "unsafe { copy_out(out, digest) }",
+        ),
+        (
+            FFI_HASH,
+            "unsafe { write_out(out, digest) }",
+            "let _ = unsafe { write_out(out, digest) };\n    Ok(())",
+        ),
     ] {
         let faults = with_file(file, &|src| changed(src, from, to));
         assert_eq!(faults.len(), 1, "`{to}` for `{from}`: {faults:?}");
     }
+}
+
+/// The copy that ends each output call of the C interface reads the module
+/// state itself, before it writes.
+#[test]
+fn c_output_copy_reads_the_state_first() {
+    let text = production_code(&read_source(FFI_WRITE_OUT));
+    let found = bodies(&text, "write_out");
+    assert_eq!(found.len(), 1);
+    let read = format!("oxicrypt_module::{RELEASE_CHECK}().map_err(R::from)?;");
+    let (before, after) = found[0].split_once(&read).expect("the state read");
+    let copy = "copy_nonoverlapping(";
+    assert_eq!((before.contains(copy), after.contains(copy)), (false, true));
 }
 
 /// The inner digest of ParallelHash and the block it is made from are
@@ -1466,10 +1508,82 @@ fn long_key_fault(src: &str) -> Option<String> {
     })
 }
 
+/// The HMAC one-shot functions of the C interface, by the Rust type of each.
+const C_MACS: [(&str, &str); 7] = [
+    ("oxi_hmac_sha256", "HmacSha256"),
+    ("oxi_hmac_sha384", "HmacSha384"),
+    ("oxi_hmac_sha512", "HmacSha512"),
+    ("oxi_hmac_sha3_224", "HmacSha3_224"),
+    ("oxi_hmac_sha3_256", "HmacSha3_256"),
+    ("oxi_hmac_sha3_384", "HmacSha3_384"),
+    ("oxi_hmac_sha3_512", "HmacSha3_512"),
+];
+
+/// What is wrong with the 17 one-shot digest and HMAC functions of the C
+/// interface in `src`: each is a call of the body it shares with its kind,
+/// given the Rust into form or the Rust type, and that body computes with
+/// one call of the into form, or with `new`, `update` and `finalize_into`,
+/// into a staging buffer, and returns the error of that path.
+fn c_one_shot_faults(src: &str) -> Vec<String> {
+    let text = production_code(src);
+    let body_of = |name: &str| {
+        let found = bodies(&text, name);
+        let [body] = found.as_slice() else {
+            return format!("{} functions", found.len());
+        };
+        collapsed(body).replace("( ", "(").replace(", )", ")")
+    };
+    let digests = ONE_SHOTS.iter().map(|(_, digest)| {
+        let service = format!("Sha{}", digest.trim_start_matches("sha"));
+        (
+            format!("oxi_{digest}"),
+            format!("digest_one_shot(data_ptr, data_len, out, Service::{service}, {digest}_into)"),
+        )
+    });
+    let macs = C_MACS.iter().map(|(name, ty)| {
+        (
+            (*name).to_string(),
+            format!("mac_one_shot(key, data, out, {ty}::new)"),
+        )
+    });
+    let mut faults: Vec<String> = digests
+        .chain(macs)
+        .filter(|(name, call)| {
+            let tail = format!("code(unsafe {{ {call} }}) }}");
+            let body = body_of(name);
+            let before = body.strip_suffix(&tail).unwrap_or(&body);
+            before != "{ "
+                && before != "{ let (key, data) = ((key_ptr, key_len), (data_ptr, data_len)); "
+        })
+        .map(|(name, call)| format!("{name} is not {call}"))
+        .collect();
+    for (shared, computation, object, uses) in [
+        (
+            "digest_one_shot",
+            "let mut staged = Staging([0u8; N]); digest(data, &mut staged.0).map_err(R::from)?;",
+            "digest(",
+            1,
+        ),
+        (
+            "mac_one_shot",
+            "let mut mac = new(key).map_err(R::from)?; mac.update(data); let mut staged = \
+             Staging([0u8; L]); mac.finalize_into(&mut staged.0).map_err(R::from)?;",
+            "mac.",
+            2,
+        ),
+    ] {
+        let body = body_of(shared);
+        if !body.contains(computation) || body.matches(object).count() != uses {
+            faults.push(format!("{shared} does not compute as `{computation}`"));
+        }
+    }
+    faults
+}
+
 /// Each one-shot digest function reaches its output through the same
 /// `update` and `finalize_into` as the streaming type, whose tests cover the
 /// length bound, and returns the error of that form. The long-key path of
-/// HMAC does the same.
+/// HMAC does the same, and so do the one-shot functions of the C interface.
 #[test]
 fn one_shots_take_the_update_and_finalize_path() {
     let mut read = 0;
@@ -1528,6 +1642,31 @@ fn one_shots_take_the_update_and_finalize_path() {
         let fault = long_key_fault(&changed(&src, from, to));
         assert!(fault.is_some(), "absorb_key passed with `{to}`");
     }
+
+    let src = read_source(FFI_HASH);
+    assert_eq!(c_one_shot_faults(&src), Vec::<String>::new());
+    for (from, to) in [
+        (
+            "Service::Sha384, sha384_into)",
+            "Service::Sha384, sha384_fast)",
+        ),
+        (
+            "Service::Sha384, sha384_into)",
+            "Service::Sha512, sha384_into)",
+        ),
+        ("out, HmacSha384::new)", "out, HmacSha512::new)"),
+        (
+            "digest(data, &mut staged.0).map_err(R::from)?;",
+            "let _ = digest(data, &mut staged.0);",
+        ),
+        (
+            "mac.finalize_into(&mut staged.0).map_err(R::from)?;",
+            "staged.0 = mac.finalize().map_err(R::from)?;",
+        ),
+    ] {
+        let faults = c_one_shot_faults(&changed(&src, from, to));
+        assert_eq!(faults.len(), 1, "`{to}`: {faults:?}");
+    }
 }
 
 // ----- documentation -----
@@ -1580,9 +1719,37 @@ fn doc_of_line(lines: &[&str], at: usize) -> String {
     collapsed(&doc.join(" "))
 }
 
+const BINDINGS_HASH: &str = "oxicrypt/src/hash.rs";
+
+/// The by-value digest methods of the `oxicrypt` crate in `src`, which one
+/// macro documents and defines, and whether its rustdoc says that they are
+/// for public input and names the into method.
+fn by_value_digest_methods(src: &str) -> (Vec<String>, bool) {
+    let (_, after) = src.split_once("macro_rules! digests {").unwrap_or_default();
+    let (template, after) = after
+        .split_once("pub fn $digest(self, data: &[u8]) -> Result<[u8; $len], Error> {")
+        .unwrap_or_default();
+    let documented = template.contains(
+        "#[doc = concat!(\"It is for public input; for a secret use [`Module::\", \
+         stringify!($digest_into), \"`]: ",
+    );
+    let (_, rows) = after.split_once("\ndigests! {\n").unwrap_or_default();
+    let methods = rows
+        .lines()
+        .take_while(|line| *line != "}")
+        .filter_map(|line| {
+            let mut names = line.trim().split(", ");
+            let (value, into) = (names.next()?, names.next()?);
+            (into == format!("{value}_into")).then(|| value.to_string())
+        })
+        .collect();
+    (methods, documented)
+}
+
 /// The rustdoc of every form of the hash crate and of SHAKE that returns its
 /// output by value says it is for public input and names the form to use for
-/// a secret.
+/// a secret, and so does that of the ten digest methods of the `oxicrypt`
+/// crate.
 #[test]
 fn by_value_forms_documented_for_public_input() {
     let files: Vec<(String, String)> = [
@@ -1628,6 +1795,12 @@ fn by_value_forms_documented_for_public_input() {
         let expected = format!("{file}: {name}");
         assert_eq!(undocumented_by_value_forms(&cut).0, [expected]);
     }
+
+    let methods: Vec<String> = ONE_SHOTS.map(|(_, name)| name.to_string()).into();
+    let src = read_source(BINDINGS_HASH);
+    assert_eq!(by_value_digest_methods(&src), (methods.clone(), true));
+    let cut = changed(&src, "It is for public input; for a secret use", "See");
+    assert_eq!(by_value_digest_methods(&cut), (methods, false));
 }
 
 /// The reasons the hash and XOF crates give `enter_error_state`.

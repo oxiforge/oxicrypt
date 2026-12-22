@@ -121,6 +121,14 @@
 //! [`Error::AccelerationMismatch`]. [`Module::profile`] and
 //! [`Module::acceleration`] read both back.
 //!
+//! The ten SHA-2 and SHA-3 digests, HMAC with seven of them and SHAKE128 and
+//! SHAKE256 are methods named for the function ([`Module::sha384`],
+//! [`Module::hmac_sha384`], [`Module::shake256`]). A digest is returned by
+//! value for public input, or by the `_into` method of its name written into
+//! the caller's storage, which is the form for a secret. A message that
+//! arrives in parts goes through a [`struct@Hash`], [`Hmac`] or [`Shake`], started
+//! by [`Module::hash`], [`Module::hmac`] and [`Module::shake`].
+//!
 //! ML-DSA (44, 65, 87) and ML-KEM (512, 768, 1024) key generation and ML-KEM
 //! encapsulation take a [`Drbg`], from which the module draws the seeds and
 //! `m`; the crate generates no randomness of its own. The module refuses a
@@ -297,8 +305,53 @@
 //! - `oxi_integrity_status`
 //! - `oxi_integrity_status_detail`
 //! - `oxi_integrity_key_fingerprint`
+//! - `oxi_sha224`
 //! - `oxi_sha256`
 //! - `oxi_sha384`
+//! - `oxi_sha512`
+//! - `oxi_sha512_224`
+//! - `oxi_sha512_256`
+//! - `oxi_sha3_224`
+//! - `oxi_sha3_256`
+//! - `oxi_sha3_384`
+//! - `oxi_sha3_512`
+//! - `oxi_hmac_sha256`
+//! - `oxi_hmac_sha384`
+//! - `oxi_hmac_sha512`
+//! - `oxi_hmac_sha3_224`
+//! - `oxi_hmac_sha3_256`
+//! - `oxi_hmac_sha3_384`
+//! - `oxi_hmac_sha3_512`
+//! - `oxi_shake128`
+//! - `oxi_shake256`
+//! - `oxi_sha224_new`
+//! - `oxi_sha256_new`
+//! - `oxi_sha384_new`
+//! - `oxi_sha512_new`
+//! - `oxi_sha512_224_new`
+//! - `oxi_sha512_256_new`
+//! - `oxi_sha3_224_new`
+//! - `oxi_sha3_256_new`
+//! - `oxi_sha3_384_new`
+//! - `oxi_sha3_512_new`
+//! - `oxi_hash_update`
+//! - `oxi_hash_finalize`
+//! - `oxi_hash_free`
+//! - `oxi_hmac_sha256_new`
+//! - `oxi_hmac_sha384_new`
+//! - `oxi_hmac_sha512_new`
+//! - `oxi_hmac_sha3_224_new`
+//! - `oxi_hmac_sha3_256_new`
+//! - `oxi_hmac_sha3_384_new`
+//! - `oxi_hmac_sha3_512_new`
+//! - `oxi_hmac_update`
+//! - `oxi_hmac_finalize`
+//! - `oxi_hmac_free`
+//! - `oxi_shake128_new`
+//! - `oxi_shake256_new`
+//! - `oxi_shake_update`
+//! - `oxi_shake_squeeze`
+//! - `oxi_shake_free`
 //! - `oxi_hkdf_sha256_extract`
 //! - `oxi_hkdf_sha256_expand`
 //! - `oxi_hkdf_sha384_extract`
@@ -434,6 +487,7 @@
 //! plain `liboxicrypt_ffi.so`, the only form an application packages.
 
 mod error;
+mod hash;
 mod module;
 mod ops;
 mod platform;
@@ -444,6 +498,7 @@ mod sys;
 mod tests;
 
 pub use error::{DetailError, Error, InitError, Site};
+pub use hash::{Hash, HashKind, Hmac, HmacKind, Shake, ShakeKind};
 pub use module::{
     Acceleration, Fingerprint, ImplementationInfo, ImplementationStatus, IntegrityStatus, Module,
     Profile,
@@ -462,10 +517,26 @@ pub use secret::{
 /// The ABI number of the C interface this crate was built against.
 pub const OXI_ABI_VERSION: i32 = 4;
 
-/// SHA-256 digest length.
+/// SHA-224 digest length.
+pub const SHA224_LEN: usize = 28;
+/// SHA-256 digest and HMAC-SHA-256 MAC length.
 pub const SHA256_LEN: usize = 32;
-/// SHA-384 digest length.
+/// SHA-384 digest and HMAC-SHA-384 MAC length.
 pub const SHA384_LEN: usize = 48;
+/// SHA-512 digest and HMAC-SHA-512 MAC length.
+pub const SHA512_LEN: usize = 64;
+/// SHA-512/224 digest length.
+pub const SHA512_224_LEN: usize = 28;
+/// SHA-512/256 digest length.
+pub const SHA512_256_LEN: usize = 32;
+/// SHA3-224 digest and HMAC-SHA3-224 MAC length.
+pub const SHA3_224_LEN: usize = 28;
+/// SHA3-256 digest and HMAC-SHA3-256 MAC length.
+pub const SHA3_256_LEN: usize = 32;
+/// SHA3-384 digest and HMAC-SHA3-384 MAC length.
+pub const SHA3_384_LEN: usize = 48;
+/// SHA3-512 digest and HMAC-SHA3-512 MAC length.
+pub const SHA3_512_LEN: usize = 64;
 /// HKDF-SHA256 pseudorandom key length.
 pub const HKDF_SHA256_PRK_LEN: usize = 32;
 /// HKDF-SHA384 pseudorandom key length.

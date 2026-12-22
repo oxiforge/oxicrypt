@@ -1,15 +1,17 @@
-/* Pointer and length contract of every oxi_aes_* function in oxicrypt.h
- * that returns int.
+/* Pointer and length contract of every oxi_aes_* function and every digest,
+ * HMAC and SHAKE function in oxicrypt.h that returns int.
  *
- * The table at the end names each one by hand. Each row drives the
- * refusals oxicrypt.h states for its signature, in the buffer contract
- * that opens its AES functions (the documentation of
- * oxi_aes_gcm_key_new) and in the function's own documentation:
+ * The table at the end names each AES function by hand, and hash_family.h
+ * those of the hash family. Each row drives the refusals oxicrypt.h states
+ * for its signature, in the buffer contracts that open its AES functions
+ * (the documentation of oxi_aes_gcm_key_new) and its hash functions, and in
+ * the function's own documentation:
  *
- *   - a NULL key handle, NULL key bytes whatever their length, or a NULL
+ *   - a NULL handle, NULL key bytes whatever their length, or a NULL
  *     pointer to a buffer of fixed size (an IV, counter, data unit number,
- *     tag, MAC, `written`, the DRBG handle, the `out` of a _key_new or
- *     _key_invocations) returns NullPointer = 10;
+ *     tag, MAC, `written`, the DRBG handle, the `out` of a constructor or
+ *     _key_invocations) returns NullPointer = 10, and so does a NULL output
+ *     of the hash family, one of length 0 included;
  *   - any other NULL pointer with a non-zero length returns
  *     InvalidInput = 5;
  *   - a length above SIZE_MAX / 2 (isize::MAX), or a range that runs past
@@ -18,8 +20,8 @@
  *     with a handle, and an input that shares a byte with a handle, return
  *     InvalidInput = 5;
  *   - a _key_new given a 15-byte key, or a tag length, MAC length, data
- *     unit length, count, limit or key its documentation refuses, returns
- *     InvalidInput = 5.
+ *     unit length, count, limit or key its documentation refuses, and an
+ *     HMAC function given a 13-byte key, returns InvalidInput = 5.
  *
  * Every refusal runs twice, with the outputs filled 0xA5 and then 0x5A,
  * and fails if any byte of an output, of an input or of the first 16 bytes
@@ -27,12 +29,12 @@
  *
  * Each row ends with the same call on valid arguments, which returns 0,
  * and prints row=<function name>. The Makefile compares the sorted list of
- * those names with the oxi_aes_* functions oxicrypt.h declares, so a
+ * those names with the functions of each family oxicrypt.h declares, so a
  * function without a row, a row run twice or a row for a function the
  * header does not declare fails the run.
  */
 
-#include "oxicrypt.h"
+#include "hash_family.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -86,25 +88,18 @@ static OxiAesCtrKey *ctr;
 static OxiAesXtsKey *xts;
 static OxiAesKwKey *kw;
 static OxiAesCmacKey *cmac;
+/* The handle a row of the hash family drives. */
+static void *hash_handle;
 
-static int failures;
-
-static void expect(const char *name, const char *check, int rc, int want) {
-    if (rc != want) {
-        fprintf(stderr, "%s, %s: rc=%d, expected %d\n", name, check, rc, want);
-        failures++;
-    }
-}
-
-#define HANDLES 8
+#define HANDLES 9
 #define HANDLE_PREFIX 16
 static const uint8_t FILLS[2] = { 0xA5, 0x5A };
 static uint8_t in_before[sizeof(in.b)];
 static uint8_t handles_before[HANDLES][HANDLE_PREFIX];
 
 static const uint8_t *handle_bytes(size_t i) {
-    const void *h[HANDLES] = { gcm, ccm, cbc, ctr, xts, kw, cmac, drbg };
-    return h[i];
+    const void *h[HANDLES] = { gcm, ccm, cbc, ctr, xts, kw, cmac, drbg, hash_handle };
+    return h[i] != NULL ? h[i] : KEY;
 }
 
 static void arm_begin(uint8_t fill) {
@@ -676,6 +671,130 @@ static int (*const ROWS[])(void) = {
     row_oxi_aes_cmac_verify,
 };
 
+/* The key faults of an HMAC function. `call` takes the key and its length. */
+#define HMAC_KEY_ARMS(call)                                                              \
+    CHECK("NULL key, length 32", NUL, call(NULL, 32));                                   \
+    CHECK("NULL key, length 0", NUL, call(NULL, 0));                                     \
+    CHECK("13-byte key", INV, call(KEY, 13));                                            \
+    CHECK("key wraps the address space", INV, call(WRAP_PTR, 16));                       \
+    CHECK("key length SIZE_MAX / 2 + 1", INV, call(KEY, HUGE_LEN))
+
+static int row_one_shot(const algorithm *a) {
+    const char *n = a->name;
+    const uintptr_t len = a->type == SHAKE ? 48 : a->len;
+#define DATA_CALL(data, data_len) a->one_shot(KEY, 32, data, data_len, O_DATA, len)
+#define OUT_CALL(data, out) a->one_shot(KEY, 32, data, 32, out, len)
+#define KEY_CALL(key, key_len) a->one_shot(key, key_len, I_DATA, 32, O_DATA, len)
+    CHECK("NULL data, length 32", INV, DATA_CALL(NULL, 32));
+    CHECK("data wraps the address space", INV, DATA_CALL(WRAP_PTR, 32));
+    CHECK("data length SIZE_MAX / 2 + 1", INV, DATA_CALL(I_DATA, HUGE_LEN));
+    CHECK("NULL output", NUL, OUT_CALL(I_DATA, NULL));
+    CHECK("output wraps the address space", INV, OUT_CALL(I_DATA, WRAP_PTR));
+    CHECK("output at the last byte of data", INV, OUT_CALL(I_DATA, I_DATA + 31));
+    CHECK("data at the last byte of output", INV, OUT_CALL(O_DATA + len - 1, O_DATA));
+    CHECK("in place", INV, OUT_CALL(I_DATA, I_DATA));
+    if (a->type == HMAC) {
+        HMAC_KEY_ARMS(KEY_CALL);
+        CHECK("output at the last byte of key", INV,
+              a->one_shot(I_DATA, 32, NULL, 0, I_DATA + 31, len));
+        expect(n, "key ends where output begins (control)",
+               a->one_shot(O_DATA, 32, NULL, 0, O_DATA + 32, len), 0);
+    }
+    if (a->type == SHAKE) {
+        CHECK("NULL output, length 0", NUL, a->one_shot(NULL, 0, I_DATA, 32, NULL, 0));
+        CHECK("output length SIZE_MAX / 2 + 1", INV,
+              a->one_shot(NULL, 0, I_DATA, 32, O_DATA, HUGE_LEN));
+        expect(n, "output of length 0 inside data (control)",
+               a->one_shot(NULL, 0, I_DATA, 32, I_DATA + 8, 0), 0);
+    }
+    expect(n, "NULL data, length 0 (control)", DATA_CALL(NULL, 0), 0);
+    expect(n, "data ends where output begins (control)", OUT_CALL(O_DATA, O_DATA + 32), 0);
+    expect(n, "output ends where data begins (control)", OUT_CALL(O_DATA + len, O_DATA), 0);
+    return row_done(n);
+#undef DATA_CALL
+#undef OUT_CALL
+#undef KEY_CALL
+}
+
+static int row_new(const algorithm *a) {
+    const char *n = a->new_name;
+#define KEY_CALL(key, key_len) a->new_handle(key, key_len, O_WORD)
+    CHECK("NULL out", NUL, a->new_handle(KEY, 32, NULL));
+    CHECK("out wraps the address space", INV, a->new_handle(KEY, 32, WRAP_WORD_PTR));
+    if (a->type == HMAC) {
+        HMAC_KEY_ARMS(KEY_CALL);
+        CHECK("out over the last bytes of key", INV,
+              a->new_handle(I_DATA + 1, 32, (void **)(void *)(I_DATA + 32)));
+        expect(n, "key ends where out begins (control)",
+               a->new_handle((uint8_t *)O_WORD - 32, 32, O_WORD), 0);
+        OPS[HMAC].release(*(void **)O_WORD);
+    }
+    expect(n, "valid (control)", a->new_handle(KEY, 32, O_WORD), 0);
+    OPS[a->type].release(*(void **)O_WORD);
+    return row_done(n);
+#undef KEY_CALL
+}
+
+/* The handle's first byte is the last of an output or of data that begins
+ * below it, on a call that must not touch that memory. */
+static int row_update(const algorithm *a) {
+    const type_ops *ops = &OPS[a->type];
+    const char *n = ops->update_name;
+    void *h = hash_handle = new_handle(a);
+    CHECK("NULL handle", NUL, ops->update(NULL, I_DATA, 32));
+    CHECK("NULL handle, no data", NUL, ops->update(NULL, NULL, 0));
+    CHECK("NULL data, length 32", INV, ops->update(h, NULL, 32));
+    CHECK("data wraps the address space", INV, ops->update(h, WRAP_PTR, 32));
+    CHECK("data length SIZE_MAX / 2 + 1", INV, ops->update(h, I_DATA, HUGE_LEN));
+    CHECK("data ends in the handle", INV, ops->update(h, (uint8_t *)((uintptr_t)h - 31), 32));
+    CHECK("data in the handle", INV, ops->update(h, (uint8_t *)h + 8, 1));
+    expect(n, "NULL data, length 0 (control)", ops->update(h, NULL, 0), 0);
+    expect(n, "data of length 0 at the handle (control)", ops->update(h, h, 0), 0);
+    expect(n, "valid (control)", ops->update(h, I_DATA, 32), 0);
+    hash_handle = NULL;
+    ops->release(h);
+    return row_done(n);
+}
+
+static int row_output(const algorithm *a) {
+    const type_ops *ops = &OPS[a->type];
+    const char *n = ops->output_name;
+    const uintptr_t len = a->type == SHAKE ? 48 : a->len;
+    void *h = hash_handle = new_handle(a);
+    CHECK("NULL handle", NUL, ops->output(NULL, O_DATA, len));
+    CHECK("NULL output", NUL, ops->output(h, NULL, len));
+    CHECK("NULL output, length 0", NUL, ops->output(h, NULL, 0));
+    CHECK("output wraps the address space", INV, ops->output(h, WRAP_PTR, len));
+    CHECK("output length SIZE_MAX / 2 + 1", INV, ops->output(h, O_DATA, HUGE_LEN));
+    CHECK("output ends in the handle", INV,
+          ops->output(h, (uint8_t *)((uintptr_t)h - (len - 1)), len));
+    CHECK("output in the handle", INV, ops->output(h, (uint8_t *)h + 8, len));
+    CHECK("capacity reaches the handle", INV,
+          ops->output(h, (uint8_t *)((uintptr_t)h - 2 * len), 2 * len + 1));
+    if (a->type == SHAKE) {
+        expect(n, "output of length 0 at the handle (control)", ops->output(h, h, 0), 0);
+    }
+    expect(n, "valid (control)", ops->output(h, O_DATA, len), 0);
+    hash_handle = NULL;
+    ops->release(h);
+    return row_done(n);
+}
+
+/* The first algorithm of each handle type drives its update and output
+ * functions. */
+static int hash_rows(void) {
+    int enumerated = 0;
+    for (size_t i = 0; i < N_ALGORITHMS; i++) {
+        const algorithm *a = &ALGORITHMS[i];
+        enumerated += row_one_shot(a) + row_new(a);
+        if (i == 0 || a[-1].type != a->type) {
+            enumerated += row_update(a) + row_output(a);
+        }
+    }
+    expect("test_buffer_contract", "hash family functions", enumerated, 44);
+    return enumerated;
+}
+
 int main(void) {
     if (oxi_init(0) != 0) {
         fprintf(stderr, "oxi_init failed\n");
@@ -698,6 +817,7 @@ int main(void) {
     for (size_t i = 0; i < sizeof(ROWS) / sizeof(ROWS[0]); i++) {
         enumerated += ROWS[i]();
     }
+    enumerated += hash_rows();
     oxi_aes_gcm_key_free(gcm);
     oxi_aes_ccm_key_free(ccm);
     oxi_aes_cbc_key_free(cbc);

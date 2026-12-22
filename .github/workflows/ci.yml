@@ -106,7 +106,8 @@ jobs:
       - run: rustup target add aarch64-apple-darwin aarch64-unknown-linux-gnu
       - run: cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
       - run: cargo clippy --workspace --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
-      # Every `unsafe` block in the AES and DRBG files of `oxicrypt-ffi`, in
+      # Every `unsafe` block in the AES, DRBG and hash files of
+      # `oxicrypt-ffi` and the pointer helpers they call, in
       # `oxicrypt-platform`, in the accelerated crates and in the shared
       # pointer helper carries a `SAFETY` comment, with default and
       # `fault-injection` features, on the host, macOS, Windows and Android
@@ -115,7 +116,9 @@ jobs:
       # `cfg(kani)` or `cfg(miri)` is not compiled here, and the script
       # reads it as text. The script reads the accelerated crates from
       # `docs/validation/validated-configuration.toml`, holds the list of
-      # the rest of what it watches, and fails closed.
+      # the rest of what it watches, and fails closed. It first scans
+      # `scripts/fixtures/undocumented-unsafe.rs`, which holds one block
+      # without a comment, and fails unless it reports that block.
       - run: rustup target add x86_64-pc-windows-msvc aarch64-linux-android
       - run: ./scripts/check-unsafe-safety-comments.sh
 
@@ -463,7 +466,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          for run in oxicrypt-aes: oxicrypt-cmac: oxicrypt-drbg: oxicrypt-hmac: oxicrypt-module: \
+          for run in oxicrypt: oxicrypt-aes: oxicrypt-cmac: oxicrypt-drbg: oxicrypt-hmac: oxicrypt-module: \
                      oxicrypt-sha: oxicrypt-xof: \
                      oxicrypt-aes:testing-interfaces oxicrypt-cmac:testing-interfaces \
                      oxicrypt-drbg:testing-interfaces; do
@@ -572,12 +575,16 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           SIGNING_KEY="$INTEGRITY_SIGNING_KEY" bash crates/oxicrypt-ffi/tests/c-integration/require-ok.sh \
-            test-cdylib test_buffer_contract test_aes_length_limits test_implementation_info
+            test-cdylib test_buffer_contract test_aes_length_limits test_implementation_info \
+            test_key_handle_kind_checked test_hash_known_answers test_hash_handle_states \
+            test_shake_handle_squeeze
       - name: C tests as signed static-linked executables
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           SIGNING_KEY="$INTEGRITY_SIGNING_KEY" bash crates/oxicrypt-ffi/tests/c-integration/require-ok.sh \
-            test-staticlib test_buffer_contract test_aes_length_limits test_implementation_info
+            test-staticlib test_buffer_contract test_aes_length_limits test_implementation_info \
+            test_key_handle_kind_checked test_hash_known_answers test_hash_handle_states \
+            test_shake_handle_squeeze
       - name: Refusal test against unsigned artifacts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -C crates/oxicrypt-ffi/tests/c-integration SIGNING_KEY="$INTEGRITY_SIGNING_KEY" test-unsigned
@@ -587,16 +594,20 @@ jobs:
         run: |
           SIGNING_KEY="$INTEGRITY_SIGNING_KEY" bash crates/oxicrypt-ffi/tests/c-integration/require-ok.sh \
             test-fault test_aes_cmac_verify_final_state_check test_aes_order_of_checks \
-            test_aes_gcm_seal_busy_accounting test_aes_ccm_open_malformed test_init_accel
+            test_aes_gcm_seal_busy_accounting test_aes_ccm_open_malformed test_init_accel \
+            test_hash_order_of_checks test_hash_not_operational test_hash_handle_busy \
+            test_hash_handle_threads test_hash_handle_fork test_hash_handle_free
       # The Rust tests behind the same feature: the header-against-exports
       # check, the DRBG handle wipe on free, the allocation-failure code, the
       # AES constructors' final state check, what the AES functions allocate,
       # the wipe of each AES and CMAC key handle on free and on a failed CMAC
-      # key derivation, and the pairwise consistency failure of each
-      # key-generating family.
+      # key derivation, the hash, HMAC and SHAKE functions when the module
+      # fails, memory runs out or a message passes its length bound, and the
+      # pairwise consistency failure of each key-generating family.
       # Fail closed on a run that passes no test, and on a run in which a
-      # named pairwise consistency, SLH-DSA draw failure, AES, CMAC or header
-      # test did not pass.
+      # named pairwise consistency, SLH-DSA draw failure, AES, CMAC, hash or
+      # header test did not pass. The named tests of `hash::tests::` are the
+      # ones the Miri job runs too.
       - name: cargo nextest run -p oxicrypt-ffi --features fault-injection
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -631,6 +642,15 @@ jobs:
                    aes::fault_tests::aes_allocation_failure \
                    aes::tests::cmac_key_new_derive_failure_wipes_and_releases \
                    aes::tests::every_key_handle_free_wipes_its_schedule_once \
+                   hash::fault_tests::hash_final_state_check \
+                   hash::fault_tests::hash_handle_new \
+                   hash::fault_tests::hash_handle_finalize_wipes \
+                   hash::fault_tests::shake_squeeze_faults \
+                   hash::fault_tests::hash_length_bound \
+                   hash::fault_tests::hash_handles_not_operational \
+                   hash::fault_tests::hash_allocation_failure \
+                   hash::tests::hash_handle_headers \
+                   hash::tests::hmac_key_bounds \
                    test_api::tests::test_header_matches_exports; do
             grep -Eq "PASS \[.*\] .*oxicrypt-ffi.* ${t}\$" "$log" \
               || { echo "the oxicrypt-ffi fault-injection run did not pass $t" >&2; exit 1; }
@@ -1048,8 +1068,8 @@ jobs:
             --skip forbidden_mode_refused_under_cnsa_profile 2>&1 | tee /tmp/miri-cmac.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-cmac.log \
             || { echo "the oxicrypt-cmac Miri run passed no tests" >&2; exit 1; }
-      # The AES, DRBG and module-setting unit tests of oxicrypt-ffi,
-      # `aes::tests::`, `rbg::tests::`, `drbg::tests::` and
+      # The AES, DRBG, hash and module-setting unit tests of oxicrypt-ffi,
+      # `aes::tests::`, `rbg::tests::`, `drbg::tests::`, `hash::tests::` and
       # `settings_tests::`. Many run alone in a child process
       # of the test binary, through `in_own_process`; Miri cannot start a
       # process. So each test runs in a Miri process of its own, with the
@@ -1074,6 +1094,10 @@ jobs:
       # - The tests of `aes::fault_tests::` are not selected. They put every
       #   exported AES function through each refusal, and `aes::tests::` enters
       #   each of those functions under Miri.
+      # - The tests of `hash::fault_tests::` are not selected. They repeat, at
+      #   each refusal, the calls `hash::tests::` makes under Miri.
+      # `hash::tests::hmac_key_bounds` runs here with a 65,536-byte key for
+      # one of the seven HMACs, for its cost under interpretation.
       # Fail closed: every test must report one pass, and each module must
       # have at least one test.
       - run: |
@@ -1081,8 +1105,8 @@ jobs:
           args=(-p oxicrypt-ffi --features fault-injection --lib)
           skip='^(rbg::tests::(drbg_header_statements|no_raw_output_copies|inherited_handle_is_taken_over_by_one_thread|label_index_knows_the_environment_row_label|label_index_knows_the_reported_label)|aes::tests::ccm_open_unrepresentable_length_returns_22_charged_as_a_wrong_tag)$'
           listed="$(cargo +nightly miri test "${args[@]}" -- --list)"
-          tests="$(sed -n 's/: test$//p' <<<"$listed" | grep -E '^((aes|d?rbg)::tests|settings_tests)::' | grep -Ev "$skip" || true)"
-          for m in aes::tests rbg::tests drbg::tests settings_tests; do
+          tests="$(sed -n 's/: test$//p' <<<"$listed" | grep -E '^((aes|d?rbg|hash)::tests|settings_tests)::' | grep -Ev "$skip" || true)"
+          for m in aes::tests rbg::tests drbg::tests hash::tests settings_tests; do
             n="$(grep -c "^$m::" <<<"$tests" || true)"
             [ "$n" -gt 0 ] || { echo "no $m:: test to run under Miri" >&2; exit 1; }
             echo "$m:: $n tests"

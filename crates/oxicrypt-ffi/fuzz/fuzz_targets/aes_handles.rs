@@ -34,7 +34,6 @@
 
 use core::ffi::{c_int, c_void};
 use core::ptr;
-use std::sync::LazyLock;
 
 use libfuzzer_sys::fuzz_target;
 
@@ -941,31 +940,9 @@ struct RbgHandle {
     reseeds: bool,
 }
 
-// ── The extent of a handle ───────────────────────────────────────────
-
-unsafe extern "C" {
-    fn malloc_usable_size(p: *mut c_void) -> usize;
-}
-
-/// The bytes of the live handle `h` that no argument may share. Under
-/// AddressSanitizer this is the whole handle: its `malloc_usable_size` is the
-/// size the library asked for. An allocator that rounds sizes up, as the
-/// `--coverage` build's does, would count bytes past the handle, so there it
-/// is [`HANDLE_PREFIX`].
+/// The extent of a key or DRBG handle.
 fn handle_extent(h: *mut c_void) -> usize {
-    static EXACT: LazyLock<bool> = LazyLock::new(|| {
-        let mut one = Box::new(0u8);
-        // SAFETY: `one` is a live allocation, and Rust's default allocator
-        // takes one of this alignment from `malloc`.
-        unsafe { malloc_usable_size((&raw mut *one).cast()) == 1 }
-    });
-    if *EXACT {
-        // SAFETY: `h` is the start of a live allocation that the library
-        // made with Rust's default allocator, which is `malloc`'s.
-        unsafe { malloc_usable_size(h) }
-    } else {
-        HANDLE_PREFIX
-    }
+    shared::handle_extent(h, HANDLE_PREFIX)
 }
 
 // ── The run ──────────────────────────────────────────────────────────

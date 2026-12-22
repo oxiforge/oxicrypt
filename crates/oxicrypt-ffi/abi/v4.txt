@@ -404,3 +404,33 @@ oxi_active_acceleration() -> int
 oxi_implementation_count() -> uintptr_t
 oxi_implementation_info(uintptr_t, const char **, const char **, int *) -> int
 oxi_init_accel(int, int) -> int
+oxi_hash_finalize(OxiHash *, uint8_t *, uintptr_t) -> int
+oxi_hash_free(OxiHash *) -> void
+oxi_hash_update(OxiHash *, const uint8_t *, uintptr_t) -> int
+oxi_hmac_finalize(OxiHmac *, uint8_t *, uintptr_t) -> int
+oxi_hmac_free(OxiHmac *) -> void
+oxi_hmac_sha256_new(const uint8_t *, uintptr_t, OxiHmac **) -> int
+oxi_hmac_sha384_new(const uint8_t *, uintptr_t, OxiHmac **) -> int
+oxi_hmac_sha3_224_new(const uint8_t *, uintptr_t, OxiHmac **) -> int
+oxi_hmac_sha3_256_new(const uint8_t *, uintptr_t, OxiHmac **) -> int
+oxi_hmac_sha3_384_new(const uint8_t *, uintptr_t, OxiHmac **) -> int
+oxi_hmac_sha3_512_new(const uint8_t *, uintptr_t, OxiHmac **) -> int
+oxi_hmac_sha512_new(const uint8_t *, uintptr_t, OxiHmac **) -> int
+oxi_hmac_update(OxiHmac *, const uint8_t *, uintptr_t) -> int
+oxi_sha224_new(OxiHash **) -> int
+oxi_sha256_new(OxiHash **) -> int
+oxi_sha384_new(OxiHash **) -> int
+oxi_sha3_224_new(OxiHash **) -> int
+oxi_sha3_256_new(OxiHash **) -> int
+oxi_sha3_384_new(OxiHash **) -> int
+oxi_sha3_512_new(OxiHash **) -> int
+oxi_sha512_224_new(OxiHash **) -> int
+oxi_sha512_256_new(OxiHash **) -> int
+oxi_sha512_new(OxiHash **) -> int
+oxi_shake128(const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_shake128_new(OxiShake **) -> int
+oxi_shake256(const uint8_t *, uintptr_t, uint8_t *, uintptr_t) -> int
+oxi_shake256_new(OxiShake **) -> int
+oxi_shake_free(OxiShake *) -> void
+oxi_shake_squeeze(OxiShake *, uint8_t *, uintptr_t) -> int
+oxi_shake_update(OxiShake *, const uint8_t *, uintptr_t) -> int

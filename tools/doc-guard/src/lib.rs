@@ -43,6 +43,7 @@ mod tests {
 
     mod acceleration_surface;
     mod hash_casts;
+    mod hash_docs;
     mod hash_sources;
     mod hmac_sources;
     mod validated_configuration;
@@ -1961,7 +1962,30 @@ mod tests {
         name: String,
         doc: String,
         fallible: bool,
+        /// Marked `#[doc(hidden)]` itself.
+        hidden: bool,
         body: String,
+    }
+
+    /// The type of an inherent `impl` block with the header line `line`,
+    /// without its generic parameters. A generic block of a trait has none.
+    fn impl_owner(line: &str) -> Option<&str> {
+        let header = line.strip_suffix(" {")?;
+        if let Some(header) = header.strip_prefix("impl ") {
+            return Some(header);
+        }
+        let generics = header.strip_prefix("impl")?;
+        let mut depth = 0usize;
+        let end = generics.find(|c: char| {
+            match c {
+                '<' => depth = depth.saturating_add(1),
+                '>' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            depth == 0
+        })?;
+        let ty = generics.get(end.saturating_add(1)..)?.trim_start();
+        (!ty.contains(" for ")).then(|| ty.split('<').next().unwrap_or(ty))
     }
 
     /// Every `pub` function of `src` outside its `mod tests` block, whatever
@@ -1974,8 +1998,8 @@ mod tests {
         let mut in_tests = false;
         let mut found = Vec::new();
         for (i, line) in lines.iter().enumerate() {
-            if let Some(header) = line.strip_prefix("impl ") {
-                owner = header.strip_suffix(" {");
+            if line.starts_with("impl ") || line.starts_with("impl<") {
+                owner = impl_owner(line);
             } else if *line == "mod tests {" {
                 in_tests = true;
             } else if *line == "}" {
@@ -2011,6 +2035,12 @@ mod tests {
                 fallible: signature
                     .split_once("->")
                     .is_some_and(|(_, returns)| returns.contains("Result")),
+                hidden: lines[..i]
+                    .iter()
+                    .rev()
+                    .map(|l| l.trim_start())
+                    .take_while(|l| l.starts_with("///") || l.starts_with("#["))
+                    .any(|l| l == "#[doc(hidden)]"),
                 body,
             });
         }

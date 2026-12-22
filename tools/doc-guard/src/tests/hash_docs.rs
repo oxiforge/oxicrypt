@@ -1,0 +1,1440 @@
+//! The documentation of the hash, HMAC and SHAKE functions, in Rust, in C and
+//! in the documents for users, against `prd/hash-and-hmac.md`.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "byte offsets into a file held in memory, which cannot overflow usize"
+)]
+
+use super::hash_sources::{changed, collapsed};
+use super::hmac_sources::files_under;
+use super::{
+    BTreeSet, FFI_HEADER, MANIFEST, ManifestFn, Path, PubFn, doc_above_line, errors_section,
+    header_contract, manifest_fns, mode_errors_named, named_codes, pub_fns, read_source,
+    returns_bullets,
+};
+
+const FFI: &str = "oxicrypt-ffi";
+const BINDINGS: &str = "oxicrypt";
+const BINDINGS_HASH: &str = "oxicrypt/src/hash.rs";
+const HMAC_LIB: &str = "crates/oxicrypt-hmac/src/lib.rs";
+const XOF_LIB: &str = "crates/oxicrypt-xof/src/lib.rs";
+
+/// The ten digests, as a C name after `oxi_` ends.
+const DIGESTS: [&str; 10] = [
+    "sha224",
+    "sha256",
+    "sha384",
+    "sha512",
+    "sha512_224",
+    "sha512_256",
+    "sha3_224",
+    "sha3_256",
+    "sha3_384",
+    "sha3_512",
+];
+/// The hash functions the C interface offers HMAC over.
+const MACS: [&str; 7] = [
+    "sha256", "sha384", "sha512", "sha3_224", "sha3_256", "sha3_384", "sha3_512",
+];
+const XOFS: [&str; 2] = ["shake128", "shake256"];
+
+// ----- the C contracts -----
+
+/// One bullet of a `Returns` paragraph: its code, and words of each cause it
+/// must name.
+type Step = (&'static str, u32, &'static [&'static str]);
+
+const NOT_OPERATIONAL: Step = ("NotOperational", 1, &["the module is not operational"]);
+const RESTRICTED: Step = (
+    "AlgorithmRestricted",
+    6,
+    &["the active profile does not admit the service"],
+);
+const FORKED: Step = (
+    "InvalidInput",
+    5,
+    &["a thread of the parent process held the handle at `fork`"],
+);
+const BUSY: Step = ("Busy", 32, &["another call holds the handle"]);
+const LEFT_BEFORE_KEY: Step = (
+    "NotOperational",
+    1,
+    &["leaves the operational state before the key is set"],
+);
+const LEFT_BEFORE_COPY: Step = (
+    "NotOperational",
+    1,
+    &["leaves the operational state before", "is copied"],
+);
+const LEFT_BEFORE_RETURN: Step = (
+    "NotOperational",
+    1,
+    &["leaves the operational state before the handle is returned"],
+);
+const NO_HANDLE_MEMORY: Step = ("Internal", 255, &["no memory can be had for the handle"]);
+const NO_STAGING_MEMORY: Step = (
+    "Internal",
+    255,
+    &["no memory can be had for the staged output"],
+);
+const TOO_LONG: Step = ("OutputTooLong", 12, &["`out_len` exceeds 65,536"]);
+const NULL_OUT: Step = ("NullPointer", 10, &["`out` is NULL"]);
+const NULL_KEY_OR_OUT: Step = (
+    "NullPointer",
+    10,
+    &["`key_ptr` or `out` is NULL, whatever `key_len` is"],
+);
+const NULL_HANDLE: Step = ("NullPointer", 10, &["`h` is NULL"]);
+const BAD_DATA: Step = (
+    "InvalidInput",
+    5,
+    &[
+        "`data_ptr` is NULL with a non-zero `data_len`",
+        "`SIZE_MAX / 2`",
+        "past the end of the address space",
+        "shares a byte with",
+    ],
+);
+const BAD_DATA_OR_HANDLE: Step = (
+    "InvalidInput",
+    5,
+    &[
+        "`data_ptr` is NULL with a non-zero `data_len`",
+        "`SIZE_MAX / 2`",
+        "past the end of the address space",
+        "`h` is a handle of another type",
+        "shares a byte with the handle",
+    ],
+);
+const BAD_OUTPUT_OR_HANDLE: Step = (
+    "InvalidInput",
+    5,
+    &[
+        "`SIZE_MAX / 2`",
+        "past the end of the address space",
+        "`h` is a handle of another type",
+        "shares a byte with the handle",
+    ],
+);
+const BAD_KEY_RANGE: Step = (
+    "InvalidInput",
+    5,
+    &[
+        "`key_len` exceeds `SIZE_MAX / 2`",
+        "past the end of the address space",
+        "shares a byte with the key",
+    ],
+);
+const BAD_SLOT: Step = ("InvalidInput", 5, &["past the end of the address space"]);
+const KEY_LEN: Step = ("InvalidInput", 5, &["`key_len` is under 14 or over 65,536"]);
+
+/// The codes of the C function `name`, in the order it checks, or `None` for
+/// a name the family does not have. The `_free` functions return none.
+#[allow(clippy::too_many_lines, reason = "one table entry per function")]
+fn c_steps(name: &str) -> Option<Vec<Step>> {
+    let name = name.strip_prefix("oxi_")?;
+    if let Some(kind) = name.strip_suffix("_free") {
+        return ["hash", "hmac", "shake"].contains(&kind).then(Vec::new);
+    }
+    if DIGESTS.contains(&name) {
+        let mut steps = vec![NULL_OUT, BAD_DATA, NOT_OPERATIONAL, RESTRICTED];
+        if ["sha224", "sha256"].contains(&name) {
+            steps.push((
+                "NotOperational",
+                1,
+                &["leaves the operational state before the message is absorbed"],
+            ));
+            steps.push((
+                "InvalidInput",
+                5,
+                &["the message is longer than 2^61 − 1 bytes"],
+            ));
+        }
+        steps.push(LEFT_BEFORE_COPY);
+        return Some(steps);
+    }
+    if XOFS.contains(&name) {
+        return Some(vec![
+            NULL_OUT,
+            BAD_DATA,
+            NOT_OPERATIONAL,
+            RESTRICTED,
+            TOO_LONG,
+            NO_STAGING_MEMORY,
+            LEFT_BEFORE_COPY,
+        ]);
+    }
+    if let Some(mac) = name.strip_prefix("hmac_") {
+        if MACS.contains(&mac) {
+            let key: Step = if mac == "sha256" {
+                (
+                    "InvalidInput",
+                    5,
+                    &[
+                        "`key_len` is under 14 or over 65,536",
+                        "the message is longer than 2^61 − 65 bytes",
+                    ],
+                )
+            } else {
+                KEY_LEN
+            };
+            return Some(vec![
+                NULL_KEY_OR_OUT,
+                BAD_DATA,
+                NOT_OPERATIONAL,
+                RESTRICTED,
+                LEFT_BEFORE_KEY,
+                key,
+                LEFT_BEFORE_COPY,
+            ]);
+        }
+        if mac.strip_suffix("_new").is_some_and(|m| MACS.contains(&m)) {
+            return Some(vec![
+                NULL_KEY_OR_OUT,
+                BAD_KEY_RANGE,
+                NOT_OPERATIONAL,
+                NO_HANDLE_MEMORY,
+                LEFT_BEFORE_KEY,
+                RESTRICTED,
+                KEY_LEN,
+                LEFT_BEFORE_RETURN,
+            ]);
+        }
+    }
+    if name
+        .strip_suffix("_new")
+        .is_some_and(|a| DIGESTS.contains(&a) || XOFS.contains(&a))
+    {
+        return Some(vec![
+            NULL_OUT,
+            BAD_SLOT,
+            NOT_OPERATIONAL,
+            NO_HANDLE_MEMORY,
+            (
+                "NotOperational",
+                1,
+                &["leaves the operational state before the object is built"],
+            ),
+            RESTRICTED,
+            LEFT_BEFORE_RETURN,
+        ]);
+    }
+    let on_a_handle = |first: [Step; 2], rest: &[Step]| {
+        let mut steps = first.to_vec();
+        steps.extend([NOT_OPERATIONAL, FORKED, BUSY]);
+        steps.extend(rest);
+        Some(steps)
+    };
+    match name {
+        "hash_update" | "hmac_update" => on_a_handle(
+            [NULL_HANDLE, BAD_DATA_OR_HANDLE],
+            &[("InvalidInput", 5, &["the handle is finalized"])],
+        ),
+        "shake_update" => on_a_handle(
+            [NULL_HANDLE, BAD_DATA_OR_HANDLE],
+            &[(
+                "InvalidInput",
+                5,
+                &["the handle has been squeezed or is finalized"],
+            )],
+        ),
+        "hash_finalize" => on_a_handle(
+            [
+                (
+                    "NullPointer",
+                    10,
+                    &["`h` or `out` is NULL, whatever `out_cap` is"],
+                ),
+                BAD_OUTPUT_OR_HANDLE,
+            ],
+            &[
+                ("InvalidInput", 5, &["the handle is already finalized"]),
+                (
+                    "BufferTooSmall",
+                    11,
+                    &["`out_cap` is below the digest length"],
+                ),
+                ("InvalidInput", 5, &["message passed its length bound"]),
+                LEFT_BEFORE_COPY,
+            ],
+        ),
+        "hmac_finalize" => on_a_handle(
+            [
+                (
+                    "NullPointer",
+                    10,
+                    &["`h` or `mac_out` is NULL, whatever `mac_cap` is"],
+                ),
+                BAD_OUTPUT_OR_HANDLE,
+            ],
+            &[
+                ("InvalidInput", 5, &["the handle is already finalized"]),
+                ("BufferTooSmall", 11, &["`mac_cap` is below the MAC length"]),
+                ("InvalidInput", 5, &["message passed its length bound"]),
+                LEFT_BEFORE_COPY,
+            ],
+        ),
+        "shake_squeeze" => on_a_handle(
+            [
+                (
+                    "NullPointer",
+                    10,
+                    &["`h` or `out` is NULL, whatever `out_len` is"],
+                ),
+                BAD_OUTPUT_OR_HANDLE,
+            ],
+            &[
+                ("InvalidInput", 5, &["the handle is finalized"]),
+                TOO_LONG,
+                NO_STAGING_MEMORY,
+                LEFT_BEFORE_COPY,
+            ],
+        ),
+        _ => None,
+    }
+}
+
+/// Whether the C function `name` belongs to the family, by its name alone:
+/// the hash-based and HMAC-based DRBG functions do not.
+fn is_family_name(name: &str) -> bool {
+    let Some(name) = name.strip_prefix("oxi_") else {
+        return false;
+    };
+    let after_sha = name
+        .strip_prefix("hmac_")
+        .unwrap_or(name)
+        .strip_prefix("sha");
+    after_sha.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        || name.starts_with("shake")
+        || ["hash_", "hmac_"].iter().any(|kind| {
+            name.strip_prefix(kind)
+                .is_some_and(|op| !op.contains("drbg") && !op.starts_with("sha"))
+        })
+}
+
+/// The functions of the family `header` declares, each with whether it
+/// returns a code.
+fn header_fns(header: &str) -> Vec<(&str, bool)> {
+    header
+        .lines()
+        .filter_map(|line| {
+            let (returns, rest) = line.split_once(' ')?;
+            let name = rest.split_once('(')?.0;
+            (["int", "void"].contains(&returns) && is_family_name(name))
+                .then_some((name, returns == "int"))
+        })
+        .collect()
+}
+
+/// What the contracts of the family's functions in `header` lack.
+fn contract_faults(header: &str) -> Vec<String> {
+    let mut faults = Vec::new();
+    for (name, returns_code) in header_fns(header) {
+        let Some(steps) = c_steps(name) else {
+            faults.push(format!("{name}: not in the table"));
+            continue;
+        };
+        if !returns_code {
+            if !steps.is_empty() {
+                faults.push(format!("{name}: returns no code"));
+            }
+            continue;
+        }
+        let Some((comment, _)) = header_contract(header, name) else {
+            faults.push(format!("{name}: no single declaration under a comment"));
+            continue;
+        };
+        let bullets = returns_bullets(comment);
+        let named: Vec<(String, u32)> = bullets.iter().flat_map(|b| named_codes(b)).collect();
+        let due: Vec<(String, u32)> = steps
+            .iter()
+            .map(|(code, value, _)| ((*code).to_string(), *value))
+            .collect();
+        if named != due || bullets.len() != steps.len() {
+            faults.push(format!("{name}: states {named:?}, returns {due:?}"));
+            continue;
+        }
+        for ((code, _, causes), bullet) in steps.iter().zip(&bullets) {
+            for cause in causes.iter().filter(|c| !bullet.contains(*c)) {
+                faults.push(format!("{name}: {code} does not name {cause:?}"));
+            }
+        }
+        if !comment.contains("in this order") {
+            faults.push(format!("{name}: does not say its codes are in order"));
+        }
+        let failed_inside = "An update during which the module fails can return `Ok = 0`";
+        let released = "no later call on the handle releases output";
+        let comment = collapsed(comment);
+        if name.ends_with("_update")
+            && !(comment.contains(failed_inside) && comment.contains(released))
+        {
+            faults.push(format!("{name}: silent on a failure during an update"));
+        }
+    }
+    faults
+}
+
+/// Every contract of the header lists each code of its function, with each
+/// cause, in the order the function checks, over 47 functions, of which the
+/// three `_free` functions return no code. Those of the update functions say
+/// what a failure of the module during the call does.
+#[test]
+fn hash_header_contracts_list_every_code() {
+    let header = read_source(FFI_HEADER);
+    let functions = header_fns(&header);
+    let names: BTreeSet<&str> = functions.iter().map(|(name, _)| *name).collect();
+    let silent = functions.iter().filter(|(_, code)| !code).count();
+    assert_eq!((names.len(), functions.len(), silent), (47, 47, 3));
+    let faults = contract_faults(&header);
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+
+    // The release check taken out of one contract, and one cause.
+    let release = " - `NotOperational = 1`: the module leaves the operational state before\n   the digest is copied.\n";
+    let without = contract_faults(&changed(&header, release, ""));
+    assert_eq!(without.len(), 1, "{without:?}");
+    let without = contract_faults(&changed(
+        &header,
+        " or `out` shares a byte with the data.",
+        " or not.",
+    ));
+    assert_eq!(without.len(), 1, "{without:?}");
+}
+
+// ----- the errors of the Rust functions -----
+
+/// A fallible function: its package, its name with the type before it, its
+/// rustdoc.
+struct Documented {
+    module: &'static str,
+    name: String,
+    doc: String,
+}
+
+/// The public functions of `src` that return `Result<_, Error>` and are not
+/// hidden from the documentation. The self-tests, which return another
+/// error, are left out.
+fn fallible_fns(module: &'static str, src: &str) -> Vec<Documented> {
+    pub_fns(src)
+        .into_iter()
+        .filter(|f| f.fallible && !f.hidden && !f.name.contains('$'))
+        .filter(|f| {
+            let signature = f.body.split('{').next().unwrap_or_default();
+            !signature.contains("SelfTestFailure")
+        })
+        .map(|PubFn { name, doc, .. }| Documented { module, name, doc })
+        .collect()
+}
+
+/// `text` with each `$name` and `stringify!($name)` replaced by the value
+/// `row` gives it, and the string literals joined.
+fn expanded(text: &str, row: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    for (i, part) in text.split('"').enumerate() {
+        if i % 2 == 1 {
+            out.push_str(part);
+            continue;
+        }
+        for at in part.match_indices('$').map(|(at, _)| at) {
+            let rest = &part[at + 1..];
+            let end = rest
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(rest.len());
+            let value = row.iter().find(|(name, _)| *name == &rest[..end]);
+            out.push_str(value.expect("a parameter of the macro").1);
+        }
+    }
+    out
+}
+
+/// The methods the macro `name` of `src` writes for `Module`, one for each
+/// `pub fn` of its body and each line of its call.
+fn macro_fns(src: &str, name: &str) -> Vec<Documented> {
+    let (_, rest) = src
+        .split_once(&format!("macro_rules! {name} {{\n"))
+        .unwrap_or_else(|| panic!("no macro `{name}`"));
+    let (definition, rest) = rest.split_once("\n}\n").expect("the macro ends");
+    let (_, call) = rest
+        .split_once(&format!("\n{name}! {{\n"))
+        .unwrap_or_else(|| panic!("`{name}` is not called"));
+    let (rows, _) = call.split_once("\n}").expect("the call ends");
+    let lines: Vec<&str> = definition.lines().collect();
+    let parameters: Vec<&str> = lines[0]
+        .split('$')
+        .skip(1)
+        .filter_map(|p| p.split_once(':').map(|(p, _)| p))
+        .collect();
+    let mut found = Vec::new();
+    for row in rows.lines() {
+        let values: Vec<&str> = row
+            .trim()
+            .trim_end_matches(';')
+            .split(", ")
+            .map(|v| v.trim_matches('"'))
+            .collect();
+        assert_eq!(values.len(), parameters.len(), "{name}: {row}");
+        let row: Vec<(&str, &str)> = parameters.iter().copied().zip(values).collect();
+        for (i, line) in lines.iter().enumerate() {
+            let Some(method) = line.trim().strip_prefix("pub fn $") else {
+                continue;
+            };
+            let method = method.split_once('(').expect("a parameter list").0;
+            let mut doc: Vec<String> = lines[..i]
+                .iter()
+                .rev()
+                .map_while(|l| l.trim().strip_prefix("#[doc = "))
+                .map(|text| expanded(text, &row))
+                .collect();
+            doc.reverse();
+            found.push(Documented {
+                module: BINDINGS,
+                name: format!("Module::{}", expanded(&format!("${method}"), &row)),
+                doc: doc.join("\n"),
+            });
+        }
+    }
+    found
+}
+
+/// The fallible functions of the family: `oxicrypt-sha`, `oxicrypt-hmac`, the
+/// SHAKE functions of `oxicrypt-xof`, and the methods of `oxicrypt`.
+fn family_fns() -> Vec<Documented> {
+    let mut found = Vec::new();
+    for (_, src) in files_under("crates/oxicrypt-sha/src", &[".rs"]) {
+        found.extend(fallible_fns("oxicrypt-sha", &src));
+    }
+    found.extend(fallible_fns("oxicrypt-hmac", &read_source(HMAC_LIB)));
+    found.extend(
+        fallible_fns("oxicrypt-xof", &read_source(XOF_LIB))
+            .into_iter()
+            .filter(|f| f.name.starts_with("Shake") || f.name.starts_with("shake")),
+    );
+    let bindings = read_source(BINDINGS_HASH);
+    for name in ["digests", "macs", "xofs"] {
+        found.extend(macro_fns(&bindings, name));
+    }
+    found.extend(fallible_fns(BINDINGS, &bindings));
+    found
+}
+
+/// An error of a Rust function, and words of each cause its rustdoc must name
+/// between this error and the next.
+type Cause = (&'static str, &'static [&'static str]);
+
+const UNLESS_OPERATIONAL: Cause = ("NotOperational", &["unless the module is operational"]);
+const BEFORE_AND_AFTER: Cause = (
+    "NotOperational",
+    &["unless the module is operational before and after the computation"],
+);
+const BEFORE_AFTER_OR_UPDATE: Cause = (
+    "NotOperational",
+    &[
+        "unless the module is operational before and after the computation",
+        "when an update found it outside the operational and self-test states",
+    ],
+);
+const UNLESS_ADMITTED_AT_BOTH_ENDS: Cause = (
+    "NotOperational",
+    &[
+        "unless [`oxicrypt_module::require_self_test_started`] admits the call",
+        "at entry and after the output is computed",
+    ],
+);
+const NOT_PERMITTED: Cause = (
+    "AlgorithmRestricted",
+    &["under a profile that does not permit"],
+);
+const OUT_OF_ORDER: Cause = (
+    "InvalidInput",
+    &["before [`finalize`]", "after a call out of order"],
+);
+
+const REFUSED_BY_STATE: Cause = (
+    "NotOperational",
+    &["unless the module is operational, the error state included"],
+);
+const FOUND_FAILED_AFTER: Cause = ("NotOperational", &["is found not operational after the"]);
+const NOT_ADMITTED: Cause = (
+    "AlgorithmRestricted",
+    &["when the active profile does not admit"],
+);
+const HELD_IN_PARENT: Cause = (
+    "InvalidInput",
+    &["in a child process", "held in the parent when it forked"],
+);
+const NO_HANDLE: Cause = ("Internal", &["cannot allocate the handle"]);
+const NO_STAGING: Cause = ("Internal", &["cannot allocate its staging buffer"]);
+const LONG_OUTPUT: Cause = ("OutputTooLong", &["longer than 65,536 bytes"]);
+
+/// The errors of `name` in the package `module`, in the order it checks,
+/// as its rustdoc names them, each with its causes, or `None` for a function
+/// the table lacks. In the packages of the module an error returned at two
+/// steps is named once where one sentence states both.
+fn rust_order(module: &str, name: &str) -> Option<Vec<Cause>> {
+    if module == BINDINGS {
+        return bindings_order(name);
+    }
+    let digest = |name: &str| DIGESTS.contains(&name.trim_end_matches("_into"));
+    let (ty, method) = name.split_once("::").unwrap_or(("", name));
+    let order: Vec<Cause> = match (module, ty, method) {
+        // Every profile admits SHA-384, and SHA-3 has no length bound.
+        ("oxicrypt-sha", "Sha384", "new") => vec![UNLESS_OPERATIONAL],
+        ("oxicrypt-sha", "", "sha384" | "sha384_into") => vec![BEFORE_AND_AFTER],
+        ("oxicrypt-sha", "Sha3", "finalize" | "finalize_into") => vec![BEFORE_AFTER_OR_UPDATE],
+        ("oxicrypt-sha", "Sponge", "squeeze") => vec![
+            OUT_OF_ORDER,
+            (
+                "NotOperational",
+                &["when an absorb found the module outside the operational and self-test states"],
+            ),
+        ],
+        ("oxicrypt-sha", "Sha1", "new") | ("oxicrypt-sha", "", "sha1") => vec![
+            UNLESS_OPERATIONAL,
+            ("AlgorithmRestricted", &["naming [`Service::Sha1`]"]),
+        ],
+        ("oxicrypt-sha", "", _) if digest(method) => vec![BEFORE_AND_AFTER, NOT_PERMITTED],
+        ("oxicrypt-sha", _, "finalize" | "finalize_into") => vec![
+            BEFORE_AFTER_OR_UPDATE,
+            if ["Sha224", "Sha256"].contains(&ty) {
+                ("InvalidInput", &["when the message passed 2^61 − 1 bytes"])
+            } else {
+                ("InvalidInput", &["when the message passed 2^64 − 1 bytes"])
+            },
+        ],
+        ("oxicrypt-sha", _, _) if method.starts_with("new") => {
+            vec![UNLESS_OPERATIONAL, NOT_PERMITTED]
+        }
+        ("oxicrypt-hmac", "Hmac", "new") => vec![
+            UNLESS_OPERATIONAL,
+            NOT_PERMITTED,
+            ("InvalidInput", &["for a key under 14 or over 65,536 bytes"]),
+        ],
+        ("oxicrypt-hmac", "Hmac", "finalize_into") => vec![
+            BEFORE_AFTER_OR_UPDATE,
+            (
+                "InvalidInput",
+                &["when the message passed the length bound of the hash"],
+            ),
+        ],
+        ("oxicrypt-xof", "", _) => vec![BEFORE_AND_AFTER, NOT_PERMITTED],
+        ("oxicrypt-xof", _, "new") => vec![UNLESS_OPERATIONAL, NOT_PERMITTED],
+        ("oxicrypt-xof", _, "squeeze") if ty.ends_with("Reader") => vec![(
+            "NotOperational",
+            &["unless the module is operational before and after the output is computed"],
+        )],
+        ("oxicrypt-xof", _, "squeeze") => vec![
+            UNLESS_ADMITTED_AT_BOTH_ENDS,
+            OUT_OF_ORDER,
+            (
+                "NotOperational",
+                &["found the module outside the operational and self-test states"],
+            ),
+        ],
+        ("oxicrypt-xof", _, "into_reader") => vec![
+            (
+                "NotOperational",
+                &[
+                    "unless the module is operational, at entry and after the padding",
+                    "found it outside the operational and self-test states",
+                ],
+            ),
+            (
+                "InvalidInput",
+                &["after [`finalize`]", "a call out of order"],
+            ),
+        ],
+        _ => return None,
+    };
+    Some(order)
+}
+
+/// [`rust_order`] of the methods of `oxicrypt`.
+#[allow(clippy::too_many_lines, reason = "one table entry per method")]
+fn bindings_order(name: &str) -> Option<Vec<Cause>> {
+    let after = FOUND_FAILED_AFTER;
+    let method = name.strip_prefix("Module::").unwrap_or_default();
+    let order = match name {
+        "Module::shake128" | "Module::shake256" => vec![
+            REFUSED_BY_STATE,
+            NOT_ADMITTED,
+            LONG_OUTPUT,
+            NO_STAGING,
+            after,
+        ],
+        "Module::hash" | "Module::shake" => vec![
+            REFUSED_BY_STATE,
+            NO_HANDLE,
+            (
+                "NotOperational",
+                &["is found not operational before the digest is started"],
+            ),
+            NOT_ADMITTED,
+            after,
+        ],
+        "Module::hmac" => vec![
+            REFUSED_BY_STATE,
+            NO_HANDLE,
+            (
+                "NotOperational",
+                &["is found not operational before the key is set"],
+            ),
+            NOT_ADMITTED,
+            (
+                "InvalidInput",
+                &["for a key shorter than 14 bytes or longer than 65,536"],
+            ),
+            after,
+        ],
+        "Hash::update" | "Hmac::update" => vec![REFUSED_BY_STATE, HELD_IN_PARENT],
+        "Shake::update" => vec![
+            REFUSED_BY_STATE,
+            HELD_IN_PARENT,
+            ("InvalidInput", &["after the first [`squeeze`]"]),
+        ],
+        "Hash::finalize" | "Hmac::finalize" => vec![
+            REFUSED_BY_STATE,
+            HELD_IN_PARENT,
+            (
+                "BufferTooSmall",
+                if name.starts_with("Hash") {
+                    &["shorter than the digest"]
+                } else {
+                    &["shorter than the MAC"]
+                },
+            ),
+            ("InvalidInput", &["for a message past the", "length bound"]),
+            after,
+        ],
+        "Shake::squeeze" => vec![
+            REFUSED_BY_STATE,
+            HELD_IN_PARENT,
+            LONG_OUTPUT,
+            NO_STAGING,
+            after,
+        ],
+        _ if DIGESTS.contains(&method.trim_end_matches("_into")) => vec![
+            REFUSED_BY_STATE,
+            NOT_ADMITTED,
+            (
+                "NotOperational",
+                &["is found not operational before the message is absorbed"],
+            ),
+            if ["sha224", "sha256"].contains(&method.trim_end_matches("_into")) {
+                (
+                    "InvalidInput",
+                    &["length bound, 2^61 − 1 bytes for SHA-224 and SHA-256"],
+                )
+            } else {
+                ("InvalidInput", &["length bound", "out of a slice's reach"])
+            },
+            after,
+        ],
+        _ if method.starts_with("hmac_") => vec![
+            REFUSED_BY_STATE,
+            NOT_ADMITTED,
+            (
+                "NotOperational",
+                &["is found not operational before the key is set"],
+            ),
+            if method == "hmac_sha256" {
+                (
+                    "InvalidInput",
+                    &[
+                        "for a key shorter than 14 bytes or longer than 65,536",
+                        "length bound, 2^61 − 65 bytes for HMAC-SHA-256",
+                    ],
+                )
+            } else {
+                (
+                    "InvalidInput",
+                    &[
+                        "for a key shorter than 14 bytes or longer than 65,536",
+                        "out of a slice's reach",
+                    ],
+                )
+            },
+            after,
+        ],
+        _ => return None,
+    };
+    Some(order)
+}
+
+/// The bounds `text` states: its numbers of two digits or more, each with the
+/// number taken from it.
+fn bounds(text: &str) -> BTreeSet<String> {
+    collapsed(text)
+        .replace('−', "-")
+        .replace(" - ", "-")
+        .split(' ')
+        .map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+        .filter(|word| word.chars().filter(char::is_ascii_digit).count() > 1)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The `# Errors` section of `f`, or that of the function of `all` it names
+/// with "As" or "Those of". `None` when it has no such section.
+fn errors_of(f: &Documented, all: &[Documented]) -> Option<String> {
+    if !f.doc.contains("# Errors\n") {
+        return None;
+    }
+    let what = format!("{} `{}`", f.module, f.name);
+    let own = collapsed(errors_section(&f.doc, &what));
+    let Some(named) = own
+        .strip_prefix("As [`")
+        .or_else(|| own.strip_prefix("Those of [`"))
+    else {
+        return Some(own);
+    };
+    let named = named.split_once('`').expect("the name ends").0;
+    let named = match (named.strip_prefix("Self::"), f.name.split_once("::")) {
+        (Some(method), Some((ty, _))) => format!("{ty}::{method}"),
+        _ => named.to_owned(),
+    };
+    let target = all
+        .iter()
+        .find(|t| t.module == f.module && t.name == named)
+        .unwrap_or_else(|| panic!("{what} refers to `{named}`, which is not of the family"));
+    errors_of(target, all)
+}
+
+/// The manifest's names of the function `f`: the generic `Hmac` has an entry
+/// for each instantiation's constructor, and a type of a public submodule
+/// carries its path.
+fn manifest_names(f: &Documented) -> Vec<String> {
+    const HMACS: [&str; 11] = [
+        "Sha1",
+        "Sha224",
+        "Sha256",
+        "Sha384",
+        "Sha512",
+        "Sha512_224",
+        "Sha512_256",
+        "Sha3_224",
+        "Sha3_256",
+        "Sha3_384",
+        "Sha3_512",
+    ];
+    match (f.module, f.name.as_str()) {
+        ("oxicrypt-hmac", "Hmac::new") => HMACS.iter().map(|h| format!("Hmac{h}::new")).collect(),
+        ("oxicrypt-hmac", "Hmac::finalize_into") => vec!["HmacSha256::finalize_into".to_owned()],
+        ("oxicrypt-sha", name) if name.starts_with("Sha3::") => vec![format!("sha3::{name}")],
+        ("oxicrypt-sha", name) if name.starts_with("Sponge::") => vec![format!("keccak::{name}")],
+        (_, name) => vec![name.to_owned()],
+    }
+}
+
+/// What the one manifest entry `name` of `module` lacks of the errors `due`,
+/// and of the bounds their causes state. `merged` reads each error once,
+/// where it first stands, with the bounds of all its causes.
+fn entry_fault(
+    manifest: &[ManifestFn],
+    module: &str,
+    name: &str,
+    due: &[Cause],
+    merged: bool,
+) -> Option<String> {
+    let entries: Vec<&ManifestFn> = manifest
+        .iter()
+        .filter(|e| e.module == module && e.name == name)
+        .collect();
+    let [entry] = entries[..] else {
+        return Some(format!(
+            "{module} `{name}`: {} manifest entries",
+            entries.len()
+        ));
+    };
+    let mut merged_due: Vec<(&str, BTreeSet<String>)> = Vec::new();
+    for (error, causes) in due {
+        let stated = bounds(&causes.join(" "));
+        match merged_due.iter_mut().find(|(e, _)| merged && e == error) {
+            Some((_, all)) => all.extend(stated),
+            None => merged_due.push((*error, stated)),
+        }
+    }
+    let listed: Vec<&str> = entry.rows.iter().map(|(error, _)| *error).collect();
+    let order: Vec<&str> = merged_due.iter().map(|(error, _)| *error).collect();
+    if listed != order {
+        return Some(format!(
+            "{module} `{name}`: the manifest lists {listed:?}, due {order:?}"
+        ));
+    }
+    entry
+        .rows
+        .iter()
+        .zip(&merged_due)
+        .find_map(|((error, condition), (_, due))| {
+            let stated = bounds(condition);
+            (!due.is_subset(&stated)).then(|| {
+                format!("{module} `{name}`: the manifest gives {error} {stated:?}, due {due:?}")
+            })
+        })
+}
+
+/// What the `# Errors` section `errors` of `what` lacks of `due`.
+fn section_faults(what: &str, errors: &str, due: &[Cause]) -> Vec<String> {
+    let named = mode_errors_named(errors);
+    let order: Vec<&str> = due.iter().map(|(error, _)| *error).collect();
+    if named != order {
+        return vec![format!("{what}: `# Errors` names {named:?}, due {order:?}")];
+    }
+    let mut faults = Vec::new();
+    for ((error, causes), text) in due.iter().zip(errors.split("Error::").skip(1)) {
+        for cause in causes.iter().filter(|cause| !text.contains(*cause)) {
+            faults.push(format!("{what}: {error} does not name {cause:?}"));
+        }
+    }
+    faults
+}
+
+/// What the rustdoc of `all` and the manifest lack of [`rust_order`].
+fn order_faults(all: &[Documented], manifest: &[ManifestFn]) -> Vec<String> {
+    let mut faults = Vec::new();
+    for f in all {
+        let what = format!("{} `{}`", f.module, f.name);
+        let Some(due) = rust_order(f.module, &f.name) else {
+            faults.push(format!("{what}: not in the table"));
+            continue;
+        };
+        match errors_of(f, all) {
+            Some(errors) => faults.extend(section_faults(&what, &errors, &due)),
+            None => faults.push(format!("{what}: no `# Errors` section")),
+        }
+        for name in manifest_names(f) {
+            faults.extend(entry_fault(
+                manifest,
+                f.module,
+                &name,
+                &due,
+                f.module != BINDINGS,
+            ));
+        }
+    }
+    faults
+}
+
+/// The `# Errors` section of every public function of the family names its
+/// errors in the order it checks, each with its causes. Its manifest entry,
+/// and that of each C function, lists them in that order with the same
+/// bounds.
+///
+/// The order itself is read from the code by hand. The order of the C
+/// functions is held to it by the `c-integration` case
+/// `test_hash_order_of_checks.c`.
+#[test]
+fn hash_error_order_documented() {
+    let mut all = family_fns();
+    let count = |module: &str| all.iter().filter(|f| f.module == module).count();
+    assert_eq!(
+        [
+            count("oxicrypt-sha"),
+            count("oxicrypt-hmac"),
+            count("oxicrypt-xof"),
+            count(BINDINGS)
+        ],
+        [47, 2, 12, 38],
+        "the fallible functions of the family"
+    );
+    let text = read_source(MANIFEST);
+    let manifest = manifest_fns(&text);
+    let mut faults = order_faults(&all, &manifest);
+    let header = read_source(FFI_HEADER);
+    for (name, _) in header_fns(&header) {
+        let steps = c_steps(name).expect("a function of the table");
+        let due: Vec<Cause> = steps
+            .iter()
+            .map(|(code, _, causes)| (*code, *causes))
+            .collect();
+        faults.extend(entry_fault(&manifest, FFI, name, &due, false));
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+
+    // Another key bound, in one rustdoc and in one manifest entry.
+    let mac = all
+        .iter_mut()
+        .find(|f| f.name == "Module::hmac_sha384")
+        .expect("`Module::hmac_sha384` is read");
+    let stated = mac.doc.clone();
+    mac.doc = changed(&mac.doc, "shorter than 14 bytes", "shorter than 1 byte");
+    let faults = order_faults(&all, &manifest);
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    all.iter_mut()
+        .find(|f| f.name == "Module::hmac_sha384")
+        .expect("found above")
+        .doc = stated;
+    let other = changed(
+        &text,
+        "The key is under 14 or over 65,536 bytes",
+        "The key is under 1 or over 65,536 bytes",
+    );
+    let faults = order_faults(&all, &manifest_fns(&other));
+    assert_eq!(faults.len(), 1, "{faults:?}");
+
+    // Two variants of one `# Errors` section exchanged.
+    let hmac = all
+        .iter_mut()
+        .find(|f| f.name == "Hmac::new")
+        .expect("`Hmac::new` is read");
+    hmac.doc = hmac
+        .doc
+        .replace("Error::AlgorithmRestricted", "Error::Exchanged")
+        .replace("Error::InvalidInput", "Error::AlgorithmRestricted")
+        .replace("Error::Exchanged", "Error::InvalidInput");
+    let faults = order_faults(&all, &manifest);
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert!(faults[0].contains("`Hmac::new`"), "{faults:?}");
+}
+
+/// The functions among the family's services whose documentation does not say
+/// when the module refuses them. The C contracts and the methods of
+/// `oxicrypt` name the error state too. The functions of the module's crates
+/// name the operational state, or the check that admits the self-test thread.
+fn silent_on_the_state(header: &str, all: &[Documented]) -> Vec<String> {
+    let mut silent = Vec::new();
+    for (name, _) in header_fns(header).into_iter().filter(|(_, code)| *code) {
+        let comment = header_contract(header, name).map_or("", |(comment, _)| comment);
+        let flat = collapsed(comment).to_lowercase();
+        if !flat
+            .contains("refused whenever the module is not operational, the error state included")
+        {
+            silent.push(name.to_owned());
+        }
+    }
+    for f in all {
+        let errors = errors_of(f, all).unwrap_or_default();
+        let stated = if f.module == BINDINGS {
+            errors.contains("unless the module is operational, the error state included")
+        } else {
+            [
+                "unless the module is operational",
+                "unless [`oxicrypt_module::require_self_test_started`] admits the call",
+                "outside the operational and self-test states",
+            ]
+            .iter()
+            .any(|phrase| errors.contains(phrase))
+        };
+        if !stated {
+            silent.push(format!("{} `{}`", f.module, f.name));
+        }
+    }
+    silent
+}
+
+/// The documentation of every service says that a module that is not
+/// operational refuses it.
+#[test]
+fn hash_services_document_not_operational() {
+    let header = read_source(FFI_HEADER);
+    let mut all = family_fns();
+    let silent = silent_on_the_state(&header, &all);
+    assert!(silent.is_empty(), "{silent:?}");
+
+    let sentence = " Refused whenever the module is not operational, the error state included.\n";
+    let cut = changed(&header, sentence, "\n");
+    assert_eq!(silent_on_the_state(&cut, &all), ["oxi_hash_update"]);
+    let update = all
+        .iter_mut()
+        .find(|f| f.name == "Shake::update")
+        .expect("`Shake::update` is read");
+    update.doc = collapsed(&update.doc)
+        .replace(", the error state included", "")
+        .replace("# Errors ", "# Errors\n");
+    assert_eq!(
+        silent_on_the_state(&header, &all),
+        ["oxicrypt `Shake::update`"]
+    );
+}
+
+// ----- the result codes -----
+
+/// The comment above the enumerator `decl` of the C header.
+fn enumerator_doc(header: &str, decl: &str) -> String {
+    let (before, _) = header
+        .split_once(&format!("  {decl},"))
+        .unwrap_or_else(|| panic!("the header has no `{decl}`"));
+    let comment = before.rfind("/*").map_or("", |at| &before[at..]);
+    collapsed(comment)
+}
+
+/// The rustdoc above the line `decl` of a Rust enum.
+fn variant_doc(src: &str, decl: &str) -> String {
+    let lines: Vec<&str> = src.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.trim() == decl)
+        .unwrap_or_else(|| panic!("no variant `{decl}`"));
+    collapsed(&doc_above_line(&lines, at))
+}
+
+/// The causes this family gives three codes, by code.
+const CAUSES: [(&str, u32, &[&str]); 3] = [
+    (
+        "InvalidInput",
+        5,
+        &[
+            "a hash, HMAC or SHAKE handle of another type or kind",
+            "a finalized hash or HMAC handle",
+            "a hash, HMAC or SHAKE handle that another thread was using at a `fork`",
+            "an HMAC key shorter than 14 bytes",
+            "a message past the length bound",
+        ],
+    ),
+    ("OutputTooLong", 12, &["a SHAKE request above 65,536 bytes"]),
+    ("Busy", 32, &["hash, HMAC or SHAKE handle, is in use"]),
+];
+
+/// How many causes were looked for in the three places, and which are
+/// missing.
+fn result_code_faults(header: &str, ffi: &str, bindings: &str) -> (usize, Vec<String>) {
+    let screaming = |name: &str| {
+        name.chars()
+            .enumerate()
+            .flat_map(|(i, c)| {
+                let split = i > 0 && c.is_ascii_uppercase();
+                split
+                    .then_some('_')
+                    .into_iter()
+                    .chain([c.to_ascii_uppercase()])
+            })
+            .collect::<String>()
+    };
+    let mut asserted = 0;
+    let mut missing = Vec::new();
+    for (code, value, causes) in CAUSES {
+        let places = [
+            (
+                FFI_HEADER,
+                enumerator_doc(header, &format!("OXI_RESULT_{} = {value}", screaming(code))),
+            ),
+            ("OxiResult", variant_doc(ffi, &format!("{code} = {value},"))),
+            (
+                "oxicrypt::Error",
+                variant_doc(bindings, &format!("{code},")),
+            ),
+        ];
+        for (place, doc) in places {
+            for cause in causes {
+                asserted += 1;
+                if !doc.contains(cause) {
+                    missing.push(format!("{place}: {code} does not name {cause:?}"));
+                }
+            }
+        }
+    }
+    (asserted, missing)
+}
+
+/// The documentation of the three result codes the family shares with others
+/// names its seven causes, in the header, in `OxiResult` and in
+/// `oxicrypt::Error`.
+#[test]
+fn hash_result_codes_documented() {
+    let header = read_source(FFI_HEADER);
+    let ffi = read_source("crates/oxicrypt-ffi/src/error.rs");
+    let bindings = read_source("oxicrypt/src/error.rs");
+    let (asserted, missing) = result_code_faults(&header, &ffi, &bindings);
+    assert_eq!(asserted, 21);
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+
+    let cut = changed(&header, "an HMAC key shorter than 14 bytes", "a key");
+    let (_, missing) = result_code_faults(&cut, &ffi, &bindings);
+    assert_eq!(missing.len(), 1, "{missing:?}");
+}
+
+// ----- the manifest -----
+
+/// The entries of the manifest that are not of functions: the handle types of
+/// C and Rust, their kinds, and the digest lengths.
+const MANIFEST_ITEMS: [(&str, &str); 19] = [
+    (FFI, "OxiHash"),
+    (FFI, "OxiHmac"),
+    (FFI, "OxiShake"),
+    (BINDINGS, "Hash"),
+    (BINDINGS, "Hmac"),
+    (BINDINGS, "Shake"),
+    (BINDINGS, "HashKind"),
+    (BINDINGS, "HmacKind"),
+    (BINDINGS, "ShakeKind"),
+    (BINDINGS, "SHA224_LEN"),
+    (BINDINGS, "SHA256_LEN"),
+    (BINDINGS, "SHA384_LEN"),
+    (BINDINGS, "SHA512_LEN"),
+    (BINDINGS, "SHA512_224_LEN"),
+    (BINDINGS, "SHA512_256_LEN"),
+    (BINDINGS, "SHA3_224_LEN"),
+    (BINDINGS, "SHA3_256_LEN"),
+    (BINDINGS, "SHA3_384_LEN"),
+    (BINDINGS, "SHA3_512_LEN"),
+];
+
+/// The public methods of `oxicrypt`'s handles that cannot fail.
+fn infallible_methods() -> Vec<String> {
+    pub_fns(&read_source(BINDINGS_HASH))
+        .into_iter()
+        .filter(|f| !f.fallible && !f.hidden)
+        .map(|f| f.name)
+        .collect()
+}
+
+/// What the manifest `text` lacks of the family.
+fn manifest_gaps(text: &str) -> Vec<String> {
+    let manifest = manifest_fns(text);
+    let mut gaps = Vec::new();
+    let header = read_source(FFI_HEADER);
+    let c_fns = header_fns(&header)
+        .into_iter()
+        .map(|(name, code)| (FFI, name.to_owned(), code));
+    let rust_fns = family_fns().into_iter().flat_map(|f| {
+        manifest_names(&f)
+            .into_iter()
+            .map(move |n| (f.module, n, true))
+    });
+    let infallible = infallible_methods()
+        .into_iter()
+        .map(|name| (BINDINGS, name, false));
+    for (module, name, fallible) in c_fns.chain(rust_fns).chain(infallible) {
+        let rows: Vec<usize> = manifest
+            .iter()
+            .filter(|e| e.module == module && e.name == name)
+            .map(|e| e.rows.len())
+            .collect();
+        if rows.len() != 1 || (rows[0] > 0) != fallible {
+            gaps.push(format!("{module} `{name}`: entries with {rows:?} errors"));
+        }
+    }
+    for (module, name) in MANIFEST_ITEMS {
+        let module_line = format!("    module: {module}");
+        let entries = text
+            .split("\n  - name: ")
+            .filter(|e| e.lines().next() == Some(name) && e.lines().any(|l| l == module_line))
+            .count();
+        if entries != 1 {
+            gaps.push(format!("{module} `{name}`: not one entry"));
+        }
+    }
+    gaps
+}
+
+/// The manifest has one entry for every function of the family that can
+/// fail, with its errors, for every method of `oxicrypt` that cannot, and for
+/// every type and length it adds. The coverage
+/// baseline excuses no item of the family, and still lists the SP 800-185
+/// items of `oxicrypt-xof`, which are not of it.
+#[test]
+fn hash_manifest_entries_complete() {
+    let text = read_source(MANIFEST);
+    let gaps = manifest_gaps(&text);
+    assert!(gaps.is_empty(), "{}", gaps.join("\n"));
+    assert_eq!(infallible_methods(), ["Hash::digest_len", "Hmac::mac_len"]);
+    for name in ["HmacSha384::new", "Hash::digest_len"] {
+        let cut = changed(
+            &text,
+            &format!("  - name: \"{name}\"\n"),
+            "  - name: \"Other::new\"\n",
+        );
+        assert_eq!(manifest_gaps(&cut).len(), 1, "{name}");
+    }
+
+    let baseline = read_source("docs/llm-api-manifest/coverage-baseline.txt");
+    let excused = |line: &&str| {
+        let shake = |item: &str| {
+            item.starts_with("Shake")
+                || item.starts_with("shake")
+                || ["self_test_128", "self_test_256"].contains(&item)
+        };
+        line.starts_with("oxicrypt-sha ")
+            || line.starts_with("oxicrypt-hmac ")
+            || (line.starts_with("oxicrypt-xof ") && line.split([' ', ':']).any(shake))
+    };
+    assert_eq!(baseline.lines().filter(excused).count(), 0);
+    assert!(excused(&"oxicrypt-xof fn self_test_128"));
+    assert!(!excused(&"oxicrypt-xof fn self_test_kmac128"));
+    assert!(baseline.contains("\noxicrypt-xof fn self_test_kmac128\n"));
+}
+
+// ----- the documents for users -----
+
+/// The names of the handle types and of the SHAKE functions.
+const FOR_USERS: [&str; 5] = [
+    "OxiHash",
+    "OxiHmac",
+    "OxiShake",
+    "oxi_shake128",
+    "oxi_shake_squeeze",
+];
+const USER_DOCUMENTS: [&str; 4] = [
+    "docs/c-api-design.md",
+    "docs/api.md",
+    "docs/usage.md",
+    "README.md",
+];
+
+/// The names of [`FOR_USERS`] that `text` lacks.
+fn unnamed(text: &str) -> Vec<&'static str> {
+    FOR_USERS
+        .into_iter()
+        .filter(|name| !text.contains(name))
+        .collect()
+}
+
+/// Each document for users describes the three handle types and the SHAKE
+/// functions of the C interface.
+#[test]
+fn hash_user_docs_describe_handles() {
+    for file in USER_DOCUMENTS {
+        assert_eq!(unnamed(&read_source(file)), [""; 0], "{file}");
+    }
+    let text = read_source(USER_DOCUMENTS[0]).replace("OxiHmac", "");
+    assert_eq!(unnamed(&text), ["OxiHmac"]);
+}
+
+/// The calls of `oxi_sha256` in `text`, and the lines among them that drop
+/// the result: the call stands alone on its statement, behind at most the
+/// name of the library or a cast to `void`.
+fn sha256_calls(text: &str) -> (usize, Vec<&str>) {
+    let mut calls = 0;
+    let mut dropped = Vec::new();
+    for line in text.lines() {
+        for (at, _) in line.match_indices("oxi_sha256(") {
+            let before = &line[..at];
+            let statement = before
+                .rsplit([';', '{', '}'])
+                .next()
+                .unwrap_or(before)
+                .trim_start();
+            // `int oxi_sha256(...)`, in C or in a declaration string.
+            if statement.ends_with("int ") {
+                continue;
+            }
+            calls += 1;
+            let discarded = statement
+                .split_whitespace()
+                .collect::<String>()
+                .starts_with("(void)");
+            // `return oxi_sha256(...)` has a space where a receiver has none.
+            let alone = statement
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+            if discarded || alone {
+                dropped.push(line);
+            }
+        }
+    }
+    (calls, dropped)
+}
+
+/// The lines of the fenced code blocks of the Markdown `text`.
+fn fenced(text: &str) -> String {
+    let mut inside = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            inside = !inside;
+        } else if inside {
+            out.push(line);
+        }
+    }
+    out.join("\n")
+}
+
+/// No example or document calls `oxi_sha256` and drops the result code.
+#[test]
+fn sha256_examples_check_return_code() {
+    let endings = [".c", ".py", ".go", ".js", ".java", ".cs", ".rs", ".md"];
+    let mut files = files_under("examples", &endings);
+    files.extend(files_under("docs", &[".md"]));
+    files.push(("README.md".to_owned(), read_source("README.md")));
+    let markdown = |file: &str| Path::new(file).extension().is_some_and(|e| e == "md");
+    for (_, text) in files.iter_mut().filter(|(file, _)| markdown(file)) {
+        *text = fenced(text);
+    }
+    let mut calls = 0;
+    for (file, text) in &files {
+        let (found, dropped) = sha256_calls(text);
+        assert!(dropped.is_empty(), "{file}: {dropped:?}");
+        calls += found;
+    }
+    // Two in `README.md`, and those of the C, Python and Go examples and of
+    // the document beside each.
+    assert_eq!(calls, 8, "the calls of `oxi_sha256` read");
+    let readme = &files.last().expect("the file pushed above").1;
+    assert_eq!(sha256_calls(readme).0, 2);
+
+    // The wrapped calls of the other examples check through one function.
+    for (file, checked) in [
+        (
+            "examples/csharp/Program.cs",
+            "Check(\"oxi_sha256\", Oxi.Sha256(",
+        ),
+        (
+            "examples/java/Example.java",
+            "check(\"oxi_sha256\", call(\"oxi_sha256\",",
+        ),
+        (
+            "examples/node/example.js",
+            "check('oxi_sha256', oxi.sha256(",
+        ),
+        (
+            "examples/rust/library/src/main.rs",
+            "module.sha256(b\"abc\").map_err(failed(\"oxi_sha256\"))?",
+        ),
+    ] {
+        assert!(read_source(file).contains(checked), "{file}: {checked}");
+    }
+
+    for dropped in [
+        "lib.oxi_sha256(b\"abc\", 3, out)",
+        "    oxi_sha256((const unsigned char *)\"abc\", 3, out);",
+        "int main(void) { (void)oxi_sha256(d, 3, out); }",
+        "(void) oxi_sha256((const unsigned char *)\"abc\", 3, out);",
+        "    ( void ) oxi_sha256(d, 3, out);",
+    ] {
+        assert_eq!(sha256_calls(dropped).1.len(), 1, "{dropped}");
+    }
+    for kept in [
+        "if (oxi_sha256(d, 3, out) != 0) return 1;",
+        "assert lib.oxi_sha256(b\"abc\", 3, out) == 0",
+        "return oxi_sha256(d, 3, out);",
+        "int rc = oxi_sha256(d, 3, out);",
+    ] {
+        assert_eq!(sha256_calls(kept), (1, Vec::new()), "{kept}");
+    }
+    assert_eq!(
+        sha256_calls("int oxi_sha256(const uint8_t *d, uintptr_t n, uint8_t *out);"),
+        (0, Vec::new())
+    );
+}
+
+// ----- the number of exported functions -----
+
+/// Every document that states how many functions the library exports states
+/// the number the header declares.
+#[test]
+fn documented_export_counts_match_the_header() {
+    let header = read_source(FFI_HEADER);
+    let declared = header
+        .lines()
+        .filter(|line| line.starts_with(|c: char| c.is_ascii_alphabetic()))
+        .filter(|line| !line.starts_with("typedef"))
+        .filter(|line| line.contains(" oxi_") || line.contains("*lama_manifest("))
+        .filter(|line| line.contains('('))
+        .count();
+    let interface = declared - 1;
+    let stated = [
+        (
+            "docs/design/rust-bindings.md",
+            format!("all {declared} exported symbols ({interface} `oxi_*` and `lama_manifest`)"),
+        ),
+        ("ROADMAP.md", format!("{declared} exported C functions")),
+        (
+            "oxicrypt/src/sys_inventory.rs",
+            format!("{declared} functions"),
+        ),
+    ];
+    for (file, statement) in stated {
+        let text = collapsed(&read_source(file));
+        assert!(text.contains(&statement), "{file}: {statement}");
+    }
+}

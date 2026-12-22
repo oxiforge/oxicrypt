@@ -15,6 +15,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use common::{shim, shim_without_init};
+
 /// The built `probe` example. Panics when it is missing, or older than a file
 /// of this crate it is built from, as listed in the dependency file cargo
 /// writes beside it.
@@ -100,32 +102,6 @@ fn replace_once(bytes: &mut [u8], from: &[u8], to: &[u8]) {
     bytes[hits[0]..hits[0] + to.len()].copy_from_slice(to);
 }
 
-/// Builds a shared object from `source`, whose functions take the place,
-/// through `LD_PRELOAD`, of those of the same names. The library itself is
-/// the signed fixture, unchanged.
-fn shim(name: &str, source: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "oxicrypt-bindings-{}-shim-{name}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    let c = dir.join(format!("{name}.c"));
-    let so = dir.join(format!("lib{name}.so"));
-    fs::write(&c, source).unwrap();
-    let out = Command::new("cc")
-        .args(["-shared", "-fPIC", "-o"])
-        .arg(&so)
-        .arg(&c)
-        .output()
-        .expect("run cc");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    so
-}
-
 fn run_with_shim(so: &Path, args: &[&str]) -> (Vec<String>, bool) {
     let out = Command::new(probe())
         .args(args)
@@ -165,32 +141,6 @@ fn init_refuses_a_library_that_is_not_operational_after_init() {
         ["init Cnsa2: err code=NotOperational integrity=Some(Passed) detail=none"]
     );
     assert!(!ok);
-}
-
-/// A shim that tells the crate the library is initialised under `Cnsa2`,
-/// while the library itself never runs `oxi_init_accel` and is not
-/// operational. The library reports no key fingerprint before it is
-/// initialised, so the shim reports the fixture's.
-fn shim_without_init(name: &str) -> PathBuf {
-    let hex = common::fixture_fingerprint();
-    let hex = hex.strip_prefix("sha256:").unwrap();
-    assert_eq!(hex.len(), 64);
-    let bytes: Vec<String> = (0..32)
-        .map(|i| format!("0x{}", &hex[2 * i..2 * i + 2]))
-        .collect();
-    let source = format!(
-        "#include <stdint.h>\n#include <string.h>\n\
-         int oxi_init_accel(int profile, int acceleration)\n\
-         {{ (void)profile; (void)acceleration; return 0; }}\n\
-         int oxi_is_operational(void) {{ return 1; }}\n\
-         int oxi_integrity_status(void) {{ return 1; }}\n\
-         int oxi_active_profile(void) {{ return 1; }}\n\
-         static const uint8_t fp[32] = {{ {} }};\n\
-         int oxi_integrity_key_fingerprint(uint8_t *out, uintptr_t len)\n\
-         {{ if (len < 32) return 255; memcpy(out, fp, 32); return 0; }}\n",
-        bytes.join(", ")
-    );
-    shim(name, &source)
 }
 
 /// An over-long request to `Drbg::generate` on a library that is not

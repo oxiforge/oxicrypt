@@ -76,7 +76,8 @@ TESTS := test_init test_aes_gcm test_aes_modes test_handles \
          test_pq_rbg_entry_points test_pq_input_checks test_concurrent_services \
          test_slh_dsa_keygen_rbg_codes test_slh_dsa_seeded_keygen_still_runs \
          test_tls12_kdf_codes test_tls13_kdf_codes test_kdf_codes test_kdf_bounds \
-         test_hkdf_legacy_codes test_implementation_info
+         test_hkdf_legacy_codes test_implementation_info \
+         test_hash_known_answers test_hash_handle_states test_shake_handle_squeeze
 
 # Compiled against the previous release's oxicrypt.h, read from git at
 # $(PREVIOUS_RELEASE), and run in test-cdylib only: it checks the SONAME of
@@ -116,28 +117,52 @@ AES_CONTRACT_CHECK = if echo " $(AES_CONTRACT_TESTS) " | grep -qF " $$t "; then 
 	    rmdir "$$cmp_dir"; \
 	  fi
 
-# Prints one kind_row=<name> line per oxi_aes_* function it drives with a
-# key handle of another mode; the sorted row names are compared, as a list,
-# with the oxi_aes_* functions oxicrypt.h declares whose first parameter is
-# a key handle, in test-cdylib and test-staticlib. A missing, extra or
-# duplicated row, or a header with no such function, fails the run and
-# prints the difference.
-AES_KIND_TEST := test_key_handle_kind_checked
-AES_KEY_TAKING_PATTERN := '^(int|void) oxi_aes_[a-z0-9_]+\((const )?OxiAes[A-Za-z]+Key \*'
+# The same for the digest, HMAC and SHAKE functions that return int, of which
+# oxicrypt.h must declare 44. The pattern leaves out the oxi_hash_drbg_* and
+# oxi_hmac_drbg_* functions.
+HASH_CONTRACT_TESTS := test_buffer_contract test_hash_order_of_checks
+HASH_SYMBOL_NAME_PATTERN := '^int oxi_(sha[0-9]|hmac_sha[0-9]|shake[0-9]|shake_|hash_(update|finalize)|hmac_(update|finalize))[a-z0-9_]*\('
 # Run inside a test loop after $$t passed, with its output in $$out.
-AES_KIND_CHECK = if [ $$t = $(AES_KIND_TEST) ]; then \
+HASH_CONTRACT_CHECK = if echo " $(HASH_CONTRACT_TESTS) " | grep -qF " $$t "; then \
 	    cmp_dir=$$(mktemp -d); \
-	    echo "$$out" | sed -n 's/^kind_row=\(oxi_aes_[a-z0-9_]*\)$$/\1/p' | sort > "$$cmp_dir/got"; \
-	    grep -oE $(AES_KEY_TAKING_PATTERN) $(INCLUDE_DIR)/oxicrypt.h | sed -E 's/^(int|void) //; s/\(.*//' | sort > "$$cmp_dir/want"; \
-	    if [ ! -s "$$cmp_dir/want" ]; then \
-	      echo "FAILED: $$t: oxicrypt.h declares no oxi_aes_* function taking a key handle"; \
+	    echo "$$out" | sed -n 's/^row=\(oxi_[a-z0-9_]*\)$$/\1/p' | grep -v '^oxi_aes_' | sort > "$$cmp_dir/got"; \
+	    grep -oE $(HASH_SYMBOL_NAME_PATTERN) $(INCLUDE_DIR)/oxicrypt.h | sed 's/^int //; s/($$//' | sort > "$$cmp_dir/want"; \
+	    if [ "$$(wc -l < "$$cmp_dir/want")" -ne 44 ]; then \
+	      echo "FAILED: $$t: oxicrypt.h declares $$(wc -l < "$$cmp_dir/want") hash family functions that return int, not 44"; \
 	      failed=$$((failed + 1)); \
 	    elif ! cmp -s "$$cmp_dir/got" "$$cmp_dir/want"; then \
-	      echo "FAILED: $$t: its rows differ from the key-taking oxi_aes_* functions in oxicrypt.h (< rows, > header):"; \
+	      echo "FAILED: $$t: its rows differ from the hash family functions in oxicrypt.h (< rows, > header):"; \
 	      diff "$$cmp_dir/got" "$$cmp_dir/want" | grep '^[<>]'; \
 	      failed=$$((failed + 1)); \
 	    else \
-	      echo "$$t: $$(wc -l < "$$cmp_dir/want") rows match the key-taking oxi_aes_* functions oxicrypt.h declares"; \
+	      echo "$$t: 44 rows match the hash family functions oxicrypt.h declares"; \
+	    fi; \
+	    rm -f "$$cmp_dir/got" "$$cmp_dir/want"; \
+	    rmdir "$$cmp_dir"; \
+	  fi
+
+# Prints one kind_row=<name> line per function it drives with an AES key
+# handle of another mode or a hash family handle of another type; the sorted
+# row names are compared, as a list, with the functions oxicrypt.h declares
+# whose first parameter is such a handle, in test-cdylib and test-staticlib.
+# A missing, extra or duplicated row, or a header with no such function,
+# fails the run and prints the difference.
+KIND_TEST := test_key_handle_kind_checked
+HANDLE_TAKING_PATTERN := '^(int|void) oxi_[a-z0-9_]+\((const )?Oxi(Aes[A-Za-z]+Key|Hash|Hmac|Shake) \*[a-z]'
+# Run inside a test loop after $$t passed, with its output in $$out.
+KIND_CHECK = if [ $$t = $(KIND_TEST) ]; then \
+	    cmp_dir=$$(mktemp -d); \
+	    echo "$$out" | sed -n 's/^kind_row=\(oxi_[a-z0-9_]*\)$$/\1/p' | sort > "$$cmp_dir/got"; \
+	    grep -oE $(HANDLE_TAKING_PATTERN) $(INCLUDE_DIR)/oxicrypt.h | sed -E 's/^(int|void) //; s/\(.*//' | sort > "$$cmp_dir/want"; \
+	    if [ ! -s "$$cmp_dir/want" ]; then \
+	      echo "FAILED: $$t: oxicrypt.h declares no function taking an AES key or hash family handle"; \
+	      failed=$$((failed + 1)); \
+	    elif ! cmp -s "$$cmp_dir/got" "$$cmp_dir/want"; then \
+	      echo "FAILED: $$t: its rows differ from the functions in oxicrypt.h taking an AES key or hash family handle (< rows, > header):"; \
+	      diff "$$cmp_dir/got" "$$cmp_dir/want" | grep '^[<>]'; \
+	      failed=$$((failed + 1)); \
+	    else \
+	      echo "$$t: $$(wc -l < "$$cmp_dir/want") rows match the functions oxicrypt.h declares that take an AES key or hash family handle"; \
 	    fi; \
 	    rm -f "$$cmp_dir/got" "$$cmp_dir/want"; \
 	    rmdir "$$cmp_dir"; \
@@ -260,6 +285,10 @@ DRBG_HANDLE_TESTS := test_drbg_empty_additional_input test_auto_reseed_busy_outp
                      test_reinstantiate_entropy_failure test_typed_handle_contract \
                      test_handle_constructors_and_free
 
+# The fault-injection tests of the digest, HMAC and SHAKE functions.
+HASH_FAULT_TESTS := test_hash_order_of_checks test_hash_not_operational test_hash_handle_busy \
+                    test_hash_handle_threads test_hash_handle_fork test_hash_handle_free
+
 # Run against the fault-injection library, compiled with
 # OXICRYPT_FAULT_INJECTION defined.
 FAULT_TESTS := test_pq_rbg_entry_points test_pq_input_checks test_concurrent_services \
@@ -275,7 +304,7 @@ FAULT_TESTS := test_pq_rbg_entry_points test_pq_input_checks test_concurrent_ser
                test_inherited_handle_reinstantiate test_drbg_fork_two_threads \
                test_entropy_on_demand_codes test_drbg_generate_additional_bounds \
                test_slh_dsa_keygen_rbg_codes test_init_accel $(SLH_PCT_TESTS) \
-               $(DRBG_HANDLE_TESTS)
+               $(DRBG_HANDLE_TESTS) $(HASH_FAULT_TESTS)
 # Must reach the output check through the test hold, never through a delay.
 HANDSHAKE_TEST := test_output_inhibited_after_failure
 # Prints enumerated=<n>, compared with the DRBG functions oxicrypt.h declares.
@@ -343,10 +372,11 @@ all: test-cdylib test-staticlib test-unsigned test-fault
 
 # Runs every test even after a failure, so one run reports all of them.
 # Both link modes also fail when the row names of AES_CONTRACT_TESTS,
-# AES_KIND_TEST, PQ_CONTRACT_TEST, SLH_CONTRACT_TEST, TLS12_CONTRACT_TEST or
-# TLS13_CONTRACT_TEST differ from the oxicrypt.h functions each covers, and
-# when a TLS12_CONTRACT_TEST vector differs from its slot. test-cdylib also
-# fails when a TLS test did not report the library it loaded.
+# HASH_CONTRACT_TESTS, KIND_TEST, PQ_CONTRACT_TEST, SLH_CONTRACT_TEST,
+# TLS12_CONTRACT_TEST or TLS13_CONTRACT_TEST differ from the oxicrypt.h
+# functions each covers, and when a TLS12_CONTRACT_TEST vector differs from
+# its slot. test-cdylib also fails when a TLS test did not report the library
+# it loaded.
 test-cdylib: $(addprefix $(OUT_DIR)/cdylib/,$(TESTS) $(OLD_HEADER_TEST)) $(SIGNED_SO)
 	@failed=0; \
 	for t in $(TESTS) $(OLD_HEADER_TEST); do \
@@ -355,7 +385,8 @@ test-cdylib: $(addprefix $(OUT_DIR)/cdylib/,$(TESTS) $(OLD_HEADER_TEST)) $(SIGNE
 	  [ -n "$$out" ] && echo "$$out"; \
 	  if [ $$rc -ne 0 ]; then echo "FAILED: $$t (exit $$rc)"; failed=$$((failed + 1)); continue; fi; \
 	  $(AES_CONTRACT_CHECK); \
-	  $(AES_KIND_CHECK); \
+	  $(HASH_CONTRACT_CHECK); \
+	  $(KIND_CHECK); \
 	  $(PQ_CONTRACT_CHECK); \
 	  $(SLH_CONTRACT_CHECK); \
 	  $(call TLS_CONTRACT_CHECK,$(TLS12_CONTRACT_TEST),oxi_tls12_); \
@@ -377,7 +408,8 @@ test-staticlib: $(STATICLIB_BINS)
 	  [ -n "$$out" ] && echo "$$out"; \
 	  if [ $$rc -ne 0 ]; then echo "FAILED: $$t (exit $$rc)"; failed=$$((failed + 1)); continue; fi; \
 	  $(AES_CONTRACT_CHECK); \
-	  $(AES_KIND_CHECK); \
+	  $(HASH_CONTRACT_CHECK); \
+	  $(KIND_CHECK); \
 	  $(PQ_CONTRACT_CHECK); \
 	  $(SLH_CONTRACT_CHECK); \
 	  $(call TLS_CONTRACT_CHECK,$(TLS12_CONTRACT_TEST),oxi_tls12_); \
@@ -406,8 +438,8 @@ test-unsigned: $(OUT_DIR)/cdylib/$(REFUSAL_TEST) $(SIGNED_SO) $(UNSIGNED_SO) $(U
 # also fails when the number of DRBG functions it enumerates differs from
 # the number oxicrypt.h declares, the typed contract test when its rows
 # differ from the typed DRBG functions oxicrypt.h declares, and
-# test_aes_order_of_checks when its rows differ from the oxi_aes_*
-# functions that return int.
+# test_aes_order_of_checks and test_hash_order_of_checks when their rows
+# differ from the functions of their family that return int.
 test-fault: $(FAULT_BINS) $(FAULT_SO) $(FAULT_UNSIGNED_SO)
 	@# A sleep or a slow-write delay can end before the call reaches the output check, so the handshake test must not use one.
 	@if grep -nE 'sleep\(|nanosleep|usleep|slow-write' $(HANDSHAKE_TEST).c; then \
@@ -436,6 +468,7 @@ test-fault: $(FAULT_BINS) $(FAULT_SO) $(FAULT_UNSIGNED_SO)
 	  fi; \
 	  $(TYPED_CONTRACT_CHECK); \
 	  $(AES_CONTRACT_CHECK); \
+	  $(HASH_CONTRACT_CHECK); \
 	done; \
 	echo "fault: $$(( $(words $(FAULT_TESTS)) - failed )) passed, $$failed failed"; \
 	[ $$failed -eq 0 ]
@@ -469,6 +502,21 @@ $(addprefix $(OUT_DIR)/fault/bin/,$(SLH_PCT_TESTS)): slh_dsa_pct_fault.h
 $(addprefix $(OUT_DIR)/fault/bin/,$(DRBG_HANDLE_TESTS)): drbg_handles.h
 
 $(OUT_DIR)/cdylib/test_kdf_codes $(OUT_DIR)/staticlib/test_kdf_codes: kdf_boundary_vectors.h
+
+$(addprefix $(OUT_DIR)/fault/bin/,$(HASH_FAULT_TESTS)): hash_family.h
+$(foreach t,test_buffer_contract $(KIND_TEST) test_hash_known_answers test_hash_handle_states \
+            test_shake_handle_squeeze,$(OUT_DIR)/cdylib/$(t) $(OUT_DIR)/staticlib/$(t)): hash_family.h
+
+# The vectors of test_hash_known_answers, as C arrays. hash-vectors.py names
+# the files it reads.
+VENDOR_DIR := ../../../../vendor/nist
+HASH_VECTORS := $(OUT_DIR)/include/hash_vectors.h
+$(HASH_VECTORS): hash-vectors.py
+	@mkdir -p $(dir $@)
+	python3 hash-vectors.py $(VENDOR_DIR) > $@.tmp
+	mv $@.tmp $@
+$(OUT_DIR)/cdylib/test_hash_known_answers $(OUT_DIR)/staticlib/test_hash_known_answers: $(HASH_VECTORS)
+$(OUT_DIR)/cdylib/test_hash_known_answers $(OUT_DIR)/staticlib/test_hash_known_answers: CFLAGS += -I$(OUT_DIR)/include
 
 $(PREVIOUS_HEADER):
 	@mkdir -p $(dir $@)

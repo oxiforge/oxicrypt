@@ -1,10 +1,11 @@
 //! What the fuzz targets of the C interface share: the input decoder, the
 //! pointer arguments and where they point, the checks on a call's result,
-//! and the C functions the two handle targets call.
+//! the extent of a handle, and the C functions the AES and DRBG handle
+//! targets call.
 
 use core::ffi::{c_int, c_void};
 use core::ptr;
-use std::sync::Once;
+use std::sync::{LazyLock, Once};
 
 pub type NewFn = unsafe extern "C" fn(*mut *mut c_void) -> c_int;
 pub type FreeFn = unsafe extern "C" fn(*mut c_void);
@@ -185,6 +186,31 @@ pub fn expect_in(what: &str, on: &str, rc: c_int, codes: &[c_int]) {
 
 pub fn expect_eq(what: &str, on: &str, rc: c_int, want: c_int) {
     assert_eq!(rc, want, "{what} ({on}) returned {rc}, expected {want}");
+}
+
+unsafe extern "C" {
+    fn malloc_usable_size(p: *mut c_void) -> usize;
+}
+
+/// The bytes of the live handle `h` that no argument may share. Under
+/// AddressSanitizer this is the whole handle: its `malloc_usable_size` is the
+/// size the library asked for. An allocator that rounds sizes up, as the
+/// `--coverage` build's does, would count bytes past the handle, so there it
+/// is `prefix`, which must not pass the end of any handle the target makes.
+pub fn handle_extent(h: *mut c_void, prefix: usize) -> usize {
+    static EXACT: LazyLock<bool> = LazyLock::new(|| {
+        let mut one = Box::new(0u8);
+        // SAFETY: `one` is a live allocation, and Rust's default allocator
+        // takes one of this alignment from `malloc`.
+        unsafe { malloc_usable_size((&raw mut *one).cast()) == 1 }
+    });
+    if *EXACT {
+        // SAFETY: `h` is the start of a live allocation that the library
+        // made with Rust's default allocator, which is `malloc`'s.
+        unsafe { malloc_usable_size(h) }
+    } else {
+        prefix
+    }
 }
 
 /// Whether two ranges, each a start and a length, share a byte. Neither may

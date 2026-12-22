@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Hmac::finalize_into` in `oxicrypt-hmac` consumes the object and writes the whole MAC into the caller's array.
 - `oxicrypt-xof` has `shake128_into` and `shake256_into`, and `into_reader` on `Shake128` and `Shake256`, which returns a `Shake128Reader` or `Shake256Reader` that can only squeeze.
 - `oxicrypt-sha` and `oxicrypt-hmac` have the cargo feature `fault-injection`, default off, for tests.
+- C handles that take a message in parts: `OxiHash` for the ten SHA-2 and SHA-3 digests, `OxiHmac` for the seven HMACs and `OxiShake` for SHAKE128 and SHAKE256, with a constructor per algorithm (`oxi_sha256_new`, `oxi_hmac_sha256_new`, `oxi_shake128_new`), `_update`, `_finalize` or `oxi_shake_squeeze`, and `_free`.
+- `oxi_shake128` and `oxi_shake256` write up to 65,536 bytes of SHAKE output in one call. `OXI_ABI_VERSION` stays 4.
+- The `oxicrypt` crate adds to `Module` the methods `sha224`, `sha512`, `sha512_224`, `sha512_256` and `sha3_224` to `sha3_512`, an `_into` form of all ten digests, `hmac_sha256` to `hmac_sha3_512`, `shake128`, `shake256`, and `hash`, `hmac` and `shake`, which return a `Hash`, `Hmac` or `Shake`. A method that writes into the caller's storage zeroizes it on every error.
 
 ### Changed
 
@@ -30,20 +33,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `sha1` and `Sha1::new` return `Error::AlgorithmRestricted` in every profile, `Sha1::finalize` is removed, and the unrestricted profile no longer admits `Service::Sha1`. HMAC-SHA-1 and the key derivation over it remain available.
 - **Breaking:** `oxi hash sha1` prints the module's refusal and exits with code 1. `oxi hmac sha1` still computes HMAC-SHA-1.
 - **Breaking:** `Sponge::squeeze` in `oxicrypt-sha` returns `Result<(), Error>`.
-- **Breaking:** `Sha3` compiles only for the rate and digest length of a SHA-3 function, and `Sponge` and `Sponge4` only for a rate that is a multiple of 8 from 8 to 192.
-- **Breaking:** outside the operational and self-test states, `update` on a hash or XOF object and `finalize` on a SHAKE object zeroize the object, and its output call returns an error.
-- **Breaking:** a SHA-2 message over 2^61 − 1 bytes (SHA-224, SHA-256) or 2^64 − 1 bytes (SHA-512 family) returns `Error::InvalidInput`. `Hmac::finalize_into` returns it for an HMAC message past the bound of its hash, SHA-1 having that of SHA-256, less the one block the key takes.
+- **Breaking:** `Sha3` compiles only for the rate and digest length of a SHA-3 function, and `Sponge<RATE>` and `Sponge4<RATE>` only for a rate that is a multiple of 8 from 8 to 192.
+- **Breaking:** outside the operational and self-test states, `update` on a hash or XOF object, `finalize` on a SHAKE object, `Sponge::absorb` and `Sponge4::absorb_4` zeroize the object, and it gives no output: its output call returns an error, or zeros from `Sponge4::squeeze_4`.
+- **Breaking:** the output calls that return no `Result`, `Sponge4::squeeze_4` and the hidden `_with` forms, fill their output with zeros and put the module in its error state for a call out of order or on a refused object.
+- **Breaking:** a SHA-2 message past its length bound, 2^61 − 1 bytes for SHA-224 and SHA-256 and 2^64 − 1 for the SHA-512 family, returns `Error::InvalidInput`. `Hmac::finalize_into` returns it for an HMAC message past the bound of its hash, SHA-1 having that of SHA-256, less the one block the key takes.
 - **Breaking:** the output calls of the hash, HMAC and SHAKE types return `Error::NotOperational`, and no output, when the module fails during the computation.
-- **Breaking:** `Hmac::new` returns `Error::InvalidInput` for a key under 14 or over 65,536 bytes. The seven `oxi_hmac_sha*` functions return `InvalidInput = 5` for one, and `oxi hmac` exits with code 1.
-- **Breaking:** `Hmac::finalize` is removed. `Hmac::finalize_into`, which consumes the object, replaces it, and each MAC needs its own `Hmac::new`.
+- **Breaking:** `Hmac::new` returns `Error::InvalidInput` for a key under 14 bytes or over 65,536 bytes. The seven `oxi_hmac_sha*` functions return `InvalidInput = 5` for one, and `oxi hmac` exits with code 1.
+- **Breaking:** the 17 C digest and HMAC functions return `InvalidInput = 5`, where they returned `NullPointer = 10`, for a NULL data pointer with a non-zero length, and report any NULL output or key pointer before it. The seven HMAC functions return `NullPointer = 10` for a NULL key pointer whatever `key_len` is.
+- **Breaking:** the same 17 functions return `InvalidInput = 5` for an output that shares a byte with an input, so a digest or MAC can no longer be written over its message or key, and for a range that passes the end of the address space.
+- **Breaking:** `oxi_sha224`, `oxi_sha256` and `oxi_hmac_sha256` return `InvalidInput = 5` for a message past the length bound.
+- **Breaking:** `Hmac::finalize` and the hidden `Hmac::finalize_with` are removed. `Hmac::finalize_into`, which consumes the object, replaces `finalize`, and each MAC needs its own `Hmac::new`.
 - **Breaking:** outside the operational and self-test states, `update` on an `Hmac` zeroizes the object, and its output call returns an error.
-- **Breaking:** `BlockHash` in `oxicrypt-hmac`, a hidden trait, is sealed, and its methods have changed. `prf_finalize` of the hidden trait `PrfHmac` in `oxicrypt-kdf` takes the object by value and writes the MAC into the caller's array.
+- **Breaking:** `BlockHash` in `oxicrypt-hmac`, a hidden trait, is sealed, loses `Clone` and `block_finalize`, and gains `block_empty`, `block_refusal`, `block_refuse`, `block_finalize_into` and `block_finalize_in_place`. `prf_finalize` of the hidden trait `PrfHmac` in `oxicrypt-kdf` takes the object by value and writes the MAC into the caller's array.
 - `oxicrypt-kdf`, `oxicrypt-tls-kdf`, HMAC_DRBG and the C functions `oxi_hmac_sha*` receive each MAC directly in storage that is zeroized on drop.
 - The power-up self-test of each HMAC function uses a 14-byte key and compares the whole MAC, with a vector computed independently of the module by a script that first reproduces a NIST ACVP case. The SHAKE128 and SHAKE256 self-tests run NIST's 1600-bit FIPS 202 examples, with 512 bytes of output. The self-test names say so.
 - `oxicrypt-sha` zeroizes, in its portable code, the message schedule, the working variables and each buffered block of the hash functions, and the scratch arrays of the Keccak permutation.
 - The power-up self-test of each hash function runs a NIST vector longer than one block (for SHA-3, than its rate), fed in two updates, and each self-test name gives its vector.
 - `oxi selftest` runs the XOF self-tests before the HMAC self-tests.
 - `oxicrypt-xof` zeroizes the block buffer of ParallelHash after each block, on a refused call and on drop, and the inner digest of each block.
+- The C digest and HMAC functions compute into a buffer that is zeroized on return. The C header lists every code each of them returns, in the order it checks.
+- `docs/llm-api-manifest/llm-api.yaml` has an entry with its errors for each public hash, HMAC and SHAKE function, in Rust and in C.
+- The Python and C examples in the README check the code `oxi_sha256` returns.
 - `HashAlg::digest_parts` in `oxicrypt-drbg` returns `Error::NotOperational`, and no digest, when the module fails during the computation.
 - The `oxicrypt` crate's build refuses a relative `OXICRYPT_LIB_DIR` and shows the path it would have read. Its refusal without `OXICRYPT_LIB_FINGERPRINT` says where the project publishes its release key's fingerprint, and a build without `OXICRYPT_LIB_DIR` that links the library warns that the variable is not set (cargo shows a crates.io dependency's warning only with `-vv`).
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Checks that every `unsafe` block in the DRBG's and the AES C interface, the
-# platform crate, the accelerated crates and the shared pointer helper
-# carries a `SAFETY` comment, by running
+# Checks that every `unsafe` block in the DRBG's, the AES and the digest,
+# HMAC and SHAKE C interface, the platform crate, the accelerated crates and
+# the shared pointer helpers carries a `SAFETY` comment, by running
 #
 #   cargo clippy -p oxicrypt-ffi -p oxicrypt-platform -p <accelerated crate>... \
 #     --all-targets [--target <triple>] [--features <list>] \
@@ -25,8 +25,8 @@
 # `aarch64-linux-android`. Each target's standard library must be installed
 # (`rustup target add`); clippy type-checks without linking. Each target is
 # checked twice: with default features, and with the `fault-injection`
-# features CI's test jobs build these crates with, since blocks in the DRBG
-# and the AES tests compile only with them.
+# features CI's test jobs build these crates with, since blocks in the DRBG,
+# AES and hash tests compile only with them.
 #
 # When the host is Linux on x86_64, as CI's runner is, those targets
 # between them compile every platform arm of `oxicrypt-platform` that holds
@@ -44,6 +44,11 @@
 # first form reads those items in the watched files as text, before it runs
 # clippy, and fails when a line that opens an `unsafe` block is not directly
 # below a comment that holds `SAFETY:`. `unsafe_under_cfg` says how.
+#
+# Before all of that the first form lints
+# `scripts/fixtures/undocumented-unsafe.rs`, a file compiled into no crate
+# that holds one `unsafe` block without a comment, and fails unless the lint
+# reports exactly that block: the positive control that shows the lint fires.
 #
 # The second form classifies a saved `--message-format=json` stream by the
 # same code as a run, for testing the classification on fixtures.
@@ -68,8 +73,8 @@
 # definition's list of crates does not read, is not the only place that lists a
 # crate, or marks none as accelerated; and when a run reports no warning of the
 # lint at all. `oxicrypt-ffi` has undocumented blocks outside the watched code,
-# and they are the positive control that shows the lint ran; once they are all
-# documented, this check needs another.
+# which show that the lint ran in that run; once they are all documented, that
+# last check has to go, and the fixture remains.
 
 set -euo pipefail
 
@@ -117,9 +122,11 @@ watched_files=(
   crates/oxicrypt-ffi/src/rbg.rs
   crates/oxicrypt-ffi/src/drbg.rs
   crates/oxicrypt-ffi/src/aes.rs
+  crates/oxicrypt-ffi/src/hash.rs
 )
 watched_dirs=(
   crates/oxicrypt-ffi/src/aes/
+  crates/oxicrypt-ffi/src/hash/
   crates/oxicrypt-platform/
 )
 while IFS= read -r name; do
@@ -129,9 +136,11 @@ done <<<"$accelerated"
 
 # The shared pointer helpers outside the watched files, as `file:function`.
 # `prd/drbg.md` lists the helpers under "Memory safety and verification"; the
-# others it names are in `crates/oxicrypt-ffi/src/aes.rs`.
+# others it names are in `crates/oxicrypt-ffi/src/aes.rs`. The same section of
+# `prd/hash-and-hmac.md` adds `zero_out`.
 watched_helpers=(
   crates/oxicrypt-ffi/src/lib.rs:slice_from_raw
+  crates/oxicrypt-ffi/src/lib.rs:zero_out
 )
 
 for f in "${watched_files[@]}" "${watched_dirs[@]}"; do
@@ -405,6 +414,29 @@ fi
 
 scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
+
+# The lint reports the fixture's one block, by its line, and nothing else.
+fixture='scripts/fixtures/undocumented-unsafe.rs'
+check_fixture() {
+  local expected reported
+  expected="$(grep -nE '\bunsafe \{' "$fixture" | cut -d: -f1)" \
+    || { echo "FAIL: $fixture is missing or holds no unsafe block; the positive control is absent" >&2; return 1; }
+  if ! clippy-driver --edition 2024 --crate-type lib --emit metadata -o "$scratch/fixture.rmeta" \
+    --error-format json --force-warn "$lint" "$fixture" 2>"$scratch/fixture.json"; then
+    cat "$scratch/fixture.json" >&2
+    echo "FAIL: clippy did not check $fixture" >&2
+    return 1
+  fi
+  reported="$(jq -r --arg lint "$lint" '
+    select(.code.code? == $lint) | .spans[] | select(.is_primary) | .line_start
+  ' "$scratch/fixture.json")" || { echo "FAIL: clippy's output on $fixture did not parse" >&2; return 1; }
+  if [ "$reported" != "$expected" ]; then
+    echo "FAIL: the lint reports line(s) '${reported//$'\n'/ }' of $fixture, not its one unsafe block at '${expected//$'\n'/ }'" >&2
+    return 1
+  fi
+  echo "$fixture: the lint reports its one undocumented block, line $expected"
+}
+check_fixture || exit 1
 
 status=0
 unsafe_under_cfg || status=1

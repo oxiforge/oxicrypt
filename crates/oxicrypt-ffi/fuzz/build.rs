@@ -13,8 +13,8 @@ fn main() {
     let Some(dir) = std::env::var_os("OXICRYPT_FFI_STATICLIB_DIR") else {
         panic!(
             "OXICRYPT_FFI_STATICLIB_DIR is not set: build and run the fuzz targets with \
-             run-drbg-handles.sh, run-aes-handles.sh or run-module-settings.sh, which build the \
-             instrumented archive and sign the target"
+             run-drbg-handles.sh, run-aes-handles.sh, run-hash-handles.sh or \
+             run-module-settings.sh, which build the instrumented archive and sign the target"
         );
     };
     let dir = std::path::PathBuf::from(dir);

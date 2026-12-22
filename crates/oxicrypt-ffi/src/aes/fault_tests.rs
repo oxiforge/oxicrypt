@@ -15,6 +15,7 @@ use core::ffi::c_void;
 use core::ptr::{self, null, null_mut};
 use core::sync::atomic::Ordering;
 use oxicrypt_aes::seam::schedule_wipes;
+use oxicrypt_hmac::HmacSha256;
 use oxicrypt_module::{AlgorithmProfile, KatEntry, State, initialize_with_profile, state};
 
 const OK: c_int = R::Ok as c_int;
@@ -1072,9 +1073,9 @@ fn operations_without_memory(fx: &Fixture) {
         }
         // The control: the same call with its allocations allowed.
         fx.fill_outputs();
-        counting::arm();
-        let rc = (c.run)();
-        let asked = counting::disarm().requests;
+        // The IV of a GCM seal comes from an HMAC-SHA-256 DRBG.
+        let drop_object = || drop(HmacSha256::empty());
+        let (rc, asked) = counting::requests_without_seam(drop_object, || (c.run)());
         assert_eq!((rc, asked), (OK, *stages), "{}", c.op);
         let writes = c.op != "oxi_aes_cmac_verify";
         assert_eq!(fx.outputs_untouched(), !writes, "{}", c.op);

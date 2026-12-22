@@ -1,4 +1,5 @@
-//! The wrapped services.
+//! The wrapped services, apart from the digest, HMAC and SHAKE services of
+//! `hash.rs`.
 
 use core::ffi::{CStr, c_char, c_int};
 use core::ptr::{self, NonNull};
@@ -17,13 +18,13 @@ use crate::{
     HKDF_SHA512_MAX_OKM_LEN, KDF_MAX_OUT_LEN, MlDsa44PublicKey, MlDsa44Signature, MlDsa65PublicKey,
     MlDsa65Signature, MlDsa87PublicKey, MlDsa87Signature, MlKem512Ciphertext,
     MlKem512EncapsulationKey, MlKem768Ciphertext, MlKem768EncapsulationKey, MlKem1024Ciphertext,
-    MlKem1024EncapsulationKey, SHA256_LEN, SHA384_LEN, TLS12_KEY_BLOCK_MAX_LEN,
-    TLS13_SHA256_MAX_OKM_LEN, TLS13_SHA384_MAX_OKM_LEN,
+    MlKem1024EncapsulationKey, TLS12_KEY_BLOCK_MAX_LEN, TLS13_SHA256_MAX_OKM_LEN,
+    TLS13_SHA384_MAX_OKM_LEN,
 };
 
 /// `Ok(())` for status 0. On any other status, zeroes `out`, which the
 /// library may have written, and returns the mapped error.
-fn status_or_wipe(code: core::ffi::c_int, site: Site, out: &mut [u8]) -> Result<(), Error> {
+pub(crate) fn status_or_wipe(code: c_int, site: Site, out: &mut [u8]) -> Result<(), Error> {
     let result = status(code, site);
     if result.is_err() {
         wipe(out);
@@ -60,9 +61,9 @@ pub(crate) fn gcm_text_len(len: usize) -> Result<(), Error> {
 
 /// The pointer for an input slice: NULL for an empty slice, which the header
 /// permits wherever a length accompanies the pointer, the key bytes of an
-/// AES key constructor apart. Those are passed by their own pointer, so an
-/// empty key is refused for its length.
-fn input(bytes: &[u8]) -> *const u8 {
+/// AES key constructor and of an HMAC function apart. Those are passed by
+/// their own pointer, so an empty key is refused for its length.
+pub(crate) fn input(bytes: &[u8]) -> *const u8 {
     if bytes.is_empty() {
         ptr::null()
     } else {
@@ -70,7 +71,8 @@ fn input(bytes: &[u8]) -> *const u8 {
     }
 }
 
-fn owned<T>(code: c_int, handle: *mut T) -> Result<NonNull<T>, Error> {
+/// The handle a constructor wrote on status 0, else the mapped error.
+pub(crate) fn owned<T>(code: c_int, handle: *mut T) -> Result<NonNull<T>, Error> {
     check(code)?;
     NonNull::new(handle).ok_or(Error::NullPointer)
 }
@@ -271,25 +273,6 @@ pub(crate) fn feedback(f: FeedbackFn, inputs: [&[u8]; 4], len: usize) -> Result<
 }
 
 impl Module {
-    /// SHA-256 of `data` (FIPS 180-4). Every profile but `Unrestricted` refuses
-    /// it with [`Error::AlgorithmRestricted`].
-    pub fn sha256(self, data: &[u8]) -> Result<[u8; SHA256_LEN], Error> {
-        let mut out = [0u8; SHA256_LEN];
-        // SAFETY: U1; U2 for `data`; U3, `out` is SHA256_LEN writable bytes.
-        let code = unsafe { sys::oxi_sha256(input(data), data.len(), out.as_mut_ptr()) };
-        check(code)?;
-        Ok(out)
-    }
-
-    /// SHA-384 of `data`.
-    pub fn sha384(self, data: &[u8]) -> Result<[u8; SHA384_LEN], Error> {
-        let mut out = [0u8; SHA384_LEN];
-        // SAFETY: U1; U2 for `data`; U3, `out` is SHA384_LEN writable bytes.
-        let code = unsafe { sys::oxi_sha384(input(data), data.len(), out.as_mut_ptr()) };
-        check(code)?;
-        Ok(out)
-    }
-
     /// HKDF-Extract with HMAC-SHA-256 (RFC 5869 §2.2), for the TLS 1.3 key
     /// schedule only (RFC 8446 §7.1). `None` and an empty salt both mean 32
     /// zero bytes.

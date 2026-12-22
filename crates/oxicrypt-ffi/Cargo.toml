@@ -52,6 +52,8 @@ fault-injection = [
     "oxicrypt-drbg/fault-injection",
     "oxicrypt-aes/fault-injection",
     "oxicrypt-cmac/fault-injection",
+    "oxicrypt-sha/fault-injection",
+    "oxicrypt-hmac/fault-injection",
     "oxicrypt-ml-dsa/fault-injection",
     "oxicrypt-ml-kem/fault-injection",
     "oxicrypt-slh-dsa/fault-injection",

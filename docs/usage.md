@@ -143,6 +143,44 @@ reader.squeeze(&mut first)?;
 reader.squeeze(&mut second)?;          // the next 32 bytes
 ```
 
+### Hash, HMAC and SHAKE from C
+
+`oxi_sha256`, `oxi_hmac_sha256`, `oxi_shake128` and their like take the whole
+message in one call; one SHAKE call writes at most 65,536 bytes. A message
+that arrives in parts goes through an `OxiHash`, `OxiHmac` or `OxiShake`
+handle, made by the constructor of its algorithm:
+
+```c
+OxiHash *h = NULL;
+uint8_t digest[32];
+int rc = oxi_sha256_new(&h);
+if (rc == OXI_RESULT_OK) rc = oxi_hash_update(h, part1, part1_len);
+if (rc == OXI_RESULT_OK) rc = oxi_hash_update(h, part2, part2_len);
+if (rc == OXI_RESULT_OK) rc = oxi_hash_finalize(h, digest, sizeof digest);
+oxi_hash_free(h);                      /* NULL is a no-op */
+if (rc != OXI_RESULT_OK) return rc;    /* digest is unwritten */
+```
+
+An `OxiHmac` handle is used the same way, from `oxi_hmac_sha256_new(key,
+key_len, &h)` to `oxi_hmac_finalize`. An `OxiShake` handle has no finalize:
+the first `oxi_shake_squeeze` ends the message, and each call writes the next
+bytes of the output, at most 65,536 at a time.
+
+```c
+OxiShake *s = NULL;
+uint8_t first[32], second[32];
+int rc = oxi_shake256_new(&s);
+if (rc == OXI_RESULT_OK) rc = oxi_shake_update(s, seed, seed_len);
+if (rc == OXI_RESULT_OK) rc = oxi_shake_squeeze(s, first, sizeof first);
+if (rc == OXI_RESULT_OK) rc = oxi_shake_squeeze(s, second, sizeof second);
+oxi_shake_free(s);
+if (rc != OXI_RESULT_OK) return rc;
+```
+
+A handle computes one digest, one MAC or one output, and has no reset. A
+Rust program that uses the signed library has the same three as
+`Module::hash`, `Module::hmac` and `Module::shake` in the `oxicrypt` crate.
+
 ### KMAC (keyed MAC)
 
 ```rust

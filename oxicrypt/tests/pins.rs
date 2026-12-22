@@ -243,7 +243,58 @@ fn header_text() -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-const HEADER_OXI_FUNCTIONS: usize = 365;
+/// The digest, HMAC and SHAKE functions of the C interface.
+const HASH_SYMBOLS: [&str; 47] = [
+    "oxi_sha224",
+    "oxi_sha256",
+    "oxi_sha384",
+    "oxi_sha512",
+    "oxi_sha512_224",
+    "oxi_sha512_256",
+    "oxi_sha3_224",
+    "oxi_sha3_256",
+    "oxi_sha3_384",
+    "oxi_sha3_512",
+    "oxi_hmac_sha256",
+    "oxi_hmac_sha384",
+    "oxi_hmac_sha512",
+    "oxi_hmac_sha3_224",
+    "oxi_hmac_sha3_256",
+    "oxi_hmac_sha3_384",
+    "oxi_hmac_sha3_512",
+    "oxi_shake128",
+    "oxi_shake256",
+    "oxi_sha224_new",
+    "oxi_sha256_new",
+    "oxi_sha384_new",
+    "oxi_sha512_new",
+    "oxi_sha512_224_new",
+    "oxi_sha512_256_new",
+    "oxi_sha3_224_new",
+    "oxi_sha3_256_new",
+    "oxi_sha3_384_new",
+    "oxi_sha3_512_new",
+    "oxi_hash_update",
+    "oxi_hash_finalize",
+    "oxi_hash_free",
+    "oxi_hmac_sha256_new",
+    "oxi_hmac_sha384_new",
+    "oxi_hmac_sha512_new",
+    "oxi_hmac_sha3_224_new",
+    "oxi_hmac_sha3_256_new",
+    "oxi_hmac_sha3_384_new",
+    "oxi_hmac_sha3_512_new",
+    "oxi_hmac_update",
+    "oxi_hmac_finalize",
+    "oxi_hmac_free",
+    "oxi_shake128_new",
+    "oxi_shake256_new",
+    "oxi_shake_update",
+    "oxi_shake_squeeze",
+    "oxi_shake_free",
+];
+
+const HEADER_OXI_FUNCTIONS: usize = 395;
 
 const PQ_SYMBOLS: [&str; 24] = [
     "oxi_ml_dsa_44_keygen_rbg",
@@ -390,6 +441,40 @@ fn the_header_declares_the_aes_symbols() {
         aes.len(),
         AES_SYMBOLS.len(),
         "AES functions in the header: {aes:?}"
+    );
+}
+
+/// Whether `name` is a function of the digest, HMAC and SHAKE family, whose
+/// names differ from those of the hash-based DRBGs by the missing `_drbg_`.
+fn is_hash(name: &str) -> bool {
+    !name.contains("_drbg_")
+        && ["oxi_sha", "oxi_hash_", "oxi_hmac_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// The header declares the 47 functions of the family once each and no other,
+/// so no function reaches a standalone SHA-1, and `oxicrypt::hash` names every
+/// one of them outside a comment.
+#[test]
+fn the_header_declares_the_hash_symbols() {
+    let listed: BTreeSet<String> = HASH_SYMBOLS.iter().map(|s| (*s).to_owned()).collect();
+    assert_eq!(listed.len(), HASH_SYMBOLS.len(), "a symbol listed twice");
+    let names = header_function_names();
+    assert_eq!(names.len(), HEADER_OXI_FUNCTIONS, "parsed {names:?}");
+    let declared: Vec<String> = names.into_iter().filter(|n| is_hash(n)).collect();
+    assert_eq!(declared.len(), HASH_SYMBOLS.len(), "declared {declared:?}");
+    let declared: BTreeSet<String> = declared.into_iter().collect();
+    assert_eq!(
+        declared, listed,
+        "the header's functions differ from the list"
+    );
+
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/hash.rs");
+    let called = named_functions(&std::fs::read_to_string(path).unwrap());
+    assert_eq!(
+        called, listed,
+        "the functions `oxicrypt::hash` names differ"
     );
 }
 

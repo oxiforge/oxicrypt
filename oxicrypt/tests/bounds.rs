@@ -1,8 +1,9 @@
 //! A request over an output bound is refused before the crate allocates for
 //! it. This binary's allocator records the largest block requested and the
-//! number of blocks each thread requests. The TLS services and the
-//! key-derivation methods CNSA 2.0 does not admit run in a child process of
-//! this binary initialised with `Profile::Unrestricted`.
+//! number of blocks each thread requests. The TLS services, the
+//! key-derivation methods CNSA 2.0 does not admit and the argument checks of
+//! the digest, HMAC and SHAKE methods run in a child process of this binary
+//! initialised with `Profile::Unrestricted`.
 
 #![cfg(oxicrypt_lib)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -14,10 +15,11 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use common::hash_family::{DIGESTS, MACS, XOFS};
 use oxicrypt::{
-    Error, HKDF_SHA256_MAX_OKM_LEN, HKDF_SHA384_MAX_OKM_LEN, HKDF_SHA512_MAX_OKM_LEN,
-    HkdfSha256Prk, HkdfSha384Prk, KDF_MAX_OUT_LEN, Okm, Profile, TLS12_KEY_BLOCK_MAX_LEN,
-    TLS13_SHA256_MAX_OKM_LEN, TLS13_SHA384_MAX_OKM_LEN, Tls12MasterSecret,
+    Error, HKDF_SHA256_MAX_OKM_LEN, HKDF_SHA384_MAX_OKM_LEN, HKDF_SHA512_MAX_OKM_LEN, HashKind,
+    HkdfSha256Prk, HkdfSha384Prk, HmacKind, KDF_MAX_OUT_LEN, Module, Okm, Profile, ShakeKind,
+    TLS12_KEY_BLOCK_MAX_LEN, TLS13_SHA256_MAX_OKM_LEN, TLS13_SHA384_MAX_OKM_LEN, Tls12MasterSecret,
 };
 
 struct Largest;
@@ -419,5 +421,276 @@ fn kdf_short_inputs_are_refused(m: oxicrypt::Module) {
     ];
     for (name, result) in short_out.into_iter().chain(short_kbkdf_key) {
         assert_eq!(result.unwrap_err(), Error::InvalidInput, "{name}");
+    }
+}
+
+/// What a method left behind: its name, its result, and the output storage,
+/// which held `0xAA` before the call.
+type Outcome = (String, Result<(), Error>, Vec<u8>);
+
+/// Every method of the digest, HMAC and SHAKE family that computes an output
+/// in one call, the by-value digests with the bytes they return. The SHAKE
+/// methods are asked for `shake_len` bytes.
+fn hash_one_shots(m: Module, key: &[u8], shake_len: usize) -> Vec<Outcome> {
+    let mut outcomes = Vec::new();
+    for row in &DIGESTS {
+        let mut out = vec![0xAA; row.len];
+        let result = (row.into)(m, b"abc", &mut out);
+        outcomes.push((format!("{}_into", row.name), result, out));
+        let value = (row.value)(m, b"abc");
+        let out = value.as_ref().map_or(vec![0; row.len], Clone::clone);
+        outcomes.push((row.name.to_owned(), value.map(drop), out));
+    }
+    for row in &MACS {
+        let mut out = vec![0xAA; row.len];
+        let result = (row.into)(m, key, b"abc", &mut out);
+        outcomes.push((row.name.to_owned(), result, out));
+    }
+    for row in &XOFS {
+        let mut out = vec![0xAA; shake_len];
+        let result = (row.into)(m, b"abc", &mut out);
+        outcomes.push((row.name.to_owned(), result, out));
+    }
+    assert_eq!(outcomes.len(), 29);
+    outcomes
+}
+
+/// The result of each of the 19 kinds of handle's constructor.
+fn hash_constructors(m: Module, key: &[u8]) -> Vec<(String, Result<(), Error>)> {
+    let mut results = Vec::new();
+    for row in &DIGESTS {
+        results.push((format!("hash {}", row.name), m.hash(row.kind).map(drop)));
+    }
+    for row in &MACS {
+        results.push((row.name.to_owned(), m.hmac(row.kind, key).map(drop)));
+    }
+    for row in &XOFS {
+        results.push((row.name.to_owned(), m.shake(row.kind).map(drop)));
+    }
+    assert_eq!(results.len(), 19);
+    results
+}
+
+#[test]
+fn hash_family_refusals() {
+    let m = common::init(Profile::Cnsa2).unwrap();
+    // CNSA 2.0 admits SHA-384 and SHA-512, alone and in HMAC.
+    let admitted = |name: &str| {
+        ["sha384", "sha512"]
+            .iter()
+            .any(|digest| name.trim_end_matches("_into").ends_with(digest))
+            && !name.contains("sha3_")
+    };
+    let mut refused = 0;
+    for (name, result, out) in hash_one_shots(m, &[7; 14], 32) {
+        if admitted(&name) {
+            assert_eq!(result, Ok(()), "{name}");
+            assert!(out.iter().any(|b| *b != 0), "{name} wrote nothing");
+        } else {
+            assert_eq!(result, Err(Error::AlgorithmRestricted), "{name}");
+            assert!(out.iter().all(|b| *b == 0), "{name} left {out:?}");
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 29 - 6);
+    for (name, result) in hash_constructors(m, &[7; 14]) {
+        let expected = if admitted(&name) {
+            Ok(())
+        } else {
+            Err(Error::AlgorithmRestricted)
+        };
+        assert_eq!(result, expected, "{name}");
+    }
+
+    common::run_in_child("hash_family_refusals_child");
+    #[cfg(target_os = "linux")]
+    common::run_in_child_with_shim(
+        "hash_family_not_operational_child",
+        &common::shim_without_init("noinit-hash"),
+    );
+}
+
+/// The argument checks, on a profile that admits every algorithm. On every
+/// refusal the output storage is zeroed whole.
+#[test]
+#[ignore = "run by hash_family_refusals in a process initialised unrestricted"]
+fn hash_family_refusals_child() {
+    let m = common::init(Profile::Unrestricted).unwrap();
+
+    // Controls: a 14-byte key and a 65,536-byte request succeed.
+    for (name, result, out) in hash_one_shots(m, &[7; 14], 65_536) {
+        assert_eq!(result, Ok(()), "{name}");
+        assert!(out.iter().any(|b| *b != 0), "{name} wrote nothing");
+    }
+    for (name, result) in hash_constructors(m, &[7; 14]) {
+        assert_eq!(result, Ok(()), "{name}");
+    }
+
+    let mut refused = [0, 0];
+    for (name, result, out) in hash_one_shots(m, &[7; 13], 65_537) {
+        let expected = if name.starts_with("hmac_") {
+            refused[0] += 1;
+            Err(Error::InvalidInput)
+        } else if name.starts_with("shake") {
+            refused[1] += 1;
+            Err(Error::OutputTooLong)
+        } else {
+            assert_eq!(result, Ok(()), "{name}");
+            continue;
+        };
+        assert_eq!(result, expected, "{name}");
+        assert!(out.iter().all(|b| *b == 0), "{name} left its storage");
+    }
+    assert_eq!(refused, [7, 2]);
+
+    for row in &MACS {
+        for len in [0, 13, 65_537] {
+            assert_eq!(
+                m.hmac(row.kind, &vec![7; len]).map(drop),
+                Err(Error::InvalidInput),
+                "{} under a key of {len} bytes",
+                row.name
+            );
+        }
+        let mut out = vec![0xAA; row.len - 1];
+        let hmac = m.hmac(row.kind, &[7; 14]).unwrap();
+        assert_eq!(hmac.finalize(&mut out), Err(Error::BufferTooSmall));
+        assert!(out.iter().all(|b| *b == 0), "{} left {out:?}", row.name);
+    }
+    for row in &DIGESTS {
+        let mut out = vec![0xAA; row.len - 1];
+        let hash = m.hash(row.kind).unwrap();
+        assert_eq!(hash.finalize(&mut out), Err(Error::BufferTooSmall));
+        assert!(out.iter().all(|b| *b == 0), "{} left {out:?}", row.name);
+    }
+    for row in &XOFS {
+        let mut shake = m.shake(row.kind).unwrap();
+        let mut out = vec![0xAA; 65_537];
+        assert_eq!(shake.squeeze(&mut out), Err(Error::OutputTooLong));
+        assert!(out.iter().all(|b| *b == 0), "{} left its storage", row.name);
+        // The refusal left the message open; a squeeze ends it.
+        assert_eq!(shake.update(b"abc"), Ok(()), "{}", row.name);
+        out.truncate(65_536);
+        assert_eq!(shake.squeeze(&mut out), Ok(()), "{}", row.name);
+        let mut whole = vec![0; 65_536];
+        (row.into)(m, b"abc", &mut whole).unwrap();
+        assert_eq!(out, whole, "{}", row.name);
+        assert_eq!(shake.update(b"abc"), Err(Error::InvalidInput));
+    }
+}
+
+/// Every method that needs no handle on a library that was never
+/// initialised. A handle cannot be made there; `hash_family_codes` covers the
+/// handles' methods.
+#[test]
+#[ignore = "run by hash_family_refusals in a process whose library is not operational"]
+fn hash_family_not_operational_child() {
+    let m = common::init(Profile::Cnsa2).unwrap();
+    // The state comes before the profile, the key and the length.
+    for (key, shake_len) in [(&[7; 14][..], 32), (&[7; 13], 65_537)] {
+        for (name, result, out) in hash_one_shots(m, key, shake_len) {
+            assert_eq!(result, Err(Error::NotOperational), "{name}");
+            assert!(out.iter().all(|b| *b == 0), "{name} left its storage");
+        }
+        for (name, result) in hash_constructors(m, key) {
+            assert_eq!(result, Err(Error::NotOperational), "{name}");
+        }
+    }
+}
+
+/// Stands for every function of the family: each fills its output with
+/// `0x5A` and returns the code in the environment.
+#[cfg(target_os = "linux")]
+const HASH_FAMILY_SHIM: &str = r#"
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static char handle[8];
+static int code(void) { return atoi(getenv("OXICRYPT_TEST_CODE")); }
+static int fill(uint8_t *out, uintptr_t len) { memset(out, 0x5A, len); return code(); }
+static int make(void **out) { if (code() == 0) *out = handle; return code(); }
+#define DIGEST(name, len) \
+    int oxi_##name(const uint8_t *d, uintptr_t n, uint8_t *out) { return fill(out, len); } \
+    int oxi_##name##_new(void **out) { return make(out); }
+#define HMAC(name, len) \
+    int oxi_hmac_##name(const uint8_t *k, uintptr_t kn, const uint8_t *d, uintptr_t n, \
+                        uint8_t *out) { return fill(out, len); } \
+    int oxi_hmac_##name##_new(const uint8_t *k, uintptr_t kn, void **out) { return make(out); }
+#define SHAKE(name) \
+    int oxi_##name(const uint8_t *d, uintptr_t n, uint8_t *out, uintptr_t len) \
+    { return fill(out, len); } \
+    int oxi_##name##_new(void **out) { return make(out); }
+#define HANDLE(name, end) \
+    int oxi_##name##_update(void *h, const uint8_t *d, uintptr_t n) { return code(); } \
+    int oxi_##name##_##end(void *h, uint8_t *out, uintptr_t cap) { return fill(out, cap); } \
+    void oxi_##name##_free(void *h) { }
+DIGEST(sha224, 28) DIGEST(sha256, 32) DIGEST(sha384, 48) DIGEST(sha512, 64)
+DIGEST(sha512_224, 28) DIGEST(sha512_256, 32)
+DIGEST(sha3_224, 28) DIGEST(sha3_256, 32) DIGEST(sha3_384, 48) DIGEST(sha3_512, 64)
+HMAC(sha256, 32) HMAC(sha384, 48) HMAC(sha512, 64)
+HMAC(sha3_224, 28) HMAC(sha3_256, 32) HMAC(sha3_384, 48) HMAC(sha3_512, 64)
+SHAKE(shake128) SHAKE(shake256)
+HANDLE(hash, finalize) HANDLE(hmac, finalize) HANDLE(shake, squeeze)
+"#;
+
+/// Every method returns the variant of the code its C function returns, and
+/// zeroes its output storage, whatever the function wrote there.
+#[cfg(target_os = "linux")]
+#[test]
+fn hash_family_codes() {
+    common::run_in_child_with_shim(
+        "hash_family_codes_child",
+        &common::shim("hash-codes", HASH_FAMILY_SHIM),
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run by hash_family_codes in a process where a shim stands for the library's functions"]
+fn hash_family_codes_child() {
+    let set = |code: i32| {
+        // SAFETY: the one test of this process runs alone, so no other thread
+        // reads or writes the environment.
+        unsafe { std::env::set_var("OXICRYPT_TEST_CODE", code.to_string()) };
+    };
+    let m = common::init(Profile::Cnsa2).unwrap();
+    for (code, expected, byte) in [
+        // Control: on success the bytes the function wrote are kept.
+        (0, Ok(()), 0x5A),
+        (1, Err(Error::NotOperational), 0),
+        (5, Err(Error::InvalidInput), 0),
+        (6, Err(Error::AlgorithmRestricted), 0),
+        (10, Err(Error::NullPointer), 0),
+        (11, Err(Error::BufferTooSmall), 0),
+        (12, Err(Error::OutputTooLong), 0),
+        (32, Err(Error::Busy), 0),
+        (255, Err(Error::Internal), 0),
+    ] {
+        set(code);
+        for (name, result, out) in hash_one_shots(m, &[7; 14], 40) {
+            assert_eq!(result, expected, "{name}, code {code}");
+            assert!(
+                out.iter().all(|b| *b == byte),
+                "{name}, code {code}: {out:?}"
+            );
+        }
+        for (name, result) in hash_constructors(m, &[7; 14]) {
+            assert_eq!(result, expected, "{name}, code {code}");
+        }
+
+        set(0);
+        let mut hash = m.hash(HashKind::Sha384).unwrap();
+        let mut hmac = m.hmac(HmacKind::Sha384, &[7; 14]).unwrap();
+        let mut shake = m.shake(ShakeKind::Shake256).unwrap();
+        set(code);
+        assert_eq!(hash.update(b"abc"), expected, "code {code}");
+        assert_eq!(hmac.update(b"abc"), expected, "code {code}");
+        assert_eq!(shake.update(b"abc"), expected, "code {code}");
+        let mut outs = [[0xAA; 80]; 3];
+        let [of_hash, of_hmac, of_shake] = &mut outs;
+        assert_eq!(hash.finalize(of_hash), expected, "code {code}");
+        assert_eq!(hmac.finalize(of_hmac), expected, "code {code}");
+        assert_eq!(shake.squeeze(of_shake), expected, "code {code}");
+        assert_eq!(outs, [[byte; 80]; 3], "code {code}");
     }
 }

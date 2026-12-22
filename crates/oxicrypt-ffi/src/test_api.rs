@@ -6,6 +6,7 @@
 use core::ffi::c_int;
 use core::fmt::Write as _;
 
+use crate::hash::{OxiHash, OxiHmac, OxiShake, set_hold};
 use crate::rbg::OxiDrbg;
 
 /// Replace the seed path's draw with a fixed stream: every later draw is
@@ -60,6 +61,42 @@ pub unsafe extern "C" fn oxi_test_hold_busy(h: *mut OxiDrbg, on: c_int) {
         0
     };
     drbg.holder.store(holder, SeqCst);
+}
+
+/// Take (`on` non-zero) or release the hold on a hash handle, as
+/// [`oxi_test_hold_busy`] does for an RBG handle. NULL is a no-op.
+///
+/// # Safety
+///
+/// `h` must be NULL or a live handle from an `oxi_sha*_new` function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_test_hold_hash(h: *mut OxiHash, on: c_int) {
+    // SAFETY: the caller's contract is that of `set_hold`.
+    unsafe { set_hold(h, on) };
+}
+
+/// Take (`on` non-zero) or release the hold on an HMAC handle, as
+/// [`oxi_test_hold_busy`] does for an RBG handle. NULL is a no-op.
+///
+/// # Safety
+///
+/// `h` must be NULL or a live handle from an `oxi_hmac_sha*_new` function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_test_hold_hmac(h: *mut OxiHmac, on: c_int) {
+    // SAFETY: the caller's contract is that of `set_hold`.
+    unsafe { set_hold(h, on) };
+}
+
+/// Take (`on` non-zero) or release the hold on a SHAKE handle, as
+/// [`oxi_test_hold_busy`] does for an RBG handle. NULL is a no-op.
+///
+/// # Safety
+///
+/// `h` must be NULL or a live handle from an `oxi_shake*_new` function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_test_hold_shake(h: *mut OxiShake, on: c_int) {
+    // SAFETY: the caller's contract is that of `set_hold`.
+    unsafe { set_hold(h, on) };
 }
 
 /// Arm (`on` non-zero) or disarm a pairwise consistency test failure in the
@@ -279,7 +316,7 @@ mod tests {
         };
         let exported = exported_names(&read("src/test_api.rs"));
         let declared = declared_names(&read("include/oxicrypt-test.h"));
-        assert_eq!(exported.len(), 19, "{exported:?}");
+        assert_eq!(exported.len(), 22, "{exported:?}");
         assert_eq!(declared, exported);
         assert!(!read("include/oxicrypt.h").contains("oxi_test_"));
 

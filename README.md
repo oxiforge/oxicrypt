@@ -172,7 +172,7 @@ lib = ctypes.CDLL("./liboxicrypt_ffi.so.4")   # macOS: liboxicrypt_ffi.4.dylib �
 lib.oxi_sha256.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint8)]
 assert lib.oxi_init(0) == 0                   # power-up self-tests and the integrity test run here
 out = (ctypes.c_uint8 * 32)()
-lib.oxi_sha256(b"abc", 3, out)
+assert lib.oxi_sha256(b"abc", 3, out) == 0    # any other value is an OxiResult error, and out is unwritten
 print(bytes(out).hex())                       # ba7816bf…15ad
 ```
 
@@ -187,7 +187,7 @@ The same from C, linked against the extracted bundle directory `$DIR`:
 int main(void) {
     if (oxi_init(0) != OXI_RESULT_OK) return 1;   /* the module refused to start */
     unsigned char out[32];
-    oxi_sha256((const unsigned char *)"abc", 3, out);
+    if (oxi_sha256((const unsigned char *)"abc", 3, out) != OXI_RESULT_OK) return 1;   /* out is unwritten */
     for (int i = 0; i < 32; i++) printf("%02x", out[i]);
     printf("\n");
     return 0;
@@ -663,6 +663,15 @@ from the 32 or 64 bytes of its two keys, by its mode's `_key_new` and released b
 to another mode's function returns `InvalidInput`. `oxi_aes_gcm_seal`
 draws each 96-bit IV from a caller's DRBG handle and returns it.
 
+A message that arrives in parts goes through a handle: `OxiHash` for the
+ten SHA-2 and SHA-3 digests, `OxiHmac` for the seven HMACs, `OxiShake` for
+SHAKE128 and SHAKE256. A constructor per algorithm makes it
+(`oxi_sha256_new`, `oxi_hmac_sha384_new`, `oxi_shake256_new`), and it
+computes one digest, one MAC or one output string: `oxi_hash_finalize` and
+`oxi_hmac_finalize` end it, and `oxi_shake_squeeze` may be called again for
+the next bytes. `oxi_hash_free`, `oxi_hmac_free` and `oxi_shake_free`
+release it (NULL-safe).
+
 Build the C library:
 
 ```bash
@@ -753,8 +762,9 @@ The `oxicrypt-ffi` crate currently exposes:
 | Family | Surface | Standard |
 |--------|---------|----------|
 | Module lifecycle | `oxi_init`, `oxi_init_accel`, `oxi_active_profile`, `oxi_active_acceleration`, `oxi_is_operational`, `oxi_implementation_count`, `oxi_implementation_info` | FIPS 140-3 |
-| Hash one-shots | SHA-2 family + SHA-3 family | FIPS 180-4, FIPS 202 |
-| HMAC one-shots | HMAC over 7 SHA-2/SHA-3 hashes | FIPS 198-1 |
+| Hash | SHA-224/256/384/512, SHA-512/224, SHA-512/256 and SHA3-224/256/384/512, in one call (`oxi_sha256`) or through an `OxiHash` handle (`oxi_sha256_new`, `oxi_hash_update`, `oxi_hash_finalize`) | FIPS 180-4, FIPS 202 |
+| HMAC | HMAC over SHA-256/384/512 and SHA3-224/256/384/512, in one call (`oxi_hmac_sha256`) or through an `OxiHmac` handle (`oxi_hmac_sha256_new`, `oxi_hmac_update`, `oxi_hmac_finalize`); keys of 14 to 65,536 bytes | FIPS 198-1 |
+| SHAKE | SHAKE128/256, up to 65,536 bytes in one call (`oxi_shake128`, `oxi_shake256`) or an output of any length through an `OxiShake` handle (`oxi_shake256_new`, `oxi_shake_update`, `oxi_shake_squeeze`) | FIPS 202 §6.2 |
 | AES-128/192/256 (one opaque key handle per mode) | GCM with a module-drawn IV, CCM, CBC, CTR, XTS (128 and 256 only), KW, KWP, CMAC — `oxi_aes_*` | FIPS 197, SP 800-38A/B/C/D/E/F |
 | KDF | One-call HKDF, PBKDF2 and SP 800-108 counter / feedback / double-pipeline (SHA-256/384/512) + HKDF extract/expand for the TLS 1.3 key schedule (SHA-256/384; the SHA-512 pair is deprecated) + TLS 1.2 extended master secret / key expansion (SHA-256/384/512) + TLS 1.3 HKDF-Expand-Label / Derive-Secret (SHA-256/384) | SP 800-56C Rev. 2 §5, RFC 5869, SP 800-132, SP 800-108 Rev. 1, RFC 7627, RFC 5246 §6.3, RFC 8446 §7.1 |
 | ECDSA | P-256 / P-384 stateless (`derive_public_key`, `verify`, and the deprecated `sign_with_k`) + DRBG-driven handle (`new_generate`, `public_key`, `sign_sha*`, `free`) | FIPS 186-5, IG 10.3.A |

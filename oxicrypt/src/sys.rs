@@ -49,15 +49,18 @@ opaque!(
     OxiDrbg,
     OxiEcdsaP256PrivateKey,
     OxiEcdsaP384PrivateKey,
+    OxiHash,
     OxiHashDrbgSha256,
     OxiHashDrbgSha384,
     OxiHashDrbgSha512,
+    OxiHmac,
     OxiHmacDrbgSha256,
     OxiHmacDrbgSha384,
     OxiHmacDrbgSha512,
     OxiRsaPrivateKey2048,
     OxiRsaPrivateKey3072,
     OxiRsaPrivateKey4096,
+    OxiShake,
 );
 
 unsafe extern "C" {
@@ -2078,4 +2081,73 @@ unsafe extern "C" {
     pub(crate) fn oxi_drbg_strength_bits(h: *const OxiDrbg, out: *mut u32) -> c_int;
     pub(crate) fn oxi_drbg_free(h: *mut OxiDrbg);
     pub(crate) fn oxi_entropy_on_demand_test(label_out: *mut *const c_char) -> c_int;
+    pub(crate) fn oxi_shake128(
+        data_ptr: *const u8,
+        data_len: usize,
+        out: *mut u8,
+        out_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_shake256(
+        data_ptr: *const u8,
+        data_len: usize,
+        out: *mut u8,
+        out_len: usize,
+    ) -> c_int;
+    pub(crate) fn oxi_sha224_new(out: *mut *mut OxiHash) -> c_int;
+    pub(crate) fn oxi_sha256_new(out: *mut *mut OxiHash) -> c_int;
+    pub(crate) fn oxi_sha384_new(out: *mut *mut OxiHash) -> c_int;
+    pub(crate) fn oxi_sha512_new(out: *mut *mut OxiHash) -> c_int;
+    pub(crate) fn oxi_sha512_224_new(out: *mut *mut OxiHash) -> c_int;
+    pub(crate) fn oxi_sha512_256_new(out: *mut *mut OxiHash) -> c_int;
+    pub(crate) fn oxi_sha3_224_new(out: *mut *mut OxiHash) -> c_int;
+    pub(crate) fn oxi_sha3_256_new(out: *mut *mut OxiHash) -> c_int;
+    pub(crate) fn oxi_sha3_384_new(out: *mut *mut OxiHash) -> c_int;
+    pub(crate) fn oxi_sha3_512_new(out: *mut *mut OxiHash) -> c_int;
+    pub(crate) fn oxi_hash_update(h: *mut OxiHash, data_ptr: *const u8, data_len: usize) -> c_int;
+    pub(crate) fn oxi_hash_finalize(h: *mut OxiHash, out: *mut u8, out_cap: usize) -> c_int;
+    pub(crate) fn oxi_hash_free(h: *mut OxiHash);
+    pub(crate) fn oxi_hmac_sha256_new(
+        key_ptr: *const u8,
+        key_len: usize,
+        out: *mut *mut OxiHmac,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_sha384_new(
+        key_ptr: *const u8,
+        key_len: usize,
+        out: *mut *mut OxiHmac,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_sha512_new(
+        key_ptr: *const u8,
+        key_len: usize,
+        out: *mut *mut OxiHmac,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_sha3_224_new(
+        key_ptr: *const u8,
+        key_len: usize,
+        out: *mut *mut OxiHmac,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_sha3_256_new(
+        key_ptr: *const u8,
+        key_len: usize,
+        out: *mut *mut OxiHmac,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_sha3_384_new(
+        key_ptr: *const u8,
+        key_len: usize,
+        out: *mut *mut OxiHmac,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_sha3_512_new(
+        key_ptr: *const u8,
+        key_len: usize,
+        out: *mut *mut OxiHmac,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_update(h: *mut OxiHmac, data_ptr: *const u8, data_len: usize) -> c_int;
+    pub(crate) fn oxi_hmac_finalize(h: *mut OxiHmac, out: *mut u8, out_cap: usize) -> c_int;
+    pub(crate) fn oxi_hmac_free(h: *mut OxiHmac);
+    pub(crate) fn oxi_shake128_new(out: *mut *mut OxiShake) -> c_int;
+    pub(crate) fn oxi_shake256_new(out: *mut *mut OxiShake) -> c_int;
+    pub(crate) fn oxi_shake_update(h: *mut OxiShake, data_ptr: *const u8, data_len: usize)
+    -> c_int;
+    pub(crate) fn oxi_shake_squeeze(h: *mut OxiShake, out: *mut u8, out_len: usize) -> c_int;
+    pub(crate) fn oxi_shake_free(h: *mut OxiShake);
 }

@@ -23,6 +23,7 @@ use core::ptr;
 
 use libfuzzer_sys::fuzz_target;
 
+#[allow(dead_code)] // the other targets use the rest of it
 mod shared;
 
 use shared::{

@@ -538,6 +538,46 @@ pub(crate) mod counting {
         COUNTED.replace(None).unwrap_or_default()
     }
 
+    /// Runs `call` and returns what it returns, and the requests it made less
+    /// those of `oxicrypt_sha::seam`, which copies the state of each hash
+    /// object it sees zeroized into vectors.
+    ///
+    /// `drop_object` drops an object of the hash function that `call` uses,
+    /// which shows how many requests the seam makes for one: the algorithm
+    /// crates allocate nothing themselves. The number depends on the
+    /// optimisation level.
+    #[cfg(feature = "fault-injection")]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::integer_division,
+        clippy::unwrap_used,
+        reason = "a count that does not add up fails the test"
+    )]
+    pub(crate) fn requests_without_seam<T>(
+        drop_object: impl FnOnce(),
+        call: impl FnOnce() -> T,
+    ) -> (T, usize) {
+        use oxicrypt_sha::seam::{Wipe, wipes};
+        let wiped = || usize::try_from(wipes(Wipe::Object)).unwrap();
+        let before = wiped();
+        arm();
+        drop_object();
+        let (requests, objects) = (disarm().requests, wiped() - before);
+        assert_eq!(
+            requests % objects,
+            0,
+            "the seam's requests differ by object"
+        );
+        let per_object = requests / objects;
+
+        let before = wiped();
+        arm();
+        let returned = call();
+        let requests = disarm().requests;
+        let seam = (wiped() - before) * per_object;
+        (returned, requests.checked_sub(seam).unwrap())
+    }
+
     /// Refuses, once, the request this thread makes after `skip` others.
     pub(crate) fn refuse_after(skip: usize) {
         REFUSE_AFTER.set(Some(skip));

@@ -64,6 +64,44 @@
  * already copied are zeroed.
  */
 
+/*
+ * Buffer contract of the SHA-2, SHA-3, SHAKE and HMAC functions, one-shot
+ * and with an OxiHash, OxiHmac or OxiShake handle.
+ *
+ * Every one of them that returns int checks its arguments in this order and
+ * returns the first failure:
+ *
+ * 1. Its pointers. A NULL required pointer returns OXI_RESULT_NULL_POINTER
+ *    (10), before any other check and whatever its length: a handle, the key
+ *    of an HMAC function, every output, and the `out` of a constructor. Then
+ *    OXI_RESULT_INVALID_INPUT (5) is returned for
+ *    - `data_ptr` NULL with a non-zero length: NULL with a length of 0 is an
+ *      empty message;
+ *    - a length above SIZE_MAX / 2, or a range that runs past the top of
+ *      the address space;
+ *    - a handle of another type;
+ *    - an output or a handle that shares a byte with any other range of the
+ *      call, so in-place operation is refused. An output counts at its
+ *      stated capacity.
+ * 2. The module state: OXI_RESULT_NOT_OPERATIONAL (1).
+ * 3. In a one-shot function or a constructor, the active profile:
+ *    OXI_RESULT_ALGORITHM_RESTRICTED (6).
+ * 4. A handle a thread of the parent process held at fork,
+ *    OXI_RESULT_INVALID_INPUT (5), then a handle in use, OXI_RESULT_BUSY
+ *    (32).
+ * 5. The lengths and the state of the handle, with the codes each function
+ *    states.
+ * 6. The operation, with its own codes.
+ *
+ * An operation allocates nothing before step 6, where memory that cannot be
+ * had returns OXI_RESULT_INTERNAL (255). A constructor allocates its handle
+ * after step 2, so 255 comes before the codes of steps 3 and 5.
+ *
+ * The module state is read again before an output or a handle is written: if
+ * the module has failed, OXI_RESULT_NOT_OPERATIONAL (1) is returned. On any
+ * refusal every output is left unwritten.
+ */
+
 
 /*
  C ABI status code returned by every `oxi_*` function that returns an `int`
@@ -110,9 +148,17 @@ typedef enum {
    `fork`. An `oxi_aes_*_key_new*` function returns it for a key length other than 16, 24 or
    32, for AES-XTS other than 32 or 64, and for a tag length, MAC length, data unit length,
    count or limit out of range; `oxi_aes_xts_key_new` also returns it for a key whose two
-   halves are equal. The AES functions, and the DRBG functions for their optional inputs,
-   return it for a NULL pointer with a non-zero length where the pointer may be NULL with a
-   length of 0.
+   halves are equal. The AES functions, the DRBG functions for their optional inputs, and the
+   digest, HMAC and SHAKE functions for the message return it for a NULL pointer with a
+   non-zero length where the pointer may be NULL with a length of 0.
+
+   The digest, HMAC and SHAKE functions also return it for:
+
+   - a hash, HMAC or SHAKE handle of another type or kind;
+   - a finalized hash or HMAC handle, and an update of a SHAKE handle after its first squeeze;
+   - a hash, HMAC or SHAKE handle that another thread was using at a `fork`, in the child;
+   - an HMAC key shorter than 14 bytes, or longer than 65,536;
+   - a message past the length bound of the SHA-2 function.
    */
   OXI_RESULT_INVALID_INPUT = 5,
   /*
@@ -140,14 +186,15 @@ typedef enum {
   OXI_RESULT_RESEED_REQUIRED = 9,
   /*
    Caller passed a NULL pointer where one is required, or a NULL pointer with a non-zero
-   length. The AES functions, and the DRBG functions for their optional inputs, return
-   `InvalidInput = 5` in the second case.
+   length. The AES functions, the DRBG functions for their optional inputs, and the digest,
+   HMAC and SHAKE functions for the message return `InvalidInput = 5` in the second case.
    */
   OXI_RESULT_NULL_POINTER = 10,
   /*
    Caller-allocated output buffer is smaller than the documented minimum. For AES-KWP,
    `out_cap` is below the wrapped length or, once the key has verified, below the unwrapped
-   length. Nothing is written.
+   length. For `oxi_hash_finalize` and `oxi_hmac_finalize`, `out_cap` is below the length of
+   the digest or MAC. Nothing is written.
    */
   OXI_RESULT_BUFFER_TOO_SMALL = 11,
   /*
@@ -166,9 +213,13 @@ typedef enum {
      `oxi_tls12_key_expansion_<hash>`;
    - a PBKDF2 or SP 800-108 output above the C functions' 16,320-byte
      maximum, from `oxi_pbkdf2_hmac_<hash>` and each `oxi_kbkdf_*`
-     function.
+     function;
+   - a SHAKE request above 65,536 bytes, from `oxi_shake128`,
+     `oxi_shake256` and `oxi_shake_squeeze`.
 
-   A DRBG request can be split into several calls. A KDF cannot: a
+   A DRBG request can be split into several calls, and a longer SHAKE
+   output comes from successive `oxi_shake_squeeze` calls on one handle.
+   A KDF request cannot be split: a
    second call with the same inputs returns the same bytes, so the
    remedy there is an output within the maximum.
    */
@@ -270,7 +321,8 @@ typedef enum {
    */
   OXI_RESULT_RBG_TOO_WEAK = 31,
   /*
-   The DRBG handle is in use by another call, or the module's seed path
+   The DRBG handle, or the hash, HMAC or SHAKE handle, is in use by
+   another call, or the module's seed path
    was held by another thread for longer than its wait bound. No output
    was written; retry after a pause. A call that finds the handle in use
    changes nothing. When the seed path was busy, an `oxi_aes_gcm_seal`
@@ -297,7 +349,8 @@ typedef enum {
   /*
    Memory could not be allocated, for the handle in a constructor or for
    the buffer in which an operation stages its output, as every AES
-   operation but `oxi_aes_cmac_verify` does. Or a case that should not
+   operation but `oxi_aes_cmac_verify` and the three functions that write
+   SHAKE output do. Or a case that should not
    happen, including an error variant this mapping does not name.
    */
   OXI_RESULT_INTERNAL = 255,
@@ -491,6 +544,22 @@ typedef struct OxiEcdsaP256PrivateKey OxiEcdsaP256PrivateKey;
 typedef struct OxiEcdsaP384PrivateKey OxiEcdsaP384PrivateKey;
 
 /*
+ Opaque hash handle: one of the ten SHA-2 and SHA-3 digests, fixed by the
+ constructor, over a message taken in parts. Built by an `oxi_sha*_new`
+ function, released by [`oxi_hash_free`], and refused with
+ `InvalidInput = 5` by the functions of every other handle type.
+
+ Several threads may call [`oxi_hash_update`] and [`oxi_hash_finalize`]
+ with the same handle: one call at a time holds it, and a call that finds
+ it held returns `Busy = 32` and changes nothing. A handle no call held at
+ a `fork` works in the child as in the parent, each continuing the same
+ message. One a thread of the parent held is refused in the child with
+ `InvalidInput = 5`, and the child frees it. A process id reused after the
+ parent exits is not detected.
+ */
+typedef struct OxiHash OxiHash;
+
+/*
  Opaque Hash_DRBG-SHA-256 handle. See `OxiHmacDrbgSha256`.
 
  The handle is seeded by the module: `_instantiate_from_module` draws its
@@ -531,6 +600,16 @@ typedef struct OxiHashDrbgSha384 OxiHashDrbgSha384;
 
  */
 typedef struct OxiHashDrbgSha512 OxiHashDrbgSha512;
+
+/*
+ Opaque HMAC handle: one of seven HMAC functions, fixed by the constructor,
+ keyed, over a message taken in parts. Built by an `oxi_hmac_sha*_new`
+ function, released by [`oxi_hmac_free`], and refused with
+ `InvalidInput = 5` by the functions of every other handle type.
+
+ Threads and `fork` are as for [`OxiHash`].
+ */
+typedef struct OxiHmac OxiHmac;
 
 /*
  Opaque HMAC_DRBG-SHA-256 handle. The internal layout
@@ -597,6 +676,17 @@ typedef struct OxiRsaPrivateKey3072 OxiRsaPrivateKey3072;
 
  */
 typedef struct OxiRsaPrivateKey4096 OxiRsaPrivateKey4096;
+
+/*
+ Opaque SHAKE handle: SHAKE128 or SHAKE256, fixed by the constructor, over
+ a message taken in parts, whose output is read in parts. Built by
+ [`oxi_shake128_new`] or [`oxi_shake256_new`], released by
+ [`oxi_shake_free`], and refused with `InvalidInput = 5` by the functions
+ of every other handle type.
+
+ Threads and `fork` are as for [`OxiHash`].
+ */
+typedef struct OxiShake OxiShake;
 
 #ifdef __cplusplus
 extern "C" {
@@ -936,329 +1026,6 @@ int oxi_integrity_key_fingerprint(uint8_t *out, uintptr_t out_len);
  `usize`.
  */
 int oxi_integrity_status_detail(uint8_t *out, uintptr_t out_len, uintptr_t *written);
-
-/*
- Compute SHA-256 over `data_len` bytes at `data_ptr`.
-
- `out` must point to a buffer of at least 32 bytes.
-
- # Safety
-
- Caller must ensure `data_ptr` is valid for `data_len` bytes
- and `out` is valid for 32 bytes.
- */
-int oxi_sha256(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
-
-/*
- Compute SHA-512 over `data_len` bytes at `data_ptr`.
-
- `out` must point to a buffer of at least 64 bytes.
-
- # Safety
-
- Caller must ensure `data_ptr` is valid for `data_len` bytes
- and `out` is valid for 64 bytes.
- */
-int oxi_sha512(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
-
-/*
- Compute SHA-224 over `data_len` bytes at `data_ptr`.
-
- `out` must point to a buffer of at least 28 bytes.
-
- # Safety
-
- Caller must ensure `data_ptr` is valid for `data_len` bytes
- and `out` is valid for 28 bytes.
- */
-int oxi_sha224(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
-
-/*
- Compute SHA-384 over `data_len` bytes at `data_ptr`.
-
- `out` must point to a buffer of at least 48 bytes.
-
- # Safety
-
- Caller must ensure `data_ptr` is valid for `data_len` bytes
- and `out` is valid for 48 bytes.
- */
-int oxi_sha384(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
-
-/*
- Compute SHA-512/224 over `data_len` bytes at `data_ptr`.
-
- `out` must point to a buffer of at least 28 bytes.
-
- # Safety
-
- Caller must ensure `data_ptr` is valid for `data_len` bytes
- and `out` is valid for 28 bytes.
- */
-int oxi_sha512_224(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
-
-/*
- Compute SHA-512/256 over `data_len` bytes at `data_ptr`.
-
- `out` must point to a buffer of at least 32 bytes.
-
- # Safety
-
- Caller must ensure `data_ptr` is valid for `data_len` bytes
- and `out` is valid for 32 bytes.
- */
-int oxi_sha512_256(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
-
-/*
- Compute SHA3-224 over `data_len` bytes at `data_ptr`.
-
- `out` must point to a buffer of at least 28 bytes.
-
- # Safety
-
- Caller must ensure `data_ptr` is valid for `data_len` bytes
- and `out` is valid for 28 bytes.
- */
-int oxi_sha3_224(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
-
-/*
- Compute SHA3-256 over `data_len` bytes at `data_ptr`.
-
- `out` must point to a buffer of at least 32 bytes.
-
- # Safety
-
- Caller must ensure `data_ptr` is valid for `data_len` bytes
- and `out` is valid for 32 bytes.
- */
-int oxi_sha3_256(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
-
-/*
- Compute SHA3-384 over `data_len` bytes at `data_ptr`.
-
- `out` must point to a buffer of at least 48 bytes.
-
- # Safety
-
- Caller must ensure `data_ptr` is valid for `data_len` bytes
- and `out` is valid for 48 bytes.
- */
-int oxi_sha3_384(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
-
-/*
- Compute SHA3-512 over `data_len` bytes at `data_ptr`.
-
- `out` must point to a buffer of at least 64 bytes.
-
- # Safety
-
- Caller must ensure `data_ptr` is valid for `data_len` bytes
- and `out` is valid for 64 bytes.
- */
-int oxi_sha3_512(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
-
-/*
- Compute HMAC-SHA-256 over `data_len` bytes with the given key.
-
- `out` must point to a buffer of at least 32 bytes.
-
- Returns `Ok = 0` on success, otherwise the first of, in this order:
- - For the key, then the data: `NullPointer = 10` when the pointer is NULL
-   with a non-zero length; `InvalidInput = 5` when the length exceeds
-   `SIZE_MAX / 2`.
- - `NullPointer = 10`: `out` is NULL.
- - `NotOperational = 1`: the module is not operational.
- - `AlgorithmRestricted = 6`: the active profile does not admit
-   `HMAC-SHA-256`.
- - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
- - `NotOperational = 1`: the module leaves the operational state before the
-   MAC is copied.
-
- A refusal leaves `out` untouched.
-
- # Safety
-
- All pointer/length pairs must be valid.
- */
-int oxi_hmac_sha256(const uint8_t *key_ptr,
-                    uintptr_t key_len,
-                    const uint8_t *data_ptr,
-                    uintptr_t data_len,
-                    uint8_t *out);
-
-/*
- Compute HMAC-SHA-384 over `data_len` bytes with the given key.
-
- `out` must point to a buffer of at least 48 bytes.
-
- Every profile admits `HMAC-SHA-384`.
-
- Returns `Ok = 0` on success, otherwise the first of, in this order:
- - For the key, then the data: `NullPointer = 10` when the pointer is NULL
-   with a non-zero length; `InvalidInput = 5` when the length exceeds
-   `SIZE_MAX / 2`.
- - `NullPointer = 10`: `out` is NULL.
- - `NotOperational = 1`: the module is not operational.
- - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
- - `NotOperational = 1`: the module leaves the operational state before the
-   MAC is copied.
-
- A refusal leaves `out` untouched.
-
- # Safety
-
- All pointer/length pairs must be valid.
- */
-int oxi_hmac_sha384(const uint8_t *key_ptr,
-                    uintptr_t key_len,
-                    const uint8_t *data_ptr,
-                    uintptr_t data_len,
-                    uint8_t *out);
-
-/*
- Compute HMAC-SHA-512 over `data_len` bytes with the given key.
-
- `out` must point to a buffer of at least 64 bytes.
-
- Returns `Ok = 0` on success, otherwise the first of, in this order:
- - For the key, then the data: `NullPointer = 10` when the pointer is NULL
-   with a non-zero length; `InvalidInput = 5` when the length exceeds
-   `SIZE_MAX / 2`.
- - `NullPointer = 10`: `out` is NULL.
- - `NotOperational = 1`: the module is not operational.
- - `AlgorithmRestricted = 6`: the active profile does not admit
-   `HMAC-SHA-512`.
- - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
- - `NotOperational = 1`: the module leaves the operational state before the
-   MAC is copied.
-
- A refusal leaves `out` untouched.
-
- # Safety
-
- All pointer/length pairs must be valid.
- */
-int oxi_hmac_sha512(const uint8_t *key_ptr,
-                    uintptr_t key_len,
-                    const uint8_t *data_ptr,
-                    uintptr_t data_len,
-                    uint8_t *out);
-
-/*
- Compute HMAC-SHA3-224 over `data_len` bytes with the given key.
-
- `out` must point to a buffer of at least 28 bytes.
-
- Returns `Ok = 0` on success, otherwise the first of, in this order:
- - For the key, then the data: `NullPointer = 10` when the pointer is NULL
-   with a non-zero length; `InvalidInput = 5` when the length exceeds
-   `SIZE_MAX / 2`.
- - `NullPointer = 10`: `out` is NULL.
- - `NotOperational = 1`: the module is not operational.
- - `AlgorithmRestricted = 6`: the active profile does not admit
-   `HMAC-SHA3-224`.
- - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
- - `NotOperational = 1`: the module leaves the operational state before the
-   MAC is copied.
-
- A refusal leaves `out` untouched.
-
- # Safety
-
- All pointer/length pairs must be valid.
- */
-int oxi_hmac_sha3_224(const uint8_t *key_ptr,
-                      uintptr_t key_len,
-                      const uint8_t *data_ptr,
-                      uintptr_t data_len,
-                      uint8_t *out);
-
-/*
- Compute HMAC-SHA3-256 over `data_len` bytes with the given key.
-
- `out` must point to a buffer of at least 32 bytes.
-
- Returns `Ok = 0` on success, otherwise the first of, in this order:
- - For the key, then the data: `NullPointer = 10` when the pointer is NULL
-   with a non-zero length; `InvalidInput = 5` when the length exceeds
-   `SIZE_MAX / 2`.
- - `NullPointer = 10`: `out` is NULL.
- - `NotOperational = 1`: the module is not operational.
- - `AlgorithmRestricted = 6`: the active profile does not admit
-   `HMAC-SHA3-256`.
- - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
- - `NotOperational = 1`: the module leaves the operational state before the
-   MAC is copied.
-
- A refusal leaves `out` untouched.
-
- # Safety
-
- All pointer/length pairs must be valid.
- */
-int oxi_hmac_sha3_256(const uint8_t *key_ptr,
-                      uintptr_t key_len,
-                      const uint8_t *data_ptr,
-                      uintptr_t data_len,
-                      uint8_t *out);
-
-/*
- Compute HMAC-SHA3-384 over `data_len` bytes with the given key.
-
- `out` must point to a buffer of at least 48 bytes.
-
- Returns `Ok = 0` on success, otherwise the first of, in this order:
- - For the key, then the data: `NullPointer = 10` when the pointer is NULL
-   with a non-zero length; `InvalidInput = 5` when the length exceeds
-   `SIZE_MAX / 2`.
- - `NullPointer = 10`: `out` is NULL.
- - `NotOperational = 1`: the module is not operational.
- - `AlgorithmRestricted = 6`: the active profile does not admit
-   `HMAC-SHA3-384`.
- - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
- - `NotOperational = 1`: the module leaves the operational state before the
-   MAC is copied.
-
- A refusal leaves `out` untouched.
-
- # Safety
-
- All pointer/length pairs must be valid.
- */
-int oxi_hmac_sha3_384(const uint8_t *key_ptr,
-                      uintptr_t key_len,
-                      const uint8_t *data_ptr,
-                      uintptr_t data_len,
-                      uint8_t *out);
-
-/*
- Compute HMAC-SHA3-512 over `data_len` bytes with the given key.
-
- `out` must point to a buffer of at least 64 bytes.
-
- Returns `Ok = 0` on success, otherwise the first of, in this order:
- - For the key, then the data: `NullPointer = 10` when the pointer is NULL
-   with a non-zero length; `InvalidInput = 5` when the length exceeds
-   `SIZE_MAX / 2`.
- - `NullPointer = 10`: `out` is NULL.
- - `NotOperational = 1`: the module is not operational.
- - `AlgorithmRestricted = 6`: the active profile does not admit
-   `HMAC-SHA3-512`.
- - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
- - `NotOperational = 1`: the module leaves the operational state before the
-   MAC is copied.
-
- A refusal leaves `out` untouched.
-
- # Safety
-
- All pointer/length pairs must be valid.
- */
-int oxi_hmac_sha3_512(const uint8_t *key_ptr,
-                      uintptr_t key_len,
-                      const uint8_t *data_ptr,
-                      uintptr_t data_len,
-                      uint8_t *out);
 
 /*
  Derive the uncompressed SEC1 public key for an ECDSA P-256 private
@@ -9888,6 +9655,1499 @@ int oxi_ctr_drbg_aes256_generate_df(OxiCtrDrbgAes256 *handle,
                                     uintptr_t additional_input_len,
                                     uint8_t *out,
                                     uintptr_t out_len);
+
+/*
+ Compute the SHA-224 digest of `data_len` bytes at `data_ptr` (FIPS 180-4
+ §6.3).
+
+ Gated on the service `SHA-224`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `data_ptr`, `data_len` readable bytes, NULL only with a length
+ of 0; `out`, 28 writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`;
+   `data_len` exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the message is absorbed.
+ - `InvalidInput = 5`: the message is longer than 2^61 − 1 bytes.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the digest is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_sha224(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
+
+/*
+ Compute the SHA-256 digest of `data_len` bytes at `data_ptr` (FIPS 180-4
+ §6.2).
+
+ Gated on the service `SHA-256`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `data_ptr`, `data_len` readable bytes, NULL only with a length
+ of 0; `out`, 32 writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`;
+   `data_len` exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the message is absorbed.
+ - `InvalidInput = 5`: the message is longer than 2^61 − 1 bytes.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the digest is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_sha256(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
+
+/*
+ Compute the SHA-384 digest of `data_len` bytes at `data_ptr` (FIPS 180-4
+ §6.5).
+
+ Gated on the service `SHA-384`, refused whenever the module is not
+ operational, the error state included. Every profile admits it.
+
+ Buffers: `data_ptr`, `data_len` readable bytes, NULL only with a length
+ of 0; `out`, 48 writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`;
+   `data_len` exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the digest is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_sha384(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
+
+/*
+ Compute the SHA-512 digest of `data_len` bytes at `data_ptr` (FIPS 180-4
+ §6.4).
+
+ Gated on the service `SHA-512`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `data_ptr`, `data_len` readable bytes, NULL only with a length
+ of 0; `out`, 64 writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`;
+   `data_len` exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the digest is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_sha512(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
+
+/*
+ Compute the SHA-512/224 digest of `data_len` bytes at `data_ptr` (FIPS
+ 180-4 §6.6).
+
+ Gated on the service `SHA-512/224`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `data_ptr`, `data_len` readable bytes, NULL only with a length
+ of 0; `out`, 28 writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`;
+   `data_len` exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the digest is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_sha512_224(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
+
+/*
+ Compute the SHA-512/256 digest of `data_len` bytes at `data_ptr` (FIPS
+ 180-4 §6.7).
+
+ Gated on the service `SHA-512/256`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `data_ptr`, `data_len` readable bytes, NULL only with a length
+ of 0; `out`, 32 writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`;
+   `data_len` exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the digest is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_sha512_256(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
+
+/*
+ Compute the SHA3-224 digest of `data_len` bytes at `data_ptr` (FIPS 202
+ §6.1).
+
+ Gated on the service `SHA3-224`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `data_ptr`, `data_len` readable bytes, NULL only with a length
+ of 0; `out`, 28 writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`;
+   `data_len` exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the digest is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_sha3_224(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
+
+/*
+ Compute the SHA3-256 digest of `data_len` bytes at `data_ptr` (FIPS 202
+ §6.1).
+
+ Gated on the service `SHA3-256`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `data_ptr`, `data_len` readable bytes, NULL only with a length
+ of 0; `out`, 32 writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`;
+   `data_len` exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the digest is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_sha3_256(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
+
+/*
+ Compute the SHA3-384 digest of `data_len` bytes at `data_ptr` (FIPS 202
+ §6.1).
+
+ Gated on the service `SHA3-384`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `data_ptr`, `data_len` readable bytes, NULL only with a length
+ of 0; `out`, 48 writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`;
+   `data_len` exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the digest is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_sha3_384(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
+
+/*
+ Compute the SHA3-512 digest of `data_len` bytes at `data_ptr` (FIPS 202
+ §6.1).
+
+ Gated on the service `SHA3-512`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `data_ptr`, `data_len` readable bytes, NULL only with a length
+ of 0; `out`, 64 writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`;
+   `data_len` exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the digest is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_sha3_512(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
+
+/*
+ Compute HMAC-SHA-256 over `data_len` bytes at `data_ptr` (FIPS 198-1 §4).
+
+ Gated on the service `HMAC-SHA-256`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `out`, 32
+ writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the key or the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set or the message is absorbed.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536, or the
+   message is longer than 2^61 − 65 bytes.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the MAC is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha256(const uint8_t *key_ptr,
+                    uintptr_t key_len,
+                    const uint8_t *data_ptr,
+                    uintptr_t data_len,
+                    uint8_t *out);
+
+/*
+ Compute HMAC-SHA-384 over `data_len` bytes at `data_ptr` (FIPS 198-1 §4).
+
+ Gated on the service `HMAC-SHA-384`, refused whenever the module is not
+ operational, the error state included. Every profile admits it.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `out`, 48
+ writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the key or the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the MAC is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha384(const uint8_t *key_ptr,
+                    uintptr_t key_len,
+                    const uint8_t *data_ptr,
+                    uintptr_t data_len,
+                    uint8_t *out);
+
+/*
+ Compute HMAC-SHA-512 over `data_len` bytes at `data_ptr` (FIPS 198-1 §4).
+
+ Gated on the service `HMAC-SHA-512`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `out`, 64
+ writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the key or the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the MAC is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha512(const uint8_t *key_ptr,
+                    uintptr_t key_len,
+                    const uint8_t *data_ptr,
+                    uintptr_t data_len,
+                    uint8_t *out);
+
+/*
+ Compute HMAC-SHA3-224 over `data_len` bytes at `data_ptr` (FIPS 198-1
+ §4).
+
+ Gated on the service `HMAC-SHA3-224`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `out`, 28
+ writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the key or the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the MAC is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha3_224(const uint8_t *key_ptr,
+                      uintptr_t key_len,
+                      const uint8_t *data_ptr,
+                      uintptr_t data_len,
+                      uint8_t *out);
+
+/*
+ Compute HMAC-SHA3-256 over `data_len` bytes at `data_ptr` (FIPS 198-1
+ §4).
+
+ Gated on the service `HMAC-SHA3-256`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `out`, 32
+ writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the key or the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the MAC is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha3_256(const uint8_t *key_ptr,
+                      uintptr_t key_len,
+                      const uint8_t *data_ptr,
+                      uintptr_t data_len,
+                      uint8_t *out);
+
+/*
+ Compute HMAC-SHA3-384 over `data_len` bytes at `data_ptr` (FIPS 198-1
+ §4).
+
+ Gated on the service `HMAC-SHA3-384`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `out`, 48
+ writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the key or the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the MAC is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha3_384(const uint8_t *key_ptr,
+                      uintptr_t key_len,
+                      const uint8_t *data_ptr,
+                      uintptr_t data_len,
+                      uint8_t *out);
+
+/*
+ Compute HMAC-SHA3-512 over `data_len` bytes at `data_ptr` (FIPS 198-1
+ §4).
+
+ Gated on the service `HMAC-SHA3-512`, refused whenever the module is not
+ operational, the error state included.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `out`, 64
+ writable bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the key or the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the MAC is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha3_512(const uint8_t *key_ptr,
+                      uintptr_t key_len,
+                      const uint8_t *data_ptr,
+                      uintptr_t data_len,
+                      uint8_t *out);
+
+/*
+ Compute `out_len` bytes of SHAKE128 output over `data_len` bytes at
+ `data_ptr` (FIPS 202 §6.2).
+
+ Gated on the service `SHAKE128`, refused whenever the module is not
+ operational, the error state included. For more output than one call
+ serves, use an [`OxiShake`] handle.
+
+ Buffers: `data_ptr`, `data_len` readable bytes, NULL only with a length
+ of 0; `out`, `out_len` writable bytes, 0 to 65,536, never NULL.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL, whatever `out_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `OutputTooLong = 12`: `out_len` exceeds 65,536.
+ - `Internal = 255`: no memory can be had for the staged output.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the output is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_shake128(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out, uintptr_t out_len);
+
+/*
+ Compute `out_len` bytes of SHAKE256 output over `data_len` bytes at
+ `data_ptr` (FIPS 202 §6.2).
+
+ Gated on the service `SHAKE256`, refused whenever the module is not
+ operational, the error state included. For more output than one call
+ serves, use an [`OxiShake`] handle.
+
+ Buffers: `data_ptr`, `data_len` readable bytes, NULL only with a length
+ of 0; `out`, `out_len` writable bytes, 0 to 65,536, never NULL.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL, whatever `out_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; a buffer runs past the end of the
+   address space; or `out` shares a byte with the data.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `OutputTooLong = 12`: `out_len` exceeds 65,536.
+ - `Internal = 255`: no memory can be had for the staged output.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the output is copied.
+
+ A refusal leaves `out` untouched.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_shake256(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out, uintptr_t out_len);
+
+/*
+ Construct a handle that computes one SHA-224 digest.
+
+ Gated on the service `SHA-224`, refused whenever the module is not
+ operational, the error state included. The caller owns the handle and
+ releases it with [`oxi_hash_free`].
+
+ Buffers: `out`, one writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: the pointer at `out` runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the object is built.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `out` must be NULL or valid for a write of one pointer.
+ */
+int oxi_sha224_new(OxiHash **out);
+
+/*
+ Construct a handle that computes one SHA-256 digest.
+
+ Gated on the service `SHA-256`, refused whenever the module is not
+ operational, the error state included. The caller owns the handle and
+ releases it with [`oxi_hash_free`].
+
+ Buffers: `out`, one writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: the pointer at `out` runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the object is built.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `out` must be NULL or valid for a write of one pointer.
+ */
+int oxi_sha256_new(OxiHash **out);
+
+/*
+ Construct a handle that computes one SHA-384 digest.
+
+ Gated on the service `SHA-384`, refused whenever the module is not
+ operational, the error state included. Every profile admits it. The
+ caller owns the handle and releases it with [`oxi_hash_free`].
+
+ Buffers: `out`, one writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: the pointer at `out` runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the object is built.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `out` must be NULL or valid for a write of one pointer.
+ */
+int oxi_sha384_new(OxiHash **out);
+
+/*
+ Construct a handle that computes one SHA-512 digest.
+
+ Gated on the service `SHA-512`, refused whenever the module is not
+ operational, the error state included. The caller owns the handle and
+ releases it with [`oxi_hash_free`].
+
+ Buffers: `out`, one writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: the pointer at `out` runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the object is built.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `out` must be NULL or valid for a write of one pointer.
+ */
+int oxi_sha512_new(OxiHash **out);
+
+/*
+ Construct a handle that computes one SHA-512/224 digest.
+
+ Gated on the service `SHA-512/224`, refused whenever the module is not
+ operational, the error state included. The caller owns the handle and
+ releases it with [`oxi_hash_free`].
+
+ Buffers: `out`, one writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: the pointer at `out` runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the object is built.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `out` must be NULL or valid for a write of one pointer.
+ */
+int oxi_sha512_224_new(OxiHash **out);
+
+/*
+ Construct a handle that computes one SHA-512/256 digest.
+
+ Gated on the service `SHA-512/256`, refused whenever the module is not
+ operational, the error state included. The caller owns the handle and
+ releases it with [`oxi_hash_free`].
+
+ Buffers: `out`, one writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: the pointer at `out` runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the object is built.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `out` must be NULL or valid for a write of one pointer.
+ */
+int oxi_sha512_256_new(OxiHash **out);
+
+/*
+ Construct a handle that computes one SHA3-224 digest.
+
+ Gated on the service `SHA3-224`, refused whenever the module is not
+ operational, the error state included. The caller owns the handle and
+ releases it with [`oxi_hash_free`].
+
+ Buffers: `out`, one writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: the pointer at `out` runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the object is built.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `out` must be NULL or valid for a write of one pointer.
+ */
+int oxi_sha3_224_new(OxiHash **out);
+
+/*
+ Construct a handle that computes one SHA3-256 digest.
+
+ Gated on the service `SHA3-256`, refused whenever the module is not
+ operational, the error state included. The caller owns the handle and
+ releases it with [`oxi_hash_free`].
+
+ Buffers: `out`, one writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: the pointer at `out` runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the object is built.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `out` must be NULL or valid for a write of one pointer.
+ */
+int oxi_sha3_256_new(OxiHash **out);
+
+/*
+ Construct a handle that computes one SHA3-384 digest.
+
+ Gated on the service `SHA3-384`, refused whenever the module is not
+ operational, the error state included. The caller owns the handle and
+ releases it with [`oxi_hash_free`].
+
+ Buffers: `out`, one writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: the pointer at `out` runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the object is built.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `out` must be NULL or valid for a write of one pointer.
+ */
+int oxi_sha3_384_new(OxiHash **out);
+
+/*
+ Construct a handle that computes one SHA3-512 digest.
+
+ Gated on the service `SHA3-512`, refused whenever the module is not
+ operational, the error state included. The caller owns the handle and
+ releases it with [`oxi_hash_free`].
+
+ Buffers: `out`, one writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: the pointer at `out` runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the object is built.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `out` must be NULL or valid for a write of one pointer.
+ */
+int oxi_sha3_512_new(OxiHash **out);
+
+/*
+ Absorb the next `data_len` bytes of a hash handle's message.
+
+ Refused whenever the module is not operational, the error state included.
+ `Ok = 0` acknowledges the call only. A SHA-224 or SHA-256 message that
+ passes 2^61 − 1 bytes, or another SHA-2 message that passes 2^64 − 1, is
+ refused by [`oxi_hash_finalize`]: the update that passes the bound
+ returns `Ok = 0` and zeroizes the hash state.
+
+ Buffers: `h`, a handle from an `oxi_sha*_new` function; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `h` is NULL.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`;
+   `data_len` exceeds `SIZE_MAX / 2`; the data runs past the end of the
+   address space; `h` is a handle of another type; or the data shares a
+   byte with the handle.
+ - `NotOperational = 1`: the module is not operational.
+ - `InvalidInput = 5`: a thread of the parent process held the handle at
+   `fork`.
+ - `Busy = 32`: another call holds the handle.
+ - `InvalidInput = 5`: the handle is finalized.
+
+ A refusal leaves the handle as it was. An update during which the module
+ fails can return `Ok = 0`: the state is zeroized when the update finds
+ the failure, and otherwise when the handle is freed, and no later call on
+ the handle releases output.
+
+ # Safety
+
+ `h` must be NULL or a live handle; `data_ptr` NULL or valid for reads of
+ `data_len` bytes.
+ */
+int oxi_hash_update(OxiHash *h, const uint8_t *data_ptr, uintptr_t data_len);
+
+/*
+ Write the digest of a hash handle's message to `out` and finalize the
+ handle, which then accepts only [`oxi_hash_free`].
+
+ Refused whenever the module is not operational, the error state included.
+ Exactly the digest length is written: 28 bytes for SHA-224, SHA-512/224
+ and SHA3-224, 32 for SHA-256, SHA-512/256 and SHA3-256, 48 for SHA-384
+ and SHA3-384, 64 for SHA-512 and SHA3-512. The bytes of `out` past it are
+ untouched.
+
+ Buffers: `h`, a handle from an `oxi_sha*_new` function; `out`, `out_cap`
+ writable bytes, at least the digest length.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `h` or `out` is NULL, whatever `out_cap` is.
+ - `InvalidInput = 5`: `out_cap` exceeds `SIZE_MAX / 2`; the output runs
+   past the end of the address space; `h` is a handle of another type; or
+   the output shares a byte with the handle.
+ - `NotOperational = 1`: the module is not operational.
+ - `InvalidInput = 5`: a thread of the parent process held the handle at
+   `fork`.
+ - `Busy = 32`: another call holds the handle.
+ - `InvalidInput = 5`: the handle is already finalized.
+ - `BufferTooSmall = 11`: `out_cap` is below the digest length.
+ - `InvalidInput = 5`: a SHA-2 message passed its length bound.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the digest is copied.
+
+ A refusal leaves `out` untouched. The refusals up to `BufferTooSmall`
+ leave the handle as it was. The two after it leave the handle finalized
+ and its hash state zeroized, as success does.
+
+ # Safety
+
+ `h` must be NULL or a live handle; `out` NULL or valid for writes of
+ `out_cap` bytes.
+ */
+int oxi_hash_finalize(OxiHash *h, uint8_t *out, uintptr_t out_cap);
+
+/*
+ Free a hash handle. NULL is a no-op, and a handle of another type is not
+ freed and stays live.
+
+ Works in every module state. The hash state is zeroized, then every byte
+ of the handle, before its memory is released. Freeing a handle another
+ thread is using, or freeing one twice, is undefined behaviour.
+
+ # Safety
+
+ `h` must be NULL or a live handle that no other thread is using.
+ */
+void oxi_hash_free(OxiHash *h);
+
+/*
+ Construct a handle that computes one HMAC-SHA-256 MAC under a key of
+ `key_len` bytes.
+
+ Gated on the service `HMAC-SHA-256`, refused whenever the module is not
+ operational, the error state included. The key is absorbed into the
+ handle; the caller keeps its own copy and zeroizes it. The caller owns
+ the handle and releases it with [`oxi_hmac_free`].
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `out`, one
+ writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `key_len` exceeds `SIZE_MAX / 2`; a buffer runs
+   past the end of the address space; or the pointer at `out` shares a
+   byte with the key.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `key_ptr` must be NULL or valid for reads of `key_len` bytes, and `out`
+ NULL or valid for a write of one pointer.
+ */
+int oxi_hmac_sha256_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out);
+
+/*
+ Construct a handle that computes one HMAC-SHA-384 MAC under a key of
+ `key_len` bytes.
+
+ Gated on the service `HMAC-SHA-384`, refused whenever the module is not
+ operational, the error state included. Every profile admits it. The key
+ is absorbed into the handle; the caller keeps its own copy and zeroizes
+ it. The caller owns the handle and releases it with [`oxi_hmac_free`].
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `out`, one
+ writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `key_len` exceeds `SIZE_MAX / 2`; a buffer runs
+   past the end of the address space; or the pointer at `out` shares a
+   byte with the key.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `key_ptr` must be NULL or valid for reads of `key_len` bytes, and `out`
+ NULL or valid for a write of one pointer.
+ */
+int oxi_hmac_sha384_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out);
+
+/*
+ Construct a handle that computes one HMAC-SHA-512 MAC under a key of
+ `key_len` bytes.
+
+ Gated on the service `HMAC-SHA-512`, refused whenever the module is not
+ operational, the error state included. The key is absorbed into the
+ handle; the caller keeps its own copy and zeroizes it. The caller owns
+ the handle and releases it with [`oxi_hmac_free`].
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `out`, one
+ writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `key_len` exceeds `SIZE_MAX / 2`; a buffer runs
+   past the end of the address space; or the pointer at `out` shares a
+   byte with the key.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `key_ptr` must be NULL or valid for reads of `key_len` bytes, and `out`
+ NULL or valid for a write of one pointer.
+ */
+int oxi_hmac_sha512_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out);
+
+/*
+ Construct a handle that computes one HMAC-SHA3-224 MAC under a key of
+ `key_len` bytes.
+
+ Gated on the service `HMAC-SHA3-224`, refused whenever the module is not
+ operational, the error state included. The key is absorbed into the
+ handle; the caller keeps its own copy and zeroizes it. The caller owns
+ the handle and releases it with [`oxi_hmac_free`].
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `out`, one
+ writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `key_len` exceeds `SIZE_MAX / 2`; a buffer runs
+   past the end of the address space; or the pointer at `out` shares a
+   byte with the key.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `key_ptr` must be NULL or valid for reads of `key_len` bytes, and `out`
+ NULL or valid for a write of one pointer.
+ */
+int oxi_hmac_sha3_224_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out);
+
+/*
+ Construct a handle that computes one HMAC-SHA3-256 MAC under a key of
+ `key_len` bytes.
+
+ Gated on the service `HMAC-SHA3-256`, refused whenever the module is not
+ operational, the error state included. The key is absorbed into the
+ handle; the caller keeps its own copy and zeroizes it. The caller owns
+ the handle and releases it with [`oxi_hmac_free`].
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `out`, one
+ writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `key_len` exceeds `SIZE_MAX / 2`; a buffer runs
+   past the end of the address space; or the pointer at `out` shares a
+   byte with the key.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `key_ptr` must be NULL or valid for reads of `key_len` bytes, and `out`
+ NULL or valid for a write of one pointer.
+ */
+int oxi_hmac_sha3_256_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out);
+
+/*
+ Construct a handle that computes one HMAC-SHA3-384 MAC under a key of
+ `key_len` bytes.
+
+ Gated on the service `HMAC-SHA3-384`, refused whenever the module is not
+ operational, the error state included. The key is absorbed into the
+ handle; the caller keeps its own copy and zeroizes it. The caller owns
+ the handle and releases it with [`oxi_hmac_free`].
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `out`, one
+ writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `key_len` exceeds `SIZE_MAX / 2`; a buffer runs
+   past the end of the address space; or the pointer at `out` shares a
+   byte with the key.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `key_ptr` must be NULL or valid for reads of `key_len` bytes, and `out`
+ NULL or valid for a write of one pointer.
+ */
+int oxi_hmac_sha3_384_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out);
+
+/*
+ Construct a handle that computes one HMAC-SHA3-512 MAC under a key of
+ `key_len` bytes.
+
+ Gated on the service `HMAC-SHA3-512`, refused whenever the module is not
+ operational, the error state included. The key is absorbed into the
+ handle; the caller keeps its own copy and zeroizes it. The caller owns
+ the handle and releases it with [`oxi_hmac_free`].
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `out`, one
+ writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `key_ptr` or `out` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `key_len` exceeds `SIZE_MAX / 2`; a buffer runs
+   past the end of the address space; or the pointer at `out` shares a
+   byte with the key.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `key_ptr` must be NULL or valid for reads of `key_len` bytes, and `out`
+ NULL or valid for a write of one pointer.
+ */
+int oxi_hmac_sha3_512_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out);
+
+/*
+ Absorb the next `data_len` bytes of an HMAC handle's message.
+
+ Refused whenever the module is not operational, the error state included.
+ `Ok = 0` acknowledges the call only. An HMAC-SHA-256 message that passes
+ 2^61 − 65 bytes, or an HMAC-SHA-384 or HMAC-SHA-512 message that passes
+ 2^64 − 129, is refused by [`oxi_hmac_finalize`]: the update that passes
+ the bound returns `Ok = 0` and zeroizes the keyed state.
+
+ Buffers: `h`, a handle from an `oxi_hmac_sha*_new` function; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `h` is NULL.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`;
+   `data_len` exceeds `SIZE_MAX / 2`; the data runs past the end of the
+   address space; `h` is a handle of another type; or the data shares a
+   byte with the handle.
+ - `NotOperational = 1`: the module is not operational.
+ - `InvalidInput = 5`: a thread of the parent process held the handle at
+   `fork`.
+ - `Busy = 32`: another call holds the handle.
+ - `InvalidInput = 5`: the handle is finalized.
+
+ A refusal leaves the handle as it was. An update during which the module
+ fails can return `Ok = 0`: the state is zeroized when the update finds
+ the failure, and otherwise when the handle is freed, and no later call on
+ the handle releases output.
+
+ # Safety
+
+ `h` must be NULL or a live handle; `data_ptr` NULL or valid for reads of
+ `data_len` bytes.
+ */
+int oxi_hmac_update(OxiHmac *h, const uint8_t *data_ptr, uintptr_t data_len);
+
+/*
+ Write the MAC of an HMAC handle's message to `mac_out` and finalize the
+ handle, which then accepts only [`oxi_hmac_free`].
+
+ Refused whenever the module is not operational, the error state included.
+ Exactly the MAC length is written: 28 bytes for HMAC-SHA3-224, 32 for
+ HMAC-SHA-256 and HMAC-SHA3-256, 48 for HMAC-SHA-384 and HMAC-SHA3-384, 64
+ for HMAC-SHA-512 and HMAC-SHA3-512. The bytes of `mac_out` past it are
+ untouched.
+
+ Buffers: `h`, a handle from an `oxi_hmac_sha*_new` function; `mac_out`,
+ `mac_cap` writable bytes, at least the MAC length.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `h` or `mac_out` is NULL, whatever `mac_cap` is.
+ - `InvalidInput = 5`: `mac_cap` exceeds `SIZE_MAX / 2`; the output runs
+   past the end of the address space; `h` is a handle of another type; or
+   the output shares a byte with the handle.
+ - `NotOperational = 1`: the module is not operational.
+ - `InvalidInput = 5`: a thread of the parent process held the handle at
+   `fork`.
+ - `Busy = 32`: another call holds the handle.
+ - `InvalidInput = 5`: the handle is already finalized.
+ - `BufferTooSmall = 11`: `mac_cap` is below the MAC length.
+ - `InvalidInput = 5`: an HMAC-SHA-2 message passed its length bound.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the MAC is copied.
+
+ A refusal leaves `mac_out` untouched. The refusals up to `BufferTooSmall`
+ leave the handle as it was. The two after it leave the handle finalized
+ and its keyed state zeroized, as success does.
+
+ # Safety
+
+ `h` must be NULL or a live handle; `mac_out` NULL or valid for writes of
+ `mac_cap` bytes.
+ */
+int oxi_hmac_finalize(OxiHmac *h, uint8_t *mac_out, uintptr_t mac_cap);
+
+/*
+ Free an HMAC handle. NULL is a no-op, and a handle of another type is not
+ freed and stays live.
+
+ Works in every module state. The keyed state is zeroized, then every byte
+ of the handle, before its memory is released. Freeing a handle another
+ thread is using, or freeing one twice, is undefined behaviour.
+
+ # Safety
+
+ `h` must be NULL or a live handle that no other thread is using.
+ */
+void oxi_hmac_free(OxiHmac *h);
+
+/*
+ Construct a handle that computes one SHAKE128 output string.
+
+ Gated on the service `SHAKE128`, refused whenever the module is not
+ operational, the error state included. The caller owns the handle and
+ releases it with [`oxi_shake_free`].
+
+ Buffers: `out`, one writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: the pointer at `out` runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the object is built.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `out` must be NULL or valid for a write of one pointer.
+ */
+int oxi_shake128_new(OxiShake **out);
+
+/*
+ Construct a handle that computes one SHAKE256 output string.
+
+ Gated on the service `SHAKE256`, refused whenever the module is not
+ operational, the error state included. The caller owns the handle and
+ releases it with [`oxi_shake_free`].
+
+ Buffers: `out`, one writable pointer, which receives the handle.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `out` is NULL.
+ - `InvalidInput = 5`: the pointer at `out` runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory can be had for the handle.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the object is built.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the handle is returned.
+
+ A refusal leaves `*out` untouched.
+
+ # Safety
+
+ `out` must be NULL or valid for a write of one pointer.
+ */
+int oxi_shake256_new(OxiShake **out);
+
+/*
+ Absorb the next `data_len` bytes of a SHAKE handle's message. The first
+ [`oxi_shake_squeeze`] ends the message.
+
+ Refused whenever the module is not operational, the error state included.
+ `Ok = 0` acknowledges the call only.
+
+ Buffers: `h`, a handle from [`oxi_shake128_new`] or [`oxi_shake256_new`];
+ `data_ptr`, `data_len` readable bytes, NULL only with a length of 0.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `h` is NULL.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`;
+   `data_len` exceeds `SIZE_MAX / 2`; the data runs past the end of the
+   address space; `h` is a handle of another type; or the data shares a
+   byte with the handle.
+ - `NotOperational = 1`: the module is not operational.
+ - `InvalidInput = 5`: a thread of the parent process held the handle at
+   `fork`.
+ - `Busy = 32`: another call holds the handle.
+ - `InvalidInput = 5`: the handle has been squeezed or is finalized.
+
+ A refusal leaves the handle as it was. An update during which the module
+ fails can return `Ok = 0`: the state is zeroized when the update finds
+ the failure, and otherwise when the handle is freed, and no later call on
+ the handle releases output.
+
+ # Safety
+
+ `h` must be NULL or a live handle; `data_ptr` NULL or valid for reads of
+ `data_len` bytes.
+ */
+int oxi_shake_update(OxiShake *h, const uint8_t *data_ptr, uintptr_t data_len);
+
+/*
+ Write the next `out_len` bytes of a SHAKE handle's output string to
+ `out`. The first call, one of length 0 included, ends the message.
+
+ Refused whenever the module is not operational, the error state included.
+ Successive calls return successive bytes, so a longer output is read in
+ several calls.
+
+ Buffers: `h`, a handle from [`oxi_shake128_new`] or [`oxi_shake256_new`];
+ `out`, `out_len` writable bytes, 0 to 65,536, never NULL.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - `NullPointer = 10`: `h` or `out` is NULL, whatever `out_len` is.
+ - `InvalidInput = 5`: `out_len` exceeds `SIZE_MAX / 2`; the output runs
+   past the end of the address space; `h` is a handle of another type; or
+   the output shares a byte with the handle.
+ - `NotOperational = 1`: the module is not operational.
+ - `InvalidInput = 5`: a thread of the parent process held the handle at
+   `fork`.
+ - `Busy = 32`: another call holds the handle.
+ - `InvalidInput = 5`: the handle is finalized.
+ - `OutputTooLong = 12`: `out_len` exceeds 65,536.
+ - `Internal = 255`: no memory can be had for the staged output.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the output is copied.
+
+ A refusal leaves `out` untouched. The refusals up to `Internal` leave the
+ handle as it was, still absorbing if it was. The one after it leaves the
+ handle finalized and its state zeroized: only [`oxi_shake_free`] accepts
+ it.
+
+ # Safety
+
+ `h` must be NULL or a live handle; `out` NULL or valid for writes of
+ `out_len` bytes.
+ */
+int oxi_shake_squeeze(OxiShake *h, uint8_t *out, uintptr_t out_len);
+
+/*
+ Free a SHAKE handle. NULL is a no-op, and a handle of another type is not
+ freed and stays live.
+
+ Works in every module state. The sponge state is zeroized, then every
+ byte of the handle, before its memory is released. Freeing a handle
+ another thread is using, or freeing one twice, is undefined behaviour.
+
+ # Safety
+
+ `h` must be NULL or a live handle that no other thread is using.
+ */
+void oxi_shake_free(OxiShake *h);
 
 /*
  Construct an uninstantiated handle holding HMAC_DRBG with SHA-256.

@@ -117,6 +117,7 @@
 //! the caller's buffers. This crate's staging buffer, outside the module
 //! boundary, is zeroized when the call returns.
 
+pub(crate) use self::handle::{KEY_MAGIC, OxiKeyHeader, distinct};
 use self::handle::{ModeKey, handle_key, handle_span, key_free, key_new};
 use crate::error::OxiResult as R;
 use crate::rbg::{DrbgKind, OxiDrbg, with_held, write_out};
@@ -256,17 +257,18 @@ mod handle {
     use oxicrypt_module::{Error, require_operational_for_output};
     use std::alloc::{Layout, alloc};
 
-    /// The first field of every key handle, written by this crate at
-    /// construction and read before any typed access.
+    /// The first field of every key handle, and of every hash, HMAC and SHAKE
+    /// handle, written by this crate at construction and read before any
+    /// typed access.
     #[repr(C)]
     #[derive(Clone, Copy, PartialEq, Eq)]
-    struct OxiKeyHeader {
-        kind: u32,
-        magic: u32,
+    pub(crate) struct OxiKeyHeader {
+        pub(crate) kind: u32,
+        pub(crate) magic: u32,
     }
 
     /// The magic every live key handle carries.
-    const KEY_MAGIC: u32 = 0x4F58_4B48;
+    pub(crate) const KEY_MAGIC: u32 = 0x4F58_4B48;
 
     const _: () = assert!(size_of::<OxiKeyHeader>() == 8);
 
@@ -285,7 +287,7 @@ mod handle {
     }
 
     /// Whether no two of `kinds` are equal.
-    const fn distinct(kinds: &[u32]) -> bool {
+    pub(crate) const fn distinct(kinds: &[u32]) -> bool {
         let mut rest = kinds;
         while let [first, tail @ ..] = rest {
             let mut others = tail;
@@ -549,17 +551,19 @@ pub(crate) fn disjoint(spans: &[Span]) -> Result<(), R> {
     Ok(())
 }
 
-/// Steps 1 and 2 of the check order, on one call's `handle`, as
-/// [`handle_key`] gives it, and its `ranges`, the handle's own among them:
-/// `NullPointer` when any of them is refused with it, then `InvalidInput`
-/// for any other refusal or an overlap, then the module state. Returns the
-/// handle's key.
-fn admitted<T, const N: usize>(handle: Result<T, R>, ranges: [Result<Span, R>; N]) -> Result<T, R> {
+/// Step 1 of the check order, on one call's `handle`, as [`handle_key`]
+/// gives it, and its `ranges`, the handle's own among them: `NullPointer`
+/// when any of them is refused with it, then `InvalidInput` for any other
+/// refusal or an overlap. Returns what `handle` holds.
+pub(crate) fn accepted<T, const N: usize>(
+    handle: Result<T, R>,
+    ranges: [Result<Span, R>; N],
+) -> Result<T, R> {
     let null = |e: &R| *e == R::NullPointer;
     if handle.as_ref().is_err_and(null) || ranges.iter().any(|r| r.as_ref().is_err_and(null)) {
         return Err(R::NullPointer);
     }
-    let key = handle?;
+    let held = handle?;
     let mut spans = [Span {
         start: 0,
         len: 0,
@@ -569,6 +573,13 @@ fn admitted<T, const N: usize>(handle: Result<T, R>, ranges: [Result<Span, R>; N
         *span = range?;
     }
     disjoint(&spans)?;
+    Ok(held)
+}
+
+/// Steps 1 and 2 of the check order: [`accepted`], then the module state.
+/// Returns the handle's key.
+fn admitted<T, const N: usize>(handle: Result<T, R>, ranges: [Result<Span, R>; N]) -> Result<T, R> {
+    let key = accepted(handle, ranges)?;
     require_operational().map_err(R::from)?;
     Ok(key)
 }

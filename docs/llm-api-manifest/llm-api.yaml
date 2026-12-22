@@ -429,6 +429,14 @@ families:
     description: HMAC keyed-hasher types exposing new/update/finalize_into with zeroize-on-drop ipad/opad state, neither Clone nor Debug.
     applies_to: types
 
+  - name: sha-self-test
+    description: Power-up known-answer tests of SHA-512/t and SHA-3, sharing the result type, preconditions and security of the first.
+    applies_to: functions
+
+  - name: shake-self-test
+    description: Power-up known-answer tests of SHAKE128 and SHAKE256, sharing the result type, preconditions and security of the first.
+    applies_to: functions
+
   - name: hmac-self-test
     description: Power-up known-answer tests of the HMAC functions, sharing the result type, preconditions and security of the first.
     applies_to: functions
@@ -1796,6 +1804,21 @@ types:
     module: oxicrypt-ffi
     description: "Opaque CMAC key handle whose first field is a module-written header naming its mode, refused with InvalidInput by the symbols of every other mode and zeroized on free."
 
+  - name: OxiHash
+    kind: opaque
+    module: oxicrypt-ffi
+    description: "Opaque handle for one digest of a message absorbed in parts, whose first field is a module-written header naming its type and algorithm, refused with InvalidInput by the functions of every other handle type that has such a header; Busy = 32 means another call is using it, and it is zeroized when finalized and when freed."
+
+  - name: OxiHmac
+    kind: opaque
+    module: oxicrypt-ffi
+    description: "Opaque handle for one HMAC of a message absorbed in parts, holding the keyed hash states and not the key, whose first field is a module-written header naming its type and algorithm, refused with InvalidInput by the functions of every other handle type that has such a header; Busy = 32 means another call is using it, and it is zeroized when finalized and when freed."
+
+  - name: OxiShake
+    kind: opaque
+    module: oxicrypt-ffi
+    description: "Opaque handle for one SHAKE output string of any length over a message absorbed in parts, whose first field is a module-written header naming its type and algorithm, refused with InvalidInput by the functions of every other handle type that has such a header; Busy = 32 means another call is using it, and it is zeroized when freed."
+
   - name: OxiDrbg
     kind: opaque
     module: oxicrypt-ffi
@@ -2542,6 +2565,89 @@ types:
       contains_secret: true
       zeroize_on_drop: true
       constant_time: false
+
+  - name: Hash
+    module: oxicrypt
+    kind: struct
+    description: "A digest in progress held by the library, freed exactly once when dropped; Send and not Sync, neither Clone nor Copy, with no state in its Debug output."
+    security:
+      contains_secret: false
+      zeroize_on_drop: true
+      constant_time: false
+
+  - name: Hmac
+    module: oxicrypt
+    kind: struct
+    description: "A MAC in progress held by the library with its keyed state, freed exactly once when dropped; Send and not Sync, neither Clone nor Copy, with no state in its Debug output."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: false
+
+  - name: Shake
+    module: oxicrypt
+    kind: struct
+    description: "A SHAKE computation in progress held by the library, freed exactly once when dropped; Send and not Sync, neither Clone nor Copy, with no state in its Debug output."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: false
+
+  - name: HashKind
+    module: oxicrypt
+    kind: enum
+    description: "The digest a Hash computes."
+    variants:
+      - name: Sha224
+        description: "SHA-224."
+      - name: Sha256
+        description: "SHA-256."
+      - name: Sha384
+        description: "SHA-384."
+      - name: Sha512
+        description: "SHA-512."
+      - name: Sha512_224
+        description: "SHA-512/224."
+      - name: Sha512_256
+        description: "SHA-512/256."
+      - name: Sha3_224
+        description: "SHA3-224."
+      - name: Sha3_256
+        description: "SHA3-256."
+      - name: Sha3_384
+        description: "SHA3-384."
+      - name: Sha3_512
+        description: "SHA3-512."
+
+  - name: HmacKind
+    module: oxicrypt
+    kind: enum
+    description: "The hash function under an Hmac."
+    variants:
+      - name: Sha256
+        description: "HMAC-SHA-256."
+      - name: Sha384
+        description: "HMAC-SHA-384."
+      - name: Sha512
+        description: "HMAC-SHA-512."
+      - name: Sha3_224
+        description: "HMAC-SHA3-224."
+      - name: Sha3_256
+        description: "HMAC-SHA3-256."
+      - name: Sha3_384
+        description: "HMAC-SHA3-384."
+      - name: Sha3_512
+        description: "HMAC-SHA3-512."
+
+  - name: ShakeKind
+    module: oxicrypt
+    kind: enum
+    description: "The extendable-output function a Shake computes."
+    variants:
+      - name: Shake128
+        description: "SHAKE128."
+      - name: Shake256
+        description: "SHAKE256."
 
   - name: DrbgKind
     module: oxicrypt
@@ -4167,6 +4273,374 @@ functions:
       fips_approved: true
       fips_gate: Operational
 
+  - name: "Sha1::new"
+    module: oxicrypt-sha
+    description: Refuses, SHA-1 as a digest not being a service of the module.
+    signature: "pub fn Sha1::new() -> Result<Self, Error>"
+    returns:
+      type: "Result<Sha1, Error>"
+      description: Always an error.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational.
+        - name: AlgorithmRestricted
+          condition: The module is Operational, whatever the profile.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: Operational
+
+  - name: "Sha224::new"
+    module: oxicrypt-sha
+    description: Create a streaming SHA-224 hasher.
+    signature: "pub fn Sha224::new() -> Result<Self, Error>"
+    returns:
+      type: "Result<Sha224, Error>"
+      description: A hasher ready to absorb data.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational.
+        - name: AlgorithmRestricted
+          condition: SHA-224 is blocked by the active profile.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha384::new"
+    module: oxicrypt-sha
+    description: Create a streaming SHA-384 hasher, which every profile permits.
+    signature: "pub fn Sha384::new() -> Result<Self, Error>"
+    returns:
+      type: "Result<Sha384, Error>"
+      description: A hasher ready to absorb data.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha512::new"
+    module: oxicrypt-sha
+    description: Create a streaming SHA-512 hasher.
+    signature: "pub fn Sha512::new() -> Result<Self, Error>"
+    returns:
+      type: "Result<Sha512, Error>"
+      description: A hasher ready to absorb data.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational.
+        - name: AlgorithmRestricted
+          condition: SHA-512 is blocked by the active profile.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha512_224::new"
+    module: oxicrypt-sha
+    description: Create a streaming SHA-512/224 hasher.
+    signature: "pub fn Sha512_224::new() -> Result<Self, Error>"
+    returns:
+      type: "Result<Sha512_224, Error>"
+      description: A hasher ready to absorb data.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational.
+        - name: AlgorithmRestricted
+          condition: SHA-512/224 is blocked by the active profile.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha512_256::new"
+    module: oxicrypt-sha
+    description: Create a streaming SHA-512/256 hasher.
+    signature: "pub fn Sha512_256::new() -> Result<Self, Error>"
+    returns:
+      type: "Result<Sha512_256, Error>"
+      description: A hasher ready to absorb data.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational.
+        - name: AlgorithmRestricted
+          condition: SHA-512/256 is blocked by the active profile.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha3_224::new_224"
+    module: oxicrypt-sha
+    description: Create a streaming SHA3-224 hasher.
+    signature: "pub fn Sha3_224::new_224() -> Result<Self, Error>"
+    returns:
+      type: "Result<Sha3_224, Error>"
+      description: A hasher ready to absorb data.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational.
+        - name: AlgorithmRestricted
+          condition: SHA3-224 is blocked by the active profile.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha3_256::new_256"
+    module: oxicrypt-sha
+    description: Create a streaming SHA3-256 hasher.
+    signature: "pub fn Sha3_256::new_256() -> Result<Self, Error>"
+    returns:
+      type: "Result<Sha3_256, Error>"
+      description: A hasher ready to absorb data.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational.
+        - name: AlgorithmRestricted
+          condition: SHA3-256 is blocked by the active profile.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha3_384::new_384"
+    module: oxicrypt-sha
+    description: Create a streaming SHA3-384 hasher.
+    signature: "pub fn Sha3_384::new_384() -> Result<Self, Error>"
+    returns:
+      type: "Result<Sha3_384, Error>"
+      description: A hasher ready to absorb data.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational.
+        - name: AlgorithmRestricted
+          condition: SHA3-384 is blocked by the active profile.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha3_512::new_512"
+    module: oxicrypt-sha
+    description: Create a streaming SHA3-512 hasher.
+    signature: "pub fn Sha3_512::new_512() -> Result<Self, Error>"
+    returns:
+      type: "Result<Sha3_512, Error>"
+      description: A hasher ready to absorb data.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational.
+        - name: AlgorithmRestricted
+          condition: SHA3-512 is blocked by the active profile.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha224::finalize"
+    module: oxicrypt-sha
+    description: Consume the hasher and return the digest by value, for public input; for a secret use Sha224::finalize_into.
+    signature: "pub fn finalize(self) -> Result<[u8; 28], Error>"
+    returns:
+      type: "Result<[u8; 28], Error>"
+      description: The digest.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, before or after the computation, or an update found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: The message passed 2^61 - 1 bytes.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha384::finalize"
+    module: oxicrypt-sha
+    description: Consume the hasher and return the digest by value, for public input; for a secret use Sha384::finalize_into.
+    signature: "pub fn finalize(self) -> Result<[u8; 48], Error>"
+    returns:
+      type: "Result<[u8; 48], Error>"
+      description: The digest.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, before or after the computation, or an update found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: The message passed 2^64 - 1 bytes.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha512::finalize"
+    module: oxicrypt-sha
+    description: Consume the hasher and return the digest by value, for public input; for a secret use Sha512::finalize_into.
+    signature: "pub fn finalize(self) -> Result<[u8; 64], Error>"
+    returns:
+      type: "Result<[u8; 64], Error>"
+      description: The digest.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, before or after the computation, or an update found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: The message passed 2^64 - 1 bytes.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha512_224::finalize"
+    module: oxicrypt-sha
+    description: Consume the hasher and return the digest by value, for public input; for a secret use Sha512_224::finalize_into.
+    signature: "pub fn finalize(self) -> Result<[u8; 28], Error>"
+    returns:
+      type: "Result<[u8; 28], Error>"
+      description: The digest.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, before or after the computation, or an update found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: The message passed 2^64 - 1 bytes.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Sha512_256::finalize"
+    module: oxicrypt-sha
+    description: Consume the hasher and return the digest by value, for public input; for a secret use Sha512_256::finalize_into.
+    signature: "pub fn finalize(self) -> Result<[u8; 32], Error>"
+    returns:
+      type: "Result<[u8; 32], Error>"
+      description: The digest.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, before or after the computation, or an update found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: The message passed 2^64 - 1 bytes.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "sha3::Sha3::finalize"
+    module: oxicrypt-sha
+    description: Consume the hasher and return the digest by value, for public input; for a secret use Sha3::finalize_into.
+    signature: "pub fn finalize(self) -> Result<[u8; OUT], Error>"
+    returns:
+      type: "Result<[u8; OUT], Error>"
+      description: The digest, of 28, 32, 48 or 64 bytes.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, before or after the computation, or an update found it outside the Operational and SelfTest states.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "sha512_t::self_test_224"
+    module: oxicrypt-sha
+    family: sha-self-test
+    description: The SHA-512/224 power-up self-test, a NIST CAVP long-message vector absorbed in two updates; an entry of KATS runs it.
+    signature: "pub fn self_test_224() -> Result<(), SelfTestFailure>"
+    returns:
+      type: "Result<(), SelfTestFailure>"
+      error_variants:
+        - name: SelfTestFailure
+          condition: The digest differs from the vector, or require_self_test_started refuses the call.
+    preconditions:
+      - description: "require_self_test_started admits the call: the module is Operational, or in SelfTest on the thread running the power-up self-tests."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: null
+
+  - name: "sha512_t::self_test_256"
+    module: oxicrypt-sha
+    family: sha-self-test
+    description: sha512_t::self_test_224 for SHA-512/256.
+    signature: "pub fn self_test_256() -> Result<(), SelfTestFailure>"
+
+  - name: "sha3::self_test_224"
+    module: oxicrypt-sha
+    family: sha-self-test
+    description: The SHA3-224 power-up self-test, a NIST ACVP-Server vector longer than the rate.
+    signature: "pub fn self_test_224() -> Result<(), SelfTestFailure>"
+
+  - name: "sha3::self_test_256"
+    module: oxicrypt-sha
+    family: sha-self-test
+    description: The SHA3-256 power-up self-test, a NIST ACVP-Server vector longer than the rate.
+    signature: "pub fn self_test_256() -> Result<(), SelfTestFailure>"
+
+  - name: "sha3::self_test_384"
+    module: oxicrypt-sha
+    family: sha-self-test
+    description: The SHA3-384 power-up self-test, a NIST ACVP-Server vector longer than the rate.
+    signature: "pub fn self_test_384() -> Result<(), SelfTestFailure>"
+
+  - name: "sha3::self_test_512"
+    module: oxicrypt-sha
+    family: sha-self-test
+    description: The SHA3-512 power-up self-test, a NIST ACVP-Server vector longer than the rate.
+    signature: "pub fn self_test_512() -> Result<(), SelfTestFailure>"
+
+  - name: "keccak::keccak_f1600"
+    module: oxicrypt-sha
+    description: The Keccak-f[1600] permutation in place (FIPS 202 §3.2 and §3.4), a building block that reads no module state and is not a service.
+    signature: "pub fn keccak_f1600(state: &mut [u64; 25])"
+    parameters:
+      - name: state
+        type: "&mut [u64; 25]"
+        direction: in-out
+        description: The 25 lanes.
+    returns:
+      type: "()"
+      description: No return value.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: false
+      fips_gate: null
+
   - name: "keccak::Sponge::squeeze"
     module: oxicrypt-sha
     description: Hidden function that writes the next out.len() bytes of a sponge's output, for an algorithm crate that builds on the sponge; reads no module state.
@@ -4946,6 +5420,86 @@ functions:
         - finalize
         - squeeze
     thread_safety: not-thread-safe
+
+  - name: "Shake256::squeeze"
+    module: oxicrypt-xof
+    description: Shake128::squeeze for SHAKE256.
+    signature: "pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: Output is written to `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, before or after the output is computed, or an update() or finalize() found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: finalize() was not called, or a call came out of order; `out` is unchanged and the state zeroized.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Shake256::into_reader"
+    module: oxicrypt-xof
+    description: Shake128::into_reader for SHAKE256.
+    signature: "pub fn into_reader(self) -> Result<Shake256Reader, Error>"
+    returns:
+      type: "Result<Shake256Reader, Error>"
+      description: The reader of the output.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the padding, or an update() or finalize() found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: finalize() was already called, or an earlier call came out of order.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Shake256Reader::squeeze"
+    module: oxicrypt-xof
+    description: Shake128Reader::squeeze for SHAKE256.
+    signature: "pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: Output is written to `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the output is computed.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: self_test_128
+    module: oxicrypt-xof
+    family: shake-self-test
+    description: The SHAKE128 power-up self-test, the 1600-bit example NIST publishes for FIPS 202, with a message and an output longer than the rate; an entry of KATS runs it.
+    signature: "pub fn self_test_128() -> Result<(), SelfTestFailure>"
+    returns:
+      type: "Result<(), SelfTestFailure>"
+      error_variants:
+        - name: SelfTestFailure
+          condition: The output differs from the example, or require_self_test_started refuses the call.
+    preconditions:
+      - description: "require_self_test_started admits the call: the module is Operational, or in SelfTest on the thread running the power-up self-tests."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: null
+
+  - name: self_test_256
+    module: oxicrypt-xof
+    family: shake-self-test
+    description: self_test_128 for SHAKE256.
+    signature: "pub fn self_test_256() -> Result<(), SelfTestFailure>"
 
   - name: "CShake128::new"
     module: oxicrypt-xof
@@ -13913,12 +14467,20 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, data_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the message was absorbed.
+        - name: InvalidInput
+          condition: The message is longer than 2^61 - 1 bytes.
+        - name: NotOperational
+          condition: The module entered its error state before the digest was copied; out is unchanged.
 
   - name: oxi_sha512
     module: oxicrypt-ffi
@@ -13939,12 +14501,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, data_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the digest was copied; out is unchanged.
 
   - name: oxi_sha224
     module: oxicrypt-ffi
@@ -13967,12 +14533,20 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, data_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the message was absorbed.
+        - name: InvalidInput
+          condition: The message is longer than 2^61 - 1 bytes.
+        - name: NotOperational
+          condition: The module entered its error state before the digest was copied; out is unchanged.
 
   - name: oxi_sha384
     module: oxicrypt-ffi
@@ -13995,12 +14569,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, data_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the digest was copied; out is unchanged.
 
   - name: oxi_sha512_224
     module: oxicrypt-ffi
@@ -14023,12 +14601,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, data_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the digest was copied; out is unchanged.
 
   - name: oxi_sha512_256
     module: oxicrypt-ffi
@@ -14051,12 +14633,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, data_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the digest was copied; out is unchanged.
 
   # SHA-3 family (FIPS 202).
 
@@ -14081,12 +14667,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, data_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the digest was copied; out is unchanged.
 
   - name: oxi_sha3_256
     module: oxicrypt-ffi
@@ -14109,12 +14699,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, data_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the digest was copied; out is unchanged.
 
   - name: oxi_sha3_384
     module: oxicrypt-ffi
@@ -14137,12 +14731,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, data_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the digest was copied; out is unchanged.
 
   - name: oxi_sha3_512
     module: oxicrypt-ffi
@@ -14165,12 +14763,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, data_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the digest was copied; out is unchanged.
 
   # HMAC (FIPS 198-1) over SHA-2 and SHA-3.
 
@@ -14201,14 +14803,20 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key or the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
         - name: InvalidInput
-          condition: key_len is under 14 or over 65,536.
+          condition: key_len is under 14 or over 65,536, or an HMAC-SHA-256 message is longer than 2^61 - 65 bytes.
+        - name: NotOperational
+          condition: The module entered its error state before the MAC was copied; out is unchanged.
 
   - name: oxi_hmac_sha384
     module: oxicrypt-ffi
@@ -14237,14 +14845,20 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key or the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
         - name: InvalidInput
-          condition: key_len is under 14 or over 65,536.
+          condition: key_len is under 14 or over 65,536, or an HMAC-SHA-256 message is longer than 2^61 - 65 bytes.
+        - name: NotOperational
+          condition: The module entered its error state before the MAC was copied; out is unchanged.
 
   - name: oxi_hmac_sha512
     module: oxicrypt-ffi
@@ -14273,14 +14887,20 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key or the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
         - name: InvalidInput
-          condition: key_len is under 14 or over 65,536.
+          condition: key_len is under 14 or over 65,536, or an HMAC-SHA-256 message is longer than 2^61 - 65 bytes.
+        - name: NotOperational
+          condition: The module entered its error state before the MAC was copied; out is unchanged.
 
   - name: oxi_hmac_sha3_224
     module: oxicrypt-ffi
@@ -14309,14 +14929,20 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key or the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
         - name: InvalidInput
-          condition: key_len is under 14 or over 65,536.
+          condition: key_len is under 14 or over 65,536, or an HMAC-SHA-256 message is longer than 2^61 - 65 bytes.
+        - name: NotOperational
+          condition: The module entered its error state before the MAC was copied; out is unchanged.
 
   - name: oxi_hmac_sha3_256
     module: oxicrypt-ffi
@@ -14345,14 +14971,20 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key or the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
         - name: InvalidInput
-          condition: key_len is under 14 or over 65,536.
+          condition: key_len is under 14 or over 65,536, or an HMAC-SHA-256 message is longer than 2^61 - 65 bytes.
+        - name: NotOperational
+          condition: The module entered its error state before the MAC was copied; out is unchanged.
 
   - name: oxi_hmac_sha3_384
     module: oxicrypt-ffi
@@ -14381,14 +15013,20 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key or the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
         - name: InvalidInput
-          condition: key_len is under 14 or over 65,536.
+          condition: key_len is under 14 or over 65,536, or an HMAC-SHA-256 message is longer than 2^61 - 65 bytes.
+        - name: NotOperational
+          condition: The module entered its error state before the MAC was copied; out is unchanged.
 
   - name: oxi_hmac_sha3_512
     module: oxicrypt-ffi
@@ -14417,14 +15055,1137 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key or the data.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536, or an HMAC-SHA-256 message is longer than 2^61 - 65 bytes.
+        - name: NotOperational
+          condition: The module entered its error state before the MAC was copied; out is unchanged.
+
+  # SHAKE (FIPS 202 §6.2), and the handles that take a hash, HMAC or SHAKE message in parts.
+
+  - name: oxi_shake128
+    module: oxicrypt-ffi
+    description: Compute out_len bytes, 0 to 65,536, of SHAKE128 output over data_len bytes; for more output use an OxiShake handle.
+    signature: "int oxi_shake128(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out, uintptr_t out_len)"
+    parameters:
+      - name: data_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The message; NULL only with a length of 0.
+      - name: data_len
+        type: uintptr_t
+        direction: in
+      - name: out
+        type: "uint8_t *"
+        direction: out
+        description: Receives out_len bytes; never NULL.
+      - name: out_len
+        type: uintptr_t
+        direction: in
+        description: 0 to 65,536.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: out was NULL, whatever out_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the data.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: OutputTooLong
+          condition: out_len exceeds 65,536.
+        - name: Internal
+          condition: The module could not allocate the staged output.
+        - name: NotOperational
+          condition: The module entered its error state before the output was copied; out is unchanged.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_shake256
+    module: oxicrypt-ffi
+    description: Compute out_len bytes, 0 to 65,536, of SHAKE256 output over data_len bytes; for more output use an OxiShake handle.
+    signature: "int oxi_shake256(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out, uintptr_t out_len)"
+    parameters:
+      - name: data_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The message; NULL only with a length of 0.
+      - name: data_len
+        type: uintptr_t
+        direction: in
+      - name: out
+        type: "uint8_t *"
+        direction: out
+        description: Receives out_len bytes; never NULL.
+      - name: out_len
+        type: uintptr_t
+        direction: in
+        description: 0 to 65,536.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: out was NULL, whatever out_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the data.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: OutputTooLong
+          condition: out_len exceeds 65,536.
+        - name: Internal
+          condition: The module could not allocate the staged output.
+        - name: NotOperational
+          condition: The module entered its error state before the output was copied; out is unchanged.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_sha224_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one SHA-224 digest of a message absorbed in parts, for release with oxi_hash_free.
+    signature: "int oxi_sha224_new(OxiHash **out)"
+    parameters:
+      - name: out
+        type: "OxiHash **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: The pointer-sized range at out wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the object was built.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_sha256_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one SHA-256 digest of a message absorbed in parts, for release with oxi_hash_free.
+    signature: "int oxi_sha256_new(OxiHash **out)"
+    parameters:
+      - name: out
+        type: "OxiHash **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: The pointer-sized range at out wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the object was built.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+    example:
+      language: c
+      code: |
+        OxiHash *h = NULL;
+        uint8_t digest[32];
+        int rc = oxi_sha256_new(&h);
+        if (rc == 0) rc = oxi_hash_update(h, part1, part1_len);
+        if (rc == 0) rc = oxi_hash_update(h, part2, part2_len);
+        if (rc == 0) rc = oxi_hash_finalize(h, digest, sizeof digest);
+        oxi_hash_free(h);  // NULL is a no-op
+        if (rc != 0) return rc;
+
+  - name: oxi_sha384_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one SHA-384 digest of a message absorbed in parts, for release with oxi_hash_free.
+    signature: "int oxi_sha384_new(OxiHash **out)"
+    parameters:
+      - name: out
+        type: "OxiHash **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: The pointer-sized range at out wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the object was built.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service; every profile permits SHA-384.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_sha512_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one SHA-512 digest of a message absorbed in parts, for release with oxi_hash_free.
+    signature: "int oxi_sha512_new(OxiHash **out)"
+    parameters:
+      - name: out
+        type: "OxiHash **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: The pointer-sized range at out wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the object was built.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_sha512_224_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one SHA-512/224 digest of a message absorbed in parts, for release with oxi_hash_free.
+    signature: "int oxi_sha512_224_new(OxiHash **out)"
+    parameters:
+      - name: out
+        type: "OxiHash **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: The pointer-sized range at out wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the object was built.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_sha512_256_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one SHA-512/256 digest of a message absorbed in parts, for release with oxi_hash_free.
+    signature: "int oxi_sha512_256_new(OxiHash **out)"
+    parameters:
+      - name: out
+        type: "OxiHash **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: The pointer-sized range at out wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the object was built.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_sha3_224_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one SHA3-224 digest of a message absorbed in parts, for release with oxi_hash_free.
+    signature: "int oxi_sha3_224_new(OxiHash **out)"
+    parameters:
+      - name: out
+        type: "OxiHash **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: The pointer-sized range at out wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the object was built.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_sha3_256_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one SHA3-256 digest of a message absorbed in parts, for release with oxi_hash_free.
+    signature: "int oxi_sha3_256_new(OxiHash **out)"
+    parameters:
+      - name: out
+        type: "OxiHash **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: The pointer-sized range at out wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the object was built.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_sha3_384_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one SHA3-384 digest of a message absorbed in parts, for release with oxi_hash_free.
+    signature: "int oxi_sha3_384_new(OxiHash **out)"
+    parameters:
+      - name: out
+        type: "OxiHash **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: The pointer-sized range at out wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the object was built.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_sha3_512_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one SHA3-512 digest of a message absorbed in parts, for release with oxi_hash_free.
+    signature: "int oxi_sha3_512_new(OxiHash **out)"
+    parameters:
+      - name: out
+        type: "OxiHash **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: The pointer-sized range at out wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the object was built.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_hash_update
+    module: oxicrypt-ffi
+    description: Absorb the next data_len bytes of a hash handle's message, where Ok acknowledges the call, a SHA-2 message past its length bound is refused by oxi_hash_finalize, and no output follows an update during which the module failed.
+    signature: "int oxi_hash_update(OxiHash *h, const uint8_t *data_ptr, uintptr_t data_len)"
+    parameters:
+      - name: h
+        type: "OxiHash *"
+        direction: in-out
+        description: Handle from an oxi_sha*_new function; unchanged on an error.
+      - name: data_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The next part of the message; NULL only with a length of 0.
+      - name: data_len
+        type: uintptr_t
+        direction: in
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: h was NULL.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, data_len exceeds SIZE_MAX / 2, the data wraps the address space or overlaps the handle, or h is a handle of another type.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: InvalidInput
+          condition: A thread of the parent process was using the handle at a fork.
+        - name: Busy
+          condition: Another call is using the handle.
+        - name: InvalidInput
+          condition: The handle is finalized.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_hash_finalize
+    module: oxicrypt-ffi
+    description: Write the digest of a hash handle's message, exactly its length, and finalize the handle, which then accepts only oxi_hash_free.
+    signature: "int oxi_hash_finalize(OxiHash *h, uint8_t *out, uintptr_t out_cap)"
+    parameters:
+      - name: h
+        type: "OxiHash *"
+        direction: in-out
+        description: Handle from an oxi_sha*_new function.
+      - name: out
+        type: "uint8_t *"
+        direction: out
+        description: Receives the digest; bytes past it, and every byte on an error, are unchanged.
+      - name: out_cap
+        type: uintptr_t
+        direction: in
+        description: Writable bytes at out, at least the digest length.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below, of which those up to BufferTooSmall leave the handle as it was and the rest leave it finalized."
+      error_variants:
+        - name: NullPointer
+          condition: h or out was NULL, whatever out_cap is.
+        - name: InvalidInput
+          condition: out_cap exceeds SIZE_MAX / 2, the output wraps the address space or overlaps the handle, or h is a handle of another type.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: InvalidInput
+          condition: A thread of the parent process was using the handle at a fork.
+        - name: Busy
+          condition: Another call is using the handle.
+        - name: InvalidInput
+          condition: The handle is already finalized.
+        - name: BufferTooSmall
+          condition: out_cap is below the digest length.
+        - name: InvalidInput
+          condition: The message passed its length bound, 2^61 - 1 bytes for SHA-224 and SHA-256 and 2^64 - 1 for the other SHA-2 digests.
+        - name: NotOperational
+          condition: The module entered its error state before the digest was copied.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_hash_free
+    module: oxicrypt-ffi
+    description: Free a hash handle after zeroizing it, in every module state, and free nothing for NULL or a handle of another type, which stays live.
+    signature: "void oxi_hash_free(OxiHash *h)"
+    parameters:
+      - name: h
+        type: "OxiHash *"
+        direction: in
+        description: Handle from an oxi_sha*_new function, used by no other call, or NULL.
+    returns:
+      type: void
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_hmac_sha256_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one HMAC-SHA-256 MAC of a message absorbed in parts, for release with oxi_hmac_free.
+    signature: "int oxi_hmac_sha256_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The key, of which the caller keeps and zeroizes its own copy.
+      - name: key_len
+        type: uintptr_t
+        direction: in
+        description: 14 to 65,536.
+      - name: out
+        type: "OxiHmac **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: key_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
         - name: InvalidInput
           condition: key_len is under 14 or over 65,536.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built; the key is zeroized in it.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+    example:
+      language: c
+      code: |
+        OxiHmac *h = NULL;
+        uint8_t mac[32];
+        int rc = oxi_hmac_sha256_new(key, key_len, &h);
+        if (rc == 0) rc = oxi_hmac_update(h, header, header_len);
+        if (rc == 0) rc = oxi_hmac_update(h, body, body_len);
+        if (rc == 0) rc = oxi_hmac_finalize(h, mac, sizeof mac);
+        oxi_hmac_free(h);  // NULL is a no-op
+        if (rc != 0) return rc;
+
+  - name: oxi_hmac_sha384_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one HMAC-SHA-384 MAC of a message absorbed in parts, for release with oxi_hmac_free.
+    signature: "int oxi_hmac_sha384_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The key, of which the caller keeps and zeroizes its own copy.
+      - name: key_len
+        type: uintptr_t
+        direction: in
+        description: 14 to 65,536.
+      - name: out
+        type: "OxiHmac **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: key_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service; every profile permits HMAC-SHA-384.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built; the key is zeroized in it.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_sha512_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one HMAC-SHA-512 MAC of a message absorbed in parts, for release with oxi_hmac_free.
+    signature: "int oxi_hmac_sha512_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The key, of which the caller keeps and zeroizes its own copy.
+      - name: key_len
+        type: uintptr_t
+        direction: in
+        description: 14 to 65,536.
+      - name: out
+        type: "OxiHmac **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: key_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built; the key is zeroized in it.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_sha3_224_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one HMAC-SHA3-224 MAC of a message absorbed in parts, for release with oxi_hmac_free.
+    signature: "int oxi_hmac_sha3_224_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The key, of which the caller keeps and zeroizes its own copy.
+      - name: key_len
+        type: uintptr_t
+        direction: in
+        description: 14 to 65,536.
+      - name: out
+        type: "OxiHmac **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: key_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built; the key is zeroized in it.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_sha3_256_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one HMAC-SHA3-256 MAC of a message absorbed in parts, for release with oxi_hmac_free.
+    signature: "int oxi_hmac_sha3_256_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The key, of which the caller keeps and zeroizes its own copy.
+      - name: key_len
+        type: uintptr_t
+        direction: in
+        description: 14 to 65,536.
+      - name: out
+        type: "OxiHmac **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: key_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built; the key is zeroized in it.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_sha3_384_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one HMAC-SHA3-384 MAC of a message absorbed in parts, for release with oxi_hmac_free.
+    signature: "int oxi_hmac_sha3_384_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The key, of which the caller keeps and zeroizes its own copy.
+      - name: key_len
+        type: uintptr_t
+        direction: in
+        description: 14 to 65,536.
+      - name: out
+        type: "OxiHmac **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: key_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built; the key is zeroized in it.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_sha3_512_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one HMAC-SHA3-512 MAC of a message absorbed in parts, for release with oxi_hmac_free.
+    signature: "int oxi_hmac_sha3_512_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The key, of which the caller keeps and zeroizes its own copy.
+      - name: key_len
+        type: uintptr_t
+        direction: in
+        description: 14 to 65,536.
+      - name: out
+        type: "OxiHmac **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or out was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: key_len exceeds SIZE_MAX / 2, a range wraps the address space, or out overlaps the key.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built; the key is zeroized in it.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_update
+    module: oxicrypt-ffi
+    description: Absorb the next data_len bytes of an HMAC handle's message, where Ok acknowledges the call, an HMAC-SHA-2 message past its length bound is refused by oxi_hmac_finalize, and no output follows an update during which the module failed.
+    signature: "int oxi_hmac_update(OxiHmac *h, const uint8_t *data_ptr, uintptr_t data_len)"
+    parameters:
+      - name: h
+        type: "OxiHmac *"
+        direction: in-out
+        description: Handle from an oxi_hmac_sha*_new function; unchanged on an error.
+      - name: data_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The next part of the message; NULL only with a length of 0.
+      - name: data_len
+        type: uintptr_t
+        direction: in
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: h was NULL.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, data_len exceeds SIZE_MAX / 2, the data wraps the address space or overlaps the handle, or h is a handle of another type.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: InvalidInput
+          condition: A thread of the parent process was using the handle at a fork.
+        - name: Busy
+          condition: Another call is using the handle.
+        - name: InvalidInput
+          condition: The handle is finalized.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_finalize
+    module: oxicrypt-ffi
+    description: Write the MAC of an HMAC handle's message, exactly its length, and finalize the handle, which then accepts only oxi_hmac_free.
+    signature: "int oxi_hmac_finalize(OxiHmac *h, uint8_t *mac_out, uintptr_t mac_cap)"
+    parameters:
+      - name: h
+        type: "OxiHmac *"
+        direction: in-out
+        description: Handle from an oxi_hmac_sha*_new function.
+      - name: mac_out
+        type: "uint8_t *"
+        direction: out
+        description: Receives the MAC; bytes past it, and every byte on an error, are unchanged.
+      - name: mac_cap
+        type: uintptr_t
+        direction: in
+        description: Writable bytes at mac_out, at least the MAC length.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below, of which those up to BufferTooSmall leave the handle as it was and the rest leave it finalized."
+      error_variants:
+        - name: NullPointer
+          condition: h or mac_out was NULL, whatever mac_cap is.
+        - name: InvalidInput
+          condition: mac_cap exceeds SIZE_MAX / 2, the output wraps the address space or overlaps the handle, or h is a handle of another type.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: InvalidInput
+          condition: A thread of the parent process was using the handle at a fork.
+        - name: Busy
+          condition: Another call is using the handle.
+        - name: InvalidInput
+          condition: The handle is already finalized.
+        - name: BufferTooSmall
+          condition: mac_cap is below the MAC length.
+        - name: InvalidInput
+          condition: The message passed its length bound, 2^61 - 65 bytes for HMAC-SHA-256 and 2^64 - 129 for HMAC-SHA-384 and HMAC-SHA-512.
+        - name: NotOperational
+          condition: The module entered its error state before the MAC was copied.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_free
+    module: oxicrypt-ffi
+    description: Free an HMAC handle after zeroizing its keyed state, in every module state, and free nothing for NULL or a handle of another type, which stays live.
+    signature: "void oxi_hmac_free(OxiHmac *h)"
+    parameters:
+      - name: h
+        type: "OxiHmac *"
+        direction: in
+        description: Handle from an oxi_hmac_sha*_new function, used by no other call, or NULL.
+    returns:
+      type: void
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_shake128_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one SHAKE128 output string of any length for a message absorbed in parts, for release with oxi_shake_free.
+    signature: "int oxi_shake128_new(OxiShake **out)"
+    parameters:
+      - name: out
+        type: "OxiShake **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: The pointer-sized range at out wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the object was built.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_shake256_new
+    module: oxicrypt-ffi
+    description: Construct a handle that computes one SHAKE256 output string of any length for a message absorbed in parts, for release with oxi_shake_free.
+    signature: "int oxi_shake256_new(OxiShake **out)"
+    parameters:
+      - name: out
+        type: "OxiShake **"
+        direction: out
+        description: Receives the handle on success; unchanged on an error.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: out was NULL.
+        - name: InvalidInput
+          condition: The pointer-sized range at out wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: Internal
+          condition: The module could not allocate the handle.
+        - name: NotOperational
+          condition: The module entered its error state before the object was built.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state while the handle was built.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+    example:
+      language: c
+      code: |
+        OxiShake *h = NULL;
+        uint8_t first[32], second[32];
+        int rc = oxi_shake256_new(&h);
+        if (rc == 0) rc = oxi_shake_update(h, seed, seed_len);
+        if (rc == 0) rc = oxi_shake_squeeze(h, first, sizeof first);
+        if (rc == 0) rc = oxi_shake_squeeze(h, second, sizeof second);  // the next 32 bytes
+        oxi_shake_free(h);  // NULL is a no-op
+        if (rc != 0) return rc;
+
+  - name: oxi_shake_update
+    module: oxicrypt-ffi
+    description: Absorb the next data_len bytes of a SHAKE handle's message, which the first oxi_shake_squeeze ends, where Ok acknowledges the call and no output follows an update during which the module failed.
+    signature: "int oxi_shake_update(OxiShake *h, const uint8_t *data_ptr, uintptr_t data_len)"
+    parameters:
+      - name: h
+        type: "OxiShake *"
+        direction: in-out
+        description: Handle from oxi_shake128_new or oxi_shake256_new; unchanged on an error.
+      - name: data_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The next part of the message; NULL only with a length of 0.
+      - name: data_len
+        type: uintptr_t
+        direction: in
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: h was NULL.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, data_len exceeds SIZE_MAX / 2, the data wraps the address space or overlaps the handle, or h is a handle of another type.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: InvalidInput
+          condition: A thread of the parent process was using the handle at a fork.
+        - name: Busy
+          condition: Another call is using the handle.
+        - name: InvalidInput
+          condition: The handle has been squeezed or is finalized.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_shake_squeeze
+    module: oxicrypt-ffi
+    description: Write the next out_len bytes, 0 to 65,536, of a SHAKE handle's output string, where the first call, one of length 0 included, ends the message.
+    signature: "int oxi_shake_squeeze(OxiShake *h, uint8_t *out, uintptr_t out_len)"
+    parameters:
+      - name: h
+        type: "OxiShake *"
+        direction: in-out
+        description: Handle from oxi_shake128_new or oxi_shake256_new.
+      - name: out
+        type: "uint8_t *"
+        direction: out
+        description: Receives out_len bytes; never NULL, and unchanged on an error.
+      - name: out_len
+        type: uintptr_t
+        direction: in
+        description: 0 to 65,536.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below, of which those up to Internal leave the handle as it was and the last leaves it finalized."
+      error_variants:
+        - name: NullPointer
+          condition: h or out was NULL, whatever out_len is.
+        - name: InvalidInput
+          condition: out_len exceeds SIZE_MAX / 2, the output wraps the address space or overlaps the handle, or h is a handle of another type.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: InvalidInput
+          condition: A thread of the parent process was using the handle at a fork.
+        - name: Busy
+          condition: Another call is using the handle.
+        - name: InvalidInput
+          condition: The handle is finalized.
+        - name: OutputTooLong
+          condition: out_len exceeds 65,536.
+        - name: Internal
+          condition: The module could not allocate the staged output.
+        - name: NotOperational
+          condition: The module entered its error state before the output was copied.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_shake_free
+    module: oxicrypt-ffi
+    description: Free a SHAKE handle after zeroizing it, in every module state, and free nothing for NULL or a handle of another type, which stays live.
+    signature: "void oxi_shake_free(OxiShake *h)"
+    parameters:
+      - name: h
+        type: "OxiShake *"
+        direction: in
+        description: Handle from oxi_shake128_new or oxi_shake256_new, used by no other call, or NULL.
+    returns:
+      type: void
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
 
   # HKDF (RFC 5869, SP 800-56C Rev. 2 §5) — two-step extract / expand; PRK passed as raw bytes between calls.
 
@@ -22340,6 +24101,72 @@ functions:
       handles_secrets: false
       fips_approved: false
 
+  - name: oxi_test_hold_hash
+    module: oxicrypt-ffi
+    description: "Take or release the hold on a hash handle as a call in progress on another thread would; available with the fault-injection feature"
+    signature: "void oxi_test_hold_hash(OxiHash *h, int on)"
+    parameters:
+      - name: h
+        type: "OxiHash *"
+        direction: in
+        description: "Live handle, or NULL for no effect"
+      - name: on
+        type: "int"
+        direction: in
+        description: "Non-zero takes the hold, zero releases it"
+    returns:
+      type: void
+      description: "No return value"
+    thread_safety: "thread-safe"
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_test_hold_hmac
+    module: oxicrypt-ffi
+    description: "Take or release the hold on an HMAC handle as a call in progress on another thread would; available with the fault-injection feature"
+    signature: "void oxi_test_hold_hmac(OxiHmac *h, int on)"
+    parameters:
+      - name: h
+        type: "OxiHmac *"
+        direction: in
+        description: "Live handle, or NULL for no effect"
+      - name: on
+        type: "int"
+        direction: in
+        description: "Non-zero takes the hold, zero releases it"
+    returns:
+      type: void
+      description: "No return value"
+    thread_safety: "thread-safe"
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_test_hold_shake
+    module: oxicrypt-ffi
+    description: "Take or release the hold on a SHAKE handle as a call in progress on another thread would; available with the fault-injection feature"
+    signature: "void oxi_test_hold_shake(OxiShake *h, int on)"
+    parameters:
+      - name: h
+        type: "OxiShake *"
+        direction: in
+        description: "Live handle, or NULL for no effect"
+      - name: on
+        type: "int"
+        direction: in
+        description: "Non-zero takes the hold, zero releases it"
+    returns:
+      type: void
+      description: "No return value"
+    thread_safety: "thread-safe"
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
   - name: oxi_test_corrupt_next_pk_ml_dsa
     module: oxicrypt-ffi
     description: "Make the next ML-DSA key generation or key expansion in the process fail its pairwise consistency test, returning ConditionalTestFailed and putting the module in its error state; available with the fault-injection feature"
@@ -26672,13 +28499,48 @@ functions:
       handles_secrets: false
       fips_approved: false
 
+  - name: "Module::sha224"
+    module: oxicrypt
+    description: "SHA-224 of data by value, for public input; for a secret use Module::sha224_into; every profile but Unrestricted refuses it."
+    signature: "pub fn Module::sha224(self, data: &[u8]) -> Result<[u8; SHA224_LEN], Error>"
+    returns:
+      type: "Result<[u8; 28], Error>"
+      description: "The digest."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA-224."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is longer than 2^61 - 1 bytes."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
   - name: "Module::sha256"
     module: oxicrypt
-    description: "SHA-256 of data through the library; every profile but Unrestricted refuses it."
-    signature: "pub fn Module::sha256(self, data: &[u8]) -> Result<[u8; 32], Error>"
+    description: "SHA-256 of data by value, for public input; for a secret use Module::sha256_into; every profile but Unrestricted refuses it."
+    signature: "pub fn Module::sha256(self, data: &[u8]) -> Result<[u8; SHA256_LEN], Error>"
     returns:
       type: "Result<[u8; 32], Error>"
       description: "The digest."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA-256."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is longer than 2^61 - 1 bytes."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -26687,15 +28549,886 @@ functions:
 
   - name: "Module::sha384"
     module: oxicrypt
-    description: "SHA-384 of data through the library."
-    signature: "pub fn Module::sha384(self, data: &[u8]) -> Result<[u8; 48], Error>"
+    description: "SHA-384 of data by value, for public input; for a secret use Module::sha384_into; every profile admits it."
+    signature: "pub fn Module::sha384(self, data: &[u8]) -> Result<[u8; SHA384_LEN], Error>"
     returns:
       type: "Result<[u8; 48], Error>"
       description: "The digest."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA-384."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which no slice reaches."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
     thread_safety: thread-safe
     security:
       constant_time: false
       handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::sha512"
+    module: oxicrypt
+    description: "SHA-512 of data by value, for public input; for a secret use Module::sha512_into."
+    signature: "pub fn Module::sha512(self, data: &[u8]) -> Result<[u8; SHA512_LEN], Error>"
+    returns:
+      type: "Result<[u8; 64], Error>"
+      description: "The digest."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA-512."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which no slice reaches."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::sha512_224"
+    module: oxicrypt
+    description: "SHA-512/224 of data by value, for public input; for a secret use Module::sha512_224_into; every profile but Unrestricted refuses it."
+    signature: "pub fn Module::sha512_224(self, data: &[u8]) -> Result<[u8; SHA512_224_LEN], Error>"
+    returns:
+      type: "Result<[u8; 28], Error>"
+      description: "The digest."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA-512/224."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which no slice reaches."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::sha512_256"
+    module: oxicrypt
+    description: "SHA-512/256 of data by value, for public input; for a secret use Module::sha512_256_into; every profile but Unrestricted refuses it."
+    signature: "pub fn Module::sha512_256(self, data: &[u8]) -> Result<[u8; SHA512_256_LEN], Error>"
+    returns:
+      type: "Result<[u8; 32], Error>"
+      description: "The digest."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA-512/256."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which no slice reaches."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::sha3_224"
+    module: oxicrypt
+    description: "SHA3-224 of data by value, for public input; for a secret use Module::sha3_224_into; every profile but Unrestricted refuses it."
+    signature: "pub fn Module::sha3_224(self, data: &[u8]) -> Result<[u8; SHA3_224_LEN], Error>"
+    returns:
+      type: "Result<[u8; 28], Error>"
+      description: "The digest."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA3-224."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which SHA-3 does not have."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::sha3_256"
+    module: oxicrypt
+    description: "SHA3-256 of data by value, for public input; for a secret use Module::sha3_256_into; every profile but Unrestricted refuses it."
+    signature: "pub fn Module::sha3_256(self, data: &[u8]) -> Result<[u8; SHA3_256_LEN], Error>"
+    returns:
+      type: "Result<[u8; 32], Error>"
+      description: "The digest."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA3-256."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which SHA-3 does not have."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::sha3_384"
+    module: oxicrypt
+    description: "SHA3-384 of data by value, for public input; for a secret use Module::sha3_384_into; every profile but Unrestricted refuses it."
+    signature: "pub fn Module::sha3_384(self, data: &[u8]) -> Result<[u8; SHA3_384_LEN], Error>"
+    returns:
+      type: "Result<[u8; 48], Error>"
+      description: "The digest."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA3-384."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which SHA-3 does not have."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::sha3_512"
+    module: oxicrypt
+    description: "SHA3-512 of data by value, for public input; for a secret use Module::sha3_512_into; every profile but Unrestricted refuses it."
+    signature: "pub fn Module::sha3_512(self, data: &[u8]) -> Result<[u8; SHA3_512_LEN], Error>"
+    returns:
+      type: "Result<[u8; 64], Error>"
+      description: "The digest."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA3-512."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which SHA-3 does not have."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::sha224_into"
+    module: oxicrypt
+    description: "SHA-224 of data into the caller's array, zeroed on every error; calls oxi_sha224."
+    signature: "pub fn Module::sha224_into(self, data: &[u8], out: &mut [u8; SHA224_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The digest is in out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA-224."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is longer than 2^61 - 1 bytes."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::sha256_into"
+    module: oxicrypt
+    description: "SHA-256 of data into the caller's array, zeroed on every error; calls oxi_sha256."
+    signature: "pub fn Module::sha256_into(self, data: &[u8], out: &mut [u8; SHA256_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The digest is in out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA-256."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is longer than 2^61 - 1 bytes."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::sha384_into"
+    module: oxicrypt
+    description: "SHA-384 of data into the caller's array, zeroed on every error; calls oxi_sha384."
+    signature: "pub fn Module::sha384_into(self, data: &[u8], out: &mut [u8; SHA384_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The digest is in out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA-384."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which no slice reaches."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::sha512_into"
+    module: oxicrypt
+    description: "SHA-512 of data into the caller's array, zeroed on every error; calls oxi_sha512."
+    signature: "pub fn Module::sha512_into(self, data: &[u8], out: &mut [u8; SHA512_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The digest is in out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA-512."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which no slice reaches."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::sha512_224_into"
+    module: oxicrypt
+    description: "SHA-512/224 of data into the caller's array, zeroed on every error; calls oxi_sha512_224."
+    signature: "pub fn Module::sha512_224_into(self, data: &[u8], out: &mut [u8; SHA512_224_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The digest is in out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA-512/224."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which no slice reaches."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::sha512_256_into"
+    module: oxicrypt
+    description: "SHA-512/256 of data into the caller's array, zeroed on every error; calls oxi_sha512_256."
+    signature: "pub fn Module::sha512_256_into(self, data: &[u8], out: &mut [u8; SHA512_256_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The digest is in out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA-512/256."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which no slice reaches."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::sha3_224_into"
+    module: oxicrypt
+    description: "SHA3-224 of data into the caller's array, zeroed on every error; calls oxi_sha3_224."
+    signature: "pub fn Module::sha3_224_into(self, data: &[u8], out: &mut [u8; SHA3_224_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The digest is in out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA3-224."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which SHA-3 does not have."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::sha3_256_into"
+    module: oxicrypt
+    description: "SHA3-256 of data into the caller's array, zeroed on every error; calls oxi_sha3_256."
+    signature: "pub fn Module::sha3_256_into(self, data: &[u8], out: &mut [u8; SHA3_256_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The digest is in out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA3-256."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which SHA-3 does not have."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::sha3_384_into"
+    module: oxicrypt
+    description: "SHA3-384 of data into the caller's array, zeroed on every error; calls oxi_sha3_384."
+    signature: "pub fn Module::sha3_384_into(self, data: &[u8], out: &mut [u8; SHA3_384_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The digest is in out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA3-384."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which SHA-3 does not have."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::sha3_512_into"
+    module: oxicrypt
+    description: "SHA3-512 of data into the caller's array, zeroed on every error; calls oxi_sha3_512."
+    signature: "pub fn Module::sha3_512_into(self, data: &[u8], out: &mut [u8; SHA3_512_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The digest is in out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHA3-512."
+        - name: NotOperational
+          condition: "The module entered its error state before the message was absorbed."
+        - name: InvalidInput
+          condition: "The message is past the length bound, which SHA-3 does not have."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hmac_sha256"
+    module: oxicrypt
+    description: "HMAC-SHA-256 of data under key into the caller's array, untruncated, and zeroed on every error; calls oxi_hmac_sha256."
+    signature: "pub fn Module::hmac_sha256(self, key: &[u8], data: &[u8], mac_out: &mut [u8; SHA256_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The MAC is in mac_out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA-256."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set or the message absorbed."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536, or the message is longer than 2^61 - 65 bytes."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hmac_sha384"
+    module: oxicrypt
+    description: "HMAC-SHA-384 of data under key into the caller's array, untruncated, and zeroed on every error; calls oxi_hmac_sha384."
+    signature: "pub fn Module::hmac_sha384(self, key: &[u8], data: &[u8], mac_out: &mut [u8; SHA384_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The MAC is in mac_out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA-384; every profile admits it."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hmac_sha512"
+    module: oxicrypt
+    description: "HMAC-SHA-512 of data under key into the caller's array, untruncated, and zeroed on every error; calls oxi_hmac_sha512."
+    signature: "pub fn Module::hmac_sha512(self, key: &[u8], data: &[u8], mac_out: &mut [u8; SHA512_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The MAC is in mac_out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA-512."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hmac_sha3_224"
+    module: oxicrypt
+    description: "HMAC-SHA3-224 of data under key into the caller's array, untruncated, and zeroed on every error; calls oxi_hmac_sha3_224."
+    signature: "pub fn Module::hmac_sha3_224(self, key: &[u8], data: &[u8], mac_out: &mut [u8; SHA3_224_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The MAC is in mac_out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA3-224."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hmac_sha3_256"
+    module: oxicrypt
+    description: "HMAC-SHA3-256 of data under key into the caller's array, untruncated, and zeroed on every error; calls oxi_hmac_sha3_256."
+    signature: "pub fn Module::hmac_sha3_256(self, key: &[u8], data: &[u8], mac_out: &mut [u8; SHA3_256_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The MAC is in mac_out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA3-256."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hmac_sha3_384"
+    module: oxicrypt
+    description: "HMAC-SHA3-384 of data under key into the caller's array, untruncated, and zeroed on every error; calls oxi_hmac_sha3_384."
+    signature: "pub fn Module::hmac_sha3_384(self, key: &[u8], data: &[u8], mac_out: &mut [u8; SHA3_384_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The MAC is in mac_out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA3-384."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hmac_sha3_512"
+    module: oxicrypt
+    description: "HMAC-SHA3-512 of data under key into the caller's array, untruncated, and zeroed on every error; calls oxi_hmac_sha3_512."
+    signature: "pub fn Module::hmac_sha3_512(self, key: &[u8], data: &[u8], mac_out: &mut [u8; SHA3_512_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The MAC is in mac_out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA3-512."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::shake128"
+    module: oxicrypt
+    description: "The first out.len() bytes, at most 65,536, of the SHAKE128 output for data, zeroed on every error; calls oxi_shake128 once."
+    signature: "pub fn Module::shake128(self, data: &[u8], out: &mut [u8]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "out is filled."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHAKE128."
+        - name: OutputTooLong
+          condition: "out is longer than 65,536 bytes."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::shake256"
+    module: oxicrypt
+    description: "The first out.len() bytes, at most 65,536, of the SHAKE256 output for data, zeroed on every error; calls oxi_shake256 once."
+    signature: "pub fn Module::shake256(self, data: &[u8], out: &mut [u8]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "out is filled."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit SHAKE256."
+        - name: OutputTooLong
+          condition: "out is longer than 65,536 bytes."
+        - name: Internal
+          condition: "The library could not allocate its staging memory."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hash"
+    module: oxicrypt
+    description: "Start a digest of a message that arrives in parts."
+    signature: "pub fn Module::hash(self, kind: HashKind) -> Result<Hash, Error>"
+    returns:
+      type: "Result<Hash, Error>"
+      description: "The handle, to update and then finalize."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: Internal
+          condition: "The library could not allocate the handle."
+        - name: NotOperational
+          condition: "The module entered its error state before the object was built."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit the digest."
+        - name: NotOperational
+          condition: "The module entered its error state while the handle was built."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+    example:
+      language: rust
+      code: |
+        let mut hash = module.hash(oxicrypt::HashKind::Sha384)?;
+        hash.update(part1)?;
+        hash.update(part2)?;
+        let mut digest = [0u8; oxicrypt::SHA384_LEN];
+        hash.finalize(&mut digest)?;
+
+  - name: "Module::hmac"
+    module: oxicrypt
+    description: "Start a MAC under key of a message that arrives in parts."
+    signature: "pub fn Module::hmac(self, kind: HmacKind, key: &[u8]) -> Result<Hmac, Error>"
+    returns:
+      type: "Result<Hmac, Error>"
+      description: "The keyed handle, to update and then finalize."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: Internal
+          condition: "The library could not allocate the handle."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC with the hash function."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536."
+        - name: NotOperational
+          condition: "The module entered its error state while the handle was built."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::shake"
+    module: oxicrypt
+    description: "Start a SHAKE output of any length over a message that arrives in parts."
+    signature: "pub fn Module::shake(self, kind: ShakeKind) -> Result<Shake, Error>"
+    returns:
+      type: "Result<Shake, Error>"
+      description: "The handle, to update and then squeeze."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: Internal
+          condition: "The library could not allocate the handle."
+        - name: NotOperational
+          condition: "The module entered its error state before the object was built."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit the extendable-output function."
+        - name: NotOperational
+          condition: "The module entered its error state while the handle was built."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Hash::update"
+    module: oxicrypt
+    description: "Append data to the message, of which one past the digest's length bound is refused by Hash::finalize."
+    signature: "pub fn Hash::update(&mut self, data: &[u8]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the data was absorbed."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: InvalidInput
+          condition: "The call is made in a child process, and a call held the handle in the parent when it forked."
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Hash::finalize"
+    module: oxicrypt
+    description: "Consume the handle and write the digest into the first digest_len() bytes of out, which is zeroed whole on every error."
+    signature: "pub fn Hash::finalize(self, out: &mut [u8]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The digest is in out."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: InvalidInput
+          condition: "The call is made in a child process, and a call held the handle in the parent when it forked."
+        - name: BufferTooSmall
+          condition: "out is shorter than the digest."
+        - name: InvalidInput
+          condition: "The message passed the digest's length bound, 2^61 - 1 bytes for SHA-224 and SHA-256 and 2^64 - 1 for the other SHA-2 digests."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Hash::digest_len"
+    module: oxicrypt
+    description: "The length Hash::finalize writes, in bytes."
+    signature: "pub fn Hash::digest_len(&self) -> usize"
+    returns:
+      type: usize
+      description: "28, 32, 48 or 64."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Hmac::update"
+    module: oxicrypt
+    description: "Append data to the message, of which one past the length bound is refused by Hmac::finalize."
+    signature: "pub fn Hmac::update(&mut self, data: &[u8]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the data was absorbed."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: InvalidInput
+          condition: "The call is made in a child process, and a call held the handle in the parent when it forked."
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Hmac::finalize"
+    module: oxicrypt
+    description: "Consume the handle and write the untruncated MAC into the first mac_len() bytes of mac_out, which is zeroed whole on every error."
+    signature: "pub fn Hmac::finalize(self, mac_out: &mut [u8]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "The MAC is in mac_out; compare a received MAC with it in constant time."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: InvalidInput
+          condition: "The call is made in a child process, and a call held the handle in the parent when it forked."
+        - name: BufferTooSmall
+          condition: "mac_out is shorter than the MAC."
+        - name: InvalidInput
+          condition: "The message passed the length bound, 2^61 - 65 bytes for HMAC-SHA-256 and 2^64 - 129 for HMAC-SHA-384 and HMAC-SHA-512."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Hmac::mac_len"
+    module: oxicrypt
+    description: "The length Hmac::finalize writes, in bytes."
+    signature: "pub fn Hmac::mac_len(&self) -> usize"
+    returns:
+      type: usize
+      description: "28, 32, 48 or 64."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Shake::update"
+    module: oxicrypt
+    description: "Append data to the message, which the first Shake::squeeze ends."
+    signature: "pub fn Shake::update(&mut self, data: &[u8]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the data was absorbed."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: InvalidInput
+          condition: "The call is made in a child process, and a call held the handle in the parent when it forked."
+        - name: InvalidInput
+          condition: "The handle has been squeezed."
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Shake::squeeze"
+    module: oxicrypt
+    description: "Write the next out.len() bytes, at most 65,536, of the output string into out, which is zeroed on every error; the first call ends the message."
+    signature: "pub fn Shake::squeeze(&mut self, out: &mut [u8]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "out is filled."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: InvalidInput
+          condition: "The call is made in a child process, and a call held the handle in the parent when it forked."
+        - name: OutputTooLong
+          condition: "out is longer than 65,536 bytes; the output position is unchanged."
+        - name: Internal
+          condition: "The library could not allocate its staging memory; the output position is unchanged."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
       fips_approved: false
 
   - name: "Module::hkdf_sha256_extract"
@@ -30138,6 +32871,66 @@ constants:
     value: "128"
     description: "SHA-512/256 input block size in bytes."
 
+  - name: "sha3::SHA3_224_DIGEST_SIZE"
+    module: oxicrypt-sha
+    type: usize
+    value: "28"
+    description: "SHA3-224 digest length in bytes."
+
+  - name: "sha3::SHA3_224_RATE"
+    module: oxicrypt-sha
+    type: usize
+    value: "144"
+    description: "SHA3-224 rate in bytes (FIPS 202 Table 3)."
+
+  - name: "sha3::SHA3_256_DIGEST_SIZE"
+    module: oxicrypt-sha
+    type: usize
+    value: "32"
+    description: "SHA3-256 digest length in bytes."
+
+  - name: "sha3::SHA3_256_RATE"
+    module: oxicrypt-sha
+    type: usize
+    value: "136"
+    description: "SHA3-256 rate in bytes (FIPS 202 Table 3)."
+
+  - name: "sha3::SHA3_384_DIGEST_SIZE"
+    module: oxicrypt-sha
+    type: usize
+    value: "48"
+    description: "SHA3-384 digest length in bytes."
+
+  - name: "sha3::SHA3_384_RATE"
+    module: oxicrypt-sha
+    type: usize
+    value: "104"
+    description: "SHA3-384 rate in bytes (FIPS 202 Table 3)."
+
+  - name: "sha3::SHA3_512_DIGEST_SIZE"
+    module: oxicrypt-sha
+    type: usize
+    value: "64"
+    description: "SHA3-512 digest length in bytes."
+
+  - name: "sha3::SHA3_512_RATE"
+    module: oxicrypt-sha
+    type: usize
+    value: "72"
+    description: "SHA3-512 rate in bytes (FIPS 202 Table 3)."
+
+  - name: "keccak::LANES"
+    module: oxicrypt-sha
+    type: usize
+    value: "25"
+    description: "Width of the Keccak state in 64-bit lanes."
+
+  - name: "keccak::ROUNDS"
+    module: oxicrypt-sha
+    type: usize
+    value: "24"
+    description: "Number of rounds of Keccak-f[1600]."
+
   - name: SHAKE128_RATE
     module: oxicrypt-xof
     type: usize
@@ -30777,6 +33570,54 @@ constants:
     type: usize
     value: "48"
     description: "SHA-384 digest length."
+
+  - name: SHA224_LEN
+    module: oxicrypt
+    type: usize
+    value: "28"
+    description: "SHA-224 digest length."
+
+  - name: SHA512_LEN
+    module: oxicrypt
+    type: usize
+    value: "64"
+    description: "SHA-512 digest length."
+
+  - name: SHA512_224_LEN
+    module: oxicrypt
+    type: usize
+    value: "28"
+    description: "SHA-512/224 digest length."
+
+  - name: SHA512_256_LEN
+    module: oxicrypt
+    type: usize
+    value: "32"
+    description: "SHA-512/256 digest length."
+
+  - name: SHA3_224_LEN
+    module: oxicrypt
+    type: usize
+    value: "28"
+    description: "SHA3-224 digest length."
+
+  - name: SHA3_256_LEN
+    module: oxicrypt
+    type: usize
+    value: "32"
+    description: "SHA3-256 digest length."
+
+  - name: SHA3_384_LEN
+    module: oxicrypt
+    type: usize
+    value: "48"
+    description: "SHA3-384 digest length."
+
+  - name: SHA3_512_LEN
+    module: oxicrypt
+    type: usize
+    value: "64"
+    description: "SHA3-512 digest length."
 
   - name: HKDF_SHA256_PRK_LEN
     module: oxicrypt

@@ -458,7 +458,7 @@ fn hmac_key_lens(text: &str) -> Vec<Option<usize>> {
 
 /// Every file under `dir` whose name ends with one of `endings`, as its path
 /// from the root and its text.
-fn files_under(dir: &str, endings: &[&str]) -> Vec<(String, String)> {
+pub(super) fn files_under(dir: &str, endings: &[&str]) -> Vec<(String, String)> {
     let root = repo_root();
     let mut open = vec![root.join(dir)];
     let mut out = Vec::new();

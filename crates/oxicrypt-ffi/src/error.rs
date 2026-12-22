@@ -19,7 +19,8 @@
 //! - 31-33:       random bit generator refusals: `RbgTooWeak`
 //!   (`oxicrypt_module::Error::RbgTooWeak`), then `Busy` and
 //!   `EntropyUnavailable` (`oxicrypt_module::RbgError` variants; `Busy` is
-//!   also returned by a DRBG handle another thread is using)
+//!   also returned for a DRBG, hash, HMAC or SHAKE handle another thread is
+//!   using)
 //! - 34:          `KeyExhausted` (`oxicrypt_module::Error`), a call that the
 //!   key's invocation limit does not allow
 //! - 255:         `Internal`: memory that could not be allocated, and every
@@ -78,9 +79,17 @@ pub enum OxiResult {
     /// `fork`. An `oxi_aes_*_key_new*` function returns it for a key length other than 16, 24 or
     /// 32, for AES-XTS other than 32 or 64, and for a tag length, MAC length, data unit length,
     /// count or limit out of range; `oxi_aes_xts_key_new` also returns it for a key whose two
-    /// halves are equal. The AES functions, and the DRBG functions for their optional inputs,
-    /// return it for a NULL pointer with a non-zero length where the pointer may be NULL with a
-    /// length of 0.
+    /// halves are equal. The AES functions, the DRBG functions for their optional inputs, and the
+    /// digest, HMAC and SHAKE functions for the message return it for a NULL pointer with a
+    /// non-zero length where the pointer may be NULL with a length of 0.
+    ///
+    /// The digest, HMAC and SHAKE functions also return it for:
+    ///
+    /// - a hash, HMAC or SHAKE handle of another type or kind;
+    /// - a finalized hash or HMAC handle, and an update of a SHAKE handle after its first squeeze;
+    /// - a hash, HMAC or SHAKE handle that another thread was using at a `fork`, in the child;
+    /// - an HMAC key shorter than 14 bytes, or longer than 65,536;
+    /// - a message past the length bound of the SHA-2 function.
     InvalidInput = 5,
     /// The active algorithm profile does not admit the service, or the DRBG passed to it. The
     /// profile cannot change without a process restart.
@@ -104,12 +113,13 @@ pub enum OxiResult {
 
     // FFI-layer errors, and the output bound shared by several crates
     /// Caller passed a NULL pointer where one is required, or a NULL pointer with a non-zero
-    /// length. The AES functions, and the DRBG functions for their optional inputs, return
-    /// `InvalidInput = 5` in the second case.
+    /// length. The AES functions, the DRBG functions for their optional inputs, and the digest,
+    /// HMAC and SHAKE functions for the message return `InvalidInput = 5` in the second case.
     NullPointer = 10,
     /// Caller-allocated output buffer is smaller than the documented minimum. For AES-KWP,
     /// `out_cap` is below the wrapped length or, once the key has verified, below the unwrapped
-    /// length. Nothing is written.
+    /// length. For `oxi_hash_finalize` and `oxi_hmac_finalize`, `out_cap` is below the length of
+    /// the digest or MAC. Nothing is written.
     BufferTooSmall = 11,
     /// Output bound exceeded. It is returned for:
     ///
@@ -126,9 +136,13 @@ pub enum OxiResult {
     ///   `oxi_tls12_key_expansion_<hash>`;
     /// - a PBKDF2 or SP 800-108 output above the C functions' 16,320-byte
     ///   maximum, from `oxi_pbkdf2_hmac_<hash>` and each `oxi_kbkdf_*`
-    ///   function.
+    ///   function;
+    /// - a SHAKE request above 65,536 bytes, from `oxi_shake128`,
+    ///   `oxi_shake256` and `oxi_shake_squeeze`.
     ///
-    /// A DRBG request can be split into several calls. A KDF cannot: a
+    /// A DRBG request can be split into several calls, and a longer SHAKE
+    /// output comes from successive `oxi_shake_squeeze` calls on one handle.
+    /// A KDF request cannot be split: a
     /// second call with the same inputs returns the same bytes, so the
     /// remedy there is an output within the maximum.
     OutputTooLong = 12,
@@ -206,7 +220,8 @@ pub enum OxiResult {
     /// The random bit generator handed to a service has a security strength
     /// below what that service requires. Pass a DRBG of a higher strength.
     RbgTooWeak = 31,
-    /// The DRBG handle is in use by another call, or the module's seed path
+    /// The DRBG handle, or the hash, HMAC or SHAKE handle, is in use by
+    /// another call, or the module's seed path
     /// was held by another thread for longer than its wait bound. No output
     /// was written; retry after a pause. A call that finds the handle in use
     /// changes nothing. When the seed path was busy, an `oxi_aes_gcm_seal`
@@ -228,7 +243,8 @@ pub enum OxiResult {
 
     /// Memory could not be allocated, for the handle in a constructor or for
     /// the buffer in which an operation stages its output, as every AES
-    /// operation but `oxi_aes_cmac_verify` does. Or a case that should not
+    /// operation but `oxi_aes_cmac_verify` and the three functions that write
+    /// SHAKE output do. Or a case that should not
     /// happen, including an error variant this mapping does not name.
     Internal = 255,
 }

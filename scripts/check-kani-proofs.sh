@@ -42,6 +42,8 @@ oxicrypt-cmac cmac::proofs::doubling_is_its_definition
 oxicrypt-ffi aes::proofs::shares_byte_is_exactly_a_common_byte
 oxicrypt-ffi aes::proofs::span_accepts_no_range_that_wraps
 oxicrypt-ffi aes::proofs::write_all_refused_leaves_zero_or_untouched
+oxicrypt-ffi hash::proofs::hash_header_refuses_every_other_header
+oxicrypt-ffi hash::proofs::hash_span_checks_admit_only_valid_disjoint_ranges
 oxicrypt-ffi proofs::implementation_info_writes_only_on_success
 oxicrypt-ffi rbg::proofs::out_of_range_is_exactly_too_long_or_wrapping
 oxicrypt-ffi rbg::proofs::write_out_writes_only_the_bytes_given

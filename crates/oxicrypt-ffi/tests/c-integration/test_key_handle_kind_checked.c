@@ -1,24 +1,28 @@
-/* Each key handle carries its mode, and every oxi_aes_* function in
- * oxicrypt.h that takes a key handle refuses a handle of another mode.
+/* Each AES key handle carries its mode and each hash, HMAC and SHAKE handle
+ * its type, and every function in oxicrypt.h that takes one refuses a handle
+ * of another mode or type.
  *
- * One row per such function. A row passes the function a handle of
+ * One row per such function. An AES row passes the function a handle of
  * another mode and requires InvalidInput = 5 with every output byte
  * unwritten; a _key_free row requires that nothing is freed, so the
  * handle still works in a call of its own mode afterwards. Each row then
  * makes the same call, or that call of the handle's own mode, on a handle
  * of the matching mode, which returns 0.
  *
+ * A row of oxi_hash_*, oxi_hmac_* or oxi_shake_* does the same with a handle
+ * of each other type: the other two and the seven AES key handles. Each of
+ * the seven _key_free functions is also given a handle of the three types.
+ *
  * Every refusal runs twice, with the outputs filled 0xA5 and then 0x5A:
  * a written byte equal to one fill cannot equal both.
  *
  * Each row prints kind_row=<function name>. The Makefile compares the
- * sorted list of those names with the oxi_aes_* functions oxicrypt.h
- * declares whose first parameter is a key handle, so a function without a
- * row, a row run twice or a row for a function the header does not
- * declare fails the run.
+ * sorted list of those names with the functions oxicrypt.h declares whose
+ * first parameter is such a handle, so a function without a row, a row run
+ * twice or a row for a function the header does not declare fails the run.
  */
 
-#include "oxicrypt.h"
+#include "hash_family.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -50,27 +54,6 @@ static union {
 #define O_COUNT (&out.q[6])
 #define O_WRITTEN (&out.w[56 / sizeof(uintptr_t)])
 
-static int failures;
-
-static void expect(const char *check, int rc, int want) {
-    if (rc != want) {
-        fprintf(stderr, "test_key_handle_kind_checked, %s: rc=%d, expected %d\n", check, rc,
-                want);
-        failures++;
-    }
-}
-
-static void expect_unwritten(const char *check, uint8_t fill) {
-    for (size_t i = 0; i < sizeof(out.b); i++) {
-        if (out.b[i] != fill) {
-            fprintf(stderr, "test_key_handle_kind_checked, %s (fill 0x%02X): byte %zu written\n",
-                    check, fill, i);
-            failures++;
-            return;
-        }
-    }
-}
-
 /* A function returning int: `foreign` passes it a handle of another mode,
  * `control` the same call on a handle of its own mode. */
 #define ROW(name, foreign, control)                                                      \
@@ -78,11 +61,12 @@ static void expect_unwritten(const char *check, uint8_t fill) {
         printf("kind_row=%s\n", name);                                                   \
         for (size_t f_ = 0; f_ < sizeof(FILLS); f_++) {                                  \
             memset(out.b, FILLS[f_], sizeof(out.b));                                     \
-            expect(name " given a handle of another mode", (foreign),                    \
+            expect(name, "given a handle of another mode", (foreign),                    \
                    OXI_RESULT_INVALID_INPUT);                                            \
-            expect_unwritten(name " given a handle of another mode", FILLS[f_]);         \
+            expect_unwritten(name, "given a handle of another mode", out.b,              \
+                             sizeof(out.b), FILLS[f_]);                                  \
         }                                                                                \
-        expect(name " (control)", (control), 0);                                         \
+        expect(name, "control", (control), 0);                                           \
     } while (0)
 
 /* A _key_free: `foreign` frees a handle of another mode, `still_live` is a
@@ -93,10 +77,95 @@ static void expect_unwritten(const char *check, uint8_t fill) {
         for (size_t f_ = 0; f_ < sizeof(FILLS); f_++) {                                  \
             memset(out.b, FILLS[f_], sizeof(out.b));                                     \
             foreign;                                                                     \
-            expect_unwritten(name " given a handle of another mode", FILLS[f_]);         \
+            expect_unwritten(name, "given a handle of another mode", out.b,              \
+                             sizeof(out.b), FILLS[f_]);                                  \
         }                                                                                \
-        expect(name " left the handle of another mode live", (still_live), 0);           \
+        expect(name, "left the handle of another mode live", (still_live), 0);           \
     } while (0)
+
+/* The seven AES key handles. */
+typedef struct {
+    OxiAesGcmKey *gcm;
+    OxiAesCcmKey *ccm;
+    OxiAesCbcKey *cbc;
+    OxiAesCtrKey *ctr;
+    OxiAesXtsKey *xts;
+    OxiAesKwKey *kw;
+    OxiAesCmacKey *cmac;
+} AesKeys;
+#define AES_KEYS 7
+
+/* Each handle still works in a call of its own mode. */
+static void aes_keys_are_live(const AesKeys *k, const char *name) {
+    const char *check = "left the AES key handles live";
+    expect(name, check, oxi_aes_gcm_key_invocations(k->gcm, O_COUNT), 0);
+    expect(name, check, oxi_aes_ccm_key_invocations(k->ccm, O_COUNT), 0);
+    expect(name, check, oxi_aes_cbc_encrypt(k->cbc, BLOCK16, PT, sizeof(PT), O_DATA), 0);
+    expect(name, check, oxi_aes_ctr(k->ctr, BLOCK16, PT, sizeof(PT), O_DATA), 0);
+    expect(name, check, oxi_aes_xts_encrypt(k->xts, BLOCK16, PT, sizeof(PT), O_DATA), 0);
+    expect(name, check, oxi_aes_kw_wrap(k->kw, PT, 16, O_DATA), 0);
+    expect(name, check, oxi_aes_cmac(k->cmac, PT, sizeof(PT), O_TAG), 0);
+}
+
+/* `a`'s handle absorbed "abc" and then met refusals alone. */
+static void hash_handle_is_live(const algorithm *a, void *h, const char *name) {
+    uint8_t want[SHAKE_LEN], got[SHAKE_LEN];
+    one_shot(a, (const uint8_t *)"abc", 3, want);
+    expect(name, "left the handle of another type live", OPS[a->type].output(h, got, a->len), 0);
+    expect_equal(name, "output of the handle left live", got, want, a->len);
+}
+
+static void *absorbed_abc(const algorithm *a) {
+    void *h = new_handle(a);
+    expect(OPS[a->type].update_name, "abc", OPS[a->type].update(h, (const uint8_t *)"abc", 3), 0);
+    return h;
+}
+
+/* The rows of the nine functions of the three hash family types. */
+static void hash_family_rows(const AesKeys *k) {
+    const algorithm *of_type[TYPES] = {NULL};
+    void *live[TYPES];
+    for (size_t i = 0; i < N_ALGORITHMS; i++) {
+        of_type[ALGORITHMS[i].type] = &ALGORITHMS[i];
+    }
+    for (int t = 0; t < TYPES; t++) {
+        live[t] = absorbed_abc(of_type[t]);
+    }
+    for (int t = 0; t < TYPES; t++) {
+        const type_ops *ops = &OPS[t];
+        void *const foreign[TYPES - 1 + AES_KEYS] = {
+            live[(t + 1) % TYPES], live[(t + 2) % TYPES],
+            k->gcm, k->ccm, k->cbc, k->ctr, k->xts, k->kw, k->cmac,
+        };
+        for (size_t i = 0; i < sizeof(foreign) / sizeof(foreign[0]); i++) {
+            for (size_t f = 0; f < sizeof(FILLS); f++) {
+                char check[64];
+                snprintf(check, sizeof(check), "given foreign handle %zu", i);
+                memset(out.b, FILLS[f], sizeof(out.b));
+                expect(ops->update_name, check, ops->update(foreign[i], PT, sizeof(PT)),
+                       OXI_RESULT_INVALID_INPUT);
+                expect(ops->output_name, check, ops->output(foreign[i], out.b, sizeof(out.b)),
+                       OXI_RESULT_INVALID_INPUT);
+                ops->release(foreign[i]);
+                expect_unwritten(ops->output_name, check, out.b, sizeof(out.b), FILLS[f]);
+            }
+        }
+        aes_keys_are_live(k, ops->free_name);
+        printf("kind_row=%s\nkind_row=%s\nkind_row=%s\n", ops->update_name, ops->output_name,
+               ops->free_name);
+    }
+    for (int t = 0; t < TYPES; t++) {
+        oxi_aes_gcm_key_free(live[t]);
+        oxi_aes_ccm_key_free(live[t]);
+        oxi_aes_cbc_key_free(live[t]);
+        oxi_aes_ctr_key_free(live[t]);
+        oxi_aes_xts_key_free(live[t]);
+        oxi_aes_kw_key_free(live[t]);
+        oxi_aes_cmac_key_free(live[t]);
+        hash_handle_is_live(of_type[t], live[t], OPS[t].free_name);
+        OPS[t].release(live[t]);
+    }
+}
 
 int main(void) {
     if (oxi_init(0) != 0) {
@@ -231,6 +300,8 @@ int main(void) {
         oxi_aes_cmac_verify(cmac, PT, sizeof(PT), cmac_mac));
     FREE_ROW("oxi_aes_cmac_key_free", oxi_aes_cmac_key_free((OxiAesCmacKey *)kw),
              oxi_aes_kw_wrap(kw, PT, 16, O_DATA));
+
+    hash_family_rows(&(AesKeys){gcm, ccm, cbc, ctr, xts, kw, cmac});
 
     oxi_aes_gcm_key_free(gcm);
     oxi_aes_ccm_key_free(ccm);

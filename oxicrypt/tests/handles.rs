@@ -141,3 +141,84 @@ fn handles_are_freed_when_dropped() {
         "{leaked} bytes still allocated after dropping every handle (alive: {alive})"
     );
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn hash_family_drop() {
+    common::run_in_child("hash_family_drop_child");
+}
+
+/// One free for each of `N` handles of `new`: a missed one leaves its
+/// allocation, and glibc aborts on a second. A handle prints `type_name` and
+/// nothing else.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn one_free_each<T: core::fmt::Debug>(
+    in_use: impl Fn() -> isize,
+    name: &str,
+    type_name: &str,
+    new: impl Fn() -> T,
+) {
+    assert_eq!(format!("{:?}", new()), type_name, "{name}");
+    // A first round fills glibc's per-thread cache, whose freed blocks the
+    // census counts as in use.
+    let mut kept: Vec<T> = (0..N).map(|_| new()).collect();
+    kept.clear();
+    let before = in_use();
+    kept.extend((0..N).map(|_| new()));
+    let alive = in_use() - before;
+    // Positive control: a handle holds at least the 28 bytes of the shortest
+    // digest.
+    assert!(
+        alive >= (N * 28) as isize,
+        "{name}: the census does not see the handles: {alive} bytes for {N}"
+    );
+    kept.clear();
+    let leaked = in_use() - before;
+    assert!(
+        leaked * (N as isize) < alive,
+        "{name}: {leaked} bytes still allocated after dropping {N} handles of {alive} bytes"
+    );
+}
+
+/// Each of the 19 constructors' handles, fed a secret and dropped: every
+/// one's memory comes back, and none printed the secret.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "run by hash_family_drop in a process initialised unrestricted, where no other test allocates"]
+fn hash_family_drop_child() {
+    use common::hash_family::{DIGESTS, MACS, XOFS};
+    const SECRET: [u8; 200] = [0xC7; 200];
+
+    let Some(mallinfo2) = census::lookup(c"mallinfo2") else {
+        assert!(
+            !census::has_mallinfo2(),
+            "glibc 2.33 or later, but mallinfo2 was not found"
+        );
+        eprintln!("skipped: this glibc has no mallinfo2 (glibc 2.33 and later have it)");
+        return;
+    };
+    let in_use = || census::in_use(mallinfo2);
+    let m = common::init(oxicrypt::Profile::Unrestricted).unwrap();
+    for row in &DIGESTS {
+        one_free_each(in_use, row.name, "Hash", || {
+            let mut hash = m.hash(row.kind).unwrap();
+            hash.update(&SECRET).unwrap();
+            hash
+        });
+    }
+    for row in &MACS {
+        one_free_each(in_use, row.name, "Hmac", || {
+            let mut hmac = m.hmac(row.kind, &SECRET).unwrap();
+            hmac.update(&SECRET).unwrap();
+            hmac
+        });
+    }
+    for row in &XOFS {
+        one_free_each(in_use, row.name, "Shake", || {
+            let mut shake = m.shake(row.kind).unwrap();
+            shake.update(&SECRET).unwrap();
+            shake.squeeze(&mut [0; 7]).unwrap();
+            shake
+        });
+    }
+}

@@ -1,8 +1,9 @@
 //! Every wrapped service against the signed library under the CNSA 2.0
 //! profile, with known answers from published vectors. Every test in this
 //! binary that initialises the module does so with `Profile::Cnsa2`; tests
-//! needing another profile are in `unrestricted.rs`, except those of the TLS
-//! services and the key-derivation methods CNSA 2.0 does not admit: their
+//! needing another profile are in `unrestricted.rs`, except those of the
+//! digest, HMAC and SHAKE methods as a family, of the TLS services and of the
+//! key-derivation methods CNSA 2.0 does not admit: their
 //! tests here run them in a child process of this binary initialised with
 //! `Profile::Unrestricted`. The acceleration setting's tests also run in
 //! child processes, each initialised as its arm needs.
@@ -15,6 +16,9 @@ mod common;
 
 use core::ffi::{CStr, c_char, c_int};
 
+use common::hash_family::{
+    DIGESTS, MACS, MacVector, XOFS, digest_vector, mac_vectors, xof_vectors,
+};
 use common::{acvp, array, init, init_with, unhex};
 use oxicrypt::{
     Acceleration, Drbg, DrbgKind, Error, HKDF_SHA384_MAX_OKM_LEN, HkdfSha256Prk, HkdfSha384Prk,
@@ -245,6 +249,134 @@ fn sha384_known_answers() {
              1a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
         ))
     );
+}
+
+// ----- digests, HMAC and SHAKE -----
+
+#[test]
+fn hash_family() {
+    common::run_in_child("hash_family_child");
+}
+
+/// `message` at the lengths a caller may split it at: whole, byte by byte,
+/// and at the block lengths of the family and one byte either side, an empty
+/// part included.
+fn splits(message: &[u8]) -> Vec<Vec<&[u8]>> {
+    let mut splits = vec![vec![message], message.chunks(1).collect()];
+    for at in [0, 1, 63, 64, 65, 127, 128, 129, 136, 143, 144, 145, 168] {
+        if at <= message.len() {
+            let (first, rest) = message.split_at(at);
+            splits.push(vec![first, &[], rest]);
+        }
+    }
+    splits
+}
+
+/// Each method of the family over the published vectors: the one-shot
+/// methods against the vector and against the C function called directly, the
+/// handles over the message split across updates, and the length a handle
+/// reports against the bytes `finalize` writes.
+#[test]
+#[ignore = "run by hash_family in a process initialised unrestricted"]
+fn hash_family_child() {
+    let m = init(Profile::Unrestricted).unwrap();
+
+    for row in &DIGESTS {
+        let name = row.name;
+        let (message, digest) = digest_vector(row);
+        assert_eq!(digest.len(), row.len, "{name}");
+        assert_eq!((row.value)(m, &message).unwrap(), digest, "{name}");
+        let mut out = vec![0; row.len];
+        (row.into)(m, &message, &mut out).unwrap();
+        assert_eq!(out, digest, "{name}_into");
+        let mut from_c = vec![0; row.len];
+        // SAFETY: `message` is readable for its length and `from_c` is the
+        // digest's length in writable bytes.
+        let code = unsafe { (row.c)(message.as_ptr(), message.len(), from_c.as_mut_ptr()) };
+        assert_eq!((code, &from_c), (0, &digest), "{name} from C");
+
+        for parts in splits(&message) {
+            let mut hash = m.hash(row.kind).unwrap();
+            for part in &parts {
+                hash.update(part).unwrap();
+            }
+            assert_eq!(hash.digest_len(), row.len, "{name}");
+            let mut out = [0xAA; 80];
+            hash.finalize(&mut out).unwrap();
+            assert_eq!(out[..row.len], digest, "{name} in {} parts", parts.len());
+            assert_eq!(out[row.len..], [0xAA; 80][row.len..], "{name}");
+        }
+    }
+
+    for row in &MACS {
+        let name = row.name;
+        for MacVector { key, message, mac } in mac_vectors(row) {
+            let mut out = vec![0; row.len];
+            (row.into)(m, &key, &message, &mut out).unwrap();
+            assert_eq!(out[..mac.len()], mac, "{name}, {}-byte key", key.len());
+            let mut from_c = vec![0; row.len];
+            // SAFETY: `key` and `message` are readable for their lengths and
+            // `from_c` is the MAC's length in writable bytes.
+            let code = unsafe {
+                (row.c)(
+                    key.as_ptr(),
+                    key.len(),
+                    message.as_ptr(),
+                    message.len(),
+                    from_c.as_mut_ptr(),
+                )
+            };
+            assert_eq!((code, &from_c), (0, &out), "{name} from C");
+
+            for parts in splits(&message) {
+                let mut hmac = m.hmac(row.kind, &key).unwrap();
+                for part in &parts {
+                    hmac.update(part).unwrap();
+                }
+                assert_eq!(hmac.mac_len(), row.len, "{name}");
+                let mut streamed = [0xAA; 80];
+                hmac.finalize(&mut streamed).unwrap();
+                assert_eq!(streamed[..row.len], out, "{name} in {} parts", parts.len());
+                assert_eq!(streamed[row.len..], [0xAA; 80][row.len..], "{name}");
+            }
+        }
+    }
+
+    for row in &XOFS {
+        let name = row.name;
+        for (message, output) in xof_vectors(row) {
+            let mut out = vec![0; output.len()];
+            (row.into)(m, &message, &mut out).unwrap();
+            assert_eq!(out, output, "{name}");
+            let mut from_c = vec![0; output.len()];
+            // SAFETY: `message` is readable and `from_c` writable, each for
+            // its length.
+            let code = unsafe {
+                (row.c)(
+                    message.as_ptr(),
+                    message.len(),
+                    from_c.as_mut_ptr(),
+                    from_c.len(),
+                )
+            };
+            assert_eq!((code, &from_c), (0, &output), "{name} from C");
+
+            for parts in splits(&message) {
+                for piece in [1, 7, output.len()] {
+                    let mut shake = m.shake(row.kind).unwrap();
+                    for part in &parts {
+                        shake.update(part).unwrap();
+                    }
+                    let mut squeezed = vec![0; output.len()];
+                    for piece in squeezed.chunks_mut(piece) {
+                        shake.squeeze(piece).unwrap();
+                        shake.squeeze(&mut []).unwrap();
+                    }
+                    assert_eq!(squeezed, output, "{name} by {piece} bytes");
+                }
+            }
+        }
+    }
 }
 
 // ----- key derivation -----

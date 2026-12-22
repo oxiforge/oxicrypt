@@ -1,14 +1,18 @@
 //! Shared by the integration tests: initialisation for either build mode,
-//! running one test in a child process, the fixture's directories, and
-//! reading published vectors from the repository's vendored ACVP slices and
-//! the independently computed key-derivation boundary vectors.
+//! running one test in a child process, putting functions of the test's own
+//! in place of the library's, the fixture's directories, and reading
+//! published vectors from the repository's vendored ACVP slices and the
+//! independently computed key-derivation boundary vectors.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use oxicrypt::{Acceleration, InitError, Module, Profile};
+
+pub(crate) mod hash_family;
 
 /// `Module::init`, or `Module::init_unpinned` in a crate built unpinned.
 #[allow(clippy::result_large_err)]
@@ -37,7 +41,18 @@ pub(crate) fn init_with(profile: Profile, acceleration: Acceleration) -> Result<
 /// initialisation, so a test that needs others than its binary's runs this
 /// way.
 pub(crate) fn run_in_child(name: &str) {
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
+    run_test(&mut Command::new(std::env::current_exe().unwrap()), name);
+}
+
+/// [`run_in_child`], with the functions of the shared object `so` in place of
+/// the library's.
+pub(crate) fn run_in_child_with_shim(name: &str, so: &Path) {
+    let mut test = Command::new(std::env::current_exe().unwrap());
+    run_test(test.env("LD_PRELOAD", so), name);
+}
+
+fn run_test(test: &mut Command, name: &str) {
+    let out = test
         .args(["--exact", name, "--ignored", "--test-threads=1"])
         .output()
         .unwrap();
@@ -51,6 +66,58 @@ pub(crate) fn run_in_child(name: &str) {
         stdout.contains("test result: ok. 1 passed;"),
         "{name} did not run in its child process:\n{stdout}"
     );
+}
+
+/// Builds a shared object from `source`, whose functions take the place,
+/// through `LD_PRELOAD`, of those of the same names. The library itself is
+/// the signed fixture, unchanged.
+pub(crate) fn shim(name: &str, source: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "oxicrypt-bindings-{}-shim-{name}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = dir.join(format!("{name}.c"));
+    let so = dir.join(format!("lib{name}.so"));
+    std::fs::write(&c, source).unwrap();
+    let out = Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .arg(&so)
+        .arg(&c)
+        .output()
+        .expect("run cc");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    so
+}
+
+/// A shim that tells the crate the library is initialised under `Cnsa2`,
+/// while the library itself never runs `oxi_init_accel` and is not
+/// operational. The library reports no key fingerprint before it is
+/// initialised, so the shim reports the fixture's.
+pub(crate) fn shim_without_init(name: &str) -> PathBuf {
+    let hex = fixture_fingerprint();
+    let hex = hex.strip_prefix("sha256:").unwrap();
+    assert_eq!(hex.len(), 64);
+    let bytes: Vec<String> = (0..32)
+        .map(|i| format!("0x{}", &hex[2 * i..2 * i + 2]))
+        .collect();
+    let source = format!(
+        "#include <stdint.h>\n#include <string.h>\n\
+         int oxi_init_accel(int profile, int acceleration)\n\
+         {{ (void)profile; (void)acceleration; return 0; }}\n\
+         int oxi_is_operational(void) {{ return 1; }}\n\
+         int oxi_integrity_status(void) {{ return 1; }}\n\
+         int oxi_active_profile(void) {{ return 1; }}\n\
+         static const uint8_t fp[32] = {{ {} }};\n\
+         int oxi_integrity_key_fingerprint(uint8_t *out, uintptr_t len)\n\
+         {{ if (len < 32) return 255; memcpy(out, fp, 32); return 0; }}\n",
+        bytes.join(", ")
+    );
+    shim(name, &source)
 }
 
 /// The directory the crate was linked against (the fixture's `signed/`).

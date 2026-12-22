@@ -189,6 +189,26 @@ finalizes again, return `Error::InvalidInput` from the squeeze. A
 `Shake128Reader` or `Shake256Reader` can only squeeze, so the compiler
 rejects those calls on it.
 
+### Hash, HMAC and SHAKE through the C library
+
+The C functions of `oxicrypt-ffi`, and the methods of the `oxicrypt` crate
+that call them:
+
+| C | `oxicrypt` crate |
+|---|---|
+| `oxi_sha224` … `oxi_sha3_512` | `Module::sha224` … `Module::sha3_512` by value, and `Module::sha224_into` … `Module::sha3_512_into` for a secret |
+| `oxi_hmac_sha256`, `_sha384`, `_sha512`, `oxi_hmac_sha3_224` … `_512` | `Module::hmac_sha256` … `Module::hmac_sha3_512` |
+| `oxi_shake128`, `oxi_shake256`, 0 to 65,536 bytes of output | `Module::shake128`, `Module::shake256` |
+| `OxiHash`: `oxi_sha224_new` … `oxi_sha3_512_new`, `oxi_hash_update`, `oxi_hash_finalize`, `oxi_hash_free` | `Module::hash(HashKind)`, `Hash::update`, `Hash::finalize`, `Drop` |
+| `OxiHmac`: `oxi_hmac_sha256_new` … `oxi_hmac_sha3_512_new`, `oxi_hmac_update`, `oxi_hmac_finalize`, `oxi_hmac_free` | `Module::hmac(HmacKind, key)`, `Hmac::update`, `Hmac::finalize`, `Drop` |
+| `OxiShake`: `oxi_shake128_new`, `oxi_shake256_new`, `oxi_shake_update`, `oxi_shake_squeeze`, `oxi_shake_free` | `Module::shake(ShakeKind)`, `Shake::update`, `Shake::squeeze`, `Drop` |
+
+A handle takes its message in parts and computes one digest, one MAC or one
+output string. `finalize` ends a hash or HMAC handle, and the first squeeze
+ends the message of a SHAKE handle, whose next calls return the next bytes.
+Each function is refused whenever the module is not operational. The header
+lists the codes of each C function in the order they are checked.
+
 ### cSHAKE (SP 800-185 §3)
 
 ```rust

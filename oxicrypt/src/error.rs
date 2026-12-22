@@ -40,7 +40,17 @@ pub enum Error {
     ConditionalTestFailed,
     /// Code 4: initialisation was requested more than once.
     AlreadyInitialized,
-    /// Code 5: an input was refused.
+    /// Code 5: an input was refused. From the digest, HMAC and SHAKE methods:
+    ///
+    /// - an HMAC key shorter than 14 bytes, or longer than 65,536;
+    /// - a message past the length bound of the SHA-2 function;
+    /// - an update of a [`Shake`](crate::Shake) after its first squeeze;
+    /// - a hash, HMAC or SHAKE handle that another thread was using at a
+    ///   `fork`, in the child.
+    ///
+    /// The library also returns it for two cases the types of this crate rule
+    /// out: a hash, HMAC or SHAKE handle of another type or kind, and a
+    /// finalized hash or HMAC handle.
     InvalidInput,
     /// Code 6: the active algorithm profile does not permit the service, or
     /// the DRBG passed to it.
@@ -54,11 +64,14 @@ pub enum Error {
     /// Code 10: a required pointer was null.
     NullPointer,
     /// Code 11: an output buffer was smaller than the documented minimum,
-    /// or than the wrapped or unwrapped length of AES-KWP.
+    /// than the wrapped or unwrapped length of AES-KWP, or than the digest or
+    /// MAC of a [`Hash`](crate::Hash) or [`Hmac`](crate::Hmac).
     BufferTooSmall,
-    /// Code 12: more output was requested than the algorithm permits. Also
-    /// returned by the crate, without calling the library, when a requested
-    /// length exceeds the bound for an output the crate allocates.
+    /// Code 12: more output was requested than the algorithm or the library
+    /// permits, a SHAKE request above 65,536 bytes among them; a longer SHAKE
+    /// output comes from successive squeezes of a [`Shake`](crate::Shake).
+    /// Also returned by the crate, without calling the library, when a
+    /// requested length exceeds the bound for an output the crate allocates.
     OutputTooLong,
     /// Code 20: an AES-CBC input was not a multiple of 16 bytes.
     NotBlockAligned,
@@ -103,8 +116,11 @@ pub enum Error {
     /// Code 31: the random bit generator handed to a service is weaker than
     /// the service requires.
     RbgTooWeak,
-    /// Code 32: a DRBG handle is in use by another call, or the module's seed
-    /// path was held for longer than its wait bound. No output was produced;
+    /// Code 32: a DRBG handle, or a hash, HMAC or SHAKE handle, is in use by
+    /// another call, or the module's seed path was held for longer than its
+    /// wait bound. [`Hash`](crate::Hash), [`Hmac`](crate::Hmac) and
+    /// [`Shake`](crate::Shake) never return it: each owns its handle, which
+    /// no other call can reach. No output was produced;
     /// retry after a pause. When the seed path was busy, an AES-GCM
     /// encryption whose DRBG was due a reseed has spent one invocation of its
     /// key, and [`Drbg::instantiate`](crate::Drbg::instantiate) leaves the

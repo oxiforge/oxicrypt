@@ -890,9 +890,9 @@ const FREE_FILL: u8 = 0xA5;
 /// # Safety
 ///
 /// `h` must be non-NULL and point to a live `T` in an allocation the global
-/// allocator made with the layout of `T` (a `Box<T>`, `construct`, or the
-/// AES `key_new`), which no other thread is using and which is released
-/// once.
+/// allocator made with the layout of `T` (a `Box<T>`, `construct`, the AES
+/// `key_new`, or the `new_handle` of `hash.rs`), which no other thread is
+/// using and which is released once.
 pub(crate) unsafe fn wipe_and_free<T>(h: *mut T) {
     let layout = Layout::new::<T>();
     let bytes = h.cast::<u8>();

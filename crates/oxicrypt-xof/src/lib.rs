@@ -206,7 +206,13 @@ pub struct Shake128 {
 }
 
 impl Shake128 {
-    /// Creates a new SHAKE128 XOF, enforcing the module boundary.
+    /// Creates a new SHAKE128 hasher.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::Shake128`].
     pub fn new() -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::Shake128)?;
@@ -377,7 +383,13 @@ pub struct Shake256 {
 }
 
 impl Shake256 {
-    /// Creates a new SHAKE256 XOF, enforcing the module boundary.
+    /// Creates a new SHAKE256 hasher.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::Shake256`].
     pub fn new() -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::Shake256)?;

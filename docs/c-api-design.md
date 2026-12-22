@@ -34,8 +34,8 @@ inside the boundary. Security Policy §1 states the boundary membership;
 1. **Flat C ABI.** No C++ name mangling, no templates, no exceptions.
    Every function is `extern "C"` with `#[no_mangle]`.
 
-2. **Opaque handles.** AES keys, ECDSA and RSA private keys, and DRBG
-   state are exposed as opaque pointers. The caller never sees the struct
+2. **Opaque handles.** Hash, HMAC and SHAKE states, AES keys, ECDSA and
+   RSA private keys, and DRBG state are exposed as opaque pointers. The caller never sees the struct
    layout. This lets the Rust side evolve internals without breaking ABI.
 
 3. **Explicit ownership.** Every function that returns a handle has a
@@ -157,26 +157,83 @@ int oxi_is_operational(void);
 /*
  * One-shot digests; out takes the digest's fixed size. The header also
  * declares oxi_sha224, oxi_sha512_224, oxi_sha512_256, oxi_sha3_224,
- * oxi_sha3_384 and oxi_sha3_512. There is no streaming hasher.
+ * oxi_sha3_384 and oxi_sha3_512.
  */
 int oxi_sha256(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
 int oxi_sha384(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
 int oxi_sha512(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
 int oxi_sha3_256(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
 
+/*
+ * A digest of a message that arrives in parts. Each of the ten digests has
+ * a constructor, oxi_sha224_new to oxi_sha3_512_new, which fixes the
+ * algorithm of the handle; the three functions below take any of them.
+ * oxi_hash_finalize writes the digest and ends the handle, which then
+ * accepts only oxi_hash_free. There is no reset.
+ */
+typedef struct OxiHash OxiHash;
+
+int  oxi_sha256_new(OxiHash **out);
+int  oxi_hash_update(OxiHash *h, const uint8_t *data_ptr, uintptr_t data_len);
+int  oxi_hash_finalize(OxiHash *h, uint8_t *out, uintptr_t out_cap);
+void oxi_hash_free(OxiHash *h);
+
+/* ── SHAKE ────────────────────────────────────────────────────────── */
+
+/*
+ * One call writes 0 to 65,536 bytes of output; more in one request returns
+ * OutputTooLong = 12. oxi_shake256 takes the same parameters.
+ */
+int oxi_shake128(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out, uintptr_t out_len);
+
+/*
+ * An OxiShake handle takes the message in parts and gives an output of any
+ * length: the first oxi_shake_squeeze ends the message, and each call
+ * writes the next out_len bytes, at most 65,536. oxi_shake256_new makes
+ * the same handle for SHAKE256.
+ */
+typedef struct OxiShake OxiShake;
+
+int  oxi_shake128_new(OxiShake **out);
+int  oxi_shake_update(OxiShake *h, const uint8_t *data_ptr, uintptr_t data_len);
+int  oxi_shake_squeeze(OxiShake *h, uint8_t *out, uintptr_t out_len);
+void oxi_shake_free(OxiShake *h);
+
 /* ── HMAC ─────────────────────────────────────────────────────────── */
 
 /*
  * One-shot HMAC; out takes the tag's fixed size. A key under 14 or over
  * 65,536 bytes returns InvalidInput = 5. The header also declares
- * oxi_hmac_sha384, oxi_hmac_sha512 and oxi_hmac_sha3_224 to _512. There is
- * no streaming HMAC context.
+ * oxi_hmac_sha384, oxi_hmac_sha512 and oxi_hmac_sha3_224 to _512.
  */
 int oxi_hmac_sha256(const uint8_t *key_ptr,
                     uintptr_t key_len,
                     const uint8_t *data_ptr,
                     uintptr_t data_len,
                     uint8_t *out);
+
+/*
+ * A MAC of a message that arrives in parts. Each of the seven HMACs has a
+ * constructor, oxi_hmac_sha256_new to oxi_hmac_sha3_512_new. The handle
+ * holds the keyed hash states and not the key, which the caller zeroizes.
+ * oxi_hmac_finalize writes the whole MAC and ends the handle, which then
+ * accepts only oxi_hmac_free.
+ */
+typedef struct OxiHmac OxiHmac;
+
+int  oxi_hmac_sha256_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out);
+int  oxi_hmac_update(OxiHmac *h, const uint8_t *data_ptr, uintptr_t data_len);
+int  oxi_hmac_finalize(OxiHmac *h, uint8_t *mac_out, uintptr_t mac_cap);
+void oxi_hmac_free(OxiHmac *h);
+
+/*
+ * The functions of OxiHash, OxiHmac and OxiShake refuse a handle of another
+ * of these types, or an AES key handle, with InvalidInput = 5, and the
+ * _free functions leave it live. A call that finds the handle in use by
+ * another returns Busy = 32 and changes nothing. After a fork, parent and
+ * child each continue the same message; a handle a thread of the parent was
+ * using at the fork returns InvalidInput = 5 in the child, which frees it.
+ */
 
 /* ── AES ──────────────────────────────────────────────────────────── */
 
@@ -439,8 +496,9 @@ const char *lama_manifest(void);
   wait for it to finish and return `Ok = 0` if it succeeded or
   `NotOperational = 1` if it failed.
 - Any number of threads may use one AES key handle at once.
-- Calls on one `OxiDrbg` handle from several threads are safe: a call
-  that finds the handle in use returns `Busy = 32` and changes nothing.
+- Calls on one `OxiHash`, `OxiHmac`, `OxiShake` or `OxiDrbg` handle from
+  several threads are safe: a call that finds the handle in use returns
+  `Busy = 32` and changes nothing.
 - The typed DRBG handles, such as `OxiHmacDrbgSha256`, have no such
   check. Serialise every call on one of them, or use one handle per
   thread.
