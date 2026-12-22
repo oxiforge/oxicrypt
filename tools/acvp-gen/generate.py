@@ -6,6 +6,8 @@ Generator for oxicrypt NIST-derived power-up KAT constants.
 This tool produces:
   - crates/oxicrypt-test-vectors/src/generated.rs
   - vendor/nist/acvp-server/gen-val/json-files/<dir>/kat-slice.json (slim)
+  - vendor/nist/acvp-server/gen-val/json-files/HMAC-key-lengths/kat-slice.json
+  - vendor/nist/fips202-examples/<function>_Msg1600.json
   - vendor/nist/cavp-shs/shabytetestvectors/<file>.rsp (copied as found)
   - vendor/nist/MANIFEST.toml
 
@@ -14,21 +16,29 @@ Sources:
     https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/shs/shabytetestvectors.zip
   - NIST ACVP-Server internalProjection.json at a pinned commit
     https://github.com/usnistgov/ACVP-Server
+  - NIST example values for FIPS 202, one PDF for each function and message
+    length, read with `pdftotext`; `FIPS202_EXAMPLES_URL` below
 
 Selection policy: for each hash, MAC and KDF variant we pick a single
 byte-aligned AFT (Algorithm Functional Test) or long-message case, for
 SHA-3 the shortest above the rate and for SHA-1 and SHA-2 the shortest that
 takes every path of `update` in the self-test; the AES slices keep
-the cases their `pick_aes_*` function describes. Whenever ACVP
-tests only a truncated output (HMAC, truncated KBKDF), the KAT in
-Rust truncates the primitive output to the ACVP macLen / keyOutLength
+the cases their `pick_aes_*` function describes. No SHAKE128 case of
+ACVP-Server or CAVP has both a message and an output longer than the rate,
+so the SHAKE self-tests use the FIPS 202 examples with a 1600-bit message,
+and the ACVP cases serve the harness alone. No HMAC case of ACVP-Server has
+a full-length MAC, so the HMAC self-tests take their vectors from
+scripts/gen-hash-cast-vectors.py, which anchors itself on the HMAC slices
+written here. Where ACVP tests a truncated KBKDF output, the KAT in
+Rust truncates the primitive output to the ACVP keyOutLength
 before comparing, so the KAT still validates the primitive using
 an unmodified NIST-supplied vector.
 
 Re-run from the repo root with the working cache directories:
   python3 tools/acvp-gen/generate.py \\
       --acvp-cache /tmp/acvp \\
-      --cavp-shs /tmp/shs/shabytetestvectors
+      --cavp-shs /tmp/shs/shabytetestvectors \\
+      --fips202-examples /tmp/fips202
 
 ACVP-Server is pinned by `ACVP_COMMIT` below; the generator writes that
 commit into vendor/nist/MANIFEST.toml.
@@ -41,11 +51,18 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 # ACVP-Server commit pinned for this generator run.
 ACVP_COMMIT = "3611942ea10c070dd8bc6afec5682d56c307de8a"
+
+# Where NIST publishes its example values for FIPS 202.
+FIPS202_EXAMPLES_URL = (
+    "https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines"
+    "/documents/examples/"
+)
 
 # The bytes a hash self-test feeds in its first update: `CAST_SPLIT` of
 # crates/oxicrypt-sha/src/lib.rs.
@@ -237,6 +254,51 @@ def pick_hmac_vector(json_path: Path) -> dict:
         raise RuntimeError(f"no HMAC AFT vector in {json_path}")
     best.pop("_total")
     return best
+
+
+def pick_hmac_key_length_cases(json_path: Path, block_bytes: int) -> list[dict]:
+    """The first test of every byte-aligned AFT group whose key has one of the
+    lengths the unit tests of `oxicrypt-hmac` use: 14 bytes, the block
+    length, one byte more, four blocks and 65,536 bytes."""
+    lengths = {8 * n for n in (14, block_bytes, block_bytes + 1, 4 * block_bytes, 65536)}
+    d = json.loads(json_path.read_text())
+    cases = []
+    for tg in d["testGroups"]:
+        if tg["testType"] != "AFT" or tg["keyLen"] not in lengths:
+            continue
+        if tg["msgLen"] % 8 != 0 or tg["macLen"] % 8 != 0:
+            continue
+        tc = tg["tests"][0]
+        cases.append(
+            {
+                "algorithm": d["algorithm"],
+                "tgId": tg["tgId"],
+                "tcId": tc["tcId"],
+                "keyLen": tg["keyLen"],
+                "msgLen": tg["msgLen"],
+                "macLen": tg["macLen"],
+                "key": tc["key"],
+                "msg": tc["msg"],
+                "mac": tc["mac"],
+            }
+        )
+    return cases
+
+
+def read_fips202_example(pdf: Path) -> tuple[bytes, bytes]:
+    """The message and the output of one SHAKE example. The message is
+    printed as bits, the first bit of each byte the least significant one
+    (FIPS 202 Appendix B.1), and the output as bytes."""
+    text = subprocess.run(
+        ["pdftotext", "-layout", str(pdf), "-"], check=True, capture_output=True, text=True
+    ).stdout
+    _, _, rest = text.partition("Msg as bit string")
+    bits = re.sub(r"\s", "", re.split(r"[^01\s]", rest, maxsplit=1)[0])
+    _, _, out = text.rpartition("Output val is")
+    if len(bits) != 1600:
+        raise RuntimeError(f"no 1600-bit message in {pdf}")
+    msg = bytes(int(bits[i : i + 8][::-1], 2) for i in range(0, len(bits), 8))
+    return msg, bytes.fromhex("".join(out.split()))
 
 
 def pick_kbkdf_counter_vector(kdf_json: dict, mac_mode: str) -> dict:
@@ -621,7 +683,8 @@ def write_shake_slice(out_dir: Path, algo_dir: str, tc: dict, src_sha256: str) -
     (d / "kat-slice.json").write_text(json.dumps(slim, indent=2) + "\n")
 
 
-def write_hmac_slice(out_dir: Path, algo_dir: str, tc: dict, src_sha256: str) -> None:
+def write_hmac_slice(out_dir: Path, algo_dir: str, tc: dict, src_sha256: str) -> str:
+    """Write the slice of one case and return its SHA-256."""
     d = out_dir / "acvp-server" / "gen-val" / "json-files" / algo_dir
     d.mkdir(parents=True, exist_ok=True)
     slim = {
@@ -656,7 +719,9 @@ def write_hmac_slice(out_dir: Path, algo_dir: str, tc: dict, src_sha256: str) ->
             }
         ],
     }
-    (d / "kat-slice.json").write_text(json.dumps(slim, indent=2) + "\n")
+    path = d / "kat-slice.json"
+    path.write_text(json.dumps(slim, indent=2) + "\n")
+    return sha256_file(path)
 
 
 def write_kdf_slice(
@@ -923,17 +988,18 @@ SHAKE_ACVP_DIRS = [
 ]
 
 HMAC_ACVP_DIRS = [
-    ("HMAC_SHA_1", "HMAC-SHA-1-1.0", "HMAC-SHA-1"),
-    ("HMAC_SHA2_224", "HMAC-SHA2-224-1.0", "HMAC-SHA2-224"),
-    ("HMAC_SHA2_256", "HMAC-SHA2-256-1.0", "HMAC-SHA2-256"),
-    ("HMAC_SHA2_384", "HMAC-SHA2-384-1.0", "HMAC-SHA2-384"),
-    ("HMAC_SHA2_512", "HMAC-SHA2-512-1.0", "HMAC-SHA2-512"),
-    ("HMAC_SHA2_512_224", "HMAC-SHA2-512-224-1.0", "HMAC-SHA2-512/224"),
-    ("HMAC_SHA2_512_256", "HMAC-SHA2-512-256-1.0", "HMAC-SHA2-512/256"),
-    ("HMAC_SHA3_224", "HMAC-SHA3-224-1.0", "HMAC-SHA3-224"),
-    ("HMAC_SHA3_256", "HMAC-SHA3-256-1.0", "HMAC-SHA3-256"),
-    ("HMAC_SHA3_384", "HMAC-SHA3-384-1.0", "HMAC-SHA3-384"),
-    ("HMAC_SHA3_512", "HMAC-SHA3-512-1.0", "HMAC-SHA3-512"),
+    # (stem, acvp_dir, block length in bytes)
+    ("HMAC_SHA_1", "HMAC-SHA-1-1.0", 64),
+    ("HMAC_SHA2_224", "HMAC-SHA2-224-1.0", 64),
+    ("HMAC_SHA2_256", "HMAC-SHA2-256-1.0", 64),
+    ("HMAC_SHA2_384", "HMAC-SHA2-384-1.0", 128),
+    ("HMAC_SHA2_512", "HMAC-SHA2-512-1.0", 128),
+    ("HMAC_SHA2_512_224", "HMAC-SHA2-512-224-1.0", 128),
+    ("HMAC_SHA2_512_256", "HMAC-SHA2-512-256-1.0", 128),
+    ("HMAC_SHA3_224", "HMAC-SHA3-224-1.0", 144),
+    ("HMAC_SHA3_256", "HMAC-SHA3-256-1.0", 136),
+    ("HMAC_SHA3_384", "HMAC-SHA3-384-1.0", 104),
+    ("HMAC_SHA3_512", "HMAC-SHA3-512-1.0", 72),
 ]
 
 AES_ACVP_AFT_MODES = [
@@ -1102,7 +1168,8 @@ GENERATED_HEADER = """\
 // This file is generated from NIST-supplied test vectors and committed
 // to the repository. Regenerate with:
 //
-//     python3 tools/acvp-gen/generate.py --acvp-cache DIR --cavp-shs DIR
+//     python3 tools/acvp-gen/generate.py --acvp-cache DIR --cavp-shs DIR \\
+//         --fips202-examples DIR
 //
 // Source manifests and selected tcId values are recorded in
 // vendor/nist/MANIFEST.toml and vendor/nist/acvp-server/gen-val/
@@ -1111,10 +1178,12 @@ GENERATED_HEADER = """\
 // Sources:
 //   * NIST CAVP Secure Hash Standard byte test vectors for SHA-1
 //     and the SHA-2 family (SHS LongMsg).
-//   * NIST ACVP-Server gen-val/json-files for SHA-3, SHAKE, HMAC,
+//   * NIST example values for FIPS 202, for SHAKE.
+//   * NIST ACVP-Server gen-val/json-files for SHA-3,
 //     SP 800-108 Rev. 1 KBKDF (Counter, Feedback, Double-Pipeline
 //     Iteration modes), SP 800-56C Rev 2 Two-Step KDA-HKDF, and
 //     (slim kat-slice only, not compiled into generated.rs)
+//     SHAKE-{128,256}-FIPS202, HMAC-*-1.0,
 //     ACVP-AES-{ECB,CBC,CTR,GCM,CCM,KW,KWP}-1.0 and ACVP-AES-XTS-2.0
 //     AFT groups for the acvp-harness round-trip dispatcher, pinned to
 //     commit """ + ACVP_COMMIT + """.
@@ -1237,6 +1306,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--acvp-cache", required=True, type=Path)
     ap.add_argument("--cavp-shs", required=True, type=Path)
+    ap.add_argument("--fips202-examples", required=True, type=Path)
     ap.add_argument(
         "--repo-root",
         type=Path,
@@ -1348,7 +1418,6 @@ def main() -> int:
         )
     manifest.append("")
 
-    rust_parts.append("// ===== SHAKE XOF (NIST ACVP-Server) =====\n")
     manifest.append("[acvp_server.shake]")
     for stem, algo_dir in SHAKE_ACVP_DIRS:
         src = args.acvp_cache / f"{algo_dir}.json"
@@ -1358,27 +1427,6 @@ def main() -> int:
         sha = sha256_file(src)
         tc = pick_shake_vector(src)
         write_shake_slice(vendor, algo_dir, tc, sha)
-        display = tc["algorithm"]
-        rust_parts.append(
-            f"// {display} — ACVP-Server {algo_dir} tgId={tc['tgId']} tcId={tc['tcId']}\n"
-            f"// Source: vendor/nist/acvp-server/gen-val/json-files/{algo_dir}/kat-slice.json\n"
-            f"// internalProjection-SHA256: {sha}"
-        )
-        rust_parts.append(
-            rust_byte_array(
-                f"{stem}_MSG",
-                tc["msg_bytes"],
-                f"{display} message for the power-up KAT.",
-            )
-        )
-        rust_parts.append(
-            rust_byte_array(
-                f"{stem}_OUT",
-                tc["md_bytes"],
-                f"{display} expected XOF output ({len(tc['md_bytes'])} bytes).",
-            )
-        )
-        rust_parts.append("")
         manifest.append(
             f'{stem} = {{ dir = "{algo_dir}", tgId = {tc["tgId"]}, '
             f'tcId = {tc["tcId"]}, out_bytes = {len(tc["md_bytes"])}, '
@@ -1386,59 +1434,80 @@ def main() -> int:
         )
     manifest.append("")
 
-    rust_parts.append("// ===== HMAC family (NIST ACVP-Server HMAC-*-1.0) =====\n")
-    rust_parts.append(
-        "// ACVP HMAC test vectors validate MAC truncation: each `*_MAC_PREFIX`\n"
-        "// is the first `*_MAC_PREFIX.len()` bytes of the full HMAC output that\n"
-        "// the primitive must produce for (key, msg). The power-up KAT computes\n"
-        "// the full MAC and compares its prefix against this constant, which\n"
-        "// exercises the full HMAC primitive using an unmodified NIST vector.\n"
-    )
+    rust_parts.append("// ===== SHAKE XOF (NIST example values for FIPS 202) =====\n")
+    manifest.append("[fips202_examples]")
+    manifest.append(f'url = "{FIPS202_EXAMPLES_URL}"')
+    for stem, _ in SHAKE_ACVP_DIRS:
+        case = f"{stem}_Msg1600"
+        src = args.fips202_examples / f"{case}.pdf"
+        if not src.exists():
+            print(f"missing FIPS 202 example: {src}", file=sys.stderr)
+            return 1
+        sha = sha256_file(src)
+        msg, out = read_fips202_example(src)
+        example = vendor / "fips202-examples" / f"{case}.json"
+        example.parent.mkdir(parents=True, exist_ok=True)
+        slim = {
+            "_source": {"url": FIPS202_EXAMPLES_URL + src.name, "pdf_sha256": sha},
+            "function": stem,
+            "msg": msg.hex().upper(),
+            "out": out.hex().upper(),
+        }
+        example.write_text(json.dumps(slim, indent=2) + "\n")
+        rust_parts.append(
+            f"// {stem} — NIST example {case}\n"
+            f"// Source: vendor/nist/fips202-examples/{case}.json\n"
+            f"// PDF-SHA256: {sha}"
+        )
+        rust_parts.append(
+            rust_byte_array(f"{stem}_MSG", msg, f"{stem} message for the power-up KAT.")
+        )
+        rust_parts.append(
+            rust_byte_array(
+                f"{stem}_OUT", out, f"{stem} expected XOF output ({len(out)} bytes)."
+            )
+        )
+        rust_parts.append("")
+        manifest.append(
+            f'{case} = {{ file = "fips202-examples/{case}.json", msg_bytes = {len(msg)}, '
+            f'out_bytes = {len(out)}, pdf_sha256 = "{sha}", sha256 = "{sha256_file(example)}" }}'
+        )
+    manifest.append("")
+
     manifest.append("[acvp_server.hmac]")
-    for stem, algo_dir, display in HMAC_ACVP_DIRS:
+    key_length_cases: list[dict] = []
+    for stem, algo_dir, block_bytes in HMAC_ACVP_DIRS:
         src = args.acvp_cache / f"{algo_dir}.json"
         if not src.exists():
             print(f"missing ACVP file: {src}", file=sys.stderr)
             return 1
         sha = sha256_file(src)
         tc = pick_hmac_vector(src)
-        write_hmac_slice(vendor, algo_dir, tc, sha)
-        rust_parts.append(
-            f"// {display} — ACVP-Server {algo_dir} tgId={tc['tgId']} tcId={tc['tcId']}\n"
-            f"// macLen={tc['mac_len_bits']} bits, keyLen={tc['key_len_bits']} bits, "
-            f"msgLen={tc['msg_len_bits']} bits\n"
-            f"// Source: vendor/nist/acvp-server/gen-val/json-files/{algo_dir}/kat-slice.json\n"
-            f"// internalProjection-SHA256: {sha}"
-        )
-        rust_parts.append(
-            rust_byte_array(
-                f"{stem}_KEY",
-                tc["key_bytes"],
-                f"{display} key for the power-up KAT.",
-            )
-        )
-        rust_parts.append(
-            rust_byte_array(
-                f"{stem}_MSG",
-                tc["msg_bytes"],
-                f"{display} message for the power-up KAT.",
-            )
-        )
-        rust_parts.append(
-            rust_byte_array(
-                f"{stem}_MAC_PREFIX",
-                tc["mac_prefix_bytes"],
-                f"{display} expected MAC prefix "
-                f"({tc['mac_len_bits']} bits = first {tc['mac_len_bits'] // 8} bytes).",
-            )
-        )
-        rust_parts.append("")
+        slice_sha = write_hmac_slice(vendor, algo_dir, tc, sha)
+        key_length_cases.extend(pick_hmac_key_length_cases(src, block_bytes))
         manifest.append(
             f'{stem} = {{ dir = "{algo_dir}", tgId = {tc["tgId"]}, '
             f'tcId = {tc["tcId"]}, key_bits = {tc["key_len_bits"]}, '
             f'msg_bits = {tc["msg_len_bits"]}, mac_bits = {tc["mac_len_bits"]}, '
-            f'sha256 = "{sha}" }}'
+            f'sha256 = "{sha}", slice_sha256 = "{slice_sha}" }}'
         )
+    key_lengths = (
+        vendor / "acvp-server" / "gen-val" / "json-files" / "HMAC-key-lengths" / "kat-slice.json"
+    )
+    key_lengths.parent.mkdir(parents=True, exist_ok=True)
+    slim = {
+        "_source": {
+            "repo": "usnistgov/ACVP-Server",
+            "commit": ACVP_COMMIT,
+            "path": "gen-val/json-files/<algorithm>-1.0/internalProjection.json",
+        },
+        "tests": key_length_cases,
+    }
+    key_lengths.write_text(json.dumps(slim, indent=2) + "\n")
+    manifest.append(
+        f'HMAC_key_lengths = {{ dir = "HMAC-key-lengths", file = "kat-slice.json", '
+        f'tests = {len(key_length_cases)}, sha256 = "{sha256_file(key_lengths)}" }}'
+    )
     manifest.append("")
 
     rust_parts.append(

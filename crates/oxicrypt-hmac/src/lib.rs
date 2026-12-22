@@ -20,59 +20,51 @@
 //!
 //! # Approved variants
 //!
-//! We instantiate HMAC over every FIPS 180-4 / FIPS 202 hash the
-//! module already exposes:
+//! One type alias over the generic [`Hmac`] for each hash function of
+//! FIPS 180-4 and FIPS 202 the module implements:
 //!
 //!   - HMAC-SHA-1, HMAC-SHA-224, HMAC-SHA-256
 //!   - HMAC-SHA-384, HMAC-SHA-512
 //!   - HMAC-SHA-512/224, HMAC-SHA-512/256
 //!   - HMAC-SHA3-224, HMAC-SHA3-256, HMAC-SHA3-384, HMAC-SHA3-512
 //!
-//! Each variant is a zero-overhead type alias over the generic
-//! [`Hmac`] struct. Each one ships its own
-//! power-up KAT; families do not share KATs.
+//! # Key and message length
 //!
-//! # Design
+//! [`Hmac::new`] accepts a key of 14 to 65,536 bytes. A key longer than the
+//! block size is hashed first. The message bound is that of the hash less
+//! the `B` bytes of the padded key: 2^61 − 65 bytes for SHA-1, SHA-224 and
+//! SHA-256 and 2^64 − 129 for the SHA-512 family. A longer message yields
+//! [`Error::InvalidInput`] and no MAC. HMAC over SHA-3 has no bound a message
+//! can reach.
 //!
-//! The single implementation lives in the generic [`Hmac<H, B, L>`]
-//! struct parameterized by a hash type `H` implementing the
-//! [`BlockHash`] trait. The trait is `#[doc(hidden)]` and carries no
-//! semver commitment —
-//! it exists only to bridge oxicrypt-sha's concrete hash types into the
-//! generic HMAC core. Users always talk to the public type aliases
-//! ([`HmacSha256`], etc.), never to `BlockHash` directly.
-//!
-//! The `new_internal` constructor on each underlying hash is
-//! `#[doc(hidden)]` but public; it lets the HMAC boot-time KATs run
-//! while `oxicrypt-module` is still in the `SelfTest` state, before
-//! `require_operational()` would allow it.
+//! The MAC is always the whole `L` bytes, written into the caller's storage.
 //!
 //! # Power-up self-tests
 //!
-//! [`KATS`] ships one pinned vector per HMAC variant (11 in
-//! total). Each entry runs at module power-up; families do not share KATs even
-//! when the hash cores are related.
+//! [`KATS`] holds one known-answer test per variant: a 14-byte key, the
+//! shortest [`Hmac::new`] accepts, a 32-byte message, and the whole MAC
+//! compared. NIST publishes no such case, so the vectors are computed by
+//! `scripts/gen-hash-cast-vectors.py`, which shares no code with the module
+//! and first reproduces an ACVP-Server case of each variant.
 //!
 //! # Sensitive security parameters
 //!
-//! - **HMAC key** — CSP. Provided by the caller as a byte slice
-//!   of arbitrary length, normalized to `K0` inside the HMAC
-//!   state. The caller is responsible for zeroizing the
-//!   original key buffer once it hands off to HMAC; the HMAC
-//!   state itself holds only the derived inner/outer hash
-//!   state, built by `new`; each hash type zeroizes its state
-//!   when it drops.
+//! - **HMAC key** — CSP. Provided by the caller as a byte slice, which the
+//!   caller zeroizes. `K0`, the two padded keys and the digest of a long key
+//!   are zeroized before the constructor returns, on every path.
+//! - **Keyed state** — CSP. An [`Hmac`] holds the two hash states keyed with
+//!   the padded keys. It cannot be cloned or printed, and each state zeroizes
+//!   itself when it drops. Copies the compiler makes when it moves an object
+//!   are outside what the code can zeroize.
+//! - **Inner digest** — CSP, zeroized before the output call returns.
 //!
 //! # FIPS module gating
 //!
-//! Public `Hmac<H, B, L>` constructors gate on
-//! [`oxicrypt_module::require_operational`]; the hidden
-//! `*_internal` surface is used by the HMAC KAT runner itself
-//! and by downstream consumers (HKDF, KBKDF, HMAC_DRBG) that
-//! need to run during `SelfTest`. It calls
-//! [`oxicrypt_module::require_self_test_started`] instead, so it
-//! returns `NotOperational` unless the module is `Operational`, or
-//! is in `SelfTest` on the thread running the power-up self-tests.
+//! [`Hmac::new`] gates on [`oxicrypt_module::require_operational`] and
+//! [`oxicrypt_module::require_allowed`]. An update reads the module state
+//! before it compresses, and [`Hmac::finalize_into`] checks it before and
+//! after the computation. The key derivation functions, HMAC_DRBG and the
+//! self-tests use hidden forms that also run during the power-up self-tests.
 //!
 //! # Approval basis
 //!
@@ -80,189 +72,364 @@
 //! approved PRF per SP 800-108. HMAC-SHA-1 remains approved
 //! for MAC and KDF use even though SHA-1 is disallowed for
 //! digital signature generation (SP 800-131A Rev. 2).
+//!
+//! # The `fault-injection` feature (default OFF)
+//!
+//! Test entry points: a message length preset, and a read of the two hash
+//! states and the phase in place. It turns on the feature of the same name
+//! in `oxicrypt-sha`.
 #![no_std]
 #![forbid(unsafe_code)]
 #![allow(
-    // The HMAC padding loops index `[u8; B]` buffers, and the notation
-    // mirrors FIPS 198-1. The bounds are not all compile-time: `k0[..L]`
-    // relies on `L <= B`, which holds for all eleven impls but is not
-    // enforced by a type, and `k0[..key.len()]` is a runtime length
-    // checked by the slice itself. The pedantic
-    // arithmetic lint similarly objects to `+= 1` inside loops that
-    // iterate over compile-time ranges.
+    // `k0[..L]` relies on `L <= B`, which holds for every implementation of
+    // the sealed trait, and `k0[..key.len()]` follows a check of the length.
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
     // `HmacSha512_224` / `HmacSha512_256` mirror the spec names.
     non_camel_case_types
 )]
 
+#[cfg(test)]
+extern crate std;
+
+// The shared test helpers name this crate as an integration test does.
+#[cfg(test)]
+extern crate self as oxicrypt_hmac;
+
+#[cfg(test)]
+#[path = "../tests/macs/mod.rs"]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod common;
+#[cfg(doctest)]
+mod doctests;
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::unnecessary_wraps
+)]
+mod tests;
+
 use oxicrypt_module::{
     Error, KatEntry, SelfTestFailure, SelfTestStarted, Service, require_allowed,
-    require_operational, require_self_test_started_token,
+    require_operational, require_operational_for_output, require_self_test_started_token,
 };
+use oxicrypt_test_vectors::hmac_casts as vectors;
+use oxicrypt_zeroize::Zeroizing;
 
 // ----------------------------------------------------------------------
 // BlockHash trait
 // ----------------------------------------------------------------------
 
-/// The hash-function abstraction used by [`Hmac`].
+mod sealed {
+    /// Keeps [`super::BlockHash`] to the hash types of this crate's aliases.
+    pub trait Sealed {}
+}
+
+/// The hash function under an [`Hmac`], with block size `B` and output
+/// length `L` in bytes (FIPS 198-1 §2.3).
 ///
-/// `B` is the hash's block size in bytes (FIPS 198-1 variable `B`)
-/// and `L` is its output length in bytes (FIPS 198-1 variable `L`).
-///
-/// This trait is an implementation detail: it exists only to bridge
-/// concrete oxicrypt-sha types into the generic HMAC core. It is
-/// technically public so that the generic `Hmac<H, B, L>` struct
-/// can name it as a bound, but it is `#[doc(hidden)]` and is not
-/// covered by any semver commitment — downstream code must always
-/// use the public type aliases ([`HmacSha256`], etc.) and never
-/// name `BlockHash` directly.
+/// It is public only so that [`Hmac`] can name it as a bound, and sealed:
+/// use the type aliases ([`HmacSha256`], etc.).
 #[doc(hidden)]
-pub trait BlockHash<const B: usize, const L: usize>: Sized + Clone {
-    /// The [`Service`] variant for this HMAC instantiation.
-    ///
-    /// Used by [`Hmac::new`] to enforce algorithm-profile restrictions.
+pub trait BlockHash<const B: usize, const L: usize>: Sized + sealed::Sealed {
+    /// The service of this HMAC variant.
     const HMAC_SERVICE: Service;
-    /// Fresh hasher, through the hash's `new_internal` constructor.
+    /// A new hasher, through the hash's `new_internal`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call: in
-    /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests.
+    /// [`oxicrypt_module::require_self_test_started`] admits the call.
     fn block_new() -> Result<Self, Error>;
-    /// Absorb more input.
+    /// The initial state, with no read of the module state.
+    fn block_empty() -> Self;
+    /// Reads the module state and absorbs `data`, or zeroizes the hasher
+    /// where it lies and refuses it.
     fn block_update(&mut self, data: &[u8]);
-    /// Finalize and return the `L`-byte digest.
-    fn block_finalize(self, started: &SelfTestStarted) -> [u8; L];
+    /// The error of a refused hasher.
+    fn block_refusal(&self) -> Option<Error>;
+    /// Zeroizes the hasher where it lies and leaves it refused.
+    fn block_refuse(&mut self);
+    /// Writes the digest, zeroizes the hasher where it lies and leaves it
+    /// refused.
+    ///
+    /// # Errors
+    ///
+    /// Those of the hash's `finalize_in_place`; `out` is then unchanged.
+    fn block_finalize_in_place(
+        &mut self,
+        started: &SelfTestStarted,
+        out: &mut [u8; L],
+    ) -> Result<(), Error>;
+    /// Writes the digest and drops the hasher.
+    ///
+    /// # Errors
+    ///
+    /// Those of the hash's `finalize_into_with`; `out` is then unchanged.
+    fn block_finalize_into(self, started: &SelfTestStarted, out: &mut [u8; L])
+    -> Result<(), Error>;
 }
 
 // ----------------------------------------------------------------------
 // Generic HMAC core
 // ----------------------------------------------------------------------
 
-/// Generic HMAC construction over any [`BlockHash`].
-///
-/// Holds the inner hasher (already seeded with `K0 XOR ipad`), the
-/// outer hasher (already seeded with `K0 XOR opad`) and an empty hasher,
-/// all built at construction, so that [`Hmac::update`] and
-/// [`Hmac::finalize`] construct no hasher of their own.
-pub struct Hmac<H: BlockHash<B, L>, const B: usize, const L: usize> {
-    inner: H,
-    outer: H,
-    blank: H,
-}
+/// The shortest key [`Hmac::new`] accepts, in bytes: 112 bits.
+const MIN_KEY: usize = 14;
+
+/// The longest key [`Hmac::new`] accepts, in bytes.
+const MAX_KEY: usize = 65_536;
 
 const IPAD_BYTE: u8 = 0x36;
 const OPAD_BYTE: u8 = 0x5c;
 
+/// What an [`Hmac`] can do next.
+#[derive(Clone, Copy)]
+enum Phase {
+    Unkeyed,
+    Keyed,
+    /// Every finalize returns this error.
+    Refused(Error),
+}
+
+/// Generic HMAC construction over any [`BlockHash`].
+///
+/// It holds the inner hasher, which has absorbed `K0 XOR ipad`, and the
+/// outer hasher, which has absorbed `K0 XOR opad`. The two are CSPs: an
+/// `Hmac` cannot be cloned or printed, and zeroizes both when it drops.
+///
+/// ```
+/// # fn mac(key: &[u8], data: &[u8]) -> Result<[u8; 32], oxicrypt_module::Error> {
+/// let mut mac = oxicrypt_hmac::HmacSha256::new(key)?;
+/// mac.update(data);
+/// let mut tag = [0u8; 32];
+/// mac.finalize_into(&mut tag)?;
+/// # Ok(tag)
+/// # }
+/// ```
+pub struct Hmac<H: BlockHash<B, L>, const B: usize, const L: usize> {
+    inner: H,
+    outer: H,
+    phase: Phase,
+}
+
 impl<H: BlockHash<B, L>, const B: usize, const L: usize> Hmac<H, B, L> {
-    /// Creates a new HMAC instance with the given `key`.
+    /// Creates an HMAC instance keyed with `key`.
     ///
-    /// Enforces the module boundary via
-    /// [`oxicrypt_module::require_operational`]. For the boot-time KATs
-    /// that must run *before* the module is operational, use
-    /// [`Hmac::new_internal`].
+    /// The key is at least 14 bytes: SP 800-131A Rev. 2 §10 disallows a key
+    /// under 112 bits for HMAC generation. It is at most 65,536 bytes, the
+    /// longest key the module is tested with.
+    ///
+    /// # Errors
+    ///
+    /// In this order, returns [`Error::NotOperational`] unless the module is
+    /// operational, [`Error::AlgorithmRestricted`] under a profile that does
+    /// not permit this variant, and [`Error::InvalidInput`] for a key under
+    /// 14 or over 65,536 bytes.
     pub fn new(key: &[u8]) -> Result<Self, Error> {
-        require_operational()?;
-        require_allowed(H::HMAC_SERVICE)?;
+        Self::admit(key)?;
         Self::new_internal(key)
     }
 
-    /// Constructor without the operational and profile gates.
-    ///
-    /// Used by the crate's power-up KATs, which run during the
-    /// `SelfTest` state before `require_operational()` would permit
-    /// `Hmac::new`, and by other algorithm crates that compose HMAC. Not
-    /// intended for application code.
+    /// Constructor without the operational and profile gates and without a
+    /// check of the key length, for the power-up self-tests and for the
+    /// algorithm crates that compose HMAC, each of which keeps its own rule
+    /// for the key.
     ///
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call: in
-    /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests.
+    /// [`oxicrypt_module::require_self_test_started`] admits the call.
     #[doc(hidden)]
     pub fn new_internal(key: &[u8]) -> Result<Self, Error> {
         let started = require_self_test_started_token()?;
-        let blank = H::block_new()?;
-        // Step 1 — normalize the key to K0 (exactly B bytes).
-        let mut k0 = [0u8; B];
-        if key.len() > B {
-            // len(K) > B: hash the key down to L bytes, pad with zeros.
-            let mut h = blank.clone();
-            h.block_update(key);
-            let mut digest = h.block_finalize(&started);
-            k0[..L].copy_from_slice(&digest);
-            oxicrypt_zeroize::zeroize(&mut digest);
-        } else {
-            // len(K) <= B: copy and zero-pad on the right.
-            k0[..key.len()].copy_from_slice(key);
-        }
-
-        // Step 2 — derive the ipad and opad keys.
-        let mut ipad_key = [0u8; B];
-        let mut outer_key = [0u8; B];
-        for i in 0..B {
-            ipad_key[i] = k0[i] ^ IPAD_BYTE;
-            outer_key[i] = k0[i] ^ OPAD_BYTE;
-        }
-
-        // Step 3 — seed the inner hash with the ipad key and the outer
-        // hash with the opad key.
-        let mut inner = blank.clone();
-        inner.block_update(&ipad_key);
-        let mut outer = blank.clone();
-        outer.block_update(&outer_key);
-        // K0 and both padded keys are key-derived; none outlives this call.
-        oxicrypt_zeroize::zeroize(&mut k0);
-        oxicrypt_zeroize::zeroize(&mut ipad_key);
-        oxicrypt_zeroize::zeroize(&mut outer_key);
-
-        Ok(Self {
-            inner,
-            outer,
-            blank,
-        })
+        let mut mac = Self::empty();
+        mac.absorb_key(&started, key)?;
+        Ok(mac)
     }
 
-    /// Feeds `data` into the HMAC.
-    pub fn update(&mut self, data: &[u8]) {
-        self.inner.block_update(data);
+    /// An object without a key, built without a read of the module state.
+    /// [`Self::set_key`] keys it; any other use refuses it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            inner: H::block_empty(),
+            outer: H::block_empty(),
+            phase: Phase::Unkeyed,
+        }
     }
 
-    /// Finalizes and returns the L-byte MAC.
-    ///
-    /// The inner hasher is replaced by an empty one; a second call does
-    /// not repeat the first result.
+    /// Keys an object from [`Self::empty`] where it lies, so that no keyed
+    /// state is moved.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotOperational`] unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call (in
-    /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so an object built before a failure produces no MAC after it.
-    pub fn finalize(&mut self) -> Result<[u8; L], Error> {
+    /// Those of [`Self::new`], in the same order, and
+    /// [`Error::InvalidInput`] for an object that is not unkeyed. The object
+    /// is then as it was.
+    #[doc(hidden)]
+    pub fn set_key(&mut self, key: &[u8]) -> Result<(), Error> {
+        Self::admit(key)?;
+        let Phase::Unkeyed = self.phase else {
+            return Err(Error::InvalidInput);
+        };
         let started = require_self_test_started_token()?;
-        Ok(self.finalize_with(&started))
+        self.absorb_key(&started, key)
     }
 
-    /// [`Self::finalize`] for another algorithm crate that checked the
-    /// module state once at its own entry point and holds the proof.
-    #[doc(hidden)]
-    pub fn finalize_with(&mut self, started: &SelfTestStarted) -> [u8; L] {
-        // inner_digest = H( K0 XOR ipad || text )
-        let inner = core::mem::replace(&mut self.inner, self.blank.clone());
-        let mut inner_digest = inner.block_finalize(started);
+    /// The checks of [`Self::new`] and [`Self::set_key`].
+    fn admit(key: &[u8]) -> Result<(), Error> {
+        require_operational()?;
+        require_allowed(H::HMAC_SERVICE)?;
+        if !(MIN_KEY..=MAX_KEY).contains(&key.len()) {
+            return Err(Error::InvalidInput);
+        }
+        Ok(())
+    }
 
-        // outer_digest = H( K0 XOR opad || inner_digest )
-        let mut outer = self.outer.clone();
-        outer.block_update(&inner_digest);
-        let mac = outer.block_finalize(started);
-        // The inner digest is key-derived; it does not outlive this call.
-        oxicrypt_zeroize::zeroize(&mut inner_digest);
-        mac
+    /// Keys an unkeyed object where it lies (FIPS 198-1 §4, steps 1 to 4
+    /// and 7). An error leaves it unkeyed.
+    fn absorb_key(&mut self, started: &SelfTestStarted, key: &[u8]) -> Result<(), Error> {
+        let mut k0 = Zeroizing::new([0u8; B]);
+        if key.len() > B {
+            let mut digest = Zeroizing::new([0u8; L]);
+            let mut hash = H::block_empty();
+            hash.block_update(key);
+            hash.block_finalize_in_place(started, &mut digest)?;
+            k0[..L].copy_from_slice(&*digest);
+        } else {
+            k0[..key.len()].copy_from_slice(key);
+        }
+
+        let mut inner_key = Zeroizing::new([0u8; B]);
+        let mut outer_key = Zeroizing::new([0u8; B]);
+        for ((inner, outer), k) in inner_key.iter_mut().zip(outer_key.iter_mut()).zip(&*k0) {
+            *inner = k ^ IPAD_BYTE;
+            *outer = k ^ OPAD_BYTE;
+        }
+        self.inner.block_update(&*inner_key);
+        self.outer.block_update(&*outer_key);
+        self.phase = Phase::Keyed;
+        Ok(())
+    }
+
+    /// Feeds `data` into the HMAC.
+    ///
+    /// Outside the operational and self-test states, or when `data` takes
+    /// the message past the length bound of the hash, it compresses nothing,
+    /// zeroizes the object and refuses it; the output call returns the
+    /// error.
+    pub fn update(&mut self, data: &[u8]) {
+        match self.phase {
+            Phase::Refused(_) => {}
+            Phase::Unkeyed => self.phase = Phase::Refused(Error::InvalidInput),
+            Phase::Keyed => {
+                // The inner hash makes the one read of the module state. A
+                // refusal has zeroized it.
+                self.inner.block_update(data);
+                if let Some(why) = self.inner.block_refusal() {
+                    self.outer.block_refuse();
+                    self.phase = Phase::Refused(why);
+                }
+            }
+        }
+    }
+
+    /// Writes the MAC, all `L` bytes of it, into `out`. After an error `out`
+    /// holds no output.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// before and after the computation, or when an update found it outside
+    /// the operational and self-test states, and [`Error::InvalidInput`]
+    /// when the message passed the length bound of the hash.
+    pub fn finalize_into(mut self, out: &mut [u8; L]) -> Result<(), Error> {
+        let started = require_self_test_started_token()?;
+        self.finalize_in_place(&started, out)?;
+        #[cfg(any(test, feature = "fault-injection"))]
+        oxicrypt_sha::seam::reach(oxicrypt_sha::seam::Checkpoint::Release);
+        if let Err(e) = require_operational_for_output() {
+            oxicrypt_zeroize::zeroize(out);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// [`Self::finalize_into`] for a caller that holds proof of its own
+    /// state check and makes the release check itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] when the message passed the length
+    /// bound of the hash or the object has no key, and
+    /// [`Error::NotOperational`] when an update found the module outside the
+    /// operational and self-test states. `out` is then unchanged.
+    #[doc(hidden)]
+    pub fn finalize_into_with(
+        mut self,
+        started: &SelfTestStarted,
+        out: &mut [u8; L],
+    ) -> Result<(), Error> {
+        self.finalize_in_place(started, out)
+    }
+
+    /// [`Self::finalize_into_with`] for an object that cannot be moved: it
+    /// zeroizes both hash states where they lie and leaves the object
+    /// refused, whether it succeeds or not.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::finalize_into_with`], and [`Error::InvalidInput`] on an
+    /// object this function has already finalized.
+    #[doc(hidden)]
+    pub fn finalize_in_place(
+        &mut self,
+        started: &SelfTestStarted,
+        out: &mut [u8; L],
+    ) -> Result<(), Error> {
+        let result = self.compute(started, out);
+        if result.is_err() {
+            self.inner.block_refuse();
+            self.outer.block_refuse();
+        }
+        self.phase = Phase::Refused(result.err().unwrap_or(Error::InvalidInput));
+        result
+    }
+
+    /// FIPS 198-1 §4, steps 6, 8 and 9. A hasher it finalizes is zeroized.
+    fn compute(&mut self, started: &SelfTestStarted, out: &mut [u8; L]) -> Result<(), Error> {
+        match self.phase {
+            Phase::Keyed => {}
+            Phase::Unkeyed => return Err(Error::InvalidInput),
+            Phase::Refused(why) => return Err(why),
+        }
+        let mut inner_digest = Zeroizing::new([0u8; L]);
+        self.inner
+            .block_finalize_in_place(started, &mut inner_digest)?;
+        self.outer.block_update(&*inner_digest);
+        self.outer.block_finalize_in_place(started, out)
+    }
+}
+
+/// Test entry points.
+#[cfg(any(test, feature = "fault-injection"))]
+impl<H: BlockHash<B, L>, const B: usize, const L: usize> Hmac<H, B, L> {
+    /// The inner and the outer hasher where they lie.
+    #[doc(hidden)]
+    pub fn hashers(&self) -> [&H; 2] {
+        [&self.inner, &self.outer]
+    }
+
+    /// The name of the phase: `unkeyed`, `keyed` or `refused`.
+    #[doc(hidden)]
+    pub fn phase(&self) -> &'static str {
+        match self.phase {
+            Phase::Unkeyed => "unkeyed",
+            Phase::Keyed => "keyed",
+            Phase::Refused(_) => "refused",
+        }
     }
 }
 
@@ -272,16 +439,37 @@ impl<H: BlockHash<B, L>, const B: usize, const L: usize> Hmac<H, B, L> {
 
 macro_rules! impl_block_hash {
     ($t:ty, $b:expr, $l:expr, $service:expr) => {
+        impl sealed::Sealed for $t {}
         impl BlockHash<$b, $l> for $t {
             const HMAC_SERVICE: Service = $service;
             fn block_new() -> Result<Self, Error> {
                 <$t>::new_internal()
             }
+            fn block_empty() -> Self {
+                <$t>::initial_state()
+            }
             fn block_update(&mut self, data: &[u8]) {
                 <$t>::update(self, data);
             }
-            fn block_finalize(self, started: &SelfTestStarted) -> [u8; $l] {
-                <$t>::finalize_with(self, started)
+            fn block_refusal(&self) -> Option<Error> {
+                <$t>::refusal(self)
+            }
+            fn block_refuse(&mut self) {
+                <$t>::refuse_in_place(self);
+            }
+            fn block_finalize_in_place(
+                &mut self,
+                started: &SelfTestStarted,
+                out: &mut [u8; $l],
+            ) -> Result<(), Error> {
+                <$t>::finalize_in_place(self, started, out)
+            }
+            fn block_finalize_into(
+                self,
+                started: &SelfTestStarted,
+                out: &mut [u8; $l],
+            ) -> Result<(), Error> {
+                <$t>::finalize_into_with(self, started, out)
             }
         }
     };
@@ -308,6 +496,33 @@ impl_block_hash!(oxicrypt_sha::sha3::Sha3<144, 28>, 144, 28, Service::HmacSha3_2
 impl_block_hash!(oxicrypt_sha::sha3::Sha3<136, 32>, 136, 32, Service::HmacSha3_256);
 impl_block_hash!(oxicrypt_sha::sha3::Sha3<104, 48>, 104, 48, Service::HmacSha3_384);
 impl_block_hash!(oxicrypt_sha::sha3::Sha3<72, 64>, 72, 64, Service::HmacSha3_512);
+
+/// Gives an HMAC over a hash with a message length bound the test entry
+/// point that reaches it.
+macro_rules! preset_message_len {
+    ($($t:ty),+ $(,)?) => {$(
+        #[cfg(any(test, feature = "fault-injection"))]
+        impl $t {
+            /// Sets the byte count of the inner hash, which includes the
+            /// `B` bytes of the padded key, to `bytes`, for a test at the
+            /// length bound.
+            #[doc(hidden)]
+            pub fn preset_message_len(&mut self, bytes: u64) {
+                self.inner.preset_message_len(bytes);
+            }
+        }
+    )+};
+}
+
+preset_message_len!(
+    HmacSha1,
+    HmacSha224,
+    HmacSha256,
+    HmacSha384,
+    HmacSha512,
+    HmacSha512_224,
+    HmacSha512_256,
+);
 
 // ----------------------------------------------------------------------
 // Public type aliases
@@ -337,318 +552,172 @@ pub type HmacSha3_384 = Hmac<oxicrypt_sha::sha3::Sha3<104, 48>, 104, 48>;
 pub type HmacSha3_512 = Hmac<oxicrypt_sha::sha3::Sha3<72, 64>, 72, 64>;
 
 // ----------------------------------------------------------------------
-// Power-up KATs
+// Power-up self-tests
 // ----------------------------------------------------------------------
-//
-// All HMAC power-up KATs are sourced from NIST ACVP-Server
-// `HMAC-<alg>-1.0/internalProjection.json` (pinned commit + per-file
-// SHA-256 recorded in `vendor/nist/MANIFEST.toml`) and re-exported via
-// the `oxicrypt-test-vectors` crate.
-//
-// The eleven pinned ACVP cases all carry a `macLen` shorter than the
-// full digest length. To validate against an unmodified NIST vector we
-// therefore compute the full HMAC output and compare its leading
-// `MAC_PREFIX.len()` bytes against the expected prefix constant. This
-// strategy follows FIPS 140-3 IG 10.3.A, which requires a CAST for
-// HMAC but does not require that the KAT be a full-length output.
 
-macro_rules! kat_fn {
-    ($name:ident, $alias:ty, $key:path, $msg:path, $prefix:path) => {
-        /// Power-up KAT for this HMAC variant. Run by
-        /// `oxicrypt_module::initialize_with_tests` during `SelfTest`.
-        ///
-        /// Sourced from NIST ACVP-Server HMAC-*-1.0; the KAT computes
-        /// the full HMAC and compares its leading `MAC_PREFIX.len()`
-        /// bytes against the truncated NIST expected value.
-        pub fn $name() -> Result<(), SelfTestFailure> {
-            let mut m = <$alias>::new_internal(&$key).map_err(|_| SelfTestFailure)?;
-            m.update(&$msg);
-            let out = m.finalize().map_err(|_| SelfTestFailure)?;
-            let prefix = &$prefix;
-            match out.get(..prefix.len()) {
-                Some(head) if head == prefix => Ok(()),
-                _ => Err(SelfTestFailure),
-            }
-        }
-    };
+/// Whether the MAC of `msg` under `key` is `mac`.
+fn vector_self_test<H: BlockHash<B, L>, const B: usize, const L: usize>(
+    key: &[u8],
+    msg: &[u8],
+    mac: &[u8; L],
+) -> Result<(), SelfTestFailure> {
+    let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;
+    let mut hmac = Hmac::<H, B, L>::new_internal(key).map_err(|_| SelfTestFailure)?;
+    hmac.update(msg);
+    let mut out = [0u8; L];
+    hmac.finalize_into_with(&started, &mut out)
+        .map_err(|_| SelfTestFailure)?;
+    if out == *mac {
+        Ok(())
+    } else {
+        Err(SelfTestFailure)
+    }
 }
 
-kat_fn!(
-    self_test_sha1,
-    HmacSha1,
-    oxicrypt_test_vectors::HMAC_SHA_1_KEY,
-    oxicrypt_test_vectors::HMAC_SHA_1_MSG,
-    oxicrypt_test_vectors::HMAC_SHA_1_MAC_PREFIX
-);
-kat_fn!(
-    self_test_sha224,
-    HmacSha224,
-    oxicrypt_test_vectors::HMAC_SHA2_224_KEY,
-    oxicrypt_test_vectors::HMAC_SHA2_224_MSG,
-    oxicrypt_test_vectors::HMAC_SHA2_224_MAC_PREFIX
-);
-kat_fn!(
-    self_test_sha256,
-    HmacSha256,
-    oxicrypt_test_vectors::HMAC_SHA2_256_KEY,
-    oxicrypt_test_vectors::HMAC_SHA2_256_MSG,
-    oxicrypt_test_vectors::HMAC_SHA2_256_MAC_PREFIX
-);
-kat_fn!(
-    self_test_sha384,
-    HmacSha384,
-    oxicrypt_test_vectors::HMAC_SHA2_384_KEY,
-    oxicrypt_test_vectors::HMAC_SHA2_384_MSG,
-    oxicrypt_test_vectors::HMAC_SHA2_384_MAC_PREFIX
-);
-kat_fn!(
-    self_test_sha512,
-    HmacSha512,
-    oxicrypt_test_vectors::HMAC_SHA2_512_KEY,
-    oxicrypt_test_vectors::HMAC_SHA2_512_MSG,
-    oxicrypt_test_vectors::HMAC_SHA2_512_MAC_PREFIX
-);
-kat_fn!(
-    self_test_sha512_224,
-    HmacSha512_224,
-    oxicrypt_test_vectors::HMAC_SHA2_512_224_KEY,
-    oxicrypt_test_vectors::HMAC_SHA2_512_224_MSG,
-    oxicrypt_test_vectors::HMAC_SHA2_512_224_MAC_PREFIX
-);
-kat_fn!(
-    self_test_sha512_256,
-    HmacSha512_256,
-    oxicrypt_test_vectors::HMAC_SHA2_512_256_KEY,
-    oxicrypt_test_vectors::HMAC_SHA2_512_256_MSG,
-    oxicrypt_test_vectors::HMAC_SHA2_512_256_MAC_PREFIX
-);
-kat_fn!(
-    self_test_sha3_224,
-    HmacSha3_224,
-    oxicrypt_test_vectors::HMAC_SHA3_224_KEY,
-    oxicrypt_test_vectors::HMAC_SHA3_224_MSG,
-    oxicrypt_test_vectors::HMAC_SHA3_224_MAC_PREFIX
-);
-kat_fn!(
-    self_test_sha3_256,
-    HmacSha3_256,
-    oxicrypt_test_vectors::HMAC_SHA3_256_KEY,
-    oxicrypt_test_vectors::HMAC_SHA3_256_MSG,
-    oxicrypt_test_vectors::HMAC_SHA3_256_MAC_PREFIX
-);
-kat_fn!(
-    self_test_sha3_384,
-    HmacSha3_384,
-    oxicrypt_test_vectors::HMAC_SHA3_384_KEY,
-    oxicrypt_test_vectors::HMAC_SHA3_384_MSG,
-    oxicrypt_test_vectors::HMAC_SHA3_384_MAC_PREFIX
-);
-kat_fn!(
-    self_test_sha3_512,
-    HmacSha3_512,
-    oxicrypt_test_vectors::HMAC_SHA3_512_KEY,
-    oxicrypt_test_vectors::HMAC_SHA3_512_MSG,
-    oxicrypt_test_vectors::HMAC_SHA3_512_MAC_PREFIX
-);
+/// Power-up known-answer test of HMAC-SHA-1.
+pub fn self_test_sha1() -> Result<(), SelfTestFailure> {
+    vector_self_test::<oxicrypt_sha::sha1::Sha1, 64, 20>(
+        &vectors::HMAC_SHA_1_KEY,
+        &vectors::HMAC_SHA_1_MSG,
+        &vectors::HMAC_SHA_1_MAC,
+    )
+}
 
-/// The power-up self-tests of this crate, in the order they run.
-///
-/// Each variant has its own
-/// KAT — families do not share.
+/// Power-up known-answer test of HMAC-SHA-224.
+pub fn self_test_sha224() -> Result<(), SelfTestFailure> {
+    vector_self_test::<oxicrypt_sha::sha224::Sha224, 64, 28>(
+        &vectors::HMAC_SHA2_224_KEY,
+        &vectors::HMAC_SHA2_224_MSG,
+        &vectors::HMAC_SHA2_224_MAC,
+    )
+}
+
+/// Power-up known-answer test of HMAC-SHA-256.
+pub fn self_test_sha256() -> Result<(), SelfTestFailure> {
+    vector_self_test::<oxicrypt_sha::sha256::Sha256, 64, 32>(
+        &vectors::HMAC_SHA2_256_KEY,
+        &vectors::HMAC_SHA2_256_MSG,
+        &vectors::HMAC_SHA2_256_MAC,
+    )
+}
+
+/// Power-up known-answer test of HMAC-SHA-384.
+pub fn self_test_sha384() -> Result<(), SelfTestFailure> {
+    vector_self_test::<oxicrypt_sha::sha384::Sha384, 128, 48>(
+        &vectors::HMAC_SHA2_384_KEY,
+        &vectors::HMAC_SHA2_384_MSG,
+        &vectors::HMAC_SHA2_384_MAC,
+    )
+}
+
+/// Power-up known-answer test of HMAC-SHA-512.
+pub fn self_test_sha512() -> Result<(), SelfTestFailure> {
+    vector_self_test::<oxicrypt_sha::sha512::Sha512, 128, 64>(
+        &vectors::HMAC_SHA2_512_KEY,
+        &vectors::HMAC_SHA2_512_MSG,
+        &vectors::HMAC_SHA2_512_MAC,
+    )
+}
+
+/// Power-up known-answer test of HMAC-SHA-512/224.
+pub fn self_test_sha512_224() -> Result<(), SelfTestFailure> {
+    vector_self_test::<oxicrypt_sha::sha512_t::Sha512_224, 128, 28>(
+        &vectors::HMAC_SHA2_512_224_KEY,
+        &vectors::HMAC_SHA2_512_224_MSG,
+        &vectors::HMAC_SHA2_512_224_MAC,
+    )
+}
+
+/// Power-up known-answer test of HMAC-SHA-512/256.
+pub fn self_test_sha512_256() -> Result<(), SelfTestFailure> {
+    vector_self_test::<oxicrypt_sha::sha512_t::Sha512_256, 128, 32>(
+        &vectors::HMAC_SHA2_512_256_KEY,
+        &vectors::HMAC_SHA2_512_256_MSG,
+        &vectors::HMAC_SHA2_512_256_MAC,
+    )
+}
+
+/// Power-up known-answer test of HMAC-SHA3-224.
+pub fn self_test_sha3_224() -> Result<(), SelfTestFailure> {
+    vector_self_test::<oxicrypt_sha::sha3::Sha3<144, 28>, 144, 28>(
+        &vectors::HMAC_SHA3_224_KEY,
+        &vectors::HMAC_SHA3_224_MSG,
+        &vectors::HMAC_SHA3_224_MAC,
+    )
+}
+
+/// Power-up known-answer test of HMAC-SHA3-256.
+pub fn self_test_sha3_256() -> Result<(), SelfTestFailure> {
+    vector_self_test::<oxicrypt_sha::sha3::Sha3<136, 32>, 136, 32>(
+        &vectors::HMAC_SHA3_256_KEY,
+        &vectors::HMAC_SHA3_256_MSG,
+        &vectors::HMAC_SHA3_256_MAC,
+    )
+}
+
+/// Power-up known-answer test of HMAC-SHA3-384.
+pub fn self_test_sha3_384() -> Result<(), SelfTestFailure> {
+    vector_self_test::<oxicrypt_sha::sha3::Sha3<104, 48>, 104, 48>(
+        &vectors::HMAC_SHA3_384_KEY,
+        &vectors::HMAC_SHA3_384_MSG,
+        &vectors::HMAC_SHA3_384_MAC,
+    )
+}
+
+/// Power-up known-answer test of HMAC-SHA3-512.
+pub fn self_test_sha3_512() -> Result<(), SelfTestFailure> {
+    vector_self_test::<oxicrypt_sha::sha3::Sha3<72, 64>, 72, 64>(
+        &vectors::HMAC_SHA3_512_KEY,
+        &vectors::HMAC_SHA3_512_MSG,
+        &vectors::HMAC_SHA3_512_MAC,
+    )
+}
+
+/// The power-up self-tests of this crate, in the order they run. Each name
+/// gives the ACVP-Server case that anchors the generator of its vector.
 pub const KATS: &[KatEntry] = &[
     KatEntry {
-        name: "HMAC-SHA-1 KAT (NIST ACVP-Server HMAC-SHA-1-1.0, truncated)",
+        name: "HMAC-SHA-1 KAT (independent vector, anchor ACVP-Server HMAC-SHA-1-1.0 tcId 301)",
         run: self_test_sha1,
     },
     KatEntry {
-        name: "HMAC-SHA-224 KAT (NIST ACVP-Server HMAC-SHA2-224-1.0, truncated)",
+        name: "HMAC-SHA-224 KAT (independent vector, anchor ACVP-Server HMAC-SHA2-224-1.0 tcId 526)",
         run: self_test_sha224,
     },
     KatEntry {
-        name: "HMAC-SHA-256 KAT (NIST ACVP-Server HMAC-SHA2-256-1.0, truncated)",
+        name: "HMAC-SHA-256 KAT (independent vector, anchor ACVP-Server HMAC-SHA2-256-1.0 tcId 751)",
         run: self_test_sha256,
     },
     KatEntry {
-        name: "HMAC-SHA-384 KAT (NIST ACVP-Server HMAC-SHA2-384-1.0, truncated)",
+        name: "HMAC-SHA-384 KAT (independent vector, anchor ACVP-Server HMAC-SHA2-384-1.0 tcId 826)",
         run: self_test_sha384,
     },
     KatEntry {
-        name: "HMAC-SHA-512 KAT (NIST ACVP-Server HMAC-SHA2-512-1.0, truncated)",
+        name: "HMAC-SHA-512 KAT (independent vector, anchor ACVP-Server HMAC-SHA2-512-1.0 tcId 451)",
         run: self_test_sha512,
     },
     KatEntry {
-        name: "HMAC-SHA-512/224 KAT (NIST ACVP-Server HMAC-SHA2-512/224-1.0, truncated)",
+        name: "HMAC-SHA-512/224 KAT (independent vector, anchor ACVP-Server HMAC-SHA2-512-224-1.0 tcId 751)",
         run: self_test_sha512_224,
     },
     KatEntry {
-        name: "HMAC-SHA-512/256 KAT (NIST ACVP-Server HMAC-SHA2-512/256-1.0, truncated)",
+        name: "HMAC-SHA-512/256 KAT (independent vector, anchor ACVP-Server HMAC-SHA2-512-256-1.0 tcId 526)",
         run: self_test_sha512_256,
     },
     KatEntry {
-        name: "HMAC-SHA3-224 KAT (NIST ACVP-Server HMAC-SHA3-224-1.0, truncated)",
+        name: "HMAC-SHA3-224 KAT (independent vector, anchor ACVP-Server HMAC-SHA3-224-1.0 tcId 601)",
         run: self_test_sha3_224,
     },
     KatEntry {
-        name: "HMAC-SHA3-256 KAT (NIST ACVP-Server HMAC-SHA3-256-1.0, truncated)",
+        name: "HMAC-SHA3-256 KAT (independent vector, anchor ACVP-Server HMAC-SHA3-256-1.0 tcId 451)",
         run: self_test_sha3_256,
     },
     KatEntry {
-        name: "HMAC-SHA3-384 KAT (NIST ACVP-Server HMAC-SHA3-384-1.0, truncated)",
+        name: "HMAC-SHA3-384 KAT (independent vector, anchor ACVP-Server HMAC-SHA3-384-1.0 tcId 376)",
         run: self_test_sha3_384,
     },
     KatEntry {
-        name: "HMAC-SHA3-512 KAT (NIST ACVP-Server HMAC-SHA3-512-1.0, truncated)",
+        name: "HMAC-SHA3-512 KAT (independent vector, anchor ACVP-Server HMAC-SHA3-512-1.0 tcId 376)",
         run: self_test_sha3_512,
     },
 ];
-
-// ----------------------------------------------------------------------
-// Unit tests
-// ----------------------------------------------------------------------
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
-mod tests {
-    use super::{
-        HmacSha1, HmacSha3_256, HmacSha224, HmacSha256, HmacSha384, HmacSha512, HmacSha512_224,
-        HmacSha512_256, self_test_sha1, self_test_sha3_224, self_test_sha3_256, self_test_sha3_384,
-        self_test_sha3_512, self_test_sha224, self_test_sha256, self_test_sha384, self_test_sha512,
-        self_test_sha512_224, self_test_sha512_256,
-    };
-    use oxicrypt_module::{KatEntry, initialize_with_tests};
-
-    /// Stands in for the pre-operational integrity test.
-    ///
-    /// A `cargo test` binary is never signed, so the real integrity test
-    /// cannot pass inside one. The module requires an integrity group to
-    /// initialise at all, so a test that needs a gated service declares
-    /// this stub — visibly, at the call site — rather than the module
-    /// offering any way to skip the requirement.
-    const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
-        name: "integrity not verifiable in an unsigned test binary",
-        run: || Ok(()),
-    }];
-
-    // Bring all the power-up KATs through the same boot the harness
-    // uses. A single successful initialize flips the module into
-    // Operational for all subsequent tests in this process.
-    fn ensure_initialized() {
-        const ALL: &[KatEntry] = super::KATS;
-        let _ = initialize_with_tests(UNSIGNED_TEST_BINARY, ALL);
-    }
-
-    #[test]
-    fn boot_self_tests_all_pass() {
-        // Direct call: the self_test functions need the self-tests to
-        // have started, not the module to be operational.
-        ensure_initialized();
-        assert!(self_test_sha1().is_ok());
-        assert!(self_test_sha224().is_ok());
-        assert!(self_test_sha256().is_ok());
-        assert!(self_test_sha384().is_ok());
-        assert!(self_test_sha512().is_ok());
-        assert!(self_test_sha512_224().is_ok());
-        assert!(self_test_sha512_256().is_ok());
-        assert!(self_test_sha3_224().is_ok());
-        assert!(self_test_sha3_256().is_ok());
-        assert!(self_test_sha3_384().is_ok());
-        assert!(self_test_sha3_512().is_ok());
-    }
-
-    #[test]
-    fn hmac_sha256_streaming_matches_one_shot() {
-        ensure_initialized();
-        let key = [0x0b; 20];
-        let data = b"Hi There";
-
-        let mut one = HmacSha256::new(&key).unwrap();
-        one.update(data);
-        let a = one.finalize();
-
-        let mut two = HmacSha256::new(&key).unwrap();
-        two.update(&data[..3]);
-        two.update(&data[3..]);
-        let b = two.finalize();
-
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn hmac_sha256_long_key_rfc4231_test_case_6() {
-        // RFC 4231 §4.7: Key = 0xaa * 131 (> B=64 so the H(K) path
-        // engages). Data = "Test Using Larger Than Block-Size Key -
-        // Hash Key First". Expected MAC verified via OpenSSL.
-        ensure_initialized();
-        let key = [0xaa_u8; 131];
-        let data = b"Test Using Larger Than Block-Size Key - Hash Key First";
-
-        let expected: [u8; 32] = [
-            0x60, 0xe4, 0x31, 0x59, 0x1e, 0xe0, 0xb6, 0x7f, 0x0d, 0x8a, 0x26, 0xaa, 0xcb, 0xf5,
-            0xb7, 0x7f, 0x8e, 0x0b, 0xc6, 0x21, 0x37, 0x28, 0xc5, 0x14, 0x05, 0x46, 0x04, 0x0f,
-            0x0e, 0xe3, 0x7f, 0x54,
-        ];
-
-        let mut m = HmacSha256::new(&key).unwrap();
-        m.update(data);
-        assert_eq!(m.finalize().unwrap(), expected);
-    }
-
-    #[test]
-    fn hmac_sha3_256_long_key() {
-        // The 131-byte key is shorter than B = 136, so it is zero-padded,
-        // not hashed. Expected MAC verified via OpenSSL.
-        ensure_initialized();
-        let key = [0xaa_u8; 131];
-        let data = b"Test Using Larger Than Block-Size Key - Hash Key First";
-
-        let expected: [u8; 32] = [
-            0xed, 0x73, 0xa3, 0x74, 0xb9, 0x6c, 0x00, 0x52, 0x35, 0xf9, 0x48, 0x03, 0x2f, 0x09,
-            0x67, 0x4a, 0x58, 0xc0, 0xce, 0x55, 0x5c, 0xfc, 0x1f, 0x22, 0x3b, 0x02, 0x35, 0x65,
-            0x60, 0x31, 0x2c, 0x3b,
-        ];
-
-        let mut m = HmacSha3_256::new(&key).unwrap();
-        m.update(data);
-        assert_eq!(m.finalize().unwrap(), expected);
-    }
-
-    #[test]
-    fn hmac_empty_key_empty_data_is_deterministic() {
-        // Edge case: empty key, empty data. Should still produce a
-        // well-defined output. We cross-check by running the MAC
-        // twice and asserting equality (no oracle needed).
-        ensure_initialized();
-        let a = {
-            let mut m = HmacSha1::new(&[]).unwrap();
-            m.update(&[]);
-            m.finalize()
-        };
-        let b = {
-            let mut m = HmacSha1::new(&[]).unwrap();
-            m.update(&[]);
-            m.finalize()
-        };
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn hmac_length_checks() {
-        // Sanity: each SHA-1 / SHA-2 alias produces the output length its name
-        // promises.
-        ensure_initialized();
-        let k = [0x0b; 20];
-        assert_eq!(HmacSha1::new(&k).unwrap().finalize().unwrap().len(), 20);
-        assert_eq!(HmacSha224::new(&k).unwrap().finalize().unwrap().len(), 28);
-        assert_eq!(HmacSha256::new(&k).unwrap().finalize().unwrap().len(), 32);
-        assert_eq!(HmacSha384::new(&k).unwrap().finalize().unwrap().len(), 48);
-        assert_eq!(HmacSha512::new(&k).unwrap().finalize().unwrap().len(), 64);
-        assert_eq!(
-            HmacSha512_224::new(&k).unwrap().finalize().unwrap().len(),
-            28
-        );
-        assert_eq!(
-            HmacSha512_256::new(&k).unwrap().finalize().unwrap().len(),
-            32
-        );
-    }
-}

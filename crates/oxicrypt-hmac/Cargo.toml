@@ -21,6 +21,40 @@ oxicrypt-sha = { workspace = true }
 oxicrypt-test-vectors = { workspace = true }
 oxicrypt-zeroize = { workspace = true }
 
+[dev-dependencies]
+# The test entry points of the hash crate. A path without a version, so that
+# the published manifest omits it.
+oxicrypt-sha = { path = "../oxicrypt-sha", features = ["fault-injection"] }
+
+[features]
+# Test entry points: `Hmac::preset_message_len`, and a read of the two hash
+# states and the phase.
+fault-injection = ["oxicrypt-sha/fault-injection"]
+
+[[test]]
+name = "absorb_reads_module_state"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "entry_gate"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "hmac_in_place"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "hmac_length_bound"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "hmac_new_checks"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "output_entry_check"
+required-features = ["fault-injection"]
+
 [package.metadata.lama]
 # Registry discovery (LAMA SPEC.md, "Package registry discovery"). Must be a
 # per-crate table: cargo strips [workspace] when it packages a member, so a

@@ -189,6 +189,19 @@ impl Sha1 {
         Ok(())
     }
 
+    /// The error of a refused hasher.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn refusal(&self) -> Option<Error> {
+        self.refused.map(Refusal::error)
+    }
+
+    /// Zeroizes the hasher where it lies and leaves it refused.
+    #[doc(hidden)]
+    pub fn refuse_in_place(&mut self) {
+        self.refuse(Refusal::Input);
+    }
+
     /// The by-value form of [`Self::finalize_into_with`]. It is for public
     /// input; for a secret use [`Self::finalize_into_with`].
     ///

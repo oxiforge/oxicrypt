@@ -86,12 +86,16 @@ fn collect_answers(v: &JsonValue, field: &str) -> Vec<(i64, String)> {
 /// from every case, dispatches, and asserts the dispatcher reproduced
 /// every answer byte-for-byte (case-insensitive on the hex encoding).
 fn assert_round_trip(relative: &str, answer_field: &str, label: &str) {
+    assert_reproduced(&load(relative), answer_field, label);
+}
+
+/// [`assert_round_trip`] for a parsed slice.
+fn assert_reproduced(slice: &JsonValue, answer_field: &str, label: &str) {
     ensure_initialized().unwrap();
-    let slice = load(relative);
-    let expected = collect_answers(&slice, answer_field);
+    let expected = collect_answers(slice, answer_field);
     assert!(
         !expected.is_empty(),
-        "{label}: slice {relative} has no test cases with field {answer_field:?}"
+        "{label}: the slice has no test cases with field {answer_field:?}"
     );
 
     let mut prompt = slice.clone();
@@ -173,102 +177,49 @@ fn shake_256_aft_round_trip() {
     );
 }
 
+/// Every HMAC variant over the ACVP cases whose key has a length
+/// `Hmac::new` accepts. The one slice holds the cases of all the variants,
+/// each naming its algorithm and test group.
 #[test]
-fn hmac_sha1_aft_round_trip() {
-    assert_round_trip(
-        "../vendor/nist/acvp-server/gen-val/json-files/HMAC-SHA-1-1.0/kat-slice.json",
-        "mac",
-        "HMAC-SHA-1",
-    );
-}
-
-#[test]
-fn hmac_sha2_224_aft_round_trip() {
-    assert_round_trip(
-        "../vendor/nist/acvp-server/gen-val/json-files/HMAC-SHA2-224-1.0/kat-slice.json",
-        "mac",
-        "HMAC-SHA2-224",
-    );
-}
-
-#[test]
-fn hmac_sha2_256_aft_round_trip() {
-    assert_round_trip(
-        "../vendor/nist/acvp-server/gen-val/json-files/HMAC-SHA2-256-1.0/kat-slice.json",
-        "mac",
-        "HMAC-SHA2-256",
-    );
-}
-
-#[test]
-fn hmac_sha2_384_aft_round_trip() {
-    assert_round_trip(
-        "../vendor/nist/acvp-server/gen-val/json-files/HMAC-SHA2-384-1.0/kat-slice.json",
-        "mac",
-        "HMAC-SHA2-384",
-    );
-}
-
-#[test]
-fn hmac_sha2_512_aft_round_trip() {
-    assert_round_trip(
-        "../vendor/nist/acvp-server/gen-val/json-files/HMAC-SHA2-512-1.0/kat-slice.json",
-        "mac",
-        "HMAC-SHA2-512",
-    );
-}
-
-#[test]
-fn hmac_sha2_512_224_aft_round_trip() {
-    assert_round_trip(
-        "../vendor/nist/acvp-server/gen-val/json-files/HMAC-SHA2-512-224-1.0/kat-slice.json",
-        "mac",
-        "HMAC-SHA2-512/224",
-    );
-}
-
-#[test]
-fn hmac_sha2_512_256_aft_round_trip() {
-    assert_round_trip(
-        "../vendor/nist/acvp-server/gen-val/json-files/HMAC-SHA2-512-256-1.0/kat-slice.json",
-        "mac",
-        "HMAC-SHA2-512/256",
-    );
-}
-
-#[test]
-fn hmac_sha3_224_aft_round_trip() {
-    assert_round_trip(
-        "../vendor/nist/acvp-server/gen-val/json-files/HMAC-SHA3-224-1.0/kat-slice.json",
-        "mac",
-        "HMAC-SHA3-224",
-    );
-}
-
-#[test]
-fn hmac_sha3_256_aft_round_trip() {
-    assert_round_trip(
-        "../vendor/nist/acvp-server/gen-val/json-files/HMAC-SHA3-256-1.0/kat-slice.json",
-        "mac",
-        "HMAC-SHA3-256",
-    );
-}
-
-#[test]
-fn hmac_sha3_384_aft_round_trip() {
-    assert_round_trip(
-        "../vendor/nist/acvp-server/gen-val/json-files/HMAC-SHA3-384-1.0/kat-slice.json",
-        "mac",
-        "HMAC-SHA3-384",
-    );
-}
-
-#[test]
-fn hmac_sha3_512_aft_round_trip() {
-    assert_round_trip(
-        "../vendor/nist/acvp-server/gen-val/json-files/HMAC-SHA3-512-1.0/kat-slice.json",
-        "mac",
-        "HMAC-SHA3-512",
+fn hmac_aft_round_trip() {
+    let slice =
+        load("../vendor/nist/acvp-server/gen-val/json-files/HMAC-key-lengths/kat-slice.json");
+    let cases = slice.get("tests").and_then(JsonValue::as_array).unwrap();
+    let mut ran = Vec::new();
+    for case in cases {
+        let algorithm = case.get("algorithm").and_then(JsonValue::as_str).unwrap();
+        let text = |value: &str| JsonValue::String(value.to_string());
+        let group = JsonValue::Object(vec![
+            ("tgId".to_string(), case.get("tgId").unwrap().clone()),
+            ("testType".to_string(), text("AFT")),
+            ("tests".to_string(), JsonValue::Array(vec![case.clone()])),
+        ]);
+        let vector_set = JsonValue::Object(vec![
+            ("algorithm".to_string(), text(algorithm)),
+            ("revision".to_string(), text("1.0")),
+            ("testGroups".to_string(), JsonValue::Array(vec![group])),
+        ]);
+        assert_reproduced(&vector_set, "mac", algorithm);
+        ran.push(algorithm);
+    }
+    assert_eq!(ran.len(), 18);
+    ran.sort_unstable();
+    ran.dedup();
+    assert_eq!(
+        ran,
+        [
+            "HMAC-SHA-1",
+            "HMAC-SHA2-224",
+            "HMAC-SHA2-256",
+            "HMAC-SHA2-384",
+            "HMAC-SHA2-512",
+            "HMAC-SHA2-512/224",
+            "HMAC-SHA2-512/256",
+            "HMAC-SHA3-224",
+            "HMAC-SHA3-256",
+            "HMAC-SHA3-384",
+            "HMAC-SHA3-512",
+        ]
     );
 }
 

@@ -129,7 +129,7 @@ cargo test -p acvp-harness
 cargo test -p oxicrypt-sha
 ```
 
-The workspace test suite includes 122 ACVP round-trip tests, 7 CAVP SHS
+The workspace test suite includes 112 ACVP round-trip tests, 7 CAVP SHS
 round-trip tests, an ACVP envelope test, and unit tests across all algorithm
 crates.
 

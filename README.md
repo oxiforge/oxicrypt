@@ -404,8 +404,8 @@ Kani proofs, run by hand, cover single functions of AES (XTS included), CMAC and
 the hash functions and the C interface's address-range checks, not the whole
 module; [`prd/aes.md`](prd/aes.md#memory-safety-and-verification) and
 [`prd/hash-and-hmac.md`](prd/hash-and-hmac.md#memory-safety-and-verification)
-have the lists and the limits. CI runs AES, CMAC, DRBG, hash and SHAKE tests
-under Miri. The C interface's AES and DRBG functions have
+have the lists and the limits. CI runs AES, CMAC, DRBG, hash, SHAKE and HMAC
+tests under Miri. The C interface's AES and DRBG functions have
 [fuzz targets](crates/oxicrypt-ffi/fuzz/).
 
 ### Performance features
@@ -465,7 +465,7 @@ all test types the demo server is expected to send:
 | LDT | SHA-1, SHA-2 family, SHA-3 family |
 | GDT | RSA SigVer, RSA SigGen |
 
-122 ACVP round-trip tests plus 7 CAVP SHS round-trip tests check the answers
+112 ACVP round-trip tests plus 7 CAVP SHS round-trip tests check the answers
 of the handlers they cover against the vendored answer fields byte-for-byte,
 except that a GCM encryption must decrypt to the case's plaintext and that of
 a Monte Carlo result only the entries the slice holds are compared, and
@@ -619,7 +619,7 @@ DH-3072 (RFC 3526 Group 15), ML-KEM-512/-768/-1024 (FIPS 203),
 ML-DSA-44/-65/-87 (FIPS 204), SLH-DSA full family — SHA2 + SHAKE — (FIPS 205), LMS — verification across the SP 800-208 §4.1–§4.4 grid (80 pairs) — and XMSS
 (SP 800-208). CNSA 2.0 / CNSA 1.0 / Migration algorithm-profile gating enforced
 across all algorithm crates and the C ABI (`oxicrypt-ffi`). 83 ACVP
-handlers, 188 power-up self-tests and 129 ACVP/CAVP round-trip tests, all
+handlers, 188 power-up self-tests and 119 ACVP/CAVP round-trip tests, all
 green at this release.
 
 **Phase 3 (current)** — ACVP demo-server grading, gap resolution, and

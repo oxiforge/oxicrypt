@@ -1,5 +1,5 @@
-//! The power-up self-tests of the hash functions, and their place in the
-//! inventory, against "Self-tests" of `prd/hash-and-hmac.md`.
+//! The power-up self-tests of the hash functions, SHAKE and HMAC, and their
+//! place in the inventory, against "Self-tests" of `prd/hash-and-hmac.md`.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -20,16 +20,19 @@ const INTEGRITY_LIB: &str = "crates/oxicrypt-integrity/src/lib.rs";
 
 /// The calls a self-test of one kind makes.
 struct Forms {
-    /// The entry check whose token the output call takes.
-    token: &'static str,
+    /// The entry check whose token the output call takes, or none.
+    token: Option<&'static str>,
     constructor: &'static str,
     output: &'static str,
     /// Every other call the body may make.
     others: &'static [&'static str],
 }
 
+const TOKEN: &str =
+    "let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;";
+
 const HASH: Forms = Forms {
-    token: "let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;",
+    token: Some(TOKEN),
     constructor: "new_internal",
     output: "finalize_into_with(&started,",
     others: &[
@@ -43,16 +46,64 @@ const HASH: Forms = Forms {
     ],
 };
 
+const HMAC: Forms = Forms {
+    token: Some(TOKEN),
+    constructor: "Hmac::<H, B, L>::new_internal",
+    output: "finalize_into_with(&started,",
+    others: &[
+        "Err",
+        "Ok",
+        "map_err",
+        "new_internal",
+        "require_self_test_started_token",
+        "update",
+    ],
+};
+
+/// SHAKE's own `squeeze` reads the module state on every call and runs
+/// during the self-tests, so its self-tests hold no token.
+const SHAKE: Forms = Forms {
+    token: None,
+    constructor: "new_internal",
+    output: "squeeze(&mut out)",
+    others: &["Err", "Ok", "finalize", "map_err", "update"],
+};
+
 /// A self-test of the inventory.
 struct Cast {
-    /// The name of its vector's row in `vendor/nist/MANIFEST.toml`.
+    /// The name of its vector's row in `vendor/nist/MANIFEST.toml`, and of
+    /// its constants.
     row: &'static str,
     file: &'static str,
     /// The function the inventory runs.
     entry: &'static str,
     /// The function it passes its vector to, which does the work.
     body: &'static str,
+    /// The hash type, block length and MAC length an HMAC self-test names.
+    pairing: &'static str,
     forms: &'static Forms,
+}
+
+const fn shake(row: &'static str, entry: &'static str, body: &'static str) -> Cast {
+    Cast {
+        row,
+        file: XOF_LIB,
+        entry,
+        body,
+        pairing: "",
+        forms: &SHAKE,
+    }
+}
+
+const fn hmac(row: &'static str, entry: &'static str, pairing: &'static str) -> Cast {
+    Cast {
+        row,
+        file: HMAC_LIB,
+        entry,
+        body: "vector_self_test",
+        pairing,
+        forms: &HMAC,
+    }
 }
 
 const fn hash(
@@ -66,6 +117,7 @@ const fn hash(
         file,
         entry,
         body,
+        pairing: "",
         forms: &HASH,
     }
 }
@@ -103,18 +155,102 @@ const CASTS: [Cast; 11] = [
     hash("SHA3_512", SHA3, "self_test_512", "vector_self_test"),
 ];
 
+/// The SHAKE self-tests in the order of [`SHAKE_ORDER`].
+const SHAKE_CASTS: [Cast; 2] = [
+    shake("SHAKE128", "self_test_128", "vector_self_test_128"),
+    shake("SHAKE256", "self_test_256", "vector_self_test_256"),
+];
+
+/// The HMAC self-tests in the order of [`HMAC_ORDER`].
+const HMAC_CASTS: [Cast; 11] = [
+    hmac(
+        "HMAC_SHA_1",
+        "self_test_sha1",
+        "oxicrypt_sha::sha1::Sha1, 64, 20",
+    ),
+    hmac(
+        "HMAC_SHA2_224",
+        "self_test_sha224",
+        "oxicrypt_sha::sha224::Sha224, 64, 28",
+    ),
+    hmac(
+        "HMAC_SHA2_256",
+        "self_test_sha256",
+        "oxicrypt_sha::sha256::Sha256, 64, 32",
+    ),
+    hmac(
+        "HMAC_SHA2_384",
+        "self_test_sha384",
+        "oxicrypt_sha::sha384::Sha384, 128, 48",
+    ),
+    hmac(
+        "HMAC_SHA2_512",
+        "self_test_sha512",
+        "oxicrypt_sha::sha512::Sha512, 128, 64",
+    ),
+    hmac(
+        "HMAC_SHA2_512_224",
+        "self_test_sha512_224",
+        "oxicrypt_sha::sha512_t::Sha512_224, 128, 28",
+    ),
+    hmac(
+        "HMAC_SHA2_512_256",
+        "self_test_sha512_256",
+        "oxicrypt_sha::sha512_t::Sha512_256, 128, 32",
+    ),
+    hmac(
+        "HMAC_SHA3_224",
+        "self_test_sha3_224",
+        "oxicrypt_sha::sha3::Sha3<144, 28>, 144, 28",
+    ),
+    hmac(
+        "HMAC_SHA3_256",
+        "self_test_sha3_256",
+        "oxicrypt_sha::sha3::Sha3<136, 32>, 136, 32",
+    ),
+    hmac(
+        "HMAC_SHA3_384",
+        "self_test_sha3_384",
+        "oxicrypt_sha::sha3::Sha3<104, 48>, 104, 48",
+    ),
+    hmac(
+        "HMAC_SHA3_512",
+        "self_test_sha3_512",
+        "oxicrypt_sha::sha3::Sha3<72, 64>, 72, 64",
+    ),
+];
+
 /// The whole body of the function the inventory runs for `cast`: one call,
-/// with the message and the digest of its row, and for SHA-3 with the rate
-/// and the digest length of its function.
+/// with the constants of its row, and for SHA-3 with the rate and the digest
+/// length of its function, for HMAC with its hash type and lengths.
 fn entry_body(cast: &Cast) -> String {
-    let Cast { row, body, .. } = cast;
-    let generics = if row.starts_with("SHA3_") {
-        format!("::<{row}_RATE, {row}_DIGEST_SIZE>")
+    let Cast {
+        row, body, pairing, ..
+    } = cast;
+    let (generics, vectors, constants) = if row.starts_with("HMAC_") {
+        (
+            format!("::<{pairing}>"),
+            "&vectors::",
+            &["KEY", "MSG", "MAC"][..],
+        )
     } else {
-        String::new()
+        let generics = if row.starts_with("SHA3_") {
+            format!("::<{row}_RATE, {row}_DIGEST_SIZE>")
+        } else {
+            String::new()
+        };
+        let expected = if row.starts_with("SHAKE") {
+            &["MSG", "OUT"][..]
+        } else {
+            &["MSG", "MD"][..]
+        };
+        (generics, "&oxicrypt_test_vectors::", expected)
     };
-    let vectors = "&oxicrypt_test_vectors::";
-    format!("{{ {body}{generics}( {vectors}{row}_MSG, {vectors}{row}_MD, ) }}")
+    let arguments: Vec<String> = constants
+        .iter()
+        .map(|constant| format!("{vectors}{row}_{constant},"))
+        .collect();
+    format!("{{ {body}{generics}( {} ) }}", arguments.join(" "))
 }
 
 /// The one body of the function `name` in `src`, without comments and
@@ -167,10 +303,15 @@ fn form_faults(src: &str, cast: &Cast) -> Vec<String> {
         }
     };
     let forms = cast.forms;
-    if !body.starts_with(&format!("{{ {}", forms.token)) {
-        faults.push(format!("{} does not take its token first", cast.body));
+    match forms.token {
+        Some(token) if body.starts_with(&format!("{{ {token}")) => {}
+        Some(_) => faults.push(format!("{} does not take its token first", cast.body)),
+        None if body.contains("started") => {
+            faults.push(format!("{} holds a token", cast.body));
+        }
+        None => {}
     }
-    if calls(&body, forms.constructor).len() != 1 {
+    if calls(&body, forms.constructor).len() != 1 || calls(&body, "new_internal").len() != 1 {
         faults.push(format!(
             "{} does not build with {} once",
             cast.body, forms.constructor
@@ -188,15 +329,40 @@ fn form_faults(src: &str, cast: &Cast) -> Vec<String> {
     faults
 }
 
+/// Asserts that each change of the self-test `cast`, from `start` on in its
+/// file, is a fault.
+fn assert_changes_fail(cast: &Cast, start: &str, changes: &[(&str, &str)]) {
+    let src = read_source(cast.file);
+    assert!(form_faults(&src, cast).is_empty());
+    let at = src.find(start).expect("the start of the self-test");
+    for (from, to) in changes {
+        let copy = format!("{}{}", &src[..at], changed(&src[at..], from, to));
+        assert!(
+            !form_faults(&copy, cast).is_empty(),
+            "`{to}` for `{from}` passed"
+        );
+    }
+}
+
 /// Each self-test runs the vector of its own row, takes its token at its
 /// entry and calls the forms that run during the self-tests, and no public
-/// constructor or output form.
+/// constructor or output form. The two of SHAKE take no token and use the
+/// public `squeeze`.
 #[test]
 fn family_casts_call_the_token_forms() {
-    for (cast, run) in CASTS.iter().zip(HASH_ORDER) {
-        let module = cast.file.rsplit('/').next().expect("a file name");
+    let family = CASTS.iter().chain(&SHAKE_CASTS).chain(&HMAC_CASTS);
+    let order = HASH_ORDER.iter().chain(&SHAKE_ORDER).chain(&HMAC_ORDER);
+    assert_eq!((family.clone().count(), order.clone().count()), (24, 24));
+    for (cast, run) in family.zip(order) {
+        let path = cast.file.trim_start_matches("crates/").replace('-', "_");
+        let (krate, module) = path.split_once("/src/").expect("a source of a crate");
         let module = module.trim_end_matches(".rs");
-        assert_eq!(run, format!("oxicrypt_sha::{module}::{}", cast.entry));
+        let expected = if module == "lib" {
+            format!("{krate}::{}", cast.entry)
+        } else {
+            format!("{krate}::{module}::{}", cast.entry)
+        };
+        assert_eq!(*run, expected);
         let src = read_source(cast.file);
         let faults = form_faults(&src, cast);
         assert!(
@@ -207,16 +373,10 @@ fn family_casts_call_the_token_forms() {
         );
     }
 
-    let sha256 = &CASTS[2];
-    let src = read_source(sha256.file);
-    let (start, region) = src
-        .find("pub fn self_test()")
-        .map(|at| (at, &src[at..]))
-        .expect("sha256.rs has a self-test");
-    for (from, to) in [
-        (HASH.token, ""),
+    let sha256: &[(&str, &str)] = &[
+        (TOKEN, ""),
         (
-            HASH.token,
+            TOKEN,
             "require_self_test_started().map_err(|_| SelfTestFailure)?;",
         ),
         ("Sha256::new_internal()", "Sha256::new()"),
@@ -230,13 +390,44 @@ fn family_casts_call_the_token_forms() {
             "    sha256(b\"\").map_err(|_| SelfTestFailure)?;\n    vector_self_test(",
         ),
         ("::SHA_256_MD", "::SHA_224_MD"),
-    ] {
-        let copy = format!("{}{}", &src[..start], changed(region, from, to));
-        assert!(
-            !form_faults(&copy, sha256).is_empty(),
-            "`{to}` for `{from}` passed"
-        );
-    }
+    ];
+    assert_changes_fail(&CASTS[2], "pub fn self_test()", sha256);
+
+    let shake128: &[(&str, &str)] = &[
+        (
+            "x.squeeze(&mut out).map_err(|_| SelfTestFailure)?;",
+            "x.squeeze_with(&started, &mut out);",
+        ),
+        (
+            "    let mut x = Shake128::new_internal()",
+            "    let started = require_self_test_started_token().map_err(|_| SelfTestFailure)?;\n    \
+             let mut x = Shake128::new_internal()",
+        ),
+        ("Shake128::new_internal()", "Shake128::new()"),
+        ("    x.finalize();", "    let mut x = x.into_reader()?;"),
+        ("::SHAKE128_OUT", "::SHAKE256_OUT"),
+    ];
+    assert_changes_fail(&SHAKE_CASTS[0], "pub fn self_test_128()", shake128);
+
+    let forms: &[(&str, &str)] = &[
+        (TOKEN, ""),
+        ("::new_internal(key)", "::new(key)"),
+        (
+            "hmac.finalize_into_with(&started, &mut out)",
+            "hmac.finalize_into(&mut out)",
+        ),
+        (
+            "    hmac.update(msg);",
+            "    hmac.update(msg);\n    let _ = hmac.finalize_in_place(&started, &mut [0; L]);",
+        ),
+    ];
+    assert_changes_fail(&HMAC_CASTS[2], "fn vector_self_test<", forms);
+    let sha256: &[(&str, &str)] = &[
+        ("HMAC_SHA2_256_MAC", "HMAC_SHA2_512_256_MAC"),
+        ("HMAC_SHA2_256_KEY", "HMAC_SHA2_224_KEY"),
+        ("sha256::Sha256, 64, 32", "sha512_t::Sha512_256, 128, 32"),
+    ];
+    assert_changes_fail(&HMAC_CASTS[2], "pub fn self_test_sha256()", sha256);
 
     // The SHA3-384 self-test over the SHA3-256 vector, by the SHA3-256
     // function and by its own.
@@ -519,8 +710,8 @@ fn hash_casts_precede_their_users() {
     );
     inventory.hmac = changed(
         &inventory.hmac,
-        "    KatEntry {\n        name: \"HMAC-SHA-256 KAT (NIST ACVP-Server HMAC-SHA2-256-1.0, \
-         truncated)\",\n        run: self_test_sha256,\n    },\n",
+        "    KatEntry {\n        name: \"HMAC-SHA-256 KAT (independent vector, anchor \
+         ACVP-Server HMAC-SHA2-256-1.0 tcId 751)\",\n        run: self_test_sha256,\n    },\n",
         "",
     );
     let faults = order_faults(&inventory.entries());

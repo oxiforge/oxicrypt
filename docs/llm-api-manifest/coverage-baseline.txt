@@ -204,8 +204,6 @@ oxicrypt-ffi fn oxi_lms_shake_m32_h5_w2_verify
 oxicrypt-ffi fn oxi_lms_shake_m32_h5_w4_verify
 oxicrypt-ffi fn oxi_lms_shake_m32_h5_w8_verify
 oxicrypt-ffi struct OxiHmacDrbgSha256
-oxicrypt-hmac struct Hmac
-oxicrypt-hmac trait BlockHash
 oxicrypt-integrity fn hmac_cast
 oxicrypt-kdf struct Hkdf
 oxicrypt-kdf struct Pbkdf2

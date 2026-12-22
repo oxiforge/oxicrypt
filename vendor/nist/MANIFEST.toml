@@ -62,18 +62,42 @@ SHAKE256_VOT = { dir = "SHAKE-256-FIPS202", file = "vot-slice.json", groups = 1,
 SHAKE128_LDT = { dir = "SHAKE-128-FIPS202", file = "ldt-slice.json", groups = 1, tests = 3, testType = "LDT", sha256 = "b7590b0787bfec5b15b6bfe33817b0d92ed90d8649fc6ede6361bce0d3469c45" }
 SHAKE256_LDT = { dir = "SHAKE-256-FIPS202", file = "ldt-slice.json", groups = 1, tests = 3, testType = "LDT", sha256 = "5ce3ead58eabf376b5751c842f2d314f7635be2837ec8f36445e5ee5d21fe10e" }
 
+[fips202_examples]
+url = "https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/"
+SHAKE128_Msg1600 = { file = "fips202-examples/SHAKE128_Msg1600.json", msg_bytes = 200, out_bytes = 512, pdf_sha256 = "437f905d9790ce7a18625b396ba57c6118bb46d1542ec3cf1d46faac23c261ef", sha256 = "d40cbedbddbbcae8216d61da3cde10a4220e5d66d3189f61ea7e54c0f94f52bd" }
+SHAKE256_Msg1600 = { file = "fips202-examples/SHAKE256_Msg1600.json", msg_bytes = 200, out_bytes = 512, pdf_sha256 = "f4226f5c72914e5d2b331812c5973d8d685c8af1ccb97c2a3a2fd1c02fd173d1", sha256 = "8817a49b1c7347826a13cee00a6e3ac07956e5de20d39e8158d773aa76527883" }
+
 [acvp_server.hmac]
-HMAC_SHA_1 = { dir = "HMAC-SHA-1-1.0", tgId = 5, tcId = 301, key_bits = 8, msg_bits = 128, mac_bits = 80, sha256 = "23e8cf16f428d18f0789ec380dbecd95caeee9683e2ab2dcb3ccdae7092a1842" }
-HMAC_SHA2_224 = { dir = "HMAC-SHA2-224-1.0", tgId = 8, tcId = 526, key_bits = 8, msg_bits = 128, mac_bits = 160, sha256 = "cb3ee0ba82bbd6e4fb5c831ccaa7e174b67100865f94764d64b7e7afaedf433d" }
-HMAC_SHA2_256 = { dir = "HMAC-SHA2-256-1.0", tgId = 11, tcId = 751, key_bits = 8, msg_bits = 128, mac_bits = 80, sha256 = "f1547839f024c72b0c1544e6943b4da5b4d8ee04563f011e7dc8697bc62c7e70" }
-HMAC_SHA2_384 = { dir = "HMAC-SHA2-384-1.0", tgId = 12, tcId = 826, key_bits = 8, msg_bits = 128, mac_bits = 80, sha256 = "3bb7565138f2d0aa1027b16a944ea85bb1bfd65b831d05cda9fd6a1d32b1fcb2" }
-HMAC_SHA2_512 = { dir = "HMAC-SHA2-512-1.0", tgId = 7, tcId = 451, key_bits = 8, msg_bits = 128, mac_bits = 88, sha256 = "def11b8e04ded943a0cbc53c1c179beceb431dea2791d9f428e5aa10b9e31be5" }
-HMAC_SHA2_512_224 = { dir = "HMAC-SHA2-512-224-1.0", tgId = 11, tcId = 751, key_bits = 8, msg_bits = 128, mac_bits = 88, sha256 = "0ea996e3933cd40c41a710888049d8a8c121636ef0e109e5ed4efa0f8430b203" }
-HMAC_SHA2_512_256 = { dir = "HMAC-SHA2-512-256-1.0", tgId = 8, tcId = 526, key_bits = 8, msg_bits = 128, mac_bits = 96, sha256 = "f4855274d6140080d20dbf897983c91e66ac006ebd6d47f69afb8955022176fc" }
-HMAC_SHA3_224 = { dir = "HMAC-SHA3-224-1.0", tgId = 9, tcId = 601, key_bits = 8, msg_bits = 128, mac_bits = 88, sha256 = "585c07f3f36e40ee4e5049a7a8caf48b5063a4a3334fdf1aaa723d0a6e7a5d61" }
-HMAC_SHA3_256 = { dir = "HMAC-SHA3-256-1.0", tgId = 7, tcId = 451, key_bits = 8, msg_bits = 128, mac_bits = 80, sha256 = "3f39e5c04f0f581fa14e301bdae941c9889cba001050f68cf94d113bf47b3f39" }
-HMAC_SHA3_384 = { dir = "HMAC-SHA3-384-1.0", tgId = 6, tcId = 376, key_bits = 8, msg_bits = 128, mac_bits = 88, sha256 = "da65bb225a53033bacb0bfec4cbe82477fc19027473e9245d93c844a72fd195e" }
-HMAC_SHA3_512 = { dir = "HMAC-SHA3-512-1.0", tgId = 6, tcId = 376, key_bits = 8, msg_bits = 128, mac_bits = 80, sha256 = "28b31e01b906c9afb8532898fd7c19e303a2d9829b691211714f5608c6801599" }
+HMAC_SHA_1 = { dir = "HMAC-SHA-1-1.0", tgId = 5, tcId = 301, key_bits = 8, msg_bits = 128, mac_bits = 80, sha256 = "23e8cf16f428d18f0789ec380dbecd95caeee9683e2ab2dcb3ccdae7092a1842", slice_sha256 = "5fe6a749b9a3ea419b92fbc17f45dfbabcdc20183d3fea862396c66812bd63f8" }
+HMAC_SHA2_224 = { dir = "HMAC-SHA2-224-1.0", tgId = 8, tcId = 526, key_bits = 8, msg_bits = 128, mac_bits = 160, sha256 = "cb3ee0ba82bbd6e4fb5c831ccaa7e174b67100865f94764d64b7e7afaedf433d", slice_sha256 = "044528cffb0663ce9795bc7be8a85849bddd59ccadf2aaa57f35f85f71ee26fa" }
+HMAC_SHA2_256 = { dir = "HMAC-SHA2-256-1.0", tgId = 11, tcId = 751, key_bits = 8, msg_bits = 128, mac_bits = 80, sha256 = "f1547839f024c72b0c1544e6943b4da5b4d8ee04563f011e7dc8697bc62c7e70", slice_sha256 = "3b2f5910416b3b25531ba36550ceb7fca3e92590f1a1d674a2d3640e6b818a47" }
+HMAC_SHA2_384 = { dir = "HMAC-SHA2-384-1.0", tgId = 12, tcId = 826, key_bits = 8, msg_bits = 128, mac_bits = 80, sha256 = "3bb7565138f2d0aa1027b16a944ea85bb1bfd65b831d05cda9fd6a1d32b1fcb2", slice_sha256 = "5aeee7631af4ff95526546fd2513e3e5a07b8caac1070523b55d1ddbb54213df" }
+HMAC_SHA2_512 = { dir = "HMAC-SHA2-512-1.0", tgId = 7, tcId = 451, key_bits = 8, msg_bits = 128, mac_bits = 88, sha256 = "def11b8e04ded943a0cbc53c1c179beceb431dea2791d9f428e5aa10b9e31be5", slice_sha256 = "30b910e8e04f4da416835664f16b9ec6e8d370ab6196b602c4e6546f4baa0182" }
+HMAC_SHA2_512_224 = { dir = "HMAC-SHA2-512-224-1.0", tgId = 11, tcId = 751, key_bits = 8, msg_bits = 128, mac_bits = 88, sha256 = "0ea996e3933cd40c41a710888049d8a8c121636ef0e109e5ed4efa0f8430b203", slice_sha256 = "f28bf3b79b7376c7c93ae6aa01b9cd6d11f7e6c39611c752670d24440d9540de" }
+HMAC_SHA2_512_256 = { dir = "HMAC-SHA2-512-256-1.0", tgId = 8, tcId = 526, key_bits = 8, msg_bits = 128, mac_bits = 96, sha256 = "f4855274d6140080d20dbf897983c91e66ac006ebd6d47f69afb8955022176fc", slice_sha256 = "2cd3139782e6bf7dfdadf150ca04e2524352ddf8a6e487003f38005558cacf67" }
+HMAC_SHA3_224 = { dir = "HMAC-SHA3-224-1.0", tgId = 9, tcId = 601, key_bits = 8, msg_bits = 128, mac_bits = 88, sha256 = "585c07f3f36e40ee4e5049a7a8caf48b5063a4a3334fdf1aaa723d0a6e7a5d61", slice_sha256 = "3c23ed6e5720328234257d39ed1375609dc26a0f19bbb5163ea99f14571333ac" }
+HMAC_SHA3_256 = { dir = "HMAC-SHA3-256-1.0", tgId = 7, tcId = 451, key_bits = 8, msg_bits = 128, mac_bits = 80, sha256 = "3f39e5c04f0f581fa14e301bdae941c9889cba001050f68cf94d113bf47b3f39", slice_sha256 = "a3710666d8beb90ac564be7bc12ad32fc1e03d2677807ca6ed91820a070af18b" }
+HMAC_SHA3_384 = { dir = "HMAC-SHA3-384-1.0", tgId = 6, tcId = 376, key_bits = 8, msg_bits = 128, mac_bits = 88, sha256 = "da65bb225a53033bacb0bfec4cbe82477fc19027473e9245d93c844a72fd195e", slice_sha256 = "6379e6678154186ae204dab7b53fd321660b66f58bf518d55862ad1c19ca8910" }
+HMAC_SHA3_512 = { dir = "HMAC-SHA3-512-1.0", tgId = 6, tcId = 376, key_bits = 8, msg_bits = 128, mac_bits = 80, sha256 = "28b31e01b906c9afb8532898fd7c19e303a2d9829b691211714f5608c6801599", slice_sha256 = "7c17610cdb3e1b56ed863700c6d73deb4cd05ba7a7642a99e1f038ceb9f41fea" }
+HMAC_key_lengths = { dir = "HMAC-key-lengths", file = "kat-slice.json", tests = 18, sha256 = "5896bd370b9c53e77f1a177a4e2ec6407834d9ab40536965e81b8b11d9d961b6" }
+
+# Not issued by NIST: the HMAC self-test vectors, computed with Python's hashlib by the generator,
+# which shares no code with the module and writes nothing unless it first reproduces the anchor case
+# each row names and the `HMAC_key_lengths` cases above.
+# `python3 scripts/gen-hash-cast-vectors.py --check` regenerates and compares them.
+[independent.hmac]
+HMAC_vectors = { file = "independent/hmac-vectors.json", issuer = "independent; not NIST", generator = "scripts/gen-hash-cast-vectors.py", key_bits = 112, msg_bits = 256, sha256 = "1a0edcd84ce511fbd7e087c08ba335bd44d2e962a3709933cd16782e8fcda146" }
+HMAC_SHA_1 = { anchor = "acvp_server.hmac.HMAC_SHA_1", tcId = 301 }
+HMAC_SHA2_224 = { anchor = "acvp_server.hmac.HMAC_SHA2_224", tcId = 526 }
+HMAC_SHA2_256 = { anchor = "acvp_server.hmac.HMAC_SHA2_256", tcId = 751 }
+HMAC_SHA2_384 = { anchor = "acvp_server.hmac.HMAC_SHA2_384", tcId = 826 }
+HMAC_SHA2_512 = { anchor = "acvp_server.hmac.HMAC_SHA2_512", tcId = 451 }
+HMAC_SHA2_512_224 = { anchor = "acvp_server.hmac.HMAC_SHA2_512_224", tcId = 751 }
+HMAC_SHA2_512_256 = { anchor = "acvp_server.hmac.HMAC_SHA2_512_256", tcId = 526 }
+HMAC_SHA3_224 = { anchor = "acvp_server.hmac.HMAC_SHA3_224", tcId = 601 }
+HMAC_SHA3_256 = { anchor = "acvp_server.hmac.HMAC_SHA3_256", tcId = 451 }
+HMAC_SHA3_384 = { anchor = "acvp_server.hmac.HMAC_SHA3_384", tcId = 376 }
+HMAC_SHA3_512 = { anchor = "acvp_server.hmac.HMAC_SHA3_512", tcId = 376 }
 
 [acvp_server.kbkdf_counter]
 dir = "KDF-1.0"

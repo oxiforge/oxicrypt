@@ -410,16 +410,28 @@ families:
     applies_to: types
 
   - name: xof-oneshot
-    description: One-shot SP 800-185 / FIPS 202 XOF convenience functions returning a const-generic fixed-size output array.
+    description: One-shot SP 800-185 / FIPS 202 XOF convenience functions returning a const-generic fixed-size output array; shake128 and shake256 are for public input.
     applies_to: functions
+
+  - name: xof-oneshot-into
+    description: One-shot SHAKE functions taking a message slice and filling the caller's buffer, which holds no output after an error; the form for a secret.
+    applies_to: functions
+
+  - name: xof-reader
+    description: SHAKE objects that have finished absorbing and can only squeeze; neither Clone nor Debug, with zeroize-on-drop state.
+    applies_to: types
 
   - name: hmac-new
     description: HMAC keyed-hasher constructors taking a key slice and returning a zeroize-on-drop hasher.
     applies_to: functions
 
   - name: hmac-type
-    description: HMAC keyed-hasher types exposing new/update/finalize with zeroize-on-drop ipad/opad state.
+    description: HMAC keyed-hasher types exposing new/update/finalize_into with zeroize-on-drop ipad/opad state, neither Clone nor Debug.
     applies_to: types
+
+  - name: hmac-self-test
+    description: Power-up known-answer tests of the HMAC functions, sharing the result type, preconditions and security of the first.
+    applies_to: functions
 
   - name: aes-mode-encrypt
     description: AES mode-of-operation encrypt entry points taking a key and plaintext and producing ciphertext.
@@ -744,6 +756,22 @@ types:
       contains_secret: true
       zeroize_on_drop: true
       constant_time: true
+
+  - name: Hmac
+    module: oxicrypt-hmac
+    kind: struct
+    description: HMAC (FIPS 198-1) over the hash H of block size B and output length L in bytes, made by new(key), fed by update(data) and consumed by finalize_into(out); used through the eleven aliases HmacSha1 to HmacSha3_512, and neither Clone nor Debug.
+    size_bytes: null
+    implements: []
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: true
+
+  - name: BlockHash
+    module: oxicrypt-hmac
+    kind: trait
+    description: Sealed, hidden bound of Hmac naming the hash under it, implemented only for the eleven hash types of the HMAC aliases; a type outside oxicrypt-hmac cannot implement it.
 
   - name: GcmKey
     module: oxicrypt-aes
@@ -1243,7 +1271,7 @@ types:
     module: oxicrypt-xof
     family: xof-streaming-hasher
     kind: struct
-    description: SHAKE128 extendable-output function (FIPS 202 §6.2) with a new/update/finalize/squeeze streaming API; squeeze() may be called repeatedly for arbitrary-length output.
+    description: SHAKE128 extendable-output function (FIPS 202 §6.2) with a new/update/finalize/squeeze streaming API; squeeze() may be called repeatedly for arbitrary-length output, and into_reader() ends absorption in place of finalize() and returns a type that can only squeeze.
     size_bytes: null  # Internal Keccak sponge state, not a fixed public size
     implements: []
     security:
@@ -1255,11 +1283,35 @@ types:
     module: oxicrypt-xof
     family: xof-streaming-hasher
     kind: struct
-    description: SHAKE256 extendable-output function (FIPS 202 §6.2) with a new/update/finalize/squeeze streaming API, 136-byte rate.
+    description: SHAKE256 extendable-output function (FIPS 202 §6.2) with a new/update/finalize/squeeze streaming API, 136-byte rate; into_reader() ends absorption in place of finalize() and returns a type that can only squeeze.
     size_bytes: null
     implements: []
     security:
       contains_secret: false
+      zeroize_on_drop: true
+      constant_time: true
+
+  - name: Shake128Reader
+    module: oxicrypt-xof
+    family: xof-reader
+    kind: struct
+    description: The output of a Shake128, made by Shake128::into_reader(); squeeze(out) writes the next out.len() bytes, and successive calls return successive bytes.
+    size_bytes: null
+    implements: []
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: true
+
+  - name: Shake256Reader
+    module: oxicrypt-xof
+    family: xof-reader
+    kind: struct
+    description: The output of a Shake256, made by Shake256::into_reader(); as Shake128Reader.
+    size_bytes: null
+    implements: []
+    security:
+      contains_secret: true
       zeroize_on_drop: true
       constant_time: true
 
@@ -4177,10 +4229,10 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: HMAC key of any length; keys shorter than the 64-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
+        description: HMAC key of 14 to 65,536 bytes; keys shorter than the 64-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
         constraints:
           nullability: required
-          valid_range: "1+ bytes recommended; empty is technically valid"
+          valid_range: "14..=65536 bytes"
     returns:
       type: "Result<HmacSha256, Error>"
       description: HMAC instance ready for update() calls.
@@ -4189,6 +4241,8 @@ functions:
           condition: Module not initialized.
         - name: AlgorithmRestricted
           condition: HMAC with this hash is blocked by the active profile.
+        - name: InvalidInput
+          condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     preconditions:
       - description: Module must be Operational.
     postconditions:
@@ -4202,9 +4256,10 @@ functions:
     example:
       language: rust
       code: |
-        let mut mac = oxicrypt_hmac::HmacSha256::new(b"secret-key")?;
+        let mut mac = oxicrypt_hmac::HmacSha256::new(b"a key of at least fourteen bytes")?;
         mac.update(b"message");
-        let tag = mac.finalize()?;  // [u8; 32]
+        let mut tag = [0u8; 32];
+        mac.finalize_into(&mut tag)?;
 
   - name: "HmacSha256::update"
     module: oxicrypt-hmac
@@ -4228,23 +4283,31 @@ functions:
       fips_approved: true
       fips_gate: Operational
 
-  - name: "HmacSha256::finalize"
+  - name: "HmacSha256::finalize_into"
     module: oxicrypt-hmac
-    description: Compute and return the HMAC tag; takes &mut self (not consumed) and resets to the initial keyed state, so update may be called again.
-    signature: "pub fn finalize(&mut self) -> Result<[u8; 32], Error>"
+    description: Consume the HMAC and write the whole MAC into the caller's array; applies to all HMAC variants, each with its own output length.
+    signature: "pub fn finalize_into(self, out: &mut [u8; 32]) -> Result<(), Error>"
     parameters:
       - name: self
-        type: "&mut HmacSha256"
-        direction: in-out
+        type: HmacSha256
+        direction: in
         description: The HMAC instance.
+      - name: out
+        type: "&mut [u8; 32]"
+        direction: out
+        description: Receives the MAC; holds no output after an error.
     returns:
-      type: "Result<[u8; 32], Error>"
-      description: 32-byte HMAC-SHA-256 tag.
+      type: "Result<(), Error>"
+      description: The 32-byte HMAC-SHA-256 tag is in `out`.
       error_variants:
         - name: NotOperational
-          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, including after it entered the Error state since the object was built.
+          condition: The module is not Operational before or after the computation, or an update found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: The message passed the length bound of the hash.
+    preconditions:
+      - description: Module must be Operational.
     postconditions:
-      - description: Tag is returned. Instance resets to the initial key-padded state.
+      - description: The instance is consumed and zeroized; another MAC needs a new instance.
     thread_safety: not-thread-safe
     security:
       constant_time: true
@@ -4252,14 +4315,19 @@ functions:
       fips_approved: true
       fips_gate: Operational
     pitfalls:
-      - description: HMAC finalize takes &mut self and is NOT consumed; it resets to the initial keyed state so update() may be called again.
+      - description: finalize_into consumes the HMAC; each message needs a new one.
         wrong: |
-          let mac = HmacSha256::new(b"key")?;  // immutable — cannot call update
-          let tag = mac.finalize()?;             // compile error: immutable binding
+          let mut mac = HmacSha256::new(key)?;
+          mac.update(b"first message");
+          mac.finalize_into(&mut first)?;
+          mac.update(b"second message");  // compile error: use of moved value
         right: |
-          let mut mac = HmacSha256::new(b"key")?;
-          mac.update(b"message");
-          let tag = mac.finalize()?;  // mac still valid; can re-use for next message
+          let mut mac = HmacSha256::new(key)?;
+          mac.update(b"first message");
+          mac.finalize_into(&mut first)?;
+          let mut mac = HmacSha256::new(key)?;
+          mac.update(b"second message");
+          mac.finalize_into(&mut second)?;
 
   # Remaining HMAC variant constructors.
 
@@ -4272,10 +4340,10 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: HMAC key of any length; keys shorter than the 64-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
+        description: HMAC key of 14 to 65,536 bytes; keys shorter than the 64-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
         constraints:
           nullability: required
-          valid_range: 1+ bytes recommended; empty is technically valid
+          valid_range: "14..=65536 bytes"
     returns:
       type: "Result<HmacSha1, Error>"
       error_variants:
@@ -4283,6 +4351,8 @@ functions:
           condition: Module not initialized.
         - name: AlgorithmRestricted
           condition: HMAC with this hash is blocked by the active profile.
+        - name: InvalidInput
+          condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
       constant_time: true
       handles_secrets: true
@@ -4298,10 +4368,10 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: HMAC key of any length; keys shorter than the 64-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
+        description: HMAC key of 14 to 65,536 bytes; keys shorter than the 64-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
         constraints:
           nullability: required
-          valid_range: 1+ bytes recommended; empty is technically valid
+          valid_range: "14..=65536 bytes"
     returns:
       type: "Result<HmacSha224, Error>"
       error_variants:
@@ -4309,6 +4379,8 @@ functions:
           condition: Module not initialized.
         - name: AlgorithmRestricted
           condition: HMAC with this hash is blocked by the active profile.
+        - name: InvalidInput
+          condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
       constant_time: true
       handles_secrets: true
@@ -4324,10 +4396,10 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: HMAC key of any length; keys shorter than the 128-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
+        description: HMAC key of 14 to 65,536 bytes; keys shorter than the 128-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
         constraints:
           nullability: required
-          valid_range: 1+ bytes recommended; empty is technically valid
+          valid_range: "14..=65536 bytes"
     returns:
       type: "Result<HmacSha384, Error>"
       error_variants:
@@ -4335,6 +4407,8 @@ functions:
           condition: Module not initialized.
         - name: AlgorithmRestricted
           condition: HMAC with this hash is blocked by the active profile.
+        - name: InvalidInput
+          condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
       constant_time: true
       handles_secrets: true
@@ -4350,10 +4424,10 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: HMAC key of any length; keys shorter than the 128-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
+        description: HMAC key of 14 to 65,536 bytes; keys shorter than the 128-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
         constraints:
           nullability: required
-          valid_range: 1+ bytes recommended; empty is technically valid
+          valid_range: "14..=65536 bytes"
     returns:
       type: "Result<HmacSha512, Error>"
       error_variants:
@@ -4361,6 +4435,8 @@ functions:
           condition: Module not initialized.
         - name: AlgorithmRestricted
           condition: HMAC with this hash is blocked by the active profile.
+        - name: InvalidInput
+          condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
       constant_time: true
       handles_secrets: true
@@ -4376,10 +4452,10 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: HMAC key of any length; keys shorter than the 128-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
+        description: HMAC key of 14 to 65,536 bytes; keys shorter than the 128-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
         constraints:
           nullability: required
-          valid_range: 1+ bytes recommended; empty is technically valid
+          valid_range: "14..=65536 bytes"
     returns:
       type: "Result<HmacSha512_224, Error>"
       error_variants:
@@ -4387,6 +4463,8 @@ functions:
           condition: Module not initialized.
         - name: AlgorithmRestricted
           condition: HMAC with this hash is blocked by the active profile.
+        - name: InvalidInput
+          condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
       constant_time: true
       handles_secrets: true
@@ -4402,10 +4480,10 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: HMAC key of any length; keys shorter than the 128-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
+        description: HMAC key of 14 to 65,536 bytes; keys shorter than the 128-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
         constraints:
           nullability: required
-          valid_range: 1+ bytes recommended; empty is technically valid
+          valid_range: "14..=65536 bytes"
     returns:
       type: "Result<HmacSha512_256, Error>"
       error_variants:
@@ -4413,6 +4491,8 @@ functions:
           condition: Module not initialized.
         - name: AlgorithmRestricted
           condition: HMAC with this hash is blocked by the active profile.
+        - name: InvalidInput
+          condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
       constant_time: true
       handles_secrets: true
@@ -4428,10 +4508,10 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: HMAC key of any length; keys shorter than the 144-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
+        description: HMAC key of 14 to 65,536 bytes; keys shorter than the 144-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
         constraints:
           nullability: required
-          valid_range: 1+ bytes recommended; empty is technically valid
+          valid_range: "14..=65536 bytes"
     returns:
       type: "Result<HmacSha3_224, Error>"
       error_variants:
@@ -4439,6 +4519,8 @@ functions:
           condition: Module not initialized.
         - name: AlgorithmRestricted
           condition: HMAC with this hash is blocked by the active profile.
+        - name: InvalidInput
+          condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
       constant_time: true
       handles_secrets: true
@@ -4454,10 +4536,10 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: HMAC key of any length; keys shorter than the 136-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
+        description: HMAC key of 14 to 65,536 bytes; keys shorter than the 136-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
         constraints:
           nullability: required
-          valid_range: 1+ bytes recommended; empty is technically valid
+          valid_range: "14..=65536 bytes"
     returns:
       type: "Result<HmacSha3_256, Error>"
       error_variants:
@@ -4465,6 +4547,8 @@ functions:
           condition: Module not initialized.
         - name: AlgorithmRestricted
           condition: HMAC with this hash is blocked by the active profile.
+        - name: InvalidInput
+          condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
       constant_time: true
       handles_secrets: true
@@ -4480,10 +4564,10 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: HMAC key of any length; keys shorter than the 104-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
+        description: HMAC key of 14 to 65,536 bytes; keys shorter than the 104-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
         constraints:
           nullability: required
-          valid_range: 1+ bytes recommended; empty is technically valid
+          valid_range: "14..=65536 bytes"
     returns:
       type: "Result<HmacSha3_384, Error>"
       error_variants:
@@ -4491,6 +4575,8 @@ functions:
           condition: Module not initialized.
         - name: AlgorithmRestricted
           condition: HMAC with this hash is blocked by the active profile.
+        - name: InvalidInput
+          condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
       constant_time: true
       handles_secrets: true
@@ -4506,10 +4592,10 @@ functions:
       - name: key
         type: "&[u8]"
         direction: in
-        description: HMAC key of any length; keys shorter than the 72-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
+        description: HMAC key of 14 to 65,536 bytes; keys shorter than the 72-byte hash block size are zero-padded, longer keys are hashed first (FIPS 198-1 §4).
         constraints:
           nullability: required
-          valid_range: 1+ bytes recommended; empty is technically valid
+          valid_range: "14..=65536 bytes"
     returns:
       type: "Result<HmacSha3_512, Error>"
       error_variants:
@@ -4517,11 +4603,94 @@ functions:
           condition: Module not initialized.
         - name: AlgorithmRestricted
           condition: HMAC with this hash is blocked by the active profile.
+        - name: InvalidInput
+          condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
       constant_time: true
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
+
+  # HMAC power-up self-tests.
+
+  - name: self_test_sha1
+    module: oxicrypt-hmac
+    family: hmac-self-test
+    description: The HMAC-SHA-1 power-up CAST, a 14-byte key and the whole 20-byte MAC compared with an independently computed vector; an entry of KATS runs it.
+    signature: "pub fn self_test_sha1() -> Result<(), SelfTestFailure>"
+    returns:
+      type: "Result<(), SelfTestFailure>"
+      error_variants:
+        - name: SelfTestFailure
+          condition: The MAC differs from the vector, or require_self_test_started refuses the call.
+    preconditions:
+      - description: "require_self_test_started admits the call: the module is Operational, or in SelfTest on the thread running the power-up self-tests."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: null
+
+  - name: self_test_sha224
+    module: oxicrypt-hmac
+    family: hmac-self-test
+    description: self_test_sha1 for HMAC-SHA-224.
+    signature: "pub fn self_test_sha224() -> Result<(), SelfTestFailure>"
+
+  - name: self_test_sha256
+    module: oxicrypt-hmac
+    family: hmac-self-test
+    description: self_test_sha1 for HMAC-SHA-256.
+    signature: "pub fn self_test_sha256() -> Result<(), SelfTestFailure>"
+
+  - name: self_test_sha384
+    module: oxicrypt-hmac
+    family: hmac-self-test
+    description: self_test_sha1 for HMAC-SHA-384.
+    signature: "pub fn self_test_sha384() -> Result<(), SelfTestFailure>"
+
+  - name: self_test_sha512
+    module: oxicrypt-hmac
+    family: hmac-self-test
+    description: self_test_sha1 for HMAC-SHA-512.
+    signature: "pub fn self_test_sha512() -> Result<(), SelfTestFailure>"
+
+  - name: self_test_sha512_224
+    module: oxicrypt-hmac
+    family: hmac-self-test
+    description: self_test_sha1 for HMAC-SHA-512/224.
+    signature: "pub fn self_test_sha512_224() -> Result<(), SelfTestFailure>"
+
+  - name: self_test_sha512_256
+    module: oxicrypt-hmac
+    family: hmac-self-test
+    description: self_test_sha1 for HMAC-SHA-512/256.
+    signature: "pub fn self_test_sha512_256() -> Result<(), SelfTestFailure>"
+
+  - name: self_test_sha3_224
+    module: oxicrypt-hmac
+    family: hmac-self-test
+    description: self_test_sha1 for HMAC-SHA3-224.
+    signature: "pub fn self_test_sha3_224() -> Result<(), SelfTestFailure>"
+
+  - name: self_test_sha3_256
+    module: oxicrypt-hmac
+    family: hmac-self-test
+    description: self_test_sha1 for HMAC-SHA3-256.
+    signature: "pub fn self_test_sha3_256() -> Result<(), SelfTestFailure>"
+
+  - name: self_test_sha3_384
+    module: oxicrypt-hmac
+    family: hmac-self-test
+    description: self_test_sha1 for HMAC-SHA3-384.
+    signature: "pub fn self_test_sha3_384() -> Result<(), SelfTestFailure>"
+
+  - name: self_test_sha3_512
+    module: oxicrypt-hmac
+    family: hmac-self-test
+    description: self_test_sha1 for HMAC-SHA3-512.
+    signature: "pub fn self_test_sha3_512() -> Result<(), SelfTestFailure>"
 
   # ── SHAKE / cSHAKE (FIPS 202 §6.2, SP 800-185 §3) ─────────────────
 
@@ -4679,6 +4848,75 @@ functions:
           x.finalize();
           let mut out = [0u8; 32];
           x.squeeze(&mut out)?;
+
+  - name: "Shake128::into_reader"
+    module: oxicrypt-xof
+    description: End the absorb phase, consume the XOF and return a reader that can only squeeze, so a call out of order does not compile; Shake256 has the same method, returning a Shake256Reader.
+    signature: "pub fn into_reader(self) -> Result<Shake128Reader, Error>"
+    parameters:
+      - name: self
+        type: Shake128
+        direction: in
+        description: The XOF, before finalize().
+    returns:
+      type: "Result<Shake128Reader, Error>"
+      description: The reader of the output.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational, and not in SelfTest on the thread running the power-up self-tests, or an update() found it outside the Operational and SelfTest states.
+        - name: InvalidInput
+          condition: finalize() was already called, or an earlier call came out of order.
+    preconditions:
+      - description: finalize() has not been called.
+    postconditions:
+      - description: The XOF is consumed; the state is in the reader.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    example:
+      language: rust
+      code: |
+        let mut x = oxicrypt_xof::Shake128::new()?;
+        x.update(b"hello world");
+        let mut reader = x.into_reader()?;
+        let mut first = [0u8; 32];
+        let mut second = [0u8; 32];
+        reader.squeeze(&mut first)?;
+        reader.squeeze(&mut second)?;  // the next 32 bytes
+
+  - name: "Shake128Reader::squeeze"
+    module: oxicrypt-xof
+    description: Write the next out.len() bytes of the output into the caller's buffer; Shake256Reader has the same method.
+    signature: "pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: "&mut Shake128Reader"
+        direction: in-out
+        description: The reader.
+      - name: out
+        type: "&mut [u8]"
+        direction: out
+        description: Output buffer; out.len() bytes are written, and it holds no output after an error.
+        constraints:
+          nullability: required
+          valid_range: "any length, including 0"
+    returns:
+      type: "Result<(), Error>"
+      description: Output is written to `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the output is computed.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
 
   - name: "Shake256::new"
     module: oxicrypt-xof
@@ -5470,7 +5708,7 @@ functions:
   - name: shake128
     module: oxicrypt-xof
     family: xof-oneshot
-    description: One-shot SHAKE128 — absorb data, finalize, squeeze OUT_LEN bytes.
+    description: One-shot SHAKE128 returning OUT_LEN bytes by value, for public input; for a secret use shake128_into.
     signature: "pub fn shake128<const OUT_LEN: usize>(data: &[u8]) -> Result<[u8; OUT_LEN], Error>"
     parameters:
       - name: data
@@ -5506,10 +5744,78 @@ functions:
         let out = oxicrypt_xof::shake128::<32>(b"hello world")?;
         assert_eq!(out.len(), 32);
 
+  - name: shake128_into
+    module: oxicrypt-xof
+    family: xof-oneshot-into
+    description: One-shot SHAKE128 of `data` filling `out`; the form for a secret.
+    signature: "pub fn shake128_into(data: &[u8], out: &mut [u8]) -> Result<(), Error>"
+    parameters:
+      - name: data
+        type: "&[u8]"
+        direction: in
+        description: Data to absorb.
+      - name: out
+        type: "&mut [u8]"
+        direction: out
+        description: Output buffer; out.len() bytes are written, and it holds no output after an error.
+        constraints:
+          nullability: required
+          valid_range: "any length, including 0"
+    returns:
+      type: "Result<(), Error>"
+      description: Output is written to `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHAKE128 is blocked by the active profile.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: shake256_into
+    module: oxicrypt-xof
+    family: xof-oneshot-into
+    description: One-shot SHAKE256 of `data` filling `out`; the form for a secret.
+    signature: "pub fn shake256_into(data: &[u8], out: &mut [u8]) -> Result<(), Error>"
+    parameters:
+      - name: data
+        type: "&[u8]"
+        direction: in
+        description: Data to absorb.
+      - name: out
+        type: "&mut [u8]"
+        direction: out
+        description: Output buffer; out.len() bytes are written, and it holds no output after an error.
+        constraints:
+          nullability: required
+          valid_range: "any length, including 0"
+    returns:
+      type: "Result<(), Error>"
+      description: Output is written to `out`.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the computation.
+        - name: AlgorithmRestricted
+          condition: SHAKE256 is blocked by the active profile.
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
   - name: shake256
     module: oxicrypt-xof
     family: xof-oneshot
-    description: "One-shot SHAKE256."
+    description: One-shot SHAKE256 returning OUT_LEN bytes by value, for public input; for a secret use shake256_into.
     signature: "pub fn shake256<const OUT_LEN: usize>(data: &[u8]) -> Result<[u8; OUT_LEN], Error>"
     parameters:
       - name: data
@@ -13901,6 +14207,8 @@ functions:
           condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
 
   - name: oxi_hmac_sha384
     module: oxicrypt-ffi
@@ -13935,6 +14243,8 @@ functions:
           condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
 
   - name: oxi_hmac_sha512
     module: oxicrypt-ffi
@@ -13969,6 +14279,8 @@ functions:
           condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
 
   - name: oxi_hmac_sha3_224
     module: oxicrypt-ffi
@@ -14003,6 +14315,8 @@ functions:
           condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
 
   - name: oxi_hmac_sha3_256
     module: oxicrypt-ffi
@@ -14037,6 +14351,8 @@ functions:
           condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
 
   - name: oxi_hmac_sha3_384
     module: oxicrypt-ffi
@@ -14071,6 +14387,8 @@ functions:
           condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
 
   - name: oxi_hmac_sha3_512
     module: oxicrypt-ffi
@@ -14105,6 +14423,8 @@ functions:
           condition: A pointer argument that the call requires was NULL.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
 
   # HKDF (RFC 5869, SP 800-56C Rev. 2 §5) — two-step extract / expand; PRK passed as raw bytes between calls.
 

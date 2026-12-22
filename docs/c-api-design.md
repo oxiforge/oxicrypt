@@ -167,7 +167,8 @@ int oxi_sha3_256(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
 /* ── HMAC ─────────────────────────────────────────────────────────── */
 
 /*
- * One-shot HMAC; out takes the tag's fixed size. The header also declares
+ * One-shot HMAC; out takes the tag's fixed size. A key under 14 or over
+ * 65,536 bytes returns InvalidInput = 5. The header also declares
  * oxi_hmac_sha384, oxi_hmac_sha512 and oxi_hmac_sha3_224 to _512. There is
  * no streaming HMAC context.
  */

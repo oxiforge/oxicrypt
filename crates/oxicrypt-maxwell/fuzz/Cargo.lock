@@ -86,12 +86,41 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxicrypt-maxwell"
-version = "0.19.0"
+name = "oxicrypt-hmac"
+version = "0.28.0"
 dependencies = [
- "bzip2",
  "oxicrypt-module",
  "oxicrypt-sha",
+ "oxicrypt-test-vectors",
+ "oxicrypt-zeroize",
+]
+
+[[package]]
+name = "oxicrypt-imageread"
+version = "0.28.0"
+
+[[package]]
+name = "oxicrypt-integrity"
+version = "0.28.0"
+dependencies = [
+ "oxicrypt-hmac",
+ "oxicrypt-imageread",
+ "oxicrypt-ml-dsa",
+ "oxicrypt-module",
+ "oxicrypt-sha",
+ "oxicrypt-zeroize",
+]
+
+[[package]]
+name = "oxicrypt-maxwell"
+version = "0.28.0"
+dependencies = [
+ "bzip2",
+ "oxicrypt-hmac",
+ "oxicrypt-integrity",
+ "oxicrypt-module",
+ "oxicrypt-sha",
+ "oxicrypt-xof",
 ]
 
 [[package]]
@@ -103,12 +132,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxicrypt-ml-dsa"
+version = "0.28.0"
+dependencies = [
+ "oxicrypt-module",
+ "oxicrypt-sha",
+ "oxicrypt-xof",
+ "oxicrypt-zeroize",
+]
+
+[[package]]
 name = "oxicrypt-module"
-version = "0.19.0"
+version = "0.28.0"
+dependencies = [
+ "oxicrypt-imageread",
+]
 
 [[package]]
 name = "oxicrypt-sha"
-version = "0.19.0"
+version = "0.28.0"
 dependencies = [
  "oxicrypt-module",
  "oxicrypt-test-vectors",
@@ -117,11 +159,21 @@ dependencies = [
 
 [[package]]
 name = "oxicrypt-test-vectors"
-version = "0.19.0"
+version = "0.28.0"
+
+[[package]]
+name = "oxicrypt-xof"
+version = "0.28.0"
+dependencies = [
+ "oxicrypt-module",
+ "oxicrypt-sha",
+ "oxicrypt-test-vectors",
+ "oxicrypt-zeroize",
+]
 
 [[package]]
 name = "oxicrypt-zeroize"
-version = "0.19.0"
+version = "0.28.0"
 
 [[package]]
 name = "r-efi"

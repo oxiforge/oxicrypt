@@ -1,5 +1,5 @@
-//! `Shake128::new`, `Shake256::new`, `shake128` and `shake256` check the
-//! module state and then the profile.
+//! `Shake128::new`, `Shake256::new` and the four one-shot functions check the
+//! module state and then the profile, and write nothing when either refuses.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -11,18 +11,28 @@ use oxicrypt_module::{
     AlgorithmProfile, Error, KatEntry, SelfTestFailure, Service, State, enter_error_state,
     initialize_with_profile, initialize_with_tests,
 };
-use oxicrypt_xof::{Shake128, Shake256, shake128, shake256};
+use oxicrypt_xof::{Shake128, Shake256, shake128, shake128_into, shake256, shake256_into};
 
 const NAME: &str = "every_function_checks_state_then_profile";
 
 type Call = fn() -> Result<(), Error>;
 
-/// The four functions, each with its service.
-const FUNCTIONS: [(Service, Call); 4] = [
+/// Calls `into` and requires a refusal to leave its output unchanged.
+fn unwritten(into: fn(&[u8], &mut [u8]) -> Result<(), Error>) -> Result<(), Error> {
+    let mut out = [0x5a; 200];
+    let result = into(b"abc", &mut out);
+    assert_eq!(out == [0x5a; 200], result.is_err());
+    result
+}
+
+/// The six functions, each with its service.
+const FUNCTIONS: [(Service, Call); 6] = [
     (Service::Shake128, || Shake128::new().map(drop)),
     (Service::Shake256, || Shake256::new().map(drop)),
     (Service::Shake128, || shake128::<32>(b"abc").map(drop)),
     (Service::Shake256, || shake256::<32>(b"abc").map(drop)),
+    (Service::Shake128, || unwritten(shake128_into)),
+    (Service::Shake256, || unwritten(shake256_into)),
 ];
 
 fn all_refuse(current: State) {

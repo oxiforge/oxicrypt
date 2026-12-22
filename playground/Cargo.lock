@@ -147,6 +147,7 @@ dependencies = [
  "oxicrypt-module",
  "oxicrypt-sha",
  "oxicrypt-test-vectors",
+ "oxicrypt-zeroize",
 ]
 
 [[package]]

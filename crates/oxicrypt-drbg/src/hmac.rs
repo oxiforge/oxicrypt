@@ -65,7 +65,7 @@ use core::marker::PhantomData;
 use oxicrypt_hmac::{HmacSha256, HmacSha384, HmacSha512};
 use oxicrypt_module::{
     Error, Rbg, RbgError, Service, require_allowed, require_operational,
-    require_operational_for_output, require_self_test_started,
+    require_operational_for_output, require_self_test_started, require_self_test_started_token,
 };
 
 use crate::ctr::{
@@ -155,12 +155,13 @@ impl HmacAlg for HmacSha256Alg {
     const OUTLEN: usize = 32;
     const DRBG_SERVICE: Service = Service::HmacDrbgSha256;
     fn mac(key: &[u8], parts: &[&[u8]], out: &mut [u8]) -> Result<(), Error> {
+        let started = require_self_test_started_token()?;
         let mut h = HmacSha256::new_internal(key)?;
         for p in parts {
             h.update(p);
         }
         let mut tag = Wiped::<32>::new(WipedBuffer::HmacTag);
-        tag.bytes = h.finalize()?;
+        h.finalize_into_with(&started, &mut tag.bytes)?;
         out[..32].copy_from_slice(&tag.bytes);
         Ok(())
     }
@@ -170,12 +171,13 @@ impl HmacAlg for HmacSha384Alg {
     const OUTLEN: usize = 48;
     const DRBG_SERVICE: Service = Service::HmacDrbgSha384;
     fn mac(key: &[u8], parts: &[&[u8]], out: &mut [u8]) -> Result<(), Error> {
+        let started = require_self_test_started_token()?;
         let mut h = HmacSha384::new_internal(key)?;
         for p in parts {
             h.update(p);
         }
         let mut tag = Wiped::<48>::new(WipedBuffer::HmacTag);
-        tag.bytes = h.finalize()?;
+        h.finalize_into_with(&started, &mut tag.bytes)?;
         out[..48].copy_from_slice(&tag.bytes);
         Ok(())
     }
@@ -185,12 +187,13 @@ impl HmacAlg for HmacSha512Alg {
     const OUTLEN: usize = 64;
     const DRBG_SERVICE: Service = Service::HmacDrbgSha512;
     fn mac(key: &[u8], parts: &[&[u8]], out: &mut [u8]) -> Result<(), Error> {
+        let started = require_self_test_started_token()?;
         let mut h = HmacSha512::new_internal(key)?;
         for p in parts {
             h.update(p);
         }
         let mut tag = Wiped::<64>::new(WipedBuffer::HmacTag);
-        tag.bytes = h.finalize()?;
+        h.finalize_into_with(&started, &mut tag.bytes)?;
         out[..64].copy_from_slice(&tag.bytes);
         Ok(())
     }

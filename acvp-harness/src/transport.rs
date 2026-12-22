@@ -215,8 +215,8 @@ pub fn totp_at(secret: &[u8], counter: u64) -> Result<String, String> {
     let mut mac = oxicrypt_hmac::HmacSha256::new_internal(secret)
         .map_err(|e| format!("HMAC-SHA-256 refused: {e}"))?;
     mac.update(&counter_bytes);
-    let hmac_result = mac
-        .finalize()
+    let mut hmac_result = oxicrypt_zeroize::Zeroizing::new([0u8; 32]);
+    mac.finalize_into(&mut hmac_result)
         .map_err(|e| format!("HMAC-SHA-256 refused: {e}"))?;
 
     // Dynamic truncation per RFC 4226 §5.4.

@@ -34,7 +34,7 @@ already signed, per platform, as `oxicrypt-cli-<version>-<platform>.tar.gz`.
 ```sh
 $ oxi hash sha256 ./file
 $ echo -n "hello" | oxi hash sha3-256
-$ oxi hmac sha256 00112233 ./file
+$ oxi hmac sha256 000102030405060708090a0b0c0d0e0f ./file
 $ oxi rand 32
 $ oxi --integrity
 ```
@@ -60,7 +60,8 @@ oxi ml-kem decaps <512|768|1024> --dk FILE --ct FILE [--ss FILE]
 Algorithms: `sha224`, `sha256`, `sha384`, `sha512`, `sha512-224`,
 `sha512-256`, `sha3-224`, `sha3-256`, `sha3-384`, `sha3-512`, and for `hmac`
 only `sha1`: the module refuses SHA-1 as a digest, and `oxi hash sha1`
-reports that refusal and exits with code 1.
+reports that refusal and exits with code 1. An `hmac` key is 14 to 65,536
+bytes; the module refuses any other length, with exit code 1.
 
 `oxi --help` lists the exit codes, including `--integrity`'s `4`: the image
 matches, but a later algorithm self-test failed.

@@ -1,5 +1,5 @@
 //! Module start-up and one-process-per-case execution for the tests of
-//! `oxicrypt-sha`, `oxicrypt-xof` and `oxicrypt-drbg`. The module state is
+//! `oxicrypt-sha`, `oxicrypt-hmac`, `oxicrypt-xof` and `oxicrypt-drbg`. The module state is
 //! process-global and each transition is one-way, so a test that needs
 //! another state than `Operational` runs in a process of its own.
 

@@ -76,7 +76,8 @@ fn main() {
         SHA256_DIGEST_SIZE,
     >::new(key).expect("hmac new");
     mac.update(message);
-    let tag = mac.finalize().expect("hmac finalize");
+    let mut tag = [0u8; SHA256_DIGEST_SIZE];
+    mac.finalize_into(&mut tag).expect("hmac finalize");
     println!("  Key:     \"{}\"", std::str::from_utf8(key).unwrap());
     println!("  Message: \"{}\"", std::str::from_utf8(message).unwrap());
     println!("  HMAC:    {}", hex(&tag));

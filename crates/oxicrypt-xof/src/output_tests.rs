@@ -257,7 +257,8 @@ fn drop_zeroizes_state() {
     drop_case!(Shake256);
 }
 
-/// Fails the module between the last permutation and the release check.
+/// Fails the module between the last permutation and the release check. The
+/// refused squeeze makes as many permutations as one that succeeds.
 macro_rules! release_cases {
     ($count:ident, $type:ident, $one_shot:ident) => {
         for before in 0..2 {
@@ -269,9 +270,16 @@ macro_rules! release_cases {
                 for _ in 0..before {
                     x.squeeze(&mut [0; 200]).unwrap();
                 }
+                let start = all_calls();
+                x.clone().squeeze(&mut [0; 200]).unwrap();
+                let made = all_calls() - start;
+                assert!(made > 0);
+
                 let mut out = [PATTERN; 200];
                 fail_module_at(Checkpoint::Release);
+                let start = all_calls();
                 assert_eq!(x.squeeze(&mut out), Err(FAILED));
+                assert_eq!(all_calls() - start, made);
                 assert_eq!(out, [0; 200]);
             });
         }

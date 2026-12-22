@@ -1,0 +1,383 @@
+//! Tests of the contract the eleven variants share, and of the self-tests.
+
+use crate::common::{
+    FAILED, Mac, PATTERN, UNSIGNED_TEST_BINARY, each_mac, ensure_initialized, fed, field, hex,
+    isolated_case, pattern_out, recorded, vendored,
+};
+use crate::{HmacSha3_256, HmacSha256, vector_self_test};
+use oxicrypt_module::{
+    Error, KatEntry, SelfTestFailure, State, initialize_with_tests, require_self_test_started_token,
+};
+use oxicrypt_sha::seam::{Checkpoint, Wipe, all_calls, fail_module_at, wipes};
+use std::format;
+use std::vec;
+use std::vec::Vec;
+
+fn name_of<T: Mac>(names: &mut Vec<&'static str>) {
+    names.push(T::NAME);
+}
+
+#[test]
+fn every_alias_is_a_variant() {
+    let mut names = Vec::new();
+    assert_eq!(each_mac!(name_of(&mut names)), 11);
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), 11);
+}
+
+// ----------------------------------------------------------------------
+// Output
+// ----------------------------------------------------------------------
+
+/// Fails the module at the release checkpoint of `finalize_into`.
+fn release_check_case<T: Mac>(count: &mut usize) {
+    isolated_case(module_path!(), "final_state_check", T::NAME, || {
+        ensure_initialized();
+        let mut out = pattern_out::<T>();
+        let mac = fed::<T>();
+        let start = all_calls();
+        mac.into(&mut out).unwrap();
+        let made = all_calls() - start;
+        assert!(made > 0);
+        assert_eq!(out, T::VECTOR[2]);
+
+        let mut out = pattern_out::<T>();
+        let mac = fed::<T>();
+        fail_module_at(Checkpoint::Release);
+        let start = all_calls();
+        assert_eq!(mac.into(&mut out), Err(FAILED));
+        // The check comes after the last compression.
+        assert_eq!(all_calls() - start, made);
+        assert_eq!(out, vec![0; T::LEN]);
+    });
+    *count += 1;
+}
+
+/// During the self-tests, on the thread running them, the entry check admits
+/// `finalize_into` and its release check refuses.
+fn release_check_in_self_test<T: Mac>() {
+    let mut out = pattern_out::<T>();
+    assert_eq!(
+        fed::<T>().into(&mut out),
+        Err(Error::NotOperational {
+            current: State::SelfTest
+        })
+    );
+    assert_eq!(out, vec![0; T::LEN], "{}", T::NAME);
+}
+
+fn release_check_entry() -> Result<(), SelfTestFailure> {
+    assert_eq!(each_mac!(release_check_in_self_test()), 11);
+    Ok(())
+}
+
+#[test]
+fn final_state_check() {
+    let mut count = 0;
+    each_mac!(release_check_case(&mut count));
+    assert_eq!(count, 11);
+
+    isolated_case(module_path!(), "final_state_check", "self-test", || {
+        initialize_with_tests(
+            UNSIGNED_TEST_BINARY,
+            &[KatEntry {
+                name: "release check in SelfTest",
+                run: release_check_entry,
+            }],
+        )
+        .unwrap();
+    });
+}
+
+/// The three output forms give the MAC of the vector, whether the message
+/// goes in as one update or as three.
+fn output_forms_agree<T: Mac>() {
+    let started = require_self_test_started_token().unwrap();
+    let [key, msg, expected] = T::VECTOR;
+    for parts in [&[msg][..], &[&msg[..1], &msg[1..20], &msg[20..]]] {
+        let absorbed = || {
+            let mut mac = T::gated(key).unwrap();
+            for part in parts {
+                mac.feed(part);
+            }
+            mac
+        };
+        let mut out = pattern_out::<T>();
+        absorbed().into(&mut out).unwrap();
+        assert_eq!(out, expected, "{}", T::NAME);
+        let mut out = pattern_out::<T>();
+        absorbed().into_with(&started, &mut out).unwrap();
+        assert_eq!(out, expected, "{}", T::NAME);
+        let mut out = pattern_out::<T>();
+        absorbed().in_place(&started, &mut out).unwrap();
+        assert_eq!(out, expected, "{}", T::NAME);
+    }
+}
+
+#[test]
+fn finalize_into_matches_vectors() {
+    ensure_initialized();
+    assert_eq!(each_mac!(output_forms_agree()), 11);
+}
+
+/// One object keyed, used and zeroized where it lies.
+fn in_place_life_cycle<T: Mac>() {
+    let started = require_self_test_started_token().unwrap();
+    let [key, msg, expected] = T::VECTOR;
+    let mut mac = T::unkeyed();
+    mac.key(key).unwrap();
+    mac.feed(msg);
+    let mut out = pattern_out::<T>();
+    mac.in_place(&started, &mut out).unwrap();
+    assert_eq!(out, expected, "{}", T::NAME);
+    assert!(mac.reads_zero(), "{}", T::NAME);
+    assert_eq!(mac.key(key), Err(Error::InvalidInput), "{}", T::NAME);
+}
+
+#[test]
+fn set_key_life_cycle() {
+    ensure_initialized();
+    assert_eq!(each_mac!(in_place_life_cycle()), 11);
+}
+
+fn drop_wipes<T: Mac>() {
+    let mac = fed::<T>();
+    assert!(!mac.reads_zero());
+    let before = wipes(Wipe::Object);
+    drop(mac);
+    assert_eq!(wipes(Wipe::Object), before + 2, "{}", T::NAME);
+}
+
+/// The crate forbids the unsafe code that reading a dropped object needs.
+/// The wipe counter stands in: a hash state's destructor counts its wipe only
+/// when the state reads zero after it.
+#[test]
+fn drop_zeroizes_state() {
+    ensure_initialized();
+    assert_eq!(each_mac!(drop_wipes()), 11);
+}
+
+// ----------------------------------------------------------------------
+// Keys
+// ----------------------------------------------------------------------
+
+/// The line of `row` in `section` of `vendor/nist/MANIFEST.toml`.
+fn manifest_row<'a>(manifest: &'a str, section: &str, row: &str) -> &'a str {
+    let (_, rest) = manifest.split_once(&format!("\n[{section}]\n")).unwrap();
+    rest.split("\n[")
+        .next()
+        .unwrap()
+        .lines()
+        .find(|line| line.starts_with(&format!("{row} = ")))
+        .unwrap()
+}
+
+/// The MAC of the ACVP-Server case that anchors the vector of `T`, whose key
+/// is one byte.
+fn one_byte_key<T: Mac>() {
+    let started = require_self_test_started_token().unwrap();
+    let manifest = vendored("MANIFEST.toml");
+    let row = manifest_row(&manifest, "acvp_server.hmac", T::ROW);
+    let file = vendored(&format!(
+        "acvp-server/gen-val/json-files/{}/kat-slice.json",
+        field(row, "dir = \"", '"')
+    ));
+    let [key, msg, expected] =
+        ["key", "msg", "mac"].map(|name| hex(field(&file, &format!("\"{name}\": \""), '"')));
+    assert_eq!(key.len(), 1, "{}", T::NAME);
+    assert_eq!(
+        field(row, "mac_bits = ", ',').parse(),
+        Ok(expected.len() * 8)
+    );
+
+    let mut mac = T::internal(&key).unwrap();
+    mac.feed(&msg);
+    let mut out = pattern_out::<T>();
+    mac.into_with(&started, &mut out).unwrap();
+    assert_eq!(out[..expected.len()], expected, "{}", T::NAME);
+    assert_eq!(T::gated(&key).err(), Some(Error::InvalidInput));
+}
+
+#[test]
+fn new_internal_takes_any_key_length() {
+    ensure_initialized();
+    assert_eq!(each_mac!(one_byte_key()), 11);
+}
+
+#[test]
+fn new_internal_takes_an_empty_key() {
+    ensure_initialized();
+    let mut macs = [[PATTERN; 20], [0; 20]];
+    for out in &mut macs {
+        let mac = crate::HmacSha1::new_internal(&[]).unwrap();
+        mac.finalize_into(out).unwrap();
+    }
+    assert_eq!(macs[0], macs[1]);
+}
+
+#[test]
+fn hmac_sha256_long_key_rfc4231_test_case_6() {
+    // RFC 4231 §4.7: Key = 0xaa * 131 (> B=64 so the H(K) path
+    // engages). Data = "Test Using Larger Than Block-Size Key -
+    // Hash Key First". Expected MAC verified via OpenSSL.
+    ensure_initialized();
+    let key = [0xaa_u8; 131];
+    let data = b"Test Using Larger Than Block-Size Key - Hash Key First";
+
+    let expected: [u8; 32] = [
+        0x60, 0xe4, 0x31, 0x59, 0x1e, 0xe0, 0xb6, 0x7f, 0x0d, 0x8a, 0x26, 0xaa, 0xcb, 0xf5, 0xb7,
+        0x7f, 0x8e, 0x0b, 0xc6, 0x21, 0x37, 0x28, 0xc5, 0x14, 0x05, 0x46, 0x04, 0x0f, 0x0e, 0xe3,
+        0x7f, 0x54,
+    ];
+
+    let mut m = HmacSha256::new(&key).unwrap();
+    m.update(data);
+    let mut out = [0; 32];
+    m.finalize_into(&mut out).unwrap();
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn hmac_sha3_256_long_key() {
+    // The 131-byte key is shorter than B = 136, so it is zero-padded,
+    // not hashed. Expected MAC verified via OpenSSL.
+    ensure_initialized();
+    let key = [0xaa_u8; 131];
+    let data = b"Test Using Larger Than Block-Size Key - Hash Key First";
+
+    let expected: [u8; 32] = [
+        0xed, 0x73, 0xa3, 0x74, 0xb9, 0x6c, 0x00, 0x52, 0x35, 0xf9, 0x48, 0x03, 0x2f, 0x09, 0x67,
+        0x4a, 0x58, 0xc0, 0xce, 0x55, 0x5c, 0xfc, 0x1f, 0x22, 0x3b, 0x02, 0x35, 0x65, 0x60, 0x31,
+        0x2c, 0x3b,
+    ];
+
+    let mut m = HmacSha3_256::new(&key).unwrap();
+    m.update(data);
+    let mut out = [0; 32];
+    m.finalize_into(&mut out).unwrap();
+    assert_eq!(out, expected);
+}
+
+// ----------------------------------------------------------------------
+// Self-tests
+// ----------------------------------------------------------------------
+
+/// Runs a self-test over a key, a message and an expected MAC.
+type Run = fn(&[u8], &[u8], &[u8]) -> Result<(), SelfTestFailure>;
+
+/// A self-test of [`crate::KATS`].
+struct Cast {
+    /// The name of its vector's row in `vendor/nist/MANIFEST.toml`.
+    row: &'static str,
+    /// The length of the whole MAC.
+    len: usize,
+    key: &'static [u8],
+    msg: &'static [u8],
+    mac: &'static [u8],
+    run: Run,
+}
+
+macro_rules! cast {
+    ($type:ident, $hash:ty, $b:literal, $l:literal) => {
+        Cast {
+            row: <crate::$type>::ROW,
+            len: <crate::$type>::LEN,
+            key: <crate::$type>::VECTOR[0],
+            msg: <crate::$type>::VECTOR[1],
+            mac: <crate::$type>::VECTOR[2],
+            run: |key, msg, mac| {
+                vector_self_test::<$hash, $b, $l>(key, msg, mac.try_into().unwrap())
+            },
+        }
+    };
+}
+
+const CASTS: [Cast; 11] = [
+    cast!(HmacSha1, oxicrypt_sha::Sha1, 64, 20),
+    cast!(HmacSha224, oxicrypt_sha::Sha224, 64, 28),
+    cast!(HmacSha256, oxicrypt_sha::Sha256, 64, 32),
+    cast!(HmacSha384, oxicrypt_sha::Sha384, 128, 48),
+    cast!(HmacSha512, oxicrypt_sha::Sha512, 128, 64),
+    cast!(HmacSha512_224, oxicrypt_sha::Sha512_224, 128, 28),
+    cast!(HmacSha512_256, oxicrypt_sha::Sha512_256, 128, 32),
+    cast!(HmacSha3_224, oxicrypt_sha::sha3::Sha3_224, 144, 28),
+    cast!(HmacSha3_256, oxicrypt_sha::sha3::Sha3_256, 136, 32),
+    cast!(HmacSha3_384, oxicrypt_sha::sha3::Sha3_384, 104, 48),
+    cast!(HmacSha3_512, oxicrypt_sha::sha3::Sha3_512, 72, 64),
+];
+
+/// Each key is the shortest one `new` accepts, and each expected value is a
+/// whole MAC.
+#[test]
+fn cast_shapes() {
+    assert_eq!(crate::KATS.len(), 11);
+    for cast in &CASTS {
+        assert_eq!(cast.key.len(), 14, "{}", cast.row);
+        assert_eq!(cast.key.len(), crate::MIN_KEY, "{}", cast.row);
+        assert!(cast.msg.len() >= 28, "{}", cast.row);
+        assert_eq!(cast.mac.len(), cast.len, "{}", cast.row);
+    }
+}
+
+#[test]
+fn every_cast_passes() {
+    ensure_initialized();
+    for kat in crate::KATS {
+        assert_eq!((kat.run)(), Ok(()), "{}", kat.name);
+    }
+}
+
+#[test]
+fn cast_fails_on_any_flipped_byte() {
+    ensure_initialized();
+    for cast in &CASTS {
+        let run = |mac: &[u8]| (cast.run)(cast.key, cast.msg, mac);
+        assert_eq!(run(cast.mac), Ok(()), "{}", cast.row);
+        // Under Miri the first and the last byte, in every variant.
+        let step = if cfg!(miri) { cast.mac.len() - 1 } else { 1 };
+        for at in (0..cast.mac.len()).step_by(step) {
+            let mut mac = cast.mac.to_vec();
+            mac[at] ^= 0x01;
+            assert_eq!(run(&mac), Err(SelfTestFailure), "{} byte {at}", cast.row);
+        }
+    }
+}
+
+/// Each compiled vector is the one in the file of the independent generator,
+/// and the entry of [`crate::KATS`] at its place is named after the
+/// ACVP-Server case that anchors the generator for that variant.
+#[test]
+fn cast_constants_are_the_generated_vectors() {
+    let manifest = vendored("MANIFEST.toml");
+    assert_eq!(crate::KATS.len(), CASTS.len());
+    for (cast, kat) in CASTS.iter().zip(crate::KATS) {
+        let entry = recorded(cast.row);
+        for (name, compiled) in [("key", cast.key), ("msg", cast.msg), ("mac", cast.mac)] {
+            let value = hex(field(&entry, &format!("\"{name}\": \""), '"'));
+            assert_eq!(value, compiled, "{} {name}", cast.row);
+        }
+
+        let anchor = manifest_row(&manifest, "independent.hmac", cast.row);
+        assert_eq!(
+            field(anchor, "anchor = \"", '"'),
+            format!("acvp_server.hmac.{}", cast.row)
+        );
+        let id = field(anchor, "tcId = ", '}');
+        let source = manifest_row(&manifest, "acvp_server.hmac", cast.row);
+        assert_eq!(field(source, "tcId = ", ','), id, "{}", cast.row);
+        let dir = field(source, "dir = \"", '"');
+        // `HMAC_SHA2_512_224` is the row of HMAC-SHA-512/224, and
+        // `HMAC_SHA3_224` that of HMAC-SHA3-224.
+        let algorithm = cast
+            .row
+            .replacen("HMAC_SHA_", "HMAC-SHA-", 1)
+            .replacen("HMAC_SHA2_", "HMAC-SHA-", 1)
+            .replacen("HMAC_SHA3_", "HMAC-SHA3-", 1)
+            .replace('_', "/");
+        assert_eq!(
+            kat.name,
+            format!("{algorithm} KAT (independent vector, anchor ACVP-Server {dir} tcId {id})")
+        );
+    }
+}

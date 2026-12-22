@@ -1,0 +1,347 @@
+{
+  "description": "HMAC (FIPS 198-1) vectors. Not issued by NIST: computed over the hash functions of the Python standard library, which share no code with the module. Byte i of the key and of the 100-byte message of each `key_lengths` entry is i mod 251.",
+  "source": "scripts/gen-hash-cast-vectors.py",
+  "vectors": [
+    {
+      "row": "HMAC_SHA_1",
+      "algorithm": "HMAC-SHA-1",
+      "cast": {
+        "key": "52c14de6180c12c2e43ca86b2703",
+        "msg": "77a8832e435ad30ff5718a4d39001b48adcde9f49c55346768d089795aeeafdc",
+        "mac": "d602ee2616baf4832cfe3ca5dd481dec0614ad40"
+      },
+      "key_lengths": [
+        {
+          "key_len": 14,
+          "mac": "32cd0f45722e91719d5fc659e8502072d4b9c339"
+        },
+        {
+          "key_len": 64,
+          "mac": "794fa95b091d4b71849b76024958e3cf35f340b0"
+        },
+        {
+          "key_len": 65,
+          "mac": "4dac5a73fae3f422f0b49359f834ec69f069b6d5"
+        },
+        {
+          "key_len": 256,
+          "mac": "44b3a93b2f6c2265873abb55369d84e1b3d44280"
+        },
+        {
+          "key_len": 65536,
+          "mac": "f8fa72eaf09b665032392727161c810d283d403f"
+        }
+      ]
+    },
+    {
+      "row": "HMAC_SHA2_224",
+      "algorithm": "HMAC-SHA2-224",
+      "cast": {
+        "key": "6b46e52a98a6b550a802ad39097c",
+        "msg": "7f1ee57d4ab8b63d6a5a01d6cf7b0e54a9128dc59b8d19c213e230e26dbb63f3",
+        "mac": "8c4f3815b318eb42d2419d101f3f0184a6b98beec53c56059e551f8c"
+      },
+      "key_lengths": [
+        {
+          "key_len": 14,
+          "mac": "a6452c21608b00c4ad18dea614d522744bb107b155565a8bb484d65d"
+        },
+        {
+          "key_len": 64,
+          "mac": "929cbe983f4b309dc859210dc790f1958388131c9abb28c13625ae9b"
+        },
+        {
+          "key_len": 65,
+          "mac": "3a67d46a8ebba24873541aad38c37db0e1307ac118f89789a46fe9ce"
+        },
+        {
+          "key_len": 256,
+          "mac": "ae9fc1af26d3b495fcd92dc260f5d78d8c4046a29f132c15e19f47fa"
+        },
+        {
+          "key_len": 65536,
+          "mac": "ec2cf13ddd2a49adea3ce7eb37aac3b2eb3ddfb5759d59003e9b20c6"
+        }
+      ]
+    },
+    {
+      "row": "HMAC_SHA2_256",
+      "algorithm": "HMAC-SHA2-256",
+      "cast": {
+        "key": "b89bf49f2d129a82f7758b4bf1d6",
+        "msg": "b50fdb435e03760819f122d657443e4eaded262ea81a513979f74cc65285f40b",
+        "mac": "95a68f9854230e96c706d770ec3f53fffbbca0b6d5c929abc1b58b9a56c52465"
+      },
+      "key_lengths": [
+        {
+          "key_len": 14,
+          "mac": "a8d1dd94fe9c2c02a4b415431991368e4d86987070e2ec712f3fc5247b4211b0"
+        },
+        {
+          "key_len": 64,
+          "mac": "e0fc11a31f1f2b329e227864906e9a8b39de647be9e0a456fe509e8b63f111af"
+        },
+        {
+          "key_len": 65,
+          "mac": "b111d1e4b6591f801ff7643c4d592adb08869a9686d44f4217b01405b29830e9"
+        },
+        {
+          "key_len": 256,
+          "mac": "779a096141db219719f2fafd4678cf7517457134be6832783987473d951ef291"
+        },
+        {
+          "key_len": 65536,
+          "mac": "1693081ca5cee0b3dfc7db83de63cbe288435183b00d9460012331143881632e"
+        }
+      ]
+    },
+    {
+      "row": "HMAC_SHA2_384",
+      "algorithm": "HMAC-SHA2-384",
+      "cast": {
+        "key": "a9a5b0c6dcce57e6247c097d9698",
+        "msg": "73c4c7261cb30c2390f071668ef33b74e3394a332ac4df9059d616caed0dbe22",
+        "mac": "d5e4eeccf6428119aabc54f61ff62a8fc88b63895c51ed3931f0b3ca481f6256dc3e7c015dc9213d66fb89e670bb5eee"
+      },
+      "key_lengths": [
+        {
+          "key_len": 14,
+          "mac": "f1478e5d17fc543d063e1ef18324686cbbfb546d4b149432a141edee7351830ca3ffe38f853276b8d1db228a85bc3138"
+        },
+        {
+          "key_len": 128,
+          "mac": "4b846d168d071d95064aad5220ed6165ec7aed361696ba519bc66141f54c83121a5f6dc97707920c874b85a086df1556"
+        },
+        {
+          "key_len": 129,
+          "mac": "110b227fbdb4ed90e3a6f4ee05b14c887bb5c353140221852cbaa3446d51176ae818c90d8de20770f0b2f255959911d4"
+        },
+        {
+          "key_len": 512,
+          "mac": "ded1e21fa0e39497245250ba6f924da1c59db73b9dc6f661b903901b8a74247dcba0536f67ef0854a604737ef1329e4c"
+        },
+        {
+          "key_len": 65536,
+          "mac": "8f4952bb89d0c9947af85c696d6d09de0e5601459cbc7c56aeda296de6116655ec14b1631788e02e1bfc67230f0d2225"
+        }
+      ]
+    },
+    {
+      "row": "HMAC_SHA2_512",
+      "algorithm": "HMAC-SHA2-512",
+      "cast": {
+        "key": "4826a0a54a69ba5325480fed3cdf",
+        "msg": "56101971d28809b56247d44ab8ba76b1d4e7ecefd909ab14f556334611b6549d",
+        "mac": "d68b1968e3ab6e0b83fea0c5bbf3ec310a49d15dbb1a9b0eb0bf170c6f4cc8e82f51a1992f1613881b3fe0b58a240e89dce2debf7be321eea555a916d81fbcba"
+      },
+      "key_lengths": [
+        {
+          "key_len": 14,
+          "mac": "0d3f7f4bd2839ede1f59b4087e4e3c5f8ebde75636311c67d9e34172a3692f8d219655a4f225efe4b315b9d2340af7e01acc1d9064d669943d07397567577ab6"
+        },
+        {
+          "key_len": 128,
+          "mac": "e3e9d216c5faac0ef891f9761c94e52ad2406e4b49891c5ab4cb08ed39dc6a042dfa15aaf9cbede3834af75ff791799f47f084e4ee595a3c0b1446cc3c83df8f"
+        },
+        {
+          "key_len": 129,
+          "mac": "7a1ea5657ffb7a5a2ab55ace727d8d9ebd0f71b52122e793215b737611c539b824f8b40472ec02dde3baf80ac591da41991cca1937be3df31a03c39ac4d4397b"
+        },
+        {
+          "key_len": 512,
+          "mac": "7b39e9dc493fdeb0df683144c89ed58fded4695c7cd0325d01c04a7d7e53ea50ea6cfcd61560032341ee04d31172eac7ca9194b07c1b10c38b05db9a8b7f4fd0"
+        },
+        {
+          "key_len": 65536,
+          "mac": "197908ae07c34416201d4021daa12046649e91614dae6c23f0bb97b15fe6bfcf6a26d76c0b0b2ef3154c7ebd93db3835d2a03b40da1e03b784b375c00f58546a"
+        }
+      ]
+    },
+    {
+      "row": "HMAC_SHA2_512_224",
+      "algorithm": "HMAC-SHA2-512/224",
+      "cast": {
+        "key": "3c80161a94dc0588e8c63c700893",
+        "msg": "7551a752c319e944f2f99d0617bb5559f6a05aba0799c4ba671db3e663dd16a1",
+        "mac": "dfa9de9471f14091b6d38316f06b5ed53eebba5479cc6f7cd83d37a0"
+      },
+      "key_lengths": [
+        {
+          "key_len": 14,
+          "mac": "4d0ab3ae85d4b74bde721645e39fbd01407c59e3302518d7ecea05b0"
+        },
+        {
+          "key_len": 128,
+          "mac": "41c8bbc8e964bbc5a8fb0e3a43e4d40a0c405971f64ca46506f74cfc"
+        },
+        {
+          "key_len": 129,
+          "mac": "f7af6f481571fe9fd62ab14cb182db3955bb6fc991caa4c9f52c715f"
+        },
+        {
+          "key_len": 512,
+          "mac": "d48a8e338a6e7c5780a0cdcc76040020b866110046546d53f67c3a4f"
+        },
+        {
+          "key_len": 65536,
+          "mac": "33cbffcfe6e60455d8cff609493d565f7e1034735efd216fda5cb00e"
+        }
+      ]
+    },
+    {
+      "row": "HMAC_SHA2_512_256",
+      "algorithm": "HMAC-SHA2-512/256",
+      "cast": {
+        "key": "7d81603badce87507485711a71bc",
+        "msg": "35c97d32a37e936ef8d2b813a00b1ba4c647c7ce229d63b70b3a564d1fd93235",
+        "mac": "87661fdc6ed80b856cd4ebe9a5f55ae18cd24b0847157977f946fb5bdb43c015"
+      },
+      "key_lengths": [
+        {
+          "key_len": 14,
+          "mac": "edf0f4ecf6421497a89031a5717a58fe73f9a28d9286826dfdac52001f4403bc"
+        },
+        {
+          "key_len": 128,
+          "mac": "51a8c8e73a61ad8dd0e887d86f8102585f037d2d9d42e4455a1ee7dd021562cb"
+        },
+        {
+          "key_len": 129,
+          "mac": "c0412954bc71c3413ac165e17c6b31f7a93572bbfc404ee56ab14b81270c712d"
+        },
+        {
+          "key_len": 512,
+          "mac": "ab8785183a84c28ed09e3b36ed12b4e9c14b3fa791b6a890906052b27e773195"
+        },
+        {
+          "key_len": 65536,
+          "mac": "e58b64c270adf6761916e9cbf8759a5c7b9419075128e96a4dfc2f02c5abe23b"
+        }
+      ]
+    },
+    {
+      "row": "HMAC_SHA3_224",
+      "algorithm": "HMAC-SHA3-224",
+      "cast": {
+        "key": "e9241adad970fce373d7073fee1f",
+        "msg": "cc58abe8cbdf426c43f3c2db65e7e53abe41f26b2be910edd0c9058706cc8126",
+        "mac": "c48d270fd3f7a1553aed2f0b7964f8c464ed542b44d550ffa34c6f8b"
+      },
+      "key_lengths": [
+        {
+          "key_len": 14,
+          "mac": "2c1302a7d7cd9babeced02cf180dc24db7bcf24da25727ccc07155b8"
+        },
+        {
+          "key_len": 144,
+          "mac": "007947f6cfd73093d89c11ca333c29022a7ede966904cffc8429ed65"
+        },
+        {
+          "key_len": 145,
+          "mac": "63e4175e576af641809611d6088bc45695dfa47997f931c326072829"
+        },
+        {
+          "key_len": 576,
+          "mac": "d5ffd972899bd231baa593e33324c2a5b54b0089bb8181cfe1c32a7c"
+        },
+        {
+          "key_len": 65536,
+          "mac": "bc24cb265ba396fddef77ce5aa46d36bbd34ba1dc2c0db699a37a436"
+        }
+      ]
+    },
+    {
+      "row": "HMAC_SHA3_256",
+      "algorithm": "HMAC-SHA3-256",
+      "cast": {
+        "key": "1e996f1c1b1ad844988fe86424a3",
+        "msg": "a43219911c22d4ec13e2a710e019c0144328938bde431ce76a872b3ba946d678",
+        "mac": "b34a0053f2e9333e59cfe2e40c641c82d0d9843af57a268b07c47a9a002d6ab9"
+      },
+      "key_lengths": [
+        {
+          "key_len": 14,
+          "mac": "7eb2cbcfef1e35446061cd8be2e133710cc56943d41c8d81f713f260f6505d06"
+        },
+        {
+          "key_len": 136,
+          "mac": "6cb2e5ae2e0c7a58ca3877267981b4460bc41b7d9ea4e369d7f33b40c6199004"
+        },
+        {
+          "key_len": 137,
+          "mac": "86b54ea459f03acfe150cece0d0466d77e018a2ab6b45baec2b7da27a47a7760"
+        },
+        {
+          "key_len": 544,
+          "mac": "ac50bdbc82c90c7c1e8d1e785a732d51631dde96545b768c16b2056a3ac37be3"
+        },
+        {
+          "key_len": 65536,
+          "mac": "129a2c52c5d0e71964705f3858fd1cbc88e404c2e50807ac56301c150f5693ab"
+        }
+      ]
+    },
+    {
+      "row": "HMAC_SHA3_384",
+      "algorithm": "HMAC-SHA3-384",
+      "cast": {
+        "key": "fca6208a6225c700549deb38cf6d",
+        "msg": "15ed2ef763999c251720ec218e5a01307ed677256b772d32edd7df47887a6deb",
+        "mac": "3391808bc7143d5d65d9ad445cfe47c9fc4e740884b5ea190350a76eb69cd715676fc0463ae678e9692be835a0a698f3"
+      },
+      "key_lengths": [
+        {
+          "key_len": 14,
+          "mac": "dda65230ec5eb0251ce3e7a10eac33b6606541782d01b0cc4ced851aa43ed405c2eb4bfee3b34a3937aaf7b18a81bfa7"
+        },
+        {
+          "key_len": 104,
+          "mac": "ceffd1855ae03adb015b6086eb3d2bc85aa8d7c07d3746f021942d75d7a2f3d1e79178afc2b6ad3a1e51a8ad632c6563"
+        },
+        {
+          "key_len": 105,
+          "mac": "50bb0fd43b86a957021141c6902fc02aa236a43f6824f454ea8665c4d613deaddc70ea0a7dc441e97b18944d3f09da54"
+        },
+        {
+          "key_len": 416,
+          "mac": "9657efa6e03d87f34bea311369cafe18e147d98259ee7b1b4bebacbf8afa3288406f64fa5f05440bf3e8229e283974ac"
+        },
+        {
+          "key_len": 65536,
+          "mac": "0503f95a531607406b6059c4121eadb878d4cbeca1ddd35e60bae997c12a67b9d412f5ac363ccac006f56b368754e6db"
+        }
+      ]
+    },
+    {
+      "row": "HMAC_SHA3_512",
+      "algorithm": "HMAC-SHA3-512",
+      "cast": {
+        "key": "309fccad942bddbef9893c9d6b84",
+        "msg": "8910da3c0c64229e9c8e7f84b43eab2b36b3c8cbd40610ed73c6b572b52a9f23",
+        "mac": "e9596bfbf5b61eed8c8d220ad91822bc0cd91afaee326236e4e0f2ea87e8418055b6572d89929a276890db6be02d2ead8028a68327cb03d07c775c126193d053"
+      },
+      "key_lengths": [
+        {
+          "key_len": 14,
+          "mac": "4d02c1c7549c142ccf6ae9e3de139c3fe5d6762fd09d3ce1858f432c794003645ef52c65e96b37b0ec10252c9c1f4b36f54fbb8b9839a9545687bdfe2d720b93"
+        },
+        {
+          "key_len": 72,
+          "mac": "1706967d48650ad1e8e90caa572915ace9491aa56d078e894223d5de0492b18bcfdcb75d2d4c2dc6c126573c3bb1f613c7e74d8d837681b86367cca9c90ab4cb"
+        },
+        {
+          "key_len": 73,
+          "mac": "7e84b0a9c65e05a0f62a24940173d63dbdc53b7d5d1cdec84f067da8f56c657ba6c51ef3f03f0b5754a548efd5d95159a7a89a58c00bb991c1007fc8d323c91a"
+        },
+        {
+          "key_len": 288,
+          "mac": "acdc02bc4d64f35921f8fdbc07c0e4a4b61d38ad900c1a73aa8a31d6da3fcd3727ff091c062b709a68780009c7fe4c9f542c192eeac9982a1cb7b5375e034785"
+        },
+        {
+          "key_len": 65536,
+          "mac": "d3e99682135ac80bc0e02103347901412381047bf48181b8c7cff9e644e253de79275f98e68ef55cfd725a5c5b2e563a9699e6a4bae9251b95c555306e8e1330"
+        }
+      ]
+    }
+  ]
+}

@@ -44,6 +44,7 @@ mod tests {
     mod acceleration_surface;
     mod hash_casts;
     mod hash_sources;
+    mod hmac_sources;
     mod validated_configuration;
 
     /// The out-of-boundary crate set. The canonical statement of the module
@@ -6547,8 +6548,8 @@ mod tests { pub fn helper() {} }
 
     /// Each public function and each method of each public trait of `src`,
     /// outside test items, whose return type is `Self`, a byte array or a
-    /// type holding either, alone or inside `Result<…>`. The methods of
-    /// `PrfHmac` are exempt.
+    /// type holding either, alone or inside `Result<…>`. The constructor
+    /// `PrfHmac::prf_new` is exempt.
     fn kdf_secret_returns(src: &str) -> Result<Vec<String>, String> {
         use slh_dsa_buffers::{first_top_level, ident_at, keyword_at, matching_close};
         let text = rust_code(src)?;
@@ -6587,9 +6588,6 @@ mod tests { pub fn helper() {} }
             let Some(close) = matching_close(&text, open) else {
                 continue;
             };
-            if trait_name == "PrfHmac" {
-                continue;
-            }
             let body = &text[open..close];
             let mut f = 0usize;
             while let Some(q) = body[f..].find("fn ") {
@@ -6599,6 +6597,9 @@ mod tests { pub fn helper() {} }
                     continue;
                 }
                 let name = ident_at(body, f);
+                if trait_name == "PrfHmac" && name == "prf_new" {
+                    continue;
+                }
                 let abs = open.saturating_add(f);
                 if let Some(ret) = signature_after(abs).as_deref().and_then(return_type)
                     && returns_secret(&ret)
@@ -6611,9 +6612,9 @@ mod tests { pub fn helper() {} }
     }
 
     /// ISC-328: no public function or public trait method of `oxicrypt-kdf`
-    /// returns secret bytes by value or a type that holds them, the hidden
-    /// trait `PrfHmac` excepted. TODO(#314): an HMAC finalize form that
-    /// writes the MAC into a caller-supplied buffer.
+    /// returns secret bytes by value or a type that holds them, the
+    /// constructor of the hidden trait `PrfHmac` excepted, which returns the
+    /// keyed HMAC.
     #[test]
     fn kdf_no_secret_by_value() {
         let flagged = kdf_secret_returns(&kdf_source()).unwrap_or_else(|e| panic!("{e}"));
@@ -6640,7 +6641,8 @@ pub type Prk = [u8; 32];
 pub type Wrapped<P, const L: usize> = Hkdf<P, L>;
 pub type Service = oxicrypt_module::Service;
 pub trait Other<const L: usize> {
-    fn prf_finalize(&mut self) -> Result<[u8; L], Error>;
+    fn prf_new(key: &[u8]) -> Result<Self, Error>;
+    fn prf_finalize(self, out: &mut [u8; L]) -> Result<(), Error>;
 }
 pub trait PrfHmac<const L: usize>: Sized {
     fn prf_new(key: &[u8]) -> Result<Self, Error>;
@@ -6655,46 +6657,38 @@ pub trait PrfHmac<const L: usize>: Sized {
                 "g -> [u8; L]",
                 "i -> Prk",
                 "j -> Result<Wrapped<P, L>, KdfError>",
-                "Other::prf_finalize -> Result<[u8; L], Error>"
+                "Other::prf_new -> Result<Self, Error>",
+                "PrfHmac::prf_finalize -> Result<[u8; L], Error>"
             ]
         );
     }
 
-    /// The `prf_finalize()` calls outside test items whose result is not held
-    /// in `Zeroizing`, and the offset of every call.
+    /// The `prf_finalize` calls outside test items that do not write into a
+    /// `Zeroizing` binding, and the offset of every call.
     fn kdf_unzeroized_finalizes(text: &str) -> (Vec<String>, Vec<usize>) {
+        const CALL: &str = ".prf_finalize(";
         let mut bad = Vec::new();
         let mut sites = Vec::new();
-        let mut from = 0usize;
-        while let Some(p) = text[from..].find(".prf_finalize()") {
-            let at = from.saturating_add(p);
-            from = at.saturating_add(1);
+        for (at, _) in text.match_indices(CALL) {
             sites.push(at);
-            let start = text[..at]
-                .rfind([';', '{', '}'])
-                .map_or(0, |s| s.saturating_add(1));
-            let stmt = text[start..at].trim();
-            let enclosed = stmt.rfind("Zeroizing::new(").is_some_and(|z| {
-                let inner = &stmt[z..];
-                inner.matches('(').count() > inner.matches(')').count()
+            let open = at.saturating_add(CALL.len()).saturating_sub(1);
+            let close = slh_dsa_buffers::matching_close(text, open).unwrap_or(open);
+            let args = text[open..close].trim_start_matches('(').trim();
+            let held = args.strip_prefix("&mut ").is_some_and(|binding| {
+                [
+                    format!("let mut {binding} = "),
+                    format!("let mut {binding}:"),
+                ]
+                .iter()
+                .filter_map(|decl| text[..at].rfind(decl.as_str()).map(|d| (d, decl.len())))
+                .max()
+                .is_some_and(|(d, len)| {
+                    text[d.saturating_add(len)..].starts_with("Zeroizing::new(")
+                })
             });
-            let assigned = stmt.split_once(" = ").is_some_and(|(lhs, _)| {
-                let lhs = lhs.trim();
-                if lhs.starts_with("let ") {
-                    return false;
-                }
-                let binding = lhs.trim_start_matches('*');
-                [format!("let mut {binding} = "), format!("let {binding} = ")]
-                    .iter()
-                    .filter_map(|decl| text[..start].rfind(decl.as_str()).map(|d| (d, decl.len())))
-                    .max()
-                    .is_some_and(|(d, len)| {
-                        text[d.saturating_add(len)..].starts_with("Zeroizing::new(")
-                    })
-            });
-            if !(enclosed || assigned) {
+            if !held {
                 let line = text[..at].matches('\n').count().saturating_add(1);
-                bad.push(format!("line {line}: `{stmt}.prf_finalize()`"));
+                bad.push(format!("line {line}: `prf_finalize({args})`"));
             }
         }
         (bad, sites)
@@ -6818,7 +6812,7 @@ pub trait PrfHmac<const L: usize>: Sized {
         let (mut errors, sites) = kdf_unzeroized_finalizes(&text);
         if sites.len() < 9 {
             errors.push(format!(
-                "{} `prf_finalize()` calls found, fewer than the 9 expected",
+                "{} `prf_finalize` calls found, fewer than the 9 expected",
                 sites.len()
             ));
         }
@@ -6836,7 +6830,7 @@ pub trait PrfHmac<const L: usize>: Sized {
         for (name, open, close) in &bodies {
             let n = sites.iter().filter(|s| open < *s && *s < close).count();
             if name != "expand_checked" && n == 0 {
-                errors.push(format!("`{name}` makes no `prf_finalize()` call"));
+                errors.push(format!("`{name}` makes no `prf_finalize` call"));
             }
         }
         errors.extend(kdf_plain_copies(&text, &bodies));
@@ -7226,24 +7220,26 @@ fn deprecated_expand<P: HkdfPrf<L>, const L: usize>(okm: &mut [u8]) -> Result<()
     fn the_kdf_zeroizing_check_catches_what_it_must() {
         const HELD: &str = "\
 fn derive_checked() {
-    let prk = Zeroizing::new(mac.prf_finalize()?);
+    let mut prk = Zeroizing::new([0u8; L]);
+    mac.prf_finalize(&mut prk)?;
     let mut t = Zeroizing::new([0u8; L]);
-    *t = mac.prf_finalize()?;
+    mac.prf_finalize(&mut t)?;
 }
 ";
         const PLAIN: &str = "\
 fn derive_checked() {
+    let mut block = Zeroizing::new([0u8; L]);
     let mut block = [0u8; L];
-    block = mac.prf_finalize()?;
+    mac.prf_finalize(&mut block)?;
 }
 ";
         const NONE: &str = "fn derive_checked() { let x = 1; }\n";
         const COPIED: &str = "\
 fn derive_checked() {
-    let mut u_prev = Zeroizing::new(mac.prf_finalize()?);
+    let mut u_prev = Zeroizing::new([0u8; L]);
     let mut xor_fold = Zeroizing::new(*u_prev);
     let mut fold = *u_prev;
-    *u_prev = mac.prf_finalize()?;
+    mac.prf_finalize(&mut u_prev)?;
     let same = *u_prev == *u_prev;
 }
 fn extract_checked(prk: &[u8; L]) {
@@ -7273,9 +7269,7 @@ fn extract_checked(prk: &[u8; L]) {
 
         let errors = kdf_zeroizing_errors(NONE);
         assert!(
-            errors
-                .iter()
-                .any(|e| e.contains("0 `prf_finalize()` calls")),
+            errors.iter().any(|e| e.contains("0 `prf_finalize` calls")),
             "{errors:?}"
         );
     }

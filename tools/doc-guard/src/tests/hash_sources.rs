@@ -12,9 +12,15 @@ use super::slh_dsa_buffers::{
     matching_close, plain_buffers, split_top_level, unwiped_fields, without_test_items,
 };
 use super::{BTreeSet, fs, read_source, repo_root, rustdoc_above, workspace_rs_files};
+use pinned::PINNED;
+
+/// The statements of the HMAC crate that hold a key-derived value.
+#[path = "../../../../crates/oxicrypt-hmac/tests/pinned/mod.rs"]
+pub(super) mod pinned;
 
 const SHA_SRC: &str = "crates/oxicrypt-sha/src";
 const XOF_LIB: &str = "crates/oxicrypt-xof/src/lib.rs";
+const HMAC_LIB: &str = "crates/oxicrypt-hmac/src/lib.rs";
 const MODULE_LIB: &str = "crates/oxicrypt-module/src/lib.rs";
 const HASH_DRBG: &str = "crates/oxicrypt-drbg/src/hash.rs";
 const INTEGRITY_LIB: &str = "crates/oxicrypt-integrity/src/lib.rs";
@@ -54,7 +60,7 @@ fn statement_attributes_blanked(text: &str) -> String {
 }
 
 /// The name of the innermost function of `text` around `at`.
-fn owner(text: &str, at: usize) -> String {
+pub(super) fn owner(text: &str, at: usize) -> String {
     functions(text)
         .into_iter()
         .filter(|(_, _, start, end)| *start < at && at < *end)
@@ -72,13 +78,19 @@ pub(super) fn bodies<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
 }
 
 /// Where `name` is called in `text`, as a method, a path or a plain function,
-/// its definitions left out.
+/// with or without generic arguments, its definitions left out.
 pub(super) fn calls(text: &str, name: &str) -> Vec<usize> {
     text.match_indices(name)
         .map(|(at, _)| at)
         .filter(|&at| {
+            let end = at + name.len();
+            let end = if text[end..].starts_with("::<") {
+                matching_close(text, end + 2).map_or(end, |close| close + 1)
+            } else {
+                end
+            };
             keyword_at(text, at, name)
-                && text[at + name.len()..].starts_with('(')
+                && text[end..].starts_with('(')
                 && !text[..at].trim_end().ends_with("fn")
         })
         .collect()
@@ -124,7 +136,7 @@ struct Core {
 const RETURNED: &str = "The function returns it by value, for public input only.";
 const VECTOR: &str = "It is the digest of a public test vector.";
 
-const HASH_CORES: [Core; 9] = [
+const HASH_CORES: [Core; 10] = [
     Core {
         file: "crates/oxicrypt-sha/src/sha1.rs",
         aggregates: &["compress"],
@@ -226,12 +238,20 @@ const HASH_CORES: [Core; 9] = [
         buffers: &[],
         reviewed: &[("shake128", "out", RETURNED), ("shake256", "out", RETURNED)],
     },
+    Core {
+        file: HMAC_LIB,
+        aggregates: &[],
+        helpers: &[],
+        buffers: &[],
+        reviewed: &[("vector_self_test", "out", VECTOR)],
+    },
 ];
 
 /// Calls in these files whose results are not arrays: lengths, borrowed
-/// slices and the combinators of `Result` and `Option`.
-const NON_ARRAY_CALLS: [&str; 7] = [
+/// slices, hash objects and the combinators of `Result` and `Option`.
+const NON_ARRAY_CALLS: [&str; 8] = [
     "as_chunks",
+    "block_empty",
     "len",
     "map_err",
     "ok_or",
@@ -241,9 +261,9 @@ const NON_ARRAY_CALLS: [&str; 7] = [
 ];
 
 /// The zeroizing bindings the hash cores hold: one aggregate for each
-/// compression function and the permutation, and one buffer for each
-/// function that compresses a buffered block.
-const MIN_ZEROIZING: usize = 7;
+/// compression function and the permutation, one buffer for each function
+/// that compresses a buffered block, and those of [`PINNED`].
+const MIN_ZEROIZING: usize = 12;
 
 fn core_sources() -> Vec<(&'static str, String)> {
     HASH_CORES
@@ -265,6 +285,25 @@ fn lets(body: &str) -> usize {
     body.match_indices("let ")
         .filter(|(at, _)| keyword_at(body, *at, "let"))
         .count()
+}
+
+/// Where the `let` bindings of `body`, the body of `name`, are not
+/// `bindings`, each once.
+pub(super) fn let_faults(name: &str, body: &str, bindings: &[&str]) -> Vec<String> {
+    let body = collapsed(body);
+    let mut faults: Vec<String> = bindings
+        .iter()
+        .filter(|binding| body.matches(**binding).count() != 1)
+        .map(|binding| format!("{name} does not hold `{binding}` once"))
+        .collect();
+    let found = lets(&body);
+    if found != bindings.len() {
+        faults.push(format!(
+            "{name} has {found} `let` bindings, not {}",
+            bindings.len()
+        ));
+    }
+    faults
 }
 
 /// What the rule on intermediate values finds wrong in `files`.
@@ -336,6 +375,21 @@ fn core_faults(files: &[(&str, String)]) -> Vec<String> {
                     "{}: {name} does not zeroize the block it compressed",
                     core.file
                 ));
+            }
+        }
+        if core.file == HMAC_LIB {
+            for row in &PINNED {
+                let found = bodies(&text, row.function);
+                let [body] = found.as_slice() else {
+                    faults.push(format!("{} functions named {}", found.len(), row.function));
+                    continue;
+                };
+                zeroizing += row
+                    .lets
+                    .iter()
+                    .filter(|held| held.contains(" = Zeroizing::new(") && body.contains(**held))
+                    .count();
+                faults.extend(let_faults(row.function, body, row.lets));
             }
         }
     }
@@ -445,6 +499,21 @@ fn hash_cores_have_no_plain_intermediate_buffers() {
             "let mut out = [0u8; OUT_LEN];",
             "let mut out = [0u8; OUT_LEN];\n    let block = [0u8; 168];",
         ),
+        (
+            HMAC_LIB,
+            "let mut k0 = Zeroizing::new([0u8; B]);",
+            "let mut k0 = [0u8; B];",
+        ),
+        (
+            HMAC_LIB,
+            "let mut inner_digest = Zeroizing::new([0u8; L]);",
+            "let mut inner_digest = [0u8; L];",
+        ),
+        (
+            HMAC_LIB,
+            "let mut inner_key = Zeroizing::new([0u8; B]);",
+            "let first = k0[0];\n        let mut inner_key = Zeroizing::new([0u8; B]);",
+        ),
     ] {
         let faults = core_faults(&with_change(&files, file, from, to));
         assert!(!faults.is_empty(), "{file} passed with `{to}`");
@@ -456,20 +525,26 @@ fn hash_cores_have_no_plain_intermediate_buffers() {
 
 // ----- the callers of the token forms -----
 
-/// The hidden forms whose output calls read no module state.
-const TOKEN_FORMS: [&str; 5] = [
+/// The hidden forms whose output calls make no release check: those of the
+/// hash, HMAC and XOF crates, and the two of `oxicrypt-kdf` that carry an
+/// HMAC form to the key derivation functions.
+const TOKEN_FORMS: [&str; 7] = [
     "finalize_with",
     "finalize_into_with",
     "finalize_in_place",
     "squeeze_with",
     "squeeze_4",
+    "prf_finalize",
+    "hkdf_expand_internal",
 ];
 
-/// The crates that define the forms.
-const FORM_CRATES: [&str; 3] = [
+/// The crates that define the forms, and the tests of the one that carries
+/// an HMAC form on, which call its hidden function to test it.
+const FORM_CRATES: [&str; 4] = [
     "crates/oxicrypt-sha/",
     "crates/oxicrypt-hmac/",
     "crates/oxicrypt-xof/",
+    "crates/oxicrypt-kdf/tests/",
 ];
 
 /// A function outside the crates that define them which calls a token form.
@@ -490,17 +565,137 @@ const ML_KEM: &str = "crates/oxicrypt-ml-kem/src/ml_kem_impl.rs";
 const ML_DSA: &str = "crates/oxicrypt-ml-dsa/src/ml_dsa_impl.rs";
 const SLH_DSA: &str = "crates/oxicrypt-slh-dsa/src/slh_dsa_impl.rs";
 
-/// The reads an entry of `checked_in` makes: the release check of a service,
-/// and that of Hash_DRBG's digests, which also run during the self-tests.
-const RELEASE_CHECKS: [&str; 2] = [RELEASE_CHECK, "recheck_state"];
+const HMAC_DRBG: &str = "crates/oxicrypt-drbg/src/hmac.rs";
+const SEED: &str = "crates/oxicrypt-drbg/src/seed.rs";
+const KDF: &str = "crates/oxicrypt-kdf/src/lib.rs";
+const TLS_KDF: &str = "crates/oxicrypt-tls-kdf/src/lib.rs";
+
+/// The reads an entry of `checked_in` makes, with the text around the name
+/// that returns the refusal: the release check of a service, that of
+/// Hash_DRBG's digests, which also run during the self-tests, and the checks
+/// a service passes to a body it shares with the self-tests.
+const RELEASE_CHECKS: [(&str, &str, &str); 4] = [
+    ("", RELEASE_CHECK, "()?;"),
+    ("", "recheck_state", "()?;"),
+    ("", "output", "()?;"),
+    (".and_then(|()| ", "output_check", "()"),
+];
 const RELEASE_CHECK: &str = "require_operational_for_output";
+
+/// The function of `oxicrypt-kdf` that runs the derivation it is passed and
+/// then the check it is passed, and the body that does.
+const DERIVE_THEN_CHECK: (&str, &str) = (
+    "derive_then_check",
+    "{ zeroize_on_error(out, |out| { fill(out)?; output_check()?; Ok(()) }) }",
+);
 
 const ML_DSA_MATRIX: &str = "`sign` and `verify` also expand the matrix, and read no state after \
                              it.";
 const SLH_DSA_TREE: &str = "`sign` also calls it, and reads no state after it; so does `verify` \
                             for all but `prf`.";
 
-const CALLERS: [Caller; 17] = [
+/// The TLS 1.2 bodies that reach `tls12_prf_internal`.
+const TLS12_BODIES: &[(&str, &str)] = &[
+    (TLS_KDF, "tls12_extended_master_secret_checked"),
+    (TLS_KDF, "tls12_key_expansion_checked"),
+];
+
+/// A function of `oxicrypt-kdf` or `oxicrypt-tls-kdf` which calls `form`.
+const fn derivation(
+    file: &'static str,
+    function: &'static str,
+    form: &'static str,
+    calls: usize,
+    checked_in: &'static [(&'static str, &'static str)],
+) -> Caller {
+    Caller {
+        file,
+        function,
+        form,
+        calls,
+        checked_in,
+        exception: "",
+    }
+}
+
+const CALLERS: [Caller; 27] = [
+    Caller {
+        file: KDF,
+        function: "prf_finalize",
+        form: "finalize_into_with",
+        calls: 1,
+        checked_in: &[],
+        exception: "The form of the PRF trait; its callers are listed under its own name.",
+    },
+    derivation(
+        KDF,
+        "extract_checked",
+        "prf_finalize",
+        1,
+        &[(KDF, "extract_checked")],
+    ),
+    // HKDF, the three modes of SP 800-108 without a counter parameter, and
+    // PBKDF2.
+    derivation(
+        KDF,
+        "derive_checked",
+        "prf_finalize",
+        7,
+        &[(KDF, "derive_checked")],
+    ),
+    derivation(
+        KDF,
+        "derive_with_counter_checked",
+        "prf_finalize",
+        3,
+        &[(KDF, "derive_with_counter_checked")],
+    ),
+    Caller {
+        file: KDF,
+        function: "hkdf_expand_internal",
+        form: "prf_finalize",
+        calls: 1,
+        checked_in: &[],
+        exception: "A hidden form; its callers are listed under its own name.",
+    },
+    derivation(
+        KDF,
+        "derive_checked",
+        "hkdf_expand_internal",
+        1,
+        &[(KDF, "derive_checked")],
+    ),
+    derivation(
+        KDF,
+        "expand_checked",
+        "hkdf_expand_internal",
+        1,
+        &[(KDF, "expand_checked")],
+    ),
+    derivation(
+        TLS_KDF,
+        "tls12_prf_internal",
+        "prf_finalize",
+        3,
+        TLS12_BODIES,
+    ),
+    derivation(
+        TLS_KDF,
+        "tls13_hkdf_expand_label_no_zeroize",
+        "hkdf_expand_internal",
+        1,
+        &[(TLS_KDF, "tls13_hkdf_expand_label_checked")],
+    ),
+    // `update`, which `instantiate` and `reseed` call, returns nothing made
+    // from the MACs: they stay in the DRBG's state.
+    Caller {
+        file: HMAC_DRBG,
+        function: "mac",
+        form: "finalize_into_with",
+        calls: 3,
+        checked_in: &[(HMAC_DRBG, "generate_unwiped")],
+        exception: "",
+    },
     Caller {
         file: "crates/oxicrypt-ml-kem/src/sample.rs",
         function: "sample_ntt",
@@ -672,8 +867,10 @@ fn uncalled_token_forms(files: &[(String, String)]) -> Vec<String> {
         }
         let text = production_code(src);
         for form in TOKEN_FORMS {
+            let called = calls(&text, form);
             for (at, _) in text.match_indices(form) {
-                if keyword_at(&text, at, form) && !text[at + form.len()..].starts_with('(') {
+                let defined = text[..at].trim_end().ends_with("fn");
+                if keyword_at(&text, at, form) && !defined && !called.contains(&at) {
                     out.push(format!(
                         "{file}: {} names {form} without calling it",
                         owner(&text, at)
@@ -719,27 +916,39 @@ fn reaching(files: &[(String, String)], file: &str, function: &str) -> BTreeSet<
 }
 
 /// Whether `body` reads the module state after its last call of any of
-/// `computations`, and returns the refusal.
+/// `computations`, and returns the refusal. A call of [`DERIVE_THEN_CHECK`]
+/// that is given the check reads it at its end.
 fn checks_after(body: &str, computations: &BTreeSet<String>) -> bool {
-    let last = |names: &mut dyn Iterator<Item = &str>| -> Option<usize> {
-        names.flat_map(|name| calls(body, name)).max()
-    };
-    let computed = last(&mut computations.iter().map(String::as_str));
-    let checked = RELEASE_CHECKS
-        .iter()
-        .flat_map(|check| {
-            calls(body, check)
-                .into_iter()
-                .filter(|at| body[at + check.len()..].starts_with("()?;"))
+    let computed = computations.iter().flat_map(|name| calls(body, name)).max();
+    let checks = RELEASE_CHECKS.iter().flat_map(|(before, check, after)| {
+        calls(body, check).into_iter().filter(move |at| {
+            body[..*at].ends_with(before) && body[at + check.len()..].starts_with(after)
         })
-        .max();
-    computed.is_some() && checked > computed
+    });
+    let (runner, _) = DERIVE_THEN_CHECK;
+    let runs = calls(body, runner).into_iter().filter_map(|at| {
+        let open = at + runner.len();
+        body[open..]
+            .starts_with("(output_check, ")
+            .then(|| matching_close(body, open))
+            .flatten()
+    });
+    computed.is_some() && checks.chain(runs).max() > computed
 }
 
 /// What the list of callers finds wrong in `files`.
 fn caller_faults(files: &[(String, String)]) -> Vec<String> {
     let found = token_form_calls(files);
     let mut faults = uncalled_token_forms(files);
+    let (runner, runs) = DERIVE_THEN_CHECK;
+    let checked_run = files.iter().any(|(file, src)| {
+        let text = production_code(src);
+        let found = bodies(&text, runner);
+        file == KDF && found.len() == 1 && collapsed(found[0]) == runs
+    });
+    if !checked_run {
+        faults.push(format!("{KDF}: {runner} is not `{runs}`"));
+    }
     for (file, function, form) in &found {
         let listed = CALLERS
             .iter()
@@ -749,15 +958,15 @@ fn caller_faults(files: &[(String, String)]) -> Vec<String> {
         }
     }
     for caller in &CALLERS {
-        let calls = found
+        let count = found
             .iter()
             .filter(|(file, function, form)| {
                 caller.file == file && caller.function == function && caller.form == *form
             })
             .count();
-        if calls != caller.calls {
+        if count != caller.calls {
             faults.push(format!(
-                "{}: {} calls {} {calls} times, listed as {}",
+                "{}: {} calls {} {count} times, listed as {}",
                 caller.file, caller.function, caller.form, caller.calls
             ));
         }
@@ -776,8 +985,16 @@ fn caller_faults(files: &[(String, String)]) -> Vec<String> {
             let src = files.iter().find(|(name, _)| name == file);
             let checked = src.is_some_and(|(_, src)| {
                 let text = production_code(src);
-                let found = bodies(&text, function);
-                !found.is_empty() && found.iter().all(|body| checks_after(body, &computations))
+                // Several types may have a function of this name; those that
+                // reach no call of the form need no check.
+                let computing: Vec<&str> = bodies(&text, function)
+                    .into_iter()
+                    .filter(|body| computations.iter().any(|c| !calls(body, c).is_empty()))
+                    .collect();
+                !computing.is_empty()
+                    && computing
+                        .iter()
+                        .all(|body| checks_after(body, &computations))
             });
             if !checked {
                 faults.push(format!(
@@ -875,6 +1092,34 @@ fn token_form_callers_are_listed() {
         )
     });
     assert_eq!(faults.len(), 1, "{faults:?}");
+
+    // HMAC_DRBG's check, and each check of the key derivation functions.
+    for (file, from, to) in [
+        (HMAC_DRBG, "        output()?;\n", ""),
+        (
+            KDF,
+            "        fill(out)?;\n        output_check()?;\n",
+            "        output_check()?;\n        fill(out)?;\n",
+        ),
+        (
+            KDF,
+            "derive_then_check(output_check, prk_out, |prk_out| {",
+            "zeroize_on_error(prk_out, |prk_out| {",
+        ),
+        (
+            TLS_KDF,
+            "    .and_then(|()| output_check())\n",
+            "    .and_then(|()| Ok(()))\n",
+        ),
+        (
+            TLS_KDF,
+            "        .and_then(|()| output_check().map_err(KdfError::Module));",
+            "        .and_then(|()| Ok(()));",
+        ),
+    ] {
+        let faults = with_file(file, &|src| changed(src, from, to));
+        assert_eq!(faults.len(), 1, "`{to}` for `{from}`: {faults:?}");
+    }
 }
 
 /// The inner digest of ParallelHash and the block it is made from are
@@ -910,8 +1155,9 @@ fn parallelhash_block_is_zeroized() {
 // ----- digests into zeroized storage -----
 
 /// The wrappers that zeroize their contents on drop.
-const ZEROIZING: [&str; 3] = [
+const ZEROIZING: [&str; 4] = [
     "Wiped(",
+    "Wiped::<",
     "Zeroizing::new(",
     "oxicrypt_zeroize::Zeroizing::new(",
 ];
@@ -934,11 +1180,16 @@ const ONE_SHOTS: [(&str, &str); 10] = [
     ("sha3", "sha3_512"),
 ];
 
-/// What is wrong with the digest calls of `src`: a barred form or a by-value
-/// one-shot function, a token form without its own token at the head of its
-/// function, or an output that is not zeroizing. `sites` is the number of
-/// `finalize_into_with` calls it holds.
-fn digest_site_faults(src: &str, sites: usize) -> Vec<String> {
+/// The into forms a caller uses: the token form, whose first argument is the
+/// token, and the form of the PRF trait of `oxicrypt-kdf`, which takes the
+/// token itself.
+const INTO_FORMS: [&str; 2] = ["finalize_into_with", "prf_finalize"];
+
+/// What is wrong with the digest and MAC calls of `src`: a barred form or a
+/// by-value one-shot function, a token form without its own token at the
+/// head of its function, or an output that is not zeroizing. `sites` is the
+/// number of calls it holds of each of [`INTO_FORMS`].
+fn digest_site_faults(src: &str, sites: [usize; 2]) -> Vec<String> {
     let text = production_code(src);
     let mut faults = Vec::new();
     let one_shots = ONE_SHOTS.iter().map(|(_, name)| *name);
@@ -948,67 +1199,165 @@ fn digest_site_faults(src: &str, sites: usize) -> Vec<String> {
         }
     }
 
-    let found = calls(&text, "finalize_into_with");
-    if found.len() != sites {
-        faults.push(format!(
-            "{} calls of finalize_into_with, not {sites}",
-            found.len()
-        ));
-    }
-    for at in found {
-        let function = owner(&text, at);
-        let body = functions(&text)
-            .into_iter()
-            .filter(|(_, _, start, end)| *start < at && at < *end)
-            .min_by_key(|(_, _, start, end)| end - start)
-            .map_or("", |(_, _, start, end)| &text[start + 1..end]);
-        let first = body.split_inclusive(';').next().unwrap_or("").trim();
-        if !(first.starts_with("let started = ") && first.ends_with(TOKEN_CALL)) {
-            faults.push(format!("{function} does not take its token first"));
+    for (form, count) in INTO_FORMS.into_iter().zip(sites) {
+        let found = calls(&text, form);
+        if found.len() != count {
+            faults.push(format!("{} calls of {form}, not {count}", found.len()));
         }
-
-        let open = at + "finalize_into_with".len();
-        let close = matching_close(&text, open).unwrap_or(open);
-        let args = split_top_level(&text[open + 1..close]);
-        let output = match args.as_slice() {
-            [token, output] if token.trim() == "&started" => {
-                output.trim().strip_prefix("&mut ").unwrap_or("")
-            }
-            _ => "",
-        };
-        let binding = format!("let mut {} = ", ident_at(output, 0));
-        let zeroizing = body
-            .split_once(&binding)
-            .is_some_and(|(_, init)| ZEROIZING.iter().any(|z| init.starts_with(z)));
-        if !zeroizing {
-            faults.push(format!(
-                "{function} writes its digest to `{output}`, which is not zeroizing"
-            ));
+        for at in found {
+            faults.extend(into_site_faults(&text, form, at));
         }
     }
     faults
 }
 
-/// Hash_DRBG receives each digest in zeroized storage, through the form that
-/// runs during the power-up self-tests.
+/// What is wrong with the call of `form`, one of [`INTO_FORMS`], at `at`.
+fn into_site_faults(text: &str, form: &str, at: usize) -> Vec<String> {
+    let mut faults = Vec::new();
+    let function = owner(text, at);
+    let (start, end) = functions(text)
+        .into_iter()
+        .filter(|(_, _, start, end)| *start < at && at < *end)
+        .min_by_key(|(_, _, start, end)| end - start)
+        .map_or((at, at), |(_, _, start, end)| (start + 1, end));
+    let signature = &text[text[..start].rfind("fn ").unwrap_or(start)..start];
+    let takes_token = form == "finalize_into_with";
+    let first = text[start..end]
+        .split_inclusive(';')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if takes_token && !(first.starts_with("let started = ") && first.ends_with(TOKEN_CALL)) {
+        faults.push(format!("{function} does not take its token first"));
+    }
+
+    let open = at + form.len();
+    let close = matching_close(text, open).unwrap_or(open);
+    let args = split_top_level(&text[open + 1..close]);
+    let output = match args.as_slice() {
+        [token, output] if takes_token && token.trim() == "&started" => output.trim(),
+        [output] if !takes_token => output.trim(),
+        _ => "",
+    };
+    // The PRF trait's form hands on the storage of its caller, whose own
+    // binding is read at its call.
+    if function == "prf_finalize" && output == "out" && signature.contains("out: &mut [u8; ") {
+        return faults;
+    }
+    let output = output.strip_prefix("&mut ").unwrap_or("");
+    let binding = format!("let mut {} = ", ident_at(output, 0));
+    let zeroizing = text[start..at]
+        .rfind(&binding)
+        .map(|decl| &text[start + decl + binding.len()..])
+        .is_some_and(|init| ZEROIZING.iter().any(|z| init.starts_with(z)));
+    if !zeroizing {
+        faults.push(format!(
+            "{function} writes its digest to `{output}`, which is not zeroizing"
+        ));
+    }
+    faults
+}
+
+/// The binding that holds the conditioned block of the seed source, which
+/// the entropy crate returns by value.
+const SEED_BLOCK: &str =
+    "let block = oxicrypt_zeroize::Zeroizing::new(block.map_err(|_| entropy_failure())?);";
+
+/// The reviewed callers and the calls of each of [`INTO_FORMS`] they hold.
+const REVIEWED_CALLERS: [(&str, [usize; 2]); 6] = [
+    (HASH_DRBG, [3, 0]),
+    (HMAC_DRBG, [3, 0]),
+    (SEED, [0, 0]),
+    (KDF, [1, 12]),
+    ("crates/oxicrypt-kdf/src/pbkdf2_cast_vector.rs", [0, 0]),
+    (TLS_KDF, [0, 3]),
+];
+
+/// The DRBGs and the key derivation functions receive each digest and MAC in
+/// zeroized storage, through the forms that run during the power-up
+/// self-tests.
 #[test]
 fn reviewed_callers_use_into_forms() {
-    let src = read_source(HASH_DRBG);
-    assert_eq!(digest_site_faults(&src, 3), Vec::<String>::new());
+    for (file, sites) in REVIEWED_CALLERS {
+        let faults = digest_site_faults(&read_source(file), sites);
+        assert_eq!(faults, Vec::<String>::new(), "{file}");
+    }
+    let root = repo_root();
+    for path in workspace_rs_files() {
+        let file = path.strip_prefix(&root).expect("a file of the workspace");
+        if ["crates/oxicrypt-kdf/src", "crates/oxicrypt-tls-kdf/src"]
+            .iter()
+            .any(|dir| file.starts_with(dir))
+        {
+            assert!(
+                REVIEWED_CALLERS
+                    .iter()
+                    .any(|(read, _)| file == std::path::Path::new(read)),
+                "{} is not read",
+                file.display()
+            );
+        }
+    }
+    let seed = read_source(SEED);
+    let drawn = calls(&production_code(&seed), "conditioned_block").len();
+    assert_eq!((drawn, seed.matches(SEED_BLOCK).count()), (1, 1));
 
-    let call = "ctx.finalize_into_with(&started, &mut digest.0)?;";
-    for (from, to) in [
-        (call, "digest.0 = ctx.finalize_with(&started);"),
-        (call, "ctx.finalize_into(&mut digest.0)?;"),
-        (call, "digest.0 = oxicrypt_sha::sha256(parts[0])?;"),
+    let hash_call = "ctx.finalize_into_with(&started, &mut digest.0)?;";
+    let mac_call = "h.finalize_into_with(&started, &mut tag.bytes)?;";
+    let token = "let started = require_self_test_started_token()?;";
+    let kdf_call = "mac.prf_finalize(&mut block)?;";
+    let tls_call = "mac.prf_finalize(&mut a)?;";
+    for (file, from, to) in [
         (
+            HASH_DRBG,
+            hash_call,
+            "digest.0 = ctx.finalize_with(&started);",
+        ),
+        (HASH_DRBG, hash_call, "ctx.finalize_into(&mut digest.0)?;"),
+        (
+            HASH_DRBG,
+            hash_call,
+            "digest.0 = oxicrypt_sha::sha256(parts[0])?;",
+        ),
+        (
+            HASH_DRBG,
             "let mut digest = Wiped([0; 32]);",
             "let mut digest = [0; 32];",
         ),
-        ("let started = require_self_test_started_token()?;", ""),
+        (HASH_DRBG, token, ""),
+        (
+            HMAC_DRBG,
+            mac_call,
+            "tag.bytes = h.finalize_with(&started);",
+        ),
+        (HMAC_DRBG, mac_call, "h.finalize_into(&mut tag.bytes)?;"),
+        (
+            HMAC_DRBG,
+            "let mut tag = Wiped::<32>::new(WipedBuffer::HmacTag);",
+            "let mut tag = Plain { bytes: [0; 32] };",
+        ),
+        (HMAC_DRBG, token, ""),
+        (KDF, kdf_call, "mac.finalize_into(&mut block)?;"),
+        (
+            KDF,
+            kdf_call,
+            "let mut block = [0u8; L];\n                mac.prf_finalize(&mut block)?;",
+        ),
+        (KDF, token, ""),
+        (KDF, "self.finalize_into_with(&started, out)", "Ok(())"),
+        (
+            TLS_KDF,
+            tls_call,
+            "let mut a = [0u8; L];\n    mac.prf_finalize(&mut a)?;",
+        ),
+        (TLS_KDF, tls_call, ""),
     ] {
-        let faults = digest_site_faults(&changed(&src, from, to), 3);
-        assert!(!faults.is_empty(), "Hash_DRBG passed with `{to}`");
+        let (_, sites) = REVIEWED_CALLERS
+            .iter()
+            .find(|(read, _)| *read == file)
+            .expect("a reviewed caller");
+        let faults = digest_site_faults(&changed(&read_source(file), from, to), *sites);
+        assert!(!faults.is_empty(), "{file} passed with `{to}`");
     }
 }
 
@@ -1017,12 +1366,12 @@ fn reviewed_callers_use_into_forms() {
 #[test]
 fn integrity_fingerprint_uses_into_form() {
     let src = read_source(INTEGRITY_LIB);
-    assert_eq!(digest_site_faults(&src, 1), Vec::<String>::new());
+    assert_eq!(digest_site_faults(&src, [1, 0]), Vec::<String>::new());
     let text = production_code(&src);
     let at = calls(&text, "finalize_into_with");
     assert_eq!(owner(&text, at[0]), "key_fingerprint");
     assert_eq!(
-        digest_site_faults(&read_source(INTEGRITY_VERIFY), 0),
+        digest_site_faults(&read_source(INTEGRITY_VERIFY), [0, 0]),
         Vec::<String>::new()
     );
 
@@ -1032,7 +1381,7 @@ fn integrity_fingerprint_uses_into_form() {
         (call, "hash.finalize_into(&mut fingerprint)?;"),
         ("oxicrypt_zeroize::Zeroizing::new([0u8; 32])", "[0u8; 32]"),
     ] {
-        let faults = digest_site_faults(&changed(&src, from, to), 1);
+        let faults = digest_site_faults(&changed(&src, from, to), [1, 0]);
         assert!(!faults.is_empty(), "key_fingerprint passed with `{to}`");
     }
 }
@@ -1083,9 +1432,44 @@ fn one_shot_fault(src: &str, name: &str) -> Option<String> {
     (!ok).then(|| format!("{name} is not new, update and finalize_into alone: `{body}`"))
 }
 
+/// What is wrong with the long-key path of `Hmac::new_internal` and
+/// `Hmac::set_key` in `src`, the function both key an object with: beside
+/// its bindings, the branch holds the `long_key` statements of [`PINNED`]
+/// alone, and the length of the key is read for nothing else.
+fn long_key_fault(src: &str) -> Option<String> {
+    let text = production_code(src);
+    for name in ["new_internal", "set_key"] {
+        let found = bodies(&text, name);
+        if found.len() != 1 || calls(found[0], "absorb_key").len() != 1 {
+            return Some(format!("{name} does not key its object with absorb_key"));
+        }
+    }
+    let row = PINNED.iter().find(|row| row.function == "absorb_key")?;
+    let found = bodies(&text, row.function);
+    let [body] = found.as_slice() else {
+        return Some(format!("{} functions named absorb_key", found.len()));
+    };
+    let body = collapsed(body);
+    let branch = body
+        .split_once("if key.len() > B { ")
+        .and_then(|(_, rest)| rest.split_once(" } else { k0[..key.len()].copy_from_slice(key); }"))
+        .map_or("", |(branch, _)| branch);
+    let steps = row.lets.iter().fold(branch.to_string(), |text, held| {
+        text.replace(&format!("{held} "), "")
+    });
+    let alone = steps == row.long_key.join(" ") && body.matches("key.len()").count() == 2;
+    (!alone).then(|| {
+        format!(
+            "absorb_key does not hash a long key as {:?}: `{body}`",
+            row.long_key
+        )
+    })
+}
+
 /// Each one-shot digest function reaches its output through the same
 /// `update` and `finalize_into` as the streaming type, whose tests cover the
-/// length bound, and returns the error of that form.
+/// length bound, and returns the error of that form. The long-key path of
+/// HMAC does the same.
 #[test]
 fn one_shots_take_the_update_and_finalize_path() {
     let mut read = 0;
@@ -1119,6 +1503,31 @@ fn one_shots_take_the_update_and_finalize_path() {
         let fault = one_shot_fault(&changed(&src, from, to), "sha256_into");
         assert!(fault.is_some(), "sha256_into passed with `{to}`");
     }
+
+    let src = read_source(HMAC_LIB);
+    assert_eq!(long_key_fault(&src), None);
+    for (from, to) in [
+        (
+            "hash.block_update(key);",
+            "for block in key.chunks(B) { hash.block_update(block); }",
+        ),
+        (
+            "hash.block_finalize_in_place(started, &mut digest)?;",
+            "let _ = hash.block_finalize_in_place(started, &mut digest);",
+        ),
+        (
+            "hash.block_finalize_in_place(started, &mut digest)?;",
+            "hash.block_finalize_into(started, &mut digest)?;",
+        ),
+        (
+            "        if key.len() > B {",
+            "        if key.len() > 1 << 20 { return Err(Error::InvalidInput); }\n        \
+             if key.len() > B {",
+        ),
+    ] {
+        let fault = long_key_fault(&changed(&src, from, to));
+        assert!(fault.is_some(), "absorb_key passed with `{to}`");
+    }
 }
 
 // ----- documentation -----
@@ -1139,8 +1548,11 @@ fn undocumented_by_value_forms(files: &[(String, String)]) -> (Vec<String>, usiz
                 continue;
             };
             let into = match name {
+                // The absorb-ending call of an XOF, which returns nothing.
+                "finalize" if line.contains("(&mut self)") => continue,
                 "finalize" => "Self::finalize_into".to_string(),
                 "finalize_with" => "Self::finalize_into_with".to_string(),
+                "shake128" | "shake256" => format!("{name}_into"),
                 _ if ONE_SHOTS.iter().any(|(_, one_shot)| *one_shot == name) => {
                     format!("{name}_into")
                 }
@@ -1168,16 +1580,18 @@ fn doc_of_line(lines: &[&str], at: usize) -> String {
     collapsed(&doc.join(" "))
 }
 
-/// The rustdoc of every form of the hash crate that returns a digest by value
-/// says it is for public input and names the form to use for a secret.
+/// The rustdoc of every form of the hash crate and of SHAKE that returns its
+/// output by value says it is for public input and names the form to use for
+/// a secret.
 #[test]
 fn by_value_forms_documented_for_public_input() {
     let files: Vec<(String, String)> = [
         "sha1", "sha224", "sha256", "sha384", "sha512", "sha512_t", "sha3",
     ]
     .iter()
-    .map(|name| {
-        let file = format!("{SHA_SRC}/{name}.rs");
+    .map(|name| format!("{SHA_SRC}/{name}.rs"))
+    .chain([XOF_LIB.to_string()])
+    .map(|file| {
         let src = read_source(&file);
         (file, src)
     })
@@ -1189,17 +1603,31 @@ fn by_value_forms_documented_for_public_input() {
         faults.join("\n  ")
     );
     // `finalize` on the ten digests, the four SHA-3 ones in one `impl`,
-    // `finalize_with` on those and SHA-1, and the ten one-shot functions.
-    assert_eq!(read, 7 + 8 + 10);
+    // `finalize_with` on those and SHA-1, the ten one-shot digest functions,
+    // and the two of SHAKE.
+    assert_eq!(read, 7 + 8 + 10 + 2);
 
-    let sentence = "It is for public input; for a secret use\n/// [`sha256_into`].";
-    let mut cut = files;
-    let sha256 = cut
-        .iter_mut()
-        .find(|(file, _)| file.ends_with("/sha256.rs"))
-        .expect("the SHA-256 source");
-    sha256.1 = changed(&sha256.1, sentence, "");
-    assert_eq!(undocumented_by_value_forms(&cut).0.len(), 1);
+    for (cut_in, sentence, name) in [
+        (
+            "/sha256.rs",
+            "It is for public input; for a secret use\n/// [`sha256_into`].",
+            "sha256",
+        ),
+        (
+            XOF_LIB,
+            "It is for public\n/// input; for a secret use [`shake256_into`].",
+            "shake256",
+        ),
+    ] {
+        let mut cut = files.clone();
+        let (file, src) = cut
+            .iter_mut()
+            .find(|(file, _)| file.ends_with(cut_in))
+            .expect("a source read above");
+        *src = changed(src, sentence, "");
+        let expected = format!("{file}: {name}");
+        assert_eq!(undocumented_by_value_forms(&cut).0, [expected]);
+    }
 }
 
 /// The reasons the hash and XOF crates give `enter_error_state`.

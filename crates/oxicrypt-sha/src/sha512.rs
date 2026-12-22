@@ -181,7 +181,7 @@ pub(crate) struct Sha512State {
     buffer: [u8; BLOCK_SIZE],
     buffer_len: usize,
     total_len: u64,
-    refused: Option<Refusal>,
+    pub(crate) refused: Option<Refusal>,
 }
 
 impl Sha512State {
@@ -459,6 +459,19 @@ impl Sha512 {
         self.inner.write(out);
         self.inner.refuse(Refusal::Input);
         Ok(())
+    }
+
+    /// The error of a refused hasher.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn refusal(&self) -> Option<Error> {
+        self.inner.refused.map(Refusal::error)
+    }
+
+    /// Zeroizes the hasher where it lies and leaves it refused.
+    #[doc(hidden)]
+    pub fn refuse_in_place(&mut self) {
+        self.inner.refuse(Refusal::Input);
     }
 
     /// The by-value form of [`Self::finalize_into_with`]. It is for public

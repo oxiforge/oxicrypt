@@ -85,6 +85,7 @@ features = [
   { crate = "oxicrypt-entropy", feature = "raw-counter", on = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-linux-android", "aarch64-linux-android"], reason = "The processor's counter is the timer of the entropy source; oxicrypt-drbg turns it on for x86-64 and AArch64." },
   { crate = "oxicrypt-entropy", feature = "std", on = [], reason = "A timer that reads the operating system's clock, which the library does not use." },
   { crate = "oxicrypt-ffi", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-hmac", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-ml-dsa", feature = "accel-keccak", on = [], reason = "It adds the crate that holds accelerated Keccak code, and the batched matrix expansion it selects has no self-test of its own." },
   { crate = "oxicrypt-ml-dsa", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-ml-dsa", feature = "parallel", on = [], reason = "It creates threads, and the module is single-threaded." },

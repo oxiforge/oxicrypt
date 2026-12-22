@@ -2803,6 +2803,21 @@ fn readme_nist_known_answer_matches_the_fixture() {
     assert_eq!(sha256_of(&oxi, "nist.pk"), digest, "digest");
 }
 
+/// A key of 13 bytes is refused with exit code 1 and no MAC; one of 14 is
+/// accepted.
+#[test]
+fn hmac_refuses_a_key_under_fourteen_bytes() {
+    let oxi = signed("hmac-short-key");
+    let (code, stdout, stderr) = run(&oxi, &["hmac", "sha256", &"0b".repeat(13), OXI]);
+    assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+    let refusal = oxicrypt_module::Error::InvalidInput;
+    assert_eq!(stderr, format!("oxi hmac: {refusal}\n"));
+
+    let (code, stdout, stderr) = run(&oxi, &["hmac", "sha256", &"0b".repeat(14), OXI]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stdout.is_empty());
+}
+
 /// `hash` and `hmac` print the file operand as given after the digest or
 /// tag, as `sha256sum` does, and `-` when they read stdin.
 #[test]
@@ -2823,7 +2838,7 @@ fn hash_and_hmac_name_the_operand() {
             "{args:?}"
         );
     }
-    let key = "0b0b0b0b";
+    let key = &"0b".repeat(14);
     let (code, from_file, stderr) = run_pq(&oxi, &["hmac", "sha256", key, "abc.txt"], b"", &[]);
     assert_eq!(code, 0, "{stderr}");
     let (code, from_stdin, stderr) = run_pq(&oxi, &["hmac", "sha256", key], b"abc", &[]);

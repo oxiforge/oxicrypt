@@ -674,7 +674,7 @@ function manifestNames(text: string): Map<string, Set<string>> {
 // ── guard sweep ──────────────────────────────────────────────────────────
 
 /// Public `*_internal` functions plus the extra guarded functions below.
-const GUARDED_COUNT = 176;
+const GUARDED_COUNT = 180;
 
 /// Service entry points of the KDF, TLS KDF, AES-mode and CMAC crates, approved
 /// or kept for a deprecated C function, and the ECB testing interfaces, which
@@ -732,8 +732,9 @@ const GUARDED_EXTRA: [string, string][] = [
     [`oxicrypt-sha/src/${file}.rs`, "finalize_into"],
   ]),
   ["oxicrypt-lms/src/hash.rs", "finalize"],
-  ["oxicrypt-hmac/src/lib.rs", "finalize"],
+  ["oxicrypt-hmac/src/lib.rs", "finalize_into"],
   ["oxicrypt-xof/src/lib.rs", "squeeze"],
+  ["oxicrypt-xof/src/lib.rs", "into_reader"],
   ["oxicrypt-xof/src/lib.rs", "finalize_into"],
   // Hash, sponge and XOF constructors that take the token.
   ["oxicrypt-sha/src/sha256.rs", TOKEN_CONSTRUCTOR],

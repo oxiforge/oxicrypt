@@ -20,7 +20,9 @@ fn bench_hmac_sha256(c: &mut Criterion) {
             b.iter(|| {
                 let mut mac = HmacSha256::new(black_box(&key)).expect("operational");
                 mac.update(black_box(d));
-                mac.finalize()
+                let mut out = [0u8; 32];
+                mac.finalize_into(black_box(&mut out)).expect("operational");
+                black_box(out)
             });
         });
     }
@@ -39,7 +41,9 @@ fn bench_hmac_sha512(c: &mut Criterion) {
             b.iter(|| {
                 let mut mac = HmacSha512::new(black_box(&key)).expect("operational");
                 mac.update(black_box(d));
-                mac.finalize()
+                let mut out = [0u8; 64];
+                mac.finalize_into(black_box(&mut out)).expect("operational");
+                black_box(out)
             });
         });
     }

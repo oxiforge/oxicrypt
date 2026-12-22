@@ -304,6 +304,14 @@ impl<const RATE_BYTES: usize> Sponge<RATE_BYTES> {
         matches!(self.phase, Phase::Refused(_))
     }
 
+    /// Why an earlier call refused the sponge, if one did.
+    pub(crate) const fn refusal(&self) -> Option<Refusal> {
+        match self.phase {
+            Phase::Refused(why) => Some(why),
+            _ => None,
+        }
+    }
+
     /// Zeroizes the state where it lies and refuses the sponge.
     pub(crate) fn refuse(&mut self, why: Refusal) {
         self.wipe();

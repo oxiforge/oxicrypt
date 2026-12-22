@@ -92,10 +92,16 @@ Truncated SHA-512 variants are available as `Sha512_224` and `Sha512_256`.
 ```rust
 use oxicrypt_hmac::HmacSha256;
 
-let mut mac = HmacSha256::new(b"my-secret-key")?;
+let mut mac = HmacSha256::new(b"a key of at least fourteen bytes")?;
 mac.update(b"message to authenticate");
-let tag = mac.finalize()?;  // [u8; 32]
+let mut tag = [0u8; 32];
+mac.finalize_into(&mut tag)?;
 ```
+
+The key is 14 to 65,536 bytes; `new` refuses any other length with
+`Error::InvalidInput`. `finalize_into` consumes the object and writes the
+whole MAC. A MAC that is itself a secret, such as one used as a key, goes in
+storage your code zeroizes.
 
 All eleven HMAC instantiations are available: `HmacSha1`, `HmacSha224`,
 `HmacSha256`, `HmacSha384`, `HmacSha512`, `HmacSha512_224`,
@@ -119,6 +125,22 @@ xof.update(b"world");
 xof.finalize();
 let mut out = [0u8; 100];
 xof.squeeze(&mut out)?;         // squeeze may be called repeatedly
+```
+
+`shake128` and `shake256` return the output by value and are for public
+input. For a secret, use `shake128_into` or `shake256_into`, or the reader
+that `into_reader` returns, with an output your code zeroizes:
+
+```rust
+use oxicrypt_xof::Shake256;
+
+let mut xof = Shake256::new()?;
+xof.update(b"secret seed");
+let mut reader = xof.into_reader()?;   // consumes the absorbing object
+let mut first = [0u8; 32];
+let mut second = [0u8; 32];
+reader.squeeze(&mut first)?;
+reader.squeeze(&mut second)?;          // the next 32 bytes
 ```
 
 ### KMAC (keyed MAC)

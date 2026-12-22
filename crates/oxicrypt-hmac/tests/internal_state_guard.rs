@@ -122,7 +122,7 @@ fn live_object_refuses_output_after_error() {
         let refused = Err(Error::NotOperational {
             current: State::Error,
         });
-        assert_eq!(mac.finalize(), refused.map(|()| [0u8; 32]));
+        assert_eq!(mac.finalize_into(&mut [0u8; 32]), refused);
         assert_eq!(hash.finalize(), refused.map(|()| [0u8; 32]));
     });
 }

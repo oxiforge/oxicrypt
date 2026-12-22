@@ -1062,6 +1062,20 @@ int oxi_sha3_512(const uint8_t *data_ptr, uintptr_t data_len, uint8_t *out);
 
  `out` must point to a buffer of at least 32 bytes.
 
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+   with a non-zero length; `InvalidInput = 5` when the length exceeds
+   `SIZE_MAX / 2`.
+ - `NullPointer = 10`: `out` is NULL.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `HMAC-SHA-256`.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before the
+   MAC is copied.
+
+ A refusal leaves `out` untouched.
+
  # Safety
 
  All pointer/length pairs must be valid.
@@ -1076,6 +1090,20 @@ int oxi_hmac_sha256(const uint8_t *key_ptr,
  Compute HMAC-SHA-384 over `data_len` bytes with the given key.
 
  `out` must point to a buffer of at least 48 bytes.
+
+ Every profile admits `HMAC-SHA-384`.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+   with a non-zero length; `InvalidInput = 5` when the length exceeds
+   `SIZE_MAX / 2`.
+ - `NullPointer = 10`: `out` is NULL.
+ - `NotOperational = 1`: the module is not operational.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before the
+   MAC is copied.
+
+ A refusal leaves `out` untouched.
 
  # Safety
 
@@ -1092,6 +1120,20 @@ int oxi_hmac_sha384(const uint8_t *key_ptr,
 
  `out` must point to a buffer of at least 64 bytes.
 
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+   with a non-zero length; `InvalidInput = 5` when the length exceeds
+   `SIZE_MAX / 2`.
+ - `NullPointer = 10`: `out` is NULL.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `HMAC-SHA-512`.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before the
+   MAC is copied.
+
+ A refusal leaves `out` untouched.
+
  # Safety
 
  All pointer/length pairs must be valid.
@@ -1106,6 +1148,20 @@ int oxi_hmac_sha512(const uint8_t *key_ptr,
  Compute HMAC-SHA3-224 over `data_len` bytes with the given key.
 
  `out` must point to a buffer of at least 28 bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+   with a non-zero length; `InvalidInput = 5` when the length exceeds
+   `SIZE_MAX / 2`.
+ - `NullPointer = 10`: `out` is NULL.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `HMAC-SHA3-224`.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before the
+   MAC is copied.
+
+ A refusal leaves `out` untouched.
 
  # Safety
 
@@ -1122,6 +1178,20 @@ int oxi_hmac_sha3_224(const uint8_t *key_ptr,
 
  `out` must point to a buffer of at least 32 bytes.
 
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+   with a non-zero length; `InvalidInput = 5` when the length exceeds
+   `SIZE_MAX / 2`.
+ - `NullPointer = 10`: `out` is NULL.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `HMAC-SHA3-256`.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before the
+   MAC is copied.
+
+ A refusal leaves `out` untouched.
+
  # Safety
 
  All pointer/length pairs must be valid.
@@ -1137,6 +1207,20 @@ int oxi_hmac_sha3_256(const uint8_t *key_ptr,
 
  `out` must point to a buffer of at least 48 bytes.
 
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+   with a non-zero length; `InvalidInput = 5` when the length exceeds
+   `SIZE_MAX / 2`.
+ - `NullPointer = 10`: `out` is NULL.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `HMAC-SHA3-384`.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before the
+   MAC is copied.
+
+ A refusal leaves `out` untouched.
+
  # Safety
 
  All pointer/length pairs must be valid.
@@ -1151,6 +1235,20 @@ int oxi_hmac_sha3_384(const uint8_t *key_ptr,
  Compute HMAC-SHA3-512 over `data_len` bytes with the given key.
 
  `out` must point to a buffer of at least 64 bytes.
+
+ Returns `Ok = 0` on success, otherwise the first of, in this order:
+ - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+   with a non-zero length; `InvalidInput = 5` when the length exceeds
+   `SIZE_MAX / 2`.
+ - `NullPointer = 10`: `out` is NULL.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit
+   `HMAC-SHA3-512`.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module leaves the operational state before the
+   MAC is copied.
+
+ A refusal leaves `out` untouched.
 
  # Safety
 

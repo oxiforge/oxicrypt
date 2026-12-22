@@ -2,18 +2,24 @@
 
 //! # oxicrypt-test-vectors
 //!
-//! NIST-derived known-answer-test (KAT) constants used by oxicrypt
+//! Known-answer-test (KAT) constants used by oxicrypt
 //! power-up self-tests. The constants in [`generated`] are produced
 //! by `tools/acvp-gen/generate.py` from vendored NIST sources and
-//! are committed verbatim for reproducibility.
+//! are committed verbatim for reproducibility. Those in [`hmac_casts`]
+//! are not issued by NIST: `scripts/gen-hash-cast-vectors.py` computes
+//! them with Python's `hashlib`, after it has reproduced a NIST case of
+//! each HMAC function, because NIST publishes no HMAC case with a
+//! 14-byte key and a full-length MAC.
 //!
 //! ## Sources
 //!
 //!   * NIST CAVP Secure Hash Standard (SHS) byte-oriented LongMsg
 //!     test vectors for SHA-1 and the SHA-2 family. Vendored under
 //!     `vendor/nist/cavp-shs/shabytetestvectors/`.
+//!   * NIST example values for FIPS 202, for SHAKE128 and SHAKE256.
+//!     Vendored under `vendor/nist/fips202-examples/`.
 //!   * NIST ACVP-Server `gen-val/json-files/<algorithm>/internalProjection.json`
-//!     for SHA-3, SHAKE, HMAC, SP 800-108 Rev. 1 KBKDF (Counter,
+//!     for SHA-3, SP 800-108 Rev. 1 KBKDF (Counter,
 //!     Feedback and Double-Pipeline Iteration modes) and SP 800-56C
 //!     Rev. 2 Two-Step KDA-HKDF. Slim
 //!     `kat-slice.json` files are vendored under
@@ -27,17 +33,9 @@
 //! vendored slice files are not themselves digest-pinned; the CAVP
 //! `.rsp` files are, being vendored byte-for-byte.
 //!
-//! ## Truncation-aware vectors
+//! ## Truncated KBKDF outputs
 //!
-//! The NIST ACVP-Server HMAC group selected for each variant
-//! exercises a truncated MAC output. For each variant we ship the
-//! expected truncated prefix
-//! ([`generated::HMAC_SHA2_256_MAC_PREFIX`] etc.); consumers compute
-//! the full HMAC output and compare its leading `prefix.len()` bytes
-//! against the prefix constant. This validates the HMAC primitive
-//! using an unmodified NIST vector.
-//!
-//! Similarly, the SP 800-108 KBKDF ACVP test groups — Counter,
+//! The SP 800-108 KBKDF ACVP test groups — Counter,
 //! Feedback and Double-Pipeline Iteration — may produce truncated
 //! `keyOut` values; consumers run the full derivation using the
 //! bundled `fixedData` blob and compare the
@@ -50,5 +48,10 @@
 /// regenerate it via `tools/acvp-gen/generate.py` rather than editing
 /// by hand.
 pub mod generated;
+
+/// The HMAC self-test vectors. This module is machine-generated;
+/// regenerate it via `scripts/gen-hash-cast-vectors.py`.
+#[rustfmt::skip]
+pub mod hmac_casts;
 
 pub use generated::*;

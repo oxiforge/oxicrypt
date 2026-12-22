@@ -463,7 +463,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          for run in oxicrypt-aes: oxicrypt-cmac: oxicrypt-drbg: oxicrypt-module: oxicrypt-sha: \
+          for run in oxicrypt-aes: oxicrypt-cmac: oxicrypt-drbg: oxicrypt-hmac: oxicrypt-module: \
+                     oxicrypt-sha: oxicrypt-xof: \
                      oxicrypt-aes:testing-interfaces oxicrypt-cmac:testing-interfaces \
                      oxicrypt-drbg:testing-interfaces; do
             pkg="${run%%:*}"; feature="${run##*:}"
@@ -633,6 +634,22 @@ jobs:
                    test_api::tests::test_header_matches_exports; do
             grep -Eq "PASS \[.*\] .*oxicrypt-ffi.* ${t}\$" "$log" \
               || { echo "the oxicrypt-ffi fault-injection run did not pass $t" >&2; exit 1; }
+          done
+      # The HMAC crate's integration test binaries that require the feature,
+      # which cargo leaves out without a word when it is off. Fail closed on
+      # a run in which one of the six passed no test.
+      - name: cargo nextest run -p oxicrypt-hmac --features fault-injection
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/nextest-hmac-fault.log"
+          cargo nextest run -p oxicrypt-hmac --features fault-injection --color never 2>&1 | tee "$log"
+          grep -Eq "[1-9][0-9]* tests? run: [1-9][0-9]* passed" "$log" \
+            || { echo "the oxicrypt-hmac fault-injection run passed no tests" >&2; exit 1; }
+          for t in absorb_reads_module_state entry_gate hmac_in_place hmac_length_bound \
+                   hmac_new_checks output_entry_check; do
+            grep -Eq "PASS \[.*\] .*oxicrypt-hmac::${t} " "$log" \
+              || { echo "the oxicrypt-hmac fault-injection run did not pass $t" >&2; exit 1; }
           done
       # The DRBG crate's seed-path tests, including the integration test
       # binaries that require the features, built with them enabled on this
@@ -858,11 +875,11 @@ jobs:
             target/release/oxicrypt-integrity-sign
 
   # The lock-protected static cell behind the DRBG seed path, the hash
-  # functions, SHAKE, the AES modes, CMAC, and the AES and DRBG functions of
-  # the C interface are checked for undefined behaviour under Miri; the
-  # SpinCell tests build the cell with a reduced spin bound.
+  # functions, SHAKE, HMAC, the AES modes, CMAC, and the AES and DRBG
+  # functions of the C interface are checked for undefined behaviour under
+  # Miri; the SpinCell tests build the cell with a reduced spin bound.
   miri:
-    name: "Miri: SpinCell, module setting, hash functions, AES and DRBG interface soundness"
+    name: "Miri: SpinCell, module setting, hash functions, HMAC, AES and DRBG interface soundness"
     runs-on: ubuntu-latest
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
@@ -922,9 +939,23 @@ jobs:
             --skip tests::cast_constants_are_the_generated_vectors 2>&1 | tee /tmp/miri-sha.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-sha.log \
             || { echo "the oxicrypt-sha Miri run passed no tests" >&2; exit 1; }
+      # Every unit test of oxicrypt-hmac. The skipped tests, matched by their
+      # whole names, run in the test job: the first starts a child process,
+      # which Miri cannot do, and the other two read the vector files, which
+      # Miri's isolation refuses.
+      # Fail closed on a run that passes no test.
+      - run: |
+          set -o pipefail
+          cargo +nightly miri test -p oxicrypt-hmac --lib -- --exact \
+            --skip tests::final_state_check \
+            --skip tests::cast_constants_are_the_generated_vectors \
+            --skip tests::new_internal_takes_any_key_length 2>&1 | tee /tmp/miri-hmac.log
+          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-hmac.log \
+            || { echo "the oxicrypt-hmac Miri run passed no tests" >&2; exit 1; }
       # Every unit test of oxicrypt-xof. The skipped tests, matched by their
-      # whole names, start a child process, which Miri cannot do. They run in
-      # the test job.
+      # whole names, run in the test job: the last reads the vendored NIST
+      # files, which Miri's isolation refuses, and the others start a child
+      # process, which Miri cannot do.
       # Fail closed on a run that passes no test.
       - run: |
           set -o pipefail
@@ -932,7 +963,11 @@ jobs:
             --skip output_tests::hidden_forms_enter_error_state \
             --skip output_tests::parallelhash_zeroizes_its_block_buffer \
             --skip output_tests::final_state_check \
-            --skip output_tests::squeeze_returns_during_the_self_tests 2>&1 | tee /tmp/miri-xof.log
+            --skip output_tests::squeeze_returns_during_the_self_tests \
+            --skip shake_tests::shake_phases \
+            --skip shake_tests::zero_length_squeeze \
+            --skip shake_tests::final_state_check_of_the_reader_and_into_forms \
+            --skip shake_tests::cast_constants_are_the_generated_vectors 2>&1 | tee /tmp/miri-xof.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-xof.log \
             || { echo "the oxicrypt-xof Miri run passed no tests" >&2; exit 1; }
       # `testing-interfaces` builds the module as the ACVP tests do, with the
@@ -1214,6 +1249,8 @@ jobs:
       - run: python3 tools/acvp-gen/test_merge_manifest.py
       - name: TLS 1.2 KDF vectors match their generator and the NIST sample
         run: python3 scripts/gen-tls12-kdf-vectors.py --check
+      - name: HMAC vectors match their generator and its NIST anchors
+        run: python3 scripts/gen-hash-cast-vectors.py --check
 
   # The release workflow's tag check and draft attach run only on a tag push,
   # which no pull request makes. Their fixture tests run here instead, with

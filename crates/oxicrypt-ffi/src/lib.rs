@@ -1211,6 +1211,20 @@ pub unsafe extern "C" fn oxi_sha3_512(data_ptr: *const u8, data_len: usize, out:
 ///
 /// `out` must point to a buffer of at least 32 bytes.
 ///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+///   with a non-zero length; `InvalidInput = 5` when the length exceeds
+///   `SIZE_MAX / 2`.
+/// - `NullPointer = 10`: `out` is NULL.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   `HMAC-SHA-256`.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+/// - `NotOperational = 1`: the module leaves the operational state before the
+///   MAC is copied.
+///
+/// A refusal leaves `out` untouched.
+///
 /// # Safety
 ///
 /// All pointer/length pairs must be valid.
@@ -1238,13 +1252,13 @@ pub unsafe extern "C" fn oxi_hmac_sha256(
         Err(e) => return status_module(Err(e)),
     };
     mac.update(data);
-    let tag = match mac.finalize() {
-        Ok(t) => t,
-        Err(e) => return status_module(Err(e)),
-    };
+    let mut tag = oxicrypt_zeroize::Zeroizing::new([0u8; 32]);
+    if let Err(e) = mac.finalize_into(&mut tag) {
+        return status_module(Err(e));
+    }
     // SAFETY: `out` is valid for writes of 32 bytes by contract,
     // and the local `tag` does not overlap it.
-    if let Err(e) = unsafe { write_out(out, &tag[..32]) } {
+    if let Err(e) = unsafe { write_out(out, &tag[..]) } {
         return e as c_int;
     }
     R::Ok as c_int
@@ -1255,6 +1269,20 @@ pub unsafe extern "C" fn oxi_hmac_sha256(
 /// Compute HMAC-SHA-384 over `data_len` bytes with the given key.
 ///
 /// `out` must point to a buffer of at least 48 bytes.
+///
+/// Every profile admits `HMAC-SHA-384`.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+///   with a non-zero length; `InvalidInput = 5` when the length exceeds
+///   `SIZE_MAX / 2`.
+/// - `NullPointer = 10`: `out` is NULL.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+/// - `NotOperational = 1`: the module leaves the operational state before the
+///   MAC is copied.
+///
+/// A refusal leaves `out` untouched.
 ///
 /// # Safety
 ///
@@ -1283,13 +1311,13 @@ pub unsafe extern "C" fn oxi_hmac_sha384(
         Err(e) => return status_module(Err(e)),
     };
     mac.update(data);
-    let tag = match mac.finalize() {
-        Ok(t) => t,
-        Err(e) => return status_module(Err(e)),
-    };
+    let mut tag = oxicrypt_zeroize::Zeroizing::new([0u8; 48]);
+    if let Err(e) = mac.finalize_into(&mut tag) {
+        return status_module(Err(e));
+    }
     // SAFETY: `out` is valid for writes of 48 bytes by contract,
     // and the local `tag` does not overlap it.
-    if let Err(e) = unsafe { write_out(out, &tag[..48]) } {
+    if let Err(e) = unsafe { write_out(out, &tag[..]) } {
         return e as c_int;
     }
     R::Ok as c_int
@@ -1300,6 +1328,20 @@ pub unsafe extern "C" fn oxi_hmac_sha384(
 /// Compute HMAC-SHA-512 over `data_len` bytes with the given key.
 ///
 /// `out` must point to a buffer of at least 64 bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+///   with a non-zero length; `InvalidInput = 5` when the length exceeds
+///   `SIZE_MAX / 2`.
+/// - `NullPointer = 10`: `out` is NULL.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   `HMAC-SHA-512`.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+/// - `NotOperational = 1`: the module leaves the operational state before the
+///   MAC is copied.
+///
+/// A refusal leaves `out` untouched.
 ///
 /// # Safety
 ///
@@ -1328,13 +1370,13 @@ pub unsafe extern "C" fn oxi_hmac_sha512(
         Err(e) => return status_module(Err(e)),
     };
     mac.update(data);
-    let tag = match mac.finalize() {
-        Ok(t) => t,
-        Err(e) => return status_module(Err(e)),
-    };
+    let mut tag = oxicrypt_zeroize::Zeroizing::new([0u8; 64]);
+    if let Err(e) = mac.finalize_into(&mut tag) {
+        return status_module(Err(e));
+    }
     // SAFETY: `out` is valid for writes of 64 bytes by contract,
     // and the local `tag` does not overlap it.
-    if let Err(e) = unsafe { write_out(out, &tag[..64]) } {
+    if let Err(e) = unsafe { write_out(out, &tag[..]) } {
         return e as c_int;
     }
     R::Ok as c_int
@@ -1345,6 +1387,20 @@ pub unsafe extern "C" fn oxi_hmac_sha512(
 /// Compute HMAC-SHA3-224 over `data_len` bytes with the given key.
 ///
 /// `out` must point to a buffer of at least 28 bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+///   with a non-zero length; `InvalidInput = 5` when the length exceeds
+///   `SIZE_MAX / 2`.
+/// - `NullPointer = 10`: `out` is NULL.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   `HMAC-SHA3-224`.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+/// - `NotOperational = 1`: the module leaves the operational state before the
+///   MAC is copied.
+///
+/// A refusal leaves `out` untouched.
 ///
 /// # Safety
 ///
@@ -1373,13 +1429,13 @@ pub unsafe extern "C" fn oxi_hmac_sha3_224(
         Err(e) => return status_module(Err(e)),
     };
     mac.update(data);
-    let tag = match mac.finalize() {
-        Ok(t) => t,
-        Err(e) => return status_module(Err(e)),
-    };
+    let mut tag = oxicrypt_zeroize::Zeroizing::new([0u8; 28]);
+    if let Err(e) = mac.finalize_into(&mut tag) {
+        return status_module(Err(e));
+    }
     // SAFETY: `out` is valid for writes of 28 bytes by contract,
     // and the local `tag` does not overlap it.
-    if let Err(e) = unsafe { write_out(out, &tag[..28]) } {
+    if let Err(e) = unsafe { write_out(out, &tag[..]) } {
         return e as c_int;
     }
     R::Ok as c_int
@@ -1390,6 +1446,20 @@ pub unsafe extern "C" fn oxi_hmac_sha3_224(
 /// Compute HMAC-SHA3-256 over `data_len` bytes with the given key.
 ///
 /// `out` must point to a buffer of at least 32 bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+///   with a non-zero length; `InvalidInput = 5` when the length exceeds
+///   `SIZE_MAX / 2`.
+/// - `NullPointer = 10`: `out` is NULL.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   `HMAC-SHA3-256`.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+/// - `NotOperational = 1`: the module leaves the operational state before the
+///   MAC is copied.
+///
+/// A refusal leaves `out` untouched.
 ///
 /// # Safety
 ///
@@ -1418,13 +1488,13 @@ pub unsafe extern "C" fn oxi_hmac_sha3_256(
         Err(e) => return status_module(Err(e)),
     };
     mac.update(data);
-    let tag = match mac.finalize() {
-        Ok(t) => t,
-        Err(e) => return status_module(Err(e)),
-    };
+    let mut tag = oxicrypt_zeroize::Zeroizing::new([0u8; 32]);
+    if let Err(e) = mac.finalize_into(&mut tag) {
+        return status_module(Err(e));
+    }
     // SAFETY: `out` is valid for writes of 32 bytes by contract,
     // and the local `tag` does not overlap it.
-    if let Err(e) = unsafe { write_out(out, &tag[..32]) } {
+    if let Err(e) = unsafe { write_out(out, &tag[..]) } {
         return e as c_int;
     }
     R::Ok as c_int
@@ -1435,6 +1505,20 @@ pub unsafe extern "C" fn oxi_hmac_sha3_256(
 /// Compute HMAC-SHA3-384 over `data_len` bytes with the given key.
 ///
 /// `out` must point to a buffer of at least 48 bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+///   with a non-zero length; `InvalidInput = 5` when the length exceeds
+///   `SIZE_MAX / 2`.
+/// - `NullPointer = 10`: `out` is NULL.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   `HMAC-SHA3-384`.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+/// - `NotOperational = 1`: the module leaves the operational state before the
+///   MAC is copied.
+///
+/// A refusal leaves `out` untouched.
 ///
 /// # Safety
 ///
@@ -1463,13 +1547,13 @@ pub unsafe extern "C" fn oxi_hmac_sha3_384(
         Err(e) => return status_module(Err(e)),
     };
     mac.update(data);
-    let tag = match mac.finalize() {
-        Ok(t) => t,
-        Err(e) => return status_module(Err(e)),
-    };
+    let mut tag = oxicrypt_zeroize::Zeroizing::new([0u8; 48]);
+    if let Err(e) = mac.finalize_into(&mut tag) {
+        return status_module(Err(e));
+    }
     // SAFETY: `out` is valid for writes of 48 bytes by contract,
     // and the local `tag` does not overlap it.
-    if let Err(e) = unsafe { write_out(out, &tag[..48]) } {
+    if let Err(e) = unsafe { write_out(out, &tag[..]) } {
         return e as c_int;
     }
     R::Ok as c_int
@@ -1480,6 +1564,20 @@ pub unsafe extern "C" fn oxi_hmac_sha3_384(
 /// Compute HMAC-SHA3-512 over `data_len` bytes with the given key.
 ///
 /// `out` must point to a buffer of at least 64 bytes.
+///
+/// Returns `Ok = 0` on success, otherwise the first of, in this order:
+/// - For the key, then the data: `NullPointer = 10` when the pointer is NULL
+///   with a non-zero length; `InvalidInput = 5` when the length exceeds
+///   `SIZE_MAX / 2`.
+/// - `NullPointer = 10`: `out` is NULL.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit
+///   `HMAC-SHA3-512`.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+/// - `NotOperational = 1`: the module leaves the operational state before the
+///   MAC is copied.
+///
+/// A refusal leaves `out` untouched.
 ///
 /// # Safety
 ///
@@ -1508,13 +1606,13 @@ pub unsafe extern "C" fn oxi_hmac_sha3_512(
         Err(e) => return status_module(Err(e)),
     };
     mac.update(data);
-    let tag = match mac.finalize() {
-        Ok(t) => t,
-        Err(e) => return status_module(Err(e)),
-    };
+    let mut tag = oxicrypt_zeroize::Zeroizing::new([0u8; 64]);
+    if let Err(e) = mac.finalize_into(&mut tag) {
+        return status_module(Err(e));
+    }
     // SAFETY: `out` is valid for writes of 64 bytes by contract,
     // and the local `tag` does not overlap it.
-    if let Err(e) = unsafe { write_out(out, &tag[..64]) } {
+    if let Err(e) = unsafe { write_out(out, &tag[..]) } {
         return e as c_int;
     }
     R::Ok as c_int
@@ -15201,6 +15299,54 @@ mod partial_output_tests {
             Ok(()) | Err(oxicrypt_module::Error::AlreadyInitialized) => {}
             Err(e) => panic!("module failed to initialise: {e:?}"),
         }
+    }
+
+    /// Each HMAC function returns `InvalidInput` for a key of 13 bytes and
+    /// leaves its output untouched, and gives a 14-byte key's MAC.
+    #[test]
+    fn hmac_key_under_fourteen_bytes_is_invalid_input() {
+        type Function = unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u8) -> c_int;
+
+        setup();
+        let cases: [(Function, usize); 7] = [
+            (oxi_hmac_sha256, 32),
+            (oxi_hmac_sha384, 48),
+            (oxi_hmac_sha512, 64),
+            (oxi_hmac_sha3_224, 28),
+            (oxi_hmac_sha3_256, 32),
+            (oxi_hmac_sha3_384, 48),
+            (oxi_hmac_sha3_512, 64),
+        ];
+        let key = [0x0B_u8; 14];
+        for (hmac, len) in cases {
+            let mut out = [0xA5_u8; 64];
+            // SAFETY: the key, the data and `out` are locals of at least the
+            // lengths passed, and `out` holds the longest MAC.
+            let mut call = |key_len: usize| unsafe {
+                hmac(key.as_ptr(), key_len, b"abc".as_ptr(), 3, out.as_mut_ptr())
+            };
+            assert_eq!(call(13), R::InvalidInput as c_int);
+            assert_eq!(out, [0xA5_u8; 64]);
+            // SAFETY: as above.
+            let accepted = unsafe { hmac(key.as_ptr(), 14, b"abc".as_ptr(), 3, out.as_mut_ptr()) };
+            assert_eq!(accepted, R::Ok as c_int);
+            assert!(out.iter().take(len).any(|&b| b != 0xA5));
+            assert!(out.iter().skip(len).all(|&b| b == 0xA5));
+        }
+        // RFC 4231 test case 1.
+        let (key, data, mut out) = ([0x0B_u8; 20], b"Hi There", [0_u8; 32]);
+        // SAFETY: as above.
+        let accepted =
+            unsafe { oxi_hmac_sha256(key.as_ptr(), 20, data.as_ptr(), 8, out.as_mut_ptr()) };
+        assert_eq!(accepted, R::Ok as c_int);
+        assert_eq!(
+            out,
+            [
+                0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53, 0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b,
+                0xf1, 0x2b, 0x88, 0x1d, 0xc2, 0x00, 0xc9, 0x83, 0x3d, 0xa7, 0x26, 0xe9, 0x37, 0x6c,
+                0x2e, 0x32, 0xcf, 0xf7,
+            ]
+        );
     }
 
     /// A two-output key generation whose second write is refused zeroizes

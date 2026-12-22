@@ -36,7 +36,9 @@ fn hkdf_sha256_expands_to_255_blocks_and_refuses_more() {
     mac.update(&okm[253 * L..254 * L]);
     mac.update(info);
     mac.update(&[0xff]);
-    assert_eq!(&okm[254 * L..], &mac.finalize().unwrap()[..]);
+    let mut last = [0u8; L];
+    mac.finalize_into(&mut last).unwrap();
+    assert_eq!(&okm[254 * L..], &last[..]);
 
     let mut too_long = vec![0u8; 255 * L + 1];
     assert_eq!(

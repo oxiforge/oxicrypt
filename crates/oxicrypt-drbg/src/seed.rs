@@ -86,13 +86,10 @@ impl SeedSource for AssessedJitter<'_> {
                 EntropyError::Health(HealthError::Failed(HealthTest::Rct)),
                 self.pipeline.conditioned_block()
             );
-            let mut block = block.map_err(|_| entropy_failure())?;
+            let block = oxicrypt_zeroize::Zeroizing::new(block.map_err(|_| entropy_failure())?);
             for (dst, src) in chunk.iter_mut().zip(block.iter()) {
                 *dst = *src;
             }
-            // Wiping the whole block also wipes the unused tail of the last.
-            // Unproven: no test fails when this wipe is removed.
-            oxicrypt_zeroize::zeroize(&mut block);
         }
         Ok(())
     }

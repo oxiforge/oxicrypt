@@ -21,13 +21,15 @@ const UNSIGNED_TEST_BINARY: &[oxicrypt_module::KatEntry] = &[oxicrypt_module::Ka
 fn main() {
     oxicrypt_module::initialize_with_tests(UNSIGNED_TEST_BINARY, &[]).expect("module init");
 
-    let key = b"my-secret-hmac-key-for-demo!!!!"; // 31 bytes — any length works
+    // A key is 14 to 65,536 bytes.
+    let key = b"my-secret-hmac-key-for-demo!!!!";
     let message = b"Authenticate this message";
 
     let mut mac =
         oxicrypt_hmac::Hmac::<Sha256, BLOCK_SIZE, DIGEST_SIZE>::new(key).expect("hmac new");
     mac.update(message);
-    let tag = mac.finalize().expect("hmac finalize");
+    let mut tag = [0u8; DIGEST_SIZE];
+    mac.finalize_into(&mut tag).expect("hmac finalize");
 
     println!("Key:     {:?}", std::str::from_utf8(key).expect("utf8"));
     println!("Message: {:?}", std::str::from_utf8(message).expect("utf8"));

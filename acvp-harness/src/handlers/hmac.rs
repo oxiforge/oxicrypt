@@ -39,9 +39,10 @@ use crate::dispatch::{AlgorithmHandler, DispatchError};
 use crate::hex;
 use crate::json::JsonValue;
 use oxicrypt_hmac::{
-    HmacSha1, HmacSha3_224, HmacSha3_256, HmacSha3_384, HmacSha3_512, HmacSha224, HmacSha384,
-    HmacSha512, HmacSha512_224, HmacSha512_256,
+    BlockHash, Hmac, HmacSha1, HmacSha3_224, HmacSha3_256, HmacSha3_384, HmacSha3_512, HmacSha224,
+    HmacSha384, HmacSha512, HmacSha512_224, HmacSha512_256,
 };
+use oxicrypt_zeroize::Zeroizing;
 
 // ----------------------------------------------------------------------
 // Handler structs
@@ -92,12 +93,7 @@ impl AlgorithmHandler for HmacSha1Handler {
         Some(super::caps::hmac_capability("HMAC-SHA-1", 160))
     }
     fn handle_group(&self, g: &JsonValue) -> Result<JsonValue, DispatchError> {
-        handle_hmac_group(g, 20, |k, m| {
-            let mut h = HmacSha1::new(k)
-                .map_err(|_| DispatchError::Crypto("HmacSha1::new returned Err"))?;
-            h.update(m);
-            Ok(h.finalize()?.to_vec())
-        })
+        handle_hmac_group(g, 20, |k, m| mac_of(HmacSha1::new(k)?, m))
     }
 }
 
@@ -112,12 +108,7 @@ impl AlgorithmHandler for HmacSha2_224Handler {
         Some(super::caps::hmac_capability("HMAC-SHA2-224", 224))
     }
     fn handle_group(&self, g: &JsonValue) -> Result<JsonValue, DispatchError> {
-        handle_hmac_group(g, 28, |k, m| {
-            let mut h = HmacSha224::new(k)
-                .map_err(|_| DispatchError::Crypto("HmacSha224::new returned Err"))?;
-            h.update(m);
-            Ok(h.finalize()?.to_vec())
-        })
+        handle_hmac_group(g, 28, |k, m| mac_of(HmacSha224::new(k)?, m))
     }
 }
 
@@ -132,12 +123,7 @@ impl AlgorithmHandler for HmacSha2_384Handler {
         Some(super::caps::hmac_capability("HMAC-SHA2-384", 384))
     }
     fn handle_group(&self, g: &JsonValue) -> Result<JsonValue, DispatchError> {
-        handle_hmac_group(g, 48, |k, m| {
-            let mut h = HmacSha384::new(k)
-                .map_err(|_| DispatchError::Crypto("HmacSha384::new returned Err"))?;
-            h.update(m);
-            Ok(h.finalize()?.to_vec())
-        })
+        handle_hmac_group(g, 48, |k, m| mac_of(HmacSha384::new(k)?, m))
     }
 }
 
@@ -152,12 +138,7 @@ impl AlgorithmHandler for HmacSha2_512Handler {
         Some(super::caps::hmac_capability("HMAC-SHA2-512", 512))
     }
     fn handle_group(&self, g: &JsonValue) -> Result<JsonValue, DispatchError> {
-        handle_hmac_group(g, 64, |k, m| {
-            let mut h = HmacSha512::new(k)
-                .map_err(|_| DispatchError::Crypto("HmacSha512::new returned Err"))?;
-            h.update(m);
-            Ok(h.finalize()?.to_vec())
-        })
+        handle_hmac_group(g, 64, |k, m| mac_of(HmacSha512::new(k)?, m))
     }
 }
 
@@ -172,12 +153,7 @@ impl AlgorithmHandler for HmacSha2_512_224Handler {
         Some(super::caps::hmac_capability("HMAC-SHA2-512/224", 224))
     }
     fn handle_group(&self, g: &JsonValue) -> Result<JsonValue, DispatchError> {
-        handle_hmac_group(g, 28, |k, m| {
-            let mut h = HmacSha512_224::new(k)
-                .map_err(|_| DispatchError::Crypto("HmacSha512_224::new returned Err"))?;
-            h.update(m);
-            Ok(h.finalize()?.to_vec())
-        })
+        handle_hmac_group(g, 28, |k, m| mac_of(HmacSha512_224::new(k)?, m))
     }
 }
 
@@ -192,12 +168,7 @@ impl AlgorithmHandler for HmacSha2_512_256Handler {
         Some(super::caps::hmac_capability("HMAC-SHA2-512/256", 256))
     }
     fn handle_group(&self, g: &JsonValue) -> Result<JsonValue, DispatchError> {
-        handle_hmac_group(g, 32, |k, m| {
-            let mut h = HmacSha512_256::new(k)
-                .map_err(|_| DispatchError::Crypto("HmacSha512_256::new returned Err"))?;
-            h.update(m);
-            Ok(h.finalize()?.to_vec())
-        })
+        handle_hmac_group(g, 32, |k, m| mac_of(HmacSha512_256::new(k)?, m))
     }
 }
 
@@ -212,12 +183,7 @@ impl AlgorithmHandler for HmacSha3_224Handler {
         Some(super::caps::hmac_capability("HMAC-SHA3-224", 224))
     }
     fn handle_group(&self, g: &JsonValue) -> Result<JsonValue, DispatchError> {
-        handle_hmac_group(g, 28, |k, m| {
-            let mut h = HmacSha3_224::new(k)
-                .map_err(|_| DispatchError::Crypto("HmacSha3_224::new returned Err"))?;
-            h.update(m);
-            Ok(h.finalize()?.to_vec())
-        })
+        handle_hmac_group(g, 28, |k, m| mac_of(HmacSha3_224::new(k)?, m))
     }
 }
 
@@ -232,12 +198,7 @@ impl AlgorithmHandler for HmacSha3_256Handler {
         Some(super::caps::hmac_capability("HMAC-SHA3-256", 256))
     }
     fn handle_group(&self, g: &JsonValue) -> Result<JsonValue, DispatchError> {
-        handle_hmac_group(g, 32, |k, m| {
-            let mut h = HmacSha3_256::new(k)
-                .map_err(|_| DispatchError::Crypto("HmacSha3_256::new returned Err"))?;
-            h.update(m);
-            Ok(h.finalize()?.to_vec())
-        })
+        handle_hmac_group(g, 32, |k, m| mac_of(HmacSha3_256::new(k)?, m))
     }
 }
 
@@ -252,12 +213,7 @@ impl AlgorithmHandler for HmacSha3_384Handler {
         Some(super::caps::hmac_capability("HMAC-SHA3-384", 384))
     }
     fn handle_group(&self, g: &JsonValue) -> Result<JsonValue, DispatchError> {
-        handle_hmac_group(g, 48, |k, m| {
-            let mut h = HmacSha3_384::new(k)
-                .map_err(|_| DispatchError::Crypto("HmacSha3_384::new returned Err"))?;
-            h.update(m);
-            Ok(h.finalize()?.to_vec())
-        })
+        handle_hmac_group(g, 48, |k, m| mac_of(HmacSha3_384::new(k)?, m))
     }
 }
 
@@ -272,13 +228,19 @@ impl AlgorithmHandler for HmacSha3_512Handler {
         Some(super::caps::hmac_capability("HMAC-SHA3-512", 512))
     }
     fn handle_group(&self, g: &JsonValue) -> Result<JsonValue, DispatchError> {
-        handle_hmac_group(g, 64, |k, m| {
-            let mut h = HmacSha3_512::new(k)
-                .map_err(|_| DispatchError::Crypto("HmacSha3_512::new returned Err"))?;
-            h.update(m);
-            Ok(h.finalize()?.to_vec())
-        })
+        handle_hmac_group(g, 64, |k, m| mac_of(HmacSha3_512::new(k)?, m))
     }
+}
+
+/// The full MAC of `msg` from `mac`, keyed by its caller.
+fn mac_of<H: BlockHash<B, L>, const B: usize, const L: usize>(
+    mut mac: Hmac<H, B, L>,
+    msg: &[u8],
+) -> Result<Vec<u8>, DispatchError> {
+    mac.update(msg);
+    let mut out = Zeroizing::new([0u8; L]);
+    mac.finalize_into(&mut out)?;
+    Ok(out.to_vec())
 }
 
 // ----------------------------------------------------------------------

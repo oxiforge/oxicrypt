@@ -120,7 +120,13 @@ derivation over it use it internally.
 ## HMAC — `oxicrypt_hmac`
 
 All 11 types share: `new(key: &[u8]) -> Result<Self, Error>`,
-`update(&mut self, data: &[u8])`, `finalize(self) -> [u8; L]`.
+`update(&mut self, data: &[u8])` and
+`finalize_into(self, out: &mut [u8; L]) -> Result<(), Error>`, which writes
+the whole MAC.
+
+`new` accepts a key of 14 to 65,536 bytes and returns `Error::InvalidInput`
+for any other: SP 800-131A Rev. 2 disallows a key under 112 bits for HMAC
+generation.
 
 | Type | Output | Hash |
 |------|--------|------|
@@ -153,7 +159,12 @@ pub const SHAKE256_RATE: usize = 136;  // 512-bit capacity
 ```rust
 pub fn shake128<const OUT_LEN: usize>(data: &[u8]) -> Result<[u8; OUT_LEN], Error>;
 pub fn shake256<const OUT_LEN: usize>(data: &[u8]) -> Result<[u8; OUT_LEN], Error>;
+pub fn shake128_into(data: &[u8], out: &mut [u8]) -> Result<(), Error>;
+pub fn shake256_into(data: &[u8], out: &mut [u8]) -> Result<(), Error>;
 ```
+
+The first two return the output by value and are for public input; for a
+secret, use the `_into` forms.
 
 ### SHAKE — streaming
 
@@ -164,9 +175,19 @@ impl Shake128 {
     pub fn new() -> Result<Self, Error>;
     pub fn update(&mut self, data: &[u8]);
     pub fn finalize(&mut self);              // ends absorb phase
-    pub fn squeeze(&mut self, out: &mut [u8]); // may be called repeatedly
+    pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error>; // may be called repeatedly
+    pub fn into_reader(self) -> Result<Shake128Reader, Error>;      // ends absorb phase
+}
+
+impl Shake128Reader {
+    pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error>; // may be called repeatedly
 }
 ```
+
+`squeeze` before `finalize`, and a call after `finalize` that absorbs or
+finalizes again, return `Error::InvalidInput` from the squeeze. A
+`Shake128Reader` or `Shake256Reader` can only squeeze, so the compiler
+rejects those calls on it.
 
 ### cSHAKE (SP 800-185 §3)
 

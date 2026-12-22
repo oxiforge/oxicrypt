@@ -38,6 +38,7 @@ use crate::dispatch::{AlgorithmHandler, DispatchError};
 use crate::hex;
 use crate::json::JsonValue;
 use oxicrypt_hmac::HmacSha256;
+use oxicrypt_zeroize::Zeroizing;
 
 /// HMAC-SHA2-256 AFT / MVT dispatcher.
 pub struct HmacSha2_256Handler;
@@ -137,10 +138,10 @@ fn run_case(
         .ok_or(DispatchError::MissingField("msg"))?;
     let key = hex::decode(key_hex)?;
     let msg = hex::decode(msg_hex)?;
-    let mut h =
-        HmacSha256::new(&key).map_err(|_| DispatchError::Crypto("HmacSha256::new returned Err"))?;
+    let mut h = HmacSha256::new(&key)?;
     h.update(&msg);
-    let full = h.finalize()?;
+    let mut full = Zeroizing::new([0u8; HMAC_SHA256_OUT]);
+    h.finalize_into(&mut full)?;
     let truncated = full
         .get(..mac_len_bytes)
         .ok_or(DispatchError::Crypto("HMAC-SHA2-256: truncate failed"))?;
@@ -185,7 +186,7 @@ mod tests {
                 "testType": "AFT",
                 "macLen": 256,
                 "tests": [
-                    {"tcId": 1, "key": "00", "msg": "00"}
+                    {"tcId": 1, "key": "000102030405060708090A0B0C0D", "msg": "00"}
                 ]
             }"#,
         )
@@ -211,8 +212,8 @@ mod tests {
                 "tgId": 1,
                 "testType": "MVT",
                 "tests": [
-                    {"tcId": 1, "macLen": 256, "key": "00", "msg": "00", "mac": "0000000000000000000000000000000000000000000000000000000000000000"},
-                    {"tcId": 2, "macLen": 128, "key": "00", "msg": "00", "mac": "00000000000000000000000000000000"}
+                    {"tcId": 1, "macLen": 256, "key": "000102030405060708090A0B0C0D", "msg": "00", "mac": "0000000000000000000000000000000000000000000000000000000000000000"},
+                    {"tcId": 2, "macLen": 128, "key": "000102030405060708090A0B0C0D", "msg": "00", "mac": "00000000000000000000000000000000"}
                 ]
             }"#,
         )
@@ -236,8 +237,8 @@ mod tests {
                 "testType": "AFT",
                 "macLen": 256,
                 "tests": [
-                    {"tcId": 1, "key": "00", "msg": "00"},
-                    {"tcId": 2, "macLen": 128, "key": "00", "msg": "00"}
+                    {"tcId": 1, "key": "000102030405060708090A0B0C0D", "msg": "00"},
+                    {"tcId": 2, "macLen": 128, "key": "000102030405060708090A0B0C0D", "msg": "00"}
                 ]
             }"#,
         )
@@ -260,7 +261,7 @@ mod tests {
                 "tgId": 1,
                 "testType": "AFT",
                 "tests": [
-                    {"tcId": 1, "key": "00", "msg": "00"}
+                    {"tcId": 1, "key": "000102030405060708090A0B0C0D", "msg": "00"}
                 ]
             }"#,
         )

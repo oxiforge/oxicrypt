@@ -1,219 +1,154 @@
-//! Every digest the HMAC construction computes on its way to the MAC, and
-//! every padded-key array it builds, is key-derived. This scan reads the
-//! crate's source outside its test module and requires each local bound to
-//! a `block_finalize` result or to a `[0u8; N]` array to be either returned
-//! as the function's tail expression or wiped with
-//! `oxicrypt_zeroize::zeroize` on a straight-line path before its function
-//! ends.
+//! Every byte array the HMAC construction computes on its way to the MAC is
+//! key-derived. This scan reads the crate's production source and requires
+//! each `[0u8; N]` it builds to be bound, where it is built, to a
+//! `Zeroizing` local of its function. Its drop then wipes the array on every
+//! path out. An array that carries a public value has its function named
+//! in [`PUBLIC`]. The functions of [`PINNED`] bind nothing but what it lists.
 
 #![allow(
     clippy::arithmetic_side_effects,
     clippy::expect_used,
-    clippy::print_stdout,
     clippy::indexing_slicing,
     reason = "a source scan over a file of known size, run only as a test"
 )]
 
+mod pinned;
+
+use pinned::PINNED;
 use std::fs;
 use std::path::Path;
 
-/// The production part of `source`: everything before the first
-/// `#[cfg(test)]` line, which must introduce `mod tests`.
-fn production(source: &str) -> &str {
-    let lines: Vec<&str> = source.lines().collect();
-    let Some(cfg) = lines
-        .iter()
-        .position(|l| l.trim_start().starts_with("#[cfg(test)]"))
-    else {
-        return source;
-    };
-    assert!(
-        lines[cfg + 1..]
-            .iter()
-            .take(3)
-            .any(|l| l.trim_start().starts_with("mod tests")),
-        "the first #[cfg(test)] at line {} does not introduce `mod tests`; the scan would stop early",
-        cfg + 1
-    );
-    let end: usize = lines[..cfg].iter().map(|l| l.len() + 1).sum();
-    &source[..end.min(source.len())]
-}
+/// The functions whose plain array holds no secret: the self-tests compare
+/// the MAC of a published vector.
+const PUBLIC: &[&str] = &["vector_self_test"];
 
-/// `(line, name)` for every `let [mut] <name> = <expr>.block_finalize(` and
-/// every `let [mut] <name> = [0u8; …]` in the production source. A `let`
-/// whose pattern is not a plain name fails the scan.
-fn bindings(source: &str) -> Vec<(usize, String)> {
+/// The code lines of `source`, each with its number and the function it is
+/// in.
+fn code_lines(source: &str) -> Vec<(usize, String, &str)> {
+    let mut function = String::new();
     let mut out = Vec::new();
-    for (idx, line) in production(source).lines().enumerate() {
-        let trimmed = line.trim_start();
-        let Some(rest) = trimmed.strip_prefix("let ") else {
-            continue;
-        };
-        let is_finalize = trimmed.contains(".block_finalize(");
-        let is_array = trimmed.contains("= [0u8;");
-        if !(is_finalize || is_array) {
+    for (index, line) in source.lines().enumerate() {
+        let code = line.trim_start();
+        if code.starts_with("//") {
             continue;
         }
-        let rest = rest.strip_prefix("mut ").unwrap_or(rest);
-        let name: String = rest
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
-        assert!(
-            !name.is_empty(),
-            "line {}: a key-derived binding with a pattern the scan cannot name",
-            idx + 1
-        );
-        out.push((idx + 1, name));
+        if let Some((_, rest)) = code.split_once("fn ") {
+            function = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+        }
+        out.push((index + 1, function.clone(), code));
     }
     out
 }
 
-/// Every non-declaration occurrence of `block_finalize(` in the production
-/// source, so a call the binding scan does not see is still counted.
-fn finalize_calls(source: &str) -> usize {
-    production(source)
-        .lines()
-        .filter(|l| l.contains("block_finalize(") && !l.trim_start().starts_with("fn "))
-        .count()
-}
-
-/// The lines after `line` (one-based) up to the end of the enclosing
-/// function: the first later line that is only a closing brace at an
-/// indentation no deeper than the binding's enclosing `fn`.
-fn rest_of_function(source: &str, line: usize) -> Vec<&str> {
-    let lines: Vec<&str> = source.lines().collect();
-    let fn_indent = lines[..line]
-        .iter()
-        .rev()
-        .find(|l| l.trim_start().starts_with("pub fn ") || l.trim_start().starts_with("fn "))
-        .map_or(0, |l| l.len() - l.trim_start().len());
-    let mut body = Vec::new();
-    for l in &lines[line..] {
-        let indent = l.len() - l.trim_start().len();
-        if l.trim() == "}" && indent <= fn_indent {
-            break;
-        }
-        body.push(*l);
-    }
-    body
-}
-
-/// The bindings neither returned as the tail expression nor wiped on a
-/// straight-line path (no `return` and no `?` between binding and wipe).
-fn unwiped(source: &str) -> Vec<(usize, String)> {
-    bindings(source)
+/// The arrays of `source` that are neither built in a zeroizing local nor
+/// listed as public.
+fn unwiped(source: &str) -> Vec<(String, usize)> {
+    code_lines(source)
         .into_iter()
-        .filter(|(line, name)| {
-            let body = rest_of_function(source, *line);
-            let code: Vec<&str> = body
+        .filter(|(_, function, code)| {
+            let array = code.contains("[0u8;") || code.contains("[0;");
+            array && !PUBLIC.contains(&function.as_str()) && !zeroizing(code)
+        })
+        .map(|(line, function, _)| (function, line))
+        .collect()
+}
+
+/// Whether `code` binds one new array to a zeroizing local.
+fn zeroizing(code: &str) -> bool {
+    code.strip_prefix("let mut ")
+        .and_then(|rest| rest.split_once(" = Zeroizing::new([0u8; "))
+        .is_some_and(|(name, size)| {
+            name.chars().all(|c| c.is_alphanumeric() || c == '_') && matches!(size, "B]);" | "L]);")
+        })
+}
+
+/// Whether `code` has the keyword `let`.
+fn binds(code: &str) -> bool {
+    code.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|word| word == "let")
+}
+
+/// The code lines with a `let` in each function of [`PINNED`] where they
+/// differ from its list.
+fn unlisted(source: &str) -> Vec<(&'static str, Vec<String>)> {
+    let lines = code_lines(source);
+    PINNED
+        .iter()
+        .filter_map(|row| {
+            let found: Vec<String> = lines
                 .iter()
-                .map(|l| l.trim())
-                .filter(|l| !l.starts_with("//"))
+                .filter(|(_, function, code)| function == row.function && binds(code))
+                .map(|(_, _, code)| (*code).to_string())
                 .collect();
-            let wipe = format!("oxicrypt_zeroize::zeroize(&mut {name});");
-            let wiped = code.iter().position(|l| **l == wipe).is_some_and(|at| {
-                !code[..at]
-                    .iter()
-                    .any(|l| l.starts_with("return") || l.contains('?'))
-            });
-            let returned = code
-                .iter()
-                .rev()
-                .find(|l| !l.is_empty())
-                .is_some_and(|l| *l == name.as_str());
-            !(wiped || returned)
+            (found != row.lets).then_some((row.function, found))
         })
         .collect()
 }
 
-#[test]
-fn every_key_derived_local_is_returned_or_wiped() {
+fn library() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");
-    let source = fs::read_to_string(&path).expect("read src/lib.rs");
-    let found = bindings(&source);
-    println!("key-derived locals checked: {}", found.len());
-    let finalizes = found
-        .iter()
-        .filter(|(line, _)| {
-            source
-                .lines()
-                .nth(line - 1)
-                .is_some_and(|l| l.contains(".block_finalize("))
-        })
-        .count();
-    assert_eq!(
-        finalizes,
-        finalize_calls(&source),
-        "a block_finalize call is not bound to a named local the scan can follow"
-    );
-    assert_eq!(
-        found.len(),
-        6,
-        "the construction has three digests and three padded-key arrays"
-    );
-    let left = unwiped(&source);
-    assert!(
-        left.is_empty(),
-        "key-derived locals neither returned nor wiped: {left:?}"
-    );
+    fs::read_to_string(path).expect("read src/lib.rs")
 }
 
 #[test]
-fn the_scan_flags_leaks_and_passes_wiped_or_returned_locals() {
-    let fixture = "\
-impl X {
-    pub fn a(h: H) -> [u8; 32] {
-        let mut d = h.block_finalize(s);
-        use_it(&d);
-        oxicrypt_zeroize::zeroize(&mut d);
-        other()
-    }
-    pub fn b(h: H) -> [u8; 32] {
-        let mac = h.block_finalize(s);
-        mac
-    }
-    fn c(h: H) -> [u8; 32] {
-        let leaked = h.block_finalize(s);
-        use_it(&leaked);
-        other()
-    }
-    fn d(h: H) {
-        let mut leaked = h.block_finalize(s);
-        oxicrypt_zeroize::zeroize(&mut leaked);
-    }
-    fn e(h: H) -> Result<(), E> {
-        let mut early = h.block_finalize(s);
-        may_fail()?;
-        oxicrypt_zeroize::zeroize(&mut early);
-        Ok(())
-    }
-    fn f() {
-        let mut only_comment = [0u8; 64];
-        // oxicrypt_zeroize::zeroize(&mut only_comment);
-    }
-    fn g() {
-        let mut k = [0u8; 64];
-        if x {
-            oxicrypt_zeroize::zeroize(&mut k);
-        }
+fn every_key_derived_local_is_zeroizing() {
+    let source = library();
+    assert_eq!(unwiped(&source), [], "an array the drop does not wipe");
+    assert_eq!(unlisted(&source), [], "a `let` the table does not list");
+}
+
+/// A wipe by hand, on one branch or on all, is not accepted.
+#[test]
+fn the_scan_flags_every_other_way_to_hold_an_array() {
+    let source = library();
+    let zeroizing = "let mut k0 = Zeroizing::new([0u8; B]);";
+    assert!(source.contains(zeroizing));
+    for planted in [
+        "let mut k0 = [0u8; B];",
+        "let mut k0 = [0u8; B]; if key.len() > B { oxicrypt_zeroize::zeroize(&mut k0); }",
+        "let mut k0 = [0u8; B]; oxicrypt_zeroize::zeroize(&mut k0);",
+        "let k0 = *Zeroizing::new([0u8; B]);",
+        "let mut k0 = pad([0u8; B]);",
+    ] {
+        let changed = source.replace(zeroizing, planted);
+        let found = unwiped(&changed);
+        assert_eq!(found.len(), 1, "{planted}");
+        assert_eq!(found[0].0, "absorb_key", "{planted}");
     }
 }
-#[cfg(test)]
-mod tests {
-    fn t(h: H) {
-        let ignored = h.block_finalize(s);
+
+/// A copy that is built from no `[0u8; N]` is still a `let`.
+#[test]
+fn the_scan_flags_every_other_let() {
+    let source = library();
+    for (from, to, function) in [
+        (
+            "let mut inner_key = Zeroizing::new([0u8; B]);",
+            "let mut inner_key = [IPAD_BYTE; B];",
+            "absorb_key",
+        ),
+        (
+            "        self.phase = Phase::Keyed;\n",
+            "        let copy = *k0;\n        self.phase = Phase::Keyed;\n",
+            "absorb_key",
+        ),
+        (
+            "        self.outer.block_update(&*inner_digest);\n",
+            "        if let digest = *inner_digest { self.outer.block_update(&digest); }\n",
+            "compute",
+        ),
+        (
+            "let result = self.compute(started, out);",
+            "let result = self.compute(started, out); let mac = *out;",
+            "finalize_in_place",
+        ),
+    ] {
+        assert_eq!(source.matches(from).count(), 1, "{from}");
+        let found = unlisted(&source.replace(from, to));
+        assert_eq!(found.len(), 1, "{to}");
+        assert_eq!(found[0].0, function, "{to}");
     }
-}
-";
-    assert_eq!(bindings(fixture).len(), 7);
-    assert_eq!(finalize_calls(fixture), 5);
-    assert_eq!(
-        unwiped(fixture),
-        vec![
-            (13, "leaked".to_string()),
-            (22, "early".to_string()),
-            (28, "only_comment".to_string()),
-        ]
-    );
 }

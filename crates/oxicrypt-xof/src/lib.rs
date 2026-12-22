@@ -48,7 +48,10 @@
 //! SHAKE and cSHAKE are XOFs: the output length is chosen by the
 //! caller at squeeze time. The streaming API is
 //! `new → update* → finalize → squeeze*`. `squeeze` may be called
-//! repeatedly for arbitrarily long output. KMAC uses
+//! repeatedly for arbitrarily long output. [`Shake128::into_reader`] and
+//! [`Shake256::into_reader`] take the place of `finalize` and return a
+//! reader that can only squeeze, and [`shake128_into`] and
+//! [`shake256_into`] make the whole computation in one call. KMAC uses
 //! `new → update* → finalize_into` for fixed-length tags. KMACXOF
 //! uses `new → update* → finalize → squeeze*` like SHAKE/cSHAKE.
 //! TupleHash uses `new → update* → finalize_into` (each `update`
@@ -101,13 +104,19 @@ extern crate std;
 #[path = "../../oxicrypt-sha/tests/common/mod.rs"]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod common;
+#[cfg(doctest)]
+mod doctests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod output_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod shake_tests;
 
 use oxicrypt_module::{
     Error, KatEntry, SelfTestFailure, SelfTestStarted, Service, enter_error_state, require_allowed,
-    require_operational, require_self_test_started, require_self_test_started_token,
+    require_operational, require_operational_for_output, require_self_test_started,
+    require_self_test_started_token,
 };
 use oxicrypt_sha::keccak::Sponge;
 
@@ -154,13 +163,25 @@ impl<const RATE: usize> ShakeCore<RATE> {
         self.sponge.squeeze(out)
     }
 
-    /// Squeezes, then makes the release check of the public types: on its
-    /// refusal `out` reads zero.
-    fn squeeze_released(&mut self, out: &mut [u8]) -> Result<(), Error> {
+    /// Squeezes, then makes the release check `check`: on its refusal `out`
+    /// reads zero.
+    fn squeeze_released(
+        &mut self,
+        out: &mut [u8],
+        check: fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         self.squeeze(out)?;
         #[cfg(test)]
         oxicrypt_sha::seam::reach(oxicrypt_sha::seam::Checkpoint::Release);
-        require_self_test_started().inspect_err(|_| oxicrypt_zeroize::zeroize(out))
+        check().inspect_err(|_| oxicrypt_zeroize::zeroize(out))
+    }
+
+    /// Ends the message of an absorbing core and makes the release check of
+    /// `into_reader`. A core in any other phase gives the error of its next
+    /// squeeze after a call out of order.
+    fn pad_released(&mut self) -> Result<(), Error> {
+        self.finalize();
+        self.squeeze_released(&mut [], require_operational_for_output)
     }
 }
 
@@ -258,7 +279,7 @@ impl Shake128 {
     ///   states.
     pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
         let _started = require_self_test_started_token()?;
-        self.core.squeeze_released(out)
+        self.core.squeeze_released(out, require_self_test_started)
     }
 
     /// [`Self::squeeze`] for another algorithm crate that checked the
@@ -270,17 +291,79 @@ impl Shake128 {
     pub fn squeeze_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
         fail_module_on_refusal(self.core.squeeze(out), out);
     }
+
+    /// Ends the message and returns a reader of the output, which has no
+    /// call but [`squeeze`](Shake128Reader::squeeze).
+    ///
+    /// ```
+    /// # fn output(data: &[u8], out: &mut [u8]) -> Result<(), oxicrypt_module::Error> {
+    /// let mut xof = oxicrypt_xof::Shake128::new()?;
+    /// xof.update(data);
+    /// let mut reader = xof.into_reader()?;
+    /// reader.squeeze(out)
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::NotOperational`] unless the module is operational, at
+    ///   entry and after the padding, or when `update` or `finalize` found
+    ///   it outside the operational and self-test states.
+    /// - [`Error::InvalidInput`] after [`finalize`](Self::finalize) or a
+    ///   call out of order.
+    pub fn into_reader(mut self) -> Result<Shake128Reader, Error> {
+        let _started = require_self_test_started_token()?;
+        self.core.pad_released()?;
+        Ok(Shake128Reader { core: self.core })
+    }
 }
 
-/// One-shot SHAKE128: absorb `data`, finalize, squeeze `OUT_LEN`
-/// bytes.
+/// Reads the output of a [`Shake128`]. It cannot be cloned, and zeroizes its
+/// state when it drops.
+pub struct Shake128Reader {
+    core: ShakeCore<SHAKE128_RATE>,
+}
+
+impl Shake128Reader {
+    /// Writes the next `out.len()` bytes of the output into `out`.
+    /// Successive calls return successive bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// before and after the output is computed. `out` then holds no output.
+    pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
+        let _started = require_self_test_started_token()?;
+        self.core
+            .squeeze_released(out, require_operational_for_output)
+    }
+}
+
+/// One-shot SHAKE128 of `data`, `OUT_LEN` bytes of output. It is for public
+/// input; for a secret use [`shake128_into`].
+///
+/// # Errors
+///
+/// As [`shake128_into`].
 pub fn shake128<const OUT_LEN: usize>(data: &[u8]) -> Result<[u8; OUT_LEN], Error> {
+    let mut out = [0u8; OUT_LEN];
+    shake128_into(data, &mut out)?;
+    Ok(out)
+}
+
+/// One-shot SHAKE128 of `data`, `out.len()` bytes of output into `out`.
+///
+/// # Errors
+///
+/// Returns [`Error::NotOperational`] unless the module is operational
+/// before and after the computation and [`Error::AlgorithmRestricted`]
+/// under a profile that does not permit [`Service::Shake128`]. `out` then
+/// holds no output.
+pub fn shake128_into(data: &[u8], out: &mut [u8]) -> Result<(), Error> {
     let mut x = Shake128::new()?;
     x.update(data);
     x.finalize();
-    let mut out = [0u8; OUT_LEN];
-    x.squeeze(&mut out)?;
-    Ok(out)
+    x.core.squeeze_released(out, require_operational_for_output)
 }
 
 // ========================================================================
@@ -367,7 +450,7 @@ impl Shake256 {
     ///   states.
     pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
         let _started = require_self_test_started_token()?;
-        self.core.squeeze_released(out)
+        self.core.squeeze_released(out, require_self_test_started)
     }
 
     /// [`Self::squeeze`] for another algorithm crate that checked the
@@ -379,16 +462,70 @@ impl Shake256 {
     pub fn squeeze_with(&mut self, _started: &SelfTestStarted, out: &mut [u8]) {
         fail_module_on_refusal(self.core.squeeze(out), out);
     }
+
+    /// Ends the message and returns a reader of the output, which has no
+    /// call but [`squeeze`](Shake256Reader::squeeze).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::NotOperational`] unless the module is operational, at
+    ///   entry and after the padding, or when `update` or `finalize` found
+    ///   it outside the operational and self-test states.
+    /// - [`Error::InvalidInput`] after [`finalize`](Self::finalize) or a
+    ///   call out of order.
+    pub fn into_reader(mut self) -> Result<Shake256Reader, Error> {
+        let _started = require_self_test_started_token()?;
+        self.core.pad_released()?;
+        Ok(Shake256Reader { core: self.core })
+    }
 }
 
-/// One-shot SHAKE256.
+/// Reads the output of a [`Shake256`]. It cannot be cloned, and zeroizes its
+/// state when it drops.
+pub struct Shake256Reader {
+    core: ShakeCore<SHAKE256_RATE>,
+}
+
+impl Shake256Reader {
+    /// Writes the next `out.len()` bytes of the output into `out`.
+    /// Successive calls return successive bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// before and after the output is computed. `out` then holds no output.
+    pub fn squeeze(&mut self, out: &mut [u8]) -> Result<(), Error> {
+        let _started = require_self_test_started_token()?;
+        self.core
+            .squeeze_released(out, require_operational_for_output)
+    }
+}
+
+/// One-shot SHAKE256 of `data`, `OUT_LEN` bytes of output. It is for public
+/// input; for a secret use [`shake256_into`].
+///
+/// # Errors
+///
+/// As [`shake256_into`].
 pub fn shake256<const OUT_LEN: usize>(data: &[u8]) -> Result<[u8; OUT_LEN], Error> {
+    let mut out = [0u8; OUT_LEN];
+    shake256_into(data, &mut out)?;
+    Ok(out)
+}
+
+/// One-shot SHAKE256 of `data`, `out.len()` bytes of output into `out`.
+///
+/// # Errors
+///
+/// Returns [`Error::NotOperational`] unless the module is operational
+/// before and after the computation and [`Error::AlgorithmRestricted`]
+/// under a profile that does not permit [`Service::Shake256`]. `out` then
+/// holds no output.
+pub fn shake256_into(data: &[u8], out: &mut [u8]) -> Result<(), Error> {
     let mut x = Shake256::new()?;
     x.update(data);
     x.finalize();
-    let mut out = [0u8; OUT_LEN];
-    x.squeeze(&mut out)?;
-    Ok(out)
+    x.core.squeeze_released(out, require_operational_for_output)
 }
 
 // ========================================================================
@@ -1799,35 +1936,53 @@ const KAT_SHAKE256_EMPTY_64: [u8; 64] = [
     0x40, 0x29, 0x2e, 0xac, 0xb3, 0xb7, 0xc4, 0xbe, //
 ];
 
-/// Power-up KAT for SHAKE128.
-///
-/// Sourced from NIST ACVP-Server `SHAKE-128-FIPS202/internalProjection.json`
-/// via `oxicrypt-test-vectors`; the selected tgId/tcId and the vendored
-/// slice file's SHA-256 are recorded in `vendor/nist/MANIFEST.toml`.
+/// The bytes of output each SHAKE self-test compares.
+//
+// The message of both SHAKE self-tests repeats one byte, so neither shows
+// where a byte goes within its lane. The SHA-3 self-tests of `oxicrypt-sha`
+// cover that: they share the absorb code and `oxi_init` runs them first.
+const CAST_OUT_LEN: usize = 512;
+
+/// Power-up known-answer test of SHAKE128, over the 1600-bit example NIST
+/// publishes for FIPS 202: message and output are longer than the rate.
 pub fn self_test_128() -> Result<(), SelfTestFailure> {
+    vector_self_test_128(
+        &oxicrypt_test_vectors::SHAKE128_MSG,
+        &oxicrypt_test_vectors::SHAKE128_OUT,
+    )
+}
+
+/// Whether the output of `msg` begins with `expected`.
+fn vector_self_test_128(msg: &[u8], expected: &[u8; CAST_OUT_LEN]) -> Result<(), SelfTestFailure> {
     let mut x = Shake128::new_internal().map_err(|_| SelfTestFailure)?;
-    x.update(&oxicrypt_test_vectors::SHAKE128_MSG);
+    x.update(msg);
     x.finalize();
-    let mut out = [0u8; oxicrypt_test_vectors::SHAKE128_OUT.len()];
+    let mut out = [0u8; CAST_OUT_LEN];
     x.squeeze(&mut out).map_err(|_| SelfTestFailure)?;
-    if out == oxicrypt_test_vectors::SHAKE128_OUT {
+    if out == *expected {
         Ok(())
     } else {
         Err(SelfTestFailure)
     }
 }
 
-/// Power-up KAT for SHAKE256.
-///
-/// Sourced from NIST ACVP-Server `SHAKE-256-FIPS202/internalProjection.json`
-/// via `oxicrypt-test-vectors`.
+/// Power-up known-answer test of SHAKE256, over the 1600-bit example NIST
+/// publishes for FIPS 202: message and output are longer than the rate.
 pub fn self_test_256() -> Result<(), SelfTestFailure> {
+    vector_self_test_256(
+        &oxicrypt_test_vectors::SHAKE256_MSG,
+        &oxicrypt_test_vectors::SHAKE256_OUT,
+    )
+}
+
+/// Whether the output of `msg` begins with `expected`.
+fn vector_self_test_256(msg: &[u8], expected: &[u8; CAST_OUT_LEN]) -> Result<(), SelfTestFailure> {
     let mut x = Shake256::new_internal().map_err(|_| SelfTestFailure)?;
-    x.update(&oxicrypt_test_vectors::SHAKE256_MSG);
+    x.update(msg);
     x.finalize();
-    let mut out = [0u8; oxicrypt_test_vectors::SHAKE256_OUT.len()];
+    let mut out = [0u8; CAST_OUT_LEN];
     x.squeeze(&mut out).map_err(|_| SelfTestFailure)?;
-    if out == oxicrypt_test_vectors::SHAKE256_OUT {
+    if out == *expected {
         Ok(())
     } else {
         Err(SelfTestFailure)
@@ -2133,11 +2288,11 @@ pub fn self_test_parallelhash256() -> Result<(), SelfTestFailure> {
 /// Power-up KATs exported by this crate.
 pub const KATS: &[KatEntry] = &[
     KatEntry {
-        name: "SHAKE128 KAT (NIST ACVP-Server SHAKE-128-FIPS202)",
+        name: "SHAKE128 KAT (NIST FIPS 202 example SHAKE128_Msg1600)",
         run: self_test_128,
     },
     KatEntry {
-        name: "SHAKE256 KAT (NIST ACVP-Server SHAKE-256-FIPS202)",
+        name: "SHAKE256 KAT (NIST FIPS 202 example SHAKE256_Msg1600)",
         run: self_test_256,
     },
     KatEntry {

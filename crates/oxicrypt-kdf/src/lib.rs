@@ -96,7 +96,7 @@ use core::marker::PhantomData;
 
 use oxicrypt_module::{
     Error, KatEntry, SelfTestFailure, Service, require_allowed, require_operational,
-    require_operational_for_output, require_self_test_started,
+    require_operational_for_output, require_self_test_started, require_self_test_started_token,
 };
 use oxicrypt_zeroize::Zeroizing;
 
@@ -167,15 +167,18 @@ pub trait PrfHmac<const L: usize>: Sized {
     fn prf_new(key: &[u8]) -> Result<Self, Error>;
     /// Absorb more input.
     fn prf_update(&mut self, data: &[u8]);
-    /// Finalise and return the `L`-byte MAC.
+    /// Finalise and write the `L`-byte MAC into `out`, which is unchanged on
+    /// an error. It makes no state check after the computation: the caller
+    /// does, before it releases an output made from the MAC.
     ///
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call: in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests.
-    fn prf_finalize(&mut self) -> Result<[u8; L], Error>;
+    /// self-tests. Returns [`Error::InvalidInput`] when the input passed the
+    /// length bound of the hash.
+    fn prf_finalize(self, out: &mut [u8; L]) -> Result<(), Error>;
 }
 
 /// An HMAC HKDF runs over: every HMAC variant but HMAC-SHA-1, which no HKDF
@@ -201,7 +204,7 @@ pub trait PrfHmac<const L: usize>: Sized {
 /// impl PrfHmac<32> for Outside {
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
-///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+///     fn prf_finalize(self, _out: &mut [u8; 32]) -> Result<(), Error> { Ok(()) }
 /// }
 /// impl oxicrypt_kdf::HkdfPrf<32> for Outside {
 ///     const SERVICE: Service = Service::HkdfSha256;
@@ -225,7 +228,7 @@ pub trait PrfHmac<const L: usize>: Sized {
 /// impl PrfHmac<32> for Outside {
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
-///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+///     fn prf_finalize(self, _out: &mut [u8; 32]) -> Result<(), Error> { Ok(()) }
 /// }
 /// impl OwnPrf<32> for Outside {
 ///     const SERVICE: Service = Service::HkdfSha256;
@@ -283,7 +286,7 @@ pub trait HkdfPrf<const L: usize>: PrfHmac<L> + sealed::Sealed {
 /// impl PrfHmac<64> for Outside {
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
-///     fn prf_finalize(&mut self) -> Result<[u8; 64], Error> { Ok([0; 64]) }
+///     fn prf_finalize(self, _out: &mut [u8; 64]) -> Result<(), Error> { Ok(()) }
 /// }
 /// impl HkdfPrf<64> for Outside {
 ///     const SERVICE: Service = Service::HkdfSha512;
@@ -313,7 +316,7 @@ pub trait HkdfPrf<const L: usize>: PrfHmac<L> + sealed::Sealed {
 /// impl PrfHmac<64> for Outside {
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
-///     fn prf_finalize(&mut self) -> Result<[u8; 64], Error> { Ok([0; 64]) }
+///     fn prf_finalize(self, _out: &mut [u8; 64]) -> Result<(), Error> { Ok(()) }
 /// }
 /// impl OwnPrf<64> for Outside {
 ///     const SERVICE: Service = Service::HkdfSha512;
@@ -340,7 +343,7 @@ pub trait HkdfTls13Prf<const L: usize>: HkdfPrf<L> {
 /// impl PrfHmac<32> for Outside {
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
-///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+///     fn prf_finalize(self, _out: &mut [u8; 32]) -> Result<(), Error> { Ok(()) }
 /// }
 /// impl oxicrypt_kdf::KbkdfPrf<32> for Outside {
 ///     const SERVICE: Service = Service::KbkdfHmacSha256;
@@ -364,7 +367,7 @@ pub trait HkdfTls13Prf<const L: usize>: HkdfPrf<L> {
 /// impl PrfHmac<32> for Outside {
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
-///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+///     fn prf_finalize(self, _out: &mut [u8; 32]) -> Result<(), Error> { Ok(()) }
 /// }
 /// impl OwnPrf<32> for Outside {
 ///     const SERVICE: Service = Service::KbkdfHmacSha256;
@@ -387,7 +390,7 @@ pub trait KbkdfPrf<const L: usize>: PrfHmac<L> + sealed::Sealed {
 /// impl PrfHmac<32> for Outside {
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
-///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+///     fn prf_finalize(self, _out: &mut [u8; 32]) -> Result<(), Error> { Ok(()) }
 /// }
 /// impl oxicrypt_kdf::Pbkdf2Prf<32> for Outside {
 ///     const SERVICE: Service = Service::Pbkdf2HmacSha256;
@@ -411,7 +414,7 @@ pub trait KbkdfPrf<const L: usize>: PrfHmac<L> + sealed::Sealed {
 /// impl PrfHmac<32> for Outside {
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
-///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+///     fn prf_finalize(self, _out: &mut [u8; 32]) -> Result<(), Error> { Ok(()) }
 /// }
 /// impl OwnPrf<32> for Outside {
 ///     const SERVICE: Service = Service::Pbkdf2HmacSha256;
@@ -433,8 +436,9 @@ macro_rules! impl_prf_hmac {
             fn prf_update(&mut self, data: &[u8]) {
                 <$hmac_type>::update(self, data);
             }
-            fn prf_finalize(&mut self) -> Result<[u8; $L], Error> {
-                <$hmac_type>::finalize(self)
+            fn prf_finalize(self, out: &mut [u8; $L]) -> Result<(), Error> {
+                let started = require_self_test_started_token()?;
+                self.finalize_into_with(&started, out)
             }
         }
     };
@@ -665,7 +669,8 @@ impl<P: HkdfPrf<L>, const L: usize> Hkdf<P, L> {
             let zero_salt = [0u8; L];
             let mut mac = P::prf_new(salt.unwrap_or(&zero_salt[..]))?;
             mac.prf_update(ikm);
-            let prk = Zeroizing::new(mac.prf_finalize()?);
+            let mut prk = Zeroizing::new([0u8; L]);
+            mac.prf_finalize(&mut prk)?;
             hkdf_expand_internal::<P, L>(&prk[..], info, okm)
         })
     }
@@ -681,7 +686,8 @@ impl<P: HkdfPrf<L>, const L: usize> Hkdf<P, L> {
             let zero_salt = [0u8; L];
             let mut mac = P::prf_new(salt.unwrap_or(&zero_salt[..]))?;
             mac.prf_update(ikm);
-            let prk = Zeroizing::new(mac.prf_finalize()?);
+            let mut prk = Zeroizing::new([0u8; L]);
+            mac.prf_finalize(&mut prk)?;
             prk_out.copy_from_slice(&prk[..]);
             Ok(())
         })
@@ -887,7 +893,7 @@ pub fn hkdf_expand_internal<P: PrfHmac<L>, const L: usize>(
             }
             mac.prf_update(info);
             mac.prf_update(&[counter]);
-            *t_prev = mac.prf_finalize()?;
+            mac.prf_finalize(&mut t_prev)?;
             block_out.copy_from_slice(&t_prev[..block_out.len()]);
         }
         Ok(())
@@ -1208,7 +1214,8 @@ impl<P: KbkdfPrf<L>, const L: usize> Sp800_108Counter<P, L> {
                 for piece in fixed_data {
                     mac.prf_update(piece);
                 }
-                let block = Zeroizing::new(mac.prf_finalize()?);
+                let mut block = Zeroizing::new([0u8; L]);
+                mac.prf_finalize(&mut block)?;
                 block_out.copy_from_slice(&block[..block_out.len()]);
             }
             Ok(())
@@ -1602,7 +1609,7 @@ impl<P: KbkdfPrf<L>, const L: usize> Sp800_108Feedback<P, L> {
                 mac.prf_update(if i == 1 { iv } else { &prev[..] });
                 mac.prf_update(&i.to_be_bytes()[offset..]);
                 mac.prf_update(fixed_data);
-                *prev = mac.prf_finalize()?;
+                mac.prf_finalize(&mut prev)?;
                 block_out.copy_from_slice(&prev[..block_out.len()]);
             }
             Ok(())
@@ -1627,7 +1634,7 @@ impl<P: KbkdfPrf<L>, const L: usize> Sp800_108Feedback<P, L> {
                 for piece in fixed_data {
                     mac.prf_update(piece);
                 }
-                *prev = mac.prf_finalize()?;
+                mac.prf_finalize(&mut prev)?;
                 block_out.copy_from_slice(&prev[..block_out.len()]);
             }
             Ok(())
@@ -1968,13 +1975,13 @@ impl<P: KbkdfPrf<L>, const L: usize> Sp800_108DoublePipeline<P, L> {
             for (i, block_out) in (1..=u32::MAX).zip(out.chunks_mut(L)) {
                 let mut mac = P::prf_new(key)?;
                 mac.prf_update(if i == 1 { fixed_data } else { &a[..] });
-                *a = mac.prf_finalize()?;
+                mac.prf_finalize(&mut a)?;
 
                 let mut mac = P::prf_new(key)?;
                 mac.prf_update(&a[..]);
                 mac.prf_update(&i.to_be_bytes()[offset..]);
                 mac.prf_update(fixed_data);
-                *k = mac.prf_finalize()?;
+                mac.prf_finalize(&mut k)?;
                 block_out.copy_from_slice(&k[..block_out.len()]);
             }
             Ok(())
@@ -2002,14 +2009,14 @@ impl<P: KbkdfPrf<L>, const L: usize> Sp800_108DoublePipeline<P, L> {
                 } else {
                     mac.prf_update(&a[..]);
                 }
-                *a = mac.prf_finalize()?;
+                mac.prf_finalize(&mut a)?;
 
                 let mut mac = P::prf_new(key)?;
                 mac.prf_update(&a[..]);
                 for piece in fixed_data {
                     mac.prf_update(piece);
                 }
-                *k = mac.prf_finalize()?;
+                mac.prf_finalize(&mut k)?;
                 block_out.copy_from_slice(&k[..block_out.len()]);
             }
             Ok(())
@@ -2296,12 +2303,13 @@ impl<P: Pbkdf2Prf<L>, const L: usize> Pbkdf2<P, L> {
                 let mut mac = P::prf_new(password)?;
                 mac.prf_update(salt);
                 mac.prf_update(&block_idx.to_be_bytes());
-                let mut u_prev = Zeroizing::new(mac.prf_finalize()?);
+                let mut u_prev = Zeroizing::new([0u8; L]);
+                mac.prf_finalize(&mut u_prev)?;
                 let mut xor_fold = Zeroizing::new(*u_prev);
                 for _ in 1..iterations {
                     let mut mac = P::prf_new(password)?;
                     mac.prf_update(&u_prev[..]);
-                    *u_prev = mac.prf_finalize()?;
+                    mac.prf_finalize(&mut u_prev)?;
                     for (t, u) in xor_fold.iter_mut().zip(u_prev.iter()) {
                         *t ^= u;
                     }
@@ -3496,7 +3504,7 @@ mod test_support {
                 *a = a.wrapping_add(0x5b);
             }
         }
-        fn prf_finalize(&mut self) -> Result<[u8; L], Error> {
+        fn prf_finalize(self, out: &mut [u8; L]) -> Result<(), Error> {
             let n = FINALIZES.get() + 1;
             FINALIZES.set(n);
             if n == FAIL_AT.get() {
@@ -3507,9 +3515,9 @@ mod test_support {
             if n == ERROR_AT.get() {
                 enter_error_state("stand-in PRF");
             }
-            let mut out = self.acc;
+            *out = self.acc;
             out[0] |= 1;
-            Ok(out)
+            Ok(())
         }
     }
 

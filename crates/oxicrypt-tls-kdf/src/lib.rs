@@ -221,7 +221,7 @@ mod sealed {
 /// impl PrfHmac<32> for Outside {
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
-///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+///     fn prf_finalize(self, _out: &mut [u8; 32]) -> Result<(), Error> { Ok(()) }
 /// }
 /// impl oxicrypt_tls_kdf::Tls12Prf<32> for Outside {
 ///     const SERVICE: Service = Service::Tls12KdfSha256;
@@ -241,7 +241,7 @@ mod sealed {
 /// impl PrfHmac<32> for Outside {
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
-///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+///     fn prf_finalize(self, _out: &mut [u8; 32]) -> Result<(), Error> { Ok(()) }
 /// }
 /// impl OwnPrf<32> for Outside {
 ///     const SERVICE: Service = Service::Tls12KdfSha256;
@@ -296,7 +296,7 @@ pub trait Tls12Prf<const L: usize>: PrfHmac<L> + sealed::Sealed {
 /// impl PrfHmac<32> for Outside {
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
-///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+///     fn prf_finalize(self, _out: &mut [u8; 32]) -> Result<(), Error> { Ok(()) }
 /// }
 /// impl oxicrypt_tls_kdf::Tls13Prf<32> for Outside {
 ///     const SERVICE: Service = Service::Tls13KdfSha256;
@@ -316,7 +316,7 @@ pub trait Tls12Prf<const L: usize>: PrfHmac<L> + sealed::Sealed {
 /// impl PrfHmac<32> for Outside {
 ///     fn prf_new(_key: &[u8]) -> Result<Self, Error> { Ok(Self) }
 ///     fn prf_update(&mut self, _data: &[u8]) {}
-///     fn prf_finalize(&mut self) -> Result<[u8; 32], Error> { Ok([0; 32]) }
+///     fn prf_finalize(self, _out: &mut [u8; 32]) -> Result<(), Error> { Ok(()) }
 /// }
 /// impl OwnPrf<32> for Outside {
 ///     const SERVICE: Service = Service::Tls13KdfSha256;
@@ -362,14 +362,13 @@ fn tls12_prf_internal<P: PrfHmac<L>, const L: usize>(
 ) -> Result<(), Error> {
     // A(0) = label ‖ seed
     // A(i) = HMAC(secret, A(i−1))
-    let mut a = Zeroizing::new({
-        let mut mac = P::prf_new(secret)?;
-        mac.prf_update(label);
-        for part in seed {
-            mac.prf_update(part);
-        }
-        mac.prf_finalize()?
-    });
+    let mut a = Zeroizing::new([0u8; L]);
+    let mut mac = P::prf_new(secret)?;
+    mac.prf_update(label);
+    for part in seed {
+        mac.prf_update(part);
+    }
+    mac.prf_finalize(&mut a)?;
 
     let mut offset = 0;
     while offset < out.len() {
@@ -380,7 +379,8 @@ fn tls12_prf_internal<P: PrfHmac<L>, const L: usize>(
         for part in seed {
             mac.prf_update(part);
         }
-        let p = Zeroizing::new(mac.prf_finalize()?);
+        let mut p = Zeroizing::new([0u8; L]);
+        mac.prf_finalize(&mut p)?;
 
         let remaining = out.len() - offset;
         let to_copy = if remaining < L { remaining } else { L };
@@ -392,7 +392,7 @@ fn tls12_prf_internal<P: PrfHmac<L>, const L: usize>(
         if offset < out.len() {
             let mut mac_a = P::prf_new(secret)?;
             mac_a.prf_update(&*a);
-            *a = mac_a.prf_finalize()?;
+            mac_a.prf_finalize(&mut a)?;
         }
     }
     Ok(())
@@ -2647,7 +2647,7 @@ mod zeroize_on_error_tests {
             }
         }
         fn prf_update(&mut self, _data: &[u8]) {}
-        fn prf_finalize(&mut self) -> Result<[u8; L], Error> {
+        fn prf_finalize(self, out: &mut [u8; L]) -> Result<(), Error> {
             FINALIZES.with(|c| c.set(c.get() + 1));
             if fails(self.n, Stage::EnterError) {
                 enter_error_state("output re-check test");
@@ -2655,7 +2655,8 @@ mod zeroize_on_error_tests {
             if fails(self.n, Stage::Finalize) {
                 Err(REFUSAL)
             } else {
-                Ok([0x5a; L])
+                *out = [0x5a; L];
+                Ok(())
             }
         }
     }

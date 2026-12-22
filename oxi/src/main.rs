@@ -164,6 +164,7 @@ fn usage() -> ExitCode {
     eprintln!("  sha512-224, sha512-256");
     eprintln!("  sha3-224, sha3-256, sha3-384, sha3-512");
     eprintln!("  sha1, accepted by hmac only");
+    eprintln!("  An hmac key is 14 to 65536 bytes.");
     eprintln!();
     eprintln!("Exit codes:");
     eprintln!("  0  success");
@@ -624,7 +625,9 @@ fn hmac_oneshot<H: oxicrypt_hmac::BlockHash<B, L>, const B: usize, const L: usiz
 ) -> Result<Vec<u8>, oxicrypt_module::Error> {
     let mut mac = oxicrypt_hmac::Hmac::<H, B, L>::new(key)?;
     mac.update(data);
-    Ok(mac.finalize()?.to_vec())
+    let mut tag = oxicrypt_zeroize::Zeroizing::new([0u8; L]);
+    mac.finalize_into(&mut tag)?;
+    Ok(tag.to_vec())
 }
 
 /// The personalization string [`module_drbg`] passes to the module's seed
