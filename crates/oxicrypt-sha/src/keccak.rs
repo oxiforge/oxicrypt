@@ -18,7 +18,9 @@
 
 use crate::refusal::{Refusal, admit_absorb};
 use core::ops::Range;
-use oxicrypt_module::{Error, SelfTestStarted, require_self_test_started};
+use oxicrypt_module::{
+    Acceleration, Error, SelfTestStarted, acceleration, require_self_test_started,
+};
 
 /// Width of the Keccak state, in lanes. Each lane is a `u64`.
 pub const LANES: usize = 25;
@@ -402,17 +404,25 @@ fn next_run<const RATE_BYTES: usize>(
 // Batched 4-way sponge
 // ------------------------------------------------------------------------
 
-/// Permutes the four states.
+/// Permutes the four states: the dispatch site of the operation. With the
+/// acceleration setting on it runs the first accelerated implementation, in
+/// the order of [`crate::IMPLEMENTATIONS`], whose self-test passed at
+/// power-up. Otherwise it runs the portable one.
 #[inline]
 fn permute4(states: &mut [[u64; LANES]; 4]) {
-    // Returns `false` with the states untouched on a processor without
-    // AVX2.
-    #[cfg(feature = "accel-keccak")]
-    if oxicrypt_keccak_accel::keccak_f1600_x4(states) {
+    if acceleration() == Acceleration::On && oxicrypt_keccak_accel::avx2::permute_x4(states) {
         #[cfg(any(test, feature = "fault-injection"))]
         crate::seam::count_calls(crate::seam::Function::Keccak, 4);
         return;
     }
+    permute4_portable(states);
+}
+
+/// The portable four-way permutation.
+#[inline]
+pub(crate) fn permute4_portable(states: &mut [[u64; LANES]; 4]) {
+    #[cfg(any(test, feature = "fault-injection"))]
+    crate::seam::count_run(crate::seam::Run::PortablePermutation);
     for state in states {
         keccak_f1600(state);
     }
@@ -421,8 +431,7 @@ fn permute4(states: &mut [[u64; LANES]; 4]) {
 /// Four [`Sponge`]s over inputs of one length and outputs of one length,
 /// permuted together. The output equals that of four separate sponges.
 ///
-/// With the `accel-keccak` feature the four-way permutation runs
-/// `oxicrypt-keccak-accel` (AVX2) when CPUID reports support.
+/// The permutation follows the module's acceleration setting.
 ///
 /// The calls come in the order of [`Sponge`]. A call out of order, or slices
 /// of unequal length, zeroizes the four states and refuses the object.
@@ -489,13 +498,24 @@ impl<const RATE_BYTES: usize> Sponge4<RATE_BYTES> {
             self.refuse(Refusal::Input);
             return;
         }
-        for pos in 0..len {
+        self.absorb_with(inputs, permute4);
+    }
+
+    /// The work of [`Self::absorb_4`], once its checks have passed, on the
+    /// four-way permutation `permute`.
+    #[inline]
+    pub(crate) fn absorb_with(
+        &mut self,
+        inputs: [&[u8]; 4],
+        permute: impl Fn(&mut [[u64; LANES]; 4]),
+    ) {
+        for pos in 0..inputs[0].len() {
             for stream in 0..4 {
                 xor_byte(&mut self.states[stream], self.offset, inputs[stream][pos]);
             }
             self.offset += 1;
             if self.offset == RATE_BYTES {
-                permute4(&mut self.states);
+                permute(&mut self.states);
                 self.offset = 0;
             }
         }
@@ -508,11 +528,18 @@ impl<const RATE_BYTES: usize> Sponge4<RATE_BYTES> {
             self.refuse(Refusal::Input);
             return;
         }
+        self.finalize_with(domain, permute4);
+    }
+
+    /// The work of [`Self::finalize_4`], once its check has passed, on the
+    /// four-way permutation `permute`.
+    #[inline]
+    pub(crate) fn finalize_with(&mut self, domain: u8, permute: impl Fn(&mut [[u64; LANES]; 4])) {
         for state in &mut self.states {
             xor_byte(state, self.offset, domain);
             xor_byte(state, RATE_BYTES - 1, 0x80);
         }
-        permute4(&mut self.states);
+        permute(&mut self.states);
         self.offset = 0;
         self.phase = Phase::Squeezing;
     }
@@ -540,10 +567,22 @@ impl<const RATE_BYTES: usize> Sponge4<RATE_BYTES> {
             oxicrypt_module::enter_error_state("sponge call order");
             return;
         }
+        self.squeeze_with(outs, permute4);
+    }
+
+    /// The work of [`Self::squeeze_4`], once its checks have passed, on the
+    /// four-way permutation `permute`.
+    #[inline]
+    pub(crate) fn squeeze_with(
+        &mut self,
+        mut outs: [&mut [u8]; 4],
+        permute: impl Fn(&mut [[u64; LANES]; 4]),
+    ) {
+        let len = outs[0].len();
         let mut done = 0;
         while done < len {
             let run = next_run::<RATE_BYTES>(&mut self.offset, &mut self.phase, len - done, || {
-                permute4(&mut self.states);
+                permute(&mut self.states);
             });
             for (state, out) in self.states.iter().zip(&mut outs) {
                 read_run(state, run.start, &mut out[done..done + run.len()]);

@@ -30,7 +30,14 @@ const UNSIGNED_TEST_BINARY: &[oxicrypt_module::KatEntry] = &[oxicrypt_module::Ka
 /// Call once before any benchmark function that touches gated API or
 /// runs a KAT: the `*_internal` functions the KATs use refuse until the
 /// module's self-tests have started.
+///
+/// The acceleration setting is off, or on when `OXI_BENCH_ACCEL` is `1`.
+/// Both runs measure one binary.
 pub fn init_module() {
+    let acceleration = match std::env::var("OXI_BENCH_ACCEL").as_deref() {
+        Ok("1") => oxicrypt_module::Acceleration::On,
+        _ => oxicrypt_module::Acceleration::Off,
+    };
     let all_kats: Vec<oxicrypt_module::KatEntry> = [
         oxicrypt_sha::KATS,
         oxicrypt_hmac::KATS,
@@ -47,5 +54,10 @@ pub fn init_module() {
 
     // Ignore AlreadyInitialized — multiple benchmark groups share
     // the same process.
-    let _ = oxicrypt_module::initialize_with_tests(UNSIGNED_TEST_BINARY, &all_kats);
+    let _ = oxicrypt_module::initialize_with(
+        UNSIGNED_TEST_BINARY,
+        &all_kats,
+        oxicrypt_module::AlgorithmProfile::Unrestricted,
+        acceleration,
+    );
 }

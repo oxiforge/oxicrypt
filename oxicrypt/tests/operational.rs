@@ -160,6 +160,7 @@ fn acceleration_setting_implementations_child() {
 
     let m = init_with(Profile::Unrestricted, Acceleration::On).expect(INITIALISES);
     let list = m.implementations().unwrap();
+    assert!(!list.is_empty());
     // SAFETY: the C ABI's declaration; no pointers.
     assert_eq!(list.len(), unsafe { oxi_implementation_count() });
     for (index, entry) in list.iter().enumerate() {

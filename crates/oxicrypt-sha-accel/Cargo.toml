@@ -15,6 +15,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+oxicrypt-zeroize = { workspace = true }
+
+[features]
+# The counter of served calls, for tests. Off in every shipped build.
+fault-injection = []
+
 [package.metadata.lama]
 # Registry discovery (LAMA SPEC.md, "Package registry discovery"). Must be a
 # per-crate table: cargo strips [workspace] when it packages a member, so a

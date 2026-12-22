@@ -99,6 +99,12 @@ HMAC_SHA3_256 = { anchor = "acvp_server.hmac.HMAC_SHA3_256", tcId = 451 }
 HMAC_SHA3_384 = { anchor = "acvp_server.hmac.HMAC_SHA3_384", tcId = 376 }
 HMAC_SHA3_512 = { anchor = "acvp_server.hmac.HMAC_SHA3_512", tcId = 376 }
 
+# Not issued by NIST: three of the four SHAKE128 cases of the four-way permutation self-tests, by the
+# same generator, once it has reproduced the anchor. The fourth case is the anchor itself. The
+# generator writes them to crates/oxicrypt-test-vectors/src/shake_casts.rs.
+[independent.shake]
+SHAKE128 = { anchor = "fips202_examples.SHAKE128_Msg1600", issuer = "independent; not NIST", generator = "scripts/gen-hash-cast-vectors.py", cases = 3, msg_bytes = 200, out_bytes = 512 }
+
 [acvp_server.kbkdf_counter]
 dir = "KDF-1.0"
 sha256 = "9900da42897bc6ec6a42cd6844c37f05ff0b6ae830723cb61d53b6d560572090"

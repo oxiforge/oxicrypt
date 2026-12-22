@@ -48,9 +48,9 @@ tooling, and are documented here only for completeness:
 | Crate | Purpose |
 |-------|---------|
 | `oxicrypt-zeroize` | In-boundary / internal — volatile memory zeroization primitive |
-| `oxicrypt-sha-accel` | In-boundary / internal — SHA hardware-acceleration backend |
+| `oxicrypt-sha-accel` | In-boundary / internal — SHA-256 compression on SHA-NI, selected by the acceleration setting |
 | `oxicrypt-aes-accel` | In-boundary / internal — AES hardware-acceleration backend |
-| `oxicrypt-keccak-accel` | In-boundary / internal — AVX2 4-way batched Keccak-f[1600] backend |
+| `oxicrypt-keccak-accel` | In-boundary / internal — four-way Keccak-f[1600] on AVX2, selected by the acceleration setting |
 | `oxicrypt-timer` | In-boundary / internal — jitter-source timing primitive |
 | `oxicrypt-entropy` | In-boundary / internal — entropy-source assessment support |
 | `oxicrypt-imageread` | In-boundary / internal — reads of the module's own loaded image for the integrity test |
@@ -74,10 +74,23 @@ PowerOff ──initialize_with_tests()──> SelfTest ──(all KATs pass)─�
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `initialize_with_tests` | `(integrity: &[KatEntry], tests: &[KatEntry]) -> Result<(), Error>` | Run the integrity test then power-up KATs, transition to Operational |
+| `initialize_with` | `(integrity: &[KatEntry], tests: &[KatEntry], profile: AlgorithmProfile, acceleration: Acceleration) -> Result<(), Error>` | The same, with an algorithm profile and the acceleration setting |
 | `require_operational` | `() -> Result<(), Error>` | Guard — returns error if not Operational |
 | `state` | `() -> State` | Current module state |
 | `is_operational` | `() -> bool` | Convenience check |
+| `acceleration` | `() -> Acceleration` | The acceleration setting in force |
 | `enter_error_state` | `(reason: &'static str)` | Force terminal error state |
+
+### The acceleration setting
+
+Accelerated SHA-256 and four-way Keccak code is compiled into every build and is
+part of the validated configuration. The module's acceleration setting, off by
+default, selects it: `Acceleration::On` in `initialize_with`, or
+`oxi_init_accel(profile, 1)` in C, turns it on for the life of the process. Each
+accelerated implementation is self-tested at power-up and serves only after its
+own self-test has passed. `oxicrypt_sha::IMPLEMENTATIONS` lists the
+implementations of each operation, and `implementation_status` says which one is
+selected. Results are the same under either setting.
 
 ## Hash functions — `oxicrypt_sha`
 

@@ -942,6 +942,25 @@ jobs:
             grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-module.log \
               || { echo "no $filter test of oxicrypt-module passed under Miri" >&2; exit 1; }
           done
+      # The accelerated crates: the probe over recorded register words, one
+      # known answer, or for the permutation a comparison with the portable
+      # one, and the zeroization of the working values. Miri interprets the
+      # accelerated instructions when the build enables their target
+      # features, and not CPUID, so these tests take the features of the
+      # build for the answer of the probe. The other tests run in the test and
+      # `accelerated` jobs. Fail closed unless all three tests pass.
+      - run: |
+          set -o pipefail
+          export RUSTFLAGS="$RUSTFLAGS -C target-feature=+sha,+ssse3,+sse4.1,+avx2"
+          for run in oxicrypt-sha-accel:kat_abc_matches_nist_example \
+                     oxicrypt-keccak-accel:x4_matches_the_portable_permutation; do
+            crate="${run%%:*}"
+            cargo +nightly miri test -p "$crate" --lib -- \
+              probe_decisions_match_recorded_words working_values_are_wiped "${run#*:}" 2>&1 \
+              | tee /tmp/miri-accel.log
+            grep -Eq "test result: ok\. 3 passed" /tmp/miri-accel.log \
+              || { echo "the $crate Miri run did not pass its three tests" >&2; exit 1; }
+          done
       # Every unit test of oxicrypt-sha. The skipped tests, matched by their
       # whole names, run in the test job: the last reads the vendored NIST
       # files, which Miri's isolation refuses, and the others start a child
@@ -950,8 +969,12 @@ jobs:
       - run: |
           set -o pipefail
           cargo +nightly miri test -p oxicrypt-sha --lib -- --exact \
+            --skip implementations::tests::a_failed_self_test_leaves_its_implementation_untested \
             --skip keccak::tests::sponge_phases \
             --skip sha1::tests::length_bound_refuses_without_digest \
+            --skip sha256::accel_oracle_tests::accel_and_portable_digests_agree_across_block_boundaries \
+            --skip sha256::accel_oracle_tests::accel_compression_matches_portable_state_for_state \
+            --skip sha256::accel_oracle_tests::streaming_matches_one_shot_under_accel_dispatch \
             --skip sha256::tests::length_bound_refuses_without_digest \
             --skip sha512::tests::length_bound_refuses_without_digest \
             --skip tests::final_state_check \
@@ -1391,10 +1414,45 @@ jobs:
               || { echo "kw::tests::$t did not run and pass" >&2; exit 1; }
           done
 
-  # Feature configurations that no other job tests, the SHA-NI
-  # `accel-sha` dispatch and equivalence suites among them. Runner
-  # hardware may lack SHA-NI; the detection contract makes those tests
-  # fail-portable, so the suite is meaningful either way.
+  # The accelerated implementations, on a processor that has their
+  # instructions. A test of an implementation the processor cannot run
+  # returns early, unless `OXI_REQUIRE_ACCEL` names it: then the test fails,
+  # so a runner without the instructions fails this job and does not pass it
+  # by skipping. The variable also turns the acceleration setting on in the
+  # tests that start the module with `ensure_initialized` of
+  # `crates/oxicrypt-sha/tests/common/mod.rs`: the known-answer tests and
+  # most others of `oxicrypt-sha` and `oxicrypt-hmac`, and the unit tests of
+  # `oxicrypt-drbg`. Tests that initialise the module themselves, the
+  # integration tests of `oxicrypt-drbg` among them, run with the setting
+  # they name, or with it off. The dispatch test runs one case with it off
+  # and the others with it on. `doc-guard` holds the names to the
+  # `IMPLEMENTATIONS` lists.
+  accelerated:
+    name: cargo test (accelerated implementations)
+    runs-on: ubuntu-latest
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
+    env:
+      OXI_REQUIRE_ACCEL: "sha-ni,keccak-avx2"
+    steps:
+      - name: Processor flags
+        run: grep -m1 '^flags' /proc/cpuinfo
+      - uses: actions/checkout@v4
+      - name: Install stable toolchain
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release -p oxicrypt-sha-accel -p oxicrypt-keccak-accel --features fault-injection
+      - run: cargo test --release -p oxicrypt-sha -p oxicrypt-hmac -p oxicrypt-drbg --features fault-injection
+      # Fail closed on a run that passes no test.
+      - run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/dispatch.log"
+          cargo test --release -p oxicrypt-ffi --features fault-injection \
+            --test dispatch_follows_the_setting_and_the_tested_state --color never 2>&1 | tee "$log"
+          grep -Eq "test result: ok\. [1-9][0-9]* passed" "$log" \
+            || { echo "the dispatch test did not run" >&2; exit 1; }
+
+  # Feature configurations that no other job tests.
   features:
     name: cargo test (feature matrix)
     runs-on: ubuntu-latest
@@ -1403,10 +1461,6 @@ jobs:
     strategy:
       matrix:
         include:
-          - crate: oxicrypt-sha
-            flags: --features accel-sha
-          - crate: oxicrypt-sha-accel
-            flags: --all-features
           # oxicrypt-entropy's std/collection-gated surface (raw collection,
           # streaming dataset writer, sha256 manifest, resumable session) is
           # invisible to the default workspace gates, which build entropy with

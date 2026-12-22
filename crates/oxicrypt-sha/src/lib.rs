@@ -33,7 +33,25 @@
 //! [`KATS`] holds one known-answer test per algorithm, over NIST CAVP
 //! (SHA-1, SHA-2) and ACVP-Server (SHA-3) vectors. Each message is longer
 //! than one block, or than the rate, and goes in as two updates that part
-//! inside a block; the whole digest is compared.
+//! inside a block; the whole digest is compared. After these stands one
+//! test per entry of [`IMPLEMENTATIONS`].
+//!
+//! # Implementations and the acceleration setting
+//!
+//! Two operations have an accelerated and a portable implementation, which
+//! compute the same function: the SHA-256 compression, which SHA-224 and
+//! SHA-256 run, and the four-way Keccak permutation, which no service of
+//! this crate runs. [`IMPLEMENTATIONS`] lists them. All are compiled into
+//! every build.
+//!
+//! The acceleration setting of `oxicrypt-module` selects among them and is
+//! off by default: each operation then runs its portable implementation.
+//! After [`oxicrypt_module::initialize_with`] with
+//! [`Acceleration::On`](oxicrypt_module::Acceleration::On), an operation
+//! runs its first accelerated implementation in list order whose own
+//! self-test passed at power-up, and the portable one where the processor
+//! supports none. A mismatch in the self-test of any implementation fails
+//! the initialization.
 //!
 //! # Sensitive security parameters
 //!
@@ -86,10 +104,11 @@ extern crate std;
 #[cfg(test)]
 extern crate self as oxicrypt_sha;
 
-use oxicrypt_module::KatEntry;
+use oxicrypt_module::{Implementation, KatEntry};
 
 #[cfg(doctest)]
 mod doctests;
+mod implementations;
 #[doc(hidden)]
 pub mod keccak;
 #[cfg(kani)]
@@ -153,13 +172,53 @@ pub use sha512_t::{
     DIGEST_SIZE_224 as SHA512_224_DIGEST_SIZE, DIGEST_SIZE_256 as SHA512_256_DIGEST_SIZE,
 };
 
-/// The bytes each known-answer test of [`KATS`] feeds in its first update.
+/// The bytes each algorithm self-test of [`KATS`] feeds in its first update.
 /// The split lies inside a block, or inside the rate, of every algorithm, so
 /// both updates pass bytes through the buffered path.
 const CAST_SPLIT: usize = 100;
 
-/// Power-up known-answer tests for every algorithm this crate implements,
-/// for the module's full test inventory.
+/// The implementations of each operation of this crate that has more than
+/// one, in the order the acceleration setting tries them, the portable one
+/// last.
+pub const IMPLEMENTATIONS: &[Implementation] = &[
+    Implementation {
+        algorithm: c"SHA-256 compression",
+        name: c"sha-ni",
+        accelerated: true,
+        tested: oxicrypt_sha_accel::sha_ni::tested,
+        self_test: "SHA-256 compression KAT (NIST CAVP SHA256LongMsg Len=1304) (sha-ni)",
+    },
+    Implementation {
+        algorithm: c"SHA-256 compression",
+        name: c"portable",
+        accelerated: false,
+        tested: implementations::compression_portable_tested,
+        self_test: "SHA-256 compression KAT (NIST CAVP SHA256LongMsg Len=1304) (portable)",
+    },
+    Implementation {
+        algorithm: c"Four-way Keccak-p[1600,24]",
+        name: c"keccak-avx2",
+        accelerated: true,
+        tested: oxicrypt_keccak_accel::avx2::tested,
+        self_test: "Four-way Keccak-p[1600,24] KAT (four SHAKE128 cases) (keccak-avx2)",
+    },
+    Implementation {
+        algorithm: c"Four-way Keccak-p[1600,24]",
+        name: c"portable",
+        accelerated: false,
+        tested: implementations::permutation_portable_tested,
+        self_test: "Four-way Keccak-p[1600,24] KAT (four SHAKE128 cases) (portable)",
+    },
+];
+
+/// The entries of [`KATS`] that test an algorithm. The others test one
+/// implementation of [`IMPLEMENTATIONS`] each.
+#[cfg(test)]
+const ALGORITHM_SELF_TESTS: usize = 11;
+
+/// The power-up self-tests of this crate, for the module's full test
+/// inventory: a known-answer test of every algorithm it implements, then one
+/// of every entry of [`IMPLEMENTATIONS`].
 pub const KATS: &[KatEntry] = &[
     KatEntry {
         name: "SHA-1 KAT (NIST CAVP SHA1LongMsg Len=1304)",
@@ -204,5 +263,21 @@ pub const KATS: &[KatEntry] = &[
     KatEntry {
         name: "SHA3-512 KAT (NIST ACVP-Server SHA3-512-2.0 tcId 210)",
         run: sha3::self_test_512,
+    },
+    KatEntry {
+        name: "SHA-256 compression KAT (NIST CAVP SHA256LongMsg Len=1304) (sha-ni)",
+        run: implementations::self_test_compression_sha_ni,
+    },
+    KatEntry {
+        name: "SHA-256 compression KAT (NIST CAVP SHA256LongMsg Len=1304) (portable)",
+        run: implementations::self_test_compression_portable,
+    },
+    KatEntry {
+        name: "Four-way Keccak-p[1600,24] KAT (four SHAKE128 cases) (keccak-avx2)",
+        run: implementations::self_test_permutation_avx2,
+    },
+    KatEntry {
+        name: "Four-way Keccak-p[1600,24] KAT (four SHAKE128 cases) (portable)",
+        run: implementations::self_test_permutation_portable,
     },
 ];

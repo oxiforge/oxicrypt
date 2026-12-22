@@ -1,16 +1,29 @@
 # Design: AVX2 acceleration of Keccak-f[1600]
 
-**Status:** Proposed (design-first) — 2026-06-19. Not yet decomposed into issues.
-**Author context:** optimization-arc scoping (`feat/oxicrypt-opt-arc`). This is the first
-`docs/design/` epic; it exists because the optimization-arc "AVX2 Keccak for `oxicrypt-xof`"
-item was assessed and found to need design, not a single-night build.
+**Status:** Built: the four-way permutation in `oxicrypt-keccak-accel` and the batched sponge
+`Sponge4` in `oxicrypt-sha`. Its caller is the matrix expansion of ML-DSA; *Resolved* says why it is
+not the LMS leaf sweep that the *Recommendation* names. The sections from *Problem* to
+*Recommendation* compare the options.
+
+## How it is selected
+
+The accelerated permutation is compiled into every build and is part of the validated
+configuration. The module's acceleration setting, off by default, selects it: `Acceleration::On` in
+Rust, or `oxi_init_accel(profile, 1)` in C, turns it on. The implementation is self-tested at
+power-up and serves only after its own self-test has passed; otherwise `Sponge4` runs the portable
+permutation on each state. [`prd/module.md`](../../prd/module.md) has the rules and
+[`prd/hash-and-hmac.md`](../../prd/hash-and-hmac.md) this family's part.
+
+The one caller of `Sponge4` is the batched matrix expansion of `oxicrypt-ml-dsa`, a cargo feature of
+that crate that is off in the validated configuration. There no service reaches the four-way
+permutation. That expansion has no self-test of its own yet, and the ML-DSA review decides how it is
+selected ([`ROADMAP.md`](../../ROADMAP.md)).
 
 ## Problem
 
 SHAKE / SHA-3 has no x86 hardware instruction (unlike SHA-2 via SHA-NI or AES via AES-NI), and
 Keccak-f[1600] dominates the wall-clock of SHAKE-heavy paths — notably SHAKE-LMS and the
 lattice matrix-Â / sampling expansions, which issue large numbers of independent SHAKE streams.
-The arc doc proposed an `accel-xof` path mirroring `oxicrypt-sha-accel` / `oxicrypt-aes-accel`.
 
 ## Key architectural facts (verified 2026-06-19)
 
@@ -54,23 +67,21 @@ epic, not a single-night build.
 
 ## Constraints / ISC invariants (any implementation must hold)
 
-- **Default build unchanged:** `accel-*` feature default OFF, runtime CPUID, portable fallback
-  when AVX2 absent; the CMVP validation-target configuration stays the portable single-threaded build.
+- **One build:** no cargo feature adds or removes the code; the acceleration setting selects it, and
+  the portable permutation runs with the setting off and where the processor or the operating system
+  lacks AVX2.
 - **Auditable-unsafe quarantine:** all `unsafe` isolated in one dedicated crate, fenced behind a
   `#[target_feature]` boundary with a safe CPUID precondition — mirroring `oxicrypt-sha-accel`.
-  This adds a 5th readily auditable in-boundary exception crate; §9.2 of the security policy and the
-  "N-of-26 `forbid(unsafe_code)`" accounting must be updated in the same change.
-- **Byte-exact equivalence oracle:** every SHAKE128/256, cSHAKE, KMAC, SHA3-* KAT in
-  `oxicrypt-xof` + `oxicrypt-sha` passes byte-identical with the feature ON and OFF; a
-  cross-path equality test asserts accel == portable per permutation.
-- **No claim-language change:** accel is a throughput option carrying no validation weight.
+- **Byte-exact equivalence oracle:** four batched streams equal four single sponges with the setting
+  on and off; a cross-path equality test asserts accel == portable per permutation.
+- **Its own self-test:** four SHAKE128 computations at once on the accelerated permutation, at every
+  power-up on a processor that has the instructions.
 
 ## Recommendation
 
 Pursue **Option B** as a scoped epic when prioritized — it is the only form that justifies the
 auditable-unsafe surface — starting with the batched sponge API design, then one caller (LMS leaf
 sweep) as the first beneficiary. **Do not ship Option A**: its gain does not justify the unsafe.
-Until then, the portable scalar Keccak remains the path.
 
 ## Resolved
 
@@ -80,9 +91,9 @@ Until then, the portable scalar Keccak remains the path.
 - **First caller: lattice `expand_a`** (`oxicrypt-ml-dsa`), not the LMS leaf sweep. `expand_a`
   has ACVP keyGen/sigGen KATs that run feature-on and feature-off — a byte-exact Â oracle for
   the exact path — which the SHAKE-LMS keygen path lacks (sigVer-only KATs). Batching composes
-  **with** the `parallel` (rayon) feature independently: `parallel` forks the outer row loop,
-  `accel-keccak` batches the inner SHAKE-128 streams 4-at-a-time; all four of
-  {`parallel`} × {`accel-keccak`} produce byte-identical Â.
+  **with** the `parallel` (rayon) feature independently: `parallel` forks the outer row loop, and
+  `accel-keccak` of `oxicrypt-ml-dsa` batches the inner SHAKE-128 streams 4-at-a-time through
+  `Sponge4`; all four of {`parallel`} × {`accel-keccak`} produce byte-identical Â.
 
 ## Open questions
 

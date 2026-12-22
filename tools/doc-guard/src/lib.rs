@@ -41,6 +41,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    mod acceleration_sites;
     mod acceleration_surface;
     mod hash_casts;
     mod hash_docs;
@@ -12069,15 +12070,31 @@ criterion_main!(benches);
                 };
                 let fname = lhs.split_whitespace().last().unwrap_or("").to_string();
                 fields = fields.saturating_add(1);
-                // The whole field, closed by the call's `)`: a sub-slice
-                // such as `&mut self.bytes[..4]` does not count.
-                let whole = format!("&mut self.{fname})");
-                let wiped = drop_body.match_indices(&whole).any(|(at, _)| {
-                    let before = &drop_body[..at];
-                    let line = before.rfind('\n').map_or(before, |p| &before[p..]);
-                    // The braces of the `impl` and of `drop`.
-                    let direct = before.matches('{').count() == before.matches('}').count() + 2;
-                    line.contains("zeroize") && direct && !under_cfg(drop_body, at)
+                // The whole field is the call's one argument: as it is, an
+                // integer as a slice of one, or an array of arrays flattened.
+                // A part of it, such as `&mut self.bytes[..4]`, does not
+                // count, and neither does what any other call makes of it.
+                let whole = [
+                    format!("(&mut self.{fname});"),
+                    format!("(core::slice::from_mut(&mut self.{fname}));"),
+                    format!("(self.{fname}.as_flattened_mut());"),
+                ];
+                let wiped = whole.iter().any(|whole| {
+                    drop_body.match_indices(whole).any(|(at, _)| {
+                        let before = &drop_body[..at];
+                        let line = before.rfind('\n').map_or(before, |p| &before[p..]);
+                        let callee = line.trim();
+                        let is_path = callee
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':'));
+                        let wipes = callee
+                            .rsplit("::")
+                            .next()
+                            .is_some_and(|function| function.starts_with("zeroize"));
+                        // The braces of the `impl` and of `drop`.
+                        let direct = before.matches('{').count() == before.matches('}').count() + 2;
+                        is_path && wipes && direct && !under_cfg(drop_body, at)
+                    })
                 });
                 let zeroizing = ty.trim_start().starts_with("Zeroizing<");
                 if !zeroizing && !wiped {

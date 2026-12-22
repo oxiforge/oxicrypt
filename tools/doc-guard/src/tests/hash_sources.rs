@@ -847,12 +847,18 @@ const CALLERS: [Caller; 28] = [
     },
 ];
 
+/// The integration test that drives the four-way sponge for its counters. It
+/// is no service, and its output is compared with a published one.
+fn is_dispatch_test(file: &str) -> bool {
+    file == "crates/oxicrypt-ffi/tests/dispatch_follows_the_setting_and_the_tested_state.rs"
+}
+
 /// Each call of a token form in `files`, as file, function and form, and each
 /// use of `Sponge`, whose `squeeze` reads no module state either.
 fn token_form_calls(files: &[(String, String)]) -> Vec<(String, String, &'static str)> {
     let mut out = Vec::new();
     for (file, src) in files {
-        if FORM_CRATES.iter().any(|dir| file.starts_with(dir)) {
+        if FORM_CRATES.iter().any(|dir| file.starts_with(dir)) || is_dispatch_test(file) {
             continue;
         }
         let text = production_code(src);
@@ -1023,7 +1029,7 @@ fn caller_faults(files: &[(String, String)]) -> Vec<String> {
 
 /// Every Rust source of the workspace, as its path from the root and its
 /// text.
-fn workspace_sources() -> Vec<(String, String)> {
+pub(super) fn workspace_sources() -> Vec<(String, String)> {
     let root = repo_root();
     workspace_rs_files()
         .iter()

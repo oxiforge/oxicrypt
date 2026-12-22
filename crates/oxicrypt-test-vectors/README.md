@@ -1,6 +1,6 @@
 # oxicrypt-test-vectors
 
-KAT constants for oxicrypt power-up self-tests (generated): from NIST, and for HMAC computed independently
+KAT constants for oxicrypt power-up self-tests (generated): from NIST, and for HMAC and four-way SHAKE128 computed independently
 
 Part of [oxicrypt](https://github.com/oxiforge/oxicrypt) — a cryptographic module targeting
 FIPS 140-3 Level 1, written entirely in Rust. No C, and no FFI into legacy

@@ -228,8 +228,9 @@ pub fn sha224(data: &[u8]) -> Result<[u8; DIGEST_SIZE], Error> {
 /// # Errors
 ///
 /// Returns [`Error::NotOperational`] unless the module is operational
-/// before and after the computation and [`Error::AlgorithmRestricted`]
-/// under a profile that does not permit [`Service::Sha224`].
+/// before and after the computation, [`Error::AlgorithmRestricted`] under a
+/// profile that does not permit [`Service::Sha224`] and
+/// [`Error::InvalidInput`] when `data` is longer than 2^61 − 1 bytes.
 pub fn sha224_into(data: &[u8], out: &mut [u8; DIGEST_SIZE]) -> Result<(), Error> {
     let mut h = Sha224::new()?;
     h.update(data);

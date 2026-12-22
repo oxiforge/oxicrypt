@@ -312,8 +312,24 @@ fn implementation_info_matches_rust() {
     .expect("the module initialises");
     assert_eq!(oxi_active_acceleration(), 1);
     assert_eq!(matches_rust(LISTS, over_the_test_list), [2, 1, 1, 0, 2]);
-    assert_eq!(
-        matches_rust(implementation_lists(), exported).len(),
-        oxi_implementation_count()
-    );
+    let count = matches_rust(implementation_lists(), exported).len();
+    assert!(count > 0);
+    assert_eq!(count, oxi_implementation_count());
+}
+
+/// No two accelerated entries of the module's lists share a name, which is
+/// what `OXI_REQUIRE_ACCEL` tells them apart by.
+#[test]
+fn implementation_names_are_unique() {
+    let mut names: Vec<&CStr> = power_up::IMPLEMENTATIONS
+        .iter()
+        .flat_map(|list| list.iter())
+        .filter(|entry| entry.accelerated)
+        .map(|entry| entry.name)
+        .collect();
+    assert!(!names.is_empty());
+    let listed = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), listed);
 }

@@ -4,61 +4,16 @@
 //! another state than `Operational` runs in a process of its own.
 
 // Each test target uses a part of this file.
-#![allow(dead_code, unreachable_pub)]
+#![allow(dead_code, unreachable_pub, unused_imports)]
+
+pub mod accel;
+mod isolated;
+pub use isolated::{isolated, isolated_case};
 
 use oxicrypt_module::{
-    AlgorithmProfile, Error, KatEntry, State, enter_error_state, initialize_with_tests, state,
+    Acceleration, AlgorithmProfile, Error, KatEntry, State, acceleration, enter_error_state,
+    initialize_with, initialize_with_tests, state,
 };
-
-/// Set, to the name of the case, in the child process that runs it.
-const CHILD: &str = "OXICRYPT_TEST_CASE";
-
-/// The arguments the child is started with, after the test's name.
-const CHILD_ARGS: [&str; 2] = ["--exact", "--test-threads=1"];
-
-/// Runs `body` in a process of its own, as the case `case` of the test
-/// `name` in the module `module` (`module_path!()`).
-///
-/// In the parent it re-executes this binary for that one test and checks
-/// that exactly it ran and passed. In the child it runs the body of the
-/// case the child was started for and skips the others.
-pub fn isolated_case(module: &str, name: &str, case: &str, body: impl FnOnce()) {
-    if let Some(wanted) = std::env::var_os(CHILD) {
-        // The parent's own arguments. A variable inherited from the shell
-        // would otherwise skip every case and pass.
-        assert!(
-            CHILD_ARGS
-                .iter()
-                .all(|arg| std::env::args().any(|a| a == *arg)),
-            "{CHILD} is set in a process this test did not start"
-        );
-        if wanted == case {
-            body();
-        }
-        return;
-    }
-    let test = match module.split_once("::") {
-        Some((_, path)) => std::format!("{path}::{name}"),
-        None => std::string::String::from(name),
-    };
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg(&test)
-        .args(CHILD_ARGS)
-        .env(CHILD, case)
-        .output()
-        .unwrap();
-    let stdout = std::string::String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success() && stdout.contains("test result: ok. 1 passed"),
-        "{test} [{case}] did not pass in its own process:\n{stdout}{}",
-        std::string::String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// [`isolated_case`] for a test with one case.
-pub fn isolated(module: &str, name: &str, body: impl FnOnce()) {
-    isolated_case(module, name, "only", body);
-}
 
 /// Stands in for the pre-operational integrity test, which cannot pass in an
 /// unsigned test binary.
@@ -68,11 +23,45 @@ pub const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
 }];
 
 /// Makes the module operational, unless a test of this process already did.
+/// The acceleration setting is on in a run that names accelerated
+/// implementations to require, so that such a run repeats the algorithm
+/// tests on them. In any other run it is off, unless the test turned it on
+/// before.
 pub fn ensure_initialized() {
-    match initialize_with_tests(UNSIGNED_TEST_BINARY, oxicrypt_sha::KATS) {
+    if accel::is_set() {
+        initialize_under(Acceleration::On);
+    } else if acceleration() == Acceleration::Off {
+        initialize_under(Acceleration::Off);
+    }
+}
+
+/// Makes the module operational under `setting`, unless a test of this
+/// process already did.
+pub fn initialize_under(setting: Acceleration) {
+    // Miri cannot run a probe, so there the accelerated implementations stay
+    // untested.
+    let skipped = |test: &KatEntry| {
+        cfg!(miri)
+            && oxicrypt_sha::IMPLEMENTATIONS
+                .iter()
+                .any(|entry| entry.accelerated && entry.self_test == test.name)
+    };
+    let tests: std::vec::Vec<KatEntry> = oxicrypt_sha::KATS
+        .iter()
+        .filter(|test| !skipped(test))
+        .copied()
+        .collect();
+    match initialize_with(
+        UNSIGNED_TEST_BINARY,
+        &tests,
+        AlgorithmProfile::Unrestricted,
+        setting,
+    ) {
         Ok(()) | Err(Error::AlreadyInitialized) => {}
         Err(e) => panic!("{e}"),
     }
+    // An earlier start-up of this process may have asked for the other.
+    assert_eq!(acceleration(), setting);
 }
 
 /// Every profile with a name for its case.

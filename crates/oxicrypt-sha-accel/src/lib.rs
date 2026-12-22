@@ -1,10 +1,11 @@
-//! CPU-intrinsic SHA-256 acceleration (x86_64 SHA-NI) for `oxicrypt-sha`.
+//! Accelerated implementations of the SHA-256 compression function, for
+//! `oxicrypt-sha`. There is one, [`sha_ni`], over the SHA extensions of
+//! x86-64.
 //!
-//! This is one of the small readily auditable in-boundary crates in the oxicrypt
-//! workspace that use `unsafe`. It implements the sanctioned
-//! **CPU-intrinsic acceleration** category: feature-gated, default-off,
-//! runtime-detected, with equivalence to the portable implementation
-//! proven by KAT + cross-path oracle.
+//! This is one of the in-boundary crates in the oxicrypt workspace that
+//! use `unsafe`: the processor instructions of an accelerated
+//! implementation cannot be called from safe Rust, and `oxicrypt-sha` is
+//! `#![forbid(unsafe_code)]`.
 //! The workspace's `AGENTS.md` names the in-boundary crates that use
 //! `unsafe`, and `tools/doc-guard` checks that list against the crates.
 //! Every in-boundary crate outside that list is
@@ -12,121 +13,238 @@
 //! from this repository (see `docs/security-policy/README.md`), holds
 //! the authoritative accounting.
 //!
-//! # Why a separate crate?
+//! # When an implementation runs
 //!
-//! Invoking the SHA-NI compression path (`_mm_sha256rnds2_epu32` and
-//! the message-schedule helpers behind a `#[target_feature]` boundary)
-//! cannot be expressed in safe Rust. `oxicrypt-sha` carries a literal,
-//! unconditional `#![forbid(unsafe_code)]` that enters the CMVP
-//! conformance argument, so the irreducible `unsafe` lives here — in a
-//! small, audit-shaped crate mirroring the `oxicrypt-zeroize` precedent.
-//! The acceleration changes *where* the FIPS 180-4 §6.2.2 compression
-//! rounds execute (SHA extension units instead of scalar ALU code), not
-//! *what* they compute.
+//! - **Compiled in.** The code is compiled into every build of
+//!   `oxicrypt-sha` and is part of the validated configuration. No cargo
+//!   feature adds or removes it.
+//! - **Selected by the acceleration setting**, off by default. Then
+//!   `oxicrypt-sha` calls no serving function. `Acceleration::On` at
+//!   initialization, or `oxi_init_accel(profile, 1)` in C, turns it on. This
+//!   crate does not read the setting.
+//! - **Self-tested.** An implementation serves only after its own self-test
+//!   has passed at power-up. Until then its serving function returns `false`
+//!   with its arguments untouched, and `oxicrypt-sha` runs the portable
+//!   compression function. On a processor without the instructions that
+//!   self-test computes nothing and the implementation never serves.
 //!
-//! # Containment
+//! # Sensitive security parameters
 //!
-//! - **Default-off.** `oxicrypt-sha` only depends on this crate behind
-//!   its `accel-sha` feature; the portable baseline remains the
-//!   shipping default and default dependency graphs are unchanged.
-//! - **Runtime-detected.** One binary serves all CPUs: a hand-rolled
-//!   CPUID probe (this crate is `no_std`, so
-//!   `is_x86_feature_detected!` is unavailable) checks leaf 7
-//!   sub-leaf 0 EBX bit 29 (SHA) plus the required SSE bits and caches
-//!   the verdict in an `AtomicU8`.
-//! - **Fail-portable.** [`sha256_compress`] returns `false` — leaving
-//!   `state` untouched — whenever SHA-NI is absent (or on any
-//!   non-x86_64 target, where this crate compiles to a stub). The caller
-//!   then runs its portable path; a wrong digest is unreachable.
+//! The message words, the working variables and the chaining value can be
+//! secret. They are kept in one aggregate, zeroized before the function
+//! returns. Copies the compiler makes in registers or on the stack are
+//! outside what the code can zeroize.
 //!
-//! # Scope
+//! # The `fault-injection` feature (default OFF)
 //!
-//! SHA-256 compression only. SHA-1 acceleration is explicitly out of
-//! scope (legacy-use algorithm). There is no AArch64 SHA2 intrinsics
-//! path.
+//! It compiles the counter of served calls that tests read, and nothing
+//! else.
 
 #![no_std]
-// This crate deliberately uses unsafe for CPU intrinsics and CPUID.
-// The workspace's `AGENTS.md` names the other in-boundary crates that
-// use unsafe; every other in-boundary crate forbids it.
 #![deny(unsafe_op_in_unsafe_fn)]
 
-/// Returns `true` if the running CPU supports the SHA-NI accelerated
-/// SHA-256 compression path (x86_64 with SHA + SSE2 + SSSE3 + SSE4.1).
-///
-/// The first call probes CPUID; the verdict is cached in an `AtomicU8`
-/// so subsequent calls are a single relaxed atomic load. On non-x86_64
-/// targets this is a constant `false`.
-#[must_use]
-pub fn sha256_compress_available() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        x86_64_sha_ni::available()
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
-}
+#[cfg(test)]
+extern crate std;
 
-/// SHA-256 compression of one 512-bit block via SHA-NI, if available.
-///
-/// `state` is the running FIPS 180-4 hash value H (eight 32-bit words,
-/// `H[0]` first); `block` is one 64-byte message block. The contract
-/// matches the portable compression function in `oxicrypt-sha`
-/// byte-for-byte: same state layout, same big-endian word loads, same
-/// §6.2.2 round logic — only the execution unit differs.
-///
-/// Returns `true` if the accelerated compression ran (in which case
-/// `state` has been advanced by one block), or `false` if SHA-NI is
-/// unavailable on this CPU or target — in which case `state` is
-/// **untouched** and the caller must run its portable compression
-/// instead. This fail-portable contract makes a silently wrong digest
-/// unreachable: there is no code path that partially applies the block.
-#[doc(hidden)]
-pub fn sha256_compress(state: &mut [u32; 8], block: &[u8; 64]) -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        x86_64_sha_ni::compress(state, block)
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        // Unreachable-by-contract stub: callers dispatch on
-        // `sha256_compress_available()`, which is `false` here. Returning
-        // `false` (state untouched) keeps the contract total and safe even
-        // for callers that skip the availability check.
-        let _ = (state, block);
-        false
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-mod x86_64_sha_ni {
-    //! SHA-NI implementation, structured after the canonical Intel
-    //! reference flow (lane-pair ABEF/CDGH layout, four rounds per
-    //! `SHA256RNDS2` pair, `SHA256MSG1`/`SHA256MSG2` schedule extension).
+pub mod sha_ni {
+    //! The SHA-256 compression function on the SHA extensions of x86-64
+    //! (SHA, SSE4.1, SSSE3 and SSE2). On another architecture the probe is
+    //! the constant `false`.
     //!
-    //! Lints: lane packing/unpacking reinterprets `u32` words as the
-    //! `i32` lanes the intrinsics are typed over (no numeric meaning),
-    //! and every index below is statically bounded by a constant or a
-    //! `for … in N..M` loop — mirroring the lint posture of
-    //! `oxicrypt-sha`'s own compression module.
-    #![allow(
-        clippy::cast_possible_wrap,
-        clippy::cast_sign_loss,
-        clippy::indexing_slicing,
-        clippy::arithmetic_side_effects
+    //! The lint allows cover the reinterpretation of `u32` words as the `i32`
+    //! lanes the intrinsics take, and index arithmetic whose bounds are
+    //! constants.
+    #![cfg_attr(
+        target_arch = "x86_64",
+        allow(
+            clippy::cast_possible_wrap,
+            clippy::cast_sign_loss,
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects
+        )
     )]
 
+    #[cfg(target_arch = "x86_64")]
     use core::arch::x86_64::{
         __cpuid_count, __m128i, _mm_add_epi32, _mm_alignr_epi8, _mm_blend_epi16, _mm_extract_epi32,
-        _mm_set_epi32, _mm_sha256msg1_epu32, _mm_sha256msg2_epu32, _mm_sha256rnds2_epu32,
-        _mm_shuffle_epi32,
+        _mm_set_epi32, _mm_setzero_si128, _mm_sha256msg1_epu32, _mm_sha256msg2_epu32,
+        _mm_sha256rnds2_epu32, _mm_shuffle_epi32, CpuidResult,
     };
+    #[cfg(target_arch = "x86_64")]
+    use core::hint::black_box;
+    #[cfg(any(test, feature = "fault-injection"))]
+    use core::sync::atomic::AtomicU64;
     use core::sync::atomic::{AtomicU8, Ordering};
 
-    /// Round constants K from FIPS 180-4 §4.2.2 — identical to the table
-    /// in `oxicrypt-sha`; the KAT + cross-path oracle would catch drift.
+    const NOT_PROBED: u8 = 0;
+    const UNAVAILABLE: u8 = 1;
+    const AVAILABLE: u8 = 2;
+    const TESTED: u8 = 3;
+
+    /// One of the four values above. Only a probe moves it from `NOT_PROBED`,
+    /// only `self_test` moves it to `TESTED`, and nothing moves it back.
+    static STATE: AtomicU8 = AtomicU8::new(NOT_PROBED);
+
+    /// The calls that [`served`] returns.
+    #[cfg(any(test, feature = "fault-injection"))]
+    static SERVED: AtomicU64 = AtomicU64::new(0);
+
+    /// Returns `true` if the processor has the instructions of this
+    /// implementation. The first call in a process reads its feature words;
+    /// later calls read the recorded answer.
+    #[must_use]
+    pub fn available() -> bool {
+        if STATE.load(Ordering::Relaxed) == NOT_PROBED {
+            record_probe(probe());
+        }
+        matches!(STATE.load(Ordering::Relaxed), AVAILABLE | TESTED)
+    }
+
+    /// Returns `true` once the self-test of this implementation has passed in
+    /// this process.
+    #[must_use]
+    pub fn tested() -> bool {
+        STATE.load(Ordering::Relaxed) == TESTED
+    }
+
+    /// Runs the SHA-256 compression function (FIPS 180-4 §6.2.2) over
+    /// `block` and returns `true`, once [`tested`] is true.
+    ///
+    /// `state` is the hash value H, `H[0]` first, and `block` one 64-byte
+    /// message block. Until then it returns `false` with `state` untouched,
+    /// and the caller runs another implementation.
+    #[must_use]
+    pub fn compress256(state: &mut [u32; 8], block: &[u8; 64]) -> bool {
+        if !tested() {
+            return false;
+        }
+        compress(state, block);
+        #[cfg(any(test, feature = "fault-injection"))]
+        SERVED.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    /// Runs the self-test of this implementation. If the probe is false it
+    /// returns `None` and does not call `check`. Otherwise it hands `check`
+    /// the compression function, which computes whatever [`tested`] says,
+    /// records the implementation as tested when `check` returns `true`, and
+    /// returns the result of `check`.
+    ///
+    /// For the power-up self-test of `oxicrypt-sha` alone. A `check` that
+    /// compares nothing would let an untested implementation serve.
+    #[doc(hidden)]
+    pub fn self_test(check: impl FnOnce(fn(&mut [u32; 8], &[u8; 64])) -> bool) -> Option<bool> {
+        if !available() {
+            return None;
+        }
+        let passed = check(compress);
+        if passed {
+            // It fails when an earlier self-test already recorded the state.
+            let _ = STATE.compare_exchange(AVAILABLE, TESTED, Ordering::Relaxed, Ordering::Relaxed);
+        }
+        Some(passed)
+    }
+
+    /// The calls of [`compress256`] in this process that did the work. The
+    /// calls a self-test makes are not among them.
+    #[cfg(any(test, feature = "fault-injection"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn served() -> u64 {
+        SERVED.load(Ordering::Relaxed)
+    }
+
+    /// Records the answer of the probe unless the state has left
+    /// `NOT_PROBED`: another probe computed the same answer, and `self_test`
+    /// a later state.
+    fn record_probe(answer: bool) {
+        let _ = STATE.compare_exchange(
+            NOT_PROBED,
+            if answer { AVAILABLE } else { UNAVAILABLE },
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// The CPUID words the decision reads.
+    #[cfg(target_arch = "x86_64")]
+    #[derive(Clone, Copy)]
+    struct FeatureWords {
+        /// Leaf 0, EAX: the highest leaf.
+        max_leaf: u32,
+        leaf1_ecx: u32,
+        leaf1_edx: u32,
+        /// Leaf 7, sub-leaf 0; 0 when the leaf does not exist.
+        leaf7_ebx: u32,
+    }
+
+    /// Leaf 1, EDX.
+    #[cfg(target_arch = "x86_64")]
+    const SSE2: u32 = 1 << 26;
+    /// Leaf 1, ECX.
+    #[cfg(target_arch = "x86_64")]
+    const SSSE3: u32 = 1 << 9;
+    /// Leaf 1, ECX.
+    #[cfg(target_arch = "x86_64")]
+    const SSE41: u32 = 1 << 19;
+    /// Leaf 7, EBX.
+    #[cfg(target_arch = "x86_64")]
+    const SHA: u32 = 1 << 29;
+
+    /// Whether `words` are those of a processor with the instructions. They
+    /// use the SSE registers alone, which every x86-64 operating system saves
+    /// and restores, so it needs no word of the operating system.
+    #[cfg(target_arch = "x86_64")]
+    const fn has_instructions(words: FeatureWords) -> bool {
+        words.max_leaf >= 7
+            && words.leaf1_edx & SSE2 != 0
+            && words.leaf1_ecx & SSSE3 != 0
+            && words.leaf1_ecx & SSE41 != 0
+            && words.leaf7_ebx & SHA != 0
+    }
+
+    /// Reads the words through `cpuid`, which reads sub-leaf 0 of the leaf it
+    /// is given. It asks for leaf 7 only when the leaf exists.
+    #[cfg(target_arch = "x86_64")]
+    fn read_words(cpuid: impl Fn(u32) -> CpuidResult) -> FeatureWords {
+        let max_leaf = cpuid(0).eax;
+        let leaf1 = cpuid(1);
+        FeatureWords {
+            max_leaf,
+            leaf1_ecx: leaf1.ecx,
+            leaf1_edx: leaf1.edx,
+            leaf7_ebx: if max_leaf >= 7 { cpuid(7).ebx } else { 0 },
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn probe() -> bool {
+        has_instructions(read_words(|leaf| __cpuid_count(leaf, 0)))
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    const fn probe() -> bool {
+        false
+    }
+
+    /// The compression function, whatever the state. Its two callers reach it
+    /// only after the probe has answered `true`.
+    #[cfg(target_arch = "x86_64")]
+    fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+        // SAFETY: `compress_on_sha_extensions` needs a processor with SHA,
+        // SSE2, SSSE3 and SSE4.1. `compress256` calls this function in the
+        // state `TESTED`, and `self_test` hands it out after `available`
+        // returned `true`. Both states follow only a probe that found the
+        // four, and a processor does not lose them.
+        unsafe { compress_on_sha_extensions(state, block) }
+    }
+
+    /// Never called: the probe is `false` on this architecture.
+    #[cfg(not(target_arch = "x86_64"))]
+    fn compress(_state: &mut [u32; 8], _block: &[u8; 64]) {}
+
+    /// Round constants K from FIPS 180-4 §4.2.2.
+    #[cfg(target_arch = "x86_64")]
     #[rustfmt::skip]
     const K: [u32; 64] = [
         0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5,
@@ -147,303 +265,156 @@ mod x86_64_sha_ni {
         0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2,
     ];
 
-    // Detection-cache states. A single byte cannot tear, and the probe is
-    // idempotent (CPUID is a pure read of fixed CPU state), so a benign
-    // first-call race at worst probes twice and stores the same verdict.
-    const NOT_PROBED: u8 = 0;
-    const UNAVAILABLE: u8 = 1;
-    const AVAILABLE: u8 = 2;
-
-    static DETECTED: AtomicU8 = AtomicU8::new(NOT_PROBED);
-
-    pub(crate) fn available() -> bool {
-        match DETECTED.load(Ordering::Relaxed) {
-            AVAILABLE => true,
-            UNAVAILABLE => false,
-            _ => {
-                let avail = probe();
-                DETECTED.store(
-                    if avail { AVAILABLE } else { UNAVAILABLE },
-                    Ordering::Relaxed,
-                );
-                avail
-            }
-        }
-    }
-
-    /// Hand-rolled CPUID probe for SHA-NI plus the SSE levels the
-    /// compression function enables (`no_std`, so the std
-    /// `is_x86_feature_detected!` macro is unavailable here).
-    fn probe() -> bool {
-        /// CPUID leaf 1 EDX bit 26 — SSE2.
-        const LEAF1_EDX_SSE2: u32 = 1 << 26;
-        /// CPUID leaf 1 ECX bit 9 — SSSE3.
-        const LEAF1_ECX_SSSE3: u32 = 1 << 9;
-        /// CPUID leaf 1 ECX bit 19 — SSE4.1.
-        const LEAF1_ECX_SSE41: u32 = 1 << 19;
-        /// CPUID leaf 7 sub-leaf 0 EBX bit 29 — SHA extensions.
-        const LEAF7_EBX_SHA: u32 = 1 << 29;
-
-        // `__cpuid_count` is a safe intrinsic on x86_64 (the CPUID
-        // instruction is architecturally guaranteed — long mode cannot be
-        // entered without it, and it only reads fixed processor
-        // identification registers). Leaf 7 is only consulted after
-        // leaf 0 confirms it exists.
-        if __cpuid_count(0, 0).eax < 7 {
-            return false;
-        }
-        let leaf1 = __cpuid_count(1, 0);
-        let leaf7 = __cpuid_count(7, 0);
-        (leaf1.edx & LEAF1_EDX_SSE2) != 0
-            && (leaf1.ecx & LEAF1_ECX_SSSE3) != 0
-            && (leaf1.ecx & LEAF1_ECX_SSE41) != 0
-            && (leaf7.ebx & LEAF7_EBX_SHA) != 0
-    }
-
-    pub(crate) fn compress(state: &mut [u32; 8], block: &[u8; 64]) -> bool {
-        if !available() {
-            return false;
-        }
-        // SAFETY: `available()` has confirmed via CPUID — cached, but
-        // probed on this very machine — that the CPU supports the sha,
-        // sse2, ssse3, and sse4.1 target features, which is exactly the
-        // precondition for calling the `#[target_feature]` function
-        // `compress_sha_ni`. CPU features cannot be revoked at runtime.
-        unsafe { compress_sha_ni(state, block) };
-        true
-    }
-
-    /// Pack four `u32` words into one 128-bit lane set (`w0` in lane 0).
-    #[target_feature(enable = "sse2")]
-    fn lanes(w3: u32, w2: u32, w1: u32, w0: u32) -> __m128i {
-        _mm_set_epi32(w3 as i32, w2 as i32, w1 as i32, w0 as i32)
-    }
-
-    /// Big-endian load of message words `W[4*group .. 4*group+4]`
-    /// (FIPS 180-4 §6.2.2 step 1, §3.1 word ordering).
-    #[target_feature(enable = "sse2")]
-    fn msg_lanes(block: &[u8; 64], group: usize) -> __m128i {
-        let w = |i: usize| -> u32 {
-            let off = (group * 4 + i) * 4;
-            u32::from_be_bytes([block[off], block[off + 1], block[off + 2], block[off + 3]])
-        };
-        lanes(w(3), w(2), w(1), w(0))
-    }
-
-    /// Round-constant lane set `K[4*group .. 4*group+4]` (§4.2.2).
-    #[target_feature(enable = "sse2")]
-    fn k_lanes(group: usize) -> __m128i {
-        let base = group * 4;
-        lanes(K[base + 3], K[base + 2], K[base + 1], K[base])
-    }
-
-    /// Four rounds of the §6.2.2 step-3 loop. `wk` carries
-    /// `W[t]+K[t] .. W[t+3]+K[t+3]`; each `SHA256RNDS2` consumes two.
-    #[target_feature(enable = "sha,sse2")]
-    fn rounds4(abef: &mut __m128i, cdgh: &mut __m128i, wk: __m128i) {
-        *cdgh = _mm_sha256rnds2_epu32(*cdgh, *abef, wk);
-        let wk_hi = _mm_shuffle_epi32::<0x0E>(wk);
-        *abef = _mm_sha256rnds2_epu32(*abef, *cdgh, wk_hi);
-    }
-
-    /// Message-schedule extension (§6.2.2 step 1, t in 16..64): derives
-    /// the next four `W` words from the previous sixteen.
-    #[target_feature(enable = "sha,sse2,ssse3")]
-    fn schedule(w0: __m128i, w1: __m128i, w2: __m128i, w3: __m128i) -> __m128i {
-        let t = _mm_sha256msg1_epu32(w0, w1);
-        let t = _mm_add_epi32(t, _mm_alignr_epi8::<4>(w3, w2));
-        _mm_sha256msg2_epu32(t, w3)
-    }
-
-    /// SHA-256 compression of one 512-bit block using the SHA extensions.
+    /// Every named intermediate of one compression, zeroized when it drops.
     ///
-    /// Same FIPS 180-4 §6.2.2 logic as the portable path; the SHA
-    /// extension instructions work on an ABEF/CDGH lane-pair layout, so
-    /// the prologue/epilogue shuffles translate the linear `[a..h]`
-    /// state in and out of that layout (canonical Intel reference flow).
-    #[target_feature(enable = "sha,sse2,ssse3,sse4.1")]
-    fn compress_sha_ni(state: &mut [u32; 8], block: &[u8; 64]) {
-        // Prologue: [a,b,c,d|e,f,g,h] -> ABEF / CDGH lane pairs.
-        let dcba = lanes(state[3], state[2], state[1], state[0]);
-        let hgfe = lanes(state[7], state[6], state[5], state[4]);
-        let cdab = _mm_shuffle_epi32::<0xB1>(dcba);
-        let efgh = _mm_shuffle_epi32::<0x1B>(hgfe);
-        let mut abef = _mm_alignr_epi8::<8>(cdab, efgh);
-        let mut cdgh = _mm_blend_epi16::<0xF0>(efgh, cdab);
-
-        let abef_save = abef;
-        let cdgh_save = cdgh;
-
-        // Message schedule W[0..16] (step 1).
-        let mut w0 = msg_lanes(block, 0);
-        let mut w1 = msg_lanes(block, 1);
-        let mut w2 = msg_lanes(block, 2);
-        let mut w3 = msg_lanes(block, 3);
-
-        // Rounds 0..16 consume the message words directly (step 3).
-        rounds4(&mut abef, &mut cdgh, _mm_add_epi32(w0, k_lanes(0)));
-        rounds4(&mut abef, &mut cdgh, _mm_add_epi32(w1, k_lanes(1)));
-        rounds4(&mut abef, &mut cdgh, _mm_add_epi32(w2, k_lanes(2)));
-        rounds4(&mut abef, &mut cdgh, _mm_add_epi32(w3, k_lanes(3)));
-
-        // Rounds 16..64 extend the schedule four words at a time.
-        for group in 4..16 {
-            let wn = schedule(w0, w1, w2, w3);
-            rounds4(&mut abef, &mut cdgh, _mm_add_epi32(wn, k_lanes(group)));
-            (w0, w1, w2, w3) = (w1, w2, w3, wn);
-        }
-
-        // Step 4: fold the working variables back into H.
-        abef = _mm_add_epi32(abef, abef_save);
-        cdgh = _mm_add_epi32(cdgh, cdgh_save);
-
-        // Epilogue: ABEF / CDGH -> [a,b,c,d|e,f,g,h].
-        let feba = _mm_shuffle_epi32::<0x1B>(abef);
-        let dchg = _mm_shuffle_epi32::<0xB1>(cdgh);
-        let dcba_out = _mm_blend_epi16::<0xF0>(feba, dchg);
-        let hgfe_out = _mm_alignr_epi8::<8>(dchg, feba);
-
-        state[0] = _mm_extract_epi32::<0>(dcba_out) as u32;
-        state[1] = _mm_extract_epi32::<1>(dcba_out) as u32;
-        state[2] = _mm_extract_epi32::<2>(dcba_out) as u32;
-        state[3] = _mm_extract_epi32::<3>(dcba_out) as u32;
-        state[4] = _mm_extract_epi32::<0>(hgfe_out) as u32;
-        state[5] = _mm_extract_epi32::<1>(hgfe_out) as u32;
-        state[6] = _mm_extract_epi32::<2>(hgfe_out) as u32;
-        state[7] = _mm_extract_epi32::<3>(hgfe_out) as u32;
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    extern crate std;
-
-    use super::{sha256_compress, sha256_compress_available};
-
-    /// Initial hash value H(0) from FIPS 180-4 §5.3.3.
-    const H0: [u32; 8] = [
-        0x6a09_e667,
-        0xbb67_ae85,
-        0x3c6e_f372,
-        0xa54f_f53a,
-        0x510e_527f,
-        0x9b05_688c,
-        0x1f83_d9ab,
-        0x5be0_cd19,
-    ];
-
-    /// SHA-256("abc") digest words — NIST SHA-256 example.
-    const ABC_DIGEST_WORDS: [u32; 8] = [
-        0xba78_16bf,
-        0x8f01_cfea,
-        0x4141_40de,
-        0x5dae_2223,
-        0xb003_61a3,
-        0x9617_7a9c,
-        0xb410_ff61,
-        0xf200_15ad,
-    ];
-
-    /// The single padded block for the one-block message "abc"
-    /// (§5.1.1 padding: 0x80, zeros, 64-bit big-endian bit length 24).
-    fn abc_block() -> [u8; 64] {
-        let mut block = [0u8; 64];
-        block[..3].copy_from_slice(b"abc");
-        block[3] = 0x80;
-        block[63] = 0x18;
-        block
-    }
-
-    #[test]
-    fn kat_abc_matches_fips_180_4_appendix_b1() {
-        if !sha256_compress_available() {
-            // No SHA-NI on this host: the accelerated path is untestable
-            // here; the fail-portable contract is covered below.
-            return;
-        }
-        let mut state = H0;
-        assert!(sha256_compress(&mut state, &abc_block()));
-        assert_eq!(state, ABC_DIGEST_WORDS);
-    }
-
-    #[test]
-    fn unavailable_leaves_state_untouched() {
-        // On targets/CPUs without SHA-NI, the contract is: return false,
-        // state byte-identical. On SHA-NI hosts this test still verifies
-        // the true-path advances state (i.e. it is never a silent no-op).
-        let mut state = H0;
-        let ran = sha256_compress(&mut state, &abc_block());
-        if ran {
-            assert_ne!(state, H0);
-        } else {
-            assert_eq!(state, H0);
-        }
+    /// The instructions take the working variables a to h as two vectors,
+    /// with a, b, e, f in the first and c, d, g, h in the second.
+    #[cfg(target_arch = "x86_64")]
+    struct Working {
+        /// The last sixteen words of the message schedule W.
+        w: [__m128i; 4],
+        /// The working variables.
+        v: [__m128i; 2],
+        /// The chaining value, in the order of `v`.
+        saved: [__m128i; 2],
+        /// W + K of the next rounds.
+        wk: [__m128i; 1],
     }
 
     #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn detection_agrees_with_std_runtime_detection() {
-        // Cross-path oracle for the hand-rolled CPUID probe: std's
-        // is_x86_feature_detected! must agree in both directions. On a
-        // SHA-NI host this asserts
-        // available() == true; on older x86_64 it asserts false — so the
-        // test is meaningful everywhere and skips nowhere on x86_64.
-        let std_says = std::arch::is_x86_feature_detected!("sha")
-            && std::arch::is_x86_feature_detected!("sse2")
-            && std::arch::is_x86_feature_detected!("ssse3")
-            && std::arch::is_x86_feature_detected!("sse4.1");
-        assert_eq!(sha256_compress_available(), std_says);
-    }
-
-    #[cfg(not(target_arch = "x86_64"))]
-    #[test]
-    fn detection_is_false_off_x86_64() {
-        assert!(!sha256_compress_available());
-    }
-
-    #[test]
-    fn detection_is_idempotent() {
-        let first = sha256_compress_available();
-        for _ in 0..1000 {
-            assert_eq!(sha256_compress_available(), first);
+    impl Drop for Working {
+        #[inline]
+        fn drop(&mut self) {
+            oxicrypt_zeroize::zeroize_m128(&mut self.w);
+            oxicrypt_zeroize::zeroize_m128(&mut self.v);
+            oxicrypt_zeroize::zeroize_m128(&mut self.saved);
+            oxicrypt_zeroize::zeroize_m128(&mut self.wk);
+            #[cfg(test)]
+            tests::count_wipe(self);
         }
     }
 
-    #[test]
-    fn detection_cache_has_no_torn_state_across_threads() {
-        // The cache is a single AtomicU8 (cannot tear); the probe is
-        // idempotent, so a first-call race stores the same verdict twice.
-        // Hammer it from eight threads and require unanimity with the
-        // main thread's verdict.
-        let expected = sha256_compress_available();
-        let handles: std::vec::Vec<_> = (0..8)
-            .map(|_| {
-                std::thread::spawn(|| {
-                    let first = sha256_compress_available();
-                    for _ in 0..1000 {
-                        assert_eq!(sha256_compress_available(), first);
-                    }
-                    first
-                })
-            })
-            .collect();
-        for h in handles {
-            assert_eq!(h.join().unwrap(), expected);
-        }
+    /// Word `i` of the message block, as a lane.
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    fn word(block: &[u8; 64], i: usize) -> i32 {
+        i32::from_be_bytes(block.as_chunks::<4>().0[i])
     }
 
-    #[test]
-    fn compress_is_deterministic_across_repeated_calls() {
-        // Same block, same starting state => same result every time
-        // (guards against any torn-detection path swap mid-stream).
-        let block = abc_block();
-        let mut reference = H0;
-        let ran = sha256_compress(&mut reference, &block);
-        for _ in 0..100 {
-            let mut state = H0;
-            assert_eq!(sha256_compress(&mut state, &block), ran);
-            assert_eq!(state, reference);
-        }
+    /// Reads words 4 * `GROUP` to 4 * `GROUP` + 3 of the message block
+    /// (FIPS 180-4 §6.2.2 step 1).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "sha,sse2,ssse3,sse4.1")]
+    fn load<const GROUP: usize>(s: &mut Working, block: &[u8; 64]) {
+        s.w[GROUP] = _mm_set_epi32(
+            word(block, 4 * GROUP + 3),
+            word(block, 4 * GROUP + 2),
+            word(block, 4 * GROUP + 1),
+            word(block, 4 * GROUP),
+        );
     }
+
+    /// Replaces the four oldest words of the schedule, at `AT`, with the next
+    /// four (§6.2.2 step 1).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "sha,sse2,ssse3,sse4.1")]
+    fn schedule<const AT: usize>(s: &mut Working) {
+        s.w[AT] = _mm_sha256msg1_epu32(s.w[AT], s.w[(AT + 1) % 4]);
+        s.w[AT] = _mm_add_epi32(
+            s.w[AT],
+            _mm_alignr_epi8::<4>(s.w[(AT + 3) % 4], s.w[(AT + 2) % 4]),
+        );
+        s.w[AT] = _mm_sha256msg2_epu32(s.w[AT], s.w[(AT + 3) % 4]);
+    }
+
+    /// Rounds `first` to `first` + 3 (§6.2.2 step 3), over the schedule words
+    /// at `AT`.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "sha,sse2,ssse3,sse4.1")]
+    fn rounds4<const AT: usize>(s: &mut Working, first: usize) {
+        s.wk[0] = _mm_add_epi32(
+            s.w[AT],
+            _mm_set_epi32(
+                K[(first + 3) % 64] as i32,
+                K[(first + 2) % 64] as i32,
+                K[(first + 1) % 64] as i32,
+                K[first % 64] as i32,
+            ),
+        );
+        s.v[1] = _mm_sha256rnds2_epu32(s.v[1], s.v[0], s.wk[0]);
+        s.wk[0] = _mm_shuffle_epi32::<0x0E>(s.wk[0]);
+        s.v[0] = _mm_sha256rnds2_epu32(s.v[0], s.v[1], s.wk[0]);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "sha,sse2,ssse3,sse4.1")]
+    fn compress_on_sha_extensions(state: &mut [u32; 8], block: &[u8; 64]) {
+        let mut s = Working {
+            w: [_mm_setzero_si128(); 4],
+            v: [_mm_setzero_si128(); 2],
+            saved: [_mm_setzero_si128(); 2],
+            wk: [_mm_setzero_si128(); 1],
+        };
+
+        // Two vectors of four words each to the order of `v`.
+        s.saved[0] = _mm_shuffle_epi32::<0xB1>(_mm_set_epi32(
+            state[3] as i32,
+            state[2] as i32,
+            state[1] as i32,
+            state[0] as i32,
+        ));
+        s.saved[1] = _mm_shuffle_epi32::<0x1B>(_mm_set_epi32(
+            state[7] as i32,
+            state[6] as i32,
+            state[5] as i32,
+            state[4] as i32,
+        ));
+        s.v[0] = _mm_alignr_epi8::<8>(s.saved[0], s.saved[1]);
+        s.v[1] = _mm_blend_epi16::<0xF0>(s.saved[1], s.saved[0]);
+        s.saved = s.v;
+
+        load::<0>(&mut s, block);
+        rounds4::<0>(&mut s, 0);
+        load::<1>(&mut s, block);
+        rounds4::<1>(&mut s, 4);
+        load::<2>(&mut s, block);
+        rounds4::<2>(&mut s, 8);
+        load::<3>(&mut s, block);
+        rounds4::<3>(&mut s, 12);
+        // `black_box` hides the count, so that this stays a loop. Unrolled, it
+        // compiles to code that computes the schedule ahead of the rounds,
+        // keeps part of it on the stack outside `s`, and is slower. The
+        // compiler may ignore `black_box`. That the loop keeps no working
+        // value outside `s` was read in the code of the toolchain that
+        // `rust-toolchain.toml` pins; another toolchain needs a new reading.
+        for first in (16..black_box(64)).step_by(16) {
+            schedule::<0>(&mut s);
+            rounds4::<0>(&mut s, first);
+            schedule::<1>(&mut s);
+            rounds4::<1>(&mut s, first + 4);
+            schedule::<2>(&mut s);
+            rounds4::<2>(&mut s, first + 8);
+            schedule::<3>(&mut s);
+            rounds4::<3>(&mut s, first + 12);
+        }
+
+        // §6.2.2 step 4, then back to the order of `state`.
+        s.v[0] = _mm_add_epi32(s.v[0], s.saved[0]);
+        s.v[1] = _mm_add_epi32(s.v[1], s.saved[1]);
+        s.v[0] = _mm_shuffle_epi32::<0x1B>(s.v[0]);
+        s.v[1] = _mm_shuffle_epi32::<0xB1>(s.v[1]);
+        s.saved[0] = _mm_blend_epi16::<0xF0>(s.v[0], s.v[1]);
+        s.saved[1] = _mm_alignr_epi8::<8>(s.v[1], s.v[0]);
+        state[0] = _mm_extract_epi32::<0>(s.saved[0]) as u32;
+        state[1] = _mm_extract_epi32::<1>(s.saved[0]) as u32;
+        state[2] = _mm_extract_epi32::<2>(s.saved[0]) as u32;
+        state[3] = _mm_extract_epi32::<3>(s.saved[0]) as u32;
+        state[4] = _mm_extract_epi32::<0>(s.saved[1]) as u32;
+        state[5] = _mm_extract_epi32::<1>(s.saved[1]) as u32;
+        state[6] = _mm_extract_epi32::<2>(s.saved[1]) as u32;
+        state[7] = _mm_extract_epi32::<3>(s.saved[1]) as u32;
+    }
+
+    #[cfg(test)]
+    mod tests;
 }

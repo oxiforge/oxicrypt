@@ -998,6 +998,15 @@ mod tests {
             "zeroizes secret buffers; it implements no algorithm",
         ),
         (
+            "oxicrypt_sha_accel",
+            "an accelerated SHA-256 compression; its self-test is an entry of oxicrypt_sha's KATS",
+        ),
+        (
+            "oxicrypt_keccak_accel",
+            "an accelerated four-way Keccak permutation; its self-test is an entry of \
+             oxicrypt_sha's KATS",
+        ),
+        (
             "oxicrypt_test_vectors",
             "vector data that algorithm crates' KATs read; it implements no algorithm",
         ),

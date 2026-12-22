@@ -225,7 +225,7 @@ every platform but Android:
 tar -xzf oxicrypt-cli-<version>-<platform>.tar.gz
 cd oxicrypt-cli-<version>-<platform>
 ./oxi --integrity     # the module verifies its own image, and reports what it covered
-./oxi selftest        # every self-test, named with the NIST vector it checks (currently 119)
+./oxi selftest        # every self-test, named with the NIST vector it checks
 ```
 
 Signed per platform, with a provenance record inside the tarball. `oxi` also
@@ -304,7 +304,7 @@ sequencing.
 | Integrity | ML-DSA-87 signature (FIPS 204) over the module's typed extent, every file-backed byte the loader maps, verified with a public key embedded at build time | ISO/IEC 19790:2012 §7.10.2.2 (technique CAST: IG 10.2.A) |
 
 The self-test harness (`acvp-harness`) runs a known-answer test for every
-algorithm at power-up. Its power-up self-tests (currently 188) include CAVP-sourced vectors (with 9 SP 800-90A §9.3
+algorithm at power-up. Its power-up self-tests include CAVP-sourced vectors (with 9 SP 800-90A §9.3
 prediction-resistance DRBG KATs), plus 3 SP 800-90A §11.3 DRBG health
 tests, each traceable to its published source.
 
@@ -319,8 +319,8 @@ crates/
   oxicrypt-module        State machine, algorithm-profile gating, self-test runner
   oxicrypt-integrity     Pre-operational software integrity check (§7.10.2.2)
   oxicrypt-sha           SHA-2 and SHA-3 hash families, and SHA-1 for HMAC
-  oxicrypt-sha-accel     x86_64 SHA-NI SHA-256 acceleration (default-off `accel-sha` feature)
-  oxicrypt-keccak-accel  x86_64 AVX2 4-way batched Keccak-f[1600] acceleration (default-off `accel-keccak` feature)
+  oxicrypt-sha-accel     x86_64 SHA-NI SHA-256 compression, selected by the acceleration setting
+  oxicrypt-keccak-accel  x86_64 AVX2 four-way Keccak-f[1600] permutation, selected by the acceleration setting
   oxicrypt-xof           SHAKE128, SHAKE256, cSHAKE, KMAC, TupleHash, ParallelHash
   oxicrypt-hmac          HMAC over all 11 approved hashes
   oxicrypt-cmac          AES-CMAC (SP 800-38B)
@@ -374,13 +374,11 @@ are outside the boundary.
 **Zero third-party dependencies in the default build.** Phase 1 requires
 every line of cryptographic code in the default build to be written in-tree in
 pure Rust. Dependencies are re-evaluated per-crate and must be justified in the
-Security Policy before adoption; the only third-party dependencies present are
-gated behind non-default, default-off performance features and never enter the
+Security Policy before adoption; the only third-party dependency present is
+gated behind a non-default, default-off performance feature and never enters the
 CMVP validation-target default build graph: the `parallel` feature on the SLH-DSA and
-lattice crates pulls in `rayon` for data-parallel keygen, and the `accel-sha` /
-`accel-aes` features pull the readily auditable CPU-intrinsic crates. All are justified in
-the Security Policy (the `parallel` rules R75/R77/R83/R84/R85 and the `accel-*`
-auditable-unsafe rules). See **Performance features** below.
+lattice crates pulls in `rayon` for data-parallel keygen, justified in
+the Security Policy (rules R75/R77/R83/R84/R85). See **Performance** below.
 
 **`no_std` by default.** The core algorithm crates use `#![no_std]` with
 `alloc` where necessary, so they compile for embedded and `wasm32` targets with
@@ -408,18 +406,26 @@ have the lists and the limits. CI runs AES, CMAC, DRBG, hash, SHAKE and HMAC
 tests under Miri. The C interface's AES and DRBG functions have
 [fuzz targets](crates/oxicrypt-ffi/fuzz/).
 
-### Performance features
+### Performance
 
-All performance features are **default-OFF, non-validated, and byte-identical to
-the default build** — the validation-target configuration is the portable,
-single-threaded, intrinsic-free default. They exist purely for throughput; their
-equivalence to the default build is argued structurally and corroborated by
-KAT-on/off + determinism oracles per crate (Security Policy).
+**The acceleration setting.** The accelerated SHA-256 compression (SHA-NI) and
+four-way Keccak permutation (AVX2) are compiled into every build and are part of
+the validated configuration. The module's acceleration setting, off by default,
+selects them: `Acceleration::On` in Rust, or `oxi_init_accel(profile, 1)` in C,
+turns it on for the life of the process. Each accelerated implementation is
+self-tested at power-up and serves only after its own self-test has passed; on a
+processor without its instructions the portable one runs. Results are the same
+either way. No service of the library as shipped reaches the four-way
+permutation.
+
+**Performance features.** The cargo features below are **default-OFF,
+non-validated, and byte-identical to the default build**. They exist purely for
+throughput; their equivalence to the default build is argued structurally and
+corroborated by KAT-on/off + determinism oracles per crate (Security Policy).
 
 | Feature | Crate(s) | Effect | Brings in |
 |---------|----------|--------|-----------|
 | `parallel` | `oxicrypt-slh-dsa`, `oxicrypt-ml-kem`, `oxicrypt-ml-dsa` | `rayon` data-parallelism over independent keygen work (WOTS+ & FORS sweeps, matrix-Â expansion) | `rayon` (+ `std`) |
-| `accel-sha` | `oxicrypt-sha` | runtime-detected x86_64 SHA-NI SHA-256 (portable fallback when absent) | `oxicrypt-sha-accel` |
 | `accel-aes` | `oxicrypt-aes` | runtime-detected x86_64 AES-NI block cipher (portable fallback when absent) | `oxicrypt-aes-accel` |
 
 **Entropy-side measurements.** Conditioned-output throughput and the cost of a
@@ -434,8 +440,12 @@ so it has no stated upper bound.
 **Performance build** — enable all throughput options at once:
 
 ```sh
-cargo build --release --features "parallel accel-sha accel-aes"
+cargo build --release --features "parallel accel-aes"
 ```
+
+These features do not turn the acceleration setting on. For accelerated SHA-256
+the program initialises the module with it on: `initialize_with` with
+`Acceleration::On` in Rust, or `oxi_init_accel(profile, 1)` in C.
 
 Each crate's `parallel` feature may also be enabled individually.
 
@@ -445,9 +455,10 @@ does **not** speed up ML-KEM keygen (µs-scale matrix work — `rayon` fork/join
 overhead dominates). Prefer
 enabling `parallel` per-crate where it pays off rather than blanket-enabling it.
 
-SHAKE/Keccak SIMD acceleration (an `accel-xof` path) is **not yet implemented** —
-the worthwhile form is a 4-way-batched permutation needing a batched sponge API;
-see the design-of-record at [`docs/design/avx2-keccak.md`](docs/design/avx2-keccak.md).
+SHAKE and SHA-3 of one message have no accelerated path. The four-way
+permutation speeds up four computations at once, through the batched sponge of
+`oxicrypt-sha`; see the design-of-record at
+[`docs/design/avx2-keccak.md`](docs/design/avx2-keccak.md).
 
 ## ACVP harness
 
@@ -619,7 +630,7 @@ DH-3072 (RFC 3526 Group 15), ML-KEM-512/-768/-1024 (FIPS 203),
 ML-DSA-44/-65/-87 (FIPS 204), SLH-DSA full family — SHA2 + SHAKE — (FIPS 205), LMS — verification across the SP 800-208 §4.1–§4.4 grid (80 pairs) — and XMSS
 (SP 800-208). CNSA 2.0 / CNSA 1.0 / Migration algorithm-profile gating enforced
 across all algorithm crates and the C ABI (`oxicrypt-ffi`). 83 ACVP
-handlers, 188 power-up self-tests and 119 ACVP/CAVP round-trip tests, all
+handlers, the power-up self-tests and 119 ACVP/CAVP round-trip tests, all
 green at this release.
 
 **Phase 3 (current)** — ACVP demo-server grading, gap resolution, and

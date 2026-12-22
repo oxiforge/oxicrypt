@@ -213,7 +213,7 @@ pub(super) struct Implementation {
     pub(super) operation: String,
     pub(super) name: String,
     /// `None` for a portable implementation.
-    module: Option<String>,
+    pub(super) module: Option<String>,
 }
 
 pub(super) struct Definition {
@@ -327,6 +327,14 @@ impl Definition {
         self.crates
             .iter()
             .filter(|c| c.accelerated)
+            .map(|c| c.name.as_str())
+    }
+
+    /// The accelerated crates whose code is in the library.
+    pub(super) fn accelerated_library_crates(&self) -> impl Iterator<Item = &str> {
+        self.crates
+            .iter()
+            .filter(|c| c.accelerated && c.in_library)
             .map(|c| c.name.as_str())
     }
 

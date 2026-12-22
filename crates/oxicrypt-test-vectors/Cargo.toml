@@ -10,7 +10,7 @@ keywords.workspace = true
 categories.workspace = true
 readme = "README.md"
 publish.workspace = true
-description = "KAT constants for oxicrypt power-up self-tests (generated): from NIST, and for HMAC computed independently"
+description = "KAT constants for oxicrypt power-up self-tests (generated): from NIST, and for HMAC and four-way SHAKE128 computed independently"
 
 [lints]
 workspace = true

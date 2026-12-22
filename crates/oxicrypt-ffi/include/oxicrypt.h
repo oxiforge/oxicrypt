@@ -868,7 +868,7 @@ int oxi_active_acceleration(void);
 
  Accepted in every module state. It is fixed for a build of the library
  and may differ between two, so a caller reads it rather than assuming a
- value. It may be 0.
+ value.
 
  # Safety
 

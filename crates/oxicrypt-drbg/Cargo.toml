@@ -32,10 +32,12 @@ oxicrypt-entropy = { workspace = true, features = ["raw-counter"] }
 
 # This crate's own tests compile `seam`, which queues simulated generator
 # results through the platform crate's seams, and fail the module at the state
-# read of a digest through the hash crate's.
+# read of a digest through the hash crate's. Two read how many calls the
+# accelerated SHA-256 compression served.
 [dev-dependencies]
 oxicrypt-platform = { path = "../oxicrypt-platform", features = ["fault-injection"] }
 oxicrypt-sha = { path = "../oxicrypt-sha", features = ["fault-injection"] }
+oxicrypt-sha-accel = { path = "../oxicrypt-sha-accel", features = ["fault-injection"] }
 
 [features]
 default = []

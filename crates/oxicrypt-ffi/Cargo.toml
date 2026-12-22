@@ -45,6 +45,17 @@ oxicrypt-tls-kdf = { workspace = true }
 oxicrypt-zeroize = { workspace = true }
 oxicrypt-platform = { workspace = true }
 
+# For the test that reads which implementation served a call. Path-only: a
+# development dependency on a workspace crate carries no version.
+[dev-dependencies]
+oxicrypt-keccak-accel = { path = "../oxicrypt-keccak-accel", features = ["fault-injection"] }
+oxicrypt-sha-accel = { path = "../oxicrypt-sha-accel", features = ["fault-injection"] }
+oxicrypt-test-vectors = { path = "../oxicrypt-test-vectors" }
+
+[[test]]
+name = "dispatch_follows_the_setting_and_the_tested_state"
+required-features = ["fault-injection"]
+
 [features]
 default = []
 # Exports the oxi_test_* symbols of include/oxicrypt-test.h; never in a release build.

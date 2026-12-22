@@ -5,10 +5,10 @@ use crate::common::{
     each_public, ensure_initialized, isolated, isolated_case, pattern,
 };
 use crate::keccak::{Sponge, Sponge4};
-use crate::seam::{Checkpoint, Inspect, Wipe, all_calls, calls, fail_module_at, wipes};
+use crate::seam::{Checkpoint, Inspect, Run, Wipe, all_calls, calls, fail_module_at, runs, wipes};
 use oxicrypt_module::{
-    Error, KatEntry, SelfTestFailure, State, enter_error_state, initialize_with_tests,
-    require_self_test_started_token, state,
+    Acceleration, Error, KatEntry, SelfTestFailure, State, acceleration, enter_error_state,
+    initialize_with_tests, require_self_test_started_token, state,
 };
 use std::format;
 use std::vec;
@@ -287,6 +287,7 @@ fn buffer_after<T: Digest>(lens: &[usize]) {
     let has_buffer = !T::initial().buffer().is_empty();
     let compressions = calls(T::FUNCTION);
     let scratch = wipes(T::SCRATCH);
+    let portable = runs(Run::PortableCompression);
 
     let mut h = T::internal().unwrap();
     let total: usize = lens.iter().sum();
@@ -307,10 +308,19 @@ fn buffer_after<T: Digest>(lens: &[usize]) {
 
     let made = calls(T::FUNCTION) - compressions;
     assert!(made as usize > total / T::BLOCK);
-    // The accelerated compression keeps no such aggregate.
-    if !(cfg!(feature = "accel-sha") && T::SCRATCH == Wipe::Sha256Scratch) {
-        assert_eq!(wipes(T::SCRATCH) - scratch, made, "{} {lens:?}", T::NAME);
-    }
+    // An accelerated compression wipes an aggregate of its own crate.
+    let portable = if T::SCRATCH == Wipe::Sha256Scratch {
+        runs(Run::PortableCompression) - portable
+    } else {
+        made
+    };
+    assert!(portable == made || (portable == 0 && acceleration() == Acceleration::On));
+    assert_eq!(
+        wipes(T::SCRATCH) - scratch,
+        portable,
+        "{} {lens:?}",
+        T::NAME
+    );
 }
 
 fn buffer_cases<T: Digest>() {
@@ -376,7 +386,7 @@ fn preset_message_len_matches_fed_zeros() {
     assert_eq!(each_counted!(preset_reads_back()), 7);
 }
 
-/// A self-test of [`crate::KATS`].
+/// An algorithm self-test of [`crate::KATS`].
 struct Cast {
     /// The name of its vector's row in `vendor/nist/MANIFEST.toml`.
     row: &'static str,
@@ -402,7 +412,7 @@ macro_rules! cast {
     };
 }
 
-const CASTS: [Cast; 11] = [
+const CASTS: [Cast; crate::ALGORITHM_SELF_TESTS] = [
     cast!("SHA_1", crate::Sha1, crate::sha1::vector_self_test),
     cast!("SHA_224", crate::Sha224, crate::sha224::vector_self_test),
     cast!("SHA_256", crate::Sha256, crate::sha256::vector_self_test),
@@ -445,7 +455,6 @@ const CASTS: [Cast; 11] = [
 /// besides. Each expected value is a whole digest.
 #[test]
 fn cast_shapes() {
-    assert_eq!(crate::KATS.len(), CASTS.len());
     let split = crate::CAST_SPLIT;
     for cast in &CASTS {
         let held = split % cast.block;
@@ -494,7 +503,7 @@ fn cast_constants_are_the_generated_vectors() {
     let nist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/nist");
     let read = |file: &str| std::fs::read_to_string(nist.join(file)).unwrap();
     let manifest = read("MANIFEST.toml");
-    assert_eq!(crate::KATS.len(), CASTS.len());
+    assert!(crate::KATS.len() >= CASTS.len());
     for (cast, kat) in CASTS.iter().zip(crate::KATS) {
         let row = manifest
             .lines()

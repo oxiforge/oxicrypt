@@ -1,6 +1,7 @@
 //! Test entry points, compiled only with the `fault-injection` feature or
 //! in this crate's own tests: a fault at a named checkpoint, a count of the
-//! calls of each compression function and of the permutation, a count of
+//! calls of each compression function and of the permutation, a count of the
+//! runs of each implementation of an operation that has several, a count of
 //! wipes, and a read of an object's state where it lies.
 //!
 //! Every count and the armed fault belong to the calling thread, so a test
@@ -20,6 +21,21 @@ pub enum Function {
     Sha512,
     /// Keccak-f\[1600\]; the four-way permutation counts four calls.
     Keccak,
+}
+
+/// An implementation of an operation that has more than one. An accelerated
+/// one counts here only the runs of its self-test: its own crate counts the
+/// calls it serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Run {
+    /// The portable SHA-256 compression.
+    PortableCompression,
+    /// An accelerated SHA-256 compression, in its self-test.
+    AcceleratedCompression,
+    /// The portable four-way permutation.
+    PortablePermutation,
+    /// An accelerated four-way permutation, in its self-test.
+    AcceleratedPermutation,
 }
 
 /// What a wipe cleared.
@@ -49,9 +65,11 @@ pub enum Checkpoint {
 }
 
 const FUNCTIONS: usize = Function::Keccak as usize + 1;
+const RUNS: usize = Run::AcceleratedPermutation as usize + 1;
 const WIPES: usize = Wipe::Object as usize + 1;
 
 std::thread_local! {
+    static RAN: [Cell<u64>; RUNS] = const { [const { Cell::new(0) }; RUNS] };
     static CALLS: [Cell<u64>; FUNCTIONS] = const { [const { Cell::new(0) }; FUNCTIONS] };
     static CLEARED: [Cell<u64>; WIPES] = const { [const { Cell::new(0) }; WIPES] };
     static ARMED: Cell<Option<Checkpoint>> = const { Cell::new(None) };
@@ -82,6 +100,16 @@ pub fn calls(function: Function) -> u64 {
 #[must_use]
 pub fn all_calls() -> u64 {
     CALLS.with(|slots| slots.iter().map(Cell::get).fold(0, u64::saturating_add))
+}
+
+pub(crate) fn count_run(run: Run) {
+    RAN.with(|slots| add(slots, run as usize, 1));
+}
+
+/// The runs of `run` made on this thread.
+#[must_use]
+pub fn runs(run: Run) -> u64 {
+    RAN.with(|slots| read(slots, run as usize))
 }
 
 /// Counts a wipe of `what`, if it left zeros.

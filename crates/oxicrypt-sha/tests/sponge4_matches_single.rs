@@ -9,7 +9,8 @@
 
 mod common;
 
-use common::ensure_initialized;
+use common::{initialize_under, isolated_case};
+use oxicrypt_module::Acceleration;
 use oxicrypt_sha::keccak::{Sponge, Sponge4};
 
 /// splitmix64, for reproducible inputs.
@@ -26,7 +27,6 @@ fn fill(seed: &mut u64, buf: &mut [u8]) {
 /// Compares [`Sponge4`] with four [`Sponge`]s over input lengths either side
 /// of the rate and outputs of up to three rates.
 fn sponge4_equals_4x_single<const R: usize>(mut seed: u64) {
-    ensure_initialized();
     for domain in [0x1f, 0x06] {
         for in_len in [0, 1, R - 1, R, R + 5, 2 * R + 3] {
             for out_len in [1, R, 3 * R + 7] {
@@ -57,6 +57,11 @@ fn sponge4_equals_4x_single<const R: usize>(mut seed: u64) {
 
 #[test]
 fn sponge4_matches_4x_single() {
-    sponge4_equals_4x_single::<168>(0x5301_4b45_0000_0001);
-    sponge4_equals_4x_single::<136>(0x5301_4b45_0000_0002);
+    for (case, setting) in [("off", Acceleration::Off), ("on", Acceleration::On)] {
+        isolated_case(module_path!(), "sponge4_matches_4x_single", case, || {
+            initialize_under(setting);
+            sponge4_equals_4x_single::<168>(0x5301_4b45_0000_0001);
+            sponge4_equals_4x_single::<136>(0x5301_4b45_0000_0002);
+        });
+    }
 }

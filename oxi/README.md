@@ -165,16 +165,16 @@ integrity (3)
   ok    Module image integrity (ML-DSA-87 signature over the typed extent)
 entropy source (1)
   ok    jitter source, environment row OE-1; assurance only on the tested machine
-sha (11)
+sha (<n>)
   ok    SHA-256 KAT (NIST CAVP SHA256LongMsg Len=1304)
   ...
-aes (33)
+aes (<n>)
   ok    AES-256-GCM KAT (McGrew-Viega test case 15, encrypt+decrypt)
   ...
 ml-kem (4)
   ok    ML-KEM-1024 CAST (key generation, FIPS 203, NIST ACVP vector)
   ...
-119 of 119 self-tests passed
+<total> of <total> self-tests passed
 self-test indicator: PASS
 ```
 

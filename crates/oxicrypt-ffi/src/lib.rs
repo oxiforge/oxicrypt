@@ -546,7 +546,7 @@ fn implementation_lists() -> &'static [&'static [oxicrypt_module::Implementation
 ///
 /// Accepted in every module state. It is fixed for a build of the library
 /// and may differ between two, so a caller reads it rather than assuming a
-/// value. It may be 0.
+/// value.
 ///
 /// # Safety
 ///
@@ -14163,6 +14163,15 @@ mod kat_tests {
         (
             "oxicrypt_zeroize",
             "zeroizes secret buffers; it implements no algorithm",
+        ),
+        (
+            "oxicrypt_sha_accel",
+            "an accelerated SHA-256 compression; its self-test is an entry of oxicrypt_sha's KATS",
+        ),
+        (
+            "oxicrypt_keccak_accel",
+            "an accelerated four-way Keccak permutation; its self-test is an entry of \
+             oxicrypt_sha's KATS",
         ),
         (
             "oxicrypt_test_vectors",

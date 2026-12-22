@@ -14,9 +14,12 @@ disciplined about `unsafe`: **22 of the 29 crates inside the cryptographic bound
 `#![forbid(unsafe_code)]`.** The seven readily auditable in-boundary exceptions, each isolating sanctioned
 `unsafe` in a small dedicated crate, are `oxicrypt-zeroize` (volatile zeroization of critical
 security parameters), the three CPU-intrinsic acceleration crates `oxicrypt-sha-accel` /
-`oxicrypt-aes-accel` / `oxicrypt-keccak-accel` (feature-gated, default-off, runtime-detected,
-equivalence proven by KAT + cross-path oracle), `oxicrypt-timer` (read-only CPU timer/counter
-intrinsics for the entropy source), `oxicrypt-imageread` (the system calls the integrity test needs:
+`oxicrypt-aes-accel` / `oxicrypt-keccak-accel` (runtime-detected, equivalence proven by KAT +
+cross-path oracle; the SHA-256 and four-way Keccak code is compiled into every build and is part of
+the validated configuration, the module's acceleration setting, off by default, selects it with
+`Acceleration::On` or `oxi_init_accel`, and each implementation serves only after its own self-test
+has passed at power-up; the AES code is behind a cargo feature), `oxicrypt-timer` (read-only CPU
+timer/counter intrinsics for the entropy source), `oxicrypt-imageread` (the system calls the integrity test needs:
 kernel-mediated reads of the module's own loaded image, the image path, bound-import resolution and
 the thread id), and `oxicrypt-platform` (the module's own platform calls: the operating-system random
 generator, the process id, and the one process-aware static cell the DRBG seed path holds). Separately,

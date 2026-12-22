@@ -74,10 +74,10 @@ already saturates the chains, the multi-buffer surface does not pay for its unsa
 
 5. **The existing SHA-NI single-stream path.** `oxicrypt-sha-accel` wraps `_mm_sha256rnds2_epu32`
    + the message-schedule extensions behind a `#[target_feature]` + CPUID-probe boundary
-   (`sha256_compress`, fail-portable, `AtomicU8`-cached detection). It is wired into `oxicrypt-sha`
-   behind the default-off `accel-sha` feature. **On a SHA-NI host, every `F` call in a WOTS+ chain
-   already runs on the SHA extension unit** when `accel-sha` is on — this is the incumbent the AVX2
-   multi-buffer path must beat.
+   (`sha_ni::compress256`, fail-portable, `AtomicU8`-cached detection). It is compiled into every
+   build of `oxicrypt-sha` and selected by the module's acceleration setting, off by default. **On a
+   SHA-NI host, every `F` call in a WOTS+ chain already runs on the SHA extension unit** when the
+   setting is on — this is the incumbent the AVX2 multi-buffer path must beat.
 
 6. **The auditable-unsafe precedent + crate count.** Five readily auditable in-boundary `unsafe` crates exist
    today (`oxicrypt-zeroize`, `oxicrypt-sha-accel`, `oxicrypt-aes-accel`, `oxicrypt-keccak-accel`,
@@ -120,7 +120,7 @@ cannot pass green.
 
 A new `oxicrypt-sha-mb` (or `-sha256-mb`) crate exposing
 `sha256_compress_x8(states: &mut [[u32; 8]; 8], blocks: &[[u8; 64]; 8]) -> bool` (the
-multi-buffer analogue of `sha256_compress`), fail-portable, CPUID-gated on AVX2. Then a batched
+multi-buffer analogue of `sha_ni::compress256`), fail-portable, CPUID-gated on AVX2. Then a batched
 WOTS+ caller in `slh_dsa_impl` that groups 8 independent chains and advances them in lockstep,
 calling the kernel once per round of 8 chains instead of 8× scalar/SHA-NI `F` calls.
 
@@ -149,7 +149,7 @@ is purely throughput on legacy silicon.
 
 Do nothing new in unsafe-land. The throughput levers for WOTS+ already exist and compose:
 
-- **`accel-sha` (SHA-NI)** accelerates every `F` evaluation on the dominant host class, single-stream.
+- **The acceleration setting (SHA-NI)** accelerates every `F` evaluation on the dominant host class, single-stream.
 - **`parallel` (rayon)** already parallelizes the WOTS+ chain sweep and FORS sweep across cores
   (`slh_dsa_impl.rs:74`, R77), byte-identical to the sequential build.
 

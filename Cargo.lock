@@ -302,6 +302,10 @@ dependencies = [
 [[package]]
 name = "doc-guard"
 version = "0.28.0"
+dependencies = [
+ "oxicrypt-module",
+ "oxicrypt-sha",
+]
 
 [[package]]
 name = "either"
@@ -644,6 +648,7 @@ dependencies = [
  "oxicrypt-module",
  "oxicrypt-platform",
  "oxicrypt-sha",
+ "oxicrypt-sha-accel",
  "oxicrypt-zeroize",
 ]
 
@@ -707,6 +712,7 @@ dependencies = [
  "oxicrypt-hmac",
  "oxicrypt-integrity",
  "oxicrypt-kdf",
+ "oxicrypt-keccak-accel",
  "oxicrypt-lms",
  "oxicrypt-ml-dsa",
  "oxicrypt-ml-kem",
@@ -714,7 +720,9 @@ dependencies = [
  "oxicrypt-platform",
  "oxicrypt-rsa",
  "oxicrypt-sha",
+ "oxicrypt-sha-accel",
  "oxicrypt-slh-dsa",
+ "oxicrypt-test-vectors",
  "oxicrypt-tls-kdf",
  "oxicrypt-xmss",
  "oxicrypt-xof",
@@ -777,6 +785,7 @@ name = "oxicrypt-keccak-accel"
 version = "0.28.0"
 dependencies = [
  "oxicrypt-sha",
+ "oxicrypt-zeroize",
 ]
 
 [[package]]
@@ -863,6 +872,9 @@ dependencies = [
 [[package]]
 name = "oxicrypt-sha-accel"
 version = "0.28.0"
+dependencies = [
+ "oxicrypt-zeroize",
+]
 
 [[package]]
 name = "oxicrypt-slh-dsa"

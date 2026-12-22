@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Generate the HMAC self-test vectors from an independent reference computation.
+"""Generate the HMAC and four-way SHAKE128 self-test vectors by an independent computation.
 
 No HMAC case NIST publishes has a 14-byte key and a full-length MAC, so the power-up self-tests of
 the eleven HMAC functions take their vectors from here. Every hash and SHAKE self-test has a
-published case of the shape it needs, so this script generates none of those.
+published case of the shape it needs, so this script generates none of those. The self-tests of the
+four-way permutation compute SHAKE128 of four messages at once. The first is that of the SHAKE128
+self-test. NIST publishes no other case with a message and an output of its lengths, both longer
+than the rate, so the other three come from here.
 
 HMAC is computed as FIPS 198-1 Section 4 states it, on byte strings, over the hash functions of
 Python's `hashlib`. The script imports the standard library alone and runs no other program.
@@ -13,7 +16,9 @@ function, a row of `[acvp_server.hmac]` and its test case. Before writing or che
 script compares the SHA-256 of each vendored slice with the one its row records, and recomputes
 that case, and every case of the `HMAC_key_lengths` row, over their leading `macLen` bits. If an
 anchor row is missing, a slice is not the file its row records, a case is not the one its row
-names, or a MAC differs, it names the case, exits 1 and writes nothing.
+names, or a MAC differs, it names the case, exits 1 and writes nothing. The `SHAKE128` row of
+`[independent.shake]` names a row of `[fips202_examples]`, which it holds to the same: the file has
+the recorded SHA-256, and `hashlib` gives the output of its message.
 
 The outputs:
 
@@ -24,15 +29,18 @@ The outputs:
       i mod 251.
   crates/oxicrypt-test-vectors/src/hmac_casts.rs
       the `cast` vectors as Rust constants.
+  crates/oxicrypt-test-vectors/src/shake_casts.rs
+      the three further SHAKE128 cases as Rust constants, each with a message and an output of the
+      lengths of the anchor.
 
-The keys and messages of the `cast` vectors are bytes of a SHA-256 counter stream over an ASCII tag
-naming the function and the field, so regeneration is byte-identical.
+The keys and messages of the `cast` vectors and the SHAKE128 messages are bytes of a SHA-256 counter
+stream over an ASCII tag naming the function and the field, so regeneration is byte-identical.
 
 Usage:
-  gen-hash-cast-vectors.py            check the anchors, then write both files; prints the SHA-256
-                                      for the `HMAC_vectors` row of the manifest
-  gen-hash-cast-vectors.py --check    check the anchors, regenerate in memory and compare with both
-                                      files and with the SHA-256 of the row; writes nothing
+  gen-hash-cast-vectors.py            check the anchors, then write the three files; prints the
+                                      SHA-256 for the `HMAC_vectors` row of the manifest
+  gen-hash-cast-vectors.py --check    check the anchors, regenerate in memory and compare with the
+                                      three files and with the SHA-256 of the row; writes nothing
 
 Exit 0 = pass, 1 = failure.
 """
@@ -48,8 +56,11 @@ VENDOR = REPO / 'vendor' / 'nist'
 JSON_FILES = VENDOR / 'acvp-server' / 'gen-val' / 'json-files'
 RECORD = VENDOR / 'independent' / 'hmac-vectors.json'
 CONSTANTS = REPO / 'crates' / 'oxicrypt-test-vectors' / 'src' / 'hmac_casts.rs'
+SHAKE_CONSTANTS = REPO / 'crates' / 'oxicrypt-test-vectors' / 'src' / 'shake_casts.rs'
 SOURCE = 'scripts/gen-hash-cast-vectors.py'
 
+SHAKE_ANCHOR = 'SHAKE128_Msg1600'
+SHAKE_CASES = 3
 KEY_LENGTH_CASES = 18
 CAST_KEY_BYTES = 14
 CAST_MSG_BYTES = 32
@@ -137,6 +148,28 @@ def anchor(manifest):
     return failures
 
 
+def shake_anchor(manifest):
+    """The failures of the SHAKE128 anchor, and its message and output lengths in bytes."""
+    row = manifest['fips202_examples'].get(SHAKE_ANCHOR)
+    named = manifest.get('independent', {}).get('shake', {}).get('SHAKE128', {})
+    if row is None or named.get('anchor') != f'fips202_examples.{SHAKE_ANCHOR}':
+        return ['SHAKE128: MANIFEST.toml names no anchor case'], (0, 0)
+    data = (VENDOR / row['file']).read_bytes()
+    if hashlib.sha256(data).hexdigest() != row['sha256']:
+        return [f'{SHAKE_ANCHOR}: its file does not have the recorded sha256'], (0, 0)
+    case = json.loads(data)
+    msg, out = bytes.fromhex(case['msg']), bytes.fromhex(case['out'])
+    lengths = (len(msg), len(out))
+    if case['function'] != 'SHAKE128' or lengths != (row['msg_bytes'], row['out_bytes']):
+        return [f'{SHAKE_ANCHOR}: its file is not the case its row names'], lengths
+    if hashlib.shake_128(msg).digest(len(out)) != out:
+        return [f'{SHAKE_ANCHOR} does not match'], lengths
+    recorded = (named['cases'], named['msg_bytes'], named['out_bytes'])
+    if recorded != (SHAKE_CASES, *lengths):
+        return [f'SHAKE128: its row records {recorded}, not {(SHAKE_CASES, *lengths)}'], lengths
+    return [], lengths
+
+
 def stream(tag, length):
     """`length` bytes of SHA-256(tag || counter) for counter = 0, 1, ... as 4-byte big-endian."""
     out = b''
@@ -210,24 +243,56 @@ def constants(vectors):
     return ('\n'.join(lines) + '\n').encode('utf-8')
 
 
+def shake_constants(msg_bytes, out_bytes):
+    lines = [
+        '// SPDX-License-Identifier: Apache-2.0 OR MIT',
+        '//',
+        f'// @generated by {SOURCE} — DO NOT EDIT MANUALLY.',
+        '//',
+        '// The SHAKE128 cases of the four-way permutation self-tests beside that of',
+        '// `SHAKE128_MSG`. NIST does not issue them.',
+    ]
+    msgs = [stream(f'shake128-x4/{i}/msg', msg_bytes) for i in range(1, SHAKE_CASES + 1)]
+    outs = [hashlib.shake_128(msg).digest(out_bytes) for msg in msgs]
+    for name, what, values in (('MSGS', 'messages', msgs), ('OUTS', 'outputs', outs)):
+        lines += [
+            '',
+            f'/// The {what} of the second, third and fourth SHAKE128 case.',
+            f'pub const SHAKE128_X4_{name}: [[u8; {len(values[0])}]; {len(values)}] = [',
+        ]
+        for value in values:
+            lines.append('    [')
+            for at in range(0, len(value), 12):
+                lines.append('        ' + ' '.join(f'0x{b:02x},' for b in value[at : at + 12]))
+            lines.append('    ],')
+        lines.append('];')
+    return ('\n'.join(lines) + '\n').encode('utf-8')
+
+
 def main():
-    parser = argparse.ArgumentParser(description='Generate or check the HMAC self-test vectors.')
+    parser = argparse.ArgumentParser(description='Generate or check the self-test vectors.')
     parser.add_argument('--check', action='store_true',
                         help='compare the regenerated vectors with the files on disk; write nothing')
     args = parser.parse_args()
 
     manifest = tomllib.loads((VENDOR / 'MANIFEST.toml').read_text())
     failures = anchor(manifest)
+    shake_failures, shake_lengths = shake_anchor(manifest)
+    failures += shake_failures
     if failures:
         print('gen-hash-cast-vectors: NIST anchor FAILED', file=sys.stderr)
         for failure in failures:
             print(f'  - {failure}', file=sys.stderr)
         return 1
     print(f'gen-hash-cast-vectors: {len(FUNCTIONS)} anchor cases and {KEY_LENGTH_CASES} key '
-          'length cases of ACVP-Server matched')
+          f'length cases of ACVP-Server and the FIPS 202 example {SHAKE_ANCHOR} matched')
 
     vectors = generate()
-    files = ((RECORD, record(vectors)), (CONSTANTS, constants(vectors)))
+    files = (
+        (RECORD, record(vectors)),
+        (CONSTANTS, constants(vectors)),
+        (SHAKE_CONSTANTS, shake_constants(*shake_lengths)),
+    )
     sha256 = hashlib.sha256(files[0][1]).hexdigest()
     if not args.check:
         for path, data in files:
@@ -246,7 +311,7 @@ def main():
     for failure in failures:
         print(f'FAIL: {failure}', file=sys.stderr)
     if not failures:
-        print('gen-hash-cast-vectors: both files are up to date')
+        print(f'gen-hash-cast-vectors: the {len(files)} files are up to date')
     return 1 if failures else 0
 
 

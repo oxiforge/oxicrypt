@@ -1,8 +1,9 @@
 //! SHA-256 per FIPS 180-4 §6.2, and the streaming state and compression
 //! function it shares with SHA-224.
 //!
-//! With the default-off `accel-sha` feature the compression function runs
-//! `oxicrypt-sha-accel` (x86_64 SHA-NI) when CPUID reports support.
+//! The compression has more than one implementation, listed in
+//! [`crate::IMPLEMENTATIONS`]. The module's acceleration setting, off by
+//! default, selects among them.
 //!
 //! The lint allows cover the index arithmetic of FIPS 180-4, whose bounds
 //! are constants or the buffer length, always below the block length.
@@ -11,8 +12,9 @@
 use crate::CAST_SPLIT;
 use crate::refusal::{Refusal, admit_absorb, extended_len, fail_by_value_form};
 use oxicrypt_module::{
-    Error, SelfTestFailure, SelfTestStarted, Service, require_allowed, require_operational,
-    require_operational_for_output, require_self_test_started, require_self_test_started_token,
+    Acceleration, Error, SelfTestFailure, SelfTestStarted, Service, acceleration, require_allowed,
+    require_operational, require_operational_for_output, require_self_test_started,
+    require_self_test_started_token,
 };
 
 /// Output length of SHA-256 in bytes.
@@ -26,7 +28,7 @@ pub const BLOCK_SIZE: usize = 64;
 pub(crate) const MAX_MESSAGE: u64 = (1 << 61) - 1;
 
 /// Initial hash value H(0) from FIPS 180-4 §5.3.3.
-const H0: [u32; 8] = [
+pub(crate) const H0: [u32; 8] = [
     0x6a09_e667,
     0xbb67_ae85,
     0x3c6e_f372,
@@ -441,15 +443,15 @@ crate::seam::inspect_inner!(Sha256);
 // Compression function (FIPS 180-4 §6.2.2)
 // ------------------------------------------------------------------------
 
-/// SHA-256 compression function over one block, on SHA-NI with the
-/// `accel-sha` feature where CPUID reports it.
+/// The SHA-256 compression function over one block: the dispatch site of the
+/// operation. With the acceleration setting on it runs the first accelerated
+/// implementation, in the order of [`crate::IMPLEMENTATIONS`], whose
+/// self-test passed at power-up. Otherwise it runs the portable one.
 pub(crate) fn compress256(state: &mut [u32; 8], block: &[u8; BLOCK_SIZE]) {
     #[cfg(any(test, feature = "fault-injection"))]
     crate::seam::count_calls(crate::seam::Function::Sha256, 1);
 
-    // Returns `false` with `state` untouched on a processor without SHA-NI.
-    #[cfg(feature = "accel-sha")]
-    if oxicrypt_sha_accel::sha256_compress(state, block) {
+    if acceleration() == Acceleration::On && oxicrypt_sha_accel::sha_ni::compress256(state, block) {
         return;
     }
     compress256_portable(state, block);
@@ -476,7 +478,9 @@ impl Drop for Scratch {
 }
 
 /// Portable SHA-256 compression.
-fn compress256_portable(state: &mut [u32; 8], block: &[u8; BLOCK_SIZE]) {
+pub(crate) fn compress256_portable(state: &mut [u32; 8], block: &[u8; BLOCK_SIZE]) {
+    #[cfg(any(test, feature = "fault-injection"))]
+    crate::seam::count_run(crate::seam::Run::PortableCompression);
     let mut s = Scratch {
         w: [0; 64],
         v: *state,
@@ -544,8 +548,9 @@ pub fn sha256(data: &[u8]) -> Result<[u8; DIGEST_SIZE], Error> {
 /// # Errors
 ///
 /// Returns [`Error::NotOperational`] unless the module is operational
-/// before and after the computation and [`Error::AlgorithmRestricted`]
-/// under a profile that does not permit [`Service::Sha256`].
+/// before and after the computation, [`Error::AlgorithmRestricted`] under a
+/// profile that does not permit [`Service::Sha256`] and
+/// [`Error::InvalidInput`] when `data` is longer than 2^61 − 1 bytes.
 pub fn sha256_into(data: &[u8], out: &mut [u8; DIGEST_SIZE]) -> Result<(), Error> {
     let mut h = Sha256::new()?;
     h.update(data);
@@ -654,12 +659,27 @@ mod tests {
 }
 
 /// The accelerated and portable compression functions give the same result.
-/// On a processor without SHA-NI both run the portable one.
-#[cfg(all(test, feature = "accel-sha"))]
+/// Each test turns the acceleration setting on in a process of its own.
+#[cfg(test)]
 #[allow(clippy::cast_possible_truncation)]
 mod accel_oracle_tests {
     use super::{BLOCK_SIZE, DIGEST_SIZE, H0, Sha256, compress256, compress256_portable};
-    use crate::common::{digest_of, ensure_initialized};
+    use crate::common::{accel, digest_of, initialize_under, isolated};
+    use crate::seam::{Run, runs};
+    use oxicrypt_module::Acceleration;
+    use oxicrypt_sha_accel::sha_ni;
+
+    /// Runs `body` with the setting on, unless the processor lacks the
+    /// instructions and no one requires them.
+    fn accelerated(name: &str, body: fn()) {
+        isolated(module_path!(), name, || {
+            initialize_under(Acceleration::On);
+            if accel::runs("sha-ni", sha_ni::available) {
+                assert!(sha_ni::tested());
+                body();
+            }
+        });
+    }
 
     type CompressFn = fn(&mut [u32; 8], &[u8; BLOCK_SIZE]);
 
@@ -696,58 +716,81 @@ mod accel_oracle_tests {
         out
     }
 
+    /// Through the dispatch site, which runs no portable compression here.
     #[test]
     fn accel_and_portable_digests_agree_across_block_boundaries() {
-        let mut buf = [0u8; 10000];
-        fill_pattern(&mut buf);
-        for &len in &LENGTHS {
-            let msg = &buf[..len];
-            assert_eq!(
-                digest_via(compress256, msg),
-                digest_via(compress256_portable, msg),
-                "cross-path divergence at len={len}"
-            );
-        }
+        accelerated(
+            "accel_and_portable_digests_agree_across_block_boundaries",
+            || {
+                let mut buf = [0u8; 10000];
+                fill_pattern(&mut buf);
+                for &len in &LENGTHS {
+                    let msg = &buf[..len];
+                    let before = runs(Run::PortableCompression);
+                    let dispatched = digest_via(compress256, msg);
+                    assert_eq!(runs(Run::PortableCompression), before);
+                    assert_eq!(dispatched, digest_via(compress256_portable, msg), "{len}");
+                }
+            },
+        );
     }
 
+    /// On chained blocks, and on random states with random blocks.
     #[test]
-    fn accel_compression_matches_portable_state_for_state_chained_blocks() {
-        if !oxicrypt_sha_accel::sha256_compress_available() {
-            return;
-        }
-        let mut buf = [0u8; BLOCK_SIZE * 17];
-        fill_pattern(&mut buf);
-        let mut accel_state = H0;
-        let mut portable_state = H0;
-        for block in buf.as_chunks::<BLOCK_SIZE>().0 {
-            assert!(oxicrypt_sha_accel::sha256_compress(&mut accel_state, block));
-            compress256_portable(&mut portable_state, block);
-            assert_eq!(accel_state, portable_state);
-        }
+    fn accel_compression_matches_portable_state_for_state() {
+        accelerated("accel_compression_matches_portable_state_for_state", || {
+            let mut buf = [0u8; BLOCK_SIZE * 17];
+            fill_pattern(&mut buf);
+            let mut accel_state = H0;
+            let mut portable_state = H0;
+            for block in buf.as_chunks::<BLOCK_SIZE>().0 {
+                assert!(sha_ni::compress256(&mut accel_state, block));
+                compress256_portable(&mut portable_state, block);
+                assert_eq!(accel_state, portable_state);
+            }
+
+            let mut seed = 0x5eed_0256u32;
+            let mut next = || {
+                // xorshift32
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed
+            };
+            for _ in 0..1000 {
+                let mut accel_state: [u32; 8] = core::array::from_fn(|_| next());
+                let block: [u8; BLOCK_SIZE] = core::array::from_fn(|_| next() as u8);
+                let mut portable_state = accel_state;
+                assert!(sha_ni::compress256(&mut accel_state, &block));
+                compress256_portable(&mut portable_state, &block);
+                assert_eq!(accel_state, portable_state);
+            }
+        });
     }
 
     #[test]
     fn streaming_matches_one_shot_under_accel_dispatch() {
-        ensure_initialized();
-        let mut buf = [0u8; 10000];
-        fill_pattern(&mut buf);
-        for &len in &LENGTHS {
-            let msg = &buf[..len];
-            let mut pieces = std::vec::Vec::new();
-            let mut rest = msg;
-            for chunk_len in [1usize, 7, 13, 64, 65, 128].iter().cycle() {
-                if rest.is_empty() {
-                    break;
+        accelerated("streaming_matches_one_shot_under_accel_dispatch", || {
+            let mut buf = [0u8; 10000];
+            fill_pattern(&mut buf);
+            for &len in &LENGTHS {
+                let msg = &buf[..len];
+                let mut pieces = std::vec::Vec::new();
+                let mut rest = msg;
+                for chunk_len in [1usize, 7, 13, 64, 65, 128].iter().cycle() {
+                    if rest.is_empty() {
+                        break;
+                    }
+                    let (piece, tail) = rest.split_at(rest.len().min(*chunk_len));
+                    pieces.push(piece);
+                    rest = tail;
                 }
-                let (piece, tail) = rest.split_at(rest.len().min(*chunk_len));
-                pieces.push(piece);
-                rest = tail;
+                assert_eq!(
+                    digest_of::<Sha256>(&pieces),
+                    digest_of::<Sha256>(&[msg]),
+                    "streaming divergence at len={len}"
+                );
             }
-            assert_eq!(
-                digest_of::<Sha256>(&pieces),
-                digest_of::<Sha256>(&[msg]),
-                "streaming divergence at len={len}"
-            );
-        }
+        });
     }
 }

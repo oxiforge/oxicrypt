@@ -1033,6 +1033,15 @@ mod tests {
     }
 
     #[test]
+    fn hash_drbg_sha256_runs_the_selected_compression() {
+        crate::test_support::served_as_selected(
+            module_path!(),
+            "hash_drbg_sha256_runs_the_selected_compression",
+            cavp_hash_drbg_sha256_count0,
+        );
+    }
+
+    #[test]
     fn cavp_hash_drbg_sha384_count0() {
         crate::test_support::start_module();
         let entropy: [u8; 32] =

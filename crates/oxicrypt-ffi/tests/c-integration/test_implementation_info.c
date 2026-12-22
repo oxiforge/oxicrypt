@@ -1,7 +1,7 @@
 /* The implementation list: oxi_implementation_count and
  * oxi_implementation_info.
  *
- * Before oxi_init the count is readable and oxi_implementation_info checks,
+ * Before oxi_init the count is readable, above zero, and oxi_implementation_info checks,
  * in this order, a NULL pointer (NullPointer = 10), an index not below the
  * count (InvalidInput = 5) and the module state (NotOperational = 1). None
  * of these writes to a target, which sentinels show. After oxi_init(0) every
@@ -9,8 +9,7 @@
  * implementations, and that one is the portable one, because oxi_init
  * selects acceleration off.
  *
- * The count is read from the library and may be 0. No entry is described in
- * that case, and the entries' own checks run no iteration.
+ * The count is read from the library, and no number is written here.
  */
 
 #include "oxicrypt.h"
@@ -57,6 +56,10 @@ static void refuses_bad_arguments(const char *when, uintptr_t count) {
 
 int main(void) {
     uintptr_t count = oxi_implementation_count();
+    if (count == 0) {
+        fprintf(stderr, "no implementation is listed\n");
+        failures++;
+    }
     refuses_bad_arguments("before oxi_init", count);
     for (uintptr_t i = 0; i < count; i++) {
         refuses("before oxi_init", i, 0, OXI_RESULT_NOT_OPERATIONAL);

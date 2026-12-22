@@ -22,11 +22,12 @@ default = []
 # so `std`. A performance build: the CMVP validation-target configuration is
 # the default single-threaded build.
 parallel = ["dep:rayon"]
-# Samples Â four SHAKE-128 cell streams at a time with the AVX2 batched Keccak
-# of `oxicrypt-sha`, default OFF. Output is byte-identical to the scalar build,
-# which remains the CMVP validation-target configuration. Composes with
-# `parallel`.
-accel-keccak = ["oxicrypt-sha/accel-keccak"]
+# Samples Â four SHAKE-128 cell streams at a time through the four-way sponge of
+# `oxicrypt-sha`, whose permutation follows the module's acceleration setting.
+# Default OFF, and off in the validated configuration: the batched expansion has
+# no self-test of its own. Output is byte-identical to the scalar build.
+# Composes with `parallel`.
+accel-keccak = []
 # The derandomized `keygen_internal` and `sign_internal` of every parameter
 # set, which FIPS 204 §6 restricts to CAVP testing. Default OFF, and enabled
 # by no shipped build.

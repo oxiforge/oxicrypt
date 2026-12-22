@@ -6,10 +6,11 @@
 //! power-up self-tests. The constants in [`generated`] are produced
 //! by `tools/acvp-gen/generate.py` from vendored NIST sources and
 //! are committed verbatim for reproducibility. Those in [`hmac_casts`]
-//! are not issued by NIST: `scripts/gen-hash-cast-vectors.py` computes
-//! them with Python's `hashlib`, after it has reproduced a NIST case of
-//! each HMAC function, because NIST publishes no HMAC case with a
-//! 14-byte key and a full-length MAC.
+//! and [`shake_casts`] are not issued by NIST:
+//! `scripts/gen-hash-cast-vectors.py` computes them with Python's
+//! `hashlib`, after it has reproduced a NIST case of each function. NIST
+//! publishes no HMAC case with a 14-byte key and a full-length MAC, and
+//! only one SHAKE128 case whose message and output both pass the rate.
 //!
 //! ## Sources
 //!
@@ -53,5 +54,11 @@ pub mod generated;
 /// regenerate it via `scripts/gen-hash-cast-vectors.py`.
 #[rustfmt::skip]
 pub mod hmac_casts;
+
+/// Three of the four SHAKE128 cases of the four-way permutation self-tests.
+/// This module is machine-generated; regenerate it via
+/// `scripts/gen-hash-cast-vectors.py`.
+#[rustfmt::skip]
+pub mod shake_casts;
 
 pub use generated::*;

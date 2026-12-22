@@ -84,5 +84,3 @@ Not covered:
 Drives `oxi_init`, `oxi_init_accel`, `oxi_active_profile`, `oxi_active_acceleration`, `oxi_implementation_count` and `oxi_implementation_info` over sequences of calls decoded from the input: profile and setting codes in and out of range, NULL pointers, and indexes on both sides of the count. It fails when a call returns a code other than that of its first failing check, when a refused `oxi_implementation_info` writes to a target, or when a reader returns anything but the profile and setting of the call that initialised the module.
 
 The module initialises once per process, so the inputs of a run before the first initialisation meet it powered off and the later ones operational. The target prints `module initialised` when it happens. An input that fails after an earlier one initialised the module may need that input to reproduce. The error state is not reached: the target's power-up does not fail.
-
-A library that lists no implementation never returns `0` or `NotOperational = 1` from `oxi_implementation_info`, and the target then checks neither.

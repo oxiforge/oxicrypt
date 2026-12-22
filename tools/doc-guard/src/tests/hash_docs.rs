@@ -592,6 +592,11 @@ fn rust_order(module: &str, name: &str) -> Option<Vec<Cause>> {
             UNLESS_OPERATIONAL,
             ("AlgorithmRestricted", &["naming [`Service::Sha1`]"]),
         ],
+        ("oxicrypt-sha", "", "sha224" | "sha224_into" | "sha256" | "sha256_into") => vec![
+            BEFORE_AND_AFTER,
+            NOT_PERMITTED,
+            ("InvalidInput", &["is longer than 2^61 − 1 bytes"]),
+        ],
         ("oxicrypt-sha", "", _) if digest(method) => vec![BEFORE_AND_AFTER, NOT_PERMITTED],
         ("oxicrypt-sha", _, "finalize" | "finalize_into") => vec![
             BEFORE_AFTER_OR_UPDATE,
@@ -1404,6 +1409,175 @@ fn sha256_examples_check_return_code() {
     assert_eq!(
         sha256_calls("int oxi_sha256(const uint8_t *d, uintptr_t n, uint8_t *out);"),
         (0, Vec::new())
+    );
+}
+
+// ----- the setting and the implementation list in C -----
+
+/// The C functions of the setting and of the list, each with the bullets of
+/// its header comment in order: the value or code, and words of its condition.
+const SETTING_CONTRACTS: [(&str, &[(&str, &str)]); 4] = [
+    (
+        "int oxi_init_accel(",
+        &[
+            ("OxiResult::InvalidInput", "`profile` is not 0 to 3"),
+            ("OxiResult::InvalidInput", "`acceleration` is not 0 or 1"),
+            ("OxiResult::Ok", "the module is operational"),
+            ("OxiResult::SelfTestFailed", "a self-test this call ran"),
+            ("OxiResult::NotOperational", "in its error state"),
+        ],
+    ),
+    (
+        "int oxi_active_acceleration(",
+        &[("0", "before initialisation"), ("1", "on")],
+    ),
+    ("uintptr_t oxi_implementation_count(", &[]),
+    (
+        "int oxi_implementation_info(",
+        &[
+            ("OxiResult::NullPointer", "`algorithm`, `name` or `status`"),
+            ("OxiResult::InvalidInput", "`index` is not below the count"),
+            ("OxiResult::NotOperational", "is not operational"),
+            ("OxiResult::Ok", "were written"),
+        ],
+    ),
+];
+
+fn setting_contract_faults(header: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (declaration, due) in SETTING_CONTRACTS {
+        let Some((before, _)) = header.split_once(&format!("\n{declaration}")) else {
+            out.push(format!("{declaration} is not declared"));
+            continue;
+        };
+        let comment = before.rsplit("/*\n").next().unwrap_or_default();
+        // Each bullet as its code and its text. The arguments and the written
+        // values are bullets too, and stand before the sentence on what the
+        // function returns.
+        let returns = comment
+            .rfind("The two arguments are checked first, in this order")
+            .or_else(|| comment.rfind("Returns"))
+            .map_or("", |at| &comment[at..]);
+        let stated: Vec<(String, String)> = returns
+            .split("\n - ")
+            .skip(1)
+            .filter_map(|bullet| {
+                let bullet = bullet.split("\n\n").next()?;
+                let (code, text) = bullet.split_once(" — ")?;
+                let code = code.trim_matches(['[', ']', '`']);
+                Some((code.to_owned(), collapsed(text)))
+            })
+            .collect();
+        let agrees = stated.len() == due.len()
+            && stated
+                .iter()
+                .zip(due)
+                .all(|((code, text), (is, words))| code == is && text.contains(words));
+        if !agrees {
+            out.push(format!("{declaration} states {stated:?}"));
+        }
+        let any_state = [
+            "int oxi_active_acceleration(",
+            "uintptr_t oxi_implementation_count(",
+        ];
+        if any_state.contains(&declaration) && !comment.contains("Accepted in every module state") {
+            out.push(format!("{declaration} does not say when it is accepted"));
+        }
+    }
+    out
+}
+
+/// The header comment of each function of the setting and of the list states
+/// its codes in the order the function checks.
+#[test]
+fn module_setting_header_contracts() {
+    let header = read_source(FFI_HEADER);
+    assert_eq!(setting_contract_faults(&header), Vec::<String>::new());
+    let dropped = changed(
+        &header,
+        " - [`OxiResult::InvalidInput`] — `index` is not below the count.\n",
+        "",
+    );
+    let faults = setting_contract_faults(&dropped);
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert!(faults[0].starts_with("int oxi_implementation_info( states"));
+}
+
+// ----- what the PRD defers -----
+
+/// The lines of `ROADMAP.md` that hold what `prd/hash-and-hmac.md` defers.
+fn deferral_faults(roadmap: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let one = |out: &mut Vec<String>, what: &str, words: &[&str]| {
+        let found = roadmap
+            .lines()
+            .filter(|line| words.iter().all(|word| line.contains(word)))
+            .count();
+        if found != 1 {
+            out.push(format!("{what}: {found} lines"));
+        }
+    };
+    for name in [
+        "entropy", "eddsa", "ecdsa", "rsa", "ml-kem", "ml-dsa", "slh-dsa", "lms", "xmss",
+    ] {
+        one(&mut out, name, &[&format!("  - `oxicrypt-{name}`: ")]);
+    }
+    one(
+        &mut out,
+        "by-value forms",
+        &["  - Remove the by-value `finalize` and `finalize_with`"],
+    );
+    one(
+        &mut out,
+        "squeeze forms",
+        &["  - Remove the hidden squeeze forms that return nothing"],
+    );
+    one(
+        &mut out,
+        "the entry of the into forms",
+        &["written into caller storage", "prd/hash-and-hmac.md"],
+    );
+    one(
+        &mut out,
+        "eight-way permutation",
+        &[
+            "docs/design/avx2-keccak.md",
+            "eight-way permutation",
+            "new operation",
+        ],
+    );
+    one(
+        &mut out,
+        "batched matrix expansion",
+        &[
+            "ML-DSA",
+            "self-test of the batched expansion",
+            "`accel-keccak` of `oxicrypt-ml-dsa` may be on",
+        ],
+    );
+    let aarch64 = "each aarch64 path arrives by the steps of \"Adding an implementation\"";
+    if !collapsed(roadmap).contains(aarch64) {
+        out.push("ARMv8 paths".to_owned());
+    }
+    out
+}
+
+#[test]
+fn roadmap_lists_hash_deferrals() {
+    let roadmap = read_source("ROADMAP.md");
+    assert_eq!(deferral_faults(&roadmap), Vec::<String>::new());
+    let without = |words: &str| -> Vec<String> {
+        let kept: Vec<&str> = roadmap
+            .lines()
+            .filter(|line| !line.contains(words))
+            .collect();
+        assert!(kept.len() < roadmap.lines().count(), "{words}");
+        deferral_faults(&kept.join("\n"))
+    };
+    assert_eq!(without("  - `oxicrypt-lms`: "), ["lms: 0 lines"]);
+    assert_eq!(
+        without("ML-DSA: the batched matrix expansion"),
+        ["batched matrix expansion: 0 lines"]
     );
 }
 

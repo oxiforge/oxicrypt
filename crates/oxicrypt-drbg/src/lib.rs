@@ -191,21 +191,34 @@ mod sealed {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use oxicrypt_module::{KatEntry, initialize_with_tests, require_self_test_started};
-
-    /// Stands in for the pre-operational integrity test, which cannot pass
-    /// in an unsigned test binary.
-    const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
-        name: "integrity not verifiable in an unsigned test binary",
-        run: || Ok(()),
-    }];
+    use crate::common::{accel, ensure_initialized, isolated};
+    use oxicrypt_module::{Acceleration, acceleration, require_self_test_started};
+    use oxicrypt_sha_accel::sha_ni;
 
     /// Brings the module out of `PowerOff` so that a test can call the
     /// `*_internal` functions, which refuse until the self-tests have
-    /// started. A second call in the same process is a no-op.
+    /// started, with the self-tests of the hash functions and their
+    /// implementations. The acceleration setting is on when
+    /// `OXI_REQUIRE_ACCEL` is set, as in the tests of the hash crates. A
+    /// second call in the same process is a no-op.
     pub(crate) fn start_module() {
-        let _ = initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
+        ensure_initialized();
+        assert_eq!(acceleration() == Acceleration::On, accel::is_set());
         assert_eq!(require_self_test_started(), Ok(()));
+    }
+
+    /// Runs `case`, a SHA-256 case of a DRBG, in a process of its own for the
+    /// test `name` of `module`. The accelerated compression serves it when
+    /// `OXI_REQUIRE_ACCEL` is set and the processor has the instructions, and
+    /// does not otherwise.
+    pub(crate) fn served_as_selected(module: &str, name: &str, case: fn()) {
+        isolated(module, name, || {
+            start_module();
+            let selected = accel::is_set() && accel::runs("sha-ni", sha_ni::available);
+            assert_eq!(sha_ni::served(), 0);
+            case();
+            assert_eq!(sha_ni::served() > 0, selected);
+        });
     }
 
     /// The seed cell and the seams are process-global, so tests that use

@@ -91,7 +91,7 @@ modules:
     depends_on: []
 
   - name: oxicrypt-sha
-    description: SHA-2 and SHA-3 hash functions with one-shot and streaming APIs, SHA-1 for HMAC-SHA-1 only, plus a batched Sponge4 four-way Keccak sponge; default-off accel-sha dispatches SHA-256/SHA-224 to oxicrypt-sha-accel on x86_64 SHA-NI, and default-off accel-keccak dispatches Sponge4 to oxicrypt-keccak-accel on x86_64 AVX2.
+    description: SHA-2 and SHA-3 hash functions with one-shot and streaming APIs, SHA-1 for HMAC-SHA-1 only, plus a batched Sponge4 four-way Keccak sponge; with the module's acceleration setting on, which is not the default, SHA-256 and SHA-224 run on oxicrypt-sha-accel on x86_64 with SHA-NI, and Sponge4 on oxicrypt-keccak-accel on x86_64 with AVX2.
     no_std: true
     depends_on: [oxicrypt-module]
 
@@ -252,9 +252,9 @@ modules:
     depends_on: []
 
   - name: oxicrypt-sha-accel
-    description: x86_64 SHA-NI acceleration for oxicrypt-sha; compiled in only via the default-off accel-sha feature.
+    description: The SHA-256 compression on x86_64 SHA-NI for oxicrypt-sha, compiled into every build and selected by the module's acceleration setting; it serves only after its own self-test has passed in the process.
     no_std: true
-    depends_on: []
+    depends_on: [oxicrypt-zeroize]
 
   - name: oxicrypt-aes-accel
     description: x86_64 AES-NI block plus PCLMULQDQ GCM GHASH acceleration for oxicrypt-aes; compiled in only via the default-off accel-aes feature.
@@ -262,9 +262,9 @@ modules:
     depends_on: []
 
   - name: oxicrypt-keccak-accel
-    description: x86_64 AVX2 4-way batched Keccak-f[1600] permutation for oxicrypt-sha; compiled in only behind a default-off feature, runtime-detected via CPUID.
+    description: The four-way Keccak-f[1600] permutation on x86_64 AVX2 for oxicrypt-sha, compiled into every build and selected by the module's acceleration setting; it serves only after its own self-test has passed in the process.
     no_std: true
-    depends_on: []
+    depends_on: [oxicrypt-zeroize]
 
   - name: acvp-harness
     description: ACVP protocol harness and transport client; 83 handlers dispatch NIST ACVP vector sets offline or online against the demo server.
@@ -644,6 +644,12 @@ types:
       - name: self_test
         type: "&'static str"
         description: The KatEntry name of the self-test that runs it.
+
+  - name: IMPLEMENTATIONS
+    module: oxicrypt-sha
+    kind: const
+    type: "&[Implementation]"
+    description: "The implementations of the SHA-256 compression and of the four-way Keccak permutation, those of one operation in the order the acceleration setting tries them, the portable one last; KATS holds a self-test of each, and implementation_status() takes the list with one of its entries."
 
   - name: ImplementationStatus
     module: oxicrypt-module
@@ -3379,6 +3385,8 @@ functions:
           condition: The module is not Operational before or after the computation.
         - name: AlgorithmRestricted
           condition: SHA-256 is blocked by the active profile.
+        - name: InvalidInput
+          condition: The message is longer than 2^61 - 1 bytes.
     preconditions:
       - description: Module must be Operational.
         check: "oxicrypt_module::require_operational()"
@@ -3576,6 +3584,8 @@ functions:
           condition: The module is not Operational before or after the computation.
         - name: AlgorithmRestricted
           condition: SHA-224 is blocked by the active profile.
+        - name: InvalidInput
+          condition: The message is longer than 2^61 - 1 bytes.
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -3821,6 +3831,8 @@ functions:
           condition: The module is not Operational before or after the computation.
         - name: AlgorithmRestricted
           condition: SHA-224 is blocked by the active profile.
+        - name: InvalidInput
+          condition: The message is longer than 2^61 - 1 bytes.
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -3852,6 +3864,8 @@ functions:
           condition: The module is not Operational before or after the computation.
         - name: AlgorithmRestricted
           condition: SHA-256 is blocked by the active profile.
+        - name: InvalidInput
+          condition: The message is longer than 2^61 - 1 bytes.
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -14321,7 +14335,7 @@ functions:
 
   - name: oxi_implementation_count
     module: oxicrypt-ffi
-    description: "The number of implementations oxi_implementation_info lists; accepted in every module state, fixed for a build of the library, and possibly 0."
+    description: "The number of implementations oxi_implementation_info lists; accepted in every module state and fixed for a build of the library."
     signature: "uintptr_t oxi_implementation_count(void)"
     parameters: []
     returns:
@@ -26924,10 +26938,10 @@ functions:
       handles_secrets: true
       fips_approved: false
 
-  - name: sha256_compress_available
+  - name: "sha_ni::available"
     module: oxicrypt-sha-accel
-    description: Report whether the running CPU supports the SHA-NI accelerated SHA-256 compression path.
-    signature: pub fn sha256_compress_available() -> bool
+    description: Report whether the processor has the instructions of the SHA-NI compression; the first call in a process reads them and later calls return the recorded answer.
+    signature: pub fn available() -> bool
     returns:
       type: bool
       description: True on x86_64 with SHA, SSE2, SSSE3 and SSE4.1 confirmed by CPUID; constant false on every other target.
@@ -26937,10 +26951,36 @@ functions:
       handles_secrets: false
       fips_approved: false
 
-  - name: sha256_compress
+  - name: "sha_ni::tested"
     module: oxicrypt-sha-accel
-    description: Compress one 512-bit message block into the FIPS 180-4 SHA-256 state via SHA-NI, or decline and leave the state untouched.
-    signature: 'pub fn sha256_compress(state: &mut [u32; 8], block: &[u8; 64]) -> bool'
+    description: Report whether the self-test of the SHA-NI compression, an entry of oxicrypt_sha::KATS, has passed in this process.
+    signature: pub fn tested() -> bool
+    returns:
+      type: bool
+      description: False until the self-test has passed, true for good from then on.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "sha_ni::served"
+    module: oxicrypt-sha-accel
+    description: Count the calls of sha_ni::compress256 in this process that did the work; available with the fault-injection feature or in the crate's own tests.
+    signature: pub fn served() -> u64
+    returns:
+      type: u64
+      description: The count, without the calls the self-test makes.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "sha_ni::compress256"
+    module: oxicrypt-sha-accel
+    description: Compress one 512-bit message block into the FIPS 180-4 SHA-256 state on SHA-NI once sha_ni::tested is true, or decline and leave the state untouched.
+    signature: 'pub fn compress256(state: &mut [u32; 8], block: &[u8; 64]) -> bool'
     parameters:
     - name: state
       type: '&mut [u32; 8]'
@@ -26954,7 +26994,7 @@ functions:
       description: One 64-byte message block.
     returns:
       type: bool
-      description: True if the accelerated compression ran; false if SHA-NI is unavailable or the target is not x86_64, in which case the caller must run its portable compression.
+      description: True if the accelerated compression ran; false until its self-test has passed in the process, which it never does without SHA-NI or on another target, and then the caller must run its portable compression.
     postconditions:
     - description: On false, state is bit-identical to its value on entry; no path applies a block partially.
     thread_safety: thread-safe
@@ -26963,23 +27003,49 @@ functions:
       handles_secrets: true
       fips_approved: false
 
-  - name: keccak_f1600_x4_available
+  - name: "avx2::available"
     module: oxicrypt-keccak-accel
-    description: Report whether the running CPU supports the AVX2 4-way batched Keccak-f[1600] path.
-    signature: pub fn keccak_f1600_x4_available() -> bool
+    description: Report whether the processor has the instructions of the AVX2 four-way permutation and the operating system has enabled their registers; the first call in a process reads both and later calls return the recorded answer.
+    signature: pub fn available() -> bool
     returns:
       type: bool
-      description: True on x86_64 with AVX2, AVX and SSE2 confirmed by CPUID; constant false on every other target.
+      description: True on x86_64 with AVX2, AVX and SSE2 confirmed by CPUID and the 256-bit registers enabled according to XGETBV; constant false on every other target.
     thread_safety: thread-safe
     security:
       constant_time: false
       handles_secrets: false
       fips_approved: false
 
-  - name: keccak_f1600_x4
+  - name: "avx2::tested"
     module: oxicrypt-keccak-accel
-    description: Apply the 24-round FIPS 202 Keccak-f[1600] permutation to four independent states in parallel via AVX2, or decline and leave all four untouched.
-    signature: 'pub fn keccak_f1600_x4(states: &mut [[u64; 25]; 4]) -> bool'
+    description: Report whether the self-test of the AVX2 four-way permutation, an entry of oxicrypt_sha::KATS, has passed in this process.
+    signature: pub fn tested() -> bool
+    returns:
+      type: bool
+      description: False until the self-test has passed, true for good from then on.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "avx2::served"
+    module: oxicrypt-keccak-accel
+    description: Count the calls of avx2::permute_x4 in this process that did the work; available with the fault-injection feature or in the crate's own tests.
+    signature: pub fn served() -> u64
+    returns:
+      type: u64
+      description: The count, without the calls the self-test makes.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "avx2::permute_x4"
+    module: oxicrypt-keccak-accel
+    description: Apply the 24-round FIPS 202 Keccak-f[1600] permutation to four independent states in parallel on AVX2 once avx2::tested is true, or decline and leave all four untouched.
+    signature: 'pub fn permute_x4(states: &mut [[u64; 25]; 4]) -> bool'
     parameters:
     - name: states
       type: '&mut [[u64; 25]; 4]'
@@ -26987,7 +27053,7 @@ functions:
       description: Four independent 25-lane Keccak states, lane (x, y) at index x + 5*y; each advanced by one full permutation on success and untouched on failure.
     returns:
       type: bool
-      description: True if the accelerated permutation ran; false if AVX2 is unavailable or the target is not x86_64, in which case the caller must run the portable permutation four times.
+      description: True if the accelerated permutation ran; false until its self-test has passed in the process, which it never does without AVX2 or on another target, and then the caller must run the portable permutation four times.
     postconditions:
     - description: On false, all four states are bit-identical to their values on entry; no path applies the permutation partially.
     thread_safety: thread-safe

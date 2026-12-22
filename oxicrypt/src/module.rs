@@ -405,10 +405,10 @@ impl Module {
     }
 
     /// The implementations the library lists for operations that have more
-    /// than one, in the library's order, read live. The list may be empty.
+    /// than one, in the library's order, read live.
     ///
-    /// Returns [`Error::NotOperational`] when the list is not empty and the
-    /// module has left its operational state.
+    /// Returns [`Error::NotOperational`] when the module has left its
+    /// operational state.
     pub fn implementations(self) -> Result<Vec<ImplementationInfo>, Error> {
         // SAFETY: U1; no pointers.
         let count = unsafe { sys::oxi_implementation_count() };

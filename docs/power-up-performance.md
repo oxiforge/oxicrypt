@@ -27,7 +27,7 @@ beside each figure, not only the figure.
 | Machine state | Not controlled; no other benchmark or build ran during the measurements |
 | OS | Ubuntu 26.04.1 LTS, kernel 7.0.0-38-generic |
 | Toolchain | rustc 1.97.1 (2026-07-14), criterion 0.5.1, hyperfine 2.0.0, release profile |
-| Build | default features; no `parallel`, no `accel-*` |
+| Build | default features; no `parallel` |
 
 > **Keep the virtualization and frequency rows when copying this table.** These
 > figures characterise this VM. Self-tests are ordinary compute, so a KVM guest
@@ -175,9 +175,18 @@ the other two exited 0.
   extents differ from `oxi`'s.
 - **The cold, first-in-process cost of the algorithm self-tests** for
   `oxi_init` and the harness. Only `oxi` has a whole-process measurement.
-- **Non-default builds.** `parallel` and `accel-*` are off, matching the
-  validation-target configuration. Both affect algorithms these self-tests
-  exercise, SLH-DSA among them, and neither is measured here.
+- **The self-tests of the implementations.** No figure here includes their time.
+  Accelerated SHA-256 and four-way Keccak code is compiled into every build and
+  is part of the validated configuration. The module's acceleration setting, off
+  by default, selects it with `Acceleration::On` or `oxi_init_accel(profile, 1)`.
+  An implementation serves only after its own self-test has passed at power-up,
+  and that self-test runs whatever the setting is, over four SHAKE128
+  computations or one SHA-256 message of three blocks. The setting changes no
+  other self-test: all run with it off.
+- **Non-default builds.** The features `parallel` and those that add accelerated
+  AES code are off, matching the validation-target configuration. Both affect
+  algorithms these self-tests exercise, SLH-DSA among them, and neither is
+  measured here.
 - **The module's state machine**, which is a few atomic operations.
 - **The entropy source's start-up health tests**, which run when a pipeline
   starts rather than at module power-up. Their figure is in

@@ -5,9 +5,8 @@
 # A path-only dependency cannot be packaged: `cargo package` strips the path
 # and records a registry requirement, which needs a version. The inverse holds
 # for dev-dependencies: cargo DROPS a path-only dev-dependency when packaging,
-# so giving one a version turns it into a real registry requirement that no
-# first publish can satisfy — and `oxicrypt-sha` and `oxicrypt-keccak-accel`
-# dev-depend on each other, so a version there is an unbreakable cycle.
+# so giving one a version turns it into a real registry requirement, which the
+# first publish of a crate cannot satisfy when the other is published later.
 #
 #   normal / build dependency on a workspace member -> MUST carry a version
 #   dev dependency on a workspace member            -> MUST NOT carry a version
