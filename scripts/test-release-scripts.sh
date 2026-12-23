@@ -10,7 +10,7 @@
 # attach-draft.sh runs against a stub `gh` that keeps the repository's
 # releases as JSON and answers the calls the script makes, applying each
 # `--jq` filter with jq, so the filters the script sends are the ones tested.
-# The stub records the bytes, content type and path of every upload, refuses
+# The stub records the SHA-256, content type and path of every upload, refuses
 # a second asset of the same name as GitHub does, and fails a named call on
 # request. release-archive-check.sh runs against archives whose bundle holds a
 # stub `oxi` printing chosen lines and exiting with a chosen status, and
@@ -38,8 +38,8 @@
 # cargo they also build, sign and run the Rust program that has the module
 # compiled in: examples/rust/embedded/run.sh must print the lines of
 # examples/README.md, the same program unsigned must refuse to start, and one
-# with its expected digest altered must exit 1 printing both values. When OXICRYPT_TEST_BUNDLE and
-# OXICRYPT_TEST_FAULT_BUNDLE also name library archives, a signed library and
+# with its expected digest altered must exit 1 printing the altered value.
+# When OXICRYPT_TEST_BUNDLE and OXICRYPT_TEST_FAULT_BUNDLE also name library archives, a signed library and
 # a signed library built with the fault-injection feature, and
 # OXICRYPT_TEST_SIGNER names the oxicrypt-integrity-sign that signed them,
 # the examples also run against the real libraries: every one must pass
@@ -52,8 +52,9 @@
 # the archive's `oxi` flips byte 0 of the signature before verifying it.
 # With OXICRYPT_TEST_REQUIRE_BUILT=1 the suite fails unless those cases ran
 # and every one of the seven languages ran.
-# bump-version.sh runs in scratch repositories holding the manifests it
-# rewrites, the repository's own, beside files that mention the old version.
+# bump-version.sh runs in scratch repositories holding copies of files it
+# rewrites, two crates' manifests among them, beside files that mention the
+# old version.
 # check-example-inputs.sh runs against copies of examples/ whose how-tos
 # are replaced by stand-ins stating only the fixed inputs, as
 # examples/README.md states them, and against the repository's own files.
@@ -64,9 +65,10 @@
 # of the script, and against stub objdump, llvm-readobj, nm, readelf and
 # otool printing canned listings.
 #
-# Every case asserts the exit status and a line of the output. Needs git,
-# ssh-keygen, python3, jq, sha256sum, cc, nm and readelf. Exits 0 when every
-# case passes, 1 otherwise.
+# An `expect` case asserts the exit status and a string in the output, a
+# `check` case one condition. Needs git, ssh-keygen, python3, jq, sha256sum,
+# cc, nm and readelf. Exits 0 when every case passes, 1 when one fails and 2
+# when it cannot read OXI_ABI_VERSION.
 set -euo pipefail
 
 # A git hook exports GIT_DIR, GIT_INDEX_FILE and their relatives to every
@@ -496,7 +498,7 @@ mkdir -p "$T/ffi"
     echo '#include <stdlib.h>'
     echo '#include <string.h>'
     echo '#include "oxicrypt.h"'
-    # SHA-256("abc"), FIPS 180-4 Appendix B.1.
+    # SHA-256("abc"), NIST SHA-256 one-block example.
     printf 'static const uint8_t abc[32] = { %s };\n' \
         "$(printf '%s' ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad | sed -E 's/(..)/0x\1, /g')"
     echo 'int oxi_init(int profile) { (void)profile; return getenv("STUB_OXI_INIT_FAILS") ? 1 : 0; }'
@@ -878,7 +880,15 @@ static uint64_t next(uint64_t *s) {
 }
 static void stream(uint64_t seed, uint8_t *out, size_t n) { while (n--) *out++ = (uint8_t)next(&seed); }
 static uint64_t fnv(uint64_t h, const uint8_t *p, size_t n) { while (n--) h = (h ^ *p++) * 0x100000001b3ULL; return h; }
-int oxi_init(int profile) { (void)profile; init_failed = getenv("STUB_OXI_INIT_FAILS") != NULL; return init_failed ? 2 : 0; }
+static int acceleration_on;
+int oxi_active_acceleration(void) { return acceleration_on; }
+int oxi_init_accel(int profile, int acceleration) {
+    (void)profile;
+    init_failed = getenv("STUB_OXI_INIT_FAILS") != NULL;
+    acceleration_on = !init_failed && acceleration == 1;
+    return init_failed ? 2 : 0;
+}
+int oxi_init(int profile) { return oxi_init_accel(profile, 0); }
 int oxi_integrity_status(void) { return init_failed ? 2 : 1; }
 int oxi_integrity_key_fingerprint(uint8_t *out, uintptr_t n) { if (n < 32) return 11; memset(out, 0xaa, 32); return 0; }
 int oxi_sha256(const uint8_t *d, uintptr_t n, uint8_t *out) {
@@ -1408,7 +1418,8 @@ expect "archive imports: a listing with no libraries refused" 1 "FAILED: found n
 # unsigned one refused with status 10. A run of the example program prints
 # the nine lines, or with $ADB_LIE=pq-verify-fails stops after a failed
 # verification and exits 1. One case runs on a PATH without
-# `timeout`, which both scripts use only where it is installed.
+# `timeout`, which android-device-check.sh and the release-load-check.sh it
+# runs use only where it is installed.
 
 mkdir -p "$T/android/bundle/oxicrypt-ffi-v9.9.9-android-aarch64" "$T/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 python3 - "$T/android" <<'PY'
@@ -1515,7 +1526,7 @@ STUB
 chmod +x "$T/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/"* "$T/bin/stub-sign" "$T/bin/adb"
 
 # device_check <name> [<archive>]: runs the check on <archive> (default the
-# aarch64 bundle) with a fresh stub state in $T/adb-<name>.
+# aarch64 bundle) with its stub state in $T/adb-<name>, the call log emptied.
 device_check() {
     export ADB_STUB="$T/adb-$1"
     mkdir -p "$ADB_STUB"
@@ -1719,8 +1730,9 @@ expect "example inputs: prose naming a constant is not read as its row" 0 "$OK_I
 
 # --- bump-version.sh ----------------------------------------------------------
 # bump_tree <name>: a scratch repository at $T/bump/<name> holding the
-# repository's own copies of the files the script rewrites, and two files that
-# mention the old version as a record of a past release.
+# repository's own copies of files the script rewrites, the manifests of two
+# crates among them, and two files that mention the old version as a record of
+# a past release.
 
 BUMP_OLD="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$HERE/../Cargo.toml" | head -1)"
 bump_tree() {
@@ -1797,7 +1809,7 @@ expect "bump: an example naming two versions fails it" 1 "oxicrypt lines in exam
 # Runs this suite once more the way a git hook would start it, with GIT_DIR
 # naming a sentinel repository, and requires the sentinel's refs and
 # configuration to be byte-identical afterwards. The inner run skips this
-# section and the toolchain cases, which the outer run has already run.
+# section and the toolchain cases.
 
 if [ -z "${RELEASE_SCRIPTS_INNER:-}" ]; then
     git init -q -b main "$T/sentinel"
