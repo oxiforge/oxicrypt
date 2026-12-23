@@ -303,6 +303,7 @@ dependencies = [
 name = "doc-guard"
 version = "0.28.0"
 dependencies = [
+ "oxicrypt-aes",
  "oxicrypt-module",
  "oxicrypt-sha",
 ]
@@ -573,6 +574,9 @@ dependencies = [
 [[package]]
 name = "oxicrypt-aes-accel"
 version = "0.28.0"
+dependencies = [
+ "oxicrypt-zeroize",
+]
 
 [[package]]
 name = "oxicrypt-bench"
@@ -643,6 +647,7 @@ name = "oxicrypt-drbg"
 version = "0.28.0"
 dependencies = [
  "oxicrypt-aes",
+ "oxicrypt-aes-accel",
  "oxicrypt-entropy",
  "oxicrypt-hmac",
  "oxicrypt-module",
@@ -703,6 +708,7 @@ version = "0.28.0"
 dependencies = [
  "cbindgen",
  "oxicrypt-aes",
+ "oxicrypt-aes-accel",
  "oxicrypt-cmac",
  "oxicrypt-dh",
  "oxicrypt-drbg",

@@ -450,9 +450,10 @@ fn each_in_a_process(test: &str, settings: &[String], body: impl Fn(&str)) {
 
 /// The crate's source files by module name, those of its tests left out.
 /// The crate root is `lib`.
-const SOURCES: [(&str, &str); 10] = [
+const SOURCES: [(&str, &str); 11] = [
     ("block", include_str!("block.rs")),
     ("ccm", include_str!("ccm.rs")),
+    ("implementations", include_str!("implementations.rs")),
     ("kat", include_str!("kat.rs")),
     ("kw", include_str!("kw.rs")),
     ("lib", include_str!("lib.rs")),
@@ -462,7 +463,7 @@ const SOURCES: [(&str, &str); 10] = [
     ("xts", include_str!("xts.rs")),
     ("xts_alpha", include_str!("xts_alpha.rs")),
 ];
-const TEST_MODULES: [&str; 2] = ["output_tests", "set_key_tests"];
+const TEST_MODULES: [&str; 5] = ["accel", "output_tests", "set_key_tests", "start", "tests"];
 
 /// The module `line` declares, when it declares one in a file of its own.
 fn declared_module(line: &str) -> Option<&str> {

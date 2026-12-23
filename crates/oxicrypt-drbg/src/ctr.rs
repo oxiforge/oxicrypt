@@ -1560,6 +1560,16 @@ mod tests {
         assert_eq!(out, expected);
     }
 
+    #[test]
+    fn ctr_drbg_aes256_runs_the_selected_block_function() {
+        crate::test_support::served_as_selected(
+            module_path!(),
+            "ctr_drbg_aes256_runs_the_selected_block_function",
+            crate::test_support::AES_NI,
+            cavp_ctr_drbg_aes256_df_count0,
+        );
+    }
+
     // Consistency check for §9.3.1 prediction-resistance generate:
     // both `no df` and `use df` paths must satisfy
     // generate_pr(e, ai) == reseed(e, ai) + generate(None).

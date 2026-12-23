@@ -257,9 +257,9 @@ modules:
     depends_on: [oxicrypt-zeroize]
 
   - name: oxicrypt-aes-accel
-    description: x86_64 AES-NI block plus PCLMULQDQ GCM GHASH acceleration for oxicrypt-aes; compiled in only via the default-off accel-aes feature.
+    description: The AES block function on x86_64 AES-NI and the GHASH multiplication on PCLMULQDQ for oxicrypt-aes, compiled into every build and selected by the module's acceleration setting; each serves only after its own self-test has passed in the process.
     no_std: true
-    depends_on: []
+    depends_on: [oxicrypt-zeroize]
 
   - name: oxicrypt-keccak-accel
     description: The four-way Keccak-f[1600] permutation on x86_64 AVX2 for oxicrypt-sha, compiled into every build and selected by the module's acceleration setting; it serves only after its own self-test has passed in the process.
@@ -650,6 +650,12 @@ types:
     kind: const
     type: "&[Implementation]"
     description: "The implementations of the SHA-256 compression and of the four-way Keccak permutation, those of one operation in the order the acceleration setting tries them, the portable one last; KATS holds a self-test of each, and implementation_status() takes the list with one of its entries."
+
+  - name: IMPLEMENTATIONS
+    module: oxicrypt-aes
+    kind: const
+    type: "&[Implementation]"
+    description: "The implementations of the AES block function and of the GHASH multiplication, those of one operation in the order the acceleration setting tries them, the portable one last; KATS holds a self-test of each, and implementation_status() takes the list with one of its entries."
 
   - name: ImplementationStatus
     module: oxicrypt-module
@@ -27062,10 +27068,10 @@ functions:
       handles_secrets: true
       fips_approved: false
 
-  - name: aes_block_available
+  - name: "aes_ni::available"
     module: oxicrypt-aes-accel
-    description: Report whether the running CPU supports the AES-NI accelerated block path.
-    signature: pub fn aes_block_available() -> bool
+    description: Report whether the processor has the instructions of the AES-NI block function; the first call in a process reads CPUID and later calls return the recorded answer.
+    signature: pub fn available() -> bool
     returns:
       type: bool
       description: True on x86_64 with AESNI and SSE2 confirmed by CPUID leaf 1; constant false on every other target.
@@ -27075,22 +27081,74 @@ functions:
       handles_secrets: false
       fips_approved: false
 
-  - name: ghash_available
+  - name: "aes_ni::tested"
     module: oxicrypt-aes-accel
-    description: Report whether the running CPU supports the PCLMULQDQ accelerated GHASH multiply.
-    signature: pub fn ghash_available() -> bool
+    description: Report whether the self-test of the AES-NI block function, an entry of oxicrypt_aes::KATS, has passed in this process.
+    signature: pub fn tested() -> bool
     returns:
       type: bool
-      description: True on x86_64 with PCLMULQDQ, SSSE3 and SSE2 confirmed by CPUID; constant false on every other target.
+      description: False until the self-test has passed, true for good from then on.
     thread_safety: thread-safe
     security:
       constant_time: false
       handles_secrets: false
       fips_approved: false
 
-  - name: ghash_mul
+  - name: "aes_ni::served"
     module: oxicrypt-aes-accel
-    description: Compute the SP 800-38D §6.3 GF(2^128) product of two 16-byte GCM field elements via PCLMULQDQ, or decline and leave the output untouched.
+    description: Count the calls of aes_ni::encrypt_block and aes_ni::decrypt_block in this process that did the work; available with the fault-injection feature or in the crate's own tests.
+    signature: pub fn served() -> u64
+    returns:
+      type: u64
+      description: The count, without the calls the self-test makes.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "pclmul::available"
+    module: oxicrypt-aes-accel
+    description: Report whether the processor has the instructions of the PCLMULQDQ GHASH multiplication; the first call in a process reads CPUID and later calls return the recorded answer.
+    signature: pub fn available() -> bool
+    returns:
+      type: bool
+      description: True on x86_64 with PCLMULQDQ, SSSE3 and SSE2 confirmed by CPUID leaf 1; constant false on every other target.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "pclmul::tested"
+    module: oxicrypt-aes-accel
+    description: Report whether the self-test of the PCLMULQDQ GHASH multiplication, an entry of oxicrypt_aes::KATS, has passed in this process.
+    signature: pub fn tested() -> bool
+    returns:
+      type: bool
+      description: False until the self-test has passed, true for good from then on.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "pclmul::served"
+    module: oxicrypt-aes-accel
+    description: Count the calls of pclmul::ghash_mul in this process that did the work; available with the fault-injection feature or in the crate's own tests.
+    signature: pub fn served() -> u64
+    returns:
+      type: u64
+      description: The count, without the calls the self-test makes.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "pclmul::ghash_mul"
+    module: oxicrypt-aes-accel
+    description: Compute the SP 800-38D §6.3 GF(2^128) product of two 16-byte GCM field elements on PCLMULQDQ once pclmul::tested is true, or decline and leave the output untouched.
     signature: 'pub fn ghash_mul(x: &[u8; 16], y: &[u8; 16], out: &mut [u8; 16]) -> bool'
     parameters:
     - name: x
@@ -27113,7 +27171,7 @@ functions:
       description: Product in GCM bit order on success; untouched on failure.
     returns:
       type: bool
-      description: True if the accelerated multiply ran; false if PCLMULQDQ is unavailable or the target is not x86_64, in which case the caller must run its portable schoolbook multiply.
+      description: True if the accelerated multiplication ran; false until its self-test has passed in the process, which it never does without PCLMULQDQ or on another target, and then the caller must run its portable multiplication.
     postconditions:
     - description: On true, out is byte-identical to the portable gf_mul result for the same operands.
     - description: On false, out is byte-identical to its value on entry.
@@ -27123,9 +27181,9 @@ functions:
       handles_secrets: true
       fips_approved: false
 
-  - name: encrypt_block
+  - name: "aes_ni::encrypt_block"
     module: oxicrypt-aes-accel
-    description: Encrypt one 16-byte block under a pre-expanded FIPS 197 round-key schedule via AES-NI, or decline and leave the block untouched.
+    description: Encrypt one 16-byte block under a pre-expanded FIPS 197 round-key schedule on AES-NI once aes_ni::tested is true, or decline and leave the block untouched.
     signature: 'pub fn encrypt_block(rk: &[u8], nr: usize, block: &mut [u8; 16]) -> bool'
     parameters:
     - name: rk
@@ -27148,7 +27206,7 @@ functions:
       description: Plaintext block on entry, ciphertext block on success; untouched on failure.
     returns:
       type: bool
-      description: True if the accelerated path ran; false if the schedule shape is invalid, AES-NI is unavailable, or the target is not x86_64, in which case the caller must run its portable path.
+      description: True if the accelerated block function ran; false for a schedule of another shape, and until its self-test has passed in the process, which it never does without AES-NI or on another target, and then the caller must run its portable block function.
     preconditions:
     - description: rk.len() must equal 16 * (nr + 1) and nr must be 10, 12 or 14; a violation returns false rather than computing.
     postconditions:
@@ -27159,9 +27217,9 @@ functions:
       handles_secrets: true
       fips_approved: false
 
-  - name: decrypt_block
+  - name: "aes_ni::decrypt_block"
     module: oxicrypt-aes-accel
-    description: Decrypt one 16-byte block under a pre-expanded FIPS 197 round-key schedule via AES-NI, deriving the equivalent inverse-cipher round keys per call, or decline and leave the block untouched.
+    description: Decrypt one 16-byte block under a pre-expanded FIPS 197 round-key schedule on AES-NI once aes_ni::tested is true, deriving the equivalent inverse-cipher round keys per call, or decline and leave the block untouched.
     signature: 'pub fn decrypt_block(rk: &[u8], nr: usize, block: &mut [u8; 16]) -> bool'
     parameters:
     - name: rk
@@ -27184,7 +27242,7 @@ functions:
       description: Ciphertext block on entry, plaintext block on success; untouched on failure.
     returns:
       type: bool
-      description: True if the accelerated path ran; false if the schedule shape is invalid, AES-NI is unavailable, or the target is not x86_64, in which case the caller must run its portable path.
+      description: True if the accelerated block function ran; false for a schedule of another shape, and until its self-test has passed in the process, which it never does without AES-NI or on another target, and then the caller must run its portable block function.
     preconditions:
     - description: rk.len() must equal 16 * (nr + 1) and nr must be 10, 12 or 14; a violation returns false rather than computing.
     postconditions:
@@ -33466,8 +33524,8 @@ constants:
   - name: KATS
     module: oxicrypt-sha
     type: "&[KatEntry]"
-    value: "11 entries"
-    description: Power-up KAT slice for this crate, one known-answer test per hash (SHA-1, SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224, SHA-512/256, SHA3-224, SHA3-256, SHA3-384, SHA3-512), passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
+    value: "11 algorithm self-tests, then one entry per entry of IMPLEMENTATIONS"
+    description: Power-up KAT slice for this crate, one known-answer test per hash (SHA-1, SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224, SHA-512/256, SHA3-224, SHA3-256, SHA3-384, SHA3-512), then a self-test of each implementation of the SHA-256 compression and of the four-way Keccak permutation, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
 
   - name: KATS
     module: oxicrypt-xof
@@ -33490,8 +33548,8 @@ constants:
   - name: KATS
     module: oxicrypt-aes
     type: "&[KatEntry]"
-    value: "33 entries"
-    description: Power-up KAT slice for this crate, 30 known-answer tests (three ECB, three CBC, four CTR, four GCM, four CCM, seven KW and three KWP, each in both directions, and one XTS-AES-256 encryption and one decryption, each with a partial last block) and three rejection tests (a wrong GCM tag, KW integrity check value and CCM tag), passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
+    value: "33 algorithm self-tests, then one entry per entry of IMPLEMENTATIONS"
+    description: Power-up KAT slice for this crate, 30 known-answer tests (three ECB, three CBC, four CTR, four GCM, four CCM, seven KW and three KWP, each in both directions, and one XTS-AES-256 encryption and one decryption, each with a partial last block) and three rejection tests (a wrong GCM tag, KW integrity check value and CCM tag), then a self-test of each implementation of the AES block function and of the GHASH multiplication, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
 
   - name: KATS
     module: oxicrypt-cmac

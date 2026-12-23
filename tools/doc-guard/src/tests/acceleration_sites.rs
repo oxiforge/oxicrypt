@@ -30,6 +30,10 @@ const KECCAK: &str = "crates/oxicrypt-sha/src/keccak.rs";
 const SELF_TESTS: &str = "crates/oxicrypt-sha/src/implementations.rs";
 const SHA_ACCEL: &str = "crates/oxicrypt-sha-accel/src/lib.rs";
 const KECCAK_ACCEL: &str = "crates/oxicrypt-keccak-accel/src/lib.rs";
+const BLOCK: &str = "crates/oxicrypt-aes/src/block.rs";
+const MODES: &str = "crates/oxicrypt-aes/src/modes.rs";
+const AES_SELF_TESTS: &str = "crates/oxicrypt-aes/src/implementations.rs";
+const AES_ACCEL: &str = "crates/oxicrypt-aes-accel/src/lib.rs";
 const KDF: &str = "crates/oxicrypt-kdf/src/lib.rs";
 
 /// Sources by their path from the root.
@@ -116,11 +120,18 @@ struct Lists {
 
 /// The lists of every crate that has them.
 fn lists() -> Vec<Lists> {
-    vec![Lists {
-        owner: "oxicrypt-sha",
-        implementations: oxicrypt_sha::IMPLEMENTATIONS.to_vec(),
-        kats: oxicrypt_sha::KATS.to_vec(),
-    }]
+    vec![
+        Lists {
+            owner: "oxicrypt-sha",
+            implementations: oxicrypt_sha::IMPLEMENTATIONS.to_vec(),
+            kats: oxicrypt_sha::KATS.to_vec(),
+        },
+        Lists {
+            owner: "oxicrypt-aes",
+            implementations: oxicrypt_aes::IMPLEMENTATIONS.to_vec(),
+            kats: oxicrypt_aes::KATS.to_vec(),
+        },
+    ]
 }
 
 fn text(name: &CStr) -> &str {
@@ -293,6 +304,16 @@ fn every_implementation_has_its_self_test() {
         ),
         "sha-ni reads oxicrypt_sha_accel::other::tested",
     );
+    let other_self_test = with(
+        &files,
+        AES_SELF_TESTS,
+        "oxicrypt_aes_accel::pclmul::self_test(",
+        "oxicrypt_aes_accel::aes_ni::self_test(",
+    );
+    assert_faults(
+        &self_test_faults(&definition, &compiled, &other_self_test),
+        "oxicrypt-aes: the self-test of pclmul runs that of [\"oxicrypt_aes_accel::aes_ni\"]",
+    );
     let mut unlisted = Definition::read();
     unlisted.implementations.retain(|i| i.module.is_none());
     assert_faults(
@@ -362,7 +383,7 @@ fn call_faults(definition: &Definition, files: &Files) -> Vec<String> {
                     }
                     _ if module.serving.iter().any(|f| f == item) => {
                         let before = collapsed(&text[..at]);
-                        let guarded = before.ends_with("if acceleration() == Acceleration::On &&");
+                        let guarded = GUARDS.iter().any(|guard| before.ends_with(guard));
                         let after_another = before.ends_with(") ||");
                         if !owned(module, file) || !(guarded || after_another) {
                             out.push(format!("{place}, and is no dispatch site"));
@@ -406,6 +427,14 @@ fn call_faults(definition: &Definition, files: &Files) -> Vec<String> {
     }
     out
 }
+
+/// The code that stands before the first serving call of a dispatch site. The
+/// second makes the block the call writes to, with the setting on alone.
+const GUARDS: [&str; 2] = [
+    "if acceleration() == Acceleration::On &&",
+    "if acceleration() == Acceleration::On { \
+     let mut out = WipedBlock::new(WipedBuffer::GcmGhashOperand); if",
+];
 
 /// The manifest of the workspace and of each package with a source in `files`.
 fn manifests(files: &Files) -> Files {
@@ -510,31 +539,89 @@ fn accelerated_functions_are_called_only_at_dispatch() {
         &planted(SHA_ACCEL, "fn planted() { acceleration() == On; }"),
         "reads the setting",
     );
-    for (file, site, module) in [
-        (SHA256, "compress256", "oxicrypt_sha_accel::sha_ni"),
-        (KECCAK, "permute4", "oxicrypt_keccak_accel::avx2"),
-    ] {
-        let unread = with(
-            &files,
-            file,
-            "if acceleration() == Acceleration::On && ",
-            "if ",
-        );
+    assert_unread_settings_are_found(&definition, &files);
+}
+
+/// The dispatch sites: the file, the serving function, the function that
+/// calls it, and whether that is the only site of its implementation.
+const SITES: [(&str, &str, &str, bool); 5] = [
+    (
+        SHA256,
+        "oxicrypt_sha_accel::sha_ni::compress256",
+        "compress256",
+        true,
+    ),
+    (
+        KECCAK,
+        "oxicrypt_keccak_accel::avx2::permute_x4",
+        "permute4",
+        true,
+    ),
+    (
+        BLOCK,
+        "oxicrypt_aes_accel::aes_ni::encrypt_block",
+        "encrypt_block_with",
+        false,
+    ),
+    (
+        BLOCK,
+        "oxicrypt_aes_accel::aes_ni::decrypt_block",
+        "decrypt_block_with",
+        false,
+    ),
+    (
+        MODES,
+        "oxicrypt_aes_accel::pclmul::ghash_mul",
+        "gf_mul",
+        true,
+    ),
+];
+
+/// Without the read of the setting a call is at no dispatch site.
+fn assert_unread_settings_are_found(definition: &Definition, files: &Files) {
+    for (file, call, site, only_site) in SITES {
+        let src = &files[file];
+        let at = src.find(&format!("{call}(")).expect("the site calls it");
+        let guard = src[..at]
+            .rfind("acceleration() == Acceleration::On")
+            .expect("the site reads the setting");
+        let mut unread = files.clone();
+        unread.insert(file.to_owned(), format!("{}{}", &src[..guard], &src[at..]));
+        let found = call_faults(definition, &unread);
         assert_faults(
-            &call_faults(&definition, &unread),
-            &format!("{site} calls {module}"),
+            &found,
+            &format!("{site} calls {call}, and is no dispatch site"),
         );
-        assert_faults(
-            &call_faults(&definition, &unread),
-            &format!("no dispatch site tries {module}"),
-        );
+        if only_site {
+            let (module, _) = call.rsplit_once("::").expect("a path");
+            assert_faults(&found, &format!("no dispatch site tries {module}"));
+        }
     }
 }
 
 // ----- the working values -----
 
-/// Types a function of an accelerated crate may take or bind by value.
+/// Types a function of an accelerated crate may take or return by value. A
+/// limit of the scan: a scalar parameter is not checked for what is passed in
+/// it.
 const SCALARS: [&str; 7] = ["bool", "i32", "u8", "u32", "u64", "usize", "()"];
+
+/// The locals named `round` that may stand outside an aggregate: the
+/// function, the binding as it is written, and every other use of the name.
+/// Each counts rounds and holds no secret. A scalar type alone says nothing: a
+/// `u64` can hold half a key.
+const COUNTERS: [(&str, &str, [&str; 3]); 2] = [
+    (
+        "crates/oxicrypt-aes-accel/src/lib.rs: encrypt_on_aes_instructions",
+        "mut round: usize = 1",
+        ["while round < rk.len() - 1 {", "&rk[round]", "round += 1;"],
+    ),
+    (
+        "crates/oxicrypt-aes-accel/src/lib.rs: decrypt_on_aes_instructions",
+        "mut round: usize = rk.len() - 2",
+        ["while round > 0 {", "&rk[round]", "round -= 1;"],
+    ),
+];
 
 /// The parameters of the function whose body starts at `body` in `text`, each
 /// as its pattern and type.
@@ -600,6 +687,18 @@ fn working_value_faults(definition: &Definition, files: &Files) -> Vec<String> {
             .filter(|(file, _)| file.starts_with(&prefix) && !is_test_file(file))
             .map(|(_, src)| on_x86_64(&blank_comments_and_literals(src)))
             .collect();
+        // Either keeps a destructor from running. No crate needs one, so the
+        // name is refused wherever it stands, an import under another name
+        // included. The scan refuses these two names and no other way to skip
+        // a destructor.
+        for word in ["forget", "ManuallyDrop"] {
+            if whole
+                .match_indices(word)
+                .any(|(at, _)| keyword_at(&whole, at, word))
+            {
+                out.push(format!("{name} names `{word}`"));
+            }
+        }
         let all = functions(&text);
         let mut due = target_feature_functions(&text);
         if due.is_empty() {
@@ -641,8 +740,9 @@ fn working_value_faults(definition: &Definition, files: &Files) -> Vec<String> {
     out
 }
 
-/// The bindings of `body` that hold anything but a scalar or an aggregate that
-/// `whole`, the text of the crate, zeroizes on drop in every build.
+/// The bindings of `body` that hold anything but one of [`COUNTERS`] or an
+/// aggregate that `whole`, the text of the crate, zeroizes on drop in every
+/// build.
 fn binding_faults(place: &str, whole: &str, body: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (at, word) in body.match_indices("let ") {
@@ -651,11 +751,23 @@ fn binding_faults(place: &str, whole: &str, body: &str) -> Vec<String> {
         }
         let end = first_top_level(body, at, b"{;").unwrap_or(body.len());
         let statement = collapsed(&body[at + word.len()..end]);
-        let (pattern, value) = statement.split_once('=').unwrap_or((&statement, ""));
-        let annotation = pattern.split_once(':').map(|(_, ty)| ty.trim());
-        if annotation.is_some_and(|ty| SCALARS.contains(&ty)) {
+        let counter = COUNTERS
+            .iter()
+            .find(|(function, binding, _)| (*function, *binding) == (place, &statement));
+        if let Some((_, binding, uses)) = counter {
+            let mut rest = collapsed(body).replacen(binding, ";", 1);
+            for known in uses {
+                rest = rest.replace(known, ";");
+            }
+            if rest
+                .match_indices("round")
+                .any(|(at, _)| keyword_at(&rest, at, "round"))
+            {
+                out.push(format!("{place} uses round as more than a counter"));
+            }
             continue;
         }
+        let (pattern, value) = statement.split_once('=').unwrap_or((&statement, ""));
         let aggregate = value.trim();
         let is_literal = body.as_bytes().get(end) == Some(&b'{')
             && aggregate.starts_with(|c: char| c.is_ascii_uppercase())
@@ -741,16 +853,41 @@ fn accelerated_code_keeps_working_values_in_a_zeroized_aggregate() {
             fault,
         );
     }
-    // A wipe that only a test build compiles.
-    for (file, wipe, field) in [
-        (SHA_ACCEL, "zeroize_m128(&mut self.saved);", "saved"),
-        (KECCAK_ACCEL, "zeroize_m256(&mut self.row);", "row"),
+    assert_values_outside_the_block_aggregate_are_found(&definition, &files);
+    // A wipe that only a test build compiles, and none.
+    for (file, aggregate, wipe, field) in [
+        (
+            SHA_ACCEL,
+            "Working",
+            "zeroize_m128(&mut self.saved);",
+            "saved",
+        ),
+        (
+            KECCAK_ACCEL,
+            "Working",
+            "zeroize_m256(&mut self.row);",
+            "row",
+        ),
+        (
+            AES_ACCEL,
+            "BlockWorking",
+            "zeroize_m128(&mut self.key);",
+            "key",
+        ),
+        (
+            AES_ACCEL,
+            "ProductWorking",
+            "zeroize_m128(&mut self.factors);",
+            "factors",
+        ),
     ] {
         let wipe = format!("oxicrypt_zeroize::{wipe}");
-        assert_faults(
-            &faults(file, &wipe, &format!("#[cfg(test)]\n{wipe}")),
-            &format!("Working does not zeroize {field}"),
-        );
+        for other in [format!("#[cfg(test)]\n{wipe}"), String::new()] {
+            assert_faults(
+                &faults(file, &wipe, &other),
+                &format!("{aggregate} does not zeroize {field}"),
+            );
+        }
     }
     // A wipe of a part of a field.
     let whole = "zeroize_m256(self.lanes.as_flattened_mut());";
@@ -781,20 +918,66 @@ fn accelerated_code_keeps_working_values_in_a_zeroized_aggregate() {
         ),
         "word takes block by value",
     );
-    assert_faults(
-        &faults(
-            SHA_ACCEL,
-            "oxicrypt_zeroize::zeroize_m128(&mut self.saved);",
-            "",
-        ),
-        "Working does not zeroize saved",
-    );
     let mut unread = files.clone();
     unread.insert(KECCAK_ACCEL.to_owned(), String::new());
     assert_faults(
         &working_value_faults(&definition, &unread),
         "no function of oxicrypt-keccak-accel carries `target_feature`",
     );
+}
+
+/// The scan of the AES block function, with a value or a destructor changed.
+fn assert_values_outside_the_block_aggregate_are_found(definition: &Definition, files: &Files) {
+    let decryption = "fn decrypt_on_aes_instructions(rk: &[[u8; 16]], block: &mut [u8; 16]) {";
+    let half = "u64::from_le_bytes(bytes.as_chunks::<8>().0[i])";
+    let last = "store(&s.state[0], block);";
+    for (from, to, fault) in [
+        // The round keys the decryption derives, in an array of their own.
+        (
+            decryption,
+            format!("{decryption} let mut keys = [_mm_setzero_si128(); 15];"),
+            "decrypt_on_aes_instructions binds mut keys outside an aggregate",
+        ),
+        // Half a key or block in a scalar of its own.
+        (
+            half,
+            format!("let word: u64 = {half}; word"),
+            "half binds word: u64 outside an aggregate",
+        ),
+        // A counter with another value.
+        (
+            "let mut round: usize = 1;",
+            "let mut round: usize = usize::from(block[0]);".to_owned(),
+            "encrypt_on_aes_instructions binds mut round: usize outside an aggregate",
+        ),
+        // Half a round key in a counter, by an assignment and by a pattern.
+        (
+            "round += 1;",
+            "round += 1; round = half(&rk[1], 0) as usize;".to_owned(),
+            "encrypt_on_aes_instructions uses round as more than a counter",
+        ),
+        (
+            "round -= 1;",
+            "round -= 1; (round, _) = (half(&rk[1], 0) as usize, 0);".to_owned(),
+            "decrypt_on_aes_instructions uses round as more than a counter",
+        ),
+        // An aggregate whose destructor does not run, for one key size.
+        (
+            last,
+            format!("{last} if rk.len() == 13 {{ core::mem::forget(s); }}"),
+            "oxicrypt-aes-accel names `forget`",
+        ),
+        (
+            last,
+            format!("{last} if rk.len() == 13 {{ core::mem::ManuallyDrop::new(s); }}"),
+            "oxicrypt-aes-accel names `ManuallyDrop`",
+        ),
+    ] {
+        assert_faults(
+            &working_value_faults(definition, &with(files, AES_ACCEL, from, &to)),
+            fault,
+        );
+    }
 }
 
 /// The scan of the aggregates takes the files of a crate together: it follows
@@ -855,6 +1038,63 @@ fn jobs(text: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The start of the script of a step whose commands fail when they pass no
+/// test, the space collapsed.
+const RAN: &str = "set -euo pipefail ran() { \"$@\" --color never 2>&1 | tee \"$RUNNER_TEMP/ran.log\" \
+    grep -Eq \"test result: ok\\. [1-9][0-9]* passed\" \"$RUNNER_TEMP/ran.log\" \
+    || { echo \"no test passed: $*\" >&2; return 1; } }";
+
+/// The one test target a command may name in place of a package's tests.
+const DISPATCH_TEST: &str = "dispatch_follows_the_setting_and_the_tested_state";
+
+/// Whether `step`, the text after its dash, holds a name and a script and no
+/// other key, and the script is [`RAN`] followed by nothing but commands it
+/// runs. Another line or key could end the script early or excuse a failure.
+fn fails_without_tests(step: &str) -> bool {
+    const COMMAND: &str = "ran cargo test ";
+    let mut lines = step.lines().filter(|line| !line.trim().is_empty());
+    let named = lines.next().is_some_and(|line| line.starts_with("name: "));
+    let runs = lines.next() == Some("        run: |");
+    let script: Vec<String> = lines.map(collapsed).collect();
+    let first = script
+        .iter()
+        .position(|line| line.starts_with(COMMAND))
+        .unwrap_or(script.len());
+    let (start, commands) = script.split_at(first);
+    named && runs && start.join(" ") == RAN && commands.iter().all(|c| c.starts_with(COMMAND))
+}
+
+/// The packages whose tests the job `text` runs with the counters on. A
+/// command counts when it runs one package in a step that
+/// [`fails_without_tests`] and has no argument but those read here: another
+/// could run no test, or some of them.
+fn tested_packages(job: &str, text: &str, out: &mut Vec<String>) -> BTreeSet<String> {
+    let mut tested = BTreeSet::new();
+    for step in text.replace("\\\n", " ").split("\n      - ") {
+        let checks = fails_without_tests(step);
+        for line in step.lines() {
+            if !line.contains("cargo test ") || !line.contains("--features fault-injection") {
+                continue;
+            }
+            let command = collapsed(line);
+            let Some(arguments) = command.strip_prefix("ran cargo test ").filter(|_| checks) else {
+                out.push(format!("{job} does not check that tests ran: {command}"));
+                continue;
+            };
+            let arguments = arguments
+                .replace("--release", "")
+                .replace("--features fault-injection", "");
+            match arguments.split_whitespace().collect::<Vec<_>>()[..] {
+                ["-p", package @ "oxicrypt-ffi", "--test", DISPATCH_TEST] | ["-p", package] => {
+                    tested.insert(package.to_owned());
+                }
+                _ => out.push(format!("{job} does not run every test: {command}")),
+            }
+        }
+    }
+    tested
+}
+
 /// What is wrong in how the jobs of `workflow` require the accelerated
 /// implementations of the definition.
 fn runner_faults(definition: &Definition, workflow: &str) -> Vec<String> {
@@ -880,13 +1120,7 @@ fn runner_faults(definition: &Definition, workflow: &str) -> Vec<String> {
                 "{job}: the first step does not print the processor's flags"
             ));
         }
-        // The packages of the steps that test with the counters on.
-        let tested: BTreeSet<&str> = text
-            .lines()
-            .filter(|l| l.contains("cargo test ") && l.contains("--features fault-injection"))
-            .flat_map(|l| l.split(" -p ").skip(1))
-            .filter_map(|rest| rest.split_whitespace().next())
-            .collect();
+        let tested = tested_packages(&job, &text, &mut out);
         for name in names {
             let Some((entry, module)) = listed.iter().find(|(i, _)| i.name == name) else {
                 out.push(format!("{job} requires {name}, which no list holds"));
@@ -946,6 +1180,57 @@ fn every_accelerated_implementation_is_required_on_a_runner() {
         &faults(" -p oxicrypt-keccak-accel", ""),
         "and does not test oxicrypt-keccak-accel",
     );
+    // A command that builds the tests alone, one that filters them, one whose
+    // count nothing checks, and a check that accepts a run of none.
+    let command = "ran cargo test --release -p oxicrypt-aes-accel --features fault-injection";
+    for left_out in [
+        " --no-run",
+        " one_test",
+        " -- one_test",
+        " --lib",
+        " -p oxicrypt-aes",
+    ] {
+        let found = faults(command, &format!("{command}{left_out}"));
+        assert_faults(
+            &found,
+            &format!("does not run every test: {command}{left_out}"),
+        );
+        assert_faults(&found, "and does not test oxicrypt-aes-accel");
+    }
+    assert_faults(
+        &faults(command, command.trim_start_matches("ran ")),
+        "does not check that tests ran: cargo test --release -p oxicrypt-aes-accel",
+    );
+    let check = "            grep -Eq \"test result: ok\\. [1-9][0-9]* passed\" \
+                 \"$RUNNER_TEMP/ran.log\"";
+    assert_faults(
+        &faults(check, &check.replace("[1-9][0-9]*", "[0-9]+")),
+        "does not check that tests ran: ran cargo test",
+    );
+    // A line that ends the script, lets a failure pass or replaces the check,
+    // and a key that skips the step or excuses it, before and after the script.
+    let script = "        run: |\n          set -euo pipefail\n          ran() {";
+    let line = format!("          {command}\n");
+    for (from, to) in [
+        (line.as_str(), format!("          exit 0\n{line}")),
+        (&line, format!("          set +e\n{line}")),
+        (
+            &line,
+            format!("          ran() {{ \"$@\" || true; }}\n{line}"),
+        ),
+        (&line, format!("{line}          exit 0\n")),
+        (script, format!("        if: false\n{script}")),
+        (script, format!("        continue-on-error: true\n{script}")),
+        (
+            &format!("            --test {DISPATCH_TEST}\n"),
+            format!("            --test {DISPATCH_TEST}\n        if: false\n"),
+        ),
+    ] {
+        assert_faults(
+            &faults(from, &to),
+            "does not check that tests ran: ran cargo test",
+        );
+    }
     assert_faults(
         &faults("/proc/cpuinfo", "/dev/null"),
         "does not print the processor's flags",
@@ -1135,10 +1420,10 @@ const STATEMENTS: [(&str, &[&[&str]]); 5] = [
     ),
 ];
 
-/// Words that would contradict the statements. `accel-aes` is the feature of
-/// a crate that is not yet in the library.
-const CONTRADICTIONS: [&str; 8] = [
+/// Words that would contradict the statements.
+const CONTRADICTIONS: [&str; 9] = [
     "not compiled into",
+    "accel-aes",
     "accel-sha",
     "accel-xof",
     "feature-gated",
@@ -1252,6 +1537,7 @@ fn acceleration_documents_agree() {
     );
     for words in [
         "The code is feature-gated.",
+        "See `accel-aes`.",
         "See `accel-sha`.",
         "See `accel-keccak`.",
     ] {
@@ -1372,4 +1658,172 @@ fn sponge4_code_is_written_once() {
         )),
         "the four-way self-test does not call finalize_with once",
     );
+}
+
+// ----- the GCM cores -----
+
+const GCM_CORES: [&str; 2] = ["gcm_encrypt_core", "gcm_decrypt_core"];
+
+/// The functions of the counter, GHASH and tag code, each with the functions
+/// that may call it. The last caller of `inc32` is a proof, which only Kani
+/// compiles.
+const GCM_WORK: [(&str, &[&str]); 4] = [
+    (
+        "inc32",
+        &[GCM_CORES[0], GCM_CORES[1], "inc32_is_its_definition"],
+    ),
+    ("ghash_final", &GCM_CORES),
+    ("ghash_update", &["ghash_final"]),
+    ("multiply", &["ghash_update", "ghash_final"]),
+];
+
+/// The functions of the two GCM services and of the self-test entries, by
+/// their file.
+const GCM_CALLERS: [(&str, &str); 6] = [
+    (MODES, "gcm_encrypt"),
+    (MODES, "gcm_seal_under"),
+    (MODES, "gcm_decrypt"),
+    (AES_SELF_TESTS, "gcm_matches"),
+    (AES_SELF_TESTS, "block_matches"),
+    (AES_SELF_TESTS, "multiplication_matches"),
+];
+
+/// Where `name` stands in `text` as a whole identifier.
+fn named(text: &str, name: &str) -> Vec<usize> {
+    text.match_indices(name)
+        .map(|(at, _)| at)
+        .filter(|&at| keyword_at(text, at, name))
+        .collect()
+}
+
+fn gcm_core_faults(files: &Files) -> Vec<String> {
+    let mut out = Vec::new();
+    let modes = production_code(&files[MODES]);
+    let tests = production_code(&files[AES_SELF_TESTS]);
+    let text = |file: &str| if file == MODES { &modes } else { &tests };
+
+    for core in GCM_CORES {
+        let found = bodies(&modes, core);
+        let [body] = found.as_slice() else {
+            out.push(format!("{} functions are named {core}", found.len()));
+            continue;
+        };
+        for at in named(body, "encrypt_block_with") {
+            let receiver = body[..at].trim_end().trim_end_matches('.').trim_end();
+            if !receiver.ends_with("cipher") {
+                out.push(format!("{core} encrypts a block with another cipher"));
+            }
+        }
+        if calls(body, "ghash_final").len() != 1 {
+            out.push(format!("{core} does not call ghash_final once"));
+        }
+    }
+    for (work, callers) in GCM_WORK {
+        for file in [MODES, AES_SELF_TESTS] {
+            for at in calls(text(file), work) {
+                let caller = owner(text(file), at);
+                // A self-test's own `multiply` is the one under test.
+                let own = work == "multiply" && file == AES_SELF_TESTS;
+                if !callers.contains(&caller.as_str()) && !own {
+                    out.push(format!("{file}: {caller} calls {work}"));
+                }
+            }
+        }
+    }
+    // The dispatch site is named where a service passes it to a core.
+    for at in named(&modes, "gf_mul") {
+        let caller = owner(&modes, at);
+        let is_definition = modes[..at].trim_end().ends_with("fn");
+        if !is_definition && !["gcm_seal_under", "gcm_decrypt"].contains(&caller.as_str()) {
+            out.push(format!("{caller} names gf_mul"));
+        }
+    }
+    if !named(&tests, "gf_mul").is_empty() {
+        out.push("a self-test of an implementation names gf_mul".to_owned());
+    }
+    for (file, caller) in GCM_CALLERS {
+        let found = bodies(text(file), caller);
+        let [body] = found.as_slice() else {
+            out.push(format!("{file} has {} functions {caller}", found.len()));
+            continue;
+        };
+        for word in ["^", "encrypt_block_with", "WipedBuffer::GcmCounter"] {
+            if body.contains(word) {
+                out.push(format!("{caller} holds GCM code of its own: {word}"));
+            }
+        }
+        let due: &[&str] = match caller {
+            "gcm_encrypt" => &["gcm_seal_under"],
+            "gcm_seal_under" => &["gcm_encrypt_core"],
+            "gcm_decrypt" => &["gcm_decrypt_core"],
+            "gcm_matches" => &GCM_CORES,
+            _ => &["gcm_matches"],
+        };
+        for callee in due {
+            if calls(body, callee).len() != 1 {
+                out.push(format!("{caller} does not call {callee} once"));
+            }
+        }
+    }
+    out
+}
+
+/// The counter, GHASH and tag code of GCM stands once, in two cores that take
+/// the block cipher and the multiplication, and the GCM services and the
+/// self-test of each implementation run it through them.
+#[test]
+fn gcm_cores_are_written_once() {
+    let files = workspace();
+    assert_eq!(gcm_core_faults(&files), Vec::<String>::new());
+
+    for (file, from, to, fault) in [
+        // A core that takes the site in place of its parameter.
+        (
+            MODES,
+            "ghash_final(multiply, &mut y.bytes, &h.bytes, aad, ciphertext_out);",
+            "ghash_final(&gf_mul, &mut y.bytes, &h.bytes, aad, ciphertext_out);",
+            "gcm_encrypt_core names gf_mul",
+        ),
+        (
+            MODES,
+            "        multiply(y, h);",
+            "        gf_mul(y, h);",
+            "ghash_update names gf_mul",
+        ),
+        (
+            MODES,
+            "cipher.encrypt_block_with(started, &mut h.bytes)?;",
+            "schedule.encrypt_block_with(started, &mut h.bytes)?;",
+            "gcm_encrypt_core encrypts a block with another cipher",
+        ),
+        // Code of the mode outside the cores.
+        (
+            MODES,
+            "    release(result, || zeroize(ciphertext_out))?;",
+            "    ghash_final(&gf_mul, &mut y, &h, aad, ciphertext_out);\n    \
+             release(result, || zeroize(ciphertext_out))?;",
+            "gcm_seal_under calls ghash_final",
+        ),
+        (
+            MODES,
+            "    release(result, || zeroize(plaintext_out))\n}\n\n/// [`gcm_decrypt`]",
+            "    plaintext_out[0] ^= ks[0];\n    \
+             release(result, || zeroize(plaintext_out))\n}\n\n/// [`gcm_decrypt`]",
+            "gcm_decrypt holds GCM code of its own: ^",
+        ),
+        (
+            AES_SELF_TESTS,
+            "gcm_encrypt_core(cipher,",
+            "gcm_encrypt_copy(cipher,",
+            "gcm_matches does not call gcm_encrypt_core once",
+        ),
+        (
+            AES_SELF_TESTS,
+            "gcm_matches(gcm, &mut cipher, gf_mul_portable)",
+            "gcm_matches(gcm, &mut cipher, gf_mul)",
+            "a self-test of an implementation names gf_mul",
+        ),
+    ] {
+        assert_faults(&gcm_core_faults(&with(&files, file, from, to)), fault);
+    }
 }

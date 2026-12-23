@@ -41,7 +41,7 @@ const SOURCES: [(&str, &str); 4] = [
     ("lib", include_str!("lib.rs")),
     ("wipe", include_str!("wipe.rs")),
 ];
-const TEST_MODULES: [&str; 2] = ["output_tests", "set_key_tests"];
+const TEST_MODULES: [&str; 4] = ["accel", "output_tests", "set_key_tests", "start"];
 
 /// The module `line` declares, when it declares one in a file of its own.
 fn declared_module(line: &str) -> Option<&str> {

@@ -714,6 +714,8 @@ jobs:
             || { echo "the oxicrypt-aes fault-injection run passed no tests" >&2; exit 1; }
           for t in ccm::tests::ccm_decrypt_writes_nothing_before_tag_check \
                    ccm::tests::ccm_malformed_same_work \
+                   implementations::tests::dispatch_sites_keep_their_state_checks \
+                   implementations::tests::gcm_working_values_of_a_self_test_are_wiped \
                    kw::tests::kw_wrap_fail_leaves_buffer_wiped \
                    kw::tests::kwp_over_limit_makes_no_block_call \
                    modes::tests::intermediates::intermediates_zeroized_on_all_paths \
@@ -945,25 +947,31 @@ jobs:
             grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-module.log \
               || { echo "no $filter test of oxicrypt-module passed under Miri" >&2; exit 1; }
           done
-      # The accelerated crates: the probe over recorded register words, one
-      # known answer, or for the permutation a comparison with the portable
-      # one, and the zeroization of the working values. Miri interprets the
-      # accelerated instructions when the build enables their target
-      # features, and not CPUID, so these tests take the features of the
+      # The accelerated crates: for each implementation the probe over recorded
+      # register words, one known answer, or for the permutation a comparison
+      # with the portable one, and the zeroization of the working values. Miri
+      # interprets the accelerated instructions when the build enables their
+      # target features, and not CPUID, so these tests take the features of the
       # build for the answer of the probe. The other tests run in the test and
-      # `accelerated` jobs. Fail closed unless all three tests pass.
+      # `accelerated` jobs. A line below names a crate and the known-answer test
+      # of each of its implementations; each implementation has the tests of
+      # `every` as well. Fail closed unless that many tests pass.
       - run: |
           set -o pipefail
-          export RUSTFLAGS="$RUSTFLAGS -C target-feature=+sha,+ssse3,+sse4.1,+avx2"
-          for run in oxicrypt-sha-accel:kat_abc_matches_nist_example \
-                     oxicrypt-keccak-accel:x4_matches_the_portable_permutation; do
-            crate="${run%%:*}"
-            cargo +nightly miri test -p "$crate" --lib -- \
-              probe_decisions_match_recorded_words working_values_are_wiped "${run#*:}" 2>&1 \
-              | tee /tmp/miri-accel.log
-            grep -Eq "test result: ok\. 3 passed" /tmp/miri-accel.log \
-              || { echo "the $crate Miri run did not pass its three tests" >&2; exit 1; }
-          done
+          export RUSTFLAGS="$RUSTFLAGS -C target-feature=+sha,+ssse3,+sse4.1,+avx2,+aes,+pclmulqdq"
+          every=(probe_decisions_match_recorded_words working_values_are_wiped)
+          while read -r crate names; do
+            read -ra answers <<<"$names"
+            due=$(( ${#answers[@]} * (1 + ${#every[@]}) ))
+            cargo +nightly miri test -p "$crate" --lib -- "${every[@]}" "${answers[@]}" 2>&1 \
+              </dev/null | tee /tmp/miri-accel.log
+            grep -Eq "test result: ok\. $due passed" /tmp/miri-accel.log \
+              || { echo "the $crate Miri run did not pass its $due tests" >&2; exit 1; }
+          done <<'RUNS'
+          oxicrypt-sha-accel kat_abc_matches_nist_example
+          oxicrypt-keccak-accel x4_matches_the_portable_permutation
+          oxicrypt-aes-accel kat_appendix_b_matches_fips_197 kat_case_2_matches_the_gcm_paper
+          RUNS
       # Every unit test of oxicrypt-sha. The skipped tests, matched by their
       # whole names, run in the test job: the last reads the vendored NIST
       # files, which Miri's isolation refuses, and the others start a child
@@ -1029,8 +1037,13 @@ jobs:
       # The next seven skipped tests run their bodies through
       # `test_support::isolated`, which re-executes the test binary as a
       # child process; Miri cannot spawn a process and aborts the run. They
-      # run in the test job. The other callers of `isolated` are behind
-      # `fault-injection` and compiled out of this step.
+      # run in the test job. So do the tests that the last three patterns match:
+      # the comparisons of each accelerated implementation with the portable
+      # one, which need the processor's instructions as well, the counts of
+      # what each self-test ran, and the test of a failed self-test. The other
+      # callers of `isolated` are behind `fault-injection` and compiled out of
+      # this step. The self-tests of the portable implementations run here,
+      # over a changed first and last byte of their expected values.
       # `ccm_aad_length_encoding_boundary` is skipped for its cost under
       # interpretation: each of its two cases puts about 65 KB of associated
       # data, some 4,100 AES blocks, through the CBC-MAC three times (its own
@@ -1079,7 +1092,10 @@ jobs:
             --skip ccm_aad_length_encoding_boundary \
             --skip ccm_substitute_nonce_never_verifies_long_payload \
             --skip ccm_decrypt_one_error_for_all_invalid_inputs_long_payload \
-            --skip ccm_invocation_accounting_long_aad 2>&1 | tee /tmp/miri-aes.log
+            --skip ccm_invocation_accounting_long_aad \
+            --skip accel_oracle \
+            --skip implementation_self_tests_run_their_implementation \
+            --skip a_failed_self_test_leaves_its_implementation_untested 2>&1 | tee /tmp/miri-aes.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-aes.log \
             || { echo "the oxicrypt-aes Miri run passed no tests" >&2; exit 1; }
       # The two skipped tests run their bodies through the crate's own
@@ -1422,12 +1438,13 @@ jobs:
   # returns early, unless `OXI_REQUIRE_ACCEL` names it: then the test fails,
   # so a runner without the instructions fails this job and does not pass it
   # by skipping. The variable also turns the acceleration setting on in the
-  # tests that start the module with `ensure_initialized` of
-  # `crates/oxicrypt-sha/tests/common/mod.rs`: the known-answer tests and
-  # most others of `oxicrypt-sha` and `oxicrypt-hmac`, and the unit tests of
-  # `oxicrypt-drbg`. Tests that initialise the module themselves, the
-  # integration tests of `oxicrypt-drbg` among them, run with the setting
-  # they name, or with it off. The dispatch test runs one case with it off
+  # tests that start the module under the setting that `setting` of
+  # `crates/oxicrypt-sha/tests/common/start.rs` gives: the known-answer tests
+  # and most others of `oxicrypt-sha` and `oxicrypt-hmac`, and most unit
+  # tests of `oxicrypt-aes`, `oxicrypt-cmac` and `oxicrypt-drbg`. Tests that
+  # initialise the module themselves, the integration tests of
+  # `oxicrypt-aes`, `oxicrypt-cmac` and `oxicrypt-drbg` among them, run with
+  # the setting they name, or with it off. The dispatch test runs one case with it off
   # and the others with it on. `doc-guard` holds the names to the
   # `IMPLEMENTATIONS` lists.
   accelerated:
@@ -1436,7 +1453,7 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
     env:
-      OXI_REQUIRE_ACCEL: "sha-ni,keccak-avx2"
+      OXI_REQUIRE_ACCEL: "sha-ni,keccak-avx2,aes-ni,pclmul"
     steps:
       - name: Processor flags
         run: grep -m1 '^flags' /proc/cpuinfo
@@ -1444,16 +1461,30 @@ jobs:
       - name: Install stable toolchain
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release -p oxicrypt-sha-accel -p oxicrypt-keccak-accel --features fault-injection
-      - run: cargo test --release -p oxicrypt-sha -p oxicrypt-hmac -p oxicrypt-drbg --features fault-injection
-      # Fail closed on a run that passes no test.
-      - run: |
-          set -o pipefail
-          log="$RUNNER_TEMP/dispatch.log"
-          cargo test --release -p oxicrypt-ffi --features fault-injection \
-            --test dispatch_follows_the_setting_and_the_tested_state --color never 2>&1 | tee "$log"
-          grep -Eq "test result: ok\. [1-9][0-9]* passed" "$log" \
-            || { echo "the dispatch test did not run" >&2; exit 1; }
+      # The accelerated crates, the crates whose algorithms run them, and the
+      # dispatch test of the library. `ran` runs a command and fails closed
+      # when it passes no test, so each package has a command of its own. It
+      # requires one passed test for the package, not for each test file.
+      # `tools/doc-guard` reads this step and refuses another line or key in
+      # it, and a command that leaves tests out.
+      - name: Tests with the accelerated implementations required
+        run: |
+          set -euo pipefail
+          ran() {
+            "$@" --color never 2>&1 | tee "$RUNNER_TEMP/ran.log"
+            grep -Eq "test result: ok\. [1-9][0-9]* passed" "$RUNNER_TEMP/ran.log" \
+              || { echo "no test passed: $*" >&2; return 1; }
+          }
+          ran cargo test --release -p oxicrypt-sha-accel --features fault-injection
+          ran cargo test --release -p oxicrypt-keccak-accel --features fault-injection
+          ran cargo test --release -p oxicrypt-aes-accel --features fault-injection
+          ran cargo test --release -p oxicrypt-sha --features fault-injection
+          ran cargo test --release -p oxicrypt-hmac --features fault-injection
+          ran cargo test --release -p oxicrypt-aes --features fault-injection
+          ran cargo test --release -p oxicrypt-cmac --features fault-injection
+          ran cargo test --release -p oxicrypt-drbg --features fault-injection
+          ran cargo test --release -p oxicrypt-ffi --features fault-injection \
+            --test dispatch_follows_the_setting_and_the_tested_state
 
   # Feature configurations that no other job tests.
   features:

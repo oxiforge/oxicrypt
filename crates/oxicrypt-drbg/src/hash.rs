@@ -1037,6 +1037,7 @@ mod tests {
         crate::test_support::served_as_selected(
             module_path!(),
             "hash_drbg_sha256_runs_the_selected_compression",
+            crate::test_support::SHA_NI,
             cavp_hash_drbg_sha256_count0,
         );
     }

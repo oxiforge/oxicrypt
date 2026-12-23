@@ -38,20 +38,24 @@
 //!     `keyLen: 256`: tgId 5, tcId 237 (encrypt, 27 bytes) and tgId 15,
 //!     tcId 702 (decrypt, 21 bytes).
 //!
-//! [`KATS`] holds 33 entries.
+//! The entries of [`IMPLEMENTATIONS`] have a self-test each, over the
+//! AES-256 one-block and GCM Test Case 15 vectors above. They stand last in
+//! [`KATS`].
 
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
-use oxicrypt_module::{KatEntry, SelfTestFailure};
+use oxicrypt_module::{Implementation, KatEntry, SelfTestFailure};
 
 use crate::block::EcbKey;
 use crate::ccm::{ccm_decrypt_core, ccm_encrypt_core};
+use crate::implementations;
 use crate::kw::{
     kw_unwrap_core, kw_unwrap_inverse_core, kw_wrap_core, kw_wrap_inverse_core, kwp_unwrap_core,
     kwp_unwrap_inverse_core, kwp_wrap_core, kwp_wrap_inverse_core,
 };
 use crate::modes::{
     ModeError, cbc_decrypt_core, cbc_encrypt_core, ctr_core, gcm_decrypt_core, gcm_encrypt_core,
+    gf_mul,
 };
 use crate::xts::{Direction, xts_core};
 
@@ -70,7 +74,7 @@ const SP38A_PT: [u8; 64] = [
 ];
 
 // ECB: one 16-byte plaintext, under the key bytes 0x00, 0x01, 0x02 and so on.
-const ONE_BLOCK_PT: [u8; 16] = [
+pub(crate) const ONE_BLOCK_PT: [u8; 16] = [
     0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
 ];
 
@@ -89,11 +93,11 @@ const ONE_BLOCK_CT192: [u8; 16] = [
     0xdd, 0xa9, 0x7c, 0xa4, 0x86, 0x4c, 0xdf, 0xe0, 0x6e, 0xaf, 0x70, 0xa0, 0xec, 0x0d, 0x71, 0x91,
 ];
 
-const ONE_BLOCK_KEY256: [u8; 32] = [
+pub(crate) const ONE_BLOCK_KEY256: [u8; 32] = [
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
     0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
 ];
-const ONE_BLOCK_CT256: [u8; 16] = [
+pub(crate) const ONE_BLOCK_CT256: [u8; 16] = [
     0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89,
 ];
 
@@ -337,13 +341,13 @@ fn self_test_ctr_aes256_prefix() -> Result<(), SelfTestFailure> {
 // GCM: McGrew & Viega AES-GCM reference, Test Cases 3 / 9 / 15.
 
 // Plaintext shared by Cases 3, 9, 15 (64 bytes, no AAD).
-const GCM_PT: [u8; 64] = [
+pub(crate) const GCM_PT: [u8; 64] = [
     0xd9, 0x31, 0x32, 0x25, 0xf8, 0x84, 0x06, 0xe5, 0xa5, 0x59, 0x09, 0xc5, 0xaf, 0xf5, 0x26, 0x9a,
     0x86, 0xa7, 0xa9, 0x53, 0x15, 0x34, 0xf7, 0xda, 0x2e, 0x4c, 0x30, 0x3d, 0x8a, 0x31, 0x8a, 0x72,
     0x1c, 0x3c, 0x0c, 0x95, 0x95, 0x68, 0x09, 0x53, 0x2f, 0xcf, 0x0e, 0x24, 0x49, 0xa6, 0xb5, 0x25,
     0xb1, 0x6a, 0xed, 0xf5, 0xaa, 0x0d, 0xe6, 0x57, 0xba, 0x63, 0x7b, 0x39, 0x1a, 0xaf, 0xd2, 0x55,
 ];
-const GCM_IV: [u8; 12] = [
+pub(crate) const GCM_IV: [u8; 12] = [
     0xca, 0xfe, 0xba, 0xbe, 0xfa, 0xce, 0xdb, 0xad, 0xde, 0xca, 0xf8, 0x88,
 ];
 
@@ -377,17 +381,17 @@ const GCM192_TAG: [u8; 16] = [
 ];
 
 // Case 15 — AES-256
-const GCM256_KEY: [u8; 32] = [
+pub(crate) const GCM256_KEY: [u8; 32] = [
     0xfe, 0xff, 0xe9, 0x92, 0x86, 0x65, 0x73, 0x1c, 0x6d, 0x6a, 0x8f, 0x94, 0x67, 0x30, 0x83, 0x08,
     0xfe, 0xff, 0xe9, 0x92, 0x86, 0x65, 0x73, 0x1c, 0x6d, 0x6a, 0x8f, 0x94, 0x67, 0x30, 0x83, 0x08,
 ];
-const GCM256_CT: [u8; 64] = [
+pub(crate) const GCM256_CT: [u8; 64] = [
     0x52, 0x2d, 0xc1, 0xf0, 0x99, 0x56, 0x7d, 0x07, 0xf4, 0x7f, 0x37, 0xa3, 0x2a, 0x84, 0x42, 0x7d,
     0x64, 0x3a, 0x8c, 0xdc, 0xbf, 0xe5, 0xc0, 0xc9, 0x75, 0x98, 0xa2, 0xbd, 0x25, 0x55, 0xd1, 0xaa,
     0x8c, 0xb0, 0x8e, 0x48, 0x59, 0x0d, 0xbb, 0x3d, 0xa7, 0xb0, 0x8b, 0x10, 0x56, 0x82, 0x88, 0x38,
     0xc5, 0xf6, 0x1e, 0x63, 0x93, 0xba, 0x7a, 0x0a, 0xbc, 0xc9, 0xf6, 0x62, 0x89, 0x80, 0x15, 0xad,
 ];
-const GCM256_TAG: [u8; 16] = [
+pub(crate) const GCM256_TAG: [u8; 16] = [
     0xb0, 0x94, 0xda, 0xc5, 0xd9, 0x34, 0x71, 0xbd, 0xec, 0x1a, 0x50, 0x22, 0x70, 0xe3, 0xcc, 0x6c,
 ];
 
@@ -396,12 +400,14 @@ fn self_test_gcm_aes128() -> Result<(), SelfTestFailure> {
     k.set_key(&GCM128_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 64];
     let mut tag = [0u8; 16];
-    gcm_encrypt_core(&k, &GCM_IV, &[], &GCM_PT, &mut ct, &mut tag).map_err(|_| SelfTestFailure)?;
+    gcm_encrypt_core(&k, &gf_mul, &GCM_IV, &[], &GCM_PT, &mut ct, &mut tag)
+        .map_err(|_| SelfTestFailure)?;
     if ct != GCM128_CT || tag != GCM128_TAG {
         return Err(SelfTestFailure);
     }
     let mut back = [0u8; 64];
-    gcm_decrypt_core(&k, &GCM_IV, &[], &ct, &tag, &mut back).map_err(|_| SelfTestFailure)?;
+    gcm_decrypt_core(&k, &gf_mul, &GCM_IV, &[], &ct, &tag, &mut back)
+        .map_err(|_| SelfTestFailure)?;
     if back != GCM_PT {
         return Err(SelfTestFailure);
     }
@@ -413,12 +419,14 @@ fn self_test_gcm_aes192() -> Result<(), SelfTestFailure> {
     k.set_key(&GCM192_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 64];
     let mut tag = [0u8; 16];
-    gcm_encrypt_core(&k, &GCM_IV, &[], &GCM_PT, &mut ct, &mut tag).map_err(|_| SelfTestFailure)?;
+    gcm_encrypt_core(&k, &gf_mul, &GCM_IV, &[], &GCM_PT, &mut ct, &mut tag)
+        .map_err(|_| SelfTestFailure)?;
     if ct != GCM192_CT || tag != GCM192_TAG {
         return Err(SelfTestFailure);
     }
     let mut back = [0u8; 64];
-    gcm_decrypt_core(&k, &GCM_IV, &[], &ct, &tag, &mut back).map_err(|_| SelfTestFailure)?;
+    gcm_decrypt_core(&k, &gf_mul, &GCM_IV, &[], &ct, &tag, &mut back)
+        .map_err(|_| SelfTestFailure)?;
     if back != GCM_PT {
         return Err(SelfTestFailure);
     }
@@ -430,12 +438,14 @@ fn self_test_gcm_aes256() -> Result<(), SelfTestFailure> {
     k.set_key(&GCM256_KEY).map_err(|_| SelfTestFailure)?;
     let mut ct = [0u8; 64];
     let mut tag = [0u8; 16];
-    gcm_encrypt_core(&k, &GCM_IV, &[], &GCM_PT, &mut ct, &mut tag).map_err(|_| SelfTestFailure)?;
+    gcm_encrypt_core(&k, &gf_mul, &GCM_IV, &[], &GCM_PT, &mut ct, &mut tag)
+        .map_err(|_| SelfTestFailure)?;
     if ct != GCM256_CT || tag != GCM256_TAG {
         return Err(SelfTestFailure);
     }
     let mut back = [0u8; 64];
-    gcm_decrypt_core(&k, &GCM_IV, &[], &ct, &tag, &mut back).map_err(|_| SelfTestFailure)?;
+    gcm_decrypt_core(&k, &gf_mul, &GCM_IV, &[], &ct, &tag, &mut back)
+        .map_err(|_| SelfTestFailure)?;
     if back != GCM_PT {
         return Err(SelfTestFailure);
     }
@@ -476,6 +486,7 @@ fn self_test_gcm_aes256_case16() -> Result<(), SelfTestFailure> {
     let mut tag = [0u8; 16];
     gcm_encrypt_core(
         &k,
+        &gf_mul,
         &GCM_IV,
         &GCM256_C16_AAD,
         &GCM256_C16_PT,
@@ -487,7 +498,7 @@ fn self_test_gcm_aes256_case16() -> Result<(), SelfTestFailure> {
         return Err(SelfTestFailure);
     }
     let mut back = [0u8; 60];
-    gcm_decrypt_core(&k, &GCM_IV, &GCM256_C16_AAD, &ct, &tag, &mut back)
+    gcm_decrypt_core(&k, &gf_mul, &GCM_IV, &GCM256_C16_AAD, &ct, &tag, &mut back)
         .map_err(|_| SelfTestFailure)?;
     if back != GCM256_C16_PT {
         return Err(SelfTestFailure);
@@ -504,7 +515,8 @@ fn self_test_gcm_aes256_rejected_tag() -> Result<(), SelfTestFailure> {
     let mut tag = GCM256_C16_TAG;
     tag[0] ^= 0x01;
     let mut out = [0xa5u8; 60];
-    let result = gcm_decrypt_core(&k, &GCM_IV, &GCM256_C16_AAD, &GCM256_C16_CT, &tag, &mut out);
+    let (aad, ct) = (&GCM256_C16_AAD, &GCM256_C16_CT);
+    let result = gcm_decrypt_core(&k, &gf_mul, &GCM_IV, aad, ct, &tag, &mut out);
     if result != Err(ModeError::TagMismatch) {
         return Err(SelfTestFailure);
     }
@@ -1112,7 +1124,47 @@ fn xts_known_answer<const N: usize>(
     Ok(())
 }
 
-/// The power-up self-tests of this crate, in the order they run.
+/// The implementations of each operation of this crate that has more than
+/// one, in the order the acceleration setting tries them, the portable one
+/// last.
+pub const IMPLEMENTATIONS: &[Implementation] = &[
+    Implementation {
+        algorithm: c"AES block encryption and decryption",
+        name: c"aes-ni",
+        accelerated: true,
+        tested: oxicrypt_aes_accel::aes_ni::tested,
+        self_test: "AES-256 block KAT (one block, and McGrew-Viega GCM test case 15) (aes-ni)",
+    },
+    Implementation {
+        algorithm: c"AES block encryption and decryption",
+        name: c"portable",
+        accelerated: false,
+        tested: implementations::block_portable_tested,
+        self_test: "AES-256 block KAT (one block, and McGrew-Viega GCM test case 15) (portable)",
+    },
+    Implementation {
+        algorithm: c"GHASH multiplication",
+        name: c"pclmul",
+        accelerated: true,
+        tested: oxicrypt_aes_accel::pclmul::tested,
+        self_test: "GHASH multiplication KAT (McGrew-Viega GCM test case 15) (pclmul)",
+    },
+    Implementation {
+        algorithm: c"GHASH multiplication",
+        name: c"portable",
+        accelerated: false,
+        tested: implementations::multiplication_portable_tested,
+        self_test: "GHASH multiplication KAT (McGrew-Viega GCM test case 15) (portable)",
+    },
+];
+
+/// The entries of [`KATS`] that test an algorithm. The others test one
+/// implementation of [`IMPLEMENTATIONS`] each.
+#[cfg(test)]
+pub(crate) const ALGORITHM_SELF_TESTS: usize = 33;
+
+/// The power-up self-tests of this crate, in the order they run: those of
+/// its algorithms, then one of every entry of [`IMPLEMENTATIONS`].
 pub const KATS: &[KatEntry] = &[
     KatEntry {
         name: "AES-128-ECB KAT (one block, encrypt+decrypt)",
@@ -1246,6 +1298,22 @@ pub const KATS: &[KatEntry] = &[
         name: "XTS-AES-256 KAT (NIST ACVP-Server sample tcId 702, decrypt, partial last block)",
         run: self_test_xts_aes256_decrypt,
     },
+    KatEntry {
+        name: "AES-256 block KAT (one block, and McGrew-Viega GCM test case 15) (aes-ni)",
+        run: implementations::self_test_block_aes_ni,
+    },
+    KatEntry {
+        name: "AES-256 block KAT (one block, and McGrew-Viega GCM test case 15) (portable)",
+        run: implementations::self_test_block_portable,
+    },
+    KatEntry {
+        name: "GHASH multiplication KAT (McGrew-Viega GCM test case 15) (pclmul)",
+        run: implementations::self_test_multiplication_pclmul,
+    },
+    KatEntry {
+        name: "GHASH multiplication KAT (McGrew-Viega GCM test case 15) (portable)",
+        run: implementations::self_test_multiplication_portable,
+    },
 ];
 
 #[cfg(test)]
@@ -1259,9 +1327,8 @@ mod tests {
     use crate::xts::{Direction, vectors::acvp_cases};
     use oxicrypt_module::{State, initialize_with_tests, state};
 
-    /// Initialises the module with an empty self-test inventory and runs
-    /// the function of the [`KATS`] entry called `name` in the
-    /// `Operational` state. It pins the entry's name and its function; the
+    /// Makes the module operational and runs the function of the [`KATS`]
+    /// entry called `name`. It pins the entry's name and its function; the
     /// run of the full inventory in the `SelfTest` state is
     /// `all_kats_pass`.
     fn run_named(name: &str) {
@@ -1271,11 +1338,6 @@ mod tests {
             .unwrap_or_else(|| panic!("no KAT named {name:?}"));
         start_module();
         assert_eq!((entry.run)(), Ok(()), "{name}");
-    }
-
-    #[test]
-    fn kats_inventory_count() {
-        assert_eq!(KATS.len(), 33);
     }
 
     /// The constants of the two XTS entries are the cases of the vendored

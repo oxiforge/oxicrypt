@@ -191,33 +191,47 @@ mod sealed {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use crate::common::{accel, ensure_initialized, isolated};
+    use crate::common::{accel, isolated, start};
+    use oxicrypt_aes_accel::aes_ni;
     use oxicrypt_module::{Acceleration, acceleration, require_self_test_started};
     use oxicrypt_sha_accel::sha_ni;
 
     /// Brings the module out of `PowerOff` so that a test can call the
     /// `*_internal` functions, which refuse until the self-tests have
-    /// started, with the self-tests of the hash functions and their
-    /// implementations. The acceleration setting is on when
+    /// started, with the self-tests of the hash functions, of AES and of
+    /// their implementations. The acceleration setting is on when
     /// `OXI_REQUIRE_ACCEL` is set, as in the tests of the hash crates. A
     /// second call in the same process is a no-op.
     pub(crate) fn start_module() {
-        ensure_initialized();
+        start::start(
+            start::setting(),
+            &[
+                (oxicrypt_sha::KATS, oxicrypt_sha::IMPLEMENTATIONS),
+                (oxicrypt_aes::KATS, oxicrypt_aes::IMPLEMENTATIONS),
+            ],
+        );
         assert_eq!(acceleration() == Acceleration::On, accel::is_set());
         assert_eq!(require_self_test_started(), Ok(()));
     }
 
-    /// Runs `case`, a SHA-256 case of a DRBG, in a process of its own for the
-    /// test `name` of `module`. The accelerated compression serves it when
-    /// `OXI_REQUIRE_ACCEL` is set and the processor has the instructions, and
-    /// does not otherwise.
-    pub(crate) fn served_as_selected(module: &str, name: &str, case: fn()) {
+    /// An accelerated implementation that a DRBG runs: its name, its probe
+    /// and its count of served calls.
+    pub(crate) type Served = (&'static str, fn() -> bool, fn() -> u64);
+    pub(crate) const SHA_NI: Served = ("sha-ni", sha_ni::available, sha_ni::served);
+    pub(crate) const AES_NI: Served = ("aes-ni", aes_ni::available, aes_ni::served);
+
+    /// Runs `case`, a case of a DRBG on the operation of `implementation`, in
+    /// a process of its own for the test `name` of `module`. The accelerated
+    /// implementation serves it when `OXI_REQUIRE_ACCEL` is set and the
+    /// processor has the instructions, and does not otherwise.
+    pub(crate) fn served_as_selected(module: &str, name: &str, implementation: Served, case: fn()) {
+        let (implementation, available, served) = implementation;
         isolated(module, name, || {
             start_module();
-            let selected = accel::is_set() && accel::runs("sha-ni", sha_ni::available);
-            assert_eq!(sha_ni::served(), 0);
+            let selected = accel::is_set() && accel::runs(implementation, available);
+            assert_eq!(served(), 0);
             case();
-            assert_eq!(sha_ni::served() > 0, selected);
+            assert_eq!(served() > 0, selected);
         });
     }
 

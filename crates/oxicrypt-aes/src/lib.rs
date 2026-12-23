@@ -58,7 +58,8 @@
 //!
 //! # Power-up self-tests
 //!
-//! [`KATS`] holds 33 entries, 30 positive and 3 negative:
+//! [`KATS`] holds the algorithm self-tests of this table, 30 positive and
+//! 3 negative, and after them one entry per entry of [`IMPLEMENTATIONS`]:
 //!
 //! | Mode | AES-128 | AES-192 | AES-256 | Entries |
 //! |------|---------|---------|---------|---------|
@@ -71,7 +72,7 @@
 //! | KWP | 0 | 2 | 1 | 3 |
 //! | XTS | 0 | - | 2 | 2 |
 //!
-//! Each positive entry but those of XTS encrypts (or wraps) the published
+//! Each positive entry of the table but those of XTS encrypts (or wraps) the published
 //! plaintext, checks the ciphertext, then decrypts (or unwraps) it and
 //! checks the plaintext, so a failure in either direction fails the entry
 //! (FIPS 140-3 IG 10.3.A). Of the two XTS entries one encrypts and the
@@ -97,8 +98,35 @@
 //! KWP and XTS sample vectors.
 //!
 //! ```
-//! assert_eq!(oxicrypt_aes::KATS.len(), 33);
+//! use oxicrypt_aes::{IMPLEMENTATIONS, KATS};
+//! let of_implementations = KATS.iter().rev().zip(IMPLEMENTATIONS.iter().rev());
+//! for (test, implementation) in of_implementations {
+//!     assert_eq!(test.name, implementation.self_test);
+//! }
 //! ```
+//!
+//! # Implementations and the acceleration setting
+//!
+//! Two operations have an accelerated and a portable implementation, which
+//! compute the same function: the AES block function, in both directions,
+//! under every mode, and the GHASH multiplication of GCM.
+//! [`IMPLEMENTATIONS`] lists them. All are compiled into every build.
+//!
+//! The acceleration setting of `oxicrypt-module` selects among them and is
+//! off by default: each operation then runs its portable implementation.
+//! After [`oxicrypt_module::initialize_with`] with
+//! [`Acceleration::On`](oxicrypt_module::Acceleration::On), an operation
+//! runs its first accelerated implementation in list order whose own
+//! self-test passed at power-up, and the portable one where the processor
+//! supports none. A mismatch in the self-test of any implementation fails
+//! the initialization.
+//!
+//! The entry of each block implementation encrypts and decrypts the AES-256
+//! vector of the ECB row and runs McGrew-Viega test case 15 of AES-256-GCM,
+//! with the portable multiplication. The entry of each multiplication runs
+//! the same GCM vector with the portable block encryption. The setting takes
+//! effect once every self-test has passed, so at power-up the entries of the
+//! table run on the portable implementations.
 //!
 //! # Sensitive security parameters
 //!
@@ -157,6 +185,10 @@
 //! | KW and KWP unwrap: the caller's output buffer | on every refusal after the service gates |
 //! | XTS: the tweak blocks (`XtsTweak`), the 16-byte working block (`XtsBlock`) and the block whose bytes are stolen (`XtsStolen`) | on every exit of [`xts_encrypt`] and [`xts_decrypt`] |
 //! | Key expansion: the word `temp` (FIPS 197 §5.2) | after each expansion step |
+//! | The accelerated block function and multiplication: the state, the round keys, the operands and the temporaries of the product | before each call returns |
+//!
+//! Copies the compiler makes of these values in registers or on the stack are
+//! outside what the code can zeroize.
 //!
 //! # FIPS module gating
 //!
@@ -226,16 +258,21 @@
 //! to refuse a wrong tag over the same lengths (SP 800-38C §6.2): both make
 //! the same block-cipher calls, and the S-box residual remains in each.
 //!
-//! The optional `accel-aes` feature (default off) dispatches to AES-NI
-//! and PCLMULQDQ with a portable fallback. A bitsliced or computed-S-box
+//! The accelerated implementations compute with processor instructions and
+//! no table. That they run in constant time is unproven: the harness
+//! measures the portable code only. A bitsliced or computed-S-box
 //! portable AES would remove the S-box residual; none is implemented.
 //! FIPS 140-3 Level 1 does not mandate side-channel resistance.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(any(test, feature = "fault-injection"))]
+extern crate std;
+
 pub mod block;
 pub mod ccm;
+mod implementations;
 pub mod kat;
 pub mod kw;
 pub mod modes;
@@ -244,12 +281,13 @@ mod wipe;
 pub mod xts;
 mod xts_alpha;
 
-/// What tests observe of a key schedule, and the points at which they fail
-/// the module, with the `fault-injection` feature or in this crate's own
-/// tests.
+/// What tests observe of a key schedule and of the implementations that run,
+/// and the points at which they fail the module, with the `fault-injection`
+/// feature or in this crate's own tests.
 #[cfg(any(test, feature = "fault-injection"))]
 #[doc(hidden)]
 pub mod seam {
+    use core::cell::Cell;
     use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
     /// A point of a call at which [`fail_at`] fails the module. At each one
@@ -317,11 +355,50 @@ pub mod seam {
     pub fn schedule_is_zero(key: &crate::EcbKey) -> bool {
         key.schedule.bytes().iter().all(|&b| b == 0)
     }
+
+    /// An implementation of the block function, in one direction, or of the
+    /// GHASH multiplication. An accelerated one counts here only the runs of
+    /// its self-test: its own crate counts the calls it serves.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Run {
+        /// The portable block encryption.
+        PortableEncryption,
+        /// The portable block decryption.
+        PortableDecryption,
+        /// An accelerated block encryption, in its self-test.
+        AcceleratedEncryption,
+        /// An accelerated block decryption, in its self-test.
+        AcceleratedDecryption,
+        /// The portable multiplication.
+        PortableMultiplication,
+        /// An accelerated multiplication, in its self-test.
+        AcceleratedMultiplication,
+    }
+
+    const RUNS: usize = Run::AcceleratedMultiplication as usize + 1;
+
+    std::thread_local! {
+        static RAN: [Cell<u64>; RUNS] = const { [const { Cell::new(0) }; RUNS] };
+    }
+
+    pub(crate) fn count_run(run: Run) {
+        RAN.with(|slots| {
+            if let Some(slot) = slots.get(run as usize) {
+                slot.set(slot.get().saturating_add(1));
+            }
+        });
+    }
+
+    /// The runs of `run` made on this thread.
+    #[must_use]
+    pub fn runs(run: Run) -> u64 {
+        RAN.with(|slots| slots.get(run as usize).map_or(0, Cell::get))
+    }
 }
 
 pub use block::{BLOCK_SIZE, EcbKey};
 pub use ccm::{CcmKey, ccm_decrypt, ccm_encrypt};
-pub use kat::KATS;
+pub use kat::{IMPLEMENTATIONS, KATS};
 pub use kw::{
     KW_DEFAULT_IV, KWP_IV_PREFIX, KwKey, kw_unwrap, kw_unwrap_inverse, kw_wrap, kw_wrap_inverse,
     kwp_unwrap, kwp_unwrap_inverse, kwp_wrap, kwp_wrap_inverse,
@@ -335,36 +412,66 @@ pub use modes::{ecb_decrypt, ecb_encrypt};
 pub use xts::{XtsKey, xts_decrypt, xts_encrypt};
 
 #[cfg(test)]
-extern crate std;
-
+#[path = "../../oxicrypt-sha/tests/common/accel.rs"]
+mod accel;
 #[cfg(all(test, feature = "fault-injection"))]
 mod output_tests;
 #[cfg(test)]
 mod set_key_tests;
+#[cfg(test)]
+#[path = "../../oxicrypt-sha/tests/common/start.rs"]
+mod start;
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::arithmetic_side_effects)]
 pub(crate) mod test_support {
-    use crate::{BlockCipher, EcbKey};
+    pub(crate) use crate::start::UNSIGNED_TEST_BINARY;
+    use crate::{BlockCipher, EcbKey, IMPLEMENTATIONS, KATS, accel, start};
     use core::cell::Cell;
-    use oxicrypt_module::{
-        Error, KatEntry, SelfTestStarted, State, initialize_with_tests, require_self_test_started,
-    };
+    use oxicrypt_module::{Acceleration, Error, SelfTestStarted, State, require_self_test_started};
     use std::string::String;
-
-    /// Stands in for the pre-operational integrity test, which cannot pass
-    /// in an unsigned test binary.
-    pub(crate) const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
-        name: "integrity not verifiable in an unsigned test binary",
-        run: || Ok(()),
-    }];
 
     /// Brings the module to `Operational` under the unrestricted profile,
     /// so that a test can build keys and call the gated functions. A
     /// second call in the same process is a no-op.
+    ///
+    /// The acceleration setting is on in a run that names accelerated
+    /// implementations to require, so that such a run repeats the algorithm
+    /// tests on them. In any other run it is off, unless the test turned it
+    /// on before.
     pub(crate) fn start_module() {
-        let _ = initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
+        start_under(start::setting());
+    }
+
+    /// [`start_module`] with the acceleration setting `setting`. With it on
+    /// the self-tests run, without which no accelerated implementation
+    /// serves.
+    pub(crate) fn start_under(setting: Acceleration) {
+        let tests = match setting {
+            Acceleration::Off => &[],
+            Acceleration::On => KATS,
+        };
+        start::start(setting, &[(tests, IMPLEMENTATIONS)]);
         assert_eq!(require_self_test_started(), Ok(()));
+    }
+
+    /// Runs `body` with the setting on in a process of its own, for the test
+    /// `name`, unless the processor lacks the instructions of
+    /// `implementation` and no one requires them. The two functions are its
+    /// `available` and its `tested`.
+    pub(crate) fn accelerated(
+        name: &str,
+        implementation: &str,
+        [available, tested]: [fn() -> bool; 2],
+        body: impl Fn(),
+    ) {
+        isolated(name, &[implementation], |_| {
+            start_under(Acceleration::On);
+            if accel::runs(implementation, available) {
+                assert!(tested());
+                body();
+            }
+        });
     }
 
     /// The error a block call returns once the module is in its error

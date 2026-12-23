@@ -1203,6 +1203,9 @@ mod tests {
     /// of its own so that the counters count only its own unwraps.
     #[test]
     fn kw_unwrap_fail_leaves_buffer_wiped() {
+        #[cfg(feature = "fault-injection")]
+        use crate::wipe::{WipedBuffer, seam::wipes};
+
         crate::test_support::isolated(
             "kw::tests::kw_unwrap_fail_leaves_buffer_wiped",
             &[
@@ -1222,6 +1225,9 @@ mod tests {
             |setting| {
                 let (variant, case) = setting.split_once('/').unwrap_or((setting, "icv"));
                 crate::test_support::start_module();
+                // With the acceleration setting on the self-tests have run.
+                #[cfg(feature = "fault-injection")]
+                let started = [WipedBuffer::KwUnwrapOutput, WipedBuffer::KwBlock].map(wipes);
                 let mut k = KwKey::new();
                 k.set_key(&[0x42u8; 16]).unwrap();
                 let pt = [0xC3u8; 24];
@@ -1249,10 +1255,7 @@ mod tests {
                 assert_eq!(unwrap(&k, &ct, &mut out), Ok(()), "{variant}");
                 assert_eq!(out, pt, "{variant}");
                 #[cfg(feature = "fault-injection")]
-                {
-                    use crate::wipe::{WipedBuffer, seam::wipes};
-                    assert_eq!(wipes(WipedBuffer::KwUnwrapOutput), 0, "{variant}");
-                }
+                assert_eq!(wipes(WipedBuffer::KwUnwrapOutput), started[0], "{variant}");
 
                 // The 16-byte KW ciphertext and the 15-byte KWP ciphertext
                 // each match their output length and fall short only of
@@ -1275,10 +1278,12 @@ mod tests {
                 assert!(out.iter().all(|&b| b == 0), "{setting}");
                 #[cfg(feature = "fault-injection")]
                 {
-                    use crate::wipe::{WipedBuffer, seam::wipes};
-                    assert_eq!(wipes(WipedBuffer::KwUnwrapOutput), 1, "{setting}");
-                    let blocks = if case == "icv" { 2 } else { 1 };
-                    assert_eq!(wipes(WipedBuffer::KwBlock), blocks, "{setting}");
+                    let [outputs, blocks] = started;
+                    let wiped = wipes(WipedBuffer::KwUnwrapOutput) - outputs;
+                    assert_eq!(wiped, 1, "{setting}");
+                    let expected = if case == "icv" { 2 } else { 1 };
+                    let wiped = wipes(WipedBuffer::KwBlock) - blocks;
+                    assert_eq!(wiped, expected, "{setting}");
                 }
             },
         );

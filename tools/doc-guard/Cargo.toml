@@ -12,6 +12,7 @@ description = "Drift guard: asserts the boundary/unsafe accounting stated in the
 # The implementation lists and self-test lists the checks read. Path-only: a
 # development dependency on a workspace crate carries no version.
 [dev-dependencies]
+oxicrypt-aes = { path = "../../crates/oxicrypt-aes" }
 oxicrypt-module = { path = "../../crates/oxicrypt-module" }
 oxicrypt-sha = { path = "../../crates/oxicrypt-sha" }
 

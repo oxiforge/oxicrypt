@@ -65,8 +65,8 @@
 #[cfg(any(test, feature = "testing-interfaces"))]
 use oxicrypt_module::require_self_test_started;
 use oxicrypt_module::{
-    Error, Rbg, RbgError, SelfTestStarted, require_allowed, require_operational,
-    require_operational_for_output, require_self_test_started_token,
+    Acceleration, Error, Rbg, RbgError, SelfTestStarted, acceleration, require_allowed,
+    require_operational, require_operational_for_output, require_self_test_started_token,
 };
 use oxicrypt_zeroize::{Zeroizing, zeroize};
 
@@ -954,8 +954,8 @@ fn inc128_for_ctr(ctr: &mut [u8; 16]) {
 /// becomes `x · h`.
 ///
 /// Blocks are read in the GCM bit order, in which bit 0 of byte 0 is the
-/// coefficient of `1`. This is the portable path and the correctness
-/// oracle of the PCLMULQDQ path that [`gf_mul`] dispatches to.
+/// coefficient of `1`. This is the portable implementation, to which the
+/// tests compare the accelerated ones that [`gf_mul`] runs.
 ///
 /// H and the accumulator are secret (SP 800-38D §5.3), so each
 /// conditional step of Algorithm 1, the XOR of V into Z on a bit of `x`
@@ -966,7 +966,9 @@ fn inc128_for_ctr(ctr: &mut [u8; 16]) {
 /// branch on the bit of `x`. V and Z are held in storage that wipes them,
 /// and the product is written into `x`, which the caller holds as the
 /// guarded accumulator.
-fn gf_mul_portable(x: &mut [u8; 16], h: &[u8; 16]) {
+pub(crate) fn gf_mul_portable(x: &mut [u8; 16], h: &[u8; 16]) {
+    #[cfg(any(test, feature = "fault-injection"))]
+    crate::seam::count_run(crate::seam::Run::PortableMultiplication);
     let mut z = WipedBlock::new(WipedBuffer::GcmGhashOperand);
     let mut v = WipedBlock::new(WipedBuffer::GcmGhashOperand);
     v.bytes.copy_from_slice(h);
@@ -1012,15 +1014,15 @@ pub fn ghash_mul_portable_internal(x: &mut [u8; 16], h: &[u8; 16]) -> Result<(),
     Ok(())
 }
 
-/// GHASH multiply dispatcher, `x` becoming `x · h`: the PCLMULQDQ path
-/// when the `accel-aes` feature is on and the running CPU supports it,
-/// else [`gf_mul_portable`]. Both give the same product, which the
-/// `accel-aes` differential oracle in this module's tests checks.
-fn gf_mul(x: &mut [u8; 16], h: &[u8; 16]) {
-    #[cfg(feature = "accel-aes")]
-    {
+/// The GHASH multiplication, `x` becoming `x · h`: the dispatch site of the
+/// operation. With the acceleration setting on it runs the first accelerated
+/// implementation, in the order of [`crate::IMPLEMENTATIONS`], whose
+/// self-test passed at power-up. Otherwise it runs [`gf_mul_portable`]. Only
+/// with the setting on does it hold a product of its own to wipe.
+pub(crate) fn gf_mul(x: &mut [u8; 16], h: &[u8; 16]) {
+    if acceleration() == Acceleration::On {
         let mut out = WipedBlock::new(WipedBuffer::GcmGhashOperand);
-        if oxicrypt_aes_accel::ghash_mul(x, h, &mut out.bytes) {
+        if oxicrypt_aes_accel::pclmul::ghash_mul(x, h, &mut out.bytes) {
             x.copy_from_slice(&out.bytes);
             return;
         }
@@ -1028,10 +1030,15 @@ fn gf_mul(x: &mut [u8; 16], h: &[u8; 16]) {
     gf_mul_portable(x, h);
 }
 
-/// Accumulate `data` into `y` by XOR-then-multiply-by-H, padding the
-/// final partial block with zero bytes on the right (SP 800-38D §7.1
-/// steps 4 and 5, §7.2 steps 5 and 6).
-fn ghash_update(y: &mut [u8; 16], h: &[u8; 16], data: &[u8]) {
+/// Accumulate `data` into `y` by XOR-then-multiply-by-H with `multiply`,
+/// padding the final partial block with zero bytes on the right (SP 800-38D
+/// §7.1 steps 4 and 5, §7.2 steps 5 and 6).
+fn ghash_update<M: Fn(&mut [u8; 16], &[u8; 16])>(
+    multiply: &M,
+    y: &mut [u8; 16],
+    h: &[u8; 16],
+    data: &[u8],
+) {
     let mut i = 0;
     while i < data.len() {
         let take = core::cmp::min(16, data.len() - i);
@@ -1040,7 +1047,7 @@ fn ghash_update(y: &mut [u8; 16], h: &[u8; 16], data: &[u8]) {
         for k in 0..16 {
             y[k] ^= blk[k];
         }
-        gf_mul(y, h);
+        multiply(y, h);
         i += 16;
     }
 }
@@ -1127,7 +1134,9 @@ pub struct GcmSealed {
 /// let key = oxicrypt_aes::EcbKey::new();
 /// let (mut ct, mut tag) = ([0u8; 16], [0u8; 16]);
 /// let iv = [0u8; 12];
-/// let _ = oxicrypt_aes::modes::gcm_encrypt_core(&key, &iv, b"", &[0u8; 16], &mut ct, &mut tag);
+/// let mul = |_: &mut [u8; 16], _: &[u8; 16]| {};
+/// let pt = [0u8; 16];
+/// let _ = oxicrypt_aes::modes::gcm_encrypt_core(&key, &mul, &iv, b"", &pt, &mut ct, &mut tag);
 /// ```
 pub fn gcm_encrypt<R: Rbg>(
     key: &GcmKey,
@@ -1168,6 +1177,7 @@ fn gcm_seal_under<B: BlockCipher, R: Rbg>(
     let mut tag = WipedBlock::new(WipedBuffer::GcmSealTag);
     let result = gcm_encrypt_core(
         cipher,
+        &gf_mul,
         &iv[..],
         aad,
         plaintext,
@@ -1182,9 +1192,12 @@ fn gcm_seal_under<B: BlockCipher, R: Rbg>(
 }
 
 /// GCM encryption under a caller-supplied IV, without the service gates,
-/// for the power-up self-tests and [`gcm_encrypt`].
-pub(crate) fn gcm_encrypt_core<B: BlockCipher>(
+/// for the power-up self-tests and [`gcm_encrypt`]. The blocks go through
+/// `cipher` and the GHASH multiplications through `multiply`, so that the
+/// self-test of one implementation runs the code of the service.
+pub(crate) fn gcm_encrypt_core<B: BlockCipher, M: Fn(&mut [u8; 16], &[u8; 16])>(
     cipher: &B,
+    multiply: &M,
     iv: &[u8],
     aad: &[u8],
     plaintext: &[u8],
@@ -1230,7 +1243,7 @@ pub(crate) fn gcm_encrypt_core<B: BlockCipher>(
     // SP 800-38D §7.1 steps 4 and 5: S = GHASH_H(A || 0^v || C || 0^u ||
     // [len(A)]_64 || [len(C)]_64).
     let mut y = WipedBlock::new(WipedBuffer::GcmGhashState);
-    ghash_final(&mut y.bytes, &h.bytes, aad, ciphertext_out);
+    ghash_final(multiply, &mut y.bytes, &h.bytes, aad, ciphertext_out);
 
     // SP 800-38D §7.1 step 6: T = GCTR_K(J0, S), one block, so
     // CIPH_K(J0) XOR S.
@@ -1249,10 +1262,16 @@ pub(crate) fn gcm_encrypt_core<B: BlockCipher>(
 
 /// S = GHASH_H(A || 0^v || C || 0^u || [len(A)]_64 || [len(C)]_64)
 /// (SP 800-38D §7.1 step 5, §7.2 step 6), accumulated into `y`, which
-/// starts at zero.
-fn ghash_final(y: &mut [u8; 16], h: &[u8; 16], aad: &[u8], ciphertext: &[u8]) {
-    ghash_update(y, h, aad);
-    ghash_update(y, h, ciphertext);
+/// starts at zero, by `multiply`.
+fn ghash_final<M: Fn(&mut [u8; 16], &[u8; 16])>(
+    multiply: &M,
+    y: &mut [u8; 16],
+    h: &[u8; 16],
+    aad: &[u8],
+    ciphertext: &[u8],
+) {
+    ghash_update(multiply, y, h, aad);
+    ghash_update(multiply, y, h, ciphertext);
     let mut lenblk = [0u8; 16];
     let aad_bits = (aad.len() as u64).wrapping_mul(8);
     let ct_bits = (ciphertext.len() as u64).wrapping_mul(8);
@@ -1261,7 +1280,7 @@ fn ghash_final(y: &mut [u8; 16], h: &[u8; 16], aad: &[u8], ciphertext: &[u8]) {
     for k in 0..16 {
         y[k] ^= lenblk[k];
     }
-    gf_mul(y, h);
+    multiply(y, h);
 }
 
 /// AES-GCM authenticated decryption, in which the tag is compared with no
@@ -1301,13 +1320,23 @@ pub fn gcm_decrypt(
     require_operational()?;
     require_allowed(key.schedule.service(GCM_SERVICES)?)?;
     check_gcm_lengths(aad.len(), ciphertext.len())?;
-    let result = gcm_decrypt_core(&key.schedule, iv, aad, ciphertext, tag, plaintext_out);
+    let result = gcm_decrypt_core(
+        &key.schedule,
+        &gf_mul,
+        iv,
+        aad,
+        ciphertext,
+        tag,
+        plaintext_out,
+    );
     release(result, || zeroize(plaintext_out))
 }
 
-/// [`gcm_decrypt`] without the service gates, for the power-up self-tests.
-pub(crate) fn gcm_decrypt_core<B: BlockCipher>(
+/// [`gcm_decrypt`] without the service gates, for the power-up self-tests,
+/// with the `cipher` and `multiply` of [`gcm_encrypt_core`].
+pub(crate) fn gcm_decrypt_core<B: BlockCipher, M: Fn(&mut [u8; 16], &[u8; 16])>(
     cipher: &B,
+    multiply: &M,
     iv: &[u8],
     aad: &[u8],
     ciphertext: &[u8],
@@ -1332,7 +1361,7 @@ pub(crate) fn gcm_decrypt_core<B: BlockCipher>(
     // SP 800-38D §7.2 computes P before comparing tags; the tag is
     // checked first here so that a forged message writes no plaintext.
     let mut y = WipedBlock::new(WipedBuffer::GcmGhashState);
-    ghash_final(&mut y.bytes, &h.bytes, aad, ciphertext);
+    ghash_final(multiply, &mut y.bytes, &h.bytes, aad, ciphertext);
 
     let mut ej0 = WipedBlock::new(WipedBuffer::GcmTagMask);
     let mut computed_tag = WipedBlock::new(WipedBuffer::GcmTag);
@@ -1465,6 +1494,7 @@ mod tests {
     use super::{
         CbcKey, CtrKey, GCM_MAX_AAD_LEN, GCM_MAX_TEXT_LEN, GcmKey, ModeError, cbc_decrypt,
         cbc_encrypt, check_gcm_lengths, ctr, ecb_decrypt, ecb_encrypt, gcm_decrypt, gcm_encrypt,
+        gf_mul,
     };
     use crate::block::EcbKey;
     use oxicrypt_module::{Rbg, RbgError};
@@ -1882,18 +1912,18 @@ mod tests {
         let iv = [0x2d; 12];
         let mut ct = [0u8; 37];
         let mut tag = [0u8; 16];
-        super::gcm_encrypt_core(&key, &iv, b"aad", &PT, &mut ct, &mut tag).unwrap();
+        super::gcm_encrypt_core(&key, &gf_mul, &iv, b"aad", &PT, &mut ct, &mut tag).unwrap();
 
         let mut cipher = FailAt::new(4);
         cipher.set_key();
         let mut out = [SENTINEL; 37];
-        let r = super::gcm_decrypt_core(&cipher, &iv, b"aad", &ct, &tag, &mut out);
+        let r = super::gcm_decrypt_core(&cipher, &gf_mul, &iv, b"aad", &ct, &tag, &mut out);
         assert_eq!(r, Err(ModeError::Module(FAILED)));
         assert_eq!(cipher.calls.get(), 4);
         assert_eq!(out, [0u8; 37]);
 
         let mut back = [0u8; 37];
-        let r = super::gcm_decrypt_core(&key, &iv, b"aad", &ct, &tag, &mut back);
+        let r = super::gcm_decrypt_core(&key, &gf_mul, &iv, b"aad", &ct, &tag, &mut back);
         assert_eq!((r, back), (Ok(()), PT));
     }
 
@@ -2215,7 +2245,7 @@ mod tests {
         use crate::block::EcbKey;
         use crate::ccm::ccm_decrypt_core;
         use crate::kw::{kw_wrap_core, kw_wrap_inverse_core, kwp_wrap_core, kwp_wrap_inverse_core};
-        use crate::modes::{ctr_core, ecb_decrypt_core, gcm_encrypt_core};
+        use crate::modes::{ctr_core, ecb_decrypt_core, gcm_encrypt_core, gf_mul};
         use crate::seam::{FailurePoint, fail_at};
         use crate::test_support::{FAILED, FailAt};
         use crate::wipe::WipedBuffer::{self, *};
@@ -2473,7 +2503,8 @@ mod tests {
                 cipher.set_key();
                 let mut ct = [0u8; 37];
                 let mut tag = [0u8; 16];
-                let r = gcm_encrypt_core(&cipher, &[0x2d; 12], b"aad", &PT, &mut ct, &mut tag);
+                let iv = [0x2d; 12];
+                let r = gcm_encrypt_core(&cipher, &gf_mul, &iv, b"aad", &PT, &mut ct, &mut tag);
                 assert_eq!(r, Err(ModeError::Module(FAILED)));
             });
         }
@@ -2807,10 +2838,25 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "accel-aes"))]
+/// The accelerated and portable GHASH multiplications give the same product.
+/// The test turns the acceleration setting on in a process of its own.
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod ghash_accel_oracle {
     use super::{gf_mul, gf_mul_portable};
+    use crate::seam::{Run, runs};
+    use crate::test_support::accelerated;
+    use oxicrypt_aes_accel::pclmul;
+
+    /// The product through the dispatch site, which must run no portable
+    /// multiplication.
+    fn dispatched(x: &[u8; 16], y: &[u8; 16]) -> [u8; 16] {
+        let mut out = *x;
+        let before = runs(Run::PortableMultiplication);
+        gf_mul(&mut out, y);
+        assert_eq!(runs(Run::PortableMultiplication), before);
+        out
+    }
 
     /// Tiny self-contained xorshift128+ PRNG — deterministic, no extra
     /// dependency, reproducible from a fixed seed. Good enough to spray
@@ -2859,10 +2905,15 @@ mod ghash_accel_oracle {
 
     #[test]
     fn accel_ghash_matches_portable_byte_exact() {
-        if !oxicrypt_aes_accel::ghash_available() {
-            return;
-        }
+        accelerated(
+            "modes::ghash_accel_oracle::accel_ghash_matches_portable_byte_exact",
+            "pclmul",
+            [pclmul::available, pclmul::tested],
+            compare_products,
+        );
+    }
 
+    fn compare_products() {
         let mut rng = XorShift128p::new(0x0C1C_8A54_6A45_5701);
 
         // A handful of structured edge cases up front, then the random
@@ -2885,11 +2936,11 @@ mod ghash_accel_oracle {
             ),
         ];
         for (x, y) in edge {
-            let (mut want, mut got) = (*x, *x);
+            let mut want = *x;
             gf_mul_portable(&mut want, y);
-            gf_mul(&mut got, y);
             assert_eq!(
-                got, want,
+                dispatched(x, y),
+                want,
                 "GHASH accel != portable on edge case x={x:02x?} y={y:02x?}"
             );
         }
@@ -2897,11 +2948,11 @@ mod ghash_accel_oracle {
         for i in 0..CASES {
             let x = rng.fill_block();
             let y = rng.fill_block();
-            let (mut want, mut got) = (x, x);
+            let mut want = x;
             gf_mul_portable(&mut want, &y);
-            gf_mul(&mut got, &y);
             assert_eq!(
-                got, want,
+                dispatched(&x, &y),
+                want,
                 "GHASH accel != portable at random case {i}: x={x:02x?} y={y:02x?}"
             );
         }

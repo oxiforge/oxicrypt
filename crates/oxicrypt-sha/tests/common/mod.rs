@@ -8,60 +8,27 @@
 
 pub mod accel;
 mod isolated;
+pub mod start;
 pub use isolated::{isolated, isolated_case};
+pub use start::UNSIGNED_TEST_BINARY;
 
 use oxicrypt_module::{
-    Acceleration, AlgorithmProfile, Error, KatEntry, State, acceleration, enter_error_state,
-    initialize_with, initialize_with_tests, state,
+    Acceleration, AlgorithmProfile, Error, State, enter_error_state, initialize_with_tests, state,
 };
 
-/// Stands in for the pre-operational integrity test, which cannot pass in an
-/// unsigned test binary.
-pub const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
-    name: "integrity not verifiable in an unsigned test binary",
-    run: || Ok(()),
-}];
-
-/// Makes the module operational, unless a test of this process already did.
-/// The acceleration setting is on in a run that names accelerated
-/// implementations to require, so that such a run repeats the algorithm
-/// tests on them. In any other run it is off, unless the test turned it on
-/// before.
+/// Makes the module operational under [`start::setting`], unless a test of
+/// this process already did.
 pub fn ensure_initialized() {
-    if accel::is_set() {
-        initialize_under(Acceleration::On);
-    } else if acceleration() == Acceleration::Off {
-        initialize_under(Acceleration::Off);
-    }
+    initialize_under(start::setting());
 }
 
-/// Makes the module operational under `setting`, unless a test of this
-/// process already did.
+/// Makes the module operational under `setting`, with the self-tests of the
+/// hash functions, unless a test of this process already did.
 pub fn initialize_under(setting: Acceleration) {
-    // Miri cannot run a probe, so there the accelerated implementations stay
-    // untested.
-    let skipped = |test: &KatEntry| {
-        cfg!(miri)
-            && oxicrypt_sha::IMPLEMENTATIONS
-                .iter()
-                .any(|entry| entry.accelerated && entry.self_test == test.name)
-    };
-    let tests: std::vec::Vec<KatEntry> = oxicrypt_sha::KATS
-        .iter()
-        .filter(|test| !skipped(test))
-        .copied()
-        .collect();
-    match initialize_with(
-        UNSIGNED_TEST_BINARY,
-        &tests,
-        AlgorithmProfile::Unrestricted,
+    start::start(
         setting,
-    ) {
-        Ok(()) | Err(Error::AlreadyInitialized) => {}
-        Err(e) => panic!("{e}"),
-    }
-    // An earlier start-up of this process may have asked for the other.
-    assert_eq!(acceleration(), setting);
+        &[(oxicrypt_sha::KATS, oxicrypt_sha::IMPLEMENTATIONS)],
+    );
 }
 
 /// Every profile with a name for its case.

@@ -1247,6 +1247,12 @@ mod tests {
             &["matching", "mismatching"],
             |setting| {
                 crate::test_support::start_module();
+                // With the acceleration setting on the self-tests have run.
+                let started = (
+                    writes(),
+                    [WipedBuffer::CcmMacState, WipedBuffer::CcmBlock].map(wipes),
+                );
+                let written = || (writes().0 - started.0.0, writes().1 - started.0.1);
                 let mut k = CcmKey::new();
                 k.set_key(&KEY, 16).unwrap();
                 let pt = [0x3cu8; 37];
@@ -1254,20 +1260,21 @@ mod tests {
                 if setting == "mismatching" {
                     tag[15] ^= 0x80;
                 }
-                assert_eq!(writes(), (0, 0));
+                assert_eq!(written(), (0, 0));
                 let mut out = [SENTINEL; 37];
                 let result = ccm_decrypt(&k, &NONCE, b"header", &ct, &tag, &mut out);
                 if setting == "matching" {
                     assert_eq!(result, Ok(()));
-                    assert_eq!(writes(), (0, 37), "written before the tag check");
+                    assert_eq!(written(), (0, 37), "written before the tag check");
                     assert_eq!(out, pt);
                 } else {
                     assert_eq!(result, Err(ModeError::TagMismatch));
-                    assert_eq!(writes(), (0, 0), "written on a mismatch");
+                    assert_eq!(written(), (0, 0), "written on a mismatch");
                     assert_eq!(out, [SENTINEL; 37]);
                 }
-                assert_eq!(wipes(WipedBuffer::CcmMacState), 1, "{setting}");
-                assert_eq!(wipes(WipedBuffer::CcmBlock), 3, "{setting}");
+                let [states, blocks] = started.1;
+                assert_eq!(wipes(WipedBuffer::CcmMacState) - states, 1, "{setting}");
+                assert_eq!(wipes(WipedBuffer::CcmBlock) - blocks, 3, "{setting}");
             },
         );
     }

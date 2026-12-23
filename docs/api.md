@@ -49,7 +49,7 @@ tooling, and are documented here only for completeness:
 |-------|---------|
 | `oxicrypt-zeroize` | In-boundary / internal — volatile memory zeroization primitive |
 | `oxicrypt-sha-accel` | In-boundary / internal — SHA-256 compression on SHA-NI, selected by the acceleration setting |
-| `oxicrypt-aes-accel` | In-boundary / internal — AES hardware-acceleration backend |
+| `oxicrypt-aes-accel` | In-boundary / internal — AES block function on AES-NI and GHASH multiplication on PCLMULQDQ, selected by the acceleration setting |
 | `oxicrypt-keccak-accel` | In-boundary / internal — four-way Keccak-f[1600] on AVX2, selected by the acceleration setting |
 | `oxicrypt-timer` | In-boundary / internal — jitter-source timing primitive |
 | `oxicrypt-entropy` | In-boundary / internal — entropy-source assessment support |
@@ -83,14 +83,16 @@ PowerOff ──initialize_with_tests()──> SelfTest ──(all KATs pass)─�
 
 ### The acceleration setting
 
-Accelerated SHA-256 and four-way Keccak code is compiled into every build and is
-part of the validated configuration. The module's acceleration setting, off by
+Accelerated SHA-256, four-way Keccak, AES and GHASH code is
+compiled into every build and is part of the validated configuration. The
+module's acceleration setting, off by
 default, selects it: `Acceleration::On` in `initialize_with`, or
 `oxi_init_accel(profile, 1)` in C, turns it on for the life of the process. Each
 accelerated implementation is self-tested at power-up and serves only after its
-own self-test has passed. `oxicrypt_sha::IMPLEMENTATIONS` lists the
-implementations of each operation, and `implementation_status` says which one is
-selected. Results are the same under either setting.
+own self-test has passed. `oxicrypt_sha::IMPLEMENTATIONS` and
+`oxicrypt_aes::IMPLEMENTATIONS` list the implementations of each operation, and
+`implementation_status` says which one is selected. Results are the same under
+either setting.
 
 ## Hash functions — `oxicrypt_sha`
 

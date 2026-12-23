@@ -17,11 +17,10 @@
 //! A full table-based T-box implementation would be faster on
 //! modern CPUs but is subject to well-known cache-timing attacks.
 //! For a Level 1 software module we prefer the simple byte-wise
-//! S-box implementation as the shipping default. The optional
-//! `accel-aes` feature (default OFF) dispatches the single-block
-//! boundary to `oxicrypt-aes-accel` — AES-NI, runtime-detected via
-//! CPUID, fail-portable — whose rounds run in hardware with no table
-//! lookups.
+//! S-box implementation. The block function has a second implementation,
+//! listed in [`crate::IMPLEMENTATIONS`], whose rounds run on the AES
+//! instructions of x86-64 with no table lookups. The module's
+//! acceleration setting, off by default, selects between them.
 //!
 //! # Testing interfaces
 //!
@@ -50,8 +49,9 @@
 )]
 
 use oxicrypt_module::{
-    Error, SelfTestStarted, Service, require_allowed, require_operational,
-    require_operational_for_output, require_self_test_started, require_self_test_started_token,
+    Acceleration, Error, SelfTestStarted, Service, acceleration, require_allowed,
+    require_operational, require_operational_for_output, require_self_test_started,
+    require_self_test_started_token,
 };
 
 use crate::observe;
@@ -514,7 +514,11 @@ impl KeySchedule {
         &self.rk
     }
 
-    /// Encrypts a single 16-byte block in place.
+    /// Encrypts a single 16-byte block in place: a dispatch site of the
+    /// block function. With the acceleration setting on it runs the first
+    /// accelerated implementation, in the order of
+    /// [`crate::IMPLEMENTATIONS`], whose self-test passed at power-up.
+    /// Otherwise it runs the portable one.
     ///
     /// The module state is checked again on every call, so a proof
     /// obtained before the module entered the error state drives no
@@ -535,16 +539,17 @@ impl KeySchedule {
         require_self_test_started()?;
         let (rk, nr) = self.round_keys()?;
         observe::block_ciphered();
-        #[cfg(feature = "accel-aes")]
-        if oxicrypt_aes_accel::encrypt_block(rk, nr, block) {
+        if acceleration() == Acceleration::On
+            && oxicrypt_aes_accel::aes_ni::encrypt_block(rk, nr, block)
+        {
             return Ok(());
         }
         encrypt_block_generic(block, rk, nr);
         Ok(())
     }
 
-    /// Decrypts a single 16-byte block in place, with the state check of
-    /// [`Self::encrypt_block_with`].
+    /// Decrypts a single 16-byte block in place, with the state check and
+    /// the dispatch of [`Self::encrypt_block_with`].
     ///
     /// # Errors
     ///
@@ -560,8 +565,9 @@ impl KeySchedule {
         require_self_test_started()?;
         let (rk, nr) = self.round_keys()?;
         observe::block_ciphered();
-        #[cfg(feature = "accel-aes")]
-        if oxicrypt_aes_accel::decrypt_block(rk, nr, block) {
+        if acceleration() == Acceleration::On
+            && oxicrypt_aes_accel::aes_ni::decrypt_block(rk, nr, block)
+        {
             return Ok(());
         }
         decrypt_block_generic(block, rk, nr);
@@ -664,7 +670,9 @@ impl Default for EcbKey {
 
 /// Encrypt a single 16-byte AES block under `rk` (pre-expanded round
 /// keys). `nr` selects the number of rounds (10/12/14).
-fn encrypt_block_generic(state: &mut [u8; 16], rk: &[u8], nr: usize) {
+pub(crate) fn encrypt_block_generic(state: &mut [u8; 16], rk: &[u8], nr: usize) {
+    #[cfg(any(test, feature = "fault-injection"))]
+    crate::seam::count_run(crate::seam::Run::PortableEncryption);
     add_round_key(state, round_key(rk, 0));
     let mut round = 1;
     while round < nr {
@@ -679,7 +687,11 @@ fn encrypt_block_generic(state: &mut [u8; 16], rk: &[u8], nr: usize) {
     add_round_key(state, round_key(rk, nr));
 }
 
-fn decrypt_block_generic(state: &mut [u8; 16], rk: &[u8], nr: usize) {
+/// Decrypt a single 16-byte AES block, with the parameters of
+/// [`encrypt_block_generic`].
+pub(crate) fn decrypt_block_generic(state: &mut [u8; 16], rk: &[u8], nr: usize) {
+    #[cfg(any(test, feature = "fault-injection"))]
+    crate::seam::count_run(crate::seam::Run::PortableDecryption);
     add_round_key(state, round_key(rk, nr));
     let mut round = nr;
     while round > 1 {
@@ -815,20 +827,38 @@ mod tests {
     }
 }
 
-// The accel crate cannot host the AES known-answer tests itself:
-// an AES block KAT needs the expanded key schedule, which is private
-// to this crate. With `accel-aes` enabled, the block methods of `EcbKey`
-// (which dispatch to AES-NI when CPUID allows) must agree byte-for-byte
-// with the portable generic cipher and with the one-block known answers.
-#[cfg(all(test, feature = "accel-aes"))]
+/// The accelerated and portable block functions give the same result, and
+/// the accelerated one the one-block known answers. Each test turns the
+/// acceleration setting on in a process of its own.
+#[cfg(test)]
 #[allow(
     clippy::unwrap_used,
     clippy::panic,
     clippy::cast_possible_truncation,
     clippy::arithmetic_side_effects
 )]
-mod accel_cross_path_tests {
+mod accel_oracle_tests {
     use super::*;
+    use crate::seam::{Run, runs};
+    use crate::test_support::accelerated;
+    use oxicrypt_aes_accel::aes_ni;
+
+    /// The runs of the portable block function in both directions.
+    fn portable_runs() -> u64 {
+        runs(Run::PortableEncryption) + runs(Run::PortableDecryption)
+    }
+
+    /// Encrypts, or decrypts, `block` through the dispatch site, which must
+    /// run no portable block function.
+    fn dispatched(k: &EcbKey, encrypt: bool, block: &mut [u8; 16]) {
+        let before = portable_runs();
+        if encrypt {
+            k.encrypt_block(block).unwrap();
+        } else {
+            k.decrypt_block(block).unwrap();
+        }
+        assert_eq!(portable_runs(), before);
+    }
 
     /// The plaintext of the one-block known answers.
     const PT: [u8; 16] = [
@@ -838,88 +868,57 @@ mod accel_cross_path_tests {
 
     #[test]
     fn one_block_known_answers_through_dispatch() {
-        crate::test_support::start_module();
-        // AES-128.
-        let key128: [u8; 16] = core::array::from_fn(|i| i as u8);
-        let expect128: [u8; 16] = [
-            0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4,
-            0xc5, 0x5a,
-        ];
-        let mut k = EcbKey::new();
-        k.set_key(&key128).unwrap();
-        let mut b = PT;
-        k.encrypt_block(&mut b).unwrap();
-        assert_eq!(b, expect128, "AES-128 ciphertext");
-        k.decrypt_block(&mut b).unwrap();
-        assert_eq!(b, PT, "AES-128 round-trip");
-
-        // AES-192.
-        let key192: [u8; 24] = core::array::from_fn(|i| i as u8);
-        let expect192: [u8; 16] = [
-            0xdd, 0xa9, 0x7c, 0xa4, 0x86, 0x4c, 0xdf, 0xe0, 0x6e, 0xaf, 0x70, 0xa0, 0xec, 0x0d,
-            0x71, 0x91,
-        ];
-        let mut k = EcbKey::new();
-        k.set_key(&key192).unwrap();
-        let mut b = PT;
-        k.encrypt_block(&mut b).unwrap();
-        assert_eq!(b, expect192, "AES-192 ciphertext");
-        k.decrypt_block(&mut b).unwrap();
-        assert_eq!(b, PT, "AES-192 round-trip");
-
-        // AES-256.
-        let key256: [u8; 32] = core::array::from_fn(|i| i as u8);
-        let expect256: [u8; 16] = [
-            0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49,
-            0x60, 0x89,
-        ];
-        let mut k = EcbKey::new();
-        k.set_key(&key256).unwrap();
-        let mut b = PT;
-        k.encrypt_block(&mut b).unwrap();
-        assert_eq!(b, expect256, "AES-256 ciphertext");
-        k.decrypt_block(&mut b).unwrap();
-        assert_eq!(b, PT, "AES-256 round-trip");
+        accelerated(
+            "block::accel_oracle_tests::one_block_known_answers_through_dispatch",
+            "aes-ni",
+            [aes_ni::available, aes_ni::tested],
+            || {
+                let key: [u8; 32] = core::array::from_fn(|i| i as u8);
+                let ciphertexts = [
+                    (16, 0x69c4_e0d8_6a7b_0430_d8cd_b780_70b4_c55a_u128),
+                    (24, 0xdda9_7ca4_864c_dfe0_6eaf_70a0_ec0d_7191),
+                    (32, 0x8ea2_b7ca_5167_45bf_eafc_4990_4b49_6089),
+                ];
+                for (len, ciphertext) in ciphertexts {
+                    let mut k = EcbKey::new();
+                    k.set_key(&key[..len]).unwrap();
+                    let mut b = PT;
+                    dispatched(&k, true, &mut b);
+                    assert_eq!(b, ciphertext.to_be_bytes(), "{len}-byte key");
+                    dispatched(&k, false, &mut b);
+                    assert_eq!(b, PT, "{len}-byte key");
+                }
+            },
+        );
     }
 
+    /// In both directions, each over blocks that are no output of the
+    /// other.
     #[test]
     fn dispatch_equals_portable_generic_across_many_blocks() {
-        crate::test_support::start_module();
-        let (mut k128, mut k192, mut k256) = (EcbKey::new(), EcbKey::new(), EcbKey::new());
-        k128.set_key(&[0x13; 16]).unwrap();
-        k192.set_key(&[0x37; 24]).unwrap();
-        k256.set_key(&[0x42; 32]).unwrap();
-        let (rk128, _) = k128.schedule.round_keys().unwrap();
-        let (rk192, _) = k192.schedule.round_keys().unwrap();
-        let (rk256, _) = k256.schedule.round_keys().unwrap();
-        for i in 0..512u32 {
-            let x: [u8; 16] =
-                core::array::from_fn(|j| (i as usize).wrapping_mul(31).wrapping_add(j * 7) as u8);
-
-            let (mut a, mut b) = (x, x);
-            k128.encrypt_block(&mut a).unwrap();
-            encrypt_block_generic(&mut b, rk128, 10);
-            assert_eq!(a, b, "AES-128 dispatch≡portable encrypt, block {i}");
-            let (mut da, mut db) = (a, b);
-            k128.decrypt_block(&mut da).unwrap();
-            decrypt_block_generic(&mut db, rk128, 10);
-            assert_eq!(da, x, "AES-128 dispatch decrypt inverts, block {i}");
-            assert_eq!(db, x, "AES-128 portable decrypt inverts, block {i}");
-
-            let (mut a, mut b) = (x, x);
-            k192.encrypt_block(&mut a).unwrap();
-            encrypt_block_generic(&mut b, rk192, 12);
-            assert_eq!(a, b, "AES-192 dispatch≡portable encrypt, block {i}");
-
-            let (mut a, mut b) = (x, x);
-            k256.encrypt_block(&mut a).unwrap();
-            encrypt_block_generic(&mut b, rk256, 14);
-            assert_eq!(a, b, "AES-256 dispatch≡portable encrypt, block {i}");
-            let (mut da, mut db) = (a, b);
-            k256.decrypt_block(&mut da).unwrap();
-            decrypt_block_generic(&mut db, rk256, 14);
-            assert_eq!(da, x, "AES-256 dispatch decrypt inverts, block {i}");
-            assert_eq!(db, x, "AES-256 portable decrypt inverts, block {i}");
-        }
+        accelerated(
+            "block::accel_oracle_tests::dispatch_equals_portable_generic_across_many_blocks",
+            "aes-ni",
+            [aes_ni::available, aes_ni::tested],
+            || {
+                for (byte, len) in [(0x13, 16), (0x37, 24), (0x42, 32)] {
+                    let mut k = EcbKey::new();
+                    k.set_key(&[byte; 32][..len]).unwrap();
+                    let (rk, nr) = k.schedule.round_keys().unwrap();
+                    for i in 0..512usize {
+                        let x: [u8; 16] =
+                            core::array::from_fn(|j| i.wrapping_mul(31).wrapping_add(j * 7) as u8);
+                        let (mut a, mut b) = (x, x);
+                        dispatched(&k, true, &mut a);
+                        encrypt_block_generic(&mut b, rk, nr);
+                        assert_eq!(a, b, "encryption, {len}-byte key, block {i}");
+                        let (mut a, mut b) = (x, x);
+                        dispatched(&k, false, &mut a);
+                        decrypt_block_generic(&mut b, rk, nr);
+                        assert_eq!(a, b, "decryption, {len}-byte key, block {i}");
+                    }
+                }
+            },
+        );
     }
 }

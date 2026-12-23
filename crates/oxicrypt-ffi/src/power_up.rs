@@ -39,7 +39,8 @@ pub(crate) const ALGORITHM_SELF_TESTS: &[&[KatEntry]] = &[
     dead_code,
     reason = "the `power_up` benchmark compiles this file and does not read it"
 )]
-pub(crate) const IMPLEMENTATIONS: &[&[Implementation]] = &[oxicrypt_sha::IMPLEMENTATIONS];
+pub(crate) const IMPLEMENTATIONS: &[&[Implementation]] =
+    &[oxicrypt_sha::IMPLEMENTATIONS, oxicrypt_aes::IMPLEMENTATIONS];
 
 /// [`ALGORITHM_SELF_TESTS`] as one flat list.
 pub(crate) fn algorithm_self_tests() -> Vec<KatEntry> {

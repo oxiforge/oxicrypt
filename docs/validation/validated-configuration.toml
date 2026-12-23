@@ -35,7 +35,7 @@ targets = [
 # the library is built from, is outside the boundary and has no line.
 crates = [
   { name = "oxicrypt-aes", accelerated = false, in_library = true },
-  { name = "oxicrypt-aes-accel", accelerated = true, in_library = false },
+  { name = "oxicrypt-aes-accel", accelerated = true, in_library = true },
   { name = "oxicrypt-cmac", accelerated = false, in_library = true },
   { name = "oxicrypt-dh", accelerated = false, in_library = true },
   { name = "oxicrypt-drbg", accelerated = false, in_library = true },
@@ -70,9 +70,9 @@ crates = [
 # `default` has no line: it is Cargo's name for the features built when none is
 # requested, and any feature it held would be on.
 features = [
-  { crate = "oxicrypt-aes", feature = "accel-aes", on = [], reason = "The library is built without the crate that holds accelerated AES and GHASH code." },
   { crate = "oxicrypt-aes", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-aes", feature = "testing-interfaces", on = [], reason = "Interfaces for algorithm testing, not services of the module." },
+  { crate = "oxicrypt-aes-accel", feature = "fault-injection", on = [], reason = "The counter of served calls that tests read." },
   { crate = "oxicrypt-cmac", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-cmac", feature = "testing-interfaces", on = [], reason = "Interfaces for algorithm testing, not services of the module." },
   { crate = "oxicrypt-drbg", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
@@ -112,6 +112,10 @@ implementations = [
   { crate = "oxicrypt-sha", operation = "SHA-256 compression", name = "portable" },
   { crate = "oxicrypt-sha", operation = "Four-way Keccak-p[1600,24]", name = "keccak-avx2", module = "oxicrypt_keccak_accel::avx2" },
   { crate = "oxicrypt-sha", operation = "Four-way Keccak-p[1600,24]", name = "portable" },
+  { crate = "oxicrypt-aes", operation = "AES block encryption and decryption", name = "aes-ni", module = "oxicrypt_aes_accel::aes_ni" },
+  { crate = "oxicrypt-aes", operation = "AES block encryption and decryption", name = "portable" },
+  { crate = "oxicrypt-aes", operation = "GHASH multiplication", name = "pclmul", module = "oxicrypt_aes_accel::pclmul" },
+  { crate = "oxicrypt-aes", operation = "GHASH multiplication", name = "portable" },
 ]
 
 # Implementations whose code is in an accelerated crate of the library and

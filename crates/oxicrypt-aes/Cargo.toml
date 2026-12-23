@@ -18,18 +18,13 @@ workspace = true
 [dependencies]
 oxicrypt-module = { workspace = true }
 oxicrypt-zeroize = { workspace = true }
-oxicrypt-aes-accel = { workspace = true, optional = true }
+oxicrypt-aes-accel = { workspace = true }
 
 [features]
-# CPU-intrinsic AES block acceleration (x86_64 AES-NI), default OFF.
-# Runtime-detected: with the feature on, the single-block boundary
-# dispatches to `oxicrypt-aes-accel` only when CPUID confirms AESNI,
-# else the portable path runs. Default builds carry no accel dependency
-# and are byte-for-byte the portable baseline.
-accel-aes = ["dep:oxicrypt-aes-accel"]
 # Test seams counting each wipe of a named intermediate buffer or key
-# schedule and each write to a CCM decryption's output, and failing the
-# module at a chosen point of a call, default OFF.
+# schedule, each write to a CCM decryption's output and each run of an
+# implementation of the block function or the GHASH multiplication, and
+# failing the module at a chosen point of a call, default OFF.
 fault-injection = []
 # The ECB functions, for the ACVP tests and the benchmarks, and the raw
 # MixColumns, InvMixColumns, GHASH and KWP-check functions, for the

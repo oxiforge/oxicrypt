@@ -1,6 +1,6 @@
 [package]
 name = "oxicrypt-aes-accel"
-description = "CPU-intrinsic AES block acceleration (x86_64 AES-NI) for oxicrypt-aes."
+description = "CPU-intrinsic AES block and GHASH acceleration (x86_64 AES-NI and PCLMULQDQ) for oxicrypt-aes."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,13 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+oxicrypt-zeroize = { workspace = true }
+
+[features]
+# The counters of served calls, for tests. Off in every shipped build.
+fault-injection = []
 
 [package.metadata.lama]
 # Registry discovery (LAMA SPEC.md, "Package registry discovery"). Must be a

@@ -14174,6 +14174,11 @@ mod kat_tests {
              oxicrypt_sha's KATS",
         ),
         (
+            "oxicrypt_aes_accel",
+            "an accelerated AES block function and GHASH multiplication; their self-tests are \
+             entries of oxicrypt_aes's KATS",
+        ),
+        (
             "oxicrypt_test_vectors",
             "vector data that algorithm crates' KATs read; it implements no algorithm",
         ),

@@ -48,6 +48,7 @@ oxicrypt-platform = { workspace = true }
 # For the test that reads which implementation served a call. Path-only: a
 # development dependency on a workspace crate carries no version.
 [dev-dependencies]
+oxicrypt-aes-accel = { path = "../oxicrypt-aes-accel", features = ["fault-injection"] }
 oxicrypt-keccak-accel = { path = "../oxicrypt-keccak-accel", features = ["fault-injection"] }
 oxicrypt-sha-accel = { path = "../oxicrypt-sha-accel", features = ["fault-injection"] }
 oxicrypt-test-vectors = { path = "../oxicrypt-test-vectors" }

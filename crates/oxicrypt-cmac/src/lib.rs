@@ -124,15 +124,23 @@ pub use kat::KATS;
 #[cfg(test)]
 extern crate std;
 
+#[cfg(test)]
+#[path = "../../oxicrypt-sha/tests/common/accel.rs"]
+mod accel;
 #[cfg(all(test, feature = "fault-injection"))]
 mod output_tests;
 #[cfg(test)]
 mod set_key_tests;
+#[cfg(test)]
+#[path = "../../oxicrypt-sha/tests/common/start.rs"]
+mod start;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(crate) mod test_support {
-    use oxicrypt_module::{KatEntry, initialize_with_tests, require_self_test_started};
+    use crate::start;
+    pub(crate) use crate::start::UNSIGNED_TEST_BINARY;
+    use oxicrypt_module::{Acceleration, require_self_test_started};
     use std::string::String;
 
     /// Set in a child process that runs one test on its own; the value is
@@ -167,18 +175,21 @@ pub(crate) mod test_support {
         }
     }
 
-    /// Stands in for the pre-operational integrity test, which cannot pass
-    /// in an unsigned test binary.
-    pub(crate) const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
-        name: "integrity not verifiable in an unsigned test binary",
-        run: || Ok(()),
-    }];
-
     /// Brings the module to `Operational` under the unrestricted profile,
     /// so that a test can build keys and call [`crate::cmac()`]. A second
     /// call in the same process is a no-op.
+    ///
+    /// The acceleration setting is on in a run that names accelerated
+    /// implementations to require, and off in any other. With it on the
+    /// self-tests of AES run, without which no accelerated implementation
+    /// serves.
     pub(crate) fn start_module() {
-        let _ = initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
+        let setting = start::setting();
+        let tests = match setting {
+            Acceleration::Off => &[],
+            Acceleration::On => oxicrypt_aes::KATS,
+        };
+        start::start(setting, &[(tests, oxicrypt_aes::IMPLEMENTATIONS)]);
         assert_eq!(require_self_test_started(), Ok(()));
     }
 }

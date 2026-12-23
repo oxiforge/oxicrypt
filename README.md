@@ -325,7 +325,7 @@ crates/
   oxicrypt-hmac          HMAC over all 11 approved hashes
   oxicrypt-cmac          AES-CMAC (SP 800-38B)
   oxicrypt-aes           AES block cipher and all approved modes
-  oxicrypt-aes-accel     x86_64 AES-NI block + PCLMULQDQ GCM GHASH acceleration (default-off `accel-aes` feature)
+  oxicrypt-aes-accel     x86_64 AES-NI block function and PCLMULQDQ GHASH multiplication, selected by the acceleration setting
   oxicrypt-drbg          CTR_DRBG, Hash_DRBG, HMAC_DRBG, each seeded by the module from the in-boundary entropy source or the operating system's generator
   oxicrypt-kdf           SP 800-108 KBKDF, HKDF, PBKDF2
   oxicrypt-tls-kdf       TLS 1.2 KDF with the extended master secret (RFC 7627) over HMAC-SHA-256/384/512 + TLS 1.3 KDF (RFC 8446 §7.1) over HMAC-SHA-256/384
@@ -408,8 +408,9 @@ tests under Miri. The C interface's AES and DRBG functions have
 
 ### Performance
 
-**The acceleration setting.** The accelerated SHA-256 compression (SHA-NI) and
-four-way Keccak permutation (AVX2) are compiled into every build and are part of
+**The acceleration setting.** The accelerated SHA-256 compression (SHA-NI),
+four-way Keccak permutation (AVX2), AES block function (AES-NI) and GHASH
+multiplication (PCLMULQDQ) are compiled into every build and are part of
 the validated configuration. The module's acceleration setting, off by default,
 selects them: `Acceleration::On` in Rust, or `oxi_init_accel(profile, 1)` in C,
 turns it on for the life of the process. Each accelerated implementation is
@@ -418,15 +419,14 @@ processor without its instructions the portable one runs. Results are the same
 either way. No service of the library as shipped reaches the four-way
 permutation.
 
-**Performance features.** The cargo features below are **default-OFF,
-non-validated, and byte-identical to the default build**. They exist purely for
-throughput; their equivalence to the default build is argued structurally and
+**Performance feature.** The cargo feature below is **default-OFF,
+non-validated, and byte-identical to the default build**. It exists purely for
+throughput; its equivalence to the default build is argued structurally and
 corroborated by KAT-on/off + determinism oracles per crate (Security Policy).
 
 | Feature | Crate(s) | Effect | Brings in |
 |---------|----------|--------|-----------|
 | `parallel` | `oxicrypt-slh-dsa`, `oxicrypt-ml-kem`, `oxicrypt-ml-dsa` | `rayon` data-parallelism over independent keygen work (WOTS+ & FORS sweeps, matrix-Â expansion) | `rayon` (+ `std`) |
-| `accel-aes` | `oxicrypt-aes` | runtime-detected x86_64 AES-NI block cipher (portable fallback when absent) | `oxicrypt-aes-accel` |
 
 **Entropy-side measurements.** Conditioned-output throughput and the cost of a
 full SP 800-90B assessment are recorded in
@@ -437,15 +437,15 @@ running to tens of minutes. The IID figure is a best case rather than a typical
 one — the §5.1 permutation battery exits early once its statistics are decided,
 so it has no stated upper bound.
 
-**Performance build** — enable all throughput options at once:
+**Performance build** — enable the throughput feature in every crate that has it:
 
 ```sh
-cargo build --release --features "parallel accel-aes"
+cargo build --release --features parallel
 ```
 
-These features do not turn the acceleration setting on. For accelerated SHA-256
-the program initialises the module with it on: `initialize_with` with
-`Acceleration::On` in Rust, or `oxi_init_accel(profile, 1)` in C.
+The feature does not turn the acceleration setting on. For accelerated SHA-256,
+AES and GHASH the program initialises the module with it on: `initialize_with`
+with `Acceleration::On` in Rust, or `oxi_init_accel(profile, 1)` in C.
 
 Each crate's `parallel` feature may also be enabled individually.
 
@@ -640,9 +640,9 @@ preparation of the validation submission package. Status:
 **Phase 4 (next)** — CST lab engagement. CAVP algorithm certificates,
 CMVP module submission, and lab review cycle.
 
-**Phase 5 (future)** — Extensions. Performance hardening (AES-NI,
-bitsliced AES fallback), additional parameter sets and curves (Ed448,
-P-521), and additional language bindings (Python, Go, Node).
+**Phase 5 (future)** — Extensions. Performance hardening (a bitsliced
+AES fallback), additional parameter sets and curves (Ed448, P-521), and
+additional language bindings (Python, Go, Node).
 
 ## C ABI (`oxicrypt-ffi`)
 
