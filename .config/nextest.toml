@@ -12,8 +12,8 @@
 #
 # It runs everything EXCEPT the long-running maxwell entropy tests and the ACVP
 # harness's run of every parameter set, turning a ~3.7-minute maxwell run into
-# seconds during iteration. Always run the full
-# default profile before pushing (the pre-push hook does this for you).
+# seconds during iteration. Always run the full default profile before pushing:
+# the pre-push hook runs the suite only when `OXICRYPT_PUSH_NEXTEST` asks for it.
 #
 # Excluded (observed wall-clock, unoptimized test build):
 #   parity::tests::parity_table_within_tolerance         ~200s  EA parity oracle (OXICRYPT_EA_DATA)
@@ -21,12 +21,8 @@
 #   iid_gate::tests::periodic_synthetic_routes_to_noniid   ~70s  100k-sample non-IID routing
 #   acceleration_evidence reached_operations_are_those_measured  ~140s  signs with every SLH-DSA parameter set
 #
-# Measured 2026-08-04 and deliberately NOT excluded:
+# Deliberately NOT excluded, an order of magnitude below the exclusions above:
 #   restart::tests::restart_iid_verdicts_evaluate_the_transposed_column_data  ~8.7s
-# It is the longest test remaining in `quick` and the critical path of the
-# oxicrypt-maxwell lib suite (2.2s without it, 8.8s with), but 8.7s is an order of
-# magnitude below the exclusions above. Recorded so the next person facing
-# the standing instruction below has the measurement rather than the guess.
 #
 # Add any future long-running test to the filter below to keep `quick` quick.
 # (The ~460s `#[ignore]`-d full-shuffle test is already excluded from every

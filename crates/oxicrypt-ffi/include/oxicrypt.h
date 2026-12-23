@@ -547,7 +547,8 @@ typedef struct OxiEcdsaP384PrivateKey OxiEcdsaP384PrivateKey;
  Opaque hash handle: one of the ten SHA-2 and SHA-3 digests, fixed by the
  constructor, over a message taken in parts. Built by an `oxi_sha*_new`
  function, released by [`oxi_hash_free`], and refused with
- `InvalidInput = 5` by the functions of every other handle type.
+ `InvalidInput = 5` by the functions of the HMAC, SHAKE and AES key
+ handles. No other function checks for it.
 
  Several threads may call [`oxi_hash_update`] and [`oxi_hash_finalize`]
  with the same handle: one call at a time holds it, and a call that finds
@@ -605,7 +606,8 @@ typedef struct OxiHashDrbgSha512 OxiHashDrbgSha512;
  Opaque HMAC handle: one of seven HMAC functions, fixed by the constructor,
  keyed, over a message taken in parts. Built by an `oxi_hmac_sha*_new`
  function, released by [`oxi_hmac_free`], and refused with
- `InvalidInput = 5` by the functions of every other handle type.
+ `InvalidInput = 5` by the functions of the hash, SHAKE and AES key
+ handles. No other function checks for it.
 
  Threads and `fork` are as for [`OxiHash`].
  */
@@ -682,7 +684,7 @@ typedef struct OxiRsaPrivateKey4096 OxiRsaPrivateKey4096;
  a message taken in parts, whose output is read in parts. Built by
  [`oxi_shake128_new`] or [`oxi_shake256_new`], released by
  [`oxi_shake_free`], and refused with `InvalidInput = 5` by the functions
- of every other handle type.
+ of the hash, HMAC and AES key handles. No other function checks for it.
 
  Threads and `fork` are as for [`OxiHash`].
  */
@@ -3085,8 +3087,9 @@ int oxi_ml_dsa_87_expand_key(const uint8_t *seed_ptr, uint8_t *pk_out, uint8_t *
  `sig_out` or a NULL pointer with a non-zero length, `NotOperational = 1`
  when the module is not operational, `AlgorithmRestricted = 6` when the
  active profile does not admit the parameter set's signing, and
- `InvalidInput = 5` when `ctx_len` exceeds 255 (FIPS 204 §5.2) or the
- signing loop reaches its iteration bound.
+ `InvalidInput = 5` when `msg_len` exceeds `PTRDIFF_MAX`, `ctx_len`
+ exceeds 255 (FIPS 204 §5.2) or the signing loop reaches its iteration
+ bound.
 
  # Safety
 
@@ -3111,7 +3114,8 @@ int oxi_ml_dsa_87_sign(const uint8_t *sk_ptr,
  `OxiResult::TagMismatch = 22` for any verification failure
  (a malformed signature included), `NullPointer = 10` if `pk_ptr` or
  `sig_ptr` is NULL or `msg_ptr` or `ctx_ptr` is NULL with a non-zero
- length, `NotOperational = 1` when the module is not operational, or
+ length, `InvalidInput = 5` if `msg_len` or `ctx_len` exceeds
+ `PTRDIFF_MAX`, `NotOperational = 1` when the module is not operational, or
  `AlgorithmRestricted = 6` when the active profile does not admit the
  parameter set's verification.
 
@@ -3218,8 +3222,9 @@ int oxi_ml_dsa_44_expand_key(const uint8_t *seed_ptr, uint8_t *pk_out, uint8_t *
  `sig_out` or a NULL pointer with a non-zero length, `NotOperational = 1`
  when the module is not operational, `AlgorithmRestricted = 6` when the
  active profile does not admit the parameter set's signing, and
- `InvalidInput = 5` when `ctx_len` exceeds 255 (FIPS 204 §5.2) or the
- signing loop reaches its iteration bound.
+ `InvalidInput = 5` when `msg_len` exceeds `PTRDIFF_MAX`, `ctx_len`
+ exceeds 255 (FIPS 204 §5.2) or the signing loop reaches its iteration
+ bound.
 
  # Safety
 
@@ -3244,7 +3249,8 @@ int oxi_ml_dsa_44_sign(const uint8_t *sk_ptr,
  `OxiResult::TagMismatch = 22` for any verification failure
  (a malformed signature included), `NullPointer = 10` if `pk_ptr` or
  `sig_ptr` is NULL or `msg_ptr` or `ctx_ptr` is NULL with a non-zero
- length, `NotOperational = 1` when the module is not operational, or
+ length, `InvalidInput = 5` if `msg_len` or `ctx_len` exceeds
+ `PTRDIFF_MAX`, `NotOperational = 1` when the module is not operational, or
  `AlgorithmRestricted = 6` when the active profile does not admit the
  parameter set's verification.
 
@@ -3351,8 +3357,9 @@ int oxi_ml_dsa_65_expand_key(const uint8_t *seed_ptr, uint8_t *pk_out, uint8_t *
  `sig_out` or a NULL pointer with a non-zero length, `NotOperational = 1`
  when the module is not operational, `AlgorithmRestricted = 6` when the
  active profile does not admit the parameter set's signing, and
- `InvalidInput = 5` when `ctx_len` exceeds 255 (FIPS 204 §5.2) or the
- signing loop reaches its iteration bound.
+ `InvalidInput = 5` when `msg_len` exceeds `PTRDIFF_MAX`, `ctx_len`
+ exceeds 255 (FIPS 204 §5.2) or the signing loop reaches its iteration
+ bound.
 
  # Safety
 
@@ -3377,7 +3384,8 @@ int oxi_ml_dsa_65_sign(const uint8_t *sk_ptr,
  `OxiResult::TagMismatch = 22` for any verification failure
  (a malformed signature included), `NullPointer = 10` if `pk_ptr` or
  `sig_ptr` is NULL or `msg_ptr` or `ctx_ptr` is NULL with a non-zero
- length, `NotOperational = 1` when the module is not operational, or
+ length, `InvalidInput = 5` if `msg_len` or `ctx_len` exceeds
+ `PTRDIFF_MAX`, `NotOperational = 1` when the module is not operational, or
  `AlgorithmRestricted = 6` when the active profile does not admit the
  parameter set's verification.
 
@@ -7114,9 +7122,11 @@ int oxi_ecdsa_p256_private_key_public_key(const OxiEcdsaP256PrivateKey *key,
 
  On success, writes 64 bytes (`r(32) || s(32)`) into `sig_out`.
 
- Returns `OxiResult::InvalidInput = 5` if nonce sampling exhausts its
- attempts or the bounded retry chain exhausts without a non-zero
- `(r, s)` (a faulted primitive, not bad input). Returns the DRBG's codes
+ Returns `OxiResult::NullPointer = 10` if `key`, `drbg` or `sig_out` is
+ NULL, or `msg_ptr` is NULL with a non-zero `msg_len`. Returns
+ `OxiResult::InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`, nonce
+ sampling exhausts its attempts, or the bounded retry chain exhausts
+ without a non-zero `(r, s)`. Returns the DRBG's codes
  when it produces no output during nonce sampling: `Busy = 32` when its
  reseed waits too long on a seed path another thread holds;
  `EntropyUnavailable = 33` when the entropy source fails during that

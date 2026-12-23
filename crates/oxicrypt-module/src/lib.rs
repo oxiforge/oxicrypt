@@ -46,8 +46,8 @@
 //!   tests can drive the internals, and refuses everything else.
 //! - [`enter_error_state`] — irreversible transition into the
 //!   terminal error state, called on a failed pairwise consistency
-//!   test, an entropy source failure or a failed software integrity
-//!   test.
+//!   test, an entropy source failure, a failed software integrity test
+//!   or a failed on-demand self-test.
 //! - [`KatEntry`] and the [`SelfTest`] trait — the registry
 //!   shape that algorithm crates use to expose their power-up
 //!   KATs.
@@ -935,9 +935,9 @@ impl Drop for UnwindToError {
 /// Forces the module into the terminal `Error` state.
 ///
 /// Called on a failed pairwise consistency test, an entropy source
-/// failure or a failed software integrity test. Once invoked the
-/// module will reject every subsequent [`require_operational`] call
-/// for the remainder of the process lifetime.
+/// failure, a failed software integrity test or a failed on-demand
+/// self-test. Once invoked the module will reject every subsequent
+/// [`require_operational`] call for the remainder of the process lifetime.
 ///
 /// A hidden form of a hash or an XOF that returns no error also calls it,
 /// after filling its output with zeros:
@@ -1022,9 +1022,8 @@ impl AlgorithmProfile {
             0 => Self::Unrestricted,
             2 => Self::Cnsa1,
             3 => Self::Migration,
-            // 1 is `Cnsa2`. An unknown discriminant maps to it too, so a
-            // corrupted byte selects a restricted profile, never
-            // `Unrestricted`.
+            // 1 is `Cnsa2`. An unknown discriminant maps to it too, so it
+            // selects a restricted profile, never `Unrestricted`.
             _ => Self::Cnsa2,
         }
     }
@@ -1111,8 +1110,7 @@ pub enum Acceleration {
 }
 
 impl Acceleration {
-    /// The setting a stored byte encodes. Any byte but 1 reads as `Off`, so
-    /// a corrupted byte never selects an accelerated implementation.
+    /// The setting a stored byte encodes. Any byte but 1 reads as `Off`.
     const fn from_u8(raw: u8) -> Self {
         match raw {
             1 => Self::On,
@@ -2010,8 +2008,8 @@ const fn is_lms_service(service: Service) -> bool {
 /// holds, and a bound moved into a gap no variant occupies passes it. Over a
 /// raw `u16`, both edges and the
 /// parity are reachable: `lms_block_boundaries_are_exact` pins
-/// 499/500/501/502/658/659/660/661, which fails if either bound moves in
-/// either direction or the parity test is dropped.
+/// 499/500/501/502/658/659/660/661, which fails if the block gains or
+/// loses an odd value at either end or the parity test is dropped.
 const fn lms_block_contains(discriminant: u16) -> bool {
     discriminant >= Service::LmsSha256M32H5W1Verify as u16
         && discriminant <= Service::LmsShakeM24H25W8Verify as u16
@@ -3568,8 +3566,9 @@ mod tests {
         Service::Dh3072,
     ];
 
-    /// CNSA 2.0's non-LMS membership. The 80 LMS services are asserted by
-    /// count rather than listed, because `LMS_SERVICES` already enumerates them.
+    /// CNSA 2.0's non-LMS membership. The 80 LMS services are admitted through
+    /// `is_lms_service` rather than listed, because `LMS_SERVICES` already
+    /// enumerates them.
     const EXPECTED_CNSA2_NON_LMS: [Service; 32] = [
         Service::Sha384,
         Service::Sha512,

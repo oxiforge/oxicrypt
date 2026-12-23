@@ -280,8 +280,8 @@ impl Sha256 {
     /// The initial state, for a caller holding proof that the module's
     /// self-tests have started.
     ///
-    /// It makes no state load, for a loop whose instructions must not
-    /// change: the caller obtains the proof once, outside the loop.
+    /// It makes no state load: the caller obtains the proof once, outside any
+    /// loop that calls this.
     #[doc(hidden)]
     #[must_use]
     pub const fn new_with(_started: &SelfTestStarted) -> Self {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Assert that internal dependencies are declared so the workspace can be
-# published (#196).
+# published.
 #
 # A path-only dependency cannot be packaged: `cargo package` strips the path
 # and records a registry requirement, which needs a version. The inverse holds
@@ -16,10 +16,9 @@
 # tables, `version="x"` without spaces, `package = "..."` renames, a trailing
 # comment on a section header. A line-oriented parser silently misses whichever
 # form it was not written for, and a guard that silently stops guarding is
-# worse than none (the failure this repo tracks as #283). `cargo metadata` is
-# the resolver itself, so every spelling arrives here already normalised, and a
-# newly added crate is covered the moment it joins the workspace rather than
-# when someone remembers to list it.
+# worse than none. `cargo metadata` is the resolver itself, so every spelling
+# arrives here already normalised, and a newly added crate is covered the moment
+# it joins the workspace rather than when someone remembers to list it.
 #
 # `--offline`: this reads the workspace's own structure and never needs the
 # registry, so the gate does not depend on network reachability.
@@ -104,12 +103,9 @@ fi
 # every dependency of a published crate has to exist on the registry, so such an
 # edge makes the depender permanently unpublishable.
 #
-# LIMITATION, stated rather than hidden: `[workspace.package]` currently sets
-# `publish = false`, so cargo reports EVERY member as unpublishable and the two
-# groups are indistinguishable here. This check therefore cannot run yet. It
-# starts working by itself when the root flag flips at launch — which is also
-# the moment the invariant first has teeth. Announced on every run, because a
-# check that quietly does nothing is the failure this script exists to prevent.
+# When no member is publishable, as when `[workspace.package]` sets
+# `publish = false`, the two groups are indistinguishable here. The check then
+# does not run, and says so.
 publishable="$(jq -r '[.packages[] | select(.publish == null) | .name] | length' <<<"$meta")"
 if [[ "$publishable" -eq 0 ]]; then
     echo "check-internal-deps: crates.io-roster check NOT RUN — [workspace.package] publish = false makes every member unpublishable, so the roster is not yet visible to cargo. It runs automatically once that flag flips."

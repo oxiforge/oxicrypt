@@ -17,8 +17,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 JSON = os.path.join(HERE, '..', 'docs', 'validation', 'acvp-demo-evidence.json')
 MD = os.path.join(HERE, '..', 'docs', 'validation', 'ACVP-EVIDENCE.md')
 
-# Family grouping follows the project's stated merge rule: sub-modes a reader would name as one
-# thing are merged (SP 800-185 XOFs; the three DRBGs; the two KAS variants).
+# Sub-modes a reader would name as one thing share a family: the SHAKE and SP 800-185 functions, the
+# three DRBGs, the KAS variants.
 def family(alg):
     a = alg.upper()
     if a.startswith('ACVP-AES'):
@@ -155,10 +155,8 @@ def render(doc):
     w('')
     w('## Notes')
     w('')
-    # Derive the harness-maturity cutover from the data rather than asserting it.
-    # Derived, over ALL graded rows. Find the last date on which EVERY grading lacked a count —
-    # that is the retention changeover — then report anything after it explicitly rather than
-    # rounding it away.
+    # The retention changeover is derived from all graded rows: the last date on which every grading
+    # lacked a count. Any grading without a count after it is reported on its own.
     by_date = collections.defaultdict(lambda: [0, 0])
     for r in rows:
         by_date[r['graded_on']][0] += 1

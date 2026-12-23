@@ -40,8 +40,9 @@
 //! pass each pointer either null or valid for reads, or writes, of
 //! the length it supplies beside it. A null pointer with a non-zero
 //! length is refused with `NullPointer = 10`, except by the AES
-//! functions, where the pointer may be null with length 0, and by the
-//! DRBG functions for an optional input: both refuse it with
+//! functions, where the pointer may be null with length 0, by the DRBG
+//! functions for an optional input, and by the digest, HMAC and SHAKE
+//! functions for the message: these refuse it with
 //! `InvalidInput = 5`; a null pointer with
 //! length 0 is an empty input where the function's documentation says
 //! so. A length outside the documented bounds is refused with the code
@@ -4226,8 +4227,9 @@ pub unsafe extern "C" fn oxi_ml_dsa_87_expand_key(
 /// `sig_out` or a NULL pointer with a non-zero length, `NotOperational = 1`
 /// when the module is not operational, `AlgorithmRestricted = 6` when the
 /// active profile does not admit the parameter set's signing, and
-/// `InvalidInput = 5` when `ctx_len` exceeds 255 (FIPS 204 §5.2) or the
-/// signing loop reaches its iteration bound.
+/// `InvalidInput = 5` when `msg_len` exceeds `PTRDIFF_MAX`, `ctx_len`
+/// exceeds 255 (FIPS 204 §5.2) or the signing loop reaches its iteration
+/// bound.
 ///
 /// # Safety
 ///
@@ -4282,7 +4284,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_87_sign(
 /// `OxiResult::TagMismatch = 22` for any verification failure
 /// (a malformed signature included), `NullPointer = 10` if `pk_ptr` or
 /// `sig_ptr` is NULL or `msg_ptr` or `ctx_ptr` is NULL with a non-zero
-/// length, `NotOperational = 1` when the module is not operational, or
+/// length, `InvalidInput = 5` if `msg_len` or `ctx_len` exceeds
+/// `PTRDIFF_MAX`, `NotOperational = 1` when the module is not operational, or
 /// `AlgorithmRestricted = 6` when the active profile does not admit the
 /// parameter set's verification.
 ///
@@ -4455,8 +4458,9 @@ pub unsafe extern "C" fn oxi_ml_dsa_44_expand_key(
 /// `sig_out` or a NULL pointer with a non-zero length, `NotOperational = 1`
 /// when the module is not operational, `AlgorithmRestricted = 6` when the
 /// active profile does not admit the parameter set's signing, and
-/// `InvalidInput = 5` when `ctx_len` exceeds 255 (FIPS 204 §5.2) or the
-/// signing loop reaches its iteration bound.
+/// `InvalidInput = 5` when `msg_len` exceeds `PTRDIFF_MAX`, `ctx_len`
+/// exceeds 255 (FIPS 204 §5.2) or the signing loop reaches its iteration
+/// bound.
 ///
 /// # Safety
 ///
@@ -4511,7 +4515,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_44_sign(
 /// `OxiResult::TagMismatch = 22` for any verification failure
 /// (a malformed signature included), `NullPointer = 10` if `pk_ptr` or
 /// `sig_ptr` is NULL or `msg_ptr` or `ctx_ptr` is NULL with a non-zero
-/// length, `NotOperational = 1` when the module is not operational, or
+/// length, `InvalidInput = 5` if `msg_len` or `ctx_len` exceeds
+/// `PTRDIFF_MAX`, `NotOperational = 1` when the module is not operational, or
 /// `AlgorithmRestricted = 6` when the active profile does not admit the
 /// parameter set's verification.
 ///
@@ -4684,8 +4689,9 @@ pub unsafe extern "C" fn oxi_ml_dsa_65_expand_key(
 /// `sig_out` or a NULL pointer with a non-zero length, `NotOperational = 1`
 /// when the module is not operational, `AlgorithmRestricted = 6` when the
 /// active profile does not admit the parameter set's signing, and
-/// `InvalidInput = 5` when `ctx_len` exceeds 255 (FIPS 204 §5.2) or the
-/// signing loop reaches its iteration bound.
+/// `InvalidInput = 5` when `msg_len` exceeds `PTRDIFF_MAX`, `ctx_len`
+/// exceeds 255 (FIPS 204 §5.2) or the signing loop reaches its iteration
+/// bound.
 ///
 /// # Safety
 ///
@@ -4740,7 +4746,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_65_sign(
 /// `OxiResult::TagMismatch = 22` for any verification failure
 /// (a malformed signature included), `NullPointer = 10` if `pk_ptr` or
 /// `sig_ptr` is NULL or `msg_ptr` or `ctx_ptr` is NULL with a non-zero
-/// length, `NotOperational = 1` when the module is not operational, or
+/// length, `InvalidInput = 5` if `msg_len` or `ctx_len` exceeds
+/// `PTRDIFF_MAX`, `NotOperational = 1` when the module is not operational, or
 /// `AlgorithmRestricted = 6` when the active profile does not admit the
 /// parameter set's verification.
 ///
@@ -12501,9 +12508,11 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_public_key(
 ///
 /// On success, writes 64 bytes (`r(32) || s(32)`) into `sig_out`.
 ///
-/// Returns `OxiResult::InvalidInput = 5` if nonce sampling exhausts its
-/// attempts or the bounded retry chain exhausts without a non-zero
-/// `(r, s)` (a faulted primitive, not bad input). Returns the DRBG's codes
+/// Returns `OxiResult::NullPointer = 10` if `key`, `drbg` or `sig_out` is
+/// NULL, or `msg_ptr` is NULL with a non-zero `msg_len`. Returns
+/// `OxiResult::InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`, nonce
+/// sampling exhausts its attempts, or the bounded retry chain exhausts
+/// without a non-zero `(r, s)`. Returns the DRBG's codes
 /// when it produces no output during nonce sampling: `Busy = 32` when its
 /// reseed waits too long on a seed path another thread holds;
 /// `EntropyUnavailable = 33` when the entropy source fails during that

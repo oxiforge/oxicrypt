@@ -150,8 +150,8 @@ pub fn zeroize_m128(buf: &mut [__m128i]) {
 ///
 /// For the working values that code written with processor instructions
 /// keeps in memory. A copy the compiler holds in a processor register is
-/// outside what this function can clear. It needs no processor feature: on
-/// a processor without 256-bit registers each store is made in parts.
+/// outside what this function can clear. It needs no processor feature: in
+/// a build that does not enable AVX the compiler makes each store in parts.
 #[cfg(target_arch = "x86_64")]
 #[inline]
 pub fn zeroize_m256(buf: &mut [__m256i]) {

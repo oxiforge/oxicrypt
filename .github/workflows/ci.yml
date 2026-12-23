@@ -108,10 +108,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
       # Every `unsafe` block in the AES, DRBG and hash files of
       # `oxicrypt-ffi` and the pointer helpers they call, in
-      # `oxicrypt-platform`, in the accelerated crates and in the shared
-      # pointer helper carries a `SAFETY` comment, with default and
-      # `fault-injection` features, on the host, macOS, Windows and Android
-      # on aarch64: together the targets that compile each `cfg` arm of
+      # `oxicrypt-platform` and in the accelerated crates carries a
+      # `SAFETY` comment, with default and `fault-injection` features, on
+      # the host, macOS, Windows and Android on aarch64: together the targets that compile each `cfg` arm of
       # `oxicrypt-platform` holding an `unsafe` block. Code under
       # `cfg(kani)` or `cfg(miri)` is not compiled here, and the script
       # reads it as text. The script reads the accelerated crates from
@@ -914,10 +913,12 @@ jobs:
             target/release/c-integration/signed/liboxicrypt_ffi.so \
             target/release/oxicrypt-integrity-sign
 
-  # The lock-protected static cell behind the DRBG seed path, the hash
-  # functions, SHAKE, HMAC, the AES modes, CMAC, and the AES and DRBG
-  # functions of the C interface are checked for undefined behaviour under
-  # Miri; the SpinCell tests build the cell with a reduced spin bound.
+  # The lock-protected static cell behind the DRBG seed path, zeroization,
+  # the acceleration setting, the accelerated implementations, the hash
+  # functions, SHAKE, HMAC, the AES modes, CMAC, and the AES, DRBG, hash and
+  # module-setting functions of the C interface are checked for undefined
+  # behaviour under Miri; the SpinCell tests build the cell with a reduced
+  # spin bound.
   miri:
     name: "Miri: SpinCell, module setting, hash functions, HMAC, AES and DRBG interface soundness"
     runs-on: ubuntu-latest
@@ -1514,8 +1515,8 @@ jobs:
         include:
           # oxicrypt-entropy's std/collection-gated surface (raw collection,
           # streaming dataset writer, sha256 manifest, resumable session) is
-          # invisible to the default workspace gates, which build entropy with
-          # default (no_std) features. --all-features = std + raw-counter +
+          # invisible to the default workspace gates, which build entropy
+          # without `std`. --all-features = std + raw-counter +
           # collection, covering the whole std-gated surface.
           - crate: oxicrypt-entropy
             flags: --all-features

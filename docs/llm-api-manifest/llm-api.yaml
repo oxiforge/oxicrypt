@@ -717,7 +717,7 @@ types:
       - name: ReseedRequired
         description: The reseed counter passed the SP 800-90A reseed interval on an instance that does not reseed itself, a state no exported function reaches.
       - name: NullPointer
-        description: Caller passed a NULL pointer where one is required, or with a non-zero length; the AES functions, and the DRBG functions for their optional inputs, return InvalidInput in the second case.
+        description: Caller passed a NULL pointer where one is required, or with a non-zero length; the AES functions, the DRBG functions for their optional inputs, and the digest, HMAC and SHAKE functions for the message, return InvalidInput in the second case.
       - name: BufferTooSmall
         description: Caller-allocated output buffer is smaller than the documented minimum.
       - name: OutputTooLong
@@ -11912,7 +11912,7 @@ functions:
     module: oxicrypt-ml-dsa
     family: ml-dsa-verify
     signature: "pub fn verify(pk: &[u8; 2592], message: &[u8], ctx: &[u8], sig: &[u8; 4627]) -> Result<(), Error>"
-    description: External ML-DSA.Verify (FIPS 204 §5.2 Algorithm 3), framing M' = 0x00 || |ctx| || ctx || M; Ok(()) if valid, Err(InvalidInput) if not, public-data only. ctx must match the sign-time value.
+    description: External ML-DSA.Verify (FIPS 204 §5.3 Algorithm 3), framing M' = 0x00 || |ctx| || ctx || M; Ok(()) if valid, Err(InvalidInput) if not, public-data only. ctx must match the sign-time value.
     parameters:
       - name: pk
         type: "&[u8; 2592]"
@@ -12104,7 +12104,7 @@ functions:
     module: oxicrypt-ml-dsa
     family: ml-dsa-verify
     signature: "pub fn verify(pk: &[u8; 1312], message: &[u8], ctx: &[u8], sig: &[u8; 2420]) -> Result<(), Error>"
-    description: External ML-DSA.Verify (FIPS 204 §5.2 Algorithm 3) for ML-DSA-44, framing M' = 0x00 || |ctx| || ctx || M; Ok(()) on valid, Err(InvalidInput) on invalid. ctx must match the sign-time value.
+    description: External ML-DSA.Verify (FIPS 204 §5.3 Algorithm 3) for ML-DSA-44, framing M' = 0x00 || |ctx| || ctx || M; Ok(()) on valid, Err(InvalidInput) on invalid. ctx must match the sign-time value.
     parameters:
       - name: pk
         type: "&[u8; 1312]"
@@ -12286,7 +12286,7 @@ functions:
     module: oxicrypt-ml-dsa
     family: ml-dsa-verify
     signature: "pub fn verify(pk: &[u8; 1952], message: &[u8], ctx: &[u8], sig: &[u8; 3309]) -> Result<(), Error>"
-    description: External ML-DSA.Verify (FIPS 204 §5.2 Algorithm 3) for ML-DSA-65, framing M' = 0x00 || |ctx| || ctx || M.
+    description: External ML-DSA.Verify (FIPS 204 §5.3 Algorithm 3) for ML-DSA-65, framing M' = 0x00 || |ctx| || ctx || M.
     parameters:
       - name: pk
         type: "&[u8; 1952]"
@@ -19436,14 +19436,20 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
         - name: InvalidInput
-          condition: An argument was not a valid domain element, such as a scalar out of range or a point not on the curve.
+          condition: "msg_len exceeds PTRDIFF_MAX, the DRBG handle was instantiated by another process, nonce sampling exhausted its attempts, or the retry chain exhausted without a non-zero (r, s)."
+        - name: Busy
+          condition: "A reseed waited too long on the module's seed path, which another thread holds; retry after a pause."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed during a reseed; the module is then in its error state."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: key, drbg or sig_out was NULL, or msg_ptr was NULL with a non-zero msg_len.
     security:
       constant_time: true
       handles_secrets: true
@@ -19561,14 +19567,20 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
+        - name: Uninstantiated
+          condition: "The DRBG handle was never instantiated."
         - name: InvalidInput
-          condition: An argument was not a valid domain element, such as a scalar out of range or a point not on the curve.
+          condition: "msg_len exceeds PTRDIFF_MAX, the DRBG handle was instantiated by another process, nonce sampling exhausted its attempts, or the retry chain exhausted without a non-zero (r, s)."
+        - name: Busy
+          condition: "A reseed waited too long on the module's seed path, which another thread holds; retry after a pause."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed during a reseed; the module is then in its error state."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: key, drbg or sig_out was NULL, or msg_ptr was NULL with a non-zero msg_len.
     security:
       constant_time: true
       handles_secrets: true
@@ -20297,7 +20309,7 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: InvalidInput
-          condition: "ctx_len exceeds 255 (FIPS 204 §5.2), or the signing loop reached its iteration bound."
+          condition: "msg_len exceeds PTRDIFF_MAX, ctx_len exceeds 255 (FIPS 204 §5.2), or the signing loop reached its iteration bound."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -20311,7 +20323,7 @@ functions:
 
   - name: oxi_ml_dsa_87_verify
     module: oxicrypt-ffi
-    description: Verify an ML-DSA-87 signature over the external pure-mode API (FIPS 204 §5.2 Algorithm 3); reads 2592 bytes from pk_ptr, 4627 bytes from sig_ptr, plus msg and ctx.
+    description: Verify an ML-DSA-87 signature over the external pure-mode API (FIPS 204 §5.3 Algorithm 3); reads 2592 bytes from pk_ptr, 4627 bytes from sig_ptr, plus msg and ctx.
     signature: >-
       int oxi_ml_dsa_87_verify(const uint8_t *pk_ptr,
       const uint8_t *msg_ptr, size_t msg_len, const uint8_t *ctx_ptr,
@@ -20344,7 +20356,9 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: TagMismatch
-          condition: The cryptographic verification ran cleanly and the result disagreed with the claimed value.
+          condition: Any verification failure, a malformed signature or a ctx_len from 256 to PTRDIFF_MAX included.
+        - name: InvalidInput
+          condition: msg_len or ctx_len exceeds PTRDIFF_MAX.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -20483,7 +20497,7 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: InvalidInput
-          condition: "ctx_len exceeds 255 (FIPS 204 §5.2), or the signing loop reached its iteration bound."
+          condition: "msg_len exceeds PTRDIFF_MAX, ctx_len exceeds 255 (FIPS 204 §5.2), or the signing loop reached its iteration bound."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -20497,7 +20511,7 @@ functions:
 
   - name: oxi_ml_dsa_44_verify
     module: oxicrypt-ffi
-    description: Verify an ML-DSA-44 signature over the external pure-mode API (FIPS 204 §5.2 Algorithm 3, k=4 l=4); reads 1312 bytes from pk_ptr, 2420 bytes from sig_ptr, plus msg and ctx.
+    description: Verify an ML-DSA-44 signature over the external pure-mode API (FIPS 204 §5.3 Algorithm 3, k=4 l=4); reads 1312 bytes from pk_ptr, 2420 bytes from sig_ptr, plus msg and ctx.
     signature: >-
       int oxi_ml_dsa_44_verify(const uint8_t *pk_ptr,
       const uint8_t *msg_ptr, size_t msg_len, const uint8_t *ctx_ptr,
@@ -20530,7 +20544,9 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: TagMismatch
-          condition: The cryptographic verification ran cleanly and the result disagreed with the claimed value.
+          condition: Any verification failure, a malformed signature or a ctx_len from 256 to PTRDIFF_MAX included.
+        - name: InvalidInput
+          condition: msg_len or ctx_len exceeds PTRDIFF_MAX.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -20669,7 +20685,7 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: InvalidInput
-          condition: "ctx_len exceeds 255 (FIPS 204 §5.2), or the signing loop reached its iteration bound."
+          condition: "msg_len exceeds PTRDIFF_MAX, ctx_len exceeds 255 (FIPS 204 §5.2), or the signing loop reached its iteration bound."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -20683,7 +20699,7 @@ functions:
 
   - name: oxi_ml_dsa_65_verify
     module: oxicrypt-ffi
-    description: Verify an ML-DSA-65 signature over the external pure-mode API (FIPS 204 §5.2 Algorithm 3, k=6 l=5); reads 1952 bytes from pk_ptr, 3309 bytes from sig_ptr, plus msg and ctx.
+    description: Verify an ML-DSA-65 signature over the external pure-mode API (FIPS 204 §5.3 Algorithm 3, k=6 l=5); reads 1952 bytes from pk_ptr, 3309 bytes from sig_ptr, plus msg and ctx.
     signature: >-
       int oxi_ml_dsa_65_verify(const uint8_t *pk_ptr,
       const uint8_t *msg_ptr, size_t msg_len, const uint8_t *ctx_ptr,
@@ -20716,7 +20732,9 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: TagMismatch
-          condition: The cryptographic verification ran cleanly and the result disagreed with the claimed value.
+          condition: Any verification failure, a malformed signature or a ctx_len from 256 to PTRDIFF_MAX included.
+        - name: InvalidInput
+          condition: msg_len or ctx_len exceeds PTRDIFF_MAX.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted

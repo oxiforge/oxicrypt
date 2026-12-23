@@ -115,7 +115,8 @@ const MAX_DIGEST: usize = 64;
 /// Opaque hash handle: one of the ten SHA-2 and SHA-3 digests, fixed by the
 /// constructor, over a message taken in parts. Built by an `oxi_sha*_new`
 /// function, released by [`oxi_hash_free`], and refused with
-/// `InvalidInput = 5` by the functions of every other handle type.
+/// `InvalidInput = 5` by the functions of the HMAC, SHAKE and AES key
+/// handles. No other function checks for it.
 ///
 /// Several threads may call [`oxi_hash_update`] and [`oxi_hash_finalize`]
 /// with the same handle: one call at a time holds it, and a call that finds
@@ -131,7 +132,8 @@ pub struct OxiHash {
 /// Opaque HMAC handle: one of seven HMAC functions, fixed by the constructor,
 /// keyed, over a message taken in parts. Built by an `oxi_hmac_sha*_new`
 /// function, released by [`oxi_hmac_free`], and refused with
-/// `InvalidInput = 5` by the functions of every other handle type.
+/// `InvalidInput = 5` by the functions of the hash, SHAKE and AES key
+/// handles. No other function checks for it.
 ///
 /// Threads and `fork` are as for [`OxiHash`].
 pub struct OxiHmac {
@@ -142,7 +144,7 @@ pub struct OxiHmac {
 /// a message taken in parts, whose output is read in parts. Built by
 /// [`oxi_shake128_new`] or [`oxi_shake256_new`], released by
 /// [`oxi_shake_free`], and refused with `InvalidInput = 5` by the functions
-/// of every other handle type.
+/// of the hash, HMAC and AES key handles. No other function checks for it.
 ///
 /// Threads and `fork` are as for [`OxiHash`].
 pub struct OxiShake {

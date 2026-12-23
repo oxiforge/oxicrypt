@@ -1,7 +1,7 @@
 //! Shared helpers for oxicrypt benchmarks.
 //!
-//! This crate ships no benches of its own. Each `[[bench]]` target
-//! links it and imports what it needs.
+//! Each `[[bench]]` target of this crate links it and imports what it
+//! needs.
 
 #![allow(
     clippy::expect_used,

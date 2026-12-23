@@ -96,7 +96,6 @@ fn in_place<T: Mac>() {
 
 /// A `set_key` that returns `expected` leaves the object without a key.
 fn set_key_returns<T: Mac>(expected: Error) {
-    // For the two faults the caller makes, on an object built before them.
     let mut mac = T::unkeyed();
     assert_eq!(mac.key(&SHORT), Err(expected), "{}", T::NAME);
     assert_unkeyed(&mac);

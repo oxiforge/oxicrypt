@@ -29,7 +29,7 @@
 //! | ParallelHashXOF256 | SP 800-185 §6.3.1 | 136 | 512 |
 //!
 //! SHAKE uses the domain-separation byte `0x1f` (FIPS 202 §B.2);
-//! cSHAKE uses `0x04` (SP 800-185 §3.1) and prepends a
+//! cSHAKE uses `0x04` (SP 800-185 §3.3) and prepends a
 //! `bytepad(encode_string(N) || encode_string(S), rate)` block
 //! before the message. When both `N` and `S` are empty, cSHAKE
 //! reduces to SHAKE. KMAC builds on cSHAKE with N = `"KMAC"`,
@@ -86,8 +86,14 @@
 //!
 //! # FIPS module gating
 //!
-//! Public entry points gate on
-//! [`oxicrypt_module::require_operational`]. [`Shake128`] and
+//! Each `new` and each one-shot function gates on
+//! [`oxicrypt_module::require_operational`] and
+//! [`oxicrypt_module::require_allowed`]; `squeeze`, `finalize_into` and
+//! `into_reader` gate on [`oxicrypt_module::require_self_test_started`].
+//! `into_reader`, the readers' `squeeze`, [`shake128_into`] and
+//! [`shake256_into`] also check
+//! [`oxicrypt_module::require_operational_for_output`] before they return
+//! a reader or output. [`Shake128`] and
 //! [`Shake256`] additionally expose a hidden `new_internal`
 //! constructor for other in-boundary crates — oxicrypt-ml-kem,
 //! oxicrypt-ml-dsa, oxicrypt-slh-dsa and oxicrypt-lms — that need
@@ -544,7 +550,7 @@ pub fn shake256_into(data: &[u8], out: &mut [u8]) -> Result<(), Error> {
 // cSHAKE — SP 800-185 §3
 // ========================================================================
 
-/// cSHAKE domain-separation byte (SP 800-185 §3.1).
+/// cSHAKE domain-separation byte (SP 800-185 §3.3).
 const CSHAKE_DOMAIN: u8 = 0x04;
 
 /// SP 800-185 §2.3.1: `left_encode(x)` — encode a non-negative integer
@@ -670,7 +676,7 @@ impl CShake128 {
         Self::new_internal(n, s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(n: &[u8], s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: CShakeCore::new_internal(n, s)?,
@@ -747,7 +753,7 @@ impl CShake256 {
         Self::new_internal(n, s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(n: &[u8], s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: CShakeCore::new_internal(n, s)?,
@@ -854,10 +860,9 @@ impl<const RATE: usize> KmacCore<RATE> {
     ///
     /// # Bounds
     ///
-    /// `absorbed` tracks the bytepad offset into the sponge, which is
-    /// bounded by `RATE` (at most 168). The `buf` accesses below are
-    /// bounded by 9, the longest `left_encode` output this function
-    /// produces, not by `RATE`.
+    /// `absorbed` counts the `bytepad` bytes fed to the sponge, the key
+    /// included, so `RATE` does not bound it. The `buf` accesses below are
+    /// bounded by 9, the longest `left_encode` output.
     #[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
     fn new_internal(key: &[u8], s: &[u8]) -> Result<Self, Error> {
         let mut cshake = CShakeCore::<RATE>::new_internal(b"KMAC", s)?;
@@ -938,7 +943,7 @@ impl Kmac128 {
         Self::new_internal(key, s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(key: &[u8], s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: KmacCore::new_internal(key, s)?,
@@ -1005,7 +1010,7 @@ impl Kmac256 {
         Self::new_internal(key, s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(key: &[u8], s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: KmacCore::new_internal(key, s)?,
@@ -1078,7 +1083,7 @@ impl KmacXof128 {
         Self::new_internal(key, s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(key: &[u8], s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: KmacCore::new_internal(key, s)?,
@@ -1155,7 +1160,7 @@ impl KmacXof256 {
         Self::new_internal(key, s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(key: &[u8], s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: KmacCore::new_internal(key, s)?,
@@ -1297,7 +1302,7 @@ impl TupleHash128 {
         Self::new_internal(s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: TupleHashCore::new_internal(s)?,
@@ -1351,7 +1356,7 @@ impl TupleHash256 {
         Self::new_internal(s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: TupleHashCore::new_internal(s)?,
@@ -1406,7 +1411,7 @@ impl TupleHashXof128 {
         Self::new_internal(s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: TupleHashCore::new_internal(s)?,
@@ -1466,7 +1471,7 @@ impl TupleHashXof256 {
         Self::new_internal(s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: TupleHashCore::new_internal(s)?,
@@ -1697,13 +1702,18 @@ pub struct ParallelHash128 {
 impl ParallelHash128 {
     /// Creates a new instance with block size `block_size` and
     /// customization string `s`, gated on module state.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `block_size` is 0 or above 8192 (unproven: no test calls it
+    /// so).
     pub fn new(block_size: usize, s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::ParallelHash128)?;
         Self::new_internal(block_size, s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(block_size: usize, s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: ParallelHashCore::new_internal(block_size, s)?,
@@ -1753,13 +1763,18 @@ pub struct ParallelHash256 {
 impl ParallelHash256 {
     /// Creates a new instance with block size `block_size` and
     /// customization string `s`, gated on module state.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `block_size` is 0 or above 8192 (unproven: no test calls it
+    /// so).
     pub fn new(block_size: usize, s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::ParallelHash256)?;
         Self::new_internal(block_size, s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(block_size: usize, s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: ParallelHashCore::new_internal(block_size, s)?,
@@ -1809,13 +1824,18 @@ pub struct ParallelHashXof128 {
 
 impl ParallelHashXof128 {
     /// Creates a new instance, gated on module state.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `block_size` is 0 or above 8192 (unproven: no test calls it
+    /// so).
     pub fn new(block_size: usize, s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::ParallelHashXof128)?;
         Self::new_internal(block_size, s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(block_size: usize, s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: ParallelHashCore::new_internal(block_size, s)?,
@@ -1868,13 +1888,18 @@ pub struct ParallelHashXof256 {
 
 impl ParallelHashXof256 {
     /// Creates a new instance, gated on module state.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `block_size` is 0 or above 8192 (unproven: no test calls it
+    /// so).
     pub fn new(block_size: usize, s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::ParallelHashXof256)?;
         Self::new_internal(block_size, s)
     }
 
-    /// Internal constructor (no module-state gate).
+    /// Constructor gated on [`require_self_test_started`] alone.
     fn new_internal(block_size: usize, s: &[u8]) -> Result<Self, Error> {
         Ok(Self {
             core: ParallelHashCore::new_internal(block_size, s)?,
@@ -1922,9 +1947,7 @@ impl ParallelHashXof256 {
 // Power-up self-tests
 // ========================================================================
 
-/// SHAKE128("") squeezed to 32 bytes — FIPS 202 example, retained
-/// for the cross-check tests below. The power-up KAT uses a NIST
-/// ACVP-Server vector via `oxicrypt_test_vectors`.
+/// SHAKE128("") squeezed to 32 bytes, a FIPS 202 example.
 #[cfg(test)]
 const KAT_SHAKE128_EMPTY_32: [u8; 32] = [
     0x7f, 0x9c, 0x2b, 0xa4, 0xe8, 0x8f, 0x82, 0x7d, //
@@ -1933,9 +1956,7 @@ const KAT_SHAKE128_EMPTY_32: [u8; 32] = [
     0xeb, 0x1a, 0x6e, 0xac, 0xfa, 0x66, 0xef, 0x26, //
 ];
 
-/// SHAKE256("") squeezed to 64 bytes — FIPS 202 example, retained
-/// for the cross-check tests below. The power-up KAT uses a NIST
-/// ACVP-Server vector via `oxicrypt_test_vectors`.
+/// SHAKE256("") squeezed to 64 bytes, a FIPS 202 example.
 #[cfg(test)]
 const KAT_SHAKE256_EMPTY_64: [u8; 64] = [
     0x46, 0xb9, 0xdd, 0x2b, 0x0b, 0xa8, 0x8d, 0x13, //

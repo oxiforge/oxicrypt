@@ -3,15 +3,15 @@
 
 What this checks, stated precisely because the file it guards is a document about checkability:
 
-  1. INTERNAL CONSISTENCY. Every figure in `summary`, and the published `algorithms` list, is
-     re-derived from the `sessions` rows and must match. This catches drift between a headline and
-     the evidence under it. It does NOT and cannot attest that the rows themselves are true — rows
-     and summary can agree while both are wrong. Only NIST can confirm a grading.
+  1. INTERNAL CONSISTENCY. Every figure in `summary` but `vector_sets_without_recorded_verdict`,
+     and the published `algorithms` list, is re-derived from the `sessions` rows and must match.
+     This catches drift between a headline and the evidence under it. It does NOT and cannot attest
+     that the rows themselves are true — rows and summary can agree while both are wrong. Only NIST
+     can confirm a grading.
 
   2. LEAKAGE. No credential-shaped or identity-shaped string may appear, checked against BOTH the
      raw bytes AND every decoded string in the parsed document. The raw form alone is not enough:
-     `\\/home\\/rick` and `\\u0065\\u0079\\u004a` are legal JSON that many writers emit by default and
-     that a raw-bytes regex never sees.
+     `\\/home\\/someone` and `\\u0065\\u0079\\u004a` are legal JSON that a raw-bytes regex never sees.
 
   3. HONESTY. The demonstration-server caveat and the no-certificate statement must be present and
      must not have been inverted.
@@ -19,7 +19,8 @@ What this checks, stated precisely because the file it guards is a document abou
   4. RUNS. A row that states how its vector set was computed carries both `acceleration` and
      `implementations_served`, in the form RUN_CONTROLS pins. A row with neither states no setting.
 
-Every regex alternation and every rule on a run is exercised against a planted fault on each run.
+Each leak pattern is exercised against one matching example, and each rule on a run against a
+planted fault, every time the script runs. The alternatives within a pattern are not tried apart.
 A guard that has silently stopped matching reads exactly like a clean file.
 
 Exit 0 = pass, 1 = failure.
@@ -34,8 +35,8 @@ EVIDENCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'docs'
                         'acvp-demo-evidence.json')
 DEFINITION = os.path.join(os.path.dirname(EVIDENCE), 'validated-configuration.toml')
 
-# Each entry is (name, pattern, must-match example). The example is the per-alternation positive
-# control: if any of these stops matching, the guard has rotted and the run fails.
+# Each entry is (name, pattern, must-match example). The example is the pattern's positive control:
+# if the pattern stops matching it, the run fails.
 LEAK_PATTERNS = [
     ('jwt',          r'eyJ[A-Za-z0-9_-]{10,}',                       'eyJabcdefghijklmnop'),
     ('token-word',   r'access[_-]?token|api[_-]?key|client[_-]?secret|password\s*[=:]'
@@ -139,7 +140,7 @@ def is_plain_int(v):
 
 
 def main():
-    # --- per-alternation positive controls ---
+    # --- positive controls ---
     for name, rx, example in COMPILED:
         if not rx.search(example):
             print(f'FAIL: leak pattern {name!r} did not match its own control {example!r}. '
