@@ -392,7 +392,7 @@ thread_local! {
 
     /// The staging buffers of this thread that dropped and then read as all
     /// zero.
-    static STAGING_WIPED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    pub(crate) static STAGING_WIPED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 
     /// The address of the object the last HMAC constructor of this thread
     /// keyed, or 0.
@@ -412,15 +412,28 @@ fn reach(at: Checkpoint) {
 
 /// A staging buffer of this crate, outside the module boundary, zeroized when
 /// it drops.
-struct Staging<B: AsMut<[u8]>>(B);
+pub(crate) struct Staging<B: AsMut<[u8]>>(pub(crate) B);
 
 impl Staging<Vec<u8>> {
     /// `len` zero bytes, or `Internal` when no memory can be had.
-    fn of(len: usize) -> Result<Self, R> {
+    pub(crate) fn of(len: usize) -> Result<Self, R> {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(len).map_err(|_| R::Internal)?;
         bytes.resize(len, 0);
         Ok(Self(bytes))
+    }
+}
+
+impl core::ops::Deref for Staging<Vec<u8>> {
+    type Target = Vec<u8>;
+    fn deref(&self) -> &Vec<u8> {
+        &self.0
+    }
+}
+
+impl core::ops::DerefMut for Staging<Vec<u8>> {
+    fn deref_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.0
     }
 }
 

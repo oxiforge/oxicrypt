@@ -125,7 +125,7 @@ impl oxicrypt_module::Rbg for FixedIv {
 
 /// An ECB, a CBC and a GCM operation in both directions, with AES-256.
 fn drive_aes() {
-    // FIPS 197 Appendix C.3.
+    // The AES-256 ECB known answer of `oxicrypt-aes`.
     let key: [u8; 32] = hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
     let plaintext: [u8; 16] = hex("00112233445566778899aabbccddeeff");
     let mut ecb = oxicrypt_aes::EcbKey::new();

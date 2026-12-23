@@ -174,9 +174,7 @@ mod tests {
     use super::*;
     use crate::json;
 
-    /// AFT shape from the live ACVTS demo server: `macLen` on the
-    /// test group, no per-test `macLen`. Live demo prompt 2026-04-26
-    /// confirmed this for HMAC-SHA2-256.
+    /// AFT shape: `macLen` on the test group, none on the test.
     #[test]
     fn handle_group_reads_mac_len_from_group_for_aft() {
         let _ = crate::ensure_initialized();
@@ -243,13 +241,15 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let h = HmacSha2_256Handler;
-        let result = h.handle_group(&group);
-        assert!(
-            result.is_ok(),
-            "expected Ok (mixed override), got {:?}",
-            result.err()
-        );
+        let result = HmacSha2_256Handler.handle_group(&group).unwrap();
+        let mac_digits: Vec<usize> = result
+            .get("tests")
+            .and_then(JsonValue::as_array)
+            .unwrap()
+            .iter()
+            .map(|t| t.get("mac").and_then(JsonValue::as_str).unwrap().len())
+            .collect();
+        assert_eq!(mac_digits, [64, 32]);
     }
 
     /// Neither group nor per-test `macLen` → MissingField.

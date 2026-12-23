@@ -295,7 +295,7 @@ impl Sha256 {
         Self::new_unguarded()
     }
 
-    /// The initial state, once a gate or guard has passed.
+    /// The initial state. It checks no module state.
     pub(crate) const fn new_unguarded() -> Self {
         Self {
             inner: Sha256State::with_iv(H0),
@@ -559,6 +559,11 @@ pub fn sha256_into(data: &[u8], out: &mut [u8; DIGEST_SIZE]) -> Result<(), Error
 
 /// Power-up known-answer test of SHA-256, over a NIST CAVP long-message
 /// vector (`SHA256LongMsg.rsp`, Len=1304).
+///
+/// # Errors
+///
+/// Returns [`SelfTestFailure`] when the digest differs, or when
+/// [`require_self_test_started_token`] refuses the call.
 pub fn self_test() -> Result<(), SelfTestFailure> {
     vector_self_test(
         &oxicrypt_test_vectors::SHA_256_MSG,
@@ -683,7 +688,8 @@ mod accel_oracle_tests {
 
     type CompressFn = fn(&mut [u32; 8], &[u8; BLOCK_SIZE]);
 
-    /// Message lengths either side of each block and padding boundary.
+    /// Message lengths about the first padding boundary and the first two
+    /// block boundaries, and two long ones.
     const LENGTHS: [usize; 12] = [0, 1, 55, 56, 63, 64, 65, 127, 128, 129, 1000, 10000];
 
     fn fill_pattern(buf: &mut [u8]) {

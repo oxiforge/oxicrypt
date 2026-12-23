@@ -55,7 +55,8 @@ pub const SERVED: &[Counter] = &[
 /// # Errors
 ///
 /// What is wrong, when the value is missing or is neither `off` nor `on`, when
-/// the flag is given twice, or when it is written as `--acceleration=on`.
+/// the flag is given twice, or when an argument only starts with [`FLAG`], as
+/// `--acceleration=on` does.
 pub fn take_flag(args: &mut Vec<String>) -> Result<Acceleration, String> {
     let mut setting = None;
     while let Some(at) = args.iter().position(|arg| arg.starts_with(FLAG)) {
@@ -101,7 +102,8 @@ pub struct Run {
 }
 
 impl Run {
-    /// The record of the vector set `vs_id` of the test session `ts_id`.
+    /// The record of the vector set `vs_id` of the test session `ts_id`. An
+    /// id above `i64::MAX` is written as `i64::MAX`.
     #[must_use]
     pub fn to_json(&self, ts_id: u64, vs_id: u64) -> JsonValue {
         let id = |id: u64| JsonValue::Number(i64::try_from(id).unwrap_or(i64::MAX));

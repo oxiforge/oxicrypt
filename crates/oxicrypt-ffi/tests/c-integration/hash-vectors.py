@@ -8,7 +8,7 @@ Every vector is read from a vendored file, none is typed in:
 - the digests and SHAKE outputs, one case NIST issued for each function: the CAVP long-message case
   whose length vendor/nist/MANIFEST.toml records for a SHA-2 function, the ACVP case for a SHA-3 or
   SHAKE function, and the FIPS 202 example of 1,600 bits for SHAKE;
-- the MACs, every case NIST issued under a key of at least 14 bytes, whose MAC is truncated, and
+- the MACs, every case of the function in HMAC-key-lengths/kat-slice.json, whose MAC is truncated, and
   independent/hmac-vectors.json: a 14-byte key, and keys of 14, B, B + 1, 4 x B and 65,536 bytes, B
   being the block length.
 

@@ -1,5 +1,5 @@
 //! `Hmac::new` checks the module state, the profile and the key length in that
-//! order, and keys the object with every length it accepts.
+//! order, and accepts keys from the shortest to the longest length.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::arithmetic_side_effects)]
 

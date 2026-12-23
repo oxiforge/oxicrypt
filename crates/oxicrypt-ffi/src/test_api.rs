@@ -199,11 +199,10 @@ pub extern "C" fn oxi_test_fail_next_on_demand() {
     oxicrypt_drbg::seam::fail_next(oxicrypt_drbg::seam::FaultClass::OnDemand);
 }
 
-/// `1` when the last allocation `wipe_and_free` released, a DRBG handle
-/// from `oxi_drbg_free` or a typed DRBG `_free` or an AES key handle, read
-/// as all zero after its wipe and before its memory was released, `0` when
-/// it did not, `-1` when none has been released since the last call. Each
-/// call clears the record.
+/// `1` when the last allocation `wipe_and_free` released, a DRBG, AES key,
+/// hash, HMAC or SHAKE handle, read as all zero after its wipe and before
+/// its memory was released, `0` when it did not, `-1` when none has been
+/// released since the last call. Each call clears the record.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_test_last_freed_bytes_zero() -> c_int {
     crate::rbg::last_freed_bytes_zero()
@@ -252,9 +251,10 @@ pub extern "C" fn oxi_test_fail_before_final_check() {
 }
 
 /// Arm (`on` non-zero) or disarm a hold at the output check: the next DRBG
-/// generate to reach the DRBG's re-check of the module state, made before it
-/// produces any output bytes, waits there until `oxi_test_release_parked` or
-/// until it has spun 2^32 times, whichever comes first. The hold is not at
+/// generate to reach the DRBG's re-check of the module state, made after its
+/// last computation and before it returns, waits there until
+/// `oxi_test_release_parked` or until it has spun 2^32 times, whichever comes
+/// first. The hold is not at
 /// the later re-check made before the result is copied to the caller.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_test_park_before_output(on: c_int) {

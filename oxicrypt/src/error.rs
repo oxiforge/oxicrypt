@@ -57,7 +57,8 @@ pub enum Error {
     AlgorithmRestricted,
     /// Code 7: the service is not implemented.
     NotImplemented,
-    /// Code 8: a DRBG handle was used before it was instantiated.
+    /// Code 8: the DRBG handle has no current instantiation, as before the
+    /// first and after a failed one.
     Uninstantiated,
     /// Code 9: a DRBG passed its reseed interval and cannot reseed itself.
     ReseedRequired,
@@ -332,8 +333,8 @@ pub struct InitError {
     /// check that failed.
     pub code: Error,
     /// The integrity test's indicator as the library reported it after this
-    /// call, or `None` when the crate refused the library before calling
-    /// anything but its manifest, so the indicator was not read.
+    /// call, or `None` when the crate refused the library's ABI number or
+    /// version, so the indicator was not read.
     pub integrity: Option<IntegrityStatus>,
     /// The library's description of an integrity-test failure: `Ok(None)`
     /// when it has none, and an error when reading it failed.

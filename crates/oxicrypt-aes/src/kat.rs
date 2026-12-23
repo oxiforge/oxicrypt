@@ -2,7 +2,7 @@
 //!
 //! # Source traceability
 //!
-//! Each KAT's source is cited inline where the KAT is defined, so a CST
+//! Each KAT's source is cited below or where the KAT is defined, so a CST
 //! lab can audit it without leaving the file. A derived entry (a
 //! truncated keystream prefix, a flipped byte) says so at its
 //! definition. The sources:
@@ -1328,9 +1328,9 @@ mod tests {
     use oxicrypt_module::{State, initialize_with_tests, state};
 
     /// Makes the module operational and runs the function of the [`KATS`]
-    /// entry called `name`. It pins the entry's name and its function; the
-    /// run of the full inventory in the `SelfTest` state is
-    /// `all_kats_pass`.
+    /// entry called `name`. It pins the entry's name and requires its
+    /// function to pass; the run of the full inventory in the `SelfTest`
+    /// state is `all_kats_pass`.
     fn run_named(name: &str) {
         let entry = KATS
             .iter()

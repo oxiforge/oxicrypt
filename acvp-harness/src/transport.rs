@@ -3,15 +3,14 @@
 //! This module implements the ACVP REST protocol flow needed to run
 //! end-to-end test sessions against `demo.acvts.nist.gov`:
 //!
-//! 1. **Login** — POST `/acvp/v1/login` with a TOTP-signed JWT.
+//! 1. **Login** — POST `/acvp/v1/login` with a TOTP code.
 //! 2. **Register** — POST `/acvp/v1/testSessions` with algorithm
 //!    capabilities derived from the handler registry.
 //! 3. **Fetch** — GET each vector-set URL; persist the prompt to the
 //!    per-session directory (see [`crate::session`]).
 //! 4. **Process** — Feed each vector set through
-//!    [`crate::dispatch::process`]; persist the computed response and
-//!    a `PENDING` status BEFORE any submit attempt, so a transport
-//!    failure cannot lose a long compute.
+//!    [`crate::dispatch::process`]; store the computed response and a
+//!    `PENDING` status before any submit attempt.
 //! 5. **Submit** — POST responses back to each vector-set URL. The
 //!    session-bound token (30-minute server TTL) is proactively
 //!    refreshed over the live connection when a long compute has aged
@@ -30,13 +29,11 @@
 //!
 //! # HTTP backend
 //!
-//! The ACVP transport shells out to `curl(1)` for HTTPS with mutual
-//! TLS, preserving the workspace's zero-third-party-dependencies
-//! policy. The cryptographic module boundary is unaffected: TOTP
-//! generation and JWT signing use oxicrypt's own HMAC-SHA-256
-//! implementation, so the only external trust boundary is the OS-
-//! provided curl binary (which the lab's tested configuration already
-//! includes).
+//! The ACVP transport shells out to `curl(1)` or `openssl s_client` for
+//! HTTPS with mutual TLS, preserving the workspace's
+//! zero-third-party-dependencies policy. The cryptographic module
+//! boundary is unaffected: TOTP generation uses oxicrypt's own
+//! HMAC-SHA-256 implementation.
 //!
 //! # Entry point
 //!
@@ -102,11 +99,9 @@ pub struct AcvpConfig {
     ///
     /// Loaded by the CLI from a file (typically on `/dev/shm` with
     /// mode 0600), so the PIN never appears in the harness's own argv.
-    /// It does appear in the spawned s_client subprocess's argv as
-    /// part of the PKCS#11 URI, which is visible to same-UID
-    /// processes via `/proc/<pid>/cmdline`. Acceptable trade-off for
-    /// development against the ACVTS demo server; production
-    /// validation would use a hardened PIN-callback path.
+    /// It appears, as part of the PKCS#11 URI, in the arguments of the
+    /// spawned `openssl` or `curl` process, which other local users can
+    /// read.
     pub pkcs11_pin: String,
     /// Which HTTP transport backend to use for outbound requests.
     pub http_backend: HttpBackend,
@@ -132,7 +127,7 @@ pub struct AcvpConfig {
     /// how the caller then says which revision was meant.
     pub filter_revision: Option<String>,
     /// Optional: when set, restrict an `acvp_capabilities_filtered`-
-    /// aware handler (currently only the SLH-DSA family) to a single
+    /// aware handler (the SLH-DSA and LMS handlers) to a single
     /// parameter set, producing one vector set per session. Other handlers
     /// (whose default `acvp_capabilities_filtered` delegates to
     /// `acvp_capabilities`) ignore the filter and advertise their
@@ -234,21 +229,18 @@ pub fn totp_at(secret: &[u8], counter: u64) -> Result<String, String> {
     Ok(format!("{:08}", code % 100_000_000))
 }
 
-/// Replace any `pin-value=...` segment in a PKCS#11 URI with
-/// `pin-value=<REDACTED>` for safe debug printing.
+/// Replaces every `pin-value=...` segment in a PKCS#11 URI with
+/// `pin-value=<REDACTED>` for printing. A segment runs to the next `&`, `;`
+/// or `?`, or to the end.
 fn redact_pkcs11_pin_value(uri: &str) -> String {
-    if let Some(idx) = uri.find("pin-value=") {
-        let prefix_end = idx.wrapping_add("pin-value=".len());
-        let prefix = uri.get(..prefix_end).unwrap_or("");
-        let tail = uri.get(prefix_end..).unwrap_or("");
-        // pin-value runs until the next URI delimiter (`&`, `;`, `?`)
-        // or end of string.
+    let mut parts = uri.split("pin-value=");
+    let mut out = parts.next().unwrap_or("").to_string();
+    for tail in parts {
         let stop = tail.find(['&', ';', '?']).unwrap_or(tail.len());
-        let suffix = tail.get(stop..).unwrap_or("");
-        format!("{prefix}<REDACTED>{suffix}")
-    } else {
-        uri.to_string()
+        out.push_str("pin-value=<REDACTED>");
+        out.push_str(tail.get(stop..).unwrap_or(""));
     }
+    out
 }
 
 // ── URL encoding for PKCS#11 URI query values ────────────────────
@@ -321,12 +313,11 @@ pub struct HttpResponse {
 }
 
 /// A persistent `openssl s_client` TLS tunnel for HTTP/1.1 keep-alive
-/// sessions. One TLS handshake = one CertVerify signature = one
-/// hardware-key touch for the entire ACVP session, regardless of how
-/// many HTTP requests are made.
+/// sessions. One handshake, and so one hardware-key touch, for each time
+/// the tunnel is opened, however many HTTP requests are made over it.
 ///
 /// Ownership: holds the spawned child plus its stdin/stdout pipes.
-/// Drop closes stdin (s_client sees EOF, sends TLS close_notify, exits).
+/// [`Self::close`] ends the child.
 struct SClientConnection {
     child: std::process::Child,
     stdin: std::process::ChildStdin,
@@ -339,9 +330,8 @@ struct SClientConnection {
 }
 
 impl SClientConnection {
-    /// Spawn `openssl s_client`, perform the TLS handshake, and ready
-    /// the pipes for HTTP/1.1 keep-alive requests. The handshake
-    /// performs the one-and-only YubiKey touch for the session.
+    /// Spawn `openssl s_client`, which makes the TLS handshake, and ready
+    /// the pipes for HTTP/1.1 keep-alive requests.
     fn open(config: &AcvpConfig) -> Result<Self, String> {
         let (host, port, _) = parse_https_url(&config.server_url)?;
 
@@ -401,7 +391,6 @@ impl SClientConnection {
     ) -> Result<HttpResponse, String> {
         use std::io::Write as _;
 
-        // Build raw HTTP/1.1 request with explicit keep-alive.
         let body_bytes: &[u8] = body.map_or(&[], str::as_bytes);
         let mut req: Vec<u8> = Vec::with_capacity(256_usize.wrapping_add(body_bytes.len()));
         req.extend_from_slice(method.as_bytes());
@@ -427,7 +416,6 @@ impl SClientConnection {
             .flush()
             .map_err(|e| format!("flush s_client stdin: {e}"))?;
 
-        // Read response headers byte-by-byte until \r\n\r\n.
         let mut headers_buf: Vec<u8> = Vec::with_capacity(1024);
         loop {
             let mut byte = [0u8; 1];
@@ -448,7 +436,6 @@ impl SClientConnection {
         let headers_text = std::str::from_utf8(headers_bytes)
             .map_err(|e| format!("non-UTF-8 HTTP headers: {e}"))?;
 
-        // Status line.
         let first_line = headers_text
             .split("\r\n")
             .next()
@@ -464,7 +451,7 @@ impl SClientConnection {
             .parse()
             .map_err(|_| format!("bad HTTP status code: {code_str}"))?;
 
-        // Body framing: prefer Content-Length, fall back to chunked.
+        // Body framing: chunked, else Content-Length.
         let mut content_length: Option<usize> = None;
         let mut is_chunked = false;
         for line in headers_text.split("\r\n") {
@@ -502,7 +489,6 @@ impl SClientConnection {
     fn read_chunked_body(&mut self) -> Result<Vec<u8>, String> {
         let mut out: Vec<u8> = Vec::new();
         loop {
-            // Read chunk-size line until CRLF.
             let mut size_line: Vec<u8> = Vec::new();
             loop {
                 let mut byte = [0u8; 1];
@@ -528,7 +514,6 @@ impl SClientConnection {
             let size = usize::from_str_radix(size_str, 16)
                 .map_err(|_| format!("bad chunk size: '{size_str}'"))?;
             if size == 0 {
-                // Read trailer (empty line) then return.
                 let mut trailer = [0u8; 2];
                 let _ = std::io::Read::read_exact(&mut self.stdout, &mut trailer);
                 return Ok(out);
@@ -538,7 +523,6 @@ impl SClientConnection {
             let target = out.get_mut(start..).unwrap_or(&mut []);
             std::io::Read::read_exact(&mut self.stdout, target)
                 .map_err(|e| format!("read chunk data ({size} bytes): {e}"))?;
-            // Trailing CRLF after each chunk's data.
             let mut crlf = [0u8; 2];
             std::io::Read::read_exact(&mut self.stdout, &mut crlf)
                 .map_err(|e| format!("read chunk CRLF: {e}"))?;
@@ -579,7 +563,7 @@ impl SClientConnection {
 }
 
 /// Transport handle threaded through one ACVP session. Owned by
-/// [`run_demo`] for the lifetime of the session, mutably borrowed by
+/// [`run_demo`] or [`run_resubmit`], mutably borrowed by
 /// every HTTP-issuing function. For the curl backend it just borrows
 /// the config (each request spawns a new process); for the s_client
 /// backend it owns the persistent TLS tunnel.
@@ -814,8 +798,7 @@ fn parse_https_url(url: &str) -> Result<(String, u16, String), String> {
 ///
 /// `filter_paramset` is plumbed through to
 /// `acvp_capabilities_filtered`; the default trait impl ignores the
-/// filter, so non-SLH-DSA handlers behave identically whether or not
-/// `--paramset` was supplied.
+/// filter.
 fn build_capabilities(
     registry: &Registry,
     filter_alg: Option<&str>,
@@ -890,7 +873,7 @@ fn revision_duplicate(caps: &[JsonValue]) -> Option<(String, String, Vec<String>
 
 // ── Session transcript log ────────────────────────────────────────
 
-/// Append an event to the transcript log.
+/// The events of a session, written as JSON.
 struct TranscriptLog {
     entries: Vec<JsonValue>,
 }
@@ -984,7 +967,7 @@ fn replace_file(
     written
 }
 
-// ── Hex decoding for TOTP secret ──────────────────────────────────
+// ── TOTP secret ───────────────────────────────────────────────────
 
 /// Decode the TOTP secret from base64 (RFC 4648 §4). NIST ACVTS demo
 /// distributes the shared secret in this form.
@@ -1268,13 +1251,7 @@ pub fn run_demo(config: &AcvpConfig) -> Result<(), String> {
         caps
     };
 
-    // Open the session-wide transport. For the s_client backend this
-    // performs the one-and-only TLS handshake (and YubiKey touch) for
-    // the entire session; all subsequent HTTP requests are routed over
-    // the persistent connection via HTTP/1.1 keep-alive. For the curl
-    // backend each request still spawns its own process — that path
-    // doesn't need the persistence because software keys don't require
-    // hardware touches.
+    // Open the session's transport.
     let mut transport = Transport::open(config)?;
 
     // ── Step 1: Login ──────────────────────────────────────────────
@@ -1381,9 +1358,9 @@ pub fn run_demo(config: &AcvpConfig) -> Result<(), String> {
     // ── Auto-recovery: one inline resubmit per SUBMIT_ERROR ────────
     // A long compute idles the persistent TLS connection past the
     // socket/server timeout, so the first write after compute dies
-    // with a broken pipe. The response is already persisted as PENDING
-    // by then, so one automatic replay on a fresh connection banks the
-    // compute without operator action. A fresh connection means a new TLS handshake — on
+    // with a broken pipe. One automatic replay of the stored response on
+    // a fresh connection banks the compute without operator action. A
+    // fresh connection means a new TLS handshake — on
     // touch-policy PIV keys that is another YubiKey touch, so
     // attended sessions recover immediately while unattended ones
     // fail the handshake and stay parked at PENDING for a later
@@ -1706,8 +1683,8 @@ fn process_one_vector_set(
 
     // ── Submission persistence: prompt (before compute) ───────────
     // Carve the session directory out of the vector-set URL and write
-    // the prompt + session token now, so even a crash mid-compute
-    // leaves the operator a complete replayable record.
+    // the prompt + session token now, so a crash during the compute
+    // leaves both on disk.
     let session = match open_session_store(vs_url, sessions_dir, token.bearer(), vs_body) {
         Ok(s) => s,
         Err(e) => {
@@ -1717,7 +1694,6 @@ fn process_one_vector_set(
         }
     };
 
-    // Process through the dispatcher
     eprintln!("  [transport] processing...");
     let (response, run) = match compute_vector_set(vs_body, registry, &session, log) {
         Ok(computed) => computed,
@@ -1735,8 +1711,7 @@ fn process_one_vector_set(
     log.log_json("vector_set_response", &response);
 
     // ── Submission persistence: response + PENDING (before submit) ─
-    // The computed response is durable from this point on; a submit
-    // failure costs a `resubmit`, never a recompute.
+    // Stored before the submit; a failed write is a warning.
     let results_url = format!("{full_url}/results");
     let response_body = build_acvp_response_body(&response);
     persist_response(&session, &response_body, &run, log);
@@ -1833,7 +1808,6 @@ fn process_one_vector_set(
         }
     }
 
-    // Poll for verdict
     eprintln!("  [transport] polling for verdict...");
     match poll_verdict(&full_url, transport, token.bearer(), log) {
         Ok(d) => {
@@ -1999,13 +1973,13 @@ fn eprint_resubmit_hint(session: &SessionDir) {
 
 /// Classify a vector-set disposition as a harness-level error.
 ///
-/// Returns `true` when the disposition came from a transport, dispatch,
-/// submission, or polling failure inside the harness itself — these
-/// are the kinds of errors that should produce a non-zero process
-/// exit so wrappers and CI can detect them. Returns `false` for the
-/// ACVP grader's verdict strings (`passed` / `failed`) and any other
-/// unknown disposition: a `failed` verdict is a meaningful test
-/// outcome, not a harness error.
+/// Returns `true` when the disposition came from a transport, dispatch or
+/// submission failure or a poll that failed, and for every HTTP status
+/// recorded as one, the `HTTP_200` of `--query-session` included. These
+/// give a non-zero process exit. Returns `false` for the ACVP grader's
+/// verdict strings (`passed` / `failed`), for `POLL_TIMEOUT` (a poll that
+/// ended without a verdict) and for any unknown disposition: a `failed`
+/// verdict is a meaningful test outcome, not a harness error.
 fn is_error_disposition(disp: &str) -> bool {
     disp.starts_with("DISPATCH_ERROR")
         || disp.starts_with("FETCH_ERROR")
@@ -2059,7 +2033,7 @@ fn write_session_summary(
     // always have the per-vector-set details on disk. ACVP-grader
     // verdicts ("passed"/"failed") are deliberately not errors —
     // a "failed" verdict is a real test outcome, communicated via
-    // stdout and the transcript JSON.
+    // stderr and the transcript JSON.
     let errors: Vec<&(String, String)> = results
         .iter()
         .filter(|(_, disp)| is_error_disposition(disp))
@@ -2086,7 +2060,6 @@ fn write_session_summary(
 /// The response is typically:
 /// `[{"acvVersion":"1.0"},{"accessToken":"...","large...":...}]`
 fn extract_access_token(resp: &JsonValue) -> Result<String, String> {
-    // Try array-of-objects shape
     if let Some(arr) = resp.as_array() {
         for item in arr {
             if let Some(token) = item.get("accessToken").and_then(JsonValue::as_str) {
@@ -2094,7 +2067,6 @@ fn extract_access_token(resp: &JsonValue) -> Result<String, String> {
             }
         }
     }
-    // Try flat object shape
     if let Some(token) = resp.get("accessToken").and_then(JsonValue::as_str) {
         return Ok(token.to_string());
     }
@@ -2107,7 +2079,6 @@ fn extract_access_token(resp: &JsonValue) -> Result<String, String> {
 /// Extract vector-set URLs from a registration response.
 fn extract_vector_set_urls(resp: &JsonValue) -> Result<Vec<String>, String> {
     let mut urls = Vec::new();
-    // Try array-of-objects shape
     let obj = if let Some(arr) = resp.as_array() {
         arr.iter().find(|item| item.get("vectorSetUrls").is_some())
     } else {
@@ -2232,8 +2203,7 @@ fn scan_connection_close(headers: &[u8]) -> bool {
 }
 
 /// Clamp a server-supplied retry hint (seconds) to `[5, 120]`, or
-/// return `None` for non-positive hints so the caller falls through
-/// to its own backoff schedule.
+/// return `None` for a non-positive hint.
 ///
 /// Floor prevents a server-induced retry storm if the server asks
 /// for an unreasonably tight cadence; ceiling bounds the worst-case
@@ -2248,7 +2218,8 @@ fn clamp_retry_hint(secs: i64) -> Option<u64> {
 }
 
 /// Poll the vector-set's *results* endpoint until the verdict is
-/// available, honoring server-supplied retry hints when present and
+/// available or 20 polls have been made, which returns `POLL_TIMEOUT`,
+/// honoring server-supplied retry hints when present and
 /// falling back to local exponential backoff otherwise. Returns the
 /// disposition string. Uses the session's persistent transport, so
 /// each poll is just an HTTP request over the existing TLS tunnel —
@@ -2331,6 +2302,29 @@ fn poll_verdict(
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// Each `pin-value` is replaced, up to the next delimiter. A URI that
+    /// carries its own has two when a PIN is also given.
+    #[test]
+    fn every_pin_value_is_redacted() {
+        for (uri, printed) in [
+            ("pkcs11:id=%02", "pkcs11:id=%02"),
+            (
+                "pkcs11:id=%02?pin-value=1234",
+                "pkcs11:id=%02?pin-value=<REDACTED>",
+            ),
+            (
+                "pkcs11:id=%02?pin-value=1234&x=y",
+                "pkcs11:id=%02?pin-value=<REDACTED>&x=y",
+            ),
+            (
+                "pkcs11:id=%02?pin-value=1234?pin-value=5678",
+                "pkcs11:id=%02?pin-value=<REDACTED>?pin-value=<REDACTED>",
+            ),
+        ] {
+            assert_eq!(redact_pkcs11_pin_value(uri), printed);
+        }
+    }
 
     // ── In-run session-token refresh (mocked expiry) ───────────────
 
@@ -2573,7 +2567,7 @@ mod tests {
         crate::ensure_initialized().unwrap();
         // ACVP-grader test failures are a meaningful outcome, not a
         // harness-level error. Exit code stays 0; the disposition
-        // string in stdout/transcript carries the signal.
+        // string in stderr and the transcript carries the signal.
         assert!(!is_error_disposition("failed"));
     }
 

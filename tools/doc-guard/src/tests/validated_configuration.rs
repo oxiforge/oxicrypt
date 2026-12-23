@@ -292,8 +292,9 @@ impl Definition {
         Ok(definition)
     }
 
-    /// Refuses an empty list of targets or crates, a line given twice and a
-    /// feature line that names a target or a crate the file does not list.
+    /// Refuses an empty list of targets or crates, a target, crate or feature
+    /// given twice, and a feature line that names a target the file does not
+    /// list, or a crate it does not list other than [`LIBRARY`].
     fn check(&self) -> Result<(), String> {
         if self.targets.is_empty() || self.crates.is_empty() {
             return Err("no release target or no crate is listed".into());

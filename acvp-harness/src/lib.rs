@@ -46,8 +46,8 @@
 //! end-to-end sessions against the NIST demo server
 //! (`demo.acvts.nist.gov`):
 //!
-//! 1. Authenticate via TOTP-signed JWT (RFC 6238 / RFC 7519, using
-//!    the module's own HMAC-SHA-256)
+//! 1. Log in with a TOTP code (RFC 6238, using the module's own
+//!    HMAC-SHA-256)
 //! 2. Register algorithm capabilities derived from the handler
 //!    registry via [`dispatch::AlgorithmHandler::acvp_capabilities`]
 //! 3. Fetch, process, submit, and poll each vector set
@@ -57,10 +57,10 @@
 //! The `demo-run` CLI subcommand in `main.rs` is the user-facing
 //! entry point.
 //!
-//! Computed responses are persisted to a per-session directory (see
-//! [`session`]) before the first submit attempt, so a transport
-//! failure after a long compute costs a `resubmit` (pure replay of
-//! the cached bytes) instead of a recompute.
+//! Computed responses are written to a per-session directory (see
+//! [`session`]) before the first submit attempt. When that write
+//! succeeds, a failed submit costs a `resubmit` (pure replay of the
+//! cached bytes) and not a recompute.
 //!
 //! # Zero-third-party-dependencies
 //!

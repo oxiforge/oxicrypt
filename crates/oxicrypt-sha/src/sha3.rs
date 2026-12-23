@@ -53,7 +53,7 @@ impl<const RATE: usize, const OUT: usize> Sha3<RATE, OUT> {
         Self::new_unguarded()
     }
 
-    /// The initial state, once a gate or guard has passed.
+    /// The initial state. It checks no module state.
     pub(crate) const fn new_unguarded() -> Self {
         const {
             assert!(
@@ -282,6 +282,11 @@ pub fn sha3_224_into(data: &[u8], out: &mut [u8; SHA3_224_DIGEST_SIZE]) -> Resul
 
 /// Power-up known-answer test of SHA3-224, over a NIST ACVP-Server vector
 /// (`SHA3-224-2.0`, tcId 107).
+///
+/// # Errors
+///
+/// Returns [`SelfTestFailure`] when the digest differs, or when
+/// [`require_self_test_started_token`] refuses the call.
 pub fn self_test_224() -> Result<(), SelfTestFailure> {
     vector_self_test::<SHA3_224_RATE, SHA3_224_DIGEST_SIZE>(
         &oxicrypt_test_vectors::SHA3_224_MSG,
@@ -346,6 +351,10 @@ pub fn sha3_256_into(data: &[u8], out: &mut [u8; SHA3_256_DIGEST_SIZE]) -> Resul
 
 /// Power-up known-answer test of SHA3-256, over a NIST ACVP-Server vector
 /// (`SHA3-256-2.0`, tcId 434).
+///
+/// # Errors
+///
+/// As [`self_test_224`].
 pub fn self_test_256() -> Result<(), SelfTestFailure> {
     vector_self_test::<SHA3_256_RATE, SHA3_256_DIGEST_SIZE>(
         &oxicrypt_test_vectors::SHA3_256_MSG,
@@ -410,6 +419,10 @@ pub fn sha3_384_into(data: &[u8], out: &mut [u8; SHA3_384_DIGEST_SIZE]) -> Resul
 
 /// Power-up known-answer test of SHA3-384, over a NIST ACVP-Server vector
 /// (`SHA3-384-2.0`, tcId 160).
+///
+/// # Errors
+///
+/// As [`self_test_224`].
 pub fn self_test_384() -> Result<(), SelfTestFailure> {
     vector_self_test::<SHA3_384_RATE, SHA3_384_DIGEST_SIZE>(
         &oxicrypt_test_vectors::SHA3_384_MSG,
@@ -474,6 +487,10 @@ pub fn sha3_512_into(data: &[u8], out: &mut [u8; SHA3_512_DIGEST_SIZE]) -> Resul
 
 /// Power-up known-answer test of SHA3-512, over a NIST ACVP-Server vector
 /// (`SHA3-512-2.0`, tcId 210).
+///
+/// # Errors
+///
+/// As [`self_test_224`].
 pub fn self_test_512() -> Result<(), SelfTestFailure> {
     vector_self_test::<SHA3_512_RATE, SHA3_512_DIGEST_SIZE>(
         &oxicrypt_test_vectors::SHA3_512_MSG,

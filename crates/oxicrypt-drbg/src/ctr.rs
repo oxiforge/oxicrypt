@@ -718,6 +718,15 @@ impl<F: CipherFactory> CtrDrbg<F> {
     /// variant are responsible for ensuring the entropy source
     /// provides full-entropy input of the required length.
     ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational and
+    /// [`Error::AlgorithmRestricted`] when the active profile does not allow
+    /// this DRBG, both of which leave the DRBG as it was, then
+    /// [`Error::InvalidInput`] when `seed_material` is not `SEED_LEN` bytes,
+    /// which leaves it uninstantiated, as does [`Error::NotOperational`] when
+    /// the module fails during the computation.
+    ///
     /// A testing interface for the CAVP tests, which supply the entropy
     /// input: available only with the `testing-interfaces` feature.
     /// Production code seeds through [`Self::instantiate_from_module`].
@@ -761,6 +770,11 @@ impl<F: CipherFactory> CtrDrbg<F> {
     ///
     /// # Errors
     ///
+    /// Returns [`Error::NotOperational`] unless the module is operational and
+    /// [`Error::AlgorithmRestricted`] when the active profile does not allow
+    /// this DRBG, both before any length check. These two refusals leave the
+    /// DRBG as it was.
+    ///
     /// Returns [`Error::EntropyInputTooShort`] when `entropy` is shorter
     /// than `KEY_LEN` bytes, the security strength (SP 800-90A Rev. 1
     /// Table 3 `min_length`), and [`Error::NonceTooShort`] when `nonce`
@@ -769,7 +783,8 @@ impl<F: CipherFactory> CtrDrbg<F> {
     /// minimum. An over-long combined input returns
     /// [`Error::InvalidInput`] even when one of them is also short. A
     /// refusal by any of these length checks leaves the DRBG
-    /// uninstantiated.
+    /// uninstantiated, and so does [`Error::NotOperational`] when the module
+    /// fails during the computation.
     ///
     /// A testing interface for the CAVP tests, which supply the entropy
     /// input: available only with the `testing-interfaces` feature.
@@ -786,7 +801,8 @@ impl<F: CipherFactory> CtrDrbg<F> {
         self.instantiate_df_internal(entropy, nonce, personalization)
     }
 
-    /// Internal instantiate function used by KAT runners.
+    /// The `use df` instantiate core, used by the module-seeded instantiate
+    /// and the power-up self-tests.
     pub(crate) fn instantiate_df_internal(
         &mut self,
         entropy: &[u8],
@@ -837,6 +853,13 @@ impl<F: CipherFactory> CtrDrbg<F> {
 
     /// CTR_DRBG Reseed, `no df` variant (§10.2.1.4.1).
     ///
+    /// # Errors
+    ///
+    /// Returns [`DrbgError::Uninstantiated`], then
+    /// [`DrbgError::InvalidSeedLength`] when `seed_material` is not
+    /// `SEED_LEN` bytes, and [`DrbgError::Module`] when the module refuses
+    /// the computation.
+    ///
     /// A testing interface for the CAVP tests, which supply the entropy
     /// input: available only with the `testing-interfaces` feature.
     /// Production code seeds through [`Self::instantiate_from_module`] and
@@ -874,6 +897,7 @@ impl<F: CipherFactory> CtrDrbg<F> {
     /// [`DrbgError::EntropyInputTooShort`] when `entropy` is shorter than
     /// `KEY_LEN` bytes, the security strength (SP 800-90A Rev. 1 Table 3
     /// `min_length`). Additional input never counts toward the minimum.
+    /// Returns [`DrbgError::Module`] when the module refuses the computation.
     ///
     /// A testing interface for the CAVP tests, which supply the entropy
     /// input: available only with the `testing-interfaces` feature.
@@ -1127,6 +1151,11 @@ impl<F: CipherFactory> CtrDrbg<F> {
     /// supplied by the caller is consumed by the reseed and the
     /// subsequent generate is invoked with a Null additional input.
     ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::reseed_no_df`], which leave `out` as it was,
+    /// then those of [`Self::generate_no_df`], which zeroize it.
+    ///
     /// A testing interface for the CAVP tests, which supply the entropy
     /// input: available only with the `testing-interfaces` feature.
     /// Production code seeds through [`Self::instantiate_from_module`] and
@@ -1146,6 +1175,11 @@ impl<F: CipherFactory> CtrDrbg<F> {
     ///
     /// Equivalent to `reseed_df(entropy, additional_input)` followed
     /// by `generate_df(None, out)`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::reseed_df`], which leave `out` as it was, then
+    /// those of [`Self::generate_df`], which zeroize it.
     ///
     /// A testing interface for the CAVP tests, which supply the entropy
     /// input: available only with the `testing-interfaces` feature.
@@ -1177,8 +1211,7 @@ impl<F: CipherFactory> CtrDrbg<F> {
 
     /// Zeroise and mark the instance uninstantiated.
     ///
-    /// `Key` and `V` are cleared with the volatile writes of
-    /// `oxicrypt-zeroize`, as on drop (SP 800-90A §9.4).
+    /// Clears `Key` and `V`, as the drop does (SP 800-90A §9.4).
     pub fn uninstantiate(&mut self) {
         oxicrypt_zeroize::zeroize(&mut self.key);
         oxicrypt_zeroize::zeroize(&mut self.v);
@@ -1362,6 +1395,8 @@ impl<F: CipherFactory> Drop for CtrDrbg<F> {
         oxicrypt_zeroize::zeroize(&mut self.key);
         oxicrypt_zeroize::zeroize(&mut self.v);
         oxicrypt_zeroize::zeroize_u64(core::slice::from_mut(&mut self.output_bits));
+        #[cfg(test)]
+        crate::seam::record_drop(&self.key, &self.v, self.output_bits);
     }
 }
 

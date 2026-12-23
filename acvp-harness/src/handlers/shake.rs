@@ -16,7 +16,8 @@
 //! iterations with variable output length. Each inner step feeds the
 //! leftmost `minOutLen` bits of the previous output as the message,
 //! squeezes `outputLen` bits, then updates `outputLen` from the
-//! rightmost 16 bits of the output modulo the output-length range.
+//! rightmost 16 bits of the output modulo the output-length range,
+//! rounded down to a whole byte and never below `minOutLen`.
 //!
 //! ACVP publishes SHAKE-128 / SHAKE-256 under revision `"FIPS202"`
 //! rather than `"1.0"`, matching the directory name under
@@ -187,7 +188,8 @@ const MCT_INNER: usize = 1000;
 ///         M = leftmost minOutLen/8 bytes of MD
 ///         MD = SHAKE(M, outputLen)
 ///         rightBits = last 2 bytes of MD as u16
-///         outputLen = minOutLen + (rightBits % range)
+///         outputLen = minOutLen + (rightBits % range), rounded down to a
+///                     whole byte and never below minOutLen
 ///     resultsArray[i] = { md: MD, outLen: outputLen }
 /// ```
 ///

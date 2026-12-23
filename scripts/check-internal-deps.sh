@@ -52,8 +52,8 @@ member_count="$(jq -r '.packages | length' <<<"$meta")"
 # (`oxicrypt-sha = "<version>"`) — which is exactly the "drop the path, keep the
 # version" mistake, and as a dev-dependency it is the unsatisfiable requirement
 # this script exists to catch. Out-of-workspace path dependencies are selected
-# too, because a path dependency of any kind without a version cannot be
-# packaged.
+# too: a normal or build one without a version cannot be packaged, and a dev one
+# is refused with them.
 report="$(jq -r --arg members "$members" '
   ($members | split(" ")) as $m
   | .packages[] as $pkg
@@ -82,8 +82,8 @@ bad=""
 while IFS=$'\t' read -r pkg dep kind req origin; do
     [[ -n "$pkg" ]] || continue
     if [[ "$origin" == "external" ]]; then
-        # A path dependency outside the workspace. It cannot be packaged
-        # without a version, and no `[workspace.dependencies]` entry covers it.
+        # A path dependency outside the workspace, refused without a version.
+        # No `[workspace.dependencies]` entry covers it.
         [[ "$req" != "*" ]] || bad+="  $pkg: $kind dependency $dep is a path dependency outside the workspace with no version requirement"$'\n'
     elif [[ "$kind" == "dev" ]]; then
         [[ "$req" == "*" ]] || bad+="  $pkg: dev-dependency $dep carries version requirement '$req' — must be path-only"$'\n'

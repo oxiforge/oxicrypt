@@ -1,7 +1,7 @@
 /* A call on a hash, HMAC or SHAKE handle that another call holds returns
  * Busy = 32, writes nothing and leaves the handle as it was: released, the
- * handle gives the output it would have given. For SHAKE the hold is made
- * once while the handle absorbs and once between two squeezes.
+ * handle gives the output it would have given. The hold is made before,
+ * between and after the updates, and for SHAKE also between two squeezes.
  *
  * Runs against a library built with the fault-injection feature, whose
  * oxi_test_hold_* functions stand for the other call.

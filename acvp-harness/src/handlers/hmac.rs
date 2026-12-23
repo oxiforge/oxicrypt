@@ -48,34 +48,34 @@ use oxicrypt_zeroize::Zeroizing;
 // Handler structs
 // ----------------------------------------------------------------------
 
-/// HMAC-SHA-1 AFT dispatcher. Output 20 bytes.
+/// HMAC-SHA-1 AFT and MVT handler. Output 20 bytes.
 pub struct HmacSha1Handler;
 
-/// HMAC-SHA2-224 AFT dispatcher. Output 28 bytes.
+/// HMAC-SHA2-224 AFT and MVT handler. Output 28 bytes.
 pub struct HmacSha2_224Handler;
 
-/// HMAC-SHA2-384 AFT dispatcher. Output 48 bytes.
+/// HMAC-SHA2-384 AFT and MVT handler. Output 48 bytes.
 pub struct HmacSha2_384Handler;
 
-/// HMAC-SHA2-512 AFT dispatcher. Output 64 bytes.
+/// HMAC-SHA2-512 AFT and MVT handler. Output 64 bytes.
 pub struct HmacSha2_512Handler;
 
-/// HMAC-SHA2-512/224 AFT dispatcher. Output 28 bytes.
+/// HMAC-SHA2-512/224 AFT and MVT handler. Output 28 bytes.
 pub struct HmacSha2_512_224Handler;
 
-/// HMAC-SHA2-512/256 AFT dispatcher. Output 32 bytes.
+/// HMAC-SHA2-512/256 AFT and MVT handler. Output 32 bytes.
 pub struct HmacSha2_512_256Handler;
 
-/// HMAC-SHA3-224 AFT dispatcher. Output 28 bytes.
+/// HMAC-SHA3-224 AFT and MVT handler. Output 28 bytes.
 pub struct HmacSha3_224Handler;
 
-/// HMAC-SHA3-256 AFT dispatcher. Output 32 bytes.
+/// HMAC-SHA3-256 AFT and MVT handler. Output 32 bytes.
 pub struct HmacSha3_256Handler;
 
-/// HMAC-SHA3-384 AFT dispatcher. Output 48 bytes.
+/// HMAC-SHA3-384 AFT and MVT handler. Output 48 bytes.
 pub struct HmacSha3_384Handler;
 
-/// HMAC-SHA3-512 AFT dispatcher. Output 64 bytes.
+/// HMAC-SHA3-512 AFT and MVT handler. Output 64 bytes.
 pub struct HmacSha3_512Handler;
 
 // ----------------------------------------------------------------------
@@ -402,9 +402,7 @@ mod tests {
     use crate::json;
 
     /// AFT shape from the live ACVTS demo server: `macLen` on the
-    /// test group, no per-test `macLen`. Live demo prompt 2026-04-27
-    /// (HMAC-SHA2-512 session 724129) confirmed this against the
-    /// family handler.
+    /// test group, no per-test `macLen`.
     #[test]
     fn handle_hmac_group_reads_mac_len_from_group() {
         crate::ensure_initialized().unwrap();
@@ -426,9 +424,8 @@ mod tests {
     /// MVT shape from the offline ACVP-server fixtures (e.g.
     /// `vendor/nist/acvp-server/gen-val/json-files/HMAC-SHA-1-1.0/mvt-slice.json`):
     /// `macLen` per-test-case, no group-level `macLen`, with values
-    /// varying across tests in one group. This test exercises the
-    /// per-test fallback path with two different per-test macLen
-    /// values.
+    /// varying across tests in one group. Two cases with different
+    /// per-test `macLen` values are accepted.
     #[test]
     fn handle_hmac_group_reads_mac_len_per_test_for_mvt() {
         crate::ensure_initialized().unwrap();
@@ -451,9 +448,8 @@ mod tests {
         );
     }
 
-    /// Mixed shape: group-level `macLen` set as a fallback, per-test
-    /// `macLen` overrides on tc2. Belt-and-suspenders test that the
-    /// `or(group_mac_len_bits)` precedence chain behaves.
+    /// A group-level `macLen` with a per-test one on tc2: each MAC has the
+    /// length of the value that applies to it, in hexadecimal digits.
     #[test]
     fn handle_hmac_group_per_test_mac_len_overrides_group() {
         crate::ensure_initialized().unwrap();
@@ -469,12 +465,15 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let result = handle_hmac_group(&group, 32, |_key, _msg| Ok(vec![0u8; 32]));
-        assert!(
-            result.is_ok(),
-            "expected Ok (mixed per-test override), got {:?}",
-            result.err()
-        );
+        let result = handle_hmac_group(&group, 32, |_key, _msg| Ok(vec![0u8; 32])).unwrap();
+        let mac_digits: Vec<usize> = result
+            .get("tests")
+            .and_then(JsonValue::as_array)
+            .unwrap()
+            .iter()
+            .map(|t| t.get("mac").and_then(JsonValue::as_str).unwrap().len())
+            .collect();
+        assert_eq!(mac_digits, [64, 32]);
     }
 
     /// Neither group nor per-test `macLen` present → MissingField.

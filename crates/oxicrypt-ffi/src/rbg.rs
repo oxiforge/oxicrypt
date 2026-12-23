@@ -167,8 +167,8 @@ drbg_kinds!(
 /// from the parent and returns `Uninstantiated = 8` until it is instantiated. The check
 /// compares the caller's process id with the one recorded at instantiation and with the one
 /// recorded by the call holding the handle, so a handle a parent thread was instantiating
-/// for the first time at the fork is inherited too. A handle never instantiated and not in
-/// use at the fork is not refused: it returns `Uninstantiated = 8`, as in the parent. A process
+/// for the first time at the fork is inherited too. A handle with no current instantiation and
+/// not in use at the fork is not refused: it returns `Uninstantiated = 8`, as in the parent. A process
 /// id reused after the parent exits is not detected.
 ///
 /// A call that finds the handle in use by another call of this process returns `Busy = 32` and
@@ -245,8 +245,8 @@ fn held_by_other_process(drbg: &OxiDrbg, current: u64) -> bool {
 }
 
 /// The calling process's id as a handle records it. It is never 0, so a
-/// recorded 0 always means the handle was never instantiated, including on
-/// a target without process ids.
+/// recorded 0 always means the handle has no current instantiation,
+/// including on a target without process ids.
 pub(crate) fn current_process() -> u64 {
     oxicrypt_platform::process_id().max(1)
 }
@@ -297,7 +297,7 @@ pub(crate) unsafe fn with_held<T>(
 /// with this one: records this process as the holder in place of any
 /// holder the claim found, which can only be a thread of another process;
 /// resets the parent's DRBG instance, so a generate afterwards returns
-/// `Uninstantiated = 8`; and records the handle as never instantiated.
+/// `Uninstantiated = 8`; and records the handle as not instantiated.
 /// Another thread that calls on the handle meanwhile reads the mark or the
 /// hold of this process and returns `Busy`.
 fn take_over(drbg: &OxiDrbg, current: u64) -> Result<Held<'_>, R> {
@@ -816,7 +816,7 @@ pub unsafe extern "C" fn oxi_drbg_generate(
 
 /// Write the security strength, in bits, of the handle's DRBG to `*out`.
 ///
-/// Returns `Uninstantiated = 8` for a handle never instantiated.
+/// Returns `Uninstantiated = 8` for a handle with no current instantiation.
 ///
 /// # Safety
 ///
@@ -890,9 +890,9 @@ const FREE_FILL: u8 = 0xA5;
 /// # Safety
 ///
 /// `h` must be non-NULL and point to a live `T` in an allocation the global
-/// allocator made with the layout of `T` (a `Box<T>`, `construct`, the AES
-/// `key_new`, or the `new_handle` of `hash.rs`), which no other thread is
-/// using and which is released once.
+/// allocator made with the layout of `T` (by `construct`, `alloc_handle` of
+/// `drbg.rs`, the AES `key_new`, or `new_handle` of `hash.rs`), which no
+/// other thread is using and which is released once.
 pub(crate) unsafe fn wipe_and_free<T>(h: *mut T) {
     let layout = Layout::new::<T>();
     let bytes = h.cast::<u8>();
@@ -1793,9 +1793,8 @@ mod tests {
         assert_reported_label_known();
     }
 
-    /// The C header's documentation of `OxiDrbg` states what a forked
-    /// child must do, the limit of the process-id check, what `Busy` asks
-    /// of the caller, and that freeing a handle in use is undefined.
+    /// The C header's comment on `OxiDrbg` has the words fork, process id,
+    /// retry and undefined behaviour.
     #[test]
     fn drbg_header_statements() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/include/oxicrypt.h");

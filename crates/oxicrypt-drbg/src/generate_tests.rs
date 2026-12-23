@@ -695,6 +695,25 @@ fn instantiate_in_place() {
     seam::clear_all();
 }
 
+fn drop_leaves_zeros<G: Generator>(name: &str) {
+    let mut drbg = G::default();
+    drbg.seed();
+    drbg.generate_bytes(None, &mut [0u8; 32]).unwrap();
+    assert!(!drbg.zeroized(), "{name}");
+    let before = seam::zeroized_drops();
+    drop(drbg);
+    assert_eq!(seam::zeroized_drops(), before + 1, "{name}");
+}
+
+/// SP 800-90A Rev. 1 §9.4: a dropped DRBG leaves zeros in its two state
+/// values and its output count.
+#[test]
+fn drop_zeroizes_the_state() {
+    let _serial = seeded_module();
+    each_type!(drop_leaves_zeros);
+    seam::clear_all();
+}
+
 /// Clears the process-id override when dropped, a failed assertion
 /// included.
 struct ProcessIdOverride;

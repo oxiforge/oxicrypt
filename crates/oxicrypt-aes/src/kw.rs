@@ -404,7 +404,8 @@ fn w_core_inv<B: BlockCipher>(
     Ok(())
 }
 
-/// Equality on 8 bytes, accumulated over every byte with no early exit.
+/// Equality on 8 bytes, accumulated over every byte. That the compiled code
+/// has no early exit is unproven.
 fn ct_eq8(a: &[u8; SEMI], b: &[u8; SEMI]) -> bool {
     let mut diff: u8 = 0;
     for k in 0..SEMI {

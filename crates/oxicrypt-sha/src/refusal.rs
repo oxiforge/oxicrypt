@@ -6,8 +6,9 @@ use oxicrypt_module::{Error, State};
 /// Why a hash object or a sponge refuses its output call.
 #[derive(Clone, Copy)]
 pub(crate) enum Refusal {
-    /// The message passed the length bound, a call came out of order, or
-    /// the object was already finalized in place.
+    /// The message passed the length bound, a call came out of order or with
+    /// slices of unequal length, or the object was finalized or refused in
+    /// place.
     Input,
     /// An absorbing call found the module in this state.
     State(State),

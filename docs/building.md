@@ -47,8 +47,8 @@ constant-time validation tool in debug mode.
 cargo build --workspace --release
 ```
 
-The release profile uses `opt-level = 3`, `codegen-units = 1` (for
-deterministic output), and `lto = false`. The software integrity self-test
+The release profile uses `opt-level = 3`, `codegen-units = 1` and
+`lto = false`. The software integrity self-test
 does not depend on reproducible output: each artifact is signed after it is
 linked and verified against its own signature, so two builds that differ in
 their bytes each verify against their own signature.

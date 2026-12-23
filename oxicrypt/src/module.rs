@@ -225,11 +225,12 @@ impl fmt::Debug for Fingerprint {
 ///
 /// Returned only by a successful initialiser ([`Module::init`],
 /// [`Module::init_with`], [`Module::init_unpinned`] or
-/// [`Module::init_unpinned_with`]); every service is a method on it, so a
-/// call before initialisation does not compile. It does not make a service
+/// [`Module::init_unpinned_with`]); every service is a method on it. It does
+/// not make a service
 /// infallible: a conditional self-test can move the library to its error
-/// state between calls, after which every service returns
-/// [`Error::NotOperational`].
+/// state between calls, after which every call that reaches the library's
+/// state check returns [`Error::NotOperational`]; an argument refused before
+/// that check keeps its own error.
 #[derive(Debug, Clone, Copy)]
 pub struct Module {
     _private: (),
@@ -276,9 +277,10 @@ impl Module {
     /// loaded library shares its one initialisation: a later call with
     /// another profile is refused with [`Error::ProfileMismatch`], and one
     /// that finds the library initialised with acceleration on with
-    /// [`Error::AccelerationMismatch`]. A failed
-    /// initialisation is terminal for the loaded library until the process
-    /// restarts; this function never retries it.
+    /// [`Error::AccelerationMismatch`]. A failed power-up is terminal for the
+    /// loaded library until the process restarts; this function never retries
+    /// it. A refused argument, or a mismatch with the running library, is
+    /// not: a later call with other arguments can succeed.
     ///
     /// Present when the crate was built with `OXICRYPT_LIB_FINGERPRINT`.
     #[cfg(any(oxicrypt_pinned, doc))]
@@ -408,7 +410,8 @@ impl Module {
     /// than one, in the library's order, read live.
     ///
     /// Returns [`Error::NotOperational`] when the module has left its
-    /// operational state.
+    /// operational state, and [`Error::Internal`] when the library reports a
+    /// null name or a status its header does not define.
     pub fn implementations(self) -> Result<Vec<ImplementationInfo>, Error> {
         // SAFETY: U1; no pointers.
         let count = unsafe { sys::oxi_implementation_count() };
@@ -429,6 +432,9 @@ impl Module {
 
     /// The fingerprint of the verifying key the library reports embedding,
     /// for a log line. Self-reported: it cannot authenticate the library.
+    ///
+    /// Returns [`Error::NotOperational`] when the library has no fingerprint
+    /// recorded.
     pub fn key_fingerprint(self) -> Result<Fingerprint, Error> {
         key_fingerprint()
     }

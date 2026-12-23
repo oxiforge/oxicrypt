@@ -1,7 +1,9 @@
 //! Per-algorithm ACVP dispatch handlers.
 //!
-//! Each submodule implements [`crate::dispatch::AlgorithmHandler`]
-//! for one or more ACVP `(algorithm, mode, revision)` keys.
+//! Most submodules implement [`crate::dispatch::AlgorithmHandler`]
+//! for one or more ACVP `(algorithm, mode, revision)` keys. [`shs`]
+//! implements [`crate::shs::ShsHandler`], and [`caps`], [`os_entropy`],
+//! [`xof_common`] and `large_data` are shared code.
 //!
 //! # Module layout
 //!

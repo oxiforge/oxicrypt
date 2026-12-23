@@ -27,7 +27,7 @@
 //! ```
 //!
 //! A profile is a C ABI code, or `u<code>` for `Profile::Unknown(code)`.
-//! Each line names the requested profile and, on a refusal, the error code,
+//! Each `init` line names the requested profile and, on a refusal, the error code,
 //! the integrity indicator and whether the library supplied detail text.
 //! Exit status 0 when the last initialisation succeeded (for `threads`, when
 //! exactly one did) and every step after it could be set up, 2 when the
@@ -167,7 +167,7 @@ fn refused(name: &str, len: usize, call: impl FnOnce(&mut [u8]) -> Result<(), ox
 /// tag or MAC slice, called with one that is a byte too short, and two of
 /// them, the CCM seal and the KW wrap, also
 /// with one that is a byte too long. A method with two such slices is called
-/// once for each, and the buffer reported on then holds both of its outputs.
+/// once for each. For the CCM seal the buffer reported on holds both outputs.
 #[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
 fn aes_sizes(profile: oxicrypt::Profile) -> Result<bool, oxicrypt::Error> {
     let Some(m) = init_module(profile) else {

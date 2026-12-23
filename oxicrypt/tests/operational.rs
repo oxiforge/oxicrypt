@@ -264,7 +264,10 @@ fn hash_family() {
 /// part included.
 fn splits(message: &[u8]) -> Vec<Vec<&[u8]>> {
     let mut splits = vec![vec![message], message.chunks(1).collect()];
-    for at in [0, 1, 63, 64, 65, 127, 128, 129, 136, 143, 144, 145, 168] {
+    for at in [
+        0, 1, 63, 64, 65, 71, 72, 73, 103, 104, 105, 127, 128, 129, 135, 136, 137, 143, 144, 145,
+        167, 168, 169,
+    ] {
         if at <= message.len() {
             let (first, rest) = message.split_at(at);
             splits.push(vec![first, &[], rest]);

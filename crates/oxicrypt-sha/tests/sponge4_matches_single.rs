@@ -25,7 +25,7 @@ fn fill(seed: &mut u64, buf: &mut [u8]) {
 }
 
 /// Compares [`Sponge4`] with four [`Sponge`]s over input lengths either side
-/// of the rate and outputs of up to three rates.
+/// of the rate and outputs of one byte, one rate and just over three rates.
 fn sponge4_equals_4x_single<const R: usize>(mut seed: u64) {
     for domain in [0x1f, 0x06] {
         for in_len in [0, 1, R - 1, R, R + 5, 2 * R + 3] {

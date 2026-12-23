@@ -57,8 +57,8 @@
 //!    call updates the key's count and the DRBG's hold, so an input that
 //!    shares a byte with either, and a DRBG handle that is the key handle,
 //!    are refused too. In-place operation is therefore refused.
-//! 2. The module state: `NotOperational = 1`. A `_key_invocations` makes no
-//!    check after this one.
+//! 2. The module state: `NotOperational = 1`. A `_key_invocations` has no
+//!    later step but the state check before its copy.
 //! 3. The profile: `AlgorithmRestricted = 6`. A `_key_new` checks the key
 //!    length before it, `InvalidInput = 5`. A handle exists only for a key
 //!    the profile permits, and the profile does not change in a process, so
@@ -90,8 +90,8 @@
 //!      key whose two halves are equal.
 //! 6. The operation itself: `Internal = 255` when no memory can be had for
 //!    the staged output, `KeyExhausted = 34`, the DRBG's own codes on a GCM
-//!    seal (`Uninstantiated = 8` for a handle never instantiated, `Busy = 32`
-//!    for a reseed whose entropy draw is busy, `EntropyUnavailable = 33` for
+//!    seal (`Uninstantiated = 8` for a handle with no current instantiation,
+//!    `Busy = 32` for a reseed whose entropy draw is busy, `EntropyUnavailable = 33` for
 //!    one whose draw fails), and the result.
 //!    A reseed that returns `Busy` costs one invocation, since the count is
 //!    reserved before the IV is drawn. `oxi_aes_kwp_unwrap` and its inverse
@@ -123,6 +123,7 @@
 pub(crate) use self::handle::{KEY_MAGIC, OxiKeyHeader, distinct};
 use self::handle::{ModeKey, handle_key, handle_span, key_free, key_new};
 use crate::error::OxiResult as R;
+use crate::hash::Staging;
 use crate::rbg::{DrbgKind, OxiDrbg, with_held, write_out};
 use core::ffi::c_int;
 use oxicrypt_aes::ccm::check_ccm_lengths;
@@ -139,7 +140,6 @@ use oxicrypt_aes::{
 };
 use oxicrypt_cmac::{CmacKey, cmac, cmac_verify};
 use oxicrypt_module::require_operational;
-use oxicrypt_zeroize::Zeroizing;
 
 /// Opaque AES-GCM key handle: a key of 16, 24 or 32 bytes and its count of
 /// encryptions. Built by the `oxi_aes_gcm_key_new` functions, released by
@@ -623,15 +623,11 @@ unsafe fn input_array<const N: usize>(ptr: *const u8) -> [u8; N] {
     unsafe { ptr.cast::<[u8; N]>().read() }
 }
 
-/// A staging buffer of this crate, outside the module boundary, of `len`
-/// zero bytes for an operation's output, zeroized when dropped. An operation
-/// calls it before [`input`], so a call whose buffer cannot be allocated
-/// forms no slice over the caller's memory.
-fn staged(len: usize) -> Result<Zeroizing<Vec<u8>>, R> {
-    let mut v = Vec::new();
-    v.try_reserve_exact(len).map_err(|_| R::Internal)?;
-    v.resize(len, 0);
-    Ok(Zeroizing::new(v))
+/// The staging buffer of `len` zero bytes for an operation's output,
+/// zeroized when dropped. An operation calls it before [`input`], so a call
+/// whose buffer cannot be allocated forms no slice over the caller's memory.
+fn staged(len: usize) -> Result<Staging<Vec<u8>>, R> {
+    Staging::of(len)
 }
 
 /// The C status of a shim result.
@@ -853,7 +849,7 @@ pub unsafe extern "C" fn oxi_aes_gcm_key_free(key: *mut OxiAesGcmKey) {
 /// Staging memory that cannot be had returns `Internal = 255`. A key that
 /// has reached its limit returns `KeyExhausted = 34` before any IV is
 /// drawn, and stays exhausted. An encryption whose IV draw fails has spent
-/// one invocation: a DRBG handle never instantiated returns
+/// one invocation: a DRBG handle with no current instantiation returns
 /// `Uninstantiated = 8`, one whose reseed finds the entropy source busy
 /// returns `Busy = 32`, which costs the invocation that a handle in use
 /// does not, and one whose reseed fails returns `EntropyUnavailable = 33`
@@ -2492,6 +2488,7 @@ mod proofs {
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::hash::STAGING_WIPED;
     use crate::kdf::counting;
     use crate::rbg::{
         WRITES_BEFORE_REFUSAL, oxi_drbg_free, oxi_drbg_instantiate, oxi_hmac_drbg_sha256_new_rbg,
@@ -3064,6 +3061,40 @@ mod tests {
         };
         assert_eq!((rc, written), (OK, 20));
         assert_eq!(out[..20], secret);
+        // SAFETY: `kw` is live and is not used again.
+        unsafe { oxi_aes_kw_key_free(kw) };
+    }
+
+    /// The staging buffer of a call is zeroized, whether the call succeeds or
+    /// fails with the output in it: a KWP unwrap of a key longer than the
+    /// capacity of `out`.
+    #[test]
+    fn staging_is_zeroized() {
+        setup();
+        let kw = kw_key();
+        let secret = [0x5c_u8; 20];
+        let (mut wrapped, mut out, mut n) = ([0u8; 32], [0u8; 19], 0usize);
+        let before = STAGING_WIPED.get();
+        // SAFETY: `kw` is live, `secret` is 20 bytes, `wrapped` is the 32 of
+        // the capacity given, and `n` is a writable local.
+        let rc = unsafe {
+            oxi_aes_kwp_wrap(
+                kw,
+                secret.as_ptr(),
+                20,
+                wrapped.as_mut_ptr(),
+                32,
+                &raw mut n,
+            )
+        };
+        assert_eq!((rc, STAGING_WIPED.get() - before), (OK, 1));
+        // SAFETY: `kw` is live, `wrapped` is 32 bytes, `out` is the 19 of the
+        // capacity given, and `n` is a writable local.
+        let rc = unsafe {
+            oxi_aes_kwp_unwrap(kw, wrapped.as_ptr(), 32, out.as_mut_ptr(), 19, &raw mut n)
+        };
+        assert_eq!(rc, R::BufferTooSmall as c_int);
+        assert_eq!(STAGING_WIPED.get() - before, 2);
         // SAFETY: `kw` is live and is not used again.
         unsafe { oxi_aes_kw_key_free(kw) };
     }

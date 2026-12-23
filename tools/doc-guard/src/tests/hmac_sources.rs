@@ -585,21 +585,22 @@ fn rust_blocks(file: &str, text: &str) -> Vec<String> {
     out
 }
 
-/// The HMAC blocks among `blocks`, and how many of them call a removed form.
-fn removed_form_calls(blocks: &[String]) -> (usize, usize) {
+/// The HMAC blocks among `blocks`, and how many of them take the MAC by
+/// value.
+fn by_value_calls(blocks: &[String]) -> (usize, usize) {
     let hmac: Vec<String> = blocks
         .iter()
         .map(|block| blank_comments_and_literals(block))
         .filter(|block| !hmac_constructions(block).is_empty())
         .collect();
-    let removed = hmac
+    let by_value = hmac
         .iter()
         .filter(|b| b.contains(".finalize()") || b.contains(".finalize_with("))
         .count();
-    (hmac.len(), removed)
+    (hmac.len(), by_value)
 }
 
-/// The HMAC example `docs/usage.md` gave for the by-value form.
+/// An HMAC example that takes the MAC by value, which `Hmac` has no form for.
 const BY_VALUE_EXAMPLE: &str = r#"
 ```rust
 use oxicrypt_hmac::HmacSha256;
@@ -610,8 +611,8 @@ let tag = mac.finalize()?;  // [u8; 32]
 ```
 "#;
 
-/// Every Rust example of the documents that builds an HMAC object takes its
-/// MAC through the into form.
+/// No Rust example of the documents, the API manifest apart, takes an HMAC by
+/// value.
 #[test]
 fn documented_hmac_calls_use_finalize_into() {
     let mut read = 0usize;
@@ -619,18 +620,18 @@ fn documented_hmac_calls_use_finalize_into() {
         if file.starts_with("docs/llm-api-manifest/") {
             continue;
         }
-        let (hmac, removed) = removed_form_calls(&rust_blocks(&file, &text));
-        assert_eq!(removed, 0, "{file} calls a removed form of `Hmac`");
+        let (hmac, by_value) = by_value_calls(&rust_blocks(&file, &text));
+        assert_eq!(by_value, 0, "{file} takes a MAC of `Hmac` by value");
         read += hmac;
     }
     // The examples of `docs/usage.md` and `lama.yaml`.
     assert!(read >= 2, "read {read} HMAC examples");
 
     let blocks = rust_blocks("docs/usage.md", BY_VALUE_EXAMPLE);
-    assert_eq!(removed_form_calls(&blocks), (1, 1));
+    assert_eq!(by_value_calls(&blocks), (1, 1));
     let blocks = rust_blocks(
         "lama.yaml",
         "    code: |\n      let m = HmacSha1::new(k)?;\n      m.finalize_with(&s);\n    next: 1\n",
     );
-    assert_eq!(removed_form_calls(&blocks), (1, 1));
+    assert_eq!(by_value_calls(&blocks), (1, 1));
 }

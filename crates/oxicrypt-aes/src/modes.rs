@@ -2780,7 +2780,7 @@ mod tests {
         /// IV draw. Not driven: the other parameter and length refusals,
         /// which return before any guard is built; cipher errors in ECB
         /// encryption, CBC, GCM decryption, CCM encryption, the CCM
-        /// verification pass, the GCM tag mask and KW and KWP unwrap. Each
+        /// output pass, the GCM tag mask and KW and KWP unwrap. Each
         /// path is checked against the counters read just before it, for an
         /// exact count where the path's guards are known and at least one
         /// where the count depends on the work done. The paths run in

@@ -211,7 +211,7 @@ impl<const RATE_BYTES: usize> Sponge<RATE_BYTES> {
         Self::new()
     }
 
-    /// A fresh sponge, once a gate or guard has passed.
+    /// A fresh sponge. It checks no module state.
     #[must_use]
     pub(crate) const fn new() -> Self {
         const {

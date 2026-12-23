@@ -53,8 +53,8 @@
 //! 5. The typed handles have no busy check; the caller serialises calls.
 //! 6. An input longer than the DRBG accepts returns `InvalidInput = 5`, on
 //!    an uninstantiated handle too.
-//! 7. The operation itself: `Uninstantiated = 8` for a handle never
-//!    instantiated with `_instantiate_from_module`, `OutputTooLong = 12`
+//! 7. The operation itself: `Uninstantiated = 8` for a handle with no
+//!    current instantiation, `OutputTooLong = 12`
 //!    (`_generate` refuses a request above 65536 bytes before allocating
 //!    it), `Busy = 32` (the seed path was held too long) and
 //!    `EntropyUnavailable = 33`. A handle seeded by the module reseeds
@@ -104,8 +104,8 @@ use oxicrypt_drbg::{
 use oxicrypt_module::{Error, Service};
 
 /// The calling process's id as a handle records it. It is never 0, so a
-/// recorded 0 always means the handle was never instantiated, including on
-/// a target without process ids.
+/// recorded 0 always means the handle has no current instantiation,
+/// including on a target without process ids.
 fn current_process() -> u64 {
     oxicrypt_platform::process_id().max(1)
 }
@@ -125,8 +125,7 @@ pub(crate) trait TypedDrbg {
 ///
 /// It returns, in this order, `NullPointer` for a NULL `h`, `InvalidInput`
 /// for a handle instantiated by another process (a copy inherited across
-/// fork), and `Uninstantiated` for a handle never instantiated with
-/// `_instantiate_from_module`.
+/// fork), and `Uninstantiated` for a handle with no current instantiation.
 ///
 /// Its callers place the module checks in one of two ways:
 ///
@@ -140,8 +139,8 @@ pub(crate) trait TypedDrbg {
 ///   and `require_allowed` itself before it draws from the DRBG. A module
 ///   that is not operational returns `NotOperational = 1` from them only
 ///   for a handle this process instantiated; a handle from another process
-///   returns `InvalidInput = 5` and one never instantiated returns
-///   `Uninstantiated = 8` first.
+///   returns `InvalidInput = 5` and one with no current instantiation
+///   returns `Uninstantiated = 8` first.
 ///
 /// # Safety
 ///
@@ -183,7 +182,7 @@ unsafe fn this_process<H: TypedDrbg>(h: *mut H) -> Result<&'static mut OxiHandle
 }
 
 /// The DRBG of a handle of this process, or `Uninstantiated` for a handle
-/// never instantiated with `_instantiate_from_module`.
+/// with no current instantiation.
 fn instantiated<T>(handle: &mut OxiHandle<T>) -> Result<&mut T, R> {
     if handle.pid.load(Ordering::Acquire) == 0 {
         return Err(R::Uninstantiated);
@@ -198,7 +197,7 @@ fn instantiated<T>(handle: &mut OxiHandle<T>) -> Result<&mut T, R> {
 /// handle. A handle inherited across fork is accepted. On success it
 /// records the calling process's id. A personalization string the DRBG
 /// refuses changes nothing; any other failure leaves the DRBG zeroized and
-/// the handle recorded as never instantiated.
+/// the handle recorded as not instantiated.
 ///
 /// # Safety
 ///
@@ -551,9 +550,9 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_instantiate_from_module(
 /// end of the address space or one that overlaps the handle returns
 /// `OxiResult::InvalidInput = 5`. A handle instantiated by another process
 /// returns `InvalidInput = 5`. Additional input longer than the DRBG
-/// accepts returns `InvalidInput = 5` before any draw, on a handle never
-/// instantiated too. A handle never instantiated with
-/// [`oxi_hmac_drbg_sha256_instantiate_from_module`] otherwise returns
+/// accepts returns `InvalidInput = 5` before any draw, on a handle with no
+/// current instantiation too. Such a handle, new or left by a failed
+/// [`oxi_hmac_drbg_sha256_instantiate_from_module`], otherwise returns
 /// `OxiResult::Uninstantiated = 8`. A failed draw returns
 /// `OxiResult::Busy = 32` or `OxiResult::EntropyUnavailable = 33`.
 ///
@@ -602,9 +601,9 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_reseed_from_module(
 /// Returns `OxiResult::InvalidInput = 5` if the handle was instantiated
 /// by another process, then if `additional_input_len` exceeds the
 /// additional input the DRBG accepts from a module reseed, on a handle
-/// never instantiated too. Returns `OxiResult::Uninstantiated = 8` if the
-/// handle was never instantiated with
-/// [`oxi_hmac_drbg_sha256_instantiate_from_module`], and
+/// with no current instantiation too. Returns
+/// `OxiResult::Uninstantiated = 8` for such a handle, new or left by a
+/// failed [`oxi_hmac_drbg_sha256_instantiate_from_module`], and
 /// `OxiResult::OutputTooLong = 12` if `out_len` exceeds the SP 800-90A
 /// Table 2 `max_number_of_bits_per_request` ceiling (`2^19` bits =
 /// 65 536 bytes). `out` is written only on success.

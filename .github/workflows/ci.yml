@@ -60,7 +60,8 @@ jobs:
         with:
           fetch-depth: 0
       # Fail closed: a script that cannot run, or prints no `rust=` line, would
-      # otherwise read as `rust=false` and skip every scope-gated job.
+      # otherwise leave outputs empty, and the jobs scoped by `rust` or
+      # `maxwell` would skip their work.
       - id: scope
         run: |
           set -o pipefail
@@ -122,9 +123,7 @@ jobs:
       - run: ./scripts/check-unsafe-safety-comments.sh
 
   # Sharded across four runners. The suite's cost is spread over many slow
-  # tests rather than concentrated in one, which is what makes sharding the
-  # right lever, and oxicrypt-slh-dsa's slow tests cost about as much as
-  # oxicrypt-maxwell's.
+  # tests, so sharding helps.
   #
   # `slice` rather than `hash`, and NOT `count` — which nextest deprecates as
   # "neither the even nature of sliced partitioning nor the stability of hashed
@@ -151,18 +150,6 @@ jobs:
       # parallelism workspace-wide. nextest skips doctests, so the
       # separate doctests job below runs them, one package at a time.
       - uses: taiki-e/install-action@nextest
-      # SP 800-90B estimator parity is validated here. The EA v1.1.8
-      # reference datasets are the 11 `.bin` files tracked in the public NIST
-      # repository, so provisioning them is a checkout rather than a secret or a
-      # build: no C++ toolchain is involved, because the reference VALUES are
-      # baked into `parity.rs` with a per-file SHA-256 that the harness verifies.
-      #
-      # OXICRYPT_EA_DATA_OPTIONAL is deliberately NOT set: with it, every
-      # EA-anchored test in oxicrypt-maxwell would skip and the job would report
-      # success having compared nothing. Without it,
-      # `parity::tests::ea_dataset_suite_is_provisioned` fails the job if the
-      # checkout stops landing, so a provisioning failure cannot degrade
-      # silently into a green run.
       - name: Provision the SP 800-90B reference datasets
         uses: actions/checkout@v4
         with:
@@ -189,10 +176,8 @@ jobs:
           [ "$n" -gt 0 ] || { echo "slice ${{ matrix.slice }}/4 selected no tests" >&2; exit 1; }
       # No output parsing here: nextest's own exit code is the verdict.
       #
-      # oxicrypt-maxwell is excluded and runs in its own job. Its EA-anchored
-      # tests are the long pole of the whole suite:
-      # `iid_gate::assessed_assembly_matches_ea_on_multi_bit_datasets` alone
-      # floors whichever shard draws it far above the others. Excluding the PACKAGE
+      # oxicrypt-maxwell is excluded and runs in its own job, with its slow
+      # EA-anchored tests. Excluding the PACKAGE
       # rather than a list of test names is deliberate: a name list rots the
       # moment someone adds a slow test, and nothing would report that it had.
       # Some tests build a crate themselves: `integrity-probe`'s
@@ -216,12 +201,10 @@ jobs:
 
   # oxicrypt-maxwell, on its own runner and gated on its own dependency closure.
   #
-  # This is the job the gating exists for. Maxwell carries the EA-anchored
-  # entropy-assessment tests, which are ~22 minutes of the suite. It runs when
-  # `scripts/gate-scope.sh` sets `maxwell`: a change to a crate in
+  # Maxwell carries the slow EA-anchored entropy-assessment tests. They run
+  # when `scripts/gate-scope.sh` sets `maxwell`: a change to a crate in
   # oxicrypt-maxwell's dependency closure, the manifests, the lockfile, the
-  # toolchain pin, rustfmt.toml or .cargo config. Most pull requests skip it and
-  # finish in the time the shards take.
+  # toolchain pin, rustfmt.toml or .cargo config.
   maxwell:
     name: cargo test (oxicrypt-maxwell)
     runs-on: ubuntu-latest
@@ -232,6 +215,18 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
+      # SP 800-90B estimator parity is validated here. The EA v1.1.8
+      # reference datasets are the 11 `.bin` files tracked in the public NIST
+      # repository, so provisioning them is a checkout rather than a secret or a
+      # build: no C++ toolchain is involved, because the reference VALUES are
+      # baked into `parity.rs` with a per-file SHA-256 that the harness verifies.
+      #
+      # OXICRYPT_EA_DATA_OPTIONAL is deliberately NOT set: with it, every
+      # EA-anchored test in oxicrypt-maxwell would skip and the job would report
+      # success having compared nothing. Without it,
+      # `parity::tests::ea_dataset_suite_is_provisioned` fails the job if the
+      # checkout stops landing, so a provisioning failure cannot degrade
+      # silently into a green run.
       - name: Provision the SP 800-90B reference datasets
         uses: actions/checkout@v4
         with:
@@ -1196,9 +1191,9 @@ jobs:
   # different scheduler, different inlining. Run on exactly one host forever, it
   # tests one point of the space it is about.
   #
-  # The bar is deliberately near the floor: `min_distinct_deltas` is 4, with a
-  # hard floor of 4 that config cannot lower, so this fails on a COLLAPSE rather
-  # than on a merely coarse clock. A virtualized counter clears it.
+  # The bar is deliberately near the floor: `min_distinct_deltas` is 4 by
+  # default, and config cannot lower it below 2, so this fails on a COLLAPSE
+  # rather than on a merely coarse clock. A virtualized counter clears it.
   #
   # Known conflation: a host whose timer is
   # judged inadequate panics through the same arm as a genuine collapse, so an
@@ -1521,8 +1516,8 @@ jobs:
           # oxicrypt-entropy's std/collection-gated surface (raw collection,
           # streaming dataset writer, sha256 manifest, resumable session) is
           # invisible to the default workspace gates, which build entropy
-          # without `std`. --all-features = std + raw-counter +
-          # collection, covering the whole std-gated surface.
+          # without `std`. --all-features = std, raw-counter,
+          # collection and rand-core, covering the whole std-gated surface.
           - crate: oxicrypt-entropy
             flags: --all-features
           # The `parallel` and `accel-keccak` builds of the post-quantum

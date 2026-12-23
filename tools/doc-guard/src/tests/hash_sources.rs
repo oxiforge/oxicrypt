@@ -523,6 +523,55 @@ fn hash_cores_have_no_plain_intermediate_buffers() {
     }
 }
 
+/// The bindings of the two TLS 1.2 functions that derive into a buffer of
+/// their own.
+const TLS12_BUFFERS: [(&str, &[&str]); 2] = [
+    (
+        "tls12_extended_master_secret_checked",
+        &["let mut master_secret = Zeroizing::new([0u8; MASTER_SECRET_LEN]);"],
+    ),
+    (
+        "tls12_key_expansion_checked",
+        &[
+            "let mut key_block = Zeroizing::new([0u8; KEY_BLOCK_MAX_LEN]);",
+            "let Some(staged) = key_block.get_mut(..key_block_out.len()) else {",
+        ],
+    ),
+];
+
+fn tls12_buffer_faults(src: &str) -> Vec<String> {
+    let text = production_code(src);
+    let mut faults = Vec::new();
+    for (name, bindings) in TLS12_BUFFERS {
+        match bodies(&text, name).as_slice() {
+            [body] => faults.extend(let_faults(name, body, bindings)),
+            found => faults.push(format!("{} functions named {name}", found.len())),
+        }
+    }
+    faults
+}
+
+/// The two TLS 1.2 functions declare the buffer they derive into as
+/// `Zeroizing`, and have no `let` but those of [`TLS12_BUFFERS`]. What they
+/// do with the buffer is not read.
+#[test]
+fn tls12_buffers_are_declared_zeroizing() {
+    let src = read_source("crates/oxicrypt-tls-kdf/src/lib.rs");
+    assert_eq!(tls12_buffer_faults(&src), Vec::<String>::new());
+    for (from, to) in [
+        (
+            "Zeroizing::new([0u8; KEY_BLOCK_MAX_LEN]);",
+            "[0u8; KEY_BLOCK_MAX_LEN];",
+        ),
+        (
+            "master_secret_out.copy_from_slice(&*master_secret);",
+            "let copy = *master_secret;\n            master_secret_out.copy_from_slice(&copy);",
+        ),
+    ] {
+        assert!(!tls12_buffer_faults(&changed(&src, from, to)).is_empty());
+    }
+}
+
 // ----- the callers of the token forms -----
 
 /// The hidden forms whose output calls make no release check: those of the
@@ -547,7 +596,7 @@ const FORM_CRATES: [&str; 4] = [
     "crates/oxicrypt-kdf/tests/",
 ];
 
-/// A function outside the crates that define them which calls a token form.
+/// A function outside [`FORM_CRATES`] which calls a token form.
 struct Caller {
     file: &'static str,
     function: &'static str,
@@ -1043,9 +1092,10 @@ pub(super) fn workspace_sources() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Every call of a form that reads no module state, outside the three crates
-/// that define them, is listed with the state read that follows it in its
-/// service or with the reason it has none.
+/// Every call of a form that reads no module state is listed with the state
+/// read that follows it in its service or with the reason it has none. Not
+/// read are test items, the paths of [`FORM_CRATES`] and the file of
+/// [`is_dispatch_test`].
 #[test]
 fn token_form_callers_are_listed() {
     let mut files = workspace_sources();
@@ -1157,8 +1207,8 @@ fn token_form_callers_are_listed() {
     }
 }
 
-/// The copy that ends each output call of the C interface reads the module
-/// state itself, before it writes.
+/// `write_out`, which copies an output to the caller's buffer, reads the
+/// module state before it writes.
 #[test]
 fn c_output_copy_reads_the_state_first() {
     let text = production_code(&read_source(FFI_WRITE_OUT));
@@ -1210,11 +1260,12 @@ const ZEROIZING: [&str; 4] = [
     "oxicrypt_zeroize::Zeroizing::new(",
 ];
 
-/// The by-value forms and the public into form, none of which a caller that
-/// holds secrets or runs during the self-tests uses.
+/// The by-value forms and the public into form, which the files of
+/// `REVIEWED_CALLERS` and the integrity test may not call.
 const BARRED_FORMS: [&str; 3] = ["finalize", "finalize_with", "finalize_into"];
 
-/// Every one-shot digest function that returns the digest by value.
+/// The one-shot digest functions that return the digest by value. `sha1` has
+/// the same return type and always refuses.
 const ONE_SHOTS: [(&str, &str); 10] = [
     ("sha224", "sha224"),
     ("sha256", "sha256"),
@@ -1809,7 +1860,8 @@ fn by_value_forms_documented_for_public_input() {
     assert_eq!(by_value_digest_methods(&cut), (methods, false));
 }
 
-/// The reasons the hash and XOF crates give `enter_error_state`.
+/// The reasons the hash and XOF crates give `enter_error_state`, the
+/// fault-injection seam apart.
 const HASH_CAUSES: [&str; 2] = ["hash message length bound", "sponge call order"];
 
 /// The literal arguments of the `enter_error_state` calls of `src` outside
@@ -1837,7 +1889,9 @@ fn missing_causes(module: &str) -> Vec<&'static str> {
 }
 
 /// The rustdoc of `enter_error_state` gives both reasons for which a hash or
-/// a sponge fails the module, and the two crates pass no other.
+/// a sponge fails the module, and the files read here pass no other.
+/// `seam.rs`, which `fault-injection` compiles, passes one of its own and is
+/// not read.
 #[test]
 fn enter_error_state_documents_hash_causes() {
     let module = read_source(MODULE_LIB);

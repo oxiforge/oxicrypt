@@ -69,8 +69,9 @@ publish = true
 # Internal crates are declared once here with BOTH a path and a version.
 # The path is what a workspace build resolves; the version is what
 # `cargo package` records -- without it, packaging fails for every crate
-# that depends on another. `esv-harness` alone declares its own, for the
-# reason its manifest gives. `scripts/bump-version.sh` rewrites both.
+# that depends on another. `esv-harness` alone declares its own version, for
+# the reason its manifest gives. A dev-dependency may give a path alone.
+# `scripts/bump-version.sh` rewrites both versions.
 
 acvp-harness = { path = "acvp-harness", version = "0.28.0" }
 oxicrypt-aes = { path = "crates/oxicrypt-aes", version = "0.28.0" }
@@ -158,8 +159,7 @@ stubbing = true
 
 [profile.release]
 # The software integrity test does not need reproducible builds: each artifact
-# is signed after it is linked and verifies against its own signature.
-# codegen-units = 1 keeps output deterministic for a given toolchain, and LTO
+# is signed after it is linked and verifies against its own signature. LTO
 # stays off.
 opt-level = 3
 lto = false

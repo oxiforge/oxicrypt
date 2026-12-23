@@ -17,8 +17,8 @@
 #
 # Excluded (observed wall-clock, unoptimized test build):
 #   parity::tests::parity_table_within_tolerance         ~200s  EA parity oracle (OXICRYPT_EA_DATA)
-#   iid_gate::tests::noniid_routed_value_is_suite_minimum  ~71s  100k-sample SP 800-90B §6.3 suite
-#   iid_gate::tests::periodic_synthetic_routes_to_noniid   ~70s  100k-sample non-IID routing
+#   iid_gate::tests::noniid_routed_value_is_suite_minimum  ~71s  8,000-sample SP 800-90B §6.3 suite
+#   iid_gate::tests::periodic_synthetic_routes_to_noniid   ~70s  8,000-sample non-IID routing
 #   acceleration_evidence reached_operations_are_those_measured  ~140s  signs with every SLH-DSA parameter set
 #
 # Deliberately NOT excluded, an order of magnitude below the exclusions above:

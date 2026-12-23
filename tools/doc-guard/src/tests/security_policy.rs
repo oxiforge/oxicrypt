@@ -417,8 +417,10 @@ fn assert_cells_count(section: &str, table: &Table) {
     }
 }
 
-/// Asserts that the policy makes every statement, and that each part of each
-/// statement fails when that part alone is changed.
+/// Asserts that the policy makes every statement, that each passage fails
+/// without any one of its words and each table on a changed row, key or cell,
+/// and that each forbidden passage would be found. A `rule` has its controls
+/// in tests of its own.
 fn assert_statements_hold(policy: &str, statements: &[Statement]) {
     let policy = one_line_blocks(policy);
     let found: Vec<String> = statements

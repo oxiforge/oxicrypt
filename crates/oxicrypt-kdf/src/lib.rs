@@ -78,7 +78,8 @@
 //! module state with [`oxicrypt_module::require_operational_for_output`]
 //! before its output is released. The self-tests run the hidden and
 //! crate-private `*_internal` functions, which make neither gate check
-//! and re-check the state with [`require_self_test_started`].
+//! and re-check the state with [`require_self_test_started`];
+//! [`hkdf_expand_internal`] leaves the re-check to its callers.
 #![no_std]
 #![forbid(unsafe_code)]
 #![allow(
@@ -1176,7 +1177,7 @@ impl<P: KbkdfPrf<L>, const L: usize> Sp800_108Counter<P, L> {
     /// - `KdfError::Module(Error::NotOperational { .. })` unless
     ///   [`require_self_test_started`] admits the call; `out` untouched.
     /// - [`KdfError::OutputTooLong`]: the block count exceeds 2^32 − 1;
-    ///   `out` holds zeros.
+    ///   `out` holds zeros (unproven: no test makes an output that long).
     /// - The PRF's error, or `NotOperational` from the re-check; `out`
     ///   holds zeros.
     ///

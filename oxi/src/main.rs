@@ -670,48 +670,10 @@ fn cmd_rand(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Shows the module's power-up self-tests by name and runs the algorithm
-/// self-tests again.
-///
-/// # What it is
-///
-/// The module runs its full power-up battery before it becomes operational —
-/// the integrity test first, then every known-answer test in the inventory —
-/// and then says nothing about it. An operator holding the binary has no way to
-/// see what was tested. This is that view: the same inventory, reported by
-/// name.
-///
-/// `oxi` is a test driver, not the module's on-demand self-test. The module
-/// tests itself on demand by restarting: a new process initialises the module,
-/// which runs the whole battery before any service is offered (ISO/IEC
-/// 19790:2012 `[10.53]` accepts resetting or rebooting at Security Levels 1 and
-/// 2; IG 10.3.E applies from Level 3). Running this command starts `oxi`, and
-/// with it the module, so every invocation is such a restart; what follows the
-/// start is a report.
-///
-/// The integrity test runs only inside the power-up self-tests, so its line
-/// reports the verdict recorded when this process started rather than running
-/// it again. The algorithm self-tests are run again on the operational module
-/// and each is reported. The entropy source's on-demand test runs on the seed
-/// path, and its line names the path. Once a test has placed the module in
-/// its error state, the report lists every later self-test as not run (the
-/// rest of its group by name, later groups by count), leaves those tests out
-/// of the passed count, and fails the verdict. The verdict line and the exit
-/// code agree, so a script need not parse prose.
-///
-/// # What it does NOT claim
-///
-/// It does not re-establish the module's pre-operational state.
-/// `initialize_with_tests` claims the `SelfTest` phase with a compare-exchange
-/// from `PowerOff` and is one-shot per process, by design — a second caller
-/// gets `AlreadyInitialized`. So this is reachable only on a module that
-/// ALREADY passed its power-up tests: it can demonstrate the tests, never
-/// substitute for them.
-///
-/// A failure here is treated as a self-test failure, not as a report: the
-/// module is placed in the error state, which is what
-/// ISO/IEC 19790:2012 §7.10.3 requires of a failed self-test, and every service
-/// call afterwards is refused.
+/// Lists the power-up self-tests by name. The integrity line is this start's
+/// verdict; the algorithm self-tests and the entropy source's on-demand test
+/// run again. A failure puts the module in its error state (ISO/IEC
+/// 19790:2012 §7.10.3).
 fn cmd_selftest(args: &[String]) -> ExitCode {
     /// Whether `entry` passes: the image check's verdict from this process's
     /// start, since it runs only there, and every other entry run again.
@@ -1149,17 +1111,8 @@ mod tests {
 
     /// A failed on-demand self-test puts the module in the error state.
     ///
-    /// ISO/IEC 19790:2012 §7.10.3 requires it, and the alternative — printing
-    /// FAIL and leaving the module operational — is the worst outcome available:
-    /// a binary that has just demonstrated a broken algorithm and will still
-    /// serve it.
-    ///
-    /// A scan, because the branch cannot be driven by a fixture. A KAT fails
-    /// only if an algorithm is genuinely broken, and the one test that CAN be
-    /// made to fail — the image integrity check — takes the module down at
-    /// initialization, before `selftest` is reachable at all. Deleting the
-    /// `enter_error_state` call leaves every behavioural test green, which is
-    /// exactly what makes this worth asserting rather than assuming.
+    /// ISO/IEC 19790:2012 §7.10.3 requires it. Read from source: no test
+    /// drives this branch.
     #[test]
     fn a_failed_on_demand_self_test_puts_the_module_in_the_error_state() {
         let src = include_str!("main.rs");

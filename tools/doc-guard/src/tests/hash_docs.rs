@@ -1284,8 +1284,8 @@ fn unnamed(text: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Each document for users describes the three handle types and the SHAKE
-/// functions of the C interface.
+/// Each document for users names the three handle types, `oxi_shake128` and
+/// `oxi_shake_squeeze`. What it says of them is not read.
 #[test]
 fn hash_user_docs_describe_handles() {
     for file in USER_DOCUMENTS {
@@ -1505,7 +1505,8 @@ fn module_setting_header_contracts() {
 
 // ----- what the PRD defers -----
 
-/// The lines of `ROADMAP.md` that hold what `prd/hash-and-hmac.md` defers.
+/// What `prd/hash-and-hmac.md` defers and `roadmap` does not hold, or does
+/// not hold on one line.
 fn deferral_faults(roadmap: &str) -> Vec<String> {
     let mut out = Vec::new();
     let one = |out: &mut Vec<String>, what: &str, words: &[&str]| {
@@ -1583,8 +1584,9 @@ fn roadmap_lists_hash_deferrals() {
 
 // ----- the number of exported functions -----
 
-/// Every document that states how many functions the library exports states
-/// the number the header declares.
+/// `docs/design/rust-bindings.md`, `ROADMAP.md` and
+/// `oxicrypt/src/sys_inventory.rs` state the number of exported functions the
+/// header declares.
 #[test]
 fn documented_export_counts_match_the_header() {
     let header = read_source(FFI_HEADER);

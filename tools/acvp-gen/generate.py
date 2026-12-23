@@ -30,9 +30,8 @@ and the ACVP cases serve the harness alone. No HMAC case of ACVP-Server has
 a full-length MAC, so the HMAC self-tests take their vectors from
 scripts/gen-hash-cast-vectors.py, which anchors itself on the HMAC slices
 written here. Where ACVP tests a truncated KBKDF output, the KAT in
-Rust truncates the primitive output to the ACVP keyOutLength
-before comparing, so the KAT still validates the primitive using
-an unmodified NIST-supplied vector.
+Rust derives the ACVP keyOutLength and no more, so it validates the
+primitive with an unmodified NIST vector.
 
 Re-run from the repo root with the working cache directories:
   python3 tools/acvp-gen/generate.py \\
@@ -1578,9 +1577,8 @@ def main() -> int:
         "//     K(0) = IV\n"
         "//     K(i) = PRF(K_IN, K(i-1) || FixedData)\n"
         "// with the output stream equal to K(1) || K(2) || ... truncated\n"
-        "// to keyOutLength bits. The power-up KAT feeds IV, FixedData,\n"
-        "// and the truncated KeyOut directly into the derivation and\n"
-        "// compares bytewise.\n"
+        "// to keyOutLength bits. The power-up KAT derives from KeyIn, IV\n"
+        "// and FixedData and compares the output with KeyOut.\n"
     )
     manifest.append("[acvp_server.kbkdf_feedback]")
     manifest.append(f'dir = "KDF-1.0"')
@@ -1644,8 +1642,8 @@ def main() -> int:
         "//     K(i) = PRF(K_IN, A(i) || FixedData)\n"
         "// The IV field is present in the ACVP test but unused in this\n"
         "// mode (SP 800-108 §4.3 seeds the inner pipeline from FixedData).\n"
-        "// The power-up KAT feeds FixedData and the truncated KeyOut\n"
-        "// directly into the derivation and compares bytewise.\n"
+        "// The power-up KAT derives from KeyIn and FixedData and compares\n"
+        "// the output with KeyOut.\n"
     )
     manifest.append("[acvp_server.kbkdf_double_pipeline]")
     manifest.append(f'dir = "KDF-1.0"')

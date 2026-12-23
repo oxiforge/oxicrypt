@@ -84,8 +84,9 @@
 //!     `a < 2^64` of Appendix A.1; the 10-byte `0xFFFF`-prefixed encoding
 //!     covers `a` from 2^32.
 //!
-//! On encryption, out-of-range values return dedicated [`ModeError`]
-//! variants rather than panicking; on decryption they return
+//! `t` is checked when the key is set, with [`Error::InvalidInput`]; a tag
+//! of another length is [`ModeError::InvalidTagLength`]. On encryption an
+//! out-of-range `n` or `p` returns its own [`ModeError`], on decryption
 //! [`ModeError::TagMismatch`].
 
 #![allow(

@@ -3,8 +3,8 @@
 //!
 //! An entry runs its implementation whatever the acceleration setting, and
 //! an accelerated implementation serves only after its entry has passed.
-//! The other self-tests of the crate run through the dispatch sites
-//! `sha256::compress256` and `keccak::permute4`.
+//! The SHA-224 and SHA-256 self-tests run through the dispatch site
+//! `sha256::compress256`.
 
 use crate::keccak::{LANES, Sponge4, permute4_portable};
 use crate::sha256::{BLOCK_SIZE, H0, compress256_portable};

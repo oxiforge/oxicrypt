@@ -272,8 +272,8 @@ modules:
     entry_points:
       - "acvp-harness dispatch <prompt.json> <response.json> [--acceleration off|on]"
       - "acvp-harness dispatch-shs <algorithm> <prompt.rsp> <response.json> [--acceleration off|on]"
-      - "acvp-harness demo-run --cert <cert> --key <key> --totp-secret <hex> [--acceleration off|on]"
-      - "acvp-harness resubmit <tsId> <vsId> --cert <cert> --key <key> --totp-secret <hex> [--acceleration off|on] (computes nothing; logs the stored run record, or that there is none for the set)"
+      - "acvp-harness demo-run --cert <cert> --key <key> --totp-secret <b64> [--acceleration off|on]"
+      - "acvp-harness resubmit <tsId> <vsId> --cert <cert> --key <key> --totp-secret <b64> [--acceleration off|on] (computes nothing; logs the stored run record, or that there is none for the set)"
     depends_on:
       - oxicrypt-module
       - oxicrypt-sha
@@ -19171,7 +19171,7 @@ functions:
 
   - name: oxi_ecdsa_p256_verify
     module: oxicrypt-ffi
-    description: Verify an ECDSA P-256 signature over msg against the public key (FIPS 186-5 §6.4.2); returns 0 (Ok) for valid, 22 (TagMismatch) for well-formed-but-invalid.
+    description: Verify an ECDSA P-256 signature over msg against the public key (FIPS 186-5 §6.4.2); returns 0 (Ok) for valid, 22 (TagMismatch) for any verification failure, an invalid public key or a malformed signature included.
     signature: >-
       int oxi_ecdsa_p256_verify(const uint8_t *public_key_ptr,
       const uint8_t *msg_ptr, size_t msg_len,
@@ -19284,7 +19284,7 @@ functions:
 
   - name: oxi_ecdsa_p384_verify
     module: oxicrypt-ffi
-    description: Verify an ECDSA P-384 signature over msg against the public key (FIPS 186-5 §6.4.2); returns 0 (Ok) for valid, 22 (TagMismatch) for well-formed-but-invalid.
+    description: Verify an ECDSA P-384 signature over msg against the public key (FIPS 186-5 §6.4.2); returns 0 (Ok) for valid, 22 (TagMismatch) for any verification failure, an invalid public key or a malformed signature included.
     signature: >-
       int oxi_ecdsa_p384_verify(const uint8_t *public_key_ptr,
       const uint8_t *msg_ptr, size_t msg_len,

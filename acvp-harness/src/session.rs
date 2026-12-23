@@ -1,9 +1,8 @@
 //! On-disk persistence for ACVP demo-server sessions.
 //!
 //! Long IUT computes (e.g. LMS sigGen over tall trees) must survive a
-//! failed submit. This module makes the computed response
-//! durable *before* the first submit attempt, so a transport failure
-//! costs a resubmit instead of a recompute.
+//! failed submit. This module stores the computed response, which the
+//! caller writes before the first submit attempt.
 //!
 //! # Session directory layout
 //!
@@ -22,8 +21,8 @@
 //!   response.json      the exact ACVP-enveloped POST body, written
 //!                      after compute and BEFORE any submit attempt;
 //!                      `resubmit` replays these bytes verbatim
-//!   submit-status.txt  one line: PENDING → SUBMITTED → final verdict
-//!                      string from the grader (e.g. passed / failed)
+//!   submit-status.txt  one line: PENDING → SUBMITTED → the grader's
+//!                      verdict (e.g. passed / failed), or POLL_TIMEOUT
 //!   token.txt          session-bound accessToken from registration,
 //!                      cached so `resubmit` can refresh it at login
 //!                      (same exposure class as the transcript log,
@@ -195,8 +194,7 @@ impl SessionDir {
     }
 
     /// Persist the computed, ACVP-enveloped response POST body. Called
-    /// BEFORE any submit attempt so a transport failure cannot lose
-    /// the compute.
+    /// before any submit attempt.
     pub fn write_response(&self, response_body: &str) -> Result<(), String> {
         self.write_file(RESPONSE_FILE, response_body)
     }

@@ -293,7 +293,7 @@ impl Module {
 
 /// A digest in progress, held by the library, started by [`Module::hash`].
 ///
-/// Freed exactly once, when dropped; the library zeroizes the state. It
+/// Freed when dropped; the library zeroizes the state. It
 /// implements neither `Clone` nor `Copy`, and `Debug` prints no state. It can
 /// move to another thread.
 ///
@@ -338,6 +338,11 @@ impl Module {
 ///     h
 /// }
 /// ```
+/// to another thread too:
+/// ```
+/// fn sent<T: Send>() {}
+/// sent::<oxicrypt::Hash>();
+/// ```
 pub struct Hash {
     ptr: NonNull<sys::OxiHash>,
     digest_len: usize,
@@ -346,7 +351,7 @@ pub struct Hash {
 /// A MAC in progress, held by the library with its keyed state, started by
 /// [`Module::hmac`].
 ///
-/// Freed exactly once, when dropped; the library zeroizes the state. It
+/// Freed when dropped; the library zeroizes the state. It
 /// implements neither `Clone` nor `Copy`, and `Debug` prints no state. It can
 /// move to another thread.
 ///
@@ -377,6 +382,11 @@ pub struct Hash {
 ///     h
 /// }
 /// ```
+/// to another thread too:
+/// ```
+/// fn sent<T: Send>() {}
+/// sent::<oxicrypt::Hmac>();
+/// ```
 pub struct Hmac {
     ptr: NonNull<sys::OxiHmac>,
     mac_len: usize,
@@ -385,7 +395,7 @@ pub struct Hmac {
 /// A SHAKE computation in progress, held by the library, started by
 /// [`Module::shake`].
 ///
-/// Freed exactly once, when dropped; the library zeroizes the state. It
+/// Freed when dropped; the library zeroizes the state. It
 /// implements neither `Clone` nor `Copy`, and `Debug` prints no state. It can
 /// move to another thread.
 ///
@@ -400,6 +410,11 @@ pub struct Hmac {
 /// fn moved(s: oxicrypt::Shake) -> oxicrypt::Shake {
 ///     s
 /// }
+/// ```
+/// to another thread too:
+/// ```
+/// fn sent<T: Send>() {}
+/// sent::<oxicrypt::Shake>();
 /// ```
 pub struct Shake {
     ptr: NonNull<sys::OxiShake>,

@@ -157,6 +157,8 @@ struct TestCommand {
     file: Option<String>,
     features: Vec<String>,
     filter: Option<String>,
+    /// The words this reader does not know.
+    unknown: Vec<String>,
 }
 
 /// The `cargo test` commands in the criteria of the block of `isa`. The block
@@ -171,11 +173,15 @@ fn named_test_commands(isa: &str) -> Vec<TestCommand> {
         .take_while(|line| line.starts_with("- ["))
         .flat_map(|line| line.split('`').skip(1).step_by(2))
         .filter_map(|span| {
-            let mut words = span.strip_prefix("cargo test ")?.split_whitespace();
+            let (before, arguments) = span.split_once("cargo test ")?;
+            let mut words = arguments.split_whitespace();
             let mut command = TestCommand::default();
+            command
+                .unknown
+                .extend(before.split_whitespace().map(str::to_owned));
             while let Some(word) = words.next() {
                 match word {
-                    "--" => break,
+                    "--workspace" => {}
                     "-p" => command.packages.extend(words.next().map(str::to_owned)),
                     "--lib" => command.is_library = true,
                     "--test" => command.file = words.next().map(str::to_owned),
@@ -183,7 +189,9 @@ fn named_test_commands(isa: &str) -> Vec<TestCommand> {
                         let named = words.next().unwrap_or("").split(',');
                         command.features.extend(named.map(str::to_owned));
                     }
-                    _ if word.starts_with('-') => {}
+                    _ if word.starts_with('-') || command.filter.is_some() => {
+                        command.unknown.push(word.to_owned());
+                    }
                     _ => command.filter = Some(word.to_owned()),
                 }
             }
@@ -407,6 +415,8 @@ fn constants(code: &str) -> Vec<(usize, &str, Range<usize>)> {
 struct Test {
     path: String,
     body: Option<(String, String)>,
+    /// The code of its body with no constant replaced.
+    written: String,
     /// The `use` declarations of its file.
     imports: Rc<str>,
 }
@@ -431,6 +441,7 @@ fn selected_tests(file: &Path, modules: &[String], command: &TestCommand) -> Vec
         .map(|(path, at, function)| Test {
             path,
             body: test_body(&text, &code, at, function, &constants),
+            written: test_body(&text, &code, at, function, &[]).map_or_else(String::new, |b| b.1),
             imports: Rc::clone(&imports),
         })
         .collect();
@@ -561,12 +572,36 @@ fn own_implementation<'a>(
         .iter()
         .filter(|(name, _)| is_in_a_literal(name, text, code));
     let &(name, module) = named.next()?;
-    let enters = |code: &str| {
-        let tokens = code_tokens(code);
-        tokens.windows(3).any(|w| w == [module, ":", ":"])
-    };
-    let is_its_own = path.split("::").any(|part| part == module) || enters(code) || enters(imports);
+    let is_its_own = path.split("::").any(|part| part == module)
+        || enters(module, code)
+        || enters(module, imports);
     (named.next().is_none() && is_its_own).then_some(name)
+}
+
+/// Whether `code` holds a path through `module`.
+fn enters(module: &str, code: &str) -> bool {
+    let tokens = code_tokens(code);
+    tokens.windows(3).any(|w| w == [module, ":", ":"])
+}
+
+/// The implementations whose module the test `path` calls by a path in its
+/// body `code`, without its own: `own`, or else the one in whose module it
+/// stands, or else the first it calls. A test of every implementation takes
+/// them from a table in a constant, which is not in `code`.
+fn other_calls<'a>(
+    path: &str,
+    code: &str,
+    own: Option<&str>,
+    implementations: &[(&'a str, &str)],
+) -> Vec<&'a str> {
+    let stands_in = |module: &str| path.split("::").any(|part| part == module);
+    let around = implementations.iter().find(|(_, m)| stands_in(m));
+    let called = implementations.iter().filter(|(_, m)| enters(m, code));
+    let mut called: Vec<&str> = called.map(|(name, _)| *name).collect();
+    let own = own.or(around.map(|(name, _)| *name));
+    let own = own.or(called.first().copied());
+    called.retain(|name| own != Some(*name));
+    called
 }
 
 /// What makes a test, or a documentation example, depend on which
@@ -578,7 +613,7 @@ fn fixed_set_faults(what: &str, text: &str, code: &str, implementations: &[&str]
         .into_iter()
         .map(|found| format!("{what} compares a count with a literal: {found}"))
         .collect();
-    if !what.ends_with(FAMILY_TABLE_TEST) {
+    if what != FAMILY_TABLE_TEST {
         out.extend(
             implementations
                 .iter()
@@ -751,8 +786,10 @@ fn test_name_faults(code: &str) -> Vec<String> {
 ///
 /// The tests are those `cargo test` lists, an ignored one and one that a
 /// single architecture compiles among them. Not read are a documentation
-/// example, a test made by a macro of another file, and the name of one that
-/// a macro takes as a repeated parameter or in brackets or braces.
+/// example, a test made by a macro of another file, the name of one that a
+/// macro takes as a repeated parameter or in brackets or braces, and what a
+/// test takes from a `static`, a helper function or a constant of another
+/// file.
 fn named_test_faults(
     root: &Path,
     isa: &str,
@@ -771,6 +808,10 @@ fn named_test_faults(
     let mut faults = Vec::new();
     let mut read = BTreeSet::new();
     for command in &named_test_commands(isa) {
+        if !command.unknown.is_empty() {
+            faults.push(format!("{command:?} of ISA.md holds words not read"));
+            continue;
+        }
         for name in command.filter.iter().chain(&command.file) {
             if let Some(word) = architecture_word(name) {
                 faults.push(format!(
@@ -813,6 +854,11 @@ fn named_test_faults(
                     .map(|&(name, _)| name)
                     .filter(|name| own != Some(*name))
                     .collect();
+                faults.extend(
+                    other_calls(&test.path, &test.written, own, &implementations)
+                        .iter()
+                        .map(|other| format!("{name} calls the module of another, {other}")),
+                );
                 let blanked = if has_plain_kats {
                     blanked.replace("KATS", "kats")
                 } else {
@@ -1129,6 +1175,27 @@ fn x86_only() {}
     }
 
     #[test]
+    fn command_with_an_unknown_word_is_reported() {
+        let known = "-p oxicrypt-sha --lib family_implementation_table";
+        assert_eq!(of_command(known).0, Vec::<String>::new());
+        for unknown in [
+            "--package oxicrypt-sha --lib family_implementation_table",
+            "-p oxicrypt-sha --all-features --lib family_implementation_table",
+            "-p oxicrypt-sha --lib family_implementation_table another",
+            "-p oxicrypt-sha --lib -- family_implementation_table",
+        ] {
+            let (found, read) = of_command(unknown);
+            assert!(
+                matches!(&found[..], [fault] if fault.ends_with("holds words not read")),
+                "{unknown}: {found:?}"
+            );
+            assert!(read.is_empty(), "{unknown}");
+        }
+        let isa = format!("{CRITERIA}.**\n- [ ] `A=1 cargo test {known}`\n");
+        assert_eq!(named_test_commands(&isa)[0].unknown, ["A=1"]);
+    }
+
+    #[test]
     fn test_path_holds_the_modules_and_the_name_a_macro_is_given() {
         let code = "macro_rules! pair { ($t:ty, $a:ident, $b:ident) => {\n\
                     #[test] fn $a() {} #[test] fn $b() {} } }\n\
@@ -1260,6 +1327,26 @@ fn x86_only() {}
         assert_eq!(own("t", "use a::fast_ones::{b, c}"), None);
     }
 
+    /// A test may call the module of one implementation: the one it names, or
+    /// stands in, or calls alone.
+    #[test]
+    fn call_of_a_second_implementation_is_reported() {
+        let others = |path: &str, code: &str, own: Option<&str>| {
+            let implementations = [("fast-one", "fast_one"), ("fast-two", "fast_two")];
+            other_calls(path, code, own, &implementations)
+        };
+        let (one, two) = ("fast_one::f();", "a::fast_two::f();");
+        let both = format!("{one} {two}");
+        let nothing = Vec::<&str>::new();
+        assert_eq!(others("t", one, None), nothing);
+        assert_eq!(others("t", two, None), nothing);
+        assert_eq!(others("t", &both, None), ["fast-two"]);
+        assert_eq!(others("t", &both, Some("fast-two")), ["fast-one"]);
+        assert_eq!(others("t", two, Some("fast-one")), ["fast-two"]);
+        assert_eq!(others("fast_two::tests::t", two, None), nothing);
+        assert_eq!(others("fast_two::tests::t", one, None), ["fast-one"]);
+    }
+
     #[test]
     fn fixed_count_or_name_in_a_test_is_reported() {
         let faults = |test: &str, body: &str| {
@@ -1315,6 +1402,8 @@ fn x86_only() {}
             faults(FAMILY_TABLE_TEST, "f(\"fast-one\");"),
             Vec::<String>::new()
         );
+        let longer = format!("no_{FAMILY_TABLE_TEST}");
+        assert_eq!(faults(&longer, "f(\"fast-one\");").len(), 1);
     }
 
     #[test]

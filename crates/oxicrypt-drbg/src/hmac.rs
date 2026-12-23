@@ -438,6 +438,11 @@ impl<H: HmacAlg> HmacDrbg<H> {
     ///
     /// # Errors
     ///
+    /// Returns [`Error::NotOperational`] unless the module is operational and
+    /// [`Error::AlgorithmRestricted`] when the active profile does not allow
+    /// this DRBG, both before any length check. These two refusals leave the
+    /// DRBG as it was.
+    ///
     /// Returns [`Error::EntropyInputTooShort`] when `entropy` is shorter
     /// than 32 bytes, the 256-bit security strength (SP 800-90A Rev. 1
     /// Table 2 `min_length`), and [`Error::NonceTooShort`] when `nonce`
@@ -446,7 +451,8 @@ impl<H: HmacAlg> HmacDrbg<H> {
     /// minimum. An over-long combined input returns
     /// [`Error::InvalidInput`] even when one of them is also short. A
     /// refusal by any of these length checks leaves the DRBG
-    /// uninstantiated.
+    /// uninstantiated, and so does [`Error::NotOperational`] when the module
+    /// fails during the computation.
     ///
     /// A testing interface for the CAVP tests, which supply the entropy
     /// input: available only with the `testing-interfaces` feature.
@@ -463,7 +469,8 @@ impl<H: HmacAlg> HmacDrbg<H> {
         self.instantiate_internal(entropy, nonce, personalization)
     }
 
-    /// Internal instantiate function used by KAT runners.
+    /// The instantiate core, used by the module-seeded instantiate and the
+    /// power-up self-tests.
     pub(crate) fn instantiate_internal(
         &mut self,
         entropy: &[u8],
@@ -520,7 +527,8 @@ impl<H: HmacAlg> HmacDrbg<H> {
     /// over-long, and otherwise [`DrbgError::EntropyInputTooShort`] when
     /// `entropy` is shorter than 32 bytes, the 256-bit security strength
     /// (SP 800-90A Rev. 1 Table 2 `min_length`). Additional input never
-    /// counts toward the minimum.
+    /// counts toward the minimum. Returns [`DrbgError::Module`] when the
+    /// module refuses the HMAC.
     ///
     /// A testing interface for the CAVP tests, which supply the entropy
     /// input: available only with the `testing-interfaces` feature.
@@ -712,6 +720,11 @@ impl<H: HmacAlg> HmacDrbg<H> {
     /// Equivalent to `reseed(entropy, additional_input)` followed by
     /// `generate(None, out)`.
     ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::reseed`], which leave `out` as it was, then
+    /// those of [`Self::generate`], which zeroize it.
+    ///
     /// A testing interface for the CAVP tests, which supply the entropy
     /// input: available only with the `testing-interfaces` feature.
     /// Production code seeds through [`Self::instantiate_from_module`] and
@@ -742,8 +755,7 @@ impl<H: HmacAlg> HmacDrbg<H> {
 
     /// Zeroise the instance and mark it uninstantiated.
     ///
-    /// `Key` and `V` are cleared with the volatile writes of
-    /// `oxicrypt-zeroize`, as on drop (SP 800-90A §9.4).
+    /// Clears `Key` and `V`, as the drop does (SP 800-90A §9.4).
     pub fn uninstantiate(&mut self) {
         oxicrypt_zeroize::zeroize(&mut self.key);
         oxicrypt_zeroize::zeroize(&mut self.v);
@@ -799,6 +811,8 @@ impl<H: HmacAlg> Drop for HmacDrbg<H> {
         oxicrypt_zeroize::zeroize(&mut self.key);
         oxicrypt_zeroize::zeroize(&mut self.v);
         oxicrypt_zeroize::zeroize_u64(core::slice::from_mut(&mut self.output_bits));
+        #[cfg(test)]
+        crate::seam::record_drop(&self.key, &self.v, self.output_bits);
     }
 }
 

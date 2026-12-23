@@ -130,7 +130,7 @@
 //! passed in this process. The setting is stored and governed as the
 //! profile is: once, after every self-test has passed, by the call that
 //! initializes the module. Until then it reads `Off`. The module reads no
-//! environment variable.
+//! environment variable; no test checks that.
 //!
 //! # Sensitive security parameters (SSPs)
 //!
@@ -516,7 +516,7 @@ pub enum Error {
         /// The specific service that was blocked.
         service: Service,
     },
-    /// No service returns this error.
+    /// No service returns this error; no test checks that.
     NotImplemented,
     /// A DRBG instantiate call was given an entropy input shorter than
     /// the minimum entropy input length (`min_length`) for the
@@ -744,10 +744,11 @@ pub struct KatEntry {
 /// Initializes the module and runs every supplied power-up KAT.
 ///
 /// This is the canonical entry point. It transitions
-/// `PowerOff -> SelfTest`, executes every entry in `tests` in order,
-/// and then transitions to `Operational` on success or to the
-/// terminal `Error` state on the first failure. The returned
-/// [`Error::SelfTestFailed`] carries the name of the failing test.
+/// `PowerOff -> SelfTest` and, when `integrity` is empty, on to
+/// `IntegrityUnverified` before any test runs. Otherwise it executes every
+/// entry in `integrity` and then in `tests`, in order, and transitions to
+/// `Operational` on success or to `Error` on the first failure. The returned [`Error::SelfTestFailed`] carries the name
+/// of the failing test.
 ///
 /// Concurrent calls are safe: exactly one caller wins the
 /// `PowerOff -> SelfTest` CAS and runs the tests on its own thread. A
@@ -767,6 +768,10 @@ pub struct KatEntry {
 /// linker-section registration, so the full set of power-up tests is
 /// visible in source at every call site, where it can be audited against
 /// the Security Policy's test inventory.
+///
+/// # Errors
+///
+/// As [`initialize_with`].
 pub fn initialize_with_tests(integrity: &[KatEntry], tests: &[KatEntry]) -> Result<(), Error> {
     initialize_with(
         integrity,
@@ -1072,6 +1077,10 @@ pub fn active_profile() -> AlgorithmProfile {
 /// [`initialize_with_tests`] is this function with
 /// [`AlgorithmProfile::Unrestricted`].
 ///
+/// # Errors
+///
+/// As [`initialize_with`].
+///
 /// # Calling context
 ///
 /// While the self-tests run, [`require_self_test_started`] admits the
@@ -1232,7 +1241,8 @@ pub enum ImplementationStatus {
 /// of its operation. The status is computed from the entries' `tested`
 /// functions and the stored [`acceleration`]. With the setting on, the
 /// first entry of the operation whose `tested` returns true is
-/// [`ImplementationStatus::Selected`]; with it off, the portable entry is.
+/// [`ImplementationStatus::Selected`]; with it off, the portable entry is,
+/// if its `tested` returns true.
 ///
 /// # Errors
 ///
@@ -2546,8 +2556,8 @@ mod tests {
         assert_eq!(require_self_test_started(), Ok(()));
     }
 
-    /// Every word this module never writes reads as `Error`, and both guards
-    /// refuse it.
+    /// Seven words this module never writes read as `Error`, and both guards
+    /// refuse them.
     #[test]
     fn a_malformed_state_word_reads_as_error() {
         let guard = reset_for_test();

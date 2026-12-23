@@ -63,7 +63,8 @@ pub enum OxiResult {
     Ok = 0,
 
     // Module-level errors (oxicrypt_module::Error)
-    /// Module not in `Operational` state — call `oxi_init` first.
+    /// The module is not in its `Operational` state: call `oxi_init`, or restart the process if
+    /// a self-test has failed.
     NotOperational = 1,
     /// Power-up self-test failed during init. Module is in terminal `Error` state.
     SelfTestFailed = 2,
@@ -100,7 +101,8 @@ pub enum OxiResult {
     // DRBG errors (oxicrypt_drbg::DrbgError): state preconditions, kept
     // apart from `InvalidInput = 5` because the caller recovers
     // differently (`Uninstantiated` calls for an `instantiate`).
-    /// `generate` (or `reseed`) called before `instantiate` succeeded on this DRBG handle.
+    /// The DRBG handle has no current instantiation: no `instantiate` has succeeded on it, or a
+    /// later one failed after it had discarded the earlier state.
     Uninstantiated = 8,
     /// The DRBG's reseed counter passed the SP 800-90A Tables 2 and 3 reseed
     /// interval and the DRBG cannot reseed itself. No exported function

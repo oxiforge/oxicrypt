@@ -2065,8 +2065,9 @@ mod tests {
         body: String,
     }
 
-    /// The type of an inherent `impl` block with the header line `line`,
-    /// without its generic parameters. A generic block of a trait has none.
+    /// What the `impl` header `line` names. For `impl<…>` it is the type
+    /// without its parameters, or none when the block is of a trait. For a
+    /// plain `impl` it is all the text up to the brace.
     fn impl_owner(line: &str) -> Option<&str> {
         let header = line.strip_suffix(" {")?;
         if let Some(header) = header.strip_prefix("impl ") {
@@ -5918,13 +5919,12 @@ documented here only for completeness:
 
     // ----- TLS key derivation: the crate, the C header and the policy -----
 
-    /// The workspace root the TLS, validated-configuration and
-    /// acceleration-surface checks read from:
+    /// The root that `read_source`, `read_source_dir`, and the
+    /// validated-configuration and acceleration-surface checks read from:
     /// `$OXICRYPT_DOC_GUARD_ROOT` when it is set and not empty, otherwise
-    /// this checkout. The variable runs those checks against another
-    /// checkout of the workspace. A run with it set to a non-empty value
-    /// fails `doc_guard_root_is_unset` by design, so it can never pass as a
-    /// whole.
+    /// this checkout. `read_doc` and `workspace_rs_files` always read this
+    /// checkout. A run with the variable set to a non-empty value fails
+    /// `doc_guard_root_is_unset` by design, so it can never pass as a whole.
     fn source_root() -> PathBuf {
         match std::env::var(DOC_GUARD_ROOT_VAR) {
             Ok(root) if !root.is_empty() => PathBuf::from(root),
@@ -5944,9 +5944,8 @@ documented here only for completeness:
         let root = std::env::var(DOC_GUARD_ROOT_VAR).unwrap_or_default();
         assert!(
             root.is_empty(),
-            "{DOC_GUARD_ROOT_VAR} is set to {root:?}: the TLS, validated-configuration and \
-             acceleration-surface checks read that tree, not this workspace, so this run is not \
-             evidence about the workspace"
+            "{DOC_GUARD_ROOT_VAR} is set to {root:?}: every check that reads source through it \
+             reads that tree, not this workspace, so this run is not evidence about the workspace"
         );
     }
 

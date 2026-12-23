@@ -234,6 +234,27 @@ pub(crate) fn state_writes() -> u64 {
     STATE_WRITES.with(core::cell::Cell::get)
 }
 
+// Per thread, so a test reads only the drops of its own instances.
+#[cfg(test)]
+std::thread_local! {
+    static ZEROIZED_DROPS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// Counts a DRBG's drop when the two state values and the output count it
+/// leaves behind are zero.
+#[cfg(test)]
+pub(crate) fn record_drop(first: &[u8], second: &[u8], output_bits: u64) {
+    if output_bits == 0 && first.iter().chain(second).all(|&b| b == 0) {
+        ZEROIZED_DROPS.with(|c| c.set(c.get().saturating_add(1)));
+    }
+}
+
+/// The number of DRBGs dropped on this thread that left zeros.
+#[cfg(test)]
+pub(crate) fn zeroized_drops() -> u64 {
+    ZEROIZED_DROPS.with(core::cell::Cell::get)
+}
+
 // Per thread, so a flip reaches only the generates of the test that set it.
 #[cfg(test)]
 std::thread_local! {

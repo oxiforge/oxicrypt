@@ -1740,10 +1740,11 @@ fn crate_docs(src: &str) -> String {
         .join("\n")
 }
 
-/// Every document that describes the accelerated code says that it is compiled
-/// in and part of the validated configuration, that the acceleration setting
-/// selects it and is off by default, how to turn the setting on, and that an
-/// implementation serves only after its self-test.
+/// Each document of `DOCUMENTS`, and the crate documentation of each
+/// accelerated crate in the library, says that the accelerated code is
+/// compiled in and part of the validated configuration, that the acceleration
+/// setting selects it and is off by default, how to turn the setting on, and
+/// that an implementation serves only after its self-test.
 ///
 /// It looks for named phrases: those of `STATEMENTS` must stand in each
 /// document and those of `CONTRADICTIONS` in none. It does not read what the

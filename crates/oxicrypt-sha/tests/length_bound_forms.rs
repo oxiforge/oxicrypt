@@ -1,5 +1,6 @@
 //! A message at the length bound yields a digest through every form, and one
-//! byte more yields `InvalidInput` with the output unchanged.
+//! byte more yields `InvalidInput` with the output unchanged through every
+//! form that returns a `Result`.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::arithmetic_side_effects)]
 

@@ -53,7 +53,8 @@ fn maj(b: u32, c: u32, d: u32) -> u32 {
     (b & c) ^ (b & d) ^ (c & d)
 }
 
-/// SHA-1 streaming hasher, which no public call turns into a digest.
+/// SHA-1 streaming hasher for HMAC-SHA-1. Only the hidden calls
+/// `oxicrypt-hmac` uses give its digest.
 ///
 /// A message is at most 2^61 − 1 bytes.
 #[derive(Clone)]
@@ -100,7 +101,7 @@ impl Sha1 {
         Self::new_unguarded()
     }
 
-    /// The initial state, once a gate or guard has passed.
+    /// The initial state. It checks no module state.
     pub(crate) const fn new_unguarded() -> Self {
         Self {
             state: H0,
@@ -410,6 +411,11 @@ pub fn sha1(_data: &[u8]) -> Result<[u8; DIGEST_SIZE], Error> {
 
 /// Power-up known-answer test of SHA-1, over a NIST CAVP long-message
 /// vector (`SHA1LongMsg.rsp`, Len=1304).
+///
+/// # Errors
+///
+/// Returns [`SelfTestFailure`] when the digest differs, or when
+/// [`require_self_test_started_token`] refuses the call.
 pub fn self_test() -> Result<(), SelfTestFailure> {
     vector_self_test(
         &oxicrypt_test_vectors::SHA_1_MSG,

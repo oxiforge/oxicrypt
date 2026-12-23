@@ -1,10 +1,11 @@
-//! Each handle is freed when dropped, and only once.
+//! Each handle is freed when dropped.
 //!
 //! The library allocates a handle with the process's C allocator, which this
 //! test reads through glibc's `mallinfo2` (glibc 2.33 and later). Handles
 //! that are kept alive must show up in the count (the positive control);
-//! handles that are dropped must not remain in it. A handle freed twice
-//! aborts in glibc's allocator, which fails the test binary.
+//! handles that are dropped must not remain in it. That no handle is freed
+//! twice is unproven: a second free is undefined behaviour, and the count
+//! does not show that there is none.
 //!
 //! `mallinfo2` is looked up at run time, so on an older glibc, and on every
 //! other target, the test prints why it did not run instead of failing to
@@ -148,9 +149,8 @@ fn hash_family_drop() {
     common::run_in_child("hash_family_drop_child");
 }
 
-/// One free for each of `N` handles of `new`: a missed one leaves its
-/// allocation, and glibc aborts on a second. A handle prints `type_name` and
-/// nothing else.
+/// A missed free of one of the `N` handles of `new` leaves its allocation. A
+/// handle prints `type_name` and nothing else.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn one_free_each<T: core::fmt::Debug>(
     in_use: impl Fn() -> isize,

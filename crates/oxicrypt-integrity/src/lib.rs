@@ -170,9 +170,8 @@ pub use verify::{MESSAGE_PREFIX, SIGNATURE_CONTEXT, file_signature_input};
 
 /// Header magic for the embedded integrity slot. 16 bytes.
 ///
-/// The leading `0xfc` byte is a deliberately non-ASCII sentinel: it makes
-/// the pattern unlikely to appear in a string table and lets the signer's
-/// scanner short-circuit on a byte that rarely occurs in text sections.
+/// The leading `0xfc` byte is not ASCII, so the pattern is unlikely to
+/// appear in a string table.
 pub const SLOT_HEADER_MAGIC: [u8; 16] = [
     0xfc, b'O', b'X', b'I', b'C', b'R', b'Y', b'P', b'T', b'_', b'F', b'I', b'P', b'S', b'_', b'H',
 ];
@@ -889,7 +888,9 @@ fn run_cast(passed: &AtomicBool, kat: Kat, failure: &'static str) -> Result<(), 
 ///
 /// # Errors
 ///
-/// Returns [`SelfTestFailure`] if the known-answer test fails.
+/// Returns [`SelfTestFailure`] if the known-answer test fails, or if the
+/// module refuses the call, before initialisation or from another thread
+/// while the self-tests run.
 pub fn hmac_cast() -> Result<(), SelfTestFailure> {
     oxicrypt_hmac::self_test_sha256()
 }

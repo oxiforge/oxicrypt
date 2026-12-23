@@ -73,7 +73,7 @@ impl Sha512_224 {
         Self::new_unguarded()
     }
 
-    /// The initial state, once a gate or guard has passed.
+    /// The initial state. It checks no module state.
     pub(crate) const fn new_unguarded() -> Self {
         Self {
             inner: Sha512State::with_iv(H0_224),
@@ -242,6 +242,11 @@ pub fn sha512_224_into(data: &[u8], out: &mut [u8; DIGEST_SIZE_224]) -> Result<(
 
 /// Power-up known-answer test of SHA-512/224, over a NIST CAVP
 /// long-message vector (`SHA512_224LongMsg.rsp`, Len=2608).
+///
+/// # Errors
+///
+/// Returns [`SelfTestFailure`] when the digest differs, or when
+/// [`require_self_test_started_token`] refuses the call.
 pub fn self_test_224() -> Result<(), SelfTestFailure> {
     vector_self_test_224(
         &oxicrypt_test_vectors::SHA_512_224_MSG,
@@ -333,7 +338,7 @@ impl Sha512_256 {
         Self::new_unguarded()
     }
 
-    /// The initial state, once a gate or guard has passed.
+    /// The initial state. It checks no module state.
     pub(crate) const fn new_unguarded() -> Self {
         Self {
             inner: Sha512State::with_iv(H0_256),
@@ -502,6 +507,11 @@ pub fn sha512_256_into(data: &[u8], out: &mut [u8; DIGEST_SIZE_256]) -> Result<(
 
 /// Power-up known-answer test of SHA-512/256, over a NIST CAVP
 /// long-message vector (`SHA512_256LongMsg.rsp`, Len=2608).
+///
+/// # Errors
+///
+/// Returns [`SelfTestFailure`] when the digest differs, or when
+/// [`require_self_test_started_token`] refuses the call.
 pub fn self_test_256() -> Result<(), SelfTestFailure> {
     vector_self_test_256(
         &oxicrypt_test_vectors::SHA_512_256_MSG,

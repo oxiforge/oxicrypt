@@ -144,7 +144,9 @@ pub trait HashAlg: crate::sealed::Sealed {
     /// Hash the concatenation of `parts` and write exactly `OUTLEN`
     /// bytes into `out`.
     ///
-    /// `out.len()` must be `>= OUTLEN`.
+    /// # Panics
+    ///
+    /// Panics if `out` is shorter than `OUTLEN`.
     ///
     /// # Errors
     ///
@@ -415,6 +417,11 @@ impl<H: HashAlg> HashDrbg<H> {
     ///
     /// # Errors
     ///
+    /// Returns [`Error::NotOperational`] unless the module is operational and
+    /// [`Error::AlgorithmRestricted`] when the active profile does not allow
+    /// this DRBG, both before any length check. These two refusals leave the
+    /// DRBG as it was.
+    ///
     /// Returns [`Error::EntropyInputTooShort`] when `entropy` is shorter
     /// than 32 bytes, the 256-bit security strength (SP 800-90A Rev. 1
     /// Table 2 `min_length`), and [`Error::NonceTooShort`] when `nonce`
@@ -423,7 +430,8 @@ impl<H: HashAlg> HashDrbg<H> {
     /// minimum. An over-long combined input returns
     /// [`Error::InvalidInput`] even when one of them is also short. A
     /// refusal by any of these length checks leaves the DRBG
-    /// uninstantiated.
+    /// uninstantiated, and so does [`Error::NotOperational`] when the module
+    /// fails during the computation.
     ///
     /// A testing interface for the CAVP tests, which supply the entropy
     /// input: available only with the `testing-interfaces` feature.
@@ -440,7 +448,8 @@ impl<H: HashAlg> HashDrbg<H> {
         self.instantiate_internal(entropy, nonce, personalization)
     }
 
-    /// Internal instantiate function used by KAT runners.
+    /// The instantiate core, used by the module-seeded instantiate and the
+    /// power-up self-tests.
     pub(crate) fn instantiate_internal(
         &mut self,
         entropy: &[u8],
@@ -492,7 +501,8 @@ impl<H: HashAlg> HashDrbg<H> {
     /// over-long, and otherwise [`DrbgError::EntropyInputTooShort`] when
     /// `entropy` is shorter than 32 bytes, the 256-bit security strength
     /// (SP 800-90A Rev. 1 Table 2 `min_length`). Additional input never
-    /// counts toward the minimum.
+    /// counts toward the minimum. Returns [`DrbgError::Module`] when the
+    /// module refuses the computation.
     ///
     /// A testing interface for the CAVP tests, which supply the entropy
     /// input: available only with the `testing-interfaces` feature.
@@ -698,6 +708,11 @@ impl<H: HashAlg> HashDrbg<H> {
     /// and the subsequent generate is invoked with a Null additional
     /// input.
     ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::reseed`], which leave `out` as it was, then
+    /// those of [`Self::generate`], which zeroize it.
+    ///
     /// A testing interface for the CAVP tests, which supply the entropy
     /// input: available only with the `testing-interfaces` feature.
     /// Production code seeds through [`Self::instantiate_from_module`] and
@@ -728,8 +743,7 @@ impl<H: HashAlg> HashDrbg<H> {
 
     /// Zeroise and mark the instance uninstantiated.
     ///
-    /// `V` and `C` are cleared with the volatile writes of
-    /// `oxicrypt-zeroize`, as on drop (SP 800-90A §9.4).
+    /// Clears `V` and `C`, as the drop does (SP 800-90A §9.4).
     pub fn uninstantiate(&mut self) {
         oxicrypt_zeroize::zeroize(&mut self.v);
         oxicrypt_zeroize::zeroize(&mut self.c);
@@ -802,6 +816,8 @@ impl<H: HashAlg> Drop for HashDrbg<H> {
         oxicrypt_zeroize::zeroize(&mut self.v);
         oxicrypt_zeroize::zeroize(&mut self.c);
         oxicrypt_zeroize::zeroize_u64(core::slice::from_mut(&mut self.output_bits));
+        #[cfg(test)]
+        crate::seam::record_drop(&self.v, &self.c, self.output_bits);
     }
 }
 

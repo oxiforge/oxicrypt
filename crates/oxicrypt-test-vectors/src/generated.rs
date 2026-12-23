@@ -722,9 +722,8 @@ pub const HMAC_SHA3_512_KBKDF_KEY_OUT: [u8; 1] = [0xb7];
 //     K(0) = IV
 //     K(i) = PRF(K_IN, K(i-1) || FixedData)
 // with the output stream equal to K(1) || K(2) || ... truncated
-// to keyOutLength bits. The power-up KAT feeds IV, FixedData,
-// and the truncated KeyOut directly into the derivation and
-// compares bytewise.
+// to keyOutLength bits. The power-up KAT derives from KeyIn, IV
+// and FixedData and compares the output with KeyOut.
 
 // SP 800-108 Feedback HMAC-SHA-1 — ACVP-Server KDF-1.0 tgId=2187 tcId=4373
 // keyOutLength = 8 bits (1 bytes)
@@ -957,8 +956,8 @@ pub const HMAC_SHA3_512_KBKDF_FB_KEY_OUT: [u8; 1] = [0x60];
 //     K(i) = PRF(K_IN, A(i) || FixedData)
 // The IV field is present in the ACVP test but unused in this
 // mode (SP 800-108 §4.3 seeds the inner pipeline from FixedData).
-// The power-up KAT feeds FixedData and the truncated KeyOut
-// directly into the derivation and compares bytewise.
+// The power-up KAT derives from KeyIn and FixedData and compares
+// the output with KeyOut.
 
 // SP 800-108 Double-Pipeline HMAC-SHA-1 — ACVP-Server KDF-1.0 tgId=4781 tcId=9561
 // keyOutLength = 8 bits (1 bytes)

@@ -7,7 +7,7 @@
  * seed path is still unconstructed. The test arms a hold with
  * oxi_test_park_before_output, and a second thread generates into a buffer
  * filled with 0xA5. The hold sits at the DRBG's re-check of the module
- * state, made before it produces any output bytes, and lasts until
+ * state, made after its last computation and before it returns, and lasts until
  * oxi_test_release_parked or until it has spun 2^32 times. Once
  * oxi_test_is_parked reports that generate held there, the main thread
  * arms a startup health test failure with oxi_test_poison_entropy

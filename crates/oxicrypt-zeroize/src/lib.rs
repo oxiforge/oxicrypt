@@ -33,9 +33,7 @@
 //!
 //! # Constant-time note
 //!
-//! `write_volatile` issues a store to every byte unconditionally;
-//! the store width and order are implementation-defined. This is
-//! adequate for zeroization but is **not** a constant-time
+//! The functions are for zeroization. They are **not** a constant-time
 //! comparison or copy.
 
 #![no_std]
@@ -75,9 +73,6 @@ pub fn zeroize(buf: &mut [u8]) {
 }
 
 /// Overwrite a `[u32]` slice with zeroes using volatile stores.
-///
-/// Used by SHA-1 and SHA-2 (32-bit) types whose internal state is
-/// `[u32; N]` word arrays.
 #[inline]
 pub fn zeroize_u32(buf: &mut [u32]) {
     for word in buf.iter_mut() {
@@ -89,8 +84,6 @@ pub fn zeroize_u32(buf: &mut [u32]) {
 }
 
 /// Overwrite an `[i16]` slice with zeroes using volatile stores.
-///
-/// Used by ML-KEM, whose polynomial coefficients are `i16`.
 #[inline]
 pub fn zeroize_i16(buf: &mut [i16]) {
     for coeff in buf.iter_mut() {
@@ -102,8 +95,6 @@ pub fn zeroize_i16(buf: &mut [i16]) {
 }
 
 /// Overwrite an `[i32]` slice with zeroes using volatile stores.
-///
-/// Used by ML-DSA, whose polynomial coefficients are `i32`.
 #[inline]
 pub fn zeroize_i32(buf: &mut [i32]) {
     for coeff in buf.iter_mut() {
@@ -115,9 +106,6 @@ pub fn zeroize_i32(buf: &mut [i32]) {
 }
 
 /// Overwrite a `[u64]` slice with zeroes using volatile stores.
-///
-/// Used by SHA-512 and the Keccak sponge state, and by RSA bigint
-/// types whose internal representation is `[u64; N]` limb arrays.
 #[inline]
 pub fn zeroize_u64(buf: &mut [u64]) {
     for limb in buf.iter_mut() {

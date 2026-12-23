@@ -670,6 +670,12 @@ pub struct CShake128 {
 impl CShake128 {
     /// Creates a new cSHAKE128 XOF with function name `N` and
     /// customization string `S`, enforcing the module boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::CShake128`].
     pub fn new(n: &[u8], s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::CShake128)?;
@@ -721,6 +727,10 @@ impl CShake128 {
 }
 
 /// One-shot cSHAKE128.
+///
+/// # Errors
+///
+/// As [`CShake128::new`] and [`CShake128::squeeze`].
 pub fn cshake128<const OUT_LEN: usize>(
     data: &[u8],
     n: &[u8],
@@ -747,6 +757,12 @@ pub struct CShake256 {
 impl CShake256 {
     /// Creates a new cSHAKE256 XOF with function name `N` and
     /// customization string `S`, enforcing the module boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::CShake256`].
     pub fn new(n: &[u8], s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::CShake256)?;
@@ -798,6 +814,10 @@ impl CShake256 {
 }
 
 /// One-shot cSHAKE256.
+///
+/// # Errors
+///
+/// As [`CShake256::new`] and [`CShake256::squeeze`].
 pub fn cshake256<const OUT_LEN: usize>(
     data: &[u8],
     n: &[u8],
@@ -937,6 +957,12 @@ pub struct Kmac128 {
 
 impl Kmac128 {
     /// Creates a new KMAC128 instance, gated on module state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::Kmac128`].
     pub fn new(key: &[u8], s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::Kmac128)?;
@@ -982,6 +1008,10 @@ impl Kmac128 {
 }
 
 /// One-shot KMAC128.
+///
+/// # Errors
+///
+/// As [`Kmac128::new`] and [`Kmac128::finalize_into`].
 pub fn kmac128<const TAG_LEN: usize>(
     key: &[u8],
     data: &[u8],
@@ -1004,6 +1034,12 @@ pub struct Kmac256 {
 
 impl Kmac256 {
     /// Creates a new KMAC256 instance, gated on module state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::Kmac256`].
     pub fn new(key: &[u8], s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::Kmac256)?;
@@ -1049,6 +1085,10 @@ impl Kmac256 {
 }
 
 /// One-shot KMAC256.
+///
+/// # Errors
+///
+/// As [`Kmac256::new`] and [`Kmac256::finalize_into`].
 pub fn kmac256<const TAG_LEN: usize>(
     key: &[u8],
     data: &[u8],
@@ -1077,6 +1117,12 @@ pub struct KmacXof128 {
 
 impl KmacXof128 {
     /// Creates a new KMACXOF128 instance, gated on module state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::KmacXof128`].
     pub fn new(key: &[u8], s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::KmacXof128)?;
@@ -1129,6 +1175,10 @@ impl KmacXof128 {
 }
 
 /// One-shot KMACXOF128: squeeze `OUT_LEN` bytes.
+///
+/// # Errors
+///
+/// As [`KmacXof128::new`] and [`KmacXof128::squeeze`].
 pub fn kmacxof128<const OUT_LEN: usize>(
     key: &[u8],
     data: &[u8],
@@ -1154,6 +1204,12 @@ pub struct KmacXof256 {
 
 impl KmacXof256 {
     /// Creates a new KMACXOF256 instance, gated on module state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::KmacXof256`].
     pub fn new(key: &[u8], s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::KmacXof256)?;
@@ -1206,6 +1262,10 @@ impl KmacXof256 {
 }
 
 /// One-shot KMACXOF256: squeeze `OUT_LEN` bytes.
+///
+/// # Errors
+///
+/// As [`KmacXof256::new`] and [`KmacXof256::squeeze`].
 pub fn kmacxof256<const OUT_LEN: usize>(
     key: &[u8],
     data: &[u8],
@@ -1296,6 +1356,12 @@ pub struct TupleHash128 {
 
 impl TupleHash128 {
     /// Creates a new instance, gated on module state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::TupleHash128`].
     pub fn new(s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::TupleHash128)?;
@@ -1350,6 +1416,12 @@ pub struct TupleHash256 {
 
 impl TupleHash256 {
     /// Creates a new instance, gated on module state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::TupleHash256`].
     pub fn new(s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::TupleHash256)?;
@@ -1405,6 +1477,12 @@ pub struct TupleHashXof128 {
 
 impl TupleHashXof128 {
     /// Creates a new instance, gated on module state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::TupleHashXof128`].
     pub fn new(s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::TupleHashXof128)?;
@@ -1465,6 +1543,12 @@ pub struct TupleHashXof256 {
 
 impl TupleHashXof256 {
     /// Creates a new instance, gated on module state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::TupleHashXof256`].
     pub fn new(s: &[u8]) -> Result<Self, Error> {
         require_operational()?;
         require_allowed(Service::TupleHashXof256)?;
@@ -1703,6 +1787,12 @@ impl ParallelHash128 {
     /// Creates a new instance with block size `block_size` and
     /// customization string `s`, gated on module state.
     ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::ParallelHash128`].
+    ///
     /// # Panics
     ///
     /// Panics if `block_size` is 0 or above 8192 (unproven: no test calls it
@@ -1764,6 +1854,12 @@ impl ParallelHash256 {
     /// Creates a new instance with block size `block_size` and
     /// customization string `s`, gated on module state.
     ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::ParallelHash256`].
+    ///
     /// # Panics
     ///
     /// Panics if `block_size` is 0 or above 8192 (unproven: no test calls it
@@ -1824,6 +1920,12 @@ pub struct ParallelHashXof128 {
 
 impl ParallelHashXof128 {
     /// Creates a new instance, gated on module state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::ParallelHashXof128`].
     ///
     /// # Panics
     ///
@@ -1888,6 +1990,12 @@ pub struct ParallelHashXof256 {
 
 impl ParallelHashXof256 {
     /// Creates a new instance, gated on module state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] unless the module is operational
+    /// and [`Error::AlgorithmRestricted`] under a profile that does not
+    /// permit [`Service::ParallelHashXof256`].
     ///
     /// # Panics
     ///
@@ -2206,7 +2314,7 @@ pub fn self_test_kmacxof256() -> Result<(), SelfTestFailure> {
 
 /// TupleHash128 KAT expected output (32 bytes).
 /// NIST TupleHash examples: X = ("000102", "101112131415"), S = "",
-/// L = 256. Verified against pycryptodome `TupleHash128`.
+/// L = 256.
 const KAT_TUPLEHASH128_EXPECTED: [u8; 32] = [
     0xc5, 0xd8, 0x78, 0x6c, 0x1a, 0xfb, 0x9b, 0x82, 0x11, 0x1a, 0xb3, 0x4b, 0x65, 0xb2, 0xc0, 0x04,
     0x8f, 0xa6, 0x4e, 0x6d, 0x48, 0xe2, 0x63, 0x26, 0x4c, 0xe1, 0x70, 0x7d, 0x3f, 0xfc, 0x8e, 0xd1,
@@ -2230,7 +2338,7 @@ pub fn self_test_tuplehash128() -> Result<(), SelfTestFailure> {
 
 /// TupleHash256 KAT expected output (64 bytes).
 /// NIST TupleHash examples: X = ("000102", "101112131415"), S = "",
-/// L = 512. Verified against pycryptodome `TupleHash256`.
+/// L = 512.
 const KAT_TUPLEHASH256_EXPECTED: [u8; 64] = [
     0xcf, 0xb7, 0x05, 0x8c, 0xac, 0xa5, 0xe6, 0x68, 0xf8, 0x1a, 0x12, 0xa2, 0x0a, 0x21, 0x95, 0xce,
     0x97, 0xa9, 0x25, 0xf1, 0xdb, 0xa3, 0xe7, 0x44, 0x9a, 0x56, 0xf8, 0x22, 0x01, 0xec, 0x60, 0x73,
@@ -2512,7 +2620,7 @@ mod tests {
     #[test]
     fn shake128_abc_32() {
         crate::test_support::start_module();
-        // SHAKE128("abc") truncated to 32 bytes — NIST CAVP
+        // The first 32 bytes of SHAKE128("abc").
         let expected: [u8; 32] =
             hex("5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc8");
         ensure_initialized();
@@ -2523,7 +2631,7 @@ mod tests {
     #[test]
     fn shake256_abc_64() {
         crate::test_support::start_module();
-        // SHAKE256("abc") truncated to 64 bytes — NIST CAVP
+        // The first 64 bytes of SHAKE256("abc").
         let expected: [u8; 64] = hex(
             "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739\
              d5a15bef186a5386c75744c0527e1faa9f8726e462a12a4feb06bd8801e751e4",

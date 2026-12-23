@@ -1,7 +1,10 @@
 //! The record of algorithm testing against the harness's registration and the
-//! validated-configuration definition: every registered vector set runs under
-//! each acceleration setting, and a run names the implementations that served
-//! it and no other.
+//! validated-configuration definition. The rules: every graded vector set has
+//! a passing run under each acceleration setting, and a run names only
+//! implementations its algorithm reaches. The published record is held to the
+//! rules on a row. The rules on the whole record are checked on a constructed
+//! one, and on the published one by a test that is ignored until its runs
+//! exist; until then it may lack runs and nothing else.
 
 use super::acceleration_sites::COUNTER_READER;
 use super::hash_sources::{changed, collapsed};
@@ -82,14 +85,55 @@ fn accelerated<'a>(definition: &'a Definition, operation: &str) -> Vec<&'a str> 
         .collect()
 }
 
+/// The last day of the results computed before the harness had the
+/// acceleration setting. They cannot say under which setting they ran.
+const BEFORE_THE_SETTING: &str = "2026-12-21";
+
+/// Whether `row` was graded up to [`BEFORE_THE_SETTING`], its date being of
+/// the form `dddd-dd-dd`. It counts as a run under neither setting.
+fn is_before_the_setting(row: &JsonValue) -> bool {
+    text(row, "graded_on").is_some_and(|day| {
+        let has_the_form = day.len() == 10
+            && day.bytes().enumerate().all(|(at, byte)| match at {
+                4 | 7 => byte == b'-',
+                _ => byte.is_ascii_digit(),
+            });
+        has_the_form && day <= BEFORE_THE_SETTING
+    })
+}
+
+/// Whether `row` is of LMS or of the TLS 1.2 key derivation of RFC 5246,
+/// `kdf-components` / `tls` / `1.0`. The harness has fewer LMS modes than it
+/// had, and no handler of the other by design (`prd/tls-kdf.md`); the graded
+/// rows stay as history.
+fn is_of_a_removed_handler(row: &JsonValue) -> bool {
+    let of = |field: &str, value: &str| text(row, field) == Some(value);
+    of("algorithm", "LMS")
+        || of("algorithm", "kdf-components") && of("mode", "tls") && of("revision", "1.0")
+}
+
 /// What is wrong in `row`: its algorithm, mode and revision together, which
-/// one of `services` has, its setting, and its names.
+/// one of `services` has, its setting, and its names. A row of
+/// [`is_before_the_setting`] has no setting and no names, and one of
+/// [`is_of_a_removed_handler`] too needs no service.
 fn row_faults(row: &JsonValue, services: &[Service], definition: &Definition) -> Vec<String> {
     let id = row.get("vector_set_id").and_then(JsonValue::as_i64);
     let what = format!("vector set {}", id.unwrap_or_default());
+    let is_old = is_before_the_setting(row);
+    if is_old && states_a_run(row) {
+        return vec![format!(
+            "{what} states a run and was graded before the setting existed"
+        )];
+    }
     let Some(service) = services.iter().find(|service| is_of(row, service)) else {
+        if is_old && is_of_a_removed_handler(row) {
+            return Vec::new();
+        }
         return vec![format!("{what} is of no vector set the harness registers")];
     };
+    if is_old {
+        return Vec::new();
+    }
     let setting = text(row, "acceleration");
     if !matches!(setting, Some("off" | "on")) {
         return vec![format!("{what} names no setting")];
@@ -186,6 +230,7 @@ fn record_faults(record: &JsonValue, services: &[Service], definition: &Definiti
                 .filter(|row| is_of(row, service))
                 .filter(|row| text(row, "disposition") == Some("passed"))
                 .filter(|row| text(row, "acceleration") == Some(setting))
+                .filter(|row| !is_before_the_setting(row))
                 .collect()
         };
         for setting in ["off", "on"] {
@@ -431,8 +476,8 @@ fn assert_missing_names_are_found(fixture: &Fixture) {
     }
 }
 
-/// A run that names an implementation its algorithm does not reach, one no
-/// list holds, one twice, or any with the setting off, and a run of no
+/// A run that names an implementation its algorithm does not reach, one that
+/// is not accelerated, one twice, or any with the setting off, and a run of no
 /// registered vector set. One of an algorithm that is registered and not
 /// graded keeps the rules on its names like another.
 fn assert_wrong_names_are_found(fixture: &Fixture) {
@@ -478,8 +523,71 @@ fn assert_wrong_names_are_found(fixture: &Fixture) {
     );
 }
 
+/// A row graded before the harness had the setting is no fault and no run,
+/// and one that states a run is a fault and no run. One graded a day later or
+/// without a date of the form, and one that no service matches and no removed
+/// handler served, have every rule.
+fn assert_old_rows_are_no_runs(fixture: &Fixture) {
+    const RUN: &str = "\"acceleration\": \"off\", \"implementations_served\": []";
+    let plain = fixture.plain();
+    let old = format!("\"graded_on\": \"{BEFORE_THE_SETTING}\"");
+    let later = "\"graded_on\": \"2026-12-22\"";
+    // The faults of the complete record and a plain row under `off`, changed.
+    let faults = |changes: &[(&str, &str)]| {
+        let mut rows = fixture.complete.clone();
+        let mut added = row(rows.len(), plain, "off", &[]);
+        for (from, to) in changes {
+            added = changed(&added, from, to);
+        }
+        rows.push(added);
+        fixture.faults(&rows)
+    };
+    assert_eq!(faults(&[(RUN, &old)]), Vec::<String>::new());
+    assert_one(&faults(&[(RUN, later)]), "names no setting");
+    for no_date in ["          ", "2026-1-222", "2026-12-2x", "20261-2-21"] {
+        let undated = format!("\"graded_on\": \"{no_date}\"");
+        assert_one(&faults(&[(RUN, &undated)]), "names no setting");
+    }
+    let relabelled = "states a run and was graded before the setting existed";
+    for run in [RUN, "\"acceleration\": \"off\""] {
+        assert_one(&faults(&[(RUN, &format!("{old}, {run}"))]), relabelled);
+    }
+
+    let set = |algorithm: &str, mode: Option<&str>, revision: &str| {
+        let mode = mode.map_or_else(String::new, |mode| format!("\"mode\": \"{mode}\", "));
+        format!("\"{algorithm}\", {mode}\"revision\": \"{revision}\"")
+    };
+    let is = set(&plain.algorithm, plain.mode.as_deref(), &plain.revision);
+    let unregistered = "is of no vector set the harness registers";
+    for (algorithm, mode, revision) in [("LMS", "keyGen", "1.0"), ("kdf-components", "tls", "1.0")]
+    {
+        let removed = set(algorithm, Some(mode), revision);
+        let removed_is = (is.as_str(), removed.as_str());
+        assert_eq!(faults(&[(RUN, &old), removed_is]), Vec::<String>::new());
+        assert_one(&faults(&[(RUN, later), removed_is]), unregistered);
+        assert_one(&faults(&[removed_is]), unregistered);
+    }
+    for (algorithm, mode, revision) in [
+        ("x", "tls", "1.0"),
+        ("kdf-components", "ssh", "1.0"),
+        ("kdf-components", "tls", "2.0"),
+    ] {
+        let other = set(algorithm, Some(mode), revision);
+        assert_one(&faults(&[(RUN, &old), (&is, &other)]), unregistered);
+    }
+
+    let at = fixture.at(plain, "off");
+    let missing = "has no passing run with the setting off";
+    assert_one(&fixture.with(at, RUN, &old), missing);
+    let found = fixture.with(at, RUN, &format!("{old}, {RUN}"));
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert!(found[0].contains(relabelled), "{found:#?}");
+    assert!(found[1].contains(missing), "{found:#?}");
+}
+
 /// `record` with `run`, a setting and names, in the rows that `wanted` picks,
-/// and nothing of a run in the others.
+/// graded when the harness had the setting, and nothing of a run in the
+/// others.
 fn restated(
     record: &JsonValue,
     run: (&str, &[&str]),
@@ -502,6 +610,8 @@ fn restated(
         fields.retain(|(name, _)| name != "acceleration" && name != "implementations_served");
         if is_wanted {
             let names = run.1.iter().map(|name| string(name)).collect();
+            fields.retain(|(name, _)| name != "graded_on");
+            fields.push(("graded_on".to_owned(), string("2026-12-22")));
             fields.push(("acceleration".to_owned(), string(run.0)));
             fields.push(("implementations_served".to_owned(), JsonValue::Array(names)));
         }
@@ -593,6 +703,7 @@ fn acvp_evidence_records_both_settings() {
     assert_missing_runs_are_found(&fixture);
     assert_missing_names_are_found(&fixture);
     assert_wrong_names_are_found(&fixture);
+    assert_old_rows_are_no_runs(&fixture);
 
     let (made, written) = generate(&source_root(), &["--check"]);
     assert!(made, "{written}");
@@ -617,6 +728,20 @@ fn acvp_evidence_records_both_settings() {
     assert!(page.contains(&format!("All {count} graded vector sets state")));
     assert_eq!(page.matches(&cells).count(), count);
     assert_eq!(page.matches("not stated").count(), 0);
+}
+
+/// The published record has no fault but runs it lacks: each is one that a
+/// record without rows has.
+#[test]
+fn acvp_evidence_records_both_settings_or_lacks_runs() {
+    let published = json::parse(&read_source(EVIDENCE)).expect("the record parses");
+    let services = services();
+    let definition = Definition::read();
+    let lacking = record_faults(&record(&[]), &services, &definition);
+    assert!(!lacking.is_empty());
+    let mut faults = record_faults(&published, &services, &definition);
+    faults.retain(|fault| !lacking.contains(fault));
+    assert_eq!(faults, Vec::<String>::new());
 }
 
 /// The published record has every run the rules of

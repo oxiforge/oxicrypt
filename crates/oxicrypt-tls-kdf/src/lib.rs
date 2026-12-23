@@ -669,7 +669,8 @@ fn tls13_secret_label_context<const L: usize>(
     Ok(())
 }
 
-/// Rows 3 to 6 of [`tls13_hkdf_expand_label`] and its `_internal` form.
+/// Rows 3 to 6 of [`tls13_hkdf_expand_label`], rows 2 to 5 of its
+/// `_internal` form.
 #[allow(clippy::arithmetic_side_effects)]
 fn tls13_expand_label_inputs<const L: usize>(
     secret: &[u8],
@@ -689,8 +690,8 @@ fn tls13_expand_label_inputs<const L: usize>(
     Ok(())
 }
 
-/// Rows 3 to 5 of [`tls13_derive_secret`] and its `_internal` form. RFC 8446
-/// §7.1 defines Derive-Secret as HKDF-Expand-Label over
+/// Rows 3 to 5 of [`tls13_derive_secret`], rows 2 to 4 of its `_internal`
+/// form. RFC 8446 §7.1 defines Derive-Secret as HKDF-Expand-Label over
 /// `Transcript-Hash(Messages)` to `Hash.length` bytes, so the transcript hash
 /// and the output are each exactly `L` bytes.
 fn tls13_derive_secret_inputs<const L: usize>(

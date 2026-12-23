@@ -109,7 +109,7 @@ fn runnable() -> Vec<(&'static Implementation, &'static Row, &'static KatEntry)>
     found
 }
 
-/// This family's own table, and the one place that writes its names.
+/// This family's own table.
 #[test]
 fn family_implementation_table() {
     let listed: Vec<(&str, &str, bool)> = IMPLEMENTATIONS

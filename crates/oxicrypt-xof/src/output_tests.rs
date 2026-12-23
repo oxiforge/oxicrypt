@@ -117,7 +117,8 @@ fn hidden_forms_enter_error_state() {
     assert_eq!(derived, 14);
 }
 
-/// Every order of `update`, `finalize` and `squeeze` that is out of order.
+/// A squeeze before `finalize`, a second `finalize`, and an update after
+/// `finalize` or after a squeeze.
 macro_rules! out_of_order {
     ($type:ident) => {
         let mut out = [PATTERN; 40];

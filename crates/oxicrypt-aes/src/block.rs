@@ -14,10 +14,10 @@
 //!
 //! # Side-channel posture
 //!
-//! A full table-based T-box implementation would be faster on
-//! modern CPUs but is subject to well-known cache-timing attacks.
-//! For a Level 1 software module we prefer the simple byte-wise
-//! S-box implementation. The block function has a second implementation,
+//! The portable block function uses byte-wise S-boxes and no T-tables.
+//! Its S-box lookups are still indexed by secret data; the crate
+//! documentation states that residual.
+//! The block function has a second implementation,
 //! listed in [`crate::IMPLEMENTATIONS`], whose rounds run on the AES
 //! instructions of x86-64 with no table lookups. The module's
 //! acceleration setting, off by default, selects between them.

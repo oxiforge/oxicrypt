@@ -22,7 +22,7 @@ pub(crate) fn power_up_tests() -> Vec<KatEntry> {
 }
 
 /// The power-up inventory, named by the crate that publishes each group: the
-/// hash functions, the XOFs, HMAC, then the algorithms built on them.
+/// hash functions, the XOFs, HMAC, AES, the DRBG, ML-DSA and ML-KEM.
 ///
 /// One source with two readers: [`power_up_tests`] flattens it for
 /// `oxicrypt_module::initialize_with_tests`, and `cmd_selftest` walks it to

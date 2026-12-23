@@ -1,6 +1,7 @@
 //! The `oxi` CLI, exercised end to end on a real binary.
 //!
-//! Every test here copies the `oxi` cargo just built — which is unsigned,
+//! Every test here but the two that scan source text copies the `oxi` cargo
+//! just built — which is unsigned,
 //! because nothing signs a cargo build — runs it, and reads the outcome off
 //! the exit code and the output. Cargo builds it without
 //! `OXICRYPT_INTEGRITY_VERIFY_KEY`, so each copy has a test key's public half
@@ -114,9 +115,8 @@ fn run(path: &Path, args: &[&str]) -> (i32, String, String) {
 
 /// Runs the artifact with an explicit working directory.
 ///
-/// Which directory the child runs in matters for exactly one test: a file whose
-/// name IS a flag has to be reachable as the bare argument `--integrity`, since
-/// passing a path to it would not exercise the case at all.
+/// The directory matters where a test names a file by a relative path, such as
+/// a file whose name is a flag.
 fn run_in(dir: &Path, path: &Path, args: &[&str]) -> (i32, String, String) {
     const ETXTBSY: i32 = 26;
     let mut waited = std::time::Duration::ZERO;

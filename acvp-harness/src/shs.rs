@@ -45,10 +45,8 @@
 //!
 //! # Module gating
 //!
-//! [`process_shs`] re-runs `oxicrypt_module::require_operational()` on
-//! every call, exactly like [`crate::dispatch::process`], so no code
-//! path can reach a crypto primitive through the harness without the
-//! power-up KAT set having been cleared first.
+//! [`process_shs`] calls `oxicrypt_module::require_operational()` on
+//! every call, as [`crate::dispatch::process`] does.
 //!
 //! # Algorithm coverage
 //!
@@ -109,7 +107,8 @@ impl ShsRegistry {
         }
     }
 
-    /// Register a handler. Later registrations shadow earlier ones.
+    /// Register a handler. [`Self::find`] returns the first one registered
+    /// under a name.
     pub fn register(&mut self, h: Box<dyn ShsHandler>) {
         self.handlers.push(h);
     }
@@ -142,9 +141,8 @@ impl Default for ShsRegistry {
     }
 }
 
-/// Construct a [`ShsRegistry`] populated with every CAVP SHS handler
-/// Wires SHA-1, SHA-224, SHA-256, SHA-384, SHA-512,
-/// SHA-512/224, and SHA-512/256.
+/// Construct a [`ShsRegistry`] with the handlers of SHA-1, SHA-224,
+/// SHA-256, SHA-384, SHA-512, SHA-512/224 and SHA-512/256.
 #[must_use]
 pub fn with_default_shs_handlers() -> ShsRegistry {
     let mut r = ShsRegistry::new();
@@ -164,8 +162,8 @@ pub fn with_default_shs_handlers() -> ShsRegistry {
 ///
 /// # Validation
 ///
-/// - Re-runs `oxicrypt_module::require_operational()` before touching
-///   anything, matching [`crate::dispatch::process`].
+/// - Errors with [`DispatchError::Module`] when the module is not
+///   operational, checked first, as [`crate::dispatch::process`] does.
 /// - Errors with [`DispatchError::UnsupportedAlgorithm`] if no
 ///   handler matches `algorithm`.
 /// - Errors with [`DispatchError::Crypto`] if the document's
@@ -177,6 +175,8 @@ pub fn with_default_shs_handlers() -> ShsRegistry {
 ///   `Len`, matching the SHA-3 AFT handler. The vendored CAVP SHS
 ///   byte-oriented files use byte-aligned lengths exclusively, so
 ///   this is not a functional gap.
+/// - Errors with [`DispatchError::Crypto`] when a `Msg` is shorter than
+///   its `Len`, and with any error of the handler.
 pub fn process_shs(
     algorithm: &str,
     doc: &RspDocument,

@@ -1,8 +1,8 @@
 /* The order in which every digest, HMAC and SHAKE function that returns int
  * checks its call, as oxicrypt.h states it in the contract of the hash
  * family: 1 the pointers, NULL for a required one first, 2 the module state,
- * 3 the profile, 4 a handle that another process held at a fork, 5 a handle
- * in use, 6 the arguments and the state of the message.
+ * 3 the profile, 4 a handle that another process held at a fork, then a
+ * handle in use, 5 the arguments and the state of the message.
  *
  * Runs against a library built with the fault-injection feature.
  *
@@ -34,7 +34,7 @@
  *     fails during the call, and every later call then returns 1;
  *   - a handle pointer that is neither NULL nor a live handle: the caller's
  *     contract excludes it;
- *   - a message past its length bound: it is of 2^61 - 65 bytes or more,
+ *   - a message past its length bound: it is longer than 2^61 - 65 bytes,
  *     which no buffer holds, and the caller's contract excludes a length
  *     longer than the buffer. The Rust tests of the library preset the
  *     message length of a handle to reach it;
@@ -185,23 +185,23 @@ FAULT(foreign, "handle of another type", 11, INV, F_HANDLE,
 FAULT(foreign_held, "handle of another type, in use", 11, INV, F_HANDLE,
       a->handle = handles[(a->type + 1) % TYPES][HELD])
 
-/* Steps 4 and 5. */
+/* Step 4. */
 FAULT(held_at_fork, "handle held across a fork", 40, INV, F_HANDLE,
       a->handle = parent_held[a->type])
-FAULT(held, "handle in use", 50, BUSY, F_HANDLE, a->handle = handles[a->type][HELD])
-FAULT(held_finalized, "finalized handle in use", 50, BUSY, F_HANDLE,
+FAULT(held, "handle in use", 41, BUSY, F_HANDLE, a->handle = handles[a->type][HELD])
+FAULT(held_finalized, "finalized handle in use", 41, BUSY, F_HANDLE,
       a->handle = handles[a->type][HELD_FINALIZED])
-FAULT(held_squeezing, "squeezing handle in use", 50, BUSY, F_HANDLE,
+FAULT(held_squeezing, "squeezing handle in use", 41, BUSY, F_HANDLE,
       a->handle = handles[a->type][HELD_SQUEEZING])
 
-/* Step 6. A length past its limit is given with a buffer of that length. */
-FAULT(short_key, "13-byte key", 60, INV, F_KEY_LEN, a->key_len = 13)
-FAULT_(long_key, "65,537-byte key", 60, INV, F_KEY_LEN, 1,
+/* Step 5. A length past its limit is given with a buffer of that length. */
+FAULT(short_key, "13-byte key", 50, INV, F_KEY_LEN, a->key_len = 13)
+FAULT_(long_key, "65,537-byte key", 50, INV, F_KEY_LEN, 1,
        (a->key_len = sizeof(long_key_bytes), a->key = long_key_bytes))
-FAULT(finalized, "finalized handle", 60, INV, F_HANDLE, a->handle = handles[a->type][FINALIZED])
-FAULT(squeezing, "squeezing handle", 60, INV, F_HANDLE, a->handle = handles[a->type][SQUEEZING])
-FAULT(short_cap, "out_cap one byte short", 61, OXI_RESULT_BUFFER_TOO_SMALL, F_CAP, a->cap--)
-FAULT_(long_request, "65,537-byte SHAKE output", 61, OXI_RESULT_OUTPUT_TOO_LONG, F_CAP, 1,
+FAULT(finalized, "finalized handle", 50, INV, F_HANDLE, a->handle = handles[a->type][FINALIZED])
+FAULT(squeezing, "squeezing handle", 50, INV, F_HANDLE, a->handle = handles[a->type][SQUEEZING])
+FAULT(short_cap, "out_cap one byte short", 51, OXI_RESULT_BUFFER_TOO_SMALL, F_CAP, a->cap--)
+FAULT_(long_request, "65,537-byte SHAKE output", 51, OXI_RESULT_OUTPUT_TOO_LONG, F_CAP, 1,
        (a->cap = sizeof(long_out), a->out = long_out))
 
 /* One function: a one-shot function or a constructor of `a`, or a function

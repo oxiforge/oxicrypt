@@ -382,6 +382,8 @@ pub fn seed_path_label() -> &'static str {
 ///   the fill fails. The module has then entered its error state.
 /// - [`Error::Rbg`]`(`[`RbgError::Busy`]`)` when the seed path's lock spin
 ///   bound was exhausted; retry after a pause.
+/// - [`Error::Rbg`]`(`[`RbgError::NotOperational`]`)` when the module leaves
+///   `Operational` during the call.
 pub fn entropy_on_demand_test() -> Result<SeedPathReport, Error> {
     require_operational()?;
     on_demand().map_err(Error::Rbg)

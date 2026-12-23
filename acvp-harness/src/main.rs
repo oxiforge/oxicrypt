@@ -4,8 +4,7 @@
 //!
 //! - `acvp-harness` (no args) — run the
 //!   power-up self-tests and print a short summary of the wired-up
-//!   KAT inventory. This is what CI runs on every build to prove the
-//!   module still boots end to end.
+//!   KAT inventory.
 //! - `acvp-harness dispatch <prompt.json> <response.json>` — the
 //!   ACVP vector-set dispatcher: parse an ACVP
 //!   `internalProjection` slice from `<prompt.json>`, compute
@@ -14,23 +13,20 @@
 //!   — the second envelope: parse a CAVP SHS short-message
 //!   `.rsp` byte-vector file from `<prompt.rsp>`, dispatch every
 //!   record through the named handler (e.g. `SHA-256`, `SHA-512/224`),
-//!   and write a JSON response to `<response.json>`. CAVP SHS is the
-//!   only path for plain FIPS 180-4 hashing because upstream
-//!   `usnistgov/ACVP-Server` ships no top-level `SHA-*` vector
-//!   directories at the pinned commit — see §11.4 of the security
-//!   policy.
-//! - `acvp-harness demo-run --cert <cert.pem> --key <key.pem> --totp-secret <hex>`
+//!   and write a JSON response to `<response.json>`. The ACVP
+//!   `dispatch` path serves SHA-1 and SHA-2 as well.
+//! - `acvp-harness demo-run --cert <cert.pem> --key <key.pem> --totp-secret <b64>`
 //!   — the ACVP transport client: connect to the NIST ACVP demo
-//!   server (`demo.acvts.nist.gov`), authenticate via TOTP-signed JWT,
+//!   server (`demo.acvts.nist.gov`), log in with a TOTP code,
 //!   register algorithm capabilities, fetch vector sets, process them
 //!   through the local dispatcher, submit responses, and poll for
-//!   verdicts. Uses `curl(1)` for HTTPS with mutual TLS, keeping the
-//!   zero-third-party-dependencies policy intact. JWT signing and TOTP
-//!   generation use the module's own HMAC-SHA-256. Optional
+//!   verdicts. Uses `curl(1)` or `openssl s_client` for HTTPS with mutual
+//!   TLS, keeping the zero-third-party-dependencies policy intact. TOTP
+//!   generation uses the module's own HMAC-SHA-256. Optional
 //!   `--algorithm <name>` restricts the session to a single algorithm.
-//!   Computed responses are persisted to a per-session directory
+//!   Computed responses are written to a per-session directory
 //!   (default `acvts-demo/sessions/<tsId>-<vsId>/`) before the first
-//!   submit attempt, so a transport failure never loses a compute.
+//!   submit attempt; a failed write is a warning.
 //! - `acvp-harness resubmit <tsId> <vsId> --cert <cert.pem> --totp-secret <b64>`
 //!   — replay a cached `response.json` against an existing test
 //!   session after a failed submit: re-login via the same cert/TOTP
@@ -119,24 +115,15 @@ fn main() -> std::process::ExitCode {
         print!("{}", include_str!("../llm-api.yaml"));
         // Requirement 2: the embedded manifest carries the exact build.
         // A top-level key keeps the output a single YAML document.
-        // Quoted: a short SHA is often all digits (~5% of commits), and YAML
-        // would then parse it as an integer — with a leading zero, as octal.
+        // Quoted: a short SHA can be all digits, and YAML would then parse it
+        // as an integer — with a leading zero, as octal.
         println!("build_commit: \"{}\"", env!("OXICRYPT_COMMIT"));
         return std::process::ExitCode::from(0);
     }
 
-    // This harness is signed from a separate process, not by itself. The
-    // standard development workflow is to build it, run
-    // `oxicrypt-integrity-sign --sign target/debug/acvp-harness`, and only
-    // then execute it.
-    //
-    // A running executable cannot be WRITTEN — Linux refuses every write-open
-    // of a file backing a live process image with `ETXTBSY`, truncating or
-    // not — but it can be REPLACED, because `rename` rebinds the directory
-    // entry while the process keeps running from its original inode. That is
-    // how `oxi --self-sign` works. It is not done here because the harness is
-    // built and signed by a pipeline that already has a separate process to
-    // hand, where `oxi` is installed by `cargo install`, which has none.
+    // This harness is signed from a separate process after it is built:
+    // `oxicrypt-integrity-sign --sign --key <signing key>
+    // target/debug/acvp-harness`.
     let mut args: Vec<String> = std::env::args().collect();
     if let Err((code, message)) = start(&mut args) {
         eprintln!("oxicrypt acvp-harness: {message}");
@@ -167,7 +154,7 @@ fn main() -> std::process::ExitCode {
 fn run_demo_cli(args: &[String]) -> std::process::ExitCode {
     use acvp_harness::transport::{AcvpConfig, HttpBackend};
 
-    // demo-run --cert <cert> --totp-secret <hex>
+    // demo-run --cert <cert> --totp-secret <b64>
     //   { --key <key.pem> | --pkcs11-key 'pkcs11:object=...;type=private' }
     //   [--pkcs11-module <path>]
     //   [--http-backend curl|s_client] [--algorithm <name>]
@@ -358,9 +345,9 @@ fn run_demo_cli(args: &[String]) -> std::process::ExitCode {
     }
 
     // Validate --paramset against the algorithm it accompanies.
-    // Currently only SLH-DSA supports per-paramSet filtering; the trait
-    // default in `acvp_capabilities_filtered` ignores the flag for
-    // other handlers, but accepting it silently would invite confusion.
+    // Only SLH-DSA has parameter sets to filter. LMS reads the same value as
+    // its own filter and the others ignore it, so the flag is refused for
+    // them.
     if let Some(name) = paramset.as_deref() {
         match algorithm.as_deref() {
             Some("SLH-DSA") => {
@@ -491,7 +478,7 @@ fn run_demo_cli(args: &[String]) -> std::process::ExitCode {
 }
 
 fn print_demo_run_usage() {
-    eprintln!("usage: acvp-harness demo-run --cert <cert.pem> --totp-secret <hex>");
+    eprintln!("usage: acvp-harness demo-run --cert <cert.pem> --totp-secret <b64>");
     eprintln!("               (--key <key.pem> | --pkcs11-key 'pkcs11:object=...;type=private')");
     eprintln!("               [--pkcs11-module <path>] [--pkcs11-pin-source <path>]");
     eprintln!("               [--http-backend curl|s_client] [--algorithm <name>] [--mode <mode>]");
@@ -816,10 +803,10 @@ fn print_self_test_banner() {
         "or `acvp-harness dispatch-shs <algorithm> <prompt.rsp> <response.json>` for a CAVP SHS file,"
     );
     println!(
-        "or `acvp-harness demo-run --cert <cert> --key <key> --totp-secret <hex>` for an end-to-end ACVP demo session,"
+        "or `acvp-harness demo-run --cert <cert> --key <key> --totp-secret <b64>` for an end-to-end ACVP demo session,"
     );
     println!(
-        "or `acvp-harness resubmit <tsId> <vsId> --cert <cert> --key <key> --totp-secret <hex>` to replay a cached response after a failed submit."
+        "or `acvp-harness resubmit <tsId> <vsId> --cert <cert> --key <key> --totp-secret <b64>` to replay a cached response after a failed submit."
     );
     println!("`--acceleration off|on` with any of them gives the module's acceleration setting.");
 }

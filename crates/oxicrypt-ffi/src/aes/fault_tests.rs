@@ -1091,7 +1091,7 @@ fn operations_without_memory(fx: &Fixture) {
 }
 
 /// Calls that step 6 refuses for a reason other than memory: a key at its
-/// limit, a DRBG never instantiated, a tag or integrity check value that does
+/// limit, a new DRBG, a tag or integrity check value that does
 /// not verify, and a KWP unwrap whose `out_cap` is below its result. A DRBG
 /// whose reseed fails is not among them.
 fn step_6_refusals(fx: &Fixture) -> Vec<Refusal> {

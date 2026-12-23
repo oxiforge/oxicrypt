@@ -9,8 +9,8 @@
 #   OXI_FUZZ_BUILD      the subdirectory of the Cargo target directory
 #   OXI_FUZZ_FAMILY     what --coverage calls the functions it counts
 #   OXI_FUZZ_FUNCTIONS  a Python regular expression for their names
-#   OXI_FUZZ_OPTIONS    libFuzzer arguments for every run, or empty; one given
-#                       on the command line takes precedence
+#   OXI_FUZZ_OPTIONS    libFuzzer arguments for every run but --coverage, or
+#                       empty; one given on the command line takes precedence
 #   OXI_FUZZ_SEEDS      how many random 512-byte inputs an empty corpus starts
 #                       with, 0 when unset
 #

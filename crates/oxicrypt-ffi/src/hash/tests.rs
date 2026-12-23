@@ -341,7 +341,8 @@ fn hash_handle_headers() {
 }
 
 /// A handle of each type, and an AES key handle, given to the functions of
-/// every other type returns 5, frees nothing, and works afterwards.
+/// every other type returns 5 and frees nothing, and each hash, HMAC and
+/// SHAKE handle works afterwards.
 #[test]
 fn handles_of_other_types_are_refused() {
     setup();

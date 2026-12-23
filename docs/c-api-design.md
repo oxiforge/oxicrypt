@@ -365,8 +365,9 @@ int  oxi_ecdsa_p256_private_key_public_key(const OxiEcdsaP256PrivateKey *key,
 void oxi_ecdsa_p256_private_key_free(OxiEcdsaP256PrivateKey *key);
 
 /*
- * Returns Ok = 0 for a valid signature, TagMismatch = 22 for a
- * well-formed signature that does not verify, or a module error code.
+ * Returns Ok = 0 for a valid signature, TagMismatch = 22 for any
+ * verification failure (an invalid public key or a malformed signature
+ * included), or an argument or module error code.
  */
 int  oxi_ecdsa_p256_verify(const uint8_t *public_key_ptr,
                            const uint8_t *msg_ptr,
@@ -387,8 +388,9 @@ int oxi_ed25519_sign(const uint8_t *seed_ptr,
                      uintptr_t msg_len,
                      uint8_t *sig_out);
 /*
- * Returns Ok = 0 for a valid signature, TagMismatch = 22 for a
- * well-formed signature that does not verify, or a module error code.
+ * Returns Ok = 0 for a valid signature, TagMismatch = 22 for any
+ * verification failure (an invalid public key or a malformed signature
+ * included), or an argument or module error code.
  */
 int oxi_ed25519_verify(const uint8_t *public_key_ptr,
                        const uint8_t *msg_ptr,
@@ -478,7 +480,7 @@ const char *lama_manifest(void);
 | `_new`, `_new_rbg`, `_key_new`, `_private_key_new_generate` | Allocates a handle and returns it through a double pointer. |
 | `_free` | Deallocates a handle. Safe to call with NULL. |
 | Output-last | Output parameters come after the input parameters; a variable-length output is followed by its length or capacity. |
-| `_verify` | Returns `Ok = 0` for a valid signature and `TagMismatch = 22` for a well-formed one that does not verify; what a malformed key or signature returns differs by family and is stated in each function's comment. |
+| `_verify` | Returns `Ok = 0` for a valid signature and `TagMismatch = 22` for one that does not verify, a malformed key or signature included. `oxi_lms_verify_any` returns `InvalidInput = 5` for an input that names no parameter pair. |
 
 ## Memory model
 

@@ -140,8 +140,9 @@ mod common;
 )]
 mod tests;
 
-// One-shot functions. Each shares its name with its module, and the path
-// `oxicrypt_sha::sha256` resolves to either as the call needs.
+// One-shot functions. `sha1`, `sha224`, `sha256`, `sha384` and `sha512` share
+// their names with their modules, and a path such as `oxicrypt_sha::sha256`
+// resolves to either as the call needs.
 pub use sha1::sha1;
 pub use sha3::{
     sha3_224, sha3_224_into, sha3_256, sha3_256_into, sha3_384, sha3_384_into, sha3_512,

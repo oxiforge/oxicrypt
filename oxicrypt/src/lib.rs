@@ -291,8 +291,8 @@
 //!
 //! # Wrapped C functions
 //!
-//! The safe layer of this release calls exactly these functions of the C ABI;
-//! the others are declared and reached by nothing.
+//! The safe layer of this release links to exactly these functions of the C
+//! ABI and looks `oxi_abi_version` up at run time; it reaches no other.
 //!
 //! <!-- wrapped:begin -->
 //! - `lama_manifest`

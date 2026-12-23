@@ -220,8 +220,7 @@ const STAGE_CAP_SHA256: usize = 255 * 32 + 1;
 const STAGE_CAP_SHA384: usize = 255 * 48 + 1;
 
 /// Zeroizes the caller's `len` bytes at `out` through
-/// [`oxicrypt_zeroize::zeroize`], whose volatile stores the compiler does not
-/// remove. A function that fails calls it on a caller buffer, so no partial
+/// [`oxicrypt_zeroize::zeroize`]. A function that fails calls it on a caller buffer, so no partial
 /// or earlier result survives the failure. Zeroizing writes no output, so it
 /// does not go through [`write_out`]'s re-check and runs in every module
 /// state.
@@ -908,6 +907,12 @@ pub unsafe extern "C" fn oxi_integrity_status_detail(
 /// success, writes 65 bytes (`0x04 || X(32) || Y(32)`) into
 /// `public_key_out`.
 ///
+/// Returns `Ok = 0` on success, `NullPointer = 10` if a pointer is NULL,
+/// `InvalidInput = 5` if the scalar is outside `[1, n-1]`,
+/// `NotOperational = 1` when the module is not operational, or
+/// `AlgorithmRestricted = 6` when the active profile does not admit the
+/// service.
+///
 /// # Safety
 ///
 /// All pointer/length pairs must be valid. `public_key_out` must be a
@@ -946,6 +951,13 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_derive_public_key(
 /// be uniformly random in `[1, n-1]` per FIPS 186-5 §A.3 — the FFI
 /// cannot enforce uniformity, only document the requirement. On
 /// success, writes 64 bytes (`r(32) || s(32)`) into `sig_out`.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` if `d_ptr`, `k_ptr` or
+/// `sig_out` is NULL or `msg_ptr` is NULL with a non-zero `msg_len`,
+/// `InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`, `d` or `k` is
+/// outside `[1, n-1]`, or `r` or `s` is zero, `NotOperational = 1` when the
+/// module is not operational, or `AlgorithmRestricted = 6` when the active
+/// profile does not admit the service.
 ///
 /// Deprecated: use [`oxi_ecdsa_p256_private_key_sign_sha256`] on a key handle,
 /// which draws `k` from a DRBG inside the module. FIPS 186-5 §A.3 derives
@@ -1004,9 +1016,13 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_sign_with_k(
 /// `public_key_ptr` must point to exactly 65 bytes (uncompressed SEC1)
 /// and `sig_ptr` to exactly 64 bytes (`r || s`).
 ///
-/// Returns `OxiResult::Ok = 0` for valid, `OxiResult::TagMismatch = 22`
-/// for a well-formed signature that does not verify, or a module error
-/// variant.
+/// Returns `Ok = 0` for a valid signature, `TagMismatch = 22` for any
+/// verification failure (an invalid public key or a malformed signature
+/// included), `NullPointer = 10` if `public_key_ptr` or `sig_ptr` is NULL
+/// or `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput = 5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational = 1` when the module is
+/// not operational, or `AlgorithmRestricted = 6` when the active profile
+/// does not admit the service.
 ///
 /// # Safety
 ///
@@ -1051,6 +1067,12 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_verify(
 /// `d_ptr` must point to exactly 48 bytes. On success, writes 97
 /// bytes (`0x04 || X(48) || Y(48)`) into `public_key_out`.
 ///
+/// Returns `Ok = 0` on success, `NullPointer = 10` if a pointer is NULL,
+/// `InvalidInput = 5` if the scalar is outside `[1, n-1]`,
+/// `NotOperational = 1` when the module is not operational, or
+/// `AlgorithmRestricted = 6` when the active profile does not admit the
+/// service.
+///
 /// # Safety
 ///
 /// All pointer/length pairs must be valid. `public_key_out` must be a
@@ -1088,6 +1110,13 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_derive_public_key(
 /// `d_ptr` and `k_ptr` must each point to exactly 48 bytes; `k` must
 /// be uniformly random in `[1, n-1]` per FIPS 186-5 §A.3. On
 /// success, writes 96 bytes (`r(48) || s(48)`) into `sig_out`.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` if `d_ptr`, `k_ptr` or
+/// `sig_out` is NULL or `msg_ptr` is NULL with a non-zero `msg_len`,
+/// `InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`, `d` or `k` is
+/// outside `[1, n-1]`, or `r` or `s` is zero, `NotOperational = 1` when the
+/// module is not operational, or `AlgorithmRestricted = 6` when the active
+/// profile does not admit the service.
 ///
 /// Deprecated: use [`oxi_ecdsa_p384_private_key_sign_sha384`] on a key handle,
 /// which draws `k` from a DRBG inside the module. FIPS 186-5 §A.3 derives
@@ -1146,8 +1175,13 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_sign_with_k(
 /// `public_key_ptr` must point to exactly 97 bytes (uncompressed SEC1)
 /// and `sig_ptr` to exactly 96 bytes (`r || s`).
 ///
-/// Returns `OxiResult::Ok = 0` for valid, `OxiResult::TagMismatch = 22`
-/// for well-formed-but-invalid, or a module error on `Err`.
+/// Returns `Ok = 0` for a valid signature, `TagMismatch = 22` for any
+/// verification failure (an invalid public key or a malformed signature
+/// included), `NullPointer = 10` if `public_key_ptr` or `sig_ptr` is NULL
+/// or `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput = 5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational = 1` when the module is
+/// not operational, or `AlgorithmRestricted = 6` when the active profile
+/// does not admit the service.
 ///
 /// # Safety
 ///
@@ -3250,7 +3284,10 @@ pub unsafe extern "C" fn oxi_tls13_derive_secret_sha384(
 ///
 /// Reads exactly 32 bytes from `seed_ptr`. Writes the 32-byte
 /// compressed-Edwards-point public key into `public_key_out`. The same
-/// seed gives the same public key; nothing is drawn. Returns
+/// seed gives the same public key; nothing is drawn.
+///
+/// Returns `Ok = 0` on success, `NullPointer = 10` if a pointer is NULL,
+/// `NotOperational = 1` when the module is not operational, or
 /// `AlgorithmRestricted = 6` when the active profile does not admit
 /// Ed25519 key generation.
 ///
@@ -3293,6 +3330,13 @@ pub unsafe extern "C" fn oxi_ed25519_keygen(seed_ptr: *const u8, public_key_out:
 /// nonce is derived from the secret and the message (RFC 8032 §5.1.6), so
 /// the same `(seed, msg)` gives the same signature.
 ///
+/// Returns `Ok = 0` on success, `NullPointer = 10` if `seed_ptr` or
+/// `sig_out` is NULL or `msg_ptr` is NULL with a non-zero `msg_len`,
+/// `InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`,
+/// `NotOperational = 1` when the module is not operational, or
+/// `AlgorithmRestricted = 6` when the active profile does not admit Ed25519
+/// signing.
+///
 /// # Safety
 ///
 /// All pointer/length pairs must be valid. `sig_out` must be a
@@ -3333,9 +3377,15 @@ pub unsafe extern "C" fn oxi_ed25519_sign(
 /// Verify an Ed25519 signature over `msg` (RFC 8032 §5.1.7).
 ///
 /// Reads exactly 32 bytes from `public_key_ptr` and exactly 64 bytes
-/// from `sig_ptr`. Returns `OxiResult::Ok = 0` for valid,
-/// `OxiResult::TagMismatch = 22` for a well-formed signature that does
-/// not verify, or a module error variant.
+/// from `sig_ptr`.
+///
+/// Returns `Ok = 0` for a valid signature, `TagMismatch = 22` for any
+/// verification failure (an invalid public key or a malformed signature
+/// included), `NullPointer = 10` if `public_key_ptr` or `sig_ptr` is NULL
+/// or `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput = 5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational = 1` when the module is
+/// not operational, or `AlgorithmRestricted = 6` when the active profile
+/// does not admit the service.
 ///
 /// # Safety
 ///
@@ -3395,11 +3445,12 @@ pub unsafe extern "C" fn oxi_ed25519_verify(
 /// expands from a key-derivation key, which SP 800-108 Rev. 1 §4 requires
 /// to be a cryptographic key.
 ///
-/// Peer public key undergoes full SP 800-56Ar3 §5.6.2.3.3 validation
-/// (canonical encoding, coordinate canonicality, non-identity,
-/// on-curve) before any scalar multiplication; a peer key failing
-/// any check causes the call to return `OxiResult::InvalidInput = 5`
-/// without performing the scalar-mul.
+/// The peer public key undergoes full SP 800-56Ar3 §5.6.2.3.3 validation.
+/// Returns `Ok = 0` on success, `NullPointer = 10` if a pointer is NULL,
+/// `InvalidInput = 5` if the peer key fails that validation or `d` is
+/// outside `[1, n-1]`, `NotOperational = 1` when the module is not
+/// operational, or `AlgorithmRestricted = 6` when the active profile does
+/// not admit the service.
 ///
 /// # Safety
 ///
@@ -3459,8 +3510,12 @@ pub unsafe extern "C" fn oxi_ecdh_p256_compute_shared_secret(
 /// expands from a key-derivation key, which SP 800-108 Rev. 1 §4 requires
 /// to be a cryptographic key.
 ///
-/// Peer public key undergoes full SP 800-56Ar3 §5.6.2.3.3 validation
-/// before scalar multiplication.
+/// The peer public key undergoes full SP 800-56Ar3 §5.6.2.3.3 validation.
+/// Returns `Ok = 0` on success, `NullPointer = 10` if a pointer is NULL,
+/// `InvalidInput = 5` if the peer key fails that validation or `d` is
+/// outside `[1, n-1]`, `NotOperational = 1` when the module is not
+/// operational, or `AlgorithmRestricted = 6` when the active profile does
+/// not admit the service.
 ///
 /// # Safety
 ///
@@ -3517,7 +3572,8 @@ pub unsafe extern "C" fn oxi_ecdh_p384_compute_shared_secret(
 /// Returns `Ok = 0` on success, otherwise, in this order:
 /// `NullPointer = 10` if any pointer is NULL; `InvalidInput = 5` for a
 /// DRBG handle instantiated by another process and `Uninstantiated = 8`
-/// for one never instantiated, both checked before the module state;
+/// for one with no current instantiation, both checked before the module
+/// state;
 /// `NotOperational = 1` if the module is not operational;
 /// `AlgorithmRestricted = 6` if the active profile does not admit ECDH
 /// P-256 key generation; the DRBG's codes when it produces no output;
@@ -3586,7 +3642,8 @@ pub unsafe extern "C" fn oxi_ecdh_p256_generate_keypair(
 /// Returns `Ok = 0` on success, otherwise, in this order:
 /// `NullPointer = 10` if any pointer is NULL; `InvalidInput = 5` for a
 /// DRBG handle instantiated by another process and `Uninstantiated = 8`
-/// for one never instantiated, both checked before the module state;
+/// for one with no current instantiation, both checked before the module
+/// state;
 /// `NotOperational = 1` if the module is not operational;
 /// `AlgorithmRestricted = 6` if the active profile does not admit ECDH
 /// P-384 key generation; the DRBG's codes when it produces no output;
@@ -3659,12 +3716,13 @@ pub unsafe extern "C" fn oxi_ecdh_p384_generate_keypair(
 /// expands from a key-derivation key, which SP 800-108 Rev. 1 §4 requires
 /// to be a cryptographic key.
 ///
-/// Peer public key undergoes SP 800-56Ar3 §5.6.2.3.2 partial
-/// validation (`2 ≤ y ≤ p − 2`) before any modular exponentiation;
-/// a peer key failing the bound check causes the call to return
-/// `OxiResult::InvalidInput = 5` without performing the exponent.
-/// A shared secret of 0 or 1 is refused with
-/// `OxiResult::InvalidInput = 5` (SP 800-56Ar3 §5.7.1.1 step 2).
+/// The peer public key undergoes SP 800-56Ar3 §5.6.2.3.2 partial
+/// validation (`2 ≤ y ≤ p − 2`). Returns `Ok = 0` on success,
+/// `NullPointer = 10` if a pointer is NULL, `InvalidInput = 5` if the peer
+/// key fails that validation, `x` is outside `[1, q − 1]` or the shared
+/// secret is 0 or 1 (SP 800-56Ar3 §5.7.1.1 step 2), `NotOperational = 1`
+/// when the module is not operational, or `AlgorithmRestricted = 6` when
+/// the active profile does not admit the service.
 ///
 /// # Safety
 ///
@@ -3724,15 +3782,16 @@ pub unsafe extern "C" fn oxi_dh3072_compute_shared_secret(
 /// calls on the same handle pointer per the per-call-mutating-handle
 /// thread-safety contract.
 ///
-/// Returns `OxiResult::Ok = 0` on success;
-/// `OxiResult::Uninstantiated = 8` if the DRBG handle was never
-/// instantiated with `_instantiate_from_module`;
-/// `OxiResult::InvalidInput = 5` if the handle was instantiated by
-/// another process, or the DRBG exhausts its rejection-sampling
-/// attempts; the DRBG's codes when it produces no output;
-/// `OxiResult::NotOperational = 1` if the FIPS module is not
-/// operational; or `OxiResult::AlgorithmRestricted = 6` if the
-/// active profile blocks DH-3072.
+/// Returns `Ok = 0` on success, otherwise, in this order:
+/// `NullPointer = 10` if a pointer is NULL; `InvalidInput = 5` for a DRBG
+/// handle instantiated by another process and `Uninstantiated = 8` for one
+/// with no current instantiation, both checked before the module state;
+/// `NotOperational = 1` if the module is not operational;
+/// `AlgorithmRestricted = 6` if the active profile blocks DH-3072; the
+/// DRBG's codes when it produces no output; and `InvalidInput = 5` when
+/// rejection sampling exhausts its attempts. On a failure nothing is
+/// written, except that a refused second copy zeroes the private key
+/// already copied.
 ///
 /// # Safety
 ///
@@ -3786,10 +3845,15 @@ pub unsafe extern "C" fn oxi_dh3072_generate_keypair(
 /// the public exponent `e` as a `uint64_t`, reads `msg_len` bytes
 /// from `msg_ptr`, and reads exactly 256 bytes from `sig_ptr`.
 ///
-/// Returns `OxiResult::Ok = 0` on a valid signature,
-/// `OxiResult::TagMismatch = 22` for any verification failure
-/// (an invalid modulus or a malformed signature included), or a
-/// module error variant on `NotOperational` / `AlgorithmRestricted`.
+/// Returns `Ok = 0` for a valid signature, otherwise:
+/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
+///   NULL with a non-zero `msg_len`.
+/// - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit RSA-2048
+///   PKCS#1 v1.5 verification.
+/// - `TagMismatch = 22`: the signature does not verify, an invalid modulus
+///   or a malformed signature included.
 ///
 /// # Safety
 ///
@@ -3835,9 +3899,17 @@ pub unsafe extern "C" fn oxi_rsa_pkcs1_v15_verify_2048_sha256(
 ///
 /// Reads exactly 256 bytes from `n_ptr`, takes `e` as `uint64_t`,
 /// reads `msg_len` bytes from `msg_ptr`, and reads exactly 256 bytes
-/// from `sig_ptr`. Returns `Ok = 0` on a valid signature,
-/// `TagMismatch = 22` on any verification failure (a malformed input
-/// included), or a module error variant.
+/// from `sig_ptr`.
+///
+/// Returns `Ok = 0` for a valid signature, otherwise:
+/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
+///   NULL with a non-zero `msg_len`.
+/// - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit RSA-2048
+///   PSS verification.
+/// - `TagMismatch = 22`: the signature does not verify, an invalid modulus
+///   or a malformed signature included.
 ///
 /// # Safety
 ///
@@ -4126,10 +4198,10 @@ pub unsafe extern "C" fn oxi_rsa_pss_verify_4096_sha256(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
-///   path another thread holds; `EntropyUnavailable = 33` when the entropy
-///   source fails during that reseed.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation; `Busy = 32` when its reseed waits too long
+///   on a seed path another thread holds; `EntropyUnavailable = 33` when
+///   the entropy source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
 /// - `NotOperational = 1`: the module leaves the operational state before
@@ -4282,7 +4354,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_87_sign(
 ///
 /// Returns `OxiResult::Ok = 0` for a valid signature,
 /// `OxiResult::TagMismatch = 22` for any verification failure
-/// (a malformed signature included), `NullPointer = 10` if `pk_ptr` or
+/// (a malformed signature included) or if `ctx_len` exceeds 255 (FIPS 204
+/// §5.3), `NullPointer = 10` if `pk_ptr` or
 /// `sig_ptr` is NULL or `msg_ptr` or `ctx_ptr` is NULL with a non-zero
 /// length, `InvalidInput = 5` if `msg_len` or `ctx_len` exceeds
 /// `PTRDIFF_MAX`, `NotOperational = 1` when the module is not operational, or
@@ -4357,10 +4430,10 @@ pub unsafe extern "C" fn oxi_ml_dsa_87_verify(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
-///   path another thread holds; `EntropyUnavailable = 33` when the entropy
-///   source fails during that reseed.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation; `Busy = 32` when its reseed waits too long
+///   on a seed path another thread holds; `EntropyUnavailable = 33` when
+///   the entropy source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
 /// - `NotOperational = 1`: the module leaves the operational state before
@@ -4513,7 +4586,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_44_sign(
 ///
 /// Returns `OxiResult::Ok = 0` for a valid signature,
 /// `OxiResult::TagMismatch = 22` for any verification failure
-/// (a malformed signature included), `NullPointer = 10` if `pk_ptr` or
+/// (a malformed signature included) or if `ctx_len` exceeds 255 (FIPS 204
+/// §5.3), `NullPointer = 10` if `pk_ptr` or
 /// `sig_ptr` is NULL or `msg_ptr` or `ctx_ptr` is NULL with a non-zero
 /// length, `InvalidInput = 5` if `msg_len` or `ctx_len` exceeds
 /// `PTRDIFF_MAX`, `NotOperational = 1` when the module is not operational, or
@@ -4588,10 +4662,10 @@ pub unsafe extern "C" fn oxi_ml_dsa_44_verify(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
-///   path another thread holds; `EntropyUnavailable = 33` when the entropy
-///   source fails during that reseed.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation; `Busy = 32` when its reseed waits too long
+///   on a seed path another thread holds; `EntropyUnavailable = 33` when
+///   the entropy source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
 /// - `NotOperational = 1`: the module leaves the operational state before
@@ -4744,7 +4818,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_65_sign(
 ///
 /// Returns `OxiResult::Ok = 0` for a valid signature,
 /// `OxiResult::TagMismatch = 22` for any verification failure
-/// (a malformed signature included), `NullPointer = 10` if `pk_ptr` or
+/// (a malformed signature included) or if `ctx_len` exceeds 255 (FIPS 204
+/// §5.3), `NullPointer = 10` if `pk_ptr` or
 /// `sig_ptr` is NULL or `msg_ptr` or `ctx_ptr` is NULL with a non-zero
 /// length, `InvalidInput = 5` if `msg_len` or `ctx_len` exceeds
 /// `PTRDIFF_MAX`, `NotOperational = 1` when the module is not operational, or
@@ -4819,10 +4894,10 @@ pub unsafe extern "C" fn oxi_ml_dsa_65_verify(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
-///   path another thread holds; `EntropyUnavailable = 33` when the entropy
-///   source fails during that reseed.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation; `Busy = 32` when its reseed waits too long
+///   on a seed path another thread holds; `EntropyUnavailable = 33` when
+///   the entropy source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
 /// - `NotOperational = 1`: the module leaves the operational state before
@@ -4931,10 +5006,10 @@ pub unsafe extern "C" fn oxi_ml_kem_1024_expand_key(
 ///   drawn.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
-///   path another thread holds; `EntropyUnavailable = 33` when the entropy
-///   source fails during that reseed.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation; `Busy = 32` when its reseed waits too long
+///   on a seed path another thread holds; `EntropyUnavailable = 33` when
+///   the entropy source fails during that reseed.
 /// - `NotOperational = 1`: the module leaves the operational state before
 ///   the outputs are copied.
 ///
@@ -5031,10 +5106,10 @@ pub unsafe extern "C" fn oxi_ml_kem_1024_decapsulate(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
 ///   bits of security strength, and no `OxiDrbg` is.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
-///   path another thread holds; `EntropyUnavailable = 33` when the entropy
-///   source fails during that reseed.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation; `Busy = 32` when its reseed waits too long
+///   on a seed path another thread holds; `EntropyUnavailable = 33` when
+///   the entropy source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
 /// - `NotOperational = 1`: the module leaves the operational state before
@@ -5143,10 +5218,10 @@ pub unsafe extern "C" fn oxi_ml_kem_512_expand_key(
 ///   drawn.
 /// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
 ///   bits of security strength, and no `OxiDrbg` is.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
-///   path another thread holds; `EntropyUnavailable = 33` when the entropy
-///   source fails during that reseed.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation; `Busy = 32` when its reseed waits too long
+///   on a seed path another thread holds; `EntropyUnavailable = 33` when
+///   the entropy source fails during that reseed.
 /// - `NotOperational = 1`: the module leaves the operational state before
 ///   the outputs are copied.
 ///
@@ -5243,10 +5318,10 @@ pub unsafe extern "C" fn oxi_ml_kem_512_decapsulate(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
-///   path another thread holds; `EntropyUnavailable = 33` when the entropy
-///   source fails during that reseed.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation; `Busy = 32` when its reseed waits too long
+///   on a seed path another thread holds; `EntropyUnavailable = 33` when
+///   the entropy source fails during that reseed.
 /// - `ConditionalTestFailed = 3`: the pairwise consistency test failed.
 ///   The module has entered its error state.
 /// - `NotOperational = 1`: the module leaves the operational state before
@@ -5355,10 +5430,10 @@ pub unsafe extern "C" fn oxi_ml_kem_768_expand_key(
 ///   drawn.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
-///   path another thread holds; `EntropyUnavailable = 33` when the entropy
-///   source fails during that reseed.
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation; `Busy = 32` when its reseed waits too long
+///   on a seed path another thread holds; `EntropyUnavailable = 33` when
+///   the entropy source fails during that reseed.
 /// - `NotOperational = 1`: the module leaves the operational state before
 ///   the outputs are copied.
 ///
@@ -5451,8 +5526,9 @@ pub unsafe extern "C" fn oxi_ml_kem_768_decapsulate(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
 ///   bits of security strength, and no `OxiDrbg` is.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation;
+///   `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed, which puts the module in its error
 ///   state; `NotOperational = 1` when the module leaves the operational
@@ -5507,8 +5583,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_keygen_rbg(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
 ///   bits of security strength, and no `OxiDrbg` is.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation;
+///   `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed, which puts the module in its error
 ///   state; `NotOperational = 1` when the module leaves the operational
@@ -5563,8 +5640,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_keygen_rbg(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation;
+///   `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed, which puts the module in its error
 ///   state; `NotOperational = 1` when the module leaves the operational
@@ -5619,8 +5697,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_keygen_rbg(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation;
+///   `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed, which puts the module in its error
 ///   state; `NotOperational = 1` when the module leaves the operational
@@ -5675,8 +5754,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_keygen_rbg(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation;
+///   `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed, which puts the module in its error
 ///   state; `NotOperational = 1` when the module leaves the operational
@@ -5731,8 +5811,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_keygen_rbg(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation;
+///   `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed, which puts the module in its error
 ///   state; `NotOperational = 1` when the module leaves the operational
@@ -5787,8 +5868,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_keygen_rbg(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
 ///   bits of security strength, and no `OxiDrbg` is.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation;
+///   `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed, which puts the module in its error
 ///   state; `NotOperational = 1` when the module leaves the operational
@@ -5843,8 +5925,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_keygen_rbg(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
 ///   bits of security strength, and no `OxiDrbg` is.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation;
+///   `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed, which puts the module in its error
 ///   state; `NotOperational = 1` when the module leaves the operational
@@ -5899,8 +5982,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_keygen_rbg(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation;
+///   `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed, which puts the module in its error
 ///   state; `NotOperational = 1` when the module leaves the operational
@@ -5955,8 +6039,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_keygen_rbg(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation;
+///   `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed, which puts the module in its error
 ///   state; `NotOperational = 1` when the module leaves the operational
@@ -6011,8 +6096,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_keygen_rbg(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation;
+///   `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed, which puts the module in its error
 ///   state; `NotOperational = 1` when the module leaves the operational
@@ -6067,8 +6153,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_keygen_rbg(
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
 ///   nothing is drawn.
-/// - The DRBG's codes: `Uninstantiated = 8` for a handle never
-///   instantiated; `Busy = 32` when its reseed waits too long on a seed
+/// - The DRBG's codes: `Uninstantiated = 8` for a handle with
+///   no current instantiation;
+///   `Busy = 32` when its reseed waits too long on a seed
 ///   path another thread holds; `EntropyUnavailable = 33` when the entropy
 ///   source fails during that reseed, which puts the module in its error
 ///   state; `NotOperational = 1` when the module leaves the operational
@@ -8209,7 +8296,11 @@ pub const OXI_XMSS_SIGNATURE_LEN: usize = 2500;
 ///
 /// Returns `OxiResult::Ok = 0` for a valid signature,
 /// `OxiResult::TagMismatch = 22` for any verification failure
-/// (a malformed key or signature included), or a module error variant.
+/// (a malformed key or signature included), `NullPointer = 10` if `pk_ptr`
+/// or `sig_ptr` is NULL or `msg_ptr` is NULL with a non-zero `msg_len`,
+/// `InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`,
+/// `NotOperational = 1` when the module is not operational, or
+/// `AlgorithmRestricted = 6` when the active profile does not admit the set.
 ///
 /// # Safety
 ///
@@ -8259,8 +8350,11 @@ pub unsafe extern "C" fn oxi_lms_verify(
 /// `OxiResult::InvalidInput = 5` when the input names no pair (fewer than
 /// 8 public-key bytes, a typecode pair outside the 80, or a `pk_len` or
 /// `sig_len` that is not the named pair's), `OxiResult::TagMismatch = 22`
-/// when the named pair's verifier rejects the signature, or a module
-/// error variant from the named pair's gate.
+/// when the named pair's verifier rejects the signature,
+/// `NullPointer = 10` if a pointer is NULL with a non-zero length,
+/// `InvalidInput = 5` also if a length exceeds `PTRDIFF_MAX`, and
+/// `NotOperational = 1` or `AlgorithmRestricted = 6` from the named pair's
+/// gate.
 ///
 /// # Safety
 ///
@@ -8301,8 +8395,13 @@ pub unsafe extern "C" fn oxi_lms_verify_any(
 /// Verify an LMS signature for the SHA-256 M=32 H=5 W=1 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 8684-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 8684-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -8351,8 +8450,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h5_w1_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=5 W=2 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 4460-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 4460-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -8401,8 +8505,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h5_w2_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=5 W=4 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 2348-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2348-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -8451,8 +8560,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h5_w4_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=5 W=8 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 1292-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1292-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -8501,8 +8615,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h5_w8_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=10 W=1 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 8844-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 8844-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -8551,8 +8670,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h10_w1_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=10 W=2 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 4620-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 4620-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -8601,8 +8725,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h10_w2_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=10 W=4 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 2508-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2508-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -8651,8 +8780,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h10_w4_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=10 W=8 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 1452-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1452-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -8701,8 +8835,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h10_w8_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=15 W=1 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 9004-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 9004-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -8751,8 +8890,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h15_w1_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=15 W=2 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 4780-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 4780-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -8801,8 +8945,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h15_w2_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=15 W=4 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 2668-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2668-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -8851,8 +9000,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h15_w4_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=15 W=8 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 1612-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1612-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -8901,8 +9055,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h15_w8_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=20 W=1 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 9164-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 9164-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -8951,8 +9110,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h20_w1_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=20 W=2 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 4940-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 4940-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -9001,8 +9165,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h20_w2_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=20 W=4 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 2828-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2828-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -9051,8 +9220,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h20_w4_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=20 W=8 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 1772-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1772-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -9101,8 +9275,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h20_w8_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=25 W=1 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 9324-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 9324-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -9151,8 +9330,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h25_w1_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=25 W=2 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 5100-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 5100-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -9201,8 +9385,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h25_w2_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=25 W=4 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 2988-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2988-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -9251,8 +9440,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h25_w4_verify(
 /// Verify an LMS signature for the SHA-256 M=32 H=25 W=8 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 1932-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1932-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.1.
 ///
 /// # Safety
@@ -9303,8 +9497,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h25_w8_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=5 W=1 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 4956-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 4956-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -9353,8 +9552,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h5_w1_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=5 W=2 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 2580-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2580-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -9403,8 +9607,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h5_w2_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=5 W=4 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1380-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1380-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -9453,8 +9662,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h5_w4_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=5 W=8 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 780-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 780-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -9503,8 +9717,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h5_w8_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=10 W=1 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 5076-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 5076-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -9553,8 +9772,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h10_w1_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=10 W=2 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 2700-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2700-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -9603,8 +9827,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h10_w2_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=10 W=4 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1500-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1500-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -9653,8 +9882,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h10_w4_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=10 W=8 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 900-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 900-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -9703,8 +9937,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h10_w8_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=15 W=1 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 5196-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 5196-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -9753,8 +9992,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h15_w1_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=15 W=2 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 2820-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2820-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -9803,8 +10047,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h15_w2_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=15 W=4 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1620-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1620-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -9853,8 +10102,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h15_w4_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=15 W=8 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1020-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1020-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -9903,8 +10157,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h15_w8_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=20 W=1 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 5316-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 5316-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -9953,8 +10212,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h20_w1_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=20 W=2 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 2940-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2940-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -10003,8 +10267,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h20_w2_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=20 W=4 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1740-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1740-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -10053,8 +10322,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h20_w4_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=20 W=8 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1140-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1140-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -10103,8 +10377,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h20_w8_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=25 W=1 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 5436-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 5436-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -10153,8 +10432,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h25_w1_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=25 W=2 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 3060-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 3060-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -10203,8 +10487,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h25_w2_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=25 W=4 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1860-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1860-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -10253,8 +10542,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h25_w4_verify(
 /// Verify an LMS signature for the SHA-256 M=24 H=25 W=8 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1260-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1260-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.2.
 ///
 /// # Safety
@@ -10305,8 +10599,13 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h25_w8_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=5 W=1 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 8684-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 8684-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -10355,8 +10654,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h5_w1_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=5 W=2 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 4460-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 4460-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -10405,8 +10709,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h5_w2_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=5 W=4 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 2348-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2348-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -10455,8 +10764,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h5_w4_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=5 W=8 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 1292-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1292-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -10505,8 +10819,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h5_w8_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=10 W=1 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 8844-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 8844-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -10555,8 +10874,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h10_w1_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=10 W=2 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 4620-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 4620-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -10605,8 +10929,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h10_w2_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=10 W=4 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 2508-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2508-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -10655,8 +10984,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h10_w4_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=10 W=8 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 1452-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1452-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -10705,8 +11039,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h10_w8_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=15 W=1 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 9004-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 9004-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -10755,8 +11094,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h15_w1_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=15 W=2 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 4780-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 4780-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -10805,8 +11149,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h15_w2_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=15 W=4 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 2668-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2668-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -10855,8 +11204,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h15_w4_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=15 W=8 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 1612-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1612-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -10905,8 +11259,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h15_w8_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=20 W=1 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 9164-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 9164-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -10955,8 +11314,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h20_w1_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=20 W=2 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 4940-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 4940-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -11005,8 +11369,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h20_w2_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=20 W=4 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 2828-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2828-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -11055,8 +11424,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h20_w4_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=20 W=8 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 1772-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1772-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -11105,8 +11479,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h20_w8_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=25 W=1 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 9324-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 9324-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -11155,8 +11534,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h25_w1_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=25 W=2 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 5100-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 5100-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -11205,8 +11589,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h25_w2_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=25 W=4 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 2988-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2988-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -11255,8 +11644,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h25_w4_verify(
 /// Verify an LMS signature for the SHAKE-256 M=32 H=25 W=8 variant.
 ///
 /// Reads 56-byte pk, `msg_len`-byte message, and
-/// 1932-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1932-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.3.
 ///
 /// # Safety
@@ -11307,8 +11701,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h25_w8_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=5 W=1 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 4956-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 4956-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -11357,8 +11756,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h5_w1_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=5 W=2 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 2580-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2580-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -11407,8 +11811,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h5_w2_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=5 W=4 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1380-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1380-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -11457,8 +11866,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h5_w4_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=5 W=8 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 780-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 780-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -11507,8 +11921,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h5_w8_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=10 W=1 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 5076-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 5076-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -11557,8 +11976,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h10_w1_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=10 W=2 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 2700-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2700-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -11607,8 +12031,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h10_w2_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=10 W=4 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1500-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1500-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -11657,8 +12086,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h10_w4_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=10 W=8 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 900-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 900-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -11707,8 +12141,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h10_w8_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=15 W=1 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 5196-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 5196-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -11757,8 +12196,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h15_w1_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=15 W=2 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 2820-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2820-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -11807,8 +12251,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h15_w2_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=15 W=4 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1620-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1620-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -11857,8 +12306,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h15_w4_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=15 W=8 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1020-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1020-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -11907,8 +12361,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h15_w8_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=20 W=1 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 5316-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 5316-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -11957,8 +12416,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h20_w1_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=20 W=2 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 2940-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 2940-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -12007,8 +12471,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h20_w2_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=20 W=4 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1740-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1740-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -12057,8 +12526,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h20_w4_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=20 W=8 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1140-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1140-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -12107,8 +12581,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h20_w8_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=25 W=1 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 5436-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 5436-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -12157,8 +12636,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h25_w1_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=25 W=2 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 3060-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 3060-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -12207,8 +12691,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h25_w2_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=25 W=4 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1860-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1860-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -12257,8 +12746,13 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h25_w4_verify(
 /// Verify an LMS signature for the SHAKE-256 M=24 H=25 W=8 variant.
 ///
 /// Reads 48-byte pk, `msg_len`-byte message, and
-/// 1260-byte signature. Returns `TagMismatch=22` on any
-/// verification failure, a malformed key or signature included.
+/// 1260-byte signature. Returns `Ok=0` for a valid signature,
+/// `TagMismatch=22` on any verification failure, a malformed key or
+/// signature included, `NullPointer=10` if `pk_ptr` or `sig_ptr` is NULL or
+/// `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput=5` if
+/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational=1` when the module is
+/// not operational, or `AlgorithmRestricted=6` when the active profile does
+/// not admit the set.
 /// Spec: SP 800-208 §4.4.
 ///
 /// # Safety
@@ -12312,7 +12806,11 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h25_w8_verify(
 ///
 /// Returns `OxiResult::Ok = 0` for a valid signature,
 /// `OxiResult::TagMismatch = 22` for any verification failure
-/// (parse / structural / cryptographic), or a module error variant.
+/// (a malformed key or signature included), `NullPointer = 10` if `pk_ptr`
+/// or `sig_ptr` is NULL or `msg_ptr` is NULL with a non-zero `msg_len`,
+/// `InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`,
+/// `NotOperational = 1` when the module is not operational, or
+/// `AlgorithmRestricted = 6` when the active profile does not admit the set.
 ///
 /// # Safety
 ///
@@ -12400,9 +12898,10 @@ impl OxiEcdsaP384PrivateKey {
 ///
 /// Returns, in this order: `NullPointer = 10` for a NULL `drbg` or
 /// `out_key`; `InvalidInput = 5` for a DRBG handle instantiated by
-/// another process and `Uninstantiated = 8` for one never instantiated,
-/// both checked before the module state; `NotOperational = 1` when the
-/// module is not operational; `AlgorithmRestricted = 6` when the active
+/// another process and `Uninstantiated = 8` for one with no
+/// current instantiation, both checked before the module state;
+/// `NotOperational = 1` when the module is not operational;
+/// `AlgorithmRestricted = 6` when the active
 /// profile does not admit ECDSA P-256 key generation; the DRBG's codes
 /// when it produces no output; `InvalidInput = 5` when scalar sampling
 /// exhausts its retries; and `ConditionalTestFailed = 3` when the
@@ -12524,9 +13023,9 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_public_key(
 /// MAY allow `EcdsaP256Keygen` but block `EcdsaP256Sign`, in which
 /// case `_new_generate` succeeds but this fn returns 6).
 ///
-/// Returns `OxiResult::Uninstantiated = 8` if the DRBG handle was never
-/// instantiated, and `OxiResult::InvalidInput = 5` if it was instantiated
-/// by another process; both are checked before the module state.
+/// Returns `OxiResult::Uninstantiated = 8` if the DRBG handle has no
+/// current instantiation, and `OxiResult::InvalidInput = 5` if it was
+/// instantiated by another process; both are checked before the module state.
 ///
 /// # Safety
 ///
@@ -12586,9 +13085,10 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_sign_sha256(
 ///
 /// Returns, in this order: `NullPointer = 10` for a NULL `drbg` or
 /// `out_key`; `InvalidInput = 5` for a DRBG handle instantiated by
-/// another process and `Uninstantiated = 8` for one never instantiated,
-/// both checked before the module state; `NotOperational = 1` when the
-/// module is not operational; `AlgorithmRestricted = 6` when the active
+/// another process and `Uninstantiated = 8` for one with no
+/// current instantiation, both checked before the module state;
+/// `NotOperational = 1` when the module is not operational;
+/// `AlgorithmRestricted = 6` when the active
 /// profile does not admit ECDSA P-384 key generation; the DRBG's codes
 /// when it produces no output; `InvalidInput = 5` when scalar sampling
 /// exhausts its retries; and `ConditionalTestFailed = 3` when the
@@ -12684,9 +13184,9 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_public_key(
 }
 
 /// Sign `msg` with ECDSA P-384 + SHA-384 under the private-key
-/// handle, sampling a fresh per-signature nonce `k` from `drbg` via
-/// the FIPS 186-5 §A.3.2 rejection sampler. If the sampled `k` produces
-/// `r == 0` or `s == 0`, the call draws a fresh `k`, for at most 8 draws
+/// handle, sampling a fresh per-signature nonce `k` from `drbg`
+/// (unproven: no test compares two signatures) via the FIPS 186-5 §A.3.2
+/// rejection sampler. If the sampled `k` produces `r == 0` or `s == 0`, the call draws a fresh `k`, for at most 8 draws
 /// in all, before returning `OxiResult::InvalidInput = 5`. The bound and
 /// the result code are unproven: no test reaches them.
 ///
@@ -12708,9 +13208,9 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_public_key(
 /// `EcdsaP384Keygen` but block `EcdsaP384Sign`, in which case
 /// `_new_generate` succeeds but this fn returns 6).
 ///
-/// Returns `OxiResult::Uninstantiated = 8` if the DRBG handle was never
-/// instantiated, and `OxiResult::InvalidInput = 5` if it was instantiated
-/// by another process; both are checked before the module state.
+/// Returns `OxiResult::Uninstantiated = 8` if the DRBG handle has no
+/// current instantiation, and `OxiResult::InvalidInput = 5` if it was
+/// instantiated by another process; both are checked before the module state.
 ///
 /// # Safety
 ///
@@ -12823,12 +13323,13 @@ impl OxiRsaPrivateKey4096 {
 ///
 /// Returns, in this order: `NullPointer = 10` for a NULL `drbg` or
 /// `out_key`; `InvalidInput = 5` for a DRBG handle instantiated by
-/// another process and `Uninstantiated = 8` for one never instantiated,
-/// both checked before the module state; `NotOperational = 1` when the
-/// module is not operational; `AlgorithmRestricted = 6` when the active
+/// another process and `Uninstantiated = 8` for one with no
+/// current instantiation, both checked before the module state;
+/// `NotOperational = 1` when the module is not operational;
+/// `AlgorithmRestricted = 6` when the active
 /// profile does not admit RSA-2048 key generation; `InvalidInput = 5`
-/// when `e` is even or below 65537, checked before any draw; the DRBG's
-/// codes when it produces no output; `InvalidInput = 5` when prime
+/// when `e` is even or below 65537 (unproven: no test separates the two
+/// conditions); the DRBG's codes when it produces no output; `InvalidInput = 5` when prime
 /// sampling exceeds its retry budget; and
 /// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
 /// after which the module is in its error state. On any failure
@@ -13003,14 +13504,13 @@ pub unsafe extern "C" fn oxi_rsa_2048_sign_pkcs1_v15_sha256(
 
 /// Sign `msg` with RSASSA-PSS SHA-256 under the RSA-2048 private-
 /// key handle, sampling a fresh 32-byte salt from `drbg` per call
-/// (FIPS 186-5 §5.4 / RFC 8017 §8.1). Signing the same `(key, msg)`
-/// twice produces two distinct signatures.
+/// (FIPS 186-5 §5.4 / RFC 8017 §8.1).
 ///
 /// On success, writes 256 bytes into `sig_out` and returns `Ok = 0`.
 /// Otherwise returns `NullPointer = 10` if `key`, `drbg` or `sig_out` is
 /// NULL or `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5`
 /// if `msg_len` exceeds `PTRDIFF_MAX`; `Uninstantiated = 8` if the DRBG
-/// handle was never instantiated, and `InvalidInput = 5` if it was
+/// handle has no current instantiation, and `InvalidInput = 5` if it was
 /// instantiated by another process, both checked before the module state;
 /// `NotOperational = 1` outside the `Operational` state, including for a
 /// handle created before the module entered `Error`;
@@ -13073,7 +13573,7 @@ pub unsafe extern "C" fn oxi_rsa_2048_sign_pss_sha256(
 /// Otherwise returns `NullPointer = 10` if `drbg`, `n_ptr` or `ct_out` is
 /// NULL, or `label_ptr` or `msg_ptr` is NULL with a non-zero length;
 /// `InvalidInput = 5` if `label_len` or `msg_len` exceeds `PTRDIFF_MAX`;
-/// `Uninstantiated = 8` if the DRBG handle was never instantiated, and
+/// `Uninstantiated = 8` if the DRBG handle has no current instantiation, and
 /// `InvalidInput = 5` if it was instantiated by another process, both
 /// checked before the module state; `NotOperational = 1` if the module is
 /// not operational; `AlgorithmRestricted = 6` if the active profile does
@@ -13150,9 +13650,9 @@ pub unsafe extern "C" fn oxi_rsa_2048_oaep_encrypt_sha256(
 /// `label_len` exceeds `PTRDIFF_MAX`; `NotOperational = 1` outside the
 /// `Operational` state, including for a handle created before the module
 /// entered `Error`; or `AlgorithmRestricted = 6` if the active profile
-/// does not admit RSA-2048 OAEP. All OAEP decode failures (bad `Y` byte,
-/// `lHash'` mismatch, malformed `PS`, missing `0x01` delimiter, wrong
-/// label) return `InvalidInput = 5`, whichever check failed. That their
+/// does not admit RSA-2048 OAEP. A ciphertext not below the modulus and all
+/// OAEP decode failures (bad `Y` byte, `lHash'` mismatch, malformed `PS`,
+/// missing `0x01` delimiter, wrong label) return `InvalidInput = 5`, whichever check failed. That their
 /// timing does not distinguish the checks is unproven: the timing test
 /// measures valid encodings only. Nothing is written to `out_ptr` or
 /// `out_actual_len` on a failure.
@@ -13232,12 +13732,13 @@ pub unsafe extern "C" fn oxi_rsa_2048_oaep_decrypt_sha256(
 ///
 /// Returns, in this order: `NullPointer = 10` for a NULL `drbg` or
 /// `out_key`; `InvalidInput = 5` for a DRBG handle instantiated by
-/// another process and `Uninstantiated = 8` for one never instantiated,
-/// both checked before the module state; `NotOperational = 1` when the
-/// module is not operational; `AlgorithmRestricted = 6` when the active
+/// another process and `Uninstantiated = 8` for one with no
+/// current instantiation, both checked before the module state;
+/// `NotOperational = 1` when the module is not operational;
+/// `AlgorithmRestricted = 6` when the active
 /// profile does not admit RSA-3072 key generation; `InvalidInput = 5`
-/// when `e` is even or below 65537, checked before any draw; the DRBG's
-/// codes when it produces no output; `InvalidInput = 5` when prime
+/// when `e` is even or below 65537 (unproven: no test passes such an `e`);
+/// the DRBG's codes when it produces no output; `InvalidInput = 5` when prime
 /// sampling exceeds its retry budget; and
 /// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
 /// after which the module is in its error state. On any failure
@@ -13410,14 +13911,13 @@ pub unsafe extern "C" fn oxi_rsa_3072_sign_pkcs1_v15_sha256(
 
 /// Sign `msg` with RSASSA-PSS SHA-256 under the RSA-3072 private-key
 /// handle, sampling a fresh 32-byte salt from `drbg` per call (FIPS 186-5
-/// §5.4 / RFC 8017 §8.1). Signing the same `(key, msg)` twice produces two
-/// distinct signatures.
+/// §5.4 / RFC 8017 §8.1).
 ///
 /// On success, writes 384 bytes into `sig_out` and returns `Ok = 0`.
 /// Otherwise returns `NullPointer = 10` if `key`, `drbg` or `sig_out` is
 /// NULL or `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5`
 /// if `msg_len` exceeds `PTRDIFF_MAX`; `Uninstantiated = 8` if the DRBG
-/// handle was never instantiated, and `InvalidInput = 5` if it was
+/// handle has no current instantiation, and `InvalidInput = 5` if it was
 /// instantiated by another process, both checked before the module state;
 /// `NotOperational = 1` outside the `Operational` state, including for a
 /// handle created before the module entered `Error`;
@@ -13478,7 +13978,7 @@ pub unsafe extern "C" fn oxi_rsa_3072_sign_pss_sha256(
 /// Otherwise returns `NullPointer = 10` if `drbg`, `n_ptr` or `ct_out` is
 /// NULL, or `label_ptr` or `msg_ptr` is NULL with a non-zero length;
 /// `InvalidInput = 5` if `label_len` or `msg_len` exceeds `PTRDIFF_MAX`;
-/// `Uninstantiated = 8` if the DRBG handle was never instantiated, and
+/// `Uninstantiated = 8` if the DRBG handle has no current instantiation, and
 /// `InvalidInput = 5` if it was instantiated by another process, both
 /// checked before the module state; `NotOperational = 1` if the module is
 /// not operational; `AlgorithmRestricted = 6` if the active profile does
@@ -13555,9 +14055,9 @@ pub unsafe extern "C" fn oxi_rsa_3072_oaep_encrypt_sha256(
 /// `label_len` exceeds `PTRDIFF_MAX`; `NotOperational = 1` outside the
 /// `Operational` state, including for a handle created before the module
 /// entered `Error`; or `AlgorithmRestricted = 6` if the active profile
-/// does not admit RSA-3072 OAEP. All OAEP decode failures (bad `Y` byte,
-/// `lHash'` mismatch, malformed `PS`, missing `0x01` delimiter, wrong
-/// label) return `InvalidInput = 5`, whichever check failed. That their
+/// does not admit RSA-3072 OAEP. A ciphertext not below the modulus and all
+/// OAEP decode failures (bad `Y` byte, `lHash'` mismatch, malformed `PS`,
+/// missing `0x01` delimiter, wrong label) return `InvalidInput = 5`, whichever check failed. That their
 /// timing does not distinguish the checks is unproven: the timing test
 /// measures valid encodings only. Nothing is written to `out_ptr` or
 /// `out_actual_len` on a failure.
@@ -13637,12 +14137,13 @@ pub unsafe extern "C" fn oxi_rsa_3072_oaep_decrypt_sha256(
 ///
 /// Returns, in this order: `NullPointer = 10` for a NULL `drbg` or
 /// `out_key`; `InvalidInput = 5` for a DRBG handle instantiated by
-/// another process and `Uninstantiated = 8` for one never instantiated,
-/// both checked before the module state; `NotOperational = 1` when the
-/// module is not operational; `AlgorithmRestricted = 6` when the active
+/// another process and `Uninstantiated = 8` for one with no
+/// current instantiation, both checked before the module state;
+/// `NotOperational = 1` when the module is not operational;
+/// `AlgorithmRestricted = 6` when the active
 /// profile does not admit RSA-4096 key generation; `InvalidInput = 5`
-/// when `e` is even or below 65537, checked before any draw; the DRBG's
-/// codes when it produces no output; `InvalidInput = 5` when prime
+/// when `e` is even or below 65537 (unproven: no test passes such an `e`);
+/// the DRBG's codes when it produces no output; `InvalidInput = 5` when prime
 /// sampling exceeds its retry budget; and
 /// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
 /// after which the module is in its error state. On any failure
@@ -13815,14 +14316,13 @@ pub unsafe extern "C" fn oxi_rsa_4096_sign_pkcs1_v15_sha256(
 
 /// Sign `msg` with RSASSA-PSS SHA-256 under the RSA-4096 private-key
 /// handle, sampling a fresh 32-byte salt from `drbg` per call (FIPS 186-5
-/// §5.4 / RFC 8017 §8.1). Signing the same `(key, msg)` twice produces two
-/// distinct signatures.
+/// §5.4 / RFC 8017 §8.1).
 ///
 /// On success, writes 512 bytes into `sig_out` and returns `Ok = 0`.
 /// Otherwise returns `NullPointer = 10` if `key`, `drbg` or `sig_out` is
 /// NULL or `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5`
 /// if `msg_len` exceeds `PTRDIFF_MAX`; `Uninstantiated = 8` if the DRBG
-/// handle was never instantiated, and `InvalidInput = 5` if it was
+/// handle has no current instantiation, and `InvalidInput = 5` if it was
 /// instantiated by another process, both checked before the module state;
 /// `NotOperational = 1` outside the `Operational` state, including for a
 /// handle created before the module entered `Error`;
@@ -13883,7 +14383,7 @@ pub unsafe extern "C" fn oxi_rsa_4096_sign_pss_sha256(
 /// Otherwise returns `NullPointer = 10` if `drbg`, `n_ptr` or `ct_out` is
 /// NULL, or `label_ptr` or `msg_ptr` is NULL with a non-zero length;
 /// `InvalidInput = 5` if `label_len` or `msg_len` exceeds `PTRDIFF_MAX`;
-/// `Uninstantiated = 8` if the DRBG handle was never instantiated, and
+/// `Uninstantiated = 8` if the DRBG handle has no current instantiation, and
 /// `InvalidInput = 5` if it was instantiated by another process, both
 /// checked before the module state; `NotOperational = 1` if the module is
 /// not operational; `AlgorithmRestricted = 6` if the active profile does
@@ -13960,9 +14460,9 @@ pub unsafe extern "C" fn oxi_rsa_4096_oaep_encrypt_sha256(
 /// `label_len` exceeds `PTRDIFF_MAX`; `NotOperational = 1` outside the
 /// `Operational` state, including for a handle created before the module
 /// entered `Error`; or `AlgorithmRestricted = 6` if the active profile
-/// does not admit RSA-4096 OAEP. All OAEP decode failures (bad `Y` byte,
-/// `lHash'` mismatch, malformed `PS`, missing `0x01` delimiter, wrong
-/// label) return `InvalidInput = 5`, whichever check failed. That their
+/// does not admit RSA-4096 OAEP. A ciphertext not below the modulus and all
+/// OAEP decode failures (bad `Y` byte, `lHash'` mismatch, malformed `PS`,
+/// missing `0x01` delimiter, wrong label) return `InvalidInput = 5`, whichever check failed. That their
 /// timing does not distinguish the checks is unproven: the timing test
 /// measures valid encodings only. Nothing is written to `out_ptr` or
 /// `out_actual_len` on a failure.

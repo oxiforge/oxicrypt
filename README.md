@@ -519,17 +519,17 @@ logs the stored run record, or that there is none for the set.
 ```bash
 # Single-algorithm, single-mode session — the standard form
 ./target/debug/acvp-harness demo-run \
-    --cert client.pem --key client.key --totp-secret <hex> \
+    --cert client.pem --key client.key --totp-secret <b64> \
     --algorithm ECDSA --mode sigGen
 
 # Hardware-key (PKCS#11 / YubiKey) session — adds --pkcs11-key
 ./target/debug/acvp-harness demo-run \
-    --cert client.pem --pkcs11-key 'pkcs11:object=...' --totp-secret <hex> \
+    --cert client.pem --pkcs11-key 'pkcs11:object=...' --totp-secret <b64> \
     --algorithm ACVP-AES-CTR
 ```
 
 The `demo-run` subcommand implements the full ACVP REST protocol: login
-with TOTP-signed JWT, register a single algorithm/mode capability, fetch
+with a TOTP code, register a single algorithm/mode capability, fetch
 the resulting vector sets, dispatch them through the registered handler,
 submit answers, and poll for verdicts.
 
@@ -559,7 +559,7 @@ gets a per-session directory `<sessions-dir>/<tsId>-<vsId>/` (default
 `acvts-demo/sessions/`, configurable with `--sessions-dir`) holding
 `prompt.json` (written at fetch), `response.json` (the exact POST body,
 written after compute and **before** the first submit attempt),
-`submit-status.txt` (`PENDING` → `SUBMITTED` → grader verdict), and
+`submit-status.txt` (`PENDING` → `SUBMITTED` → grader verdict or `POLL_TIMEOUT`), and
 `run.json` (the acceleration setting and the implementations that served).
 A second run of the same ids renames an earlier `response.json` and
 `submit-status.txt` to `<name>.prev`. If the submit dies — for example on a TLS keep-alive broken pipe after a

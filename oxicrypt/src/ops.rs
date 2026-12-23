@@ -281,6 +281,8 @@ impl Module {
     /// profile refuses with [`Error::AlgorithmRestricted`]: HKDF over
     /// SHA-256 is refused under every CNSA profile in every form. After the
     /// profile check, an empty `ikm` is refused with [`Error::InvalidInput`].
+    /// A module that is not operational, or fails during the call, gives
+    /// [`Error::NotOperational`].
     pub fn hkdf_sha256_extract(
         self,
         salt: Option<&[u8]>,
@@ -310,7 +312,9 @@ impl Module {
     /// profile refuses with [`Error::AlgorithmRestricted`]. A `len` above
     /// [`HKDF_SHA256_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
     /// before anything is allocated or called. After the profile check, a
-    /// `len` of 0 is refused with [`Error::InvalidInput`].
+    /// `len` of 0 is refused with [`Error::InvalidInput`]. A module that is
+    /// not operational, or fails during the call, gives
+    /// [`Error::NotOperational`].
     pub fn hkdf_sha256_expand(
         self,
         prk: &HkdfSha256Prk,
@@ -345,7 +349,8 @@ impl Module {
     /// profile refuses with [`Error::AlgorithmRestricted`]. Under `Cnsa1`,
     /// `Cnsa2` and `Migration` call [`Module::hkdf_sha384`], the one-call
     /// HKDF. After the profile check, an empty `ikm` is refused with
-    /// [`Error::InvalidInput`].
+    /// [`Error::InvalidInput`]. A module that is not operational, or fails
+    /// during the call, gives [`Error::NotOperational`].
     pub fn hkdf_sha384_extract(
         self,
         salt: Option<&[u8]>,
@@ -377,7 +382,8 @@ impl Module {
     /// HKDF. A `len` above [`HKDF_SHA384_MAX_OKM_LEN`] is refused with
     /// [`Error::OutputTooLong`] before anything is allocated or called.
     /// After the profile check, a `len` of 0 is refused with
-    /// [`Error::InvalidInput`].
+    /// [`Error::InvalidInput`]. A module that is not operational, or fails
+    /// during the call, gives [`Error::NotOperational`].
     pub fn hkdf_sha384_expand(
         self,
         prk: &HkdfSha384Prk,
@@ -413,7 +419,8 @@ impl Module {
     /// gives [`Error::AlgorithmRestricted`]. A `len` above
     /// [`HKDF_SHA256_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
     /// before anything is allocated or called; an empty `ikm` or a `len` of
-    /// 0 is [`Error::InvalidInput`].
+    /// 0 is [`Error::InvalidInput`]. A module that is not operational, or
+    /// fails during the call, gives [`Error::NotOperational`].
     pub fn hkdf_sha256(
         self,
         salt: Option<&[u8]>,
@@ -438,7 +445,8 @@ impl Module {
     /// gives [`Error::AlgorithmRestricted`]. A `len` above
     /// [`HKDF_SHA384_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
     /// before anything is allocated or called; an empty `ikm` or a `len` of
-    /// 0 is [`Error::InvalidInput`].
+    /// 0 is [`Error::InvalidInput`]. A module that is not operational, or
+    /// fails during the call, gives [`Error::NotOperational`].
     pub fn hkdf_sha384(
         self,
         salt: Option<&[u8]>,
@@ -463,7 +471,8 @@ impl Module {
     /// gives [`Error::AlgorithmRestricted`]. A `len` above
     /// [`HKDF_SHA512_MAX_OKM_LEN`] is refused with [`Error::OutputTooLong`]
     /// before anything is allocated or called; an empty `ikm` or a `len` of
-    /// 0 is [`Error::InvalidInput`].
+    /// 0 is [`Error::InvalidInput`]. A module that is not operational, or
+    /// fails during the call, gives [`Error::NotOperational`].
     pub fn hkdf_sha512(
         self,
         salt: Option<&[u8]>,
@@ -489,7 +498,8 @@ impl Module {
     /// refused with [`Error::OutputTooLong`] before anything is allocated or
     /// called; a `password` under 10 bytes, a `salt` under 16 bytes,
     /// `iterations` under 1,000 or a `len` under 14 is
-    /// [`Error::InvalidInput`].
+    /// [`Error::InvalidInput`]. A module that is not operational, or fails
+    /// during the call, gives [`Error::NotOperational`].
     pub fn pbkdf2_hmac_sha256(
         self,
         password: &[u8],
@@ -510,7 +520,8 @@ impl Module {
     /// refused with [`Error::OutputTooLong`] before anything is allocated or
     /// called; a `password` under 10 bytes, a `salt` under 16 bytes,
     /// `iterations` under 1,000 or a `len` under 14 is
-    /// [`Error::InvalidInput`].
+    /// [`Error::InvalidInput`]. A module that is not operational, or fails
+    /// during the call, gives [`Error::NotOperational`].
     pub fn pbkdf2_hmac_sha384(
         self,
         password: &[u8],
@@ -531,7 +542,8 @@ impl Module {
     /// refused with [`Error::OutputTooLong`] before anything is allocated or
     /// called; a `password` under 10 bytes, a `salt` under 16 bytes,
     /// `iterations` under 1,000 or a `len` under 14 is
-    /// [`Error::InvalidInput`].
+    /// [`Error::InvalidInput`]. A module that is not operational, or fails
+    /// during the call, gives [`Error::NotOperational`].
     pub fn pbkdf2_hmac_sha512(
         self,
         password: &[u8],
@@ -550,7 +562,9 @@ impl Module {
     /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
     /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
     /// anything is allocated or called; a `key` under 14 bytes, a `label`
-    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`].
+    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`]. A
+    /// module that is not operational, or fails during the call, gives
+    /// [`Error::NotOperational`].
     pub fn kbkdf_counter_hmac_sha256(
         self,
         key: &[u8],
@@ -574,7 +588,9 @@ impl Module {
     /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
     /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
     /// anything is allocated or called; a `key` under 14 bytes, a `label`
-    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`].
+    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`]. A
+    /// module that is not operational, or fails during the call, gives
+    /// [`Error::NotOperational`].
     pub fn kbkdf_counter_hmac_sha384(
         self,
         key: &[u8],
@@ -598,7 +614,9 @@ impl Module {
     /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
     /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
     /// anything is allocated or called; a `key` under 14 bytes, a `label`
-    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`].
+    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`]. A
+    /// module that is not operational, or fails during the call, gives
+    /// [`Error::NotOperational`].
     pub fn kbkdf_counter_hmac_sha512(
         self,
         key: &[u8],
@@ -623,7 +641,8 @@ impl Module {
     /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
     /// anything is allocated or called; a `key` under 14 bytes, an `iv` of
     /// any length but 32, a `label` containing a 0x00 byte or a `len` of 0
-    /// is [`Error::InvalidInput`].
+    /// is [`Error::InvalidInput`]. A module that is not operational, or fails
+    /// during the call, gives [`Error::NotOperational`].
     pub fn kbkdf_feedback_hmac_sha256(
         self,
         key: &[u8],
@@ -648,7 +667,8 @@ impl Module {
     /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
     /// anything is allocated or called; a `key` under 14 bytes, an `iv` of
     /// any length but 48, a `label` containing a 0x00 byte or a `len` of 0
-    /// is [`Error::InvalidInput`].
+    /// is [`Error::InvalidInput`]. A module that is not operational, or fails
+    /// during the call, gives [`Error::NotOperational`].
     pub fn kbkdf_feedback_hmac_sha384(
         self,
         key: &[u8],
@@ -673,7 +693,8 @@ impl Module {
     /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
     /// anything is allocated or called; a `key` under 14 bytes, an `iv` of
     /// any length but 64, a `label` containing a 0x00 byte or a `len` of 0
-    /// is [`Error::InvalidInput`].
+    /// is [`Error::InvalidInput`]. A module that is not operational, or fails
+    /// during the call, gives [`Error::NotOperational`].
     pub fn kbkdf_feedback_hmac_sha512(
         self,
         key: &[u8],
@@ -697,7 +718,9 @@ impl Module {
     /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
     /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
     /// anything is allocated or called; a `key` under 14 bytes, a `label`
-    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`].
+    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`]. A
+    /// module that is not operational, or fails during the call, gives
+    /// [`Error::NotOperational`].
     pub fn kbkdf_double_pipeline_hmac_sha256(
         self,
         key: &[u8],
@@ -721,7 +744,9 @@ impl Module {
     /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
     /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
     /// anything is allocated or called; a `key` under 14 bytes, a `label`
-    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`].
+    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`]. A
+    /// module that is not operational, or fails during the call, gives
+    /// [`Error::NotOperational`].
     pub fn kbkdf_double_pipeline_hmac_sha384(
         self,
         key: &[u8],
@@ -745,7 +770,9 @@ impl Module {
     /// admit it gives [`Error::AlgorithmRestricted`]. A `len` above
     /// [`KDF_MAX_OUT_LEN`] is refused with [`Error::OutputTooLong`] before
     /// anything is allocated or called; a `key` under 14 bytes, a `label`
-    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`].
+    /// containing a 0x00 byte or a `len` of 0 is [`Error::InvalidInput`]. A
+    /// module that is not operational, or fails during the call, gives
+    /// [`Error::NotOperational`].
     pub fn kbkdf_double_pipeline_hmac_sha512(
         self,
         key: &[u8],
@@ -1302,8 +1329,8 @@ impl Module {
     /// over 2^61 − 1 bytes (SP 800-38D §5.2.1.1); [`Error::Internal`] when
     /// the library cannot allocate its staging memory;
     /// [`Error::KeyExhausted`] for a key at its limit, with no IV drawn;
-    /// [`Error::Uninstantiated`] for a DRBG never instantiated; and, from
-    /// the DRBG reseeding itself, [`Error::Busy`], which costs one
+    /// [`Error::Uninstantiated`] for a DRBG with no current instantiation;
+    /// and, from the DRBG reseeding itself, [`Error::Busy`], which costs one
     /// invocation of the key, or [`Error::EntropyUnavailable`]. A module
     /// that fails during the call returns [`Error::NotOperational`].
     pub fn aes_gcm_seal(
@@ -2214,7 +2241,7 @@ const ML_KEM_D_LEN: usize = 32;
 macro_rules! rbg_errors_doc {
     () => {
         concat!(
-            "A DRBG never instantiated is [`Error::Uninstantiated`], with nothing drawn, ",
+            "A DRBG with no current instantiation is [`Error::Uninstantiated`], with nothing drawn, ",
             "and one instantiated in another process, as a handle inherited across ",
             "`fork` is, is [`Error::InvalidInput`] until [`Drbg::instantiate`] runs in ",
             "this process; the library's C test `test_inherited_handle_reinstantiate` ",
@@ -2230,9 +2257,11 @@ macro_rules! keygen_errors_doc {
     () => {
         concat!(
             "A failed pairwise consistency test is [`Error::ConditionalTestFailed`], ",
-            "after which the module is in its error state and every call returns ",
-            "[`Error::NotOperational`]. A profile that does not admit the parameter ",
-            "set or the DRBG is [`Error::AlgorithmRestricted`]."
+            "after which the module is in its error state and every call that reaches its ",
+            "state check returns [`Error::NotOperational`], as on any module that is not ",
+            "operational; an argument refused before that check keeps its own error. A ",
+            "profile that does not admit the parameter set or the DRBG is ",
+            "[`Error::AlgorithmRestricted`]."
         )
     };
 }
@@ -2315,7 +2344,8 @@ macro_rules! ml_dsa_wrappers {
                 "key imported into the module. A failed pairwise consistency test is ",
                 "[`Error::ConditionalTestFailed`], as for [`Module::", stringify!($keygen),
                 "`]. A profile that does not admit the parameter set is ",
-                "[`Error::AlgorithmRestricted`]."
+                "[`Error::AlgorithmRestricted`], and a module that is not operational ",
+                "[`Error::NotOperational`]."
             )]
             pub fn $expand_key(self, seed: &$Seed) -> Result<($Pk, $Sk), Error> {
                 let mut pk = [0u8; crate::$pk_len];
@@ -2333,7 +2363,10 @@ macro_rules! ml_dsa_wrappers {
             #[doc = concat!(
                 "Deterministic ML-DSA-", $set, " signature of `msg` under context `ctx` ",
                 "(FIPS 204 §5.2). The library refuses a context over 255 bytes with ",
-                "[`Error::InvalidInput`]."
+                "[`Error::InvalidInput`]. It returns the same error when the signing ",
+                "loop reaches its iteration bound, [`Error::AlgorithmRestricted`] under ",
+                "a profile that does not admit the parameter set, and ",
+                "[`Error::NotOperational`] when the module is not operational."
             )]
             pub fn $sign(self, sk: &$Sk, msg: &[u8], ctx: &[u8]) -> Result<$Sig, Error> {
                 let mut sig = [0u8; crate::$sig_len];
@@ -2356,8 +2389,10 @@ macro_rules! ml_dsa_wrappers {
 
             #[doc = concat!(
                 "ML-DSA-", $set, " verification (FIPS 204 §5.3). A signature that does ",
-                "not verify, and a signature or key that does not decode, are both ",
-                "[`Error::SignatureInvalid`]."
+                "not verify, a signature or key that does not decode and a context over ",
+                "255 bytes are all [`Error::SignatureInvalid`]. A profile that does not ",
+                "admit the parameter set is [`Error::AlgorithmRestricted`], and a module ",
+                "that is not operational [`Error::NotOperational`]."
             )]
             pub fn $verify(
                 self,
@@ -2464,7 +2499,8 @@ macro_rules! ml_kem_wrappers {
                 "key imported into the module. A failed pairwise consistency test is ",
                 "[`Error::ConditionalTestFailed`], as for [`Module::", stringify!($keygen),
                 "`]. A profile that does not admit the parameter set is ",
-                "[`Error::AlgorithmRestricted`]."
+                "[`Error::AlgorithmRestricted`], and a module that is not operational ",
+                "[`Error::NotOperational`]."
             )]
             pub fn $expand_key(self, seed: &$Seed) -> Result<($Ek, $Dk), Error> {
                 let mut ek = [0u8; crate::$ek_len];
@@ -2499,7 +2535,8 @@ macro_rules! ml_kem_wrappers {
             #[doc = rbg_errors_doc!()]
             #[doc = concat!(
                 "A profile that does not admit the parameter set or the DRBG is ",
-                "[`Error::AlgorithmRestricted`]."
+                "[`Error::AlgorithmRestricted`], and a module that is not operational ",
+                "[`Error::NotOperational`]."
             )]
             pub fn $encapsulate(
                 self,
@@ -2527,7 +2564,10 @@ macro_rules! ml_kem_wrappers {
                 "ML-KEM-", $set, " decapsulation (FIPS 203 Algorithm 21). The module ",
                 "checks `dk` (FIPS 203 §7.3) and refuses one that fails with ",
                 "[`Error::InvalidInput`]. A modified ciphertext is not an error: the ",
-                "scheme returns an implicit-rejection secret (FIPS 203 §6.3)."
+                "scheme returns an implicit-rejection secret (FIPS 203 §6.3). A profile ",
+                "that does not admit the parameter set is ",
+                "[`Error::AlgorithmRestricted`], and a module that is not operational ",
+                "[`Error::NotOperational`]."
             )]
             pub fn $decapsulate(self, dk: &$Dk, ct: &$Ct) -> Result<SharedSecret, Error> {
                 let mut ss = SharedSecret::zeroed();
@@ -2641,7 +2681,7 @@ pub struct GcmSealed {
 /// built by [`Module::aes_gcm_key`] and its `_with_count` and `_with_limit`
 /// forms.
 ///
-/// Freed exactly once, when dropped; the library zeroes the key schedule.
+/// Freed when dropped; the library zeroes the key schedule.
 pub struct AesGcmKey {
     ptr: NonNull<sys::OxiAesGcmKey>,
 }
@@ -2671,7 +2711,7 @@ impl core::fmt::Debug for AesGcmKey {
 /// of block-cipher invocations, built by [`Module::aes_ccm_key`] and
 /// [`Module::aes_ccm_key_with_count`].
 ///
-/// Freed exactly once, when dropped; the library zeroes the key schedule.
+/// Freed when dropped; the library zeroes the key schedule.
 pub struct AesCcmKey {
     ptr: NonNull<sys::OxiAesCcmKey>,
     tag_len: usize,
@@ -2708,7 +2748,7 @@ impl AesCcmKey {
 
 /// An AES-CBC key held by the library, built by [`Module::aes_cbc_key`].
 ///
-/// Freed exactly once, when dropped; the library zeroes the key schedule.
+/// Freed when dropped; the library zeroes the key schedule.
 pub struct AesCbcKey {
     ptr: NonNull<sys::OxiAesCbcKey>,
 }
@@ -2736,7 +2776,7 @@ impl core::fmt::Debug for AesCbcKey {
 
 /// An AES-CTR key held by the library, built by [`Module::aes_ctr_key`].
 ///
-/// Freed exactly once, when dropped; the library zeroes the key schedule.
+/// Freed when dropped; the library zeroes the key schedule.
 pub struct AesCtrKey {
     ptr: NonNull<sys::OxiAesCtrKey>,
 }
@@ -2794,7 +2834,7 @@ impl core::fmt::Debug for AesXtsKey {
 /// An AES key-wrap key held by the library, for KW and KWP with the
 /// forward and the inverse cipher, built by [`Module::aes_kw_key`].
 ///
-/// Freed exactly once, when dropped; the library zeroes the key schedule.
+/// Freed when dropped; the library zeroes the key schedule.
 pub struct AesKwKey {
     ptr: NonNull<sys::OxiAesKwKey>,
 }
@@ -2823,7 +2863,7 @@ impl core::fmt::Debug for AesKwKey {
 /// A CMAC key held by the library with its MAC length, built by
 /// [`Module::aes_cmac_key`].
 ///
-/// Freed exactly once, when dropped; the library zeroes the key schedule.
+/// Freed when dropped; the library zeroes the key schedule.
 pub struct AesCmacKey {
     ptr: NonNull<sys::OxiAesCmacKey>,
     mac_len: usize,
@@ -2943,8 +2983,8 @@ impl Drbg {
     /// profile does not admit the DRBG, [`Error::InvalidInput`] for a handle
     /// instantiated in another process, [`Error::InvalidInput`] for an
     /// `additional` longer than the DRBG accepts, then
-    /// [`Error::Uninstantiated`] for a DRBG never instantiated, and from the
-    /// draw [`Error::Busy`] (retry after a pause) or
+    /// [`Error::Uninstantiated`] for a DRBG with no current instantiation,
+    /// and from the draw [`Error::Busy`] (retry after a pause) or
     /// [`Error::EntropyUnavailable`], after which the module is in its error
     /// state.
     pub fn reseed(&mut self, additional: &[u8]) -> Result<(), Error> {
@@ -2970,7 +3010,7 @@ impl Drbg {
     /// profile does not admit the DRBG, [`Error::InvalidInput`] for a handle
     /// instantiated in another process, [`Error::InvalidInput`] for an
     /// `additional` longer than the DRBG accepts from a reseed, then
-    /// [`Error::Uninstantiated`] for a DRBG never instantiated,
+    /// [`Error::Uninstantiated`] for a DRBG with no current instantiation,
     /// [`Error::OutputTooLong`] for a request over
     /// [`HMAC_DRBG_MAX_REQUEST_LEN`](crate::HMAC_DRBG_MAX_REQUEST_LEN)
     /// bytes, and from the automatic reseed [`Error::Busy`] (retry after a
@@ -3000,7 +3040,8 @@ impl Drbg {
     /// module is operational, [`Error::AlgorithmRestricted`] when the active
     /// profile does not admit the DRBG, [`Error::InvalidInput`] for a handle
     /// instantiated in another process, then [`Error::Uninstantiated`]
-    /// before the first successful [`instantiate`](Self::instantiate).
+    /// for one with no current instantiation, as before the first
+    /// [`instantiate`](Self::instantiate) and after a failed one.
     pub fn strength_bits(&self) -> Result<u32, Error> {
         let mut bits = 0u32;
         // SAFETY: U1; U4 for the handle; `out` points to a live local.

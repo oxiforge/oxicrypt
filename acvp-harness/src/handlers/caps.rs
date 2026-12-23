@@ -1287,8 +1287,11 @@ fn slh_dsa_paramsets_array(filter: Option<&str>) -> JsonValue {
 /// `paramset_filter`:
 /// - `None` → bundled 12-paramSet advertisement.
 /// - `Some(name)` → single-paramSet advertisement, the one-vector-
-///   set-per-session shape (must be validated via
-///   [`is_slh_dsa_paramset`] at the CLI layer first).
+///   set-per-session shape.
+///
+/// # Panics
+///
+/// If `paramset_filter` is not a name [`is_slh_dsa_paramset`] accepts.
 pub fn slh_dsa_keygen_capability(paramset_filter: Option<&str>) -> JsonValue {
     obj(vec![
         ("algorithm", str_val("SLH-DSA")),
@@ -1318,6 +1321,10 @@ pub fn slh_dsa_keygen_capability(paramset_filter: Option<&str>) -> JsonValue {
 ///   `signatureInterfaces: ["internal"]` AND `preHash: [...]` is
 ///   a registration error: *"Expected no pre-hash options with only
 ///   internal interface"* (HTTP 400).
+///
+/// # Panics
+///
+/// If `paramset_filter` is not a name [`is_slh_dsa_paramset`] accepts.
 pub fn slh_dsa_siggen_capability(paramset_filter: Option<&str>) -> JsonValue {
     obj(vec![
         ("algorithm", str_val("SLH-DSA")),
@@ -1347,6 +1354,10 @@ pub fn slh_dsa_siggen_capability(paramset_filter: Option<&str>) -> JsonValue {
 /// internal-interface server-side constraint documented there).
 /// `deterministic` is not advertised on sigVer because verification
 /// is independent of the signer's randomness mode.
+///
+/// # Panics
+///
+/// If `paramset_filter` is not a name [`is_slh_dsa_paramset`] accepts.
 pub fn slh_dsa_sigver_capability(paramset_filter: Option<&str>) -> JsonValue {
     obj(vec![
         ("algorithm", str_val("SLH-DSA")),

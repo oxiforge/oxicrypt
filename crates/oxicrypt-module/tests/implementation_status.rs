@@ -1,5 +1,6 @@
-//! `implementation_status` over a list built here, in each state and under
-//! each setting, and the module after an implementation's self-test failed.
+//! `implementation_status` over a list built here: before initialization,
+//! after a failed one and under each setting; and the module after an
+//! implementation's self-test failed.
 //!
 //! Every test runs in a fresh process of its own (see [`isolated`]).
 

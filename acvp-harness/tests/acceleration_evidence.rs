@@ -398,8 +398,9 @@ const SLH_DSA_SETS: [(&str, usize, usize); 12] = [
     ("SLH-DSA-SHAKE-256f", 32, 49_856),
 ];
 
-/// Vector sets of the parameter sets of ML-KEM, ML-DSA and SLH-DSA that no
-/// vendored one has. The keys and the signatures they need are made here.
+/// Vector sets of the parameter sets of ML-KEM, ML-DSA and SLH-DSA that the
+/// vendored ones have at most a key check for. The keys and the signatures
+/// they need are made here.
 fn parameter_set_prompts(registry: &dispatch::Registry) -> Vec<JsonValue> {
     let set = |service: [&str; 3], group: &str, case: &str| {
         let [algorithm, mode, revision] = service;
