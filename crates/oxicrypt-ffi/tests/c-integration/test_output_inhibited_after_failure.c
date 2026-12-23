@@ -18,8 +18,8 @@
  * the buffer at 0xA5.
  *
  * The failure is reachable only where the seed path is the jitter source;
- * on the operating-system generator path the on-demand test returns 0 and
- * the run reports that.
+ * on the operating-system generator path the on-demand test returns 0, and
+ * this test fails with exit 5, naming the seed path.
  */
 
 #include "oxicrypt.h"

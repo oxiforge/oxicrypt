@@ -1,11 +1,12 @@
 //! Test seams for the seed path, compiled only with the `fault-injection`
-//! feature or in this crate's own tests. In this crate's own tests with the
-//! feature, it also counts the generate temporaries of `crate::wipe` per
-//! thread.
+//! feature or in this crate's own tests.
 //!
-//! Every seam is process-global. Flags and counters live in atomics; the
-//! installed draw, the forced seed choice and the fixed stream each live
-//! in a [`SpinCell`] of their own. With no seam armed, the seed path takes
+//! Every seam of a `fault-injection` build is process-global. Flags and
+//! counters live in atomics; the installed draw, the forced seed choice and
+//! the fixed stream each live in a [`SpinCell`] of their own. The seams that
+//! exist only in this crate's own tests are per thread: the output flip and
+//! the counts of state writes, zeroized drops and, with the feature, the
+//! generate temporaries of `crate::wipe`. With no seam armed, the seed path takes
 //! its production branch unchanged.
 //!
 //! An armed fault is consumed by the next call it names. For the entropy
@@ -148,8 +149,9 @@ fn locked<T>(cell: &'static SpinCell<T>) -> SpinGuard<'static, T> {
     }
 }
 
-/// Resets every seam, empties the seed-path cell so the next draw decides
-/// the path again, and zeroes the counters. Tests call it first.
+/// Resets every process-global seam, empties the seed-path cell so the next
+/// draw decides the path again, and zeroes the process-global counters. The
+/// per-thread seams keep their values. Tests call it first.
 pub fn clear_all() {
     *locked(&DRAW) = None;
     *locked(&FORCED) = None;
@@ -520,6 +522,14 @@ pub fn poison_pipeline() -> Result<(), RbgError> {
 }
 
 /// Draws `out` through the seed path, as instantiate and reseed do.
+///
+/// # Errors
+///
+/// Returns [`RbgError::Busy`] when the seed path's lock is not obtained,
+/// [`RbgError::EntropyUnavailable`] when the entropy source fails,
+/// [`RbgError::NotOperational`] when the module leaves its operational
+/// state, or the error of the draw [`set_get_entropy`] installed. `out` is
+/// then zeroized.
 pub fn draw(out: &mut [u8]) -> Result<(), RbgError> {
     seed::get_entropy(out)
 }
@@ -583,7 +593,8 @@ pub fn set_slow_write(on: bool) {
 /// The value is a comma-separated list of:
 ///
 /// - `seed-stream=<hex>`: the seed path serves the hex bytes in order and
-///   returns [`RbgError::RequestTooLong`] once they are exhausted.
+///   refuses a request longer than what is left with
+///   [`RbgError::RequestTooLong`].
 /// - `poison-entropy`: [`poison_pipeline`].
 /// - `corrupt-next-key`: sets [`corrupt_next_key_armed`].
 /// - `slow-write`: sets [`slow_write_armed`].

@@ -90,6 +90,58 @@ fn final_state_check() {
     });
 }
 
+/// Fails the module at `at` while each keying form absorbs the key.
+fn key_refusal_case<T: Mac>(at: Checkpoint, count: &mut usize) {
+    for form in ["new", "new_internal", "set_key"] {
+        let case = format!("{} {form} {at:?}", T::NAME);
+        let name = "module_failure_while_keying_is_reported";
+        isolated_case(module_path!(), name, &case, || {
+            ensure_initialized();
+            let started = require_self_test_started_token().unwrap();
+            let key = T::VECTOR[0];
+            // The control: the same key is accepted without the fault.
+            let mut mac = T::unkeyed();
+            let before = wipes(Wipe::Object);
+            assert_eq!(mac.key(key), Ok(()));
+            let accepted = wipes(Wipe::Object) - before;
+
+            fail_module_at(at);
+            match form {
+                "new" => assert_eq!(T::gated(key).err(), Some(FAILED)),
+                "new_internal" => assert_eq!(T::internal(key).err(), Some(FAILED)),
+                _ => {
+                    let mut mac = T::unkeyed();
+                    let before = wipes(Wipe::Object);
+                    assert_eq!(mac.key(key), Err(FAILED));
+                    // One wipe by each hash that refuses, then one of each
+                    // of the two states.
+                    let refusals = if at == Checkpoint::InnerKey { 2 } else { 1 };
+                    assert_eq!(wipes(Wipe::Object) - before, accepted + refusals + 2);
+                    assert_eq!(mac.phase_name(), "unkeyed");
+                    assert_eq!(mac.states(), T::unkeyed().states());
+                    let mut out = pattern_out::<T>();
+                    let refused = Err(Error::InvalidInput);
+                    assert_eq!(mac.in_place(&started, &mut out), refused);
+                    assert_eq!(out, pattern_out::<T>());
+                }
+            }
+        });
+        *count += 1;
+    }
+}
+
+/// A module that fails before the inner or before the outer hash absorbs the
+/// padded key: the keying call returns the refusal, both hash states are
+/// zeroized, and the object is unkeyed and gives no output.
+#[test]
+fn module_failure_while_keying_is_reported() {
+    let mut count = 0;
+    for at in [Checkpoint::InnerKey, Checkpoint::OuterKey] {
+        each_mac!(key_refusal_case(at, &mut count));
+    }
+    assert_eq!(count, 2 * 11 * 3);
+}
+
 /// The three output forms give the MAC of the vector, whether the message
 /// goes in as one update or as three.
 fn output_forms_agree<T: Mac>() {

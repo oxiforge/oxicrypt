@@ -3,13 +3,14 @@
 //!
 //! An entry runs its implementation whatever the acceleration setting, and
 //! an accelerated implementation serves only after its entry has passed.
-//! The SHA-224 and SHA-256 self-tests run through the dispatch site
+//! Before the self-tests start and after the module has failed, an entry
+//! fails and runs nothing. The SHA-224 and SHA-256 self-tests run through the dispatch site
 //! `sha256::compress256`.
 
 use crate::keccak::{LANES, Sponge4, permute4_portable};
 use crate::sha256::{BLOCK_SIZE, H0, compress256_portable};
 use core::sync::atomic::{AtomicBool, Ordering};
-use oxicrypt_module::SelfTestFailure;
+use oxicrypt_module::{SelfTestFailure, require_self_test_started};
 use oxicrypt_test_vectors as vectors;
 
 /// Whether the self-test of the portable compression has passed.
@@ -24,6 +25,12 @@ pub(crate) fn compression_portable_tested() -> bool {
 
 pub(crate) fn permutation_portable_tested() -> bool {
     PERMUTATION_PORTABLE.load(Ordering::Relaxed)
+}
+
+/// The state check of each entry: neither the compression functions nor
+/// [`Sponge4`]'s shared code reads the module state.
+fn require_started() -> Result<(), SelfTestFailure> {
+    require_self_test_started().map_err(|_| SelfTestFailure)
 }
 
 /// The result of the self-test of an accelerated implementation. `None` says
@@ -120,10 +127,12 @@ pub(crate) fn compression_portable(vector: &CompressionVector) -> Result<(), Sel
 }
 
 pub(crate) fn self_test_compression_sha_ni() -> Result<(), SelfTestFailure> {
+    require_started()?;
     compression_sha_ni(&COMPRESSION_VECTOR)
 }
 
 pub(crate) fn self_test_compression_portable() -> Result<(), SelfTestFailure> {
+    require_started()?;
     compression_portable(&COMPRESSION_VECTOR)
 }
 
@@ -187,10 +196,12 @@ pub(crate) fn permutation_portable(vector: &PermutationVector<'_>) -> Result<(),
 }
 
 pub(crate) fn self_test_permutation_avx2() -> Result<(), SelfTestFailure> {
+    require_started()?;
     permutation_avx2(&PERMUTATION_VECTOR)
 }
 
 pub(crate) fn self_test_permutation_portable() -> Result<(), SelfTestFailure> {
+    require_started()?;
     permutation_portable(&PERMUTATION_VECTOR)
 }
 

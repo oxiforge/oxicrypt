@@ -164,7 +164,9 @@ pub trait PrfHmac<const L: usize>: Sized {
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests); the HMAC is built by its `new_internal` constructor.
+    /// self-tests), and when the hashing of the key finds the module outside
+    /// the operational and self-test states; the HMAC is built by its
+    /// `new_internal` constructor.
     fn prf_new(key: &[u8]) -> Result<Self, Error>;
     /// Absorb more input.
     fn prf_update(&mut self, data: &[u8]);

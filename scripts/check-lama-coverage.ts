@@ -7,17 +7,19 @@
 //     bun scripts/check-lama-coverage.ts --guard-sweep <dir> <expected-count>
 //
 // <repo-root> defaults to the current directory. It must contain the root
-// `Cargo.toml` and every workspace member it lists,
-// `docs/llm-api-manifest/llm-api.yaml` and the baseline file named below; the
-// pre-push wrapper passes an extracted copy of the revision being pushed.
+// `Cargo.toml`, every workspace member it lists and
+// `docs/llm-api-manifest/llm-api.yaml`; a missing baseline file, named below,
+// counts as an empty one. The pre-push wrapper passes an extracted copy of
+// the revision being pushed.
 //
 // `--list` prints every uncovered item, one per line in baseline format, and
-// exits 0. It is a diagnostic. The baseline only shrinks, so a new item gets a
+// exits 0 unless the guard sweep fails or the scan could not be trusted. It
+// is a diagnostic. The baseline only shrinks, so a new item gets a
 // manifest entry, never a baseline line; scripts/check-lama-manifests.sh fails
 // when the baseline gains a line relative to its merge base with origin/main.
 //
-// Exit codes: 0 covered · 1 an item is missing, a baseline line is stale, or
-// the scan could not be trusted · 2 usage error.
+// Exit codes: 0 covered · 1 the guard sweep failed, an item is missing, a
+// baseline line is stale, or the scan could not be trusted · 2 usage error.
 //
 // The roster is every workspace member with a library target, wherever it
 // sits in the tree, except members with `publish = false` and
@@ -39,7 +41,7 @@
 //     `oxicrypt_module::require_self_test_started` instead, which is not a
 //     service gate and is not in GATES;
 //   - `*_self_test` functions (a name that is `self_test` or ends in
-//     `_self_test`), which the crate's `KATS` slice already carries.
+//     `_self_test`), which no caller invokes directly.
 //
 // Excluded besides: a module named `seam` that is `#[doc(hidden)]` and stands
 // behind a `cfg` on a feature. It holds test entry points, and no shipped
@@ -59,7 +61,8 @@
 // only the crate-root function.
 //
 // Guard sweep: before the coverage check, every `pub fn *_internal` under
-// `crates/`, and every other function named in GUARDED_EXTRA, must have
+// `crates/`, every other function named in GUARDED_EXTRA, and every function
+// a macro in GUARDED_MACROS defines, `tests` directories left out, must have
 // `require_self_test_started()?;` as the first statement of its body (or
 // `let started = require_self_test_started_token()?;`, which runs that guard
 // and keeps its proof), or, for a function in SERVICE_GATED,
@@ -75,8 +78,8 @@
 // name all twelve.
 //
 // The baseline file lists uncovered items the check tolerates. An item on it
-// does not fail the check; a line that no longer names an uncovered item does,
-// so the list can only shrink.
+// does not fail the check; a line that no longer names an uncovered item does.
+// scripts/check-lama-manifests.sh refuses an added line.
 
 import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import { basename, dirname, join } from "path";
@@ -673,7 +676,8 @@ function manifestNames(text: string): Map<string, Set<string>> {
 
 // ── guard sweep ──────────────────────────────────────────────────────────
 
-/// Public `*_internal` functions plus the extra guarded functions below.
+/// Public `*_internal` functions, those that GUARDED_MACROS define included,
+/// plus the extra guarded functions below.
 const GUARDED_COUNT = 180;
 
 /// Service entry points of the KDF, TLS KDF, AES-mode and CMAC crates, approved

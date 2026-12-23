@@ -55,9 +55,11 @@ const SET_KEY: [&str; 2] = [
     "let started = require_self_test_started_token()?;",
 ];
 
-/// The `BlockHash` methods that work on a hash object where it lies, and
-/// their whole bodies: each passes the object itself to the hash.
-const ADAPTERS: [(&str, &str); 4] = [
+/// `Hmac::unkey`, and the `BlockHash` methods that work on a hash object
+/// where it lies, with their whole bodies: `unkey` assigns an unkeyed object,
+/// and each method passes the object itself to the hash.
+const ADAPTERS: [(&str, &str); 5] = [
+    ("unkey", "{ *self = Self::empty(); }"),
     ("block_update", "{ <$t>::update(self, data); }"),
     ("block_refusal", "{ <$t>::refusal(self) }"),
     ("block_refuse", "{ <$t>::refuse_in_place(self); }"),
@@ -135,8 +137,9 @@ fn in_place_faults(src: &str) -> Vec<String> {
 
 /// `set_key`, `finalize_in_place` and the functions they call hold no
 /// binding or temporary of a hash type or of `Hmac`, and assign neither
-/// state: the one exemption is the hash object that shortens a long key.
-/// The `BlockHash` methods they reach the hash through make no copy either.
+/// state, with two exemptions: the hash object that shortens a long key, and
+/// `unkey`, which puts an unkeyed object in the place of a refused one. The
+/// `BlockHash` methods they reach the hash through make no copy either.
 #[test]
 fn hmac_keys_in_place() {
     let src = read_source(HMAC_LIB);
@@ -185,6 +188,10 @@ fn hmac_keys_in_place() {
         (
             "<$t>::refuse_in_place(self);",
             "<$t>::refuse_in_place(&mut self.clone());",
+        ),
+        (
+            "        *self = Self::empty();\n",
+            "        let _keyed = core::mem::replace(self, Self::empty());\n",
         ),
     ] {
         let faults = in_place_faults(&changed(&src, from, to));

@@ -12,10 +12,13 @@ use super::{
     SHAKE128_RATE, compression_portable, compression_sha_ni, outcome, permutation_avx2,
     permutation_portable,
 };
-use crate::common::{accel, initialize_under, isolated, isolated_case};
+use crate::common::{accel, ensure_initialized, initialize_under, isolated, isolated_case, start};
 use crate::seam::{Run, runs};
 use crate::{ALGORITHM_SELF_TESTS, IMPLEMENTATIONS, KATS};
-use oxicrypt_module::{Acceleration, Implementation, KatEntry, SelfTestFailure};
+use oxicrypt_module::{
+    Acceleration, Error, Implementation, ImplementationStatus, KatEntry, SelfTestFailure, State,
+    enter_error_state, implementation_status,
+};
 use std::vec::Vec;
 
 /// What the tests need of an entry of [`IMPLEMENTATIONS`] beside the entry.
@@ -172,6 +175,7 @@ fn implementation_entries_are_registered_plainly() {
 
 #[test]
 fn implementation_self_tests_fail_on_a_changed_vector() {
+    ensure_initialized();
     for (entry, row, kat) in runnable() {
         assert_eq!((kat.run)(), Ok(()), "{}", kat.name);
         assert!((entry.tested)(), "{}", kat.name);
@@ -215,6 +219,7 @@ const ALL_RUNS: [Run; 4] = [
 /// processor that gives it, through the entry of the list.
 #[test]
 fn self_test_without_the_instructions_computes_nothing() {
+    ensure_initialized();
     let before = ALL_RUNS.map(runs);
     assert_eq!(outcome(None), Ok(()));
     // Miri cannot run a probe.
@@ -248,6 +253,56 @@ fn implementation_self_tests_run_their_implementation() {
                         let expected = if run == row.run { row.times } else { 0 };
                         assert_eq!(runs(run) - before, expected, "{} {run:?}", kat.name);
                     }
+                }
+            },
+        );
+    }
+}
+
+/// Outside the self-tests and normal operation each entry of the list fails,
+/// runs no implementation and leaves its own untested. The module starts
+/// here without these entries, so any status but `NotTested` is a refused
+/// entry's doing.
+#[test]
+fn implementation_self_tests_refuse_outside_the_started_states() {
+    let refuse = |state: State| {
+        let refused = Err(Error::NotOperational { current: state });
+        assert_eq!(KATS.len(), ALGORITHM_SELF_TESTS + IMPLEMENTATIONS.len());
+        for (kat, entry) in KATS[ALGORITHM_SELF_TESTS..].iter().zip(IMPLEMENTATIONS) {
+            let before = ALL_RUNS.map(runs);
+            assert_eq!((kat.run)(), Err(SelfTestFailure), "{}", kat.name);
+            assert_eq!(ALL_RUNS.map(runs), before, "{}", kat.name);
+            assert!(!(entry.tested)(), "{}", kat.name);
+            assert_eq!(implementation_status(IMPLEMENTATIONS, entry), refused);
+        }
+    };
+    let start_untested = || {
+        start::start(
+            Acceleration::Off,
+            &[(&KATS[..ALGORITHM_SELF_TESTS], IMPLEMENTATIONS)],
+        );
+        for entry in IMPLEMENTATIONS {
+            assert_eq!(
+                implementation_status(IMPLEMENTATIONS, entry),
+                Ok(ImplementationStatus::NotTested),
+                "{}",
+                entry.self_test
+            );
+        }
+    };
+    for case in ["power-off", "error"] {
+        isolated_case(
+            module_path!(),
+            "implementation_self_tests_refuse_outside_the_started_states",
+            case,
+            || {
+                if case == "power-off" {
+                    refuse(State::PowerOff);
+                    start_untested();
+                } else {
+                    start_untested();
+                    enter_error_state("test");
+                    refuse(State::Error);
                 }
             },
         );

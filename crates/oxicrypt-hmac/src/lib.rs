@@ -225,7 +225,8 @@ impl<H: BlockHash<B, L>, const B: usize, const L: usize> Hmac<H, B, L> {
     /// In this order, returns [`Error::NotOperational`] unless the module is
     /// operational, [`Error::AlgorithmRestricted`] under a profile that does
     /// not permit this variant, and [`Error::InvalidInput`] for a key under
-    /// 14 or over 65,536 bytes.
+    /// 14 or over 65,536 bytes. The first also comes when the hashing of the
+    /// key finds the module outside the operational and self-test states.
     pub fn new(key: &[u8]) -> Result<Self, Error> {
         Self::admit(key)?;
         Self::new_internal(key)
@@ -239,7 +240,9 @@ impl<H: BlockHash<B, L>, const B: usize, const L: usize> Hmac<H, B, L> {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] unless
-    /// [`oxicrypt_module::require_self_test_started`] admits the call.
+    /// [`oxicrypt_module::require_self_test_started`] admits the call, and
+    /// when the hashing of the key finds the module outside the operational
+    /// and self-test states.
     #[doc(hidden)]
     pub fn new_internal(key: &[u8]) -> Result<Self, Error> {
         let started = require_self_test_started_token()?;
@@ -289,7 +292,13 @@ impl<H: BlockHash<B, L>, const B: usize, const L: usize> Hmac<H, B, L> {
     }
 
     /// Keys an unkeyed object where it lies (FIPS 198-1 §4, steps 1 to 4
-    /// and 7). An error leaves it unkeyed.
+    /// and 7).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotOperational`] when the hashing of the key finds the
+    /// module outside the operational and self-test states. The object is
+    /// then unkeyed, and any keyed state it held is zeroized.
     fn absorb_key(&mut self, started: &SelfTestStarted, key: &[u8]) -> Result<(), Error> {
         let mut k0 = Zeroizing::new([0u8; B]);
         if key.len() > B {
@@ -308,10 +317,28 @@ impl<H: BlockHash<B, L>, const B: usize, const L: usize> Hmac<H, B, L> {
             *inner = k ^ IPAD_BYTE;
             *outer = k ^ OPAD_BYTE;
         }
+        #[cfg(any(test, feature = "fault-injection"))]
+        oxicrypt_sha::seam::reach(oxicrypt_sha::seam::Checkpoint::InnerKey);
         self.inner.block_update(&*inner_key);
+        #[cfg(any(test, feature = "fault-injection"))]
+        oxicrypt_sha::seam::reach(oxicrypt_sha::seam::Checkpoint::OuterKey);
         self.outer.block_update(&*outer_key);
-        self.phase = Phase::Keyed;
-        Ok(())
+        match self.inner.block_refusal().or(self.outer.block_refusal()) {
+            None => {
+                self.phase = Phase::Keyed;
+                Ok(())
+            }
+            Some(why) => {
+                self.unkey();
+                Err(why)
+            }
+        }
+    }
+
+    /// Makes the object one from [`Self::empty`]. The drop of its two hash
+    /// states zeroizes them where they lie.
+    fn unkey(&mut self) {
+        *self = Self::empty();
     }
 
     /// Feeds `data` into the HMAC.

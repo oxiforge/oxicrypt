@@ -4,8 +4,9 @@
 //! Each DRBG has its own handle type and functions: HMAC_DRBG with
 //! SHA-256, SHA-384 and SHA-512, Hash_DRBG with the same three hashes, and
 //! CTR_DRBG with AES-128, AES-192 and AES-256. The HMAC_DRBG-SHA-256 handle
-//! is the one the rest of the C ABI takes as a parameter (ECDSA, ECDH, RSA
-//! and DH key generation and signing).
+//! is the one the ECDH, ECDSA, RSA and DH functions take, for key
+//! generation, signing and OAEP encryption. The other functions that draw
+//! take an `OxiDrbg`.
 //!
 //! # Lifecycle
 //!
@@ -54,9 +55,9 @@
 //! 6. An input longer than the DRBG accepts returns `InvalidInput = 5`, on
 //!    an uninstantiated handle too.
 //! 7. The operation itself: `Uninstantiated = 8` for a handle with no
-//!    current instantiation, `OutputTooLong = 12`
-//!    (`_generate` refuses a request above 65536 bytes before allocating
-//!    it), `Busy = 32` (the seed path was held too long) and
+//!    current instantiation, `OutputTooLong = 12` (`_generate`, for a
+//!    request above 65536 bytes), `Busy = 32` (the seed path was held too
+//!    long) and
 //!    `EntropyUnavailable = 33`. A handle seeded by the module reseeds
 //!    itself, so `ReseedRequired = 9` never occurs.
 //!
@@ -365,8 +366,8 @@ where
         Ok(drbg) => drbg,
         Err(e) => return e as c_int,
     };
-    // Refused before the private buffer is allocated, so a request of any
-    // length costs no allocation of that length.
+    // Refused before the private buffer is allocated. No test observes the
+    // allocation, so this is unproven.
     if out_len > MAX_REQUEST_BYTES {
         return R::OutputTooLong as c_int;
     }
@@ -504,11 +505,14 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_free(handle: *mut OxiHmacDrbgSha25
 /// and records the calling process's id. In a forked child this is the
 /// call that makes an inherited handle usable again.
 ///
+/// A NULL `handle` returns `OxiResult::NullPointer = 10`.
 /// `perso` may be NULL when `perso_len` is 0. NULL with a non-zero length,
 /// a length above `PTRDIFF_MAX`, a range that passes the end of the address
 /// space or one that overlaps the handle returns
-/// `OxiResult::InvalidInput = 5`. A personalization string longer than the
-/// DRBG accepts returns `InvalidInput = 5` before any draw, a handle
+/// `OxiResult::InvalidInput = 5`. A module that is not operational then
+/// returns `OxiResult::NotOperational = 1`, and an active profile that does
+/// not allow the DRBG `OxiResult::AlgorithmRestricted = 6`.
+/// A personalization string longer than the DRBG accepts returns `InvalidInput = 5` before any draw, a handle
 /// inherited across fork included. Every refusal before the draw leaves
 /// the handle as it was. A failed draw
 /// returns `OxiResult::Busy = 32` (retry after a pause) or
@@ -545,11 +549,14 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_instantiate_from_module(
 /// HMAC_DRBG-SHA-256 Reseed from the module's seed path
 /// (SP 800-90A §10.1.2.4), with optional additional input.
 ///
+/// A NULL `handle` returns `OxiResult::NullPointer = 10`.
 /// `additional` may be NULL when `additional_len` is 0. NULL with a
 /// non-zero length, a length above `PTRDIFF_MAX`, a range that passes the
 /// end of the address space or one that overlaps the handle returns
-/// `OxiResult::InvalidInput = 5`. A handle instantiated by another process
-/// returns `InvalidInput = 5`. Additional input longer than the DRBG
+/// `OxiResult::InvalidInput = 5`. A module that is not operational then
+/// returns `OxiResult::NotOperational = 1`, and an active profile that does
+/// not allow the DRBG `OxiResult::AlgorithmRestricted = 6`.
+/// A handle instantiated by another process returns `InvalidInput = 5`. Additional input longer than the DRBG
 /// accepts returns `InvalidInput = 5` before any draw, on a handle with no
 /// current instantiation too. Such a handle, new or left by a failed
 /// [`oxi_hmac_drbg_sha256_instantiate_from_module`], otherwise returns
@@ -590,13 +597,16 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_reseed_from_module(
 /// reaches the SP 800-90A reseed interval, so
 /// `OxiResult::ReseedRequired = 9` never occurs.
 ///
-/// A NULL `out` returns `OxiResult::NullPointer = 10`, whatever `out_len`.
+/// A NULL `handle` returns `OxiResult::NullPointer = 10`, and so does a NULL
+/// `out`, whatever `out_len`.
 /// `additional_input` may be NULL when `additional_input_len` is 0; an
 /// empty additional input is the Null input whatever its pointer. A NULL
 /// `additional_input` with a non-zero length, a length above `PTRDIFF_MAX`,
 /// a range that passes the end of the address space, and `out` sharing a
 /// byte with `additional_input` or either sharing a byte with the handle
-/// return `OxiResult::InvalidInput = 5`.
+/// return `OxiResult::InvalidInput = 5`. A module that is not operational
+/// then returns `OxiResult::NotOperational = 1`, and an active profile that
+/// does not allow the DRBG `OxiResult::AlgorithmRestricted = 6`.
 ///
 /// Returns `OxiResult::InvalidInput = 5` if the handle was instantiated
 /// by another process, then if `additional_input_len` exceeds the
@@ -606,7 +616,9 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_reseed_from_module(
 /// failed [`oxi_hmac_drbg_sha256_instantiate_from_module`], and
 /// `OxiResult::OutputTooLong = 12` if `out_len` exceeds the SP 800-90A
 /// Table 2 `max_number_of_bits_per_request` ceiling (`2^19` bits =
-/// 65 536 bytes). `out` is written only on success.
+/// 65 536 bytes). A failed draw of the automatic reseed returns
+/// `OxiResult::Busy = 32` or `OxiResult::EntropyUnavailable = 33`. `out` is
+/// written only on success.
 ///
 /// # Safety
 ///
@@ -1454,8 +1466,8 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha512_generate(
 
 // ── CTR-DRBG-AES-128 / -192 / -256 ───────────────────────────────
 
-/// Opaque CTR_DRBG-AES-128 handle. See `OxiHmacDrbgSha256` for the
-/// per-call-mutating thread-safety and Drop-zeroize contract.
+/// Opaque CTR_DRBG-AES-128 handle. See `OxiHmacDrbgSha256`, and
+/// `oxi_ctr_drbg_aes128_free` for its zeroization.
 ///
 /// The handle is seeded by the module: `_instantiate_from_module` draws its
 /// entropy input and nonce from the module's seed path, and the DRBG reseeds
@@ -1504,9 +1516,9 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes128_new(out_handle: *mut *mut OxiCtrDrb
 /// is removed at ABI 5, the next ABI number.
 ///
 /// Free a CTR_DRBG-AES-128 handle. NULL-safe. Drop on
-/// `oxicrypt_drbg::CtrDrbgAes128` zeroizes the internal `(Key, V, reseed_counter)`
-/// state via `oxicrypt-zeroize`, and every byte of the handle is then zeroized
-/// before its memory is released.
+/// `oxicrypt_drbg::CtrDrbgAes128` zeroizes the internal `(Key, V)` state and
+/// the output count via `oxicrypt-zeroize`, and every byte of the handle is
+/// then zeroized before its memory is released.
 ///
 /// # Safety
 ///

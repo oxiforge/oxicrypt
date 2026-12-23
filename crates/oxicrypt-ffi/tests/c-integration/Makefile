@@ -79,12 +79,11 @@ TESTS := test_init test_aes_gcm test_aes_modes test_handles \
          test_hkdf_legacy_codes test_implementation_info \
          test_hash_known_answers test_hash_handle_states test_shake_handle_squeeze
 
-# Compiled against the previous release's oxicrypt.h, read from git at
-# $(PREVIOUS_RELEASE), and run in test-cdylib only: it checks the SONAME of
-# the library it loaded, which a static executable does not have. The
-# header is refused if it declares the SLH-DSA _keygen_rbg functions, which
-# the previous release does not have, or lacks the seed-taking function the
-# test calls.
+# Compiled against the oxicrypt.h of $(PREVIOUS_RELEASE), the last release
+# without the SLH-DSA _keygen_rbg functions, read from git, and run in
+# test-cdylib only: it checks the SONAME of the library it loaded, which a
+# static executable does not have. The header is refused if it declares
+# those functions, or lacks the seed-taking function the test calls.
 OLD_HEADER_TEST := test_slh_dsa_old_header_links
 PREVIOUS_RELEASE := v0.27.0
 PREVIOUS_INCLUDE_DIR := $(OUT_DIR)/previous-include

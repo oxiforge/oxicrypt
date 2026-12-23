@@ -563,7 +563,7 @@ jobs:
       # test_slh_dsa_old_header_links compiles against oxicrypt.h as released
       # in v0.27.0 (PREVIOUS_RELEASE in the Makefile), read with `git show`.
       # The checkout is one commit deep with no tags, so fetch that tag alone.
-      - name: Fetch the previous release's tag
+      - name: Fetch the tag of the old header
         run: git fetch --no-tags --depth=1 origin +refs/tags/v0.27.0:refs/tags/v0.27.0
       - name: Install stable toolchain
         run: rustup toolchain install stable --profile minimal
@@ -995,6 +995,7 @@ jobs:
           set -o pipefail
           cargo +nightly miri test -p oxicrypt-sha --lib -- --exact \
             --skip implementations::tests::a_failed_self_test_leaves_its_implementation_untested \
+            --skip implementations::tests::implementation_self_tests_refuse_outside_the_started_states \
             --skip implementations::tests::implementation_self_tests_run_their_implementation \
             --skip keccak::tests::sponge_phases \
             --skip sha1::tests::length_bound_refuses_without_digest \
@@ -1010,7 +1011,7 @@ jobs:
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-sha.log \
             || { echo "the oxicrypt-sha Miri run passed no tests" >&2; exit 1; }
       # Every unit test of oxicrypt-hmac. The skipped tests, matched by their
-      # whole names, run in the test job: the first starts a child process,
+      # whole names, run in the test job: the first two start a child process,
       # which Miri cannot do, and the other two read the vector files, which
       # Miri's isolation refuses.
       # Fail closed on a run that passes no test.
@@ -1018,6 +1019,7 @@ jobs:
           set -o pipefail
           cargo +nightly miri test -p oxicrypt-hmac --lib -- --exact \
             --skip tests::final_state_check \
+            --skip tests::module_failure_while_keying_is_reported \
             --skip tests::cast_constants_are_the_generated_vectors \
             --skip tests::new_internal_takes_any_key_length 2>&1 | tee /tmp/miri-hmac.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-hmac.log \

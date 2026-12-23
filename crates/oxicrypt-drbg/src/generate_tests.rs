@@ -2,8 +2,8 @@
 //! automatic reseed's use of the additional input, the additional-input
 //! limit, the module-state check after the last computation, the reseed at
 //! the output limit, an automatic reseed whose draw returns `Busy`, the
-//! in-place instantiate, and the refusal of an instance inherited across a
-//! fork.
+//! in-place instantiate, the zeroization on drop, and the refusal of an
+//! instance inherited across a fork.
 
 #![allow(
     clippy::unwrap_used,

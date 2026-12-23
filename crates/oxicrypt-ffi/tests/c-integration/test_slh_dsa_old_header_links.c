@@ -1,9 +1,9 @@
-/* A program compiled against the previous release's oxicrypt.h links
+/* A program compiled against the oxicrypt.h of an earlier release links
  * against this library and completes a seed-taking SLH-DSA key generation.
  *
- * The Makefile compiles this file with the previous release's header in
- * place of the current one, and refuses to build it from a header that
- * declares the _keygen_rbg functions. The program checks that
+ * The Makefile compiles this file with the header of PREVIOUS_RELEASE, the
+ * last release without the SLH-DSA _keygen_rbg functions, in place of the
+ * current one, and refuses a header that declares them. The program checks that
  * oxi_abi_version() is 4 and that the library it loaded records the SONAME
  * liboxicrypt_ffi.so.4, so the loader would refuse a library of another ABI
  * by name; then it generates an SLH-DSA-SHA2-128f key pair with the

@@ -286,7 +286,8 @@ type Rule = fn(&str) -> Vec<String>;
 /// One statement of the policy.
 #[derive(Default)]
 struct Statement {
-    /// The start of its heading or clause in the PRD.
+    /// The start of its heading or clause in the PRD, or, in
+    /// `aes_statements`, a name of its own.
     name: &'static str,
     passages: Vec<Passage>,
     tables: Vec<Table>,
@@ -1872,7 +1873,8 @@ fn shake_rules() -> Vec<Statement> {
 
 // ----- `prd/aes.md` -----
 
-/// The four assertions of the AES statement on processor acceleration.
+/// What the AES statement on processor acceleration requires, and that no
+/// sentence of the policy denies the acceleration.
 fn aes_statements() -> [Statement; 4] {
     let owner = "oxicrypt-aes";
     let entries = oxicrypt_aes::IMPLEMENTATIONS.len();

@@ -16,21 +16,21 @@
 //!     KATs exercising instantiate, an explicit reseed and two generate
 //!     calls without prediction resistance.
 //!
-//! Each KAT entry cites the CAVS section header and `COUNT = 0`
-//! from the source file.  Per-KAT SHA-256 traceability is in
-//! `docs/cavp-mapping/drbg.md`.
+//! The name of each CAVP entry in [`KATS`] gives its file and `Count=0`.
+//! `docs/cavp-mapping/drbg.md` gives the section and line of each, and the
+//! SHA-256 of each file.
 //!
 //! # Coverage
 //!
 //! For each AES key size (128, 192, 256) the KATs exercise CTR_DRBG with
 //! the derivation function, the only variant the module runs:
-//! `instantiate_df` + two `generate_df` calls, which exercises
-//! `Block_Cipher_df` and `BCC` on the instantiate path.
+//! `instantiate_df_internal` + two `generate_df_internal` calls, which
+//! exercises `Block_Cipher_df` and `BCC` on the instantiate path.
 //!
 //! For Hash_DRBG (SP 800-90A §10.1.1) and HMAC_DRBG (SP 800-90A
 //! §10.1.2) the KATs exercise each approved SHA-2 digest (SHA-256, SHA-384,
-//! SHA-512) with `instantiate` + two `generate` calls. The Hash_DRBG
-//! path drives `Hash_df` (§10.3.1) and the `Hashgen` update loop; the
+//! SHA-512) with `instantiate_internal` + two `generate_internal` calls.
+//! The Hash_DRBG path drives `Hash_df` (§10.3.1) and the `Hashgen` update loop; the
 //! HMAC_DRBG path drives the `HMAC_DRBG_Update` helper and the
 //! `V = HMAC(K, V)` output loop.
 //!
@@ -41,8 +41,8 @@
 //!
 //! On top of the non-PR value-level KATs, nine prediction-resistance
 //! KATs (3 CTR use df, 3 Hash, 3 HMAC) exercise the SP 800-90A §9.3
-//! reseed-then-generate path via the `generate_pr` / `generate_df_pr`
-//! wrappers on each DRBG.
+//! reseed-then-generate path via the `generate_pr_internal` /
+//! `generate_df_pr_internal` functions of each DRBG.
 //!
 //! The KATs above run with an empty personalization string and no
 //! additional input. Two further KATs per DRBG supply both, as SP 800-90A

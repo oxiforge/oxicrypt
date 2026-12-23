@@ -60,6 +60,12 @@ pub enum Wipe {
 /// A point inside a call at which [`fail_module_at`] can fail the module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Checkpoint {
+    /// In the keying of an HMAC, before its inner hash absorbs the padded
+    /// key.
+    InnerKey,
+    /// In the keying of an HMAC, after its inner hash and before its outer
+    /// hash absorbs the padded key.
+    OuterKey,
     /// After the last compression or permutation of an output call and
     /// before its release check.
     Release,
