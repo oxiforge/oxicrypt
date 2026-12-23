@@ -599,7 +599,8 @@ jobs:
             test_hash_handle_threads test_hash_handle_fork test_hash_handle_free
       # The Rust tests behind the same feature: the header-against-exports
       # check, the DRBG handle wipe on free, the allocation-failure code, the
-      # AES constructors' final state check, what the AES functions allocate,
+      # AES constructors' final state check, what the AES functions allocate and
+      # that one refused its memory forms no slice and draws no IV,
       # the wipe of each AES and CMAC key handle on free and on a failed CMAC
       # key derivation, the hash, HMAC and SHAKE functions when the module
       # fails, memory runs out or a message passes its length bound, and the
@@ -640,6 +641,8 @@ jobs:
                    pq_tests::slh_dsa_keygen_second_copy_refused_zeroes_first \
                    aes::fault_tests::aes_key_new_final_state_check \
                    aes::fault_tests::aes_allocation_failure \
+                   aes::fault_tests::gcm_seal_without_memory_draws_no_iv \
+                   aes::tests::longest_inputs_without_memory_form_no_slice \
                    aes::tests::cmac_key_new_derive_failure_wipes_and_releases \
                    aes::tests::every_key_handle_free_wipes_its_schedule_once \
                    hash::fault_tests::hash_final_state_check \

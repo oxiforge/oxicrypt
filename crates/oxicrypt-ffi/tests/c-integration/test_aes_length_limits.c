@@ -24,6 +24,16 @@
  * that read or wrote one would end the test. Every output is in that half
  * too, except the IV and the tag, which must keep their sentinel.
  *
+ * The library allocates its output buffer before it forms a slice over an
+ * input. It forms none over the ranges of an accepted length here only
+ * because that allocation fails, which is what the address-space limit is
+ * for. The test therefore first checks that malloc refuses the buffers under
+ * the limit, and stops if it does not. For the same reason the GCM calls with the
+ * longest associated data, which has no buffer, have the longest text too.
+ * This test cannot see a slice; the unit tests
+ * longest_inputs_without_memory_form_no_slice and aes_allocation_failure
+ * count them.
+ *
  * A 32-bit target has no length that reaches these limits but the two of
  * CCM, and the test does nothing there.
  */
@@ -33,6 +43,7 @@
 #include "oxicrypt.h"
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -44,6 +55,7 @@
 #define POW2(n) ((uintptr_t)1 << (n))
 #define GCM_TEXT_MAX (POW2(36) - 32)
 #define GCM_AAD_MAX (POW2(61) - 1)
+#define CCM_PAYLOAD_MAX (POW2(24) - 1)
 #define UPPER_OUT ((uint8_t *)POW2(63))
 #define UPPER_IN ((const uint8_t *)(POW2(63) + POW2(61)))
 #define UPPER_AAD ((const uint8_t *)(POW2(63) + POW2(62)))
@@ -91,7 +103,7 @@ static void gcm_limits(const OxiAesGcmKey *key, OxiDrbg *drbg) {
 static void ccm_limits(const OxiAesCcmKey *key) {
 #define CCM_SEAL(nonce_len, len)                                                         \
     oxi_aes_ccm_seal(key, NONCE, nonce_len, NULL, 0, text, len, UPPER_OUT, tag)
-    expect("ccm seal, longest payload", CCM_SEAL(12, POW2(24) - 1), INTERNAL);
+    expect("ccm seal, longest payload", CCM_SEAL(12, CCM_PAYLOAD_MAX), INTERNAL);
     expect("ccm seal, payload one byte over", CCM_SEAL(12, POW2(24)), PAYLOAD);
     expect("ccm seal, 14-byte nonce", CCM_SEAL(14, POW2(36)), OXI_RESULT_INVALID_NONCE_LENGTH);
 }
@@ -105,6 +117,19 @@ static void kw_limits(const OxiAesKwKey *key, Kw wrap, Kw unwrap) {
     expect("kw unwrap, 8 bytes over", unwrap(key, UPPER_IN, POW2(57) + 8, UPPER_OUT), PAYLOAD);
     expect("kw unwrap, 1 byte over", unwrap(key, UPPER_IN, POW2(57) + 1, UPPER_OUT),
            OXI_RESULT_LENGTH_MISMATCH);
+}
+
+/* Whether malloc refuses `len` bytes. The pointer is volatile so that the
+ * compiler keeps the call. */
+static int refused_by_malloc(uintptr_t len) {
+    void *volatile p = malloc(len);
+    if (p == NULL) {
+        return 1;
+    }
+    free(p);
+    fprintf(stderr, NAME ": malloc granted %ju bytes under the address-space limit\n",
+            (uintmax_t)len);
+    return 0;
 }
 
 int main(void) {
@@ -139,6 +164,10 @@ int main(void) {
     lowered.rlim_cur = POW2(30);
     if (setrlimit(RLIMIT_AS, &lowered) != 0) {
         perror(NAME ": setrlimit");
+        return 1;
+    }
+    /* The KW buffers are longer than the longest GCM text. */
+    if (!refused_by_malloc(GCM_TEXT_MAX) || !refused_by_malloc(CCM_PAYLOAD_MAX)) {
         return 1;
     }
     gcm_limits(gcm, drbg);

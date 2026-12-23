@@ -98,12 +98,15 @@
 //!    compare `out_cap` with the unwrapped length only here, once the key
 //!    has verified.
 //!
-//! No operation allocates before step 6. A `_key_new` allocates the handle
-//! between steps 2 and 3 and builds the key in it, so `Internal = 255`
-//! comes before its key-length code and the codes of steps 3 and 5. It
-//! reads the module state again before it writes `*out`: a module that has
-//! failed by then has the key zeroized and the allocation released, `*out`
-//! left as it was, and `NotOperational = 1` returned.
+//! No operation allocates before step 6. An operation that stages its output
+//! allocates for it first in step 6, before it forms a slice over an input
+//! or the associated data, so a call that cannot have that memory has formed
+//! none. A `_key_new` allocates the handle between steps 2 and 3 and builds
+//! the key in it, so `Internal = 255` comes before its key-length code and
+//! the codes of steps 3 and 5. It reads the module state again before it
+//! writes `*out`: a module that has failed by then has the key zeroized and
+//! the allocation released, `*out` left as it was, and `NotOperational = 1`
+//! returned.
 //!
 //! # Outputs
 //!
@@ -584,6 +587,13 @@ fn admitted<T, const N: usize>(handle: Result<T, R>, ranges: [Result<Span, R>; N
     Ok(key)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// In a unit test, the slices [`input`] has formed on this thread over
+    /// memory of the caller.
+    static SLICES_FORMED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// Borrows a caller input that passed [`span`] and [`disjoint`].
 ///
 /// # Safety
@@ -594,6 +604,8 @@ pub(crate) unsafe fn input<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if len == 0 {
         return &[];
     }
+    #[cfg(test)]
+    SLICES_FORMED.set(SLICES_FORMED.get().saturating_add(1));
     // SAFETY: `span` accepted the pair, so `ptr` is non-NULL for a non-zero
     // length and `len` is at most `isize::MAX`; `ptr` is valid for `len`
     // bytes by contract.
@@ -612,7 +624,9 @@ unsafe fn input_array<const N: usize>(ptr: *const u8) -> [u8; N] {
 }
 
 /// A staging buffer of this crate, outside the module boundary, of `len`
-/// zero bytes for an operation's output, zeroized when dropped.
+/// zero bytes for an operation's output, zeroized when dropped. An operation
+/// calls it before [`input`], so a call whose buffer cannot be allocated
+/// forms no slice over the caller's memory.
 fn staged(len: usize) -> Result<Zeroizing<Vec<u8>>, R> {
     let mut v = Vec::new();
     v.try_reserve_exact(len).map_err(|_| R::Internal)?;
@@ -910,11 +924,11 @@ unsafe fn gcm_seal(
     )?;
     let seal = |rbg: &mut DrbgKind| {
         check_gcm_lengths(aad_len, pt_len).map_err(R::from)?;
+        let mut ct = staged(pt_len)?;
         // SAFETY: `aad` and `plaintext` passed `admitted` above, so each is
         // non-NULL or empty and shares no byte with an output or a handle;
         // each is valid for its length by contract.
         let (aad, pt) = unsafe { (input(aad, aad_len), input(plaintext, pt_len)) };
-        let mut ct = staged(pt_len)?;
         let sealed = gcm_encrypt(k, rbg, aad, pt, &mut ct).map_err(R::from)?;
         Ok::<_, R>((ct, sealed))
     };
@@ -1005,6 +1019,7 @@ unsafe fn gcm_open(
         ],
     )?;
     check_gcm_lengths(aad_len, ct_len).map_err(R::from)?;
+    let mut pt = staged(ct_len)?;
     // SAFETY: `iv`, `aad`, `ciphertext` and `tag` passed `admitted` above,
     // so each is non-NULL or empty (`iv` and `tag` are non-NULL) and shares
     // no byte with `plaintext` or the handle; each is valid for its length
@@ -1017,7 +1032,6 @@ unsafe fn gcm_open(
             input_array::<16>(tag),
         )
     };
-    let mut pt = staged(ct_len)?;
     gcm_decrypt(k, iv, aad, ct, &tag, &mut pt).map_err(R::from)?;
     // SAFETY: `plaintext` was checked by `admitted` above, is valid for
     // `ct_len` bytes by contract, and does not overlap this crate's staging
@@ -1210,6 +1224,8 @@ unsafe fn ccm_seal(
         ],
     )?;
     check_ccm_lengths(nonce_len, pt_len).map_err(R::from)?;
+    let mut staged_ct = staged(pt_len)?;
+    let mut staged_tag = staged(tag_len)?;
     // SAFETY: `nonce`, `aad` and `pt` passed `admitted` above, so each is
     // non-NULL or empty and shares no byte with an output or the handle;
     // each is valid for its length by contract.
@@ -1220,8 +1236,6 @@ unsafe fn ccm_seal(
             input(pt, pt_len),
         )
     };
-    let mut staged_ct = staged(pt_len)?;
-    let mut staged_tag = staged(tag_len)?;
     ccm_encrypt(k, nonce, aad, pt, &mut staged_ct, &mut staged_tag).map_err(R::from)?;
     // SAFETY: `ct` and `tag` were checked by `admitted` above and are
     // disjoint from each other and every range; they are valid for `pt_len`
@@ -1305,6 +1319,7 @@ unsafe fn ccm_open(
             span(pt, ct_len, true, Null::Optional),
         ],
     )?;
+    let mut staged_pt = staged(ct_len)?;
     // SAFETY: `nonce`, `aad`, `ct` and `tag` passed `admitted` above, so
     // each is non-NULL or empty and shares no byte with `pt` or the handle;
     // each is valid for its length by contract.
@@ -1316,7 +1331,6 @@ unsafe fn ccm_open(
             input(tag, tag_len),
         )
     };
-    let mut staged_pt = staged(ct_len)?;
     ccm_decrypt(k, nonce, aad, ct, tag, &mut staged_pt).map_err(R::from)?;
     // SAFETY: `pt` was checked by `admitted` above, is valid for `ct_len`
     // bytes by contract, and does not overlap this crate's staging buffer.
@@ -1370,11 +1384,11 @@ unsafe fn block_mode<K: ModeKey>(
     if let Some(check) = check_len {
         check(k, len).map_err(R::from)?;
     }
+    let mut staged_out = staged(len)?;
     // SAFETY: `admitted` found `iv` non-NULL, `input_ptr` non-NULL or empty,
     // and neither sharing a byte with `out` or the handle; each is valid for
     // its length by contract.
     let (iv, data) = unsafe { (input_array::<16>(iv), input(input_ptr, len)) };
-    let mut staged_out = staged(len)?;
     op(k, &iv, data, &mut staged_out).map_err(R::from)?;
     // SAFETY: `out` was checked by `admitted` above, is valid for `len`
     // bytes by contract, and does not overlap this crate's staging buffer.
@@ -1744,11 +1758,11 @@ unsafe fn kw(
         Direction::Unwrap => check_kw_ciphertext_len(len),
     }
     .map_err(R::from)?;
+    let mut staged_out = staged(out_len)?;
     // SAFETY: `data` passed `admitted` above, so it is non-NULL or empty and
     // shares no byte with `out` or the handle; it is valid for `len` bytes
     // by contract.
     let data = unsafe { input(data, len) };
-    let mut staged_out = staged(out_len)?;
     op(k, data, &mut staged_out).map_err(R::from)?;
     // SAFETY: `out` was checked by `admitted` above, is valid for `out_len`
     // bytes by contract, and does not overlap this crate's staging buffer.
@@ -1806,11 +1820,11 @@ unsafe fn kwp(
             len.saturating_sub(8)
         }
     };
+    let mut staged_out = staged(staged_len)?;
     // SAFETY: `data` passed `admitted` above, so it is non-NULL or empty and
     // shares no byte with an output or the handle; it is valid for `len`
     // bytes by contract.
     let data = unsafe { input(data, len) };
-    let mut staged_out = staged(staged_len)?;
     let n = op(k, data, &mut staged_out).map_err(R::from)?;
     let result = staged_out.get(..n).ok_or(R::Internal)?;
     if n > out_cap {
@@ -2258,11 +2272,11 @@ unsafe fn cmac_compute(
             span(mac, mac_len, true, Null::Required),
         ],
     )?;
+    let mut staged_mac = staged(mac_len)?;
     // SAFETY: `msg` passed `admitted` above, so it is non-NULL or empty and
     // shares no byte with `mac` or the handle; it is valid for `msg_len`
     // bytes by contract.
     let msg = unsafe { input(msg, msg_len) };
-    let mut staged_mac = staged(mac_len)?;
     cmac(k, msg, &mut staged_mac).map_err(R::from)?;
     // SAFETY: `mac` was checked by `admitted` above, is valid for the key's
     // MAC length by contract, and does not overlap this crate's staging
@@ -3592,6 +3606,90 @@ mod tests {
         // SAFETY: `h` is the live handle the second call wrote, and is not
         // used again.
         unsafe { oxi_aes_gcm_key_free(h) };
+    }
+
+    /// The longest inputs the GCM and KW functions accept return 255 when
+    /// their staging buffer cannot be allocated, with no slice formed over
+    /// the input or the associated data. The ranges are in the upper half of
+    /// the address space, where a process has no memory, so a slice over one
+    /// would be undefined behaviour, which Miri reports.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn longest_inputs_without_memory_form_no_slice() {
+        const GCM_TEXT: usize = (1 << 36) - 32;
+        const GCM_AAD: usize = (1 << 61) - 1;
+        setup();
+        let (gcm, kw, d) = (gcm_key(), kw_key(), drbg());
+        let text = ptr::without_provenance::<u8>(1 << 63);
+        let aad = ptr::without_provenance::<u8>(3 << 62);
+        let out = ptr::without_provenance_mut::<u8>(5 << 61);
+        let nonce = [0x12_u8; 12];
+        let (mut iv, mut tag) = ([0xA5_u8; 12], [0xA5_u8; 16]);
+        let refused = |what: &str, call: &mut dyn FnMut() -> c_int| {
+            let formed = SLICES_FORMED.get();
+            counting::refuse_after(0);
+            let rc = call();
+            assert!(counting::was_refused(), "{what}: nothing was allocated");
+            assert_eq!(rc, R::Internal as c_int, "{what}");
+            assert_eq!(SLICES_FORMED.get(), formed, "{what}: a slice was formed");
+        };
+        // SAFETY: the handles are live and used by this thread only; `iv`
+        // and `nonce` are 12 bytes and `tag` is 16. The ranges at `text`,
+        // `aad` and `out` are not valid: the allocation each call makes
+        // before it uses one is refused.
+        refused("gcm seal", &mut || unsafe {
+            oxi_aes_gcm_seal(
+                gcm,
+                d,
+                aad,
+                GCM_AAD,
+                text,
+                GCM_TEXT,
+                out,
+                iv.as_mut_ptr(),
+                tag.as_mut_ptr(),
+            )
+        });
+        assert_eq!((iv, tag), ([0xA5; 12], [0xA5; 16]));
+        assert_eq!(gcm_count(gcm), 0, "a refused seal spent an invocation");
+        // SAFETY: as above.
+        refused("gcm open", &mut || unsafe {
+            oxi_aes_gcm_open(
+                gcm,
+                nonce.as_ptr(),
+                aad,
+                GCM_AAD,
+                text,
+                GCM_TEXT,
+                tag.as_ptr(),
+                out,
+            )
+        });
+        // SAFETY: as above.
+        unsafe {
+            refused("kw wrap", &mut || {
+                oxi_aes_kw_wrap(kw, text, (1 << 57) - 8, out)
+            });
+            refused("kw unwrap", &mut || {
+                oxi_aes_kw_unwrap(kw, text, 1 << 57, out)
+            });
+            refused("kw wrap, inverse", &mut || {
+                oxi_aes_kw_wrap_inverse(kw, text, (1 << 57) - 8, out)
+            });
+            refused("kw unwrap, inverse", &mut || {
+                oxi_aes_kw_unwrap_inverse(kw, text, 1 << 57, out)
+            });
+        }
+        // The control: a seal that has its memory forms a slice.
+        let formed = SLICES_FORMED.get();
+        assert_eq!(seal(gcm, d, &[0x42; 16], &mut [0; 16]), OK);
+        assert_eq!(SLICES_FORMED.get(), formed + 1);
+        // SAFETY: the handles are live and are not used again.
+        unsafe {
+            oxi_drbg_free(d);
+            oxi_aes_kw_key_free(kw);
+            oxi_aes_gcm_key_free(gcm);
+        }
     }
 
     /// A key of a length no mode accepts returns 5 from every `_key_new`,

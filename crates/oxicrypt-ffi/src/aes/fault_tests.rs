@@ -10,7 +10,7 @@ use crate::rbg::{
     oxi_hmac_drbg_sha256_new_rbg,
 };
 use crate::test_api::oxi_test_hold_busy;
-use crate::test_process::case_in_own_process;
+use crate::test_process::{case_in_own_process, in_own_process};
 use core::ffi::c_void;
 use core::ptr::{self, null, null_mut};
 use core::sync::atomic::Ordering;
@@ -1001,15 +1001,18 @@ fn unused(range: usize) -> *mut u8 {
 }
 
 /// Makes each refusal with the allocations of the call counted, and
-/// requires its code, no allocation and outputs left as they were.
+/// requires its code, no allocation, no slice over an input and outputs left
+/// as they were.
 fn refused_without_allocating(fx: &Fixture, refusals: &[Refusal]) {
     for r in refusals {
         fx.fill_outputs();
+        let formed = SLICES_FORMED.get();
         counting::arm();
         let rc = (r.call.run)();
         let asked = counting::disarm().requests;
         let what = format!("{} at step {}", r.call.op, r.step);
         assert_eq!((rc, asked), (r.code, 0), "{what}: code and allocations");
+        assert_eq!(SLICES_FORMED.get(), formed, "{what}: a slice was formed");
         assert!(fx.outputs_untouched(), "{what}: an output was written");
     }
 }
@@ -1064,10 +1067,12 @@ fn operations_without_memory(fx: &Fixture) {
         for skip in 0..*stages {
             fx.fill_outputs();
             let before = counts(fx);
+            let formed = SLICES_FORMED.get();
             counting::refuse_after(skip);
             let rc = (c.run)();
             assert!(counting::was_refused(), "{}: too few allocations", c.op);
             assert_eq!(rc, INTERNAL, "{}: allocation {skip} refused", c.op);
+            assert_eq!(SLICES_FORMED.get(), formed, "{}: a slice was formed", c.op);
             assert!(fx.outputs_untouched(), "{}: an output was written", c.op);
             assert_eq!(counts(fx), before, "{}: an invocation was spent", c.op);
         }
@@ -1075,11 +1080,205 @@ fn operations_without_memory(fx: &Fixture) {
         fx.fill_outputs();
         // The IV of a GCM seal comes from an HMAC-SHA-256 DRBG.
         let drop_object = || drop(HmacSha256::empty());
+        let formed = SLICES_FORMED.get();
         let (rc, asked) = counting::requests_without_seam(drop_object, || (c.run)());
         assert_eq!((rc, asked), (OK, *stages), "{}", c.op);
+        let takes_input = !c.op.ends_with("_key_invocations");
+        assert_eq!(SLICES_FORMED.get() > formed, takes_input, "{}", c.op);
         let writes = c.op != "oxi_aes_cmac_verify";
         assert_eq!(fx.outputs_untouched(), !writes, "{}", c.op);
     }
+}
+
+/// Calls that step 6 refuses for a reason other than memory: a key at its
+/// limit, a DRBG never instantiated, a tag or integrity check value that does
+/// not verify, and a KWP unwrap whose `out_cap` is below its result. A DRBG
+/// whose reseed fails is not among them.
+fn step_6_refusals(fx: &Fixture) -> Vec<Refusal> {
+    const EXHAUSTED: c_int = R::KeyExhausted as c_int;
+    const UNINSTANTIATED: c_int = R::Uninstantiated as c_int;
+    const TAG: c_int = R::TagMismatch as c_int;
+    let f = *fx;
+    let z = f.zeros;
+    let (mut gcm, mut ccm, mut unseeded) = (null_mut(), null_mut(), null_mut());
+    // SAFETY: `KEY` is 32 bytes and each handle is written to a local.
+    unsafe {
+        let k = KEY.as_ptr();
+        let rc = oxi_aes_gcm_key_new_with_count(k, 32, 1 << 32, &raw mut gcm);
+        assert_eq!(rc, OK);
+        let rc = oxi_aes_ccm_key_new_with_count(k, 32, 16, 1 << 61, &raw mut ccm);
+        assert_eq!(rc, OK);
+        assert_eq!(oxi_hmac_drbg_sha256_new_rbg(&raw mut unseeded), OK);
+    }
+    let mut all = Vec::new();
+    let mut add = |code, call| {
+        all.push(Refusal {
+            step: 6,
+            code,
+            call,
+        });
+    };
+    // SAFETY: the three handles above and those of the fixture live until the
+    // process ends, and one thread uses them. Each input is at most 40 of the
+    // `IN_LEN` zero bytes at `z`, which are no tag and no wrapped key. Each
+    // output is within the `OUT_LEN` bytes at `out`, or is `iv_out`, `tag_out`
+    // or `word`. The same holds for the calls the loops below add.
+    let seal = move |key, drbg| unsafe {
+        oxi_aes_gcm_seal(key, drbg, z, 16, z, 32, f.out, f.iv_out, f.tag_out)
+    };
+    add(
+        EXHAUSTED,
+        call("oxi_aes_gcm_seal", move || seal(gcm, f.drbg)),
+    );
+    add(
+        EXHAUSTED,
+        call("oxi_aes_gcm_seal", move || seal(gcm, unseeded)),
+    );
+    add(
+        UNINSTANTIATED,
+        call("oxi_aes_gcm_seal", move || seal(f.gcm, unseeded)),
+    );
+    add(
+        TAG,
+        // SAFETY: as above.
+        call("oxi_aes_gcm_open", move || unsafe {
+            oxi_aes_gcm_open(f.gcm, z, z, 16, z, 32, z, f.out)
+        }),
+    );
+    add(
+        EXHAUSTED,
+        // SAFETY: as above.
+        call("oxi_aes_ccm_seal", move || unsafe {
+            oxi_aes_ccm_seal(ccm, z, 13, z, 16, z, 32, f.out, f.tag_out)
+        }),
+    );
+    for (code, key) in [(EXHAUSTED, ccm), (TAG, f.ccm)] {
+        add(
+            code,
+            // SAFETY: as above.
+            call("oxi_aes_ccm_open", move || unsafe {
+                oxi_aes_ccm_open(key, z, 13, z, 16, z, 32, z, f.out)
+            }),
+        );
+    }
+    for (_, (op, unwrap)) in KW {
+        // SAFETY: as above.
+        add(TAG, call(op, move || unsafe { unwrap(f.kw, z, 40, f.out) }));
+    }
+    for (_, (op, unwrap)) in KWP {
+        add(
+            TAG,
+            // SAFETY: as above.
+            call(op, move || unsafe {
+                unwrap(f.kw, z, 32, f.out, OUT_LEN, f.word.cast())
+            }),
+        );
+    }
+    for (i, (_, (op, unwrap))) in KWP.into_iter().enumerate() {
+        let ct = f.kwp_wrapped[i];
+        add(
+            TOO_SMALL,
+            // SAFETY: as above, with the 32 bytes kept at `ct` as the input
+            // and a capacity of 0 at `out`.
+            call(op, move || unsafe {
+                unwrap(f.kw, ct, 32, f.out, 0, f.word.cast())
+            }),
+        );
+    }
+    all
+}
+
+/// Within step 6, memory that cannot be had is reported before the refusals
+/// of [`step_6_refusals`], whichever of a call's allocations is refused, with
+/// no slice formed, no invocation spent and no output written.
+fn memory_is_the_first_refusal_of_step_6(fx: &Fixture) {
+    let valid = valid_calls(fx);
+    for Refusal { code, call, .. } in step_6_refusals(fx) {
+        let stages = valid.iter().find(|(_, c)| c.op == call.op).unwrap().0;
+        assert!(stages > 0, "{}", call.op);
+        for skip in 0..stages {
+            fx.fill_outputs();
+            let (before, formed) = (counts(fx), SLICES_FORMED.get());
+            counting::refuse_after(skip);
+            let rc = (call.run)();
+            // Read first: a refusal still armed would fall on `format!`.
+            let refused = counting::was_refused();
+            let what = format!("{}: allocation {skip}, before {code}", call.op);
+            assert!(refused, "{what}: not made");
+            assert_eq!(rc, INTERNAL, "{what}");
+            assert_eq!(SLICES_FORMED.get(), formed, "{what}: a slice was formed");
+            assert_eq!(counts(fx), before, "{what}: an invocation was spent");
+            assert!(fx.outputs_untouched(), "{what}: an output was written");
+        }
+        // The control: with its memory, the call returns its own code.
+        assert_eq!((call.run)(), code, "{}", call.op);
+        assert!(fx.outputs_untouched(), "{}: an output", call.op);
+    }
+}
+
+/// The seed path's draw, replaced so that every DRBG gets the same seed.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the seam's draw signature returns a result"
+)]
+fn same_draw(out: &mut [u8]) -> Result<(), oxicrypt_module::RbgError> {
+    for (i, b) in (0u8..=u8::MAX).cycle().zip(out) {
+        *b = i;
+    }
+    Ok(())
+}
+
+/// A GCM seal that cannot have its staging buffer draws no IV. Two DRBGs
+/// with the same seed give the same IVs in turn, and the refused seal on one
+/// of them leaves them in step. The draw it replaces belongs to the process.
+#[test]
+fn gcm_seal_without_memory_draws_no_iv() {
+    if !in_own_process("aes::fault_tests::gcm_seal_without_memory_draws_no_iv") {
+        return;
+    }
+    init(AlgorithmProfile::Unrestricted);
+    oxicrypt_drbg::seam::set_get_entropy(same_draw);
+    let (mut gcm, mut drbgs) = (null_mut(), [null_mut(); 2]);
+    // SAFETY: `KEY` is 32 bytes, each handle is written to a local, and the
+    // personalization is NULL with length 0.
+    unsafe {
+        assert_eq!(oxi_aes_gcm_key_new(KEY.as_ptr(), 32, &raw mut gcm), OK);
+        for d in &mut drbgs {
+            assert_eq!(oxi_hmac_drbg_sha256_new_rbg(d), OK);
+            assert_eq!(oxi_drbg_instantiate(*d, null(), 0), OK);
+        }
+    }
+    let seal = |drbg| {
+        let (pt, mut ct, mut iv, mut tag) = ([0x42; 32], [0; 32], [0; 12], [0; 16]);
+        // SAFETY: the handles live until the process ends and one thread uses
+        // them, the four buffers have the lengths the function takes, and the
+        // associated data is NULL with length 0.
+        let rc = unsafe {
+            oxi_aes_gcm_seal(
+                gcm,
+                drbg,
+                null(),
+                0,
+                pt.as_ptr(),
+                pt.len(),
+                ct.as_mut_ptr(),
+                iv.as_mut_ptr(),
+                tag.as_mut_ptr(),
+            )
+        };
+        (rc, iv)
+    };
+    let [a, b] = drbgs;
+    counting::refuse_after(0);
+    assert_eq!(seal(a).0, INTERNAL);
+    assert!(counting::was_refused());
+    let first = seal(a);
+    assert_eq!(first.0, OK);
+    assert_eq!(first, seal(b), "the refused seal drew an IV");
+    // The control: one seal more on either puts them out of step.
+    let second = seal(a);
+    assert_ne!(second, first);
+    assert_ne!(seal(a), seal(b));
 }
 
 /// Requires that the refusals of steps 1, 4 and 5 cover every function the
@@ -1112,10 +1311,12 @@ fn refusals_cover_every_operation(refusals: &[Refusal]) {
 
 /// Memory that cannot be had returns 255 with the outputs untouched and no
 /// invocation spent, from every constructor and every operation that stages
-/// an output, and from a constructor before its key length, profile, tag or
+/// an output. A constructor returns it before its key length, profile, tag or
 /// MAC length, data unit length, key halves, count and limit are checked but
-/// after its pointers and the module state. A refusal at steps 1 to 5 of an operation allocates
-/// nothing. The module state and its profile belong to the process, so the
+/// after its pointers and the module state, and an operation before it forms
+/// a slice over an input and before the refusals of [`step_6_refusals`]. A
+/// refusal at steps 1 to 5 of an operation allocates nothing and forms no
+/// slice. The module state and its profile belong to the process, so the
 /// cases run in a process each.
 #[test]
 fn aes_allocation_failure() {
@@ -1128,6 +1329,7 @@ fn aes_allocation_failure() {
             constructors_without_memory();
             let fx = Fixture::new(true);
             operations_without_memory(&fx);
+            memory_is_the_first_refusal_of_step_6(&fx);
             let refusals = refusals(&fx);
             refusals_cover_every_operation(&refusals);
             refused_without_allocating(&fx, &refusals);
