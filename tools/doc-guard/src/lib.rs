@@ -43,6 +43,7 @@ mod tests {
 
     mod acceleration_sites;
     mod acceleration_surface;
+    mod acvp_evidence;
     mod hash_casts;
     mod hash_docs;
     mod hash_sources;

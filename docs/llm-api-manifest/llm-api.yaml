@@ -270,10 +270,10 @@ modules:
     description: ACVP protocol harness and transport client; 83 handlers dispatch NIST ACVP vector sets offline or online against the demo server.
     no_std: false
     entry_points:
-      - "acvp-harness dispatch <prompt.json> <response.json>"
-      - "acvp-harness dispatch-shs <algorithm> <prompt.rsp> <response.json>"
-      - "acvp-harness demo-run --cert <cert> --key <key> --totp-secret <hex>"
-      - "acvp-harness resubmit <tsId> <vsId> --cert <cert> --key <key> --totp-secret <hex>"
+      - "acvp-harness dispatch <prompt.json> <response.json> [--acceleration off|on]"
+      - "acvp-harness dispatch-shs <algorithm> <prompt.rsp> <response.json> [--acceleration off|on]"
+      - "acvp-harness demo-run --cert <cert> --key <key> --totp-secret <hex> [--acceleration off|on]"
+      - "acvp-harness resubmit <tsId> <vsId> --cert <cert> --key <key> --totp-secret <hex> [--acceleration off|on] (computes nothing; logs the stored run record, or that there is none for the set)"
     depends_on:
       - oxicrypt-module
       - oxicrypt-sha

@@ -352,8 +352,13 @@ jobs:
           cargo clippy -p oxicrypt-ml-dsa -p oxicrypt-ml-kem -p oxicrypt-slh-dsa --all-targets -- -D warnings
           cargo clippy -p oxicrypt-aes --all-targets -- -D warnings
           cargo clippy -p oxicrypt-cmac --all-targets -- -D warnings
-      # Neither feature reaches a shipped package's build. The control on
-      # `acvp-harness`, which enables `testing-interfaces`, must match.
+      # Neither feature reaches a shipped package's build. `enabled` counts the
+      # packages of a build, the root included, whose resolved features hold
+      # one, with the dependencies of every target. A build has no
+      # dev-dependencies, so `no-dev` leaves out those that enable a feature
+      # for a package's own tests. Two controls must match: a feature turned on
+      # for the root alone, and `acvp-harness`, whose normal dependencies enable
+      # both.
       - name: shipped packages enable neither testing-interfaces nor fault-injection
         if: ${{ !cancelled() }}
         run: |
@@ -362,18 +367,28 @@ jobs:
             exit 0
           fi
           set -o pipefail
+          enabled() {
+            local feature="$1" tree
+            shift
+            tree="$(cargo tree -e no-dev --target all --prefix none --format '{p} [{f}]' "$@")" || return 1
+            grep -cE "^.* \[([^]]*,)?$feature(,[^]]*)?\]" <<<"$tree" || true
+          }
           for pkg in oxicrypt-ffi oxicrypt-cli; do
             for feature in testing-interfaces fault-injection; do
-              tree="$(cargo tree -p "$pkg" -e features)"
-              n="$(grep -c "$feature" <<<"$tree" || true)"
+              n="$(enabled "$feature" -p "$pkg")"
               echo "$pkg $feature: $n"
               [ "$n" -eq 0 ] || { echo "$pkg enables $feature" >&2; exit 1; }
             done
           done
-          tree="$(cargo tree -p acvp-harness -e features)"
-          n="$(grep -c testing-interfaces <<<"$tree" || true)"
-          echo "control acvp-harness testing-interfaces: $n"
-          [ "$n" -gt 0 ] || { echo "the cargo tree probe matched nothing on acvp-harness" >&2; exit 1; }
+          # `--depth 0` leaves the root alone in the tree.
+          n="$(enabled fault-injection -p oxicrypt-ffi --features fault-injection --depth 0)"
+          echo "control oxicrypt-ffi --features fault-injection, the root: $n"
+          [ "$n" -eq 1 ] || { echo "the cargo tree probe does not see a feature of the root" >&2; exit 1; }
+          for feature in testing-interfaces fault-injection; do
+            n="$(enabled "$feature" -p acvp-harness)"
+            echo "control acvp-harness $feature: $n"
+            [ "$n" -gt 0 ] || { echo "the cargo tree probe matched no $feature on acvp-harness" >&2; exit 1; }
+          done
 
   # The `oxicrypt` crate against a library built and signed with a key this
   # job generates. Gated on scripts/gate-scope.sh's `bindings` key: the crate,
@@ -1461,8 +1476,9 @@ jobs:
       - name: Install stable toolchain
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
-      # The accelerated crates, the crates whose algorithms run them, and the
-      # dispatch test of the library. `ran` runs a command and fails closed
+      # The accelerated crates, the crates whose algorithms run them, the
+      # dispatch test of the library, and the test of the implementations the
+      # ACVP harness names for each vector set. `ran` runs a command and fails closed
       # when it passes no test, so each package has a command of its own. It
       # requires one passed test for the package, not for each test file.
       # `tools/doc-guard` reads this step and refuses another line or key in
@@ -1485,6 +1501,7 @@ jobs:
           ran cargo test --release -p oxicrypt-drbg --features fault-injection
           ran cargo test --release -p oxicrypt-ffi --features fault-injection \
             --test dispatch_follows_the_setting_and_the_tested_state
+          ran cargo test --release -p acvp-harness --test acceleration_evidence
 
   # Feature configurations that no other job tests.
   features:

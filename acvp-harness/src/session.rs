@@ -1,9 +1,7 @@
 //! On-disk persistence for ACVP demo-server sessions.
 //!
 //! Long IUT computes (e.g. LMS sigGen over tall trees) must survive a
-//! failed submit: on 2026-05-17 an LMS sigGen vector set computed for
-//! 75+ minutes and then lost everything when the submit POST died on a
-//! TLS keep-alive broken pipe. This module makes the computed response
+//! failed submit. This module makes the computed response
 //! durable *before* the first submit attempt, so a transport failure
 //! costs a resubmit instead of a recompute.
 //!
@@ -18,6 +16,9 @@
 //! <sessions-root>/<tsId>-<vsId>/
 //!   prompt.json        vector-set prompt as fetched (pretty-printed,
 //!                      ACVP envelope removed), written before compute
+//!   run.json           the acceleration setting and the implementations
+//!                      that served (see [`crate::acceleration`]),
+//!                      written after response.json and its status
 //!   response.json      the exact ACVP-enveloped POST body, written
 //!                      after compute and BEFORE any submit attempt;
 //!                      `resubmit` replays these bytes verbatim
@@ -29,6 +30,12 @@
 //!                      which already records the registration body)
 //! ```
 //!
+//! A run into a directory that is there already first removes `run.json`
+//! and renames `response.json` and `submit-status.txt` to
+//! `response.json.prev` and `submit-status.txt.prev`. Until it has a
+//! response of its own the directory holds none, so `resubmit` refuses
+//! instead of posting the earlier run's under the new token.
+//!
 //! `acvp-harness resubmit <tsId> <vsId>` opens the same directory,
 //! replays `response.json` byte-for-byte, and advances
 //! `submit-status.txt`. It never recomputes — the graded vectors are
@@ -38,6 +45,8 @@ use std::path::{Path, PathBuf};
 
 /// File name of the cached vector-set prompt.
 pub const PROMPT_FILE: &str = "prompt.json";
+/// File name of the record of how the response was computed.
+pub const RUN_FILE: &str = "run.json";
 /// File name of the cached, ACVP-enveloped response POST body.
 pub const RESPONSE_FILE: &str = "response.json";
 /// File name of the one-line submission status.
@@ -100,11 +109,25 @@ impl SessionDir {
     ///
     /// Used by `demo-run` immediately after the prompt fetch, before
     /// any compute. Creating an already-existing directory is fine —
-    /// a re-run of the same session overwrites its artifacts.
+    /// a re-run of the same session overwrites its artifacts. What an
+    /// earlier run computed does not stay in their place: its run record
+    /// is removed, and its response and status are renamed to `<name>.prev`,
+    /// over those of a run before it.
     pub fn create(sessions_root: &str, ts_id: u64, vs_id: u64) -> Result<Self, String> {
         let dir = Self::dir_for(Path::new(sessions_root), ts_id, vs_id);
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("create session dir {}: {e}", dir.display()))?;
+        let cleared = |name: &str, done: std::io::Result<()>| match done {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("clear {}: {e}", dir.join(name).display()))
+            }
+            _ => Ok(()),
+        };
+        cleared(RUN_FILE, std::fs::remove_file(dir.join(RUN_FILE)))?;
+        for name in [RESPONSE_FILE, STATUS_FILE] {
+            let aside = dir.join(format!("{name}.prev"));
+            cleared(name, std::fs::rename(dir.join(name), aside))?;
+        }
         Ok(Self { dir, ts_id, vs_id })
     }
 
@@ -159,6 +182,16 @@ impl SessionDir {
     /// Read back the cached prompt exactly as written.
     pub fn read_prompt(&self) -> Result<String, String> {
         self.read_file(PROMPT_FILE)
+    }
+
+    /// Persist the record of how the response was computed.
+    pub fn write_run(&self, run_json: &str) -> Result<(), String> {
+        self.write_file(RUN_FILE, run_json)
+    }
+
+    /// Read back the record of how the response was computed.
+    pub fn read_run(&self) -> Result<String, String> {
+        self.read_file(RUN_FILE)
     }
 
     /// Persist the computed, ACVP-enveloped response POST body. Called
@@ -358,12 +391,25 @@ mod tests {
     }
 
     #[test]
-    fn create_is_idempotent_and_preserves_existing_artifacts() {
+    fn create_moves_the_earlier_response_aside() {
         let root = temp_root("idempotent");
         let first = SessionDir::create(root_str(&root), 3, 4).unwrap();
         first.write_status(STATUS_PENDING).unwrap();
-        let again = SessionDir::create(root_str(&root), 3, 4).unwrap();
-        assert_eq!(again.read_status().unwrap(), STATUS_PENDING);
+        first.write_response("[]").unwrap();
+        first.write_run("{}").unwrap();
+        // `resubmit` opens the directory and finds the record.
+        let opened = SessionDir::open(root_str(&root), 3, 4).unwrap();
+        assert_eq!(opened.read_run().unwrap(), "{}");
+        // The second time there is nothing to move, and what was moved stays.
+        for _ in 0..2 {
+            let again = SessionDir::create(root_str(&root), 3, 4).unwrap();
+            for name in [RUN_FILE, RESPONSE_FILE, STATUS_FILE] {
+                assert!(!again.path().join(name).exists(), "{name}");
+            }
+            assert_eq!(again.read_file("response.json.prev").unwrap(), "[]");
+            let status = again.read_file("submit-status.txt.prev").unwrap();
+            assert_eq!(status.trim(), STATUS_PENDING);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

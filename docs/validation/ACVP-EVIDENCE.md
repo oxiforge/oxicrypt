@@ -411,6 +411,9 @@ above rather than smoothed over: vector set 3851852 on 2026-05-11.
 left blank rather than estimated elsewhere, so the project's overall test-case total cannot be
 rebuilt from this page and is not claimed here.
 
+**Acceleration setting.** No graded vector set states the module's acceleration setting it was
+computed under, or which accelerated implementations served it.
+
 **Checking these rows.** ACVP sessions expire thirty days after creation and are scoped to the
 account that created them, so a third party cannot re-run them. The identifiers support a
 specific question to NIST or to a testing laboratory about a named session, and hold this record

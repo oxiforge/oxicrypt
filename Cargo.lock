@@ -7,6 +7,7 @@ name = "acvp-harness"
 version = "0.28.0"
 dependencies = [
  "oxicrypt-aes",
+ "oxicrypt-aes-accel",
  "oxicrypt-cmac",
  "oxicrypt-dh",
  "oxicrypt-drbg",
@@ -16,12 +17,14 @@ dependencies = [
  "oxicrypt-hmac",
  "oxicrypt-integrity",
  "oxicrypt-kdf",
+ "oxicrypt-keccak-accel",
  "oxicrypt-lms",
  "oxicrypt-ml-dsa",
  "oxicrypt-ml-kem",
  "oxicrypt-module",
  "oxicrypt-rsa",
  "oxicrypt-sha",
+ "oxicrypt-sha-accel",
  "oxicrypt-slh-dsa",
  "oxicrypt-tls-kdf",
  "oxicrypt-xmss",
@@ -303,6 +306,7 @@ dependencies = [
 name = "doc-guard"
 version = "0.28.0"
 dependencies = [
+ "acvp-harness",
  "oxicrypt-aes",
  "oxicrypt-module",
  "oxicrypt-sha",

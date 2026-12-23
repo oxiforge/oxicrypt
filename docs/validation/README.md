@@ -7,7 +7,19 @@ demonstration server**.
 
 `acvp-demo-evidence.json` lists **every vector set graded with a recorded verdict**, identified by the
 **test session ID** and **vector set ID** NIST itself issued, together with the algorithm, mode,
-revision, verdict and grading date: **169 vector sets graded.**
+revision, verdict and grading date: **182 vector sets graded.**
+
+A row may also state how the vector set was computed, in two fields that stand together:
+
+| Field | Value |
+|---|---|
+| `acceleration` | the module's acceleration setting while the set ran, `"off"` or `"on"` |
+| `implementations_served` | the names of the accelerated implementations that served a call of the set, such as `["sha-ni"]`; `[]` when none did |
+
+The names are those of [`validated-configuration.toml`](validated-configuration.toml). The harness
+takes them from a counter in each implementation, read before and after the set, so an
+implementation that is selected and serves no call of a set is not named for it. A row without the
+two fields states no setting.
 
 **It is not a certificate.** These results come from NIST's *demonstration* server. That server runs
 the same protocol and the same test-vector generators as the certification path, but it issues no
@@ -42,8 +54,8 @@ A per-case count is recomputed from the retained verdict body where one exists, 
 than estimated where it does not**. Two cuts of that limit, because the second is sharper and should
 not have to be discovered:
 
-- By vector set: 96 of 169 graded sets carry a reproducible count.
-- **By algorithm: only 22 of 59 carry any reproducible count at all**, and the 37 that do not
+- By vector set: 109 of 182 graded sets carry a reproducible count.
+- **By algorithm: only 29 of 60 carry any reproducible count at all**, and the 31 that do not
   include the high-volume symmetric and hash families.
 
 The `summary` block therefore reports what this file proves and nothing more. It does **not** restate
@@ -53,6 +65,11 @@ Note also that the algorithm count here is *distinct ACVP algorithm registration
 the algorithm-family count quoted elsewhere in the project. Different units, not competing figures.
 
 ## Regenerating this record
+
+To record both settings, grade every vector set under each value on a processor that runs an
+accelerated implementation, using one harness binary: `acvp-harness demo-run --acceleration off` and
+`--acceleration on`. In a transcript, the event `vector_set_run` carries the setting and the
+implementations of each set, with its `tsId` and `vsId`.
 
 After a graded ACVP session, three steps, in order. The first runs outside this repository,
 alongside the transcript directory it reads:
@@ -76,7 +93,7 @@ committed JSON byte for byte.
 
 ## Integrity checking
 
-`scripts/check-acvp-evidence.py` runs in CI and does three things.
+`scripts/check-acvp-evidence.py` runs in CI and does four things.
 
 1. **It re-derives every published figure from the rows.** Every `summary` field except `vector_sets_without_recorded_verdict`, which counts
    sets this file does not list, and the
@@ -88,9 +105,26 @@ committed JSON byte for byte.
    are ordinary JSON escapes that many writers emit by default, and a raw-bytes scan never sees them.
 3. **It pins the honesty statements** so the demonstration-server caveat and the no-certificate
    sentence cannot be removed, gutted, or inverted into an affirmative claim.
+4. **It checks the two fields of a run**: both or neither, a setting of `off` or `on`, names that
+   `validated-configuration.toml` lists, no name twice, and none with the setting off.
 
-Each leak pattern is exercised against a planted string on every run, because a guard that has
+Each leak pattern and each rule on a run is exercised against a planted fault on every run, because a guard that has
 silently stopped matching reads exactly like a clean file.
+
+The script does not know which algorithm reaches which implementation. The tests of
+`tools/doc-guard/src/tests/acvp_evidence.rs` do, from the harness's own table, and they apply two
+sets of rules:
+
+- **To every row that has either field, on each test run**: the rules of point 4; the row is of an
+  algorithm, mode and revision that the harness registers; every named
+  implementation is of an operation that the row's algorithm reaches; and a row with the setting on
+  names an implementation of each operation that every test group of its algorithm reaches. A row
+  that names fewer than its algorithm can reach passes when the rest depends on the hash function,
+  the parameter set or the direction.
+- **To the record as a whole, in a test marked ignored, because the record holds no such runs**: every
+  row states its setting; every vector set the harness registers, XMSS aside, has a passing run
+  under each setting; and each operation that only some test groups reach is named by a passing run
+  with the setting on.
 
 **What this cannot do.** These are consistency and hygiene checks, not attestation. A record whose
 rows and summary agree can still be wrong — deleting rows and recomputing the summary produces a

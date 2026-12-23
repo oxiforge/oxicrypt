@@ -64,6 +64,19 @@ fn code_under<'a>(files: &'a Files, prefix: &str) -> Vec<(&'a str, String)> {
         .collect()
 }
 
+/// The production code of the files that name `krate`, or are of its package.
+/// Outside its own crate an accelerated function is called by a path that
+/// starts with the crate's name, so no other file can hold a call of one.
+fn code_naming<'a>(files: &'a Files, krate: &str) -> Vec<(&'a str, String)> {
+    let own = format!("crates/{}/", krate.replace('_', "-"));
+    files
+        .iter()
+        .filter(|(file, _)| !is_test_file(file))
+        .filter(|(file, src)| file.starts_with(&own) || src.contains(krate))
+        .map(|(file, src)| (file.as_str(), production_code(src)))
+        .collect()
+}
+
 fn assert_faults(found: &[String], expected: &str) {
     assert!(
         found.iter().any(|fault| fault.contains(expected)),
@@ -80,6 +93,16 @@ struct Accelerated {
     /// Its serving functions: the public functions besides the four that every
     /// module has.
     serving: Vec<String>,
+}
+
+impl Accelerated {
+    /// The functions that run the implementation: the self-test and the
+    /// serving ones.
+    fn reaching(&self) -> Vec<String> {
+        let mut out = self.serving.clone();
+        out.push("self_test".to_owned());
+        out
+    }
 }
 
 /// The accelerated crate `name` as Rust writes it.
@@ -108,6 +131,21 @@ fn modules(definition: &Definition, files: &Files) -> Vec<Accelerated> {
         }
     }
     out
+}
+
+/// Whether the definition lists the implementation at `module`. It must have
+/// the module, listed or excluded: an excluded one has no entry and no
+/// dispatch call that a changed copy could break.
+fn is_listed(definition: &Definition, module: &str) -> bool {
+    let holds = |entry: &super::validated_configuration::Implementation| {
+        entry.module.as_deref() == Some(module)
+    };
+    let listed = definition.implementations.iter().any(holds);
+    assert!(
+        listed || definition.excluded.iter().any(holds),
+        "the definition has no {module}"
+    );
+    listed
 }
 
 /// The lists of one crate, as the library compiles them.
@@ -248,18 +286,27 @@ fn self_test_faults(definition: &Definition, lists: &[Lists], files: &Files) -> 
         .iter()
         .filter_map(|i| i.module.as_ref())
         .collect();
-    for Accelerated { path, serving } in modules(definition, files) {
-        for function in &serving {
-            for (file, text) in code_under(files, "") {
-                if text.contains(&format!("{path}::{function}(")) && !listed.contains(&path) {
-                    out.push(format!(
-                        "{file} calls {path}::{function}, which no entry stands for"
-                    ));
-                }
-            }
+    for module in modules(definition, files) {
+        if !listed.contains(&module.path) {
+            let called = callers(files, &module.path, &module.serving);
+            out.extend(called.map(|call| format!("{call}, which no entry stands for")));
         }
     }
     out
+}
+
+/// Each call in `files` of one of the `functions` of the module `path`.
+fn callers(files: &Files, path: &str, functions: &[String]) -> impl Iterator<Item = String> {
+    let krate = path.split("::").next().unwrap_or(path);
+    let mut out = Vec::new();
+    for (file, code) in code_naming(files, krate) {
+        for function in functions {
+            if code.contains(&format!("{path}::{function}(")) {
+                out.push(format!("{file} calls {path}::{function}"));
+            }
+        }
+    }
+    out.into_iter()
 }
 
 /// Every entry of a list names one entry of its crate's `KATS`, which runs
@@ -272,11 +319,16 @@ fn every_implementation_has_its_self_test() {
     let compiled = lists();
     let faults = self_test_faults(&definition, &compiled, &files);
     assert_eq!(faults, Vec::<String>::new());
+    assert_wrong_self_tests_are_found(&definition, &compiled, &files);
+}
 
+/// The rules on the entries and the self-tests find each fault planted in the
+/// tree, whatever `definition` excludes from it.
+fn assert_wrong_self_tests_are_found(definition: &Definition, compiled: &[Lists], files: &Files) {
     let changed_list = |change: fn(&mut Lists)| {
-        let mut copy = compiled.clone();
+        let mut copy = compiled.to_vec();
         change(&mut copy[0]);
-        self_test_faults(&definition, &copy, &files)
+        self_test_faults(definition, &copy, files)
     };
     assert_faults(
         &changed_list(|list| list.implementations[0].self_test = "no such entry"),
@@ -287,42 +339,201 @@ fn every_implementation_has_its_self_test() {
         "the list of oxicrypt-sha is",
     );
     let changed_source = |from: &str, to: &str| {
-        let copy = with(&files, SHA_LIB, from, to);
-        self_test_faults(&definition, &compiled, &copy)
+        let copy = with(files, SHA_LIB, from, to);
+        self_test_faults(definition, compiled, &copy)
     };
-    assert_faults(
-        &changed_source(
-            "run: implementations::self_test_compression_sha_ni",
-            "run: implementations::self_test_compression_portable",
-        ),
-        "the self-test of sha-ni runs that of []",
+    if is_listed(definition, "oxicrypt_sha_accel::sha_ni") {
+        assert_faults(
+            &changed_source(
+                "run: implementations::self_test_compression_sha_ni",
+                "run: implementations::self_test_compression_portable",
+            ),
+            "the self-test of sha-ni runs that of []",
+        );
+        assert_faults(
+            &changed_source(
+                "tested: oxicrypt_sha_accel::sha_ni::tested",
+                "tested: oxicrypt_sha_accel::other::tested",
+            ),
+            "sha-ni reads oxicrypt_sha_accel::other::tested",
+        );
+        let mut unlisted = Definition::read();
+        unlisted.implementations.retain(|i| i.module.is_none());
+        assert_faults(
+            &self_test_faults(&unlisted, compiled, files),
+            "sha256.rs calls oxicrypt_sha_accel::sha_ni::compress256, which no entry stands for",
+        );
+    }
+    let [pclmul, aes_ni] = ["oxicrypt_aes_accel::pclmul", "oxicrypt_aes_accel::aes_ni"];
+    if is_listed(definition, pclmul) {
+        let other_self_test = with(
+            files,
+            AES_SELF_TESTS,
+            &format!("{pclmul}::self_test("),
+            &format!("{aes_ni}::self_test("),
+        );
+        // The rule compares with the listed modules, so one that is excluded
+        // is not named as the one that runs.
+        let runs = if is_listed(definition, aes_ni) {
+            format!("[{aes_ni:?}]")
+        } else {
+            "[]".to_owned()
+        };
+        assert_faults(
+            &self_test_faults(definition, compiled, &other_self_test),
+            &format!("oxicrypt-aes: the self-test of pclmul runs that of {runs}"),
+        );
+    }
+}
+
+/// Where an implementation the definition excludes is still reached: a list
+/// that holds it, and a call of its self-test or of one of its serving
+/// functions. An entry of `KATS` can run the self-test only through a call.
+fn excluded_faults(definition: &Definition, lists: &[Lists], files: &Files) -> Vec<String> {
+    let mut out = Vec::new();
+    let modules = modules(definition, files);
+    for entry in &definition.excluded {
+        let name = &entry.name;
+        let path = entry.module.as_ref().expect("an excluded entry has one");
+        for list in lists {
+            if list.implementations.iter().any(|i| text(i.name) == name) {
+                out.push(format!("the list of {} holds {name}", list.owner));
+            }
+        }
+        let module = modules.iter().find(|module| module.path == *path);
+        let module = module.unwrap_or_else(|| panic!("no accelerated crate has {path}"));
+        out.extend(callers(files, path, &module.reaching()));
+    }
+    out
+}
+
+/// `definition` with the entry of the module `path` moved to the excluded
+/// ones, and the entry's name. `None` when it is there already.
+fn excluding(mut definition: Definition, path: &str) -> Option<(Definition, String)> {
+    let is_it =
+        |i: &super::validated_configuration::Implementation| i.module.as_deref() == Some(path);
+    let Some(at) = definition.implementations.iter().position(is_it) else {
+        assert!(
+            definition.excluded.iter().any(is_it),
+            "the definition has no entry of {path}"
+        );
+        return None;
+    };
+    let entry = definition.implementations.remove(at);
+    let name = entry.name.clone();
+    definition.excluded.push(entry);
+    Some((definition, name))
+}
+
+/// `lists` without the entry of `name` and its self-test.
+fn unlisted(lists: &[Lists], name: &str) -> Vec<Lists> {
+    let mut lists = lists.to_vec();
+    for list in &mut lists {
+        let entry = list.implementations.iter().find(|i| text(i.name) == name);
+        if let Some(self_test) = entry.map(|i| i.self_test) {
+            list.kats.retain(|kat| kat.name != self_test);
+        }
+        list.implementations.retain(|i| text(i.name) != name);
+    }
+    lists
+}
+
+/// `files` without the calls of the `functions` of the module `path`.
+fn uncalled(files: &Files, path: &str, functions: &[String]) -> Files {
+    let mut files = files.clone();
+    for function in functions {
+        let call = format!("{path}::{function}(");
+        for source in files.values_mut().filter(|src| src.contains(&call)) {
+            *source = source.replace(&call, "removed(");
+        }
+    }
+    files
+}
+
+/// Nothing reaches what `stated` excludes, and each implementation it does not
+/// exclude is found when it is excluded in the definition alone, or with its
+/// entry, its self-test or one call left.
+fn assert_exclusions_hold(stated: impl Fn() -> Definition, compiled: &[Lists], files: &Files) {
+    assert_eq!(
+        excluded_faults(&stated(), compiled, files),
+        Vec::<String>::new()
     );
-    assert_faults(
-        &changed_source(
-            "tested: oxicrypt_sha_accel::sha_ni::tested",
-            "tested: oxicrypt_sha_accel::other::tested",
-        ),
-        "sha-ni reads oxicrypt_sha_accel::other::tested",
-    );
-    let other_self_test = with(
-        &files,
-        AES_SELF_TESTS,
-        "oxicrypt_aes_accel::pclmul::self_test(",
-        "oxicrypt_aes_accel::aes_ni::self_test(",
-    );
-    assert_faults(
-        &self_test_faults(&definition, &compiled, &other_self_test),
-        "oxicrypt-aes: the self-test of pclmul runs that of [\"oxicrypt_aes_accel::aes_ni\"]",
-    );
-    let mut unlisted = Definition::read();
-    unlisted.implementations.retain(|i| i.module.is_none());
-    assert_faults(
-        &self_test_faults(&unlisted, &compiled, &files),
-        "sha256.rs calls oxicrypt_sha_accel::sha_ni::compress256, which no entry stands for",
-    );
+    for module in modules(&stated(), files) {
+        // One that is excluded has nothing to leave: the check above is of it.
+        let Some((definition, name)) = excluding(stated(), &module.path) else {
+            continue;
+        };
+        let removed = unlisted(compiled, &name);
+        let whole = compiled.to_vec();
+        let functions = module.reaching();
+        let none = uncalled(files, &module.path, &functions);
+        let owner = definition.excluded.last().map(|entry| &entry.owner);
+        let owner = owner.expect("the entry that was moved");
+        let in_list = format!("the list of {owner} holds {name}");
+        let calls: Vec<String> = functions
+            .iter()
+            .map(|function| format!(" calls {}::{function}", module.path))
+            .collect();
+        let every = [&[in_list.clone()][..], &calls].concat();
+
+        let mut trees = vec![
+            (&removed, none.clone(), Vec::new()),
+            (&whole, none, vec![in_list]),
+            (&whole, files.clone(), every),
+        ];
+        for (function, call) in functions.iter().zip(calls) {
+            let mut others = functions.clone();
+            others.retain(|other| other != function);
+            let tree = uncalled(files, &module.path, &others);
+            trees.push((&removed, tree, vec![call]));
+        }
+        for (lists, files, left) in trees {
+            let faults = excluded_faults(&definition, lists, &files);
+            let is_found = |due: &String| faults.iter().any(|fault| fault.ends_with(due));
+            let is_each = left.len() == faults.len() && left.iter().all(is_found);
+            assert!(is_each, "{name}: {left:?} is not {faults:?}");
+        }
+    }
+}
+
+/// An excluded implementation stands in no list, and nothing calls its
+/// self-test or a serving function of it. The same is asked of a copy of the
+/// tree for each implementation the definition does not exclude, with it
+/// excluded as `prd/module.md` says. The function that ran its self-test goes
+/// with the entry of `KATS`: unused, it would not pass the lints. In each copy
+/// the rules on the entries, the self-tests and the calls hold, and find what
+/// is planted.
+#[test]
+fn an_excluded_implementation_is_reached_by_nothing() {
+    let files = workspace();
+    let compiled = lists();
+    assert_exclusions_hold(Definition::read, &compiled, &files);
+    for module in modules(&Definition::read(), &files) {
+        let Some((definition, name)) = excluding(Definition::read(), &module.path) else {
+            continue;
+        };
+        let lists = unlisted(&compiled, &name);
+        let tree = uncalled(&files, &module.path, &module.reaching());
+        let mut faults = self_test_faults(&definition, &lists, &tree);
+        faults.extend(call_faults(&definition, &tree));
+        faults.extend(sponge4_faults(&definition, &tree));
+        assert_eq!(faults, Vec::<String>::new());
+        assert_wrong_self_tests_are_found(&definition, &lists, &tree);
+        assert_wrong_calls_are_found(&definition, &tree);
+        let excluded = || {
+            let copy = excluding(Definition::read(), &module.path);
+            copy.expect("the definition has an entry of it").0
+        };
+        assert_exclusions_hold(excluded, &lists, &tree);
+    }
 }
 
 // ----- the calls -----
+
+/// The one file outside the accelerated crates, tests aside, that reads their
+/// served-call counters: the ACVP harness's, which names the implementations
+/// that served a vector set.
+pub(super) const COUNTER_READER: &str = "acvp-harness/src/acceleration.rs";
 
 /// What is wrong in how `files` use the accelerated modules. Outside its own
 /// crate a module is named by its full path alone, so that no import or
@@ -343,7 +554,7 @@ fn call_faults(definition: &Definition, files: &Files) -> Vec<String> {
     for name in definition.accelerated_library_crates() {
         let own = format!("crates/{name}/");
         let krate = rust_name(name);
-        for (file, text) in code_under(files, "") {
+        for (file, text) in code_naming(files, &krate) {
             if file.starts_with(&own) {
                 if text.contains("acceleration()") {
                     out.push(format!("{file} reads the setting"));
@@ -373,6 +584,7 @@ fn call_faults(definition: &Definition, files: &Files) -> Vec<String> {
                 let place = format!("{file}: {function} calls {path}");
                 match item {
                     "available" | "tested" => {}
+                    "served" if file == COUNTER_READER => {}
                     "self_test" => {
                         if !self_tests.insert(module.path.clone()) {
                             out.push(format!("{place}, and so does another place"));
@@ -500,10 +712,16 @@ fn accelerated_functions_are_called_only_at_dispatch() {
         }
     }
 
+    assert_wrong_calls_are_found(&definition, &files);
+}
+
+/// The rules on the calls find each fault planted in `files`, whatever
+/// `definition` excludes from them.
+fn assert_wrong_calls_are_found(definition: &Definition, files: &Files) {
     let planted = |file: &str, body: &str| {
         let mut copy = files.clone();
         copy.insert(file.to_owned(), format!("{}\n{body}\n", files[file]));
-        call_faults(&definition, &copy)
+        call_faults(definition, &copy)
     };
     let call = "oxicrypt_sha_accel::sha_ni::compress256(&mut s, &b)";
     assert_faults(
@@ -526,10 +744,22 @@ fn accelerated_functions_are_called_only_at_dispatch() {
     );
     assert_faults(
         &planted(
+            KDF,
+            "fn planted() { oxicrypt_sha_accel::sha_ni::served(); }",
+        ),
+        "planted names oxicrypt_sha_accel::sha_ni::served",
+    );
+    assert_faults(
+        &planted(
             SHA256,
             "fn planted() { oxicrypt_sha_accel::sha_ni::self_test(|_| true); }",
         ),
-        "and so does another place",
+        // Of an excluded one there is no other place, and none is right.
+        if is_listed(definition, "oxicrypt_sha_accel::sha_ni") {
+            "and so does another place"
+        } else {
+            "outside the crate that lists it"
+        },
     );
     assert_faults(
         &planted(SHA_ACCEL, "fn planted() { sha_ni::has_instructions(w); }"),
@@ -539,7 +769,7 @@ fn accelerated_functions_are_called_only_at_dispatch() {
         &planted(SHA_ACCEL, "fn planted() { acceleration() == On; }"),
         "reads the setting",
     );
-    assert_unread_settings_are_found(&definition, &files);
+    assert_unread_settings_are_found(definition, files);
 }
 
 /// The dispatch sites: the file, the serving function, the function that
@@ -580,6 +810,10 @@ const SITES: [(&str, &str, &str, bool); 5] = [
 /// Without the read of the setting a call is at no dispatch site.
 fn assert_unread_settings_are_found(definition: &Definition, files: &Files) {
     for (file, call, site, only_site) in SITES {
+        let (module, _) = call.rsplit_once("::").expect("a path");
+        if !is_listed(definition, module) {
+            continue;
+        }
         let src = &files[file];
         let at = src.find(&format!("{call}(")).expect("the site calls it");
         let guard = src[..at]
@@ -593,7 +827,6 @@ fn assert_unread_settings_are_found(definition: &Definition, files: &Files) {
             &format!("{site} calls {call}, and is no dispatch site"),
         );
         if only_site {
-            let (module, _) = call.rsplit_once("::").expect("a path");
             assert_faults(&found, &format!("no dispatch site tries {module}"));
         }
     }
@@ -1047,6 +1280,10 @@ const RAN: &str = "set -euo pipefail ran() { \"$@\" --color never 2>&1 | tee \"$
 /// The one test target a command may name in place of a package's tests.
 const DISPATCH_TEST: &str = "dispatch_follows_the_setting_and_the_tested_state";
 
+/// The command that tests which implementations the ACVP harness names. The
+/// harness's manifest turns the counters on.
+const HARNESS_TEST: &str = "ran cargo test --release -p acvp-harness --test acceleration_evidence";
+
 /// Whether `step`, the text after its dash, holds a name and a script and no
 /// other key, and the script is [`RAN`] followed by nothing but commands it
 /// runs. Another line or key could end the script early or excuse a failure.
@@ -1121,6 +1358,13 @@ fn runner_faults(definition: &Definition, workflow: &str) -> Vec<String> {
             ));
         }
         let tested = tested_packages(&job, &text, &mut out);
+        let joined = text.replace("\\\n", " ");
+        let harness_runs = joined.split("\n      - ").any(|step| {
+            fails_without_tests(step) && step.lines().any(|line| line.trim() == HARNESS_TEST)
+        });
+        if !harness_runs {
+            out.push(format!("{job} does not run: {HARNESS_TEST}"));
+        }
         for name in names {
             let Some((entry, module)) = listed.iter().find(|(i, _)| i.name == name) else {
                 out.push(format!("{job} requires {name}, which no list holds"));
@@ -1148,8 +1392,9 @@ fn runner_faults(definition: &Definition, workflow: &str) -> Vec<String> {
 }
 
 /// Every accelerated implementation is required by a job that prints its
-/// runner's processor flags first and tests the accelerated crate, the crate
-/// with the dispatch sites and the dispatch test of the library.
+/// runner's processor flags first and runs the tests of the accelerated crate
+/// and of the crate with the dispatch sites, the dispatch test of the library
+/// and [`HARNESS_TEST`].
 #[test]
 fn every_accelerated_implementation_is_required_on_a_runner() {
     let definition = Definition::read();
@@ -1176,10 +1421,18 @@ fn every_accelerated_implementation_is_required_on_a_runner() {
         &faults(&format!("{last}\""), &format!("{last},other\"")),
         "requires other, which no list holds",
     );
-    assert_faults(
-        &faults(" -p oxicrypt-keccak-accel", ""),
-        "and does not test oxicrypt-keccak-accel",
-    );
+    if is_listed(&definition, "oxicrypt_keccak_accel::avx2") {
+        assert_faults(
+            &faults(" -p oxicrypt-keccak-accel", ""),
+            "and does not test oxicrypt-keccak-accel",
+        );
+    }
+    for left_out in [" --no-run", " one_test"] {
+        assert_faults(
+            &faults(HARNESS_TEST, &format!("{HARNESS_TEST}{left_out}")),
+            &format!("does not run: {HARNESS_TEST}"),
+        );
+    }
     // A command that builds the tests alone, one that filters them, one whose
     // count nothing checks, and a check that accepts a run of none.
     let command = "ran cargo test --release -p oxicrypt-aes-accel --features fault-injection";
@@ -1222,8 +1475,8 @@ fn every_accelerated_implementation_is_required_on_a_runner() {
         (script, format!("        if: false\n{script}")),
         (script, format!("        continue-on-error: true\n{script}")),
         (
-            &format!("            --test {DISPATCH_TEST}\n"),
-            format!("            --test {DISPATCH_TEST}\n        if: false\n"),
+            &format!("          {HARNESS_TEST}\n"),
+            format!("          {HARNESS_TEST}\n        if: false\n"),
         ),
     ] {
         assert_faults(
@@ -1568,7 +1821,7 @@ const SPONGE_CALLS: [(&str, &str); 3] = [
     ("squeeze_4", "squeeze_with"),
 ];
 
-fn sponge4_faults(files: &Files) -> Vec<String> {
+fn sponge4_faults(definition: &Definition, files: &Files) -> Vec<String> {
     let mut out = Vec::new();
     let text = production_code(&files[KECCAK]);
     let start = text
@@ -1614,7 +1867,11 @@ fn sponge4_faults(files: &Files) -> Vec<String> {
             ));
         }
     }
-    for entry in ["permutation_avx2", "permutation_portable"] {
+    let mut entries = vec!["permutation_portable"];
+    if is_listed(definition, "oxicrypt_keccak_accel::avx2") {
+        entries.push("permutation_avx2");
+    }
+    for entry in entries {
         let body = bodies(&tests, entry).first().copied().unwrap_or("");
         if calls(body, "matches").len() != 1 || body.contains("Sponge4") {
             out.push(format!("{entry} does not run the four-way vector"));
@@ -1631,17 +1888,19 @@ fn sponge4_faults(files: &Files) -> Vec<String> {
 #[test]
 fn sponge4_code_is_written_once() {
     let files = workspace();
-    assert_eq!(sponge4_faults(&files), Vec::<String>::new());
+    let definition = Definition::read();
+    let faults = |files: &Files| sponge4_faults(&definition, files);
+    assert_eq!(faults(&files), Vec::<String>::new());
 
     let squeeze = "        self.squeeze_with(outs, permute4);";
     let second = "        for (state, out) in self.states.iter().zip(&mut outs) {\n            \
                   read_run(state, 0, out);\n        }";
     assert_faults(
-        &sponge4_faults(&with(&files, KECCAK, squeeze, second)),
+        &faults(&with(&files, KECCAK, squeeze, second)),
         "squeeze_4 holds sponge code of its own: read_run",
     );
     assert_faults(
-        &sponge4_faults(&with(
+        &faults(&with(
             &files,
             KECCAK,
             "self.absorb_with(inputs, permute4);",
@@ -1650,7 +1909,7 @@ fn sponge4_code_is_written_once() {
         "absorb_4 does not call absorb_with once, with permute4",
     );
     assert_faults(
-        &sponge4_faults(&with(
+        &faults(&with(
             &files,
             SELF_TESTS,
             "sponge.finalize_with(0x1f, &permute);",

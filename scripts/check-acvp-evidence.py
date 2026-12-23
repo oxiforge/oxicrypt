@@ -16,8 +16,11 @@ What this checks, stated precisely because the file it guards is a document abou
   3. HONESTY. The demonstration-server caveat and the no-certificate statement must be present and
      must not have been inverted.
 
-Every regex alternation is exercised against a planted string on each run. A guard that has
-silently stopped matching reads exactly like a clean file.
+  4. RUNS. A row that states how its vector set was computed carries both `acceleration` and
+     `implementations_served`, in the form RUN_CONTROLS pins. A row with neither states no setting.
+
+Every regex alternation and every rule on a run is exercised against a planted fault on each run.
+A guard that has silently stopped matching reads exactly like a clean file.
 
 Exit 0 = pass, 1 = failure.
 """
@@ -25,9 +28,11 @@ import json
 import os
 import re
 import sys
+import tomllib
 
 EVIDENCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'docs', 'validation',
                         'acvp-demo-evidence.json')
+DEFINITION = os.path.join(os.path.dirname(EVIDENCE), 'validated-configuration.toml')
 
 # Each entry is (name, pattern, must-match example). The example is the per-alternation positive
 # control: if any of these stops matching, the guard has rotted and the run fails.
@@ -61,7 +66,54 @@ REQUIRED_PHRASES = [
 BANNED_PHRASES = [r'is\s+CAVP\s+validated', r'CAVP[- ]certified', r'FIPS\s*140-3\s*(validated|certified)',
                   r'holds\s+a\s+(CAVP|CMVP)']
 
+# Per rule on the two fields of a run, a row that breaks it. `one` and `two` are the known names.
+RUN_CONTROLS = [
+    ('one field alone', {'acceleration': 'on'}),
+    ('the other alone', {'implementations_served': []}),
+    ('unknown setting', {'acceleration': 'auto', 'implementations_served': []}),
+    ('not a list', {'acceleration': 'on', 'implementations_served': 'one'}),
+    ('unknown name', {'acceleration': 'on', 'implementations_served': ['three']}),
+    ('not a name', {'acceleration': 'on', 'implementations_served': [['one']]}),
+    ('repeated name', {'acceleration': 'on', 'implementations_served': ['one', 'one']}),
+    ('served while off', {'acceleration': 'off', 'implementations_served': ['one']}),
+]
+VALID_RUNS = [
+    {},
+    {'acceleration': 'off', 'implementations_served': []},
+    {'acceleration': 'on', 'implementations_served': []},
+    {'acceleration': 'on', 'implementations_served': ['one', 'two']},
+]
+
 failures = []
+
+
+def run_fault(row, known):
+    """What is wrong in the two fields of `row` that state its run, or None. `known` is the names
+    of the accelerated implementations."""
+    if 'acceleration' not in row and 'implementations_served' not in row:
+        return None
+    setting, served = row.get('acceleration'), row.get('implementations_served')
+    if setting not in ('off', 'on'):
+        return f'acceleration is {setting!r}; must be off or on'
+    if not isinstance(served, list):
+        return f'implementations_served is {served!r}; must be a list'
+    unknown = [name for name in served if not isinstance(name, str) or name not in known]
+    if unknown:
+        return f'implementations_served names {unknown}, which the definition does not list'
+    if len(served) != len(set(served)):
+        return f'implementations_served repeats a name: {served}'
+    if setting == 'off' and served:
+        return f'implementations_served is {served} with the setting off'
+    return None
+
+
+def accelerated_names():
+    """The accelerated implementations of the validated-configuration definition, the excluded ones
+    included: a run made before an exclusion stays a record of what served."""
+    with open(DEFINITION, 'rb') as f:
+        definition = tomllib.load(f)
+    entries = definition['implementations'] + definition['excluded']
+    return {entry['name'] for entry in entries if 'module' in entry}
 
 
 def fail(msg):
@@ -94,6 +146,16 @@ def main():
                   'The guard is broken, and a broken guard reads exactly like a clean file.',
                   file=sys.stderr)
             return 1
+    for name, row in RUN_CONTROLS:
+        if run_fault(row, {'one', 'two'}) is None:
+            print(f'FAIL: the rule on runs accepts its own control {name!r}.', file=sys.stderr)
+            return 1
+    for row in VALID_RUNS:
+        fault = run_fault(row, {'one', 'two'})
+        if fault:
+            print(f'FAIL: the rule on runs refuses {row}: {fault}', file=sys.stderr)
+            return 1
+    known = accelerated_names()
 
     if not os.path.exists(EVIDENCE):
         print(f'FAIL: {EVIDENCE} not found', file=sys.stderr)
@@ -142,6 +204,9 @@ def main():
         if 'test_cases_recounted' in row and not is_plain_int(row['test_cases_recounted']):
             fail(f'sessions[{i}] test_cases_recounted is {row["test_cases_recounted"]!r}; '
                  'must be a plain integer (bools and strings are rejected)')
+        fault = run_fault(row, known)
+        if fault:
+            fail(f'sessions[{i}] (vsId {row.get("vector_set_id")}): {fault}')
     if failures:
         return report()
 
@@ -212,9 +277,8 @@ def main():
             fail(f'file asserts a certification it does not hold: {m.group(0)!r}')
 
     # --- the PUBLISHED markdown gets the same leak and honesty checks as the JSON ---
-    # It is authored by the generator, it is what humans actually read, and until 2026-08-11 it was
-    # scanned by nothing at all: a generator emitting an affirmative certification claim plus a
-    # token passed cleanly.
+    # It is authored by the generator, and it is what humans actually read: without this, a generator
+    # emitting an affirmative certification claim plus a token would pass cleanly.
     md_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'docs', 'validation',
                            'ACVP-EVIDENCE.md')
     if not os.path.exists(md_path):

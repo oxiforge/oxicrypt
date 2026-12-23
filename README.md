@@ -500,18 +500,32 @@ them on every test run.
     /tmp/sha256_response.json
 ```
 
+With `--acceleration on`, `dispatch`, `dispatch-shs` and `demo-run` compute
+with the module's [acceleration setting](docs/api.md#the-acceleration-setting)
+on; without it the setting is off. For each vector set they print the setting
+and the accelerated implementations that served a call of the set. `dispatch`
+and `dispatch-shs` print it on stdout:
+
+```text
+oxicrypt acvp-harness: acceleration=on implementations=sha-ni
+```
+
+`demo-run` prints the same pairs on stderr, after `[transport]`. `resubmit`
+takes the flag too, but it replays a stored response and computes nothing: it
+logs the stored run record, or that there is none for the set.
+
 ### ACVP demo-server session (end-to-end)
 
 ```bash
 # Single-algorithm, single-mode session — the standard form
 ./target/debug/acvp-harness demo-run \
     --cert client.pem --key client.key --totp-secret <hex> \
-    --algorithm SHA3-256 --mode AFT
+    --algorithm ECDSA --mode sigGen
 
 # Hardware-key (PKCS#11 / YubiKey) session — adds --pkcs11-key
 ./target/debug/acvp-harness demo-run \
     --cert client.pem --pkcs11-key 'pkcs11:object=...' --totp-secret <hex> \
-    --algorithm ACVP-AES-CTR --mode AFT
+    --algorithm ACVP-AES-CTR
 ```
 
 The `demo-run` subcommand implements the full ACVP REST protocol: login
@@ -520,8 +534,8 @@ the resulting vector sets, dispatch them through the registered handler,
 submit answers, and poll for verdicts.
 
 `--algorithm` and `--mode` scope each invocation to a single algorithm
-and a single test type (AFT / VAL / GDT / MCT / CTR / VOT / LDT / MVT).
-This matches the demo server's per-session etiquette — the documented
+and, where the algorithm has modes, a single one (such as keyGen or
+sigVer). This matches the demo server's per-session etiquette — the documented
 guidance from NIST is one vector set per session; back-to-back
 multi-algo sessions trip a `/login` rate-limit on the second-plus
 session, and the `--mode` filter exists to keep each session inside
@@ -534,7 +548,9 @@ HTTPS with mutual TLS is provided by `curl(1)` for file-based PEM keys
 signs CertVerify via PKCS#11; `s_client`'s handshake is accepted).
 Override with `--http-backend curl|s_client` if needed. Session
 transcripts stream to `acvp-session.json` (configurable with `--log`)
-with incremental flush at registration and submit boundaries.
+with incremental flush at registration and submit boundaries. The event
+`vector_set_run` holds the acceleration setting and the implementations
+that served each vector set.
 
 ### Submission persistence and resubmit
 
@@ -542,11 +558,13 @@ Long computes must survive submit failures: every `demo-run` vector set
 gets a per-session directory `<sessions-dir>/<tsId>-<vsId>/` (default
 `acvts-demo/sessions/`, configurable with `--sessions-dir`) holding
 `prompt.json` (written at fetch), `response.json` (the exact POST body,
-written after compute and **before** the first submit attempt), and
-`submit-status.txt` (`PENDING` → `SUBMITTED` → grader verdict). If the
-submit dies — for example on a TLS keep-alive broken pipe after a
-75-minute stateful-HBS sigGen compute — the computed responses stay on
-disk in status `PENDING` and the error names the recovery command:
+written after compute and **before** the first submit attempt),
+`submit-status.txt` (`PENDING` → `SUBMITTED` → grader verdict), and
+`run.json` (the acceleration setting and the implementations that served).
+A second run of the same ids renames an earlier `response.json` and
+`submit-status.txt` to `<name>.prev`. If the submit dies — for example on a TLS keep-alive broken pipe after a
+long compute — the computed responses stay on disk in status `PENDING` and
+the error names the recovery command:
 
 ```bash
 # Replay the cached response.json byte-for-byte — no recompute

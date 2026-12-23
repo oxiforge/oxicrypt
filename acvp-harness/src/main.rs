@@ -38,6 +38,14 @@
 //!   advance the session's `submit-status.txt`. Pure replay — it
 //!   never recomputes.
 //!
+//! Each of them takes `--acceleration off|on`, the module's acceleration
+//! setting, `off` when the flag is absent. For each vector set it computes a
+//! response for, the harness prints the setting and the accelerated
+//! implementations that served, `dispatch` and `dispatch-shs` on stdout and
+//! `demo-run` on stderr; `acvp_harness::acceleration` gives the form.
+//! `resubmit` computes nothing and logs the stored run record, or that there
+//! is none for the set.
+//!
 //! Because this is a user-facing binary it is permitted to emit
 //! output to stdout/stderr — the crate root overrides the
 //! workspace-wide print-macro lints.
@@ -50,18 +58,22 @@
     clippy::unnecessary_wraps
 )]
 
+use acvp_harness::acceleration::{recorded, setting_name, take_flag};
 #[cfg(not(test))]
-use oxicrypt_module::initialize_with_tests;
-use oxicrypt_module::{Error, KatEntry, state};
+use oxicrypt_module::initialize_with;
+use oxicrypt_module::{Acceleration, AlgorithmProfile, Error, KatEntry, acceleration, state};
 #[cfg(test)]
-use power_up_tests::initialize_with_tests;
+use power_up_tests::initialize_with;
 
+#[cfg(test)]
+#[path = "../../crates/oxicrypt-sha/tests/common/isolated.rs"]
+mod isolated;
 mod power_up;
 
 use power_up::POWER_UP_KATS;
 
 /// The integrity self-test and the algorithm self-tests the harness passes to
-/// `initialize_with_tests`, in that order.
+/// `initialize_with`, in that order.
 ///
 /// The algorithm self-tests are the `KATS` of every approved algorithm crate
 /// the harness links, listed in `power_up.rs`. `power_up_tests` reads the
@@ -71,10 +83,17 @@ fn power_up_set() -> (&'static [KatEntry], &'static [KatEntry]) {
     (oxicrypt_integrity::KATS, POWER_UP_KATS)
 }
 
-/// Initialises the module with [`power_up_set`].
-fn initialize() -> Result<(), Error> {
+/// Initialises the module with [`power_up_set`] under `setting`.
+fn initialize(setting: Acceleration) -> Result<(), Error> {
     let (integrity, tests) = power_up_set();
-    initialize_with_tests(integrity, tests)
+    initialize_with(integrity, tests, AlgorithmProfile::Unrestricted, setting)
+}
+
+/// Takes the acceleration flag out of `args` and initialises the module under
+/// it. On an error it returns the exit code and what to print.
+fn start(args: &mut Vec<String>) -> Result<(), (u8, String)> {
+    let setting = take_flag(args).map_err(|e| (2, e))?;
+    initialize(setting).map_err(|e| (1, format!("initialization failed: {e}")))
 }
 
 /// Process exit codes used by this binary.
@@ -118,15 +137,12 @@ fn main() -> std::process::ExitCode {
     // how `oxi --self-sign` works. It is not done here because the harness is
     // built and signed by a pipeline that already has a separate process to
     // hand, where `oxi` is installed by `cargo install`, which has none.
-    match initialize() {
-        Ok(()) | Err(Error::AlreadyInitialized) => {}
-        Err(e) => {
-            eprintln!("oxicrypt acvp-harness: initialization failed: {e}");
-            return std::process::ExitCode::from(1);
-        }
+    let mut args: Vec<String> = std::env::args().collect();
+    if let Err((code, message)) = start(&mut args) {
+        eprintln!("oxicrypt acvp-harness: {message}");
+        return std::process::ExitCode::from(code);
     }
 
-    let args: Vec<String> = std::env::args().collect();
     if args.len() >= 2 && args[1] == "dispatch" {
         return run_dispatch_cli(&args);
     }
@@ -518,6 +534,7 @@ fn print_demo_run_usage() {
     eprintln!("                        prompt + computed response + submit status are written");
     eprintln!("                        there BEFORE the submit attempt, so a failed submit is");
     eprintln!("                        recoverable via `acvp-harness resubmit` without recompute");
+    eprintln!("  --acceleration off|on the module's acceleration setting (default: off)");
 }
 
 // CLI parser mirroring run_demo_cli's flat flag-match style; the
@@ -758,6 +775,7 @@ fn print_resubmit_usage() {
     eprintln!(
         "               [--sessions-dir <dir>] [--refresh-with <jwt>|--refresh-with-file <path>]"
     );
+    eprintln!("               [--acceleration off|on]");
     eprintln!();
     eprintln!("  Replays the cached response.json from <sessions-dir>/<tsId>-<vsId>/ against");
     eprintln!("  the server: re-login (cert + TOTP, refreshing the cached session token),");
@@ -768,11 +786,16 @@ fn print_resubmit_usage() {
     eprintln!("  --sessions-dir <dir>  persistence root (default: acvts-demo/sessions)");
     eprintln!("  --refresh-with <jwt>  override the cached token.txt for the login refresh");
     eprintln!("  --log <path>          transcript log path (default: acvp-resubmit.json)");
+    eprintln!("  --acceleration off|on the setting the module starts under (default: off);");
+    eprintln!("                        resubmit computes no vector set, and logs the stored");
+    eprintln!("                        run record (run.json), or that there is none for the");
+    eprintln!("                        set, and not this setting");
     eprintln!("  (other flags as in demo-run)");
 }
 
 fn print_self_test_banner() {
     println!("oxicrypt acvp-harness: module state = {}", state());
+    println!("Acceleration setting: {}", setting_name(acceleration()));
     let (integrity, tests) = power_up_set();
     println!(
         "Power-up self-tests passed: {} KAT(s).",
@@ -798,11 +821,14 @@ fn print_self_test_banner() {
     println!(
         "or `acvp-harness resubmit <tsId> <vsId> --cert <cert> --key <key> --totp-secret <hex>` to replay a cached response after a failed submit."
     );
+    println!("`--acceleration off|on` with any of them gives the module's acceleration setting.");
 }
 
 fn run_dispatch_cli(args: &[String]) -> std::process::ExitCode {
     if args.len() != 4 {
-        eprintln!("usage: acvp-harness dispatch <prompt.json> <response.json>");
+        eprintln!(
+            "usage: acvp-harness dispatch <prompt.json> <response.json> [--acceleration off|on]"
+        );
         return std::process::ExitCode::from(2);
     }
     let prompt_path = &args[2];
@@ -820,8 +846,8 @@ fn run_dispatch(prompt_path: &str, response_path: &str) -> Result<(), String> {
     let prompt =
         acvp_harness::json::parse(&text).map_err(|e| format!("parse {prompt_path}: {e}"))?;
     let registry = acvp_harness::dispatch::with_default_handlers();
-    let response = acvp_harness::dispatch::process(&prompt, &registry)
-        .map_err(|e| format!("dispatch: {e}"))?;
+    let (response, run) = recorded(|| acvp_harness::dispatch::process(&prompt, &registry));
+    let response = response.map_err(|e| format!("dispatch: {e}"))?;
     let mut out = acvp_harness::json::to_pretty_string(&response);
     out.push('\n');
     std::fs::write(response_path, out).map_err(|e| format!("write {response_path}: {e}"))?;
@@ -832,12 +858,16 @@ fn run_dispatch(prompt_path: &str, response_path: &str) -> Result<(), String> {
             .and_then(acvp_harness::json::JsonValue::as_array)
             .map_or(0, <[_]>::len)
     );
+    println!("oxicrypt acvp-harness: {run}");
     Ok(())
 }
 
 fn run_dispatch_shs_cli(args: &[String]) -> std::process::ExitCode {
     if args.len() != 5 {
-        eprintln!("usage: acvp-harness dispatch-shs <algorithm> <prompt.rsp> <response.json>");
+        eprintln!(
+            "usage: acvp-harness dispatch-shs <algorithm> <prompt.rsp> <response.json> \
+             [--acceleration off|on]"
+        );
         eprintln!(
             "  algorithm ∈ {{SHA-1, SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224, SHA-512/256}}"
         );
@@ -858,8 +888,8 @@ fn run_dispatch_shs(algorithm: &str, prompt_path: &str, response_path: &str) -> 
         std::fs::read_to_string(prompt_path).map_err(|e| format!("read {prompt_path}: {e}"))?;
     let doc = acvp_harness::rsp::parse(&text).map_err(|e| format!("parse {prompt_path}: {e}"))?;
     let registry = acvp_harness::shs::with_default_shs_handlers();
-    let response = acvp_harness::shs::process_shs(algorithm, &doc, &registry)
-        .map_err(|e| format!("dispatch-shs: {e}"))?;
+    let (response, run) = recorded(|| acvp_harness::shs::process_shs(algorithm, &doc, &registry));
+    let response = response.map_err(|e| format!("dispatch-shs: {e}"))?;
     let mut out = acvp_harness::json::to_pretty_string(&response);
     out.push('\n');
     std::fs::write(response_path, out).map_err(|e| format!("write {response_path}: {e}"))?;
@@ -870,15 +900,19 @@ fn run_dispatch_shs(algorithm: &str, prompt_path: &str, response_path: &str) -> 
             .and_then(acvp_harness::json::JsonValue::as_array)
             .map_or(0, <[_]>::len)
     );
+    println!("oxicrypt acvp-harness: {run}");
     Ok(())
 }
 
 #[cfg(test)]
 #[allow(clippy::panic, clippy::expect_used)]
 mod power_up_tests {
-    use super::{initialize, power_up_set};
-    use oxicrypt_module::{Error, KatEntry};
+    use super::{initialize, isolated, power_up_set, start};
+    use oxicrypt_module::{
+        Acceleration, AlgorithmProfile, Error, KatEntry, State, acceleration, state,
+    };
     use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, PoisonError};
 
     /// Linked `oxicrypt-*` crates that publish no algorithm KATs, each
@@ -890,7 +924,7 @@ mod power_up_tests {
         ),
         (
             "oxicrypt_integrity",
-            "its KAT is the separate integrity argument to initialize_with_tests",
+            "its KAT is the separate integrity argument to initialize_with",
         ),
         (
             "oxicrypt_imageread",
@@ -973,16 +1007,107 @@ mod power_up_tests {
         kats.iter().map(|k| k.name).collect()
     }
 
+    /// Whether [`initialize_with`] replaces the integrity test, which fails in
+    /// an unsigned test binary, by one that passes.
+    static INTEGRITY_PASSES: AtomicBool = AtomicBool::new(false);
+
     /// [`initialize`] calls this in place of
-    /// `oxicrypt_module::initialize_with_tests` in this binary's tests. It
-    /// records what it was given, then forwards the call unchanged.
-    pub(super) fn initialize_with_tests(
+    /// `oxicrypt_module::initialize_with` in this binary's tests. It records
+    /// the self-tests it was given, then forwards the call, unchanged but for
+    /// [`INTEGRITY_PASSES`].
+    pub(super) fn initialize_with(
         integrity: &[KatEntry],
         tests: &[KatEntry],
+        profile: AlgorithmProfile,
+        setting: Acceleration,
     ) -> Result<(), Error> {
         *PASSED.lock().unwrap_or_else(PoisonError::into_inner) =
             Some((names(integrity), names(tests)));
-        oxicrypt_module::initialize_with_tests(integrity, tests)
+        let passes = [KatEntry {
+            name: "integrity not verifiable in an unsigned test binary",
+            run: || Ok(()),
+        }];
+        let integrity = if INTEGRITY_PASSES.load(Ordering::Relaxed) {
+            &passes
+        } else {
+            integrity
+        };
+        oxicrypt_module::initialize_with(integrity, tests, profile, setting)
+    }
+
+    fn arguments(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_string).collect()
+    }
+
+    /// The module runs under the setting of the flag, wherever the flag
+    /// stands, and off without it. The subcommand's parser never sees the
+    /// flag. Each start-up is a process of its own.
+    #[test]
+    fn acceleration_flag_gives_the_setting_of_the_module() {
+        for (line, setting) in [
+            ("acvp-harness", Acceleration::Off),
+            ("acvp-harness --acceleration off", Acceleration::Off),
+            ("acvp-harness --acceleration on", Acceleration::On),
+            ("acvp-harness dispatch p r", Acceleration::Off),
+            (
+                "acvp-harness --acceleration on dispatch p r",
+                Acceleration::On,
+            ),
+            (
+                "acvp-harness dispatch p --acceleration on r",
+                Acceleration::On,
+            ),
+            (
+                "acvp-harness dispatch p r --acceleration off",
+                Acceleration::Off,
+            ),
+        ] {
+            isolated::isolated_case(
+                module_path!(),
+                "acceleration_flag_gives_the_setting_of_the_module",
+                line,
+                || {
+                    INTEGRITY_PASSES.store(true, Ordering::Relaxed);
+                    let mut args = arguments(line);
+                    assert_eq!(start(&mut args), Ok(()));
+                    assert_eq!(state(), State::Operational);
+                    assert_eq!(acceleration(), setting);
+                    let rest = line
+                        .replace(" --acceleration on", "")
+                        .replace(" --acceleration off", "");
+                    assert_eq!(args, arguments(&rest));
+                },
+            );
+        }
+    }
+
+    /// Any other use of the flag is a usage error, and the module is not
+    /// initialized.
+    #[test]
+    fn acceleration_flag_refuses_any_other_value() {
+        for line in [
+            "acvp-harness --acceleration auto",
+            "acvp-harness --acceleration ON",
+            "acvp-harness --acceleration true dispatch p r",
+            "acvp-harness --acceleration",
+            "acvp-harness --acceleration=on",
+            "acvp-harness --acceleration on --acceleration on",
+            "acvp-harness --acceleration off dispatch p r --acceleration on",
+        ] {
+            isolated::isolated_case(
+                module_path!(),
+                "acceleration_flag_refuses_any_other_value",
+                line,
+                || {
+                    INTEGRITY_PASSES.store(true, Ordering::Relaxed);
+                    let (code, message) =
+                        start(&mut arguments(line)).expect_err("the flag is accepted");
+                    assert_eq!(code, 2, "{message}");
+                    assert!(message.contains("--acceleration"), "{message}");
+                    assert_eq!(state(), State::PowerOff);
+                },
+            );
+        }
     }
 
     /// Every workspace package in this crate's normal-dependency closure with
@@ -1120,12 +1245,12 @@ mod power_up_tests {
     /// call itself fails; what it passed is recorded first.
     #[test]
     fn initialize_passes_its_power_up_set_to_the_module() {
-        let _ = initialize();
+        let _ = initialize(Acceleration::Off);
         let (integrity, tests) = PASSED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-            .expect("initialize did not call initialize_with_tests");
+            .expect("initialize did not call initialize_with");
         let (want_integrity, want_tests) = power_up_set();
         assert_eq!(integrity, names(want_integrity));
         assert_eq!(tests, names(want_tests));

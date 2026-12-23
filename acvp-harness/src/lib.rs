@@ -78,6 +78,7 @@
     non_camel_case_types
 )]
 
+pub mod acceleration;
 pub mod dispatch;
 pub mod envelope;
 pub mod handlers;
@@ -98,7 +99,7 @@ pub mod transport;
 /// visibly, rather than the module offering any way to skip the
 /// requirement. `acvp-harness`'s own `main.rs` binary is the production
 /// caller and passes the real `oxicrypt_integrity::KATS` — see
-/// `initialize_with_tests` there.
+/// `initialize_with` there.
 const UNSIGNED_TEST_BINARY: &[oxicrypt_module::KatEntry] = &[oxicrypt_module::KatEntry {
     name: "integrity not verifiable in an unsigned test binary",
     run: || Ok(()),

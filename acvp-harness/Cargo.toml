@@ -20,6 +20,11 @@ path = "src/main.rs"
 [dependencies]
 # The ECB functions are testing interfaces.
 oxicrypt-aes = { workspace = true, features = ["testing-interfaces"] }
+# The harness reads the served-call counter of each accelerated implementation,
+# which `fault-injection` compiles, to name those that served a vector set.
+oxicrypt-aes-accel = { workspace = true, features = ["fault-injection"] }
+oxicrypt-keccak-accel = { workspace = true, features = ["fault-injection"] }
+oxicrypt-sha-accel = { workspace = true, features = ["fault-injection"] }
 oxicrypt-cmac = { workspace = true }
 oxicrypt-dh = { workspace = true }
 # The CAVP DRBG vectors supply the entropy input, so the harness needs the

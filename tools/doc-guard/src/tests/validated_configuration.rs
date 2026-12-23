@@ -221,7 +221,7 @@ pub(super) struct Definition {
     crates: Vec<Crate>,
     features: Vec<Feature>,
     pub(super) implementations: Vec<Implementation>,
-    excluded: Vec<Implementation>,
+    pub(super) excluded: Vec<Implementation>,
 }
 
 fn take_implementation(entry: &mut BTreeMap<String, Value>) -> Result<Implementation, String> {

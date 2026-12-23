@@ -51,9 +51,11 @@
     clippy::cast_possible_wrap
 )]
 
+use crate::acceleration::{RUN_EVENT, check_record, recorded, setting_name};
 use crate::dispatch::{self, AlgorithmHandler, Registry};
 use crate::json::{self, JsonValue};
 use crate::session::{self, SessionDir};
+use oxicrypt_module::acceleration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // ── Configuration ──────────────────────────────────────────────────
@@ -94,10 +96,9 @@ pub struct AcvpConfig {
     pub pkcs11_module_path: Option<String>,
     /// Optional PIV PIN value. When non-empty, the PKCS#11 URI is
     /// augmented with `?pin-value=<URL-encoded>` so opensc-pkcs11
-    /// authenticates without prompting on the terminal. Eliminates
-    /// per-request PIN prompts and the associated terminal-state echo
-    /// bug observed when opensc's prompt routine is interrupted by a
-    /// TLS error mid-handshake.
+    /// authenticates without prompting on the terminal for each request.
+    /// opensc's prompt routine leaves the terminal's echo off when a TLS
+    /// error interrupts it mid-handshake.
     ///
     /// Loaded by the CLI from a file (typically on `/dev/shm` with
     /// mode 0600), so the PIN never appears in the harness's own argv.
@@ -125,11 +126,10 @@ pub struct AcvpConfig {
     /// more than one handler — LMS sigVer has a `1.0` and an `SP800-208`
     /// handler.
     ///
-    /// Omitting it on such a pair no longer registers both silently:
-    /// `run_demo` refuses a capability set containing the same
-    /// `(algorithm, mode)` under two revisions (see `revision_duplicate`)
-    /// before opening the transport. This field is how the caller then
-    /// says which revision was meant.
+    /// Without it on such a pair `run_demo` refuses a capability set
+    /// containing the same `(algorithm, mode)` under two revisions (see
+    /// `revision_duplicate`) before opening the transport. This field is
+    /// how the caller then says which revision was meant.
     pub filter_revision: Option<String>,
     /// Optional: when set, restrict an `acvp_capabilities_filtered`-
     /// aware handler (currently only the SLH-DSA family) to a single
@@ -803,8 +803,8 @@ fn parse_https_url(url: &str) -> Result<(String, u16, String), String> {
 /// supplied it is matched against `h.mode()` — handlers whose
 /// `mode()` does not equal `Some(filter_mode)` are skipped.
 ///
-/// `filter_alg` + `filter_mode` alone no longer guarantee a single
-/// registration. Once an (algorithm, mode) pair is served by handlers
+/// `filter_alg` + `filter_mode` alone do not guarantee a single
+/// registration. When an (algorithm, mode) pair is served by handlers
 /// for more than one ACVP revision — LMS sigVer serves `1.0` and
 /// `SP800-208` — that pair matches every such handler and
 /// registers one capability block per revision, i.e. several vector
@@ -851,11 +851,11 @@ fn build_capabilities(
 /// differing in `revision`, if any: returns `(algorithm, mode, revisions)`.
 ///
 /// This is the ambiguity worth refusing. Several *modes* registering at
-/// once is ordinary — `--algorithm ECDSA` without `--mode` has always
-/// produced one vector set per mode, and that is visible from what was
-/// typed. Two registrations of the *same* logical service differing only
-/// by revision is not visible from what was typed, and is what appeared
-/// the moment LMS gained `SP800-208` handlers beside its `1.0` ones.
+/// once is ordinary — `--algorithm ECDSA` without `--mode` produces one
+/// vector set per mode, and that is visible from what was typed. Two
+/// registrations of the *same* logical service differing only by revision
+/// is not visible from what was typed: LMS has `SP800-208` handlers beside
+/// its `1.0` ones.
 fn revision_duplicate(caps: &[JsonValue]) -> Option<(String, String, Vec<String>)> {
     let field = |c: &JsonValue, k: &str| -> Option<String> {
         match c {
@@ -932,8 +932,56 @@ impl TranscriptLog {
             JsonValue::Array(self.entries.clone()),
         )]);
         let text = json::to_pretty_string(&root);
-        std::fs::write(path, text).map_err(|e| format!("write log {path}: {e}"))
+        replace_file(std::path::Path::new(path), |file| {
+            std::io::Write::write_all(file, text.as_bytes())
+        })
+        .map_err(|e| format!("write log {path}: {e}"))
     }
+}
+
+/// Make what `write` writes the contents of the file at `path`. It goes to a
+/// new file beside it, `<path>.<process id>.tmp`, which is then renamed over
+/// `path`, so that a write that fails leaves the old contents. The new file is
+/// its owner's alone, or has the permissions of the old one. An old file that
+/// may not be written to is refused.
+///
+/// The file is written in place, and a failure can cut it short, where the
+/// temporary cannot be created, where `path` is a link to nothing, and where
+/// it is no regular file, such as `/dev/null`.
+fn replace_file(
+    path: &std::path::Path,
+    write: impl Fn(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let in_place = || write(&mut std::fs::File::create(path)?);
+    let old = match std::fs::metadata(path) {
+        Ok(old) if old.is_file() => {
+            std::fs::OpenOptions::new().write(true).open(path)?;
+            Some(old)
+        }
+        Err(_) if std::fs::symlink_metadata(path).is_err() => None,
+        _ => return in_place(),
+    };
+    // A link stays a link, and the file it names is replaced.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut temporary = path.clone().into_os_string();
+    temporary.push(format!(".{}.tmp", std::process::id()));
+    let temporary = std::path::PathBuf::from(temporary);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let Ok(mut file) = options.open(&temporary) else {
+        return in_place();
+    };
+    let written = write(&mut file)
+        .and_then(|()| old.map_or(Ok(()), |old| file.set_permissions(old.permissions())))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&temporary, &path));
+    if written.is_err() {
+        // It holds the session's token, as the transcript does.
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 // ── Hex decoding for TOTP secret ──────────────────────────────────
@@ -949,9 +997,7 @@ pub fn decode_totp_secret(s: &str) -> Result<Vec<u8>, String> {
 /// POST `/acvp/v1/login` and return the access token.
 ///
 /// The ACVP demo server expects the current 8-digit TOTP code as a
-/// flat `password` field (per ACVP §10.1-10.2; verified empirically
-/// 2026-04-26 against demo.acvts.nist.gov via mtls-login-sclient.sh).
-/// No JWT wrapping.
+/// flat `password` field (ACVP §10.1-10.2), with no JWT wrapping.
 ///
 /// When `refresh_with` carries an existing session-bound accessToken
 /// (from `--refresh-with` or a cached `token.txt`), it is embedded in
@@ -1031,9 +1077,8 @@ pub fn submit_should_refresh_retry(status: u16, already_retried: bool) -> bool {
 /// connection (as opposed to an HTTP-level rejection or a malformed
 /// response). These are the surfaces [`SClientConnection`] emits once
 /// the underlying socket has gone away — a long local compute idling
-/// the tunnel past the socket/idle timeout is the canonical cause (the
-/// B7 broken-pipe failure class). Gates the one-shot reconnect-and-
-/// retry of the post-compute submit.
+/// the tunnel past the socket/idle timeout is the canonical cause.
+/// Gates the one-shot reconnect-and-retry of the post-compute submit.
 ///
 /// Both directions of socket death are covered: write-side (the request
 /// never reached the wire) and read-side (the request was sent but the
@@ -1044,7 +1089,7 @@ pub fn submit_should_refresh_retry(status: u16, already_retried: bool) -> bool {
 /// The read-side retry re-POSTs a `/results` body that may already have
 /// reached the server; that is safe under the same server-tolerates-
 /// re-POST-of-a-PENDING-vector-set assumption the `resubmit` recovery
-/// path already relies on (PR #83/#84).
+/// path relies on.
 fn connection_is_dead(err: &str) -> bool {
     const DEAD_MARKERS: [&str; 8] = [
         // Write-side: request never left the harness.
@@ -1194,11 +1239,11 @@ pub fn run_demo(config: &AcvpConfig) -> Result<(), String> {
         // failure costs no login and no YubiKey touch.
         //
         // Deliberately keyed on the duplicate rather than on a registration
-        // count: several *modes* registering at once is ordinary and long-
-        // standing (`--algorithm ECDSA` without `--mode`), and is evident
-        // from what was typed. Keying on the duplicate also keeps the
-        // remedy correct for a mode-less algorithm that gains a second
-        // revision -- there the fix is `--revision`, and demanding `--mode`
+        // count: several *modes* registering at once is ordinary
+        // (`--algorithm ECDSA` without `--mode`), and is evident from what
+        // was typed. Keying on the duplicate also keeps the remedy correct
+        // for a mode-less algorithm with more than one revision -- there
+        // the fix is `--revision`, and demanding `--mode`
         // would be a dead end, since a mode-less handler matches no
         // `--mode` value and would register nothing at all.
         if let Some((alg, mode, revs)) = revision_duplicate(&caps) {
@@ -1217,6 +1262,9 @@ pub fn run_demo(config: &AcvpConfig) -> Result<(), String> {
             "capabilities_built",
             &format!("{} registrations", caps.len()),
         );
+        let setting = setting_name(acceleration());
+        eprintln!("[transport] acceleration setting: {setting}");
+        log.log("acceleration", setting);
         caps
     };
 
@@ -1333,14 +1381,13 @@ pub fn run_demo(config: &AcvpConfig) -> Result<(), String> {
     // ── Auto-recovery: one inline resubmit per SUBMIT_ERROR ────────
     // A long compute idles the persistent TLS connection past the
     // socket/server timeout, so the first write after compute dies
-    // with a broken pipe (the May B7 failure class). The response is
-    // already persisted as PENDING by then, so one automatic replay
-    // on a fresh connection banks the compute without operator
-    // action. A fresh connection means a new TLS handshake — on
+    // with a broken pipe. The response is already persisted as PENDING
+    // by then, so one automatic replay on a fresh connection banks the
+    // compute without operator action. A fresh connection means a new TLS handshake — on
     // touch-policy PIV keys that is another YubiKey touch, so
     // attended sessions recover immediately while unattended ones
     // fail the handshake and stay parked at PENDING for a later
-    // manual `resubmit` (exactly the pre-patch behavior).
+    // manual `resubmit`.
     let results: Vec<(String, String)> = results
         .into_iter()
         .map(|(vs_url, disposition)| {
@@ -1434,6 +1481,7 @@ pub fn run_resubmit(config: &AcvpConfig, ts_id: u64, vs_id: u64) -> Result<(), S
         "resubmit_cached_response",
         &format!("{} bytes, prior status {prior_status}", response_body.len()),
     );
+    log_cached_run(&session, &mut log);
 
     // Session-bound token for the login refresh: an explicit
     // --refresh-with wins, then the cached token.txt. Without either,
@@ -1562,8 +1610,8 @@ fn process_vector_sets(
 ///
 /// Persistence failures *before* the compute are hard errors
 /// (`PERSIST_ERROR`): the compute hasn't started, failing is cheap,
-/// and proceeding without durability would silently reintroduce the
-/// lost-compute failure mode this layer exists to fix. Persistence
+/// and proceeding without durability would leave a failed submit
+/// nothing to replay. Persistence
 /// failures *after* the compute only warn — at that point a submit
 /// attempt is strictly better than dying.
 ///
@@ -1671,8 +1719,8 @@ fn process_one_vector_set(
 
     // Process through the dispatcher
     eprintln!("  [transport] processing...");
-    let response = match dispatch::process(vs_body, registry) {
-        Ok(r) => r,
+    let (response, run) = match compute_vector_set(vs_body, registry, &session, log) {
+        Ok(computed) => computed,
         Err(e) => {
             eprintln!("  [transport] dispatch error: {e}");
             log.log("dispatch_error", &format!("{e}"));
@@ -1688,18 +1736,10 @@ fn process_one_vector_set(
 
     // ── Submission persistence: response + PENDING (before submit) ─
     // The computed response is durable from this point on; a submit
-    // failure costs a `resubmit`, never a recompute. Failures here
-    // only warn — the compute is already done, so attempting the
-    // submit is strictly better than dying.
+    // failure costs a `resubmit`, never a recompute.
     let results_url = format!("{full_url}/results");
     let response_body = build_acvp_response_body(&response);
-    if let Err(e) = session
-        .write_response(&response_body)
-        .and_then(|()| session.write_status(session::STATUS_PENDING))
-    {
-        eprintln!("  [transport] WARN: response persistence failed (submitting anyway): {e}");
-        log.log("persist_warning", &e);
-    }
+    persist_response(&session, &response_body, &run, log);
 
     // Submit response. Proactively refresh the session token first —
     // after a long compute the registration-time token is past its
@@ -1712,9 +1752,9 @@ fn process_one_vector_set(
     });
     // Connection-death backstop: a long local compute can idle the
     // persistent TLS tunnel until the socket dies, so the post-compute
-    // submit write hits a broken pipe (the B7 failure class). An
-    // OS-level socket death leaves `server_wants_close` unset, so the
-    // dispatch pre-gate never reconnects. Recover inline: reopen the
+    // submit write hits a broken pipe. An OS-level socket death leaves
+    // `server_wants_close` unset, so the dispatch pre-gate never
+    // reconnects. Recover inline: reopen the
     // tunnel (one YubiKey touch — attended sessions expect it), refresh
     // the now-idle token over the fresh tunnel, and retry the submit
     // once. This banks the compute in the primary flow; the separate
@@ -1818,8 +1858,7 @@ fn process_one_vector_set(
 /// Returns a hard error when the ids can't be parsed from the URL or
 /// the artifacts can't be written: durability is the contract of this
 /// layer, and at this point nothing has been computed yet, so failing
-/// is cheap and loud beats a silent downgrade to the lossy pre-S2
-/// behavior.
+/// is cheap.
 fn open_session_store(
     vs_url: &str,
     sessions_dir: &str,
@@ -1842,6 +1881,70 @@ fn open_session_store(
         store.path().display()
     );
     Ok(store)
+}
+
+/// Run one vector set through the dispatcher. For a set that produced a
+/// response, print and log the setting and the implementations that served
+/// it, and return the response with that record.
+fn compute_vector_set(
+    vs_body: &JsonValue,
+    registry: &Registry,
+    session: &SessionDir,
+    log: &mut TranscriptLog,
+) -> Result<(JsonValue, JsonValue), dispatch::DispatchError> {
+    let (response, run) = recorded(|| dispatch::process(vs_body, registry));
+    let response = response?;
+    eprintln!("  [transport] {run}");
+    let run = run.to_json(session.ts_id(), session.vs_id());
+    log.log_json(RUN_EVENT, &run);
+    Ok((response, run))
+}
+
+/// Write the response, then its `PENDING` status and the record `run` of how
+/// it was computed. A failure is a warning: the compute is done, so the submit
+/// is attempted all the same. Neither of the last two costs the response or
+/// the other, and without the response neither is written.
+fn persist_response(
+    session: &SessionDir,
+    response_body: &str,
+    run: &JsonValue,
+    log: &mut TranscriptLog,
+) {
+    let mut is_stored = |what: &str, written: Result<(), String>| {
+        if let Err(e) = &written {
+            eprintln!("  [transport] WARN: the {what} is not stored (submitting anyway): {e}");
+            log.log("persist_warning", e);
+        }
+        written.is_ok()
+    };
+    if is_stored("response", session.write_response(response_body)) {
+        is_stored(
+            "submit status",
+            session.write_status(session::STATUS_PENDING),
+        );
+        is_stored(
+            "run record",
+            session.write_run(&json::to_pretty_string(run)),
+        );
+    }
+}
+
+/// Log how the cached response of `session` was computed, as
+/// [`process_one_vector_set`] recorded it. The setting of this process
+/// computed nothing, so it is not logged in its place. A record that is not
+/// one of this vector set is not logged as one.
+fn log_cached_run(session: &SessionDir, log: &mut TranscriptLog) {
+    let run = session
+        .read_run()
+        .and_then(|text| json::parse(&text).map_err(|e| format!("parse run record: {e}")))
+        .and_then(|run| check_record(&run, session.ts_id(), session.vs_id()).map(|()| run));
+    match run {
+        Ok(run) => log.log_json(RUN_EVENT, &run),
+        Err(e) => {
+            eprintln!("[transport] WARN: how the response was computed is not recorded: {e}");
+            log.log("vector_set_run_missing", &e);
+        }
+    }
 }
 
 /// Outcome of a single submit attempt (factored out of the protocol
@@ -2154,19 +2257,14 @@ fn clamp_retry_hint(secs: i64) -> Option<u64> {
 /// **Sleep schedule:** when the server returns `{"retry": N}` on a
 /// still-grading response, the next iteration sleeps for `N` seconds
 /// (clamped to `[5s, 120s]` via [`clamp_retry_hint`]). When no hint
-/// is available, the loop falls back to the legacy local schedule
-/// `min(2s × 2^poll.min(4), 30s)`. Honoring the server's hint is the
-/// politeness fix per ACVP demo etiquette: ignoring the hint polls far
-/// faster than the server asked for, which is a retry storm on a shared
-/// resource.
+/// is available, the loop falls back to the local schedule
+/// `min(2s × 2^poll.min(4), 30s)`. ACVP demo etiquette asks for the
+/// server's hint to be honored: ignoring it polls far faster than the
+/// server asked for, which is a retry storm on a shared resource.
 ///
 /// **URL is `<vsUrl>/results`, not `<vsUrl>` itself.** The vector-set
 /// URL returns the prompt JSON regardless of grading state; the
-/// `/results` sub-URL is what carries the verdict envelope. Confirmed
-/// 2026-04-26 by comparing the earlier prompt fetch (`/vectorSets/{id}`
-/// returned ~900KB prompt with no status field even after grading) to
-/// the verdict fetch (`/vectorSets/{id}/results` returned 22KB body
-/// with `disposition: passed`).
+/// `/results` sub-URL is what carries the verdict envelope.
 fn poll_verdict(
     vs_url: &str,
     transport: &mut Transport,
@@ -2201,7 +2299,7 @@ fn poll_verdict(
         let parsed = json::parse(&resp.body).map_err(|e| format!("parse poll response: {e}"))?;
         let body = unwrap_acvp_array(&parsed);
 
-        // Verdict envelope (per the SHA3-256 verdict observed 2026-04-26):
+        // Verdict envelope:
         //   {"vsId": ..., "disposition": "passed"|"failed", "tests": [...]}
         // `disposition` at top level means grading is complete. If the
         // server is still grading it returns either {"retry": N} or a
@@ -2278,7 +2376,7 @@ mod tests {
     #[test]
     fn connection_is_dead_detects_write_side_death() {
         crate::ensure_initialized().unwrap();
-        // Broken pipe on the request write — the canonical B7 surface.
+        // Broken pipe on the request write.
         assert!(connection_is_dead(
             "write to s_client stdin: Broken pipe (os error 32)"
         ));
@@ -2578,6 +2676,293 @@ mod tests {
         (root, session, response_body)
     }
 
+    /// The events of `log`, each with its `data`.
+    fn events(log: &TranscriptLog) -> Vec<(&str, Option<&JsonValue>)> {
+        log.entries
+            .iter()
+            .map(|e| (e.get("event").unwrap().as_str().unwrap(), e.get("data")))
+            .collect()
+    }
+
+    /// The record of the pending session's vector set.
+    const RUN: &str =
+        r#"{"tsId": 42, "vsId": 123, "acceleration": "off", "implementations_served": []}"#;
+
+    /// A vector set's record reaches the transcript in the documented form,
+    /// and a resubmit logs the record the directory holds, or that it holds
+    /// none. A set that produced no response has no record, although its
+    /// first case was computed.
+    #[test]
+    fn a_run_is_logged_and_replayed_from_the_session_directory() {
+        crate::ensure_initialized().unwrap();
+        let (root, session, response_body) = pending_session("run");
+        let set = |second: &str| {
+            json::parse(&format!(
+                r#"{{"vsId": 123, "algorithm": "SHA2-256", "revision": "1.0",
+                "testGroups": [{{"tgId": 1, "testType": "AFT",
+                "tests": [{{"tcId": 1, "len": 24, "msg": "616263"}}, {second}]}}]}}"#
+            ))
+            .unwrap()
+        };
+        let mut log = TranscriptLog::new();
+        let registry = dispatch::with_default_handlers();
+        let failing = set(r#"{"tcId": 2, "len": 24}"#);
+        compute_vector_set(&failing, &registry, &session, &mut log).unwrap_err();
+        assert_eq!(events(&log), []);
+
+        let set = set(r#"{"tcId": 2, "len": 0, "msg": ""}"#);
+        let (_, run) = compute_vector_set(&set, &registry, &session, &mut log).unwrap();
+        let expected = json::parse(RUN).unwrap();
+        assert_eq!(run, expected);
+
+        log_cached_run(&session, &mut log);
+        persist_response(&session, &response_body, &run, &mut log);
+        log_cached_run(&session, &mut log);
+
+        assert_eq!(
+            events(&log),
+            [
+                ("vector_set_run", Some(&expected)),
+                ("vector_set_run_missing", None),
+                ("vector_set_run", Some(&expected)),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A stored record that [`check_record`] refuses is not logged as one.
+    #[test]
+    fn a_stored_run_of_another_kind_is_not_replayed() {
+        let (root, session, _) = pending_session("foreign-run");
+        let every = crate::acceleration::SERVED
+            .iter()
+            .map(|(name, _)| format!("{name:?}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let on = RUN
+            .replace("\"off\"", "\"on\"")
+            .replace("[]", &format!("[{every}]"));
+        for (stored, event) in [
+            (RUN.to_string(), "vector_set_run"),
+            (on, "vector_set_run"),
+            (RUN.replace("42", "43"), "vector_set_run_missing"),
+            (RUN.replace("123", "124"), "vector_set_run_missing"),
+            (RUN.replace("\"off\"", "\"auto\""), "vector_set_run_missing"),
+            (RUN.replace("[]", "[\"other\"]"), "vector_set_run_missing"),
+            (RUN.replace("[]", "[1]"), "vector_set_run_missing"),
+            (RUN.replace("[]", "\"\""), "vector_set_run_missing"),
+            ("{}".to_string(), "vector_set_run_missing"),
+            ("{".to_string(), "vector_set_run_missing"),
+        ] {
+            session.write_run(&stored).unwrap();
+            let mut log = TranscriptLog::new();
+            log_cached_run(&session, &mut log);
+            let logged = (event == "vector_set_run").then(|| json::parse(&stored).unwrap());
+            assert_eq!(events(&log), [(event, logged.as_ref())], "{stored}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Of the response, its status and the run record, the two others are
+    /// stored when one of the last two cannot be, and none when the response
+    /// cannot be.
+    #[test]
+    fn a_run_record_never_costs_the_response_nor_stands_without_it() {
+        let run = json::parse(RUN).unwrap();
+        for blocked in [
+            session::RUN_FILE,
+            session::STATUS_FILE,
+            session::RESPONSE_FILE,
+        ] {
+            let (root, session, _) = pending_session(&format!("blocked-{blocked}"));
+            session.write_status("before").unwrap();
+            // A directory in the place of the file makes the write fail.
+            let _ = std::fs::remove_file(session.path().join(blocked));
+            std::fs::create_dir(session.path().join(blocked)).unwrap();
+            let mut log = TranscriptLog::new();
+            persist_response(&session, "the response", &run, &mut log);
+            assert_eq!(events(&log), [("persist_warning", None)]);
+            if blocked == session::RESPONSE_FILE {
+                assert_eq!(session.read_status().unwrap(), "before");
+                assert!(!session.path().join(session::RUN_FILE).exists());
+            } else {
+                assert_eq!(session.read_response().unwrap(), "the response");
+            }
+            if blocked == session::RUN_FILE {
+                assert_eq!(session.read_status().unwrap(), session::STATUS_PENDING);
+            }
+            if blocked == session::STATUS_FILE {
+                assert_eq!(json::parse(&session.read_run().unwrap()), Ok(run.clone()));
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// A run into the directory of an earlier one of the same ids that
+    /// computes no response, or cannot store the one it computed, leaves
+    /// nothing to resubmit. The operator's `resubmit` after the first and the
+    /// automatic one after the second are both [`run_resubmit`], and it
+    /// refuses before any network contact.
+    #[test]
+    fn an_earlier_response_is_not_resubmitted() {
+        let config = |root: &std::path::Path| AcvpConfig {
+            server_url: String::new(),
+            cert_path: String::new(),
+            key_path: String::new(),
+            pkcs11_uri: None,
+            pkcs11_module_path: None,
+            pkcs11_pin: String::new(),
+            http_backend: HttpBackend::Curl,
+            // It ends a resubmit that found a response, before the network.
+            totp_secret: "!".to_string(),
+            filter_algorithm: None,
+            filter_mode: None,
+            filter_revision: None,
+            filter_paramset: None,
+            query_session_url: None,
+            refresh_with_token: None,
+            log_path: root.join("transcript.json").to_str().unwrap().to_string(),
+            sessions_dir: root.to_str().unwrap().to_string(),
+        };
+        let resubmit = |root: &std::path::Path| run_resubmit(&config(root), 42, 123).unwrap_err();
+        for is_computed in [false, true] {
+            let (root, _, earlier) = pending_session(&format!("earlier-{is_computed}"));
+            let found = resubmit(&root);
+            assert!(found.contains("bad TOTP secret"), "{found}");
+
+            let url = "/acvp/v1/testSessions/42/vectorSets/123";
+            let prompt = JsonValue::Object(Vec::new());
+            let sessions = root.to_str().unwrap();
+            let again = open_session_store(url, sessions, "new token", &prompt).unwrap();
+            if is_computed {
+                // A directory in the place of the file makes the write fail.
+                std::fs::create_dir(again.path().join(session::RESPONSE_FILE)).unwrap();
+                let mut log = TranscriptLog::new();
+                persist_response(&again, "new", &json::parse(RUN).unwrap(), &mut log);
+                assert_eq!(events(&log), [("persist_warning", None)]);
+            }
+            let refused = resubmit(&root);
+            assert!(
+                refused.contains("no cached response to resubmit"),
+                "{refused}"
+            );
+            let aside = again.path().join("response.json.prev");
+            assert_eq!(std::fs::read_to_string(aside).unwrap(), earlier);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// A file is replaced whole. A write that fails leaves the old one, and
+    /// the file is not cut short in place: a reader that opened the old one
+    /// before a write reads all of it after. Nothing is left beside it.
+    #[test]
+    fn a_transcript_is_replaced_whole_or_not_at_all() {
+        use std::io::{Read, Write};
+        let (root, session, _) = pending_session("transcript");
+        let dir = session.path().join("log");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("transcript.json");
+        let name = path.to_str().unwrap();
+        let read = || std::fs::read_to_string(&path).unwrap();
+        let mut log = TranscriptLog::new();
+        log.log("first", "");
+        log.write_to_file(name).unwrap();
+        let first = read();
+        json::parse(&first).unwrap();
+
+        let failed = replace_file(&path, |file| {
+            file.write_all(b"half of it")?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        failed.unwrap_err();
+        assert_eq!(read(), first);
+
+        log.log("second", "");
+        let mut before = std::fs::File::open(&path).unwrap();
+        log.write_to_file(name).unwrap();
+        assert!(read().contains("second"));
+        let mut old = String::new();
+        before.read_to_string(&mut old).unwrap();
+        assert_eq!(old, first);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What decides how a transcript is written: the permissions of the file,
+    /// a temporary that cannot be created, a link, and a file that may not be
+    /// written to.
+    #[cfg(unix)]
+    #[test]
+    fn a_transcript_keeps_its_permissions_and_its_links() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (root, session, _) = pending_session("transcript-files");
+        let dir = session.path().join("log");
+        std::fs::create_dir(&dir).unwrap();
+        let at = |name: &str| dir.join(name);
+        let write = |path: &std::path::Path, text: &str| {
+            replace_file(path, |file| {
+                std::io::Write::write_all(file, text.as_bytes())
+            })
+        };
+        let mode = |path: &std::path::Path| {
+            let found = std::fs::metadata(path).unwrap().permissions();
+            found.mode() & 0o777
+        };
+        let set_mode = |path: &std::path::Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+
+        let file = at("file");
+        write(&file, "1").unwrap();
+        assert_eq!(mode(&file), 0o600);
+        set_mode(&file, 0o640);
+        // The temporary is the owner's alone while it is written.
+        let beside = at(&format!("file.{}.tmp", std::process::id()));
+        replace_file(&file, |_| {
+            assert_eq!(mode(&beside), 0o600);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((read(&file).as_str(), mode(&file)), ("", 0o640));
+
+        // A file in the place of the temporary is not written to, and one it
+        // links to is not either.
+        let other = at("other");
+        std::fs::write(&other, "other").unwrap();
+        symlink(&other, &beside).unwrap();
+        write(&file, "2").unwrap();
+        assert_eq!(
+            (read(&file).as_str(), read(&other).as_str()),
+            ("2", "other")
+        );
+        std::fs::remove_file(&beside).unwrap();
+
+        let link = at("link");
+        symlink(&file, &link).unwrap();
+        write(&link, "3").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!((read(&file).as_str(), mode(&file)), ("3", 0o640));
+        let target = at("target");
+        let dangling = at("dangling");
+        symlink(&target, &dangling).unwrap();
+        write(&dangling, "4").unwrap();
+        assert!(dangling.is_symlink() && !target.is_symlink());
+        assert_eq!(read(&target), "4");
+
+        // No file can be made in this directory, and this one can be written.
+        set_mode(&dir, 0o500);
+        write(&file, "5").unwrap();
+        set_mode(&dir, 0o700);
+        assert_eq!(read(&file), "5");
+        // Refused if an open for writing is: root's is not.
+        set_mode(&file, 0o400);
+        let is_refused = std::fs::OpenOptions::new().write(true).open(&file).is_err();
+        assert_eq!(write(&file, "6").is_err(), is_refused);
+        assert_eq!(read(&file) == "5", is_refused);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn submit_and_mark_success_advances_status_to_submitted() {
         crate::ensure_initialized().unwrap();
@@ -2599,8 +2984,7 @@ mod tests {
     fn submit_and_mark_transport_error_leaves_pending_state_for_resubmit() {
         crate::ensure_initialized().unwrap();
         let (root, session, response_body) = pending_session("broken-pipe");
-        // Simulated TLS keep-alive death mid-POST (the 2026-05-17 LMS
-        // B7 failure mode).
+        // Simulated TLS keep-alive death mid-POST.
         let outcome = submit_and_mark(&session, &response_body, |_| {
             Err("write to s_client stdin: Broken pipe (os error 32)".to_string())
         });
@@ -2720,9 +3104,9 @@ mod tests {
         assert!(revision_duplicate(&[]).is_none());
     }
 
-    /// The regression the check exists to catch: adding a second revision
-    /// for an (algorithm, mode) pair silently doubled the long-standing
-    /// `--algorithm LMS --mode sigVer` invocation.
+    /// What the check exists to catch: with two revisions of the pair,
+    /// `--algorithm LMS --mode sigVer` alone selects two registrations, which
+    /// `revision_duplicate` reports.
     #[test]
     fn scoped_lms_sigver_spans_two_revisions() {
         let _ = crate::ensure_initialized();

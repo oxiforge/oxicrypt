@@ -60,6 +60,14 @@ NOT_OFFERED = {
 }
 
 
+def run_cells(row):
+    """The two table cells that state how the vector set of `row` was computed."""
+    if 'acceleration' not in row:
+        return ' not stated | not stated |'
+    served = ', '.join(f'`{name}`' for name in row['implementations_served'])
+    return f" {row['acceleration']} | {served or 'none'} |"
+
+
 def render(doc):
     s = doc['summary']
     rows = doc['sessions']
@@ -132,13 +140,16 @@ def render(doc):
     w(f"<summary>Full session record — all {s['vector_sets_graded']} graded vector sets, with the "
       'NIST identifiers</summary>')
     w('')
-    w('| Graded | Session | Vector set | Algorithm | Mode | Revision | Verdict | Cases |')
-    w('|---|--:|--:|---|---|---|---|--:|')
+    # The two columns of a run stand in the table once some row states one.
+    stated = [r for r in rows if 'acceleration' in r]
+    w('| Graded | Session | Vector set | Algorithm | Mode | Revision | Verdict | Cases |'
+      + (' Acceleration | Implementations served |' if stated else ''))
+    w('|---|--:|--:|---|---|---|---|--:|' + ('---|---|' if stated else ''))
     for r in rows:
         verdict = 'passed' if r['disposition'] == 'passed' else '**failed**'
         w(f"| {r['graded_on']} | {r['test_session_id']} | {r['vector_set_id']} | `{r['algorithm']}` "
           f"| {r.get('mode') or '—'} | {r['revision']} | {verdict} "
-          f"| {r.get('test_cases_recounted', '—')} |")
+          f"| {r.get('test_cases_recounted', '—')} |" + (run_cells(r) if stated else ''))
     w('')
     w('</details>')
     w('')
@@ -176,6 +187,16 @@ def render(doc):
       f"{s['algorithms_with_reproducible_case_count']} of {s['distinct_algorithms']} algorithms. It is")
     w("left blank rather than estimated elsewhere, so the project's overall test-case total cannot be")
     w('rebuilt from this page and is not claimed here.')
+    w('')
+    if not stated:
+        w("**Acceleration setting.** No graded vector set states the module's acceleration setting it was")
+        w('computed under, or which accelerated implementations served it.')
+    else:
+        which = (f'All {len(rows)}' if len(stated) == len(rows) else f'{len(stated)} of {len(rows)}')
+        w(f"**Acceleration setting.** {which} graded vector sets state the module's acceleration setting")
+        w('they were computed under and the accelerated implementations that served them.')
+        if len(stated) < len(rows):
+            w('The table marks the rest as not stated.')
     w('')
     w('**Checking these rows.** ACVP sessions expire thirty days after creation and are scoped to the')
     w('account that created them, so a third party cannot re-run them. The identifiers support a')
