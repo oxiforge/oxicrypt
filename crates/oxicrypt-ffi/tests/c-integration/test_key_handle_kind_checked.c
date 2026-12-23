@@ -4,10 +4,10 @@
  *
  * One row per such function. An AES row passes the function a handle of
  * another mode and requires InvalidInput = 5 with every output byte
- * unwritten; a _key_free row requires that nothing is freed, so the
- * handle still works in a call of its own mode afterwards. Each row then
- * makes the same call, or that call of the handle's own mode, on a handle
- * of the matching mode, which returns 0.
+ * unwritten, and then makes the same call on a handle of the matching mode,
+ * which returns 0. A _key_free row passes a handle of each of the six other
+ * modes and requires that nothing is freed, so each of the seven handles
+ * still works in a call of its own mode afterwards.
  *
  * A row of oxi_hash_*, oxi_hmac_* or oxi_shake_* does the same with a handle
  * of each other type: the other two and the seven AES key handles. Each of
@@ -69,20 +69,6 @@ static union {
         expect(name, "control", (control), 0);                                           \
     } while (0)
 
-/* A _key_free: `foreign` frees a handle of another mode, `still_live` is a
- * call of that handle's own mode, which must still succeed. */
-#define FREE_ROW(name, foreign, still_live)                                              \
-    do {                                                                                 \
-        printf("kind_row=%s\n", name);                                                   \
-        for (size_t f_ = 0; f_ < sizeof(FILLS); f_++) {                                  \
-            memset(out.b, FILLS[f_], sizeof(out.b));                                     \
-            foreign;                                                                     \
-            expect_unwritten(name, "given a handle of another mode", out.b,              \
-                             sizeof(out.b), FILLS[f_]);                                  \
-        }                                                                                \
-        expect(name, "left the handle of another mode live", (still_live), 0);           \
-    } while (0)
-
 /* The seven AES key handles. */
 typedef struct {
     OxiAesGcmKey *gcm;
@@ -106,6 +92,27 @@ static void aes_keys_are_live(const AesKeys *k, const char *name) {
     expect(name, check, oxi_aes_kw_wrap(k->kw, PT, 16, O_DATA), 0);
     expect(name, check, oxi_aes_cmac(k->cmac, PT, sizeof(PT), O_TAG), 0);
 }
+
+/* `free_fn`, the _key_free of the handle `own` among `k`, given the handles of
+ * the six other modes. */
+#define FREE_ROW(free_fn, own, k)                                                        \
+    do {                                                                                 \
+        void *const keys_[AES_KEYS] = {                                                  \
+            (k)->gcm, (k)->ccm, (k)->cbc, (k)->ctr, (k)->xts, (k)->kw, (k)->cmac,        \
+        };                                                                               \
+        printf("kind_row=%s\n", #free_fn);                                               \
+        for (size_t f_ = 0; f_ < sizeof(FILLS); f_++) {                                  \
+            memset(out.b, FILLS[f_], sizeof(out.b));                                     \
+            for (size_t i_ = 0; i_ < AES_KEYS; i_++) {                                   \
+                if (keys_[i_] != (void *)(own)) {                                        \
+                    free_fn(keys_[i_]);                                                  \
+                }                                                                        \
+            }                                                                            \
+            expect_unwritten(#free_fn, "given the handles of the other modes", out.b,    \
+                             sizeof(out.b), FILLS[f_]);                                  \
+        }                                                                                \
+        aes_keys_are_live((k), #free_fn);                                                \
+    } while (0)
 
 /* `a`'s handle absorbed "abc" and then met refusals alone. */
 static void hash_handle_is_live(const algorithm *a, void *h, const char *name) {
@@ -203,6 +210,7 @@ int main(void) {
         fprintf(stderr, "test_key_handle_kind_checked: setup failed\n");
         return 1;
     }
+    const AesKeys keys = {gcm, ccm, cbc, ctr, xts, kw, cmac};
 
     /* GCM */
     ROW("oxi_aes_gcm_key_invocations",
@@ -216,8 +224,7 @@ int main(void) {
         oxi_aes_gcm_open((const OxiAesGcmKey *)ccm, gcm_iv, NULL, 0, gcm_ct, sizeof(gcm_ct),
                          gcm_tag, O_DATA),
         oxi_aes_gcm_open(gcm, gcm_iv, NULL, 0, gcm_ct, sizeof(gcm_ct), gcm_tag, O_DATA));
-    FREE_ROW("oxi_aes_gcm_key_free", oxi_aes_gcm_key_free((OxiAesGcmKey *)ccm),
-             oxi_aes_ccm_key_invocations(ccm, O_COUNT));
+    FREE_ROW(oxi_aes_gcm_key_free, gcm, &keys);
 
     /* CCM */
     ROW("oxi_aes_ccm_key_invocations",
@@ -232,8 +239,7 @@ int main(void) {
                          sizeof(ccm_ct), ccm_tag, O_DATA),
         oxi_aes_ccm_open(ccm, NONCE, sizeof(NONCE), NULL, 0, ccm_ct, sizeof(ccm_ct), ccm_tag,
                          O_DATA));
-    FREE_ROW("oxi_aes_ccm_key_free", oxi_aes_ccm_key_free((OxiAesCcmKey *)gcm),
-             oxi_aes_gcm_key_invocations(gcm, O_COUNT));
+    FREE_ROW(oxi_aes_ccm_key_free, ccm, &keys);
 
     /* CBC */
     ROW("oxi_aes_cbc_encrypt",
@@ -242,14 +248,12 @@ int main(void) {
     ROW("oxi_aes_cbc_decrypt",
         oxi_aes_cbc_decrypt((const OxiAesCbcKey *)gcm, BLOCK16, PT, sizeof(PT), O_DATA),
         oxi_aes_cbc_decrypt(cbc, BLOCK16, PT, sizeof(PT), O_DATA));
-    FREE_ROW("oxi_aes_cbc_key_free", oxi_aes_cbc_key_free((OxiAesCbcKey *)ctr),
-             oxi_aes_ctr(ctr, BLOCK16, PT, sizeof(PT), O_DATA));
+    FREE_ROW(oxi_aes_cbc_key_free, cbc, &keys);
 
     /* CTR */
     ROW("oxi_aes_ctr", oxi_aes_ctr((const OxiAesCtrKey *)cbc, BLOCK16, PT, sizeof(PT), O_DATA),
         oxi_aes_ctr(ctr, BLOCK16, PT, sizeof(PT), O_DATA));
-    FREE_ROW("oxi_aes_ctr_key_free", oxi_aes_ctr_key_free((OxiAesCtrKey *)cbc),
-             oxi_aes_cbc_encrypt(cbc, BLOCK16, PT, sizeof(PT), O_DATA));
+    FREE_ROW(oxi_aes_ctr_key_free, ctr, &keys);
 
     /* XTS */
     ROW("oxi_aes_xts_encrypt",
@@ -258,8 +262,7 @@ int main(void) {
     ROW("oxi_aes_xts_decrypt",
         oxi_aes_xts_decrypt((const OxiAesXtsKey *)ctr, BLOCK16, PT, sizeof(PT), O_DATA),
         oxi_aes_xts_decrypt(xts, BLOCK16, PT, sizeof(PT), O_DATA));
-    FREE_ROW("oxi_aes_xts_key_free", oxi_aes_xts_key_free((OxiAesXtsKey *)cbc),
-             oxi_aes_cbc_encrypt(cbc, BLOCK16, PT, sizeof(PT), O_DATA));
+    FREE_ROW(oxi_aes_xts_key_free, xts, &keys);
 
     /* KW and KWP, forward and inverse cipher */
     ROW("oxi_aes_kw_wrap", oxi_aes_kw_wrap((const OxiAesKwKey *)cmac, PT, 16, O_DATA),
@@ -289,8 +292,7 @@ int main(void) {
                                    O_DATA_CAP, O_WRITTEN),
         oxi_aes_kwp_unwrap_inverse(kw, kwpi_ct, sizeof(kwpi_ct), O_DATA, O_DATA_CAP,
                                    O_WRITTEN));
-    FREE_ROW("oxi_aes_kw_key_free", oxi_aes_kw_key_free((OxiAesKwKey *)cmac),
-             oxi_aes_cmac(cmac, PT, sizeof(PT), O_TAG));
+    FREE_ROW(oxi_aes_kw_key_free, kw, &keys);
 
     /* CMAC */
     ROW("oxi_aes_cmac", oxi_aes_cmac((const OxiAesCmacKey *)kw, PT, sizeof(PT), O_TAG),
@@ -298,10 +300,9 @@ int main(void) {
     ROW("oxi_aes_cmac_verify",
         oxi_aes_cmac_verify((const OxiAesCmacKey *)gcm, PT, sizeof(PT), cmac_mac),
         oxi_aes_cmac_verify(cmac, PT, sizeof(PT), cmac_mac));
-    FREE_ROW("oxi_aes_cmac_key_free", oxi_aes_cmac_key_free((OxiAesCmacKey *)kw),
-             oxi_aes_kw_wrap(kw, PT, 16, O_DATA));
+    FREE_ROW(oxi_aes_cmac_key_free, cmac, &keys);
 
-    hash_family_rows(&(AesKeys){gcm, ccm, cbc, ctr, xts, kw, cmac});
+    hash_family_rows(&keys);
 
     oxi_aes_gcm_key_free(gcm);
     oxi_aes_ccm_key_free(ccm);

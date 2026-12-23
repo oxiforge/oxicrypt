@@ -105,3 +105,42 @@ mod finalize_into_consumes {}
 /// hash::<oxicrypt_sha::Sha256>();
 /// ```
 mod block_hash_is_sealed {}
+
+/// `Hmac::preset_message_len` exists only with the `fault-injection`
+/// feature, for each alias over SHA-1 or SHA-2.
+///
+#[cfg_attr(not(feature = "fault-injection"), doc = "```compile_fail,E0599")]
+#[cfg_attr(feature = "fault-injection", doc = "```")]
+/// oxicrypt_hmac::HmacSha1::empty().preset_message_len(0);
+/// ```
+///
+#[cfg_attr(not(feature = "fault-injection"), doc = "```compile_fail,E0599")]
+#[cfg_attr(feature = "fault-injection", doc = "```")]
+/// oxicrypt_hmac::HmacSha224::empty().preset_message_len(0);
+/// ```
+///
+#[cfg_attr(not(feature = "fault-injection"), doc = "```compile_fail,E0599")]
+#[cfg_attr(feature = "fault-injection", doc = "```")]
+/// oxicrypt_hmac::HmacSha256::empty().preset_message_len(0);
+/// ```
+///
+#[cfg_attr(not(feature = "fault-injection"), doc = "```compile_fail,E0599")]
+#[cfg_attr(feature = "fault-injection", doc = "```")]
+/// oxicrypt_hmac::HmacSha384::empty().preset_message_len(0);
+/// ```
+///
+#[cfg_attr(not(feature = "fault-injection"), doc = "```compile_fail,E0599")]
+#[cfg_attr(feature = "fault-injection", doc = "```")]
+/// oxicrypt_hmac::HmacSha512::empty().preset_message_len(0);
+/// ```
+///
+#[cfg_attr(not(feature = "fault-injection"), doc = "```compile_fail,E0599")]
+#[cfg_attr(feature = "fault-injection", doc = "```")]
+/// oxicrypt_hmac::HmacSha512_224::empty().preset_message_len(0);
+/// ```
+///
+#[cfg_attr(not(feature = "fault-injection"), doc = "```compile_fail,E0599")]
+#[cfg_attr(feature = "fault-injection", doc = "```")]
+/// oxicrypt_hmac::HmacSha512_256::empty().preset_message_len(0);
+/// ```
+mod preset_message_len_is_a_test_entry_point {}

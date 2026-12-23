@@ -2101,6 +2101,20 @@ mod tests {
         }
     }
 
+    /// The power-up runner calls every entry in the self-test state, in which
+    /// `finalize_into` of the hash and HMAC types refuses.
+    #[test]
+    fn kats_pass_in_the_self_test_state() {
+        use crate::common::{UNSIGNED_TEST_BINARY, isolated};
+        use oxicrypt_module::{initialize_with_tests, is_operational};
+
+        isolated(module_path!(), "kats_pass_in_the_self_test_state", || {
+            assert_eq!(initialize_with_tests(UNSIGNED_TEST_BINARY, KATS), Ok(()));
+            assert_eq!(DRIVEN.with(|d| d.borrow().len()), KATS.len());
+            assert!(is_operational());
+        });
+    }
+
     /// Each personalization and additional-input KAT: its DRBG, its vector
     /// and the line of its section header in the CAVP file.
     const OPTIONAL_INPUT_KATS: &[(&str, &OptionalInputVector, usize)] = &[

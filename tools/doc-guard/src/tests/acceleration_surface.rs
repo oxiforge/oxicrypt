@@ -8,7 +8,7 @@
 )]
 
 use super::slh_dsa_buffers::{
-    blank_comments_and_literals, first_top_level, ident_at, keyword_at, matching_close,
+    blank_comments_and_literals, first_top_level, ident_at, item_after, keyword_at, matching_close,
     split_top_level,
 };
 use super::validated_configuration::Definition;
@@ -16,6 +16,8 @@ use super::{
     BTreeSet, Path, PathBuf, abi_inventory, code_tokens, fs, named_fn_body, read_source,
     source_root,
 };
+use std::ops::Range;
+use std::rc::Rc;
 
 /// Words that name an architecture or an instruction set.
 const ARCHITECTURE_WORDS: [&str; 18] = [
@@ -35,7 +37,9 @@ const NAMED_TESTS: [&str; 3] = [
 /// The start of the criteria block in `ISA.md` that names the tests.
 const CRITERIA: &str = "**The accelerated implementations are compiled into the module";
 
-/// The one test in which a family writes the names of its implementations.
+/// The one test in which a family writes the names of its implementations. Any
+/// other may name one alone, the one whose module it calls: a later
+/// implementation does not change it ([`own_implementation`]).
 const FAMILY_TABLE_TEST: &str = "family_implementation_table";
 
 /// `name` in lower case, with `_` where a capital follows another character
@@ -139,20 +143,24 @@ fn enum_variants(code: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The package of a command the criteria give for every crate concerned.
+const EACH_CRATE: &str = "<crate>";
+
 /// A `cargo test` command of the criteria: where the tests are, and the
 /// part of a name that selects them.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct TestCommand {
-    /// `None` for a command the criteria give for every crate concerned.
-    package: Option<String>,
+    /// Empty for every member of the workspace.
+    packages: Vec<String>,
+    is_library: bool,
     /// The integration test file the command names.
     file: Option<String>,
+    features: Vec<String>,
     filter: Option<String>,
 }
 
-/// The `cargo test` commands in the criteria of the block of `isa` that select
-/// tests by a name or a file. The block ends at the first line that is not a
-/// criterion.
+/// The `cargo test` commands in the criteria of the block of `isa`. The block
+/// ends at the first line that is not a criterion.
 fn named_test_commands(isa: &str) -> Vec<TestCommand> {
     let Some(start) = isa.find(CRITERIA) else {
         return Vec::new();
@@ -164,37 +172,272 @@ fn named_test_commands(isa: &str) -> Vec<TestCommand> {
         .flat_map(|line| line.split('`').skip(1).step_by(2))
         .filter_map(|span| {
             let mut words = span.strip_prefix("cargo test ")?.split_whitespace();
-            let mut command = TestCommand {
-                package: None,
-                file: None,
-                filter: None,
-            };
+            let mut command = TestCommand::default();
             while let Some(word) = words.next() {
                 match word {
                     "--" => break,
-                    "-p" => {
-                        command.package =
-                            words.next().filter(|p| *p != "<crate>").map(str::to_owned);
-                    }
+                    "-p" => command.packages.extend(words.next().map(str::to_owned)),
+                    "--lib" => command.is_library = true,
                     "--test" => command.file = words.next().map(str::to_owned),
-                    "--features" => _ = words.next(),
+                    "--features" => {
+                        let named = words.next().unwrap_or("").split(',');
+                        command.features.extend(named.map(str::to_owned));
+                    }
                     _ if word.starts_with('-') => {}
                     _ => command.filter = Some(word.to_owned()),
                 }
             }
-            (command.file.is_some() || command.filter.is_some()).then_some(command)
+            Some(command)
         })
         .collect()
 }
 
-/// The names of the functions `code` marks `#[test]`.
-fn test_functions(code: &str) -> Vec<&str> {
+/// Whether a build of the tests with `features` meets the predicate of a
+/// `cfg`; `None` when that depends on the target or on a flag of the build.
+fn is_met(predicate: &str, features: &[String]) -> Option<bool> {
+    let predicate = predicate.trim();
+    let list = |operator: &str| {
+        let inner = predicate.strip_prefix(operator)?.strip_suffix(')')?;
+        let each = split_top_level(inner);
+        Some(each.into_iter().map(|p| is_met(p, features)).collect())
+    };
+    let all_or_any = |met: Vec<Option<bool>>, decisive: bool| {
+        if met.contains(&Some(decisive)) {
+            Some(decisive)
+        } else {
+            (!met.contains(&None)).then_some(!decisive)
+        }
+    };
+    if let Some(met) = list("all(") {
+        all_or_any(met, false)
+    } else if let Some(met) = list("any(") {
+        all_or_any(met, true)
+    } else if let Some(met) = list("not(") {
+        met.first().copied().flatten().map(|met| !met)
+    } else if let Some(feature) = predicate.strip_prefix("feature = ") {
+        Some(features.iter().any(|f| f == feature.trim_matches('"')))
+    } else {
+        match predicate {
+            "test" => Some(true),
+            "kani" | "miri" => Some(false),
+            _ => None,
+        }
+    }
+}
+
+/// The parts of a file under a `cfg` that a build of its tests with `features`
+/// does not meet. A part only some architectures or systems compile is not
+/// among them. `code` is `text` with comments and literals blanked.
+fn left_out(text: &str, code: &str, features: &[String]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    for (marker, is_inner) in [("#[cfg(", false), ("#![cfg(", true)] {
+        for (at, _) in code.match_indices(marker) {
+            let open = at + marker.len() - 1;
+            let Some(close) = matching_close(code, open) else {
+                continue;
+            };
+            if is_met(&text[open + 1..close], features) != Some(false) {
+                continue;
+            }
+            if is_inner {
+                out.push(0..code.len());
+            } else if item_after(code, close + 2).is_some() {
+                let end = first_top_level(code, close + 2, b"{;").unwrap_or(code.len());
+                out.push(at..matching_close(code, end).unwrap_or(end));
+            }
+        }
+    }
+    out
+}
+
+/// The functions `code` marks `#[test]`: the offset and the name of each. The
+/// name a macro takes as a parameter keeps its `$`.
+fn test_functions(code: &str) -> Vec<(usize, &str)> {
     code.match_indices("#[test]")
         .filter_map(|(at, _)| {
             let start = at + code[at..].find("fn ")? + 3;
-            Some(ident_at(code, start))
+            let sigil = usize::from(code[start..].starts_with('$'));
+            let len = sigil + ident_at(code, start + sigil).len();
+            Some((at, &code[start..start + len]))
         })
         .collect()
+}
+
+/// What each invocation in `code` of the macro defined around `at` gives for
+/// its parameter `parameter`, and the offset of that invocation; nothing for
+/// a repeated parameter.
+fn macro_arguments<'a>(code: &'a str, at: usize, parameter: &str) -> Vec<(usize, &'a str)> {
+    let arguments = |from: usize| {
+        let open = from + code[from..].find('(')?;
+        Some(split_top_level(
+            &code[open + 1..matching_close(code, open)?],
+        ))
+    };
+    let definition = "macro_rules! ";
+    let Some(start) = code[..at].rfind(definition) else {
+        return Vec::new();
+    };
+    let name = ident_at(code, start + definition.len());
+    let declared = format!("{parameter}:");
+    let Some(index) = arguments(start).and_then(|parameters| {
+        parameters
+            .iter()
+            .position(|p| p.trim().starts_with(&declared))
+    }) else {
+        return Vec::new();
+    };
+    code.match_indices(&format!("{name}!("))
+        .filter(|&(call, _)| keyword_at(code, call, name))
+        .filter_map(|(call, _)| Some((call, arguments(call)?.get(index)?.trim())))
+        .collect()
+}
+
+/// The names of the inline modules of `code` around `at`, outermost first.
+fn inline_modules(code: &str, at: usize) -> Vec<String> {
+    code[..at]
+        .match_indices("mod ")
+        .filter(|&(start, _)| keyword_at(code, start, "mod"))
+        .filter_map(|(start, word)| {
+            let name = ident_at(code, start + word.len());
+            let open = start + word.len() + name.len() + 1;
+            let is_around = code.as_bytes().get(open) == Some(&b'{')
+                && matching_close(code, open).is_some_and(|close| at < close);
+            is_around.then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// The tests that a build with `features` has of a file, the module `modules`
+/// of its target: the path the test harness gives each, the offset of its
+/// `#[test]`, and its name in `code`, which is `text` with comments and
+/// literals blanked.
+fn test_paths<'a>(
+    text: &str,
+    code: &'a str,
+    modules: &[String],
+    features: &[String],
+) -> Vec<(String, usize, &'a str)> {
+    let left_out = left_out(text, code, features);
+    let is_compiled = |at: usize| !left_out.iter().any(|part| part.contains(&at));
+    let mut out = Vec::new();
+    for (at, function) in test_functions(code) {
+        // An attribute may stand between `#[test]` and the function.
+        if !is_compiled(at + code[at..].find("fn ").unwrap_or(0)) {
+            continue;
+        }
+        let mut names = macro_arguments(code, at, function);
+        if names.is_empty() {
+            names.push((at, function));
+        }
+        for (named_at, name) in names.into_iter().filter(|&(at, _)| is_compiled(at)) {
+            let mut path = [modules, &inline_modules(code, named_at)].concat();
+            path.push(name.to_owned());
+            out.push((path.join("::"), at, function));
+        }
+    }
+    out
+}
+
+/// The files of the modules that a build with `features` has of `file`, the
+/// module `modules` of its target, and the path of each module.
+fn module_files(
+    file: &Path,
+    text: &str,
+    code: &str,
+    modules: &[String],
+    features: &[String],
+) -> Vec<(PathBuf, Vec<String>)> {
+    let parent = file.parent().unwrap_or(file);
+    let directory = if modules.is_empty() || file.ends_with("mod.rs") {
+        parent.to_owned()
+    } else {
+        file.with_extension("")
+    };
+    let left_out = left_out(text, code, features);
+    code.match_indices("mod ")
+        .filter(|&(at, _)| {
+            keyword_at(code, at, "mod") && !left_out.iter().any(|part| part.contains(&at))
+        })
+        .filter_map(|(at, word)| {
+            let name = ident_at(code, at + word.len());
+            let after = &code[at + word.len() + name.len()..];
+            if name.is_empty() || !after.starts_with(';') {
+                return None;
+            }
+            let inline = inline_modules(code, at);
+            let attributes = code[..at].rfind([';', '{', '}']).map_or(0, |p| p + 1);
+            let named = text[attributes..at].split("#[path = \"").nth(1);
+            let file = if let Some(path) = named.and_then(|rest| rest.split('"').next()) {
+                parent.join(path)
+            } else {
+                let directory = directory.join(inline.iter().collect::<PathBuf>());
+                let file = directory.join(format!("{name}.rs"));
+                if file.is_file() {
+                    file
+                } else {
+                    directory.join(name).join("mod.rs")
+                }
+            };
+            Some((file, [modules, &inline, &[name.to_owned()]].concat()))
+        })
+        .collect()
+}
+
+/// The constants `code` declares: the offset and name of each, and where its
+/// value stands. `KATS` and `IMPLEMENTATIONS` are the lists themselves.
+fn constants(code: &str) -> Vec<(usize, &str, Range<usize>)> {
+    code.match_indices("const ")
+        .filter(|&(at, _)| keyword_at(code, at, "const"))
+        .filter_map(|(at, word)| {
+            let name = ident_at(code, at + word.len());
+            let after = at + word.len() + name.len();
+            if !code[after..].starts_with(':') || matches!(name, "KATS" | "IMPLEMENTATIONS") {
+                return None;
+            }
+            let end = first_top_level(code, after, b";")?;
+            let value = after + code[after..end].find(" = ")? + 3;
+            Some((at, name, value..end))
+        })
+        .collect()
+}
+
+/// A test of a command: the path the test harness gives it, and its body as
+/// it stands and with comments and literals blanked, each constant of its
+/// file replaced by the value.
+struct Test {
+    path: String,
+    body: Option<(String, String)>,
+    /// The `use` declarations of its file.
+    imports: Rc<str>,
+}
+
+/// The tests that `command` selects in `file`, the module `modules` of a
+/// target, and in the files of its modules.
+fn selected_tests(file: &Path, modules: &[String], command: &TestCommand) -> Vec<Test> {
+    let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+    let code = blank_comments_and_literals(&text);
+    let constants = constants(&code);
+    let imports: Rc<str> = code
+        .match_indices("use ")
+        .filter(|&(at, _)| keyword_at(&code, at, "use"))
+        .filter_map(|(at, _)| code[at..].split(';').next())
+        .collect::<Vec<_>>()
+        .join(";")
+        .into();
+    let filter = command.filter.as_deref().unwrap_or("");
+    let mut out: Vec<Test> = test_paths(&text, &code, modules, &command.features)
+        .into_iter()
+        .filter(|(path, ..)| path.contains(filter))
+        .map(|(path, at, function)| Test {
+            path,
+            body: test_body(&text, &code, at, function, &constants),
+            imports: Rc::clone(&imports),
+        })
+        .collect();
+    for (file, modules) in module_files(file, &text, &code, modules, &command.features) {
+        out.extend(selected_tests(&file, &modules, command));
+    }
+    out
 }
 
 /// Whether the tokens of `operand` end in a count of implementations or of
@@ -219,6 +462,13 @@ fn is_count(operand: &str, counts: &[&str], lists: &[&str]) -> bool {
 
 fn is_integer(token: Option<&&str>) -> bool {
     token.is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether `text` starts with an integer and adds no call to it, as the sum
+/// of a number and the length of a list does.
+fn is_fixed(text: &str) -> bool {
+    let tokens = code_tokens(text);
+    is_integer(tokens.first()) && !tokens.contains(&"(")
 }
 
 /// The comparisons in `code`, comments and literals blanked, of a count of
@@ -255,8 +505,8 @@ fn literal_count_comparisons(code: &str) -> Vec<String> {
         let [a, b, ..] = arguments.as_slice() else {
             continue;
         };
-        let literal = |text: &str| is_integer(code_tokens(text).first());
-        if is_count(a, &counts, &lists) && literal(b) || is_count(b, &counts, &lists) && literal(a)
+        if is_count(a, &counts, &lists) && is_fixed(b)
+            || is_count(b, &counts, &lists) && is_fixed(a)
         {
             out.push(shown(&code[at..(end + 1).min(code.len())]));
         }
@@ -273,7 +523,7 @@ fn literal_count_comparisons(code: &str) -> Vec<String> {
                 depth < 0
             });
             let right = &right[..own.unwrap_or(right.len())];
-            if is_count(left, &counts, &lists) && is_integer(code_tokens(right).first())
+            if is_count(left, &counts, &lists) && is_fixed(right)
                 || is_integer(code_tokens(left).last()) && is_count(right, &counts, &lists)
             {
                 out.push(shown(&format!("{left}{operator}{right}")));
@@ -296,9 +546,33 @@ fn is_in_a_literal(name: &str, text: &str, code: &str) -> bool {
     })
 }
 
+/// The implementation that the test `path` is a test of: the one its body
+/// names, when that is one alone and the test calls its module, by a path or
+/// through the `imports` of its file, or stands in it. `implementations` holds
+/// the name and the module of each.
+fn own_implementation<'a>(
+    path: &str,
+    imports: &str,
+    text: &str,
+    code: &str,
+    implementations: &[(&'a str, &str)],
+) -> Option<&'a str> {
+    let mut named = implementations
+        .iter()
+        .filter(|(name, _)| is_in_a_literal(name, text, code));
+    let &(name, module) = named.next()?;
+    let enters = |code: &str| {
+        let tokens = code_tokens(code);
+        tokens.windows(3).any(|w| w == [module, ":", ":"])
+    };
+    let is_its_own = path.split("::").any(|part| part == module) || enters(code) || enters(imports);
+    (named.next().is_none() && is_its_own).then_some(name)
+}
+
 /// What makes a test, or a documentation example, depend on which
 /// implementations exist. `text` is its source and `code` the same with
-/// comments and literals blanked.
+/// comments and literals blanked. `implementations` are the names it must not
+/// hold.
 fn fixed_set_faults(what: &str, text: &str, code: &str, implementations: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = literal_count_comparisons(code)
         .into_iter()
@@ -347,12 +621,12 @@ fn named_for_operation(module: &str, operation: &str) -> bool {
     operation.starts_with(&module) || module.starts_with(&operation)
 }
 
-/// The text of every `.rs` file at or under `path`, build output left out.
-fn rust_files(path: &Path) -> Vec<String> {
+/// Every `.rs` file at or under `path` and its text, build output left out.
+fn rust_files(path: &Path) -> Vec<(PathBuf, String)> {
     if path.is_file() {
-        return vec![
-            fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
-        ];
+        let text =
+            fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        return vec![(path.to_owned(), text)];
     }
     let Ok(entries) = fs::read_dir(path) else {
         return Vec::new();
@@ -399,22 +673,64 @@ fn interface_faults(inventory: &str, crates: &[(&str, String)]) -> Vec<String> {
     out
 }
 
-/// The directories of the package `name`, or of every crate under `crates/`.
-fn package_directories(root: &Path, name: Option<&str>) -> Vec<PathBuf> {
-    let candidates = match name {
-        None => fs::read_dir(root.join("crates"))
-            .expect("crates/ is readable")
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .collect(),
-        Some("oxicrypt-cli") => vec![root.join("oxi")],
-        Some(name) => ["crates", "", "tools"]
-            .map(|parent| root.join(parent).join(name))
-            .to_vec(),
+/// The members of the workspace at `root`: the name of each, its directory
+/// and its manifest.
+fn members(root: &Path) -> Vec<(String, PathBuf, String)> {
+    let read = |directory: &Path| {
+        fs::read_to_string(directory.join("Cargo.toml"))
+            .unwrap_or_else(|e| panic!("read the manifest in {}: {e}", directory.display()))
     };
-    candidates
+    let workspace = read(root);
+    let (_, list) = workspace.split_once("members = [").expect("a member list");
+    let list = list.split(']').next().unwrap_or("");
+    list.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(|member| {
+            let directory = root.join(member);
+            let manifest = read(&directory);
+            let name = manifest.split("name = \"").nth(1).unwrap_or("");
+            let name = name.split('"').next().unwrap_or("").to_owned();
+            (name, directory, manifest)
+        })
+        .collect()
+}
+
+/// The root files of the targets of a package that `command` tests, without a
+/// target whose `required-features` the command does not name.
+fn target_roots(directory: &Path, manifest: &str, command: &TestCommand) -> Vec<PathBuf> {
+    let files_in = |name: &str| -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(directory.join(name)) else {
+            return Vec::new();
+        };
+        entries.map(|entry| entry.unwrap().path()).collect()
+    };
+    let library = directory.join("src/lib.rs");
+    let roots = match &command.file {
+        Some(file) => vec![directory.join("tests").join(format!("{file}.rs"))],
+        None if command.is_library => vec![library],
+        None => {
+            let mut roots = vec![library, directory.join("src/main.rs")];
+            roots.extend(files_in("src/bin"));
+            roots.extend(files_in("tests"));
+            roots
+        }
+    };
+    let lacks_a_feature = |root: &Path| {
+        let name = format!("name = \"{}\"", root.file_stem().unwrap().to_string_lossy());
+        manifest
+            .split("[[")
+            .skip(1)
+            .filter(|target| target.lines().any(|line| line == name))
+            .filter_map(|target| target.split_once("required-features = ["))
+            .filter_map(|(_, list)| list.split(']').next())
+            .flat_map(|list| list.split('"').skip(1).step_by(2))
+            .any(|feature| !command.features.iter().any(|f| f == feature))
+    };
+    roots
         .into_iter()
-        .filter(|dir| dir.join("Cargo.toml").is_file())
+        .filter(|root| root.is_file() && root.extension().is_some_and(|ext| ext == "rs"))
+        .filter(|root| !lacks_a_feature(root))
         .collect()
 }
 
@@ -422,54 +738,97 @@ fn package_directories(root: &Path, name: Option<&str>) -> Vec<PathBuf> {
 fn test_name_faults(code: &str) -> Vec<String> {
     test_functions(code)
         .into_iter()
-        .filter_map(|name| {
+        .filter_map(|(_, name)| {
             architecture_word(name).map(|word| format!("the test {name} holds `{word}`"))
         })
         .collect()
 }
 
-/// What is wrong in the tests the criteria name that exist in the tree at
-/// `root`, and the names of the tests read.
-fn named_test_faults(root: &Path, implementations: &[&str]) -> (Vec<String>, BTreeSet<String>) {
+/// What is wrong in the tests that the criteria in `isa` name, read in the
+/// tree at `root`, and the names of the tests read. A command that selects no
+/// test there is a fault. [`EACH_CRATE`] stands for the crates with a list or
+/// for the accelerated crates, and must select a test in every one of them.
+///
+/// The tests are those `cargo test` lists, an ignored one and one that a
+/// single architecture compiles among them. Not read are a documentation
+/// example, a test made by a macro of another file, and the name of one that
+/// a macro takes as a repeated parameter or in brackets or braces.
+fn named_test_faults(
+    root: &Path,
+    isa: &str,
+    definition: &Definition,
+) -> (Vec<String>, BTreeSet<String>) {
+    let implementations: Vec<(&str, &str)> = definition
+        .implementations
+        .iter()
+        .filter_map(|i| Some((i.name.as_str(), i.module.as_ref()?.rsplit("::").next()?)))
+        .collect();
+    let owners = definition.implementations.iter().map(|i| i.owner.as_str());
+    let groups: [BTreeSet<&str>; 2] = [owners.collect(), definition.accelerated_crates().collect()];
+    assert!(groups.iter().all(|group| !group.is_empty()));
+    let members = members(root);
+
     let mut faults = Vec::new();
     let mut read = BTreeSet::new();
-    for TestCommand {
-        package,
-        file,
-        filter,
-    } in &named_test_commands(&read_source("ISA.md"))
-    {
-        for name in filter.iter().chain(file) {
+    for command in &named_test_commands(isa) {
+        for name in command.filter.iter().chain(&command.file) {
             if let Some(word) = architecture_word(name) {
                 faults.push(format!(
                     "ISA.md names the test {name}, which holds `{word}`"
                 ));
             }
         }
-        for directory in package_directories(root, package.as_deref()) {
-            let files = match file {
-                Some(file) => rust_files(&directory.join("tests").join(format!("{file}.rs"))),
-                None => rust_files(&directory),
-            };
-            for text in files {
-                let code = blank_comments_and_literals(&text);
-                let selected = test_functions(&code)
-                    .into_iter()
-                    .filter(|name| filter.as_ref().is_none_or(|f| name.contains(f.as_str())));
-                for name in selected {
-                    if let Some(word) = architecture_word(name) {
-                        faults.push(format!("the test {name} holds `{word}`"));
-                    }
-                    let (Some(body), Some(blanked)) =
-                        (test_body(&text, &code, name), named_fn_body(&code, name))
-                    else {
-                        faults.push(format!("the body of the test {name} is not found"));
-                        continue;
-                    };
-                    faults.extend(fixed_set_faults(name, body, blanked, implementations));
-                    read.insert(name.to_owned());
-                }
+        let is_for_each = command.packages.iter().any(|p| p == EACH_CRATE);
+        let mut selecting = BTreeSet::new();
+        for (package, directory, manifest) in &members {
+            let is_named = command.packages.is_empty()
+                || command.packages.contains(package)
+                || is_for_each && groups.iter().any(|group| group.contains(package.as_str()));
+            if !is_named {
+                continue;
             }
+            // The self-tests of a crate without a list hold none of an
+            // implementation, so their count is not one a later one changes.
+            let has_plain_kats = !groups[0].contains(package.as_str())
+                && rust_files(&directory.join("src"))
+                    .iter()
+                    .any(|(_, text)| text.contains("\npub const KATS: "));
+            for test in target_roots(directory, manifest, command)
+                .iter()
+                .flat_map(|target| selected_tests(target, &[], command))
+            {
+                selecting.insert(package.as_str());
+                let name = test.path.rsplit("::").next().unwrap_or(&test.path);
+                if let Some(word) = architecture_word(name) {
+                    faults.push(format!("the test {name} holds `{word}`"));
+                }
+                let Some((body, blanked)) = &test.body else {
+                    faults.push(format!("the body of the test {name} is not found"));
+                    continue;
+                };
+                let own =
+                    own_implementation(&test.path, &test.imports, body, blanked, &implementations);
+                let refused: Vec<&str> = implementations
+                    .iter()
+                    .map(|&(name, _)| name)
+                    .filter(|name| own != Some(*name))
+                    .collect();
+                let blanked = if has_plain_kats {
+                    blanked.replace("KATS", "kats")
+                } else {
+                    blanked.clone()
+                };
+                faults.extend(fixed_set_faults(name, body, &blanked, &refused));
+                read.insert(name.to_owned());
+            }
+        }
+        if is_for_each && !groups.iter().any(|group| group.is_subset(&selecting)) {
+            faults.push(format!(
+                "a crate that {command:?} of ISA.md stands for has no test it selects: only \
+                 {selecting:?} have"
+            ));
+        } else if selecting.is_empty() {
+            faults.push(format!("no test is selected by {command:?} of ISA.md"));
         }
     }
     (faults, read)
@@ -479,7 +838,11 @@ fn named_test_faults(root: &Path, implementations: &[&str]) -> (Vec<String>, BTr
 fn acceleration_surface_is_architecture_neutral() {
     let root = source_root();
     let definition = Definition::read();
-    let source = |dir: &str| rust_files(&root.join(dir)).join("\n");
+    let source = |dir: &str| {
+        let files = rust_files(&root.join(dir));
+        let texts: Vec<String> = files.into_iter().map(|(_, text)| text).collect();
+        texts.join("\n")
+    };
     let mut faults = interface_faults(
         &read_source(&abi_inventory()),
         &[
@@ -494,7 +857,7 @@ fn acceleration_surface_is_architecture_neutral() {
         .map(|i| i.name.as_str())
         .filter(|name| *name != "portable")
         .collect();
-    let (test_faults, read) = named_test_faults(&root, &implementations);
+    let (test_faults, read) = named_test_faults(&root, &read_source("ISA.md"), &definition);
     faults.extend(test_faults);
     for place in NAMED_TESTS {
         let code = blank_comments_and_literals(&source(place));
@@ -514,7 +877,7 @@ fn acceleration_surface_is_architecture_neutral() {
         .map(|i| i.owner.as_str())
         .collect();
     for owner in owners {
-        for text in rust_files(&root.join("crates").join(owner).join("src")) {
+        for (_, text) in rust_files(&root.join("crates").join(owner).join("src")) {
             let examples = documentation_examples(&text);
             let code = blank_comments_and_literals(&examples);
             let what = format!("a documentation example of {owner}");
@@ -541,12 +904,37 @@ fn acceleration_surface_is_architecture_neutral() {
     );
 }
 
-/// The body in `text` of the function `name`, found in `code`, the same text
-/// with comments and literals blanked.
-fn test_body<'a>(text: &'a str, code: &str, name: &str) -> Option<&'a str> {
-    let body = named_fn_body(code, name)?;
-    let start = body.as_ptr() as usize - code.as_ptr() as usize;
-    text.get(start..start + body.len())
+/// The body of the first function `name` after `at`, in `text` and in `code`,
+/// the same with comments and literals blanked. A name in `constants` is
+/// replaced by the value, in both alike: that of the last declaration before
+/// the test, or else of the first after it.
+fn test_body(
+    text: &str,
+    code: &str,
+    at: usize,
+    name: &str,
+    constants: &[(usize, &str, Range<usize>)],
+) -> Option<(String, String)> {
+    let body = named_fn_body(&code[at..], name)?;
+    let offset = |part: &str| part.as_ptr() as usize - code.as_ptr() as usize;
+    let mut from = offset(body);
+    let end = from + body.len();
+    let mut out = (String::new(), String::new());
+    let mut copy = |part: Range<usize>| {
+        out.0.push_str(&text[part.clone()]);
+        out.1.push_str(&code[part]);
+    };
+    for token in code_tokens(body) {
+        let mut declared = constants.iter().filter(|(_, name, _)| *name == token);
+        let before = declared.clone().rfind(|(start, ..)| *start < at);
+        if let Some((.., value)) = before.or_else(|| declared.next()) {
+            copy(from..offset(token));
+            copy(value.clone());
+            from = offset(token) + token.len();
+        }
+    }
+    copy(from..end);
+    Some(out)
 }
 
 /// The public modules of the accelerated crate `name`, whose `lib.rs` is
@@ -623,7 +1011,7 @@ fn x86_only() {}
     #[test]
     fn architecture_word_is_a_whole_part_or_starts_one() {
         for (name, word) in [
-            ("pclmul_dispatch", "pclmul"),
+            ("clmul_dispatch", "clmul"),
             ("uses_vpclmul", "vpclmul"),
             ("ghash_pmull", "pmull"),
             ("VaesKey", "vaes"),
@@ -662,22 +1050,214 @@ fn x86_only() {}
         let isa = format!(
             "- [ ] `cargo test -p before --lib before`\n{CRITERIA} and more.** `cargo test -p a b`\n\n\
              - [ ] ISC-1: `cargo test -p doc-guard --lib one`, `cargo test -p <crate> --features f \
-             --test two`; `cargo test -p ffi --lib`\n\n**Next.**\n- [ ] `cargo test -p x --lib after`\n"
+             --test two`; `cargo test --workspace`\n\n**Next.**\n- [ ] `cargo test -p x --lib after`\n"
         );
-        let command =
-            |package: Option<&str>, file: Option<&str>, filter: Option<&str>| TestCommand {
-                package: package.map(str::to_owned),
-                file: file.map(str::to_owned),
-                filter: filter.map(str::to_owned),
-            };
+        let owned = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
         assert_eq!(
             named_test_commands(&isa),
             [
-                command(Some("doc-guard"), None, Some("one")),
-                command(None, Some("two"), None)
+                TestCommand {
+                    packages: owned(&["doc-guard"]),
+                    is_library: true,
+                    filter: Some("one".to_owned()),
+                    ..TestCommand::default()
+                },
+                TestCommand {
+                    packages: owned(&[EACH_CRATE]),
+                    features: owned(&["f"]),
+                    file: Some("two".to_owned()),
+                    ..TestCommand::default()
+                },
+                TestCommand::default(),
             ]
         );
         assert_eq!(named_test_commands("no block"), []);
+    }
+
+    /// The tests and the faults of the one command `cargo test {arguments}`.
+    fn of_command(arguments: &str) -> (Vec<String>, BTreeSet<String>) {
+        let isa = format!("{CRITERIA}.**\n- [ ] `cargo test {arguments}`\n");
+        named_test_faults(&source_root(), &isa, &Definition::read())
+    }
+
+    /// Each pair of commands selects a test and then none, as `cargo test`
+    /// does: by the filter, the target, the feature a test or a target needs,
+    /// the package, and every crate the placeholder stands for.
+    #[test]
+    fn command_that_selects_no_test_is_reported() {
+        for (selects, selects_none) in [
+            (
+                "-p doc-guard --lib acceleration_surface::controls::command_that",
+                "-p doc-guard --lib no_such_test",
+            ),
+            (
+                "-p oxicrypt-sha-accel --test tested_state eight_threads",
+                "-p oxicrypt-sha-accel --lib eight_threads",
+            ),
+            (
+                "-p oxicrypt-aes --features fault-injection --lib dispatch_sites_keep",
+                "-p oxicrypt-aes --lib dispatch_sites_keep",
+            ),
+            (
+                "-p oxicrypt-aes --features fault-injection --lib output_tests::final_state",
+                "-p oxicrypt-aes --lib output_tests::final_state",
+            ),
+            (
+                "-p oxicrypt-sha --features fault-injection --test entry_gate",
+                "-p oxicrypt-sha --test entry_gate",
+            ),
+            (
+                "--workspace acceleration_surface_is_architecture_neutral",
+                "-p oxicrypt-sha acceleration_surface_is_architecture_neutral",
+            ),
+            (
+                "-p <crate> --lib kats_hold_one_entry_per_implementation",
+                "-p <crate> --lib implementation_self_test_shapes",
+            ),
+            (
+                "-p <crate> --lib a_false_probe_runs_no_check",
+                "-p <crate> --lib a_false_probe_runs_no_check_twice",
+            ),
+        ] {
+            assert_eq!(of_command(selects).0, Vec::<String>::new(), "{selects}");
+            let found = of_command(selects_none).0;
+            assert_eq!(found.len(), 1, "{selects_none}: {found:?}");
+            assert!(found[0].contains("of ISA.md"), "{found:?}");
+        }
+        let (_, read) = of_command("-p oxicrypt-sha --lib");
+        assert!(read.contains("family_implementation_table"), "{read:?}");
+    }
+
+    #[test]
+    fn test_path_holds_the_modules_and_the_name_a_macro_is_given() {
+        let code = "macro_rules! pair { ($t:ty, $a:ident, $b:ident) => {\n\
+                    #[test] fn $a() {} #[test] fn $b() {} } }\n\
+                    mod x { pair!(u8, one, two); }\nmod y { mod z { #[test]\nfn three() {} } }\n\
+                    #[test]\nfn four() {}\n";
+        let paths = |modules: &[&str], code: &str| -> Vec<String> {
+            let modules: Vec<String> = modules.iter().map(|m| (*m).to_owned()).collect();
+            let found = test_paths(code, code, &modules, &[]);
+            found.into_iter().map(|(path, ..)| path).collect()
+        };
+        assert_eq!(
+            paths(&[], code),
+            ["x::one", "x::two", "y::z::three", "four"]
+        );
+        assert_eq!(
+            paths(&["a", "b"], code),
+            [
+                "a::b::x::one",
+                "a::b::x::two",
+                "a::b::y::z::three",
+                "a::b::four"
+            ]
+        );
+        // The macro in a module, and its invocation outside.
+        let outside = code.replace("macro_rules", "mod m { macro_rules");
+        let outside = outside.replace("mod x {", "} mod x {");
+        assert_eq!(paths(&[], &outside), paths(&[], code));
+        assert_eq!(
+            paths(&["a"], &code.replace("pair!(", "other!("))[0],
+            "a::$a"
+        );
+    }
+
+    #[test]
+    fn test_under_an_unmet_cfg_is_left_out() {
+        let names = |cfg: &str, features: &[&str]| {
+            let features: Vec<String> = features.iter().map(|f| (*f).to_owned()).collect();
+            [
+                format!("{cfg}\n#[test]\nfn t() {{}}\n"),
+                format!("#[test]\n{cfg}\nfn t() {{}}\n"),
+                format!("{cfg}\nmod m {{ #[test]\nfn t() {{}} }}\n"),
+                format!("{}\n#[test]\nfn t() {{}}\n", cfg.replace("#[", "#![")),
+            ]
+            .map(|text| {
+                let code = blank_comments_and_literals(&text);
+                test_paths(&text, &code, &[], &features).len()
+            })
+        };
+        for (cfg, features, is_compiled) in [
+            ("#[cfg(feature = \"f\")]", &["f"][..], true),
+            ("#[cfg(feature = \"f\")]", &["g"], false),
+            ("#[cfg(not(feature = \"f\"))]", &["f"], false),
+            ("#[cfg(all(test, feature = \"f\"))]", &[], false),
+            ("#[cfg(any(test, feature = \"f\"))]", &[], true),
+            ("#[cfg(kani)]", &[], false),
+            ("#[cfg(target_arch = \"x86_64\")]", &[], true),
+            ("#[cfg(not(target_arch = \"x86_64\"))]", &[], true),
+            ("#[cfg(all(unix, feature = \"f\"))]", &[], false),
+        ] {
+            assert_eq!(names(cfg, features), [usize::from(is_compiled); 4], "{cfg}");
+        }
+        // The next item is its own.
+        let text = "#[cfg(feature = \"f\")]\nfn helper() {}\n#[test]\nfn t() {}\n";
+        let code = blank_comments_and_literals(text);
+        assert_eq!(test_paths(text, &code, &[], &[]).len(), 1);
+    }
+
+    /// A count or a name moved into a constant of the file is read as if it
+    /// stood in the test.
+    #[test]
+    fn constant_of_the_file_is_read_in_the_test() {
+        let faults = |constants: &str, body: &str| {
+            let text = format!("{constants}\n#[test]\nfn t() {{ {body} }}\n");
+            let code = blank_comments_and_literals(&text);
+            let at = code.find("#[test]").unwrap();
+            let (body, blanked) =
+                test_body(&text, &code, at, "t", &super::constants(&code)).unwrap();
+            let implementations = [("fast-one", "fast_one"), ("fast-two", "fast_two")];
+            let own = own_implementation("tests::t", "", &body, &blanked, &implementations);
+            let refused = implementations.map(|(name, _)| name);
+            let refused: Vec<&str> = refused.into_iter().filter(|n| own != Some(*n)).collect();
+            fixed_set_faults("t", &body, &blanked, &refused).len()
+        };
+        let one = "const NAME: &str = \"fast-one\";";
+        let both = "const NAMES: [&str; 2] = [\"fast-one\", \"fast-two\"];";
+        for (constants, body, expected) in [
+            (
+                "const TOTAL: usize = 37;",
+                "assert_eq!(KATS.len(), TOTAL);",
+                1,
+            ),
+            (
+                "const TOTAL: usize = 37;",
+                "assert!(KATS.len() >= TOTAL);",
+                1,
+            ),
+            (
+                "const BASE: usize = 33;",
+                "assert_eq!(KATS.len(), BASE + IMPLEMENTATIONS.len());",
+                0,
+            ),
+            (one, "f(NAME, fast_one::available);", 0),
+            ("", "f(\"fast-one\", fast_one::available);", 0),
+            (one, "f(NAME);", 1),
+            (one, "f(NAME, fast_two::available);", 1),
+            (one, "f(NAME, fast_one::available); g(\"fast-two\");", 2),
+            (
+                both,
+                "for name in NAMES { f(name, fast_one::available); }",
+                2,
+            ),
+        ] {
+            assert_eq!(faults(constants, body), expected, "{constants} {body}");
+        }
+    }
+
+    /// A test in the module of an implementation may name it, and one whose
+    /// file imports the functions of that module.
+    #[test]
+    fn test_in_the_module_of_an_implementation_may_name_it() {
+        let own = |path: &str, imports: &str| {
+            let text = "f(\"fast-one\");";
+            let code = blank_comments_and_literals(text);
+            own_implementation(path, imports, text, &code, &[("fast-one", "fast_one")])
+        };
+        assert_eq!(own("fast_one::tests::t", ""), Some("fast-one"));
+        assert_eq!(own("fast_ones::tests::t", ""), None);
+        assert_eq!(own("t", "use a::fast_one::{b, c}"), Some("fast-one"));
+        assert_eq!(own("t", "use a::fast_ones::{b, c}"), None);
     }
 
     #[test]
@@ -725,9 +1305,9 @@ fn x86_only() {}
         ] {
             assert_eq!(faults("a_test", body), Vec::<String>::new(), "{body}");
         }
-        let call = "if pclmul::available() { f(a, pclmul, \"pclmul_b\") }";
+        let call = "if fast::available() { f(a, fast, \"fast_b\") }";
         assert!(!is_in_a_literal(
-            "pclmul",
+            "fast",
             call,
             &blank_comments_and_literals(call)
         ));

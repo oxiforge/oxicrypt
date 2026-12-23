@@ -289,9 +289,16 @@ macro_rules! release_cases {
             stringify!($one_shot),
             || {
                 ensure_initialized();
-                assert!($one_shot::<32>(b"").is_ok());
+                let start = all_calls();
+                assert!($one_shot::<200>(b"").is_ok());
+                let made = all_calls() - start;
+                // One for the padded block and one for output past the rate.
+                assert_eq!(made, 2);
+
                 fail_module_at(Checkpoint::Release);
-                assert_eq!($one_shot::<32>(b""), Err(FAILED));
+                let start = all_calls();
+                assert_eq!($one_shot::<200>(b""), Err(FAILED));
+                assert_eq!(all_calls() - start, made);
             },
         );
         $count += 2;

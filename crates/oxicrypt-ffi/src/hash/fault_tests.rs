@@ -635,6 +635,21 @@ fn operation_allocations(a: &Algorithm) {
     refused(NULL, &|| a.ty.output_raw(h, null_mut(), a.len));
     refused(INVALID, &|| a.ty.update_raw(h, null(), 1));
     refused(INVALID, &|| a.ty.output_raw(h, base, long));
+    let (key, data): (In, In) = ((KEY.as_ptr(), KEY.len()), (b"x".as_ptr(), 1));
+    let (shared, target) = ((base.cast_const(), KEY.len()), (base, a.len));
+    refused(NULL, &|| (a.one_shot)(key, data, (null_mut(), a.len)));
+    refused(INVALID, &|| (a.one_shot)(key, (null(), 1), target));
+    refused(INVALID, &|| (a.one_shot)(key, shared, target));
+    if a.is_mac() {
+        refused(NULL, &|| (a.one_shot)((null(), KEY.len()), data, target));
+        refused(INVALID, &|| (a.one_shot)(shared, data, target));
+    }
+    // SAFETY: `h` is live, and any two `u32`s are a header.
+    let set_header = |header: [u32; 2]| unsafe { h.cast::<[u32; 2]>().write(header) };
+    set_header([a.service as u32, a.ty.magic() ^ 1]);
+    refused(INVALID, &|| a.ty.update_raw(h, base, 1));
+    refused(INVALID, &|| a.ty.output_raw(h, base, a.len));
+    set_header([a.service as u32, a.ty.magic()]);
     hold(h, current_process());
     refused(BUSY, &|| a.ty.update_raw(h, base, 1));
     refused(BUSY, &|| a.ty.output_raw(h, base, a.len));
@@ -676,11 +691,19 @@ fn operation_allocations(a: &Algorithm) {
     let memory = if shake { Given } else { Unasked };
     assert_eq!(counted(a, memory, output), OK, "{name}");
     assert_eq!(out[..a.len], a.expected(b"abc"), "{name}");
-    if !shake {
-        let base = out.as_mut_ptr();
-        let output = || a.ty.output_raw(h, base, a.len);
-        assert_eq!(counted(a, Unasked, output), INVALID, "{name}");
+    // An update after the output is refused while SHAKE is squeezing too.
+    let update = || a.ty.update(h, b"x");
+    assert_eq!(counted(a, Unasked, update), INVALID, "{name}");
+    if shake {
+        // As a refused release check leaves the handle, on a module that
+        // still runs.
+        body::<Xof>(h).state = State::Finalized;
     }
+    let base = out.as_mut_ptr();
+    let output = || a.ty.output_raw(h, base, a.len);
+    assert_eq!(counted(a, Unasked, output), INVALID, "{name}");
+    let update = || a.ty.update(h, b"x");
+    assert_eq!(counted(a, Unasked, update), INVALID, "{name}");
     a.ty.free(h);
 }
 
@@ -722,6 +745,8 @@ fn hash_allocation_failure() {
         assert_eq!(rc, NOT_OPERATIONAL, "{}", a.name);
         let mut out = vec![CANARY; a.len];
         let rc = counted(a, Unasked, || a.one_shot(13, b"x", &mut out));
+        assert_eq!(rc, NOT_OPERATIONAL, "{}", a.name);
+        let rc = counted(a, Unasked, || a.ty.update(h, b"x"));
         assert_eq!(rc, NOT_OPERATIONAL, "{}", a.name);
         let base = out.as_mut_ptr();
         let rc = counted(a, Unasked, || a.ty.output_raw(h, base, a.len));

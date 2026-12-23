@@ -127,7 +127,7 @@ impl Type {
 pub(super) type In = (*const u8, usize);
 
 /// An output as a C caller gives it.
-type Out = (*mut u8, usize);
+pub(super) type Out = (*mut u8, usize);
 
 /// An algorithm of the family: its one-shot function, its constructor and
 /// what they return.
@@ -141,7 +141,7 @@ pub(super) struct Algorithm {
     pub(super) len: usize,
     /// The one-shot function over a key, which HMAC alone takes, the data,
     /// and an output, whose length SHAKE alone takes.
-    one_shot: fn(In, In, Out) -> c_int,
+    pub(super) one_shot: fn(In, In, Out) -> c_int,
     new: fn(In, *mut *mut c_void) -> c_int,
     /// The Rust service.
     expected: fn(&[u8], &mut [u8]),

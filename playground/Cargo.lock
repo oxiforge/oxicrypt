@@ -6,7 +6,15 @@ version = 4
 name = "oxicrypt-aes"
 version = "0.28.0"
 dependencies = [
+ "oxicrypt-aes-accel",
  "oxicrypt-module",
+ "oxicrypt-zeroize",
+]
+
+[[package]]
+name = "oxicrypt-aes-accel"
+version = "0.28.0"
+dependencies = [
  "oxicrypt-zeroize",
 ]
 
@@ -90,6 +98,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxicrypt-keccak-accel"
+version = "0.28.0"
+dependencies = [
+ "oxicrypt-zeroize",
+]
+
+[[package]]
 name = "oxicrypt-ml-dsa"
 version = "0.28.0"
 dependencies = [
@@ -127,8 +142,17 @@ dependencies = [
 name = "oxicrypt-sha"
 version = "0.28.0"
 dependencies = [
+ "oxicrypt-keccak-accel",
  "oxicrypt-module",
+ "oxicrypt-sha-accel",
  "oxicrypt-test-vectors",
+ "oxicrypt-zeroize",
+]
+
+[[package]]
+name = "oxicrypt-sha-accel"
+version = "0.28.0"
+dependencies = [
  "oxicrypt-zeroize",
 ]
 

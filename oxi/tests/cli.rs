@@ -286,10 +286,13 @@ fn signing_makes_the_next_invocation_operational() {
     assert_eq!(code, 0, "a service must run once signed: {stderr}");
 }
 
-/// The module refuses SHA-1 as a digest in every profile and offers it
+/// The module refuses SHA-1 as a digest in the tool's profile and offers it
 /// within HMAC.
 #[test]
 fn hash_sha1_reports_the_refusal_and_prints_no_digest() {
+    /// RFC 2202 §3, test case 1: the key is 20 bytes 0x0b, the data
+    /// "Hi There".
+    const RFC_2202_CASE_1: &str = "b617318655057264e28bc0b6fb378c8ef146be00";
     let oxi = scratch("sha1");
     sign(&oxi);
 
@@ -302,9 +305,12 @@ fn hash_sha1_reports_the_refusal_and_prints_no_digest() {
     assert_eq!(stderr, format!("oxi hash: {refusal}\n"));
 
     let key = "0b".repeat(20);
-    let (code, stdout, stderr) = run(&oxi, &["hmac", "sha1", &key, OXI]);
+    let (code, stdout, stderr) = run_pq(&oxi, &["hmac", "sha1", &key], b"Hi There", &[]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(!stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(stdout).expect("text"),
+        format!("{RFC_2202_CASE_1}  -\n")
+    );
 
     let (_, _, usage) = run(&oxi, &["--help"]);
     assert!(usage.contains("sha1, accepted by hmac only"), "{usage}");

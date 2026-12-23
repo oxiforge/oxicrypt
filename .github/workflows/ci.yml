@@ -467,9 +467,11 @@ jobs:
             [ "$n" -ge "$min" ] || { echo "$pkg passed $n doctests, expected at least $min" >&2; exit 1; }
           done
       # Only nightly rustdoc compares the error code a `compile_fail` doctest
-      # names with the one the compiler gives. The testing-interface doctests
-      # are ordinary ones with the feature on, so the second run of a package
-      # shows that each fails in the first for want of the feature alone.
+      # names with the one the compiler gives. The doctests of the
+      # `testing-interfaces` functions and of `preset_message_len`, which
+      # `fault-injection` compiles, are ordinary ones with the feature on, so
+      # the second run of a package shows that each fails in the first for
+      # want of the feature alone.
       - name: Install nightly toolchain
         if: ${{ !cancelled() }}
         run: rustup toolchain install nightly --profile minimal
@@ -483,7 +485,8 @@ jobs:
           for run in oxicrypt: oxicrypt-aes: oxicrypt-cmac: oxicrypt-drbg: oxicrypt-hmac: oxicrypt-module: \
                      oxicrypt-sha: oxicrypt-xof: \
                      oxicrypt-aes:testing-interfaces oxicrypt-cmac:testing-interfaces \
-                     oxicrypt-drbg:testing-interfaces; do
+                     oxicrypt-drbg:testing-interfaces \
+                     oxicrypt-hmac:fault-injection oxicrypt-sha:fault-injection; do
             pkg="${run%%:*}"; feature="${run##*:}"
             log="$RUNNER_TEMP/doctest-nightly-$pkg-${feature:-default}.log"
             cargo +nightly test --doc -p "$pkg" ${feature:+--features "$feature"} --color never 2>&1 | tee "$log"
@@ -997,6 +1000,7 @@ jobs:
           set -o pipefail
           cargo +nightly miri test -p oxicrypt-sha --lib -- --exact \
             --skip implementations::tests::a_failed_self_test_leaves_its_implementation_untested \
+            --skip implementations::tests::implementation_self_tests_run_their_implementation \
             --skip keccak::tests::sponge_phases \
             --skip sha1::tests::length_bound_refuses_without_digest \
             --skip sha256::accel_oracle_tests::accel_and_portable_digests_agree_across_block_boundaries \
@@ -1005,6 +1009,7 @@ jobs:
             --skip sha256::tests::length_bound_refuses_without_digest \
             --skip sha512::tests::length_bound_refuses_without_digest \
             --skip tests::final_state_check \
+            --skip tests::sponge_absorb_refuses_before_initialization_and_unverified \
             --skip tests::token_forms_read_no_state \
             --skip tests::cast_constants_are_the_generated_vectors 2>&1 | tee /tmp/miri-sha.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-sha.log \

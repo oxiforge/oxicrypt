@@ -1,5 +1,5 @@
 //! `implementation_status` over a list built here, in each state and under
-//! each setting.
+//! each setting, and the module after an implementation's self-test failed.
 //!
 //! Every test runs in a fresh process of its own (see [`isolated`]).
 
@@ -13,7 +13,7 @@ use common::{UNSIGNED_TEST_BINARY, isolated};
 use oxicrypt_module::ImplementationStatus::{NotTested, Selected, Tested};
 use oxicrypt_module::{
     Acceleration, AlgorithmProfile, Error, Implementation, ImplementationStatus, KatEntry,
-    SelfTestFailure, State, implementation_status, initialize_with,
+    SelfTestFailure, State, acceleration, implementation_status, initialize_with,
 };
 
 fn yes() -> bool {
@@ -90,6 +90,39 @@ fn refused_after_a_failed_initialization() {
             Err(Error::SelfTestFailed { test: "fails" })
         );
         assert_eq!(statuses(), refused_in(State::Error));
+    });
+}
+
+/// The self-tests of the hash functions, that of an accelerated
+/// implementation failing: the module does not fall back to the portable one.
+#[test]
+fn failed_implementation_self_test() {
+    isolated("failed_implementation_self_test", || {
+        let list = oxicrypt_sha::IMPLEMENTATIONS;
+        let failing = list.iter().find(|entry| entry.accelerated).unwrap();
+        let mut inventory = oxicrypt_sha::KATS.to_vec();
+        let entry = inventory
+            .iter_mut()
+            .find(|kat| kat.name == failing.self_test)
+            .unwrap();
+        entry.run = || Err(SelfTestFailure);
+
+        assert_eq!(
+            initialize(&inventory, Acceleration::On),
+            Err(Error::SelfTestFailed {
+                test: failing.self_test
+            })
+        );
+        let current = State::Error;
+        assert_eq!(
+            oxicrypt_sha::sha256(b"abc"),
+            Err(Error::NotOperational { current })
+        );
+        assert_eq!(
+            implementation_status(list, failing),
+            Err(Error::NotOperational { current })
+        );
+        assert_eq!(acceleration(), Acceleration::Off);
     });
 }
 

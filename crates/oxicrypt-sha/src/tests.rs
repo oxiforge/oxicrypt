@@ -1,8 +1,8 @@
 //! Tests of the contract the hash types share.
 
 use crate::common::{
-    Counted, Digest, PATTERN, PublicDigest, UNSIGNED_TEST_BINARY, each_counted, each_digest,
-    each_public, ensure_initialized, isolated, isolated_case, pattern,
+    Counted, Digest, PATTERN, PublicDigest, REFUSING, UNSIGNED_TEST_BINARY, each_counted,
+    each_digest, each_public, ensure_initialized, enter, isolated, isolated_case, pattern,
 };
 use crate::keccak::{Sponge, Sponge4};
 use crate::seam::{Checkpoint, Inspect, Run, Wipe, all_calls, calls, fail_module_at, runs, wipes};
@@ -95,6 +95,40 @@ fn final_state_check() {
         )
         .unwrap();
     });
+}
+
+/// Outside this crate no sponge exists before the self-tests start: its
+/// constructors refuse.
+#[test]
+fn sponge_absorb_refuses_before_initialization_and_unverified() {
+    for (case, current) in REFUSING {
+        if current == State::Error {
+            continue;
+        }
+        isolated_case(
+            module_path!(),
+            "sponge_absorb_refuses_before_initialization_and_unverified",
+            case,
+            || {
+                enter(current);
+                let refused = Error::NotOperational { current };
+                assert_eq!(Sponge::<136>::new_internal().err(), Some(refused));
+                assert_eq!(Sponge4::<136>::new_internal().err(), Some(refused));
+
+                let mut sponge = Sponge::<136>::new();
+                sponge.absorb(&pattern(300));
+                assert!(sponge.reads_zero());
+                let mut out = [PATTERN; 40];
+                assert_eq!(sponge.squeeze(&mut out), Err(refused));
+                assert_eq!(out, [PATTERN; 40]);
+
+                let mut sponge4 = Sponge4::<136>::new();
+                sponge4.absorb_4([&pattern(300); 4]);
+                assert!(sponge4.reads_zero());
+                assert_eq!(all_calls(), 0);
+            },
+        );
+    }
 }
 
 /// Work to do once the module has failed.

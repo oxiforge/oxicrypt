@@ -1,14 +1,14 @@
 //! Tests of the contract the eleven variants share, and of the self-tests.
 
 use crate::common::{
-    FAILED, Mac, PATTERN, UNSIGNED_TEST_BINARY, each_mac, ensure_initialized, fed, field, hex,
-    isolated_case, pattern_out, recorded, vendored,
+    Counted, FAILED, Mac, PATTERN, UNSIGNED_TEST_BINARY, each_counted, each_mac,
+    ensure_initialized, fed, field, hex, isolated_case, pattern_out, recorded, vendored,
 };
 use crate::{HmacSha3_256, HmacSha256, vector_self_test};
 use oxicrypt_module::{
     Error, KatEntry, SelfTestFailure, State, initialize_with_tests, require_self_test_started_token,
 };
-use oxicrypt_sha::seam::{Checkpoint, Wipe, all_calls, fail_module_at, wipes};
+use oxicrypt_sha::seam::{Checkpoint, Wipe, admissions, all_calls, fail_module_at, wipes};
 use std::format;
 use std::vec;
 use std::vec::Vec;
@@ -121,6 +121,20 @@ fn finalize_into_matches_vectors() {
     assert_eq!(each_mac!(output_forms_agree()), 11);
 }
 
+/// An update over several blocks reads the module state once.
+fn update_reads_once<T: Mac>() {
+    let mut mac = T::gated(T::VECTOR[0]).unwrap();
+    let before = admissions();
+    mac.feed(&vec![PATTERN; 3 * T::BLOCK]);
+    assert_eq!(admissions() - before, 1, "{}", T::NAME);
+}
+
+#[test]
+fn update_reads_the_module_state_once() {
+    ensure_initialized();
+    assert_eq!(each_mac!(update_reads_once()), 11);
+}
+
 /// One object keyed, used and zeroized where it lies.
 fn in_place_life_cycle<T: Mac>() {
     let started = require_self_test_started_token().unwrap();
@@ -156,6 +170,28 @@ fn drop_wipes<T: Mac>() {
 fn drop_zeroizes_state() {
     ensure_initialized();
     assert_eq!(each_mac!(drop_wipes()), 11);
+}
+
+/// The inner hash reads `bytes` as its count, that modulo the block length
+/// as its buffer fill and a buffer of zeros. Its chaining value and the
+/// outer hash are those of the message absorbed before.
+fn preset_reads_back<T: Counted>() {
+    let b = T::BLOCK as u64;
+    for bytes in [0, 1, b - 1, b, 3 * b + 5, T::HASH_BOUND - b] {
+        let mut mac = fed::<T>();
+        let [(chaining, buffer, ..), outer] = mac.states();
+        assert_ne!(buffer, vec![0; T::BLOCK], "{}", T::NAME);
+        mac.preset(bytes);
+        let fill = usize::try_from(bytes % b).unwrap();
+        let inner = (chaining, vec![0; T::BLOCK], fill, bytes);
+        assert_eq!(mac.states(), [inner, outer], "{} {bytes}", T::NAME);
+    }
+}
+
+#[test]
+fn hmac_preset_reaches_inner_hash() {
+    ensure_initialized();
+    assert_eq!(each_counted!(preset_reads_back()), 7);
 }
 
 // ----------------------------------------------------------------------

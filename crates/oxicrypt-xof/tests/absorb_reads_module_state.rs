@@ -4,26 +4,47 @@
 //! it. The wipe counter stands for the state reading zero: it counts only a
 //! wipe that left zeros.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects,
+    clippy::unnecessary_wraps
+)]
 
 #[path = "../../oxicrypt-sha/tests/common/mod.rs"]
 mod common;
 
-use common::{UNSIGNED_TEST_BINARY, ensure_initialized, isolated};
+use common::{UNSIGNED_TEST_BINARY, ensure_initialized, isolated, isolated_case};
 use oxicrypt_module::{
     Error, KatEntry, SelfTestFailure, State, enter_error_state, initialize_with_tests,
 };
-use oxicrypt_sha::seam::{Function, Wipe, calls, wipes};
+use oxicrypt_sha::seam::{Function, Wipe, admissions, calls, wipes};
 use oxicrypt_xof::{Shake128, Shake256};
 
 const PATTERN: u8 = 0x5a;
 
-/// Requires `$call` on `$object`, made after the module failed, to permute
-/// nothing and to leave the object zeroized and refused.
+/// Requires `$call` to read the module state once, whatever the number of
+/// blocks it absorbs.
+macro_rules! assert_reads_once {
+    ($call:expr) => {
+        let before = admissions();
+        $call;
+        assert_eq!(admissions() - before, 1);
+    };
+}
+
+/// Requires `$call` on `$object`, made after the module failed, and an
+/// update after it to permute nothing and to leave the object zeroized and
+/// refused.
 macro_rules! assert_refused {
     ($object:ident, $call:expr) => {
-        let (permutations, zeroized) = (calls(Function::Keccak), wipes(Wipe::Object));
-        $call;
+        let permutations = calls(Function::Keccak);
+        let zeroized = wipes(Wipe::Object);
+        assert_reads_once!($call);
+        assert_eq!(calls(Function::Keccak), permutations);
+        assert!(wipes(Wipe::Object) > zeroized);
+        let zeroized = wipes(Wipe::Object);
+        $object.update(&[1; 400]);
         assert_eq!(calls(Function::Keccak), permutations);
         assert!(wipes(Wipe::Object) > zeroized);
         let mut out = [PATTERN; 40];
@@ -37,57 +58,67 @@ macro_rules! assert_refused {
     };
 }
 
-#[test]
-fn absorb_refuses_after_the_module_failed() {
-    isolated(
-        module_path!(),
-        "absorb_refuses_after_the_module_failed",
-        || {
-            ensure_initialized();
-            let mut a = Shake128::new().unwrap();
-            let mut b = Shake256::new().unwrap();
-            a.update(b"abc");
-            b.update(b"abc");
-            let (mut c, mut d) = (a.clone(), b.clone());
+macro_rules! refusal_case {
+    ($count:ident, $type:ident) => {
+        isolated_case(
+            module_path!(),
+            "absorb_refuses_after_the_module_failed",
+            stringify!($type),
+            || {
+                ensure_initialized();
+                let mut updated = $type::new().unwrap();
+                updated.update(b"abc");
+                let mut finalized = updated.clone();
+                let mut whole = updated.clone();
+                assert_reads_once!(whole.update(&[1; 400]));
+                assert_reads_once!(whole.finalize());
 
-            enter_error_state("test");
-            assert_refused!(a, a.update(&[1; 400]));
-            assert_refused!(b, b.update(&[1; 400]));
-            assert_refused!(c, c.finalize());
-            assert_refused!(d, d.finalize());
-        },
-    );
+                enter_error_state("test");
+                assert_refused!(updated, updated.update(&[1; 400]));
+                assert_refused!(finalized, finalized.finalize());
+            },
+        );
+        $count += 1;
+    };
 }
 
-/// The 32 bytes of SHAKE128 and of SHAKE256 of "abc", absorbed and padded on
-/// a thread that does not run the self-tests.
-fn absorb_in_self_test() -> Result<(), SelfTestFailure> {
-    let (mut a, mut b) = (
-        Shake128::new_internal().map_err(|_| SelfTestFailure)?,
-        Shake256::new_internal().map_err(|_| SelfTestFailure)?,
-    );
-    let (mut on_thread_a, mut on_thread_b) = (a.clone(), b.clone());
-    let (mut on_thread_a, mut on_thread_b) = std::thread::spawn(move || {
-        on_thread_a.update(b"abc");
-        on_thread_a.finalize();
-        on_thread_b.update(b"abc");
-        on_thread_b.finalize();
-        (on_thread_a, on_thread_b)
-    })
-    .join()
-    .map_err(|_| SelfTestFailure)?;
-    a.update(b"abc");
-    a.finalize();
-    b.update(b"abc");
-    b.finalize();
+#[test]
+fn absorb_refuses_after_the_module_failed() {
+    let mut types = 0;
+    refusal_case!(types, Shake128);
+    refusal_case!(types, Shake256);
+    assert_eq!(types, 2);
+}
 
-    let (mut expected, mut out) = ([0; 32], [0; 32]);
-    a.squeeze(&mut expected).map_err(|_| SelfTestFailure)?;
-    on_thread_a.squeeze(&mut out).map_err(|_| SelfTestFailure)?;
-    assert_eq!(out, expected);
-    b.squeeze(&mut expected).map_err(|_| SelfTestFailure)?;
-    on_thread_b.squeeze(&mut out).map_err(|_| SelfTestFailure)?;
-    assert_eq!(out, expected);
+/// Requires 32 bytes of output of "abc", absorbed and padded on a thread that
+/// does not run the self-tests, to equal those of the thread that does.
+macro_rules! absorbs_on_another_thread {
+    ($count:ident, $type:ident) => {
+        let mut here = $type::new_internal().unwrap();
+        let mut there = here.clone();
+        let mut there = std::thread::spawn(move || {
+            there.update(b"abc");
+            there.finalize();
+            there
+        })
+        .join()
+        .unwrap();
+        here.update(b"abc");
+        here.finalize();
+
+        let (mut expected, mut out) = ([0; 32], [0; 32]);
+        here.squeeze(&mut expected).unwrap();
+        there.squeeze(&mut out).unwrap();
+        assert_eq!(out, expected);
+        $count += 1;
+    };
+}
+
+fn absorb_in_self_test() -> Result<(), SelfTestFailure> {
+    let mut types = 0;
+    absorbs_on_another_thread!(types, Shake128);
+    absorbs_on_another_thread!(types, Shake256);
+    assert_eq!(types, 2);
     Ok(())
 }
 

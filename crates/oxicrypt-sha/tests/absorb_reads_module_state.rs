@@ -21,7 +21,8 @@ use oxicrypt_module::{
     require_self_test_started_token,
 };
 use oxicrypt_sha::keccak::{Sponge, Sponge4};
-use oxicrypt_sha::seam::{Inspect, all_calls};
+use oxicrypt_sha::seam::{Inspect, admissions, all_calls};
+use oxicrypt_test_vectors::{SHAKE128_MSG, SHAKE128_OUT};
 
 const FAILED: Error = Error::NotOperational {
     current: State::Error,
@@ -30,20 +31,29 @@ const FAILED: Error = Error::NotOperational {
 /// Work to do once the module has failed.
 type Later = Vec<Box<dyn FnOnce()>>;
 
+/// Requires `absorb`, one absorbing call, to read the module state once.
+fn reads_once(absorb: impl FnOnce()) {
+    let before = admissions();
+    absorb();
+    assert_eq!(admissions() - before, 1);
+}
+
 /// Absorbs while the module is operational; the queued check updates the
 /// object after it failed.
 fn queue<T: Digest + 'static>(later: &mut Later) {
     let started = require_self_test_started_token().unwrap();
     let mut h = T::internal().unwrap();
-    h.feed(&pattern(T::BLOCK + 3));
+    reads_once(|| h.feed(&pattern(2 * T::BLOCK + 3)));
     assert!(!h.reads_zero());
     later.push(Box::new(move || {
         let before = all_calls();
-        for _ in 0..2 {
-            h.feed(&pattern(2 * T::BLOCK));
-            assert_eq!(all_calls(), before, "{} compressed", T::NAME);
-            assert!(h.reads_zero(), "{}", T::NAME);
-        }
+        reads_once(|| h.feed(&pattern(2 * T::BLOCK)));
+        assert_eq!(all_calls(), before, "{} compressed", T::NAME);
+        assert!(h.reads_zero(), "{}", T::NAME);
+        // A refused object may ignore a later update without a read.
+        h.feed(&pattern(2 * T::BLOCK));
+        assert_eq!(all_calls(), before, "{} compressed", T::NAME);
+        assert!(h.reads_zero(), "{}", T::NAME);
         let mut out = vec![PATTERN; T::LEN];
         assert_eq!(h.clone().into_with(&started, &mut out), Err(FAILED));
         assert_eq!(h.in_place(&started, &mut out), Err(FAILED));
@@ -74,22 +84,24 @@ fn absorb_refuses_after_the_module_failed() {
             assert_eq!(each_digest!(queue(&mut later)), 11);
             assert_eq!(each_public!(queue_public(&mut later)), 10);
             let mut sponge = Sponge::<136>::new_internal().unwrap();
-            sponge.absorb(b"abc");
+            reads_once(|| sponge.absorb(&pattern(300)));
             let mut sponge4 = Sponge4::<136>::new_internal().unwrap();
-            sponge4.absorb_4([b"abc"; 4]);
+            reads_once(|| sponge4.absorb_4([&pattern(300); 4]));
 
             enter_error_state("test");
             for check in later {
                 check();
             }
             let before = all_calls();
-            sponge.absorb(&pattern(300));
-            assert!(sponge.reads_zero());
+            for _ in 0..2 {
+                reads_once(|| sponge.absorb(&pattern(300)));
+                assert!(sponge.reads_zero());
+                reads_once(|| sponge4.absorb_4([&pattern(300); 4]));
+                assert!(sponge4.reads_zero());
+            }
             let mut out = [PATTERN; 40];
             assert_eq!(sponge.squeeze(&mut out), Err(FAILED));
             assert_eq!(out, [PATTERN; 40]);
-            sponge4.absorb_4([&pattern(300); 4]);
-            assert!(sponge4.reads_zero());
             assert_eq!(all_calls(), before);
         },
     );
@@ -107,8 +119,31 @@ fn absorbs_on_another_thread<T: Digest + Send + 'static>() {
     assert_eq!(h.with(&started), T::VECTOR.1, "{}", T::NAME);
 }
 
+/// The two sponges at the rate of SHAKE128, over its NIST message.
+fn sponges_absorb_on_another_thread() {
+    let mut sponge = Sponge::<168>::new_internal().unwrap();
+    let mut sponge4 = Sponge4::<168>::new_internal().unwrap();
+    let (mut sponge, mut sponge4) = std::thread::spawn(move || {
+        sponge.absorb(&SHAKE128_MSG);
+        sponge4.absorb_4([SHAKE128_MSG.as_slice(); 4]);
+        (sponge, sponge4)
+    })
+    .join()
+    .unwrap();
+
+    let mut out = [0; SHAKE128_OUT.len()];
+    sponge.finalize(0x1f);
+    sponge.squeeze(&mut out).unwrap();
+    assert_eq!(out, SHAKE128_OUT);
+    let mut outs = [[0; SHAKE128_OUT.len()]; 4];
+    sponge4.finalize_4(0x1f);
+    sponge4.squeeze_4(outs.each_mut().map(<[u8; _]>::as_mut_slice));
+    assert_eq!(outs, [SHAKE128_OUT; 4]);
+}
+
 fn absorb_in_self_test() -> Result<(), SelfTestFailure> {
     assert_eq!(each_digest!(absorbs_on_another_thread()), 11);
+    sponges_absorb_on_another_thread();
     Ok(())
 }
 

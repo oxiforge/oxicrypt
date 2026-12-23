@@ -3,7 +3,8 @@
 // Each test target uses a part of this file.
 #![allow(dead_code, unreachable_pub, clippy::unwrap_used)]
 
-/// Set, to the name of the case, in the child process that runs it.
+/// Set in the child process that runs a case, to the process that started it
+/// and the name of the case.
 const CHILD: &str = "OXICRYPT_TEST_CASE";
 
 /// The arguments the child is started with, after the test's name.
@@ -16,13 +17,20 @@ const CHILD_ARGS: [&str; 2] = ["--exact", "--test-threads=1"];
 /// that exactly it ran and passed. In the child it runs the body of the
 /// case the child was started for and skips the others.
 pub fn isolated_case(module: &str, name: &str, case: &str, body: impl FnOnce()) {
-    if let Some(wanted) = std::env::var_os(CHILD) {
-        // The parent's own arguments. A variable inherited from the shell
-        // would otherwise skip every case and pass.
+    if let Ok(value) = std::env::var(CHILD) {
+        // The parent's own arguments and, where a process can tell, its
+        // identifier. A variable from elsewhere could name no case of the
+        // test, which would then skip every case and pass.
+        let (parent, wanted) = value.split_once(':').unwrap_or_default();
+        #[cfg(unix)]
+        let is_from_parent = parent.parse() == Ok(std::os::unix::process::parent_id());
+        #[cfg(not(unix))]
+        let is_from_parent = !parent.is_empty();
         assert!(
-            CHILD_ARGS
-                .iter()
-                .all(|arg| std::env::args().any(|a| a == *arg)),
+            is_from_parent
+                && CHILD_ARGS
+                    .iter()
+                    .all(|arg| std::env::args().any(|a| a == *arg)),
             "{CHILD} is set in a process this test did not start"
         );
         if wanted == case {
@@ -37,7 +45,7 @@ pub fn isolated_case(module: &str, name: &str, case: &str, body: impl FnOnce()) 
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .arg(&test)
         .args(CHILD_ARGS)
-        .env(CHILD, case)
+        .env(CHILD, std::format!("{}:{case}", std::process::id()))
         .output()
         .unwrap();
     let stdout = std::string::String::from_utf8_lossy(&out.stdout);

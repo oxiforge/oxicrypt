@@ -26,6 +26,8 @@ impl Refusal {
 /// The state read of an absorbing call. It admits `SelfTest` on every
 /// thread, because a self-test may lend its work to other threads.
 pub(crate) fn admit_absorb() -> Result<(), Refusal> {
+    #[cfg(any(test, feature = "fault-injection"))]
+    crate::seam::count_admission();
     match oxicrypt_module::state() {
         State::SelfTest | State::Operational => Ok(()),
         current => Err(Refusal::State(current)),

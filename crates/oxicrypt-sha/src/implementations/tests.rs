@@ -9,13 +9,13 @@
 
 use super::{
     COMPRESSION_VECTOR, CompressionVector, MSG_LEN, OUT_LEN, PERMUTATION_VECTOR, PermutationVector,
-    SHAKE128_RATE, compression_portable, compression_sha_ni, permutation_avx2,
+    SHAKE128_RATE, compression_portable, compression_sha_ni, outcome, permutation_avx2,
     permutation_portable,
 };
-use crate::common::{accel, isolated};
+use crate::common::{accel, initialize_under, isolated, isolated_case};
 use crate::seam::{Run, runs};
 use crate::{ALGORITHM_SELF_TESTS, IMPLEMENTATIONS, KATS};
-use oxicrypt_module::{Implementation, KatEntry, SelfTestFailure};
+use oxicrypt_module::{Acceleration, Implementation, KatEntry, SelfTestFailure};
 use std::vec::Vec;
 
 /// What the tests need of an entry of [`IMPLEMENTATIONS`] beside the entry.
@@ -203,22 +203,54 @@ fn a_failed_self_test_leaves_its_implementation_untested() {
     );
 }
 
-/// Each self-test moves the count of its own implementation and no other.
+const ALL_RUNS: [Run; 4] = [
+    Run::PortableCompression,
+    Run::AcceleratedCompression,
+    Run::PortablePermutation,
+    Run::AcceleratedPermutation,
+];
+
+/// Without the instructions the self-test of an accelerated implementation
+/// passes and computes nothing: with the answer no from its module, and on a
+/// processor that gives it, through the entry of the list.
+#[test]
+fn self_test_without_the_instructions_computes_nothing() {
+    let before = ALL_RUNS.map(runs);
+    assert_eq!(outcome(None), Ok(()));
+    // Miri cannot run a probe.
+    if !cfg!(miri) {
+        for (entry, row) in IMPLEMENTATIONS.iter().zip(ROWS) {
+            if !(row.probe)() {
+                let kat = KATS.iter().find(|kat| kat.name == entry.self_test);
+                assert_eq!((kat.unwrap().run)(), Ok(()), "{}", entry.self_test);
+            }
+        }
+    }
+    assert_eq!(ALL_RUNS.map(runs), before);
+}
+
+/// Each self-test moves the count of its own implementation and no other. An
+/// accelerated entry that ran a dispatch site shows with the setting off. A
+/// portable one shows with it on, on a processor that has the instructions.
 #[test]
 fn implementation_self_tests_run_their_implementation() {
-    let all = [
-        Run::PortableCompression,
-        Run::AcceleratedCompression,
-        Run::PortablePermutation,
-        Run::AcceleratedPermutation,
-    ];
-    for (_, row, kat) in runnable() {
-        let before = all.map(runs);
-        assert_eq!((kat.run)(), Ok(()));
-        for (run, before) in all.into_iter().zip(before) {
-            let expected = if run == row.run { row.times } else { 0 };
-            assert_eq!(runs(run) - before, expected, "{} {run:?}", kat.name);
-        }
+    for (case, setting) in [("off", Acceleration::Off), ("on", Acceleration::On)] {
+        isolated_case(
+            module_path!(),
+            "implementation_self_tests_run_their_implementation",
+            case,
+            || {
+                initialize_under(setting);
+                for (_, row, kat) in runnable() {
+                    let before = ALL_RUNS.map(runs);
+                    assert_eq!((kat.run)(), Ok(()));
+                    for (run, before) in ALL_RUNS.into_iter().zip(before) {
+                        let expected = if run == row.run { row.times } else { 0 };
+                        assert_eq!(runs(run) - before, expected, "{} {run:?}", kat.name);
+                    }
+                }
+            },
+        );
     }
 }
 

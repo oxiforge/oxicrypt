@@ -2,7 +2,8 @@
 //! in this crate's own tests: a fault at a named checkpoint, a count of the
 //! calls of each compression function and of the permutation, a count of the
 //! runs of each implementation of an operation that has several, a count of
-//! wipes, and a read of an object's state where it lies.
+//! wipes, a count of the state reads of absorbing calls, and a read of an
+//! object's state where it lies.
 //!
 //! Every count and the armed fault belong to the calling thread, so a test
 //! observes only its own calls.
@@ -72,6 +73,7 @@ std::thread_local! {
     static RAN: [Cell<u64>; RUNS] = const { [const { Cell::new(0) }; RUNS] };
     static CALLS: [Cell<u64>; FUNCTIONS] = const { [const { Cell::new(0) }; FUNCTIONS] };
     static CLEARED: [Cell<u64>; WIPES] = const { [const { Cell::new(0) }; WIPES] };
+    static ADMISSIONS: Cell<u64> = const { Cell::new(0) };
     static ARMED: Cell<Option<Checkpoint>> = const { Cell::new(None) };
 }
 
@@ -110,6 +112,16 @@ pub(crate) fn count_run(run: Run) {
 #[must_use]
 pub fn runs(run: Run) -> u64 {
     RAN.with(|slots| read(slots, run as usize))
+}
+
+pub(crate) fn count_admission() {
+    ADMISSIONS.set(ADMISSIONS.get().saturating_add(1));
+}
+
+/// The module-state reads that absorbing calls made on this thread.
+#[must_use]
+pub fn admissions() -> u64 {
+    ADMISSIONS.get()
 }
 
 /// Counts a wipe of `what`, if it left zeros.
