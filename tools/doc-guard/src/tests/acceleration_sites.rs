@@ -172,7 +172,7 @@ fn lists() -> Vec<Lists> {
     ]
 }
 
-fn text(name: &CStr) -> &str {
+pub(super) fn text(name: &CStr) -> &str {
     name.to_str().expect("a name in UTF-8")
 }
 

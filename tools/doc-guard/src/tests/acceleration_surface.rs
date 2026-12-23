@@ -13,7 +13,8 @@ use super::slh_dsa_buffers::{
 };
 use super::validated_configuration::Definition;
 use super::{
-    BTreeSet, Path, PathBuf, abi_version, code_tokens, fs, named_fn_body, read_source, source_root,
+    BTreeSet, Path, PathBuf, abi_inventory, code_tokens, fs, named_fn_body, read_source,
+    source_root,
 };
 
 /// Words that name an architecture or an instruction set.
@@ -480,7 +481,7 @@ fn acceleration_surface_is_architecture_neutral() {
     let definition = Definition::read();
     let source = |dir: &str| rust_files(&root.join(dir)).join("\n");
     let mut faults = interface_faults(
-        &read_source(&format!("crates/oxicrypt-ffi/abi/v{}.txt", abi_version())),
+        &read_source(&abi_inventory()),
         &[
             ("oxicrypt-module", source("crates/oxicrypt-module/src")),
             ("oxicrypt", source("oxicrypt/src")),

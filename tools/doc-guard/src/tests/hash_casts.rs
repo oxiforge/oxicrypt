@@ -70,10 +70,10 @@ const SHAKE: Forms = Forms {
 };
 
 /// A self-test of the inventory.
-struct Cast {
+pub(super) struct Cast {
     /// The name of its vector's row in `vendor/nist/MANIFEST.toml`, and of
     /// its constants.
-    row: &'static str,
+    pub(super) row: &'static str,
     file: &'static str,
     /// The function the inventory runs.
     entry: &'static str,
@@ -131,7 +131,7 @@ const SHA512_T: &str = "crates/oxicrypt-sha/src/sha512_t.rs";
 const SHA3: &str = "crates/oxicrypt-sha/src/sha3.rs";
 
 /// The hash self-tests in the order of [`HASH_ORDER`].
-const CASTS: [Cast; 11] = [
+pub(super) const CASTS: [Cast; 11] = [
     hash("SHA_1", SHA1, "self_test", "vector_self_test"),
     hash("SHA_224", SHA224, "self_test", "vector_self_test"),
     hash("SHA_256", SHA256, "self_test", "vector_self_test"),
@@ -156,13 +156,13 @@ const CASTS: [Cast; 11] = [
 ];
 
 /// The SHAKE self-tests in the order of [`SHAKE_ORDER`].
-const SHAKE_CASTS: [Cast; 2] = [
+pub(super) const SHAKE_CASTS: [Cast; 2] = [
     shake("SHAKE128", "self_test_128", "vector_self_test_128"),
     shake("SHAKE256", "self_test_256", "vector_self_test_256"),
 ];
 
 /// The HMAC self-tests in the order of [`HMAC_ORDER`].
-const HMAC_CASTS: [Cast; 11] = [
+pub(super) const HMAC_CASTS: [Cast; 11] = [
     hmac(
         "HMAC_SHA_1",
         "self_test_sha1",
@@ -576,7 +576,7 @@ const HMAC_ORDER: [&str; 11] = [
 const INTEGRITY_GROUP: [&str; 3] = ["ml_dsa_cast", "sha256_cast", "integrity_self_test"];
 
 /// The text between the brackets of the value of the constant `name`.
-fn array_of(src: &str, name: &str) -> String {
+pub(super) fn array_of(src: &str, name: &str) -> String {
     let text = production_code(src);
     let value = text
         .find(&format!("const {name}:"))

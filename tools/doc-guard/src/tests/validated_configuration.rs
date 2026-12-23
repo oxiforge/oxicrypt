@@ -12,7 +12,7 @@ use super::slh_dsa_buffers::{
 };
 use super::{BTreeMap, BTreeSet, OUT_OF_BOUNDARY, Path, PathBuf, fs, read_source, source_root};
 
-const DEFINITION: &str = "docs/validation/validated-configuration.toml";
+pub(super) const DEFINITION: &str = "docs/validation/validated-configuration.toml";
 const WORKFLOW: &str = ".github/workflows/release-artifacts.yml";
 const CARGO_CONFIG: &str = ".cargo/config.toml";
 
@@ -199,10 +199,10 @@ struct Crate {
     in_library: bool,
 }
 
-struct Feature {
-    owner: String,
-    name: String,
-    on: BTreeSet<String>,
+pub(super) struct Feature {
+    pub(super) owner: String,
+    pub(super) name: String,
+    pub(super) on: BTreeSet<String>,
 }
 
 /// One entry of an `IMPLEMENTATIONS` list, or one line that stands for it.
@@ -219,7 +219,7 @@ pub(super) struct Implementation {
 pub(super) struct Definition {
     targets: Vec<Target>,
     crates: Vec<Crate>,
-    features: Vec<Feature>,
+    pub(super) features: Vec<Feature>,
     pub(super) implementations: Vec<Implementation>,
     pub(super) excluded: Vec<Implementation>,
 }
@@ -321,6 +321,11 @@ impl Definition {
     /// The definition of the tree the checks read.
     pub(super) fn read() -> Self {
         Self::parse(&read_source(DEFINITION)).unwrap_or_else(|e| panic!("{DEFINITION}: {e}"))
+    }
+
+    /// The release targets.
+    pub(super) fn triples(&self) -> impl Iterator<Item = &str> {
+        self.targets.iter().map(|target| target.triple.as_str())
     }
 
     pub(super) fn accelerated_crates(&self) -> impl Iterator<Item = &str> {

@@ -48,6 +48,7 @@ mod tests {
     mod hash_docs;
     mod hash_sources;
     mod hmac_sources;
+    mod security_policy;
     mod validated_configuration;
 
     /// The out-of-boundary crate set. The canonical statement of the module
@@ -256,6 +257,91 @@ mod tests {
         );
     }
 
+    /// Each offset in `code` after which the item `item` stands with exactly
+    /// the attributes `attributes`.
+    fn items_under(code: &str, item: &str, attributes: &str) -> Vec<usize> {
+        let above = |at: usize| code[..at].rsplit(['{', '}', ';']).next();
+        code.match_indices(item)
+            .filter(|(at, _)| above(*at).is_some_and(|a| a.trim() == attributes))
+            .map(|(at, _)| at.saturating_add(item.len()))
+            .collect()
+    }
+
+    /// Whether `source` declares the function `name` with the one attribute
+    /// `#[test]`, and that function's own code makes the skip call for `name`.
+    fn is_guard_in(source: &str, name: &str) -> bool {
+        const SKIP: &str = "skip_without_policy(";
+        let code = slh_dsa_buffers::blank_comments_and_literals(source);
+        let declaration = format!("fn {name}() {{");
+        items_under(&code, &declaration, "#[test]")
+            .iter()
+            .any(|open| {
+                let brace = open.saturating_sub(1);
+                let end = slh_dsa_buffers::matching_close(&code, brace).unwrap_or(*open);
+                // Blanking keeps every offset, so both texts split alike.
+                let (body, raw) = (&code[*open..end], &source[*open..end]);
+                body.match_indices(SKIP)
+                    .any(|(at, _)| raw[at..].starts_with(&format!("{SKIP}\"{name}\");")))
+            })
+    }
+
+    /// Whether the crate whose `lib.rs` is `lib` compiles the guard `name`,
+    /// from that file or from the file of a module it declares. `modules` are
+    /// the other files, by module name. A file under a `cfg` of its own does
+    /// not count.
+    fn is_compiled_guard(lib: &str, modules: &[(String, String)], name: &str) -> bool {
+        let code = slh_dsa_buffers::blank_comments_and_literals(lib);
+        let declared = |module: &str| !items_under(&code, &format!("mod {module};"), "").is_empty();
+        let conditional = |source: &str| {
+            let code = slh_dsa_buffers::blank_comments_and_literals(source);
+            let dense: String = code.split_whitespace().collect();
+            dense.contains("#![cfg")
+        };
+        is_guard_in(lib, name)
+            || modules.iter().any(|(module, source)| {
+                declared(module) && !conditional(source) && is_guard_in(source, name)
+            })
+    }
+
+    #[test]
+    fn a_guard_is_a_test_that_is_compiled_and_skips_in_its_own_body() {
+        let lib = "mod tests {\n    mod other;\n    mod file;\n}\n";
+        let guard = "#[test]\nfn guard() {\n    skip_without_policy(\"guard\");\n}\n";
+        let compiled = |lib: &str, file: &str| {
+            is_compiled_guard(lib, &[("file".to_owned(), file.to_owned())], "guard")
+        };
+        assert!(compiled(lib, guard));
+        assert!(compiled(guard, ""));
+        for (from, to) in [
+            ("#[test]\n", ""),
+            ("#[test]", "// #[test]"),
+            ("#[test]", "#[ignore]\n#[test]"),
+            ("#[test]", "#[test]\n#[ignore = \"slow\"]"),
+            ("#[test]", "#[test]\n#[cfg(any())]"),
+            ("guard()", "guards()"),
+            ("(\"guard\")", "(\"another\")"),
+            ("skip", "// skip"),
+            ("skip", "}\nfn helper() {\n    skip"),
+        ] {
+            assert!(!compiled(lib, &guard.replace(from, to)), "{to:?}");
+        }
+        for to in [
+            "",
+            "// mod file;",
+            "mod files;",
+            "#[cfg(any())]\n    mod file;",
+        ] {
+            assert!(!compiled(&lib.replace("mod file;", to), guard), "{to:?}");
+        }
+        let text = format!("const TEXT: &str = r#\"\n{guard}\"#;");
+        assert!(!compiled(lib, &text));
+        assert!(!compiled(lib, &format!("#![cfg(any())]\n{guard}")));
+        assert!(compiled(
+            lib,
+            &format!("#![allow(x)] // #![cfg(any())]\nuse a;\n{guard}")
+        ));
+    }
+
     /// A checkout that *claims* the Security Policy must actually have it.
     ///
     /// The Security Policy is withheld: an outside contributor cannot obtain
@@ -278,11 +364,11 @@ mod tests {
     /// cost of not failing every public clone.
     #[test]
     fn security_policy_is_provisioned() {
-        // Each name must carry both the `#[test]` attribute immediately above
-        // it and the skip call that makes it a policy guard: a function whose
-        // attribute was deleted never runs, and a guard that does not skip on
-        // absence is not one this gate speaks for.
-        const GUARDED: [&str; 22] = [
+        // Each name must be a test this crate compiles and runs, whose own
+        // body holds the skip call that makes it a policy guard: an ignored
+        // test, or one in a file no module line names, never runs, and a
+        // guard that does not skip on absence is not one this gate speaks for.
+        const GUARDED: [&str; 26] = [
             "policy_states_the_alpha_values_the_code_implements",
             "policy_seed_path_labels_match_the_code",
             "alpha_means_the_same_thing_in_the_policy_and_the_crate_doc",
@@ -305,17 +391,24 @@ mod tests {
             "policy_hkdf_tls13_restriction",
             "policy_kdf_ssp_rows",
             "policy_kdf_self_test_row",
+            "policy_acceleration_statements",
+            "policy_hash_statements",
+            "policy_hash_usage_rules",
+            "policy_aes_acceleration_statement",
         ];
-        let own_source = read_doc("tools/doc-guard/src/lib.rs");
+        let lib = read_doc("tools/doc-guard/src/lib.rs");
+        let modules: Vec<(String, String)> =
+            fs::read_dir(repo_root().join("tools/doc-guard/src/tests"))
+                .expect("the test modules are readable")
+                .map(|entry| entry.expect("a directory entry").path())
+                .filter_map(|path| Some((path.file_stem()?.to_str()?.to_owned(), path)))
+                .map(|(module, path)| (module, fs::read_to_string(path).expect("a source file")))
+                .collect();
         for guard in GUARDED {
             assert!(
-                own_source.contains(&format!("#[test]\n    fn {guard}()")),
-                "the guarded-test list names `{guard}`, which is not a `#[test]` in this file"
-            );
-            assert!(
-                own_source.contains(&format!("skip_without_policy(\"{guard}\")")),
-                "`{guard}` does not skip on an absent policy, so this gate no longer speaks \
-                 for it — remove it from GUARDED or restore the skip"
+                is_compiled_guard(&lib, &modules, guard),
+                "the guarded-test list names `{guard}`, which is no `#[test]` that this crate \
+                 compiles, runs, and skips in its own body when the policy is absent"
             );
         }
 
@@ -545,9 +638,12 @@ mod tests {
     /// library built without that feature, which is every shipped library,
     /// does not contain them, and the Security Policy does not count them.
     fn ffi_fn_count() -> usize {
-        inventory_fn_count(
-            &repo_root().join(format!("crates/oxicrypt-ffi/abi/v{}.txt", abi_version())),
-        )
+        inventory_fn_count(&repo_root().join(abi_inventory()))
+    }
+
+    /// The inventory file of the current C interface.
+    fn abi_inventory() -> String {
+        format!("crates/oxicrypt-ffi/abi/v{}.txt", abi_version())
     }
 
     fn inventory_fn_count(inventory: &Path) -> usize {
@@ -10020,7 +10116,7 @@ int oxi_f(const uint8_t *a,
 
     #[test]
     fn the_kdf_c_functions_are_the_exported_fifteen() {
-        let abi = read_doc("crates/oxicrypt-ffi/abi/v4.txt");
+        let abi = read_doc(&abi_inventory());
         let names: Vec<String> = kdf_rows_expected()
             .iter()
             .flat_map(|(id, _)| kdf_c_functions(id))
@@ -10029,7 +10125,12 @@ int oxi_f(const uint8_t *a,
         for name in &names {
             let symbol = format!("{}(", name.trim_matches('`'));
             let count = abi.lines().filter(|l| l.starts_with(&symbol)).count();
-            assert_eq!(count, 1, "{symbol} appears {count} times in abi/v4.txt");
+            assert_eq!(
+                count,
+                1,
+                "{symbol} appears {count} times in {}",
+                abi_inventory()
+            );
         }
     }
 
@@ -11311,6 +11412,110 @@ int xoxi_ctr_drbg_aes192_instantiate_from_module(void);
             "the benchmark suite has no case for: {}",
             missing.join(", ")
         );
+    }
+
+    const BENCH_LIB: &str = "benches/src/lib.rs";
+
+    /// The call that initializes the module with the setting of the run.
+    const BENCH_INIT: &str = "oxicrypt_bench::init_module();";
+
+    /// The cases of ISC-520, which can be run under either setting.
+    const SETTING_CASES: [BenchmarkCase; 4] = [
+        benchmark_case(
+            "SHA-256",
+            HASH_BENCH,
+            "bench_sha256_oneshot",
+            &[BENCH_INIT, "oxicrypt_sha::sha256("],
+        ),
+        benchmark_case(
+            "HMAC-SHA-256",
+            HMAC_BENCH,
+            "bench_hmac_sha256",
+            &[BENCH_INIT, "HmacSha256::new("],
+        ),
+        benchmark_case(
+            "AES",
+            "benches/benches/aes.rs",
+            "bench_aes256_ecb_block",
+            &[BENCH_INIT, "oxicrypt_aes::ecb_encrypt("],
+        ),
+        benchmark_case(
+            "GCM",
+            "benches/benches/aes.rs",
+            "bench_aes256_gcm_encrypt",
+            &[BENCH_INIT, "gcm_encrypt("],
+        ),
+    ];
+
+    /// What `init_module` in the text of `BENCH_LIB` lacks to run a benchmark
+    /// under either setting, as the environment of the run chooses.
+    fn missing_settings(bench_lib: &str) -> Vec<&'static str> {
+        let code = code_only(bench_lib);
+        let body = named_fn_body(&code, "init_module").unwrap_or_default();
+        [
+            "match std::env::var(\"OXI_BENCH_ACCEL\").as_deref()",
+            "Ok(\"1\") => oxicrypt_module::Acceleration::On,",
+            "Ok(\"0\") | Err(std::env::VarError::NotPresent) => oxicrypt_module::Acceleration::Off,",
+            "other => panic!(",
+            "oxicrypt_module::AlgorithmProfile::Unrestricted, acceleration,",
+            "assert!( matches!( outcome, Ok(()) | Err(oxicrypt_module::Error::AlreadyInitialized) ),",
+            "assert_eq!(oxicrypt_module::acceleration(), acceleration);",
+        ]
+        .into_iter()
+        .filter(|code| !has_code(body, code))
+        .collect()
+    }
+
+    /// Whether the benchmark file `source` initializes the module in any way
+    /// but by `BENCH_INIT`.
+    fn initializes_otherwise(source: &str) -> bool {
+        code_only(source).contains("initialize")
+    }
+
+    /// The SHA-256, HMAC-SHA-256, AES and GCM benchmarks can be run under
+    /// either setting: each initializes the module through the one function
+    /// that takes the setting from the environment, and its file initializes
+    /// it in no other way. This does not show that both runs were made.
+    #[test]
+    fn benchmarks_can_run_under_both_settings() {
+        assert!(missing_benchmark_cases(&SETTING_CASES, read_doc).is_empty());
+        let bench_lib = read_doc(BENCH_LIB);
+        assert_eq!(missing_settings(&bench_lib), [""; 0]);
+
+        for line in [
+            "        Ok(\"1\") => oxicrypt_module::Acceleration::On,\n",
+            "        Ok(\"0\") | Err(std::env::VarError::NotPresent) => oxicrypt_module::Acceleration::Off,\n",
+            "std::env::var(\"OXI_BENCH_ACCEL\").as_deref()",
+            "        other => panic!(",
+            "        acceleration,\n",
+            "            Ok(()) | Err(oxicrypt_module::Error::AlreadyInitialized)\n",
+            "    assert_eq!(oxicrypt_module::acceleration(), acceleration);\n",
+        ] {
+            let copy = bench_lib.replace(line, "");
+            assert_ne!(copy, bench_lib, "{line:?} is not in {BENCH_LIB}");
+            assert_eq!(missing_settings(&copy).len(), 1, "without {line:?}");
+        }
+        for case in &SETTING_CASES {
+            let source = read_doc(case.file);
+            assert!(!initializes_otherwise(&source), "{}", case.file);
+            let first = format!("oxicrypt_module::initialize(&[]);\n{BENCH_INIT}");
+            assert!(initializes_otherwise(&source.replace(BENCH_INIT, &first)));
+        }
+        for (file, cases) in [
+            (HASH_BENCH, vec!["SHA-256"]),
+            (HMAC_BENCH, vec!["HMAC-SHA-256"]),
+            ("benches/benches/aes.rs", vec!["AES", "GCM"]),
+        ] {
+            let read = |rel: &str| {
+                let text = read_doc(rel);
+                if rel == file {
+                    text.replace(BENCH_INIT, "")
+                } else {
+                    text
+                }
+            };
+            assert_eq!(missing_benchmark_cases(&SETTING_CASES, read), cases);
+        }
     }
 
     /// Whether `bench` and `drbg` each declare `RESEED_OUTPUT_BITS`, with the
