@@ -26,8 +26,8 @@
 //!   has passed at power-up. Until then its serving functions return `false`
 //!   with their arguments untouched, and `oxicrypt-aes` runs the portable
 //!   code. On a processor without the instructions that self-test computes
-//!   nothing and the implementation never serves. The two implementations
-//!   have a probe, a state and a self-test each.
+//!   nothing and the implementation never serves. Each implementation has its
+//!   own probe, state and self-test.
 //!
 //! # Sensitive security parameters
 //!

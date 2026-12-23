@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - C handles that take a message in parts: `OxiHash` for the ten SHA-2 and SHA-3 digests, `OxiHmac` for the seven HMACs and `OxiShake` for SHAKE128 and SHAKE256, with a constructor per algorithm (`oxi_sha256_new`, `oxi_hmac_sha256_new`, `oxi_shake128_new`), `_update`, `_finalize` or `oxi_shake_squeeze`, and `_free`.
 - `oxi_shake128` and `oxi_shake256` write up to 65,536 bytes of SHAKE output in one call. `OXI_ABI_VERSION` stays 4.
 - The `oxicrypt` crate adds to `Module` the methods `sha224`, `sha512`, `sha512_224`, `sha512_256` and `sha3_224` to `sha3_512`, an `_into` form of all ten digests, `hmac_sha256` to `hmac_sha3_512`, `shake128`, `shake256`, and `hash`, `hmac` and `shake`, which return a `Hash`, `Hmac` or `Shake`. A method that writes into the caller's storage zeroizes it on every error.
+- The ACVP harness takes `--acceleration off|on`, default off. For each vector set it computes, it reports the setting and the accelerated implementations that served it; a demo-server session also records them in its transcript and in `run.json` in the vector set's directory.
 
 ### Changed
 
@@ -62,12 +63,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Python and C examples in the README check the code `oxi_sha256` returns.
 - `HashAlg::digest_parts` in `oxicrypt-drbg` returns `Error::NotOperational`, and no digest, when the module fails during the computation.
 - The `oxicrypt` crate's build refuses a relative `OXICRYPT_LIB_DIR` and shows the path it would have read. Its refusal without `OXICRYPT_LIB_FINGERPRINT` says where the project publishes its release key's fingerprint, and a build without `OXICRYPT_LIB_DIR` that links the library warns that the variable is not set (cargo shows a crates.io dependency's warning only with `-vv`).
+- The ACVP harness registers large-data tests of 1, 2, 4 and 8 GiB for SHA-1, SHA-2 and SHA-3. Its HMAC registrations offer keys of 112 bits or more, and each function's full MAC length only.
 
 ### Fixed
 
 - Stopped `oxicrypt-keccak-accel` from using AVX2 where the operating system or hypervisor has left the 256-bit registers disabled. In releases through 0.28.0, a build with `accel-keccak` stopped there with an illegal-instruction fault when the four-way permutation ran; it now runs the portable one.
 - Refused a SHAKE, SP 800-185 or sponge call made out of order in every build, with `Error::InvalidInput` where the call returns a `Result`; release builds through 0.28.0 returned wrong bytes and reported success.
 - Corrected reuse of an `Hmac`: in every release through 0.28.0, a second `finalize` on one object, with or without another `update`, returned a value that is not the HMAC of the data. `finalize_into` consumes the object, so such a call no longer compiles.
+- Corrected the message length that SHA-384, SHA-512, SHA-512/224 and SHA-512/256 write into the padding: releases through 0.28.0 returned a wrong digest for a message of 2^61 bytes or more, and a wrong MAC for an HMAC message from 128 bytes less.
+- The ACVP harness hides every PIN in a hardware-token key address that it prints on standard error. In 0.28.0, when the address held a PIN and a PIN file was also given, the file's PIN was printed in clear.
 
 ## [0.28.0] - 2026-12-20
 
