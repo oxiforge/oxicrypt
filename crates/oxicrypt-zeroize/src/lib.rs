@@ -239,6 +239,8 @@ mod tests {
 
     #[test]
     fn zeroizing_wipes_on_drop() {
+        struct Plain([u8; 32]);
+
         let mut z = Zeroizing::new([0xAA_u8; 32]);
         let p: *const u8 = (&raw mut z.0).cast();
         // SAFETY: `z` is a live local, properly aligned and initialised;
@@ -253,11 +255,11 @@ mod tests {
         assert!(after.iter().all(|&b| b == 0));
         core::mem::forget(z);
 
-        // Control: a plain array has no destructor, so the same sequence
-        // must leave its bytes untouched.
-        let mut plain = [0xAA_u8; 32];
-        let q: *const u8 = (&raw mut plain).cast();
-        // SAFETY: as above; dropping a `[u8; 32]` in place is a no-op.
+        // Control: a wrapper without a destructor, so the same sequence must
+        // leave its bytes untouched.
+        let mut plain = Plain([0xAA_u8; 32]);
+        let q: *const u8 = (&raw mut plain.0).cast();
+        // SAFETY: as above; dropping a `Plain` in place is a no-op.
         unsafe { core::ptr::drop_in_place(&raw mut plain) };
         // SAFETY: `plain` is still in scope, so its storage is live, and
         // `q` has the local's own provenance, as `p` does.
