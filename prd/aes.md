@@ -257,6 +257,35 @@ impl Tls12RecordKey {
 
 Every comparison of a computed authentication value with a received one, and of two key halves, is made by `oxicrypt_module::ct_eq` (`prd/module.md`): the GCM tag in `gcm_decrypt` and in both record opens, the CCM tag, the KW integrity value, the CMAC in `cmac_verify`, and the two halves of an XTS key. No other function of `oxicrypt-aes` or `oxicrypt-cmac` compares two byte strings. CCM keeps its rule that a malformed input and a wrong tag are not told apart: the result of `ct_eq` and the malformed flag are combined without a branch. KWP's integrity check stays in `kwp_icv_fault`, which tests a prefix, a length range and padding in one pass and is not an equality of two strings; `byte_comparisons_are_listed` names it with that reason. The timing targets `cmac_verify` and `ccm_open_invalid` of `tools/ct-validation`, and their controls, measure the functions as they call `ct_eq`.
 
+**Every bit of a tag is compared.** A test for each of `gcm_decrypt`, `ccm_decrypt` at every tag length a CCM key can be set for (8, 10, 12, 14 and 16 bytes), and the open of each record key set by `set_open_key` first opens the unchanged input to its plaintext, then flips each single bit of the tag in turn and expects `TagMismatch` every time, with the output left as the test filled it. The plaintext is not empty and differs from the fill in every byte. Each record-key case, the unchanged one included, runs on a key of its own, since a failed open closes the key and a good one advances its sequence number. The GCM and CCM tests are in place before those comparisons move to `ct_eq`, and pass unchanged after; the record opens compare with `ct_eq` from the start.
+
+### Error texts
+
+The `Display` text of a `ModeError` variant is one clause for each cause the variant is returned for, a cause being one item of the lists below, and each clause holds the cause and the action that fixes it. The rustdoc of the variant lists the same causes. The `oxicrypt` crate's `Error` variant with the same code does the same for the causes that crate returns it for. Two variants have more than one kind of cause.
+
+`ModeError::InvalidPayloadLength`:
+
+- an input longer than the mode permits: a CCM encryption for its nonce length, GCM, KW and KWP, a KWP wrapped length the platform cannot hold among them;
+- an empty ECB or CBC input, which must hold at least one block;
+- for a TLS record key, content, padding or a record over its limit.
+
+`ModeError::LengthMismatch`:
+
+- an output buffer of the wrong size for CTR, GCM, CCM, KW, XTS and a KWP unwrap, a MAC output buffer of the wrong size for `cmac`, and an output buffer that is too short for a KWP wrap and for a record key;
+- a KW input below the mode's minimum or not a multiple of 8 bytes, a KWP ciphertext under 16 bytes or not a multiple of 8, and an empty KWP plaintext;
+- an XTS input that is not as long as the key's data unit;
+- a TLS record whose length field disagrees with the record or is under the minimum.
+
+The `oxicrypt` crate, code 26: an AES input longer than the mode permits, for GCM, a CCM encryption, KW and KWP; an empty CBC input; and the record-key cause above. Code 23: an output slice that is not the length the operation writes, for GCM, CCM, CBC, CTR, XTS, KW and the CMAC output; the KW and KWP input causes and the XTS cause above; and a TLS record whose length field disagrees with the record or is under the minimum. An output too short for a KWP call or for a record is `BufferTooSmall = 11` there, and is not a cause of code 23.
+
+A test in `oxicrypt-aes` and one in the `oxicrypt` crate hold a table with a row for each cause: a phrase for the cause and a phrase for its action. The text holds as many clauses as the table has rows. `cmac` returns the `ModeError` of `oxicrypt-aes`, so a test in `oxicrypt-cmac` calls it with a wrong output length and checks the clause of that cause, not the count. For each row the test finds the clause that holds the cause's phrase and requires the action's phrase in that clause and no other row's action there. For each cause a unit test can produce with a call, it makes the call and reads the text from the error returned. The others are checked against the text alone: a GCM text over its limit, the upper limits of KW and KWP, and a length the platform cannot hold.
+
+### Tests of refusals and of long messages
+
+**A profile refusal names its service.** For every service of this family and every profile that does not admit it, the four record-key services among them, a unit test calls, under the profile, each function of `oxicrypt-aes` and `oxicrypt-cmac` that checks that service, key setters and operations alike, and compares the `service` field of `Error::AlgorithmRestricted { service }` with it. They are unit tests because an operation is reached under such a profile only on a key set by the crate's own setter that skips the profile check. Each crate's test holds a table of its checking functions with the service of each, and `doc-guard` holds the table to the functions of the crate that make the check, so one added later is covered. Which services a profile refuses is the module's table, tested in `oxicrypt-module`; this test reads it through `require_allowed`. No test of the two crates matches the variant without comparing the field.
+
+**Long GCM messages.** `scripts/gen-tls12-record-vectors.py` also writes, for each of the three key sizes, one AES-GCM known answer over a message of at least 257 blocks with associated data, and for each of the two TLS 1.2 record services a record whose content is 2^14 bytes. `gcm_encrypt` and `gcm_decrypt` are tested against the first, and the seal and open of a TLS 1.2 record key against the second. A message of that length carries the block counter out of its low byte, as no other known answer in the repository does. The generator is independent of the module: it holds its own AES and GHASH, and imports nothing but `argparse`, `json`, `struct` and `sys` of the Python standard library.
+
 ### Accelerated implementations
 
 The operations of `oxicrypt-aes` with more than one implementation are the AES block function, whose dispatch sites are `encrypt_block_with` and `decrypt_block_with` in `block.rs`, and the GHASH multiplication, whose dispatch site is `gf_mul` in `modes.rs`. The rules they follow are those of `prd/module.md` ("Dispatch, probes and self-tests: the rules every family follows"); this section states only what is AES's own.
@@ -585,6 +614,8 @@ Everything below is measured against release 0.28.0. `OXI_ABI_VERSION` stays 4. 
 
 The removal of `accel-aes` ("Accelerated implementations") breaks a build that names it, as `prd/module.md` states. The crate-level functions of `oxicrypt-aes-accel` are replaced by the modules `aes_ni` and `pclmul`, whose serving functions return `false` until the module's self-test has passed in the process, and the crate depends on `oxicrypt-zeroize`. A caller who changes nothing runs the portable AES code, as a default build does today.
 
+**The texts of two errors are corrected.** In release 0.28.0 the text of `InvalidPayloadLength` speaks only of a payload that is too long, and is also printed for an empty ECB or CBC input; the text of `LengthMismatch` speaks only of the output buffer, and is also printed for a short KW input, an empty KWP plaintext and an XTS input of the wrong length. Both texts, in `oxicrypt-aes` and in the `oxicrypt` crate, name every cause ("Error texts"). No variant, code or result changes.
+
 `CHANGELOG.md` states each of these.
 
 ## Rulings
@@ -626,6 +657,9 @@ The removal of `accel-aes` ("Accelerated implementations") breaks a build that n
 - One C constructor for the TLS 1.3 open key (rule 2): `skip_bytes` of 0 is the key of `set_open_key`, and any other value the key of `set_open_key_skipping`.
 - Self-test key sizes (rule 2): AES-128 for TLS 1.3, the key size of the published trace, and AES-256 for TLS 1.2, so that both key sizes of the record services run at power-up.
 - The sequence number is not secret (rule 2): it is the count of records on the connection, which an observer of the connection has. The key and the IV value are the secrets, by IG C.H Additional Comment 10.
+- Error texts (rules 2 and 10): one text for each variant, a clause for each cause with its action. Rejected: a variant for each cause, which adds result codes to the C interface for conditions the existing codes already mean. One text serves every cause, so the text printed for an empty CBC input also holds the clause on a payload that is too long; the test is that each clause carries its own action.
+- Tag tests (rule 2): every bit of the tag, for GCM, for CCM at each tag length a key can be set for and for both record opens. The GCM and CCM tests are written before the comparison they guard is replaced.
+- The source of the long GCM answers (rule 2): the generator of the TLS 1.2 record vectors, which shares no code with the module and reproduces a NIST-issued vector before it writes. Rejected: a second tool for one test.
 - The family's comparisons: moved to `oxicrypt_module::ct_eq` in this revision, as `prd/module.md` rules, with KWP's combined check named as the one that stays.
 
 **What is out of scope**
