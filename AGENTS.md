@@ -184,7 +184,9 @@ no squash by the forge, every commit signed by its author.
 2. Before the pull request opens, the branch is current with `origin/main` (`git rev-list --count
    HEAD..origin/main` is 0) and the gates in **Definition of done** have passed on its head tree.
 3. The pull request body is written for the public record: what the change delivers, in plain
-   sentences, with `Closes #N` for each issue it resolves. A pre-release change gets its line under
+   sentences, with `Closes #N` for each issue it resolves. It is short and has three parts: a
+   summary, the reason, and the checks that were run with their results. It has no file-by-file
+   account, because the commit messages carry the detail. A pre-release change gets its line under
    `## [Unreleased]` in `CHANGELOG.md` in the same branch.
 4. Merge by fast-forward, never with the forge's merge button, which drops or replaces the
    signatures (`--rebase` and `--squash` re-sign nothing; `--merge` adds an unsigned-by-author merge
@@ -237,8 +239,9 @@ half. No private key is committed to this repository.
 
 ### Test iteration — the `quick` nextest profile
 
-`cargo nextest run --profile quick` skips the long-running maxwell entropy tests for a fast inner
-loop; the profiles and the exact exclusions live in `.config/nextest.toml`. It is a latency
+`cargo nextest run --profile quick` skips the long-running maxwell entropy tests and the ACVP
+harness's test of which accelerated implementation serves each parameter set, which contacts no
+NIST server, for a fast inner loop; the profiles and the exact exclusions live in `.config/nextest.toml`. It is a latency
 optimization for iteration, never a correctness shortcut:
 
 - **Use it** while iterating on a crate and re-running tests often — fast signal on the bulk of the
@@ -247,9 +250,15 @@ optimization for iteration, never a correctness shortcut:
   sign-off — and never on a change to the maxwell entropy estimators, parity table, or IID gate,
   because the excluded tests (including the EA parity oracle) are exactly what validate that code, so
   `quick` would hide the regression it should catch.
-- The full **default** profile is the gate. The pre-push hook always runs it; never reach for
-  `quick` (or `--no-verify`) to get a push past the gate faster. **CI runs the default profile but
-  not at full strength** — see the SP 800-90B reference datasets below.
+- The gate is CI. On every pull request it runs formatting and the document checks. It runs lint
+  and doctests unless only documents changed, and the tests when the change touches Rust code or
+  the build. The slow maxwell entropy tests are separate: CI runs them only when the change touches
+  code maxwell is built from. `scripts/gate-scope.sh` decides, and runs everything when it cannot
+  tell. The pre-push hook runs its leak, dependency and manifest checks on every push, then
+  formatting, lint and doctests. It runs the test suite only when `OXICRYPT_PUSH_NEXTEST` is set:
+  `no-maxwell` for the tests without maxwell, `full` for those and maxwell. A run with
+  `--profile quick` is never evidence that tests pass. `git push --no-verify` also skips the leak
+  checks, so never use it to get past a failing check.
 
 ### SP 800-90B reference datasets
 
@@ -265,8 +274,7 @@ list, so the fast inner loop refuses to be green without the data too.
 
 `OXICRYPT_EA_DATA_OPTIONAL=1` downgrades the completeness check to a warning. Setting it forfeits
 the parity evidence claim entirely — a run under that flag must never be cited as tests-pass
-evidence. CI sets it, because the runner has no bundle; whether to provision one there is tracked
-in the issue tracker.
+evidence. CI does not set it: its runner checks out the datasets.
 
 ### The Security Policy is not in this repository
 
@@ -407,7 +415,8 @@ crate — directly or by reference — do all that apply:
    It then checks **coverage** with `scripts/check-lama-coverage.ts`: every public fn, struct, enum,
    union, trait, type alias, const and static of a publishable crate — every workspace member with a
    library target that is not `publish = false`, wherever it sits in the tree — needs a manifest
-   entry, `#[doc(hidden)]` or not, apart from the exclusions above and the items listed in
+   entry, `#[doc(hidden)]` or not, apart from the exclusions above, the hidden `seam` modules
+   compiled only for tests and `fault-injection`, and the items listed in
    `docs/llm-api-manifest/coverage-baseline.txt`, which records the surface that was undocumented
    when the check arrived. An `*_internal` function is excluded when its body calls neither
    `require_operational` nor `require_allowed`. Such a function is not ungated: it calls

@@ -72,11 +72,11 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/):
 - **Type:** `feat`, `fix`, `chore`, `refactor`, `docs`, `test`, `perf`
 - **Scope:** the affected crate or area (`acvp-harness`, `oxicrypt-aes`, `oxicrypt-ml-kem`, `repo`, etc.)
 - **Subject:** imperative mood, ≤72 chars, no trailing period
-- **Body:** structured per the PR template — Why / What / Test plan
+- **Body:** what changed and why, complete enough to stand alone on `main`
 
 ## Local pre-PR gate stack
 
-All of these must be clean before opening a PR. They run on your local machine until CI is in place.
+All of these must be clean before opening a PR.
 
 The `oxicrypt` crate links a signed shared library, and its build script refuses to build it without
 that library's verifying-key fingerprint. Run the workspace commands with `OXICRYPT_LIB_OPTIONAL=1`
@@ -202,53 +202,56 @@ This prevents **new** leaks in what you push. It says nothing about what is alre
 1. git checkout -b <type>/<scope>     # branch from main
 2. <work>
 3. git push -u origin <branch>
-4. gh pr create --title "..." --body "..."   # use the template
-5. Run requesting-code-review skill on the PR diff
-6. Apply or note (with reasoning) each review finding
-7. git rebase -i main                 # squash to one commit, LOCALLY
-8. git push --force-with-lease
+4. gh pr create --title "..." --body-file <file>   # the template gives the headings
+5. Have the diff reviewed by someone who did not write it
+6. Amend each accepted finding into the commit it corrects
+7. git fetch origin && git rebase origin/main   # only if main has moved
+8. git push --force-with-lease        # if step 6 or step 7 rewrote a commit
 9. git checkout main && git merge --ff-only <branch> && git push origin main
 10. git branch -d <branch> && git push origin --delete <branch> --no-verify
 ```
 
-**Squash locally, then fast-forward — never `gh pr merge --squash`.** Every commit
-in this repository is SSH-signed, and `--squash` and `--rebase` both re-create the
-commit *server-side*: the signature does not survive, and `main` gains an unsigned
-commit. `--merge` preserves the parents' signatures but adds a merge commit signed
-by GitHub's key rather than the author's. Squashing locally and fast-forwarding
-leaves `main`'s tip a commit the author signed, with no object created by anyone
-else — and it produces exactly the clean one-commit history `--squash` was chosen
-for.
+An external contributor pushes the branch to a fork and opens the pull request from it; a
+maintainer does steps 9 and 10.
 
-⚠️ **Push the rebased branch (step 8) BEFORE the fast-forward.** A local rebase
-rewrites the head SHA, and GitHub marks a PR merged only when the SHA it is
-tracking becomes reachable from the base. Fast-forwarding un-pushed rebased
+**Fast-forward, never the forge's merge button.** Every commit in this repository
+is SSH-signed. `gh pr merge --squash` and `--rebase` both re-create the commit
+*server-side*: the signature does not survive, and `main` gains an unsigned commit.
+`--merge` preserves the parents' signatures but adds a merge commit signed by
+GitHub's key rather than the author's. A fast-forward leaves on `main` only commits
+their author signed.
+
+**Related commits stay separate.** A branch is one arc of work and may hold several
+commits, each with a message that stands alone, because the commits are the record
+on `main`. A revision asked for in review is amended into the commit it corrects
+while the branch is unmerged, never added as a follow-up commit.
+
+⚠️ **Push a rewritten branch (step 8) BEFORE the fast-forward.** Amending or
+rebasing rewrites the head SHA, and GitHub marks a PR merged only when the SHA it
+is tracking becomes reachable from the base. Fast-forwarding un-pushed rewritten
 commits lands the content and leaves the PR to close as *abandoned* — the change
 ships, the review record does not.
 
-The one-commit history means the **commit message is the record on `main`**, so
-write it to stand alone; the PR description should say the same things.
-
 ### PR description structure
 
-Use `.github/PULL_REQUEST_TEMPLATE.md`. Sections:
+The description tells a reviewer what they are looking at. It is short, because the
+commit messages carry the detail. Use `.github/PULL_REQUEST_TEMPLATE.md`:
 
-1. **Summary** — one or two sentences capturing what this PR does
-2. **Why** — motivation, prior art, the observation that drove this work
-3. **What changed** — file-by-file or area-by-area
-4. **Test plan** — checklist of gates passed (build / test / clippy / docs / sync hook / integrity-sign / live ACVTS if applicable)
-5. **Code-review skill invocation** — findings and how each was actioned
+1. **Summary** — what the change delivers, in two or three sentences, and what breaks for a caller if anything does
+2. **Why** — one or two sentences
+3. **Checks** — the checks that were run, with their results, and nothing that was not run
 
-Scope boundaries and deferrals belong in the review thread or an issue, not in the body. Squash-merge
-takes this body as the commit message on `main`, so a "deliberately not in this PR" section becomes a
-permanent forward-looking note attached to a change that shipped — and it dates the moment the next PR
-lands. State what the change does; let the diff and the issue tracker carry what it does not.
+Then one `Closes #N` line for each issue the change resolves.
+
+There is no file-by-file account: the diff and the commit messages give it. Scope boundaries and
+deferrals belong in the review thread or an issue, not in the description. State what the change
+does; let the diff and the issue tracker carry what it does not.
 
 ### Code-review gate
 
-Every PR must have the `requesting-code-review` skill invoked on its diff before merge. Findings should be either applied or noted with reasoning in the PR thread. This is the third-party review that catches what the author is too close to see.
+Every PR is reviewed before it merges by someone who did not write it. Each finding is either applied or answered with a reason in the PR thread. This is the third-party review that catches what the author is too close to see.
 
-External contributors who don't have access to the skill can request maintainer review via standard `gh pr review` flow; maintainers run the skill on their behalf.
+External contributors can ask for a maintainer's review in a comment on the pull request.
 
 ## Versioning and tagging
 
@@ -274,7 +277,7 @@ Releases are deliberate, separate acts. **Every version literal is bumped by `sc
 1. Decide the release version `X.Y.Z` per [semver](https://semver.org/). Note that `0.x` is not a lesser kind of version: cargo treats a `0.x` **minor** bump as incompatible, so the pre-1.0 track already carries the "may break you" contract that a major bump carries above 1.0.
 2. On a `chore/release-X.Y.Z` branch, run `./scripts/bump-version.sh X.Y.Z`. It rewrites `Cargo.toml`, `docs/llm-api-manifest/llm-api.yaml`, `lama.yaml` and the manifests of the Rust examples, renames the changelog's `## [Unreleased]` heading to `## [X.Y.Z] - YYYY-MM-DD`, fails if any file still declares the old version, and lists the lines that only mention it.
 3. Open the PR, merge it signature-preserving.
-4. Tag the merge commit `vX.Y.Z` — annotated **and signed** — then `git push origin vX.Y.Z`.
+4. Tag the release commit on `main` `vX.Y.Z` — annotated **and signed** — then `git push origin vX.Y.Z`.
 5. Approve the release workflow's run under "Review deployments". It builds and signs the release tarballs for every platform and attaches them to a draft release for the tag.
 6. Download the draft's files, test them, write the release notes on the draft, and publish it.
 
