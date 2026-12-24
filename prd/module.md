@@ -191,6 +191,7 @@ A later accelerated implementation of an operation that exists, on any architect
 - its module, in an accelerated crate, with its review in its family's document: the probe and its decision function, `tested`, the serving functions and `self_test`;
 - one call at each dispatch site of its operation;
 - one entry in its crate's `IMPLEMENTATIONS` and one entry in `KATS` that runs it;
+- one row in each of the two tables in the tests of its crate's `implementations` module;
 - one line in the validated-configuration definition, and its crate there if the crate is new;
 - its name in `OXI_REQUIRE_ACCEL` of a CI job on a runner whose processor has it;
 - where its working values have a vector type for which `oxicrypt-zeroize` has no function, that function;
