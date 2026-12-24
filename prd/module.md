@@ -192,13 +192,14 @@ A later accelerated implementation of an operation that exists, on any architect
 - one call at each dispatch site of its operation;
 - one entry in its crate's `IMPLEMENTATIONS` and one entry in `KATS` that runs it;
 - one row in each of the two tables in the tests of its crate's `implementations` module;
+- one row in `SERVED` of the ACVP harness and one in `MODULES` of the C interface's dispatch test;
 - one line in the validated-configuration definition, and its crate there if the crate is new;
 - its name in `OXI_REQUIRE_ACCEL` of a CI job on a runner whose processor has it;
 - where its working values have a vector type for which `oxicrypt-zeroize` has no function, that function;
 - where its architecture gives a process no instruction that reports processor features, the operating-system facility its probe reads, which that review designs;
 - a run of the ACVP sets with the setting on, on a processor that has it.
 
-Nothing else changes: the setting keeps its two values, no function, export, type, status or result code is added or renamed, and the tests named in this document read the lists and the definition, not a fixed set of names or a fixed count. An ARMv8 SHA-256 compression, for example, is a second accelerated entry of the SHA-256 compression: on an x86-64 processor its probe is the constant `false` and its status is `NotTested`, and on an ARMv8 processor the same holds for the entry that uses the x86-64 SHA extensions. A dispatch site may hold several accelerated implementations that one processor supports; the order of the list decides, and each is still self-tested.
+Nothing else changes: the setting keeps its two values, no function, export, type, status or result code is added or renamed, and, apart from the tables listed above, the tests named in this document read the lists and the definition, not a fixed set of names or a fixed count. An ARMv8 SHA-256 compression, for example, is a second accelerated entry of the SHA-256 compression: on an x86-64 processor its probe is the constant `false` and its status is `NotTested`, and on an ARMv8 processor the same holds for the entry that uses the x86-64 SHA extensions. A dispatch site may hold several accelerated implementations that one processor supports; the order of the list decides, and each is still self-tested.
 
 This promise is limited to implementations that keep an existing operation's shape of input and output. An implementation that changes the shape, such as a permutation of eight states at once, is a new operation: it brings its own portable implementation, its own list entries, self-test entries and vectors, its own dispatch sites and its own callers, and the review that adds it designs them.
 
@@ -259,7 +260,7 @@ This promise is limited to implementations that keep an existing operation's sha
 | Cargo can resolve the features of one package for one target over normal dependency edges only, apart from the rest of the workspace | Not yet confirmed: Open risk R1. The test has two controls that must fail it: a definition with one feature's value changed, and a workspace member that turns `testing-interfaces` on, which must not appear in the result |
 | An accelerated implementation computes the same function as the portable one | The oracle tests of the family documents, and the implementation self-tests |
 | The standard library's run-time detection makes the checks a probe must make, on the architectures where it exists | Its documentation; `probe_decisions_match_recorded_words` does not depend on it |
-| Each listed accelerated implementation has a CI runner whose processor has it | Not yet confirmed: Open risk R4. A name in `OXI_REQUIRE_ACCEL` makes the job fail, not skip, where the processor lacks it |
+| Each listed accelerated implementation has a CI runner whose processor has it | The CI job `accelerated`, which prints the processor flags and names every listed implementation in `OXI_REQUIRE_ACCEL` (ISC-512). A name in `OXI_REQUIRE_ACCEL` makes the job fail, not skip, where the processor lacks it |
 
 ## Parity with the existing surface
 
