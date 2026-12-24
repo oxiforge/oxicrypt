@@ -1472,6 +1472,9 @@ jobs:
     if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
     env:
       OXI_REQUIRE_ACCEL: "sha-ni,keccak-avx2,aes-ni,pclmul"
+      # The Security Policy is withheld from this repository (docs/security-policy/README.md),
+      # so the tests that read it skip; there is nothing to provision.
+      OXICRYPT_SECURITY_POLICY_OPTIONAL: "1"
     steps:
       - name: Processor flags
         run: grep -m1 '^flags' /proc/cpuinfo
