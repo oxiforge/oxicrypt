@@ -1,4 +1,4 @@
-# The module encrypts, authenticates and wraps keys with AES
+# The module encrypts, authenticates and wraps keys with AES, and protects TLS records
 
 Status: approved, with its acceptance criteria in `ISA.md`, by the merge of the pull request that adds this file.
 
@@ -19,6 +19,10 @@ This is the specification of the AES family: the block cipher, the modes CBC, CT
 - **Error state.** The terminal module state after a self-test or entropy failure, in which every service refuses.
 - **Testing interface.** A function compiled only under the default-off feature `testing-interfaces`.
 - **ACVP.** The protocol by which NIST's server tests an algorithm implementation.
+- **TLS record.** One unit of the TLS record layer as it is sent: a five-byte header and a protected body. This document covers records protected with AES-GCM under TLS 1.2 (RFC 5246, RFC 5288) and TLS 1.3 (RFC 8446).
+- **Record key.** An object that holds one AES-GCM key, the IV value its TLS version negotiates with the key, and a sequence number, for one direction of one connection. It seals records or opens them, never both.
+- **Sequence number.** The 64-bit count of records sealed or opened under a record key. It starts at 0 and the module alone advances it. It is the counter part of every GCM IV the record key builds.
+- **Seal and open.** To protect one record for sending, and to verify and decrypt one received record.
 
 ## Review scope
 
@@ -72,6 +76,31 @@ This is the specification of the AES family: the block cipher, the modes CBC, CT
 | Self-tests | `NIST.FIPS-140-3-IG` 10.3.A, Resolution, item 1.d | "If item (i) is self-tested, then this covers the requirements for items (ii) and (iii); if item (ii) is self-tested, it covers items (iii)." | The AES and CMAC self-tests of the modes meet and exceed the requirement for the modes. None is removed. XTS needs none of its own either; two are added so that its tweak arithmetic and ciphertext stealing run at power-up, as every other mode's code does. |
 | An authenticated mode on each AES implementation | `NIST.FIPS-140-3-IG` 10.3.A, Resolution, item 1.d | "a module shall perform a CAST on at least one authenticated encryption mode for each underlying algorithm implementation (i.e. AES and Triple-DES) that is contained in the module." | The requirement is met per implementation of the AES block function: the self-test entry of each one runs an AES-256-GCM known answer on that implementation, beside its one-block encryption and decryption. The mode self-tests run at power-up on the portable implementation only, so they do not meet it for an accelerated one. |
 | Key transport | `NIST.FIPS-140-3-IG` D.G | "Approved key wrapping algorithms are specified in SP 800-38F." | The Security Policy's key-transport rows for KW, KWP, GCM and CCM each cite SP 800-38F. |
+| A GCM IV built by TLS | `NIST.FIPS-140-3-IG` C.H Scenario 1 | "If an IV is constructed according to the TLS/DTLS 1.2 or TLS/DTLS 1.3 protocol, then this IV may only be used in the context of the AES-GCM mode encryption within the same version of the TLS/DTLS protocol." | A record key is of one TLS version and builds IVs only inside its own seal and open functions. No function returns an IV for use elsewhere, and no function encrypts under an IV the caller supplies. |
+| Who manages the counter | `NIST.FIPS-140-3-IG` C.H Scenario 1 | "the counter portion of the IV shall be managed by the module within its cryptographic boundary" | The sequence number is held in the record key, starts at 0, and is advanced only by a seal or a successful open. No function sets it. |
+| Where the key and IV values come from | `NIST.FIPS-140-3-IG` C.H Scenario 1, path ii | "This application negotiates the protocol session’s keys and the client_write_iv and server_write_iv values." | The setters take the key and the IV value as bytes from the application that ran the handshake. The module's TLS key derivation (`prd/tls-kdf.md`) is one way to produce them and is not required. Compliance is shown by path ii (Open risk R4). |
+| The key may be entered | `NIST.FIPS-140-3-IG` C.H Resolution | "An AES-GCM key may either be generated internally or entered into the cryptographic module." | As above. |
+| TLS 1.3 nonce | `RFC.8446` 5.3 | "The padded sequence number is XORed with either the static client_write_iv or server_write_iv (depending on the role)." | The IV of each TLS 1.3 record is the 12-byte IV value with the sequence number, as 8 big-endian bytes, XORed into its last 8 bytes. |
+| TLS 1.3 first record | `RFC.8446` 5.3 | "the first record transmitted under a particular traffic key MUST use sequence number 0" | A record key starts at 0, and a key update is a new record key. |
+| TLS 1.3 additional data | `RFC.8446` 5.2 | "the additional data input is the record header" | Seal writes the five header bytes and authenticates them. Open authenticates the five bytes it received. |
+| TLS 1.3 record size | `RFC.8446` 5.4 | "the full encoded TLSInnerPlaintext MUST NOT exceed 2^14 + 1 octets" | Content and padding together are at most 2^14 bytes. Open refuses a longer record before it decrypts. |
+| TLS 1.3 padding | `RFC.8446` 5.4 | "If a receiving implementation does not find a non-zero octet in the cleartext, it MUST terminate the connection with an "unexpected_message" alert." | Open strips the zero bytes and returns the content type. A record that decrypts to zeros alone closes the key, with a result of its own, so that the caller sends this alert and not the one of the next row. Seal refuses content type 0, which no receiver can read back. |
+| A record that does not verify | `RFC.8446` 5.2 | "If the decryption fails, the receiver MUST terminate the connection with a "bad_record_mac" alert." | A failed open closes the key, with the one exception of the next two rows. The caller sends the alert on the failure itself. |
+| Records a TLS 1.3 server skips | `RFC.8446` 4.2.10 | "discarding records which fail deprotection (up to the configured max_early_data_size)" | A server that rejects early data tries records that fail. `set_open_key_skipping` takes a number of bytes, and the key tolerates records whose tag fails until their bodies add up to more than it. |
+| When the skipping ends | `RFC.8446` 4.2.10 | "Once a record is deprotected successfully, it is treated as the start of the client's second flight" | The first record that opens ends the tolerance for the rest of the key's life. |
+| The sequence number does not wrap | `NIST.FIPS-140-3-IG` C.H Scenario 1 | "the module shall ensure that when the sequence number would wrap, either party (the client or the server) that encounters this condition, rekeys (e.g., see Section 4.6.3 in RFC 8446) or terminates the connection" | A record key refuses long before the wrap: a seal key at the limit of the row below, an open key at 2^64 − 1 records. The caller rekeys by setting a new record key. The Security Policy states it. |
+| Records sealed under one key | `RFC.9325` 4.4 | "it is RECOMMENDED that the same limit of 2^24.5 records is used for both versions" | A seal key of either version seals 23,726,566 records, the whole number below 2^24.5, and then returns `KeyExhausted`. |
+| Why 2^24.5 | `RFC.8446` 5.5 | "For AES-GCM, up to 2^24.5 full-size records (about 24 million) may be encrypted on a given connection while keeping a safety margin of approximately 2^-57 for Authenticated Encryption (AE) security." | As above. |
+| TLS 1.2 nonce | `RFC.5288` 3 | "The salt length (SecurityParameters.fixed_iv_length) is 4 octets." | The IV of each TLS 1.2 record is the 4-byte salt followed by 8 explicit bytes, which are sent in the record. |
+| TLS 1.2 explicit nonce | `RFC.9325` 7.2.1 | "It is therefore RECOMMENDED that TLS 1.2 implementations use the 64-bit sequence number to populate the nonce_explicit part of the GCM nonce" | Seal writes the sequence number as the 8 explicit bytes. The caller cannot choose them. Open takes them from the record. |
+| TLS 1.2 exhaustion | `NIST.FIPS-140-3-IG` C.H Scenario 1 | "triggers a handshake to establish a new encryption key" | The seal limit above is reached first, and the caller's new handshake gives a new record key. The Security Policy states it. |
+| TLS 1.2 additional data | `RFC.5246` 6.2.3.3 | "additional_data = seq_num + TLSCompressed.type + TLSCompressed.version + TLSCompressed.length" | The module builds these 13 bytes from its own sequence number, the record's type and version, and the content length. |
+| TLS 1.2 record size | `RFC.5246` 6.2.1 | "The length MUST NOT exceed 2^14." | Content is at most 2^14 bytes. Compression is not offered. |
+| TLS 1.2 sequence number | `RFC.5246` 6.1 | "Sequence numbers are of type uint64 and may not exceed 2^64-1." | An open key refuses at 2^64 − 1 records. |
+| After a loss of power | `NIST.FIPS-140-3-IG` C.H Scenario 3a | "In case the module’s power is lost and then restored, a new key for use with the AES-GCM encryption/decryption shall be established." | A record key exists only in the memory of one process. No function saves or restores one, so a restart cannot continue a sequence. The Security Policy states the condition under its User Guide heading. |
+| What the Security Policy says of TLS | `NIST.FIPS-140-3-IG` C.H Scenario 1 | "the module’s Security Policy and the Validation Test Report shall explicitly state the module’s compatibility with TLS/DTLS 1.2 or TLS/DTLS 1.3 as appropriate, and the module’s support for acceptable AES-GCM cipher suites from Section 3.3.1 of SP 800-52 rev1 or SP 800-52rev2" | The Security Policy statements below. |
+| The rest of TLS is not validated | `NIST.FIPS-140-3-IG` D.C Resolution 2 | "then the Security Policy shall state that no parts of this protocol, other than the approved cryptographic algorithms and the KDFs, have been tested by the CAVP and CMVP" | The Security Policy statements below. |
+| The IV value is sensitive | `NIST.FIPS-140-3-IG` C.H Additional Comment 10 | "the AES GCM IV shall be considered an SSP (PSP or CSP) within the module validation" | The IV value of a record key is zeroized with the key, and is in the Security Policy's SSP table. |
 
 ## Problem
 
@@ -101,6 +130,8 @@ Two independent reviews of every function against FIPS 197, SP 800-38A to 38F an
 6. **A caller that encrypts storage** gives an XTS key, the number of a sector and the sector, and receives a ciphertext of the same length.
 7. **A C caller** gets the same code for the same mistake from an AES handle as from a DRBG handle.
 8. **An operator** finds every rule the modes rely on in one section of the Security Policy.
+9. **A TLS implementation** gives the module a traffic key and its IV value once, and then one record at a time. It receives each record ready to send, or the content of each record received. It never builds a GCM IV or a record header's authenticated data, and it cannot repeat or choose a sequence number.
+10. **A TLS implementation that keeps a traffic key too long** gets `KeyExhausted` at 23,726,566 records sealed, and can read at any time how many records are left, so that it rekeys before the refusal.
 
 ## Interfaces
 
@@ -176,6 +207,56 @@ The module accepts XTS keys and does not generate them. A caller that wants one 
 
 **Self-tests.** Two join the AES group: one XTS-AES-256 encryption and one decryption, each with a partial last block. With them the group holds 33 algorithm self-tests. Its total is those plus one per entry of `oxicrypt_aes::IMPLEMENTATIONS`, and every statement of a self-test total reads that way, by the rule of Counts in `prd/module.md`.
 
+### TLS record keys
+
+```rust
+// oxicrypt-aes
+pub struct Tls13RecordKey { /* private */ }
+pub struct Tls12RecordKey { /* private */ }
+
+impl Tls13RecordKey {
+    pub const fn new() -> Self;
+    pub fn set_seal_key(&mut self, key: &[u8], iv: &[u8; 12]) -> Result<(), Error>;
+    pub fn set_open_key(&mut self, key: &[u8], iv: &[u8; 12]) -> Result<(), Error>;
+    pub fn set_open_key_skipping(&mut self, key: &[u8], iv: &[u8; 12], skip_bytes: u64) -> Result<(), Error>;
+    pub fn seal(&mut self, content_type: u8, content: &[u8], padding: usize, record_out: &mut [u8]) -> Result<usize, ModeError>;
+    pub fn open(&mut self, record: &[u8], content_out: &mut [u8]) -> Result<(u8, usize), ModeError>;
+    pub fn records_left(&self) -> u64;
+}
+
+impl Tls12RecordKey {
+    pub const fn new() -> Self;
+    pub fn set_seal_key(&mut self, key: &[u8], salt: &[u8; 4]) -> Result<(), Error>;
+    pub fn set_open_key(&mut self, key: &[u8], salt: &[u8; 4]) -> Result<(), Error>;
+    pub fn seal(&mut self, content_type: u8, content: &[u8], record_out: &mut [u8]) -> Result<usize, ModeError>;
+    pub fn open(&mut self, record: &[u8], content_out: &mut [u8]) -> Result<(u8, usize), ModeError>;
+    pub fn records_left(&self) -> u64;
+}
+```
+
+- **What a record key is.** One AES-GCM key of 16 or 32 bytes, the IV value of its TLS version, a sequence number, a direction, and the identity of the process that set it. Neither type is `Clone`, and both follow every rule of "Keys" above: `new()` holds no key and needs no module state, a setter keys the object where it lies, a refused setter changes nothing, and dropping the object zeroizes the schedule and the IV value. Every function that uses the key takes `&mut self`, so the borrow checker gives each call exclusive use.
+- **Services.** Four values join `Service` in `oxicrypt-module`: `Aes128GcmTls13 = 78`, `Aes128GcmTls12 = 79`, `Aes256GcmTls13 = 88` and `Aes256GcmTls12 = 89`. Each is admitted by exactly the profiles that admit the GCM service of its key size. The key length selects the service; a 24-byte key is `InvalidInput`.
+- **Setting a key, in order:** module operational, `NotOperational`; key length, `InvalidInput`; the profile admits the service, `AlgorithmRestricted`. Then the old schedule and IV value are zeroized, the new schedule is derived in place, the IV value is copied, the sequence number is set to 0, the direction and the process are recorded, and the module state is read again as "Keys" rules. No function sets or restores a sequence number, and no function reads the key or the IV value back.
+- **TLS 1.3 seal.** `content_type` is 1 to 255. `content` and `padding` together are at most 2^14 bytes. The record is `5 + content + 1 + padding + 16` bytes, and `record_out` is at least that long. The module writes the header `23, 3, 3` and the two-byte length of what follows it; encrypts the content, the content type and `padding` zero bytes under the IV of the Standards row "TLS 1.3 nonce", with the five header bytes as additional data; writes the ciphertext and the 16-byte tag; and returns the record's length. Bytes of `record_out` past the record are not written.
+- **TLS 1.3 open.** `record` is one whole record: its length field equals the length of what follows the header, which is 17 to 2^14 + 17 bytes. `content_out` is at least that length less 16. The module verifies the tag over the five header bytes as received, decrypts, and finds the last byte that is not zero in one pass over the whole decrypted body, with no branch on a byte, so that the time of an open does not tell how much of a record is padding. It returns that byte as the content type and the count of bytes before it as the content length, and zeroizes the bytes of `content_out` from the content type on. A record with no such byte closes the key. The header's type and version bytes are authenticated and not otherwise read.
+- **TLS 1.2 seal.** `content` is at most 2^14 bytes. The record is `5 + 8 + content + 16` bytes. The module writes the header `content_type, 3, 3` and the length; the sequence number as the 8 explicit bytes; and the ciphertext and tag, made under the IV of the Standards row "TLS 1.2 nonce" with the 13 bytes of the row "TLS 1.2 additional data".
+- **TLS 1.2 open.** `record` is one whole record whose length field equals the length of what follows the header, 24 to 2^14 + 24 bytes. `content_out` is at least that length less 24. The header's type and version bytes go into the additional data as received and are not otherwise read. The IV is the salt and the 8 explicit bytes as received. The additional data holds the key's own sequence number, never the explicit bytes, so a record that is replayed, dropped or reordered fails. It returns the header's content type and the content length.
+- **Every seal and open, in order:** module operational; the key is set, for this direction, by this process, or `InvalidInput` for each; the profile admits the service; the key is not closed and not at its limit, or `KeyExhausted`, before any byte of a record is read; the content type, the lengths and the buffer, `InvalidInput`, `InvalidPayloadLength` for content, padding or a record over its limit, and `LengthMismatch` for a record whose length field disagrees with its length or is under the minimum and for an output buffer that is too short; the operation, through the GCM cores `gcm_encrypt` and `gcm_decrypt` use; the final state check; return.
+- **The sequence number.** A seal takes the current number and advances it before it encrypts. The peer counts the records it receives, so a number that is taken and not sent would make every later record fail at the peer: a seal that fails after its number is taken closes the key, and the application ends the connection. Nothing that can fail for a reason of the caller's happens after the number is taken, and the C function allocates before it. An open advances the number only when the record verifies and is well formed. A seal key refuses with `KeyExhausted` once 23,726,566 records are sealed, and an open key once 2^64 − 1 records are opened; the key stays exhausted. A closed key returns `KeyExhausted` for every later call. `records_left` gives the records a seal key can still seal, or an open key can still open, and 0 for an empty or closed key. It is status output and has no gate, as `invocations` is.
+- **Failed opens.** A failed open is a tag that does not verify, which returns `TagMismatch`, or a TLS 1.3 record that verifies and holds no content type, which returns `InvalidInput`. A failed open closes the key: every later open returns `KeyExhausted` and reads no record. The caller sends its alert on the failure itself, `bad_record_mac` for the first and `unexpected_message` for the second. A refusal made before the cipher runs is no failed open and leaves the key as it was.
+- **Skipping rejected early data.** `set_open_key_skipping` sets a TLS 1.3 open key that tolerates records whose tag does not verify, for a server that rejects early data (RFC 8446 §4.2.10). Each such record returns `TagMismatch`, leaves the sequence number at 0, and adds the length of its body, the bytes after the header, to a count. The key closes when the count passes `skip_bytes`, which the caller derives from its `max_early_data_size`. The first record that opens ends the tolerance for good, and from then on the key is as one set by `set_open_key`. A record that verifies and holds no content type closes the key whatever the count. `Tls12RecordKey` has no such setter: TLS 1.2 has no case in which a receiver continues after a record fails.
+- **What the TLS implementation keeps.** The module checks what this section states and no more. The caller decides which content types its connection state allows, refuses empty handshake and alert records and a protected `change_cipher_spec`, drops the unprotected compatibility `change_cipher_spec` before it calls `open`, parses alerts, sends every alert, and gives each setter key material that no setter has had before. The rustdoc of both types and the header say so.
+- **Failure.** Any error after the first byte is written zeroizes `record_out` or `content_out` over the length the call would have written. An open that does not verify writes no plaintext. The final state check is made before a mismatch is returned as well as before a success.
+- **Another process.** A record key used in a process other than the one that set it returns `InvalidInput`, in both directions, and is not changed. A forked child would otherwise seal under the sequence numbers its parent uses. `oxicrypt-aes` reads the process identity from `oxicrypt_platform::process_id`, as a DRBG does, and depends on `oxicrypt-platform` for it.
+- **Self-tests.** Four known-answer tests join the AES group: a seal and an open for each TLS version, each of one record. A self-test cannot call `seal` or `open`, whose gate and final state check admit only an operational module. So each of the four operations has a crate-private core that builds the IV and the additional data, calls the GCM core, and for a TLS 1.3 open scans the padding; the public function adds the gate, the checks on the key, the sequence number and the final state check around that core, and the self-test runs the core with `require_self_test_started`, as the mode self-tests run the cores of their modes. The TLS 1.3 vector is a record of the trace in RFC 8448 section 3, under AES-128-GCM. The TLS 1.2 vector is under AES-256-GCM and comes from an independent generator, by the source rule of `prd/hash-and-hmac.md`, anchored on a NIST-issued GCM case. With them the group holds 37 algorithm self-tests, `ALGORITHM_SELF_TESTS` is 37, and the 33 of "Accelerated implementations" counts the group without them.
+- **Test-only entry point.** `preset_sequence` on both record keys sets the sequence number and compiles only under `fault-injection`, so that a test reaches the seal limit and the wrap without sealing millions of records. A default build and the validated build do not have it.
+- **Algorithm testing.** The record functions run the GCM code that `ACVP-AES-GCM` tests, and no capability is added (Open risk R5).
+- **Timing.** A tag is compared by `oxicrypt_module::ct_eq`, whose evidence is that of `prd/module.md`. A wrong tag and a record with no content type return different results and take different times, since the first is refused before decryption; only the holder of the key can make the second, so nothing is hidden by making them alike. `tools/ct-validation` has the target `tls13_open_padding`, which times the open of two records of one length, one with no padding and one that is padding but for its content type, each on a fresh key, and the control `tls13_open_padding_leaky` under `fixture`, which scans back from the end and must be reported as a leak.
+
+### One comparison for the family
+
+Every comparison of a computed authentication value with a received one, and of two key halves, is made by `oxicrypt_module::ct_eq` (`prd/module.md`): the GCM tag in `gcm_decrypt` and in both record opens, the CCM tag, the KW integrity value, the CMAC in `cmac_verify`, and the two halves of an XTS key. No other function of `oxicrypt-aes` or `oxicrypt-cmac` compares two byte strings. CCM keeps its rule that a malformed input and a wrong tag are not told apart: the result of `ct_eq` and the malformed flag are combined without a branch. KWP's integrity check stays in `kwp_icv_fault`, which tests a prefix, a length range and padding in one pass and is not an equality of two strings; `byte_comparisons_are_listed` names it with that reason. The timing targets `cmac_verify` and `ccm_open_invalid` of `tools/ct-validation`, and their controls, measure the functions as they call `ct_eq`.
+
 ### Accelerated implementations
 
 The operations of `oxicrypt-aes` with more than one implementation are the AES block function, whose dispatch sites are `encrypt_block_with` and `decrypt_block_with` in `block.rs`, and the GHASH multiplication, whose dispatch site is `gf_mul` in `modes.rs`. The rules they follow are those of `prd/module.md` ("Dispatch, probes and self-tests: the rules every family follows"); this section states only what is AES's own.
@@ -235,9 +316,39 @@ Output is staged and copied only on success, after the state is read again. If a
 
 The header states for every function each code it can return, `AlgorithmRestricted = 6`, `EntropyUnavailable = 33` and `Internal = 255` included, in the order above. Each AES and CMAC entry of `docs/llm-api-manifest/llm-api.yaml` lists the same errors in the same order as the header or rustdoc of its function. Its general statement that a failed unwrap leaves `out` unwritten gains the exception for a refused later copy.
 
+**TLS record keys in C.** Twelve functions and two handle types, `OxiAesTls13Key` and `OxiAesTls12Key`, in `crates/oxicrypt-ffi/src/aes.rs`:
+
+```c
+int oxi_aes_tls13_seal_key_new(const uint8_t *key, uintptr_t key_len, const uint8_t *iv /* 12 */, OxiAesTls13Key **out);
+int oxi_aes_tls13_open_key_new(const uint8_t *key, uintptr_t key_len, const uint8_t *iv /* 12 */, uint64_t skip_bytes, OxiAesTls13Key **out);
+int oxi_aes_tls13_seal(OxiAesTls13Key *k, uint8_t content_type, const uint8_t *content, uintptr_t content_len, uintptr_t padding_len, uint8_t *record_out, uintptr_t record_cap, uintptr_t *written);
+int oxi_aes_tls13_open(OxiAesTls13Key *k, const uint8_t *record, uintptr_t record_len, uint8_t *content_out, uintptr_t content_cap, uint8_t *content_type_out, uintptr_t *written);
+int oxi_aes_tls13_key_records_left(OxiAesTls13Key *k, uint64_t *out);
+void oxi_aes_tls13_key_free(OxiAesTls13Key *k);
+
+int oxi_aes_tls12_seal_key_new(const uint8_t *key, uintptr_t key_len, const uint8_t *salt /* 4 */, OxiAesTls12Key **out);
+int oxi_aes_tls12_open_key_new(const uint8_t *key, uintptr_t key_len, const uint8_t *salt /* 4 */, OxiAesTls12Key **out);
+int oxi_aes_tls12_seal(OxiAesTls12Key *k, uint8_t content_type, const uint8_t *content, uintptr_t content_len, uint8_t *record_out, uintptr_t record_cap, uintptr_t *written);
+int oxi_aes_tls12_open(OxiAesTls12Key *k, const uint8_t *record, uintptr_t record_len, uint8_t *content_out, uintptr_t content_cap, uint8_t *content_type_out, uintptr_t *written);
+int oxi_aes_tls12_key_records_left(OxiAesTls12Key *k, uint64_t *out);
+void oxi_aes_tls12_key_free(OxiAesTls12Key *k);
+```
+
+They follow the six steps above, with these particulars.
+
+- **One call at a time.** A record handle serves one call at a time, since each call changes its sequence number. A second call while one runs returns `Busy = 32` and changes nothing, by the hold word that the hash handles of `prd/hash-and-hmac.md` use. `_key_free` needs exclusive use, as every free function does.
+- **Step 1.** The required pointers are the handle, `key`, `iv` or `salt`, `record`, `record_out`, `content_out`, `content_type_out`, `written` and `out`. `content` is optional. `content_len`, `padding_len`, `record_len`, `record_cap` and `content_cap` are held to `isize::MAX`, and an output that shares a byte with an input or with the handle is `InvalidInput = 5`.
+- **After step 3,** on a seal, an open or a count query: the handle belongs to this process, `InvalidInput = 5`; it is not in use, `Busy = 32`; on a seal or an open it is of the direction called, `InvalidInput = 5`; on a seal or an open it is not closed and not at its limit, `KeyExhausted = 34`, before any byte of a record is read.
+- **Step 5.** Content type 0 on a TLS 1.3 seal is `InvalidInput = 5`. Content, padding or a record over its limit is `InvalidPayloadLength = 26`. A record whose length field disagrees with `record_len`, or is under the minimum, is `LengthMismatch = 23`. A `record_cap` or `content_cap` under what the call needs is `BufferTooSmall = 11`, and on an open the need is the length of the decrypted body, which a TLS 1.3 caller knows from `record_len` before the padding is known.
+- **Step 6.** `Internal = 255` when the staging memory cannot be had, which a seal asks for before it takes its sequence number; `TagMismatch = 22`; `InvalidInput = 5` for a TLS 1.3 record that verifies and holds no content type.
+- **Output.** A seal stages the record and an open the content, and each copies to the caller only after the state is read again, as every operation of this interface does. A call that fails before its first copy leaves every output untouched. An open makes three copies, the content, the content type and the length; if the state check before a later one refuses, the earlier ones are zeroized, as "The C interface" rules, and the call returns `1`.
+- **Fuzzing, the header and the ABI.** The twelve functions join the fuzz target of this family and the header, and the eight that take an existing handle join the tables of the `c-integration` cases `test_buffer_contract` and `test_key_handle_kind_checked`. The header which states for each every code in the order above. Twelve lines are appended to `crates/oxicrypt-ffi/abi/v4.txt`. `OXI_ABI_VERSION` stays 4, and no status code is added.
+
 ### The `oxicrypt` crate
 
-Every C function has its method already. Three things change.
+The record keys have the types `AesTls13Key` and `AesTls12Key`, and `Module` has one method for each of the ten C functions that is not a free function: `aes_tls13_seal_key`, `aes_tls13_open_key`, `aes_tls13_seal`, `aes_tls13_open`, `aes_tls13_records_left`, and the same five with `tls12`. A seal and an open take the key by `&mut`. An open returns the content type and the content length. Dropping a key calls its free function.
+
+Every other C function has its method already. Three things change.
 
 - A method checks only what the C signature cannot carry: that an output, a tag or a MAC has the size the library will write or read. Before it refuses for that reason it asks the library for the module state, so a module that is not operational is reported first.
 - The GCM limits are the library's to check. `aes_gcm_seal_vec` and `aes_gcm_open_vec` still check the text limit before they allocate, and they too ask for the module state before they refuse.
@@ -260,6 +371,21 @@ Every C function has its method already. Three things change.
 | Module fails during an operation | the next block, or the final state check | output zeroized; `NotOperational`; the count stays spent |
 | Process forked | child uses an inherited key | it works, with its own copy of the count; the operator sums the counts |
 | Process forked | child seals with an inherited DRBG | refused, as `prd/drbg.md` states, before an invocation is spent in C |
+| Record key empty | a seal, an open | `InvalidInput`; output untouched |
+| Record key empty or set | a setter succeeds | key set for that direction, sequence number 0, skipping as given |
+| Record key being set | the module fails while the schedule is derived | key empty; `NotOperational` |
+| Record key set to seal | `open`, or set to open and `seal` | `InvalidInput`; the key is unchanged |
+| Seal key below its limit | `seal` | the sequence number is taken and advanced, then the record is sealed |
+| Seal key at 23,726,566 records | `seal` | `KeyExhausted`; nothing written; it stays exhausted |
+| Open key | a record that verifies and is well formed | content returned; the sequence number advances |
+| Open key | a failed open | `TagMismatch` or `InvalidInput`; the key is closed |
+| Open key set to skip, no record opened yet | a tag that does not verify, within `skip_bytes` | `TagMismatch`; the body's length counted; the sequence number stays at 0 |
+| Open key set to skip, no record opened yet | a tag that does not verify, past `skip_bytes` | `TagMismatch`; the key is closed |
+| Open key set to skip | the first record that opens | content returned; the skipping is over for good |
+| Seal key | a seal fails after its number is taken | the error; the key is closed |
+| Open key closed, or at 2^64 − 1 records | `open` | `KeyExhausted`; the record is not read |
+| Process forked | child uses an inherited record key | `InvalidInput`; the key is unchanged in both processes |
+| Record handle in use | a second call in C | `Busy = 32`; nothing changes |
 
 ## Failure paths
 
@@ -277,6 +403,12 @@ Every C function has its method already. Three things change.
 | Stored XTS data was changed | the decryption of what was read | success: XTS does not detect it |
 | Wrong buffer size | output untouched in Rust, except that the four unwraps zeroize it; zeroized by the `oxicrypt` crate | `LengthMismatch` or `InvalidTagLength`; `NotBlockAligned` for CBC and ECB |
 | Out of memory in C | output and `*out` untouched | `Internal = 255` |
+| A TLS record's tag does not verify | output untouched | `TagMismatch` / `22`; the key is closed unless it is skipping |
+| A TLS 1.3 record verifies and holds no content type | output zeroized in Rust, untouched in C | `InvalidInput` / `5`; the key is closed |
+| A TLS record's length field is wrong, or the record is over its limit | output untouched; the key unchanged | `LengthMismatch` / `23`; `InvalidPayloadLength` / `26` |
+| A seal fails after its sequence number is taken | output zeroized in Rust, untouched in C | the error; the key is closed |
+| A record key is closed or at its limit | output untouched; no record byte read | `KeyExhausted` / `34` |
+| A record key is used by another process | output untouched; the key unchanged | `InvalidInput` / `5` |
 
 ## Numbers
 
@@ -302,6 +434,16 @@ Every C function has its method already. Three things change.
 | XTS block-cipher calls | 1, plus 1 for each block or part of one | IEEE Std 1619-2007 §5.3.2 | one data unit |
 | CMAC length | 8 to 16 bytes | SP 800-38B A.2 | one key |
 | CMAC messages per key | 2^48, not enforced | SP 800-38B Appendix B, a recommendation | one key, stated to the operator |
+| Records sealed per record key | 23,726,566 | the whole number below 2^24.5 = 2^24 × √2 = 23,726,566.4; RFC 8446 §5.5, RFC 9325 §4.4 | one direction of one connection, between key changes |
+| Records opened per record key | 2^64 − 1 | the sequence number does not wrap; RFC 8446 §5.3, RFC 5246 §6.1 | one direction of one connection |
+| Record key IV value | 12 bytes for TLS 1.3, 4 bytes for TLS 1.2 | RFC 8446 §5.3; RFC 5288 §3 | one key |
+| TLS record content | 0 to 2^14 bytes, with the TLS 1.3 padding counted in | RFC 8446 §5.4; RFC 5246 §6.2.1 | one record |
+| TLS record, longest | 16,406 bytes for TLS 1.3, 16,413 for TLS 1.2 | 5 + 2^14 + 1 + 16; 5 + 8 + 2^14 + 16 | one seal or open |
+| TLS record, shortest | 22 bytes for TLS 1.3, 29 for TLS 1.2 | 5 + 1 + 16; 5 + 8 + 16 | one open |
+| Failed opens a key tolerates | 0; for a TLS 1.3 key set to skip, record bodies up to `skip_bytes` in total before its first record opens | RFC 8446 §5.2; §4.2.10 | one key |
+| Record-key services | 4 | two key sizes, two TLS versions | the profile tables |
+| Record-key self-tests | 4 | a seal and an open for each TLS version | power-up |
+| Record-key C functions | 12 | six for each TLS version | header, `abi/v4.txt`, fuzz coverage |
 | Throughput budget | within 3 percent of the parent commit | chosen, to catch an unintended cost; the change adds one atomic read to each call | GCM encryption of 64 bytes and of 16 KiB |
 
 ## Platform behaviour relied on
@@ -352,6 +494,7 @@ The last column says what this change does with each function. "Test-only" funct
 | New: the modules `oxicrypt_aes_accel::aes_ni` and `oxicrypt_aes_accel::pclmul`, each with `available`, `tested`, its serving functions and `self_test` | n/a | n/a | n/a | n/a | Y | n/a | n/a | Y | Y | Y | n/a | n/a | consistent |
 | `schedule_wipes`, `error_after_next_expansion` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | test-only |
 | `fail_at`, `reached`, `schedule_is_zero` (the `seam` module of `oxicrypt-aes`) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | test-only |
+| `runs` (the `seam` module of `oxicrypt-aes`), the count of runs of one implementation on the calling thread, and `served` in `aes_ni` and in `pclmul`, the count of calls an implementation served outside its self-test, compiled only under `cfg(test)` or `fault-injection` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | test-only |
 | `check_cbc_len`, `check_gcm_lengths`, `check_ccm_lengths`, `check_xts_len`, `check_kw_plaintext_len`, `check_kw_ciphertext_len`, `check_kwp_ciphertext_len`, `kwp_wrapped_len` (hidden length checks that read lengths and no key) | n/a | n/a | n/a | n/a | Y | n/a | n/a | n/a | n/a | Y | Y | n/a | consistent |
 | Dispatch sites `encrypt_block_with`, `decrypt_block_with`, `gf_mul` | n/a | n/a | n/a | Y | n/a | n/a | n/a | n/a | Y | Y | n/a | n/a | consistent, reads the acceleration setting |
 | New: the implementation self-test entries of "Accelerated implementations" and `IMPLEMENTATIONS` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | Y | n/a | n/a | consistent |
@@ -371,6 +514,18 @@ The last column says what this change does with each function. "Test-only" funct
 | `aes_kwp_wrap`, `aes_kwp_wrap_inverse` | n/a | n/a | n/a | Y | Y | n/a | Y | Y | Y | Y | N | n/a | in scope |
 | `aes_kwp_unwrap`, `aes_kwp_unwrap_inverse` | n/a | n/a | n/a | Y | Y | Y | Y | Y | Y | Y | N | n/a | in scope |
 | `aes_cmac_verify` | n/a | n/a | n/a | N | Y | n/a | N | n/a | Y | Y | N | n/a | in scope |
+| New: `new` (`Tls13RecordKey`, `Tls12RecordKey`) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | consistent |
+| New: `set_seal_key`, `set_open_key` (both record keys), `set_open_key_skipping` (`Tls13RecordKey`) | n/a | n/a | n/a | Y | Y | n/a | Y | Y | Y | Y | Y | n/a | consistent |
+| New: `seal` (both record keys) | n/a | n/a | n/a | Y | Y | n/a | Y | Y | Y | Y | Y | n/a | consistent |
+| New: `open` (both record keys) | n/a | n/a | n/a | Y | Y | Y | Y | Y | Y | Y | Y | n/a | consistent |
+| New: `records_left` (both record keys) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | consistent |
+| New: `preset_sequence` (both record keys) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | test-only |
+| New: `oxi_aes_tls13_seal_key_new`, `oxi_aes_tls13_open_key_new`, `oxi_aes_tls12_seal_key_new`, `oxi_aes_tls12_open_key_new` | Y | Y | Y | Y | Y | n/a | Y | Y | Y | Y | Y | Y | consistent |
+| New: `oxi_aes_tls13_seal`, `oxi_aes_tls12_seal` | Y | Y | Y | Y | Y | n/a | Y | Y | Y | Y | Y | Y | consistent |
+| New: `oxi_aes_tls13_open`, `oxi_aes_tls12_open` | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | consistent |
+| New: `oxi_aes_tls13_key_records_left`, `oxi_aes_tls12_key_records_left` | Y | Y | Y | n/a | n/a | n/a | Y | Y | n/a | Y | Y | Y | consistent |
+| New: `oxi_aes_tls13_key_free`, `oxi_aes_tls12_key_free` | Y | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | Y | n/a | Y | consistent |
+| New: `aes_tls13_seal_key`, `aes_tls13_open_key`, `aes_tls13_seal`, `aes_tls13_open`, `aes_tls13_records_left`, `aes_tls12_seal_key`, `aes_tls12_open_key`, `aes_tls12_seal`, `aes_tls12_open`, `aes_tls12_records_left` | n/a | n/a | n/a | Y | Y | Y | Y | Y | Y | Y | Y | n/a | consistent |
 
 ## Memory safety and verification
 
@@ -382,6 +537,8 @@ The last column says what this change does with each function. "Test-only" funct
 | Miri | the unit tests of `oxicrypt-aes`, `oxicrypt-cmac` and `aes.rs` | no undefined behaviour on the paths they run; tests that start a child process are skipped by name. The `aes.rs` tests run one in each process with `fault-injection`, as the DRBG tests of `oxicrypt-ffi` do, and their setup installs the fixed seed draw those tests use, since Miri cannot run the entropy source | in scope |
 
 With XTS the same checks cover its functions: its four C functions join the fuzz target, its tests run under Miri, and Kani proves its length limits and that its multiplication by α equals the definition of IEEE Std 1619-2007 §5.2 for every block.
+
+The same checks cover the record keys. Their twelve C functions join the fuzz target, which also asserts that no two successful seals of one TLS 1.2 handle return the same explicit bytes. Their unit tests run under Miri. Kani proves four things in `oxicrypt-aes`, each listed in `scripts/check-kani-proofs.sh`: `tls13_nonce_is_iv_xor_sequence`, that the IV equals the definition of RFC 8446 §5.3 for every IV value and sequence number; `tls12_nonce_and_aad_match_definition`, the same for the IV and the 13 bytes of additional data of TLS 1.2; `record_lengths_accept_exactly_the_stated`, that the length checks of both versions accept exactly the lengths this document states; and `tls13_padding_scan_finds_last_nonzero`, that the scan returns the last byte that is not zero and its position, or none, for every plaintext of up to 24 bytes.
 
 **Tests that can pass on broken code.** Four tests or checks of today's code are strengthened (issue #318). The test of the C result codes compares each `ModeError` variant with its own expected code, and not only with the others. CI requires a `PASS` line for every test of this family that exists only under `fault-injection`, the new ones included, so a test that stops being compiled fails the build. The key-wrap wipe test asserts only over bytes that exist. The encoding of the length of CCM's associated data becomes a function of its own, so that Miri can test its six-byte form without 65 KB of data.
 
@@ -413,35 +570,18 @@ The Security Policy is held outside this repository. Its edits are one pull requ
 - **Processor acceleration (IG 2.3.C).** `prd/module.md` lists the statements on the setting, the accelerators claimed, the implementations per algorithm, their self-tests and register contents, and quotes the known list. This family supplies the rows of the implementation table that "Accelerated implementations" names, AES-NI as the accelerator its block function uses, and carry-less multiplication as the instructions of its accelerated GHASH multiplication, which the known list does not name. The self-test list states that each implementation of the AES block function runs an AES-256-GCM known answer of its own, and gives the total of the AES group as the algorithm self-tests plus one per implementation.
 - **Key transport (IG D.G).** The GCM and CCM rows cite SP 800-38F.
 - **Names.** `kw_wrap_inverse` and its three siblings, and `ctr`, under their real names. KWP's integrity check is described as it is: four bytes, a length range and the padding.
+- **TLS record protection (IG C.H Scenario 1, IG D.C).** Four rows of the approved services table, AES-128-GCM and AES-256-GCM under TLS 1.2 and under TLS 1.3, each with its Rust and C functions and its profiles. The statement that the module is compatible with the record protection of TLS 1.2 and of TLS 1.3 and supports the AES-GCM cipher suites of SP 800-52 Rev. 2 section 3.3.1 at those two key sizes, with the suites listed. How each IV is built, in the words of the Standards rows. That the sequence number is held and advanced inside the module, starts at 0 and cannot be set. That a key refuses to seal after 23,726,566 records and to open after 2^64 − 1, long before a sequence number would wrap, and that the application then rekeys, or runs a new handshake under TLS 1.2, and sets a new record key. That the key and IV values are entered by the application that negotiated them, and that compliance with C.H is shown by its path ii. That no part of TLS other than the approved algorithms and the key derivation functions has been tested by the CAVP and CMVP. The duties the calling TLS implementation keeps, as "What the TLS implementation keeps" lists them. The statements C.H asks of the Validation Test Report, on compatibility, on the counter and its exhaustion and on restoration, are given to the laboratory in the same words. The policy nowhere says that no function builds a GCM IV for a protocol.
+- **TLS record keys, User Guide.** After a loss of power, or the end of the process for any reason, a new key is established by a new handshake: a record key is never saved, restored or carried to another process. A record key serves one direction of one connection. Every setter is given key material that was newly established and that no setter has had before for sealing: the same key bytes are never set to seal a second time, in another record key or in the same one, which would start again at 0, and never in a seal key and a `GcmKey`. The module cannot see this and does not enforce it. The peer's open key holds the same bytes, as the protocol requires. An application whose seal or open fails or returns `KeyExhausted` ends the connection, and sends its alert on the first failure.
+- **TLS record keys, SSPs and self-tests.** The traffic key and its IV value join the SSP table as CSPs entered by the application and zeroized when the key is set again, dropped or freed; the sequence number is listed as not secret. The four self-tests join the self-test list with their key sizes and directions, and every total that counts the AES group changes.
+- **Failed opens.** The module closes a record key at its first failed open. The one exception is a TLS 1.3 key set to skip rejected early data, which tolerates records that do not verify, up to the number of bytes the application set, until its first record opens. The operator rule on failed GCM verifications names record keys as the exception.
 
-## Compatibility
+## This revision
 
-`OXI_ABI_VERSION` stays 4. No C symbol is removed or changed in signature.
+Everything below is measured against release 0.28.0. `OXI_ABI_VERSION` stays 4. No C symbol is removed or changed in signature.
 
-For C callers:
+**TLS record keys are an addition.** `Tls13RecordKey` and `Tls12RecordKey` in `oxicrypt-aes`, four values of `Service`, four power-up self-tests, twelve C functions and two handle types with twelve lines appended to `crates/oxicrypt-ffi/abi/v4.txt`, and two types and ten methods in the `oxicrypt` crate. `oxicrypt-aes` depends on `oxicrypt-platform`. Nothing breaks for a caller. `oxi selftest` lists four more entries in the AES group.
 
-- When XTS ships: four functions, one handle type and two services are added, which a program built against an earlier header does not see.
-- A constructor given a NULL `key` with a `key_len` of 0 returns `10`, not `5`.
-- A NULL required pointer given with a handle of another mode returns `10`, not `5`.
-- `oxi_aes_gcm_seal` reports a DRBG that is in use or belongs to another process before a text or AAD over its limit.
-- The order of checks changes. With the module not operational, a required pointer that is NULL now returns `10` and every other fault of step 1 returns `5`, a handle of another mode included, not `1`.
-- A NULL optional pointer with a non-zero length returns `5`, not `10`.
-- A constructor given a key the profile refuses together with a tag length, MAC length, count or limit that is not valid returns `6`.
-- `oxi_aes_ccm_open` charges the key's count for a ciphertext too long for its nonce, and takes as long as for a wrong tag.
-- KWP refuses plaintext over 2^32 − 8 bytes with `26`. An unwrap over the limit returns `26`, not `22`, when its length is a multiple of 8. A ciphertext of 2^32 + 8 bytes, which unwraps today, is refused.
-- A constructor returns `1` if the module fails while it runs.
-
-For Rust callers of the module crates:
-
-- Keys are made with `new()` and `set_key`. The old constructors are gone.
-- `ecb_encrypt`, `ecb_decrypt` and the five raw functions need the feature `testing-interfaces`.
-- A failed encryption zeroizes its output. A call that finishes after the module has failed returns `NotOperational`.
-- KWP has the new limit.
-
-For callers of the `oxicrypt` crate:
-
-- `aes_gcm_open_vec` returns `Plaintext`, not `Vec<u8>`.
-- On a module that is not operational, a wrong buffer size returns `NotOperational`.
+**The family's comparisons move to `oxicrypt_module::ct_eq`.** No result, code or signature changes. The private functions `ct_eq` of `oxicrypt-cmac` and `ct_eq8` and `difference` of `oxicrypt-aes` are removed.
 
 The removal of `accel-aes` ("Accelerated implementations") breaks a build that names it, as `prd/module.md` states. The crate-level functions of `oxicrypt-aes-accel` are replaced by the modules `aes_ni` and `pclmul`, whose serving functions return `false` until the module's self-test has passed in the process, and the crate depends on `oxicrypt-zeroize`. A caller who changes nothing runs the portable AES code, as a default build does today.
 
@@ -466,6 +606,27 @@ The removal of `accel-aes` ("Accelerated implementations") breaks a build that n
 - The multiplication in a block-function entry (rule 2): the portable one, so that each entry runs one implementation under test and a failure names it.
 - The GHASH self-test vector (rule 2): the AES-256-GCM vector the group already uses, run with the multiplication under test and the portable block function, because no NIST-issued vector exists for a single GHASH multiplication.
 - Names of the accelerated modules (rule 2): `aes_ni` and `pclmul`, with the list names `aes-ni` and `pclmul`.
+- TLS record limit: a record key refuses to seal past 2^24.5 records and reports the records left. Rejected: the 2^64 wrap alone, which IG C.H requires and which leaves the limit of RFC 8446 §5.5 to every caller.
+- Record keys, not a nonce function (rule 2): the module seals and opens whole records. Rejected: a function that returns the next IV, or a GCM encryption that takes a sequence number, either of which lets a caller pair a key with an IV the module did not count.
+- One direction for each record key (rule 2): fixed when the key is set. A key that both sealed and opened would need two sequence numbers and would let one be mistaken for the other.
+- The sequence number (rule 2): starts at 0 and cannot be set, in either direction. Rejected: a setter for resumed or migrated connections, which is the IV restoration that IG C.H Scenario 3a answers with a new key.
+- TLS 1.2 explicit bytes (rule 2): the sequence number, by RFC 9325 §7.2.1. Rejected: a caller-chosen or random value, which RFC 5288 allows.
+- Failed opens (rule 2): the first one closes the key. Rejected: no rule in the module, which leaves RFC 8446 §5.2 to every caller.
+- Skipping rejected early data (rule 2): a TLS 1.3 open key can be set to tolerate records that do not verify, bounded in bytes of record body and ended by the first record that opens, as RFC 8446 §4.2.10 describes. Rejected: no such key, which a server that rejects early data cannot use; a bound in records, which the byte limit of the protocol does not give; a tolerance that lasts after a record has opened, which would accept forgeries for the rest of the key's life. The bytes counted are those of the record body, which is all a receiver can measure of a record it cannot open.
+- A seal that fails after its number is taken (rule 2): closes the key. Rejected: a spent number, which silently breaks every later record at the peer; a number returned to the key, which a failure in the middle of an encryption could turn into a second encryption under one IV.
+- TLS 1.3 padding scan (rule 2): one pass with no branch on a byte, so that timing does not tell the padding length that padding is there to hide. Rejected: a scan back from the end, as RFC 8446 §5.4 describes the result.
+- Header bytes on open (rule 2): the type and version bytes are authenticated as received and not compared with constants, in both versions. A wrong byte fails the tag.
+- Result codes of a record key (rule 2): `KeyExhausted` for a key at its seal limit, at the wrap, or closed by failed opens, each of which is a limit on the key's use that is spent; `InvalidInput` for a key of the other direction, a key of another process, content type 0 and a record with no content type, none of which an existing code names. No code is added.
+- Another process (rule 2): refused in both directions. Rejected: refusing the seal alone, which leaves two processes opening one stream with two sequence numbers.
+- Key sizes and services (rule 2): AES-128 and AES-256, the sizes of the AES-GCM cipher suites of SP 800-52 Rev. 2 section 3.3.1, as four services of their own so that the Security Policy and the profiles can name TLS record protection apart from GCM with a random IV. Each follows the profile admission of the GCM service of its size; the admission of the TLS key derivation services is `prd/tls-kdf.md`'s.
+- Record-key self-tests (rule 2): four, so that the IV and additional-data construction of each version and direction runs at power-up, as the XTS tests do for its tweak arithmetic. IG 10.3.A requires none beyond the GCM tests.
+- C record handles (rule 2): one call at a time with `Busy = 32`. Rejected: an atomic sequence number shared by concurrent calls, which would seal records in an order the caller cannot know.
+- A wrong tag and a record with no content type (rule 2): different results and different times. The first is refused before decryption, and only the holder of the key can make the second, so nothing is hidden by making them alike.
+- Length and buffer codes of a record key (rule 2): those the modes of this document use. `InvalidPayloadLength` for content or a record over its limit, `LengthMismatch` for a record whose length field is wrong, and for a short output buffer `LengthMismatch` in Rust and `BufferTooSmall = 11` in C, as KWP has it.
+- One C constructor for the TLS 1.3 open key (rule 2): `skip_bytes` of 0 is the key of `set_open_key`, and any other value the key of `set_open_key_skipping`.
+- Self-test key sizes (rule 2): AES-128 for TLS 1.3, the key size of the published trace, and AES-256 for TLS 1.2, so that both key sizes of the record services run at power-up.
+- The sequence number is not secret (rule 2): it is the count of records on the connection, which an observer of the connection has. The key and the IV value are the secrets, by IG C.H Additional Comment 10.
+- The family's comparisons: moved to `oxicrypt_module::ct_eq` in this revision, as `prd/module.md` rules, with KWP's combined check named as the one that stays.
 
 **What is out of scope**
 
@@ -483,11 +644,18 @@ The removal of `accel-aes` ("Accelerated implementations") breaks a build that n
 | R1 | The laboratory or CMVP does not accept a CCM decryption that returns an empty payload | the question, with both sentences and the step, put to the laboratory before submission; refusing empty payloads in both directions is one length check |
 | R2 | A malformed CCM input can still be told from a wrong tag by timing | a `ccm_open_invalid` target in `tools/ct-validation`, run on a prototype before the rest of the build |
 | R3 | The inverse cipher of each AES block implementation is self-tested as one raw block decryption, which the example of IG 10.3.A Resolution item 1.c accepts. A laboratory may read GeneralNote5 as asking for a known answer of a mode that uses the inverse cipher, on each implementation | the question put to the laboratory before submission. If it asks for one, each block-function entry also runs the KW inverse-cipher known answer on its implementation: `kw_wrap_inverse_core` and `kw_unwrap_inverse_core` (`crates/oxicrypt-aes/src/kw.rs`) are crate-private and generic over `BlockCipher`, as the GCM cores are, so the entry needs no new core and adds no entry to the list |
+| R4 | IG C.H path ii asks the laboratory to check a TLS implementation that relies on the module against an independent one. The module holds none | a TLS implementation built on the record keys and the TLS key derivation services, shown to the laboratory against an independent peer for TLS 1.2 and for TLS 1.3, each separately, with a record of each session that was established; without one for a version, that version's two services are not claimed |
+| R5 | The ACVP registration of AES-GCM may need to declare IV generation by TLS for the record keys, and the standards library holds no ACVP specification for the symmetric modes | add that specification to the library and read its IV generation modes; put the registration to the laboratory before submission. A change is to the harness's registration and to no interface |
+| R6 | A laboratory may ask how the skipping of rejected early data is bounded, or hold that the bound belongs to the application | the question put to the laboratory with RFC 8446 §4.2.10 and this document's rule; the skipping is not removed on its answer, since a TLS 1.3 server needs it, and a change of who counts the bytes is an amendment of this document |
 
 ## Out of scope
 
 - An AES without a secret-indexed table, whether bit-sliced or with a computed S-box. It removes the one access that depends on a secret, and needs its own specification and measurements.
-- GCM IVs built by a protocol (IG C.H Scenario 1). No function claims it.
+- GCM IVs built by a protocol other than TLS 1.2 and TLS 1.3: IPsec, SSH, MACsec and the rest of IG C.H Scenario 1.
+- DTLS, whose records carry their own sequence numbers and may arrive out of order, and QUIC.
+- The rest of TLS: the handshake, alerts, fragmentation, the choice of padding and of when to rekey. The TLS key derivation functions are in `prd/tls-kdf.md`.
+- Record protection with AES-CCM or with ChaCha20-Poly1305, record keys of 24 bytes, and sealing or opening a record in place.
+- Saving, restoring or exporting a record key or its sequence number.
 - Generating XTS keys, the key backup format of IEEE Std 1619-2007 clause 7, XTS on the accelerated path beyond the block function it already offers, and any on-disk format.
 - SP 800-38E Revision 1. It is a draft that moves the reference to the 2025 edition of the IEEE standard. XTS is checked against it when it is final.
 - The acceleration setting, the list of implementations, the validated configuration and the testing of both executions: `prd/module.md`.

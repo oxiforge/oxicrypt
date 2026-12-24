@@ -1,4 +1,4 @@
-# The module is initialized once, with an algorithm profile and an acceleration setting, in one validated configuration
+# The module is initialized once, with an algorithm profile and an acceleration setting, in one validated configuration, and compares secret values in constant time
 
 Status: approved, with its acceptance criteria in `ISA.md`, by the merge of the pull request that adds this file.
 
@@ -14,16 +14,18 @@ Status: approved, with its acceptance criteria in `ISA.md`, by the merge of the 
 - **Initializer.** A function that starts the module: it runs the power-up self-tests and, when they pass, stores the profile and the setting.
 - **Validated configuration.** The build of the library that is submitted for validation, as `docs/validation/validated-configuration.toml` defines it.
 - **Accelerated crate.** A crate that holds accelerated implementations and no portable one, such as `oxicrypt-sha-accel`. The validated-configuration definition lists them.
+- **Constant-time comparison.** A comparison of two byte strings whose running time depends on their length and not on their contents, so that the time it takes does not tell an observer where the strings first differ.
+- **Final state check.** A read of the module state after a function's last computation and before it releases output or a verdict, by `oxicrypt_module::require_operational_for_output`.
 
 ## Review scope
 
-- `crates/oxicrypt-module/src/lib.rs`: `initialize_with*`, `active_profile`
-- `crates/oxicrypt-ffi/src/lib.rs`: `oxi_init*`, `oxi_active_*`
-- `crates/oxicrypt-ffi/include/oxicrypt.h`: `oxi_init*`, `oxi_active_*`
-- `oxicrypt/src/module.rs`: `init*`
+- `crates/oxicrypt-module/src/lib.rs`: `initialize_with*`, `active_profile`, `ct_eq`, `secret_eq`
+- `crates/oxicrypt-ffi/src/lib.rs`: `oxi_init*`, `oxi_active_*`, `oxi_secret_eq`
+- `crates/oxicrypt-ffi/include/oxicrypt.h`: `oxi_init*`, `oxi_active_*`, `oxi_secret_eq`
+- `oxicrypt/src/module.rs`: `init*`, `secret_eq`
 - `crates/oxicrypt-zeroize/src/lib.rs`: `zeroize_m*`
 
-This document covers the part of the module surface that chooses and reports how the module is configured: the initializers, the readers of the profile, and what this feature adds beside them. From `oxicrypt-zeroize` it covers only the zeroizing functions for vector types that this feature adds. The rest of `oxicrypt-module` (the state machine, the service gate, the profile tables) is not reviewed here and has no document yet. The code of the accelerated crates and of the dispatch sites is reviewed in the family documents: `prd/hash-and-hmac.md` for SHA-256 and Keccak, `prd/aes.md` for AES and GHASH.
+This document covers the part of the module surface that chooses and reports how the module is configured: the initializers, the readers of the profile, and what this feature adds beside them. It also covers the module's one constant-time comparison, which every family crate calls and which a caller reaches as a function of its own. From `oxicrypt-zeroize` it covers only the zeroizing functions for vector types that this feature adds. The rest of `oxicrypt-module` (the state machine, the service gate, the profile tables) is not reviewed here and has no document yet. The code of the accelerated crates and of the dispatch sites is reviewed in the family documents: `prd/hash-and-hmac.md` for SHA-256 and Keccak, `prd/aes.md` for AES and GHASH.
 
 ## Standards
 
@@ -39,6 +41,10 @@ This document covers the part of the module surface that chooses and reports how
 | A self-test per implementation | `NIST.FIPS-140-3-IG` 10.3.A GeneralNote1 | "If the module contains different implementations (e.g., separate libraries, or two instances on the same or different hardware) of a single algorithm in an approved mode, each implementation of this algorithm shall be self-tested separately." | Each implementation behind a dispatch site has one power-up self-test that calls it directly, whatever the acceleration setting. |
 | Self-tests before first use | `ISO.IEC.19790-2012` §7.10.3.2 | "The conditional test shall [10.27] be performed prior to the first operational use of the cryptographic algorithm." | An accelerated implementation serves a dispatch site only after its own self-test has passed in this process, whatever list the module was initialized with, and the setting is stored only after every self-test of the list has passed. |
 | The accelerator in the Security Policy | `NIST.FIPS-140-3-IG` 2.3.C Additional Comment 8 | "PAA/PAI shall be illustrated in the module/TOEPP Security Policy diagram and clearly stated as a component in the related text description." | The Security Policy section lists the statement. |
+| A documented defence against a timing attack is a claim | `NIST.FIPS-140-3-IG` 12.A Resolution | "If a cryptographic module has been purposely designed, built and publicly documented to mitigate one or more specific attacks, this section is applicable" | A comparison documented as constant-time is such a design. The Security Policy's section on the mitigation of other attacks names it, and the laboratory verifies the mechanism. |
+| Which section a timing defence falls under | `NIST.FIPS-140-3-IG` 12.A Additional Comments | "Until requirements of SP 800-140F are defined, non-invasive mechanisms fall under ISO/IEC 19790:2012 Section 7.12 Mitigation of other attacks." | The claim is made under section 7.12 and under no non-invasive security section. |
+| What the documents must say of it | `ISO.IEC.19790-2012` §7.12 | "then the module’s supporting documents shall [12.02] enumerate the attack(s) the module is designed to mitigate." | The attack named is the recovery of a secret value from the time a comparison takes. The Security Policy states the mechanism, how it is tested and its limit. |
+| No verdict in the error state | `ISO.IEC.19790-2012` §7.10.1 | "The cryptographic module shall not [10.09] perform any cryptographic operations or output control and data via the control and data output interface while in an error state." | `secret_eq` checks the module state before it compares and again before it returns either answer. |
 
 ## User outcomes
 
@@ -49,6 +55,8 @@ This document covers the part of the module surface that chooses and reports how
 **A testing laboratory** finds one written definition of the validated configuration in the repository, a test that holds the build to it, and an ACVP harness that runs every vector set under either setting as one harness binary.
 
 **A developer who adds an accelerated implementation** of an existing operation follows the list of "Adding an implementation" and changes nothing else.
+
+**A caller who holds two secret values**, such as a session cookie and the stored one, compares them with `secret_eq` in Rust or `oxi_secret_eq` in C and learns only whether they are equal. The time the call takes depends on their length alone. **A developer of a family crate** compares secret-dependent bytes with `ct_eq` and writes no comparison of their own.
 
 ## Interfaces
 
@@ -114,6 +122,27 @@ int oxi_implementation_info(size_t index, const char **algorithm, const char **n
 - `Module::implementations(self) -> Result<Vec<ImplementationInfo>, Error>`, the counterpart of the two list functions. `ImplementationInfo` has the public fields `algorithm: String`, `name: String` and `status: ImplementationStatus`, an enum of `NotTested`, `Tested` and `Selected`.
 
 The `oxi` tool initializes with the setting off, as it does today.
+
+### Comparing secret values
+
+```rust
+// oxicrypt-module
+#[doc(hidden)] pub fn ct_eq(a: &[u8], b: &[u8]) -> bool;
+#[must_use] pub fn secret_eq(a: &[u8], b: &[u8]) -> Result<bool, Error>;
+```
+
+```c
+int oxi_secret_eq(const uint8_t *a, const uint8_t *b, uintptr_t len);
+```
+
+- **What it is.** The module has one constant-time comparison of byte strings. It is not an approved security function: it has no `Service` value and no profile check, and every profile offers it. It lives in `oxicrypt-module` because its service form reads the module state and every crate that verifies a value depends on that crate.
+- **`ct_eq`** is the comparison itself. Strings of different lengths are unequal, and the function returns `false` for them at once: a length is not secret. For equal lengths it folds the exclusive-or of every pair of bytes into one accumulator byte, with no exit before the last pair, passes the accumulator through `core::hint::black_box`, and derives the answer from it by arithmetic, with no branch on it. The accumulator is a one-byte array that is zeroized before the function returns. `oxicrypt-module` depends on `oxicrypt-zeroize` for that and keeps `#![forbid(unsafe_code)]`. `ct_eq` reads no module state. It is the function a family crate calls inside a service that makes its own state checks, and it is outside the service interface, as the Security Policy says.
+- **`secret_eq`** is the service form. In order: `require_operational`, else `Error::NotOperational`; `ct_eq`; the final state check, on whose refusal it returns `Error::NotOperational` in place of either answer; then `Ok(true)` for equal strings and `Ok(false)` for unequal ones.
+- **`oxi_secret_eq`** compares two strings of one length. It checks in order: `a` or `b` NULL, `NullPointer = 10`, whatever `len`; `len` above `isize::MAX`, or a range that passes the end of the address space, `InvalidInput = 5`; then it calls `secret_eq` and returns `NotOperational = 1` for its refusal, `0` when the strings are equal and `TagMismatch = 22` when they differ. A `len` of 0 compares two empty strings, which are equal. The function writes nothing, so the two ranges may overlap or be the same range. A caller that treats every code but `0` as a rejection is correct under every outcome.
+- **The `oxicrypt` crate.** `Module::secret_eq(self, a: &[u8], b: &[u8]) -> Result<bool, Error>`. For slices of different lengths it asks the library for the module state, so that a module that is not operational is reported first, and then returns `Ok(false)`. Otherwise it calls `oxi_secret_eq` and returns `Ok(true)` for `0`, `Ok(false)` for `22` and the `Error` variant of any other code.
+- **One comparison in the module.** A crate inside the boundary compares secret-dependent bytes with `ct_eq` and holds no byte comparison of its own. Each family document names the functions of its crates that call it. The `tools/doc-guard` test `byte_comparisons_are_listed` reads the crates of the validated-configuration definition and finds, outside test code, every function whose name contains `ct_eq`, `eq8`, `bytes_eq`, `bytes_equal` or `difference`, every fold of exclusive-ors of bytes into an accumulator, and every comparison of two byte slices or byte arrays by `==`, `!=`, `eq`, `ne` or an iterator comparison. It fails on a site that is neither `oxicrypt_module::ct_eq` nor on the test's list. The list holds four kinds of entry, each with its reason: a check that its family document has reviewed and keeps, because it tests several conditions in one pass and is not an equality of two strings; a comparison of a number type (a field element, a scalar or a big integer, limb by limb), which is not a byte comparison; a comparison of values that are public, such as a length-prefixed identifier or a public key; and a comparison of secret-dependent bytes that a family review has not reached, with the family document that removes it. An entry whose site is gone fails the test, so the list shrinks with each review. A scan cannot tell a secret from a public value, so the review of each family document reads its entries of the second kind and confirms them.
+- **Test-only entry points.** `oxicrypt-module` has the default-off feature `fault-injection`, which holds one checkpoint between the comparison and the final state check of `secret_eq` and a count of the zeroize calls of `ct_eq`. `oxicrypt-ffi` forwards its feature of that name to it. The validated build fails `validated_build_matches_its_definition` when the feature is on.
+- **Evidence of the timing claim.** `tools/ct-validation` has the target `secret_eq`, which times `secret_eq` on 64-byte strings in three pairs of classes: equal against differing in the first byte, equal against differing in the last byte, and equal against random; and the control `secret_eq_leaky`, compiled under its `fixture` feature, which exits at the first difference and must be reported as a leak. The requirement is that the time depends on the length alone. The measurement is evidence for it and no proof: a clean verdict says that no difference was detected for the classes, the processor and the compiler of the run, and the Security Policy states that limit. The second piece of evidence is the compiled code: the disassembly of `ct_eq` in the release build of each release target holds one loop over the bytes with no conditional branch that depends on a byte or on the accumulator, and the record of each release holds that reading. `scripts/check-ct-eq-codegen.sh` makes the same check in CI on the release build of every release target, runner or none: it disassembles `ct_eq` and fails on a conditional branch other than the loop's own.
 
 ### Dispatch, probes and self-tests: the rules every family follows
 
@@ -220,6 +249,10 @@ This promise is limited to implementations that keep an existing operation's sha
 | Operational | `implementation_status`, `oxi_implementation_info` | The status of the entry. |
 | Operational, setting off | A call that reaches a dispatch site | The portable implementation. |
 | Operational, setting on | A call that reaches a dispatch site | The first accelerated implementation in list order that is tested; the portable one when none is. |
+| Any but operational | `secret_eq`, `oxi_secret_eq`, `Module::secret_eq` | `Error::NotOperational`, `NotOperational = 1`. Nothing is compared. |
+| Operational | `secret_eq`, `oxi_secret_eq`, `Module::secret_eq` | The answer: `Ok(true)` or `Ok(false)`; `0` or `TagMismatch = 22`. |
+| The module fails while a comparison runs | The final state check of `secret_eq` | `Error::NotOperational`, `NotOperational = 1`, in place of either answer. |
+| Any | `ct_eq` | The answer. It reads no module state; the service that calls it makes the checks. |
 
 ## Failure paths
 
@@ -235,6 +268,9 @@ This promise is limited to implementations that keep an existing operation's sha
 | `oxi_implementation_info`: a NULL pointer; an index not below the count; a module not operational | Nothing written | `NullPointer = 10`; `InvalidInput = 5`; `NotOperational = 1`, checked in that order |
 | `implementation_status` on a module not operational | Nothing returned | `Error::NotOperational` |
 | The final transition to operational fails after the tests passed, because a conditional self-test entered the error state meanwhile | The profile is set back to unrestricted and the setting to off | `Error::NotOperational` naming the state found |
+| `oxi_secret_eq`: a NULL pointer; a length above `isize::MAX` or a range past the end of the address space; a module not operational | Nothing is read | `NullPointer = 10`; `InvalidInput = 5`; `NotOperational = 1`, checked in that order |
+| The two strings differ | Nothing is written by any form | `Ok(false)`; C `TagMismatch = 22` |
+| `secret_eq` or `Module::secret_eq` given slices of different lengths | Nothing is read | `Ok(false)`, after the module state check |
 
 ## Numbers
 
@@ -250,6 +286,9 @@ This promise is limited to implementations that keep an existing operation's sha
 | Self-tests of a crate with a list | Its algorithm self-tests plus one per listed implementation | Derived, by the rule of Counts | `kats_hold_one_entry_per_implementation` |
 | ACVP runs per vector set | 2 on a processor with a selected accelerated implementation, 1 elsewhere | IG 2.3.C: both executions | The registered set |
 | Threads the module creates | 0 | The validated configuration is single-threaded | The definition and its test |
+| Equality comparisons of secret-dependent bytes in the module | 1, `ct_eq` | One function to prove and to measure | Every family crate; `byte_comparisons_are_listed` |
+| Longest strings `oxi_secret_eq` compares | `isize::MAX` bytes | The bound every C function of the library puts on a length | One call |
+| Strings timed by the `secret_eq` target | 64 bytes | The longest MAC the module produces | `tools/ct-validation` |
 
 ## Platform behaviour relied on
 
@@ -261,6 +300,7 @@ This promise is limited to implementations that keep an existing operation's sha
 | An accelerated implementation computes the same function as the portable one | The oracle tests of the family documents, and the implementation self-tests |
 | The standard library's run-time detection makes the checks a probe must make, on the architectures where it exists | Its documentation; `probe_decisions_match_recorded_words` does not depend on it |
 | Each listed accelerated implementation has a CI runner whose processor has it | The CI job `accelerated`, which prints the processor flags and names every listed implementation in `OXI_REQUIRE_ACCEL` (ISC-512). A name in `OXI_REQUIRE_ACCEL` makes the job fail, not skip, where the processor lacks it |
+| `black_box` keeps the compiler from turning the fold of `ct_eq` into a loop that exits at the first difference | `tools/ct-validation`, target `secret_eq`, on the machine that runs it, with its control `secret_eq_leaky`; not guaranteed by the compiler (Open risk R5) |
 
 ## Parity with the existing surface
 
@@ -285,8 +325,11 @@ The columns are the checks the new functions make. A cell describes the function
 | New: `oxi_active_acceleration`, `oxi_implementation_count`, `oxi_implementation_info` | Y | n/a | n/a | Y | Y | Y | consistent |
 | New: `Module::init_with`, `Module::init_unpinned_with`, `Module::acceleration`, `Module::profile`, `Module::implementations` | n/a | Y | Y | Y | Y | n/a | consistent |
 | New: `zeroize_m128`, `zeroize_m256` (`oxicrypt-zeroize`) | n/a | n/a | n/a | n/a | Y | n/a | consistent |
+| New: `ct_eq`, `secret_eq` | n/a | n/a | n/a | n/a | Y | n/a | consistent |
+| New: `oxi_secret_eq` | Y | n/a | n/a | n/a | Y | Y | consistent |
+| New: `Module::secret_eq` | n/a | n/a | n/a | n/a | Y | n/a | consistent |
 
-Setting is N for the existing initializers because none passes a setting today; each passes off when the change lands. Rust is N for `oxi_active_profile` because `Module` has no reader of the active profile; `Module::profile` is added. The two zeroizing functions take a slice and return nothing, so only the documentation check applies to them.
+The three comparison functions store nothing and take no setting, so only the checks on codes, documentation and the Rust counterpart apply to them. Setting is N for the existing initializers because none passes a setting today; each passes off when the change lands. Rust is N for `oxi_active_profile` because `Module` has no reader of the active profile; `Module::profile` is added. The two zeroizing functions take a slice and return nothing, so only the documentation check applies to them.
 
 ## Memory safety and verification
 
@@ -296,6 +339,10 @@ Setting is N for the existing initializers because none passes a setting today; 
 | Kani | `acceleration_decodes_every_byte` (`oxicrypt-module`); `implementation_info_writes_only_on_success` (`oxicrypt-ffi`), both listed in `scripts/check-kani-proofs.sh` | The first: for every `u8`, the stored byte decodes to `On` for 1 and to `Off` for every other value. The second: for every index of the word size and every combination of NULL and non-NULL out-pointers, the function writes through no pointer unless it returns `0`, and returns `NullPointer` before `InvalidInput`. Kani cannot run the power-up, so the second proof replaces two things with stubs: the read of the module state, which returns any state, and the module's list, which is a fixed list of two entries whose `tested` returns any value. The proofs show nothing about timing and nothing about the probes or the processor instructions. | in scope |
 | Fuzzing | `crates/oxicrypt-ffi/fuzz/fuzz_targets/module_settings.rs` (added by this feature), over `oxi_init`, `oxi_init_accel`, `oxi_active_profile`, `oxi_active_acceleration`, `oxi_implementation_count` and `oxi_implementation_info` | No crash and no out-of-bounds access under the sanitizer build; the code of each call is the first failing check of this document; a canary shows each out-pointer's target unwritten on every failure; after the first initialization no call changes the value either reader returns. | in scope |
 | Miri | The unit tests of `oxicrypt-module` for the setting and for the status over a list built in the test, and the tests of `oxicrypt-ffi` for the checks the four C functions make before the module is operational (argument codes, a NULL pointer, an index out of range, the refusal in the power-off state), added to the selection of the CI job `miri` | No undefined behaviour on the paths the tests run. Three kinds of test are left out of the Miri selection by name and run in the ordinary test jobs: a test that starts a child process, which every test of a second initialization outcome needs, since a process initializes once; a test that needs an operational module, because the power-up calls the probes; and every test that calls a probe or an accelerated function, because Miri is not relied on to execute the instruction that reads the processor's feature words. `probe_decisions_match_recorded_words` reads no processor and is in the selection. | in scope |
+| `SAFETY` comments, the comparison | `oxi_secret_eq` and the helpers it calls to check its two ranges | Every unsafe block states why its contract holds. `ct_eq` and `secret_eq` have no unsafe block: `oxicrypt-module` forbids unsafe code. | in scope |
+| Kani, the comparison | `ct_eq_equals_slice_equality` (`oxicrypt-module`), listed in `scripts/check-kani-proofs.sh` | For every pair of byte strings of up to 8 bytes each, of equal or different lengths, `ct_eq(a, b)` equals `a == b`. The proof shows the answer is correct and nothing about timing. | in scope |
+| Fuzzing, the comparison | `oxi_secret_eq`, added to `crates/oxicrypt-ffi/fuzz/fuzz_targets/module_settings.rs` | No crash and no access outside the two ranges; the code of each call is the first failing check of this document; `0` exactly when the two ranges hold equal bytes. | in scope |
+| Miri, the comparison | The unit tests of `ct_eq` in `oxicrypt-module`, and the tests of `oxi_secret_eq` for the checks it makes before the module is operational, added to the selection of the CI job `miri` | No undefined behaviour on the paths the tests run. A test that needs an operational module runs in the ordinary test jobs, as above. | in scope |
 
 ## Comments
 
@@ -312,10 +359,13 @@ The Security Policy is held outside this repository. Its edits for this document
 - **Self-tests per implementation (IG 10.3.A).** The self-test list names one entry per implementation and states every total as the algorithm self-tests plus one per implementation. It says that an accelerated implementation runs only after its own self-test has passed in the process, that one the processor cannot run is not tested and never run, and names the functions that report which were tested.
 - **The validated configuration.** The features of the build for each release target, that the module is single-threaded and creates no thread, and a pointer to the definition in this repository.
 - **Register contents.** That an accelerated implementation zeroizes its working values in memory before it returns, and that values held in processor registers are not cleared, as a stated limit. This is the one statement of that limit; the family documents add none.
+- **Mitigation of other attacks (IG 12.A, ISO/IEC 19790 §7.12)**, a statement that `policy_acceleration_statements` does not count until the comparison is built, when its heading takes the form of the others and the test holds the policy to it: The attack: recovery of a secret value from the time a comparison takes. The mechanism: every comparison of secret-dependent bytes inside the module is made by one function, whose running time depends on the length of the strings and not on their contents, and the same function is offered to callers as `secret_eq` and `oxi_secret_eq`. How it is tested: a timing measurement over three pairs of classes of input and a check of the compiled code, with a control that must be reported as a leak. Its limits: the measurement speaks for the processors and compiler it ran on; the lengths of the strings are not hidden; and a family whose review has not reached its comparison is named as not yet covered. Guidance to the operator: compare a received secret with `secret_eq`, never with a byte-by-byte comparison of the caller's own. `secret_eq` is in the services table as a service that is not a security function and has no approved-service indicator. `ct_eq` is named among the functions outside the service interface, with the reason: it is hidden from the documentation, takes no key, holds no state, and is reached by an operator only through a service that makes the state checks.
 
-## Compatibility
+## This revision
 
-`OXI_ABI_VERSION` stays 4. No C function is removed and no parameter, return type or output size changes.
+Everything below is measured against release 0.28.0. `OXI_ABI_VERSION` stays 4. No C function is removed and no parameter, return type or output size changes.
+
+**The comparison is an addition.** `ct_eq` and `secret_eq` in `oxicrypt-module`, `oxi_secret_eq` in the C library and `Module::secret_eq` in the `oxicrypt` crate are new, and one line is appended to `crates/oxicrypt-ffi/abi/v4.txt`. `oxicrypt-module` depends on `oxicrypt-zeroize`. The documented meaning of `TagMismatch = 22` covers two strings that `oxi_secret_eq` finds unequal. Nothing breaks for a caller. The comparisons that the family crates hold of their own move to `ct_eq` family by family; `prd/aes.md` and `prd/hash-and-hmac.md` name the first.
 
 **Not breaking:** `oxi_init`, `initialize_with_tests`, `initialize_with_profile`, `Module::init` and `Module::init_unpinned` keep their signatures and select the portable implementations, so a caller who changes nothing runs the code a default build runs today. The four C functions and the Rust items of Interfaces are additions.
 
@@ -360,6 +410,17 @@ The Security Policy is held outside this repository. Its edits for this document
 - Home of the definition (rule 2): `docs/validation/`, as a data file. Rejected: `ISA.md`, which holds criteria and not build facts; the Security Policy, which is not in this repository.
 - Test switch (rule 2): `OXI_REQUIRE_ACCEL`, read by test code only, lists the implementations whose tests must fail, not skip, on a processor that lacks them.
 - `Module::profile` (rule 2): added, because every C function has a Rust counterpart and `oxi_active_profile` had none.
+- Constant-time comparison: the module offers both forms, a general comparison here and HMAC verification inside the module (`prd/hash-and-hmac.md`). Rejected: HMAC verification alone, which leaves a caller's secret that is not an HMAC value with no function to compare it.
+- Home of the comparison (rule 2): `oxicrypt-module`. Its service form reads the module state, which only that crate holds, and every crate that verifies a value already depends on it. Rejected: `oxicrypt-zeroize`, which cannot read the module state and which the stateful signature crates do not depend on; a new crate, which would add a crate inside the boundary for one function.
+- Two functions (rule 2): `ct_eq` without a state check for use inside a service, and `secret_eq` with the state checks for a caller. Rejected: one function with the checks, which would make every family service check the state in the middle of its own computation and report a comparison's refusal as its own.
+- No service identifier (rule 2): the comparison is not an approved security function and is offered under every profile. It still refuses when the module is not operational, because its answer is output.
+- The C answer is the return code (rule 2): `0` for equal and `TagMismatch = 22` for unequal, as the verifying functions of the library return. Rejected: an answer written through a pointer, which a caller's error path can leave unread.
+- Strings of different lengths (rule 2): unequal, answered at once. The lengths of the two strings are not hidden, and the rustdoc, the header and the Security Policy say so.
+- The Rust answer (rule 2): `Result<bool, Error>` under `#[must_use]`. A caller of a general comparison asks in both senses, equal and different, so neither is an error; the C form makes unequal a code because a C caller tests one integer.
+- The mechanism (rule 2): a fold of exclusive-ors with no early exit, the accumulator passed through `core::hint::black_box`, and an answer derived without a branch. Rejected: assembly for each target, which the crate's ban on unsafe code excludes; a third-party crate, which would enter the boundary for one function. The compiler gives no guarantee, so the claim rests on the measurement and the check of the compiled code.
+- Sizes of the evidence (rule 2): the timing target uses 64-byte strings, the longest MAC the module produces, and the Kani proof covers strings of up to 8 bytes, enough to reach every path of a loop whose body does not depend on the index.
+- The accumulator (rule 2): zeroized before return, since it holds bits of the difference between a secret and a guess.
+- The other families' comparisons: out of scope here. Each is moved to `ct_eq` by the document of its own family, and `byte_comparisons_are_listed` names every one that remains with that document.
 
 ## Open risks
 
@@ -369,6 +430,8 @@ The Security Policy is held outside this repository. Its edits for this document
 | R2 | The known list of IG 2.3.C is keyed by processor family and micro-architecture. It names AES-NI and the SHA extensions for the families quoted in Standards and has no entry for AVX2 or for carry-less multiplication. Two things are therefore open: whether each tested processor, and each CI runner used as evidence, is of a family and micro-architecture the list names for the accelerator claimed on it; and whether an implementation on unlisted instructions is an accelerator to claim, needs a request to add it to the list, or is a second implementation with nothing to claim. | Record the family and micro-architecture of every tested processor against the list, and ask the testing laboratory about the unlisted instructions. While a request for the list is pending or after one is refused, the implementation concerned is moved to the definition's excluded list, so the claim of the others does not wait. Under every answer the remaining implementations are compiled in, self-tested and tested under both settings; only the Security Policy statement on accelerators, the tested-environment table and the excluded list differ. |
 | R3 | The cost of the loads a dispatch site makes per call is unmeasured. | The benchmark records named under Cost, with the setting off and on. |
 | R4 | The repository's CI runners may lack the instructions of a listed accelerated implementation, in which case no job can require it. | Read the processor flags on the runners the workflow uses and record them; for each implementation none has, name a runner that does. `every_accelerated_implementation_is_required_on_a_runner` fails until every one is covered. |
+| R5 | A compiler may turn the fold of `ct_eq` into a loop that exits at the first difference, on some target or at some optimisation level. Source code cannot rule it out, and no release target has been measured. | Run the `secret_eq` target of `tools/ct-validation`, and its control, on the release build of each release target that has a runner, and record the verdicts. A target with no runner is named in the Security Policy as not measured. A leak verdict stops the claim for that target until the function is changed and measured again. |
+| R6 | A laboratory may ask for more than a timing measurement before it accepts the claim under section 7.12, or may advise that a Level 1 module make no such claim. | The question put to the laboratory before submission, with the mechanism, the test and its limits. The laboratory determines the evidence and the documentation it requires. The mitigation is designed, built and documented, so IG 12.A applies to it whatever the answer, and no edit of the Security Policy removes that. |
 
 ## Out of scope
 
@@ -379,3 +442,6 @@ The Security Policy is held outside this repository. Its edits for this document
 - The rest of `oxicrypt-zeroize`: per Rulings.
 - A setting per algorithm, an environment variable, and a change of the setting after initialization: per Rulings.
 - The text of the Security Policy: this document lists its statements and quotes none.
+- Moving the byte comparisons of the families whose documents this revision does not amend: per Rulings.
+- Comparisons of number types (field elements, scalars, big integers): they are arithmetic of their own families and stay there.
+- A comparison that hides the lengths of its inputs, and an ordering comparison (less than, greater than) in constant time.
