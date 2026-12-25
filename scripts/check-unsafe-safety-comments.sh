@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Checks that every `unsafe` block in the DRBG's, the AES and the digest,
-# HMAC and SHAKE C interface, the platform crate, the accelerated crates and
-# the shared pointer helpers carries a `SAFETY` comment, by running
+# Checks that every `unsafe` block in the DRBG's, the AES, the digest, HMAC
+# and SHAKE, and the comparison C interface, the platform crate, the
+# accelerated crates and the shared pointer helpers carries a `SAFETY`
+# comment, by running
 #
 #   cargo clippy -p oxicrypt-ffi -p oxicrypt-platform -p <accelerated crate>... \
 #     --all-targets [--target <triple>] [--features <list>] \
@@ -26,7 +27,7 @@
 # (`rustup target add`); clippy type-checks without linking. Each target is
 # checked twice: with default features, and with the `fault-injection`
 # features CI's test jobs build these crates with, since blocks in the DRBG,
-# AES and hash tests compile only with them.
+# AES, hash and comparison tests compile only with them.
 #
 # When the host is Linux on x86_64, as CI's runner is, those targets
 # between them compile every platform arm of `oxicrypt-platform` that holds
@@ -123,6 +124,7 @@ watched_files=(
   crates/oxicrypt-ffi/src/drbg.rs
   crates/oxicrypt-ffi/src/aes.rs
   crates/oxicrypt-ffi/src/hash.rs
+  crates/oxicrypt-ffi/src/secret_eq.rs
 )
 watched_dirs=(
   crates/oxicrypt-ffi/src/aes/

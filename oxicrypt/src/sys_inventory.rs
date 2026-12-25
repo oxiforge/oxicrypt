@@ -933,6 +933,7 @@ pub(crate) struct Inventory {
     pub(crate) oxi_drbg_strength_bits: unsafe extern "C" fn(*const OxiDrbg, *mut u32) -> c_int,
     pub(crate) oxi_drbg_free: unsafe extern "C" fn(*mut OxiDrbg),
     pub(crate) oxi_entropy_on_demand_test: unsafe extern "C" fn(*mut *const c_char) -> c_int,
+    pub(crate) oxi_secret_eq: unsafe extern "C" fn(*const u8, *const u8, usize) -> c_int,
     pub(crate) oxi_shake128: unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> c_int,
     pub(crate) oxi_shake256: unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> c_int,
     pub(crate) oxi_sha224_new: unsafe extern "C" fn(*mut *mut OxiHash) -> c_int,
@@ -1342,6 +1343,7 @@ pub(crate) static INVENTORY: Inventory = Inventory {
     oxi_drbg_strength_bits,
     oxi_drbg_free,
     oxi_entropy_on_demand_test,
+    oxi_secret_eq,
     oxi_shake128,
     oxi_shake256,
     oxi_sha224_new,
@@ -1375,8 +1377,8 @@ pub(crate) static INVENTORY: Inventory = Inventory {
 };
 
 impl Inventory {
-    /// The addresses of the table's 396 functions, none of them null.
-    pub(crate) fn addresses(&self) -> [usize; 396] {
+    /// The addresses of the table's 397 functions, none of them null.
+    pub(crate) fn addresses(&self) -> [usize; 397] {
         [
             self.lama_manifest as usize,
             self.oxi_abi_version as usize,
@@ -1744,6 +1746,7 @@ impl Inventory {
             self.oxi_drbg_strength_bits as usize,
             self.oxi_drbg_free as usize,
             self.oxi_entropy_on_demand_test as usize,
+            self.oxi_secret_eq as usize,
             self.oxi_shake128 as usize,
             self.oxi_shake256 as usize,
             self.oxi_sha224_new as usize,

@@ -61,8 +61,9 @@ pub(crate) fn gcm_text_len(len: usize) -> Result<(), Error> {
 
 /// The pointer for an input slice: NULL for an empty slice, which the header
 /// permits wherever a length accompanies the pointer, the key bytes of an
-/// AES key constructor and of an HMAC function apart. Those are passed by
-/// their own pointer, so an empty key is refused for its length.
+/// AES key constructor and of an HMAC function and the two strings of
+/// `oxi_secret_eq` apart. Those are passed by their own pointer, so an empty
+/// key is refused for its length, and two empty strings are compared.
 pub(crate) fn input(bytes: &[u8]) -> *const u8 {
     if bytes.is_empty() {
         ptr::null()
@@ -2231,6 +2232,41 @@ impl Module {
         // NUL-terminated string that lives as long as the library.
         let label = unsafe { CStr::from_ptr(label) };
         label.to_str().map_err(|_| Error::Internal)
+    }
+
+    /// Compares two secret byte strings, such as a received MAC and the
+    /// expected one: `Ok(true)` when they are equal and `Ok(false)` when they
+    /// are not. Calls `oxi_secret_eq`.
+    ///
+    /// The bytes are compared without an exit at the first difference. The
+    /// lengths of the two strings are not hidden: strings of different
+    /// lengths are unequal, and the call then answers at once.
+    ///
+    /// The comparison is not an approved security function, and every
+    /// [`Profile`](crate::Profile) offers it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotOperational`] when the module is not operational, ahead of
+    /// the answer for strings of different lengths, and in place of either
+    /// answer when the module fails while the library compares.
+    #[must_use = "the comparison has no effect but its answer"]
+    pub fn secret_eq(self, a: &[u8], b: &[u8]) -> Result<bool, Error> {
+        if a.len() != b.len() {
+            return if is_operational() {
+                Ok(false)
+            } else {
+                Err(Error::NotOperational)
+            };
+        }
+        // SAFETY: U1; U2 for `a` and for `b`, whose length is that of `a`,
+        // each passed by its own pointer, which is not NULL when it is empty.
+        let code = unsafe { sys::oxi_secret_eq(a.as_ptr(), b.as_ptr(), a.len()) };
+        match check(code) {
+            Ok(()) => Ok(true),
+            Err(Error::TagMismatch) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 }
 

@@ -172,6 +172,11 @@
 //! [`Drbg::reseed`] are called; [`Module::entropy_on_demand_test`] runs that
 //! source's on-demand test.
 //!
+//! [`Module::secret_eq`] compares two secret byte strings, such as a received
+//! MAC and the expected one, without an exit at the first difference. The
+//! lengths of the two strings are not hidden. The comparison is not an
+//! approved security function.
+//!
 //! Secrets the crate returns zero themselves when dropped (see
 //! [`HkdfSha256Prk`], [`HkdfSha384Prk`], [`Okm`], [`Tls12MasterSecret`], the ML-DSA secret keys, the ML-KEM
 //! decapsulation keys, [`SharedSecret`] and the seed types), as does the
@@ -434,6 +439,7 @@
 //! - `oxi_drbg_strength_bits`
 //! - `oxi_drbg_free`
 //! - `oxi_entropy_on_demand_test`
+//! - `oxi_secret_eq`
 //! - `oxi_ml_dsa_44_keygen_rbg`
 //! - `oxi_ml_dsa_44_expand_key`
 //! - `oxi_ml_dsa_44_sign`

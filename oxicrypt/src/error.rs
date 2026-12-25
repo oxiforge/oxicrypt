@@ -7,9 +7,12 @@ use crate::module::{Acceleration, Fingerprint, IntegrityStatus, Profile};
 /// Which kind of C function returned a status code.
 ///
 /// Code 22 is reused by the C ABI: it means a tag that did not verify when an
-/// AEAD decryption returns it, and a signature that did not verify when a
-/// signature verification returns it. The crate always knows which function
-/// it called, so it maps the code by site.
+/// AEAD decryption returns it, a signature that did not verify when a
+/// signature verification returns it, and two strings that differ when
+/// `oxi_secret_eq` returns it, which
+/// [`Module::secret_eq`](crate::Module::secret_eq) reports as `Ok(false)`.
+/// The crate always knows which function it called, so it maps the code by
+/// site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Site {
     /// An AEAD decryption (`oxi_aes_gcm_open`, `oxi_aes_ccm_open`).

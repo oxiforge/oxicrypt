@@ -294,7 +294,7 @@ const HASH_SYMBOLS: [&str; 47] = [
     "oxi_shake_free",
 ];
 
-const HEADER_OXI_FUNCTIONS: usize = 395;
+const HEADER_OXI_FUNCTIONS: usize = 396;
 
 const PQ_SYMBOLS: [&str; 24] = [
     "oxi_ml_dsa_44_keygen_rbg",

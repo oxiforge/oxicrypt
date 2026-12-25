@@ -434,3 +434,4 @@ oxi_shake256_new(OxiShake **) -> int
 oxi_shake_free(OxiShake *) -> void
 oxi_shake_squeeze(OxiShake *, uint8_t *, uintptr_t) -> int
 oxi_shake_update(OxiShake *, const uint8_t *, uintptr_t) -> int
+oxi_secret_eq(const uint8_t *, const uint8_t *, uintptr_t) -> int

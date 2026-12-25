@@ -727,7 +727,7 @@ types:
       - name: InvalidIvLength
         description: An IV length is not the mode's; no exported function returns it.
       - name: TagMismatch
-        description: A GCM or CCM tag, a CMAC, a KW or KWP integrity check value or a signature did not verify; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce.
+        description: A GCM or CCM tag, a CMAC, a KW or KWP integrity check value or a signature did not verify; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce, and oxi_secret_eq for two strings that it finds unequal.
       - name: LengthMismatch
         description: An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, or an AES-XTS input is not of the key's data unit length.
       - name: InvalidNonceLength
@@ -2461,7 +2461,7 @@ types:
   - name: Site
     module: oxicrypt
     kind: enum
-    description: "Which kind of C function returned a status code; code 22 maps to TagMismatch for an AEAD decryption and SignatureInvalid for a signature verification."
+    description: "Which kind of C function returned a status code; code 22 maps to TagMismatch for an AEAD decryption and SignatureInvalid for a signature verification, and Module::secret_eq returns it as Ok(false)."
     variants:
       - name: AeadDecrypt
         description: "An AEAD decryption."
@@ -14445,6 +14445,42 @@ functions:
     security:
       constant_time: false
       handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_secret_eq
+    module: oxicrypt-ffi
+    description: "Compare two secret byte strings of one length, such as a received MAC and the expected one, without an exit at the first difference; writes nothing, so the ranges may overlap; not an approved security function, offered under every profile while the module is operational."
+    signature: "int oxi_secret_eq(const uint8_t *a, const uint8_t *b, uintptr_t len)"
+    parameters:
+      - name: a
+        type: "const uint8_t *"
+        direction: in
+        description: "One string, not NULL, even when len is 0."
+      - name: b
+        type: "const uint8_t *"
+        direction: in
+        description: "The other string, not NULL, even when len is 0; it may overlap a."
+      - name: len
+        type: uintptr_t
+        direction: in
+        description: "The length of each string, which is not hidden; 0 compares two empty strings, which are equal."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok when the strings are equal, otherwise one of the variants below, checked in that order; a caller that treats every code but 0 as a rejection is correct."
+      error_variants:
+        - name: NullPointer
+          condition: a or b is null, whatever len is.
+        - name: InvalidInput
+          condition: len exceeds SIZE_MAX / 2, or a range runs past the end of the address space.
+        - name: NotOperational
+          condition: The module is not Operational before the comparison, or leaves that state while the strings are compared.
+        - name: TagMismatch
+          condition: The strings differ.
+    preconditions: []
+    thread_safety: thread-safe
+    security:
+      constant_time: false  # The comparison is that of secret_eq in oxicrypt-module, whose source is checked to read every pair of bytes in one loop with no branch on them; nothing about the timing is measured.
+      handles_secrets: true
       fips_approved: false
 
   - name: oxi_integrity_status
@@ -31336,6 +31372,22 @@ functions:
     security:
       constant_time: false
       handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::secret_eq"
+    module: oxicrypt
+    description: "Compare two secret byte strings, such as a received MAC and the expected one, without an exit at the first difference; the lengths of the two strings are not hidden; not an approved security function; calls oxi_secret_eq."
+    signature: "pub fn Module::secret_eq(self, a: &[u8], b: &[u8]) -> Result<bool, Error>"
+    returns:
+      type: "Result<bool, Error>"
+      description: "Ok(true) when the strings are equal, Ok(false) when they differ in a byte or in length."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational, reported ahead of the answer for strings of different lengths, or fails while the library compares."
+    thread_safety: thread-safe
+    security:
+      constant_time: false  # The library's oxi_secret_eq compares; nothing about the timing is measured.
+      handles_secrets: true
       fips_approved: false
 
   - name: "Module::ml_dsa_44_keygen"

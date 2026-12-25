@@ -156,7 +156,7 @@ pub enum OxiResult {
     /// An IV length is not the mode's. No exported function returns it: the
     /// C interface takes no IV length.
     InvalidIvLength = 21,
-    /// Cryptographic verification mismatched.
+    /// Cryptographic verification mismatched, or two compared strings differ.
     ///
     /// Covers the tag of AES-GCM and AES-CCM, a CMAC, the integrity check
     /// value of AES-KW and AES-KWP, and
@@ -169,6 +169,8 @@ pub enum OxiResult {
     /// also returns it for a nonce outside 7 to 13 bytes and for a
     /// ciphertext too long for its nonce. The AES functions write no
     /// output when they return this code.
+    ///
+    /// `oxi_secret_eq` returns it for two strings that it finds unequal.
     TagMismatch = 22,
     /// An AES-KW or AES-KWP input is too short or not a multiple of 8
     /// bytes: a KW plaintext below 16 bytes, a KW ciphertext below 24, a

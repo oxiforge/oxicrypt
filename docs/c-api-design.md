@@ -152,6 +152,13 @@ int oxi_implementation_info(uintptr_t index, const char **algorithm,
 /* Returns 1 if the module is operational, 0 otherwise. */
 int oxi_is_operational(void);
 
+/*
+ * Compares two secret strings of len bytes without an exit at the first
+ * difference: 0 when they are equal, TagMismatch = 22 when they differ. The
+ * lengths of the two strings are not hidden. Not a security function.
+ */
+int oxi_secret_eq(const uint8_t *a, const uint8_t *b, uintptr_t len);
+
 /* ── Hashing ──────────────────────────────────────────────────────── */
 
 /*

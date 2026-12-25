@@ -2081,6 +2081,7 @@ unsafe extern "C" {
     pub(crate) fn oxi_drbg_strength_bits(h: *const OxiDrbg, out: *mut u32) -> c_int;
     pub(crate) fn oxi_drbg_free(h: *mut OxiDrbg);
     pub(crate) fn oxi_entropy_on_demand_test(label_out: *mut *const c_char) -> c_int;
+    pub(crate) fn oxi_secret_eq(a: *const u8, b: *const u8, len: usize) -> c_int;
     pub(crate) fn oxi_shake128(
         data_ptr: *const u8,
         data_len: usize,

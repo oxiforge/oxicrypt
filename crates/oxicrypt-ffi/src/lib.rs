@@ -79,6 +79,13 @@
 //! 0 for off, which [`oxi_init`] selects, and 1 for on.
 //! [`oxi_active_acceleration`] queries it, and [`oxi_implementation_count`]
 //! and [`oxi_implementation_info`] list the implementations it governs.
+//!
+//! # Comparison of secret values
+//!
+//! [`oxi_secret_eq`] compares two secret byte strings of one length, such as
+//! a received MAC and the expected one, without an exit at the first
+//! difference. The lengths of the strings are not hidden. It is not an
+//! approved security function, and every profile offers it.
 
 // This crate is the FFI boundary — unsafe is required by definition.
 #![allow(unsafe_code, clippy::missing_safety_doc)]
@@ -96,6 +103,7 @@ mod pq;
 #[cfg(test)]
 mod pq_tests;
 mod rbg;
+mod secret_eq;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(feature = "fault-injection")]
@@ -162,6 +170,7 @@ pub use rbg::{
     oxi_hash_drbg_sha384_new_rbg, oxi_hash_drbg_sha512_new_rbg, oxi_hmac_drbg_sha256_new_rbg,
     oxi_hmac_drbg_sha384_new_rbg, oxi_hmac_drbg_sha512_new_rbg,
 };
+pub use secret_eq::oxi_secret_eq;
 #[cfg(feature = "fault-injection")]
 pub use test_api::{
     oxi_test_corrupt_next_dk_ml_kem, oxi_test_corrupt_next_key, oxi_test_corrupt_next_pk_ecdh,

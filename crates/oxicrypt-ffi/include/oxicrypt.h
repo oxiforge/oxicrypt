@@ -237,7 +237,7 @@ typedef enum {
    */
   OXI_RESULT_INVALID_IV_LENGTH = 21,
   /*
-   Cryptographic verification mismatched.
+   Cryptographic verification mismatched, or two compared strings differ.
 
    Covers the tag of AES-GCM and AES-CCM, a CMAC, the integrity check
    value of AES-KW and AES-KWP, and
@@ -250,6 +250,8 @@ typedef enum {
    also returns it for a nonce outside 7 to 13 bytes and for a
    ciphertext too long for its nonce. The AES functions write no
    output when they return this code.
+
+   `oxi_secret_eq` returns it for two strings that it finds unequal.
    */
   OXI_RESULT_TAG_MISMATCH = 22,
   /*
@@ -11886,6 +11888,39 @@ void oxi_drbg_free(OxiDrbg *h);
  `label_out` must be NULL or valid for a write of one pointer.
  */
 int oxi_entropy_on_demand_test(const char **label_out);
+
+/*
+ Compare two secret byte strings of `len` bytes each, such as a received
+ MAC and the expected one.
+
+ The bytes are compared without an exit at the first difference. The
+ lengths of the two strings are not hidden. Strings of different lengths
+ are unequal, and a caller that holds two such strings rejects them
+ without this call. A `len` of 0 compares two empty strings, which are
+ equal. The function writes nothing, so the two ranges may overlap or be
+ the same range.
+
+ The comparison is not an approved security function, and every algorithm
+ profile offers it. A caller that treats every code but `0` as a rejection
+ is correct under every outcome.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `a` or `b` is NULL, whatever `len` is.
+ - `InvalidInput = 5`: `len` exceeds `SIZE_MAX / 2`, or a range runs past
+   the end of the address space.
+ - `NotOperational = 1`: the module is not operational. Nothing is
+   compared.
+ - `NotOperational = 1`: the module leaves the operational state while the
+   strings are compared, whichever answer it was.
+ - `Ok = 0`: the strings are equal.
+ - `TagMismatch = 22`: the strings differ.
+
+ # Safety
+
+ `a` and `b` must each be NULL or valid for reads of `len` bytes, and no
+ other thread may write either range during the call.
+ */
+int oxi_secret_eq(const uint8_t *a, const uint8_t *b, uintptr_t len);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `oxicrypt-module` has `Acceleration`, `initialize_with`, `acceleration()`, `Implementation`, `ImplementationStatus` and `implementation_status()`.
 - `oxicrypt_module::secret_eq` compares two secret byte strings without stopping at the first difference, in every profile while the module is operational. It is not an approved security function, and it does not hide the lengths of the strings.
 - The C functions `oxi_init_accel`, `oxi_active_acceleration`, `oxi_implementation_count` and `oxi_implementation_info`; `OXI_ABI_VERSION` stays 4.
+- The C function `oxi_secret_eq` compares two secret byte strings of one length and returns `0` when they are equal and `TagMismatch = 22` when they differ. The code also stands for a verification that failed. `OXI_ABI_VERSION` stays 4.
+- `Module::secret_eq` in the `oxicrypt` crate compares two secret byte strings and returns `Ok(true)` or `Ok(false)`; slices of different lengths are `Ok(false)`.
 - The `oxicrypt` crate has `Acceleration`, `ImplementationInfo`, `ImplementationStatus`, `Module::init_with`, `Module::init_unpinned_with`, `Module::profile`, `Module::acceleration` and `Module::implementations`.
 - `oxicrypt-zeroize` has `zeroize_m128` and `zeroize_m256` on x86-64.
 - `oxicrypt-sha` has `finalize_into` on the ten SHA-2 and SHA-3 types and a one-shot `*_into` function for each, which write the digest into the caller's array only on success. Use the by-value forms for public input only.

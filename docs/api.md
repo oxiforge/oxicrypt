@@ -82,6 +82,10 @@ PowerOff ──initialize_with_tests()──> SelfTest ──(all KATs pass)─�
 | `secret_eq` | `(a: &[u8], b: &[u8]) -> Result<bool, Error>` | Compare two secret byte strings without an exit at the first difference; their lengths are not hidden |
 | `enter_error_state` | `(reason: &'static str)` | Force terminal error state |
 
+`secret_eq` is `oxi_secret_eq(a, b, len)` in C, which takes one length for
+both strings and returns `0` when they are equal and `TagMismatch = 22` when
+they differ, and `Module::secret_eq(a, b)` in the `oxicrypt` crate.
+
 ### The acceleration setting
 
 Accelerated SHA-256, four-way Keccak, AES and GHASH code is

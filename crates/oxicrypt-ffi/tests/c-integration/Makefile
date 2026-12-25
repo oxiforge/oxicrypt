@@ -77,7 +77,8 @@ TESTS := test_init test_aes_gcm test_aes_modes test_handles \
          test_slh_dsa_keygen_rbg_codes test_slh_dsa_seeded_keygen_still_runs \
          test_tls12_kdf_codes test_tls13_kdf_codes test_kdf_codes test_kdf_bounds \
          test_hkdf_legacy_codes test_implementation_info \
-         test_hash_known_answers test_hash_handle_states test_shake_handle_squeeze
+         test_hash_known_answers test_hash_handle_states test_shake_handle_squeeze \
+         test_secret_eq_codes
 
 # Compiled against the oxicrypt.h of $(PREVIOUS_RELEASE), the last release
 # without the SLH-DSA _keygen_rbg functions, read from git, and run in

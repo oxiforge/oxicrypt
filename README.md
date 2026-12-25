@@ -793,6 +793,7 @@ The `oxicrypt-ffi` crate currently exposes:
 | Family | Surface | Standard |
 |--------|---------|----------|
 | Module lifecycle | `oxi_init`, `oxi_init_accel`, `oxi_active_profile`, `oxi_active_acceleration`, `oxi_is_operational`, `oxi_implementation_count`, `oxi_implementation_info` | FIPS 140-3 |
+| Comparison of secret values | `oxi_secret_eq`, for two byte strings of one length | None; not a security function |
 | Hash | SHA-224/256/384/512, SHA-512/224, SHA-512/256 and SHA3-224/256/384/512, in one call (`oxi_sha256`) or through an `OxiHash` handle (`oxi_sha256_new`, `oxi_hash_update`, `oxi_hash_finalize`) | FIPS 180-4, FIPS 202 |
 | HMAC | HMAC over SHA-256/384/512 and SHA3-224/256/384/512, in one call (`oxi_hmac_sha256`) or through an `OxiHmac` handle (`oxi_hmac_sha256_new`, `oxi_hmac_update`, `oxi_hmac_finalize`); keys of 14 to 65,536 bytes | FIPS 198-1 |
 | SHAKE | SHAKE128/256, up to 65,536 bytes in one call (`oxi_shake128`, `oxi_shake256`) or an output of any length through an `OxiShake` handle (`oxi_shake256_new`, `oxi_shake_update`, `oxi_shake_squeeze`) | FIPS 202 §6.2 |
@@ -816,6 +817,7 @@ Verify-style mismatches collapse to `OxiResult::TagMismatch = 22`
 across every signature family (RSA, ECDSA, EdDSA, ML-DSA, SLH-DSA,
 LMS, XMSS, AEAD), so a single discriminant covers "well-formed-but-
 invalid signature/tag" everywhere a verify result is exposed.
+`oxi_secret_eq` returns it as well, for two strings that differ.
 
 Per-function signatures, parameter constraints, buffer sizes, and
 the full `OxiResult` discriminant mapping live in
