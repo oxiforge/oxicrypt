@@ -549,7 +549,7 @@ The last column says what this change does with each function. "Test-only" funct
 | New: `open` (both record keys) | n/a | n/a | n/a | Y | Y | Y | Y | Y | Y | Y | Y | n/a | consistent |
 | New: `records_left` (both record keys) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | consistent |
 | New: `preset_sequence` (both record keys) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | test-only |
-| New: `tls13_key_is_zero` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | test-only |
+| New: `tls13_key_is_zero`, `tls12_key_is_zero` | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | n/a | n/a | test-only |
 | New: `oxi_aes_tls13_seal_key_new`, `oxi_aes_tls13_open_key_new`, `oxi_aes_tls12_seal_key_new`, `oxi_aes_tls12_open_key_new` | Y | Y | Y | Y | Y | n/a | Y | Y | Y | Y | Y | Y | consistent |
 | New: `oxi_aes_tls13_seal`, `oxi_aes_tls12_seal` | Y | Y | Y | Y | Y | n/a | Y | Y | Y | Y | Y | Y | consistent |
 | New: `oxi_aes_tls13_open`, `oxi_aes_tls12_open` | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | Y | consistent |
