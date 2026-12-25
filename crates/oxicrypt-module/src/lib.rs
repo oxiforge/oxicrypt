@@ -62,6 +62,11 @@
 //! - [`Implementation`] and [`implementation_status`] — the shape in which
 //!   an algorithm crate lists the implementations of its operations, and
 //!   which of them were self-tested and are in use.
+//! - [`secret_eq`] — a comparison of two secret byte strings that does not
+//!   stop at the first difference, offered under every profile while the
+//!   module is operational. It is not an approved security function. The
+//!   hidden `ct_eq` is the same comparison without the state checks, for
+//!   the algorithm crates.
 //! - [`Service`] — per-algorithm-and-parameter enumeration of
 //!   the module's approved services and of its AES-ECB testing
 //!   interfaces, which are not services. Used with
@@ -134,10 +139,13 @@
 //!
 //! # Sensitive security parameters (SSPs)
 //!
-//! This crate holds **no SSPs** of its own. It only gates
-//! access to other crates that do. Secret material lives in the
-//! algorithm crates that own it (e.g. `oxicrypt-rsa`'s
-//! `RsaPrivateKey2048`, `oxicrypt-drbg`'s DRBG states). The error
+//! This crate stores **no SSPs**. It gates access to the crates
+//! that do, and compares strings that its callers hold. Secret
+//! material lives in the algorithm crates that own it (e.g.
+//! `oxicrypt-rsa`'s `RsaPrivateKey2048`, `oxicrypt-drbg`'s DRBG
+//! states). A comparison
+//! reads its caller's strings where they lie, and zeroizes the one byte
+//! that accumulates their difference before it returns. The error
 //! latch here does not perform SSP zeroization: entering the
 //! `Error` state zeroizes nothing, every service then refuses
 //! output, and ending the containing process is the recovery.
@@ -447,6 +455,111 @@ const _: () = {
 pub fn require_self_test_started_token() -> Result<SelfTestStarted, Error> {
     require_self_test_started()?;
     Ok(SelfTestStarted { _private: () })
+}
+
+/// Whether `a` and `b` hold the same bytes, for a service that makes its own
+/// state checks.
+///
+/// It reads no module state and is not a service; [`secret_eq`] is the form
+/// for a caller. The lengths of the two strings are not hidden: strings of
+/// different lengths are unequal, and the answer is given at once. For equal
+/// lengths every byte of both is read before the answer is derived. The
+/// source has no branch on a byte or on the accumulated difference, and
+/// [`core::hint::black_box`] asks the compiler to add none. It gives no
+/// guarantee, and no test of this crate shows that the running time is
+/// independent of the bytes. The accumulated difference is zeroized before
+/// the function returns.
+#[doc(hidden)]
+// Asks for no inlining, so that the compiled code can be found and read.
+#[inline(never)]
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    // `black_box` takes the accumulator by reference: a copy passed by value
+    // could be left on the stack, where the wipe does not reach it. It stands
+    // in every pass to ask the compiler for one loop; no test here reads the
+    // compiled code.
+    let mut difference = [0u8; 1];
+    for (x, y) in a.iter().zip(b) {
+        let [folded] = core::hint::black_box(&mut difference);
+        *folded |= x ^ y;
+    }
+    let folded = core::hint::black_box(&difference);
+    // Zero alone borrows into the top bit.
+    let equal = u16::from(folded[0]).wrapping_sub(1) >> 15;
+    oxicrypt_zeroize::zeroize(&mut difference);
+    #[cfg(any(test, feature = "fault-injection"))]
+    seam::count_wipe(difference);
+    equal == 1
+}
+
+/// Compares two secret byte strings, such as a received MAC and the expected
+/// one: `Ok(true)` when they are equal and `Ok(false)` when they are not.
+///
+/// The bytes are compared without an exit at the first difference. The
+/// lengths of the two strings are not hidden: strings of different lengths
+/// are unequal, and the call then answers at once.
+///
+/// The comparison is not an approved security function. It has no
+/// [`Service`] value and every [`AlgorithmProfile`] offers it, so its success
+/// is not an approved-service indicator.
+///
+/// # Errors
+///
+/// [`Error::NotOperational`] when the module is not operational, before
+/// anything is compared, and in place of either answer when the module has
+/// left the operational state by the end of the comparison.
+#[must_use = "the comparison has no effect but its answer"]
+pub fn secret_eq(a: &[u8], b: &[u8]) -> Result<bool, Error> {
+    require_operational()?;
+    let equal = ct_eq(a, b);
+    #[cfg(any(test, feature = "fault-injection"))]
+    seam::compared();
+    require_operational_for_output()?;
+    Ok(equal)
+}
+
+/// Test entry points of the comparison, compiled only with the
+/// `fault-injection` feature or in this crate's own tests. The armed fault
+/// and the count belong to the calling thread.
+#[cfg(any(test, feature = "fault-injection"))]
+#[doc(hidden)]
+pub mod seam {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static ARMED: Cell<bool> = const { Cell::new(false) };
+        static WIPES: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Makes the next [`secret_eq`](super::secret_eq) on this thread put the
+    /// module in its error state after its comparison and before its final
+    /// state check.
+    pub fn fail_after_comparison() {
+        ARMED.set(true);
+    }
+
+    /// Marks the point after the comparison, and fails the module if armed.
+    pub(super) fn compared() {
+        if ARMED.replace(false) {
+            super::enter_error_state("simulated fault");
+        }
+    }
+
+    /// Counts a wipe of the accumulator of [`ct_eq`](super::ct_eq), if it
+    /// left zero.
+    pub(super) fn count_wipe([left]: [u8; 1]) {
+        if left == 0 {
+            WIPES.set(WIPES.get().saturating_add(1));
+        }
+    }
+
+    /// The wipes of an accumulator made on this thread that left zero.
+    #[must_use]
+    pub fn wipes() -> u64 {
+        WIPES.get()
+    }
 }
 
 /// Errors surfaced by the module boundary.
@@ -1275,7 +1388,7 @@ pub fn implementation_status(
 /// `cargo kani -p oxicrypt-module`.
 #[cfg(kani)]
 mod proofs {
-    use super::Acceleration;
+    use super::{Acceleration, ct_eq};
 
     /// For every byte, the stored setting decodes to `On` exactly when the
     /// byte is 1.
@@ -1284,6 +1397,19 @@ mod proofs {
         let raw: u8 = kani::any();
         let on = Acceleration::from_u8(raw) == Acceleration::On;
         assert_eq!(on, raw == 1);
+    }
+
+    /// For every pair of byte strings of up to 8 bytes each, of equal or
+    /// different lengths, `ct_eq` answers as `==` does. The unwinding bound
+    /// is one more than the longest string.
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn ct_eq_equals_slice_equality() {
+        let (a, b): ([u8; 8], [u8; 8]) = (kani::any(), kani::any());
+        let (a_len, b_len): (usize, usize) = (kani::any(), kani::any());
+        kani::assume(a_len <= a.len() && b_len <= b.len());
+        let (a, b) = (&a[..a_len], &b[..b_len]);
+        assert_eq!(ct_eq(a, b), a == b);
     }
 }
 
@@ -2359,7 +2485,7 @@ pub(crate) mod state_lock {
 #[cfg(test)]
 extern crate alloc;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fault-injection"))]
 extern crate std;
 
 #[cfg(test)]
@@ -2369,10 +2495,10 @@ mod tests {
     use super::{
         Acceleration, AlgorithmProfile, Error, Implementation, ImplementationStatus, KatEntry,
         LMS_SERVICES, PCT_M, PCT_MESSAGE, RbgError, SelfTest, SelfTestFailure, Service, State,
-        acceleration, active_profile, enter_error_state, implementation_status, initialize_with,
-        initialize_with_profile, initialize_with_tests, is_allowed, is_lms_service, is_operational,
-        lms_block_contains, require_allowed, require_operational, require_operational_for_output,
-        require_self_test_started, state,
+        acceleration, active_profile, ct_eq, enter_error_state, implementation_status,
+        initialize_with, initialize_with_profile, initialize_with_tests, is_allowed,
+        is_lms_service, is_operational, lms_block_contains, require_allowed, require_operational,
+        require_operational_for_output, require_self_test_started, state,
     };
     use alloc::string::ToString;
     use alloc::vec::Vec;
@@ -4351,6 +4477,67 @@ mod tests {
 
         assert_eq!(PCT_MESSAGE, expected_message, "PCT_MESSAGE");
         assert_eq!(PCT_M, expected_m, "PCT_M");
+    }
+
+    /// For strings of up to 20 bytes: equal ones, ones that differ in one bit
+    /// of one byte, at every byte, and ones of which either is a prefix of
+    /// the other.
+    #[test]
+    fn ct_eq_is_equality() {
+        let a: [u8; 20] = core::array::from_fn(|i| u8::try_from(i).unwrap().wrapping_mul(37));
+        for len in 0..=a.len() {
+            let (a, _) = a.split_at(len);
+            let mut b = a.to_vec();
+            assert!(ct_eq(a, &b), "{len} equal bytes");
+            for at in 0..len {
+                for bit in 0..8 {
+                    *b.get_mut(at).unwrap() ^= 1 << bit;
+                    assert!(!ct_eq(a, &b), "bit {bit} of byte {at} of {len}");
+                    *b.get_mut(at).unwrap() ^= 1 << bit;
+                }
+                let (prefix, _) = a.split_at(at);
+                assert!(!ct_eq(a, prefix), "{len} bytes against {at}");
+                assert!(!ct_eq(prefix, a), "{at} bytes against {len}");
+            }
+            assert!(ct_eq(a, &b), "{len} bytes with every change undone");
+        }
+    }
+
+    /// Strings of 64 and of 300 bytes, longer than the proof covers: equal
+    /// ones, and ones that differ in one byte, at every position. Miri is
+    /// slow, so there the test takes the last position and every 37th before
+    /// it.
+    #[test]
+    fn ct_eq_reads_long_strings_to_the_end() {
+        let step = if cfg!(miri) { 37 } else { 1 };
+        for len in [64, 300] {
+            let a = alloc::vec![0xa5; len];
+            let mut b = a.clone();
+            assert!(ct_eq(&a, &b), "{len} equal bytes");
+            for at in (0..len).rev().step_by(step) {
+                *b.get_mut(at).unwrap() ^= 1;
+                assert!(!ct_eq(&a, &b), "byte {at} of {len}");
+                *b.get_mut(at).unwrap() ^= 1;
+            }
+        }
+    }
+
+    /// Differences in several bytes that cancel under exclusive-or or sum to
+    /// zero are still differences.
+    #[test]
+    fn ct_eq_sees_differences_that_cancel() {
+        assert!(!ct_eq(&[0x5a, 0x5a], &[0, 0]));
+        assert!(!ct_eq(&[0x80, 0x80], &[0, 0]));
+        assert!(!ct_eq(&[0xff, 0x01], &[0, 0]));
+    }
+
+    /// The strings differ in every bit, so the accumulator is not zero before
+    /// its wipe and the count shows the wipe.
+    #[test]
+    fn ct_eq_wipes_its_accumulator_once() {
+        let before = super::seam::wipes();
+        assert!(!ct_eq(&[0; 16], &[0xff; 16]));
+        assert_eq!(super::seam::wipes(), before + 1);
     }
 
     #[test]

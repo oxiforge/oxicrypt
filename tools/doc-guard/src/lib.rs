@@ -44,6 +44,7 @@ mod tests {
     mod acceleration_sites;
     mod acceleration_surface;
     mod acvp_evidence;
+    mod comparison_sources;
     mod hash_casts;
     mod hash_docs;
     mod hash_sources;
@@ -5180,11 +5181,18 @@ documented here only for completeness:
     /// §4.2 rows that name a CNSA profile without being profile-gated at all,
     /// with the reason each is exempt. A row here is asserted to still exist, so
     /// the exemption cannot outlive the row it excuses.
-    const UNGATED_SERVICE_ROWS: [(&str, &str); 1] = [(
-        "Module integrity",
-        "the integrity self-test runs before profile enforcement and has no `Service`, \
-         so it is available under every profile rather than permitted by one",
-    )];
+    const UNGATED_SERVICE_ROWS: [(&str, &str); 2] = [
+        (
+            "Module integrity",
+            "the integrity self-test runs before profile enforcement and has no `Service`, \
+             so it is available under every profile rather than permitted by one",
+        ),
+        (
+            "Comparison of secret values",
+            "the comparison is not a security function and has no `Service`, so it is \
+             available under every profile rather than permitted by one",
+        ),
+    ];
 
     /// The shortest entry-point token allowed to select candidate services.
     ///

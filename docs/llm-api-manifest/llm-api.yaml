@@ -18,7 +18,7 @@ library:
   minimum_toolchain: "rust 1.95"
 
   constraints:
-    - description: The module must be initialized via initialize_with_tests() before any cryptographic function is called; every public function gates on require_operational().
+    - description: The module must be initialized via initialize_with_tests() before any cryptographic function is called; every service but the integrity test, which runs before the module is operational, gates on require_operational().
       enforcement: runtime
       severity: error
 
@@ -30,7 +30,7 @@ library:
       enforcement: convention
       severity: error
 
-    - description: All algorithm crates are no_std; the module and integrity crates require std.
+    - description: All algorithm crates and the module crate are no_std; the integrity crate and oxicrypt-imageread require std.
       enforcement: compile-time
       severity: error
 
@@ -86,9 +86,9 @@ state_machines:
 
 modules:
   - name: oxicrypt-module
-    description: Module state machine, service indicator, and self-test runner; provides initialize_with_tests(), require_operational(), and the shared Error type.
-    no_std: false
-    depends_on: []
+    description: Module state machine, service indicator, and self-test runner; provides initialize_with_tests(), require_operational(), secret_eq() for comparing secret byte strings, and the shared Error type.
+    no_std: true
+    depends_on: [oxicrypt-zeroize]
 
   - name: oxicrypt-sha
     description: SHA-2 and SHA-3 hash functions with one-shot and streaming APIs, SHA-1 for HMAC-SHA-1 only, plus a batched Sponge4 four-way Keccak sponge; with the module's acceleration setting on, which is not the default, SHA-256 and SHA-224 run on oxicrypt-sha-accel on x86_64 with SHA-NI, and Sponge4 on oxicrypt-keccak-accel on x86_64 with AVX2.
@@ -3365,6 +3365,63 @@ functions:
     security:
       constant_time: false
       handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: secret_eq
+    module: oxicrypt-module
+    description: Compares two secret byte strings without an exit at the first difference; not an approved security function, offered under every profile while the module is operational.
+    signature: "pub fn secret_eq(a: &[u8], b: &[u8]) -> Result<bool, Error>"
+    parameters:
+      - name: a
+        type: "&[u8]"
+        direction: in
+        description: One string; its length is not hidden.
+      - name: b
+        type: "&[u8]"
+        direction: in
+        description: The other string; its length is not hidden.
+    returns:
+      type: "Result<bool, Error>"
+      description: Ok(true) if the strings are equal, Ok(false) if they differ in a byte or in length.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational before or after the comparison.
+    preconditions:
+      - description: Module must be Operational.
+        check: "oxicrypt_module::require_operational()"
+    postconditions: []
+    thread_safety: thread-safe
+    side_effects: []
+    security:
+      constant_time: false  # The comparison is that of ct_eq, whose source is checked to read every pair of bytes in one loop with no branch on them; nothing about the timing is measured.
+      handles_secrets: true
+      fips_approved: false
+      fips_gate: Operational
+
+  - name: ct_eq
+    module: oxicrypt-module
+    description: Hidden comparison of two byte strings that secret_eq makes, for a service that makes its own state checks; reads no module state and is not a service.
+    signature: "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool"
+    parameters:
+      - name: a
+        type: "&[u8]"
+        direction: in
+        description: One string; its length is not hidden.
+      - name: b
+        type: "&[u8]"
+        direction: in
+        description: The other string; its length is not hidden.
+    returns:
+      type: bool
+      description: Whether the strings are equal; false at once for strings of different lengths.
+    preconditions: []
+    postconditions: []
+    thread_safety: thread-safe
+    side_effects: []
+    security:
+      constant_time: false  # The source is checked to read every pair of bytes in one loop with no branch on them; nothing about the timing is measured.
+      handles_secrets: true
       fips_approved: false
       fips_gate: null
 

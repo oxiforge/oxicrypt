@@ -119,6 +119,7 @@ name = "oxicrypt-module"
 version = "0.28.0"
 dependencies = [
  "oxicrypt-imageread",
+ "oxicrypt-zeroize",
 ]
 
 [[package]]

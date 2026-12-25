@@ -670,6 +670,30 @@ jobs:
             grep -Eq "PASS \[.*\] .*oxicrypt-ffi.* ${t}\$" "$log" \
               || { echo "the oxicrypt-ffi fault-injection run did not pass $t" >&2; exit 1; }
           done
+      # The tests of `secret_eq` in each module state and under each profile,
+      # an integration test binary that requires the feature. Fail closed on
+      # a run that passes no test, and on a run in which one of them did not
+      # pass.
+      - name: cargo nextest run -p oxicrypt-module --features fault-injection
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/nextest-module-fault.log"
+          cargo nextest run -p oxicrypt-module --features fault-injection --color never 2>&1 | tee "$log"
+          grep -Eq "[1-9][0-9]* tests? run: [1-9][0-9]* passed" "$log" \
+            || { echo "the oxicrypt-module fault-injection run passed no tests" >&2; exit 1; }
+          for t in refuses_in_power_off refuses_in_self_test refuses_in_error \
+                   refuses_in_integrity_unverified \
+                   answers_under_unrestricted answers_under_cnsa2 \
+                   answers_under_cnsa1 answers_under_migration \
+                   failure_after_the_comparison_replaces_equal \
+                   failure_after_the_comparison_replaces_unequal; do
+            grep -Eq "PASS \[.*\] .*oxicrypt-module::secret_eq_states ${t}\$" "$log" \
+              || { echo "the oxicrypt-module fault-injection run did not pass $t" >&2; exit 1; }
+          done
+      - name: cargo clippy -p oxicrypt-module --features fault-injection
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo clippy -p oxicrypt-module --features fault-injection --all-targets -- -D warnings
       # The HMAC crate's integration test binaries that require the feature,
       # which cargo leaves out without a word when it is off. Fail closed on
       # a run in which one of the six passed no test.

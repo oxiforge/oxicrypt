@@ -94,6 +94,7 @@ features = [
   { crate = "oxicrypt-ml-kem", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-ml-kem", feature = "parallel", on = [], reason = "It creates threads, and the module is single-threaded." },
   { crate = "oxicrypt-ml-kem", feature = "testing-interfaces", on = [], reason = "Interfaces for algorithm testing, not services of the module." },
+  { crate = "oxicrypt-module", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-platform", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-rsa", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-sha", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },

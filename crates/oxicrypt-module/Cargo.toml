@@ -15,11 +15,18 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# The test entry points of the `seam` module. The validated configuration has
+# it off.
+fault-injection = []
+
 [dependencies]
+oxicrypt-zeroize = { workspace = true }
 
 # The OS thread id that records which thread owns the `SelfTest` phase. Only
 # the operating systems the id is implemented for link it, so a build for a
-# target without an operating system keeps this crate's dependency graph empty.
+# target without an operating system depends on `oxicrypt-zeroize` alone.
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", windows))'.dependencies]
 oxicrypt-imageread = { workspace = true }
 
@@ -28,6 +35,10 @@ oxicrypt-imageread = { workspace = true }
 # approved service. A dev-dependency cycle is sound for integration tests:
 # they link the one copy of this crate that `oxicrypt-sha` links.
 oxicrypt-sha = { path = "../oxicrypt-sha" }
+
+[[test]]
+name = "secret_eq_states"
+required-features = ["fault-injection"]
 
 [package.metadata.lama]
 # Registry discovery (LAMA SPEC.md, "Package registry discovery"). Must be a

@@ -79,6 +79,7 @@ PowerOff ──initialize_with_tests()──> SelfTest ──(all KATs pass)─�
 | `state` | `() -> State` | Current module state |
 | `is_operational` | `() -> bool` | Convenience check |
 | `acceleration` | `() -> Acceleration` | The acceleration setting in force |
+| `secret_eq` | `(a: &[u8], b: &[u8]) -> Result<bool, Error>` | Compare two secret byte strings without an exit at the first difference; their lengths are not hidden |
 | `enter_error_state` | `(reason: &'static str)` | Force terminal error state |
 
 ### The acceleration setting
