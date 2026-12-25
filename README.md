@@ -632,7 +632,11 @@ slim-slice strategy — per-algorithm `kat-slice.json` files plus a
 of `MANIFEST.toml` that names its own `commit` was cut from that commit
 instead. `PBKDF-1.0/kat-slice.json` is not issued by NIST:
 `scripts/gen-kdf-vectors.py` computes it with Python's `hashlib`,
-independently of the module, and its `MANIFEST.toml` row says so. A KAT
+independently of the module, and its `MANIFEST.toml` row says so. The
+long AES-GCM answers and the TLS 1.2 records under
+`vendor/nist/independent/` are not issued by NIST either:
+`scripts/gen-tls12-record-vectors.py` computes them with its own AES and
+GHASH, once it has reproduced three cases of the NIST CAVP GCM set. A KAT
 taken from a published example cites its source document: SP 800-38A
 Appendix F, McGrew-Viega Appendix B, NIST's CMAC examples, RFC 3394 §4,
 RFC 5649 §6, the NIST CAVP CCMVS vectors, and the ACVP-Server slim

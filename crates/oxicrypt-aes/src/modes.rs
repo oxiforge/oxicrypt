@@ -2148,6 +2148,101 @@ mod tests {
         assert!(gcm_decrypt(&k, &sealed.iv, &[], &ct, &sealed.tag, &mut back).is_err());
     }
 
+    /// A generator whose one draw is the 12 bytes it holds.
+    struct GivenIv([u8; 12]);
+
+    impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for GivenIv {}
+
+    impl Rbg for GivenIv {
+        fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
+            out.copy_from_slice(&self.0);
+            Ok(())
+        }
+
+        fn strength_bits(&self) -> u32 {
+            256
+        }
+    }
+
+    /// One vector of `gcm-long-messages.json`.
+    #[derive(Default)]
+    struct LongMessage {
+        key: Vec<u8>,
+        iv: [u8; 12],
+        aad: Vec<u8>,
+        plaintext_len: usize,
+        ciphertext: Vec<u8>,
+        tag: [u8; 16],
+    }
+
+    /// The vectors of `gcm-long-messages.json`, which holds one
+    /// `"field": value` on a line and `tag` at the end of a vector.
+    fn long_messages() -> Vec<LongMessage> {
+        use crate::xts::vectors::{unhex, vendored};
+
+        let mut vectors = Vec::new();
+        let mut vector = LongMessage::default();
+        for line in vendored("independent/gcm-long-messages.json").lines() {
+            let Some((name, value)) = line.trim().split_once(": ") else {
+                continue;
+            };
+            let value = value.trim_end_matches(',').trim_matches('"');
+            match name.trim_matches('"') {
+                "key" => vector.key = unhex(value),
+                "iv" => vector.iv = unhex(value).try_into().unwrap(),
+                "aad" => vector.aad = unhex(value),
+                "plaintext_len" => vector.plaintext_len = value.parse().unwrap(),
+                "ciphertext" => vector.ciphertext = unhex(value),
+                "tag" => {
+                    vector.tag = unhex(value).try_into().unwrap();
+                    vectors.push(core::mem::take(&mut vector));
+                }
+                _ => {}
+            }
+        }
+        vectors
+    }
+
+    /// Both functions reproduce the answers of
+    /// `scripts/gen-tls12-record-vectors.py`, which shares no code with this
+    /// crate, for a message of 257 blocks and 9 bytes under each key size.
+    /// The block counter carries out of its low byte at the 255th block. A
+    /// failure lists each answer that differs.
+    #[test]
+    #[cfg_attr(miri, ignore = "reads a vector file, which Miri's isolation refuses")]
+    fn gcm_long_message() {
+        crate::test_support::start_module();
+        let mut key_lens = Vec::new();
+        let mut wrong = Vec::new();
+        for v in long_messages() {
+            assert_eq!(v.plaintext_len, 257 * 16 + 9);
+            assert_eq!(v.ciphertext.len(), v.plaintext_len);
+            assert_eq!(v.aad.len(), 20);
+            let pt: Vec<u8> = (0..251).cycle().take(v.plaintext_len).collect();
+            let mut k = GcmKey::new();
+            k.set_key(&v.key).unwrap();
+
+            let mut ct = std::vec![SENTINEL; v.plaintext_len];
+            let sealed = gcm_encrypt(&k, &mut GivenIv(v.iv), &v.aad, &pt, &mut ct).unwrap();
+            assert_eq!(sealed.iv, v.iv);
+            let mut back = std::vec![SENTINEL; v.plaintext_len];
+            let opened = gcm_decrypt(&k, &v.iv, &v.aad, &v.ciphertext, &v.tag, &mut back);
+            for (what, holds) in [
+                ("ciphertext", ct == v.ciphertext),
+                ("tag", sealed.tag == v.tag),
+                ("tag accepted", opened == Ok(())),
+                ("plaintext", back == pt),
+            ] {
+                if !holds {
+                    wrong.push((v.key.len(), what));
+                }
+            }
+            key_lens.push(v.key.len());
+        }
+        assert_eq!(wrong, [], "(key bytes, answer) that differ");
+        assert_eq!(key_lens, [16, 24, 32]);
+    }
+
     /// A tag with any one bit flipped is refused with `TagMismatch` and the
     /// output holds its fill. A failure lists each case as the byte and the
     /// bit of the tag.

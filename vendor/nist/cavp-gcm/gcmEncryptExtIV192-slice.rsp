@@ -1,0 +1,17 @@
+# CAVS 14.0
+# GCM Encrypt with keysize 192 test information
+# Generated on Fri Aug 31 11:24:46 2012
+
+[Keylen = 192]
+[IVlen = 96]
+[PTlen = 408]
+[AADlen = 160]
+[Taglen = 128]
+
+Count = 0
+Key = 9900227ae0fccbb0d35ecf954629c969f36e539399f32ebe
+IV = 1398992bfbd63149c14ba2a2
+PT = 9d4227eed28b9738f21541c4755a923a43ba20d6f3d6a6b7e31e56f1502f5e93ed4c00511c6a7daeb0281ab947e91756638154
+AAD = 788b6885feff23fc27bf9c462877b642ba1aa68d
+CT = 7b6ee7dd98eda9b20edb414711d9710de402b01950a6712e5809f608f7c0aa0fba4098f145fea6886d7baf51fcd182c8febf49
+Tag = f22c7c21f5ece2de684821092194f26c

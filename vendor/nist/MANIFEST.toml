@@ -36,6 +36,18 @@ XTS_AES_256_number = { file = "cavp-xts/format tweak value input - data unit seq
 XTS_AES_128_hex = { file = "cavp-xts/format tweak value input - 128 hex str/XTSGenAES128.rsp", sha256 = "deb876f9b3c861286733962bc20561504b4dd1022f656d03ac2fe6b3ef26ea62" }
 XTS_AES_256_hex = { file = "cavp-xts/format tweak value input - 128 hex str/XTSGenAES256.rsp", sha256 = "3476dffb2707016e3c0c995061fe71c2ba2b2e579eda9d3bbf5f55cff8575795" }
 
+# One case for each key size. The archive and its response files are not
+# vendored. Each file here holds the header of its response file, the section
+# lines and the one case, with LF line ends. `source` is the response file,
+# `line` the line of the case's `Count` in it, `sha256` the hash of the
+# response file and `slice_sha256` the hash of the vendored file.
+[cavp_gcm]
+zip_url = "https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/mac/gcmtestvectors.zip"
+zip_sha256 = "f9fc479e134cde2980b3bb7cddbcb567b2cd96fd753835243ed067699f26a023"
+AES_128_GCM = { file = "cavp-gcm/gcmEncryptExtIV128-slice.rsp", source = "gcmEncryptExtIV128.rsp", line = 19417, count = 0, pt_bits = 408, aad_bits = 160, sha256 = "30156236f768b0d81e58a3e5bd3bd79ce294cf9ef0ba0a84cf7b869c89ebd9fd", slice_sha256 = "b3ad55cf13206ae51c265677bc9c8c56e7bc6e693d4a8d8edf364412d536c558" }
+AES_192_GCM = { file = "cavp-gcm/gcmEncryptExtIV192-slice.rsp", source = "gcmEncryptExtIV192.rsp", line = 19417, count = 0, pt_bits = 408, aad_bits = 160, sha256 = "86827942bf67d1c67f34532bd057adf0a41cd911396a36023d9033f89fc6f571", slice_sha256 = "052f7fe3f95bb5159806f7b1f21601c42772f0deb27579a65195b917bcad0654" }
+AES_256_GCM = { file = "cavp-gcm/gcmEncryptExtIV256-slice.rsp", source = "gcmEncryptExtIV256.rsp", line = 19417, count = 0, pt_bits = 408, aad_bits = 160, sha256 = "4448b4998c3f58cd9f5542ddf7c573189a721ff3d3ac24cd5177bb4910a787f8", slice_sha256 = "28af86dae1fc1aeee0452d6c32a76ead7d414a9219b88c9d12c208182dc8c488" }
+
 [acvp_server.sha3]
 SHA3_224 = { dir = "SHA3-224-2.0", tgId = 1, tcId = 107, sha256 = "9ae4b1480d15526b29498d442125dfcfe80d74fe74c1b56fa840b1fae702ae34" }
 SHA3_256 = { dir = "SHA3-256-2.0", tgId = 1, tcId = 434, sha256 = "dba4689436c7e440e61dc517210def3e8e09e50c0e9eff29ea66d89bdd0f2c63" }
@@ -104,6 +116,15 @@ HMAC_SHA3_512 = { anchor = "acvp_server.hmac.HMAC_SHA3_512", tcId = 376 }
 # generator writes them to crates/oxicrypt-test-vectors/src/shake_casts.rs.
 [independent.shake]
 SHAKE128 = { anchor = "fips202_examples.SHAKE128_Msg1600", issuer = "independent; not NIST", generator = "scripts/gen-hash-cast-vectors.py", cases = 3, msg_bytes = 200, out_bytes = 512 }
+
+# Not issued by NIST: AES-GCM answers over 4,121 bytes, and TLS 1.2 records, one of them for a
+# self-test. The generator holds its own AES and GHASH, shares no code with the module and writes
+# nothing unless it first reproduces the three anchor cases.
+# `python3 -I -S scripts/gen-tls12-record-vectors.py --check` regenerates the two files and compares
+# them byte for byte.
+[independent.aes_gcm]
+GCM_long_messages = { file = "independent/gcm-long-messages.json", issuer = "independent; not NIST", generator = "scripts/gen-tls12-record-vectors.py", anchors = ["cavp_gcm.AES_128_GCM", "cavp_gcm.AES_192_GCM", "cavp_gcm.AES_256_GCM"], cases = 3 }
+TLS_1_2_records = { file = "independent/tls12-records.json", issuer = "independent; not NIST", generator = "scripts/gen-tls12-record-vectors.py", anchors = ["cavp_gcm.AES_128_GCM", "cavp_gcm.AES_192_GCM", "cavp_gcm.AES_256_GCM"], cases = 17 }
 
 [acvp_server.kbkdf_counter]
 dir = "KDF-1.0"

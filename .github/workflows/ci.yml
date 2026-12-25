@@ -1441,6 +1441,8 @@ jobs:
         run: python3 scripts/gen-tls12-kdf-vectors.py --check
       - name: HMAC vectors match their generator and its NIST anchors
         run: python3 scripts/gen-hash-cast-vectors.py --check
+      - name: TLS 1.2 record and long GCM vectors match their generator and its NIST anchor
+        run: python3 -I -S scripts/gen-tls12-record-vectors.py --check
 
   # The release workflow's tag check and draft attach run only on a tag push,
   # which no pull request makes. Their fixture tests run here instead, with
