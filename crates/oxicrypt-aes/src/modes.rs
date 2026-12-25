@@ -65,7 +65,7 @@
 #[cfg(any(test, feature = "testing-interfaces"))]
 use oxicrypt_module::require_self_test_started;
 use oxicrypt_module::{
-    Acceleration, Error, Rbg, RbgError, SelfTestStarted, acceleration, require_allowed,
+    Acceleration, Error, Rbg, RbgError, SelfTestStarted, acceleration, ct_eq, require_allowed,
     require_operational, require_operational_for_output, require_self_test_started_token,
 };
 use oxicrypt_zeroize::{Zeroizing, zeroize};
@@ -1283,8 +1283,9 @@ fn ghash_final<M: Fn(&mut [u8; 16], &[u8; 16])>(
     multiply(y, h);
 }
 
-/// AES-GCM authenticated decryption, in which the tag is compared with no
-/// early exit (SP 800-38D §7.2). Returns `Ok(())` only if the tag verifies.
+/// AES-GCM authenticated decryption, in which `oxicrypt_module::ct_eq`
+/// compares the tag (SP 800-38D §7.2). Returns `Ok(())` only if the tag
+/// verifies.
 ///
 /// The tag is verified before any plaintext is computed, so no plaintext is
 /// written to `plaintext_out` unless the tag verifies. `iv` is the IV the
@@ -1371,14 +1372,7 @@ pub(crate) fn gcm_decrypt_core<B: BlockCipher, M: Fn(&mut [u8; 16], &[u8; 16])>(
         computed_tag.bytes[k] = ej0.bytes[k] ^ y.bytes[k];
     }
 
-    // Every byte difference is accumulated with no early exit. That the
-    // compiled comparison takes the same time wherever the tags differ is
-    // unproven: no timing probe covers it.
-    let mut diff: u8 = 0;
-    for k in 0..16 {
-        diff |= computed_tag.bytes[k] ^ tag[k];
-    }
-    if diff != 0 {
+    if !ct_eq(&computed_tag.bytes, tag) {
         return Err(ModeError::TagMismatch);
     }
 

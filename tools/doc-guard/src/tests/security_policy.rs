@@ -1250,7 +1250,7 @@ fn register_limits(policy: &str) -> Vec<String> {
 /// The families that compare byte strings with code of their own and not
 /// with `oxicrypt_module::ct_eq`, as §12.3 names them. A change that moves the
 /// comparisons of a family removes it here and there.
-const OWN_COMPARISONS: [&str; 6] = ["AES", "AES-CMAC", "RSA", "ECDH", "ML-KEM", "SLH-DSA"];
+const OWN_COMPARISONS: [&str; 5] = ["AES-CMAC", "RSA", "ECDH", "ML-KEM", "SLH-DSA"];
 
 /// The release targets on which the timing of `secret_eq` was measured. §12.3
 /// names every other one.

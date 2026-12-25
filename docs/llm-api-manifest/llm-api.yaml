@@ -984,7 +984,7 @@ types:
       - name: BlockCall
         description: A block-cipher call begins.
       - name: Computed
-        description: A mode function, a CMAC function or the setter of a CMAC key has made its last computation, for a function that verifies its comparison, and next makes its final state check.
+        description: A mode function, a CMAC function or the setter of a CMAC key has made its last computation, and next makes its final state check; in a function that verifies the comparison has been made, and in a GCM or CCM decryption that accepts the tag the plaintext has been written.
 
   - name: "seam::ArmError"
     module: oxicrypt-drbg
@@ -3401,7 +3401,7 @@ functions:
 
   - name: ct_eq
     module: oxicrypt-module
-    description: Hidden comparison of two byte strings that secret_eq makes, for a service that makes its own state checks; reads no module state and is not a service.
+    description: Hidden comparison of two byte strings that secret_eq and the AES functions that check a tag, an integrity value or the halves of an XTS key make, for a service that makes its own state checks; reads no module state and is not a service.
     signature: "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool"
     parameters:
       - name: a
@@ -7615,7 +7615,7 @@ functions:
       - description: If Err, plaintext_out is as it was, except that a module that fails after the first block is written, or before the state check after the tag comparison and any decryption, leaves it zeroized; that check returns NotOperational in place of a success and of a TagMismatch.
     thread_safety: thread-safe
     security:
-      constant_time: false  # AES S-box indexed by secret data; tag compared with no early exit, its timing not measured
+      constant_time: false  # AES S-box indexed by secret data; tag compared by oxicrypt_module::ct_eq, the time of this call not measured
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -7783,7 +7783,7 @@ functions:
         - name: Module
           condition: KeyExhausted when the decryption's invocations would take the key's count past 2^61; the count is left as it was.
         - name: TagMismatch
-          condition: Any invalid input, after the invocations are charged in full - a nonce length outside 7..=13, a payload length the nonce's length field cannot represent, or a tag that does not verify (compared with no early exit). The first two make the same block-cipher calls over the same lengths as the third, and return this error even when the tag matches under the fixed nonce they are processed with. The constant-time harness times the whole call in its target ccm_open_invalid; no target varies where a wrong CCM tag differs.
+          condition: Any invalid input, after the invocations are charged in full - a nonce length outside 7..=13, a payload length the nonce's length field cannot represent, or a tag that does not verify (compared by oxicrypt_module::ct_eq). The first two make the same block-cipher calls over the same lengths as the third, and return this error even when the tag matches under the fixed nonce they are processed with. The constant-time harness times the whole call in its target ccm_open_invalid; no target varies where a wrong CCM tag differs.
         - name: Module
           condition: NotOperational when the module enters its error state during the call, with the charge spent, in place of the success or the refusal of an invalid input.
     preconditions:
@@ -7795,7 +7795,7 @@ functions:
       - description: Each TagMismatch is an INVALID result the operator counts under the key (SP 800-38C Appendix B); the module does not count them.
     thread_safety: thread-safe
     security:
-      constant_time: false  # AES S-box indexed by secret data; tag compared with no early exit, the whole call timed by the harness target ccm_open_invalid, which does not vary where a wrong tag differs
+      constant_time: false  # AES S-box indexed by secret data; tag compared by oxicrypt_module::ct_eq, the whole call timed by the harness target ccm_open_invalid, which does not vary where a wrong tag differs
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational

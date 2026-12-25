@@ -215,10 +215,13 @@
 //! change once the module is initialised. Each mode function calls an ungated crate-private core, which
 //! the power-up self-tests in [`KATS`] call directly during `SelfTest`.
 //!
-//! After that core's last computation, which for a function that verifies
-//! is the comparison or the integrity check, each mode function makes the
-//! final state check: it reads the module state again with
-//! [`oxicrypt_module::require_operational_for_output`]. When the module has
+//! After that core's last computation each mode function makes the final
+//! state check: it reads the module state again with
+//! [`oxicrypt_module::require_operational_for_output`]. The last
+//! computation of a KW unwrap is the comparison of its integrity value, and
+//! of a KWP unwrap its integrity check. [`gcm_decrypt`] and
+//! [`ccm_decrypt`] end with the comparison of the tag when they refuse it,
+//! and with the decryption that follows it when they accept it. When the module has
 //! failed it zeroizes the output and returns
 //! [`oxicrypt_module::Error::NotOperational`] in place of a success and of
 //! a [`ModeError::TagMismatch`]. An invocation already reserved or charged
@@ -250,10 +253,13 @@
 //! the compiled code keeps the property is not guaranteed; the
 //! constant-time harness `tools/ct-validation` measures it with its
 //! targets `ghash`, `aes_gmul`, `kwp_unwrap`, `xts_tweak` and
-//! `cmac_subkey`. Its target
+//! `cmac_subkey`. The tags of [`gcm_decrypt`] and [`ccm_decrypt`], the
+//! integrity value of [`kw_unwrap`] and [`kw_unwrap_inverse`], and the two
+//! halves of an [`XtsKey`] are compared by `oxicrypt_module::ct_eq`, whose
+//! documentation states what is known of its timing. The harness target
 //! `cmac_verify` measures that the time of a refused MAC in
 //! `oxicrypt-cmac`'s `cmac_verify` does not depend on where the MAC
-//! differs from the tag. Its target `ccm_open_invalid` compares the time
+//! differs from the tag. The harness target `ccm_open_invalid` compares the time
 //! [`ccm_decrypt`] takes to refuse a malformed input with the time it takes
 //! to refuse a wrong tag over the same lengths (SP 800-38C §6.2): both make
 //! the same block-cipher calls, and the S-box residual remains in each.
@@ -304,8 +310,10 @@ pub mod seam {
         /// A block-cipher call begins.
         BlockCall,
         /// A mode function, a CMAC function or the setter of a CMAC key has
-        /// made its last computation, which for a function that verifies is
-        /// its comparison, and next makes its final state check.
+        /// made its last computation, and next makes its final state check.
+        /// In a function that verifies the comparison has been made, and in
+        /// a GCM or CCM decryption that accepts the tag the plaintext has
+        /// been written.
         Computed,
     }
 

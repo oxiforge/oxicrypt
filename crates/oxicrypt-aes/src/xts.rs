@@ -17,7 +17,7 @@
 )]
 
 use oxicrypt_module::{
-    Error, SelfTestStarted, Service, require_allowed, require_operational,
+    Error, SelfTestStarted, Service, ct_eq, require_allowed, require_operational,
     require_operational_for_output, require_self_test_started_token,
 };
 use oxicrypt_zeroize::zeroize;
@@ -177,22 +177,14 @@ fn check_data_unit_len(data_unit_len: usize) -> Result<(), Error> {
     Ok(())
 }
 
-/// The check that Key_1 ≠ Key_2 (FIPS 140-3 IG C.I, Resolution).
-///
-/// Every byte difference is accumulated with no early exit, and the only
-/// branch is on whether any differs. That the compiled comparison takes the
-/// same time wherever the halves differ is unproven: no timing probe covers
-/// it.
+/// The check that Key_1 ≠ Key_2 (FIPS 140-3 IG C.I, Resolution), on two
+/// halves of one length.
 ///
 /// # Errors
 ///
 /// [`Error::InvalidInput`] when the halves are equal.
 fn check_halves_differ(key_1: &[u8], key_2: &[u8]) -> Result<(), Error> {
-    let mut diff = 0u8;
-    for (a, b) in key_1.iter().zip(key_2) {
-        diff |= a ^ b;
-    }
-    if diff == 0 {
+    if ct_eq(key_1, key_2) {
         return Err(Error::InvalidInput);
     }
     Ok(())
@@ -738,6 +730,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A key of two equal halves is refused, and the same key with any one
+    /// bit of either half flipped is accepted, at both key sizes. A failure
+    /// lists each case as the key length, the byte and the bit.
+    #[test]
+    fn xts_set_key_compares_every_bit_of_the_halves() {
+        start_module();
+        let mut cases = 0;
+        let mut refused = Vec::new();
+        for len in [32, 64] {
+            let half: Vec<u8> = (0u8..).take(len / 2).collect();
+            let equal = [half.clone(), half].concat();
+            assert_eq!(
+                XtsKey::new().set_key(&equal, 45),
+                Err(Error::InvalidInput),
+                "{len} bytes with equal halves"
+            );
+            for byte in 0..len {
+                for bit in 0..8 {
+                    let mut key = equal.clone();
+                    key[byte] ^= 1 << bit;
+                    if XtsKey::new().set_key(&key, 45) != Ok(()) {
+                        refused.push((len, byte, bit));
+                    }
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(refused, [], "(key length, byte, bit) refused");
+        assert_eq!(cases, 768);
     }
 
     /// A key takes data units of its own length alone, 16 and 17 bytes

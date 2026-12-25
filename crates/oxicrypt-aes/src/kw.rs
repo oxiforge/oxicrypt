@@ -43,7 +43,8 @@
 //! overwhelming probability.
 //!
 //! The unwrap directions verify the published ICV: KW compares all
-//! eight bytes against `A6A6A6A6A6A6A6A6`, KWP compares the four
+//! eight bytes against `A6A6A6A6A6A6A6A6` with
+//! `oxicrypt_module::ct_eq`, KWP compares the four
 //! `A65959A6` prefix bytes, the range of the declared length and the
 //! zero padding together. The wrap directions write the ICV. Any mismatch
 //! returns [`ModeError::TagMismatch`]. Length mismatches and invalid
@@ -86,7 +87,8 @@
 #[cfg(any(test, feature = "testing-interfaces"))]
 use oxicrypt_module::require_self_test_started;
 use oxicrypt_module::{
-    Error, SelfTestStarted, require_allowed, require_operational, require_self_test_started_token,
+    Error, SelfTestStarted, ct_eq, require_allowed, require_operational,
+    require_self_test_started_token,
 };
 
 use crate::block::{KW_SERVICES, KWP_SERVICES, KeySchedule};
@@ -404,16 +406,6 @@ fn w_core_inv<B: BlockCipher>(
     Ok(())
 }
 
-/// Equality on 8 bytes, accumulated over every byte. That the compiled code
-/// has no early exit is unproven.
-fn ct_eq8(a: &[u8; SEMI], b: &[u8; SEMI]) -> bool {
-    let mut diff: u8 = 0;
-    for k in 0..SEMI {
-        diff |= a[k] ^ b[k];
-    }
-    diff == 0
-}
-
 /// AES-KW wrap (SP 800-38F §6.2, Algorithm 3 "KW-AE").
 ///
 /// `plaintext` length must be a multiple of 8, at least 16 bytes and
@@ -544,7 +536,7 @@ fn kw_unwrap_into<B: BlockCipher>(
     a.bytes.copy_from_slice(&ciphertext[..SEMI]);
     plaintext_out.copy_from_slice(&ciphertext[SEMI..]);
     w_inv(cipher, started, &mut a.bytes, plaintext_out)?;
-    if ct_eq8(&a.bytes, &KW_DEFAULT_IV) {
+    if ct_eq(&a.bytes, &KW_DEFAULT_IV) {
         Ok(())
     } else {
         Err(ModeError::TagMismatch)
@@ -1598,6 +1590,54 @@ mod tests {
         aiv[..4].copy_from_slice(&KWP_IV_PREFIX);
         aiv[4..].copy_from_slice(&mli.to_be_bytes());
         aiv
+    }
+
+    /// A KW ciphertext whose recovered integrity value differs in one bit
+    /// from the published one is refused with `TagMismatch` and the output
+    /// is all zero, at each of the 64 bits and in both directions. A
+    /// failure lists each case as the direction, the byte and the bit.
+    #[test]
+    fn kw_unwrap_compares_every_icv_bit() {
+        use super::KW_DEFAULT_IV;
+
+        crate::test_support::start_module();
+        let mut k = KwKey::new();
+        k.set_key(&[0x42u8; 16]).unwrap();
+        let pt = [0xC3u8; 16];
+        let mut cases = 0;
+        let mut not_refused = std::vec::Vec::new();
+        let mut not_zeroized = std::vec::Vec::new();
+        for inverse in [false, true] {
+            let unwrap: Unwrap = if inverse {
+                kw_unwrap_inverse
+            } else {
+                kw_unwrap
+            };
+            let mut ct = [0u8; 24];
+            seal(&k, KW_DEFAULT_IV, &pt, inverse, &mut ct);
+            let mut out = [SENTINEL; 16];
+            assert_eq!(unwrap(&k, &ct, &mut out), Ok(()), "inverse={inverse}");
+            assert_eq!(out, pt, "inverse={inverse}");
+
+            for byte in 0..KW_DEFAULT_IV.len() {
+                for bit in 0..8 {
+                    let mut icv = KW_DEFAULT_IV;
+                    icv[byte] ^= 1 << bit;
+                    seal(&k, icv, &pt, inverse, &mut ct);
+                    let mut out = [SENTINEL; 16];
+                    if unwrap(&k, &ct, &mut out) != Err(ModeError::TagMismatch) {
+                        not_refused.push((inverse, byte, bit));
+                    }
+                    if out != [0u8; 16] {
+                        not_zeroized.push((inverse, byte, bit));
+                    }
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(not_refused, [], "(inverse, byte, bit) not refused");
+        assert_eq!(not_zeroized, [], "(inverse, byte, bit) with output left");
+        assert_eq!(cases, 128);
     }
 
     /// Genuine ciphertexts whose decrypted length indicator is out of

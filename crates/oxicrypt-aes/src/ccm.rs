@@ -29,8 +29,8 @@
 //!
 //! Decryption (§6.2 "Decryption-Verification Process") verifies
 //! first. Each payload block is decrypted into a 16-byte local and
-//! absorbed into the CBC-MAC there, the recomputed tag is compared with
-//! the transmitted tag with no early exit, and only when they are equal
+//! absorbed into the CBC-MAC there, `oxicrypt_module::ct_eq` compares the
+//! recomputed tag with the transmitted tag, and only when they are equal
 //! does a second CTR pass write the plaintext to the caller's buffer.
 //! No payload is written to that buffer before the tag has verified, so an
 //! unverified payload is never revealed (§6.2), and a module that fails
@@ -101,8 +101,8 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use oxicrypt_module::{
-    Error, SelfTestStarted, require_allowed, require_operational, require_operational_for_output,
-    require_self_test_started_token,
+    Error, SelfTestStarted, ct_eq, require_allowed, require_operational,
+    require_operational_for_output, require_self_test_started_token,
 };
 
 use oxicrypt_zeroize::zeroize;
@@ -438,13 +438,6 @@ fn xor_block(acc: &mut [u8; B], other: &[u8; B]) {
     }
 }
 
-/// The OR of the differences of every byte pair of two slices of the same
-/// length, 0 only when they are equal. It reads every byte and has no
-/// early exit on content.
-fn difference(a: &[u8], b: &[u8]) -> u8 {
-    a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y))
-}
-
 /// Absorb a single partial-or-full block (already zero-padded) into
 /// the running CBC-MAC state.
 fn cbc_mac_block<B2: BlockCipher>(
@@ -726,7 +719,7 @@ pub(crate) fn ccm_encrypt_core<C: BlockCipher>(
 ///
 /// The tag is verified before any byte is written: the payload is
 /// decrypted block by block into a local for the CBC-MAC, and only after
-/// the recomputed tag has compared equal, with no early exit, is it
+/// `oxicrypt_module::ct_eq` finds the recomputed tag equal is it
 /// decrypted again into `plaintext_out`.
 ///
 /// Every invalid input returns the one error [`ModeError::TagMismatch`],
@@ -869,7 +862,8 @@ fn ccm_open<C: BlockCipher>(
     // substitute nonce. `black_box` is a hint to the compiler not to test
     // the flag ahead of the comparison and skip the work whose result it
     // would discard.
-    let refused = core::hint::black_box(difference(&expected.bytes[..tlen], tag) | malformed);
+    let differs = u8::from(!ct_eq(&expected.bytes[..tlen], tag));
+    let refused = core::hint::black_box(differs | malformed);
     let verified = refused == 0;
     observe::tag_compared(verified);
     if !verified {

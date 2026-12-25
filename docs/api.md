@@ -375,9 +375,11 @@ unit length.
 Each mode function takes its mode's key and is gated on its mode's service
 at the key's size; the KWP functions gate on the KWP service.
 
-Each mode function reads the module state again after its last computation,
-which for a function that verifies is the comparison or the integrity check.
-When the module has failed it returns
+Each mode function reads the module state again after its last computation. In
+a key unwrap that is the comparison or the integrity check. In `gcm_decrypt`
+and `ccm_decrypt` it is the comparison of the tag when the tag is refused, and
+the decryption that follows it when the tag is accepted. When the module has
+failed it returns
 `ModeError::Module(Error::NotOperational)`, in place of a success and of a
 `TagMismatch`, and zeroizes the output, the tag buffer of `ccm_encrypt`
 included; `gcm_encrypt` returns no IV and no tag. A module that fails at an
