@@ -224,17 +224,18 @@ that call them:
 |---|---|
 | `oxi_sha224` … `oxi_sha3_512` | `Module::sha224` … `Module::sha3_512` by value, and `Module::sha224_into` … `Module::sha3_512_into` for a secret |
 | `oxi_hmac_sha256`, `_sha384`, `_sha512`, `oxi_hmac_sha3_224` … `_512` | `Module::hmac_sha256` … `Module::hmac_sha3_512` |
-| `oxi_hmac_sha256_verify`, and the same for each of the other six: 0 for the MAC, 22 for any other | no method |
+| `oxi_hmac_sha256_verify`, and the same for each of the other six: 0 for the MAC, 22 for any other | `Module::hmac_sha256_verify` … `Module::hmac_sha3_512_verify`: `Ok(())` and `Error::TagMismatch` |
 | `oxi_shake128`, `oxi_shake256`, 0 to 65,536 bytes of output | `Module::shake128`, `Module::shake256` |
 | `OxiHash`: `oxi_sha224_new` … `oxi_sha3_512_new`, `oxi_hash_update`, `oxi_hash_finalize`, `oxi_hash_free` | `Module::hash(HashKind)`, `Hash::update`, `Hash::finalize`, `Drop` |
-| `OxiHmac`: `oxi_hmac_sha256_new` … `oxi_hmac_sha3_512_new`, `oxi_hmac_update`, `oxi_hmac_finalize`, `oxi_hmac_verify`, `oxi_hmac_free` | `Module::hmac(HmacKind, key)`, `Hmac::update`, `Hmac::finalize`, `Drop`; no method calls `oxi_hmac_verify` |
+| `OxiHmac`: `oxi_hmac_sha256_new` … `oxi_hmac_sha3_512_new`, `oxi_hmac_update`, `oxi_hmac_finalize`, `oxi_hmac_verify`, `oxi_hmac_free` | `Module::hmac(HmacKind, key)`, `Hmac::update`, `Hmac::finalize`, `Hmac::verify`, `Drop` |
 | `OxiShake`: `oxi_shake128_new`, `oxi_shake256_new`, `oxi_shake_update`, `oxi_shake_squeeze`, `oxi_shake_free` | `Module::shake(ShakeKind)`, `Shake::update`, `Shake::squeeze`, `Drop` |
 
 A handle takes its message in parts and computes one digest, one MAC or one
 output string. `finalize` ends a hash or HMAC handle. `oxi_hmac_verify` ends
 an HMAC handle when it answers, when the message passed its length bound and
 when the module fails during the call; its other refusals leave the handle as
-it was. The first squeeze ends the message of a SHAKE handle, whose next calls
+it was. In the `oxicrypt` crate, `Hash::finalize`, `Hmac::finalize` and
+`Hmac::verify` consume the handle whatever they return. The first squeeze ends the message of a SHAKE handle, whose next calls
 return the next bytes.
 Each function is refused whenever the module is not operational. The header
 lists the codes of each C function in the order they are checked.

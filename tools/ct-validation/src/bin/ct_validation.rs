@@ -121,6 +121,7 @@ fn print_help() {
         println!("    ccm_open_invalid_leaky  (control, must exit 1; not run by default)");
         println!("    xts_tweak_leaky         (control, must exit 1; not run by default)");
         println!("    secret_eq_leaky         (control, must exit 1; not run by default)");
+        println!("    hmac_verify_leaky       (control, must exit 1; not run by default)");
         println!(
             "    aa                      (A/A control, identical classes; not run by default)"
         );

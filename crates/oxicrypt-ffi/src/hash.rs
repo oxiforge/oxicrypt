@@ -2943,6 +2943,8 @@ pub unsafe extern "C" fn oxi_hmac_finalize(
 /// - `Busy = 32`: another call holds the handle.
 /// - `InvalidInput = 5`: the handle is already finalized.
 /// - `InvalidInput = 5`: `mac_len` is not the handle's MAC length.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the MAC is computed.
 /// - `InvalidInput = 5`: an HMAC-SHA-2 message passed its length bound.
 /// - `NotOperational = 1`: the module has failed. The module state is read
 ///   again after the comparison, and this is returned in place of 0 and of

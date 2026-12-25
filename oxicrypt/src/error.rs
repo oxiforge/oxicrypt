@@ -7,7 +7,9 @@ use crate::module::{Acceleration, Fingerprint, IntegrityStatus, Profile};
 /// Which kind of C function returned a status code.
 ///
 /// Code 22 is reused by the C ABI: it means a tag that did not verify when an
-/// AEAD decryption returns it, a signature that did not verify when a
+/// AEAD decryption returns it, a MAC that did not verify when a CMAC or HMAC
+/// verification returns it, an integrity check value that did not verify when
+/// an AES key unwrap returns it, a signature that did not verify when a
 /// signature verification returns it, and two strings that differ when
 /// `oxi_secret_eq` returns it, which
 /// [`Module::secret_eq`](crate::Module::secret_eq) reports as `Ok(false)`.
@@ -46,6 +48,8 @@ pub enum Error {
     /// Code 5: an input was refused. From the digest, HMAC and SHAKE methods:
     ///
     /// - an HMAC key shorter than 14 bytes, or longer than 65,536;
+    /// - a received MAC whose length is not that of the handle's MAC, from
+    ///   [`Hmac::verify`](crate::Hmac::verify);
     /// - a message past the length bound of the SHA-2 function;
     /// - an update of a [`Shake`](crate::Shake) after its first squeeze;
     /// - a hash, HMAC or SHAKE handle that another thread was using at a
@@ -82,10 +86,10 @@ pub enum Error {
     /// Code 21: an IV length was not the mode's. The library returns it from
     /// no function.
     InvalidIvLength,
-    /// Code 22 from an AES function: a GCM or CCM tag, a CMAC, or a KW or KWP
-    /// integrity check value did not verify. A CCM decryption also returns it
-    /// for a nonce outside 7 to 13 bytes and for a ciphertext too long for
-    /// its nonce.
+    /// Code 22 from an AES or HMAC function: a GCM or CCM tag, a CMAC, an HMAC,
+    /// or a KW or KWP integrity check value did not verify. A CCM decryption
+    /// also returns it for a nonce outside 7 to 13 bytes and for a ciphertext
+    /// too long for its nonce.
     TagMismatch,
     /// Code 23: an AES-KW or AES-KWP input is too short or not a multiple of
     /// 8 bytes, a KWP plaintext is empty, or an AES-XTS input is not of the
@@ -271,7 +275,7 @@ impl fmt::Display for Error {
             Self::OutputTooLong => f.write_str("output bound exceeded"),
             Self::NotBlockAligned => f.write_str("input not aligned to the cipher block size"),
             Self::InvalidIvLength => f.write_str("IV length does not match the mode"),
-            Self::TagMismatch => f.write_str("authentication tag did not verify"),
+            Self::TagMismatch => f.write_str("authentication tag or MAC did not verify"),
             Self::LengthMismatch => f.write_str("input and output buffer lengths differ"),
             Self::InvalidNonceLength => f.write_str("nonce length does not match the mode"),
             Self::InvalidTagLength => f.write_str("tag length does not match the mode"),

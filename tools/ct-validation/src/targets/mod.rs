@@ -26,6 +26,9 @@ pub mod ecdsa_scalar_invert;
 pub mod ecdsa_scalar_mul;
 pub mod eddsa_scalar_mul;
 pub mod ghash;
+pub mod hmac_verify;
+#[cfg(feature = "fixture")]
+pub mod hmac_verify_leaky;
 pub mod kwp_unwrap;
 pub mod oaep_decode;
 pub mod rsa_mont1024_pow_secret;
@@ -64,6 +67,7 @@ pub fn all_target_names() -> &'static [&'static str] {
         "ccm_open_invalid",
         "xts_tweak",
         "secret_eq",
+        "hmac_verify",
     ]
 }
 
@@ -95,14 +99,16 @@ pub fn is_known_target(name: &str) -> bool {
 }
 
 /// The control targets built with the `fixture` feature, run by name
-/// only: `cmac_verify_leaky`, `ccm_open_invalid_leaky`, `xts_tweak_leaky`
-/// and `secret_eq_leaky` must report a leak, and `aa` gives both classes the
-/// same work and data, the baseline for reading a `LEAK`.
+/// only: `cmac_verify_leaky`, `ccm_open_invalid_leaky`, `xts_tweak_leaky`,
+/// `secret_eq_leaky` and `hmac_verify_leaky` must report a leak, and `aa`
+/// gives both classes the same work and data, the baseline for reading a
+/// `LEAK`.
 pub const FIXTURE_TARGET_NAMES: &[&str] = &[
     "cmac_verify_leaky",
     "ccm_open_invalid_leaky",
     "xts_tweak_leaky",
     "secret_eq_leaky",
+    "hmac_verify_leaky",
     "aa",
 ];
 
@@ -197,6 +203,9 @@ pub fn run_by_name(name: &str, cfg: &RunConfig) -> Option<VerdictReport> {
             Pair::Random,
             cfg,
         )),
+        "hmac_verify" => Some(hmac_verify::run(cfg)),
+        #[cfg(feature = "fixture")]
+        "hmac_verify_leaky" => Some(hmac_verify_leaky::run(cfg)),
         #[cfg(feature = "fixture")]
         "xts_tweak_leaky" => Some(xts_tweak_leaky::run(cfg)),
         #[cfg(feature = "fixture")]

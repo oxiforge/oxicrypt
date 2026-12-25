@@ -61,9 +61,10 @@ pub(crate) fn gcm_text_len(len: usize) -> Result<(), Error> {
 
 /// The pointer for an input slice: NULL for an empty slice, which the header
 /// permits wherever a length accompanies the pointer, the key bytes of an
-/// AES key constructor and of an HMAC function and the two strings of
-/// `oxi_secret_eq` apart. Those are passed by their own pointer, so an empty
-/// key is refused for its length, and two empty strings are compared.
+/// AES key constructor and of an HMAC function, the received MAC of
+/// `oxi_hmac_verify` and the two strings of `oxi_secret_eq` apart. Those are
+/// passed by their own pointer, so an empty key or MAC is refused for its
+/// length, and two empty strings are compared.
 pub(crate) fn input(bytes: &[u8]) -> *const u8 {
     if bytes.is_empty() {
         ptr::null()

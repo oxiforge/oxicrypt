@@ -91,12 +91,13 @@
 //!
 //! ## Targets and current verdicts
 //!
-//! The eighteen primitives wired into [`targets`] are the targets listed
+//! The nineteen primitives wired into [`targets`] are the targets listed
 //! below, on the RSA, P-256, P-384 and Ed25519 private-key sides, the
 //! portable GHASH and AES round arithmetic, the CMAC subkey derivation
 //! and tag comparison, the KWP integrity check, the refusal of a
-//! malformed CCM input, the XTS tweak multiplication, and the module's
-//! comparison of secret values. The set is `targets::all_target_names`:
+//! malformed CCM input, the XTS tweak multiplication, the module's
+//! comparison of secret values, and the verification of an HMAC. The set is
+//! `targets::all_target_names`:
 //!
 //! | Target                      | Primitive                                               |
 //! |-----------------------------|---------------------------------------------------------|
@@ -118,6 +119,7 @@
 //! | `ccm_open_invalid`          | `oxicrypt_aes::ccm_decrypt`, malformed against wrong tag |
 //! | `xts_tweak`                 | `mul_alpha` of `crates/oxicrypt-aes/src/xts_alpha.rs`   |
 //! | `secret_eq`                 | `oxicrypt_module::secret_eq`                            |
+//! | `hmac_verify`               | `oxicrypt_hmac::HmacSha256::verify`                     |
 //!
 //! `xts_tweak` compiles that source file into this crate by its path,
 //! because the function is private to `oxicrypt-aes`. It measures the
@@ -136,7 +138,11 @@
 //! random strings. `scripts/check-ct-eq-codegen.sh` checks the branches of
 //! the compiled `oxicrypt_module::ct_eq`, which `secret_eq` calls.
 //!
-//! With the `fixture` feature the harness also builds five controls, run
+//! `hmac_verify` compares the right MAC, which is accepted, with one that
+//! differs in its first byte, which is refused. The keyed object is made
+//! outside the timed region, in the same way for both classes.
+//!
+//! With the `fixture` feature the harness also builds six controls, run
 //! by name only. `cmac_verify_leaky` is `cmac_verify`'s classes and call
 //! with a comparison that stops at the first differing byte, and must
 //! report a leak. `ccm_open_invalid_leaky` is `ccm_open_invalid`'s shapes
@@ -146,7 +152,9 @@
 //! branch on the carry, and must report a leak. `secret_eq_leaky` is
 //! `secret_eq`'s pairs and state checks with a comparison that stops at the
 //! first differing byte, and must report a leak in the pairs of the first
-//! byte and of random strings. `aa` verifies the same correct tag in both classes, so
+//! byte and of random strings. `hmac_verify_leaky` is `hmac_verify`'s
+//! classes and call with that same comparison, and must report a leak.
+//! `aa` verifies the same correct tag in both classes, so
 //! a `Leak` it reports is the harness's or the host's, the baseline for
 //! reading a `--strict` `Leak` on another target.
 //!

@@ -579,9 +579,9 @@ fn hash_family_refusals_child() {
     }
 }
 
-/// Every method that needs no handle on a library that was never
-/// initialised. A handle cannot be made there; `hash_family_codes` covers the
-/// handles' methods.
+/// Every method that writes an output or makes a handle, on a library that
+/// was never initialised. A handle cannot be made there; `hash_family_codes`
+/// covers the handles' methods. `hmac_verify.rs` covers the verifications.
 #[test]
 #[ignore = "run by hash_family_refusals in a process whose library is not operational"]
 fn hash_family_not_operational_child() {
@@ -598,8 +598,9 @@ fn hash_family_not_operational_child() {
     }
 }
 
-/// Stands for every function of the family: each fills its output with
-/// `0x5A` and returns the code in the environment.
+/// Stands for every function of the family but the verifications, which
+/// `hmac_verify.rs` covers: each fills its output with `0x5A` and returns the
+/// code in the environment.
 #[cfg(target_os = "linux")]
 const HASH_FAMILY_SHIM: &str = r#"
 #include <stdint.h>
@@ -633,8 +634,9 @@ SHAKE(shake128) SHAKE(shake256)
 HANDLE(hash, finalize) HANDLE(hmac, finalize) HANDLE(shake, squeeze)
 "#;
 
-/// Every method returns the variant of the code its C function returns, and
-/// zeroes its output storage, whatever the function wrote there.
+/// Every method the shim stands behind returns the variant of the code its C
+/// function returns, and zeroes its output storage, whatever the function
+/// wrote there.
 #[cfg(target_os = "linux")]
 #[test]
 fn hash_family_codes() {

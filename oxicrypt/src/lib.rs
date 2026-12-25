@@ -127,7 +127,10 @@
 //! value for public input, or by the `_into` method of its name written into
 //! the caller's storage, which is the form for a secret. A message that
 //! arrives in parts goes through a [`struct@Hash`], [`Hmac`] or [`Shake`], started
-//! by [`Module::hash`], [`Module::hmac`] and [`Module::shake`].
+//! by [`Module::hash`], [`Module::hmac`] and [`Module::shake`]. A received HMAC
+//! of the full length is checked by the `_verify` method of its name
+//! ([`Module::hmac_sha384_verify`]) or by [`Hmac::verify`], which return
+//! [`Error::TagMismatch`] for a wrong one.
 //!
 //! ML-DSA (44, 65, 87) and ML-KEM (512, 768, 1024) key generation and ML-KEM
 //! encapsulation take a [`Drbg`], from which the module draws the seeds and
@@ -357,6 +360,14 @@
 //! - `oxi_shake_update`
 //! - `oxi_shake_squeeze`
 //! - `oxi_shake_free`
+//! - `oxi_hmac_sha256_verify`
+//! - `oxi_hmac_sha384_verify`
+//! - `oxi_hmac_sha512_verify`
+//! - `oxi_hmac_sha3_224_verify`
+//! - `oxi_hmac_sha3_256_verify`
+//! - `oxi_hmac_sha3_384_verify`
+//! - `oxi_hmac_sha3_512_verify`
+//! - `oxi_hmac_verify`
 //! - `oxi_hkdf_sha256_extract`
 //! - `oxi_hkdf_sha256_expand`
 //! - `oxi_hkdf_sha384_extract`

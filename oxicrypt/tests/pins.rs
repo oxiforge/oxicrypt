@@ -302,19 +302,6 @@ const HASH_SYMBOLS: [&str; 55] = [
     "oxi_hmac_verify",
 ];
 
-/// The functions of [`HASH_SYMBOLS`] that the crate declares and offers no
-/// safe function for.
-const HASH_UNWRAPPED: [&str; 8] = [
-    "oxi_hmac_sha256_verify",
-    "oxi_hmac_sha384_verify",
-    "oxi_hmac_sha512_verify",
-    "oxi_hmac_sha3_224_verify",
-    "oxi_hmac_sha3_256_verify",
-    "oxi_hmac_sha3_384_verify",
-    "oxi_hmac_sha3_512_verify",
-    "oxi_hmac_verify",
-];
-
 const HEADER_OXI_FUNCTIONS: usize = 404;
 
 const PQ_SYMBOLS: [&str; 24] = [
@@ -475,8 +462,8 @@ fn is_hash(name: &str) -> bool {
 }
 
 /// The header declares the 55 functions of the family once each and no other,
-/// so no function reaches a standalone SHA-1, and `oxicrypt::hash` names,
-/// outside a comment, every one of them but those of [`HASH_UNWRAPPED`].
+/// so no function reaches a standalone SHA-1, and `oxicrypt::hash` names every
+/// one of them outside a comment.
 #[test]
 fn the_header_declares_the_hash_symbols() {
     let listed: BTreeSet<String> = HASH_SYMBOLS.iter().map(|s| (*s).to_owned()).collect();
@@ -493,11 +480,8 @@ fn the_header_declares_the_hash_symbols() {
 
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/hash.rs");
     let called = named_functions(&std::fs::read_to_string(path).unwrap());
-    let unwrapped: BTreeSet<String> = HASH_UNWRAPPED.iter().map(|s| (*s).to_owned()).collect();
-    assert!(unwrapped.is_subset(&listed), "{unwrapped:?}");
     assert_eq!(
-        called,
-        &listed - &unwrapped,
+        called, listed,
         "the functions `oxicrypt::hash` names differ"
     );
 }

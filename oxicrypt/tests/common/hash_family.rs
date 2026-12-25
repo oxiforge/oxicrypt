@@ -17,6 +17,8 @@ type CShake = unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> c_int;
 type Into = fn(Module, &[u8], &mut [u8]) -> Result<(), Error>;
 /// The same under a key, which comes first.
 type KeyedInto = fn(Module, &[u8], &[u8], &mut [u8]) -> Result<(), Error>;
+/// A one-call verification, of a key, a message and a received MAC.
+type Verify = fn(Module, &[u8], &[u8], &[u8]) -> Result<(), Error>;
 
 pub(crate) struct Digest {
     pub(crate) name: &'static str,
@@ -32,6 +34,7 @@ pub(crate) struct Mac {
     pub(crate) kind: HmacKind,
     pub(crate) len: usize,
     pub(crate) into: KeyedInto,
+    pub(crate) verify: Verify,
     pub(crate) c: CMac,
 }
 
@@ -74,7 +77,7 @@ digests! {
 }
 
 macro_rules! macs {
-    ($($mac:ident, $c:ident, $kind:ident, $len:ident;)*) => {
+    ($($mac:ident, $verify:ident, $c:ident, $kind:ident, $len:ident;)*) => {
         unsafe extern "C" {
             $(fn $c(
                 key: *const u8,
@@ -91,19 +94,20 @@ macro_rules! macs {
             kind: HmacKind::$kind,
             len: oxicrypt::$len,
             into: |m, key, data, out| m.$mac(key, data, out.try_into().unwrap()),
+            verify: |m, key, data, mac| m.$verify(key, data, mac.try_into().unwrap()),
             c: $c,
         }),*];
     };
 }
 
 macs! {
-    hmac_sha256, oxi_hmac_sha256, Sha256, SHA256_LEN;
-    hmac_sha384, oxi_hmac_sha384, Sha384, SHA384_LEN;
-    hmac_sha512, oxi_hmac_sha512, Sha512, SHA512_LEN;
-    hmac_sha3_224, oxi_hmac_sha3_224, Sha3_224, SHA3_224_LEN;
-    hmac_sha3_256, oxi_hmac_sha3_256, Sha3_256, SHA3_256_LEN;
-    hmac_sha3_384, oxi_hmac_sha3_384, Sha3_384, SHA3_384_LEN;
-    hmac_sha3_512, oxi_hmac_sha3_512, Sha3_512, SHA3_512_LEN;
+    hmac_sha256, hmac_sha256_verify, oxi_hmac_sha256, Sha256, SHA256_LEN;
+    hmac_sha384, hmac_sha384_verify, oxi_hmac_sha384, Sha384, SHA384_LEN;
+    hmac_sha512, hmac_sha512_verify, oxi_hmac_sha512, Sha512, SHA512_LEN;
+    hmac_sha3_224, hmac_sha3_224_verify, oxi_hmac_sha3_224, Sha3_224, SHA3_224_LEN;
+    hmac_sha3_256, hmac_sha3_256_verify, oxi_hmac_sha3_256, Sha3_256, SHA3_256_LEN;
+    hmac_sha3_384, hmac_sha3_384_verify, oxi_hmac_sha3_384, Sha3_384, SHA3_384_LEN;
+    hmac_sha3_512, hmac_sha3_512_verify, oxi_hmac_sha3_512, Sha3_512, SHA3_512_LEN;
 }
 
 macro_rules! xofs {

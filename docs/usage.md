@@ -216,6 +216,9 @@ and compare with `oxi_secret_eq`.
 A handle computes one digest, one MAC or one output, and has no reset. A
 Rust program that uses the signed library has the same three as
 `Module::hash`, `Module::hmac` and `Module::shake` in the `oxicrypt` crate.
+It checks a received HMAC with `Module::hmac_sha256_verify`, or the method of
+another hash, and with `Hmac::verify` on a handle. Both return
+`Error::TagMismatch` for a wrong MAC, and `Hmac::verify` consumes the handle.
 
 ### KMAC (keyed MAC)
 

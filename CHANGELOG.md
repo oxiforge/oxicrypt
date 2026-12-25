@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - C functions that check a received HMAC of the full length: a one-call `oxi_hmac_<hash>_verify` for each of the seven HMACs, and `oxi_hmac_verify` on an `OxiHmac` handle. They return `0` for the right MAC and `TagMismatch = 22` for a wrong one, and never return the MAC they compute. `OXI_ABI_VERSION` stays 4.
 - `oxi_shake128` and `oxi_shake256` write up to 65,536 bytes of SHAKE output in one call. `OXI_ABI_VERSION` stays 4.
 - The `oxicrypt` crate adds to `Module` the methods `sha224`, `sha512`, `sha512_224`, `sha512_256` and `sha3_224` to `sha3_512`, an `_into` form of all ten digests, `hmac_sha256` to `hmac_sha3_512`, `shake128`, `shake256`, and `hash`, `hmac` and `shake`, which return a `Hash`, `Hmac` or `Shake`. A method that writes into the caller's storage zeroizes it on every error.
+- A program that uses the `oxicrypt` crate can check a received HMAC of the full length in one call with `Module::hmac_sha256_verify`, or the method of any of the other six hashes, and check that of a message fed in parts with `Hmac::verify`.
 - The ACVP harness takes `--acceleration off|on`, default off. For each vector set it computes, it reports the setting and the accelerated implementations that served it; a demo-server session also records them in its transcript and in `run.json` in the vector set's directory.
 
 ### Changed
@@ -69,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HashAlg::digest_parts` in `oxicrypt-drbg` returns `Error::NotOperational`, and no digest, when the module fails during the computation.
 - The `oxicrypt` crate's build refuses a relative `OXICRYPT_LIB_DIR` and shows the path it would have read. Its refusal without `OXICRYPT_LIB_FINGERPRINT` says where the project publishes its release key's fingerprint, and a build without `OXICRYPT_LIB_DIR` that links the library warns that the variable is not set (cargo shows a crates.io dependency's warning only with `-vv`).
 - The ACVP harness registers large-data tests of 1, 2, 4 and 8 GiB for SHA-1, SHA-2 and SHA-3. Its HMAC registrations offer keys of 112 bits or more, and each function's full MAC length only.
+- The text of `Error::TagMismatch` in the `oxicrypt` crate is "authentication tag or MAC did not verify", since an HMAC that does not verify returns it too.
 
 ### Fixed
 

@@ -339,6 +339,11 @@ fn c_steps(name: &str) -> Option<Vec<Step>> {
                     5,
                     &["`mac_len` is not the handle's MAC length"],
                 ),
+                (
+                    "NotOperational",
+                    1,
+                    &["leaves the operational state before the MAC is computed"],
+                ),
                 ("InvalidInput", 5, &["message passed its length bound"]),
                 FAILED_AFTER_COMPARISON,
                 (
@@ -909,6 +914,10 @@ const REFUSED_BY_STATE: Cause = (
     &["unless the module is operational, the error state included"],
 );
 const FOUND_FAILED_AFTER: Cause = ("NotOperational", &["is found not operational after the"]);
+const FOUND_FAILED_AFTER_COMPARING: Cause = (
+    "NotOperational",
+    &["is found not operational after the comparison, whatever that gave"],
+);
 const NOT_ADMITTED: Cause = (
     "AlgorithmRestricted",
     &["when the active profile does not admit"],
@@ -1080,6 +1089,21 @@ fn bindings_order(name: &str) -> Option<Vec<Cause>> {
             ("InvalidInput", &["for a message past the", "length bound"]),
             after,
         ],
+        "Hmac::verify" => vec![
+            REFUSED_BY_STATE,
+            HELD_IN_PARENT,
+            ("InvalidInput", &["for a `mac` that is not [`mac_len`]"]),
+            (
+                "NotOperational",
+                &["is found not operational before the MAC is computed"],
+            ),
+            ("InvalidInput", &["for a message past the", "length bound"]),
+            FOUND_FAILED_AFTER_COMPARING,
+            (
+                "TagMismatch",
+                &["for a `mac` that is not the MAC of the message under the key"],
+            ),
+        ],
         "Shake::squeeze" => vec![
             REFUSED_BY_STATE,
             HELD_IN_PARENT,
@@ -1104,32 +1128,44 @@ fn bindings_order(name: &str) -> Option<Vec<Cause>> {
             },
             after,
         ],
-        _ if method.starts_with("hmac_") => vec![
-            REFUSED_BY_STATE,
-            NOT_ADMITTED,
-            (
-                "NotOperational",
-                &["is found not operational before the key is set"],
-            ),
-            if method == "hmac_sha256" {
+        _ if method.starts_with("hmac_") => {
+            let one_shot = method.strip_suffix("_verify");
+            let mut steps = vec![
+                REFUSED_BY_STATE,
+                NOT_ADMITTED,
                 (
-                    "InvalidInput",
-                    &[
-                        "for a key shorter than 14 bytes or longer than 65,536",
-                        "length bound, 2^61 − 65 bytes for HMAC-SHA-256",
-                    ],
-                )
+                    "NotOperational",
+                    &["is found not operational before the key is set"],
+                ),
+                if one_shot.unwrap_or(method) == "hmac_sha256" {
+                    (
+                        "InvalidInput",
+                        &[
+                            "for a key shorter than 14 bytes or longer than 65,536",
+                            "length bound, 2^61 − 65 bytes for HMAC-SHA-256",
+                        ],
+                    )
+                } else {
+                    (
+                        "InvalidInput",
+                        &[
+                            "for a key shorter than 14 bytes or longer than 65,536",
+                            "out of a slice's reach",
+                        ],
+                    )
+                },
+            ];
+            if one_shot.is_some() {
+                steps.push(FOUND_FAILED_AFTER_COMPARING);
+                steps.push((
+                    "TagMismatch",
+                    &["for a `mac` that is not the MAC of `data` under `key`"],
+                ));
             } else {
-                (
-                    "InvalidInput",
-                    &[
-                        "for a key shorter than 14 bytes or longer than 65,536",
-                        "out of a slice's reach",
-                    ],
-                )
-            },
-            after,
-        ],
+                steps.push(after);
+            }
+            steps
+        }
         _ => return None,
     };
     Some(order)
@@ -1249,12 +1285,13 @@ fn entry_fault(
         })
 }
 
-/// `due` as the manifest lists it for `name`: `Hmac::verify` returns each
-/// error of the module inside `MacError::Module`.
-fn as_listed(name: &str, due: &[Cause]) -> Vec<Cause> {
+/// `due` as the manifest lists it for `f`: `Hmac::verify` of `oxicrypt-hmac`
+/// returns each error of the module inside `MacError::Module`.
+fn as_listed(f: &Documented, due: &[Cause]) -> Vec<Cause> {
+    let wrapped = f.module == "oxicrypt-hmac" && f.name == "Hmac::verify";
     due.iter()
         .map(|(error, causes)| match *error {
-            "NotOperational" | "InvalidInput" if name == "Hmac::verify" => ("Module", *causes),
+            "NotOperational" | "InvalidInput" if wrapped => ("Module", *causes),
             error => (error, *causes),
         })
         .collect()
@@ -1298,7 +1335,7 @@ fn order_faults(all: &[Documented], manifest: &[ManifestFn]) -> Vec<String> {
                 manifest,
                 f.module,
                 &name,
-                &as_listed(&f.name, &due),
+                &as_listed(f, &due),
                 f.module != BINDINGS,
             ));
         }
@@ -1325,7 +1362,7 @@ fn hash_error_order_documented() {
             count("oxicrypt-xof"),
             count(BINDINGS)
         ],
-        [47, 3, 12, 38],
+        [47, 3, 12, 46],
         "the fallible functions of the family"
     );
     let text = read_source(MANIFEST);
@@ -1443,6 +1480,93 @@ fn hash_services_document_not_operational() {
     );
 }
 
+/// The methods of `all` that return an HMAC through `oxicrypt` and whose
+/// rustdoc does not name, before its errors, the verify method beside them
+/// for a received MAC and `Module::secret_eq` for a caller that compares MACs
+/// itself; and those whose verify method `all` lacks.
+fn silent_on_verify(all: &[Documented]) -> Vec<String> {
+    let mut items: Vec<(String, String, String)> = MACS
+        .iter()
+        .map(|hash| {
+            let name = format!("Module::hmac_{hash}");
+            let verify = format!("{name}_verify");
+            let link = format!("[`{verify}`]");
+            (name, verify, link)
+        })
+        .collect();
+    items.push((
+        "Hmac::finalize".to_owned(),
+        "Hmac::verify".to_owned(),
+        "[`verify`](Self::verify)".to_owned(),
+    ));
+    let doc_of = |name: &str| {
+        all.iter()
+            .find(|f| f.module == BINDINGS && f.name == name)
+            .map(|f| collapsed(f.doc.split("# Errors").next().unwrap_or_default()))
+    };
+    items
+        .into_iter()
+        .filter(|(name, verify, link)| {
+            let received = format!("To check a received MAC, use {link}.");
+            let own = "A caller that compares MACs itself, as for a truncated one, uses \
+                       [`Module::secret_eq`].";
+            doc_of(verify).is_none()
+                || !doc_of(name).is_some_and(|doc| doc.contains(&received) && doc.contains(own))
+        })
+        .map(|(name, _, _)| name)
+        .collect()
+}
+
+/// The rustdoc of each `hmac_<hash>` method and of `Hmac::finalize` in
+/// `oxicrypt`, eight items, names the verify method beside it as the way to
+/// check a received MAC, and `Module::secret_eq` for a caller that compares
+/// MACs itself.
+#[test]
+fn hmac_rustdoc_names_verify() {
+    let mut all = family_fns();
+    assert_eq!(silent_on_verify(&all), Vec::<String>::new());
+
+    // Each item without either sentence, with the verify method of another
+    // hash function, and with the sentences among its errors.
+    let mut names: Vec<String> = MACS.iter().map(|h| format!("Module::hmac_{h}")).collect();
+    names.push("Hmac::finalize".to_owned());
+    assert_eq!(names.len(), 8);
+    for name in names {
+        let at = all
+            .iter()
+            .position(|f| f.module == BINDINGS && f.name == name)
+            .unwrap_or_else(|| panic!("`{name}` is read"));
+        let doc = std::mem::take(&mut all[at].doc);
+        let (before, errors) = doc.split_once("# Errors").expect("it lists its errors");
+        let other = if name == "Module::hmac_sha256" {
+            "hmac_sha3_256_verify"
+        } else {
+            "hmac_sha256_verify"
+        };
+        for wrong in [
+            collapsed(before).replace("To check a received MAC", "To check"),
+            collapsed(before).replace("[`Module::secret_eq`]", "a comparison"),
+            collapsed(before)
+                .replace(&format!("{name}_verify"), &format!("Module::{other}"))
+                .replace("`verify`", &format!("`Module::{other}`")),
+            format!("# Errors {before}"),
+        ] {
+            assert_ne!(
+                wrong,
+                collapsed(before),
+                "{name}: the control changed nothing"
+            );
+            all[at].doc = format!("{wrong}\n# Errors{errors}");
+            assert_eq!(silent_on_verify(&all), [name.as_str()]);
+        }
+        all[at].doc = doc;
+    }
+
+    // An item whose verify method is gone.
+    all.retain(|f| f.name != "Module::hmac_sha384_verify");
+    assert_eq!(silent_on_verify(&all), ["Module::hmac_sha384"]);
+}
+
 // ----- the result codes -----
 
 /// The comment above the enumerator `decl` of the C header.
@@ -1464,8 +1588,8 @@ fn variant_doc(src: &str, decl: &str) -> String {
     collapsed(&doc_above_line(&lines, at))
 }
 
-/// The causes this family gives three codes, by code.
-const CAUSES: [(&str, u32, &[&str]); 3] = [
+/// The causes this family gives four codes, by code.
+const CAUSES: [(&str, u32, &[&str]); 4] = [
     (
         "InvalidInput",
         5,
@@ -1474,10 +1598,12 @@ const CAUSES: [(&str, u32, &[&str]); 3] = [
             "a finalized hash or HMAC handle",
             "a hash, HMAC or SHAKE handle that another thread was using at a `fork`",
             "an HMAC key shorter than 14 bytes",
+            "a received MAC whose length is not that of the handle's MAC",
             "a message past the length bound",
         ],
     ),
     ("OutputTooLong", 12, &["a SHAKE request above 65,536 bytes"]),
+    ("TagMismatch", 22, &["a CMAC, an HMAC"]),
     ("Busy", 32, &["hash, HMAC or SHAKE handle, is in use"]),
 ];
 
@@ -1522,8 +1648,8 @@ fn result_code_faults(header: &str, ffi: &str, bindings: &str) -> (usize, Vec<St
     (asserted, missing)
 }
 
-/// The documentation of the three result codes the family shares with others
-/// names its seven causes, in the header, in `OxiResult` and in
+/// The documentation of the four result codes the family shares with others
+/// names its nine causes, in the header, in `OxiResult` and in
 /// `oxicrypt::Error`.
 #[test]
 fn hash_result_codes_documented() {
@@ -1531,11 +1657,14 @@ fn hash_result_codes_documented() {
     let ffi = read_source("crates/oxicrypt-ffi/src/error.rs");
     let bindings = read_source("oxicrypt/src/error.rs");
     let (asserted, missing) = result_code_faults(&header, &ffi, &bindings);
-    assert_eq!(asserted, 21);
+    assert_eq!(asserted, 27);
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 
     let cut = changed(&header, "an HMAC key shorter than 14 bytes", "a key");
     let (_, missing) = result_code_faults(&cut, &ffi, &bindings);
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    let cut = changed(&bindings, "a CMAC, an HMAC", "a CMAC");
+    let (_, missing) = result_code_faults(&header, &ffi, &cut);
     assert_eq!(missing.len(), 1, "{missing:?}");
 }
 

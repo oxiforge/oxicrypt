@@ -11843,6 +11843,8 @@ int oxi_hmac_finalize(OxiHmac *h, uint8_t *mac_out, uintptr_t mac_cap);
  - `Busy = 32`: another call holds the handle.
  - `InvalidInput = 5`: the handle is already finalized.
  - `InvalidInput = 5`: `mac_len` is not the handle's MAC length.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the MAC is computed.
  - `InvalidInput = 5`: an HMAC-SHA-2 message passed its length bound.
  - `NotOperational = 1`: the module has failed. The module state is read
    again after the comparison, and this is returned in place of 0 and of

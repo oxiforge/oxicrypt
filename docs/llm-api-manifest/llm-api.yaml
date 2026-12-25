@@ -2471,7 +2471,7 @@ types:
   - name: Site
     module: oxicrypt
     kind: enum
-    description: "Which kind of C function returned a status code; code 22 maps to TagMismatch for an AEAD decryption and SignatureInvalid for a signature verification, and Module::secret_eq returns it as Ok(false)."
+    description: "Which kind of C function returned a status code; code 22 maps to SignatureInvalid for a signature verification and to TagMismatch for any other function, an AEAD decryption, an AES key unwrap and a CMAC or HMAC verification among them, and Module::secret_eq returns it as Ok(false)."
     variants:
       - name: AeadDecrypt
         description: "An AEAD decryption."
@@ -2514,7 +2514,7 @@ types:
       - name: InvalidIvLength
         description: "Code 21, which the library returns from no function."
       - name: TagMismatch
-        description: "Code 22 from an AES function: a GCM or CCM tag, a CMAC, or a KW or KWP integrity check value did not verify; a CCM decryption also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce."
+        description: "Code 22 from an AES or HMAC function: a GCM or CCM tag, a CMAC, an HMAC, or a KW or KWP integrity check value did not verify; a CCM decryption also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce."
       - name: LengthMismatch
         description: "Code 23: an AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, or an AES-XTS input is not of the key's data unit length; or an output slice that is not the length the operation writes, refused before calling."
       - name: InvalidNonceLength
@@ -4917,7 +4917,7 @@ functions:
       - description: The instance is consumed, and it and the computed MAC are zeroized; another MAC needs a new instance.
     thread_safety: not-thread-safe
     security:
-      constant_time: false  # Evidence and no guarantee, that of oxicrypt_module::ct_eq, which makes the comparison.
+      constant_time: false  # Evidence and no guarantee, that of oxicrypt_module::ct_eq, which makes the comparison. The hmac_verify target of tools/ct-validation measures this call for HMAC-SHA-256 on the processor it runs on, the right MAC against one that differs in its first byte; no target runs the other variants.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -15369,7 +15369,7 @@ functions:
         - name: NotOperational
           condition: The module entered its error state before the MAC was copied; out is unchanged.
 
-  # One-shot verification of a received HMAC. The comparison is that of oxicrypt_module::ct_eq; no timing target runs these functions.
+  # One-shot verification of a received HMAC. The comparison is that of oxicrypt_module::ct_eq. The hmac_verify target of tools/ct-validation times HmacSha256::verify; no timing target runs these C functions.
 
   - name: oxi_hmac_sha256_verify
     module: oxicrypt-ffi
@@ -16667,6 +16667,8 @@ functions:
           condition: The handle is already finalized.
         - name: InvalidInput
           condition: mac_len is not the MAC length.
+        - name: NotOperational
+          condition: The module entered its error state before the MAC was computed.
         - name: InvalidInput
           condition: The message passed its length bound, 2^61 - 65 bytes for HMAC-SHA-256 and 2^64 - 129 for HMAC-SHA-384 and HMAC-SHA-512.
         - name: NotOperational
@@ -29953,6 +29955,190 @@ functions:
       handles_secrets: true
       fips_approved: false
 
+  # One-call verification of a received HMAC through the library. The comparison is the one its C function makes; no timing target runs these methods.
+
+  - name: "Module::hmac_sha256_verify"
+    module: oxicrypt
+    description: "Verify mac as the whole HMAC-SHA-256 of data under key, without an exit at the first difference; the computed MAC is not returned; calls oxi_hmac_sha256_verify."
+    signature: "pub fn Module::hmac_sha256_verify(self, key: &[u8], data: &[u8], mac: &[u8; SHA256_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the MAC verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA-256."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set or the message absorbed."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536, or the message is longer than 2^61 - 65 bytes."
+        - name: NotOperational
+          condition: "The module had failed when its state was read again after the comparison, whatever that gave."
+        - name: TagMismatch
+          condition: "mac is not the MAC of data under key."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hmac_sha384_verify"
+    module: oxicrypt
+    description: "Verify mac as the whole HMAC-SHA-384 of data under key, without an exit at the first difference; the computed MAC is not returned; calls oxi_hmac_sha384_verify."
+    signature: "pub fn Module::hmac_sha384_verify(self, key: &[u8], data: &[u8], mac: &[u8; SHA384_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the MAC verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA-384; every profile admits it."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536."
+        - name: NotOperational
+          condition: "The module had failed when its state was read again after the comparison, whatever that gave."
+        - name: TagMismatch
+          condition: "mac is not the MAC of data under key."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hmac_sha512_verify"
+    module: oxicrypt
+    description: "Verify mac as the whole HMAC-SHA-512 of data under key, without an exit at the first difference; the computed MAC is not returned; calls oxi_hmac_sha512_verify."
+    signature: "pub fn Module::hmac_sha512_verify(self, key: &[u8], data: &[u8], mac: &[u8; SHA512_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the MAC verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA-512."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536."
+        - name: NotOperational
+          condition: "The module had failed when its state was read again after the comparison, whatever that gave."
+        - name: TagMismatch
+          condition: "mac is not the MAC of data under key."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hmac_sha3_224_verify"
+    module: oxicrypt
+    description: "Verify mac as the whole HMAC-SHA3-224 of data under key, without an exit at the first difference; the computed MAC is not returned; calls oxi_hmac_sha3_224_verify."
+    signature: "pub fn Module::hmac_sha3_224_verify(self, key: &[u8], data: &[u8], mac: &[u8; SHA3_224_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the MAC verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA3-224."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536."
+        - name: NotOperational
+          condition: "The module had failed when its state was read again after the comparison, whatever that gave."
+        - name: TagMismatch
+          condition: "mac is not the MAC of data under key."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hmac_sha3_256_verify"
+    module: oxicrypt
+    description: "Verify mac as the whole HMAC-SHA3-256 of data under key, without an exit at the first difference; the computed MAC is not returned; calls oxi_hmac_sha3_256_verify."
+    signature: "pub fn Module::hmac_sha3_256_verify(self, key: &[u8], data: &[u8], mac: &[u8; SHA3_256_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the MAC verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA3-256."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536."
+        - name: NotOperational
+          condition: "The module had failed when its state was read again after the comparison, whatever that gave."
+        - name: TagMismatch
+          condition: "mac is not the MAC of data under key."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hmac_sha3_384_verify"
+    module: oxicrypt
+    description: "Verify mac as the whole HMAC-SHA3-384 of data under key, without an exit at the first difference; the computed MAC is not returned; calls oxi_hmac_sha3_384_verify."
+    signature: "pub fn Module::hmac_sha3_384_verify(self, key: &[u8], data: &[u8], mac: &[u8; SHA3_384_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the MAC verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA3-384."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536."
+        - name: NotOperational
+          condition: "The module had failed when its state was read again after the comparison, whatever that gave."
+        - name: TagMismatch
+          condition: "mac is not the MAC of data under key."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::hmac_sha3_512_verify"
+    module: oxicrypt
+    description: "Verify mac as the whole HMAC-SHA3-512 of data under key, without an exit at the first difference; the computed MAC is not returned; calls oxi_hmac_sha3_512_verify."
+    signature: "pub fn Module::hmac_sha3_512_verify(self, key: &[u8], data: &[u8], mac: &[u8; SHA3_512_LEN]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the MAC verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit HMAC-SHA3-512."
+        - name: NotOperational
+          condition: "The module entered its error state before the key was set."
+        - name: InvalidInput
+          condition: "The key is shorter than 14 bytes or longer than 65,536."
+        - name: NotOperational
+          condition: "The module had failed when its state was read again after the comparison, whatever that gave."
+        - name: TagMismatch
+          condition: "mac is not the MAC of data under key."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
   - name: "Module::shake128"
     module: oxicrypt
     description: "The first out.len() bytes, at most 65,536, of the SHAKE128 output for data, zeroed on every error; calls oxi_shake128 once."
@@ -30140,7 +30326,7 @@ functions:
 
   - name: "Hmac::update"
     module: oxicrypt
-    description: "Append data to the message, of which one past the length bound is refused by Hmac::finalize."
+    description: "Append data to the message, of which one past the length bound is refused by Hmac::finalize and Hmac::verify."
     signature: "pub fn Hmac::update(&mut self, data: &[u8]) -> Result<(), Error>"
     returns:
       type: "Result<(), Error>"
@@ -30162,7 +30348,7 @@ functions:
     signature: "pub fn Hmac::finalize(self, mac_out: &mut [u8]) -> Result<(), Error>"
     returns:
       type: "Result<(), Error>"
-      description: "The MAC is in mac_out; compare a received MAC with it in constant time."
+      description: "The MAC is in mac_out; to check a received MAC use Hmac::verify, and Module::secret_eq to compare a truncated one."
       error_variants:
         - name: NotOperational
           condition: "The module is not operational."
@@ -30180,9 +30366,37 @@ functions:
       handles_secrets: true
       fips_approved: false
 
+  - name: "Hmac::verify"
+    module: oxicrypt
+    description: "Consume the handle and verify mac as the whole MAC of its message, without an exit at the first difference; the computed MAC is not returned; calls oxi_hmac_verify."
+    signature: "pub fn Hmac::verify(self, mac: &[u8]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the MAC verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a mac of the wrong length."
+        - name: InvalidInput
+          condition: "The call is made in a child process, and a call held the handle in the parent when it forked."
+        - name: InvalidInput
+          condition: "mac is not mac_len() bytes long."
+        - name: NotOperational
+          condition: "The module entered its error state before the MAC was computed."
+        - name: InvalidInput
+          condition: "The message passed the length bound, 2^61 - 65 bytes for HMAC-SHA-256 and 2^64 - 129 for HMAC-SHA-384 and HMAC-SHA-512."
+        - name: NotOperational
+          condition: "The module had failed when its state was read again after the comparison, whatever that gave."
+        - name: TagMismatch
+          condition: "mac is not the MAC of the message under the key."
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false  # The library's oxi_hmac_verify compares. This method itself is not timed.
+      handles_secrets: true
+      fips_approved: false
+
   - name: "Hmac::mac_len"
     module: oxicrypt
-    description: "The length Hmac::finalize writes, in bytes."
+    description: "The length Hmac::finalize writes and Hmac::verify accepts, in bytes."
     signature: "pub fn Hmac::mac_len(&self) -> usize"
     returns:
       type: usize

@@ -422,10 +422,14 @@ jobs:
           # Unpinned, the second-key library is accepted rather than refused.
           env -u OXICRYPT_LIB_FINGERPRINT OXICRYPT_LIB_UNPINNED=1 \
             cargo test -p oxicrypt --color never 2>&1 | tee "$unpinned"
-          # Fail closed on a run in which a test of the comparison did not pass.
+          # Fail closed on a run in which a test of the comparison or of the
+          # HMAC verification did not pass.
           for log in "$pinned" "$unpinned"; do
             for t in answers_on_an_operational_module refuses_on_a_module_not_operational \
-                     each_code_has_its_result; do
+                     each_code_has_its_result verifies_the_mac_and_no_changed_byte \
+                     refuses_a_mac_of_another_length refuses_a_key_length_and_a_restricted_hash \
+                     refuses_to_verify_on_a_module_not_operational \
+                     each_verify_code_has_its_result; do
               grep -Eq "^test ${t} \.\.\. ok\$" "$log" \
                 || { echo "the oxicrypt run in $log did not pass $t" >&2; exit 1; }
             done

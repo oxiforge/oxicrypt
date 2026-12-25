@@ -64,11 +64,13 @@ digests! {
 }
 
 macro_rules! macs {
-    ($($mac:ident, $c_fn:path, $len:ident, $name:literal;)*) => {
+    ($($mac:ident, $verify:ident, $c_fn:path, $c_verify:path, $len:ident, $name:literal;)*) => {
         impl Module {$(
             #[doc = concat!($name, " of `data` under `key` (FIPS 198-1), written into `mac_out`, which is zeroed on every error.")]
             #[doc = ""]
-            #[doc = "The MAC is not truncated. Compare a received MAC with it in constant time."]
+            #[doc = "The MAC is not truncated."]
+            #[doc = concat!("To check a received MAC, use [`Module::", stringify!($verify), "`].")]
+            #[doc = "A caller that compares MACs itself, as for a truncated one, uses [`Module::secret_eq`]."]
             #[doc = ""]
             #[doc = "# Errors"]
             #[doc = ""]
@@ -94,18 +96,48 @@ macro_rules! macs {
                 };
                 status_or_wipe(code, Site::Other, mac_out)
             }
+
+            #[doc = concat!("Verifies `mac` as the ", $name, " of `data` under `key` (FIPS 198-1).")]
+            #[doc = ""]
+            #[doc = "The library compares the whole MAC without an exit at the first difference, and does not return the one it computed. For a truncated MAC, compute the MAC, truncate it and compare with [`Module::secret_eq`]."]
+            #[doc = ""]
+            #[doc = "# Errors"]
+            #[doc = ""]
+            #[doc = "In the order they are checked:"]
+            #[doc = ""]
+            #[doc = "1. [`Error::NotOperational`] unless the module is operational, the error state included;"]
+            #[doc = concat!("2. [`Error::AlgorithmRestricted`] when the active profile does not admit ", $name, ";")]
+            #[doc = "3. [`Error::NotOperational`] when the module is found not operational before the key is set or the message is absorbed;"]
+            #[doc = "4. [`Error::InvalidInput`] for a key shorter than 14 bytes or longer than 65,536, and for a message longer than the function's length bound, 2^61 − 65 bytes for HMAC-SHA-256 and out of a slice's reach for the others;"]
+            #[doc = "5. [`Error::NotOperational`] when the module is found not operational after the comparison, whatever that gave;"]
+            #[doc = "6. [`Error::TagMismatch`] for a `mac` that is not the MAC of `data` under `key`."]
+            pub fn $verify(self, key: &[u8], data: &[u8], mac: &[u8; $len]) -> Result<(), Error> {
+                // SAFETY: U1; U2 for `key`, passed by its own pointer, which
+                // is not NULL for an empty slice either, for `data`, and for
+                // `mac`, an array of the length the function reads.
+                let code = unsafe {
+                    $c_verify(
+                        key.as_ptr(),
+                        key.len(),
+                        input(data),
+                        data.len(),
+                        mac.as_ptr(),
+                    )
+                };
+                check(code)
+            }
         )*}
     };
 }
 
 macs! {
-    hmac_sha256, sys::oxi_hmac_sha256, SHA256_LEN, "HMAC-SHA-256";
-    hmac_sha384, sys::oxi_hmac_sha384, SHA384_LEN, "HMAC-SHA-384";
-    hmac_sha512, sys::oxi_hmac_sha512, SHA512_LEN, "HMAC-SHA-512";
-    hmac_sha3_224, sys::oxi_hmac_sha3_224, SHA3_224_LEN, "HMAC-SHA3-224";
-    hmac_sha3_256, sys::oxi_hmac_sha3_256, SHA3_256_LEN, "HMAC-SHA3-256";
-    hmac_sha3_384, sys::oxi_hmac_sha3_384, SHA3_384_LEN, "HMAC-SHA3-384";
-    hmac_sha3_512, sys::oxi_hmac_sha3_512, SHA3_512_LEN, "HMAC-SHA3-512";
+    hmac_sha256, hmac_sha256_verify, sys::oxi_hmac_sha256, sys::oxi_hmac_sha256_verify, SHA256_LEN, "HMAC-SHA-256";
+    hmac_sha384, hmac_sha384_verify, sys::oxi_hmac_sha384, sys::oxi_hmac_sha384_verify, SHA384_LEN, "HMAC-SHA-384";
+    hmac_sha512, hmac_sha512_verify, sys::oxi_hmac_sha512, sys::oxi_hmac_sha512_verify, SHA512_LEN, "HMAC-SHA-512";
+    hmac_sha3_224, hmac_sha3_224_verify, sys::oxi_hmac_sha3_224, sys::oxi_hmac_sha3_224_verify, SHA3_224_LEN, "HMAC-SHA3-224";
+    hmac_sha3_256, hmac_sha3_256_verify, sys::oxi_hmac_sha3_256, sys::oxi_hmac_sha3_256_verify, SHA3_256_LEN, "HMAC-SHA3-256";
+    hmac_sha3_384, hmac_sha3_384_verify, sys::oxi_hmac_sha3_384, sys::oxi_hmac_sha3_384_verify, SHA3_384_LEN, "HMAC-SHA3-384";
+    hmac_sha3_512, hmac_sha3_512_verify, sys::oxi_hmac_sha3_512, sys::oxi_hmac_sha3_512_verify, SHA3_512_LEN, "HMAC-SHA3-512";
 }
 
 macro_rules! xofs {
@@ -355,12 +387,18 @@ pub struct Hash {
 /// implements neither `Clone` nor `Copy`, and `Debug` prints no state. It can
 /// move to another thread.
 ///
-/// [`finalize`](Self::finalize) consumes the value, so a later call does not
-/// compile:
+/// [`finalize`](Self::finalize) and [`verify`](Self::verify) consume the
+/// value, so a later call does not compile:
 /// ```compile_fail,E0382
 /// fn again(mut h: oxicrypt::Hmac, mac_out: &mut [u8]) {
 ///     let _ = h.finalize(mac_out);
 ///     let _ = h.update(b"more");
+/// }
+/// ```
+/// ```compile_fail,E0382
+/// fn again(h: oxicrypt::Hmac, mac: &[u8]) {
+///     let _ = h.verify(mac);
+///     let _ = h.verify(mac);
 /// }
 /// ```
 /// while the calls in order do:
@@ -368,6 +406,10 @@ pub struct Hash {
 /// fn in_order(mut h: oxicrypt::Hmac, mac_out: &mut [u8]) {
 ///     let _ = h.update(b"more");
 ///     let _ = h.finalize(mac_out);
+/// }
+/// fn checked(mut h: oxicrypt::Hmac, mac: &[u8]) {
+///     let _ = h.update(b"more");
+///     let _ = h.verify(mac);
 /// }
 /// ```
 /// Nor does a copy of the keyed state:
@@ -505,7 +547,8 @@ impl Hmac {
     ///
     /// A message past the length bound, 2^61 − 65 bytes for HMAC-SHA-256 and
     /// 2^64 − 129 for HMAC-SHA-384 and HMAC-SHA-512, is refused by
-    /// [`finalize`](Self::finalize) and not here.
+    /// [`finalize`](Self::finalize) and [`verify`](Self::verify), and not
+    /// here.
     ///
     /// # Errors
     ///
@@ -517,8 +560,11 @@ impl Hmac {
 
     /// Writes the MAC, untruncated, into the first
     /// [`mac_len`](Self::mac_len) bytes of `mac_out` and leaves the rest as
-    /// it was. `mac_out` is zeroed whole on every error. Compare a received
-    /// MAC with it in constant time.
+    /// it was. `mac_out` is zeroed whole on every error.
+    ///
+    /// To check a received MAC, use [`verify`](Self::verify). A caller that
+    /// compares MACs itself, as for a truncated one, uses
+    /// [`Module::secret_eq`].
     ///
     /// # Errors
     ///
@@ -541,7 +587,38 @@ impl Hmac {
         status_or_wipe(code, Site::Other, mac_out)
     }
 
-    /// The length [`finalize`](Self::finalize) writes, in bytes.
+    /// Verifies `mac` as the MAC of the message.
+    ///
+    /// The library compares the whole MAC without an exit at the first
+    /// difference, and does not return the one it computed. For a truncated
+    /// MAC, call [`finalize`](Self::finalize), truncate its output and compare
+    /// with [`Module::secret_eq`].
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked:
+    ///
+    /// 1. [`Error::NotOperational`] unless the module is operational, the
+    ///    error state included;
+    /// 2. [`Error::InvalidInput`] in a child process, for a handle that a
+    ///    call held in the parent when it forked;
+    /// 3. [`Error::InvalidInput`] for a `mac` that is not
+    ///    [`mac_len`](Self::mac_len) bytes long;
+    /// 4. [`Error::NotOperational`] when the module is found not operational
+    ///    before the MAC is computed;
+    /// 5. [`Error::InvalidInput`] for a message past the length bound;
+    /// 6. [`Error::NotOperational`] when the module is found not operational
+    ///    after the comparison, whatever that gave;
+    /// 7. [`Error::TagMismatch`] for a `mac` that is not the MAC of the
+    ///    message under the key.
+    pub fn verify(self, mac: &[u8]) -> Result<(), Error> {
+        // SAFETY: U1; U4 for the handle; U2 for `mac`, passed by its own
+        // pointer, which is not NULL for an empty slice either.
+        check(unsafe { sys::oxi_hmac_verify(self.ptr.as_ptr(), mac.as_ptr(), mac.len()) })
+    }
+
+    /// The length [`finalize`](Self::finalize) writes and
+    /// [`verify`](Self::verify) accepts, in bytes.
     #[must_use]
     pub fn mac_len(&self) -> usize {
         self.mac_len
