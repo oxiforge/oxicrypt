@@ -1247,6 +1247,102 @@ fn register_limits(policy: &str) -> Vec<String> {
     )]
 }
 
+/// The families that compare byte strings with code of their own and not
+/// with `oxicrypt_module::ct_eq`, as §12.3 names them. A change that moves the
+/// comparisons of a family removes it here and there.
+const OWN_COMPARISONS: [&str; 6] = ["AES", "AES-CMAC", "RSA", "ECDH", "ML-KEM", "SLH-DSA"];
+
+/// The release targets on which the timing of `secret_eq` was measured. §12.3
+/// names every other one.
+const TIMED: [&str; 1] = ["x86_64-unknown-linux-gnu"];
+
+/// What the two lists of §12.3 name too much or too little: a family stands
+/// in `- **name:**` and a release target in a `` - `triple` ``.
+fn uncovered_lists(policy: &str) -> Vec<String> {
+    let listed = |open: &str, close: &str| -> Vec<String> {
+        section(policy, "12.3")
+            .lines()
+            .filter_map(|block| block.strip_prefix(open)?.split_once(close))
+            .map(|(name, _)| name.to_owned())
+            .collect()
+    };
+    let definition = Definition::read();
+    let triples: Vec<&str> = definition.triples().collect();
+    assert!(TIMED.iter().all(|timed| triples.contains(timed)));
+    let families: Vec<String> = OWN_COMPARISONS.iter().map(|f| f.to_lowercase()).collect();
+    let targets: Vec<String> = triples
+        .iter()
+        .filter(|triple| !TIMED.contains(triple))
+        .map(|triple| (*triple).to_owned())
+        .collect();
+    [
+        ("families", listed("- **", ":**"), families),
+        ("release targets", listed("- `", "`"), targets),
+    ]
+    .into_iter()
+    .filter_map(|(what, mut named, mut held)| {
+        named.sort();
+        held.sort();
+        (named != held).then(|| format!("§12.3 names the {what} {named:?}, not {held:?}"))
+    })
+    .collect()
+}
+
+/// The claim that a comparison of secret values does not show them by its
+/// time, with what it does not cover.
+fn timing_statement() -> Statement {
+    Statement {
+        never: vec![p(
+            "1.2",
+            "§7.12 mitigation of other attacks + no mitigation claimed",
+        )],
+        rule: Some(uncovered_lists),
+        ..statement(
+            "Mitigation of other attacks",
+            vec![
+                p(
+                    "12.3",
+                    "attack + recovery of a secret value + time a comparison takes",
+                ),
+                p(
+                    "12.3",
+                    "`oxicrypt_module::ct_eq` + time + depends on the length + not on their contents \
+                     / same function + callers + `oxicrypt_module::secret_eq` + `oxi_secret_eq`",
+                ),
+                p(
+                    "12.3",
+                    "timing measurement + three pairs of classes + equal + first byte + last byte \
+                     + random \
+                     / compiled code + refuses + conditional branch \
+                     / control + must be reported as a leak",
+                ),
+                p(
+                    "12.3",
+                    "measurement + only for the processors and the compiler it ran on \
+                     / lengths + not hidden \
+                     / family + listed below + not covered",
+                ),
+                p(
+                    "12.3",
+                    "operator + compares a received secret + `oxicrypt_module::secret_eq` \
+                     + `oxi_secret_eq` + never + byte-by-byte comparison",
+                ),
+                p(
+                    "4.2",
+                    "comparison of secret values + not a security function \
+                     + no approved-service indicator",
+                ),
+                p(
+                    "4.6",
+                    "`oxicrypt_module::ct_eq` + outside the defined service interface \
+                     / hidden from the documentation + takes no key + holds no state \
+                     + only through a service that makes the state checks",
+                ),
+            ],
+        )
+    }
+}
+
 /// The statements of `prd/module.md`.
 fn module_statements() -> Vec<Statement> {
     vec![
@@ -1291,6 +1387,7 @@ fn module_statements() -> Vec<Statement> {
                 )],
             )
         },
+        timing_statement(),
     ]
 }
 
@@ -1945,12 +2042,26 @@ fn aes_statements() -> [Statement; 4] {
 fn policy_acceleration_statements() {
     let statements = module_statements();
     let named: Vec<String> = prd_bullets(MODULE_PRD).into_iter().map(|b| b.0).collect();
-    assert_named_by(&statements, &named, 7);
+    assert_named_by(&statements, &named, 8);
     let Some(policy) = read_policy() else {
         skip_without_policy("policy_acceleration_statements");
         return;
     };
     assert_statements_hold(&policy, &statements);
+
+    // A family or a release target more or less in the lists of §12.3.
+    let lists = |from: &str, to: &str| {
+        assert_eq!(policy.matches(from).count(), 1, "{from:?}");
+        uncovered_lists(&one_line_blocks(&policy.replace(from, to))).len()
+    };
+    let family = format!("\n- **{}:**", OWN_COMPARISONS[0]);
+    let more = format!("\n- **HMAC:** none{family}");
+    assert_eq!(lists(&family, &family), 0);
+    assert_eq!(lists(&family, "\n- "), 1);
+    assert_eq!(lists(&family, &more), 1);
+    let target = "\n- `aarch64-apple-darwin`";
+    assert_eq!(lists(target, "\n- "), 1);
+    assert_eq!(lists(target, &format!("\n- `{}`{target}", TIMED[0])), 1);
 
     let again = format!("Registers are never zeroized.\n\n{policy}");
     assert_eq!(register_limits(&one_line_blocks(&again)).len(), 1);

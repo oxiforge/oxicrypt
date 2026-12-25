@@ -3394,7 +3394,7 @@ functions:
     thread_safety: thread-safe
     side_effects: []
     security:
-      constant_time: false  # The comparison is that of ct_eq, whose source is checked to read every pair of bytes in one loop with no branch on them; nothing about the timing is measured.
+      constant_time: false  # Evidence and no guarantee. The comparison is that of ct_eq. The secret_eq target of tools/ct-validation measures 64-byte strings on the processor it runs on, and scripts/check-ct-eq-codegen.sh refuses a conditional branch on the bytes in the compiled code of ct_eq.
       handles_secrets: true
       fips_approved: false
       fips_gate: Operational
@@ -3420,7 +3420,7 @@ functions:
     thread_safety: thread-safe
     side_effects: []
     security:
-      constant_time: false  # The source is checked to read every pair of bytes in one loop with no branch on them; nothing about the timing is measured.
+      constant_time: false  # Evidence and no guarantee. The secret_eq target of tools/ct-validation measures it through secret_eq on 64-byte strings, on the processor it runs on, and scripts/check-ct-eq-codegen.sh refuses a conditional branch on the bytes in the compiled code of ct_eq.
       handles_secrets: true
       fips_approved: false
       fips_gate: null
@@ -14479,7 +14479,7 @@ functions:
     preconditions: []
     thread_safety: thread-safe
     security:
-      constant_time: false  # The comparison is that of secret_eq in oxicrypt-module, whose source is checked to read every pair of bytes in one loop with no branch on them; nothing about the timing is measured.
+      constant_time: false  # Evidence and no guarantee. The comparison is that of secret_eq in oxicrypt-module, which the secret_eq target of tools/ct-validation measures. scripts/check-ct-eq-codegen.sh reads the compiled code of ct_eq, which secret_eq calls, and not that of secret_eq. The C function itself is not measured.
       handles_secrets: true
       fips_approved: false
 
@@ -31386,7 +31386,7 @@ functions:
           condition: "The module is not operational, reported ahead of the answer for strings of different lengths, or fails while the library compares."
     thread_safety: thread-safe
     security:
-      constant_time: false  # The library's oxi_secret_eq compares; nothing about the timing is measured.
+      constant_time: false  # The library's oxi_secret_eq compares, and the evidence is the one given there. This method itself is not measured.
       handles_secrets: true
       fips_approved: false
 

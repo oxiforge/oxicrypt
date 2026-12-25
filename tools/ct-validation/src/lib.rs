@@ -3,9 +3,8 @@
 //! This crate is **not** part of the oxicrypt FIPS 140-3 cryptographic
 //! module boundary. It is a developer tool that lives under `tools/`
 //! and exists solely to produce empirical evidence backing the
-//! "Side-channel posture (disclosed)" statements in §12.1 of the
-//! Security Policy, which is withheld from this tree (see
-//! `docs/security-policy/README.md`).
+//! statements on timing in §12 of the Security Policy, which is withheld
+//! from this tree (see `docs/security-policy/README.md`).
 //!
 //! ## Why this tool exists
 //!
@@ -16,8 +15,8 @@
 //! attacks meanwhile, and mandates no constant-time validation methodology.
 //! oxicrypt's security policy nevertheless **voluntarily** claims
 //! constant-time secret-dependent operations on the RSA and P-256
-//! private-key paths. Claims that
-//! aren't tested drift over time; this harness turns the claims into
+//! private-key paths, and names the comparison of secret values as a
+//! mitigation under §7.12. Claims that aren't tested drift over time; this harness turns the claims into
 //! something we can re-run after every refactor.
 //!
 //! ## Methodology (dudect, Reparaz/Balasch/Verbauwhede 2017)
@@ -92,12 +91,12 @@
 //!
 //! ## Targets and current verdicts
 //!
-//! The seventeen primitives wired into [`targets`] are the targets listed
+//! The eighteen primitives wired into [`targets`] are the targets listed
 //! below, on the RSA, P-256, P-384 and Ed25519 private-key sides, the
 //! portable GHASH and AES round arithmetic, the CMAC subkey derivation
 //! and tag comparison, the KWP integrity check, the refusal of a
-//! malformed CCM input, and the XTS tweak multiplication. The set is
-//! `targets::all_target_names`:
+//! malformed CCM input, the XTS tweak multiplication, and the module's
+//! comparison of secret values. The set is `targets::all_target_names`:
 //!
 //! | Target                      | Primitive                                               |
 //! |-----------------------------|---------------------------------------------------------|
@@ -118,6 +117,7 @@
 //! | `cmac_verify`               | `oxicrypt_cmac::cmac_verify`                            |
 //! | `ccm_open_invalid`          | `oxicrypt_aes::ccm_decrypt`, malformed against wrong tag |
 //! | `xts_tweak`                 | `mul_alpha` of `crates/oxicrypt-aes/src/xts_alpha.rs`   |
+//! | `secret_eq`                 | `oxicrypt_module::secret_eq`                            |
 //!
 //! `xts_tweak` compiles that source file into this crate by its path,
 //! because the function is private to `oxicrypt-aes`. It measures the
@@ -130,14 +130,23 @@
 //! tag comes under the nonce a malformed input is processed with, so it
 //! compares the two paths and not the effect of the nonce's bytes.
 //!
-//! With the `fixture` feature the harness also builds four controls, run
+//! `secret_eq` has three verdicts, one for each pair of classes, each at
+//! the full sample budget: equal strings against strings that differ in the
+//! first byte, against strings that differ in the last byte, and against
+//! random strings. `scripts/check-ct-eq-codegen.sh` checks the branches of
+//! the compiled `oxicrypt_module::ct_eq`, which `secret_eq` calls.
+//!
+//! With the `fixture` feature the harness also builds five controls, run
 //! by name only. `cmac_verify_leaky` is `cmac_verify`'s classes and call
 //! with a comparison that stops at the first differing byte, and must
 //! report a leak. `ccm_open_invalid_leaky` is `ccm_open_invalid`'s shapes
 //! and call with a malformed input refused before any block-cipher call;
 //! it reports the smaller worst |t| of the two shapes, and must report a
 //! leak. `xts_tweak_leaky` is `xts_tweak`'s classes and chain with a
-//! branch on the carry, and must report a leak. `aa` verifies the same correct tag in both classes, so
+//! branch on the carry, and must report a leak. `secret_eq_leaky` is
+//! `secret_eq`'s pairs and state checks with a comparison that stops at the
+//! first differing byte, and must report a leak in the pairs of the first
+//! byte and of random strings. `aa` verifies the same correct tag in both classes, so
 //! a `Leak` it reports is the harness's or the host's, the baseline for
 //! reading a `--strict` `Leak` on another target.
 //!

@@ -29,7 +29,7 @@
 
 use ct_validation::measure::{RunConfig, run_with_policy, strict_rerun_config};
 use ct_validation::stats::{Verdict, VerdictReport};
-use ct_validation::targets::{all_target_names, is_known_target, run_by_name};
+use ct_validation::targets::{all_target_names, is_known_target, measurements, run_by_name};
 use oxicrypt_module::KatEntry;
 use std::env;
 
@@ -119,12 +119,17 @@ fn print_help() {
     {
         println!("    cmac_verify_leaky       (control, must exit 1; not run by default)");
         println!("    ccm_open_invalid_leaky  (control, must exit 1; not run by default)");
+        println!("    xts_tweak_leaky         (control, must exit 1; not run by default)");
+        println!("    secret_eq_leaky         (control, must exit 1; not run by default)");
         println!(
             "    aa                      (A/A control, identical classes; not run by default)"
         );
     }
     println!(
         "\nWith no TARGET argument, all targets are run in order.\n\
+         secret_eq has three verdicts, one for each pair of classes, each at\n\
+         the full sample count: equal strings against strings that differ in\n\
+         the first byte, in the last byte, and against random ones.\n\
          \n\
          EXIT CODES:\n\
          \x20   0    every target CLEAN, or WARN without --strict\n\
@@ -184,22 +189,24 @@ fn main() {
             eprintln!("unknown target: {name}");
             std::process::exit(2);
         }
-        let reports = run_with_policy(&cfg, strict, |c| {
-            run_by_name(name, c).expect("target name checked above")
-        });
-        for (i, r) in reports.iter().enumerate() {
-            if i > 0 {
-                let rerun = strict_rerun_config(&cfg);
-                println!(
-                    "  re-run after WARN at --samples {s} --seed {seed:#x}:",
-                    s = rerun.samples,
-                    seed = rerun.seed,
-                );
+        for measurement in measurements(name) {
+            let reports = run_with_policy(&cfg, strict, |c| {
+                run_by_name(measurement, c).expect("target name checked above")
+            });
+            for (i, r) in reports.iter().enumerate() {
+                if i > 0 {
+                    let rerun = strict_rerun_config(&cfg);
+                    println!(
+                        "  re-run after WARN at --samples {s} --seed {seed:#x}:",
+                        s = rerun.samples,
+                        seed = rerun.seed,
+                    );
+                }
+                println!("{}", format_report(r));
             }
-            println!("{}", format_report(r));
+            let last = reports.last().expect("one report per measurement");
+            worst = worst.worst(last.verdict);
         }
-        let last = reports.last().expect("one report per target");
-        worst = worst.worst(last.verdict);
     }
     println!();
     match worst {

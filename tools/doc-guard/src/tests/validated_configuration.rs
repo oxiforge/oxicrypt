@@ -15,6 +15,10 @@ use super::{BTreeMap, BTreeSet, OUT_OF_BOUNDARY, Path, PathBuf, fs, read_source,
 pub(super) const DEFINITION: &str = "docs/validation/validated-configuration.toml";
 const WORKFLOW: &str = ".github/workflows/release-artifacts.yml";
 const CARGO_CONFIG: &str = ".cargo/config.toml";
+const CI: &str = ".github/workflows/ci.yml";
+
+/// The step of [`CI`] that reads the compiled comparison of each release target.
+const COMPARISON_STEP: &str = "- name: Compiled comparison of secret values, with its control";
 
 /// The package the library is built from.
 const LIBRARY: &str = "oxicrypt-ffi";
@@ -859,6 +863,30 @@ fn workflow_targets(workflow: &str) -> BTreeMap<String, String> {
     out
 }
 
+/// The words of the loop `for T in <targets>; do` of `COMPARISON_STEP` in
+/// `ci`, comment lines left out. Empty when there is no such step or loop.
+fn comparison_targets(ci: &str) -> BTreeSet<String> {
+    let step: Vec<&str> = ci
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != COMPARISON_STEP)
+        .skip(1)
+        .take_while(|line| !line.starts_with("- "))
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    step.join(" ")
+        .split_once("for T in ")
+        .and_then(|(_, rest)| rest.split_once("; do"))
+        .map(|(targets, _)| {
+            targets
+                .split_whitespace()
+                .filter(|word| *word != "\\")
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 type FeatureSets = BTreeMap<String, BTreeSet<String>>;
 
 /// The library's dependency graph for one release target.
@@ -877,6 +905,7 @@ struct Build {
     /// The features each crate declares.
     declared: FeatureSets,
     workflow: String,
+    ci: String,
     cargo_config: String,
     /// `<file>:<line>` of each line `thread_lines` finds.
     threads: Vec<String>,
@@ -1004,6 +1033,7 @@ impl Build {
             resolved,
             declared: cargo_tree(&root, &arguments, None),
             workflow: read_source(WORKFLOW),
+            ci: read_source(CI),
             cargo_config: read_source(CARGO_CONFIG),
             threads,
             implementations,
@@ -1161,6 +1191,18 @@ fn workflow_faults(definition: &Definition, build: &Build) -> Vec<String> {
             ));
         }
     }
+    let defined: BTreeSet<String> = definition.triples().map(ToOwned::to_owned).collect();
+    let compared = comparison_targets(&build.ci);
+    for triple in defined.difference(&compared) {
+        out.push(format!(
+            "CI does not read the compiled comparison of {triple}"
+        ));
+    }
+    for word in compared.difference(&defined) {
+        out.push(format!(
+            "CI reads the compiled comparison of {word}, which the definition does not list"
+        ));
+    }
     out
 }
 
@@ -1296,6 +1338,21 @@ mod controls {
               ;;
     "#;
 
+    const CI: &str = r#"
+      - name: Another
+        run: for T in c-linux; do x; done
+      - name: Compiled comparison of secret values, with its control
+        run: |
+          # for T in c-linux; do
+          for T in \
+            a-linux \
+            b-linux; do
+            check "$T"
+          done
+      - name: The last
+        run: for T in c-linux; do x; done
+    "#;
+
     const LIST: &str = r#"
 pub const IMPLEMENTATIONS: &[Implementation] = &[
     Implementation {
@@ -1355,6 +1412,7 @@ pub const IMPLEMENTATIONS: &[Implementation] = &[
                 ("idle-accel", &[]),
             ]),
             workflow: WORKFLOW.to_owned(),
+            ci: CI.to_owned(),
             threads: Vec::new(),
             implementations: list(LIST).unwrap(),
             modules: vec!["sha_accel::fast".to_owned(), "sha_accel::held".to_owned()],
@@ -1445,6 +1503,33 @@ pub const IMPLEMENTATIONS: &[Implementation] = &[
         assert_fault(
             &after_change(|b| b.workflow = WORKFLOW.replace("target: b-linux", "target: c-linux")),
             "the release workflow builds c-linux, which the definition does not list",
+        );
+        let unread = |triple: &str| format!("CI does not read the compiled comparison of {triple}");
+        for (from, to) in [
+            ("            b-linux; do", "            ; do"),
+            ("            b-linux; do", "            # b-linux\n; do"),
+        ] {
+            assert_eq!(CI.matches(from).count(), 1, "{from}");
+            assert_eq!(
+                after_change(|b| b.ci = CI.replace(from, to)),
+                [unread("b-linux")],
+                "{to}"
+            );
+        }
+        assert_eq!(
+            after_change(|b| b.ci = CI.replace(COMPARISON_STEP, "- name: Renamed")),
+            [unread("a-linux"), unread("b-linux")]
+        );
+        // The loop of a later step does not stand in for this one's.
+        let no_loop = CI.replace("          for T in \\", "          for U in \\");
+        assert_ne!(no_loop, CI);
+        assert_eq!(
+            after_change(|b| b.ci = no_loop),
+            [unread("a-linux"), unread("b-linux")]
+        );
+        assert_eq!(
+            after_change(|b| b.ci = CI.replace("b-linux; do", "b-linux d-linux; do")),
+            ["CI reads the compiled comparison of d-linux, which the definition does not list"]
         );
     }
 

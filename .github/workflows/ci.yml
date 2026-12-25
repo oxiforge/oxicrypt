@@ -556,6 +556,50 @@ jobs:
           ./target/release/oxi --integrity
           ./target/release/oxi hash sha256 /dev/null
 
+      # The compiled `oxicrypt_module::ct_eq` must hold no conditional branch
+      # but those the script accepts, for each release target. The doc-guard
+      # test `validated_build_matches_its_definition` fails when the targets of
+      # the loop are not those of docs/validation/validated-configuration.toml.
+      # The control is a comparison that stops at the first difference: it must
+      # be refused for its branch, which is exit code 1. A missing symbol, or
+      # code the script cannot read, is code 2. Only static libraries are
+      # built, which need no other system's linker or SDK.
+      #
+      # `settings` repeats what release-artifacts.yml sets for the target,
+      # without the linker options and the place of the debug information.
+      # Nothing compares the two files' settings.
+      - name: Compiled comparison of secret values, with its control
+        run: |
+          set -euo pipefail
+          rustup component add llvm-tools
+          MACHO_RUSTFLAGS="$RUSTFLAGS -C llvm-args=-aarch64-enable-global-merge=false"
+          for T in \
+            x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
+            x86_64-apple-darwin aarch64-apple-darwin \
+            x86_64-pc-windows-msvc \
+            x86_64-linux-android aarch64-linux-android; do
+            settings=()
+            case "$T" in
+              x86_64-apple-darwin)
+                settings=(MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_PROFILE_RELEASE_DEBUG=full "RUSTFLAGS=$MACHO_RUSTFLAGS") ;;
+              aarch64-apple-darwin)
+                settings=(MACOSX_DEPLOYMENT_TARGET=12.0 CARGO_PROFILE_RELEASE_DEBUG=full "RUSTFLAGS=$MACHO_RUSTFLAGS") ;;
+              x86_64-pc-windows-msvc)
+                settings=(CARGO_PROFILE_RELEASE_DEBUG=full) ;;
+            esac
+            rustup target add "$T"
+            env "${settings[@]}" cargo rustc --release --target "$T" -p oxicrypt-ffi --lib --crate-type staticlib
+            bash scripts/check-ct-eq-codegen.sh "$T"
+            env "${settings[@]}" cargo build --release --target "$T" -p ct-validation --lib --features fixture
+            rc=0
+            bash scripts/check-ct-eq-codegen.sh --leaky "$T" || rc=$?
+            if [ "$rc" -ne 1 ]; then
+              echo "control FAILED for $T: the comparison that stops early gave exit code $rc, not 1" >&2
+              exit 1
+            fi
+            echo "control ok for $T: the comparison that stops early is refused for its branch"
+          done
+
   # The C ABI, exercised from C through the Makefile a contributor runs
   # locally. Every artifact that links the module must be signed after it is
   # linked: the signed copy of the cdylib, and each static-linked test

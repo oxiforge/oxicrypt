@@ -465,10 +465,18 @@ pub fn require_self_test_started_token() -> Result<SelfTestStarted, Error> {
 /// different lengths are unequal, and the answer is given at once. For equal
 /// lengths every byte of both is read before the answer is derived. The
 /// source has no branch on a byte or on the accumulated difference, and
-/// [`core::hint::black_box`] asks the compiler to add none. It gives no
-/// guarantee, and no test of this crate shows that the running time is
-/// independent of the bytes. The accumulated difference is zeroized before
-/// the function returns.
+/// [`core::hint::black_box`] asks the compiler to add none, without a
+/// guarantee. The accumulated difference is zeroized before the function
+/// returns.
+///
+/// Two checks outside this crate give evidence that the time does not depend
+/// on the bytes, and no proof. `scripts/check-ct-eq-codegen.sh` reads the
+/// compiled function of one release build, not its callers, and refuses every
+/// conditional branch but the test of the two lengths and those of the loop
+/// on the length. The `secret_eq` target of `tools/ct-validation`
+/// times [`secret_eq`] on 64-byte strings, equal against different in the
+/// first byte, in the last byte and at random; a verdict holds for those
+/// inputs on the processor and with the compiler of that run.
 #[doc(hidden)]
 // Asks for no inlining, so that the compiled code can be found and read.
 #[inline(never)]
@@ -478,8 +486,8 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     }
     // `black_box` takes the accumulator by reference: a copy passed by value
     // could be left on the stack, where the wipe does not reach it. It stands
-    // in every pass to ask the compiler for one loop; no test here reads the
-    // compiled code.
+    // in every pass to ask the compiler for one loop, which
+    // `scripts/check-ct-eq-codegen.sh` requires of the compiled code.
     let mut difference = [0u8; 1];
     for (x, y) in a.iter().zip(b) {
         let [folded] = core::hint::black_box(&mut difference);

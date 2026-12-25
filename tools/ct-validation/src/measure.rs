@@ -72,10 +72,10 @@ pub struct RunConfig {
     /// Total measurements to collect (split evenly between the two
     /// classes). Must be ≥ 16.
     pub samples: usize,
-    /// Number of untimed warm-up iterations per class before
-    /// measurement begins. Helps the CPU's branch predictor and
-    /// i-cache settle so the first 100 samples aren't systematically
-    /// faster or slower than the rest.
+    /// Number of untimed warm-up iterations before measurement
+    /// begins, all on random-class inputs. Helps the CPU's branch
+    /// predictor and i-cache settle so the first 100 samples aren't
+    /// systematically faster or slower than the rest.
     pub warmup: usize,
     /// Deterministic RNG seed for class selection and for the
     /// random-class secret bytes. Same seed → same measurement
@@ -200,8 +200,22 @@ pub fn run_target(
 pub fn run_target_drawn(
     name: &'static str,
     fixed_secret: &[u8],
+    draw: DrawFn<'_>,
+    target: TargetFn<'_>,
+    cfg: &RunConfig,
+) -> VerdictReport {
+    run_target_checked(name, fixed_secret, draw, target, |_| {}, cfg)
+}
+
+/// [`run_target_drawn`] with `check` called after each call of the target,
+/// warm-up calls included, with the class of its input. It runs after the
+/// second read of the counter, so its time is in no sample.
+pub fn run_target_checked(
+    name: &'static str,
+    fixed_secret: &[u8],
     mut draw: DrawFn<'_>,
     mut target: TargetFn<'_>,
+    mut check: impl FnMut(u8),
     cfg: &RunConfig,
 ) -> VerdictReport {
     assert!(cfg.samples >= 16, "sample count too low");
@@ -236,6 +250,7 @@ pub fn run_target_drawn(
         draw(&raw_buf, &mut random_buf);
         working_buf.copy_from_slice(&random_buf);
         target(&working_buf);
+        check(1);
     }
 
     // Class-independent sampling; the module header gives the reason.
@@ -261,6 +276,7 @@ pub fn run_target_drawn(
             class,
             ticks: t1.wrapping_sub(t0),
         });
+        check(class);
     }
 
     let mut fixed_samples: Vec<f64> = Vec::with_capacity(cfg.samples / 2 + 16);

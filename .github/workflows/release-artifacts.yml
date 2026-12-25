@@ -532,6 +532,15 @@ jobs:
           cp "$OUT/${{ matrix.cdylib }}" unsigned/
           if [ -n '${{ matrix.cli }}' ]; then cp "$OUT/${{ matrix.cli }}" unsigned/; fi
 
+      # Reads the static library just built, which still holds the symbol the
+      # delivered shared library is stripped of. CI runs the script's control.
+      - name: Compiled comparison of secret values
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup component add llvm-tools
+          bash scripts/check-ct-eq-codegen.sh '${{ matrix.target }}'
+
       # The test drives both seed-source implementations through the test seam
       # on a target the environment table does not list. `cargo test` exits 0
       # when its name filter matches no test, so the step counts the matches
