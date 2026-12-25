@@ -1498,6 +1498,7 @@ mod tests {
     };
     use crate::block::EcbKey;
     use oxicrypt_module::{Rbg, RbgError};
+    use std::vec::Vec;
 
     /// A generator whose every output byte is one more than the last, so
     /// consecutive draws differ.
@@ -2146,6 +2147,44 @@ mod tests {
         let mut sealed = gcm_encrypt(&k, &mut CountingRbg(0), &[], &pt, &mut ct).unwrap();
         sealed.tag[0] ^= 1;
         assert!(gcm_decrypt(&k, &sealed.iv, &[], &ct, &sealed.tag, &mut back).is_err());
+    }
+
+    /// A tag with any one bit flipped is refused with `TagMismatch` and the
+    /// output holds its fill. A failure lists each case as the byte and the
+    /// bit of the tag.
+    #[test]
+    fn gcm_decrypt_compares_every_tag_bit() {
+        crate::test_support::start_module();
+        let mut k = GcmKey::new();
+        k.set_key(&KEY).unwrap();
+        assert!(PT.iter().all(|&b| b != SENTINEL));
+        let mut ct = [0u8; 37];
+        let sealed = gcm_encrypt(&k, &mut CountingRbg(1), b"aad", &PT, &mut ct).unwrap();
+        let mut back = [SENTINEL; 37];
+        let opened = gcm_decrypt(&k, &sealed.iv, b"aad", &ct, &sealed.tag, &mut back);
+        assert_eq!((opened, back), (Ok(()), PT));
+
+        let mut cases = 0;
+        let mut not_refused = Vec::new();
+        let mut output_changed = Vec::new();
+        for byte in 0..sealed.tag.len() {
+            for bit in 0..8 {
+                let mut tag = sealed.tag;
+                tag[byte] ^= 1 << bit;
+                let mut out = [SENTINEL; 37];
+                let result = gcm_decrypt(&k, &sealed.iv, b"aad", &ct, &tag, &mut out);
+                if result != Err(ModeError::TagMismatch) {
+                    not_refused.push((byte, bit));
+                }
+                if out != [SENTINEL; 37] {
+                    output_changed.push((byte, bit));
+                }
+                cases += 1;
+            }
+        }
+        assert_eq!(not_refused, [], "(byte, bit) not refused");
+        assert_eq!(output_changed, [], "(byte, bit) with the output changed");
+        assert_eq!(cases, 128);
     }
 
     /// The drawn IV is held in a `Zeroizing<[u8; 12]>` buffer that is

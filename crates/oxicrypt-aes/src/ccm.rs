@@ -1534,6 +1534,51 @@ mod tests {
         assert_substitute_nonce_never_verifies(65_536, &[13]);
     }
 
+    /// At every tag length a key can be set for, a tag with any one bit
+    /// flipped is refused with `TagMismatch` and the output holds its fill.
+    /// A failure lists each case as the tag length, the byte and the bit.
+    #[test]
+    fn ccm_decrypt_compares_every_tag_bit() {
+        crate::test_support::start_module();
+        let pt = [0x77u8; 20];
+        assert!(pt.iter().all(|&b| b != SENTINEL));
+        let mut cases = 0;
+        let mut not_refused = Vec::new();
+        let mut output_changed = Vec::new();
+        for tag_len in [8, 10, 12, 14, 16] {
+            let mut k = CcmKey::new();
+            k.set_key(&KEY, tag_len).unwrap();
+            let (ct, tag) = seal(&k, b"aad", &pt);
+            assert_eq!(tag.len(), tag_len);
+            let mut back = [SENTINEL; 20];
+            let opened = ccm_decrypt(&k, &NONCE, b"aad", &ct, &tag, &mut back);
+            assert_eq!((opened, back), (Ok(()), pt), "tag length {tag_len}");
+
+            for byte in 0..tag_len {
+                for bit in 0..8 {
+                    let mut flipped = tag.clone();
+                    flipped[byte] ^= 1 << bit;
+                    let mut out = [SENTINEL; 20];
+                    let result = ccm_decrypt(&k, &NONCE, b"aad", &ct, &flipped, &mut out);
+                    if result != Err(ModeError::TagMismatch) {
+                        not_refused.push((tag_len, byte, bit));
+                    }
+                    if out != [SENTINEL; 20] {
+                        output_changed.push((tag_len, byte, bit));
+                    }
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(not_refused, [], "(tag length, byte, bit) not refused");
+        assert_eq!(
+            output_changed,
+            [],
+            "(tag length, byte, bit) with the output changed"
+        );
+        assert_eq!(cases, 480);
+    }
+
     /// Tags shorter than 64 bits are refused when the key is set, 64 bits
     /// being the shortest accepted.
     #[test]
