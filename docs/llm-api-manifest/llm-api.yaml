@@ -1844,6 +1844,16 @@ types:
     module: oxicrypt-ffi
     description: "Opaque CMAC key handle whose first field is a module-written header naming its mode, refused with InvalidInput by the symbols of every other mode and zeroized on free."
 
+  - name: OxiAesTls13Key
+    kind: opaque
+    module: oxicrypt-ffi
+    description: "Opaque handle of an AES-GCM key for the records of one direction of a TLS 1.3 connection, built to seal or to open, whose first field is a module-written header naming its type, refused with InvalidInput by the functions of every other handle type that has such a header, while no other function checks for it; it holds the traffic key, the IV value and the sequence number, which no function sets or returns; Busy = 32 means another call is using it, and it is zeroized on free."
+
+  - name: OxiAesTls12Key
+    kind: opaque
+    module: oxicrypt-ffi
+    description: "Opaque handle of an AES-GCM key for the records of one direction of a TLS 1.2 connection, built to seal or to open, whose first field is a module-written header naming its type, refused with InvalidInput by the functions of every other handle type that has such a header, while no other function checks for it; it holds the write key, the salt and the sequence number, which no function sets; Busy = 32 means another call is using it, and it is zeroized on free."
+
   - name: OxiHash
     kind: opaque
     module: oxicrypt-ffi
@@ -1862,7 +1872,7 @@ types:
   - name: OxiDrbg
     kind: opaque
     module: oxicrypt-ffi
-    description: Opaque shared handle for the nine SP 800-90A DRBGs seeded by the module, where a forked child constructs a new handle or re-instantiates the inherited one with oxi_drbg_instantiate, a process id reused after the parent exits is not detected, Busy = 32 means retry after a pause, and freeing a handle another thread is using is undefined behaviour.
+    description: Opaque shared handle for the nine SP 800-90A DRBGs seeded by the module, where a forked child constructs a new handle or re-instantiates the inherited one with oxi_drbg_instantiate, neither a process id reused after the parent exits nor a child with its parent's id in another process-id namespace is detected, Busy = 32 means retry after a pause, and freeing a handle another thread is using is undefined behaviour.
 
   - name: OxiHmacDrbgSha384
     kind: opaque
@@ -16843,7 +16853,7 @@ functions:
 
   - name: oxi_hash_free
     module: oxicrypt-ffi
-    description: Free a hash handle after zeroizing it, in every module state, and free nothing for NULL or a handle of another type, which stays live.
+    description: Free a hash handle after zeroizing it, in every module state, and free nothing for NULL or an HMAC, SHAKE or AES key handle, which stays live.
     signature: "void oxi_hash_free(OxiHash *h)"
     parameters:
       - name: h
@@ -17303,7 +17313,7 @@ functions:
 
   - name: oxi_hmac_free
     module: oxicrypt-ffi
-    description: Free an HMAC handle after zeroizing its keyed state, in every module state, and free nothing for NULL or a handle of another type, which stays live.
+    description: Free an HMAC handle after zeroizing its keyed state, in every module state, and free nothing for NULL or a hash, SHAKE or AES key handle, which stays live.
     signature: "void oxi_hmac_free(OxiHmac *h)"
     parameters:
       - name: h
@@ -17479,7 +17489,7 @@ functions:
 
   - name: oxi_shake_free
     module: oxicrypt-ffi
-    description: Free a SHAKE handle after zeroizing it, in every module state, and free nothing for NULL or a handle of another type, which stays live.
+    description: Free a SHAKE handle after zeroizing it, in every module state, and free nothing for NULL or a hash, HMAC or AES key handle, which stays live.
     signature: "void oxi_shake_free(OxiShake *h)"
     parameters:
       - name: h
@@ -20376,6 +20386,571 @@ functions:
           condition: "The module entered its error state while the call ran; nothing of the output is kept."
     security:
       constant_time: false  # The AES S-box is indexed by secret data; the tweak multiplication is measured by the harness target xts_tweak.
+      handles_secrets: true
+      fips_approved: true
+
+  # TLS records: one handle type per TLS version.
+
+  - name: oxi_aes_tls13_seal_key_new
+    module: oxicrypt-ffi
+    description: "Constructs a handle that seals the records of one direction of a TLS 1.3 connection with AES-GCM, at sequence number 0, writing it through out for release with oxi_aes_tls13_key_free."
+    signature: "int oxi_aes_tls13_seal_key_new(const uint8_t *key, uintptr_t key_len, const uint8_t *iv, OxiAesTls13Key **out)"
+    parameters:
+      - name: key
+        type: "const uint8_t *"
+        direction: in
+        description: "key_len bytes of traffic key, newly established and in no seal key before."
+      - name: key_len
+        type: "uintptr_t"
+        direction: in
+        description: "16 or 32."
+      - name: iv
+        type: "const uint8_t *"
+        direction: in
+        description: "The 12 bytes of the IV value derived with the traffic key, a CSP."
+      - name: out
+        type: "OxiAesTls13Key **"
+        direction: out
+        description: "Receives the handle on success."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: "key, iv or out was NULL, whatever key_len is."
+        - name: InvalidInput
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key or iv."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 16 or 32."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit AES-GCM under TLS 1.3 at the key's size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+    pitfalls:
+      - description: Do NOT build a second seal key from the same key bytes. The sequence number starts at 0 again, every IV repeats, and GCM loses its confidentiality and its authenticity. The module does not check this.
+        wrong: |
+          oxi_aes_tls13_seal_key_new(traffic_key, 32, iv, &k);  // again, after records were sealed
+        right: |
+          oxi_aes_tls13_seal_key_new(next_traffic_key, 32, next_iv, &k);  // after a key update
+
+  - name: oxi_aes_tls13_open_key_new
+    module: oxicrypt-ffi
+    description: "Constructs a handle that opens the records of one direction of a TLS 1.3 connection from the peer's traffic key and IV value, at sequence number 0; a skip_bytes above 0 is for a server that rejects early data and lets that many bytes of records fail to verify before the first one opens."
+    signature: "int oxi_aes_tls13_open_key_new(const uint8_t *key, uintptr_t key_len, const uint8_t *iv, uint64_t skip_bytes, OxiAesTls13Key **out)"
+    parameters:
+      - name: key
+        type: "const uint8_t *"
+        direction: in
+        description: "key_len bytes of traffic key, in no seal key before."
+      - name: key_len
+        type: "uintptr_t"
+        direction: in
+        description: "16 or 32."
+      - name: iv
+        type: "const uint8_t *"
+        direction: in
+        description: "The 12 bytes of the IV value derived with the traffic key, a CSP."
+      - name: skip_bytes
+        type: "uint64_t"
+        direction: in
+        description: "0 for every key but that of a server that skips rejected early data, which derives it from its max_early_data_size; record bodies count, without their 5-byte headers."
+      - name: out
+        type: "OxiAesTls13Key **"
+        direction: out
+        description: "Receives the handle on success."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: "key, iv or out was NULL, whatever key_len is."
+        - name: InvalidInput
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key or iv."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 16 or 32."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit AES-GCM under TLS 1.3 at the key's size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_aes_tls13_seal
+    module: oxicrypt-ffi
+    description: "Seals one TLS 1.3 record (RFC 8446 section 5.2) of content and padding_len zero bytes under an IV the key builds from its IV value and its sequence number, writing the header, the ciphertext and the tag; the number is taken once the staging memory is had, and a call that fails after that closes the key and leaves nothing of the record in the caller's buffers."
+    signature: "int oxi_aes_tls13_seal(OxiAesTls13Key *k, uint8_t content_type, const uint8_t *content, uintptr_t content_len, uintptr_t padding_len, uint8_t *record_out, uintptr_t record_cap, uintptr_t *written)"
+    parameters:
+      - name: k
+        type: "OxiAesTls13Key *"
+        direction: inout
+        description: "Live handle this process built to seal; one call at a time."
+      - name: content_type
+        type: "uint8_t"
+        direction: in
+        description: "The TLS content type, any byte but 0."
+      - name: content
+        type: "const uint8_t *"
+        direction: in
+        description: "content_len bytes; NULL is accepted with a length of 0."
+      - name: content_len
+        type: "uintptr_t"
+        direction: in
+      - name: padding_len
+        type: "uintptr_t"
+        direction: in
+        description: "The number of zero bytes to add; content_len + padding_len is at most 2^14."
+      - name: record_out
+        type: "uint8_t *"
+        direction: out
+        description: "record_cap writable bytes, disjoint from every other range."
+      - name: record_cap
+        type: "uintptr_t"
+        direction: in
+        description: "At least content_len + padding_len + 22."
+      - name: written
+        type: "uintptr_t *"
+        direction: out
+        description: "Receives the length of the record."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: "k, record_out or written was NULL."
+        - name: InvalidInput
+          condition: "The handle is of another type, content was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or an output or the handle overlaps another range."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+        - name: InvalidInput
+          condition: "Another process built the handle."
+        - name: Busy
+          condition: "Another call is using the handle; nothing changed."
+        - name: InvalidInput
+          condition: "The key was built to open."
+        - name: KeyExhausted
+          condition: "The key is closed or has sealed 23,726,566 records."
+        - name: InvalidInput
+          condition: "content_type is 0."
+        - name: InvalidPayloadLength
+          condition: "content_len + padding_len is over 2^14."
+        - name: BufferTooSmall
+          condition: "record_cap is shorter than the record."
+        - name: Internal
+          condition: "The module could not allocate its staging buffer; no sequence number is taken."
+        - name: NotOperational
+          condition: "The module entered its error state after the sequence number was taken; the key is closed and nothing of the record is kept."
+    security:
+      constant_time: false  # AES S-box indexed by secret data
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_aes_tls13_open
+    module: oxicrypt-ffi
+    description: "Opens one whole TLS 1.3 record (RFC 8446 section 5.2) as the key's next, writing the content, its type and its length only once the tag has verified and a content type was found; a tag that does not verify closes the key unless it is skipping early data, and so does a record with no content type."
+    signature: "int oxi_aes_tls13_open(OxiAesTls13Key *k, const uint8_t *record, uintptr_t record_len, uint8_t *content_out, uintptr_t content_cap, uint8_t *content_type_out, uintptr_t *written)"
+    parameters:
+      - name: k
+        type: "OxiAesTls13Key *"
+        direction: inout
+        description: "Live handle this process built to open; one call at a time."
+      - name: record
+        type: "const uint8_t *"
+        direction: in
+        description: "One record, the 5-byte header included."
+      - name: record_len
+        type: "uintptr_t"
+        direction: in
+        description: "The whole record: its length field plus 5."
+      - name: content_out
+        type: "uint8_t *"
+        direction: out
+        description: "content_cap writable bytes, disjoint from every other range; zero from the end of the content to the end of the decrypted body, and not written past it."
+      - name: content_cap
+        type: "uintptr_t"
+        direction: in
+        description: "At least record_len - 21, which has room for the content type and the padding."
+      - name: content_type_out
+        type: "uint8_t *"
+        direction: out
+        description: "One writable byte."
+      - name: written
+        type: "uintptr_t *"
+        direction: out
+        description: "Receives the length of the content, without its type and padding."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: "k, record, content_out, content_type_out or written was NULL, whatever the lengths."
+        - name: InvalidInput
+          condition: "The handle is of another type, a length exceeds isize::MAX or wraps the address space, or an output or the handle overlaps another range."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+        - name: InvalidInput
+          condition: "Another process built the handle."
+        - name: Busy
+          condition: "Another call is using the handle; nothing changed."
+        - name: InvalidInput
+          condition: "The key was built to seal."
+        - name: KeyExhausted
+          condition: "The key is closed or has opened 2^64 - 1 records; no byte of the record is read."
+        - name: InvalidPayloadLength
+          condition: "The record's length field is over 2^14 + 17."
+        - name: LengthMismatch
+          condition: "The record is shorter than its 5-byte header, or its length field is under 17 or is not record_len - 5."
+        - name: BufferTooSmall
+          condition: "content_cap is shorter than the decrypted body, record_len - 21."
+        - name: Internal
+          condition: "The module could not allocate its staging buffer; the key is as it was."
+        - name: TagMismatch
+          condition: "The tag did not verify; nothing was written, and the key is closed unless it is still skipping."
+        - name: InvalidInput
+          condition: "The record verified and holds no content type; nothing was written and the key is closed."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept. The key is as it was if that came before the tag was checked or during the decryption; once the operation has run, the sequence number has advanced, the key is closed, or it may skip fewer bytes."
+    security:
+      constant_time: false  # AES S-box indexed by secret data
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_aes_tls13_key_records_left
+    module: oxicrypt-ffi
+    description: "Reads the number of records a TLS 1.3 record key can still seal or open, 0 when it is closed or at its limit."
+    signature: "int oxi_aes_tls13_key_records_left(OxiAesTls13Key *k, uint64_t *out)"
+    parameters:
+      - name: k
+        type: "OxiAesTls13Key *"
+        direction: in
+        description: "Live handle this process built."
+      - name: out
+        type: "uint64_t *"
+        direction: out
+        description: "Receives the count: at most 23,726,566 for a key built to seal and 2^64 - 1 for one built to open."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: "k or out was NULL."
+        - name: InvalidInput
+          condition: "The handle is of another type, or out wraps the address space or overlaps the handle."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+        - name: InvalidInput
+          condition: "Another process built the handle."
+        - name: Busy
+          condition: "Another call is using the handle."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; *out is unchanged."
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_aes_tls13_key_free
+    module: oxicrypt-ffi
+    description: "Frees a TLS 1.3 record key handle after zeroizing its key schedule and IV value, and frees nothing for NULL or a hash, HMAC, SHAKE or other AES key handle, which stays live to be freed by its own type's free function."
+    signature: "void oxi_aes_tls13_key_free(OxiAesTls13Key *k)"
+    parameters:
+      - name: k
+        type: "OxiAesTls13Key *"
+        direction: in
+        description: "Handle that no other thread is using, or NULL."
+    returns:
+      type: void
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_aes_tls12_seal_key_new
+    module: oxicrypt-ffi
+    description: "Constructs a handle that seals the records of one direction of a TLS 1.2 connection with AES-GCM, at sequence number 0, writing it through out for release with oxi_aes_tls12_key_free."
+    signature: "int oxi_aes_tls12_seal_key_new(const uint8_t *key, uintptr_t key_len, const uint8_t *salt, OxiAesTls12Key **out)"
+    parameters:
+      - name: key
+        type: "const uint8_t *"
+        direction: in
+        description: "key_len bytes of client_write_key or server_write_key, newly established and in no seal key before."
+      - name: key_len
+        type: "uintptr_t"
+        direction: in
+        description: "16 or 32."
+      - name: salt
+        type: "const uint8_t *"
+        direction: in
+        description: "The 4 bytes of client_write_IV or server_write_IV, a CSP."
+      - name: out
+        type: "OxiAesTls12Key **"
+        direction: out
+        description: "Receives the handle on success."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: "key, salt or out was NULL, whatever key_len is."
+        - name: InvalidInput
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key or salt."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 16 or 32."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit AES-GCM under TLS 1.2 at the key's size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+    pitfalls:
+      - description: Do NOT build a second seal key from the same key bytes. The sequence number starts at 0 again, every IV repeats, and GCM loses its confidentiality and its authenticity. The module does not check this.
+        wrong: |
+          oxi_aes_tls12_seal_key_new(write_key, 32, salt, &k);  // again, after records were sealed
+        right: |
+          oxi_aes_tls12_seal_key_new(next_write_key, 32, next_salt, &k);  // after a new handshake
+
+  - name: oxi_aes_tls12_open_key_new
+    module: oxicrypt-ffi
+    description: "Constructs a handle that opens the records of one direction of a TLS 1.2 connection from the peer's write key and salt, at sequence number 0; the first record whose tag does not verify closes the key."
+    signature: "int oxi_aes_tls12_open_key_new(const uint8_t *key, uintptr_t key_len, const uint8_t *salt, OxiAesTls12Key **out)"
+    parameters:
+      - name: key
+        type: "const uint8_t *"
+        direction: in
+        description: "key_len bytes of the peer's write key, in no seal key before."
+      - name: key_len
+        type: "uintptr_t"
+        direction: in
+        description: "16 or 32."
+      - name: salt
+        type: "const uint8_t *"
+        direction: in
+        description: "The 4 bytes of the peer's write IV, a CSP."
+      - name: out
+        type: "OxiAesTls12Key **"
+        direction: out
+        description: "Receives the handle on success."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: "key, salt or out was NULL, whatever key_len is."
+        - name: InvalidInput
+          condition: "key_len exceeds isize::MAX, a range wraps the address space, or out overlaps key or salt."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state; *out is unchanged."
+        - name: Internal
+          condition: "The module could not allocate the handle; *out is unchanged."
+        - name: InvalidInput
+          condition: "key_len is not 16 or 32."
+        - name: AlgorithmRestricted
+          condition: "The active algorithm profile does not permit AES-GCM under TLS 1.2 at the key's size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built; the key is zeroized and *out is unchanged."
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_aes_tls12_seal
+    module: oxicrypt-ffi
+    description: "Seals one TLS 1.2 record (RFC 5246 section 6.2.3.3, RFC 5288 section 3) under the key's salt and its sequence number, which is written into the record as its 8 explicit bytes; the number is taken once the staging memory is had, and a call that fails after that closes the key and leaves nothing of the record in the caller's buffers."
+    signature: "int oxi_aes_tls12_seal(OxiAesTls12Key *k, uint8_t content_type, const uint8_t *content, uintptr_t content_len, uint8_t *record_out, uintptr_t record_cap, uintptr_t *written)"
+    parameters:
+      - name: k
+        type: "OxiAesTls12Key *"
+        direction: inout
+        description: "Live handle this process built to seal; one call at a time."
+      - name: content_type
+        type: "uint8_t"
+        direction: in
+        description: "The TLS content type, any byte."
+      - name: content
+        type: "const uint8_t *"
+        direction: in
+        description: "content_len bytes; NULL is accepted with a length of 0."
+      - name: content_len
+        type: "uintptr_t"
+        direction: in
+        description: "At most 2^14."
+      - name: record_out
+        type: "uint8_t *"
+        direction: out
+        description: "record_cap writable bytes, disjoint from every other range."
+      - name: record_cap
+        type: "uintptr_t"
+        direction: in
+        description: "At least content_len + 29."
+      - name: written
+        type: "uintptr_t *"
+        direction: out
+        description: "Receives the length of the record."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: "k, record_out or written was NULL."
+        - name: InvalidInput
+          condition: "The handle is of another type, content was NULL with a non-zero length, a length exceeds isize::MAX or wraps the address space, or an output or the handle overlaps another range."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+        - name: InvalidInput
+          condition: "Another process built the handle."
+        - name: Busy
+          condition: "Another call is using the handle; nothing changed."
+        - name: InvalidInput
+          condition: "The key was built to open."
+        - name: KeyExhausted
+          condition: "The key is closed or has sealed 23,726,566 records."
+        - name: InvalidPayloadLength
+          condition: "content_len is over 2^14."
+        - name: BufferTooSmall
+          condition: "record_cap is shorter than the record."
+        - name: Internal
+          condition: "The module could not allocate its staging buffer; no sequence number is taken."
+        - name: NotOperational
+          condition: "The module entered its error state after the sequence number was taken; the key is closed and nothing of the record is kept."
+    security:
+      constant_time: false  # AES S-box indexed by secret data
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_aes_tls12_open
+    module: oxicrypt-ffi
+    description: "Opens one whole TLS 1.2 record (RFC 5246 section 6.2.3.3, RFC 5288 section 3) as the key's next, writing the content, the type byte of the header and the content's length only once the tag has verified; a tag that does not verify closes the key."
+    signature: "int oxi_aes_tls12_open(OxiAesTls12Key *k, const uint8_t *record, uintptr_t record_len, uint8_t *content_out, uintptr_t content_cap, uint8_t *content_type_out, uintptr_t *written)"
+    parameters:
+      - name: k
+        type: "OxiAesTls12Key *"
+        direction: inout
+        description: "Live handle this process built to open; one call at a time."
+      - name: record
+        type: "const uint8_t *"
+        direction: in
+        description: "One record, the 5-byte header included."
+      - name: record_len
+        type: "uintptr_t"
+        direction: in
+        description: "The whole record: its length field plus 5."
+      - name: content_out
+        type: "uint8_t *"
+        direction: out
+        description: "content_cap writable bytes, disjoint from every other range; not written past the content."
+      - name: content_cap
+        type: "uintptr_t"
+        direction: in
+        description: "At least the length of the content, record_len - 29."
+      - name: content_type_out
+        type: "uint8_t *"
+        direction: out
+        description: "One writable byte."
+      - name: written
+        type: "uintptr_t *"
+        direction: out
+        description: "Receives the length of the content."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: "k, record, content_out, content_type_out or written was NULL, whatever the lengths."
+        - name: InvalidInput
+          condition: "The handle is of another type, a length exceeds isize::MAX or wraps the address space, or an output or the handle overlaps another range."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+        - name: InvalidInput
+          condition: "Another process built the handle."
+        - name: Busy
+          condition: "Another call is using the handle; nothing changed."
+        - name: InvalidInput
+          condition: "The key was built to seal."
+        - name: KeyExhausted
+          condition: "The key is closed or has opened 2^64 - 1 records; no byte of the record is read."
+        - name: InvalidPayloadLength
+          condition: "The record's length field is over 2^14 + 24."
+        - name: LengthMismatch
+          condition: "The record is shorter than its 5-byte header, or its length field is under 24 or is not record_len - 5."
+        - name: BufferTooSmall
+          condition: "content_cap is shorter than the content."
+        - name: Internal
+          condition: "The module could not allocate its staging buffer; the key is as it was."
+        - name: TagMismatch
+          condition: "The tag did not verify; nothing was written and the key is closed."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; nothing of the output is kept. The key is as it was if that came before the tag was checked or during the decryption; once the operation has run, the sequence number has advanced or the key is closed."
+    security:
+      constant_time: false  # AES S-box indexed by secret data
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_aes_tls12_key_records_left
+    module: oxicrypt-ffi
+    description: "Reads the number of records a TLS 1.2 record key can still seal or open, 0 when it is closed or at its limit."
+    signature: "int oxi_aes_tls12_key_records_left(OxiAesTls12Key *k, uint64_t *out)"
+    parameters:
+      - name: k
+        type: "OxiAesTls12Key *"
+        direction: in
+        description: "Live handle this process built."
+      - name: out
+        type: "uint64_t *"
+        direction: out
+        description: "Receives the count: at most 23,726,566 for a key built to seal and 2^64 - 1 for one built to open."
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: "k or out was NULL."
+        - name: InvalidInput
+          condition: "The handle is of another type, or out wraps the address space or overlaps the handle."
+        - name: NotOperational
+          condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
+        - name: InvalidInput
+          condition: "Another process built the handle."
+        - name: Busy
+          condition: "Another call is using the handle."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; *out is unchanged."
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_aes_tls12_key_free
+    module: oxicrypt-ffi
+    description: "Frees a TLS 1.2 record key handle after zeroizing its key schedule and salt, and frees nothing for NULL or a hash, HMAC, SHAKE or other AES key handle, which stays live to be freed by its own type's free function."
+    signature: "void oxi_aes_tls12_key_free(OxiAesTls12Key *k)"
+    parameters:
+      - name: k
+        type: "OxiAesTls12Key *"
+        direction: in
+        description: "Handle that no other thread is using, or NULL."
+    returns:
+      type: void
+    security:
+      constant_time: false
       handles_secrets: true
       fips_approved: true
 
@@ -25486,6 +26061,92 @@ functions:
       type: void
       description: "No return value"
     thread_safety: "thread-safe"
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_test_hold_tls13_key
+    module: oxicrypt-ffi
+    description: "Take or release the hold on a TLS 1.3 record key handle as a call in progress on another thread would; available with the fault-injection feature"
+    signature: "void oxi_test_hold_tls13_key(OxiAesTls13Key *k, int on)"
+    parameters:
+      - name: k
+        type: "OxiAesTls13Key *"
+        direction: in
+        description: "Live handle, or NULL for no effect"
+      - name: on
+        type: "int"
+        direction: in
+        description: "Non-zero takes the hold, zero releases it"
+    returns:
+      type: void
+      description: "No return value"
+    thread_safety: "thread-safe"
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_test_hold_tls12_key
+    module: oxicrypt-ffi
+    description: "Take or release the hold on a TLS 1.2 record key handle as a call in progress on another thread would; available with the fault-injection feature"
+    signature: "void oxi_test_hold_tls12_key(OxiAesTls12Key *k, int on)"
+    parameters:
+      - name: k
+        type: "OxiAesTls12Key *"
+        direction: in
+        description: "Live handle, or NULL for no effect"
+      - name: on
+        type: "int"
+        direction: in
+        description: "Non-zero takes the hold, zero releases it"
+    returns:
+      type: void
+      description: "No return value"
+    thread_safety: "thread-safe"
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_test_set_tls13_sequence
+    module: oxicrypt-ffi
+    description: "Set the sequence number of a TLS 1.3 record key; available with the fault-injection feature"
+    signature: "void oxi_test_set_tls13_sequence(OxiAesTls13Key *k, uint64_t sequence)"
+    parameters:
+      - name: k
+        type: "OxiAesTls13Key *"
+        direction: in
+        description: "Live handle that no other thread is using, or NULL for no effect"
+      - name: sequence
+        type: "uint64_t"
+        direction: in
+        description: "The number of records the key counts as sealed or opened"
+    returns:
+      type: void
+      description: "No return value"
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: oxi_test_set_tls12_sequence
+    module: oxicrypt-ffi
+    description: "Set the sequence number of a TLS 1.2 record key; available with the fault-injection feature"
+    signature: "void oxi_test_set_tls12_sequence(OxiAesTls12Key *k, uint64_t sequence)"
+    parameters:
+      - name: k
+        type: "OxiAesTls12Key *"
+        direction: in
+        description: "Live handle that no other thread is using, or NULL for no effect"
+      - name: sequence
+        type: "uint64_t"
+        direction: in
+        description: "The number of records the key counts as sealed or opened"
+    returns:
+      type: void
+      description: "No return value"
     security:
       constant_time: false
       handles_secrets: false
@@ -34179,7 +34840,7 @@ error_types:
         user_action: Remove the duplicate call; the first init's outcome is authoritative and no state changed.
       - name: InvalidInput
         value: 5
-        description: "An input was refused before any cryptographic result: a value outside its domain, such as an out-of-range scalar or a point not on the curve, overlapping buffers, a range past the end of the address space, a length above SIZE_MAX / 2, a key handle of another mode, a hash, HMAC or SHAKE handle of another type, a finalized one, or one in use at a fork, an HMAC key under 14 or over 65,536 bytes, a mac_len of oxi_hmac_verify that is not the MAC length, a SHA-2 message past its length bound, a DRBG handle inherited across fork, in an oxi_aes_*_key_new* function a key length other than 16, 24 or 32 (for AES-XTS other than 32 or 64), a tag length, MAC length, data unit length, count or limit out of range, or an AES-XTS key whose two halves are equal, or, in the hash, HMAC, SHAKE and AES functions and for the optional inputs of the DRBG functions, a NULL pointer with a non-zero length where the pointer may be NULL with a length of 0."
+        description: "An input was refused before any cryptographic result: a value outside its domain, such as an out-of-range scalar or a point not on the curve, overlapping buffers, a range past the end of the address space, a length above SIZE_MAX / 2, a key handle of another mode, a hash, HMAC or SHAKE handle of another type, a finalized one, or one in use at a fork, an HMAC key under 14 or over 65,536 bytes, a mac_len of oxi_hmac_verify that is not the MAC length, a SHA-2 message past its length bound, a DRBG handle inherited across fork, in an oxi_aes_*_key_new* function a key length other than 16, 24 or 32 (for AES-XTS other than 32 or 64), a tag length, MAC length, data unit length, count or limit out of range, or an AES-XTS key whose two halves are equal, a TLS record key of other than 16 or 32 bytes, one that another process built or that was built for the other direction, a content type of 0 to seal under TLS 1.3, a TLS 1.3 record that verifies and holds no content type, which closes the key, or, in the hash, HMAC, SHAKE and AES functions and for the optional inputs of the DRBG functions, a NULL pointer with a non-zero length where the pointer may be NULL with a length of 0."
         recoverable: true
         user_action: Check the encoding and length of each input against the function's parameter constraints; this is raised before any cryptographic comparison. Re-instantiate an inherited DRBG handle in the child.
       - name: AlgorithmRestricted
@@ -34229,12 +34890,12 @@ error_types:
         user_action: None at this interface.
       - name: TagMismatch
         value: 22
-        description: "A cryptographic verification ran and failed: an AES-GCM or AES-CCM tag, a CMAC, an HMAC, an AES-KW or AES-KWP unwrap, or a signature; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce, and oxi_secret_eq for two strings that differ."
+        description: "A cryptographic verification ran and failed: an AES-GCM or AES-CCM tag, the tag of a TLS record, which closes the key unless it skips early data, a CMAC, an HMAC, an AES-KW or AES-KWP unwrap, or a signature; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce, and oxi_secret_eq for two strings that differ."
         recoverable: false
         user_action: Reject the message, the signature or the received value. Do not retry and do not use any output; the AES functions write none.
       - name: LengthMismatch
         value: 23
-        description: "An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes: a KW plaintext below 16 bytes, a KW ciphertext below 24, a KWP ciphertext below 16, or any of these that is not a multiple of 8; an empty KWP plaintext; or an AES-XTS input that is not of the key's data unit length."
+        description: "An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes: a KW plaintext below 16 bytes, a KW ciphertext below 24, a KWP ciphertext below 16, or any of these that is not a multiple of 8; an empty KWP plaintext; or an AES-XTS input that is not of the key's data unit length; or a TLS record to open that is shorter than its header, or whose length field is too low or is not the length of what follows the header."
         recoverable: true
         user_action: Pass an input of an allowed length.
       - name: InvalidNonceLength
@@ -34249,7 +34910,7 @@ error_types:
         user_action: None at this interface.
       - name: InvalidPayloadLength
         value: 26
-        description: "An AES-CBC input is empty, or an AES input is longer than the mode allows: a GCM text above 2^36 - 32 bytes, an oxi_aes_ccm_seal payload of 2^(8 * (15 - n)) bytes or more under a nonce of n bytes, a KW plaintext of 2^54 semiblocks of 8 bytes or more, a KW ciphertext above 2^54 semiblocks, a KWP plaintext above 2^32 - 8 bytes or a KWP ciphertext above 2^32."
+        description: "An AES-CBC input is empty, or an AES input is longer than the mode allows: a GCM text above 2^36 - 32 bytes, an oxi_aes_ccm_seal payload of 2^(8 * (15 - n)) bytes or more under a nonce of n bytes, a KW plaintext of 2^54 semiblocks of 8 bytes or more, a KW ciphertext above 2^54 semiblocks, a KWP plaintext above 2^32 - 8 bytes or a KWP ciphertext above 2^32; or the content and padding of a TLS record are above 2^14 bytes together, or the length field of one to open is above 2^14 + 17 in TLS 1.3 or 2^14 + 24 in TLS 1.2."
         recoverable: true
         user_action: Split a long payload across messages, and give CBC at least one block.
       - name: InvalidAadLength
@@ -34279,7 +34940,7 @@ error_types:
         user_action: Pass a DRBG of sufficient strength.
       - name: Busy
         value: 32
-        description: "The DRBG handle is in use by another call, or the module's seed path was held by another thread past its wait bound; no output was written."
+        description: "The DRBG handle, or the TLS record key, hash, HMAC or SHAKE handle, is in use by another call, or the module's seed path was held by another thread past its wait bound; no output was written."
         recoverable: true
         user_action: Retry after a pause, or use one handle per thread. A call that finds the handle in use changes nothing. When the seed path was busy, an oxi_aes_gcm_seal whose DRBG was due a reseed has spent one invocation of its key, and an instantiation leaves its DRBG handle uninstantiated.
       - name: EntropyUnavailable
@@ -34289,9 +34950,9 @@ error_types:
         user_action: Stop using the library and restart the process.
       - name: KeyExhausted
         value: 34
-        description: "An AES-GCM or AES-CCM key cannot serve the call within the number of invocations its mode permits; nothing was written and no IV was drawn."
+        description: "An AES-GCM or AES-CCM key cannot serve the call within the number of invocations its mode permits, or a TLS record key has sealed 23,726,566 records, opened 2^64 - 1 or been closed by an earlier failure; nothing was written and no IV was drawn."
         recoverable: true
-        user_action: Establish a new key. A GCM key has reached its limit, 2^32 encryptions or the lower limit it was given, and stays exhausted. A CCM key refuses a call that would take its count past 2^61 block-cipher invocations and leaves the count as it was, so a shorter message may still succeed.
+        user_action: Establish a new key. A GCM key has reached its limit, 2^32 encryptions or the lower limit it was given, and stays exhausted. A CCM key refuses a call that would take its count past 2^61 block-cipher invocations and leaves the count as it was, so a shorter message may still succeed. A TLS record key stays exhausted; after a record failed, end the connection.
       - name: Internal
         value: 255
         description: Memory could not be allocated, for the handle in a constructor or for the buffer in which an operation stages its output, as every AES operation but oxi_aes_cmac_verify does; or a case that should not happen, including an error the mapping does not name.

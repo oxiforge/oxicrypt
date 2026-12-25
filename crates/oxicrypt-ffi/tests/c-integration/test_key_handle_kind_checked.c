@@ -5,13 +5,15 @@
  * One row per such function. An AES row passes the function a handle of
  * another mode and requires InvalidInput = 5 with every output byte
  * unwritten, and then makes the same call on a handle of the matching mode,
- * which returns 0. A _key_free row passes a handle of each of the six other
- * modes and requires that nothing is freed, so each of the seven handles
- * still works in a call of its own mode afterwards.
+ * which returns 0. A _key_free row passes a handle of each of the eight other
+ * modes and requires that nothing is freed, so each of the nine handles
+ * still works in a call of its own mode afterwards. The records of TLS 1.3
+ * and of TLS 1.2 are two of the modes, and a row of one is given a handle of
+ * the other.
  *
  * A row of oxi_hash_*, oxi_hmac_* or oxi_shake_* does the same with a handle
- * of each other type: the other two and the seven AES key handles. Each of
- * the seven _key_free functions is also given a handle of the three types.
+ * of each other type: the other two and the nine AES key handles. Each of
+ * the nine _key_free functions is also given a handle of the three types.
  *
  * Every refusal runs twice, with the outputs filled 0xA5 and then 0x5A:
  * a written byte equal to one fill cannot equal both.
@@ -54,6 +56,12 @@ static union {
 #define O_COUNT (&out.q[6])
 #define O_WRITTEN (&out.w[56 / sizeof(uintptr_t)])
 
+/* The content of a record: one of TLS 1.2 is 29 bytes longer and one of TLS
+ * 1.3 is 22, so each fits O_DATA. */
+#define CONTENT_LEN ((uintptr_t)3)
+#define TLS13_LEN ((uintptr_t)25)
+#define TLS12_LEN ((uintptr_t)32)
+
 /* A function returning int: `foreign` passes it a handle of another mode,
  * `control` the same call on a handle of its own mode. */
 #define ROW(name, foreign, control)                                                      \
@@ -69,7 +77,7 @@ static union {
         expect(name, "control", (control), 0);                                           \
     } while (0)
 
-/* The seven AES key handles. */
+/* The nine AES key handles. Those of the TLS records are built to seal. */
 typedef struct {
     OxiAesGcmKey *gcm;
     OxiAesCcmKey *ccm;
@@ -78,8 +86,10 @@ typedef struct {
     OxiAesXtsKey *xts;
     OxiAesKwKey *kw;
     OxiAesCmacKey *cmac;
+    OxiAesTls13Key *tls13;
+    OxiAesTls12Key *tls12;
 } AesKeys;
-#define AES_KEYS 7
+#define AES_KEYS 9
 
 /* Each handle still works in a call of its own mode. */
 static void aes_keys_are_live(const AesKeys *k, const char *name) {
@@ -91,14 +101,19 @@ static void aes_keys_are_live(const AesKeys *k, const char *name) {
     expect(name, check, oxi_aes_xts_encrypt(k->xts, BLOCK16, PT, sizeof(PT), O_DATA), 0);
     expect(name, check, oxi_aes_kw_wrap(k->kw, PT, 16, O_DATA), 0);
     expect(name, check, oxi_aes_cmac(k->cmac, PT, sizeof(PT), O_TAG), 0);
+    expect(name, check,
+           oxi_aes_tls13_seal(k->tls13, 23, PT, CONTENT_LEN, 0, O_DATA, O_DATA_CAP, O_WRITTEN), 0);
+    expect(name, check,
+           oxi_aes_tls12_seal(k->tls12, 23, PT, CONTENT_LEN, O_DATA, O_DATA_CAP, O_WRITTEN), 0);
 }
 
 /* `free_fn`, the _key_free of the handle `own` among `k`, given the handles of
- * the six other modes. */
+ * the eight other modes. */
 #define FREE_ROW(free_fn, own, k)                                                        \
     do {                                                                                 \
         void *const keys_[AES_KEYS] = {                                                  \
             (k)->gcm, (k)->ccm, (k)->cbc, (k)->ctr, (k)->xts, (k)->kw, (k)->cmac,        \
+            (k)->tls13, (k)->tls12,                                                      \
         };                                                                               \
         printf("kind_row=%s\n", #free_fn);                                               \
         for (size_t f_ = 0; f_ < sizeof(FILLS); f_++) {                                  \
@@ -142,7 +157,7 @@ static void hash_family_rows(const AesKeys *k) {
         const type_ops *ops = &OPS[t];
         void *const foreign[TYPES - 1 + AES_KEYS] = {
             live[(t + 1) % TYPES], live[(t + 2) % TYPES],
-            k->gcm, k->ccm, k->cbc, k->ctr, k->xts, k->kw, k->cmac,
+            k->gcm, k->ccm, k->cbc, k->ctr, k->xts, k->kw, k->cmac, k->tls13, k->tls12,
         };
         for (size_t i = 0; i < sizeof(foreign) / sizeof(foreign[0]); i++) {
             for (size_t f = 0; f < sizeof(FILLS); f++) {
@@ -177,6 +192,8 @@ static void hash_family_rows(const AesKeys *k) {
         oxi_aes_xts_key_free(live[t]);
         oxi_aes_kw_key_free(live[t]);
         oxi_aes_cmac_key_free(live[t]);
+        oxi_aes_tls13_key_free(live[t]);
+        oxi_aes_tls12_key_free(live[t]);
         hash_handle_is_live(of_type[t], live[t], OPS[t].free_name);
         OPS[t].release(live[t]);
     }
@@ -195,6 +212,10 @@ int main(void) {
     OxiAesXtsKey *xts = NULL;
     OxiAesKwKey *kw = NULL;
     OxiAesCmacKey *cmac = NULL;
+    OxiAesTls13Key *tls13 = NULL, *tls13_open = NULL;
+    OxiAesTls12Key *tls12 = NULL, *tls12_open = NULL;
+    uint8_t tls13_record[TLS13_LEN], tls12_record[TLS12_LEN];
+    uintptr_t record_len = 0;
     uint8_t gcm_ct[32], gcm_iv[12], gcm_tag[16], ccm_ct[32], ccm_tag[16], cmac_mac[16];
     uint8_t kw_ct[24], kwi_ct[24], kwp_ct[24], kwpi_ct[24];
     uintptr_t kwp_len = 0, kwpi_len = 0;
@@ -206,6 +227,14 @@ int main(void) {
         oxi_aes_xts_key_new(KEY, sizeof(KEY), sizeof(PT), &xts) != 0 ||
         oxi_aes_kw_key_new(KEY, sizeof(KEY), &kw) != 0 ||
         oxi_aes_cmac_key_new(KEY, sizeof(KEY), 16, &cmac) != 0 ||
+        oxi_aes_tls13_seal_key_new(KEY, sizeof(KEY), NONCE, &tls13) != 0 ||
+        oxi_aes_tls13_open_key_new(KEY, sizeof(KEY), NONCE, 0, &tls13_open) != 0 ||
+        oxi_aes_tls12_seal_key_new(KEY, sizeof(KEY), NONCE, &tls12) != 0 ||
+        oxi_aes_tls12_open_key_new(KEY, sizeof(KEY), NONCE, &tls12_open) != 0 ||
+        oxi_aes_tls13_seal(tls13, 23, PT, CONTENT_LEN, 0, tls13_record, TLS13_LEN,
+                           &record_len) != 0 ||
+        oxi_aes_tls12_seal(tls12, 23, PT, CONTENT_LEN, tls12_record, TLS12_LEN, &record_len) !=
+            0 ||
         oxi_aes_gcm_seal(gcm, drbg, NULL, 0, PT, sizeof(PT), gcm_ct, gcm_iv, gcm_tag) != 0 ||
         oxi_aes_ccm_seal(ccm, NONCE, sizeof(NONCE), NULL, 0, PT, sizeof(PT), ccm_ct, ccm_tag) !=
             0 ||
@@ -218,7 +247,7 @@ int main(void) {
         fprintf(stderr, "test_key_handle_kind_checked: setup failed\n");
         return 1;
     }
-    const AesKeys keys = {gcm, ccm, cbc, ctr, xts, kw, cmac};
+    const AesKeys keys = {gcm, ccm, cbc, ctr, xts, kw, cmac, tls13, tls12};
 
     /* GCM */
     ROW("oxi_aes_gcm_key_invocations",
@@ -310,6 +339,37 @@ int main(void) {
         oxi_aes_cmac_verify(cmac, PT, sizeof(PT), cmac_mac));
     FREE_ROW(oxi_aes_cmac_key_free, cmac, &keys);
 
+    /* TLS 1.3 records. The foreign handle has the direction of the call, so
+     * nothing but its type is wrong. */
+    ROW("oxi_aes_tls13_seal",
+        oxi_aes_tls13_seal((OxiAesTls13Key *)tls12, 23, PT, CONTENT_LEN, 0, O_DATA, O_DATA_CAP,
+                           O_WRITTEN),
+        oxi_aes_tls13_seal(tls13, 23, PT, CONTENT_LEN, 0, O_DATA, O_DATA_CAP, O_WRITTEN));
+    ROW("oxi_aes_tls13_open",
+        oxi_aes_tls13_open((OxiAesTls13Key *)tls12_open, tls13_record, TLS13_LEN, O_DATA,
+                           O_DATA_CAP, O_TAG, O_WRITTEN),
+        oxi_aes_tls13_open(tls13_open, tls13_record, TLS13_LEN, O_DATA, O_DATA_CAP, O_TAG,
+                           O_WRITTEN));
+    ROW("oxi_aes_tls13_key_records_left",
+        oxi_aes_tls13_key_records_left((OxiAesTls13Key *)tls12, O_COUNT),
+        oxi_aes_tls13_key_records_left(tls13, O_COUNT));
+    FREE_ROW(oxi_aes_tls13_key_free, tls13, &keys);
+
+    /* TLS 1.2 records */
+    ROW("oxi_aes_tls12_seal",
+        oxi_aes_tls12_seal((OxiAesTls12Key *)tls13, 23, PT, CONTENT_LEN, O_DATA, O_DATA_CAP,
+                           O_WRITTEN),
+        oxi_aes_tls12_seal(tls12, 23, PT, CONTENT_LEN, O_DATA, O_DATA_CAP, O_WRITTEN));
+    ROW("oxi_aes_tls12_open",
+        oxi_aes_tls12_open((OxiAesTls12Key *)tls13_open, tls12_record, TLS12_LEN, O_DATA,
+                           O_DATA_CAP, O_TAG, O_WRITTEN),
+        oxi_aes_tls12_open(tls12_open, tls12_record, TLS12_LEN, O_DATA, O_DATA_CAP, O_TAG,
+                           O_WRITTEN));
+    ROW("oxi_aes_tls12_key_records_left",
+        oxi_aes_tls12_key_records_left((OxiAesTls12Key *)tls13, O_COUNT),
+        oxi_aes_tls12_key_records_left(tls12, O_COUNT));
+    FREE_ROW(oxi_aes_tls12_key_free, tls12, &keys);
+
     hash_family_rows(&keys);
 
     oxi_aes_gcm_key_free(gcm);
@@ -319,6 +379,10 @@ int main(void) {
     oxi_aes_xts_key_free(xts);
     oxi_aes_kw_key_free(kw);
     oxi_aes_cmac_key_free(cmac);
+    oxi_aes_tls13_key_free(tls13);
+    oxi_aes_tls13_key_free(tls13_open);
+    oxi_aes_tls12_key_free(tls12);
+    oxi_aes_tls12_key_free(tls12_open);
     oxi_drbg_free(drbg);
     if (failures != 0) {
         fprintf(stderr, "test_key_handle_kind_checked: %d checks failed\n", failures);

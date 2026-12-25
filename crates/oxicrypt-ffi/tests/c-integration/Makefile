@@ -78,7 +78,8 @@ TESTS := test_init test_aes_gcm test_aes_modes test_handles \
          test_tls12_kdf_codes test_tls13_kdf_codes test_kdf_codes test_kdf_bounds \
          test_hkdf_legacy_codes test_implementation_info \
          test_hash_known_answers test_hash_handle_states test_shake_handle_squeeze \
-         test_secret_eq_codes test_hmac_verify_codes test_hmac_verify_handle
+         test_secret_eq_codes test_hmac_verify_codes test_hmac_verify_handle \
+         test_tls_record_codes
 
 # Compiled against the oxicrypt.h of $(PREVIOUS_RELEASE), the last release
 # without the SLH-DSA _keygen_rbg functions, read from git, and run in
@@ -148,7 +149,7 @@ HASH_CONTRACT_CHECK = if echo " $(HASH_CONTRACT_TESTS) " | grep -qF " $$t "; the
 # A missing, extra or duplicated row, or a header with no such function,
 # fails the run and prints the difference.
 KIND_TEST := test_key_handle_kind_checked
-HANDLE_TAKING_PATTERN := '^(int|void) oxi_[a-z0-9_]+\((const )?Oxi(Aes[A-Za-z]+Key|Hash|Hmac|Shake) \*[a-z]'
+HANDLE_TAKING_PATTERN := '^(int|void) oxi_[a-z0-9_]+\((const )?Oxi(Aes[A-Za-z0-9]+Key|Hash|Hmac|Shake) \*[a-z]'
 # Run inside a test loop after $$t passed, with its output in $$out.
 KIND_CHECK = if [ $$t = $(KIND_TEST) ]; then \
 	    cmp_dir=$$(mktemp -d); \
@@ -303,7 +304,8 @@ FAULT_TESTS := test_pq_rbg_entry_points test_pq_input_checks test_concurrent_ser
                test_typed_from_module_replace test_typed_uninstantiated_codes \
                test_inherited_handle_reinstantiate test_drbg_fork_two_threads \
                test_entropy_on_demand_codes test_drbg_generate_additional_bounds \
-               test_slh_dsa_keygen_rbg_codes test_init_accel $(SLH_PCT_TESTS) \
+               test_slh_dsa_keygen_rbg_codes test_init_accel test_tls_record_codes \
+               $(SLH_PCT_TESTS) \
                $(DRBG_HANDLE_TESTS) $(HASH_FAULT_TESTS)
 # Must reach the output check through the test hold, never through a delay.
 HANDSHAKE_TEST := test_output_inhibited_after_failure

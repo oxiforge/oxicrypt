@@ -537,7 +537,8 @@ impl State {
             let s = &mut self.slots[i];
             if !s.typed {
                 s.held = !s.held;
-                // SAFETY: `s.h` is a live `_new_rbg` handle.
+                // SAFETY: `s.h` is a live `_new_rbg` handle that no call is
+                // using.
                 unsafe { oxi_test_hold_busy(s.h, c_int::from(s.held)) };
             }
         }
@@ -564,7 +565,7 @@ fn free_slot(slot: Slot) {
     let ops = slot.ops();
     let name = DRBGS[slot.drbg].name;
     if slot.held {
-        // SAFETY: `slot.h` is a live `_new_rbg` handle.
+        // SAFETY: `slot.h` is a live `_new_rbg` handle that no call is using.
         unsafe { oxi_test_hold_busy(slot.h, 0) };
     }
     // SAFETY: `slot.h` is a live handle of this type, freed once.

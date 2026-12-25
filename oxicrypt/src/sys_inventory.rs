@@ -845,6 +845,57 @@ pub(crate) struct Inventory {
         unsafe extern "C" fn(*const OxiAesXtsKey, *const u8, *const u8, usize, *mut u8) -> c_int,
     pub(crate) oxi_aes_xts_decrypt:
         unsafe extern "C" fn(*const OxiAesXtsKey, *const u8, *const u8, usize, *mut u8) -> c_int,
+    pub(crate) oxi_aes_tls13_seal_key_new:
+        unsafe extern "C" fn(*const u8, usize, *const u8, *mut *mut OxiAesTls13Key) -> c_int,
+    pub(crate) oxi_aes_tls13_open_key_new:
+        unsafe extern "C" fn(*const u8, usize, *const u8, u64, *mut *mut OxiAesTls13Key) -> c_int,
+    pub(crate) oxi_aes_tls13_seal: unsafe extern "C" fn(
+        *mut OxiAesTls13Key,
+        u8,
+        *const u8,
+        usize,
+        usize,
+        *mut u8,
+        usize,
+        *mut usize,
+    ) -> c_int,
+    pub(crate) oxi_aes_tls13_open: unsafe extern "C" fn(
+        *mut OxiAesTls13Key,
+        *const u8,
+        usize,
+        *mut u8,
+        usize,
+        *mut u8,
+        *mut usize,
+    ) -> c_int,
+    pub(crate) oxi_aes_tls13_key_records_left:
+        unsafe extern "C" fn(*mut OxiAesTls13Key, *mut u64) -> c_int,
+    pub(crate) oxi_aes_tls13_key_free: unsafe extern "C" fn(*mut OxiAesTls13Key),
+    pub(crate) oxi_aes_tls12_seal_key_new:
+        unsafe extern "C" fn(*const u8, usize, *const u8, *mut *mut OxiAesTls12Key) -> c_int,
+    pub(crate) oxi_aes_tls12_open_key_new:
+        unsafe extern "C" fn(*const u8, usize, *const u8, *mut *mut OxiAesTls12Key) -> c_int,
+    pub(crate) oxi_aes_tls12_seal: unsafe extern "C" fn(
+        *mut OxiAesTls12Key,
+        u8,
+        *const u8,
+        usize,
+        *mut u8,
+        usize,
+        *mut usize,
+    ) -> c_int,
+    pub(crate) oxi_aes_tls12_open: unsafe extern "C" fn(
+        *mut OxiAesTls12Key,
+        *const u8,
+        usize,
+        *mut u8,
+        usize,
+        *mut u8,
+        *mut usize,
+    ) -> c_int,
+    pub(crate) oxi_aes_tls12_key_records_left:
+        unsafe extern "C" fn(*mut OxiAesTls12Key, *mut u64) -> c_int,
+    pub(crate) oxi_aes_tls12_key_free: unsafe extern "C" fn(*mut OxiAesTls12Key),
     pub(crate) oxi_hmac_drbg_sha256_new: unsafe extern "C" fn(*mut *mut OxiHmacDrbgSha256) -> c_int,
     pub(crate) oxi_hmac_drbg_sha256_free: unsafe extern "C" fn(*mut OxiHmacDrbgSha256),
     pub(crate) oxi_hmac_drbg_sha256_generate:
@@ -1298,6 +1349,18 @@ pub(crate) static INVENTORY: Inventory = Inventory {
     oxi_aes_xts_key_free,
     oxi_aes_xts_encrypt,
     oxi_aes_xts_decrypt,
+    oxi_aes_tls13_seal_key_new,
+    oxi_aes_tls13_open_key_new,
+    oxi_aes_tls13_seal,
+    oxi_aes_tls13_open,
+    oxi_aes_tls13_key_records_left,
+    oxi_aes_tls13_key_free,
+    oxi_aes_tls12_seal_key_new,
+    oxi_aes_tls12_open_key_new,
+    oxi_aes_tls12_seal,
+    oxi_aes_tls12_open,
+    oxi_aes_tls12_key_records_left,
+    oxi_aes_tls12_key_free,
     oxi_hmac_drbg_sha256_new,
     oxi_hmac_drbg_sha256_free,
     oxi_hmac_drbg_sha256_generate,
@@ -1400,8 +1463,8 @@ pub(crate) static INVENTORY: Inventory = Inventory {
 };
 
 impl Inventory {
-    /// The addresses of the table's 405 functions, none of them null.
-    pub(crate) fn addresses(&self) -> [usize; 405] {
+    /// The addresses of the table's 417 functions, none of them null.
+    pub(crate) fn addresses(&self) -> [usize; 417] {
         [
             self.lama_manifest as usize,
             self.oxi_abi_version as usize,
@@ -1709,6 +1772,18 @@ impl Inventory {
             self.oxi_aes_xts_key_free as usize,
             self.oxi_aes_xts_encrypt as usize,
             self.oxi_aes_xts_decrypt as usize,
+            self.oxi_aes_tls13_seal_key_new as usize,
+            self.oxi_aes_tls13_open_key_new as usize,
+            self.oxi_aes_tls13_seal as usize,
+            self.oxi_aes_tls13_open as usize,
+            self.oxi_aes_tls13_key_records_left as usize,
+            self.oxi_aes_tls13_key_free as usize,
+            self.oxi_aes_tls12_seal_key_new as usize,
+            self.oxi_aes_tls12_open_key_new as usize,
+            self.oxi_aes_tls12_seal as usize,
+            self.oxi_aes_tls12_open as usize,
+            self.oxi_aes_tls12_key_records_left as usize,
+            self.oxi_aes_tls12_key_free as usize,
             self.oxi_hmac_drbg_sha256_new as usize,
             self.oxi_hmac_drbg_sha256_free as usize,
             self.oxi_hmac_drbg_sha256_generate as usize,

@@ -130,7 +130,8 @@ const MAX_DIGEST: usize = 64;
 /// a `fork` works in the child as in the parent, each continuing the same
 /// message. One a thread of the parent held is refused in the child with
 /// `InvalidInput = 5`, and the child frees it. A process id reused after the
-/// parent exits is not detected.
+/// parent exits is not detected, and neither is a child in another process-id
+/// namespace that has its parent's id.
 pub struct OxiHash {
     _opaque: [u8; 0],
 }
@@ -650,7 +651,8 @@ fn enter<F>(handle: &Handle<F>) -> Result<Held<'_, F>, R> {
 ///
 /// # Safety
 ///
-/// `h` must be NULL or a live handle of this file.
+/// `h` must be NULL or a live handle of this file that no call is using: a
+/// release during a call would let a second call in beside it.
 #[cfg(feature = "fault-injection")]
 pub(crate) unsafe fn set_hold<T>(h: *mut T, on: c_int) {
     if h.is_null() {
@@ -2510,8 +2512,8 @@ pub unsafe extern "C" fn oxi_hash_finalize(h: *mut OxiHash, out: *mut u8, out_ca
     code(unsafe { finalize::<Digest>(h, out, out_cap) })
 }
 
-/// Free a hash handle. NULL is a no-op, and a handle of another type is not
-/// freed and stays live.
+/// Free a hash handle. NULL is a no-op, and an HMAC, SHAKE or AES key handle
+/// is not freed and stays live. No other type is checked for.
 ///
 /// Works in every module state. The hash state is zeroized, then every byte
 /// of the handle, before its memory is released. Freeing a handle another
@@ -2966,8 +2968,8 @@ pub unsafe extern "C" fn oxi_hmac_verify(h: *mut OxiHmac, mac: *const u8, mac_le
     code(unsafe { verify(h, mac, mac_len) })
 }
 
-/// Free an HMAC handle. NULL is a no-op, and a handle of another type is not
-/// freed and stays live.
+/// Free an HMAC handle. NULL is a no-op, and a hash, SHAKE or AES key handle
+/// is not freed and stays live. No other type is checked for.
 ///
 /// Works in every module state. The keyed state is zeroized, then every byte
 /// of the handle, before its memory is released. Freeing a handle another
@@ -3134,8 +3136,8 @@ pub unsafe extern "C" fn oxi_shake_squeeze(
     code(unsafe { squeeze(h, out, out_len) })
 }
 
-/// Free a SHAKE handle. NULL is a no-op, and a handle of another type is not
-/// freed and stays live.
+/// Free a SHAKE handle. NULL is a no-op, and a hash, HMAC or AES key handle
+/// is not freed and stays live. No other type is checked for.
 ///
 /// Works in every module state. The sponge state is zeroized, then every
 /// byte of the handle, before its memory is released. Freeing a handle

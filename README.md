@@ -700,6 +700,9 @@ KWP, `OxiAesCmacKey`), built from a 16-, 24- or 32-byte key, or for XTS
 from the 32 or 64 bytes of its two keys, by its mode's `_key_new` and released by its `_key_free` (NULL-safe); a handle passed
 to another mode's function returns `InvalidInput`. `oxi_aes_gcm_seal`
 draws each 96-bit IV from a caller's DRBG handle and returns it.
+`OxiAesTls13Key` and `OxiAesTls12Key` seal or open the records of one
+direction of a TLS connection, from a 16- or 32-byte key. The handle holds the
+sequence number and makes the IV of every record it seals from it.
 
 A message that arrives in parts goes through a handle: `OxiHash` for the
 ten SHA-2 and SHA-3 digests, `OxiHmac` for the seven HMACs, `OxiShake` for
@@ -806,6 +809,7 @@ The `oxicrypt-ffi` crate currently exposes:
 | HMAC | HMAC over SHA-256/384/512 and SHA3-224/256/384/512, in one call (`oxi_hmac_sha256`) or through an `OxiHmac` handle (`oxi_hmac_sha256_new`, `oxi_hmac_update`, `oxi_hmac_finalize`), and a check of a received MAC of the full length (`oxi_hmac_sha256_verify`, `oxi_hmac_verify`); keys of 14 to 65,536 bytes | FIPS 198-1 |
 | SHAKE | SHAKE128/256, up to 65,536 bytes in one call (`oxi_shake128`, `oxi_shake256`) or an output of any length through an `OxiShake` handle (`oxi_shake256_new`, `oxi_shake_update`, `oxi_shake_squeeze`) | FIPS 202 §6.2 |
 | AES-128/192/256 (one opaque key handle per mode) | GCM with a module-drawn IV, CCM, CBC, CTR, XTS (128 and 256 only), KW, KWP, CMAC — `oxi_aes_*` | FIPS 197, SP 800-38A/B/C/D/E/F |
+| TLS records (AES-128/256-GCM) | One handle per direction that seals and opens whole records — `oxi_aes_tls13_*`, `oxi_aes_tls12_*` | RFC 8446 §5.2, RFC 5288 §3 |
 | KDF | One-call HKDF, PBKDF2 and SP 800-108 counter / feedback / double-pipeline (SHA-256/384/512) + HKDF extract/expand for the TLS 1.3 key schedule (SHA-256/384; the SHA-512 pair is deprecated) + TLS 1.2 extended master secret / key expansion (SHA-256/384/512) + TLS 1.3 HKDF-Expand-Label / Derive-Secret (SHA-256/384) | SP 800-56C Rev. 2 §5, RFC 5869, SP 800-132, SP 800-108 Rev. 1, RFC 7627, RFC 5246 §6.3, RFC 8446 §7.1 |
 | ECDSA | P-256 / P-384 stateless (`derive_public_key`, `verify`, and the deprecated `sign_with_k`) + DRBG-driven handle (`new_generate`, `public_key`, `sign_sha*`, `free`) | FIPS 186-5, IG 10.3.A |
 | EdDSA | Ed25519 sign / verify, and the deprecated seed-taking `oxi_ed25519_keygen` | RFC 8032, FIPS 186-5 §7.4, §7.6 and §7.7 |

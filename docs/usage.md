@@ -373,6 +373,43 @@ an open fails, send the alert and end the connection: a tag that does not verify
 closes the key, and no TLS 1.2 key tolerates one. TLS 1.2 has no key update, so
 when `records_left()` of a sealing key nears 0, run a new handshake.
 
+### TLS records from C
+
+```c
+#include "oxicrypt.h"
+
+/* The traffic key (16 or 32 bytes) and 12-byte IV value of one direction.
+ * Never build a second seal key from the same key bytes. */
+OxiAesTls13Key *sealing = NULL;
+int rc = oxi_aes_tls13_seal_key_new(write_key, write_key_len, write_iv, &sealing);
+if (rc != 0) return rc;
+
+/* Content type 23 is application data, and no padding is added. */
+uint8_t record[5 + 16384 + 1 + 16];
+uintptr_t record_len = 0;
+rc = oxi_aes_tls13_seal(sealing, 23, content, content_len, 0, record, sizeof record, &record_len);
+if (rc != 0) goto end_connection;
+
+/* 0 is for every key but that of a server that skips rejected early data. */
+OxiAesTls13Key *opening = NULL;
+rc = oxi_aes_tls13_open_key_new(read_key, read_key_len, read_iv, 0, &opening);
+if (rc != 0) goto end_connection;
+
+/* Room for the decrypted body: the content, its type and the padding. */
+uint8_t plain[16384 + 1];
+uint8_t type = 0;
+uintptr_t plain_len = 0;
+rc = oxi_aes_tls13_open(opening, received, received_len, plain, sizeof plain, &type, &plain_len);
+if (rc != 0) goto end_connection;   /* 22: send bad_record_mac first */
+```
+
+`oxi_aes_tls13_key_records_left` tells when a sealing key needs a key update, and
+`oxi_aes_tls13_key_free` zeroizes and releases a handle. The `oxi_aes_tls12_*`
+functions do the same for TLS 1.2, with a 4-byte salt and without the padding and
+the early data. Use a handle from one thread at a time, or retry on `Busy = 32`,
+and never in a child of the process that built it. The header lists, at each of
+the two types, what the TLS implementation that calls them has to do.
+
 ### Key wrapping (SP 800-38F)
 
 ```rust

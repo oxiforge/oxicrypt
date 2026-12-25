@@ -1756,6 +1756,52 @@ mod tests {
             "NullPointer InvalidInput NotOperational TagMismatch NotOperational",
         ),
         (
+            AES_C,
+            &[
+                "oxi_aes_tls13_seal_key_new",
+                "oxi_aes_tls13_open_key_new",
+                "oxi_aes_tls12_seal_key_new",
+                "oxi_aes_tls12_open_key_new",
+            ],
+            "NullPointer InvalidInput NotOperational Internal InvalidInput \
+             AlgorithmRestricted NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_tls13_seal"],
+            "NullPointer InvalidInput NotOperational InvalidInput Busy InvalidInput \
+             KeyExhausted InvalidInput InvalidPayloadLength BufferTooSmall Internal \
+             NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_tls12_seal"],
+            "NullPointer InvalidInput NotOperational InvalidInput Busy InvalidInput \
+             KeyExhausted InvalidPayloadLength BufferTooSmall Internal NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_tls13_open"],
+            "NullPointer InvalidInput NotOperational InvalidInput Busy InvalidInput \
+             KeyExhausted InvalidPayloadLength LengthMismatch BufferTooSmall Internal \
+             TagMismatch InvalidInput NotOperational",
+        ),
+        (
+            AES_C,
+            &["oxi_aes_tls12_open"],
+            "NullPointer InvalidInput NotOperational InvalidInput Busy InvalidInput \
+             KeyExhausted InvalidPayloadLength LengthMismatch BufferTooSmall Internal \
+             TagMismatch NotOperational",
+        ),
+        (
+            AES_C,
+            &[
+                "oxi_aes_tls13_key_records_left",
+                "oxi_aes_tls12_key_records_left",
+            ],
+            "NullPointer InvalidInput NotOperational InvalidInput Busy NotOperational",
+        ),
+        (
             AES_CRATE,
             &[
                 "CbcKey::set_key",
@@ -2359,7 +2405,7 @@ mod tests {
         let returning = |ty: &str| c_fns.iter().filter(|(ret, _)| *ret == ty).count();
         assert_eq!(
             (c_fns.len(), returning("int"), returning("void")),
-            (38, 31, 7),
+            (50, 41, 9),
             "the AES functions the header declares: {c_fns:?}"
         );
 
@@ -2448,7 +2494,7 @@ mod tests {
             }
         }
         assert!(faults.is_empty(), "{}", faults.join("\n"));
-        assert_eq!(checked.len(), 113);
+        assert_eq!(checked.len(), 123);
     }
 
     /// The three warnings a caller acts on are in the documentation. The

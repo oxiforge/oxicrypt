@@ -266,8 +266,9 @@ void oxi_hmac_free(OxiHmac *h);
  * forward and inverse cipher) and OxiAesCmacKey. Each is built from 16, 24
  * or 32 key bytes, or for OxiAesXtsKey from the 32 or 64 of its two keys,
  * by its mode's _key_new and released by its mode's _key_free; a handle
- * passed to another mode's function returns InvalidInput = 5. The header
- * declares the 38 oxi_aes_* functions; AES-GCM is shown here.
+ * passed to another mode's function returns InvalidInput = 5. The records of
+ * TLS have two more types, shown after AES-GCM. The header declares the 50
+ * oxi_aes_* functions.
  */
 typedef struct OxiAesGcmKey OxiAesGcmKey;
 
@@ -305,6 +306,47 @@ int oxi_aes_gcm_open(const OxiAesGcmKey *key,
                      const uint8_t *ciphertext, uintptr_t ct_len,
                      const uint8_t *tag,
                      uint8_t *plaintext);
+
+/*
+ * An AES-GCM key for the records of one direction of a TLS connection:
+ * OxiAesTls13Key, and OxiAesTls12Key with the same functions but the padding
+ * and skip_bytes, and a 4-byte salt for the 12-byte IV value. The constructor
+ * fixes the direction. The handle holds the sequence number and makes the IV
+ * of every record it seals from it. An open of TLS 1.2 reads 8 bytes of the
+ * IV from the record. No function takes the IV of a record, and none sets or
+ * returns the number. A seal or an open changes the handle, which serves one
+ * call at a time: a second one returns Busy = 32 and changes nothing. A key
+ * that has sealed 23,726,566 records, or that a failure has closed, returns
+ * KeyExhausted = 34. The process that built the handle is the only one that
+ * can use it.
+ */
+typedef struct OxiAesTls13Key OxiAesTls13Key;
+
+int  oxi_aes_tls13_seal_key_new(const uint8_t *key, uintptr_t key_len,
+                                const uint8_t *iv, OxiAesTls13Key **out);
+int  oxi_aes_tls13_open_key_new(const uint8_t *key, uintptr_t key_len,
+                                const uint8_t *iv, uint64_t skip_bytes,
+                                OxiAesTls13Key **out);
+void oxi_aes_tls13_key_free(OxiAesTls13Key *k);
+int  oxi_aes_tls13_key_records_left(OxiAesTls13Key *k, uint64_t *out);
+
+/*
+ * One whole record a call, header and tag included. An open writes the
+ * content, its type and its length once the tag has verified. The first tag
+ * that does not verify returns TagMismatch = 22 and closes the key, but for
+ * one that skips rejected early data.
+ */
+int oxi_aes_tls13_seal(OxiAesTls13Key *k,
+                       uint8_t content_type,
+                       const uint8_t *content, uintptr_t content_len,
+                       uintptr_t padding_len,
+                       uint8_t *record_out, uintptr_t record_cap,
+                       uintptr_t *written);
+int oxi_aes_tls13_open(OxiAesTls13Key *k,
+                       const uint8_t *record, uintptr_t record_len,
+                       uint8_t *content_out, uintptr_t content_cap,
+                       uint8_t *content_type_out,
+                       uintptr_t *written);
 
 /* ── DRBG ─────────────────────────────────────────────────────────── */
 

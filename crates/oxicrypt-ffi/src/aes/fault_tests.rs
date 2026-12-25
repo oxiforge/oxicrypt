@@ -92,9 +92,15 @@ impl Constructor {
         if self.is_xts() { 32 } else { 16 }
     }
 
-    /// The round-key schedules of one key.
+    /// The times a round-key schedule is zeroized when one key is dropped: an
+    /// XTS key has two schedules, and a TLS record key clears itself before
+    /// its schedule drops.
     fn schedules(&self) -> u64 {
-        if self.is_xts() { 2 } else { 1 }
+        if self.is_xts() || self.name.contains("_tls1") {
+            2
+        } else {
+            1
+        }
     }
 }
 
@@ -102,7 +108,7 @@ impl Constructor {
 // `key`, whose bytes are at least the length it gives, and an `out` that is
 // NULL or a writable local. Every caller of a `free` passes the handle that
 // the same entry's `new` wrote, once, from the one thread that has it.
-const CONSTRUCTORS: [Constructor; 10] = [
+const CONSTRUCTORS: [Constructor; 14] = [
     Constructor {
         name: "oxi_aes_cbc_key_new",
         invalid: 0,
@@ -182,6 +188,41 @@ const CONSTRUCTORS: [Constructor; 10] = [
         new: |k, n, _, out| unsafe { oxi_aes_kw_key_new(k, n, out.cast()) },
         // SAFETY: `h` is the live handle `new` wrote, not used again.
         free: |h| unsafe { oxi_aes_kw_key_free(h.cast()) },
+    },
+    // Each record key reads its IV value or salt from `KEY`, which is longer.
+    Constructor {
+        name: "oxi_aes_tls12_open_key_new",
+        invalid: 0,
+        // SAFETY: `k` is NULL or `n` readable bytes, `out` NULL or writable.
+        new: |k, n, _, out| unsafe { oxi_aes_tls12_open_key_new(k, n, KEY.as_ptr(), out.cast()) },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
+        free: |h| unsafe { oxi_aes_tls12_key_free(h.cast()) },
+    },
+    Constructor {
+        name: "oxi_aes_tls12_seal_key_new",
+        invalid: 0,
+        // SAFETY: `k` is NULL or `n` readable bytes, `out` NULL or writable.
+        new: |k, n, _, out| unsafe { oxi_aes_tls12_seal_key_new(k, n, KEY.as_ptr(), out.cast()) },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
+        free: |h| unsafe { oxi_aes_tls12_key_free(h.cast()) },
+    },
+    Constructor {
+        name: "oxi_aes_tls13_open_key_new",
+        invalid: 0,
+        // SAFETY: `k` is NULL or `n` readable bytes, `out` NULL or writable.
+        new: |k, n, _, out| unsafe {
+            oxi_aes_tls13_open_key_new(k, n, KEY.as_ptr(), 0, out.cast())
+        },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
+        free: |h| unsafe { oxi_aes_tls13_key_free(h.cast()) },
+    },
+    Constructor {
+        name: "oxi_aes_tls13_seal_key_new",
+        invalid: 0,
+        // SAFETY: `k` is NULL or `n` readable bytes, `out` NULL or writable.
+        new: |k, n, _, out| unsafe { oxi_aes_tls13_seal_key_new(k, n, KEY.as_ptr(), out.cast()) },
+        // SAFETY: `h` is the live handle `new` wrote, not used again.
+        free: |h| unsafe { oxi_aes_tls13_key_free(h.cast()) },
     },
     Constructor {
         name: "oxi_aes_xts_key_new",
@@ -299,6 +340,8 @@ struct Fixture {
     cmac: *mut OxiAesCmacKey,
     /// A key with a data unit of 33 bytes.
     xts: *mut OxiAesXtsKey,
+    sealers: RecordKeys,
+    openers: RecordKeys,
     drbg: *mut OxiDrbg,
     /// `IN_LEN` zero bytes.
     zeros: *const u8,
@@ -314,6 +357,116 @@ struct Fixture {
     mac: *const u8,
     kw_wrapped: [*const u8; 2],
     kwp_wrapped: [*const u8; 2],
+    /// The first record of a TLS 1.3 and of a TLS 1.2 key, of 32 zero bytes.
+    records: [(*const u8, usize); 2],
+}
+
+/// A TLS 1.3 and a TLS 1.2 record key handle built for one direction.
+#[derive(Clone, Copy)]
+struct RecordKeys {
+    tls13: *mut OxiAesTls13Key,
+    tls12: *mut OxiAesTls12Key,
+}
+
+impl RecordKeys {
+    const NULL: Self = Self {
+        tls13: null_mut(),
+        tls12: null_mut(),
+    };
+
+    fn new(direction: RecordUse) -> Self {
+        let (k, mut keys) = (KEY.as_ptr(), Self::NULL);
+        let (tls13, tls12) = (&raw mut keys.tls13, &raw mut keys.tls12);
+        // SAFETY: `k` points to the 32 bytes of `KEY`, which are more than an
+        // IV value or a salt, and each handle is written to a local.
+        let codes = unsafe {
+            match direction {
+                RecordUse::Seal => [
+                    oxi_aes_tls13_seal_key_new(k, 32, k, tls13),
+                    oxi_aes_tls12_seal_key_new(k, 32, k, tls12),
+                ],
+                RecordUse::Open => [
+                    oxi_aes_tls13_open_key_new(k, 32, k, 0, tls13),
+                    oxi_aes_tls12_open_key_new(k, 32, k, tls12),
+                ],
+            }
+        };
+        assert_eq!(codes, [OK; 2]);
+        keys
+    }
+
+    fn hold(self, on: c_int) {
+        // SAFETY: both handles are NULL or live until the process ends, and
+        // one thread uses them, which is in no other call here.
+        unsafe {
+            set_tls13_hold(self.tls13, on);
+            set_tls12_hold(self.tls12, on);
+        }
+    }
+
+    fn preset(self, sequence: u64) {
+        // SAFETY: both handles are live until the process ends, and one
+        // thread uses them.
+        unsafe {
+            set_tls13_sequence(self.tls13, sequence);
+            set_tls12_sequence(self.tls12, sequence);
+        }
+    }
+}
+
+/// The seal of each version, of `len` bytes at `content`, into the first
+/// `cap` bytes at `out`.
+fn record_seals(
+    f: Fixture,
+    keys: RecordKeys,
+    (content, len): (*const u8, usize),
+    cap: usize,
+) -> [Call; 2] {
+    // SAFETY: the handles and buffers of a fixture live until the process
+    // ends, and one thread uses them. Every caller passes a `content` that is
+    // NULL or has `len` bytes, and a `cap` of at most `OUT_LEN`.
+    [
+        call("oxi_aes_tls13_seal", move || unsafe {
+            oxi_aes_tls13_seal(keys.tls13, 23, content, len, 0, f.out, cap, f.word.cast())
+        }),
+        call("oxi_aes_tls12_seal", move || unsafe {
+            oxi_aes_tls12_seal(keys.tls12, 23, content, len, f.out, cap, f.word.cast())
+        }),
+    ]
+}
+
+/// The open of each version, of its record of `records`, into the first
+/// `cap` bytes at `out`.
+fn record_opens(
+    f: Fixture,
+    keys: RecordKeys,
+    records: [(*const u8, usize); 2],
+    cap: usize,
+) -> [Call; 2] {
+    let [(r13, n13), (r12, n12)] = records;
+    let ty = f.tag_out;
+    // SAFETY: as for `record_seals`; every caller passes records that are
+    // NULL or have the length beside them.
+    [
+        call("oxi_aes_tls13_open", move || unsafe {
+            oxi_aes_tls13_open(keys.tls13, r13, n13, f.out, cap, ty, f.word.cast())
+        }),
+        call("oxi_aes_tls12_open", move || unsafe {
+            oxi_aes_tls12_open(keys.tls12, r12, n12, f.out, cap, ty, f.word.cast())
+        }),
+    ]
+}
+
+fn record_counts(f: Fixture, keys: RecordKeys) -> [Call; 2] {
+    // SAFETY: as for `record_seals`; `word` is a `u64`.
+    [
+        call("oxi_aes_tls13_key_records_left", move || unsafe {
+            oxi_aes_tls13_key_records_left(keys.tls13, f.word)
+        }),
+        call("oxi_aes_tls12_key_records_left", move || unsafe {
+            oxi_aes_tls12_key_records_left(keys.tls12, f.word)
+        }),
+    ]
 }
 
 fn leaked(len: usize) -> *mut u8 {
@@ -343,6 +496,8 @@ impl Fixture {
             kw: null_mut(),
             cmac: null_mut(),
             xts: null_mut(),
+            sealers: RecordKeys::new(RecordUse::Seal),
+            openers: RecordKeys::new(RecordUse::Open),
             drbg: null_mut(),
             zeros: leaked(IN_LEN),
             out,
@@ -354,6 +509,7 @@ impl Fixture {
             mac: null(),
             kw_wrapped: [null(); 2],
             kwp_wrapped: [null(); 2],
+            records: [(null(), 0); 2],
         };
         let k = KEY.as_ptr();
         // SAFETY: `k` points to the 32 bytes of `KEY`, `XTS_KEY` is 64, and
@@ -411,6 +567,15 @@ impl Fixture {
                 assert_eq!(wrap.1(self.kw, z, 20, out, OUT_LEN, word.cast()), OK);
                 self.kwp_wrapped[i] = kept(out, 32);
             }
+        }
+        let keys = RecordKeys::new(RecordUse::Seal);
+        for (i, seal) in record_seals(*self, keys, (z, 32), OUT_LEN)
+            .iter()
+            .enumerate()
+        {
+            assert_eq!((seal.run)(), OK);
+            let len = [54, 61][i];
+            self.records[i] = (kept(out, len), len);
         }
     }
 
@@ -596,6 +761,9 @@ fn valid_calls(fx: &Fixture) -> Vec<(usize, Call)> {
             }),
         ));
     }
+    calls.extend(record_seals(f, f.sealers, (z, 32), OUT_LEN).map(|c| (1, c)));
+    calls.extend(record_opens(f, f.openers, f.records, OUT_LEN).map(|c| (1, c)));
+    calls.extend(record_counts(f, f.openers).map(|c| (0, c)));
     calls
 }
 
@@ -615,20 +783,98 @@ fn refusals(fx: &Fixture) -> Vec<Refusal> {
     all.extend(drbg_refusals(fx));
     all.extend(length_refusals(fx));
     all.extend(xts_length_refusals(fx));
+    all.extend(record_refusals(fx));
     all
 }
 
 /// The functions that refuse nothing at step 5: a CCM open reports a length
 /// that is not valid as a wrong tag, CTR and CMAC accept every length, and a
 /// count query takes none.
-const NO_LENGTH_REFUSAL: [&str; 6] = [
+const NO_LENGTH_REFUSAL: [&str; 8] = [
     "oxi_aes_ccm_key_invocations",
     "oxi_aes_ccm_open",
     "oxi_aes_cmac",
     "oxi_aes_cmac_verify",
     "oxi_aes_ctr",
     "oxi_aes_gcm_key_invocations",
+    "oxi_aes_tls12_key_records_left",
+    "oxi_aes_tls13_key_records_left",
 ];
+
+/// Steps 1, 4 and 5 of the TLS record functions: a NULL handle, one of
+/// another mode, a NULL input; a handle in use, one of the other direction,
+/// one at its limit; and the content type, each length and the capacity.
+fn record_refusals(fx: &Fixture) -> Vec<Refusal> {
+    const EXHAUSTED: c_int = R::KeyExhausted as c_int;
+    let f = *fx;
+    let mut all = Vec::new();
+    let mut add = |step: usize, code: c_int, calls: [Call; 2]| {
+        all.extend(calls.map(|call| Refusal { step, code, call }));
+    };
+    let foreign = RecordKeys {
+        tls13: f.gcm.cast(),
+        tls12: f.gcm.cast(),
+    };
+    let (sealers, openers) = (f.sealers, f.openers);
+    let (content, no_input) = ((f.zeros, 32), (null(), 32));
+    for (code, keys) in [(NULL, RecordKeys::NULL), (INVALID, foreign)] {
+        add(1, code, record_seals(f, keys, content, OUT_LEN));
+        add(1, code, record_opens(f, keys, f.records, OUT_LEN));
+        add(1, code, record_counts(f, keys));
+    }
+    add(1, INVALID, record_seals(f, sealers, no_input, OUT_LEN));
+    add(1, NULL, record_opens(f, openers, [no_input; 2], OUT_LEN));
+
+    let busy = |keys: RecordKeys, calls: [Call; 2]| {
+        calls.map(|c| {
+            call(c.op, move || {
+                keys.hold(1);
+                let rc = (c.run)();
+                keys.hold(0);
+                rc
+            })
+        })
+    };
+    let calls = record_seals(f, sealers, content, OUT_LEN);
+    add(4, BUSY, busy(sealers, calls));
+    let calls = record_opens(f, openers, f.records, OUT_LEN);
+    add(4, BUSY, busy(openers, calls));
+    add(4, BUSY, busy(openers, record_counts(f, openers)));
+    add(4, INVALID, record_seals(f, openers, content, OUT_LEN));
+    add(4, INVALID, record_opens(f, sealers, f.records, OUT_LEN));
+    let spent = [RecordUse::Seal, RecordUse::Open].map(RecordKeys::new);
+    spent[0].preset(23_726_566);
+    spent[1].preset(u64::MAX);
+    add(4, EXHAUSTED, record_seals(f, spent[0], content, OUT_LEN));
+    add(4, EXHAUSTED, record_opens(f, spent[1], f.records, OUT_LEN));
+
+    let long = (f.zeros, (1 << 14) + 1);
+    add(5, PAYLOAD_LENGTH, record_seals(f, sealers, long, OUT_LEN));
+    add(5, TOO_SMALL, record_seals(f, sealers, content, 53));
+    // A header whose length field is over the limit of either version.
+    let over = leaked(64);
+    // SAFETY: `over` starts 64 bytes that were leaked just above.
+    unsafe { ptr::write_bytes(over, 0xFF, 5) };
+    let over = [(over.cast_const(), 64); 2];
+    add(5, PAYLOAD_LENGTH, record_opens(f, openers, over, OUT_LEN));
+    for len in [0, 4, 5, 64] {
+        let zeros = [(f.zeros, len); 2];
+        add(5, LENGTH, record_opens(f, openers, zeros, OUT_LEN));
+    }
+    add(5, TOO_SMALL, record_opens(f, openers, f.records, 31));
+    all.push(Refusal {
+        step: 5,
+        code: INVALID,
+        call: call("oxi_aes_tls13_seal", move || {
+            let (k, z, word) = (sealers.tls13, f.zeros, f.word.cast());
+            // SAFETY: the handles and buffers of a fixture live until the
+            // process ends, one thread uses them, and every length is within
+            // its buffer.
+            unsafe { oxi_aes_tls13_seal(k, 0, z, 32, 0, f.out, OUT_LEN, word) }
+        }),
+    });
+    all
+}
 
 /// Step 1 of GCM and CCM: a NULL handle, a handle of another mode, and an
 /// optional pointer that is NULL with a length, or, for a count query, an
@@ -812,7 +1058,8 @@ fn drbg_refusals(fx: &Fixture) -> Vec<Refusal> {
         oxi_aes_gcm_seal(f.gcm, f.drbg, z, 16, z, 32, f.out, f.iv_out, f.tag_out)
     };
     let held = move || {
-        // SAFETY: the DRBG handle is live, as for the seal above.
+        // SAFETY: the DRBG handle is live and one thread uses it, as for the
+        // seal above, so no call is using it here.
         unsafe { oxi_test_hold_busy(f.drbg, 1) };
         let rc = seal();
         // SAFETY: as above.
@@ -1017,15 +1264,22 @@ fn refused_without_allocating(fx: &Fixture, refusals: &[Refusal]) {
     }
 }
 
-fn counts(fx: &Fixture) -> (u64, u64) {
-    let (mut gcm, mut ccm) = (0, 0);
-    // SAFETY: both handles are live until the process ends, and each count is
+/// The invocations of the two AEAD keys, and the records left to the seal and
+/// the open key of each TLS version.
+fn counts(fx: &Fixture) -> [u64; 6] {
+    let mut all = [0; 6];
+    let [gcm, ccm, seal13, seal12, open13, open12] = &mut all;
+    // SAFETY: every handle is live until the process ends, and each count is
     // written to a local.
     unsafe {
-        assert_eq!(oxi_aes_gcm_key_invocations(fx.gcm, &raw mut gcm), OK);
-        assert_eq!(oxi_aes_ccm_key_invocations(fx.ccm, &raw mut ccm), OK);
+        assert_eq!(oxi_aes_gcm_key_invocations(fx.gcm, gcm), OK);
+        assert_eq!(oxi_aes_ccm_key_invocations(fx.ccm, ccm), OK);
+        for (keys, left13, left12) in [(fx.sealers, seal13, seal12), (fx.openers, open13, open12)] {
+            assert_eq!(oxi_aes_tls13_key_records_left(keys.tls13, left13), OK);
+            assert_eq!(oxi_aes_tls12_key_records_left(keys.tls12, left12), OK);
+        }
     }
-    (gcm, ccm)
+    all
 }
 
 fn constructors_without_memory() {
@@ -1054,7 +1308,7 @@ fn constructors_without_memory() {
         }
     }
     let invalid: Vec<_> = CONSTRUCTORS.iter().map(|c| c.invalid).collect();
-    assert_eq!(invalid, [0, 2, 3, 2, 0, 0, 1, 2, 0, 3]);
+    assert_eq!(invalid, [0, 2, 3, 2, 0, 0, 1, 2, 0, 0, 0, 0, 0, 3]);
 }
 
 fn operations_without_memory(fx: &Fixture) {
@@ -1062,7 +1316,7 @@ fn operations_without_memory(fx: &Fixture) {
     let mut names: Vec<_> = valid.iter().map(|(_, c)| c.op).collect();
     names.sort_unstable();
     assert_eq!(names, declared(false));
-    assert_eq!(valid.iter().filter(|(n, _)| *n > 0).count(), 18);
+    assert_eq!(valid.iter().filter(|(n, _)| *n > 0).count(), 22);
     for (stages, c) in &valid {
         for skip in 0..*stages {
             fx.fill_outputs();
@@ -1083,7 +1337,8 @@ fn operations_without_memory(fx: &Fixture) {
         let formed = SLICES_FORMED.get();
         let (rc, asked) = counting::requests_without_seam(drop_object, || (c.run)());
         assert_eq!((rc, asked), (OK, *stages), "{}", c.op);
-        let takes_input = !c.op.ends_with("_key_invocations");
+        let queries = ["_key_invocations", "_key_records_left"];
+        let takes_input = !queries.iter().any(|q| c.op.ends_with(q));
         assert_eq!(SLICES_FORMED.get() > formed, takes_input, "{}", c.op);
         let writes = c.op != "oxi_aes_cmac_verify";
         assert_eq!(fx.outputs_untouched(), !writes, "{}", c.op);
@@ -1184,6 +1439,17 @@ fn step_6_refusals(fx: &Fixture) -> Vec<Refusal> {
                 unwrap(f.kw, ct, 32, f.out, 0, f.word.cast())
             }),
         );
+    }
+    // Records whose last byte, of the tag, is changed. Each closes its key.
+    let wrong = f.records.map(|(record, len)| {
+        let changed = kept(record, len).cast_mut();
+        // SAFETY: `changed` starts `len` bytes that `kept` leaked, and `len`
+        // is not 0.
+        unsafe { *changed.add(len.saturating_sub(1)) ^= 1 };
+        (changed.cast_const(), len)
+    });
+    for call in record_opens(f, RecordKeys::new(RecordUse::Open), wrong, OUT_LEN) {
+        add(TAG, call);
     }
     all
 }
@@ -1298,8 +1564,16 @@ fn refusals_cover_every_operation(refusals: &[Refusal]) {
             // No function here refuses anything at step 3: a handle exists
             // only for a key the profile permits.
             3 => vec![],
-            // One function takes a DRBG handle.
-            4 => vec!["oxi_aes_gcm_seal"],
+            // One function takes a DRBG handle, and six a TLS record handle.
+            4 => vec![
+                "oxi_aes_gcm_seal",
+                "oxi_aes_tls12_key_records_left",
+                "oxi_aes_tls12_open",
+                "oxi_aes_tls12_seal",
+                "oxi_aes_tls13_key_records_left",
+                "oxi_aes_tls13_open",
+                "oxi_aes_tls13_seal",
+            ],
             _ => {
                 let none = NO_LENGTH_REFUSAL;
                 all.iter().copied().filter(|n| !none.contains(n)).collect()

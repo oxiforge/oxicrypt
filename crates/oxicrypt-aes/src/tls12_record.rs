@@ -70,8 +70,9 @@ const BODY_LENS: [usize; 2] = [BODY_OVERHEAD, MAX_CONTENT_LEN + BODY_OVERHEAD];
 /// - never saves, restores or carries a record key to another process. After
 ///   the end of the process it runs a new handshake. A key used in a process
 ///   other than the one that set it, such as a forked child, is refused. The
-///   check compares process ids, and the system may give the id of a process
-///   that has ended to a descendant of it;
+///   check compares process ids: the system may give the id of a process
+///   that has ended to a descendant of it, and two living processes in
+///   different process-id namespaces can have one id;
 /// - ends the connection when a seal or an open fails, and sends the alert
 ///   on that first failure, `bad_record_mac` for [`ModeError::TagMismatch`];
 /// - runs a new handshake when a key returns [`Error::KeyExhausted`] at its

@@ -6,6 +6,10 @@
 use core::ffi::c_int;
 use core::fmt::Write as _;
 
+use crate::aes::{
+    OxiAesTls12Key, OxiAesTls13Key, set_tls12_hold, set_tls12_sequence, set_tls13_hold,
+    set_tls13_sequence,
+};
 use crate::hash::{OxiHash, OxiHmac, OxiShake, set_hold};
 use crate::rbg::OxiDrbg;
 
@@ -46,7 +50,8 @@ pub unsafe extern "C" fn oxi_test_set_seed_stream(seed: *const u8, len: usize) {
 ///
 /// # Safety
 ///
-/// `h` must be NULL or a live handle from a `_new_rbg` function.
+/// `h` must be NULL or a live handle from a `_new_rbg` function that no call
+/// is using: a release during a call would let a second call in beside it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_test_hold_busy(h: *mut OxiDrbg, on: c_int) {
     use core::sync::atomic::Ordering::SeqCst;
@@ -68,7 +73,8 @@ pub unsafe extern "C" fn oxi_test_hold_busy(h: *mut OxiDrbg, on: c_int) {
 ///
 /// # Safety
 ///
-/// `h` must be NULL or a live handle from an `oxi_sha*_new` function.
+/// `h` must be NULL or a live handle from an `oxi_sha*_new` function that no
+/// call is using.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_test_hold_hash(h: *mut OxiHash, on: c_int) {
     // SAFETY: the caller's contract is that of `set_hold`.
@@ -80,7 +86,8 @@ pub unsafe extern "C" fn oxi_test_hold_hash(h: *mut OxiHash, on: c_int) {
 ///
 /// # Safety
 ///
-/// `h` must be NULL or a live handle from an `oxi_hmac_sha*_new` function.
+/// `h` must be NULL or a live handle from an `oxi_hmac_sha*_new` function that
+/// no call is using.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_test_hold_hmac(h: *mut OxiHmac, on: c_int) {
     // SAFETY: the caller's contract is that of `set_hold`.
@@ -92,11 +99,63 @@ pub unsafe extern "C" fn oxi_test_hold_hmac(h: *mut OxiHmac, on: c_int) {
 ///
 /// # Safety
 ///
-/// `h` must be NULL or a live handle from an `oxi_shake*_new` function.
+/// `h` must be NULL or a live handle from an `oxi_shake*_new` function that no
+/// call is using.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_test_hold_shake(h: *mut OxiShake, on: c_int) {
     // SAFETY: the caller's contract is that of `set_hold`.
     unsafe { set_hold(h, on) };
+}
+
+/// Take (`on` non-zero) or release the hold on a TLS 1.3 record key handle,
+/// as [`oxi_test_hold_busy`] does for an RBG handle. NULL, and a handle of
+/// another type, are no-ops.
+///
+/// # Safety
+///
+/// `k` must be NULL or a live key handle that no call is using.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_test_hold_tls13_key(k: *mut OxiAesTls13Key, on: c_int) {
+    // SAFETY: the caller's contract is that of `set_tls13_hold`.
+    unsafe { set_tls13_hold(k, on) };
+}
+
+/// Take (`on` non-zero) or release the hold on a TLS 1.2 record key handle,
+/// as [`oxi_test_hold_busy`] does for an RBG handle. NULL, and a handle of
+/// another type, are no-ops.
+///
+/// # Safety
+///
+/// `k` must be NULL or a live key handle that no call is using.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_test_hold_tls12_key(k: *mut OxiAesTls12Key, on: c_int) {
+    // SAFETY: the caller's contract is that of `set_tls12_hold`.
+    unsafe { set_tls12_hold(k, on) };
+}
+
+/// Set the sequence number of a TLS 1.3 record key, so that a test reaches
+/// the key's limit without the records before it. On a seal key this repeats
+/// IVs. NULL, and a handle of another type, are no-ops.
+///
+/// # Safety
+///
+/// `k` must be NULL or a live key handle that no other thread is using.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_test_set_tls13_sequence(k: *mut OxiAesTls13Key, sequence: u64) {
+    // SAFETY: the caller's contract is that of `set_tls13_sequence`.
+    unsafe { set_tls13_sequence(k, sequence) };
+}
+
+/// Set the sequence number of a TLS 1.2 record key, as
+/// [`oxi_test_set_tls13_sequence`] does for a TLS 1.3 one.
+///
+/// # Safety
+///
+/// As for [`oxi_test_set_tls13_sequence`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_test_set_tls12_sequence(k: *mut OxiAesTls12Key, sequence: u64) {
+    // SAFETY: the caller's contract is that of `set_tls12_sequence`.
+    unsafe { set_tls12_sequence(k, sequence) };
 }
 
 /// Arm (`on` non-zero) or disarm a pairwise consistency test failure in the
@@ -316,7 +375,7 @@ mod tests {
         };
         let exported = exported_names(&read("src/test_api.rs"));
         let declared = declared_names(&read("include/oxicrypt-test.h"));
-        assert_eq!(exported.len(), 22, "{exported:?}");
+        assert_eq!(exported.len(), 26, "{exported:?}");
         assert_eq!(declared, exported);
         assert!(!read("include/oxicrypt.h").contains("oxi_test_"));
 

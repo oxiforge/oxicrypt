@@ -1,7 +1,8 @@
 /* The order in which every oxi_aes_* function that returns int checks its
  * arguments, as oxicrypt.h states it in the buffer contract that opens its
  * AES functions: 1 the pointers, 2 the module state, 3 the profile, 4 the
- * DRBG handle, 5 the lengths and other arguments, 6 the operation.
+ * DRBG handle or the TLS record key handle, 5 the lengths and other
+ * arguments, 6 the operation.
  *
  * Runs against a library built with the fault-injection feature.
  *
@@ -23,23 +24,26 @@
  * Two faults cannot be made together when both are the value of one
  * argument. The test prints each such pair with its reason. Where one value
  * carries both faults all the same, that value is a fault of its own: a
- * ciphertext length too long and not a multiple of 8, or a DRBG handle both
- * in use and inherited. Pairs whose codes are equal show no order; the test
+ * ciphertext length too long and not a multiple of 8, or a handle both in
+ * use and inherited. Pairs whose codes are equal show no order; the test
  * makes them and prints them too. Not made at all:
  *
  *   - the module state with itself, and the profile of step 3 on an
  *     operation: a key handle exists only for a key the profile permits;
  *   - 27 on a CCM function, whose limit on associated data is above the
  *     SIZE_MAX / 2 that step 1 refuses;
- *   - 255, which needs an allocation to fail.
+ *   - 255, which needs an allocation to fail;
+ *   - a TLS 1.3 record that verifies and holds no content type, 5 at step 6,
+ *     which test_tls_record_codes opens.
  *
  * On every refusal the output buffers, filled beforehand, must be
  * unchanged.
  *
  * The profile belongs to the process and the error state is permanent, so
  * the calls run in four child processes: an operational module and a failed
- * one, each under the unrestricted profile and under CNSA 2.0. A DRBG handle
- * the parent prepared before the fork is the inherited one. The first child
+ * one, each under the unrestricted profile and under CNSA 2.0. A DRBG or TLS
+ * record key handle the parent prepared before the fork is the inherited
+ * one. The first child
  * prints row=<name> for each function; the Makefile compares the names with
  * the functions oxicrypt.h declares. EXPECTED holds how many pairs each
  * child makes and how many it does not, so a fault dropped from a row and a
@@ -95,7 +99,21 @@ static union {
 #define OUT_WORD ((void *)(outputs.b + 144))
 
 /* The inputs that a length may run past, in mapped pages. */
-enum { PLAIN, GCM_CT, CCM_CT, KW_CT, KW_CT_INVERSE, KWP_CT, KWP_CT_INVERSE, INPUTS };
+enum {
+    PLAIN,
+    GCM_CT,
+    CCM_CT,
+    KW_CT,
+    KW_CT_INVERSE,
+    KWP_CT,
+    KWP_CT_INVERSE,
+    /* Of each TLS version, from its place here: the first record of a key,
+     * the same with a changed tag, and the same with a length field over the
+     * limit. */
+    TLS13_RECORD,
+    TLS12_RECORD = TLS13_RECORD + 3,
+    INPUTS = TLS12_RECORD + 3,
+};
 #define SLOT 64
 static uint8_t *page;
 static uint8_t gcm_iv[12], gcm_tag[16], ccm_tag[16], mac[16], wrong_tag[16];
@@ -118,14 +136,30 @@ static OxiDrbg *ready, *held, *unseeded, *unseeded_held, *inherited, *inherited_
 
 static int failures;
 
+enum { TLS13, TLS12, VERSIONS };
+enum { SEAL, OPEN, DIRECTIONS };
+
+/* TLS record key handles in place of the one a call would succeed on. `held`
+ * is in use, `other` built for the other direction and `spent` at its limit;
+ * a name of two holds both faults. The parent built the inherited ones. */
+typedef struct {
+    void *inherited, *inherited_held, *inherited_spent, *held, *held_other, *held_spent, *other,
+        *other_spent, *spent;
+} RecordHandles;
+static RecordHandles record_handles[VERSIONS][DIRECTIONS];
+/* The handles a call succeeds on, new for each call: a wrong tag closes its
+ * key, and a record opens at one sequence number only. */
+static void *record_key[VERSIONS][DIRECTIONS];
+
 /* The arguments of one call, of any function. A function ignores those it
  * does not take. */
 typedef struct {
+    const RecordHandles *record;
     const void *key;
     const void *foreign;
     uintptr_t key_len;
-    uintptr_t size;  /* tag_len, mac_len or data_unit_len */
-    uint64_t number; /* used or limit */
+    uintptr_t size;  /* tag_len, mac_len, data_unit_len or padding_len */
+    uint64_t number; /* used, limit or content_type */
     OxiDrbg *drbg;
     const uint8_t *iv;
     uintptr_t iv_len;
@@ -159,6 +193,7 @@ enum {
     F_IV_OUT = 1 << 13,
     F_TAG = 1 << 14,
     F_WORD = 1 << 15,
+    F_PADDING = 1 << 16,
 };
 
 static const struct {
@@ -167,7 +202,7 @@ static const struct {
 } REASONS[] = {
     {F_KEY, "both are the key pointer"},
     {F_KEY_LEN, "both are key_len"},
-    {F_PARAMETER, "both are the tag, MAC or data unit length, count or limit"},
+    {F_PARAMETER, "both are the tag, MAC or data unit length, count, limit or content type"},
     {F_DRBG, "both are the DRBG handle"},
     {F_IV, "both are the IV, counter, nonce or data unit number pointer"},
     {F_IV_LEN, "both need a nonce length, and no length is both"},
@@ -177,10 +212,11 @@ static const struct {
     {F_IN_LEN, "both are the input length, and no length is both"},
     {F_IN_PRESENT, "one needs an input of no bytes and the other an input of some"},
     {F_OUT, "both are the output pointer"},
-    {F_CAP, "both are out_cap"},
+    {F_CAP, "both are the capacity of the output"},
     {F_IV_OUT, "both are iv_out"},
     {F_TAG, "both are the tag or MAC pointer"},
     {F_WORD, "both are out or written"},
+    {F_PADDING, "both are padding_len"},
 };
 
 /* Where a check stands: ten times its step, plus its place in the step. */
@@ -217,6 +253,8 @@ FAULT(null_iv, "NULL IV, counter or data unit number", 10, NUL, F_IV, a->iv = NU
 FAULT(null_iv_out, "NULL iv_out", 10, NUL, F_IV_OUT, a->iv_out = NULL)
 FAULT(null_tag, "NULL tag or MAC", 10, NUL, F_TAG, a->tag = NULL)
 FAULT(null_word, "NULL out or written", 10, NUL, F_WORD, a->word = NULL)
+FAULT(null_record, "NULL record", 10, NUL, F_IN | F_IN_PRESENT, a->in = NULL)
+FAULT(null_record_out, "NULL record_out or content_out", 10, NUL, F_OUT, a->out = NULL)
 
 /* Step 1, the rest. */
 FAULT(foreign_key, "handle of another mode", 11, INV, F_KEY, a->key = a->foreign)
@@ -243,6 +281,10 @@ FAULT(in_over_handle, "input over the handle", 11, INV, F_IN | F_IN_PRESENT | F_
       a->in = a->key)
 FAULT(word_over_handle, "out over the handle", 11, INV, F_KEY | F_WORD,
       a->word = (void *)(uintptr_t)a->key)
+FAULT(huge_padding, "padding_len above SIZE_MAX / 2", 11, INV, F_PADDING, a->size = TOO_LONG)
+FAULT(wrapping_iv, "IV value or salt past the address space", 11, INV, F_IV, a->iv = WRAP_PTR)
+FAULT(out_over_iv, "out over the IV value or salt", 11, INV, F_IV | F_WORD,
+      (a->iv = OUT, a->word = OUT))
 
 /* Step 3. */
 FAULT(bad_key_len, "17-byte key", 30, INV, F_KEY_LEN, a->key_len = 17)
@@ -265,6 +307,23 @@ FAULT(drbg_parent_held, "DRBG held across a fork, never instantiated", 41, INV, 
 FAULT(drbg_held, "DRBG in use", 42, OXI_RESULT_BUSY, F_DRBG, a->drbg = held)
 FAULT(drbg_unseeded_held, "DRBG in use, never instantiated", 42, OXI_RESULT_BUSY, F_DRBG,
       a->drbg = unseeded_held)
+FAULT(record_inherited, "record key inherited across a fork", 41, INV, F_KEY,
+      a->key = a->record->inherited)
+FAULT(record_inherited_held, "record key inherited and in use", 41, INV, F_KEY,
+      a->key = a->record->inherited_held)
+FAULT(record_inherited_spent, "record key inherited and at its limit", 41, INV, F_KEY,
+      a->key = a->record->inherited_spent)
+FAULT(record_held, "record key in use", 42, OXI_RESULT_BUSY, F_KEY, a->key = a->record->held)
+FAULT(record_held_other, "record key in use, of the other direction", 42, OXI_RESULT_BUSY,
+      F_KEY, a->key = a->record->held_other)
+FAULT(record_held_spent, "record key in use, at its limit", 42, OXI_RESULT_BUSY, F_KEY,
+      a->key = a->record->held_spent)
+FAULT(record_other, "record key of the other direction", 43, INV, F_KEY,
+      a->key = a->record->other)
+FAULT(record_other_spent, "record key of the other direction, at its limit", 43, INV, F_KEY,
+      a->key = a->record->other_spent)
+FAULT(record_spent, "record key at its limit", 44, OXI_RESULT_KEY_EXHAUSTED, F_KEY,
+      a->key = a->record->spent)
 
 /* Step 5. A length over its limit leaves the input where it is, in mapped
  * pages, and moves the output to make room. */
@@ -288,7 +347,17 @@ FAULT(cbc_ragged, "31-byte CBC input", 51, OXI_RESULT_NOT_BLOCK_ALIGNED, F_IN_LE
 FAULT(wrap_short, "12-byte input", 50, LEN, F_IN_LEN, a->in_len = SHORT_INPUT)
 FAULT(wrap_empty, "empty input", 50, LEN, F_IN_LEN | F_IN_PRESENT, a->in_len = 0)
 FAULT(xts_wrong_len, "31-byte input for a 32-byte data unit", 50, LEN, F_IN_LEN, a->in_len = 31)
-FAULT(small_cap, "out_cap 8", 52, OXI_RESULT_BUFFER_TOO_SMALL, F_CAP, a->cap = 8)
+FAULT(small_cap, "output capacity 8", 52, OXI_RESULT_BUFFER_TOO_SMALL, F_CAP, a->cap = 8)
+FAULT(no_content_type, "content type 0", 50, INV, F_PARAMETER, a->number = 0)
+FAULT(long_content, "2^14 + 1 bytes of content", 51, PAYLOAD, F_IN_LEN,
+      a->in_len = (1u << 14) + 1)
+FAULT(long_padding, "2^14 bytes of padding beside content", 51, PAYLOAD, F_PADDING,
+      a->size = 1u << 14)
+FAULT(long_record, "length field over the limit", 50, PAYLOAD, F_IN, a->in += 2 * SLOT)
+FAULT(cut_record, "record one byte short", 51, LEN, F_IN_LEN, a->in_len -= 1)
+FAULT(headless_record, "4 bytes of a record", 51, LEN, F_IN | F_IN_LEN, a->in_len = 4)
+/* The bytes at PLAIN are zero, a length field of 0 among them. */
+FAULT(empty_record, "length field under the least", 51, LEN, F_IN, a->in = page + PLAIN * SLOT)
 #if SIZE_MAX > 0xFFFFFFFFu
 #define POW2(n) ((uintptr_t)1 << (n))
 #define LONG_INPUT(id, text, place, code, len)                                           \
@@ -321,6 +390,8 @@ FAULT(bad_tag, "wrong tag or MAC", 60, OXI_RESULT_TAG_MISMATCH, F_TAG, a->tag = 
 /* The bytes at PLAIN are no wrapped key. */
 FAULT(bad_icv, "wrong integrity check value", 60, OXI_RESULT_TAG_MISMATCH, F_IN,
       a->in = page + PLAIN * SLOT)
+FAULT(bad_record_tag, "record with a changed tag", 60, OXI_RESULT_TAG_MISMATCH, F_IN,
+      a->in += SLOT)
 
 /* Each function's call, from Args. */
 #define CALL(sym, ...)                                                                   \
@@ -359,6 +430,20 @@ CALL(oxi_aes_kwp_unwrap_inverse, a->key, a->in, a->in_len, a->out, a->cap, a->wo
 CALL(oxi_aes_cmac_key_new, a->key, a->key_len, a->size, a->word)
 CALL(oxi_aes_cmac, a->key, a->in, a->in_len, a->tag)
 CALL(oxi_aes_cmac_verify, a->key, a->in, a->in_len, a->tag)
+/* Of a record function: its handle, and `tag` as `content_type_out`. */
+#define RECORD_KEY(a) ((void *)(uintptr_t)(a)->key)
+CALL(oxi_aes_tls13_seal_key_new, a->key, a->key_len, a->iv, a->word)
+CALL(oxi_aes_tls13_open_key_new, a->key, a->key_len, a->iv, 0, a->word)
+CALL(oxi_aes_tls13_seal, RECORD_KEY(a), (uint8_t)a->number, a->in, a->in_len, a->size, a->out,
+     a->cap, a->word)
+CALL(oxi_aes_tls13_open, RECORD_KEY(a), a->in, a->in_len, a->out, a->cap, a->tag, a->word)
+CALL(oxi_aes_tls13_key_records_left, RECORD_KEY(a), a->word)
+CALL(oxi_aes_tls12_seal_key_new, a->key, a->key_len, a->iv, a->word)
+CALL(oxi_aes_tls12_open_key_new, a->key, a->key_len, a->iv, a->word)
+CALL(oxi_aes_tls12_seal, RECORD_KEY(a), (uint8_t)a->number, a->in, a->in_len, a->out, a->cap,
+     a->word)
+CALL(oxi_aes_tls12_open, RECORD_KEY(a), a->in, a->in_len, a->out, a->cap, a->tag, a->word)
+CALL(oxi_aes_tls12_key_records_left, RECORD_KEY(a), a->word)
 
 /* Valid arguments. */
 static Args base(const void *key, int input, uintptr_t in_len) {
@@ -399,6 +484,45 @@ static Args with_key_len(Args a, uintptr_t key_len) {
     return a;
 }
 
+/* Builds a record key from KEY and the first bytes of IV. */
+static int new_record_key(int version, int direction, void **out) {
+    const uintptr_t n = sizeof(KEY);
+    if (version == TLS13) {
+        return direction == SEAL ? oxi_aes_tls13_seal_key_new(KEY, n, IV, (OxiAesTls13Key **)out)
+                                 : oxi_aes_tls13_open_key_new(KEY, n, IV, 0,
+                                                              (OxiAesTls13Key **)out);
+    }
+    return direction == SEAL ? oxi_aes_tls12_seal_key_new(KEY, n, IV, (OxiAesTls12Key **)out)
+                             : oxi_aes_tls12_open_key_new(KEY, n, IV, (OxiAesTls12Key **)out);
+}
+
+/* The length of a record of 32 bytes of content without padding. */
+static const uintptr_t RECORD_LEN[VERSIONS] = {54, 61};
+/* Room for one with the 16 bytes of padding of `base`. */
+#define RECORD_CAP 80
+
+/* Valid arguments of a record function, on a new key while the module can
+ * make one. */
+static Args record(int version, int direction, int input, uintptr_t in_len) {
+    void **key = &record_key[version][direction];
+    if (oxi_is_operational()) {
+        if (version == TLS13) {
+            oxi_aes_tls13_key_free(*key);
+        } else {
+            oxi_aes_tls12_key_free(*key);
+        }
+        if (new_record_key(version, direction, key) != 0) {
+            fprintf(stderr, NAME ": no new record key\n");
+            failures++;
+        }
+    }
+    Args a = base(*key, input, in_len);
+    a.record = &record_handles[version][direction];
+    a.foreign = record_key[!version][direction];
+    a.cap = RECORD_CAP;
+    return a;
+}
+
 #define VALID(id, value)                                                                \
     static Args valid_##id(void) { return value; }
 VALID(new_key, base(KEY, PLAIN, 32))
@@ -419,6 +543,10 @@ VALID(kwp_unwrap, base(kw, KWP_CT, 40))
 VALID(kwp_unwrap_inverse, base(kw, KWP_CT_INVERSE, 40))
 VALID(cmac, base(cmac, PLAIN, 32))
 VALID(cmac_verify, with_tag(base(cmac, PLAIN, 32), mac))
+VALID(tls13_seal, record(TLS13, SEAL, PLAIN, 32))
+VALID(tls13_open, record(TLS13, OPEN, TLS13_RECORD, RECORD_LEN[TLS13]))
+VALID(tls12_seal, record(TLS12, SEAL, PLAIN, 32))
+VALID(tls12_open, record(TLS12, OPEN, TLS12_RECORD, RECORD_LEN[TLS12]))
 
 #define MAX_FAULTS 32
 typedef struct {
@@ -436,6 +564,19 @@ typedef struct {
     &null_key, &foreign_key, &null_in, &huge_in_len, &wrapping_in, &out_over_in
 #define KW_FAULTS IN_OUT_FAULTS, &null_out, &wrap_short
 #define KWP_FAULTS IN_OUT_FAULTS, &null_word, &null_out_cap, &huge_cap
+#define NEW_RECORD_KEY_FAULTS NEW_KEY_FAULTS, &null_iv, &wrapping_iv, &out_over_iv
+#define RECORD_COUNT_FAULTS                                                              \
+    COUNT_FAULTS, &record_inherited, &record_inherited_held, &record_held
+/* What a seal and an open refuse alike, on their pointers and their key. */
+#define RECORD_FAULTS                                                                    \
+    &null_key, &foreign_key, &huge_in_len, &wrapping_in, &out_over_in, &null_record_out, \
+        &null_word, &huge_cap, &record_inherited, &record_inherited_held,                \
+        &record_inherited_spent, &record_held, &record_held_other, &record_held_spent,   \
+        &record_other, &record_other_spent, &record_spent, &small_cap
+#define RECORD_SEAL_FAULTS RECORD_FAULTS, &null_in, &long_content
+#define RECORD_OPEN_FAULTS                                                               \
+    RECORD_FAULTS, &null_record, &null_tag, &long_record, &cut_record, &headless_record, \
+        &empty_record, &bad_record_tag
 
 #define ROW(sym, valid, ...) {#sym, call_##sym, valid_##valid, {__VA_ARGS__}}
 static const Row ROWS[] = {
@@ -490,9 +631,20 @@ static const Row ROWS[] = {
         &wrapping_in, &mac_over_msg),
     ROW(oxi_aes_cmac_verify, cmac_verify, &null_key, &foreign_key, &null_tag, &null_in,
         &huge_in_len, &wrapping_in, &in_over_handle, &bad_tag),
+    ROW(oxi_aes_tls13_seal_key_new, new_key, NEW_RECORD_KEY_FAULTS),
+    ROW(oxi_aes_tls13_open_key_new, new_key, NEW_RECORD_KEY_FAULTS),
+    ROW(oxi_aes_tls13_seal, tls13_seal, RECORD_SEAL_FAULTS, &huge_padding, &no_content_type,
+        &long_padding),
+    ROW(oxi_aes_tls13_open, tls13_open, RECORD_OPEN_FAULTS),
+    ROW(oxi_aes_tls13_key_records_left, tls13_open, RECORD_COUNT_FAULTS),
+    ROW(oxi_aes_tls12_seal_key_new, new_key, NEW_RECORD_KEY_FAULTS),
+    ROW(oxi_aes_tls12_open_key_new, new_key, NEW_RECORD_KEY_FAULTS),
+    ROW(oxi_aes_tls12_seal, tls12_seal, RECORD_SEAL_FAULTS),
+    ROW(oxi_aes_tls12_open, tls12_open, RECORD_OPEN_FAULTS),
+    ROW(oxi_aes_tls12_key_records_left, tls12_open, RECORD_COUNT_FAULTS),
 };
 
-_Static_assert(COUNT(ROWS) == 31, "a row for each oxi_aes_* function that returns int");
+_Static_assert(COUNT(ROWS) == 41, "a row for each oxi_aes_* function that returns int");
 
 /* Whether a fault needs the CNSA 2.0 profile. */
 static int needs_cnsa2(const Fault *f) {
@@ -556,11 +708,11 @@ typedef struct {
  * prints before entering the new ones. */
 static const Pairs EXPECTED[2][2] = {
 #if SIZE_MAX > 0xFFFFFFFFu
-    {{756, 92, 239}, {317, 0, 0}},
-    {{100, 0, 51}, {13, 0, 0}},
+    {{1410, 223, 538}, {470, 0, 0}},
+    {{132, 0, 63}, {17, 0, 0}},
 #else
-    {{590, 92, 207}, {299, 0, 0}},
-    {{94, 0, 51}, {13, 0, 0}},
+    {{1244, 223, 506}, {452, 0, 0}},
+    {{126, 0, 63}, {17, 0, 0}},
 #endif
 };
 
@@ -611,8 +763,82 @@ static void failed_row(const Row *row, int cnsa2, Pairs *pairs) {
     }
 }
 
+static void hold_record_key(int version, void *key) {
+    if (version == TLS13) {
+        oxi_test_hold_tls13_key(key, 1);
+    } else {
+        oxi_test_hold_tls12_key(key, 1);
+    }
+}
+
+/* Puts a key at the limit of its direction: 2^24.5 sealed records, rounded
+ * down, or 2^64 - 1 opened ones. */
+static void spend_record_key(int version, int direction, void *key) {
+    const uint64_t limit = direction == SEAL ? 23726566 : UINT64_MAX;
+    if (version == TLS13) {
+        oxi_test_set_tls13_sequence(key, limit);
+    } else {
+        oxi_test_set_tls12_sequence(key, limit);
+    }
+}
+
+/* The record handles of every kind that this process builds, and the holds
+ * it takes on the inherited ones. Returns 0 when each was built. */
+static int prepare_record_handles(void) {
+    int rc = 0;
+    for (int v = 0; v < VERSIONS; v++) {
+        for (int d = 0; d < DIRECTIONS; d++) {
+            RecordHandles *h = &record_handles[v][d];
+            rc |= new_record_key(v, d, &record_key[v][d]) | new_record_key(v, d, &h->held) |
+                  new_record_key(v, !d, &h->held_other) | new_record_key(v, d, &h->held_spent) |
+                  new_record_key(v, !d, &h->other) | new_record_key(v, !d, &h->other_spent) |
+                  new_record_key(v, d, &h->spent);
+            spend_record_key(v, d, h->held_spent);
+            spend_record_key(v, !d, h->other_spent);
+            spend_record_key(v, d, h->spent);
+            hold_record_key(v, h->held);
+            hold_record_key(v, h->held_other);
+            hold_record_key(v, h->held_spent);
+            hold_record_key(v, h->inherited_held);
+        }
+    }
+    return rc;
+}
+
+/* The record handles a child inherits, and the records it opens. Returns 0
+ * when each was built. */
+static int prepare_inherited_records(void) {
+    static const int AT[VERSIONS] = {TLS13_RECORD, TLS12_RECORD};
+    int rc = 0;
+    for (int v = 0; v < VERSIONS; v++) {
+        for (int d = 0; d < DIRECTIONS; d++) {
+            RecordHandles *h = &record_handles[v][d];
+            rc |= new_record_key(v, d, &h->inherited) | new_record_key(v, d, &h->inherited_held) |
+                  new_record_key(v, d, &h->inherited_spent);
+            spend_record_key(v, d, h->inherited_spent);
+        }
+        uint8_t *good = page + (size_t)AT[v] * SLOT, *tag = good + SLOT, *length = tag + SLOT;
+        const uint8_t *plain = page + PLAIN * SLOT;
+        uintptr_t written = 0;
+        void *key = NULL;
+        rc |= new_record_key(v, SEAL, &key);
+        rc |= v == TLS13 ? oxi_aes_tls13_seal(key, 23, plain, 32, 0, good, SLOT, &written)
+                         : oxi_aes_tls12_seal(key, 23, plain, 32, good, SLOT, &written);
+        rc |= written != RECORD_LEN[v];
+        memcpy(tag, good, RECORD_LEN[v]);
+        tag[RECORD_LEN[v] - 1] ^= 1;
+        memcpy(length, good, RECORD_LEN[v]);
+        length[3] = 0xff;
+    }
+    return rc;
+}
+
 static int run_rows(int cnsa2, int failed) {
     /* The handles this process must prepare itself. */
+    if (prepare_record_handles() != 0) {
+        fprintf(stderr, NAME ": record key setup failed\n");
+        return 1;
+    }
     if (oxi_hmac_drbg_sha384_new_rbg(&ready) != 0 || oxi_drbg_instantiate(ready, NULL, 0) != 0 ||
         oxi_hmac_drbg_sha384_new_rbg(&held) != 0 || oxi_drbg_instantiate(held, NULL, 0) != 0 ||
         oxi_hmac_drbg_sha384_new_rbg(&unseeded) != 0 ||
@@ -722,7 +948,8 @@ static int under_profile(int cnsa2, int unused) {
         oxi_hmac_drbg_sha384_new_rbg(&inherited_held) != 0 ||
         oxi_drbg_instantiate(inherited_held, NULL, 0) != 0 ||
         oxi_ctr_drbg_aes128_new_rbg(&parent_held) != 0 ||
-        oxi_ctr_drbg_aes128_new_rbg(&refused_parent_held) != 0) {
+        oxi_ctr_drbg_aes128_new_rbg(&refused_parent_held) != 0 ||
+        prepare_inherited_records() != 0) {
         fprintf(stderr, NAME ": setup failed\n");
         return 1;
     }

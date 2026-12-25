@@ -649,7 +649,7 @@ jobs:
             test-cdylib test_buffer_contract test_aes_length_limits test_implementation_info \
             test_key_handle_kind_checked test_hash_known_answers test_hash_handle_states \
             test_shake_handle_squeeze test_secret_eq_codes test_hmac_verify_codes \
-            test_hmac_verify_handle
+            test_hmac_verify_handle test_tls_record_codes
       - name: C tests as signed static-linked executables
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -657,7 +657,7 @@ jobs:
             test-staticlib test_buffer_contract test_aes_length_limits test_implementation_info \
             test_key_handle_kind_checked test_hash_known_answers test_hash_handle_states \
             test_shake_handle_squeeze test_secret_eq_codes test_hmac_verify_codes \
-            test_hmac_verify_handle
+            test_hmac_verify_handle test_tls_record_codes
       - name: Refusal test against unsigned artifacts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -C crates/oxicrypt-ffi/tests/c-integration SIGNING_KEY="$INTEGRITY_SIGNING_KEY" test-unsigned
@@ -669,13 +669,18 @@ jobs:
             test-fault test_aes_cmac_verify_final_state_check test_aes_order_of_checks \
             test_aes_gcm_seal_busy_accounting test_aes_ccm_open_malformed test_init_accel \
             test_hash_order_of_checks test_hash_not_operational test_hash_handle_busy \
-            test_hash_handle_threads test_hash_handle_fork test_hash_handle_free
+            test_hash_handle_threads test_hash_handle_fork test_hash_handle_free \
+            test_tls_record_codes
       # The Rust tests behind the same feature: the header-against-exports
       # check, the DRBG handle wipe on free, the allocation-failure code, the
       # AES constructors' final state check, what the AES functions allocate and
       # that one refused its memory forms no slice and draws no IV,
       # the wipe of each AES and CMAC key handle on free and on a failed CMAC
-      # key derivation, the hash, HMAC and SHAKE functions when the module
+      # key derivation, the copies, the hold and the refusals of the TLS record
+      # functions, two threads that seal on one record key, the length of the
+      # ranges that may not overlap, `skip_bytes`, a record key freed after a
+      # failure or a fork and a module that fails during a record,
+      # the hash, HMAC and SHAKE functions when the module
       # fails, memory runs out or a message passes its length bound, the
       # comparison of byte strings when the module fails, and the pairwise
       # consistency failure of each key-generating family.
@@ -719,6 +724,15 @@ jobs:
                    aes::tests::longest_inputs_without_memory_form_no_slice \
                    aes::tests::cmac_key_new_derive_failure_wipes_and_releases \
                    aes::tests::every_key_handle_free_wipes_its_schedule_once \
+                   aes::record_tests::tls_record_copies \
+                   aes::record_tests::tls_record_handle_hold \
+                   aes::record_tests::tls_record_refusals_are_those_of_the_rust_key \
+                   aes::record_tests::tls_record_refused_before_the_record_is_read \
+                   aes::record_tests::tls_record_two_sealers \
+                   aes::record_tests::tls_record_ranges_cover_their_last_byte \
+                   aes::record_tests::tls_record_skip_bytes_are_exact \
+                   aes::record_tests::tls_record_free_after_a_failure_or_a_fork \
+                   aes::record_tests::tls_record_module_fails_during_a_call \
                    hash::fault_tests::hash_final_state_check \
                    hash::fault_tests::hash_handle_new \
                    hash::fault_tests::hash_handle_finalize_wipes \

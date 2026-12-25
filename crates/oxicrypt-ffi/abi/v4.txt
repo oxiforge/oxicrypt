@@ -443,3 +443,15 @@ oxi_hmac_sha3_384_verify(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t,
 oxi_hmac_sha3_512_verify(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *) -> int
 oxi_hmac_sha512_verify(const uint8_t *, uintptr_t, const uint8_t *, uintptr_t, const uint8_t *) -> int
 oxi_hmac_verify(OxiHmac *, const uint8_t *, uintptr_t) -> int
+oxi_aes_tls12_key_free(OxiAesTls12Key *) -> void
+oxi_aes_tls12_key_records_left(OxiAesTls12Key *, uint64_t *) -> int
+oxi_aes_tls12_open(OxiAesTls12Key *, const uint8_t *, uintptr_t, uint8_t *, uintptr_t, uint8_t *, uintptr_t *) -> int
+oxi_aes_tls12_open_key_new(const uint8_t *, uintptr_t, const uint8_t *, OxiAesTls12Key **) -> int
+oxi_aes_tls12_seal(OxiAesTls12Key *, uint8_t, const uint8_t *, uintptr_t, uint8_t *, uintptr_t, uintptr_t *) -> int
+oxi_aes_tls12_seal_key_new(const uint8_t *, uintptr_t, const uint8_t *, OxiAesTls12Key **) -> int
+oxi_aes_tls13_key_free(OxiAesTls13Key *) -> void
+oxi_aes_tls13_key_records_left(OxiAesTls13Key *, uint64_t *) -> int
+oxi_aes_tls13_open(OxiAesTls13Key *, const uint8_t *, uintptr_t, uint8_t *, uintptr_t, uint8_t *, uintptr_t *) -> int
+oxi_aes_tls13_open_key_new(const uint8_t *, uintptr_t, const uint8_t *, uint64_t, OxiAesTls13Key **) -> int
+oxi_aes_tls13_seal(OxiAesTls13Key *, uint8_t, const uint8_t *, uintptr_t, uintptr_t, uint8_t *, uintptr_t, uintptr_t *) -> int
+oxi_aes_tls13_seal_key_new(const uint8_t *, uintptr_t, const uint8_t *, OxiAesTls13Key **) -> int

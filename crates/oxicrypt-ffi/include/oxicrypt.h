@@ -30,9 +30,12 @@
  * 1. Its pointers. A NULL required pointer returns OXI_RESULT_NULL_POINTER
  *    (10), before any other check: the key handle, the DRBG handle, the key
  *    bytes of a `_key_new` whatever `key_len` is, and every buffer of fixed
- *    size (an IV, a counter, a data unit number, a tag, a MAC, `iv_out`,
- *    `tag_out`, `written`, and the `out` of a `_key_new` or
- *    `_key_invocations`). Then OXI_RESULT_INVALID_INPUT (5) is returned for
+ *    size (an IV, a salt, a counter, a data unit number, a tag, a MAC,
+ *    `iv_out`, `tag_out`, `content_type_out`, `written`, and the `out` of a
+ *    `_key_new`, a `_key_invocations` or a `_key_records_left`), and the
+ *    `record`, `record_out` and `content_out` of a TLS record function,
+ *    whatever their lengths. Then OXI_RESULT_INVALID_INPUT (5) is returned
+ *    for
  *    - a key handle of another mode;
  *    - any other pointer that is NULL with a non-zero length, the CCM nonce
  *      included: NULL with a length of 0 is an empty buffer;
@@ -44,11 +47,16 @@
  * 2. The module state: OXI_RESULT_NOT_OPERATIONAL (1).
  * 3. In a `_key_new`, the key length, OXI_RESULT_INVALID_INPUT (5), then the
  *    active profile, OXI_RESULT_ALGORITHM_RESTRICTED (6).
- * 4. In oxi_aes_gcm_seal, the DRBG handle: the active profile (6), a handle
- *    inherited from another process (5), a handle in use,
- *    OXI_RESULT_BUSY (32).
+ * 4. A handle that serves one call at a time.
+ *    - In oxi_aes_gcm_seal, the DRBG handle: the active profile (6), a
+ *      handle inherited from another process (5), a handle in use,
+ *      OXI_RESULT_BUSY (32).
+ *    - A TLS record key handle: one inherited from another process (5), one
+ *      in use (32). Then, in a seal or an open, one built for the other
+ *      direction (5), and one whose key is closed or at its limit,
+ *      OXI_RESULT_KEY_EXHAUSTED (34).
  * 5. The lengths and the other arguments, with the codes each function
- *    states.
+ *    states. The open of a TLS record reads the record's 5-byte header here.
  * 6. The operation, with its own codes.
  *
  * An operation allocates nothing before step 6, where memory that cannot be
@@ -150,11 +158,15 @@ typedef enum {
    length out of range or above `SIZE_MAX / 2`, overlapping ranges, a range past the top of
    the address space, a key handle of another mode, or a DRBG handle inherited across
    `fork`. An `oxi_aes_*_key_new*` function returns it for a key length other than 16, 24 or
-   32, for AES-XTS other than 32 or 64, and for a tag length, MAC length, data unit length,
-   count or limit out of range; `oxi_aes_xts_key_new` also returns it for a key whose two
-   halves are equal. The AES functions, the DRBG functions for their optional inputs, and the
-   digest, HMAC and SHAKE functions for the message return it for a NULL pointer with a
-   non-zero length where the pointer may be NULL with a length of 0.
+   32, for AES-XTS other than 32 or 64, for a TLS record key other than 16 or 32, and for a
+   tag length, MAC length, data unit length, count or limit out of range;
+   `oxi_aes_xts_key_new` also returns it for a key whose two halves are equal. A TLS record
+   function returns it for a key handle that another process built or that was built for the
+   other direction, for a content type of 0 to seal under TLS 1.3, and for a TLS 1.3 record
+   that verifies and holds no content type, which closes the key. The AES functions, the DRBG
+   functions for their optional inputs, and the digest, HMAC and SHAKE functions for the
+   message return it for a NULL pointer with a non-zero length where the pointer may be NULL
+   with a length of 0.
 
    The digest, HMAC and SHAKE functions also return it for:
 
@@ -200,7 +212,8 @@ typedef enum {
    Caller-allocated output buffer is smaller than the documented minimum. For AES-KWP,
    `out_cap` is below the wrapped length or, once the key has verified, below the unwrapped
    length. For `oxi_hash_finalize` and `oxi_hmac_finalize`, `out_cap` is below the length of
-   the digest or MAC. Nothing is written.
+   the digest or MAC. For a TLS record seal, `record_cap` is below the length of the record,
+   and for an open, `content_cap` is below that of the decrypted body. Nothing is written.
    */
   OXI_RESULT_BUFFER_TOO_SMALL = 11,
   /*
@@ -243,10 +256,10 @@ typedef enum {
   /*
    Cryptographic verification mismatched, or two compared strings differ.
 
-   Covers the tag of AES-GCM and AES-CCM, a CMAC, an HMAC, the integrity
-   check value of AES-KW and AES-KWP, and
-   signature verification (ECDSA `Ok(false)` from FIPS 186-5 §6.4.2,
-   and the other signature `_verify` functions). The semantic is uniform: "the
+   Covers the tag of AES-GCM, AES-CCM and a TLS record, a CMAC, an HMAC,
+   the integrity check value of AES-KW and AES-KWP, and signature
+   verification (ECDSA `Ok(false)` from FIPS 186-5 §6.4.2, and the other
+   signature `_verify` functions). The semantic is uniform: "the
    cryptographic verification primitive ran cleanly but the result
    disagrees with the claimed value." Distinct from
    [`OxiResult::InvalidInput`] (= 5), which signals input that failed
@@ -263,7 +276,9 @@ typedef enum {
    bytes: a KW plaintext below 16 bytes, a KW ciphertext below 24, a
    KWP ciphertext below 16, or any of these that is not a multiple of
    8; or an empty KWP plaintext. Or an AES-XTS input is not of the
-   key's data unit length.
+   key's data unit length. Or a TLS record to open is shorter than its
+   5-byte header, or its length field is under the least its version
+   allows or is not the length of what follows the header.
    */
   OXI_RESULT_LENGTH_MISMATCH = 23,
   /*
@@ -283,7 +298,9 @@ typedef enum {
    bytes or more under a nonce of n bytes, a KW plaintext of 2^54
    semiblocks of 8 bytes or more, a KW ciphertext above 2^54
    semiblocks, a KWP plaintext above 2^32 − 8 bytes or a KWP ciphertext
-   above 2^32. Or an AES-CBC input is empty.
+   above 2^32. Or the content and padding of a TLS record are above 2^14
+   bytes together, or the length field of one to open is above 2^14 + 17
+   in TLS 1.3 or 2^14 + 24 in TLS 1.2. Or an AES-CBC input is empty.
    */
   OXI_RESULT_INVALID_PAYLOAD_LENGTH = 26,
   /*
@@ -329,11 +346,11 @@ typedef enum {
    */
   OXI_RESULT_RBG_TOO_WEAK = 31,
   /*
-   The DRBG handle, or the hash, HMAC or SHAKE handle, is in use by
-   another call, or the module's seed path
-   was held by another thread for longer than its wait bound. No output
-   was written; retry after a pause. A call that finds the handle in use
-   changes nothing. When the seed path was busy, an `oxi_aes_gcm_seal`
+   The DRBG handle, or the TLS record key, hash, HMAC or SHAKE handle, is
+   in use by another call, or the module's seed path was held by another
+   thread for longer than its wait bound. No output was written; retry
+   after a pause. A call that finds the handle in use changes nothing.
+   When the seed path was busy, an `oxi_aes_gcm_seal`
    whose DRBG was due a reseed has spent one invocation of its key, and
    an instantiation leaves its DRBG handle uninstantiated.
    */
@@ -351,7 +368,9 @@ typedef enum {
    2^32 encryptions (SP 800-38D §8.3) or the lower limit it was given,
    and stays exhausted. An AES-CCM key refuses a call that would take its
    count past 2^61 block-cipher invocations (SP 800-38C §5.1) and leaves
-   the count as it was, so a shorter message may still succeed.
+   the count as it was, so a shorter message may still succeed. A TLS
+   record key has sealed 23,726,566 records or opened 2^64 − 1, or an
+   earlier failure has closed it, and it stays so.
    */
   OXI_RESULT_KEY_EXHAUSTED = 34,
   /*
@@ -454,6 +473,141 @@ typedef struct OxiAesGcmKey OxiAesGcmKey;
 typedef struct OxiAesKwKey OxiAesKwKey;
 
 /*
+ Opaque handle of an AES-GCM key for the records of one direction of a TLS
+ 1.2 connection (RFC 5288 §3): a write key of 16 or 32 bytes, its 4-byte
+ salt and a sequence number, which starts at 0 and which no function sets.
+ A seal uses the salt and the sequence number as the IV, and writes the
+ number into the record as its 8 explicit bytes (RFC 9325 §7.2.1). Built by
+ [`oxi_aes_tls12_seal_key_new`] or [`oxi_aes_tls12_open_key_new`], which
+ fix its direction, and released by [`oxi_aes_tls12_key_free`].
+
+ These handle types begin with a header that names the type, and their
+ functions refuse this handle with `InvalidInput = 5`: `OxiAesGcmKey`,
+ `OxiAesCcmKey`, `OxiAesCbcKey`, `OxiAesCtrKey`, `OxiAesKwKey`,
+ `OxiAesCmacKey`, `OxiAesXtsKey`, `OxiAesTls13Key`, `OxiHash`, `OxiHmac`
+ and `OxiShake`. Their free functions free nothing when given it. No other
+ handle type is checked: a function takes for it only a handle from that
+ type's own constructors, and this handle in its place is undefined
+ behaviour.
+
+ The handle serves one call at a time, since each seal and open changes
+ the sequence number. A call that finds another in progress returns
+ `Busy = 32` and changes nothing. [`oxi_aes_tls12_key_free`] requires that
+ no other thread is using the handle.
+
+ # When a key ends
+
+ A seal key seals 23,726,566 records, the whole number below 2^24.5 (RFC
+ 9325 §4.4), and an open key opens 2^64 − 1. A key at its limit returns
+ `KeyExhausted = 34` for every later seal or open, and so does a closed
+ key. These close a key:
+
+ - a seal that fails after it has taken its sequence number;
+ - an open whose tag does not verify. No constructor makes a key that
+   tolerates one: TLS 1.2 has no case in which a receiver continues after a
+   record fails.
+
+ [`oxi_aes_tls12_key_records_left`] gives 0 for a key that has ended.
+
+ # What the calling TLS implementation does
+
+ The module does what this header states and no more. The caller:
+
+ - gives every constructor key material that was newly established and that
+   no constructor of a seal key has had before. The same key bytes are
+   never set to seal a second time, in this handle or in another, because
+   the sequence number would start again at 0 and repeat every IV. They are
+   never set in a seal key and in an [`OxiAesGcmKey`] either. The module
+   cannot see this and does not check it;
+ - uses a key for one direction of one connection;
+ - never saves, restores or carries a record key to another process. After
+   the end of the process it runs a new handshake. A key used in a process
+   other than the one that built it, such as a forked child, is refused.
+   The check compares process ids: the system may give the id of a process
+   that has ended to a descendant of it, and two living processes in
+   different process-id namespaces can have one id;
+ - ends the connection when a seal or an open fails, and sends the alert
+   on that first failure, `bad_record_mac` for `TagMismatch = 22`;
+ - runs a new handshake when a key returns `KeyExhausted = 34` at its
+   limit, and sets the new keys in new record keys, or ends the connection.
+   TLS 1.2 has no key update;
+ - decides which content types and versions its connection state allows,
+   refuses empty handshake and alert records, parses alerts, and sends
+   every alert. A seal writes any content type it is given. An open returns
+   the type byte as it was received and does not return the version bytes.
+ */
+typedef struct OxiAesTls12Key OxiAesTls12Key;
+
+/*
+ Opaque handle of an AES-GCM key for the records of one direction of a TLS
+ 1.3 connection (RFC 8446 §5.2): a traffic key of 16 or 32 bytes, its
+ 12-byte IV value and a sequence number, which starts at 0 and which no
+ function sets. Each record is sealed or opened under the IV of RFC 8446
+ §5.3, which the module makes from the IV value and the sequence number.
+ Built by [`oxi_aes_tls13_seal_key_new`] or [`oxi_aes_tls13_open_key_new`],
+ which fix its direction, and released by [`oxi_aes_tls13_key_free`].
+
+ These handle types begin with a header that names the type, and their
+ functions refuse this handle with `InvalidInput = 5`: `OxiAesGcmKey`,
+ `OxiAesCcmKey`, `OxiAesCbcKey`, `OxiAesCtrKey`, `OxiAesKwKey`,
+ `OxiAesCmacKey`, `OxiAesXtsKey`, `OxiAesTls12Key`, `OxiHash`, `OxiHmac`
+ and `OxiShake`. Their free functions free nothing when given it. No other
+ handle type is checked: a function takes for it only a handle from that
+ type's own constructors, and this handle in its place is undefined
+ behaviour.
+
+ The handle serves one call at a time, since each seal and open changes
+ the sequence number. A call that finds another in progress returns
+ `Busy = 32` and changes nothing. [`oxi_aes_tls13_key_free`] requires that
+ no other thread is using the handle.
+
+ # When a key ends
+
+ A seal key seals 23,726,566 records, the whole number below 2^24.5 (RFC
+ 8446 §5.5), and an open key opens 2^64 − 1. A key at its limit returns
+ `KeyExhausted = 34` for every later seal or open, and so does a closed
+ key. These close a key:
+
+ - a seal that fails after it has taken its sequence number;
+ - an open whose tag does not verify, unless the key was built with a
+   `skip_bytes` above 0 and is still skipping;
+ - an open of a record that verifies and holds no content type.
+
+ [`oxi_aes_tls13_key_records_left`] gives 0 for a key that has ended.
+
+ # What the calling TLS implementation does
+
+ The module does what this header states and no more. The caller:
+
+ - gives every constructor key material that was newly established and that
+   no constructor of a seal key has had before. The same key bytes are
+   never set to seal a second time, in this handle or in another, because
+   the sequence number would start again at 0 and repeat every IV. They are
+   never set in a seal key and in an [`OxiAesGcmKey`] either. The module
+   cannot see this and does not check it;
+ - uses a key for one direction of one connection;
+ - never saves, restores or carries a record key to another process. After
+   the end of the process it runs a new handshake. A key used in a process
+   other than the one that built it, such as a forked child, is refused.
+   The check compares process ids: the system may give the id of a process
+   that has ended to a descendant of it, and two living processes in
+   different process-id namespaces can have one id;
+ - ends the connection when a seal or an open fails, and sends the alert
+   on that first failure: `bad_record_mac` for `TagMismatch = 22`, and
+   `unexpected_message` for a record with no content type. The one
+   exception is a `TagMismatch = 22` from a key that is still skipping,
+   which [`oxi_aes_tls13_key_records_left`] shows by giving a number above
+   0: the caller drops that record and continues;
+ - rekeys when a key returns `KeyExhausted = 34` at its limit, and sets the
+   new keys in new record keys (RFC 8446 §4.6.3), or ends the connection;
+ - decides which content types its connection state allows, refuses empty
+   handshake and alert records and a protected `change_cipher_spec`, drops
+   the unprotected `change_cipher_spec` of the compatibility mode before it
+   calls [`oxi_aes_tls13_open`], parses alerts, and sends every alert.
+ */
+typedef struct OxiAesTls13Key OxiAesTls13Key;
+
+/*
  Opaque AES-XTS key handle: a key of 32 or 64 bytes, Key1 then Key2, and
  its data unit length. Built by [`oxi_aes_xts_key_new`], released by
  [`oxi_aes_xts_key_free`], and refused with `InvalidInput = 5` by the
@@ -524,7 +678,8 @@ typedef struct OxiCtrDrbgAes256 OxiCtrDrbgAes256;
  recorded by the call holding the handle, so a handle a parent thread was instantiating
  for the first time at the fork is inherited too. A handle with no current instantiation and
  not in use at the fork is not refused: it returns `Uninstantiated = 8`, as in the parent. A process
- id reused after the parent exits is not detected.
+ id reused after the parent exits is not detected, and neither is a child in another
+ process-id namespace that has its parent's id.
 
  A call that finds the handle in use by another call of this process returns `Busy = 32` and
  changes nothing: retry after a pause. A hold inherited from a thread of the parent is not
@@ -564,7 +719,8 @@ typedef struct OxiEcdsaP384PrivateKey OxiEcdsaP384PrivateKey;
  a `fork` works in the child as in the parent, each continuing the same
  message. One a thread of the parent held is refused in the child with
  `InvalidInput = 5`, and the child frees it. A process id reused after the
- parent exits is not detected.
+ parent exits is not detected, and neither is a child in another process-id
+ namespace that has its parent's id.
  */
 typedef struct OxiHash OxiHash;
 
@@ -9330,6 +9486,417 @@ int oxi_aes_cmac_verify(const OxiAesCmacKey *key,
                         const uint8_t *mac);
 
 /*
+ Construct a handle that seals the records of one direction of a TLS 1.3
+ connection with AES-GCM, from a traffic key of `key_len` bytes, 16 or 32,
+ and the 12 bytes of its IV value at `iv` (RFC 8446 §7.3), with a sequence
+ number of 0.
+
+ On success the handle is written to `*out`; release it with
+ [`oxi_aes_tls13_key_free`]. A NULL `key`, whatever `key_len` is, `iv` or
+ `out` returns `NullPointer = 10`. A `key_len` above `SIZE_MAX / 2`, a
+ range that runs past the top of the address space, or an `out` that
+ overlaps `key` or `iv` returns `InvalidInput = 5`. A module that is not
+ operational returns `NotOperational = 1`, and a failed allocation
+ `Internal = 255`. Then a `key_len` other than 16 or 32 returns
+ `InvalidInput = 5`, and a key size at which the active profile does not
+ permit AES-GCM under TLS 1.3 `AlgorithmRestricted = 6`. The module state
+ is read again before the handle is written: when the module has failed,
+ the key is zeroized and released and `NotOperational = 1` is returned. A
+ module that fails after the first check can return that code in place of a
+ later one. On any failure `*out` is unchanged.
+
+ The key material must be new, and no seal key may have had it before. The
+ documentation of [`OxiAesTls13Key`] states this and what else the calling
+ TLS implementation does.
+
+ # Safety
+
+ `key` must be NULL or valid for reads of `key_len` bytes, `iv` NULL or
+ valid for reads of 12 bytes, and `out` NULL or valid for a write of one
+ pointer.
+ */
+int oxi_aes_tls13_seal_key_new(const uint8_t *key,
+                               uintptr_t key_len,
+                               const uint8_t *iv,
+                               OxiAesTls13Key **out);
+
+/*
+ Construct a handle that opens the records of one direction of a TLS 1.3
+ connection, from the peer's traffic key and IV value, as
+ [`oxi_aes_tls13_seal_key_new`] does for sealing.
+
+ `skip_bytes` is 0 for every key but that of a server that rejects early
+ data and has to skip the client's early records (RFC 8446 §4.2.10). Until
+ its first record opens, a key with a `skip_bytes` above 0 tolerates
+ records whose tag does not verify: [`oxi_aes_tls13_open`] refuses each as
+ it refuses any wrong tag, leaves the sequence number at 0 and adds the
+ length of the record's body, the bytes after its 5-byte header, to a
+ count. The record that takes the count past `skip_bytes` closes the key.
+ The caller derives `skip_bytes` from its `max_early_data_size`. The first
+ record that opens ends the tolerance for good. Any other key closes at the
+ first tag that does not verify.
+
+ The codes are those of [`oxi_aes_tls13_seal_key_new`], in its order:
+ `NullPointer = 10` for a NULL `key`, whatever `key_len` is, `iv` or `out`;
+ `InvalidInput = 5` for the other faults of the pointers and `key_len`;
+ `NotOperational = 1`; `Internal = 255` for a failed allocation;
+ `InvalidInput = 5` for a `key_len` other than 16 or 32;
+ `AlgorithmRestricted = 6`; and `NotOperational = 1` for a module that
+ fails while the key is built, which can take the place of either of the
+ two before it. No `skip_bytes` is refused. On any failure `*out` is
+ unchanged.
+
+ # Safety
+
+ As for [`oxi_aes_tls13_seal_key_new`].
+ */
+int oxi_aes_tls13_open_key_new(const uint8_t *key,
+                               uintptr_t key_len,
+                               const uint8_t *iv,
+                               uint64_t skip_bytes,
+                               OxiAesTls13Key **out);
+
+/*
+ Seal one TLS 1.3 record (RFC 8446 §5.2): `content_len` bytes of `content`,
+ of type `content_type`, and `padding_len` zero bytes, under the key's next
+ sequence number.
+
+ Buffers: `content`, `content_len` bytes, which may be NULL with a length
+ of 0; `record_out`, `record_cap` writable bytes; `written`, one writable
+ `uintptr_t`. The record is `5 + content_len + 1 + padding_len + 16` bytes,
+ header and tag included, `record_cap` is at least that, and `*written`
+ receives it. Bytes of `record_out` past the record are not written.
+
+ A NULL `k`, `record_out` or `written` returns `NullPointer = 10`. A handle
+ of another type, a NULL `content` with a non-zero length, a length above
+ `SIZE_MAX / 2`, a range that runs past the top of the address space, or an
+ overlap of an output or the handle with any other range, in-place
+ operation included, returns `InvalidInput = 5`. A module that is not
+ operational returns `NotOperational = 1`.
+
+ A handle built by another process returns `InvalidInput = 5`, one in use
+ by another call `Busy = 32`, one built to open `InvalidInput = 5`, and one
+ whose key is closed or has sealed 23,726,566 records `KeyExhausted = 34`.
+ A `content_type` of 0 then returns `InvalidInput = 5`, content and padding
+ that are together over 2^14 bytes `InvalidPayloadLength = 26`, and a
+ `record_cap` shorter than the record `BufferTooSmall = 11`. Staging memory
+ that cannot be had returns `Internal = 255`. Every refusal so far leaves
+ the key as it was.
+
+ The call then takes its sequence number. The module state is read again
+ before each output is written: when the module has failed,
+ `NotOperational = 1` is returned and the key is closed, so the number is
+ not used again. On any failure nothing of the record survives in the
+ caller's buffers: a record copied before a later copy is refused is
+ zeroed. A module that fails after its first check can also return 1 before
+ the number is taken, in place of a later code; the key is then as it was.
+
+ # Safety
+
+ `k` must be NULL or a live key handle, and every non-NULL buffer valid for
+ its stated length.
+ */
+int oxi_aes_tls13_seal(OxiAesTls13Key *k,
+                       uint8_t content_type,
+                       const uint8_t *content,
+                       uintptr_t content_len,
+                       uintptr_t padding_len,
+                       uint8_t *record_out,
+                       uintptr_t record_cap,
+                       uintptr_t *written);
+
+/*
+ Open one TLS 1.3 record (RFC 8446 §5.2) as the key's next.
+
+ Buffers: `record`, `record_len` bytes, one whole record with its 5-byte
+ header; `content_out`, `content_cap` writable bytes; `content_type_out`,
+ one writable byte; `written`, one writable `uintptr_t`.
+
+ `content_out` has room for the decrypted body, which is the content, one
+ byte of content type and the padding: `record_len - 21` bytes. The caller
+ provides that much for every record, since the length of the padding is
+ not known until the record is open. On success the content is at the start
+ of `content_out`, the rest of the decrypted body's length is zero and the
+ bytes past it are not written, `*content_type_out` is the content type,
+ and `*written` is the length of the content without its type and padding.
+
+ A NULL `k`, `record`, `content_out`, `content_type_out` or `written`
+ returns `NullPointer = 10`, whatever the lengths. A handle of another
+ type, a length above `SIZE_MAX / 2`, a range that runs past the top of the
+ address space, or an overlap of an output or the handle with any other
+ range, in-place operation included, returns `InvalidInput = 5`. A module
+ that is not operational returns `NotOperational = 1`.
+
+ A handle built by another process returns `InvalidInput = 5`, one in use
+ by another call `Busy = 32`, one built to seal `InvalidInput = 5`, and one
+ whose key is closed or has opened 2^64 − 1 records `KeyExhausted = 34`,
+ before any byte of the record is read. A length field over 2^14 + 17 then
+ returns `InvalidPayloadLength = 26`; a record shorter than its header, or
+ whose length field is under 17 or is not `record_len - 5`,
+ `LengthMismatch = 23`; and a `content_cap` shorter than the decrypted body
+ `BufferTooSmall = 11`. Staging memory that cannot be had returns
+ `Internal = 255`. Every refusal so far leaves the key as it was.
+
+ A tag that does not verify returns `TagMismatch = 22` and closes the key,
+ unless the key is skipping early data ([`oxi_aes_tls13_open_key_new`]). A
+ record that verifies and holds no content type returns `InvalidInput = 5`
+ and closes the key. The module state is read again after the record is
+ open and before each output is written: when the module has failed,
+ `NotOperational = 1` is returned in place of 0 and of either refusal. On
+ any failure nothing of the content survives in the caller's buffers: an
+ output copied before a later copy is refused is zeroed.
+
+ A module that fails after its first check can also return 1 before the tag
+ is checked or while the content is decrypted, in place of a later code; the
+ key is then as it was. Once the operation has run, what the record brought
+ about stays: the sequence number has advanced, the key is closed, or it may
+ skip fewer bytes. The failure is permanent, so no later call shows it.
+
+ # Safety
+
+ `k` must be NULL or a live key handle, and every non-NULL buffer valid for
+ its stated length.
+ */
+int oxi_aes_tls13_open(OxiAesTls13Key *k,
+                       const uint8_t *record,
+                       uintptr_t record_len,
+                       uint8_t *content_out,
+                       uintptr_t content_cap,
+                       uint8_t *content_type_out,
+                       uintptr_t *written);
+
+/*
+ Write to `*out` the records the key can still seal or open: 0 when it is
+ closed or at its limit.
+
+ A NULL `k` or `out` returns `NullPointer = 10`. A handle of another type,
+ or an `out` that overlaps the handle or runs past the top of the address
+ space, returns `InvalidInput = 5`. A module that is not operational
+ returns `NotOperational = 1`. A handle built by another process returns
+ `InvalidInput = 5`, and one in use by another call `Busy = 32`. The module
+ state is read again before the count is written: when the module has
+ failed, `NotOperational = 1` is returned. On any failure `*out` is
+ unchanged.
+
+ # Safety
+
+ `k` must be NULL or a live key handle, and `out` NULL or valid for a write
+ of one `uint64_t`.
+ */
+int oxi_aes_tls13_key_records_left(OxiAesTls13Key *k, uint64_t *out);
+
+/*
+ Free a TLS 1.3 record key handle, zeroizing its key schedule and its IV
+ value. NULL frees nothing. A handle of a type that [`OxiAesTls13Key`]
+ lists frees nothing and stays live, to be freed by its own type's free
+ function. No other type is checked for.
+
+ # Safety
+
+ `k` must be NULL or a live key handle that no other thread is using. A
+ TLS 1.3 handle is dangling once the call returns.
+ */
+void oxi_aes_tls13_key_free(OxiAesTls13Key *k);
+
+/*
+ Construct a handle that seals the records of one direction of a TLS 1.2
+ connection with AES-GCM, from a write key of `key_len` bytes, 16 or 32,
+ and its 4-byte salt at `salt`, with a sequence number of 0. `key` is
+ `client_write_key` or `server_write_key`, and `salt` is `client_write_IV`
+ or `server_write_IV` (RFC 5288 §3).
+
+ On success the handle is written to `*out`; release it with
+ [`oxi_aes_tls12_key_free`]. A NULL `key`, whatever `key_len` is, `salt` or
+ `out` returns `NullPointer = 10`. A `key_len` above `SIZE_MAX / 2`, a
+ range that runs past the top of the address space, or an `out` that
+ overlaps `key` or `salt` returns `InvalidInput = 5`. A module that is not
+ operational returns `NotOperational = 1`, and a failed allocation
+ `Internal = 255`. Then a `key_len` other than 16 or 32 returns
+ `InvalidInput = 5`, and a key size at which the active profile does not
+ permit AES-GCM under TLS 1.2 `AlgorithmRestricted = 6`. The module state
+ is read again before the handle is written: when the module has failed,
+ the key is zeroized and released and `NotOperational = 1` is returned. A
+ module that fails after the first check can return that code in place of a
+ later one. On any failure `*out` is unchanged.
+
+ The key material must be new, and no seal key may have had it before. The
+ documentation of [`OxiAesTls12Key`] states this and what else the calling
+ TLS implementation does.
+
+ # Safety
+
+ `key` must be NULL or valid for reads of `key_len` bytes, `salt` NULL or
+ valid for reads of 4 bytes, and `out` NULL or valid for a write of one
+ pointer.
+ */
+int oxi_aes_tls12_seal_key_new(const uint8_t *key,
+                               uintptr_t key_len,
+                               const uint8_t *salt,
+                               OxiAesTls12Key **out);
+
+/*
+ Construct a handle that opens the records of one direction of a TLS 1.2
+ connection, from the peer's write key and its salt, as
+ [`oxi_aes_tls12_seal_key_new`] does for sealing. The first record whose
+ tag does not verify closes the key.
+
+ The codes are those of [`oxi_aes_tls12_seal_key_new`], in its order:
+ `NullPointer = 10` for a NULL `key`, whatever `key_len` is, `salt` or
+ `out`; `InvalidInput = 5` for the other faults of the pointers and
+ `key_len`; `NotOperational = 1`; `Internal = 255` for a failed allocation;
+ `InvalidInput = 5` for a `key_len` other than 16 or 32;
+ `AlgorithmRestricted = 6`; and `NotOperational = 1` for a module that
+ fails while the key is built, which can take the place of either of the
+ two before it. On any failure `*out` is unchanged.
+
+ # Safety
+
+ As for [`oxi_aes_tls12_seal_key_new`].
+ */
+int oxi_aes_tls12_open_key_new(const uint8_t *key,
+                               uintptr_t key_len,
+                               const uint8_t *salt,
+                               OxiAesTls12Key **out);
+
+/*
+ Seal one TLS 1.2 record (RFC 5246 §6.2.3.3, RFC 5288 §3): `content_len`
+ bytes of `content`, of type `content_type`, which is any byte, under the
+ key's next sequence number. That number is written into the record as its
+ 8 explicit bytes.
+
+ Buffers: `content`, `content_len` bytes, which may be NULL with a length
+ of 0; `record_out`, `record_cap` writable bytes; `written`, one writable
+ `uintptr_t`. The record is `5 + 8 + content_len + 16` bytes, header and
+ tag included, `record_cap` is at least that, and `*written` receives it.
+ Bytes of `record_out` past the record are not written.
+
+ A NULL `k`, `record_out` or `written` returns `NullPointer = 10`. A handle
+ of another type, a NULL `content` with a non-zero length, a length above
+ `SIZE_MAX / 2`, a range that runs past the top of the address space, or an
+ overlap of an output or the handle with any other range, in-place
+ operation included, returns `InvalidInput = 5`. A module that is not
+ operational returns `NotOperational = 1`.
+
+ A handle built by another process returns `InvalidInput = 5`, one in use
+ by another call `Busy = 32`, one built to open `InvalidInput = 5`, and one
+ whose key is closed or has sealed 23,726,566 records `KeyExhausted = 34`.
+ Content over 2^14 bytes then returns `InvalidPayloadLength = 26`, and a
+ `record_cap` shorter than the record `BufferTooSmall = 11`. Staging memory
+ that cannot be had returns `Internal = 255`. Every refusal so far leaves
+ the key as it was.
+
+ The call then takes its sequence number. The module state is read again
+ before each output is written: when the module has failed,
+ `NotOperational = 1` is returned and the key is closed, so the number is
+ not used again. On any failure nothing of the record survives in the
+ caller's buffers: a record copied before a later copy is refused is
+ zeroed. A module that fails after its first check can also return 1 before
+ the number is taken, in place of a later code; the key is then as it was.
+
+ # Safety
+
+ `k` must be NULL or a live key handle, and every non-NULL buffer valid for
+ its stated length.
+ */
+int oxi_aes_tls12_seal(OxiAesTls12Key *k,
+                       uint8_t content_type,
+                       const uint8_t *content,
+                       uintptr_t content_len,
+                       uint8_t *record_out,
+                       uintptr_t record_cap,
+                       uintptr_t *written);
+
+/*
+ Open one TLS 1.2 record (RFC 5246 §6.2.3.3, RFC 5288 §3) as the key's
+ next. The tag covers the key's own sequence number, so a record that is
+ replayed or out of order does not verify, nor does the one after a record
+ that was lost.
+
+ Buffers: `record`, `record_len` bytes, one whole record with its 5-byte
+ header; `content_out`, `content_cap` writable bytes, at least the length
+ of the content, `record_len - 29`; `content_type_out`, one writable byte;
+ `written`, one writable `uintptr_t`. On success the content is at the
+ start of `content_out` and the bytes past it are not written,
+ `*content_type_out` is the type byte of the header, and `*written` is the
+ length of the content.
+
+ A NULL `k`, `record`, `content_out`, `content_type_out` or `written`
+ returns `NullPointer = 10`, whatever the lengths. A handle of another
+ type, a length above `SIZE_MAX / 2`, a range that runs past the top of the
+ address space, or an overlap of an output or the handle with any other
+ range, in-place operation included, returns `InvalidInput = 5`. A module
+ that is not operational returns `NotOperational = 1`.
+
+ A handle built by another process returns `InvalidInput = 5`, one in use
+ by another call `Busy = 32`, one built to seal `InvalidInput = 5`, and one
+ whose key is closed or has opened 2^64 − 1 records `KeyExhausted = 34`,
+ before any byte of the record is read. A length field over 2^14 + 24 then
+ returns `InvalidPayloadLength = 26`; a record shorter than its header, or
+ whose length field is under 24 or is not `record_len - 5`,
+ `LengthMismatch = 23`; and a `content_cap` shorter than the content
+ `BufferTooSmall = 11`. Staging memory that cannot be had returns
+ `Internal = 255`. Every refusal so far leaves the key as it was.
+
+ A tag that does not verify returns `TagMismatch = 22` and closes the key.
+ The module state is read again after the record is open and before each
+ output is written: when the module has failed, `NotOperational = 1` is
+ returned in place of 0 and of 22. On any failure nothing of the content
+ survives in the caller's buffers: an output copied before a later copy is
+ refused is zeroed.
+
+ A module that fails after its first check can also return 1 before the tag
+ is checked or while the content is decrypted, in place of a later code; the
+ key is then as it was. Once the operation has run, what the record brought
+ about stays: the sequence number has advanced, or the key is closed. The
+ failure is permanent, so no later call shows it.
+
+ # Safety
+
+ `k` must be NULL or a live key handle, and every non-NULL buffer valid for
+ its stated length.
+ */
+int oxi_aes_tls12_open(OxiAesTls12Key *k,
+                       const uint8_t *record,
+                       uintptr_t record_len,
+                       uint8_t *content_out,
+                       uintptr_t content_cap,
+                       uint8_t *content_type_out,
+                       uintptr_t *written);
+
+/*
+ Write to `*out` the records the key can still seal or open: 0 when it is
+ closed or at its limit.
+
+ A NULL `k` or `out` returns `NullPointer = 10`. A handle of another type,
+ or an `out` that overlaps the handle or runs past the top of the address
+ space, returns `InvalidInput = 5`. A module that is not operational
+ returns `NotOperational = 1`. A handle built by another process returns
+ `InvalidInput = 5`, and one in use by another call `Busy = 32`. The module
+ state is read again before the count is written: when the module has
+ failed, `NotOperational = 1` is returned. On any failure `*out` is
+ unchanged.
+
+ # Safety
+
+ `k` must be NULL or a live key handle, and `out` NULL or valid for a write
+ of one `uint64_t`.
+ */
+int oxi_aes_tls12_key_records_left(OxiAesTls12Key *k, uint64_t *out);
+
+/*
+ Free a TLS 1.2 record key handle, zeroizing its key schedule and its
+ salt. NULL frees nothing. A handle of a type that [`OxiAesTls12Key`]
+ lists frees nothing and stays live, to be freed by its own type's free
+ function. No other type is checked for.
+
+ # Safety
+
+ `k` must be NULL or a live key handle that no other thread is using. A
+ TLS 1.2 handle is dangling once the call returns.
+ */
+void oxi_aes_tls12_key_free(OxiAesTls12Key *k);
+
+/*
  Deprecated: use `oxi_hmac_drbg_sha256_new_rbg`, which constructs an
  `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
  the next ABI number.
@@ -11475,8 +12042,8 @@ int oxi_hash_update(OxiHash *h, const uint8_t *data_ptr, uintptr_t data_len);
 int oxi_hash_finalize(OxiHash *h, uint8_t *out, uintptr_t out_cap);
 
 /*
- Free a hash handle. NULL is a no-op, and a handle of another type is not
- freed and stays live.
+ Free a hash handle. NULL is a no-op, and an HMAC, SHAKE or AES key handle
+ is not freed and stays live. No other type is checked for.
 
  Works in every module state. The hash state is zeroized, then every byte
  of the handle, before its memory is released. Freeing a handle another
@@ -11864,8 +12431,8 @@ int oxi_hmac_finalize(OxiHmac *h, uint8_t *mac_out, uintptr_t mac_cap);
 int oxi_hmac_verify(OxiHmac *h, const uint8_t *mac, uintptr_t mac_len);
 
 /*
- Free an HMAC handle. NULL is a no-op, and a handle of another type is not
- freed and stays live.
+ Free an HMAC handle. NULL is a no-op, and a hash, SHAKE or AES key handle
+ is not freed and stays live. No other type is checked for.
 
  Works in every module state. The keyed state is zeroized, then every byte
  of the handle, before its memory is released. Freeing a handle another
@@ -12010,8 +12577,8 @@ int oxi_shake_update(OxiShake *h, const uint8_t *data_ptr, uintptr_t data_len);
 int oxi_shake_squeeze(OxiShake *h, uint8_t *out, uintptr_t out_len);
 
 /*
- Free a SHAKE handle. NULL is a no-op, and a handle of another type is not
- freed and stays live.
+ Free a SHAKE handle. NULL is a no-op, and a hash, HMAC or AES key handle
+ is not freed and stays live. No other type is checked for.
 
  Works in every module state. The sponge state is zeroized, then every
  byte of the handle, before its memory is released. Freeing a handle

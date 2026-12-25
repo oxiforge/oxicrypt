@@ -17,7 +17,7 @@ extern "C" {
 /* Simulates a fixed entropy source: later seed draws are served from seed[0..len) in order. Requires the fault-injection feature. */
 void oxi_test_set_seed_stream(const uint8_t *seed, uintptr_t len);
 
-/* Simulates another thread using the handle: on non-zero takes the hold for this process, 0 releases it. Requires the fault-injection feature. */
+/* Simulates another thread using the handle: on non-zero takes the hold for this process, 0 releases it. The handle is NULL or live, and no call is using it. Requires the fault-injection feature. */
 void oxi_test_hold_busy(OxiDrbg *h, int on);
 
 /* As oxi_test_hold_busy, for a hash handle. Requires the fault-injection feature. */
@@ -28,6 +28,18 @@ void oxi_test_hold_hmac(OxiHmac *h, int on);
 
 /* As oxi_test_hold_busy, for a SHAKE handle. Requires the fault-injection feature. */
 void oxi_test_hold_shake(OxiShake *h, int on);
+
+/* As oxi_test_hold_busy, for a TLS 1.3 record key handle. Requires the fault-injection feature. */
+void oxi_test_hold_tls13_key(OxiAesTls13Key *k, int on);
+
+/* As oxi_test_hold_busy, for a TLS 1.2 record key handle. Requires the fault-injection feature. */
+void oxi_test_hold_tls12_key(OxiAesTls12Key *k, int on);
+
+/* Sets the sequence number of a TLS 1.3 record key, so that a test reaches the key's limit without the records before it. On a seal key this repeats IVs. Requires the fault-injection feature. */
+void oxi_test_set_tls13_sequence(OxiAesTls13Key *k, uint64_t sequence);
+
+/* As oxi_test_set_tls13_sequence, for a TLS 1.2 record key handle. Requires the fault-injection feature. */
+void oxi_test_set_tls12_sequence(OxiAesTls12Key *k, uint64_t sequence);
 
 /* Simulates a pairwise consistency test failure in the next key generation of each of ML-DSA, ML-KEM, ECDSA, ECDH and RSA (on non-zero arms all five, 0 disarms them): each returns 3 and the module enters its error state. Ed25519 is not armed: no C function runs the Ed25519 pairwise consistency test. SLH-DSA is not armed: oxi_test_corrupt_next_pk_slh_dsa arms it. Requires the fault-injection feature. */
 void oxi_test_corrupt_next_key(int on);

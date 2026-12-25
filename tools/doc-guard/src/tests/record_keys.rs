@@ -1,6 +1,8 @@
 //! The source of the TLS record keys, against "TLS record keys" of
-//! `prd/aes.md`: what a default build lets a caller reach, and the scan that
-//! finds the padding of a TLS 1.3 record.
+//! `prd/aes.md`: what a default build lets a caller reach, the duties its
+//! documentation states in Rust and in C, what the header states about an
+//! open and about the handle types that refuse a record key, and the scan
+//! that finds the padding of a TLS 1.3 record.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -10,6 +12,7 @@
 use super::comparison_sources::{branches, keywords};
 use super::hash_sources::{bodies, calls, changed, collapsed, production_code, workspace_sources};
 use super::slh_dsa_buffers::{first_top_level, matching_close};
+use super::{FFI_HEADER, header_contract, read_doc};
 
 const AES_SOURCES: &str = "crates/oxicrypt-aes/src/";
 const SHARED_STATE: &str = "crates/oxicrypt-aes/src/record_key.rs";
@@ -331,6 +334,287 @@ fn exposures(key: &RecordKeyType) -> [Change; 7] {
             format!("{name}: named in crates/oxicrypt-aes/src/lib.rs: pub fn sequence_of"),
         ),
     ]
+}
+
+// ----- the caller's duties -----
+
+/// What the caller does for a record key, one entry for each item of the
+/// list, as phrases that the documentation of the type states. The phrases
+/// name no item of either language, so the same ones are in all four texts.
+const DUTIES: [&[&str]; 6] = [
+    &[
+        "key material that was newly established and that no",
+        "of a seal key has had before",
+        "are never set to seal a second time",
+        "would start again at 0 and repeat every IV",
+        "They are never set in a seal key and in a",
+        "The module cannot see this and does not check it",
+    ],
+    &["uses a key for one direction of one connection"],
+    &[
+        "never saves, restores or carries a record key to another process",
+        "After the end of the process it runs a new handshake",
+        "such as a forked child, is refused",
+        "two living processes in different process-id namespaces can have one id",
+    ],
+    &[
+        "ends the connection when a seal or an open fails, and sends the alert on that first \
+         failure",
+        "`bad_record_mac` for",
+    ],
+    &[
+        "sets the new keys in new record keys",
+        "or ends the connection",
+    ],
+    &[
+        "decides which content types",
+        "refuses empty handshake and alert records",
+        "parses alerts",
+        "and sends every alert",
+    ],
+];
+
+/// The phrases of one TLS version alone.
+const TLS13_DUTIES: &[&str] = &[
+    "`unexpected_message` for a record with no content type",
+    "The one exception is a",
+    "from a key that is still skipping",
+    "the caller drops that record and continues",
+    "rekeys when a key returns",
+    "(RFC 8446 §4.6.3)",
+    "a protected `change_cipher_spec`",
+    "drops the unprotected `change_cipher_spec` of the compatibility mode before it calls",
+];
+const TLS12_DUTIES: &[&str] = &[
+    "runs a new handshake when a key returns",
+    "TLS 1.2 has no key update",
+    "and versions its connection state allows",
+    "does not return the version bytes",
+];
+
+const DUTIES_HEADING: &str = "# What the calling TLS implementation does ";
+
+/// The documentation of the record key type `name` in `src`, a Rust source
+/// or the C header, as one line.
+fn type_docs(src: &str, name: &str) -> String {
+    let docs = if src.contains("/*") && src.contains("typedef struct") {
+        let at = src
+            .find(&format!("*/\ntypedef struct {name} {name};"))
+            .unwrap_or_else(|| panic!("no {name} under a comment"));
+        let start = src[..at].rfind("/*").expect("the comment begins") + 2;
+        src[start..at].to_owned()
+    } else {
+        let at = src
+            .find(&format!("\npub struct {name} {{"))
+            .unwrap_or_else(|| panic!("no {name}"));
+        let mut lines: Vec<&str> = src[..at]
+            .lines()
+            .rev()
+            .map_while(|line| line.strip_prefix("///"))
+            .collect();
+        lines.reverse();
+        lines.join("\n")
+    };
+    docs.split_whitespace().collect::<Vec<_>>().join(" ") + " "
+}
+
+/// The duties that `docs`, the documentation of a record key of one TLS
+/// version, does not state, and a list of more or fewer items than the
+/// others.
+fn duty_faults(docs: &str, version: &[&str]) -> Vec<String> {
+    let Some((_, duties)) = docs.split_once(DUTIES_HEADING) else {
+        return vec!["no list of duties".to_owned()];
+    };
+    // An example follows the list in the rustdoc.
+    let duties = duties.split(" # Example ").next().unwrap_or_default();
+    let mut faults: Vec<String> = DUTIES
+        .iter()
+        .copied()
+        .flatten()
+        .chain(version)
+        .filter(|phrase| !duties.contains(**phrase))
+        .map(|phrase| format!("not stated: {phrase}"))
+        .collect();
+    let items = duties.matches(" - ").count();
+    if items != DUTIES.len() {
+        faults.push(format!("{items} duties, not {}", DUTIES.len()));
+    }
+    faults
+}
+
+/// The documentation of the two Rust record keys and of the two C handle
+/// types tells a caller the same duties. The module checks few of them, so
+/// a text that lacks one is all that keeps a caller from an IV repeated.
+///
+/// The test compares phrases. Whether a sentence around a phrase says the
+/// opposite needs a reader.
+#[test]
+fn record_key_docs_state_the_callers_duties() {
+    let files = aes_sources();
+    let read = |file: &str| {
+        let found = files.iter().find(|(name, _)| name == file);
+        found.map(|(_, src)| src.clone()).expect("a listed file")
+    };
+    let header = read_doc(FFI_HEADER);
+    let mut removed = 0;
+    for (src, name, version) in [
+        (read(TLS13), "Tls13RecordKey", TLS13_DUTIES),
+        (read(TLS12), "Tls12RecordKey", TLS12_DUTIES),
+        (header.clone(), "OxiAesTls13Key", TLS13_DUTIES),
+        (header, "OxiAesTls12Key", TLS12_DUTIES),
+    ] {
+        let docs = type_docs(&src, name);
+        assert_eq!(duty_faults(&docs, version), Vec::<String>::new(), "{name}");
+        for phrase in DUTIES.iter().copied().flatten().chain(version) {
+            let faults = duty_faults(&docs.replace(phrase, ""), version);
+            assert_eq!(faults, [format!("not stated: {phrase}")], "{name}");
+            removed += 1;
+        }
+        let shorter = docs.replacen(" - uses a key", " uses a key", 1);
+        assert_eq!(
+            duty_faults(&shorter, version),
+            ["5 duties, not 6"],
+            "{name}"
+        );
+    }
+    assert_eq!(removed, 100);
+}
+
+/// What a caller of each open has to read in the header: the bytes that
+/// `content_out` has room for, and that a wrong tag closes the key.
+const OPEN_CONTRACTS: [(&str, [&str; 2]); 2] = [
+    (
+        "oxi_aes_tls13_open",
+        [
+            "`content_out` has room for the decrypted body, which is the content, one byte of \
+             content type and the padding: `record_len - 21` bytes.",
+            "A tag that does not verify returns `TagMismatch = 22` and closes the key, unless \
+             the key is skipping early data",
+        ],
+    ),
+    (
+        "oxi_aes_tls12_open",
+        [
+            "`content_out`, `content_cap` writable bytes, at least the length of the content, \
+             `record_len - 29`;",
+            "A tag that does not verify returns `TagMismatch = 22` and closes the key.",
+        ],
+    ),
+];
+
+/// The statements of [`OPEN_CONTRACTS`] that `header` lacks.
+fn open_contract_faults(header: &str) -> Vec<String> {
+    let mut faults = Vec::new();
+    for (name, statements) in OPEN_CONTRACTS {
+        let text = header_contract(header, name).map(|(comment, _)| collapsed(comment));
+        for statement in statements {
+            if !text.as_deref().is_some_and(|t| t.contains(statement)) {
+                faults.push(format!("{name}: does not say `{statement}`"));
+            }
+        }
+    }
+    faults
+}
+
+/// The header gives a caller the size of `content_out` for each version and
+/// says that a wrong tag closes the key. A contract with another size, or one
+/// that says the key stays open, is a fault.
+#[test]
+fn header_states_the_open_size_and_the_close() {
+    let header = read_doc(FFI_HEADER);
+    assert_eq!(open_contract_faults(&header), Vec::<String>::new());
+    let closes = "returns `TagMismatch = 22` and closes";
+    for ((name, [size, close]), (old, new)) in OPEN_CONTRACTS.into_iter().zip([
+        ("`record_len - 21`", "`record_len - 22`"),
+        ("`record_len - 29`", "`record_len - 13`"),
+    ]) {
+        assert_eq!(
+            open_contract_faults(&changed(&header, old, new)),
+            [format!("{name}: does not say `{size}`")]
+        );
+        let (_, params) = header_contract(&header, name).expect("a contract");
+        let (before, after) = header
+            .split_once(&format!("\nint {name}({params}"))
+            .expect("a declaration");
+        let at = before
+            .rfind(closes)
+            .expect("the statement of this function");
+        let open = before[at..].replacen("and closes", "and leaves open", 1);
+        let changed = format!("{}{open}\nint {name}({params}{after}", &before[..at]);
+        assert_eq!(
+            open_contract_faults(&changed),
+            [format!("{name}: does not say `{close}`")]
+        );
+    }
+}
+
+// ----- the handle types that check a handle -----
+
+/// The handle types of the C interface whose allocations begin with the
+/// header that names the type, in the order of their names: those that
+/// `mode_keys!` in `aes`, the text of the AES handles, and `family!` in
+/// `hash`, the text of the hash handles, define.
+///
+/// A type that is given the header in another way is not seen.
+fn types_with_a_header(header: &str, aes: &str, hash: &str) -> Vec<String> {
+    let (aes, hash) = (production_code(aes), production_code(hash));
+    let mut types: Vec<String> = header
+        .lines()
+        .filter_map(|line| line.strip_prefix("typedef struct Oxi"))
+        .filter_map(|rest| rest.split_once(' '))
+        .map(|(name, _)| format!("Oxi{name}"))
+        .filter(|name| {
+            aes.contains(&format!(" => {name}, ")) || hash.contains(&format!(": {name}, 0x"))
+        })
+        .collect();
+    types.sort_unstable();
+    types
+}
+
+/// The handle types that `docs`, the documentation of a record key handle,
+/// says refuse it, in the order of their names.
+fn types_said_to_refuse(docs: &str) -> Vec<String> {
+    let list = docs
+        .split_once("refuse this handle with `InvalidInput = 5`: ")
+        .and_then(|(_, rest)| rest.split_once(". "))
+        .map_or("", |(list, _)| list);
+    let mut types: Vec<String> = list
+        .split('`')
+        .filter(|word| word.starts_with("Oxi"))
+        .map(str::to_owned)
+        .collect();
+    types.sort_unstable();
+    types
+}
+
+/// The header names, for each record key handle, exactly the other handle
+/// types whose functions read the type of a handle before they use it. A
+/// caller who relied on a wrong name in the list would get undefined
+/// behaviour and no refusal.
+#[test]
+fn header_names_the_types_that_refuse_a_record_key() {
+    let header = read_doc(FFI_HEADER);
+    let aes = read_doc("crates/oxicrypt-ffi/src/aes.rs");
+    let hash = read_doc("crates/oxicrypt-ffi/src/hash.rs");
+    let types = types_with_a_header(&header, &aes, &hash);
+    assert_eq!(types.len(), 12, "{types:?}");
+
+    let fewer = |aes: &str, hash: &str| types_with_a_header(&header, aes, hash).len();
+    let without_xts = changed(&aes, "XtsKey => OxiAesXtsKey, 7;", "");
+    assert_eq!(fewer(&without_xts, &hash), 11);
+    let without_shake = changed(&hash, ": OxiShake, 0x", ": Other, 0x");
+    assert_eq!(fewer(&aes, &without_shake), 11);
+
+    for name in ["OxiAesTls13Key", "OxiAesTls12Key"] {
+        let mut others = types.clone();
+        others.retain(|other| other != name);
+        let docs = type_docs(&header, name);
+        assert_eq!(types_said_to_refuse(&docs), others, "{name}");
+        // One left out, and one that does not check.
+        for (from, to) in [("`OxiHmac`", "it"), ("`OxiHmac`", "`OxiDrbg`")] {
+            assert_ne!(types_said_to_refuse(&changed(&docs, from, to)), others);
+        }
+    }
 }
 
 // ----- the padding scan -----

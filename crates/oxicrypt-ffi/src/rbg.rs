@@ -169,7 +169,8 @@ drbg_kinds!(
 /// recorded by the call holding the handle, so a handle a parent thread was instantiating
 /// for the first time at the fork is inherited too. A handle with no current instantiation and
 /// not in use at the fork is not refused: it returns `Uninstantiated = 8`, as in the parent. A process
-/// id reused after the parent exits is not detected.
+/// id reused after the parent exits is not detected, and neither is a child in another
+/// process-id namespace that has its parent's id.
 ///
 /// A call that finds the handle in use by another call of this process returns `Busy = 32` and
 /// changes nothing: retry after a pause. A hold inherited from a thread of the parent is not
@@ -891,7 +892,7 @@ const FREE_FILL: u8 = 0xA5;
 ///
 /// `h` must be non-NULL and point to a live `T` in an allocation the global
 /// allocator made with the layout of `T` (by `construct`, `alloc_handle` of
-/// `drbg.rs`, the AES `key_new`, or `new_handle` of `hash.rs`), which no
+/// `drbg.rs`, the AES `key_new_with_iv`, or `new_handle` of `hash.rs`), which no
 /// other thread is using and which is released once.
 pub(crate) unsafe fn wipe_and_free<T>(h: *mut T) {
     let layout = Layout::new::<T>();

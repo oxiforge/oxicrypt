@@ -883,7 +883,8 @@ impl State {
             let i = pick(input, self.slots.len());
             let s = &mut self.slots[i];
             s.held = !s.held;
-            // SAFETY: `s.h` is a live handle of its algorithm's type.
+            // SAFETY: `s.h` is a live handle of its algorithm's type that no
+            // call is using.
             unsafe { (type_of(s.algorithm.kind()).hold)(s.h, c_int::from(s.held)) };
         }
     }
@@ -971,8 +972,8 @@ fn by_handle(a: &Algorithm, key: &[u8], data: &[u8], split: usize, len: usize) -
 
 fn free_slot(slot: &Slot) {
     let t = type_of(slot.algorithm.kind());
-    // SAFETY: the handle is live and of this type, and its owner has been
-    // taken from the state, so it is freed once.
+    // SAFETY: the handle is live, of this type and in use by no call, and its
+    // owner has been taken from the state, so it is freed once.
     let freed = unsafe {
         (t.hold)(slot.h, 0);
         freed_bytes_zero(t.free, slot.h)

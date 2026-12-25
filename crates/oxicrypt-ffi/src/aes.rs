@@ -4,6 +4,9 @@
 //! count apply to every call on the handle. A key is 16, 24 or 32 bytes, and
 //! an XTS key, which is two AES keys, 32 or 64.
 //!
+//! The protection of TLS 1.3 and TLS 1.2 records with AES-GCM counts as two
+//! modes here, each with its handle type. Their keys are 16 or 32 bytes.
+//!
 //! # Lifecycle
 //!
 //! ```c
@@ -37,6 +40,11 @@
 //! handle drops its Rust key, which zeroizes the key schedule, then
 //! zeroizes every byte of the allocation.
 //!
+//! Any number of threads may use one handle at once, except a TLS record
+//! handle, which serves one call at a time because each seal and open
+//! changes its sequence number. A call takes the handle's hold word, reaches
+//! the Rust key only while it has it, and gives it back however it ends.
+//!
 //! # Check order
 //!
 //! Every function but the free functions checks in this order and returns
@@ -45,13 +53,16 @@
 //! 1. Its pointers, the NULL ones first. A NULL required pointer returns
 //!    `NullPointer = 10`: the key handle, the DRBG handle, the key bytes of
 //!    a `_key_new` whatever `key_len` is, and every buffer of fixed size
-//!    (an IV, a counter, a data unit number, a tag, a MAC, `iv_out`,
-//!    `tag_out`, `written`, and the `out` of a `_key_new` or
-//!    `_key_invocations`). Then
+//!    (an IV, a salt, a counter, a data unit number, a tag, a MAC, `iv_out`,
+//!    `tag_out`, `content_type_out`, `written`, and the `out` of a `_key_new`
+//!    or a count query, which is a `_key_invocations` or a
+//!    `_key_records_left`), and `record`, `record_out` and `content_out` of a
+//!    TLS record function, whatever their lengths. Then
 //!    `InvalidInput = 5` for a handle whose header names another mode or
 //!    whose magic is wrong; a NULL optional pointer, which is every other
-//!    pointer, the CCM nonce included, with a non-zero length; a length
-//!    above `isize::MAX`; a range that ends past the top of the address
+//!    pointer, the CCM nonce included, with a non-zero length; a length,
+//!    `padding_len` included, above `isize::MAX`; a range that ends past the
+//!    top of the address
 //!    space; and a writable range that shares a byte with any other range.
 //!    The key handle and the DRBG handle count as writable ranges, since a
 //!    call updates the key's count and the DRBG's hold, so an input that
@@ -63,12 +74,18 @@
 //!    length before it, `InvalidInput = 5`. A handle exists only for a key
 //!    the profile permits, and the profile does not change in a process, so
 //!    only a `_key_new` returns a code here.
-//! 4. The DRBG handle of `oxi_aes_gcm_seal`, taken as `oxi_drbg_generate`
-//!    takes it: a DRBG the profile does not permit returns
-//!    `AlgorithmRestricted = 6`, a handle inherited from another process
-//!    `InvalidInput = 5`, and a handle in use `Busy = 32`.
-//! 5. The lengths and the other arguments, by the function of
-//!    `oxicrypt-aes` the mode's Rust function calls for them:
+//! 4. The handle that serves one call at a time:
+//!    - The DRBG handle of `oxi_aes_gcm_seal`, taken as `oxi_drbg_generate`
+//!      takes it: a DRBG the profile does not permit returns
+//!      `AlgorithmRestricted = 6`, a handle inherited from another process
+//!      `InvalidInput = 5`, and a handle in use `Busy = 32`.
+//!    - A TLS record handle: one inherited from another process returns
+//!      `InvalidInput = 5`, and one in use `Busy = 32`. Then, on a seal or an
+//!      open, one built for the other direction returns `InvalidInput = 5`,
+//!      and one whose key is closed or at its limit `KeyExhausted = 34`,
+//!      before any byte of a record is read.
+//! 5. The lengths and the other arguments. The first five entries use the
+//!    function of `oxicrypt-aes` that the mode's Rust function calls:
 //!    - GCM: `InvalidPayloadLength = 26` for a text above 2^36 − 32 bytes,
 //!      then `InvalidAadLength = 27` for associated data above 2^61 − 1
 //!      bytes.
@@ -85,6 +102,11 @@
 //!      wrapped length.
 //!    - XTS: `LengthMismatch = 23` for an input whose length is not the
 //!      key's data unit length.
+//!    - A TLS record: `InvalidInput = 5` for a TLS 1.3 content type of 0,
+//!      `InvalidPayloadLength = 26` for content and padding, or a record,
+//!      over its limit, `LengthMismatch = 23` for a record whose length field
+//!      is under the minimum or disagrees with `record_len`, then
+//!      `BufferTooSmall = 11`. An open reads the 5-byte header here.
 //!    - A `_key_new`: `InvalidInput = 5` for a tag length, MAC length,
 //!      data unit length, count or limit outside its range, and for an XTS
 //!      key whose two halves are equal.
@@ -96,7 +118,8 @@
 //!    A reseed that returns `Busy` costs one invocation, since the count is
 //!    reserved before the IV is drawn. `oxi_aes_kwp_unwrap` and its inverse
 //!    compare `out_cap` with the unwrapped length only here, once the key
-//!    has verified.
+//!    has verified. A TLS record seal has its memory before it takes a
+//!    sequence number, so `Internal = 255` leaves the key as it was.
 //!
 //! No operation allocates before step 6. An operation that stages its output
 //! allocates for it first in step 6, before it forms a slice over an input
@@ -119,13 +142,20 @@
 //! that does not verify included, nothing of the call's output survives in
 //! the caller's buffers. This crate's staging buffer, outside the module
 //! boundary, is zeroized when the call returns.
+//!
+//! A seal of a TLS record whose copy is refused has spent a sequence number
+//! on a record the caller does not have. Its Rust key is zeroized and left
+//! empty, so the handle is closed and seals nothing more, under that number
+//! or another.
 
 pub(crate) use self::handle::{KEY_MAGIC, OxiKeyHeader, distinct};
-use self::handle::{ModeKey, handle_key, handle_span, key_free, key_new};
+use self::handle::{ModeKey, handle_key, handle_span, key_free, key_new, key_new_with_iv};
 use crate::error::OxiResult as R;
 use crate::hash::Staging;
-use crate::rbg::{DrbgKind, OxiDrbg, with_held, write_out};
+use crate::rbg::{DrbgKind, OxiDrbg, current_process, with_held, write_out};
+use core::cell::UnsafeCell;
 use core::ffi::c_int;
+use core::sync::atomic::{AtomicU64, Ordering};
 use oxicrypt_aes::ccm::check_ccm_lengths;
 use oxicrypt_aes::kw::{
     check_kw_ciphertext_len, check_kw_plaintext_len, check_kwp_ciphertext_len, kwp_wrapped_len,
@@ -133,13 +163,13 @@ use oxicrypt_aes::kw::{
 use oxicrypt_aes::modes::{check_cbc_len, check_gcm_lengths};
 use oxicrypt_aes::xts::check_xts_len;
 use oxicrypt_aes::{
-    CbcKey, CcmKey, CtrKey, GcmKey, KwKey, ModeError, XtsKey, cbc_decrypt, cbc_encrypt,
-    ccm_decrypt, ccm_encrypt, ctr, gcm_decrypt, gcm_encrypt, kw_unwrap, kw_unwrap_inverse, kw_wrap,
-    kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse, kwp_wrap, kwp_wrap_inverse, xts_decrypt,
-    xts_encrypt,
+    CbcKey, CcmKey, CtrKey, GcmKey, KwKey, ModeError, Tls12RecordKey, Tls13RecordKey, XtsKey,
+    cbc_decrypt, cbc_encrypt, ccm_decrypt, ccm_encrypt, ctr, gcm_decrypt, gcm_encrypt, kw_unwrap,
+    kw_unwrap_inverse, kw_wrap, kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse, kwp_wrap,
+    kwp_wrap_inverse, xts_decrypt, xts_encrypt,
 };
 use oxicrypt_cmac::{CmacKey, cmac, cmac_verify};
-use oxicrypt_module::require_operational;
+use oxicrypt_module::{Error, require_operational};
 
 /// Opaque AES-GCM key handle: a key of 16, 24 or 32 bytes and its count of
 /// encryptions. Built by the `oxi_aes_gcm_key_new` functions, released by
@@ -245,13 +275,149 @@ pub struct OxiAesXtsKey {
     _opaque: [u8; 0],
 }
 
+/// Opaque handle of an AES-GCM key for the records of one direction of a TLS
+/// 1.3 connection (RFC 8446 §5.2): a traffic key of 16 or 32 bytes, its
+/// 12-byte IV value and a sequence number, which starts at 0 and which no
+/// function sets. Each record is sealed or opened under the IV of RFC 8446
+/// §5.3, which the module makes from the IV value and the sequence number.
+/// Built by [`oxi_aes_tls13_seal_key_new`] or [`oxi_aes_tls13_open_key_new`],
+/// which fix its direction, and released by [`oxi_aes_tls13_key_free`].
+///
+/// These handle types begin with a header that names the type, and their
+/// functions refuse this handle with `InvalidInput = 5`: `OxiAesGcmKey`,
+/// `OxiAesCcmKey`, `OxiAesCbcKey`, `OxiAesCtrKey`, `OxiAesKwKey`,
+/// `OxiAesCmacKey`, `OxiAesXtsKey`, `OxiAesTls12Key`, `OxiHash`, `OxiHmac`
+/// and `OxiShake`. Their free functions free nothing when given it. No other
+/// handle type is checked: a function takes for it only a handle from that
+/// type's own constructors, and this handle in its place is undefined
+/// behaviour.
+///
+/// The handle serves one call at a time, since each seal and open changes
+/// the sequence number. A call that finds another in progress returns
+/// `Busy = 32` and changes nothing. [`oxi_aes_tls13_key_free`] requires that
+/// no other thread is using the handle.
+///
+/// # When a key ends
+///
+/// A seal key seals 23,726,566 records, the whole number below 2^24.5 (RFC
+/// 8446 §5.5), and an open key opens 2^64 − 1. A key at its limit returns
+/// `KeyExhausted = 34` for every later seal or open, and so does a closed
+/// key. These close a key:
+///
+/// - a seal that fails after it has taken its sequence number;
+/// - an open whose tag does not verify, unless the key was built with a
+///   `skip_bytes` above 0 and is still skipping;
+/// - an open of a record that verifies and holds no content type.
+///
+/// [`oxi_aes_tls13_key_records_left`] gives 0 for a key that has ended.
+///
+/// # What the calling TLS implementation does
+///
+/// The module does what this header states and no more. The caller:
+///
+/// - gives every constructor key material that was newly established and that
+///   no constructor of a seal key has had before. The same key bytes are
+///   never set to seal a second time, in this handle or in another, because
+///   the sequence number would start again at 0 and repeat every IV. They are
+///   never set in a seal key and in an [`OxiAesGcmKey`] either. The module
+///   cannot see this and does not check it;
+/// - uses a key for one direction of one connection;
+/// - never saves, restores or carries a record key to another process. After
+///   the end of the process it runs a new handshake. A key used in a process
+///   other than the one that built it, such as a forked child, is refused.
+///   The check compares process ids: the system may give the id of a process
+///   that has ended to a descendant of it, and two living processes in
+///   different process-id namespaces can have one id;
+/// - ends the connection when a seal or an open fails, and sends the alert
+///   on that first failure: `bad_record_mac` for `TagMismatch = 22`, and
+///   `unexpected_message` for a record with no content type. The one
+///   exception is a `TagMismatch = 22` from a key that is still skipping,
+///   which [`oxi_aes_tls13_key_records_left`] shows by giving a number above
+///   0: the caller drops that record and continues;
+/// - rekeys when a key returns `KeyExhausted = 34` at its limit, and sets the
+///   new keys in new record keys (RFC 8446 §4.6.3), or ends the connection;
+/// - decides which content types its connection state allows, refuses empty
+///   handshake and alert records and a protected `change_cipher_spec`, drops
+///   the unprotected `change_cipher_spec` of the compatibility mode before it
+///   calls [`oxi_aes_tls13_open`], parses alerts, and sends every alert.
+pub struct OxiAesTls13Key {
+    _opaque: [u8; 0],
+}
+
+/// Opaque handle of an AES-GCM key for the records of one direction of a TLS
+/// 1.2 connection (RFC 5288 §3): a write key of 16 or 32 bytes, its 4-byte
+/// salt and a sequence number, which starts at 0 and which no function sets.
+/// A seal uses the salt and the sequence number as the IV, and writes the
+/// number into the record as its 8 explicit bytes (RFC 9325 §7.2.1). Built by
+/// [`oxi_aes_tls12_seal_key_new`] or [`oxi_aes_tls12_open_key_new`], which
+/// fix its direction, and released by [`oxi_aes_tls12_key_free`].
+///
+/// These handle types begin with a header that names the type, and their
+/// functions refuse this handle with `InvalidInput = 5`: `OxiAesGcmKey`,
+/// `OxiAesCcmKey`, `OxiAesCbcKey`, `OxiAesCtrKey`, `OxiAesKwKey`,
+/// `OxiAesCmacKey`, `OxiAesXtsKey`, `OxiAesTls13Key`, `OxiHash`, `OxiHmac`
+/// and `OxiShake`. Their free functions free nothing when given it. No other
+/// handle type is checked: a function takes for it only a handle from that
+/// type's own constructors, and this handle in its place is undefined
+/// behaviour.
+///
+/// The handle serves one call at a time, since each seal and open changes
+/// the sequence number. A call that finds another in progress returns
+/// `Busy = 32` and changes nothing. [`oxi_aes_tls12_key_free`] requires that
+/// no other thread is using the handle.
+///
+/// # When a key ends
+///
+/// A seal key seals 23,726,566 records, the whole number below 2^24.5 (RFC
+/// 9325 §4.4), and an open key opens 2^64 − 1. A key at its limit returns
+/// `KeyExhausted = 34` for every later seal or open, and so does a closed
+/// key. These close a key:
+///
+/// - a seal that fails after it has taken its sequence number;
+/// - an open whose tag does not verify. No constructor makes a key that
+///   tolerates one: TLS 1.2 has no case in which a receiver continues after a
+///   record fails.
+///
+/// [`oxi_aes_tls12_key_records_left`] gives 0 for a key that has ended.
+///
+/// # What the calling TLS implementation does
+///
+/// The module does what this header states and no more. The caller:
+///
+/// - gives every constructor key material that was newly established and that
+///   no constructor of a seal key has had before. The same key bytes are
+///   never set to seal a second time, in this handle or in another, because
+///   the sequence number would start again at 0 and repeat every IV. They are
+///   never set in a seal key and in an [`OxiAesGcmKey`] either. The module
+///   cannot see this and does not check it;
+/// - uses a key for one direction of one connection;
+/// - never saves, restores or carries a record key to another process. After
+///   the end of the process it runs a new handshake. A key used in a process
+///   other than the one that built it, such as a forked child, is refused.
+///   The check compares process ids: the system may give the id of a process
+///   that has ended to a descendant of it, and two living processes in
+///   different process-id namespaces can have one id;
+/// - ends the connection when a seal or an open fails, and sends the alert
+///   on that first failure, `bad_record_mac` for `TagMismatch = 22`;
+/// - runs a new handshake when a key returns `KeyExhausted = 34` at its
+///   limit, and sets the new keys in new record keys, or ends the connection.
+///   TLS 1.2 has no key update;
+/// - decides which content types and versions its connection state allows,
+///   refuses empty handshake and alert records, parses alerts, and sends
+///   every alert. A seal writes any content type it is given. An open returns
+///   the type byte as it was received and does not return the version bytes.
+pub struct OxiAesTls12Key {
+    _opaque: [u8; 0],
+}
+
 /// The key handles: their header, their allocation, and the functions that
 /// build, check and free them. A mode function reaches a handle's Rust key
 /// only through [`handle::handle_key`], once the header has matched.
 mod handle {
     use super::{
         Null, OxiAesCbcKey, OxiAesCcmKey, OxiAesCmacKey, OxiAesCtrKey, OxiAesGcmKey, OxiAesKwKey,
-        OxiAesXtsKey, R, Span, admitted, input, span,
+        OxiAesTls12Key, OxiAesTls13Key, OxiAesXtsKey, R, Span, Tls12Slot, Tls13Slot, admitted,
+        input, span,
     };
     use crate::rbg::wipe_and_free;
     use core::ptr::addr_of_mut;
@@ -282,8 +448,9 @@ mod handle {
         key: K,
     }
 
-    /// A mode's Rust key type, its header kind and its C handle type. The
-    /// type's default is the empty key.
+    /// What a mode's handle holds after its header, which is its Rust key
+    /// type or, for a TLS record key, that key in a slot, with its header
+    /// kind and its C handle type. The type's default is the empty key.
     pub(super) trait ModeKey: Default {
         const KIND: u32;
         type Handle;
@@ -326,6 +493,8 @@ mod handle {
         KwKey => OxiAesKwKey, 5;
         CmacKey => OxiAesCmacKey, 6;
         XtsKey => OxiAesXtsKey, 7;
+        Tls13Slot => OxiAesTls13Key, 8;
+        Tls12Slot => OxiAesTls12Key, 9;
     }
 
     /// The header a live handle of `K`'s mode carries.
@@ -358,14 +527,15 @@ mod handle {
             return Err(R::InvalidInput);
         }
         // SAFETY: the header read above names `K`'s mode and carries the
-        // magic. Only `key_new::<K>` writes that header, at offset 0 of a
+        // magic. Only `key_new_with_iv::<K>` writes it, at offset 0 of a
         // `KeyHandle<K>` allocation, so `key` points to a live one.
         Ok(unsafe { &(*key.cast::<KeyHandle<K>>()).key })
     }
 
     /// The memory of a key handle the call takes. It counts as writable,
-    /// since a GCM or CCM call updates the key's count through it, so no
-    /// caller range may share a byte with it.
+    /// since a GCM or CCM call updates the key's count through it, and a TLS
+    /// record call its hold word and its key, so no caller range may share a
+    /// byte with it.
     pub(super) fn handle_span<K: ModeKey>(h: *const K::Handle) -> Span {
         Span {
             start: h.addr(),
@@ -376,7 +546,7 @@ mod handle {
 
     #[cfg(test)]
     thread_local! {
-        /// In a unit test, whether the next [`key_new`] on this thread to
+        /// In a unit test, whether the next constructor on this thread to
         /// set its key enters the module's error state between the setter's
         /// return and its own last reading of that state. Reaching that
         /// point clears it.
@@ -389,7 +559,25 @@ mod handle {
             const { core::cell::Cell::new(0) };
     }
 
-    /// After steps 1 and 2 of the check order, allocates a `KeyHandle<K>`,
+    /// [`key_new_with_iv`] for a mode whose constructor reads the key bytes
+    /// alone.
+    ///
+    /// # Safety
+    ///
+    /// As for [`key_new_with_iv`].
+    pub(super) unsafe fn key_new<K: ModeKey>(
+        key: *const u8,
+        key_len: usize,
+        out: *mut *mut K::Handle,
+        set: impl FnOnce(&mut K, &[u8]) -> Result<(), Error>,
+    ) -> Result<(), R> {
+        let no_iv = span(core::ptr::null::<u8>(), 0, false, Null::Optional);
+        // SAFETY: the contract is this function's own.
+        unsafe { key_new_with_iv(key, key_len, no_iv, out, set) }
+    }
+
+    /// After steps 1 and 2 of the check order, which take `iv` as a range the
+    /// constructor reads beside the key bytes, allocates a `KeyHandle<K>`,
     /// writes its header and an empty key into it, has `set` check the
     /// arguments and set the key where it lies in the allocation, reads the
     /// module state again, and writes the handle to `out`. The key is
@@ -401,9 +589,10 @@ mod handle {
     ///
     /// `out` must be NULL or valid for a write of one pointer. A non-NULL
     /// `key` must be valid for reads of `key_len` bytes.
-    pub(super) unsafe fn key_new<K: ModeKey>(
+    pub(super) unsafe fn key_new_with_iv<K: ModeKey>(
         key: *const u8,
         key_len: usize,
+        iv: Result<Span, R>,
         out: *mut *mut K::Handle,
         set: impl FnOnce(&mut K, &[u8]) -> Result<(), Error>,
     ) -> Result<(), R> {
@@ -411,6 +600,7 @@ mod handle {
             Ok(()),
             [
                 span(key, key_len, false, Null::Required),
+                iv,
                 span(out, size_of::<*mut K::Handle>(), true, Null::Required),
             ],
         )?;
@@ -478,7 +668,7 @@ mod handle {
             return;
         }
         // SAFETY: the header names `K`'s mode, so `key` is the
-        // `KeyHandle<K>` allocation `key_new::<K>` made with the layout of
+        // `KeyHandle<K>` allocation its constructor made with the layout of
         // `KeyHandle<K>`; no other thread uses it, by contract, and this
         // call releases it once.
         unsafe { wipe_and_free(key.cast::<KeyHandle<K>>()) };
@@ -649,6 +839,8 @@ pub(crate) fn code(r: Result<(), R>) -> c_int {
 /// must overlap no source and no other destination.
 pub(crate) unsafe fn write_all(outputs: &[(*mut u8, &[u8])]) -> Result<(), R> {
     for (copied, &(dst, src)) in outputs.iter().enumerate() {
+        #[cfg(all(test, feature = "fault-injection"))]
+        record_tests::reach_copy(copied);
         // SAFETY: `dst` is valid for `src.len()` bytes and overlaps no
         // source, by contract.
         if let Err(e) = unsafe { write_out(dst, src) } {
@@ -2340,8 +2532,987 @@ unsafe fn cmac_check(
     cmac_verify(k, msg, mac).map_err(R::from)
 }
 
+// ── TLS records ──────────────────────────────────────────────────────
+
+/// The header of a record: its type, version and length field (RFC 8446
+/// §5.1, RFC 5246 §6.2.3).
+const RECORD_HEADER_LEN: usize = 5;
+
+/// The most bytes of content and padding in a record (RFC 8446 §5.4, RFC
+/// 5246 §6.2.1).
+const MAX_RECORD_CONTENT_LEN: usize = 1 << 14;
+
+/// The Rust record key of a TLS version, and what the version adds to the
+/// content of a record.
+trait RecordKey: Default {
+    /// The bytes of a decrypted body that hold the content type: 1 in TLS
+    /// 1.3 (RFC 8446 §5.2), where a type of 0 would read as padding, and 0
+    /// in TLS 1.2.
+    const TYPE_LEN: usize;
+    /// The bytes after the header that are not ciphertext: the tag, and in
+    /// TLS 1.2 the explicit part of the IV (RFC 5288 §3).
+    const OVERHEAD: usize;
+    /// The least and the greatest length field of a record.
+    const LEAST_FIELD: usize = Self::TYPE_LEN + Self::OVERHEAD;
+    const GREATEST_FIELD: usize = MAX_RECORD_CONTENT_LEN + Self::LEAST_FIELD;
+    /// The bytes of a sealed record that are neither content nor padding.
+    const ADDED: usize = RECORD_HEADER_LEN + Self::LEAST_FIELD;
+
+    /// The type's `seal`. Its key is of a version without padding when
+    /// `TYPE_LEN` is 0, and `padding` is then 0.
+    fn seal_record(
+        &mut self,
+        content_type: u8,
+        content: &[u8],
+        padding: usize,
+        record: &mut [u8],
+    ) -> Result<usize, ModeError>;
+
+    /// The type's `open`.
+    fn open_record(&mut self, record: &[u8], content: &mut [u8]) -> Result<(u8, usize), ModeError>;
+
+    /// The type's `records_left`.
+    fn left(&self) -> u64;
+}
+
+impl RecordKey for Tls13RecordKey {
+    const TYPE_LEN: usize = 1;
+    const OVERHEAD: usize = 16;
+
+    fn seal_record(
+        &mut self,
+        content_type: u8,
+        content: &[u8],
+        padding: usize,
+        record: &mut [u8],
+    ) -> Result<usize, ModeError> {
+        self.seal(content_type, content, padding, record)
+    }
+
+    fn open_record(&mut self, record: &[u8], content: &mut [u8]) -> Result<(u8, usize), ModeError> {
+        self.open(record, content)
+    }
+
+    fn left(&self) -> u64 {
+        self.records_left()
+    }
+}
+
+impl RecordKey for Tls12RecordKey {
+    const TYPE_LEN: usize = 0;
+    const OVERHEAD: usize = 24;
+
+    fn seal_record(
+        &mut self,
+        content_type: u8,
+        content: &[u8],
+        _padding: usize,
+        record: &mut [u8],
+    ) -> Result<usize, ModeError> {
+        self.seal(content_type, content, record)
+    }
+
+    fn open_record(&mut self, record: &[u8], content: &mut [u8]) -> Result<(u8, usize), ModeError> {
+        self.open(record, content)
+    }
+
+    fn left(&self) -> u64 {
+        self.records_left()
+    }
+}
+
+/// What a record handle was built to do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecordUse {
+    Seal,
+    Open,
+}
+
+/// What a record handle holds after its header: the Rust key, and what a
+/// call reads before it has the key to itself.
+struct RecordSlot<T> {
+    /// 0 while no call holds the handle, otherwise the id of the process
+    /// whose call holds it.
+    holder: AtomicU64,
+    /// The process that built the handle. Its constructor sets this and
+    /// `direction`, with the key, and no call changes either.
+    process: u64,
+    direction: RecordUse,
+    key: UnsafeCell<T>,
+}
+
+impl<T: Default> Default for RecordSlot<T> {
+    fn default() -> Self {
+        Self {
+            holder: AtomicU64::new(0),
+            process: 0,
+            direction: RecordUse::Open,
+            key: UnsafeCell::new(T::default()),
+        }
+    }
+}
+
+type Tls13Slot = RecordSlot<Tls13RecordKey>;
+type Tls12Slot = RecordSlot<Tls12RecordKey>;
+
+/// A record handle's constructor, by [`key_new_with_iv`]: `set` sets the key
+/// for `direction` from the key bytes and the `N` bytes at `iv`, which it
+/// reads where the caller has them, so that no copy of them is left here.
+///
+/// # Safety
+///
+/// As for [`key_new_with_iv`]; `iv` must be NULL or valid for reads of `N`
+/// bytes.
+unsafe fn record_key_new<T: RecordKey, const N: usize>(
+    (key, key_len): (*const u8, usize),
+    iv: *const u8,
+    out: *mut *mut <RecordSlot<T> as ModeKey>::Handle,
+    direction: RecordUse,
+    set: impl FnOnce(&mut T, &[u8], &[u8; N]) -> Result<(), Error>,
+) -> Result<(), R>
+where
+    RecordSlot<T>: ModeKey,
+{
+    let iv_span = span(iv, N, false, Null::Required);
+    // SAFETY: `key` and `out` meet the contract by this function's. The
+    // closure runs once `iv_span` is accepted, so `iv` is then non-NULL and
+    // shares no byte with `out`; it is valid for `N` bytes by contract, and
+    // an array of bytes has no alignment requirement beyond 1.
+    unsafe {
+        key_new_with_iv(
+            key,
+            key_len,
+            iv_span,
+            out,
+            |slot: &mut RecordSlot<T>, key| {
+                slot.process = current_process();
+                slot.direction = direction;
+                set(slot.key.get_mut(), key, &*iv.cast::<[u8; N]>())
+            },
+        )
+    }
+}
+
+/// A hold on a record handle, released when dropped.
+struct RecordHold<'a, T> {
+    slot: &'a RecordSlot<T>,
+}
+
+impl<T: RecordKey> RecordHold<'_, T> {
+    /// The key. The reference lives no longer than this hold.
+    fn key(&mut self) -> &mut T {
+        // SAFETY: this hold was taken by a successful compare-and-exchange
+        // of the hold word from 0, so no other reference to the key exists
+        // until it is dropped, and the returned borrow is tied to
+        // `&mut self`.
+        unsafe { &mut *self.slot.key.get() }
+    }
+
+    /// The rest of step 4 of the check order, for a seal or an open:
+    /// `InvalidInput` for a handle of the other direction, then
+    /// `KeyExhausted` when its key serves no more records.
+    fn key_for(&mut self, direction: RecordUse) -> Result<&mut T, R> {
+        if self.slot.direction != direction {
+            return Err(R::InvalidInput);
+        }
+        let key = self.key();
+        if key.left() == 0 {
+            return Err(R::KeyExhausted);
+        }
+        Ok(key)
+    }
+}
+
+impl<T> Drop for RecordHold<'_, T> {
+    fn drop(&mut self) {
+        self.slot.holder.store(0, Ordering::Release);
+    }
+}
+
+/// The start of step 4 of the check order: `InvalidInput` for a handle
+/// another process built, then the hold, or `Busy`.
+fn hold_record<T>(slot: &RecordSlot<T>) -> Result<RecordHold<'_, T>, R> {
+    let current = current_process();
+    if slot.process != current {
+        return Err(R::InvalidInput);
+    }
+    slot.holder
+        .compare_exchange(0, current, Ordering::Acquire, Ordering::Relaxed)
+        .map_err(|_| R::Busy)?;
+    let hold = RecordHold { slot };
+    #[cfg(all(test, feature = "fault-injection"))]
+    record_tests::reach_hold();
+    Ok(hold)
+}
+
+/// Step 1 of the check order for a length that no pointer goes with.
+fn length(len: usize) -> Result<Span, R> {
+    if len > isize::MAX.unsigned_abs() {
+        return Err(R::InvalidInput);
+    }
+    span(core::ptr::null::<u8>(), 0, false, Null::Optional)
+}
+
+/// Step 5 of the check order for a seal: the length of the record it makes.
+/// `T`'s `seal` makes the same checks before it takes a sequence number.
+fn sealed_record_len<T: RecordKey>(
+    content_type: u8,
+    content_len: usize,
+    padding_len: usize,
+    record_cap: usize,
+) -> Result<usize, R> {
+    if T::TYPE_LEN > 0 && content_type == 0 {
+        return Err(R::InvalidInput);
+    }
+    let len = content_len
+        .checked_add(padding_len)
+        .filter(|len| *len <= MAX_RECORD_CONTENT_LEN)
+        .ok_or(R::InvalidPayloadLength)?
+        .saturating_add(T::ADDED);
+    if record_cap < len {
+        return Err(R::BufferTooSmall);
+    }
+    Ok(len)
+}
+
+/// Step 5 of the check order for an open: the length of the record's
+/// decrypted body. `T`'s `open` makes the same checks before its cipher
+/// runs.
+///
+/// # Safety
+///
+/// `record` must be non-NULL and valid for reads of `record_len` bytes.
+unsafe fn opened_record_len<T: RecordKey>(
+    record: *const u8,
+    record_len: usize,
+    content_cap: usize,
+) -> Result<usize, R> {
+    let body_len = record_len
+        .checked_sub(RECORD_HEADER_LEN)
+        .ok_or(R::LengthMismatch)?;
+    // SAFETY: `record` is non-NULL and valid for `record_len` bytes by
+    // contract, which the subtraction above found to be at least the
+    // header's.
+    let [_, _, _, high, low] = unsafe { input_array::<RECORD_HEADER_LEN>(record) };
+    let field = usize::from(u16::from_be_bytes([high, low]));
+    if field > T::GREATEST_FIELD {
+        return Err(R::InvalidPayloadLength);
+    }
+    if field < T::LEAST_FIELD || field != body_len {
+        return Err(R::LengthMismatch);
+    }
+    let len = field.saturating_sub(T::OVERHEAD);
+    if content_cap < len {
+        return Err(R::BufferTooSmall);
+    }
+    Ok(len)
+}
+
+/// A seal of either version, on a handle, a content, a padding length, and
+/// an output with its capacity.
+///
+/// # Safety
+///
+/// `handle` must be NULL or a live key handle, `content` NULL or valid for
+/// reads of its length, `record_out` NULL or valid for writes of its
+/// capacity, and `written` NULL or valid for a write of one `usize`.
+unsafe fn record_seal<T: RecordKey>(
+    handle: *mut <RecordSlot<T> as ModeKey>::Handle,
+    content_type: u8,
+    (content, content_len): (*const u8, usize),
+    padding_len: usize,
+    (record_out, record_cap): (*mut u8, usize),
+    written: *mut usize,
+) -> Result<(), R>
+where
+    RecordSlot<T>: ModeKey,
+{
+    // SAFETY: `handle` is NULL or a live handle by contract, as `handle_key`
+    // requires.
+    let slot = unsafe { handle_key::<RecordSlot<T>>(handle) };
+    let slot = admitted(
+        slot,
+        [
+            Ok(handle_span::<RecordSlot<T>>(handle)),
+            span(content, content_len, false, Null::Optional),
+            length(padding_len),
+            span(record_out, record_cap, true, Null::Required),
+            span(written, size_of::<usize>(), true, Null::Required),
+        ],
+    )?;
+    let mut hold = hold_record(slot)?;
+    let key = hold.key_for(RecordUse::Seal)?;
+    let len = sealed_record_len::<T>(content_type, content_len, padding_len, record_cap)?;
+    let mut record = staged(len)?;
+    // SAFETY: `content` passed `admitted` above, so it is non-NULL or empty
+    // and shares no byte with an output or the handle; it is valid for its
+    // length by contract.
+    let content = unsafe { input(content, content_len) };
+    let sealed = key
+        .seal_record(content_type, content, padding_len, &mut record)
+        .map_err(R::from)?
+        .to_ne_bytes();
+    // SAFETY: `admitted` found `record_out` and `written` non-NULL, and each
+    // disjoint from every other range. They are valid for `record_cap` bytes,
+    // which `len` does not pass, and for a `usize`, by contract, and overlap
+    // none of this crate's memory.
+    let copied =
+        unsafe { write_all(&[(record_out, record.as_slice()), (written.cast(), &sealed)]) };
+    if copied.is_err() {
+        // The caller does not have the record its number was spent on, so
+        // the peer would refuse every later one.
+        *key = T::default();
+    }
+    copied
+}
+
+/// An open of either version, on a handle, a record, an output with its
+/// capacity, and the outputs of the content type and the content length.
+///
+/// The whole decrypted body is copied, zeros after the content included, so
+/// that the number of bytes copied does not depend on the padding.
+///
+/// # Safety
+///
+/// `handle` must be NULL or a live key handle, `record` NULL or valid for
+/// reads of its length, `content_out` NULL or valid for writes of its
+/// capacity, `content_type_out` NULL or valid for a write of one byte, and
+/// `written` NULL or valid for a write of one `usize`.
+unsafe fn record_open<T: RecordKey>(
+    handle: *mut <RecordSlot<T> as ModeKey>::Handle,
+    (record, record_len): (*const u8, usize),
+    (content_out, content_cap): (*mut u8, usize),
+    content_type_out: *mut u8,
+    written: *mut usize,
+) -> Result<(), R>
+where
+    RecordSlot<T>: ModeKey,
+{
+    // SAFETY: `handle` is NULL or a live handle by contract, as `handle_key`
+    // requires.
+    let slot = unsafe { handle_key::<RecordSlot<T>>(handle) };
+    let slot = admitted(
+        slot,
+        [
+            Ok(handle_span::<RecordSlot<T>>(handle)),
+            span(record, record_len, false, Null::Required),
+            span(content_out, content_cap, true, Null::Required),
+            span(content_type_out, 1, true, Null::Required),
+            span(written, size_of::<usize>(), true, Null::Required),
+        ],
+    )?;
+    let mut hold = hold_record(slot)?;
+    let key = hold.key_for(RecordUse::Open)?;
+    // SAFETY: `admitted` found `record` non-NULL, and it is valid for
+    // `record_len` bytes by contract.
+    let len = unsafe { opened_record_len::<T>(record, record_len, content_cap) }?;
+    let mut content = staged(len)?;
+    // SAFETY: `record` passed `admitted` above, so it is non-NULL and shares
+    // no byte with an output or the handle; it is valid for its length by
+    // contract.
+    let record = unsafe { input(record, record_len) };
+    let (content_type, content_len) = key.open_record(record, &mut content).map_err(R::from)?;
+    // SAFETY: `admitted` found the three outputs non-NULL, and each disjoint
+    // from every other range. They are valid for `content_cap` bytes, which
+    // `len` does not pass, for one byte and for a `usize`, by contract, and
+    // overlap none of this crate's memory.
+    unsafe {
+        write_all(&[
+            (content_out, content.as_slice()),
+            (content_type_out, &[content_type]),
+            (written.cast(), &content_len.to_ne_bytes()),
+        ])
+    }
+}
+
+/// The count query of either version.
+///
+/// # Safety
+///
+/// `handle` must be NULL or a live key handle, and `out` NULL or valid for
+/// writes of 8 bytes.
+unsafe fn record_records_left<T: RecordKey>(
+    handle: *mut <RecordSlot<T> as ModeKey>::Handle,
+    out: *mut u64,
+) -> Result<(), R>
+where
+    RecordSlot<T>: ModeKey,
+{
+    // SAFETY: `handle` is NULL or a live handle by contract, as `handle_key`
+    // requires.
+    let slot = unsafe { handle_key::<RecordSlot<T>>(handle) };
+    let slot = admitted(
+        slot,
+        [
+            Ok(handle_span::<RecordSlot<T>>(handle)),
+            span(out, size_of::<u64>(), true, Null::Required),
+        ],
+    )?;
+    let mut hold = hold_record(slot)?;
+    let left = hold.key().left().to_ne_bytes();
+    // SAFETY: `admitted` found `out` non-NULL and disjoint from the handle,
+    // and it is valid for 8 bytes by contract; it is written bytewise, so
+    // its alignment does not matter.
+    unsafe { write_out(out.cast::<u8>(), &left) }
+}
+
+/// Takes (`on` non-zero) or releases the hold on a record handle, as a call
+/// in progress on another thread of this process would.
+///
+/// # Safety
+///
+/// `handle` must be NULL or a live key handle that no call is using: a
+/// release during a call would let a second call in beside it.
+#[cfg(feature = "fault-injection")]
+unsafe fn set_record_hold<T: RecordKey>(handle: *mut <RecordSlot<T> as ModeKey>::Handle, on: c_int)
+where
+    RecordSlot<T>: ModeKey,
+{
+    // SAFETY: `handle` is NULL or a live handle by contract.
+    if let Ok(slot) = unsafe { handle_key::<RecordSlot<T>>(handle) } {
+        let holder = if on != 0 { current_process() } else { 0 };
+        slot.holder.store(holder, Ordering::SeqCst);
+    }
+}
+
+/// [`set_record_hold`] for a TLS 1.3 handle.
+///
+/// # Safety
+///
+/// As for [`set_record_hold`].
+#[cfg(feature = "fault-injection")]
+pub(crate) unsafe fn set_tls13_hold(handle: *mut OxiAesTls13Key, on: c_int) {
+    // SAFETY: the contract is this function's own.
+    unsafe { set_record_hold::<Tls13RecordKey>(handle, on) };
+}
+
+/// [`set_record_hold`] for a TLS 1.2 handle.
+///
+/// # Safety
+///
+/// As for [`set_record_hold`].
+#[cfg(feature = "fault-injection")]
+pub(crate) unsafe fn set_tls12_hold(handle: *mut OxiAesTls12Key, on: c_int) {
+    // SAFETY: the contract is this function's own.
+    unsafe { set_record_hold::<Tls12RecordKey>(handle, on) };
+}
+
+/// Sets the sequence number of a TLS 1.3 handle's key.
+///
+/// # Safety
+///
+/// `handle` must be NULL or a live key handle that no other thread is using.
+#[cfg(feature = "fault-injection")]
+pub(crate) unsafe fn set_tls13_sequence(handle: *mut OxiAesTls13Key, sequence: u64) {
+    // SAFETY: `handle` is NULL or a live handle by contract.
+    if let Ok(slot) = unsafe { handle_key::<Tls13Slot>(handle) } {
+        // SAFETY: no other thread uses the handle, by contract, so no other
+        // reference to its key exists.
+        unsafe { &mut *slot.key.get() }.preset_sequence(sequence);
+    }
+}
+
+/// Sets the sequence number of a TLS 1.2 handle's key.
+///
+/// # Safety
+///
+/// As for [`set_tls13_sequence`].
+#[cfg(feature = "fault-injection")]
+pub(crate) unsafe fn set_tls12_sequence(handle: *mut OxiAesTls12Key, sequence: u64) {
+    // SAFETY: `handle` is NULL or a live handle by contract.
+    if let Ok(slot) = unsafe { handle_key::<Tls12Slot>(handle) } {
+        // SAFETY: no other thread uses the handle, by contract, so no other
+        // reference to its key exists.
+        unsafe { &mut *slot.key.get() }.preset_sequence(sequence);
+    }
+}
+
+/// Construct a handle that seals the records of one direction of a TLS 1.3
+/// connection with AES-GCM, from a traffic key of `key_len` bytes, 16 or 32,
+/// and the 12 bytes of its IV value at `iv` (RFC 8446 §7.3), with a sequence
+/// number of 0.
+///
+/// On success the handle is written to `*out`; release it with
+/// [`oxi_aes_tls13_key_free`]. A NULL `key`, whatever `key_len` is, `iv` or
+/// `out` returns `NullPointer = 10`. A `key_len` above `SIZE_MAX / 2`, a
+/// range that runs past the top of the address space, or an `out` that
+/// overlaps `key` or `iv` returns `InvalidInput = 5`. A module that is not
+/// operational returns `NotOperational = 1`, and a failed allocation
+/// `Internal = 255`. Then a `key_len` other than 16 or 32 returns
+/// `InvalidInput = 5`, and a key size at which the active profile does not
+/// permit AES-GCM under TLS 1.3 `AlgorithmRestricted = 6`. The module state
+/// is read again before the handle is written: when the module has failed,
+/// the key is zeroized and released and `NotOperational = 1` is returned. A
+/// module that fails after the first check can return that code in place of a
+/// later one. On any failure `*out` is unchanged.
+///
+/// The key material must be new, and no seal key may have had it before. The
+/// documentation of [`OxiAesTls13Key`] states this and what else the calling
+/// TLS implementation does.
+///
+/// # Safety
+///
+/// `key` must be NULL or valid for reads of `key_len` bytes, `iv` NULL or
+/// valid for reads of 12 bytes, and `out` NULL or valid for a write of one
+/// pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_tls13_seal_key_new(
+    key: *const u8,
+    key_len: usize,
+    iv: *const u8,
+    out: *mut *mut OxiAesTls13Key,
+) -> c_int {
+    let set = Tls13RecordKey::set_seal_key;
+    // SAFETY: the pointers meet `record_key_new`'s contract by this
+    // function's.
+    code(unsafe { record_key_new((key, key_len), iv, out, RecordUse::Seal, set) })
+}
+
+/// Construct a handle that opens the records of one direction of a TLS 1.3
+/// connection, from the peer's traffic key and IV value, as
+/// [`oxi_aes_tls13_seal_key_new`] does for sealing.
+///
+/// `skip_bytes` is 0 for every key but that of a server that rejects early
+/// data and has to skip the client's early records (RFC 8446 §4.2.10). Until
+/// its first record opens, a key with a `skip_bytes` above 0 tolerates
+/// records whose tag does not verify: [`oxi_aes_tls13_open`] refuses each as
+/// it refuses any wrong tag, leaves the sequence number at 0 and adds the
+/// length of the record's body, the bytes after its 5-byte header, to a
+/// count. The record that takes the count past `skip_bytes` closes the key.
+/// The caller derives `skip_bytes` from its `max_early_data_size`. The first
+/// record that opens ends the tolerance for good. Any other key closes at the
+/// first tag that does not verify.
+///
+/// The codes are those of [`oxi_aes_tls13_seal_key_new`], in its order:
+/// `NullPointer = 10` for a NULL `key`, whatever `key_len` is, `iv` or `out`;
+/// `InvalidInput = 5` for the other faults of the pointers and `key_len`;
+/// `NotOperational = 1`; `Internal = 255` for a failed allocation;
+/// `InvalidInput = 5` for a `key_len` other than 16 or 32;
+/// `AlgorithmRestricted = 6`; and `NotOperational = 1` for a module that
+/// fails while the key is built, which can take the place of either of the
+/// two before it. No `skip_bytes` is refused. On any failure `*out` is
+/// unchanged.
+///
+/// # Safety
+///
+/// As for [`oxi_aes_tls13_seal_key_new`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_tls13_open_key_new(
+    key: *const u8,
+    key_len: usize,
+    iv: *const u8,
+    skip_bytes: u64,
+    out: *mut *mut OxiAesTls13Key,
+) -> c_int {
+    let set = |k: &mut Tls13RecordKey, key: &[u8], iv: &[u8; 12]| {
+        k.set_open_key_skipping(key, iv, skip_bytes)
+    };
+    // SAFETY: the pointers meet `record_key_new`'s contract by this
+    // function's.
+    code(unsafe { record_key_new((key, key_len), iv, out, RecordUse::Open, set) })
+}
+
+/// Seal one TLS 1.3 record (RFC 8446 §5.2): `content_len` bytes of `content`,
+/// of type `content_type`, and `padding_len` zero bytes, under the key's next
+/// sequence number.
+///
+/// Buffers: `content`, `content_len` bytes, which may be NULL with a length
+/// of 0; `record_out`, `record_cap` writable bytes; `written`, one writable
+/// `uintptr_t`. The record is `5 + content_len + 1 + padding_len + 16` bytes,
+/// header and tag included, `record_cap` is at least that, and `*written`
+/// receives it. Bytes of `record_out` past the record are not written.
+///
+/// A NULL `k`, `record_out` or `written` returns `NullPointer = 10`. A handle
+/// of another type, a NULL `content` with a non-zero length, a length above
+/// `SIZE_MAX / 2`, a range that runs past the top of the address space, or an
+/// overlap of an output or the handle with any other range, in-place
+/// operation included, returns `InvalidInput = 5`. A module that is not
+/// operational returns `NotOperational = 1`.
+///
+/// A handle built by another process returns `InvalidInput = 5`, one in use
+/// by another call `Busy = 32`, one built to open `InvalidInput = 5`, and one
+/// whose key is closed or has sealed 23,726,566 records `KeyExhausted = 34`.
+/// A `content_type` of 0 then returns `InvalidInput = 5`, content and padding
+/// that are together over 2^14 bytes `InvalidPayloadLength = 26`, and a
+/// `record_cap` shorter than the record `BufferTooSmall = 11`. Staging memory
+/// that cannot be had returns `Internal = 255`. Every refusal so far leaves
+/// the key as it was.
+///
+/// The call then takes its sequence number. The module state is read again
+/// before each output is written: when the module has failed,
+/// `NotOperational = 1` is returned and the key is closed, so the number is
+/// not used again. On any failure nothing of the record survives in the
+/// caller's buffers: a record copied before a later copy is refused is
+/// zeroed. A module that fails after its first check can also return 1 before
+/// the number is taken, in place of a later code; the key is then as it was.
+///
+/// # Safety
+///
+/// `k` must be NULL or a live key handle, and every non-NULL buffer valid for
+/// its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_tls13_seal(
+    k: *mut OxiAesTls13Key,
+    content_type: u8,
+    content: *const u8,
+    content_len: usize,
+    padding_len: usize,
+    record_out: *mut u8,
+    record_cap: usize,
+    written: *mut usize,
+) -> c_int {
+    let (content, out) = ((content, content_len), (record_out, record_cap));
+    // SAFETY: every pointer meets `record_seal`'s contract by this
+    // function's.
+    code(unsafe {
+        record_seal::<Tls13RecordKey>(k, content_type, content, padding_len, out, written)
+    })
+}
+
+/// Open one TLS 1.3 record (RFC 8446 §5.2) as the key's next.
+///
+/// Buffers: `record`, `record_len` bytes, one whole record with its 5-byte
+/// header; `content_out`, `content_cap` writable bytes; `content_type_out`,
+/// one writable byte; `written`, one writable `uintptr_t`.
+///
+/// `content_out` has room for the decrypted body, which is the content, one
+/// byte of content type and the padding: `record_len - 21` bytes. The caller
+/// provides that much for every record, since the length of the padding is
+/// not known until the record is open. On success the content is at the start
+/// of `content_out`, the rest of the decrypted body's length is zero and the
+/// bytes past it are not written, `*content_type_out` is the content type,
+/// and `*written` is the length of the content without its type and padding.
+///
+/// A NULL `k`, `record`, `content_out`, `content_type_out` or `written`
+/// returns `NullPointer = 10`, whatever the lengths. A handle of another
+/// type, a length above `SIZE_MAX / 2`, a range that runs past the top of the
+/// address space, or an overlap of an output or the handle with any other
+/// range, in-place operation included, returns `InvalidInput = 5`. A module
+/// that is not operational returns `NotOperational = 1`.
+///
+/// A handle built by another process returns `InvalidInput = 5`, one in use
+/// by another call `Busy = 32`, one built to seal `InvalidInput = 5`, and one
+/// whose key is closed or has opened 2^64 − 1 records `KeyExhausted = 34`,
+/// before any byte of the record is read. A length field over 2^14 + 17 then
+/// returns `InvalidPayloadLength = 26`; a record shorter than its header, or
+/// whose length field is under 17 or is not `record_len - 5`,
+/// `LengthMismatch = 23`; and a `content_cap` shorter than the decrypted body
+/// `BufferTooSmall = 11`. Staging memory that cannot be had returns
+/// `Internal = 255`. Every refusal so far leaves the key as it was.
+///
+/// A tag that does not verify returns `TagMismatch = 22` and closes the key,
+/// unless the key is skipping early data ([`oxi_aes_tls13_open_key_new`]). A
+/// record that verifies and holds no content type returns `InvalidInput = 5`
+/// and closes the key. The module state is read again after the record is
+/// open and before each output is written: when the module has failed,
+/// `NotOperational = 1` is returned in place of 0 and of either refusal. On
+/// any failure nothing of the content survives in the caller's buffers: an
+/// output copied before a later copy is refused is zeroed.
+///
+/// A module that fails after its first check can also return 1 before the tag
+/// is checked or while the content is decrypted, in place of a later code; the
+/// key is then as it was. Once the operation has run, what the record brought
+/// about stays: the sequence number has advanced, the key is closed, or it may
+/// skip fewer bytes. The failure is permanent, so no later call shows it.
+///
+/// # Safety
+///
+/// `k` must be NULL or a live key handle, and every non-NULL buffer valid for
+/// its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_tls13_open(
+    k: *mut OxiAesTls13Key,
+    record: *const u8,
+    record_len: usize,
+    content_out: *mut u8,
+    content_cap: usize,
+    content_type_out: *mut u8,
+    written: *mut usize,
+) -> c_int {
+    let (record, out) = ((record, record_len), (content_out, content_cap));
+    // SAFETY: every pointer meets `record_open`'s contract by this
+    // function's.
+    code(unsafe { record_open::<Tls13RecordKey>(k, record, out, content_type_out, written) })
+}
+
+/// Write to `*out` the records the key can still seal or open: 0 when it is
+/// closed or at its limit.
+///
+/// A NULL `k` or `out` returns `NullPointer = 10`. A handle of another type,
+/// or an `out` that overlaps the handle or runs past the top of the address
+/// space, returns `InvalidInput = 5`. A module that is not operational
+/// returns `NotOperational = 1`. A handle built by another process returns
+/// `InvalidInput = 5`, and one in use by another call `Busy = 32`. The module
+/// state is read again before the count is written: when the module has
+/// failed, `NotOperational = 1` is returned. On any failure `*out` is
+/// unchanged.
+///
+/// # Safety
+///
+/// `k` must be NULL or a live key handle, and `out` NULL or valid for a write
+/// of one `uint64_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_tls13_key_records_left(
+    k: *mut OxiAesTls13Key,
+    out: *mut u64,
+) -> c_int {
+    // SAFETY: `k` and `out` meet `record_records_left`'s contract by this
+    // function's.
+    code(unsafe { record_records_left::<Tls13RecordKey>(k, out) })
+}
+
+/// Free a TLS 1.3 record key handle, zeroizing its key schedule and its IV
+/// value. NULL frees nothing. A handle of a type that [`OxiAesTls13Key`]
+/// lists frees nothing and stays live, to be freed by its own type's free
+/// function. No other type is checked for.
+///
+/// # Safety
+///
+/// `k` must be NULL or a live key handle that no other thread is using. A
+/// TLS 1.3 handle is dangling once the call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_tls13_key_free(k: *mut OxiAesTls13Key) {
+    // SAFETY: `k` is NULL or a live handle no other thread uses, by
+    // contract, as `key_free` requires.
+    unsafe { key_free::<Tls13Slot>(k) };
+}
+
+/// Construct a handle that seals the records of one direction of a TLS 1.2
+/// connection with AES-GCM, from a write key of `key_len` bytes, 16 or 32,
+/// and its 4-byte salt at `salt`, with a sequence number of 0. `key` is
+/// `client_write_key` or `server_write_key`, and `salt` is `client_write_IV`
+/// or `server_write_IV` (RFC 5288 §3).
+///
+/// On success the handle is written to `*out`; release it with
+/// [`oxi_aes_tls12_key_free`]. A NULL `key`, whatever `key_len` is, `salt` or
+/// `out` returns `NullPointer = 10`. A `key_len` above `SIZE_MAX / 2`, a
+/// range that runs past the top of the address space, or an `out` that
+/// overlaps `key` or `salt` returns `InvalidInput = 5`. A module that is not
+/// operational returns `NotOperational = 1`, and a failed allocation
+/// `Internal = 255`. Then a `key_len` other than 16 or 32 returns
+/// `InvalidInput = 5`, and a key size at which the active profile does not
+/// permit AES-GCM under TLS 1.2 `AlgorithmRestricted = 6`. The module state
+/// is read again before the handle is written: when the module has failed,
+/// the key is zeroized and released and `NotOperational = 1` is returned. A
+/// module that fails after the first check can return that code in place of a
+/// later one. On any failure `*out` is unchanged.
+///
+/// The key material must be new, and no seal key may have had it before. The
+/// documentation of [`OxiAesTls12Key`] states this and what else the calling
+/// TLS implementation does.
+///
+/// # Safety
+///
+/// `key` must be NULL or valid for reads of `key_len` bytes, `salt` NULL or
+/// valid for reads of 4 bytes, and `out` NULL or valid for a write of one
+/// pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_tls12_seal_key_new(
+    key: *const u8,
+    key_len: usize,
+    salt: *const u8,
+    out: *mut *mut OxiAesTls12Key,
+) -> c_int {
+    let set = Tls12RecordKey::set_seal_key;
+    // SAFETY: the pointers meet `record_key_new`'s contract by this
+    // function's.
+    code(unsafe { record_key_new((key, key_len), salt, out, RecordUse::Seal, set) })
+}
+
+/// Construct a handle that opens the records of one direction of a TLS 1.2
+/// connection, from the peer's write key and its salt, as
+/// [`oxi_aes_tls12_seal_key_new`] does for sealing. The first record whose
+/// tag does not verify closes the key.
+///
+/// The codes are those of [`oxi_aes_tls12_seal_key_new`], in its order:
+/// `NullPointer = 10` for a NULL `key`, whatever `key_len` is, `salt` or
+/// `out`; `InvalidInput = 5` for the other faults of the pointers and
+/// `key_len`; `NotOperational = 1`; `Internal = 255` for a failed allocation;
+/// `InvalidInput = 5` for a `key_len` other than 16 or 32;
+/// `AlgorithmRestricted = 6`; and `NotOperational = 1` for a module that
+/// fails while the key is built, which can take the place of either of the
+/// two before it. On any failure `*out` is unchanged.
+///
+/// # Safety
+///
+/// As for [`oxi_aes_tls12_seal_key_new`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_tls12_open_key_new(
+    key: *const u8,
+    key_len: usize,
+    salt: *const u8,
+    out: *mut *mut OxiAesTls12Key,
+) -> c_int {
+    let set = Tls12RecordKey::set_open_key;
+    // SAFETY: the pointers meet `record_key_new`'s contract by this
+    // function's.
+    code(unsafe { record_key_new((key, key_len), salt, out, RecordUse::Open, set) })
+}
+
+/// Seal one TLS 1.2 record (RFC 5246 §6.2.3.3, RFC 5288 §3): `content_len`
+/// bytes of `content`, of type `content_type`, which is any byte, under the
+/// key's next sequence number. That number is written into the record as its
+/// 8 explicit bytes.
+///
+/// Buffers: `content`, `content_len` bytes, which may be NULL with a length
+/// of 0; `record_out`, `record_cap` writable bytes; `written`, one writable
+/// `uintptr_t`. The record is `5 + 8 + content_len + 16` bytes, header and
+/// tag included, `record_cap` is at least that, and `*written` receives it.
+/// Bytes of `record_out` past the record are not written.
+///
+/// A NULL `k`, `record_out` or `written` returns `NullPointer = 10`. A handle
+/// of another type, a NULL `content` with a non-zero length, a length above
+/// `SIZE_MAX / 2`, a range that runs past the top of the address space, or an
+/// overlap of an output or the handle with any other range, in-place
+/// operation included, returns `InvalidInput = 5`. A module that is not
+/// operational returns `NotOperational = 1`.
+///
+/// A handle built by another process returns `InvalidInput = 5`, one in use
+/// by another call `Busy = 32`, one built to open `InvalidInput = 5`, and one
+/// whose key is closed or has sealed 23,726,566 records `KeyExhausted = 34`.
+/// Content over 2^14 bytes then returns `InvalidPayloadLength = 26`, and a
+/// `record_cap` shorter than the record `BufferTooSmall = 11`. Staging memory
+/// that cannot be had returns `Internal = 255`. Every refusal so far leaves
+/// the key as it was.
+///
+/// The call then takes its sequence number. The module state is read again
+/// before each output is written: when the module has failed,
+/// `NotOperational = 1` is returned and the key is closed, so the number is
+/// not used again. On any failure nothing of the record survives in the
+/// caller's buffers: a record copied before a later copy is refused is
+/// zeroed. A module that fails after its first check can also return 1 before
+/// the number is taken, in place of a later code; the key is then as it was.
+///
+/// # Safety
+///
+/// `k` must be NULL or a live key handle, and every non-NULL buffer valid for
+/// its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_tls12_seal(
+    k: *mut OxiAesTls12Key,
+    content_type: u8,
+    content: *const u8,
+    content_len: usize,
+    record_out: *mut u8,
+    record_cap: usize,
+    written: *mut usize,
+) -> c_int {
+    let (content, out) = ((content, content_len), (record_out, record_cap));
+    // SAFETY: every pointer meets `record_seal`'s contract by this
+    // function's.
+    code(unsafe { record_seal::<Tls12RecordKey>(k, content_type, content, 0, out, written) })
+}
+
+/// Open one TLS 1.2 record (RFC 5246 §6.2.3.3, RFC 5288 §3) as the key's
+/// next. The tag covers the key's own sequence number, so a record that is
+/// replayed or out of order does not verify, nor does the one after a record
+/// that was lost.
+///
+/// Buffers: `record`, `record_len` bytes, one whole record with its 5-byte
+/// header; `content_out`, `content_cap` writable bytes, at least the length
+/// of the content, `record_len - 29`; `content_type_out`, one writable byte;
+/// `written`, one writable `uintptr_t`. On success the content is at the
+/// start of `content_out` and the bytes past it are not written,
+/// `*content_type_out` is the type byte of the header, and `*written` is the
+/// length of the content.
+///
+/// A NULL `k`, `record`, `content_out`, `content_type_out` or `written`
+/// returns `NullPointer = 10`, whatever the lengths. A handle of another
+/// type, a length above `SIZE_MAX / 2`, a range that runs past the top of the
+/// address space, or an overlap of an output or the handle with any other
+/// range, in-place operation included, returns `InvalidInput = 5`. A module
+/// that is not operational returns `NotOperational = 1`.
+///
+/// A handle built by another process returns `InvalidInput = 5`, one in use
+/// by another call `Busy = 32`, one built to seal `InvalidInput = 5`, and one
+/// whose key is closed or has opened 2^64 − 1 records `KeyExhausted = 34`,
+/// before any byte of the record is read. A length field over 2^14 + 24 then
+/// returns `InvalidPayloadLength = 26`; a record shorter than its header, or
+/// whose length field is under 24 or is not `record_len - 5`,
+/// `LengthMismatch = 23`; and a `content_cap` shorter than the content
+/// `BufferTooSmall = 11`. Staging memory that cannot be had returns
+/// `Internal = 255`. Every refusal so far leaves the key as it was.
+///
+/// A tag that does not verify returns `TagMismatch = 22` and closes the key.
+/// The module state is read again after the record is open and before each
+/// output is written: when the module has failed, `NotOperational = 1` is
+/// returned in place of 0 and of 22. On any failure nothing of the content
+/// survives in the caller's buffers: an output copied before a later copy is
+/// refused is zeroed.
+///
+/// A module that fails after its first check can also return 1 before the tag
+/// is checked or while the content is decrypted, in place of a later code; the
+/// key is then as it was. Once the operation has run, what the record brought
+/// about stays: the sequence number has advanced, or the key is closed. The
+/// failure is permanent, so no later call shows it.
+///
+/// # Safety
+///
+/// `k` must be NULL or a live key handle, and every non-NULL buffer valid for
+/// its stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_tls12_open(
+    k: *mut OxiAesTls12Key,
+    record: *const u8,
+    record_len: usize,
+    content_out: *mut u8,
+    content_cap: usize,
+    content_type_out: *mut u8,
+    written: *mut usize,
+) -> c_int {
+    let (record, out) = ((record, record_len), (content_out, content_cap));
+    // SAFETY: every pointer meets `record_open`'s contract by this
+    // function's.
+    code(unsafe { record_open::<Tls12RecordKey>(k, record, out, content_type_out, written) })
+}
+
+/// Write to `*out` the records the key can still seal or open: 0 when it is
+/// closed or at its limit.
+///
+/// A NULL `k` or `out` returns `NullPointer = 10`. A handle of another type,
+/// or an `out` that overlaps the handle or runs past the top of the address
+/// space, returns `InvalidInput = 5`. A module that is not operational
+/// returns `NotOperational = 1`. A handle built by another process returns
+/// `InvalidInput = 5`, and one in use by another call `Busy = 32`. The module
+/// state is read again before the count is written: when the module has
+/// failed, `NotOperational = 1` is returned. On any failure `*out` is
+/// unchanged.
+///
+/// # Safety
+///
+/// `k` must be NULL or a live key handle, and `out` NULL or valid for a write
+/// of one `uint64_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_tls12_key_records_left(
+    k: *mut OxiAesTls12Key,
+    out: *mut u64,
+) -> c_int {
+    // SAFETY: `k` and `out` meet `record_records_left`'s contract by this
+    // function's.
+    code(unsafe { record_records_left::<Tls12RecordKey>(k, out) })
+}
+
+/// Free a TLS 1.2 record key handle, zeroizing its key schedule and its
+/// salt. NULL frees nothing. A handle of a type that [`OxiAesTls12Key`]
+/// lists frees nothing and stays live, to be freed by its own type's free
+/// function. No other type is checked for.
+///
+/// # Safety
+///
+/// `k` must be NULL or a live key handle that no other thread is using. A
+/// TLS 1.2 handle is dangling once the call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_aes_tls12_key_free(k: *mut OxiAesTls12Key) {
+    // SAFETY: `k` is NULL or a live handle no other thread uses, by
+    // contract, as `key_free` requires.
+    unsafe { key_free::<Tls12Slot>(k) };
+}
+
 #[cfg(all(test, feature = "fault-injection"))]
 mod fault_tests;
+
+#[cfg(all(test, feature = "fault-injection"))]
+mod record_tests;
 
 /// Kani proofs of `span`, `shares_byte` and `write_all`, run by
 /// `cargo kani -p oxicrypt-ffi`.
@@ -3723,7 +4894,8 @@ mod tests {
         }
     }
 
-    /// A key of a length no mode accepts returns 5 from every `_key_new`,
+    /// A key of a length no mode accepts, and a TLS record key of 24 bytes,
+    /// returns 5 from every `_key_new`,
     /// zeroizes and releases the allocation the key was to be built in, and
     /// leaves `*out` unchanged, so no handle is written and none is freed.
     /// The release is counted inside the free path itself, and with the
@@ -3742,7 +4914,7 @@ mod tests {
             return;
         }
         setup();
-        let bytes = [0x11_u8; 17];
+        let bytes = [0x11_u8; 24];
         let key = bytes.as_ptr();
         let before = handle::LIVE_KEY_ALLOCS.get();
         let freed_before = crate::rbg::WIPED_AND_FREED.get();
@@ -3761,7 +4933,9 @@ mod tests {
         let mut kw = ptr::dangling_mut::<OxiAesKwKey>();
         let mut cmac = ptr::dangling_mut::<OxiAesCmacKey>();
         let mut xts = ptr::dangling_mut::<OxiAesXtsKey>();
-        // SAFETY: `key` points to the 17 bytes of `bytes`, and each handle
+        let mut tls13 = [ptr::dangling_mut::<OxiAesTls13Key>(); 2];
+        let mut tls12 = [ptr::dangling_mut::<OxiAesTls12Key>(); 2];
+        // SAFETY: `key` points to the 24 bytes of `bytes`, and each handle
         // would be written to a local.
         unsafe {
             released(oxi_aes_gcm_key_new(key, 17, &raw mut gcm), "gcm");
@@ -3783,8 +4957,19 @@ mod tests {
             released(oxi_aes_kw_key_new(key, 17, &raw mut kw), "kw");
             released(oxi_aes_cmac_key_new(key, 17, 16, &raw mut cmac), "cmac");
             released(oxi_aes_xts_key_new(key, 17, 16, &raw mut xts), "xts");
+            // Each reads its IV value or salt from the start of the key.
+            for (out, len) in tls13.iter_mut().zip([17, 24]) {
+                released(oxi_aes_tls13_seal_key_new(key, len, key, out), "tls13");
+                released(oxi_aes_tls13_open_key_new(key, len, key, 0, out), "tls13");
+            }
+            for (out, len) in tls12.iter_mut().zip([17, 24]) {
+                released(oxi_aes_tls12_seal_key_new(key, len, key, out), "tls12");
+                released(oxi_aes_tls12_open_key_new(key, len, key, out), "tls12");
+            }
         }
-        assert_eq!(crate::rbg::WIPED_AND_FREED.get() - freed_before, 10);
+        assert_eq!(crate::rbg::WIPED_AND_FREED.get() - freed_before, 18);
+        assert_eq!(tls13, [ptr::dangling_mut(); 2]);
+        assert_eq!(tls12, [ptr::dangling_mut(); 2]);
         assert_eq!(gcm, ptr::dangling_mut());
         assert_eq!(gcm_count, ptr::dangling_mut());
         assert_eq!(gcm_limit, ptr::dangling_mut());
@@ -3852,7 +5037,8 @@ mod tests {
         );
     }
 
-    /// Every kind of key handle, from each of its `_key_new` functions,
+    /// Every kind of key handle, from each of its `_key_new` functions, a TLS
+    /// record key from one of its two,
     /// has its round-key schedule, an XTS key both of its schedules, zeroized
     /// once when its `_key_free` runs, and the handles built with a preloaded
     /// count report it. The zeroization counter is process-global, so the
@@ -3939,6 +5125,24 @@ mod tests {
                     |o| unsafe { oxi_aes_xts_key_new(XTS_KEY.as_ptr(), 64, 16, o) },
                     |_| {},
                     |h| unsafe { oxi_aes_xts_key_free(h) },
+                );
+                // SAFETY: as for the first key, with the IV value read from
+                // the start of the key. A record key clears itself before its
+                // schedule drops, which zeroizes the schedule twice.
+                pin_free_wipes(
+                    2,
+                    "tls13",
+                    |o| unsafe { oxi_aes_tls13_seal_key_new(k, 32, k, o) },
+                    |_| {},
+                    |h| unsafe { oxi_aes_tls13_key_free(h) },
+                );
+                // SAFETY: as for the TLS 1.3 key, with a salt.
+                pin_free_wipes(
+                    2,
+                    "tls12",
+                    |o| unsafe { oxi_aes_tls12_open_key_new(k, 32, k, o) },
+                    |_| {},
+                    |h| unsafe { oxi_aes_tls12_key_free(h) },
                 );
             },
         );

@@ -118,16 +118,20 @@ mod tls13;
 include!("abi_version.rs");
 pub use aes::{
     OxiAesCbcKey, OxiAesCcmKey, OxiAesCmacKey, OxiAesCtrKey, OxiAesGcmKey, OxiAesKwKey,
-    OxiAesXtsKey, oxi_aes_cbc_decrypt, oxi_aes_cbc_encrypt, oxi_aes_cbc_key_free,
-    oxi_aes_cbc_key_new, oxi_aes_ccm_key_free, oxi_aes_ccm_key_invocations, oxi_aes_ccm_key_new,
-    oxi_aes_ccm_key_new_with_count, oxi_aes_ccm_open, oxi_aes_ccm_seal, oxi_aes_cmac,
-    oxi_aes_cmac_key_free, oxi_aes_cmac_key_new, oxi_aes_cmac_verify, oxi_aes_ctr,
+    OxiAesTls12Key, OxiAesTls13Key, OxiAesXtsKey, oxi_aes_cbc_decrypt, oxi_aes_cbc_encrypt,
+    oxi_aes_cbc_key_free, oxi_aes_cbc_key_new, oxi_aes_ccm_key_free, oxi_aes_ccm_key_invocations,
+    oxi_aes_ccm_key_new, oxi_aes_ccm_key_new_with_count, oxi_aes_ccm_open, oxi_aes_ccm_seal,
+    oxi_aes_cmac, oxi_aes_cmac_key_free, oxi_aes_cmac_key_new, oxi_aes_cmac_verify, oxi_aes_ctr,
     oxi_aes_ctr_key_free, oxi_aes_ctr_key_new, oxi_aes_gcm_key_free, oxi_aes_gcm_key_invocations,
     oxi_aes_gcm_key_new, oxi_aes_gcm_key_new_with_count, oxi_aes_gcm_key_new_with_limit,
     oxi_aes_gcm_open, oxi_aes_gcm_seal, oxi_aes_kw_key_free, oxi_aes_kw_key_new, oxi_aes_kw_unwrap,
     oxi_aes_kw_unwrap_inverse, oxi_aes_kw_wrap, oxi_aes_kw_wrap_inverse, oxi_aes_kwp_unwrap,
-    oxi_aes_kwp_unwrap_inverse, oxi_aes_kwp_wrap, oxi_aes_kwp_wrap_inverse, oxi_aes_xts_decrypt,
-    oxi_aes_xts_encrypt, oxi_aes_xts_key_free, oxi_aes_xts_key_new,
+    oxi_aes_kwp_unwrap_inverse, oxi_aes_kwp_wrap, oxi_aes_kwp_wrap_inverse, oxi_aes_tls12_key_free,
+    oxi_aes_tls12_key_records_left, oxi_aes_tls12_open, oxi_aes_tls12_open_key_new,
+    oxi_aes_tls12_seal, oxi_aes_tls12_seal_key_new, oxi_aes_tls13_key_free,
+    oxi_aes_tls13_key_records_left, oxi_aes_tls13_open, oxi_aes_tls13_open_key_new,
+    oxi_aes_tls13_seal, oxi_aes_tls13_seal_key_new, oxi_aes_xts_decrypt, oxi_aes_xts_encrypt,
+    oxi_aes_xts_key_free, oxi_aes_xts_key_new,
 };
 pub use drbg::{
     OxiCtrDrbgAes128, OxiCtrDrbgAes192, OxiCtrDrbgAes256, OxiHashDrbgSha256, OxiHashDrbgSha384,
@@ -182,8 +186,10 @@ pub use test_api::{
     oxi_test_corrupt_next_pk_slh_dsa, oxi_test_fail_before_final_check, oxi_test_fail_next_alloc,
     oxi_test_fail_next_draw_busy, oxi_test_fail_next_draw_entropy, oxi_test_fail_next_on_demand,
     oxi_test_hold_busy, oxi_test_hold_hash, oxi_test_hold_hmac, oxi_test_hold_shake,
-    oxi_test_is_parked, oxi_test_last_freed_bytes_zero, oxi_test_park_before_output,
-    oxi_test_poison_entropy, oxi_test_release_parked, oxi_test_set_seed_stream,
+    oxi_test_hold_tls12_key, oxi_test_hold_tls13_key, oxi_test_is_parked,
+    oxi_test_last_freed_bytes_zero, oxi_test_park_before_output, oxi_test_poison_entropy,
+    oxi_test_release_parked, oxi_test_set_seed_stream, oxi_test_set_tls12_sequence,
+    oxi_test_set_tls13_sequence,
 };
 
 use crate::error::{OxiResult as R, status_kdf, status_module};

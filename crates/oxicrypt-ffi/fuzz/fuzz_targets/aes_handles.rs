@@ -1257,7 +1257,8 @@ impl State {
             4 | 5 => {
                 let r = &mut self.rbgs[i];
                 r.held = !r.held;
-                // SAFETY: `r.h` is a live `_new_rbg` handle.
+                // SAFETY: `r.h` is a live `_new_rbg` handle that no call is
+                // using.
                 unsafe { oxi_test_hold_busy(r.h, c_int::from(r.held)) };
             }
             // Makes a reseed due on the next draw, and with 7 makes that
@@ -1882,8 +1883,8 @@ fn free_key(key: &Key) {
 }
 
 fn free_rbg(rbg: &RbgHandle) {
-    // SAFETY: the handle is live, and its owner has been taken from the
-    // state, so it is freed once.
+    // SAFETY: the handle is live and in use by no call, and its owner has
+    // been taken from the state, so it is freed once.
     unsafe {
         oxi_test_hold_busy(rbg.h, 0);
         oxi_drbg_free(rbg.h);

@@ -21,10 +21,10 @@
 //! - 31-33:       random bit generator refusals: `RbgTooWeak`
 //!   (`oxicrypt_module::Error::RbgTooWeak`), then `Busy` and
 //!   `EntropyUnavailable` (`oxicrypt_module::RbgError` variants; `Busy` is
-//!   also returned for a DRBG, hash, HMAC or SHAKE handle another thread is
-//!   using)
+//!   also returned for a DRBG, hash, HMAC, SHAKE or TLS record key handle
+//!   another thread is using)
 //! - 34:          `KeyExhausted` (`oxicrypt_module::Error`), a call that the
-//!   key's invocation limit does not allow
+//!   key's invocation limit does not allow, or one on a closed TLS record key
 //! - 255:         `Internal`: memory that could not be allocated, and every
 //!   case that should not happen
 //!
@@ -80,11 +80,15 @@ pub enum OxiResult {
     /// length out of range or above `SIZE_MAX / 2`, overlapping ranges, a range past the top of
     /// the address space, a key handle of another mode, or a DRBG handle inherited across
     /// `fork`. An `oxi_aes_*_key_new*` function returns it for a key length other than 16, 24 or
-    /// 32, for AES-XTS other than 32 or 64, and for a tag length, MAC length, data unit length,
-    /// count or limit out of range; `oxi_aes_xts_key_new` also returns it for a key whose two
-    /// halves are equal. The AES functions, the DRBG functions for their optional inputs, and the
-    /// digest, HMAC and SHAKE functions for the message return it for a NULL pointer with a
-    /// non-zero length where the pointer may be NULL with a length of 0.
+    /// 32, for AES-XTS other than 32 or 64, for a TLS record key other than 16 or 32, and for a
+    /// tag length, MAC length, data unit length, count or limit out of range;
+    /// `oxi_aes_xts_key_new` also returns it for a key whose two halves are equal. A TLS record
+    /// function returns it for a key handle that another process built or that was built for the
+    /// other direction, for a content type of 0 to seal under TLS 1.3, and for a TLS 1.3 record
+    /// that verifies and holds no content type, which closes the key. The AES functions, the DRBG
+    /// functions for their optional inputs, and the digest, HMAC and SHAKE functions for the
+    /// message return it for a NULL pointer with a non-zero length where the pointer may be NULL
+    /// with a length of 0.
     ///
     /// The digest, HMAC and SHAKE functions also return it for:
     ///
@@ -124,7 +128,8 @@ pub enum OxiResult {
     /// Caller-allocated output buffer is smaller than the documented minimum. For AES-KWP,
     /// `out_cap` is below the wrapped length or, once the key has verified, below the unwrapped
     /// length. For `oxi_hash_finalize` and `oxi_hmac_finalize`, `out_cap` is below the length of
-    /// the digest or MAC. Nothing is written.
+    /// the digest or MAC. For a TLS record seal, `record_cap` is below the length of the record,
+    /// and for an open, `content_cap` is below that of the decrypted body. Nothing is written.
     BufferTooSmall = 11,
     /// Output bound exceeded. It is returned for:
     ///
@@ -161,10 +166,10 @@ pub enum OxiResult {
     InvalidIvLength = 21,
     /// Cryptographic verification mismatched, or two compared strings differ.
     ///
-    /// Covers the tag of AES-GCM and AES-CCM, a CMAC, an HMAC, the integrity
-    /// check value of AES-KW and AES-KWP, and
-    /// signature verification (ECDSA `Ok(false)` from FIPS 186-5 §6.4.2,
-    /// and the other signature `_verify` functions). The semantic is uniform: "the
+    /// Covers the tag of AES-GCM, AES-CCM and a TLS record, a CMAC, an HMAC,
+    /// the integrity check value of AES-KW and AES-KWP, and signature
+    /// verification (ECDSA `Ok(false)` from FIPS 186-5 §6.4.2, and the other
+    /// signature `_verify` functions). The semantic is uniform: "the
     /// cryptographic verification primitive ran cleanly but the result
     /// disagrees with the claimed value." Distinct from
     /// [`OxiResult::InvalidInput`] (= 5), which signals input that failed
@@ -179,7 +184,9 @@ pub enum OxiResult {
     /// bytes: a KW plaintext below 16 bytes, a KW ciphertext below 24, a
     /// KWP ciphertext below 16, or any of these that is not a multiple of
     /// 8; or an empty KWP plaintext. Or an AES-XTS input is not of the
-    /// key's data unit length.
+    /// key's data unit length. Or a TLS record to open is shorter than its
+    /// 5-byte header, or its length field is under the least its version
+    /// allows or is not the length of what follows the header.
     LengthMismatch = 23,
     /// `oxi_aes_ccm_seal` was given a nonce outside 7 to 13 bytes.
     /// `oxi_aes_ccm_open` returns `TagMismatch = 22` for one.
@@ -193,7 +200,9 @@ pub enum OxiResult {
     /// bytes or more under a nonce of n bytes, a KW plaintext of 2^54
     /// semiblocks of 8 bytes or more, a KW ciphertext above 2^54
     /// semiblocks, a KWP plaintext above 2^32 − 8 bytes or a KWP ciphertext
-    /// above 2^32. Or an AES-CBC input is empty.
+    /// above 2^32. Or the content and padding of a TLS record are above 2^14
+    /// bytes together, or the length field of one to open is above 2^14 + 17
+    /// in TLS 1.3 or 2^14 + 24 in TLS 1.2. Or an AES-CBC input is empty.
     InvalidPayloadLength = 26,
     /// The associated data of an AES-GCM call is longer than 2^61 − 1
     /// bytes. No AES-CCM function returns it: associated data above
@@ -227,11 +236,11 @@ pub enum OxiResult {
     /// The random bit generator handed to a service has a security strength
     /// below what that service requires. Pass a DRBG of a higher strength.
     RbgTooWeak = 31,
-    /// The DRBG handle, or the hash, HMAC or SHAKE handle, is in use by
-    /// another call, or the module's seed path
-    /// was held by another thread for longer than its wait bound. No output
-    /// was written; retry after a pause. A call that finds the handle in use
-    /// changes nothing. When the seed path was busy, an `oxi_aes_gcm_seal`
+    /// The DRBG handle, or the TLS record key, hash, HMAC or SHAKE handle, is
+    /// in use by another call, or the module's seed path was held by another
+    /// thread for longer than its wait bound. No output was written; retry
+    /// after a pause. A call that finds the handle in use changes nothing.
+    /// When the seed path was busy, an `oxi_aes_gcm_seal`
     /// whose DRBG was due a reseed has spent one invocation of its key, and
     /// an instantiation leaves its DRBG handle uninstantiated.
     Busy = 32,
@@ -245,7 +254,9 @@ pub enum OxiResult {
     /// 2^32 encryptions (SP 800-38D §8.3) or the lower limit it was given,
     /// and stays exhausted. An AES-CCM key refuses a call that would take its
     /// count past 2^61 block-cipher invocations (SP 800-38C §5.1) and leaves
-    /// the count as it was, so a shorter message may still succeed.
+    /// the count as it was, so a shorter message may still succeed. A TLS
+    /// record key has sealed 23,726,566 records or opened 2^64 − 1, or an
+    /// earlier failure has closed it, and it stays so.
     KeyExhausted = 34,
 
     /// Memory could not be allocated, for the handle in a constructor or for

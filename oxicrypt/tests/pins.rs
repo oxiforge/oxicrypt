@@ -194,7 +194,7 @@ const DRBG_SYMBOLS: [&str; 33] = [
 
 /// The AES functions of the C interface: the constructor, free and
 /// operations of each mode's key handle.
-const AES_SYMBOLS: [&str; 38] = [
+const AES_SYMBOLS: [&str; 50] = [
     "oxi_aes_gcm_key_new",
     "oxi_aes_gcm_key_new_with_count",
     "oxi_aes_gcm_key_new_with_limit",
@@ -233,6 +233,18 @@ const AES_SYMBOLS: [&str; 38] = [
     "oxi_aes_xts_key_free",
     "oxi_aes_xts_encrypt",
     "oxi_aes_xts_decrypt",
+    "oxi_aes_tls13_seal_key_new",
+    "oxi_aes_tls13_open_key_new",
+    "oxi_aes_tls13_seal",
+    "oxi_aes_tls13_open",
+    "oxi_aes_tls13_key_records_left",
+    "oxi_aes_tls13_key_free",
+    "oxi_aes_tls12_seal_key_new",
+    "oxi_aes_tls12_open_key_new",
+    "oxi_aes_tls12_seal",
+    "oxi_aes_tls12_open",
+    "oxi_aes_tls12_key_records_left",
+    "oxi_aes_tls12_key_free",
 ];
 
 fn header_text() -> String {
@@ -302,7 +314,7 @@ const HASH_SYMBOLS: [&str; 55] = [
     "oxi_hmac_verify",
 ];
 
-const HEADER_OXI_FUNCTIONS: usize = 404;
+const HEADER_OXI_FUNCTIONS: usize = 416;
 
 const PQ_SYMBOLS: [&str; 24] = [
     "oxi_ml_dsa_44_keygen_rbg",

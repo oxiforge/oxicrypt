@@ -8,10 +8,12 @@
  * the function's own documentation:
  *
  *   - a NULL handle, NULL key bytes whatever their length, or a NULL
- *     pointer to a buffer of fixed size (an IV, counter, data unit number,
- *     tag, MAC, `written`, the DRBG handle, the `out` of a constructor or
- *     _key_invocations) returns NullPointer = 10, and so does a NULL output
- *     of the hash family, one of length 0 included;
+ *     pointer to a buffer of fixed size (an IV, salt, counter, data unit
+ *     number, tag, MAC, `content_type_out`, `written`, the DRBG handle, the
+ *     `out` of a constructor, _key_invocations or _key_records_left) returns
+ *     NullPointer = 10, and so does a NULL output of the hash family or of a
+ *     TLS record function, or a NULL record to open, one of length 0
+ *     included;
  *   - any other NULL pointer with a non-zero length returns
  *     InvalidInput = 5;
  *   - a length above SIZE_MAX / 2 (isize::MAX), or a range that runs past
@@ -93,17 +95,20 @@ static OxiAesCtrKey *ctr;
 static OxiAesXtsKey *xts;
 static OxiAesKwKey *kw;
 static OxiAesCmacKey *cmac;
+static OxiAesTls13Key *tls13, *tls13_opener;
+static OxiAesTls12Key *tls12, *tls12_opener;
 /* The handle a row of the hash family drives. */
 static void *hash_handle;
 
-#define HANDLES 9
+#define HANDLES 13
 #define HANDLE_PREFIX 16
 static const uint8_t FILLS[2] = { 0xA5, 0x5A };
 static uint8_t in_before[sizeof(in.b)];
 static uint8_t handles_before[HANDLES][HANDLE_PREFIX];
 
 static const uint8_t *handle_bytes(size_t i) {
-    const void *h[HANDLES] = { gcm, ccm, cbc, ctr, xts, kw, cmac, drbg, hash_handle };
+    const void *h[HANDLES] = { gcm,   ccm,          cbc,   ctr,          xts,  kw, cmac,
+                               tls13, tls13_opener, tls12, tls12_opener, drbg, hash_handle };
     return h[i] != NULL ? h[i] : KEY;
 }
 
@@ -268,7 +273,7 @@ static int row_oxi_aes_cmac_key_new(void) {
     return row_done(n);
 }
 
-/* A _key_invocations symbol. */
+/* A _key_invocations or _key_records_left symbol. */
 #define INVOCATIONS_ROW(sym, handle)                                                     \
     static int row_##sym(void) {                                                         \
         const char *n = #sym;                                                            \
@@ -642,6 +647,156 @@ static int row_oxi_aes_cmac_verify(void) {
     return row_done(n);
 }
 
+/* A _key_new of a TLS record key. `call` takes the key, its length, the IV
+ * value or salt, and `out`. */
+#define RECORD_KEY_NEW_ROW(sym, type, free_fn, IV_LEN, call)                             \
+    static int row_##sym(void) {                                                         \
+        const char *n = #sym;                                                            \
+        type **o = KEY_OUT(type);                                                        \
+        type **over_iv = (type **)(void *)I_IV;                                          \
+        CHECK("NULL out", NUL, call(KEY, 32, I_IV, NULL));                               \
+        CHECK("NULL key, length 32", NUL, call(NULL, 32, I_IV, o));                      \
+        CHECK("NULL key, length 0", NUL, call(NULL, 0, I_IV, o));                        \
+        CHECK("NULL IV value or salt", NUL, call(KEY, 32, NULL, o));                     \
+        CHECK("15-byte key", INV, call(KEY, 15, I_IV, o));                               \
+        CHECK("24-byte key", INV, call(KEY, 24, I_IV, o));                               \
+        CHECK("key wraps the address space", INV, call(WRAP_PTR, 16, I_IV, o));          \
+        CHECK("IV value or salt wraps the address space", INV,                           \
+              call(KEY, 32, (uint8_t *)(uintptr_t)(UINTPTR_MAX - (IV_LEN) + 1), o));     \
+        CHECK("out wraps the address space", INV, call(KEY, 32, I_IV, WRAP_WORD_PTR));   \
+        CHECK("key length SIZE_MAX / 2 + 1", INV, call(KEY, HUGE_LEN, I_IV, o));         \
+        CHECK("out over key", INV, call(I_DATA, 32, I_IV, (type **)(void *)I_DATA));     \
+        CHECK("out over the IV value or salt", INV, call(KEY, 32, I_IV, over_iv));       \
+        CHECK("out over the last byte of the IV value or salt", INV,                     \
+              call(KEY, 32, I_IV + 8 - (IV_LEN) + 1, (type **)(void *)(I_IV + 8)));      \
+        expect(n, "valid (control)", call(KEY, 32, I_IV, o), 0);                         \
+        free_fn(*o);                                                                     \
+        return row_done(n);                                                              \
+    }
+
+#define NEW_TLS13_OPEN(key, len, iv, out) oxi_aes_tls13_open_key_new(key, len, iv, 0, out)
+RECORD_KEY_NEW_ROW(oxi_aes_tls13_seal_key_new, OxiAesTls13Key, oxi_aes_tls13_key_free, 12,
+                   oxi_aes_tls13_seal_key_new)
+RECORD_KEY_NEW_ROW(oxi_aes_tls13_open_key_new, OxiAesTls13Key, oxi_aes_tls13_key_free, 12,
+                   NEW_TLS13_OPEN)
+RECORD_KEY_NEW_ROW(oxi_aes_tls12_seal_key_new, OxiAesTls12Key, oxi_aes_tls12_key_free, 4,
+                   oxi_aes_tls12_seal_key_new)
+RECORD_KEY_NEW_ROW(oxi_aes_tls12_open_key_new, OxiAesTls12Key, oxi_aes_tls12_key_free, 4,
+                   oxi_aes_tls12_open_key_new)
+
+/* The seal of a record of 16 bytes at I_DATA, which is NEED bytes long.
+ * `call` takes the handle, the content and its length, the output and its
+ * capacity, and `written`. */
+#define RECORD_SEAL_ROW(sym, key, NEED, call)                                            \
+    static int row_##sym(void) {                                                         \
+        const char *n = #sym;                                                            \
+        uint8_t *k = (uint8_t *)(void *)key;                                             \
+        uintptr_t *w = O_WORD;                                                           \
+        CHECK("NULL handle", NUL, call(NULL, I_DATA, 16, O_DATA, 64, w));                \
+        CHECK("NULL content, length 16", INV, call(key, NULL, 16, O_DATA, 64, w));       \
+        CHECK("NULL record_out", NUL, call(key, I_DATA, 16, NULL, 64, w));               \
+        CHECK("NULL record_out, capacity 0", NUL, call(key, I_DATA, 16, NULL, 0, w));    \
+        CHECK("NULL written", NUL, call(key, I_DATA, 16, O_DATA, 64, NULL));             \
+        CHECK("content wraps the address space", INV, call(key, WRAP_PTR, 16, O_DATA, 64, w)); \
+        CHECK("record_out wraps the address space", INV, call(key, I_DATA, 16, WRAP_PTR, 64, w)); \
+        CHECK("written wraps the address space", INV,                                    \
+              call(key, I_DATA, 16, O_DATA, 64, WRAP_WORD_PTR));                         \
+        CHECK("content length SIZE_MAX / 2 + 1", INV, call(key, I_DATA, HUGE_LEN, O_DATA, 64, w)); \
+        CHECK("record_cap SIZE_MAX / 2 + 1", INV, call(key, I_DATA, 16, O_DATA, HUGE_LEN, w)); \
+        CHECK("record_cap one byte short", SMALL, call(key, I_DATA, 16, O_DATA, NEED - 1, w)); \
+        CHECK("record_out over content", INV, call(key, I_DATA, 16, I_DATA + 15, 64, w)); \
+        CHECK("record_out over content, in place", INV, call(key, I_DATA, 16, I_DATA, 64, w)); \
+        CHECK("content in the capacity past the record", INV,                            \
+              call(key, I_DATA + 48, 16, I_DATA, 64, w));                                \
+        CHECK("written over content", INV,                                               \
+              call(key, I_DATA, 16, O_DATA, 64, (uintptr_t *)(void *)(I_DATA + 8)));     \
+        CHECK("written over record_out", INV,                                            \
+              call(key, I_DATA, 16, O_DATA, 64, (uintptr_t *)(void *)(O_DATA + 56)));    \
+        CHECK("record_out over the handle", INV, call(key, I_DATA, 16, k, 64, w));       \
+        CHECK("written over the handle", INV,                                            \
+              call(key, I_DATA, 16, O_DATA, 64, (uintptr_t *)(void *)k));                \
+        CHECK("content over the handle", INV, call(key, k, 16, O_DATA, 64, w));          \
+        expect(n, "content NULL, length 0 (control)", call(key, NULL, 0, O_DATA, 64, w), 0); \
+        expect(n, "valid (control)", call(key, I_DATA, 16, O_DATA, NEED, w), 0);         \
+        expect(n, "written", *w == NEED, 1);                                             \
+        return row_done(n);                                                              \
+    }
+
+#define SEAL_TLS13(k, in, len, out, cap, w) oxi_aes_tls13_seal(k, 23, in, len, 0, out, cap, w)
+#define SEAL_TLS12(k, in, len, out, cap, w) oxi_aes_tls12_seal(k, 23, in, len, out, cap, w)
+RECORD_SEAL_ROW(oxi_aes_tls13_seal, tls13, 38, SEAL_TLS13)
+RECORD_SEAL_ROW(oxi_aes_tls12_seal, tls12, 45, SEAL_TLS12)
+
+/* The open of the record of 16 bytes that PREP leaves at I_DATA, LEN_IN bytes
+ * long with a decrypted body of BODY bytes. */
+#define RECORD_OPEN_ROW(sym, key, LEN_IN, BODY, PREP)                                    \
+    static int row_##sym(void) {                                                         \
+        const char *n = #sym;                                                            \
+        uint8_t *k = (uint8_t *)(void *)key, *t = O_TAG;                                 \
+        uintptr_t *w = O_WORD;                                                           \
+        PREP;                                                                            \
+        CHECK("NULL handle", NUL, sym(NULL, I_DATA, LEN_IN, O_DATA, 64, t, w));          \
+        CHECK("NULL record", NUL, sym(key, NULL, LEN_IN, O_DATA, 64, t, w));             \
+        CHECK("NULL record, length 0", NUL, sym(key, NULL, 0, O_DATA, 64, t, w));        \
+        CHECK("NULL content_out", NUL, sym(key, I_DATA, LEN_IN, NULL, 64, t, w));        \
+        CHECK("NULL content_out, capacity 0", NUL, sym(key, I_DATA, LEN_IN, NULL, 0, t, w)); \
+        CHECK("NULL content_type_out", NUL, sym(key, I_DATA, LEN_IN, O_DATA, 64, NULL, w)); \
+        CHECK("NULL written", NUL, sym(key, I_DATA, LEN_IN, O_DATA, 64, t, NULL));       \
+        CHECK("record wraps the address space", INV, sym(key, WRAP_PTR, LEN_IN, O_DATA, 64, t, w)); \
+        CHECK("content_out wraps the address space", INV,                                \
+              sym(key, I_DATA, LEN_IN, WRAP_PTR, 64, t, w));                             \
+        CHECK("content_type_out wraps the address space", INV,                           \
+              sym(key, I_DATA, LEN_IN, O_DATA, 64, (uint8_t *)UINTPTR_MAX, w));          \
+        CHECK("written wraps the address space", INV,                                    \
+              sym(key, I_DATA, LEN_IN, O_DATA, 64, t, WRAP_WORD_PTR));                   \
+        CHECK("record length SIZE_MAX / 2 + 1", INV, sym(key, I_DATA, HUGE_LEN, O_DATA, 64, t, w)); \
+        CHECK("content_cap SIZE_MAX / 2 + 1", INV,                                       \
+              sym(key, I_DATA, LEN_IN, O_DATA, HUGE_LEN, t, w));                         \
+        CHECK("record of 4 bytes", LEN, sym(key, I_DATA, 4, O_DATA, 64, t, w));          \
+        CHECK("record one byte short", LEN, sym(key, I_DATA, LEN_IN - 1, O_DATA, 64, t, w)); \
+        CHECK("record one byte long", LEN, sym(key, I_DATA, LEN_IN + 1, O_DATA, 64, t, w)); \
+        CHECK("content_cap one byte short", SMALL, sym(key, I_DATA, LEN_IN, O_DATA, BODY - 1, t, w)); \
+        CHECK("content_out over record", INV, sym(key, I_DATA, LEN_IN, I_DATA + 5, 64, t, w)); \
+        CHECK("content_type_out over record", INV,                                       \
+              sym(key, I_DATA, LEN_IN, O_DATA, 64, I_DATA + LEN_IN - 1, w));             \
+        CHECK("written over record", INV,                                                \
+              sym(key, I_DATA, LEN_IN, O_DATA, 64, t, (uintptr_t *)(void *)(I_DATA + 8))); \
+        CHECK("content_type_out in content_out", INV,                                    \
+              sym(key, I_DATA, LEN_IN, O_DATA, 64, O_DATA + 63, w));                     \
+        CHECK("written in content_out", INV,                                             \
+              sym(key, I_DATA, LEN_IN, O_DATA, 64, t, (uintptr_t *)(void *)(O_DATA + 56))); \
+        CHECK("content_type_out in written", INV,                                        \
+              sym(key, I_DATA, LEN_IN, O_DATA, 64, (uint8_t *)O_WORD + 1, w));           \
+        CHECK("content_out over the handle", INV, sym(key, I_DATA, LEN_IN, k, 64, t, w)); \
+        CHECK("content_type_out over the handle", INV, sym(key, I_DATA, LEN_IN, O_DATA, 64, k, w)); \
+        CHECK("written over the handle", INV,                                            \
+              sym(key, I_DATA, LEN_IN, O_DATA, 64, t, (uintptr_t *)(void *)k));          \
+        CHECK("record over the handle", INV, sym(key, k, LEN_IN, O_DATA, 64, t, w));     \
+        expect(n, "valid (control)", sym(key, I_DATA, LEN_IN, O_DATA, BODY, t, w), 0);   \
+        expect(n, "written", *w == 16, 1);                                               \
+        return row_done(n);                                                              \
+    }
+
+/* Seals SETUP_PT as the first record of a new key into I_DATA. */
+#define FIRST_RECORD(type, new_fn, call, free_fn)                                        \
+    do {                                                                                 \
+        type *first = NULL;                                                              \
+        uintptr_t len = 0;                                                               \
+        expect(n, "setup key", new_fn(KEY, 32, NONCE, &first), 0);                       \
+        expect(n, "setup record", call(first, SETUP_PT, 16, I_DATA, 48, &len), 0);       \
+        free_fn(first);                                                                  \
+    } while (0)
+
+RECORD_OPEN_ROW(oxi_aes_tls13_open, tls13_opener, 38, 17,
+                FIRST_RECORD(OxiAesTls13Key, oxi_aes_tls13_seal_key_new, SEAL_TLS13,
+                             oxi_aes_tls13_key_free))
+RECORD_OPEN_ROW(oxi_aes_tls12_open, tls12_opener, 45, 16,
+                FIRST_RECORD(OxiAesTls12Key, oxi_aes_tls12_seal_key_new, SEAL_TLS12,
+                             oxi_aes_tls12_key_free))
+
+INVOCATIONS_ROW(oxi_aes_tls13_key_records_left, tls13)
+INVOCATIONS_ROW(oxi_aes_tls12_key_records_left, tls12)
+
 static int (*const ROWS[])(void) = {
     row_oxi_aes_gcm_key_new,
     row_oxi_aes_gcm_key_new_with_count,
@@ -674,6 +829,16 @@ static int (*const ROWS[])(void) = {
     row_oxi_aes_cmac_key_new,
     row_oxi_aes_cmac,
     row_oxi_aes_cmac_verify,
+    row_oxi_aes_tls13_seal_key_new,
+    row_oxi_aes_tls13_open_key_new,
+    row_oxi_aes_tls13_seal,
+    row_oxi_aes_tls13_open,
+    row_oxi_aes_tls13_key_records_left,
+    row_oxi_aes_tls12_seal_key_new,
+    row_oxi_aes_tls12_open_key_new,
+    row_oxi_aes_tls12_seal,
+    row_oxi_aes_tls12_open,
+    row_oxi_aes_tls12_key_records_left,
 };
 
 /* The key faults of an HMAC function. `call` takes the key and its length. */
@@ -863,7 +1028,11 @@ int main(void) {
         oxi_aes_ctr_key_new(KEY, sizeof(KEY), &ctr) != 0 ||
         oxi_aes_xts_key_new(KEY, sizeof(KEY), 32, &xts) != 0 ||
         oxi_aes_kw_key_new(KEY, sizeof(KEY), &kw) != 0 ||
-        oxi_aes_cmac_key_new(KEY, sizeof(KEY), 16, &cmac) != 0) {
+        oxi_aes_cmac_key_new(KEY, sizeof(KEY), 16, &cmac) != 0 ||
+        oxi_aes_tls13_seal_key_new(KEY, sizeof(KEY), NONCE, &tls13) != 0 ||
+        oxi_aes_tls13_open_key_new(KEY, sizeof(KEY), NONCE, 0, &tls13_opener) != 0 ||
+        oxi_aes_tls12_seal_key_new(KEY, sizeof(KEY), NONCE, &tls12) != 0 ||
+        oxi_aes_tls12_open_key_new(KEY, sizeof(KEY), NONCE, &tls12_opener) != 0) {
         fprintf(stderr, "test_buffer_contract: setup failed\n");
         return 1;
     }
@@ -881,6 +1050,10 @@ int main(void) {
     oxi_aes_xts_key_free(xts);
     oxi_aes_kw_key_free(kw);
     oxi_aes_cmac_key_free(cmac);
+    oxi_aes_tls13_key_free(tls13);
+    oxi_aes_tls13_key_free(tls13_opener);
+    oxi_aes_tls12_key_free(tls12);
+    oxi_aes_tls12_key_free(tls12_opener);
     oxi_drbg_free(drbg);
     if (failures != 0) {
         fprintf(stderr, "test_buffer_contract: %d checks failed\n", failures);

@@ -82,7 +82,8 @@
 //! the child's copy returns `InvalidInput = 5` from every call that reaches
 //! the DRBG until the child calls `_instantiate_from_module` on it, so
 //! parent and child never produce the same output. A process id reused
-//! after the parent exits is not detected.
+//! after the parent exits is not detected, and neither is a child in another
+//! process-id namespace that has its parent's id.
 //!
 //! # Handle lifecycle invariant
 //!

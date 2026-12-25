@@ -460,9 +460,40 @@ pub(crate) mod counting {
         /// The requests this thread makes before the one that is refused,
         /// or `None` when none is to be.
         static REFUSE_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
+
+        /// The allocation whose release on this thread is to be read, or
+        /// NULL.
+        static WATCHED: Cell<*mut u8> = const { Cell::new(std::ptr::null_mut()) };
+
+        /// Whether the watched allocation was all zero when it was released,
+        /// or `None` while it has not been.
+        static WATCHED_WAS_ZERO: Cell<Option<bool>> = const { Cell::new(None) };
     }
 
     struct Counting;
+
+    /// Reads the watched allocation as it is released.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must be valid for reads of the size of `layout`, with every byte
+    /// initialised when it is the watched allocation.
+    unsafe fn read_watched(ptr: *mut u8, layout: Layout) {
+        let watched = WATCHED.try_with(|w| {
+            let hit = !ptr.is_null() && w.get() == ptr;
+            if hit {
+                w.set(std::ptr::null_mut());
+            }
+            hit
+        });
+        if watched == Ok(true) {
+            // SAFETY: valid and initialised for the layout's size, by
+            // contract.
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
+            let zero = bytes.iter().all(|&b| b == 0);
+            let _ = WATCHED_WAS_ZERO.try_with(|w| w.set(Some(zero)));
+        }
+    }
 
     /// Whether this request is the one [`refuse_after`] chose.
     fn refused() -> bool {
@@ -519,6 +550,10 @@ pub(crate) mod counting {
         }
 
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: the allocation is live and has this layout by the
+            // caller's guarantees, and `watch` is called only on one whose
+            // free path writes every byte.
+            unsafe { read_watched(ptr, layout) };
             // SAFETY: forwarded with the caller's guarantees.
             unsafe { System.dealloc(ptr, layout) }
         }
@@ -576,6 +611,22 @@ pub(crate) mod counting {
         let requests = disarm().requests;
         let seam = (wiped() - before) * per_object;
         (returned, requests.checked_sub(seam).unwrap())
+    }
+
+    /// Reads the allocation at `ptr` when this thread releases it. Its free
+    /// path must write every byte before the release.
+    #[cfg(feature = "fault-injection")]
+    pub(crate) fn watch(ptr: *mut u8) {
+        WATCHED_WAS_ZERO.set(None);
+        WATCHED.set(ptr);
+    }
+
+    /// Whether the allocation [`watch`] named was all zero at its release, or
+    /// `None` when it has not been released. Watches nothing from here on.
+    #[cfg(feature = "fault-injection")]
+    pub(crate) fn watched_was_zero() -> Option<bool> {
+        WATCHED.set(std::ptr::null_mut());
+        WATCHED_WAS_ZERO.replace(None)
     }
 
     /// Refuses, once, the request this thread makes after `skip` others.

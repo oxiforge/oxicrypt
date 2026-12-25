@@ -42,6 +42,8 @@ opaque!(
     OxiAesCtrKey,
     OxiAesGcmKey,
     OxiAesKwKey,
+    OxiAesTls12Key,
+    OxiAesTls13Key,
     OxiAesXtsKey,
     OxiCtrDrbgAes128,
     OxiCtrDrbgAes192,
@@ -1881,6 +1883,72 @@ unsafe extern "C" {
         len: usize,
         out: *mut u8,
     ) -> c_int;
+    pub(crate) fn oxi_aes_tls13_seal_key_new(
+        key: *const u8,
+        key_len: usize,
+        iv: *const u8,
+        out: *mut *mut OxiAesTls13Key,
+    ) -> c_int;
+    pub(crate) fn oxi_aes_tls13_open_key_new(
+        key: *const u8,
+        key_len: usize,
+        iv: *const u8,
+        skip_bytes: u64,
+        out: *mut *mut OxiAesTls13Key,
+    ) -> c_int;
+    pub(crate) fn oxi_aes_tls13_seal(
+        k: *mut OxiAesTls13Key,
+        content_type: u8,
+        content: *const u8,
+        content_len: usize,
+        padding_len: usize,
+        record_out: *mut u8,
+        record_cap: usize,
+        written: *mut usize,
+    ) -> c_int;
+    pub(crate) fn oxi_aes_tls13_open(
+        k: *mut OxiAesTls13Key,
+        record: *const u8,
+        record_len: usize,
+        content_out: *mut u8,
+        content_cap: usize,
+        content_type_out: *mut u8,
+        written: *mut usize,
+    ) -> c_int;
+    pub(crate) fn oxi_aes_tls13_key_records_left(k: *mut OxiAesTls13Key, out: *mut u64) -> c_int;
+    pub(crate) fn oxi_aes_tls13_key_free(k: *mut OxiAesTls13Key);
+    pub(crate) fn oxi_aes_tls12_seal_key_new(
+        key: *const u8,
+        key_len: usize,
+        salt: *const u8,
+        out: *mut *mut OxiAesTls12Key,
+    ) -> c_int;
+    pub(crate) fn oxi_aes_tls12_open_key_new(
+        key: *const u8,
+        key_len: usize,
+        salt: *const u8,
+        out: *mut *mut OxiAesTls12Key,
+    ) -> c_int;
+    pub(crate) fn oxi_aes_tls12_seal(
+        k: *mut OxiAesTls12Key,
+        content_type: u8,
+        content: *const u8,
+        content_len: usize,
+        record_out: *mut u8,
+        record_cap: usize,
+        written: *mut usize,
+    ) -> c_int;
+    pub(crate) fn oxi_aes_tls12_open(
+        k: *mut OxiAesTls12Key,
+        record: *const u8,
+        record_len: usize,
+        content_out: *mut u8,
+        content_cap: usize,
+        content_type_out: *mut u8,
+        written: *mut usize,
+    ) -> c_int;
+    pub(crate) fn oxi_aes_tls12_key_records_left(k: *mut OxiAesTls12Key, out: *mut u64) -> c_int;
+    pub(crate) fn oxi_aes_tls12_key_free(k: *mut OxiAesTls12Key);
     pub(crate) fn oxi_hmac_drbg_sha256_new(out_handle: *mut *mut OxiHmacDrbgSha256) -> c_int;
     pub(crate) fn oxi_hmac_drbg_sha256_free(handle: *mut OxiHmacDrbgSha256);
     pub(crate) fn oxi_hmac_drbg_sha256_generate(
