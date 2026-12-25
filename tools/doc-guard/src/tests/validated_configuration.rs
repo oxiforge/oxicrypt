@@ -333,6 +333,11 @@ impl Definition {
         self.targets.iter().map(|target| target.triple.as_str())
     }
 
+    /// The crates inside the cryptographic boundary.
+    pub(super) fn crates(&self) -> impl Iterator<Item = &str> {
+        self.crates.iter().map(|c| c.name.as_str())
+    }
+
     pub(super) fn accelerated_crates(&self) -> impl Iterator<Item = &str> {
         self.crates
             .iter()

@@ -44,6 +44,7 @@ mod tests {
     mod acceleration_sites;
     mod acceleration_surface;
     mod acvp_evidence;
+    mod byte_comparisons;
     mod comparison_sources;
     mod hash_casts;
     mod hash_docs;

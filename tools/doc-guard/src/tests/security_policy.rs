@@ -13,6 +13,7 @@
 )]
 
 use super::acceleration_sites::text;
+use super::byte_comparisons::families_not_moved;
 use super::hash_casts::{CASTS, Cast, HMAC_CASTS, SHAKE_CASTS, array_of};
 use super::hash_docs::MACS;
 use super::hash_sources::{collapsed, production_code};
@@ -1247,17 +1248,14 @@ fn register_limits(policy: &str) -> Vec<String> {
     )]
 }
 
-/// The families that compare byte strings with code of their own and not
-/// with `oxicrypt_module::ct_eq`, as §12.3 names them. A change that moves the
-/// comparisons of a family removes it here and there.
-const OWN_COMPARISONS: [&str; 5] = ["AES-CMAC", "RSA", "ECDH", "ML-KEM", "SLH-DSA"];
-
 /// The release targets on which the timing of `secret_eq` was measured. §12.3
 /// names every other one.
 const TIMED: [&str; 1] = ["x86_64-unknown-linux-gnu"];
 
 /// What the two lists of §12.3 name too much or too little: a family stands
-/// in `- **name:**` and a release target in a `` - `triple` ``.
+/// in `- **name:**` and a release target in a `` - `triple` ``. The families
+/// are those with a comparison that `byte_comparisons_are_listed` holds as not
+/// moved to `oxicrypt_module::ct_eq`.
 fn uncovered_lists(policy: &str) -> Vec<String> {
     let listed = |open: &str, close: &str| -> Vec<String> {
         section(policy, "12.3")
@@ -1269,7 +1267,8 @@ fn uncovered_lists(policy: &str) -> Vec<String> {
     let definition = Definition::read();
     let triples: Vec<&str> = definition.triples().collect();
     assert!(TIMED.iter().all(|timed| triples.contains(timed)));
-    let families: Vec<String> = OWN_COMPARISONS.iter().map(|f| f.to_lowercase()).collect();
+    let families = families_not_moved();
+    let families: Vec<String> = families.iter().map(|f| f.to_lowercase()).collect();
     let targets: Vec<String> = triples
         .iter()
         .filter(|triple| !TIMED.contains(triple))
@@ -2054,11 +2053,11 @@ fn policy_acceleration_statements() {
         assert_eq!(policy.matches(from).count(), 1, "{from:?}");
         uncovered_lists(&one_line_blocks(&policy.replace(from, to))).len()
     };
-    let family = format!("\n- **{}:**", OWN_COMPARISONS[0]);
+    let family = "\n- **ECDH:**";
     let more = format!("\n- **HMAC:** none{family}");
-    assert_eq!(lists(&family, &family), 0);
-    assert_eq!(lists(&family, "\n- "), 1);
-    assert_eq!(lists(&family, &more), 1);
+    assert_eq!(lists(family, family), 0);
+    assert_eq!(lists(family, "\n- "), 1);
+    assert_eq!(lists(family, &more), 1);
     let target = "\n- `aarch64-apple-darwin`";
     assert_eq!(lists(target, "\n- "), 1);
     assert_eq!(lists(target, &format!("\n- `{}`{target}", TIMED[0])), 1);
