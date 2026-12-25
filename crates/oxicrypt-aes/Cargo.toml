@@ -19,6 +19,7 @@ workspace = true
 oxicrypt-module = { workspace = true }
 oxicrypt-zeroize = { workspace = true }
 oxicrypt-aes-accel = { workspace = true }
+oxicrypt-platform = { workspace = true }
 
 [features]
 # Test seams counting each wipe of a named intermediate buffer or key
@@ -30,6 +31,10 @@ fault-injection = []
 # MixColumns, InvMixColumns, GHASH and KWP-check functions, for the
 # constant-time harness, default OFF.
 testing-interfaces = []
+
+[[test]]
+name = "record_key_states"
+required-features = ["fault-injection"]
 
 [package.metadata.lama]
 # Registry discovery (LAMA SPEC.md, "Package registry discovery"). Must be a

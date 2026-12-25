@@ -50,6 +50,7 @@ mod tests {
     mod hash_docs;
     mod hash_sources;
     mod hmac_sources;
+    mod record_keys;
     mod security_policy;
     mod validated_configuration;
 
@@ -1761,8 +1762,23 @@ mod tests {
                 "CtrKey::set_key",
                 "GcmKey::set_key",
                 "KwKey::set_key",
+                "Tls13RecordKey::set_seal_key",
+                "Tls13RecordKey::set_open_key",
+                "Tls13RecordKey::set_open_key_skipping",
             ],
             "NotOperational InvalidInput AlgorithmRestricted NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["Tls13RecordKey::seal"],
+            "NotOperational InvalidInput KeyExhausted InvalidInput InvalidPayloadLength \
+             LengthMismatch NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["Tls13RecordKey::open"],
+            "NotOperational InvalidInput KeyExhausted InvalidPayloadLength LengthMismatch \
+             TagMismatch InvalidInput NotOperational",
         ),
         (
             AES_CRATE,
@@ -2342,7 +2358,7 @@ mod tests {
                 in_module(CMAC_CRATE),
                 in_module(AES_MODULE)
             ),
-            (37, 3, 33),
+            (42, 3, 33),
             "the fallible AES and CMAC functions of the crates"
         );
 
@@ -2418,7 +2434,7 @@ mod tests {
             }
         }
         assert!(faults.is_empty(), "{}", faults.join("\n"));
-        assert_eq!(checked.len(), 104);
+        assert_eq!(checked.len(), 109);
     }
 
     /// The three warnings a caller acts on are in the documentation. The
@@ -2457,7 +2473,15 @@ mod tests {
         assert_eq!(
             key_types.iter().map(String::as_str).collect::<Vec<_>>(),
             [
-                "CbcKey", "CcmKey", "CmacKey", "CtrKey", "EcbKey", "GcmKey", "KwKey", "XtsKey"
+                "CbcKey",
+                "CcmKey",
+                "CmacKey",
+                "CtrKey",
+                "EcbKey",
+                "GcmKey",
+                "KwKey",
+                "Tls13RecordKey",
+                "XtsKey"
             ]
         );
 

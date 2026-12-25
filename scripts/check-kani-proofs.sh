@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs the Kani proofs of the AES modes, of CMAC, of the C interface, of the
-# module's acceleration setting and its comparison of byte strings, and of the
-# hash functions, by
+# Runs the Kani proofs of the AES modes and the TLS records, of CMAC, of the C
+# interface, of the module's acceleration setting and its comparison of byte
+# strings, and of the hash functions, by
 #
 #   cargo kani -p <crate> --output-format terse
 #
@@ -37,6 +37,9 @@ oxicrypt-aes modes::proofs::cbc_length_limits
 oxicrypt-aes modes::proofs::gcm_length_limits
 oxicrypt-aes modes::proofs::inc128_is_its_definition
 oxicrypt-aes modes::proofs::inc32_is_its_definition
+oxicrypt-aes tls13_record::proofs::record_lengths_accept_exactly_the_stated
+oxicrypt-aes tls13_record::proofs::tls13_nonce_is_iv_xor_sequence
+oxicrypt-aes tls13_record::proofs::tls13_padding_scan_finds_last_nonzero
 oxicrypt-aes xts::proofs::mul_alpha_is_its_definition
 oxicrypt-aes xts::proofs::xts_length_limits
 oxicrypt-cmac cmac::proofs::doubling_is_its_definition

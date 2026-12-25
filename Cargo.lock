@@ -573,6 +573,7 @@ version = "0.28.0"
 dependencies = [
  "oxicrypt-aes-accel",
  "oxicrypt-module",
+ "oxicrypt-platform",
  "oxicrypt-zeroize",
 ]
 

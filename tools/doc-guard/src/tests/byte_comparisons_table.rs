@@ -333,6 +333,13 @@ pub(super) const TABLE: &[Entry] = &[
                  range of the length in the other four, and the padding. The recovered value and \
                  the padding are decrypted and secret.",
     },
+    public(
+        "crates/oxicrypt-aes/src/record_key.rs",
+        "require_usable",
+        &["self.direction != Some(direction)"],
+        "Whether a record key was set to seal or to open, against the call made on it: two \
+         values of an enumeration, which hold no bytes.",
+    ),
     // ----- AES-CMAC -----
     not_moved(
         AES_CMAC,

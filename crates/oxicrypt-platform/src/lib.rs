@@ -57,6 +57,15 @@
 extern crate std;
 
 mod process;
+// On Linux and Android for a processor other than these two, `os_random`
+// makes no system call, so the code around one is unused there.
+#[cfg_attr(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(target_arch = "x86_64", target_arch = "aarch64"))
+    ),
+    allow(dead_code)
+)]
 mod random;
 mod spin;
 

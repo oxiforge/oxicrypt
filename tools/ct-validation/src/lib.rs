@@ -91,13 +91,13 @@
 //!
 //! ## Targets and current verdicts
 //!
-//! The nineteen primitives wired into [`targets`] are the targets listed
+//! The twenty primitives wired into [`targets`] are the targets listed
 //! below, on the RSA, P-256, P-384 and Ed25519 private-key sides, the
 //! portable GHASH and AES round arithmetic, the CMAC subkey derivation
 //! and tag comparison, the KWP integrity check, the refusal of a
 //! malformed CCM input, the XTS tweak multiplication, the module's
-//! comparison of secret values, and the verification of an HMAC. The set is
-//! `targets::all_target_names`:
+//! comparison of secret values, the verification of an HMAC, and the open
+//! of a padded TLS 1.3 record. The set is `targets::all_target_names`:
 //!
 //! | Target                      | Primitive                                               |
 //! |-----------------------------|---------------------------------------------------------|
@@ -120,6 +120,7 @@
 //! | `xts_tweak`                 | `mul_alpha` of `crates/oxicrypt-aes/src/xts_alpha.rs`   |
 //! | `secret_eq`                 | `oxicrypt_module::secret_eq`                            |
 //! | `hmac_verify`               | `oxicrypt_hmac::HmacSha256::verify`                     |
+//! | `tls13_open_padding`        | `oxicrypt_aes::Tls13RecordKey::open`                    |
 //!
 //! `xts_tweak` compiles that source file into this crate by its path,
 //! because the function is private to `oxicrypt-aes`. It measures the
@@ -142,7 +143,11 @@
 //! differs in its first byte, which is refused. The keyed object is made
 //! outside the timed region, in the same way for both classes.
 //!
-//! With the `fixture` feature the harness also builds six controls, run
+//! `tls13_open_padding` compares a record without padding with one of the
+//! same length that is padding but for its content type. Both open, each on
+//! a key set anew outside the timed region.
+//!
+//! With the `fixture` feature the harness also builds seven controls, run
 //! by name only. `cmac_verify_leaky` is `cmac_verify`'s classes and call
 //! with a comparison that stops at the first differing byte, and must
 //! report a leak. `ccm_open_invalid_leaky` is `ccm_open_invalid`'s shapes
@@ -154,7 +159,9 @@
 //! first differing byte, and must report a leak in the pairs of the first
 //! byte and of random strings. `hmac_verify_leaky` is `hmac_verify`'s
 //! classes and call with that same comparison, and must report a leak.
-//! `aa` verifies the same correct tag in both classes, so
+//! `tls13_open_padding_leaky` is `tls13_open_padding`'s classes and call with
+//! an open that looks for the content type back from the end of the plaintext
+//! and stops at it, and must report a leak. `aa` verifies the same correct tag in both classes, so
 //! a `Leak` it reports is the harness's or the host's, the baseline for
 //! reading a `--strict` `Leak` on another target.
 //!

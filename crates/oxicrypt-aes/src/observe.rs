@@ -25,10 +25,20 @@
 //! [`schedule_cleared`], between the zeroization of the old schedule and
 //! the expansion of the new one. In a unit test the call records whether
 //! the schedule's bytes are zero (`setting`). In any other build it does
-//! nothing.
+//! nothing. A TLS record key reports itself in the same way with
+//! [`record_key_cleared`], which also reads the IV value, between those two
+//! steps of a setter and at the end of its drop.
 
+use crate::block::KeySchedule;
 #[cfg(any(test, feature = "fault-injection"))]
 use crate::seam::{FailurePoint, reached};
+
+pub(crate) fn record_key_cleared(schedule: &KeySchedule, iv: &[u8]) {
+    #[cfg(test)]
+    setting::record_key_cleared(schedule.bytes(), iv);
+    #[cfg(not(test))]
+    let _ = (schedule, iv);
+}
 
 pub(crate) fn schedule_cleared(schedule: &[u8]) {
     #[cfg(test)]
@@ -137,6 +147,21 @@ pub(crate) mod setting {
 
     std::thread_local! {
         static CLEARED: Cell<Option<bool>> = const { Cell::new(None) };
+        static RECORD_KEY: Cell<Option<[bool; 2]>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn record_key_cleared(schedule: &[u8], iv: &[u8]) {
+        RECORD_KEY.set(Some(
+            [schedule, iv].map(|bytes| bytes.iter().all(|&b| b == 0)),
+        ));
+    }
+
+    /// Whether every byte of the schedule and every byte of the IV value was
+    /// zero when a record key on this thread last reported itself, or `None`
+    /// when none has since the last call.
+    #[cfg(feature = "fault-injection")]
+    pub(crate) fn take_record_key_cleared() -> Option<[bool; 2]> {
+        RECORD_KEY.take()
     }
 
     pub(super) fn cleared(schedule: &[u8]) {

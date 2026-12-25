@@ -316,6 +316,33 @@ The data unit number is a `u128`. XTS gives confidentiality for storage and
 authenticates nothing: a changed ciphertext decrypts to other plaintext and no
 error.
 
+### TLS 1.3 records
+
+```rust
+use oxicrypt_aes::Tls13RecordKey;
+
+// The traffic key (16 or 32 bytes) and IV of one direction, from the key
+// schedule of the handshake. Never set the same key bytes to seal twice.
+let mut sealing = Tls13RecordKey::new();
+sealing.set_seal_key(&write_key, &write_iv)?;
+
+// Content type 23 is application data, and no padding is added.
+let mut record = vec![0u8; 5 + content.len() + 1 + 16];
+let len = sealing.seal(23, content, 0, &mut record)?;
+
+let mut opening = Tls13RecordKey::new();
+opening.set_open_key(&read_key, &read_iv)?;
+// A record shorter than 22 bytes is refused, whatever the buffer.
+let mut out = vec![0u8; received.len().saturating_sub(21)];
+let (content_type, content_len) = opening.open(received, &mut out)?;
+let content = &out[..content_len];
+```
+
+The key builds each IV from its own sequence number. When an open fails, send
+the alert and end the connection. A tag that does not verify closes the key,
+and so does a record that verifies and holds no content type.
+`records_left()` tells when a sealing key needs a key update.
+
 ### Key wrapping (SP 800-38F)
 
 ```rust

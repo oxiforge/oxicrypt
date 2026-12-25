@@ -287,7 +287,7 @@ sequencing.
 |--------|-----------|----------|
 | Hashing | SHA-2 (224/256/384/512/512-224/512-256), SHA-3 (224/256/384/512), SHAKE128, SHAKE256 | FIPS 180-4, FIPS 202 |
 | MAC | HMAC over all 11 approved hashes, AES-CMAC (128/192/256) | FIPS 198-1, SP 800-38B |
-| Symmetric | AES-128/192/256 in CBC, CTR, GCM, CCM, KW, KWP modes; XTS-AES-128/256 for storage; ECB is compiled only for testing, with the default-off `testing-interfaces` feature | FIPS 197, SP 800-38A/C/D/E/F |
+| Symmetric | AES-128/192/256 in CBC, CTR, GCM, CCM, KW, KWP modes; XTS-AES-128/256 for storage; AES-128/256-GCM protection of TLS 1.3 records, from Rust; ECB is compiled only for testing, with the default-off `testing-interfaces` feature | FIPS 197, SP 800-38A/C/D/E/F |
 | DRBG | CTR_DRBG (AES-128/192/256), Hash_DRBG (SHA-256/384/512), HMAC_DRBG (SHA-256/384/512) | SP 800-90A Rev. 1 |
 | KDF | SP 800-108r1 (counter/feedback/double-pipeline), SP 800-56C Rev 2 KDA-HKDF, TLS 1.2 KDF with the extended master secret (HMAC-SHA-256/384/512), TLS 1.3 KDF (HMAC-SHA-256/384), PBKDF2 | SP 800-108, SP 800-56Cr2, SP 800-132, SP 800-135r1, RFC 7627, RFC 8446 |
 | SP 800-185 | cSHAKE, KMAC, TupleHash, ParallelHash (+ XOF variants) | SP 800-185 |
@@ -395,13 +395,13 @@ stay `no_std` in the default build.
 **Constant-time discipline.** At Level 1, FIPS 140-3 does not require
 side-channel resistance, but oxicrypt discloses its posture and actively
 validates it. A dudect-style timing harness (`tools/ct-validation`) runs
-Welch's t-test across nineteen CSP-touching primitives. Two real timing leaks
+Welch's t-test across twenty CSP-touching primitives. Two real timing leaks
 were discovered and fixed by this harness. For the comparison of secret values,
 `scripts/check-ct-eq-codegen.sh` also reads the compiled `ct_eq`.
 
-Kani proofs, run by hand, cover single functions of AES (XTS included), CMAC,
-the hash functions and `oxicrypt-module`, and the C interface's address-range
-checks, not the whole module;
+Kani proofs, run by hand, cover single functions of AES (XTS and the TLS 1.3
+records included), CMAC, the hash functions and `oxicrypt-module`, and the C
+interface's address-range checks, not the whole module;
 [`prd/aes.md`](prd/aes.md#memory-safety-and-verification),
 [`prd/hash-and-hmac.md`](prd/hash-and-hmac.md#memory-safety-and-verification)
 and [`prd/module.md`](prd/module.md#memory-safety-and-verification)
@@ -598,7 +598,7 @@ verdict table are in §12.1 of the security policy.
 
 A target times one primitive on two input classes, interleaved in one loop, and compares the two timing distributions with Welch's t-test. The first class is one fixed input; the second is drawn afresh on each call, as random bytes or from a set the target states. `--samples` counts both classes together. `ccm_open_invalid` runs the full sample count for each of its two shapes of malformed input, and for the second shape the drawn input is always the same. `secret_eq` compares 64-byte strings, equal against different in the first byte, different in the last byte and random, and gives a verdict for each of the three. The test runs at seven percentile crops, each cutting both classes at one value taken from the two classes pooled, and the largest `|t|` decides. Exit codes: 0 when every target is CLEAN (or WARN without `--strict`), 1 on a LEAK or a repeated WARN under `--strict`, 2 on a usage error, an unknown target or a module that did not start. The lowest samples of each class are dropped before the crops. When that or a crop leaves a class fewer than two samples, possible when `--samples` is very small, the run stops with no verdict for that target: the release binary aborts, which a Linux shell reports as 134.
 
-The controls build with the `fixture` feature and run by name: `cargo run -p ct-validation --release --features fixture -- --strict cmac_verify_leaky` must exit 1, as must `ccm_open_invalid_leaky`, `xts_tweak_leaky`, `secret_eq_leaky` and `hmac_verify_leaky`, and `-- --strict aa`, whose two classes are identical, is the baseline to read a LEAK against.
+The controls build with the `fixture` feature and run by name: `cargo run -p ct-validation --release --features fixture -- --strict cmac_verify_leaky` must exit 1, as must `ccm_open_invalid_leaky`, `xts_tweak_leaky`, `secret_eq_leaky`, `hmac_verify_leaky` and `tls13_open_padding_leaky`, and `-- --strict aa`, whose two classes are identical, is the baseline to read a LEAK against.
 
 `scripts/check-ct-eq-codegen.sh <target>` reads the compiled `oxicrypt_module::ct_eq` in the static library of a release build and refuses every conditional branch but the test of the two lengths and those of its loop. It says nothing about time, and does not judge the code of `secret_eq`, which calls that function. A refusal is not by itself a leak: read the listing it prints. `--leaky` reads the control `secret_eq_leaky` instead and must exit 1. Its header gives the build commands, the branches it accepts, the exit codes and its limits. It needs `rustup component add llvm-tools`. CI runs both for each release target, and the release workflow runs the check on each library it builds.
 

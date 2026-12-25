@@ -443,16 +443,18 @@ pub enum ModeError {
     /// GCM: IV length is not 12 bytes (only the 96-bit IV form is
     /// implemented).
     InvalidIvLength,
-    /// GCM/CCM: the authentication tag did not verify; for a CCM decryption
-    /// also a nonce outside 7 to 13 bytes or a ciphertext too long for its
-    /// nonce. CMAC: the MAC did not verify. KW/KWP: the integrity check
-    /// value did not verify.
+    /// GCM/CCM: the authentication tag did not verify, that of a TLS record
+    /// included; for a CCM decryption also a nonce outside 7 to 13 bytes or
+    /// a ciphertext too long for its nonce. CMAC: the MAC did not verify.
+    /// KW/KWP: the integrity check value did not verify.
     TagMismatch,
     /// GCM/CCM/CTR: buffer length mismatch between the input and the
     /// output. KW/KWP: a length the mode does not accept, below its
     /// minimum, not a multiple of 8, or an output of the wrong size. XTS:
     /// an input that is not as long as the key's data unit, or an output
-    /// that is not as long as the input.
+    /// that is not as long as the input. TLS records: a record whose length
+    /// field is not the length of what follows its header or is under the
+    /// minimum, or an output that is too short.
     LengthMismatch,
     /// CCM: nonce length is outside the SP 800-38C range (7..=13).
     InvalidNonceLength,
@@ -466,7 +468,9 @@ pub enum ModeError {
     /// semiblocks or more, or a ciphertext of more than 2^54 semiblocks
     /// (SP 800-38F §5.3.1 Table 1). KWP: a plaintext longer than
     /// 2^32 − 8 bytes or whose wrapped length does not fit in a `usize`,
-    /// or a ciphertext longer than 2^32 bytes.
+    /// or a ciphertext longer than 2^32 bytes. TLS records: content and
+    /// padding longer than 2^14 bytes together, or a record whose length
+    /// field is over its limit (RFC 8446 §5.4).
     InvalidPayloadLength,
     /// GCM: associated data is longer than 2^61 − 1 bytes (SP 800-38D
     /// §5.2.1.1). No CCM function returns it: CCM's limit,
@@ -1127,8 +1131,9 @@ pub struct GcmSealed {
 /// `ciphertext_out` is zeroized, or left as it was when no block had been
 /// written.
 ///
-/// No public function encrypts under a caller-supplied IV; the fixed-IV
-/// core the power-up self-test uses is private to this crate:
+/// No public function encrypts with GCM under an IV the caller supplies
+/// whole for each call; the fixed-IV core the power-up self-test uses is
+/// private to this crate:
 ///
 /// ```compile_fail,E0603
 /// let key = oxicrypt_aes::EcbKey::new();
@@ -2281,13 +2286,14 @@ mod tests {
         use crate::modes::{ctr_core, ecb_decrypt_core, gcm_encrypt_core, gf_mul};
         use crate::seam::{FailurePoint, fail_at};
         use crate::test_support::{FAILED, FailAt};
+        use crate::tls13_record::seal_core;
         use crate::wipe::WipedBuffer::{self, *};
         use crate::wipe::seam::wipes;
         use crate::xts::{Direction, xts_core};
         use crate::{
-            CcmKey, KwKey, XtsKey, ccm_decrypt, ccm_encrypt, kw_unwrap, kw_unwrap_inverse, kw_wrap,
-            kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse, kwp_wrap, kwp_wrap_inverse,
-            xts_decrypt, xts_encrypt,
+            CcmKey, KwKey, Tls13RecordKey, XtsKey, ccm_decrypt, ccm_encrypt, kw_unwrap,
+            kw_unwrap_inverse, kw_wrap, kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse, kwp_wrap,
+            kwp_wrap_inverse, xts_decrypt, xts_encrypt,
         };
         use oxicrypt_module::{Rbg, RbgError, enter_error_state};
         use std::format;
@@ -2295,7 +2301,7 @@ mod tests {
 
         /// A new [`WipedBuffer`] variant does not compile until it has an
         /// arm here, which names its position in the list.
-        fn design() -> [WipedBuffer; 30] {
+        fn design() -> [WipedBuffer; 33] {
             let design = [
                 GcmIv,
                 GcmHashKey,
@@ -2326,6 +2332,9 @@ mod tests {
                 XtsTweak,
                 XtsBlock,
                 XtsStolen,
+                RecordIvValue,
+                RecordNonce,
+                RecordPlaintext,
                 RoundKeys,
             ];
             for (i, buffer) in design.into_iter().enumerate() {
@@ -2359,7 +2368,10 @@ mod tests {
                     XtsTweak => 26,
                     XtsBlock => 27,
                     XtsStolen => 28,
-                    RoundKeys => 29,
+                    RecordIvValue => 29,
+                    RecordNonce => 30,
+                    RecordPlaintext => 31,
+                    RoundKeys => 32,
                 };
                 assert_eq!(position, i, "{buffer:?}");
             }
@@ -2470,6 +2482,10 @@ mod tests {
             (XtsBlock, Exactly(1)),
             (XtsStolen, Exactly(1)),
         ];
+        const RECORD_SEAL: &[(WipedBuffer, Expect)] =
+            &[(RecordNonce, Exactly(1)), (RecordPlaintext, Exactly(1))];
+        const RECORD_OPEN: &[(WipedBuffer, Expect)] =
+            &[(RecordNonce, Exactly(1)), (RecordPlaintext, Exactly(0))];
         /// The module error is detected on entry to the GCM core, before
         /// H or J0 is built.
         const GCM_MODULE_ERROR: &[(WipedBuffer, Expect)] = &[
@@ -2710,6 +2726,39 @@ mod tests {
             }
         }
 
+        /// A TLS 1.3 record sealed and opened, one whose tag does not
+        /// verify, and a cipher error at the second block of a seal.
+        fn record_paths() {
+            const CONTENT: &[u8; 37] = &PT;
+            let iv = [0x1c; 12];
+            let (mut sealing, mut opening) = (Tls13RecordKey::new(), Tls13RecordKey::new());
+            sealing.set_seal_key(&KEY, &iv).unwrap();
+            opening.set_open_key(&KEY, &iv).unwrap();
+            let mut record = [0u8; 5 + 37 + 1 + 16];
+            path("TLS 1.3 seal", RECORD_SEAL, || {
+                let sealed = sealing.seal(23, CONTENT, 0, &mut record);
+                assert_eq!(sealed, Ok(record.len()));
+            });
+            path("TLS 1.3 open", RECORD_OPEN, || {
+                let opened = opening.open(&record, &mut [0u8; 38]);
+                assert_eq!(opened, Ok((23, 37)));
+            });
+            path("TLS 1.3 open, tag mismatch", RECORD_OPEN, || {
+                let opened = opening.open(&record, &mut [0u8; 38]);
+                assert_eq!(opened, Err(ModeError::TagMismatch));
+            });
+            // Call 1 computes H; call 3 is the second GCTR block.
+            path("TLS 1.3 seal, cipher error mid-GCTR", RECORD_SEAL, || {
+                let mut cipher = FailAt::new(3);
+                cipher.set_key();
+                let sealed = seal_core(&cipher, &gf_mul, &iv, 0, 23, CONTENT, &mut record);
+                assert_eq!(sealed, Err(ModeError::Module(FAILED)));
+            });
+            path("TLS 1.3 key drop", &[(RecordIvValue, Exactly(1))], || {
+                drop(sealing);
+            });
+        }
+
         /// Sets `key` for data units of `len` bytes.
         fn set_xts_key(key: &mut XtsKey, len: usize) {
             key.set_key(&[[0x71; 32], [0x2c; 32]].concat(), len)
@@ -2797,14 +2846,14 @@ mod tests {
             );
         }
 
-        /// The secret intermediates of the ECB, CBC, CTR, GCM, CCM, KW, KWP
-        /// and XTS paths are wiped through the seam (SP 800-38A §6.1, §6.2 and
-        /// §6.5, SP 800-38D §5.3, SP 800-38C §6, SP 800-38F §6, IEEE Std
-        /// 1619-2007 §5). The exits
-        /// driven are: success of every operation; a GCM and a CCM tag
-        /// mismatch; a KW and KWP ICV failure in each direction; a cipher
+        /// The secret intermediates of the ECB, CBC, CTR, GCM, CCM, KW, KWP,
+        /// XTS and TLS 1.3 record paths are wiped through the seam (SP
+        /// 800-38A §6.1, §6.2 and §6.5, SP 800-38D §5.3, SP 800-38C §6, SP
+        /// 800-38F §6, IEEE Std 1619-2007 §5, RFC 8446 §5.3). The exits
+        /// driven are: success of every operation; a GCM, a CCM and a record
+        /// tag mismatch; a KW and KWP ICV failure in each direction; a cipher
         /// error mid-stream in ECB decryption and CTR, mid-GCTR in GCM
-        /// encryption, mid-CBC-MAC in CCM decryption, at each data block of
+        /// encryption and in a seal, mid-CBC-MAC in CCM decryption, at each data block of
         /// an XTS data unit with a partial block and mid-W in each KW
         /// and KWP wrap; a KW and KWP wrap length refusal in each
         /// direction, which wipes nothing; the setting of a key and the drop
@@ -2851,6 +2900,7 @@ mod tests {
                     for direction in [Direction::Encrypt, Direction::Decrypt] {
                         xts_paths(direction, 45);
                     }
+                    record_paths();
                     path(
                         "GCM encrypt, module error after the IV draw",
                         GCM_MODULE_ERROR,

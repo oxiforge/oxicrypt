@@ -1,11 +1,11 @@
 //! What a mode function returns and leaves in the caller's buffers when the
 //! module fails during the call.
 //!
-//! [`FUNCTIONS`] lists every public mode function, and [`covers_source`]
-//! compares it with the source. A failure of the module is permanent for
-//! the process, so each combination of a function and a point of failure
-//! runs through [`isolated`] in a process of its own, which Miri cannot
-//! start.
+//! [`FUNCTIONS`] lists every public mode function but the operations of a
+//! TLS record key, and [`covers_source`] compares it with the source. A
+//! failure of the module is permanent for the process, so each combination
+//! of a function and a point of failure runs through [`isolated`] in a
+//! process of its own, which Miri cannot start.
 
 #![allow(
     clippy::unwrap_used,
@@ -140,7 +140,7 @@ const fn key_wrap(
     }
 }
 
-/// Every public mode function.
+/// Every public mode function but those of [`RECORD_KEY_OPERATIONS`].
 const FUNCTIONS: [Function; 19] = [
     block_mode(
         "ecb_encrypt",
@@ -450,7 +450,7 @@ fn each_in_a_process(test: &str, settings: &[String], body: impl Fn(&str)) {
 
 /// The crate's source files by module name, those of its tests left out.
 /// The crate root is `lib`.
-const SOURCES: [(&str, &str); 11] = [
+const SOURCES: [(&str, &str); 13] = [
     ("block", include_str!("block.rs")),
     ("ccm", include_str!("ccm.rs")),
     ("implementations", include_str!("implementations.rs")),
@@ -459,11 +459,21 @@ const SOURCES: [(&str, &str); 11] = [
     ("lib", include_str!("lib.rs")),
     ("modes", include_str!("modes.rs")),
     ("observe", include_str!("observe.rs")),
+    ("record_key", include_str!("record_key.rs")),
+    ("tls13_record", include_str!("tls13_record.rs")),
     ("wipe", include_str!("wipe.rs")),
     ("xts", include_str!("xts.rs")),
     ("xts_alpha", include_str!("xts_alpha.rs")),
 ];
-const TEST_MODULES: [&str; 5] = ["accel", "output_tests", "set_key_tests", "start", "tests"];
+const TEST_MODULES: [&str; 7] = [
+    "accel",
+    "output_tests",
+    "record_key_tests",
+    "set_key_tests",
+    "start",
+    "tests",
+    "tls13_record_tests",
+];
 
 /// The module `line` declares, when it declares one in a file of its own.
 fn declared_module(line: &str) -> Option<&str> {
@@ -523,12 +533,18 @@ const LENGTH_CHECKS: [&str; 8] = [
     "kwp_wrapped_len",
 ];
 
-/// [`FUNCTIONS`] and [`LENGTH_CHECKS`] list exactly the public functions of
-/// the source that return a [`ModeError`].
+/// The operations of a TLS record key. Each call changes its key, and a
+/// refused record closes it, so `tests/record_key_states.rs` makes these
+/// checks for them, with a key of its own for each call.
+const RECORD_KEY_OPERATIONS: [&str; 2] = ["open", "seal"];
+
+/// [`FUNCTIONS`], [`LENGTH_CHECKS`] and [`RECORD_KEY_OPERATIONS`] list
+/// exactly the public functions of the source that return a [`ModeError`].
 fn covers_source() {
     let mut listed: BTreeSet<&str> = FUNCTIONS.iter().map(|f| f.name).collect();
     assert_eq!(listed.len(), 19);
     listed.extend(LENGTH_CHECKS);
+    listed.extend(RECORD_KEY_OPERATIONS);
     assert_eq!(listed, source_functions());
 }
 

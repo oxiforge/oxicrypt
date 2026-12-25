@@ -29,7 +29,7 @@ const FOLD: &str = "for (x, y) in a.iter().zip(b) { \
 const WIPE: &str = "; oxicrypt_zeroize::zeroize(&mut difference);";
 
 /// Where a word of `words` stands in `code`, in order.
-fn keywords(code: &str, words: &[&str]) -> Vec<usize> {
+pub(super) fn keywords(code: &str, words: &[&str]) -> Vec<usize> {
     let mut found: Vec<usize> = words
         .iter()
         .flat_map(|word| code.match_indices(word).map(move |(at, _)| (at, *word)))
@@ -41,7 +41,7 @@ fn keywords(code: &str, words: &[&str]) -> Vec<usize> {
 }
 
 /// What in `code` can leave it early or choose between two paths.
-fn branches(code: &str) -> Vec<&'static str> {
+pub(super) fn branches(code: &str) -> Vec<&'static str> {
     let words = ["return", "break", "continue", "if", "match"];
     let words = words
         .into_iter()

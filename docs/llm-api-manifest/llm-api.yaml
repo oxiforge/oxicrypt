@@ -117,9 +117,9 @@ modules:
       - oxicrypt-aes
 
   - name: oxicrypt-aes
-    description: AES block cipher (FIPS 197) and CBC/CTR/GCM/CCM/XTS/KW/KWP modes, each mode taking a non-Clone key type bound to it and gated on that mode's service, whose SSPs are the AES keys and the GCM IV of an encryption, a CSP from its draw inside gcm_encrypt until the encryption consumes it and a PSP after (SP 800-38D section 9.1 item 2), all other IVs, counters and nonces being public parameters; a default-off testing-interfaces feature compiles ecb_encrypt, ecb_decrypt and the raw functions the constant-time harness measures.
+    description: AES block cipher (FIPS 197) and CBC/CTR/GCM/CCM/XTS/KW/KWP modes, and AES-GCM protection of TLS 1.3 records, each mode taking a non-Clone key type bound to it and gated on that mode's service, whose SSPs are the AES keys, the IV value of a TLS record key, a CSP, and the GCM IV of an encryption, a CSP from its draw inside gcm_encrypt until the encryption consumes it and a PSP after (SP 800-38D section 9.1 item 2), all other IVs, counters and nonces being public parameters; a default-off testing-interfaces feature compiles ecb_encrypt, ecb_decrypt and the raw functions the constant-time harness measures.
     no_std: true
-    depends_on: [oxicrypt-module]
+    depends_on: [oxicrypt-module, oxicrypt-platform]
 
   - name: oxicrypt-drbg
     description: CTR_DRBG (AES-128/192/256), Hash_DRBG and HMAC_DRBG (SHA-256/384/512) per SP 800-90A Rev. 1, where every DRBG can be seeded by the module itself from an in-boundary entropy source or the operating system's generator.
@@ -824,6 +824,15 @@ types:
         type: "[u8; 16]"
         description: The 128-bit authentication tag.
 
+  - name: Tls13RecordKey
+    module: oxicrypt-aes
+    kind: struct
+    description: "AES-GCM key for the records of one direction of a TLS 1.3 connection (RFC 8446 section 5.2), made empty by Tls13RecordKey::new() and set in place, to seal or to open, from a traffic key of 16 or 32 bytes and its 12-byte IV value, gated on the service of AES-GCM under TLS 1.3 for that size; it holds the sequence number, from which it builds every IV, and no function sets or returns that number, the key or the IV value; it seals 23,726,566 records, opens 2^64 - 1, and is refused with KeyExhausted from then on and once it is closed, by a seal that fails after it has taken its number, by a tag that does not verify or by a record that verifies and holds no content type; not Clone."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: false
+
   - name: CcmKey
     module: oxicrypt-aes
     kind: struct
@@ -994,7 +1003,7 @@ types:
       - name: BlockCall
         description: A block-cipher call begins.
       - name: Computed
-        description: A mode function, a CMAC function or the setter of a CMAC key has made its last computation, and next makes its final state check; in a function that verifies the comparison has been made, and in a GCM or CCM decryption that accepts the tag the plaintext has been written.
+        description: A mode function, a CMAC function or the setter of a CMAC key has made its last computation, and next makes its final state check; in a function that verifies the comparison has been made, and in a GCM or CCM decryption that accepts the tag the plaintext has been written; the seal and the open of a TLS record key are mode functions here.
 
   - name: "seam::ArmError"
     module: oxicrypt-drbg
@@ -7585,7 +7594,7 @@ functions:
 
   - name: "seam::schedule_wipes"
     module: oxicrypt-aes
-    description: "Hidden count of the zeroizations of an AES round-key schedule in this process so far, every key type and size counted: one before a setter expands a key, one more when the module fails during it, and one when a key is dropped, set or not; available with the fault-injection feature."
+    description: "Hidden count of the zeroizations of an AES round-key schedule in this process so far, every key type and size counted: one before a setter expands a key, one more when the module fails during it, and one when a key is dropped, set or not, or two for a TLS record key; available with the fault-injection feature."
     signature: "pub fn schedule_wipes() -> u64"
     returns:
       type: u64
@@ -7609,6 +7618,25 @@ functions:
     returns:
       type: bool
       description: True when the schedule is all zero, as that of an empty key is.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+      fips_gate: null
+
+  - name: "seam::tls13_key_is_zero"
+    module: oxicrypt-aes
+    description: "Hidden test hook that reports whether every byte of a Tls13RecordKey's round-key schedule and of its IV value is zero, read where the key lies; available with the fault-injection feature."
+    signature: "pub fn tls13_key_is_zero(key: &Tls13RecordKey) -> bool"
+    parameters:
+      - name: key
+        type: "&Tls13RecordKey"
+        direction: in
+        description: The key to inspect.
+    returns:
+      type: bool
+      description: True when the schedule and the IV value are all zero, as those of an empty key are.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -7813,6 +7841,317 @@ functions:
         right: |
           gcm_decrypt(&key, &iv, &aad, &ct, &tag, &mut pt)?;
           process(&pt);  // safe: only reached if authentication passed
+
+  # ── TLS 1.3 records (RFC 8446 §5.2 to §5.5) ───────────────────────
+
+  - name: "Tls13RecordKey::new"
+    module: oxicrypt-aes
+    description: Make an empty TLS 1.3 record key, which holds no key bytes; seal and open refuse it with InvalidInput until one of its setters succeeds, and records_left reads 0.
+    signature: "pub const fn new() -> Self"
+    returns:
+      type: Tls13RecordKey
+      description: A key that is not set; no module gate, since it holds no key.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: "Tls13RecordKey::set_seal_key"
+    module: oxicrypt-aes
+    description: "Set a TLS 1.3 traffic key and its IV value to seal with, at sequence number 0; it expands the schedule where the key lies, so nothing moves it; a refusal of the checks changes nothing, so a key already set stays set with its sequence number as it was; after them the old schedule and IV value are zeroized before the new ones are set, and the module state is read again at the end, a failed module leaving the key empty; moving the key after it is set may leave a copy at the old address that nothing zeroizes."
+    signature: "pub fn set_seal_key(&mut self, key: &[u8], iv: &[u8; 12]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: "&mut Tls13RecordKey"
+        direction: inout
+        description: The key, set where it lies.
+      - name: key
+        type: "&[u8]"
+        direction: in
+        description: The traffic key, newly established and never set to seal before, in this record key or another.
+        constraints:
+          size: "16 or 32"
+      - name: iv
+        type: "&[u8; 12]"
+        direction: in
+        description: The IV value derived with the traffic key, a CSP.
+        constraints:
+          size: 12
+    returns:
+      type: "Result<(), Error>"
+      description: Ok when the key is set.
+      error_variants:
+        - name: NotOperational
+          condition: The module was not Operational.
+        - name: InvalidInput
+          condition: key is not 16 or 32 bytes.
+        - name: AlgorithmRestricted
+          condition: The active profile does not permit AES-GCM under TLS 1.3 at the key's size.
+        - name: NotOperational
+          condition: The module entered its error state while the key was set; the key is left empty.
+    preconditions:
+      - description: Module must be Operational.
+      - description: The same key bytes have never been set to seal before; the module does not check this.
+    postconditions:
+      - description: On Err the key is as it was, or empty when the module failed while the key was set.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Tls13RecordKey::set_open_key"
+    module: oxicrypt-aes
+    description: "Set a TLS 1.3 traffic key and its IV value to open with, at sequence number 0, in the way of Tls13RecordKey::set_seal_key; the first record whose tag does not verify, or that verifies and holds no content type, closes the key, and an open refused before the cipher runs closes nothing."
+    signature: "pub fn set_open_key(&mut self, key: &[u8], iv: &[u8; 12]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: "&mut Tls13RecordKey"
+        direction: inout
+        description: The key, set where it lies.
+      - name: key
+        type: "&[u8]"
+        direction: in
+        description: The peer's traffic key.
+        constraints:
+          size: "16 or 32"
+      - name: iv
+        type: "&[u8; 12]"
+        direction: in
+        description: The IV value derived with the traffic key, a CSP.
+        constraints:
+          size: 12
+    returns:
+      type: "Result<(), Error>"
+      description: Ok when the key is set.
+      error_variants:
+        - name: NotOperational
+          condition: The module was not Operational.
+        - name: InvalidInput
+          condition: key is not 16 or 32 bytes.
+        - name: AlgorithmRestricted
+          condition: The active profile does not permit AES-GCM under TLS 1.3 at the key's size.
+        - name: NotOperational
+          condition: The module entered its error state while the key was set; the key is left empty.
+    preconditions:
+      - description: Module must be Operational.
+    postconditions:
+      - description: On Err the key is as it was, or empty when the module failed while the key was set.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Tls13RecordKey::set_open_key_skipping"
+    module: oxicrypt-aes
+    description: "Set a key as Tls13RecordKey::set_open_key does, for a server that rejects early data and skips the client's early records (RFC 8446 section 4.2.10); until its first record opens, a record whose tag does not verify is refused and leaves the key open while the bodies of such records total at most skip_bytes, and the first record that opens ends the tolerance for good."
+    signature: "pub fn set_open_key_skipping(&mut self, key: &[u8], iv: &[u8; 12], skip_bytes: u64) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: "&mut Tls13RecordKey"
+        direction: inout
+        description: The key, set where it lies.
+      - name: key
+        type: "&[u8]"
+        direction: in
+        description: The peer's traffic key.
+        constraints:
+          size: "16 or 32"
+      - name: iv
+        type: "&[u8; 12]"
+        direction: in
+        description: The IV value derived with the traffic key, a CSP.
+        constraints:
+          size: 12
+      - name: skip_bytes
+        type: u64
+        direction: in
+        description: The total length of the record bodies, the bytes after each header, that may fail to verify, which the caller derives from its max_early_data_size; 0 tolerates none.
+    returns:
+      type: "Result<(), Error>"
+      description: Ok when the key is set.
+      error_variants:
+        - name: NotOperational
+          condition: The module was not Operational.
+        - name: InvalidInput
+          condition: key is not 16 or 32 bytes.
+        - name: AlgorithmRestricted
+          condition: The active profile does not permit AES-GCM under TLS 1.3 at the key's size.
+        - name: NotOperational
+          condition: The module entered its error state while the key was set; the key is left empty.
+    preconditions:
+      - description: Module must be Operational.
+    postconditions:
+      - description: On Err the key is as it was, or empty when the module failed while the key was set.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Tls13RecordKey::seal"
+    module: oxicrypt-aes
+    description: "Seal one TLS 1.3 record of content and padding zero bytes, writing the 5-byte header, the ciphertext and the 16-byte tag to the front of record_out and returning the record's length, under an IV the key builds from its IV value and its sequence number; the number is taken before the encryption, a seal that fails after that closes the key, and the call uses about 16 KiB of stack."
+    signature: >-
+      pub fn seal(&mut self, content_type: u8, content: &[u8], padding: usize,
+      record_out: &mut [u8]) -> Result<usize, ModeError>
+    parameters:
+      - name: self
+        type: "&mut Tls13RecordKey"
+        direction: inout
+        description: A key set to seal by this process.
+      - name: content_type
+        type: u8
+        direction: in
+        description: The TLS content type, for example 23 for application data.
+        constraints:
+          valid_range: "1..=255"
+      - name: content
+        type: "&[u8]"
+        direction: in
+        description: The content to seal.
+      - name: padding
+        type: usize
+        direction: in
+        description: The number of zero bytes to add; content.len() + padding is at most 2^14.
+      - name: record_out
+        type: "&mut [u8]"
+        direction: out
+        description: Output buffer for the record; bytes past the record are not written.
+        constraints:
+          size: "at least content.len() + padding + 22"
+    returns:
+      type: "Result<usize, ModeError>"
+      description: The length of the record, content.len() + padding + 22.
+      error_variants:
+        - name: Module
+          condition: NotOperational unless the module is Operational, InvalidInput unless this process set the key to seal, or KeyExhausted when the key is closed or has sealed 23,726,566 records.
+        - name: Module
+          condition: InvalidInput when content_type is 0.
+        - name: InvalidPayloadLength
+          condition: content.len() + padding is over 2^14.
+        - name: LengthMismatch
+          condition: record_out is shorter than the record.
+        - name: Module
+          condition: NotOperational when the module enters its error state after the sequence number is taken, seen at the next block or at the check after the tag is computed; the key is closed.
+    preconditions:
+      - description: Module must be Operational.
+    postconditions:
+      - description: If Ok, record_out holds the whole record and the key's next sequence number is one higher.
+      - description: On a refusal before the sequence number is taken, record_out and the key are as they were. After it, record_out is zeroized over the record's length and the key is closed.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false  # AES S-box indexed by secret data
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    pitfalls:
+      - description: Do NOT set the same key bytes to seal a second time. The sequence number starts at 0 again, every IV repeats, and GCM loses its confidentiality and its authenticity.
+        wrong: |
+          key.set_seal_key(&traffic_key, &iv)?;  // again, after records were sealed
+        right: |
+          key.set_seal_key(&next_traffic_key, &next_iv)?;  // after a key update
+
+  - name: "Tls13RecordKey::open"
+    module: oxicrypt-aes
+    description: "Open one whole TLS 1.3 record, verifying its tag over the header as received before anything is decrypted, and write its content to the front of content_out, returning the content type and the content length; the padding is found in one pass over the whole decrypted body, which is the record without its header and tag, and the bytes of content_out from the end of the content to the end of the decrypted body are zero; a tag that does not verify closes the key, but for the tolerance of Tls13RecordKey::set_open_key_skipping, and a record with no content type always does."
+    signature: >-
+      pub fn open(&mut self, record: &[u8], content_out: &mut [u8])
+      -> Result<(u8, usize), ModeError>
+    parameters:
+      - name: self
+        type: "&mut Tls13RecordKey"
+        direction: inout
+        description: A key set to open by this process.
+      - name: record
+        type: "&[u8]"
+        direction: in
+        description: One record, the 5-byte header included, whose length field is the length of what follows the header.
+        constraints:
+          valid_range: "22..=2^14 + 22 bytes"
+      - name: content_out
+        type: "&mut [u8]"
+        direction: out
+        description: Output buffer for the content, with room for the content type and the padding.
+        constraints:
+          size: "at least record.len() - 21"
+    returns:
+      type: "Result<(u8, usize), ModeError>"
+      description: The content type and the length of the content in content_out.
+      error_variants:
+        - name: Module
+          condition: NotOperational unless the module is Operational, InvalidInput unless this process set the key to open, or KeyExhausted when the key is closed or has opened 2^64 - 1 records; no byte of the record is read.
+        - name: InvalidPayloadLength
+          condition: The record's length field is over 2^14 + 17.
+        - name: LengthMismatch
+          condition: The length field is under 17 or is not the length of what follows the header, or content_out is too short.
+        - name: TagMismatch
+          condition: The tag does not verify; the key is closed unless it is still skipping.
+        - name: Module
+          condition: InvalidInput when the record verifies and holds no content type; the key is closed.
+        - name: Module
+          condition: NotOperational when the module enters its error state during the call, in place of content and of either refusal of the record.
+    preconditions:
+      - description: Module must be Operational.
+    postconditions:
+      - description: If Ok, content_out holds the content, then zeros to the end of the decrypted body, and the key's next sequence number is one higher.
+      - description: On a refusal before the cipher runs, content_out and the key are as they were. A tag that does not verify leaves content_out as it was; a record with no content type leaves it zero over the length of the decrypted body.
+      - description: When the module enters its error state during the call, content_out is zero over the length of the decrypted body, or as it was when a block was refused before any of it was written.
+      - description: A module failure at a refused block leaves the key as it was. After the operation has run, what the record brought about stays, which is an advanced sequence number, a closed key or fewer bytes to skip, and only Tls13RecordKey::records_left shows it.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false  # AES S-box indexed by secret data; the padding scan has no branch on a byte, and the timing target tls13_open_padding compares a whole open without padding with one that is all padding but its content type
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "Tls13RecordKey::records_left"
+    module: oxicrypt-aes
+    description: Read the number of records the key can still seal or open, which is 0 for an empty, closed or used-up key; it answers in every module state.
+    signature: "pub const fn records_left(&self) -> u64"
+    parameters:
+      - name: self
+        type: "&Tls13RecordKey"
+        direction: in
+        description: The key.
+    returns:
+      type: u64
+      description: The records left, at most 23,726,566 for a key set to seal and 2^64 - 1 for one set to open; no module gate, since the count is not a service output.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: "Tls13RecordKey::preset_sequence"
+    module: oxicrypt-aes
+    description: "Hidden test hook that sets the sequence number of the next record; a number a seal key has used already repeats an IV; available with the fault-injection feature."
+    signature: "pub const fn preset_sequence(&mut self, sequence: u64)"
+    parameters:
+      - name: self
+        type: "&mut Tls13RecordKey"
+        direction: inout
+        description: The key.
+      - name: sequence
+        type: u64
+        direction: in
+        description: The number the next record takes.
+    returns:
+      type: "()"
+      description: No return value.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
 
   # ── AES-CCM (SP 800-38C) ──────────────────────────────────────────
 

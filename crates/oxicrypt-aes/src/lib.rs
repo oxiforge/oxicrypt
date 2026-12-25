@@ -12,11 +12,12 @@
 //! | Key Wrap (KW)           | SP 800-38F §6.2 / RFC 3394 | [`KwKey`] | [`kw_wrap`] (forward cipher) / [`kw_unwrap`] (inverse cipher); [`kw_wrap_inverse`] (inverse cipher) / [`kw_unwrap_inverse`] (forward cipher), §5.1 |
 //! | Key Wrap with Padding (KWP) | SP 800-38F §6.3 / RFC 5649 | [`KwKey`] | [`kwp_wrap`] (forward cipher) / [`kwp_unwrap`] (inverse cipher); [`kwp_wrap_inverse`] (inverse cipher) / [`kwp_unwrap_inverse`] (forward cipher), §5.1 |
 //! | XTS encrypt/decrypt of one data unit, for storage only | SP 800-38E / IEEE Std 1619-2007 §5 | [`XtsKey`] | [`xts_encrypt`] / [`xts_decrypt`] |
+//! | GCM protection of the records of one direction of a TLS 1.3 connection | SP 800-38D and RFC 8446 §5.2 to §5.5; the module builds each IV from the key's IV value and its own sequence number (FIPS 140-3 IG C.H Scenario 1) | [`Tls13RecordKey`] | [`Tls13RecordKey::seal`] / [`Tls13RecordKey::open`] |
 //!
 //! Each key type is bound to one mode and is not `Clone`. [`XtsKey`]
-//! accepts a 32- or 64-byte key, which is two AES-128 or two AES-256 keys.
-//! The others accept a 16-, 24- or 32-byte key (AES-128, AES-192 or
-//! AES-256).
+//! accepts a 32- or 64-byte key, which is two AES-128 or two AES-256 keys,
+//! and [`Tls13RecordKey`] a 16- or 32-byte key (AES-128 or AES-256). The
+//! others accept a 16-, 24- or 32-byte key (AES-128, AES-192 or AES-256).
 //!
 //! CCM decryption accepts a ciphertext that is the tag alone
 //! (`Clen = Tlen`) and decrypts it to an empty payload once the tag
@@ -131,7 +132,7 @@
 //! # Sensitive security parameters
 //!
 //! - **AES key** ([`GcmKey`], [`CcmKey`], [`CbcKey`], [`CtrKey`],
-//!   [`KwKey`], [`XtsKey`], `EcbKey`) — CSP.
+//!   [`KwKey`], [`XtsKey`], [`Tls13RecordKey`], `EcbKey`) — CSP.
 //!   The key struct stores the expanded round-key schedule, and an
 //!   [`XtsKey`] two, one for each of its AES keys; the
 //!   caller's original key bytes are not retained beyond the setter's
@@ -153,6 +154,14 @@
 //!   CSPs: it is held in storage that is zeroized on every exit of
 //!   [`gcm_encrypt`], and it leaves the module only in [`GcmSealed`],
 //!   after the encryption has run.
+//! - **IV value of a TLS record key** ([`Tls13RecordKey`]) — CSP. The caller
+//!   enters it with the traffic key, and the key keeps it beside the
+//!   schedule and zeroizes it whenever it zeroizes the schedule, under the
+//!   wipe identity `RecordIvValue`. The IV of each record, made from it and
+//!   the sequence number, is zeroized on every exit of the call that made
+//!   it. No function returns either of them.
+//! - **Sequence number of a TLS record key** — a public parameter that only
+//!   the module advances. No function sets or returns it.
 //! - **Other IVs, counters and nonces** — public parameters: the IV
 //!   passed to [`gcm_decrypt`], the CBC IV, the CTR initial counter block
 //!   and the CCM nonce. The caller keeps the CCM nonce unique under a key
@@ -171,7 +180,10 @@
 //!
 //! | Intermediate | Zeroized |
 //! |--------------|----------|
-//! | GCM: the GHASH subkey H, the pre-counter block J0, the counter block, the keystream block, the GHASH accumulator S, CIPH_K(J0) and the computed tag | on every exit of [`gcm_encrypt`] and [`gcm_decrypt`] |
+//! | GCM: the GHASH subkey H, the pre-counter block J0, the counter block, the keystream block, the GHASH accumulator S, CIPH_K(J0) and the computed tag | on every exit of [`gcm_encrypt`] and [`gcm_decrypt`], and of a seal and an open by a TLS record key |
+//! | TLS records: the IV of the record (`RecordNonce`) | on every exit of a seal and an open |
+//! | TLS record seal: the plaintext of the record (`RecordPlaintext`) | on every exit |
+//! | TLS records: the caller's output buffer, over the length of the record or of its decrypted body | on a module failure after the first byte was written; and in an open, from the content type on when it succeeds, and whole when the record holds no content type |
 //! | GCM encryption: the tag between the core writing it and its copy into [`GcmSealed`] (`GcmSealTag`) | on every exit of [`gcm_encrypt`] after the IV draw |
 //! | CBC, CTR, GCM, CCM, XTS and, with `testing-interfaces`, ECB, in both directions: the caller's output buffer, the tag buffer of [`ccm_encrypt`] included | on a block refused after the first byte was written, and on a refusal by the final state check |
 //! | GHASH multiplication: the operands V and Z, and the product of the accelerated path | on every exit of each multiplication |
@@ -199,15 +211,19 @@
 //! [`GcmKey::set_key`], [`GcmKey::set_key_with_count`],
 //! [`GcmKey::set_key_with_limit`], [`CcmKey::set_key`],
 //! [`CcmKey::set_key_with_count`], [`CbcKey::set_key`],
-//! [`CtrKey::set_key`], [`KwKey::set_key`] and [`XtsKey::set_key`], and
-//! every mode function. A
+//! [`CtrKey::set_key`], [`KwKey::set_key`], [`XtsKey::set_key`],
+//! [`Tls13RecordKey::set_seal_key`], [`Tls13RecordKey::set_open_key`] and
+//! [`Tls13RecordKey::set_open_key_skipping`], and every mode function,
+//! [`Tls13RecordKey::seal`] and [`Tls13RecordKey::open`] among them. A
 //! setter reads the module state again once a schedule is expanded, and
 //! leaves the key empty when the module has failed. `new()` on each key type
 //! and the accessors [`GcmKey::invocations`], [`CcmKey::invocations`],
-//! [`CcmKey::tag_len`] and [`XtsKey::data_unit_len`] have no cryptographic
-//! effect and apply neither gate.
+//! [`CcmKey::tag_len`], [`XtsKey::data_unit_len`] and
+//! [`Tls13RecordKey::records_left`] have no cryptographic effect and apply
+//! neither gate.
 //! Between the two gates a mode function refuses a key that is not set with
-//! [`oxicrypt_module::Error::InvalidInput`]. The KWP functions gate on the
+//! [`oxicrypt_module::Error::InvalidInput`], and a TLS record key also one
+//! set for the other direction or by another process. The KWP functions gate on the
 //! KWP service although their key is a [`KwKey`], set under the KW
 //! service. The second gate of a mode function other than ECB's never
 //! refuses a call: the setter passed the same gate, every profile that
@@ -221,11 +237,15 @@
 //! computation of a KW unwrap is the comparison of its integrity value, and
 //! of a KWP unwrap its integrity check. [`gcm_decrypt`] and
 //! [`ccm_decrypt`] end with the comparison of the tag when they refuse it,
-//! and with the decryption that follows it when they accept it. When the module has
+//! and with the decryption that follows it when they accept it.
+//! [`Tls13RecordKey::open`] does as [`gcm_decrypt`] does, and then looks for
+//! the content type. When the module has
 //! failed it zeroizes the output and returns
-//! [`oxicrypt_module::Error::NotOperational`] in place of a success and of
-//! a [`ModeError::TagMismatch`]. An invocation already reserved or charged
-//! against the key stays spent. A failure after that last read is not seen,
+//! [`oxicrypt_module::Error::NotOperational`] in place of a success, of
+//! a [`ModeError::TagMismatch`] and of the refusal of a record with no
+//! content type. An invocation already reserved or charged
+//! against the key stays spent, and a seal that has taken its sequence
+//! number closes its key. A failure after that last read is not seen,
 //! and the output is released.
 //!
 //! The hidden setter `EcbKey::set_key` is a non-service interface: it
@@ -253,7 +273,16 @@
 //! the compiled code keeps the property is not guaranteed; the
 //! constant-time harness `tools/ct-validation` measures it with its
 //! targets `ghash`, `aes_gmul`, `kwp_unwrap`, `xts_tweak` and
-//! `cmac_subkey`. The tags of [`gcm_decrypt`] and [`ccm_decrypt`], the
+//! `cmac_subkey`. The scan for the content type in
+//! [`Tls13RecordKey::open`] reads every byte of the plaintext and branches on
+//! none at the source level, so that its time does not show how much of a
+//! record is padding (RFC 8446 §5.4). The harness target `tls13_open_padding`
+//! compares the time of a whole open of a record without padding with that
+//! of a record of the same length that is all padding but its content type.
+//! The content length it returns is no secret of the module, and what the
+//! caller does with it takes its own time.
+//! The tags of [`gcm_decrypt`], [`ccm_decrypt`] and
+//! [`Tls13RecordKey::open`], the
 //! integrity value of [`kw_unwrap`] and [`kw_unwrap_inverse`], and the two
 //! halves of an [`XtsKey`] are compared by `oxicrypt_module::ct_eq`, whose
 //! documentation states what is known of its timing. The harness target
@@ -283,6 +312,8 @@ pub mod kat;
 pub mod kw;
 pub mod modes;
 mod observe;
+mod record_key;
+mod tls13_record;
 mod wipe;
 pub mod xts;
 mod xts_alpha;
@@ -313,7 +344,8 @@ pub mod seam {
         /// made its last computation, and next makes its final state check.
         /// In a function that verifies the comparison has been made, and in
         /// a GCM or CCM decryption that accepts the tag the plaintext has
-        /// been written.
+        /// been written. The seal and the open of a TLS record key are mode
+        /// functions here.
         Computed,
     }
 
@@ -352,7 +384,8 @@ pub mod seam {
     /// key was set, so the count is of wipes, not of populated schedules
     /// wiped. An XTS key has two schedules, so its setter wipes two before
     /// it expands the key, its drop wipes two, and a setter whose module
-    /// fails wipes three more: the schedule just expanded, then both.
+    /// fails wipes three more: the schedule just expanded, then both. The
+    /// drop of a TLS record key wipes its one schedule twice.
     #[cfg(feature = "fault-injection")]
     pub fn schedule_wipes() -> u64 {
         crate::wipe::seam::wipes(crate::wipe::WipedBuffer::RoundKeys)
@@ -362,6 +395,13 @@ pub mod seam {
     /// the key lies.
     pub fn schedule_is_zero(key: &crate::EcbKey) -> bool {
         key.schedule.bytes().iter().all(|&b| b == 0)
+    }
+
+    /// Whether every byte of `key`'s round-key schedule and of its IV value
+    /// is zero, read where the key lies.
+    pub fn tls13_key_is_zero(key: &crate::Tls13RecordKey) -> bool {
+        let bytes = key.key.schedule.bytes().iter().chain(&key.key.iv);
+        bytes.into_iter().all(|&b| b == 0)
     }
 
     /// An implementation of the block function, in one direction, or of the
@@ -417,7 +457,12 @@ pub use modes::{
 };
 #[cfg(any(test, feature = "testing-interfaces"))]
 pub use modes::{ecb_decrypt, ecb_encrypt};
+pub use tls13_record::Tls13RecordKey;
 pub use xts::{XtsKey, xts_decrypt, xts_encrypt};
+
+// The shared record-key helpers name this crate as an integration test does.
+#[cfg(test)]
+extern crate self as oxicrypt_aes;
 
 #[cfg(test)]
 #[path = "../../oxicrypt-sha/tests/common/accel.rs"]
@@ -425,10 +470,14 @@ mod accel;
 #[cfg(all(test, feature = "fault-injection"))]
 mod output_tests;
 #[cfg(test)]
+mod record_key_tests;
+#[cfg(test)]
 mod set_key_tests;
 #[cfg(test)]
 #[path = "../../oxicrypt-sha/tests/common/start.rs"]
 mod start;
+#[cfg(test)]
+mod tls13_record_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::arithmetic_side_effects)]
@@ -577,12 +626,13 @@ pub(crate) mod test_support {
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod gate_tests {
     use crate::block::{KeySchedule, KeySize};
+    use crate::record_key::Direction;
     use crate::test_support::{UNSIGNED_TEST_BINARY, isolated, start_module};
     use crate::{
-        BlockCipher, CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, XtsKey, cbc_decrypt,
-        cbc_encrypt, ccm_decrypt, ccm_encrypt, ctr, ecb_decrypt, ecb_encrypt, gcm_decrypt,
-        gcm_encrypt, kw_unwrap, kw_unwrap_inverse, kw_wrap, kw_wrap_inverse, kwp_unwrap,
-        kwp_unwrap_inverse, kwp_wrap, kwp_wrap_inverse, xts_decrypt, xts_encrypt,
+        BlockCipher, CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, Tls13RecordKey,
+        XtsKey, cbc_decrypt, cbc_encrypt, ccm_decrypt, ccm_encrypt, ctr, ecb_decrypt, ecb_encrypt,
+        gcm_decrypt, gcm_encrypt, kw_unwrap, kw_unwrap_inverse, kw_wrap, kw_wrap_inverse,
+        kwp_unwrap, kwp_unwrap_inverse, kwp_wrap, kwp_wrap_inverse, xts_decrypt, xts_encrypt,
     };
     use oxicrypt_module::{
         AlgorithmProfile, Error, State, enter_error_state, initialize_with_profile,
@@ -620,8 +670,9 @@ mod gate_tests {
             .unwrap();
     }
 
-    /// The setters of every approved key type but [`XtsKey`], whose key
-    /// lengths are its own, each with any further parameter fixed.
+    /// The setters of every approved key type but [`XtsKey`] and
+    /// [`Tls13RecordKey`], whose key lengths are their own, each with any
+    /// further parameter fixed.
     const SETTERS: [(&str, Setter); 8] = [
         ("GcmKey::set_key", |k| GcmKey::new().set_key(k)),
         ("GcmKey::set_key_with_count", |k| {
@@ -726,6 +777,28 @@ mod gate_tests {
         xts.data_unit_len = 32;
         r.push(("xts_encrypt", xts_encrypt(&xts, 1, &pt, &mut ct)));
         r.push(("xts_decrypt", xts_decrypt(&xts, 1, &ct, &mut back)));
+
+        let (mut sealing, mut opening) = (Tls13RecordKey::new(), Tls13RecordKey::new());
+        let set = [
+            ("set_seal_key", sealing.set_seal_key(&KEY128, &[0; 12])),
+            ("set_open_key", opening.set_open_key(&KEY128, &[0; 12])),
+            (
+                "set_open_key_skipping",
+                opening.set_open_key_skipping(&KEY128, &[0; 12], 1),
+            ),
+        ];
+        r.extend(set.map(|(name, result)| (name, result.map_err(ModeError::from))));
+        for (key, direction) in [
+            (&mut sealing, Direction::Seal),
+            (&mut opening, Direction::Open),
+        ] {
+            set_ungated(&mut key.key.schedule);
+            key.key.direction = Some(direction);
+            key.key.process = oxicrypt_platform::process_id();
+        }
+        let mut record = [0u8; 5 + 32 + 1 + 16];
+        r.push(("seal", sealing.seal(23, &pt, 0, &mut record).map(|_| ())));
+        r.push(("open", opening.open(&record, &mut [0u8; 33]).map(|_| ())));
         r
     }
 
@@ -744,7 +817,7 @@ mod gate_tests {
                 };
                 initialize_with_profile(UNSIGNED_TEST_BINARY, &[], profile).unwrap();
                 let results = every_entry_point();
-                assert_eq!(results.len(), 28);
+                assert_eq!(results.len(), 33);
                 for (name, result) in results {
                     if profile == AlgorithmProfile::Cnsa2 {
                         assert!(
@@ -791,8 +864,8 @@ mod gate_tests {
         );
     }
 
-    /// Every key type but [`XtsKey`] accepts a 16-, 24- or 32-byte key and
-    /// refuses any other length with `InvalidInput`.
+    /// Every key type but [`XtsKey`] and [`Tls13RecordKey`] accepts a 16-,
+    /// 24- or 32-byte key and refuses any other length with `InvalidInput`.
     #[test]
     fn key_lengths_accepted() {
         start_module();

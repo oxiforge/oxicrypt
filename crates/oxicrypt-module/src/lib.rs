@@ -1500,7 +1500,7 @@ pub enum Service {
     Aes128Kwp = 76,
     /// XTS-AES-128, whose key is two AES-128 keys (32 bytes).
     Aes128Xts = 77,
-    /// AES-128-GCM protection of TLS 1.3 records. No function is gated on it.
+    /// AES-128-GCM protection of TLS 1.3 records.
     Aes128GcmTls13 = 78,
     /// AES-128-GCM protection of TLS 1.2 records. No function is gated on it.
     Aes128GcmTls12 = 79,
@@ -1514,7 +1514,7 @@ pub enum Service {
     /// XTS-AES-256, whose key is two AES-256 keys (64 bytes). There is no
     /// XTS-AES-192.
     Aes256Xts = 87,
-    /// AES-256-GCM protection of TLS 1.3 records. No function is gated on it.
+    /// AES-256-GCM protection of TLS 1.3 records.
     Aes256GcmTls13 = 88,
     /// AES-256-GCM protection of TLS 1.2 records. No function is gated on it.
     Aes256GcmTls12 = 89,
