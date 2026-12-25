@@ -1502,7 +1502,7 @@ pub enum Service {
     Aes128Xts = 77,
     /// AES-128-GCM protection of TLS 1.3 records.
     Aes128GcmTls13 = 78,
-    /// AES-128-GCM protection of TLS 1.2 records. No function is gated on it.
+    /// AES-128-GCM protection of TLS 1.2 records.
     Aes128GcmTls12 = 79,
     Aes192Ecb = 80,
     Aes192Cbc = 81,
@@ -1516,7 +1516,7 @@ pub enum Service {
     Aes256Xts = 87,
     /// AES-256-GCM protection of TLS 1.3 records.
     Aes256GcmTls13 = 88,
-    /// AES-256-GCM protection of TLS 1.2 records. No function is gated on it.
+    /// AES-256-GCM protection of TLS 1.2 records.
     Aes256GcmTls12 = 89,
     Aes256Ecb = 90,
     Aes256Cbc = 91,

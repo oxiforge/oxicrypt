@@ -51,7 +51,13 @@ fn content(len: usize) -> Vec<u8> {
 /// The record of `inner` under the header `header`, built from the
 /// definition: the IV of RFC 8446 §5.3 as a 96-bit number, and the five
 /// header bytes as additional data.
-fn protect(key: &[u8], iv: &[u8; 12], sequence: u64, header: [u8; 3], inner: &[u8]) -> Vec<u8> {
+pub(crate) fn protect(
+    key: &[u8],
+    iv: &[u8; 12],
+    sequence: u64,
+    header: [u8; 3],
+    inner: &[u8],
+) -> Vec<u8> {
     let mut gcm = GcmKey::new();
     gcm.set_key(key).unwrap();
     let schedule: &KeySchedule = &gcm.schedule;

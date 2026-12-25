@@ -3,21 +3,26 @@
 //! A record key is one AES-GCM key, the IV value of its TLS version, a
 //! sequence number, a direction, and the process that set it. The rules
 //! here are those of both versions: which calls a key accepts, when it is
-//! closed, and how many records it serves.
+//! closed, how many records it serves, and how the length field of a record
+//! is checked.
 
 use oxicrypt_module::{Error, Service, require_allowed, require_operational_for_output};
 use oxicrypt_platform::process_id;
+use oxicrypt_zeroize::zeroize;
 
 use crate::block::{KeySchedule, KeySize};
+use crate::modes::{ModeError, release};
 use crate::observe;
 use crate::wipe::{WipedBuffer, wipe};
 
-/// The type, version and length bytes that begin a record (RFC 8446 §5.1).
+/// The type, version and length bytes that begin a record (RFC 8446 §5.1,
+/// RFC 5246 §6.2.3).
 pub(crate) const HEADER_LEN: usize = 5;
 
 pub(crate) const TAG_LEN: usize = 16;
 
-/// Longest content of a record, TLS 1.3 padding counted in (RFC 8446 §5.4).
+/// Longest content of a record, TLS 1.3 padding counted in (RFC 8446 §5.4,
+/// RFC 5246 §6.2.1).
 pub(crate) const MAX_CONTENT_LEN: usize = 1 << 14;
 
 /// Records one key seals: the whole number below 2^24.5 (RFC 8446 §5.5,
@@ -25,7 +30,7 @@ pub(crate) const MAX_CONTENT_LEN: usize = 1 << 14;
 const SEAL_LIMIT: u64 = 23_726_566;
 
 /// Records one key opens, so that the sequence number does not wrap
-/// (RFC 8446 §5.3; FIPS 140-3 IG C.H Scenario 1).
+/// (RFC 8446 §5.3, RFC 5246 §6.1; FIPS 140-3 IG C.H Scenario 1).
 const OPEN_LIMIT: u64 = u64::MAX;
 
 /// What a record key was set to do.
@@ -158,6 +163,22 @@ impl<const IV: usize> RecordKey<IV> {
         taken
     }
 
+    /// Ends a seal that has taken its number, on the `sealed` of its cipher:
+    /// makes the final state check, and on an error zeroizes `record` and
+    /// closes the key.
+    pub(crate) fn finish_seal(
+        &mut self,
+        sealed: Result<(), ModeError>,
+        record: &mut [u8],
+    ) -> Result<(), ModeError> {
+        if let Err(e) = release(sealed, || ()) {
+            zeroize(record);
+            self.close();
+            return Err(e);
+        }
+        Ok(())
+    }
+
     /// Makes every later seal and open return [`Error::KeyExhausted`].
     pub(crate) const fn close(&mut self) {
         self.closed = true;
@@ -185,6 +206,45 @@ impl<const IV: usize> Drop for RecordKey<IV> {
         self.clear();
         observe::record_key_cleared(&self.schedule, &self.iv);
     }
+}
+
+/// The length of what follows the header of `record`, read from its length
+/// field. `lengths` holds the least and the greatest of the record's
+/// version.
+///
+/// # Errors
+///
+/// [`ModeError::LengthMismatch`] for a record shorter than its header, then
+/// those of [`check_body_len`].
+pub(crate) fn body_len(record: &[u8], lengths: [usize; 2]) -> Result<usize, ModeError> {
+    let Some((&[_, _, _, high, low], body)) = record.split_first_chunk::<HEADER_LEN>() else {
+        return Err(ModeError::LengthMismatch);
+    };
+    check_body_len(u16::from_be_bytes([high, low]), body.len(), lengths)
+}
+
+/// The length check of an open: the length `field` of a record against the
+/// `following` bytes after its header (RFC 8446 §5.2, §5.4; RFC 5246
+/// §6.2.3).
+///
+/// # Errors
+///
+/// In this order: [`ModeError::InvalidPayloadLength`] for a field over the
+/// greatest length, and [`ModeError::LengthMismatch`] for one under the
+/// least or other than `following`.
+pub(crate) fn check_body_len(
+    field: u16,
+    following: usize,
+    [least, greatest]: [usize; 2],
+) -> Result<usize, ModeError> {
+    let field = usize::from(field);
+    if field > greatest {
+        return Err(ModeError::InvalidPayloadLength);
+    }
+    if field < least || field != following {
+        return Err(ModeError::LengthMismatch);
+    }
+    Ok(field)
 }
 
 /// The service of a record key of `size`: TLS has AES-GCM cipher suites for

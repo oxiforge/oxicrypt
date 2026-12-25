@@ -470,7 +470,7 @@ pub enum ModeError {
     /// 2^32 − 8 bytes or whose wrapped length does not fit in a `usize`,
     /// or a ciphertext longer than 2^32 bytes. TLS records: content and
     /// padding longer than 2^14 bytes together, or a record whose length
-    /// field is over its limit (RFC 8446 §5.4).
+    /// field is over its limit (RFC 8446 §5.4, RFC 5246 §6.2.1).
     InvalidPayloadLength,
     /// GCM: associated data is longer than 2^61 − 1 bytes (SP 800-38D
     /// §5.2.1.1). No CCM function returns it: CCM's limit,
@@ -2381,14 +2381,13 @@ mod tests {
         use crate::modes::{ctr_core, ecb_decrypt_core, gcm_encrypt_core, gf_mul};
         use crate::seam::{FailurePoint, fail_at};
         use crate::test_support::{FAILED, FailAt};
-        use crate::tls13_record::seal_core;
         use crate::wipe::WipedBuffer::{self, *};
         use crate::wipe::seam::wipes;
         use crate::xts::{Direction, xts_core};
         use crate::{
-            CcmKey, KwKey, Tls13RecordKey, XtsKey, ccm_decrypt, ccm_encrypt, kw_unwrap,
-            kw_unwrap_inverse, kw_wrap, kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse, kwp_wrap,
-            kwp_wrap_inverse, xts_decrypt, xts_encrypt,
+            CcmKey, KwKey, Tls12RecordKey, Tls13RecordKey, XtsKey, ccm_decrypt, ccm_encrypt,
+            kw_unwrap, kw_unwrap_inverse, kw_wrap, kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse,
+            kwp_wrap, kwp_wrap_inverse, tls12_record, tls13_record, xts_decrypt, xts_encrypt,
         };
         use oxicrypt_module::{Rbg, RbgError, enter_error_state};
         use std::format;
@@ -2579,6 +2578,9 @@ mod tests {
         ];
         const RECORD_SEAL: &[(WipedBuffer, Expect)] =
             &[(RecordNonce, Exactly(1)), (RecordPlaintext, Exactly(1))];
+        /// A TLS 1.2 seal takes the caller's content as its plaintext and
+        /// makes no copy of it.
+        const RECORD_SEAL_TLS12: &[(WipedBuffer, Expect)] = RECORD_OPEN;
         const RECORD_OPEN: &[(WipedBuffer, Expect)] =
             &[(RecordNonce, Exactly(1)), (RecordPlaintext, Exactly(0))];
         /// The module error is detected on entry to the GCM core, before
@@ -2846,10 +2848,55 @@ mod tests {
             path("TLS 1.3 seal, cipher error mid-GCTR", RECORD_SEAL, || {
                 let mut cipher = FailAt::new(3);
                 cipher.set_key();
-                let sealed = seal_core(&cipher, &gf_mul, &iv, 0, 23, CONTENT, &mut record);
+                let sealed =
+                    tls13_record::seal_core(&cipher, &gf_mul, &iv, 0, 23, CONTENT, &mut record);
                 assert_eq!(sealed, Err(ModeError::Module(FAILED)));
             });
             path("TLS 1.3 key drop", &[(RecordIvValue, Exactly(1))], || {
+                drop(sealing);
+            });
+        }
+
+        /// The counterpart of [`record_paths`] for TLS 1.2.
+        fn tls12_record_paths() {
+            const CONTENT: &[u8; 37] = &PT;
+            let salt = [0x1c; 4];
+            let (mut sealing, mut opening) = (Tls12RecordKey::new(), Tls12RecordKey::new());
+            sealing.set_seal_key(&KEY, &salt).unwrap();
+            opening.set_open_key(&KEY, &salt).unwrap();
+            let mut record = [0u8; 5 + 8 + 37 + 16];
+            path("TLS 1.2 seal", RECORD_SEAL_TLS12, || {
+                let sealed = sealing.seal(23, CONTENT, &mut record);
+                assert_eq!(sealed, Ok(record.len()));
+            });
+            path("TLS 1.2 open", RECORD_OPEN, || {
+                let opened = opening.open(&record, &mut [0u8; 37]);
+                assert_eq!(opened, Ok((23, 37)));
+            });
+            path("TLS 1.2 open, tag mismatch", RECORD_OPEN, || {
+                let opened = opening.open(&record, &mut [0u8; 37]);
+                assert_eq!(opened, Err(ModeError::TagMismatch));
+            });
+            // Call 1 computes H; call 3 is the second GCTR block.
+            path(
+                "TLS 1.2 seal, cipher error mid-GCTR",
+                RECORD_SEAL_TLS12,
+                || {
+                    let mut cipher = FailAt::new(3);
+                    cipher.set_key();
+                    let sealed = tls12_record::seal_core(
+                        &cipher,
+                        &gf_mul,
+                        &salt,
+                        0,
+                        23,
+                        CONTENT,
+                        &mut record,
+                    );
+                    assert_eq!(sealed, Err(ModeError::Module(FAILED)));
+                },
+            );
+            path("TLS 1.2 key drop", &[(RecordIvValue, Exactly(1))], || {
                 drop(sealing);
             });
         }
@@ -2942,28 +2989,27 @@ mod tests {
         }
 
         /// The secret intermediates of the ECB, CBC, CTR, GCM, CCM, KW, KWP,
-        /// XTS and TLS 1.3 record paths are wiped through the seam (SP
-        /// 800-38A §6.1, §6.2 and §6.5, SP 800-38D §5.3, SP 800-38C §6, SP
-        /// 800-38F §6, IEEE Std 1619-2007 §5, RFC 8446 §5.3). The exits
+        /// XTS and TLS record paths are wiped through the seam (SP 800-38A
+        /// §6.1, §6.2 and §6.5, SP 800-38D §5.3, SP 800-38C §6, SP 800-38F
+        /// §6, IEEE Std 1619-2007 §5, RFC 8446 §5.3, RFC 5288 §3). The exits
         /// driven are: success of every operation; a GCM, a CCM and a record
         /// tag mismatch; a KW and KWP ICV failure in each direction; a cipher
         /// error mid-stream in ECB decryption and CTR, mid-GCTR in GCM
-        /// encryption and in a seal, mid-CBC-MAC in CCM decryption, at each data block of
-        /// an XTS data unit with a partial block and mid-W in each KW
-        /// and KWP wrap; a KW and KWP wrap length refusal in each
+        /// encryption and in a seal, mid-CBC-MAC in CCM decryption, at each
+        /// data block of an XTS data unit with a partial block and mid-W in
+        /// each KW and KWP wrap; a KW and KWP wrap length refusal in each
         /// direction, which wipes nothing; the setting of a key and the drop
         /// of one, each of which wipes its round-key schedule once; and a
-        /// module error after the GCM
-        /// IV draw. Not driven: the other parameter and length refusals,
-        /// which return before any guard is built; cipher errors in ECB
-        /// encryption, CBC, GCM decryption, CCM encryption, the CCM
-        /// output pass, the GCM tag mask and KW and KWP unwrap. Each
-        /// path is checked against the counters read just before it, for an
-        /// exact count where the path's guards are known and at least one
-        /// where the count depends on the work done. The paths run in
-        /// sequence in one process of their own, the module error last
-        /// because the error state is terminal. The run then fails naming
-        /// any listed identity that no path wiped.
+        /// module error after the GCM IV draw. Not driven: the other
+        /// parameter and length refusals, which return before any guard is
+        /// built; cipher errors in ECB encryption, CBC, GCM decryption, CCM
+        /// encryption, the CCM output pass, the GCM tag mask and KW and KWP
+        /// unwrap. Each path is checked against the counters read just before
+        /// it, for an exact count where the path's guards are known and at
+        /// least one where the count depends on the work done. The paths run
+        /// in sequence in one process of their own, the module error last
+        /// because the error state is terminal. The run then fails naming any
+        /// listed identity that no path wiped.
         #[test]
         fn intermediates_zeroized_on_all_paths() {
             crate::test_support::isolated(
@@ -2996,6 +3042,7 @@ mod tests {
                         xts_paths(direction, 45);
                     }
                     record_paths();
+                    tls12_record_paths();
                     path(
                         "GCM encrypt, module error after the IV draw",
                         GCM_MODULE_ERROR,

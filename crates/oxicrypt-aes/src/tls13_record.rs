@@ -12,7 +12,7 @@ use oxicrypt_module::{Error, Service, require_operational};
 use oxicrypt_zeroize::zeroize;
 
 use crate::modes::{BlockCipher, ModeError, gcm_decrypt_core, gcm_encrypt_core, gf_mul, release};
-use crate::record_key::{Direction, HEADER_LEN, MAX_CONTENT_LEN, RecordKey, TAG_LEN};
+use crate::record_key::{Direction, HEADER_LEN, MAX_CONTENT_LEN, RecordKey, TAG_LEN, body_len};
 use crate::wipe::{Wiped, WipedBuffer};
 
 /// The TLS 1.3 services of AES-128 and AES-256.
@@ -21,6 +21,10 @@ const SERVICES: [Service; 2] = [Service::Aes128GcmTls13, Service::Aes256GcmTls13
 /// Longest plaintext of a record, the content type counted in
 /// (`TLSInnerPlaintext`, RFC 8446 §5.4).
 const MAX_INNER_LEN: usize = MAX_CONTENT_LEN + 1;
+
+/// The least and the greatest length of what follows a header: 17 and
+/// 2^14 + 17 bytes.
+const BODY_LENS: [usize; 2] = [1 + TAG_LEN, MAX_INNER_LEN + TAG_LEN];
 
 /// The type `application_data` and the version 0x0303, which begin every
 /// protected record (RFC 8446 §5.2).
@@ -247,11 +251,7 @@ impl Tls13RecordKey {
             content,
             record,
         );
-        if let Err(e) = release(sealed, || ()) {
-            zeroize(record);
-            self.key.close();
-            return Err(e);
-        }
+        self.key.finish_seal(sealed, record)?;
         Ok(len)
     }
 
@@ -274,10 +274,10 @@ impl Tls13RecordKey {
     /// [`Error::InvalidInput`] unless this process set the key to open, or
     /// [`Error::KeyExhausted`] when the key is closed or at its limit;
     /// [`ModeError::InvalidPayloadLength`] when the length field is over
-    /// 2^14 + 17; and [`ModeError::LengthMismatch`] when it is under 17 or
-    /// is not the length of what follows the header, and when `content_out`
-    /// is too short. These errors leave `content_out` and the key as they
-    /// were.
+    /// 2^14 + 17; and [`ModeError::LengthMismatch`] when `record` is shorter
+    /// than its 5-byte header, when the length field is under 17 or is not
+    /// the length of what follows the header, and when `content_out` is too
+    /// short. These errors leave `content_out` and the key as they were.
     ///
     /// Then [`ModeError::TagMismatch`] when the tag does not verify, which
     /// leaves `content_out` as it was; and [`ModeError::Module`] carrying
@@ -302,7 +302,7 @@ impl Tls13RecordKey {
     ) -> Result<(u8, usize), ModeError> {
         require_operational()?;
         self.key.require_usable(Direction::Open, SERVICES)?;
-        let body_len = body_len(record)?;
+        let body_len = body_len(record, BODY_LENS)?;
         let inner = content_out
             .get_mut(..body_len - TAG_LEN)
             .ok_or(ModeError::LengthMismatch)?;
@@ -367,39 +367,6 @@ const fn sealed_len(
         Some(len) if len <= MAX_CONTENT_LEN => Ok(HEADER_LEN + len + 1 + TAG_LEN),
         _ => Err(ModeError::InvalidPayloadLength),
     }
-}
-
-/// The length of what follows the header of `record`, read from its length
-/// field.
-///
-/// # Errors
-///
-/// [`ModeError::LengthMismatch`] for a record shorter than its header, then
-/// those of [`check_body_len`].
-fn body_len(record: &[u8]) -> Result<usize, ModeError> {
-    let Some((&[_, _, _, high, low], body)) = record.split_first_chunk::<HEADER_LEN>() else {
-        return Err(ModeError::LengthMismatch);
-    };
-    check_body_len(u16::from_be_bytes([high, low]), body.len())
-}
-
-/// The length check of an open: the length `field` of a record against the
-/// `following` bytes after its header (RFC 8446 §5.2, §5.4).
-///
-/// # Errors
-///
-/// In this order: [`ModeError::InvalidPayloadLength`] for a field over
-/// 2^14 + 17, and [`ModeError::LengthMismatch`] for one under 17 or other
-/// than `following`.
-fn check_body_len(field: u16, following: usize) -> Result<usize, ModeError> {
-    let field = usize::from(field);
-    if field > MAX_INNER_LEN + TAG_LEN {
-        return Err(ModeError::InvalidPayloadLength);
-    }
-    if field < 1 + TAG_LEN || field != following {
-        return Err(ModeError::LengthMismatch);
-    }
-    Ok(field)
 }
 
 /// Writes the IV of record `sequence` to `nonce`: the IV value with the
@@ -533,8 +500,9 @@ fn scan_padding(inner: &[u8]) -> (u8, usize) {
 /// by `cargo kani -p oxicrypt-aes`.
 #[cfg(kani)]
 mod proofs {
-    use super::{Error, ModeError, check_body_len, scan_padding, sealed_len, write_nonce};
+    use super::{BODY_LENS, Error, ModeError, scan_padding, sealed_len, write_nonce};
     use crate::modes::proofs::same;
+    use crate::record_key::check_body_len;
 
     /// A seal accepts a content type of 1 to 255 with content and padding of
     /// at most 2^14 bytes together, and its record has 22 bytes more. An
@@ -569,7 +537,10 @@ mod proofs {
         } else {
             Ok(following)
         };
-        assert!(same(&check_body_len(field, following), &expected));
+        assert!(same(
+            &check_body_len(field, following, BODY_LENS),
+            &expected
+        ));
     }
 
     /// The IV of RFC 8446 §5.3: as numbers, the IV value XOR the sequence

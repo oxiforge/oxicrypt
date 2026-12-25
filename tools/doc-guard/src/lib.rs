@@ -1765,6 +1765,8 @@ mod tests {
                 "Tls13RecordKey::set_seal_key",
                 "Tls13RecordKey::set_open_key",
                 "Tls13RecordKey::set_open_key_skipping",
+                "Tls12RecordKey::set_seal_key",
+                "Tls12RecordKey::set_open_key",
             ],
             "NotOperational InvalidInput AlgorithmRestricted NotOperational",
         ),
@@ -1779,6 +1781,18 @@ mod tests {
             &["Tls13RecordKey::open"],
             "NotOperational InvalidInput KeyExhausted InvalidPayloadLength LengthMismatch \
              TagMismatch InvalidInput NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["Tls12RecordKey::seal"],
+            "NotOperational InvalidInput KeyExhausted InvalidPayloadLength LengthMismatch \
+             NotOperational",
+        ),
+        (
+            AES_CRATE,
+            &["Tls12RecordKey::open"],
+            "NotOperational InvalidInput KeyExhausted InvalidPayloadLength LengthMismatch \
+             TagMismatch NotOperational",
         ),
         (
             AES_CRATE,
@@ -2358,7 +2372,7 @@ mod tests {
                 in_module(CMAC_CRATE),
                 in_module(AES_MODULE)
             ),
-            (42, 3, 33),
+            (46, 3, 33),
             "the fallible AES and CMAC functions of the crates"
         );
 
@@ -2434,7 +2448,7 @@ mod tests {
             }
         }
         assert!(faults.is_empty(), "{}", faults.join("\n"));
-        assert_eq!(checked.len(), 109);
+        assert_eq!(checked.len(), 113);
     }
 
     /// The three warnings a caller acts on are in the documentation. The
@@ -2480,6 +2494,7 @@ mod tests {
                 "EcbKey",
                 "GcmKey",
                 "KwKey",
+                "Tls12RecordKey",
                 "Tls13RecordKey",
                 "XtsKey"
             ]

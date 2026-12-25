@@ -336,11 +336,12 @@ impl ParallelHashXof128 {
 ### Key types
 
 One key type per mode, none `Clone`: `GcmKey`, `CcmKey`, `CbcKey`, `CtrKey`,
-`XtsKey` and `KwKey` (KW and KWP), and `Tls13RecordKey` for the GCM of TLS 1.3
-records. `new()` makes an empty key, which holds no key bytes. A setter takes a
-16-, 24- or 32-byte key, for `XtsKey` the 32 or 64 bytes of its two keys, or for
-`Tls13RecordKey` a 16- or 32-byte key, is gated on the mode's service for that
-size, expands the key where it lies and returns `Result<(), Error>`.
+`XtsKey` and `KwKey` (KW and KWP), and `Tls13RecordKey` and `Tls12RecordKey` for
+the GCM of TLS 1.3 and TLS 1.2 records. `new()` makes an empty key, which holds
+no key bytes. A setter takes a 16-, 24- or 32-byte key, for `XtsKey` the 32 or
+64 bytes of its two keys, or for a TLS record key a 16- or 32-byte key, is gated
+on the mode's service for that size, expands the key where it lies and returns
+`Result<(), Error>`.
 
 | Setter | Key type | Sets |
 |--------|----------|------|
@@ -353,6 +354,8 @@ size, expands the key where it lies and returns `Result<(), Error>`.
 | `set_seal_key(&mut self, key, iv)` | `Tls13RecordKey` | A traffic key and its 12-byte IV value to seal with, at sequence number 0 |
 | `set_open_key(&mut self, key, iv)` | `Tls13RecordKey` | The same to open with; the first record whose tag does not verify, or that verifies and holds no content type, closes the key |
 | `set_open_key_skipping(&mut self, key, iv, skip_bytes)` | `Tls13RecordKey` | The same, for a server that skips rejected early data: until a record opens, up to `skip_bytes` bytes of records may fail to verify |
+| `set_seal_key(&mut self, key, salt)` | `Tls12RecordKey` | A write key and its 4-byte salt to seal with, at sequence number 0 |
+| `set_open_key(&mut self, key, salt)` | `Tls12RecordKey` | The same to open with; the first record whose tag does not verify closes the key |
 
 A setter that refuses its arguments, the profile or the module state at the
 call changes nothing: a key already set stays set, with its count, limit, tag
@@ -363,7 +366,7 @@ operational module every mode function refuses an empty key with
 `ModeError::Module(Error::InvalidInput)`, for empty input too; the module
 state is checked first. `invocations()` (`GcmKey`, `CcmKey`), `tag_len()`
 (`CcmKey`), `data_unit_len()` (`XtsKey`) and `records_left()`
-(`Tls13RecordKey`) read 0 from an empty key.
+(`Tls13RecordKey`, `Tls12RecordKey`) read 0 from an empty key.
 
 Dropping a key zeroizes it where it lies. Moving a key after it is set may
 leave a copy at the old address that nothing zeroizes, so put an empty key
@@ -436,6 +439,36 @@ content type (`InvalidInput`). A key set for the other direction or by another
 process is refused with `InvalidInput`. The rustdoc of the type lists what the
 calling TLS implementation has to do, first of all never to set the same key
 bytes to seal twice.
+
+### TLS 1.2 records
+
+`Tls12RecordKey` protects the records of one direction of a TLS 1.2 connection
+(RFC 5246 §6.2.3.3, RFC 5288 §3). It differs from `Tls13RecordKey` in the record
+format and in having no setter that tolerates a failed record: TLS 1.2 has no
+case in which a receiver continues after one.
+
+```rust
+impl Tls12RecordKey {
+    pub fn seal(&mut self, content_type: u8, content: &[u8], record_out: &mut [u8]) -> Result<usize, ModeError>;
+    pub fn open(&mut self, record: &[u8], content_out: &mut [u8]) -> Result<(u8, usize), ModeError>;
+    pub const fn records_left(&self) -> u64;
+}
+```
+
+`seal` writes a whole record, header and tag included, and returns its length,
+which is 29 bytes more than the content; the content is at most 2^14 bytes. Its
+IV is the salt and the key's sequence number, and the record carries the number
+as its 8 explicit bytes. `open` takes a whole record, whose length field equals
+the length of what follows the header, and returns the content type of the
+header and the content length. `content_out` is `record.len() - 29` bytes long
+or longer. The IV of an open is the salt and the explicit bytes as received,
+which may be other than the sequence number; the additional data holds the key's
+own sequence number, so a replayed or reordered record does not verify.
+
+A seal key has the limit of a TLS 1.3 one, 23,726,566 records, and a key closes
+when a seal fails after it took its sequence number and at the first tag that
+does not verify. TLS 1.2 has no key update: at the limit the caller runs a new
+handshake and sets the new keys, or ends the connection.
 
 ### ECB
 

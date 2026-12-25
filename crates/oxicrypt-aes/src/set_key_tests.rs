@@ -27,12 +27,12 @@ use crate::modes::gf_mul;
 use crate::observe::setting;
 use crate::seam::{FailurePoint, fail_at};
 use crate::test_support::{FAILED, UNSIGNED_TEST_BINARY, isolated, start_module};
-use crate::tls13_record::seal_core;
 use crate::{
-    CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, Tls13RecordKey, XtsKey, cbc_decrypt,
-    cbc_encrypt, ccm_decrypt, ccm_encrypt, ctr, ecb_decrypt, ecb_encrypt, gcm_decrypt, gcm_encrypt,
-    kw_unwrap, kw_unwrap_inverse, kw_wrap, kw_wrap_inverse, kwp_unwrap, kwp_unwrap_inverse,
-    kwp_wrap, kwp_wrap_inverse, xts_decrypt, xts_encrypt,
+    CbcKey, CcmKey, CtrKey, EcbKey, GcmKey, KwKey, ModeError, Tls12RecordKey, Tls13RecordKey,
+    XtsKey, cbc_decrypt, cbc_encrypt, ccm_decrypt, ccm_encrypt, ctr, ecb_decrypt, ecb_encrypt,
+    gcm_decrypt, gcm_encrypt, kw_unwrap, kw_unwrap_inverse, kw_wrap, kw_wrap_inverse, kwp_unwrap,
+    kwp_unwrap_inverse, kwp_wrap, kwp_wrap_inverse, tls12_record, tls13_record, xts_decrypt,
+    xts_encrypt,
 };
 
 /// The key set first: AES-256, which every profile permits.
@@ -237,8 +237,9 @@ impl KeyType for XtsKey {
     }
 }
 
-/// The IV value of every record-key setter in the tables, and its two parts
-/// as [`KeyType::settings`] gives them.
+/// The IV value of every TLS 1.3 setter in the tables, and its two parts as
+/// [`KeyType::settings`] gives them. The TLS 1.2 setters take the second
+/// part.
 const RECORD_IV: [u8; 12] = [0x01; 12];
 const IV_HEAD: u64 = 0x0101_0101_0101_0101;
 const IV_TAIL: u64 = 0x0101_0101;
@@ -275,10 +276,55 @@ impl KeyType for Tls13RecordKey {
     fn encrypt(&self) -> Result<Vec<u8>, ModeError> {
         let mut record = [0u8; 5 + 32 + 1 + 16];
         let (iv, sequence) = (&self.key.iv, self.key.sequence);
-        seal_core(
+        tls13_record::seal_core(
             &self.key.schedule,
             &gf_mul,
             iv,
+            sequence,
+            23,
+            &PT,
+            &mut record,
+        )?;
+        Ok(record.to_vec())
+    }
+}
+
+impl KeyType for Tls12RecordKey {
+    /// TLS has no cipher suite with an AES-192 key.
+    const REFUSED_LENS: &'static [usize] = &[0, 15, 17, 24, 31, 33];
+
+    fn schedules(&self) -> Vec<&KeySchedule> {
+        std::vec![&self.key.schedule]
+    }
+
+    /// Under another IV value, at sequence number 5, with 9 bytes to skip,
+    /// which no setter of the type gives a key.
+    fn set_first(&mut self) -> Result<(), Error> {
+        self.set_open_key(&FIRST, &[0x1d; 4])?;
+        self.key.sequence = 5;
+        self.key.skip_left = 9;
+        Ok(())
+    }
+
+    /// The records left, the sequence number, the bytes to skip and the IV
+    /// value.
+    fn settings(&self) -> Vec<u64> {
+        std::vec![
+            self.records_left(),
+            self.key.sequence,
+            self.key.skip_left,
+            u64::from(u32::from_be_bytes(self.key.iv)),
+        ]
+    }
+
+    /// Through the core of a seal, which a key set to open runs as well.
+    fn encrypt(&self) -> Result<Vec<u8>, ModeError> {
+        let mut record = [0u8; 5 + 8 + 32 + 16];
+        let (salt, sequence) = (&self.key.iv, self.key.sequence);
+        tls12_record::seal_core(
+            &self.key.schedule,
+            &gf_mul,
+            salt,
             sequence,
             23,
             &PT,
@@ -400,10 +446,25 @@ const TLS13: [Setter<Tls13RecordKey>; 3] = [
         refused: &[],
     },
 ];
+const TLS12: [Setter<Tls12RecordKey>; 2] = [
+    Setter {
+        name: "Tls12RecordKey::set_seal_key",
+        set: |k, key| k.set_seal_key(key, &[0x01; 4]),
+        // The whole number below 2^24.5 (RFC 9325 §4.4).
+        settings: &[(1u64 << 49).isqrt(), 0, 0, IV_TAIL],
+        refused: &[],
+    },
+    Setter {
+        name: "Tls12RecordKey::set_open_key",
+        set: |k, key| k.set_open_key(key, &[0x01; 4]),
+        settings: &[u64::MAX, 0, 0, IV_TAIL],
+        refused: &[],
+    },
+];
 
 /// Each expansion of each setter, by the setter's name and the expansions
 /// before it, for a test that takes one per process.
-const EXPANSIONS: [&str; 14] = [
+const EXPANSIONS: [&str; 16] = [
     "EcbKey::set_key 0",
     "CbcKey::set_key 0",
     "CtrKey::set_key 0",
@@ -418,6 +479,8 @@ const EXPANSIONS: [&str; 14] = [
     "Tls13RecordKey::set_seal_key 0",
     "Tls13RecordKey::set_open_key 0",
     "Tls13RecordKey::set_open_key_skipping 0",
+    "Tls12RecordKey::set_seal_key 0",
+    "Tls12RecordKey::set_open_key 0",
 ];
 
 /// A check that applies to every setter of every key type.
@@ -438,6 +501,9 @@ fn for_every_setter(check: &impl Check) {
     }
     check.run(&XTS);
     for setter in &TLS13 {
+        check.run(setter);
+    }
+    for setter in &TLS12 {
         check.run(setter);
     }
 }

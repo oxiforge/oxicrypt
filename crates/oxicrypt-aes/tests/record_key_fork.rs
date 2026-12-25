@@ -12,7 +12,7 @@ mod record_keys;
 mod start;
 
 use core::ffi::c_int;
-use oxicrypt_aes::{ModeError, Tls13RecordKey};
+use oxicrypt_aes::{ModeError, Tls12RecordKey, Tls13RecordKey};
 use oxicrypt_module::{AlgorithmProfile, Error};
 use record_keys::{KEY128, KEY256, RecordKey, SENTINEL, UNUSABLE, wrong_tag};
 use start::{isolated_case, start};
@@ -130,9 +130,14 @@ fn forked<K: RecordKey>() {
 #[test]
 #[cfg_attr(miri, ignore = "Miri does not fork")]
 fn record_key_fork() {
-    let case = Tls13RecordKey::NAME;
-    isolated_case(module_path!(), "record_key_fork", case, || {
-        start(AlgorithmProfile::Unrestricted);
-        forked::<Tls13RecordKey>();
-    });
+    let cases: [(&str, fn()); 2] = [
+        (Tls13RecordKey::NAME, forked::<Tls13RecordKey>),
+        (Tls12RecordKey::NAME, forked::<Tls12RecordKey>),
+    ];
+    for (case, forked) in cases {
+        isolated_case(module_path!(), "record_key_fork", case, || {
+            start(AlgorithmProfile::Unrestricted);
+            forked();
+        });
+    }
 }

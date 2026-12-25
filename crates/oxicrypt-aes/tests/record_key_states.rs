@@ -1,12 +1,14 @@
 //! TLS record keys against a module that fails during a call or has failed
 //! before it.
 //!
-//! A failure once the operation has run gives `NotOperational` in place of
-//! a record, of content and of either refusal of a record. It leaves the
-//! output zero over the length the call would have written once some of it
-//! was written, and as it was before that. A failure while a setter derives
-//! leaves the key empty. A module that has failed refuses every seal and
-//! open before it reads the key or an argument.
+//! A failure during a call gives `NotOperational` in place of a record, of
+//! content and of either refusal of a record. At a block it leaves the
+//! output zero over the length the call would have written, or as it was
+//! when nothing had been written to it. At the final state check it leaves
+//! the output zero over that length in every case, also for a wrong tag,
+//! which had written nothing. A failure while a setter derives leaves the
+//! key empty. A module that has failed refuses every seal and open before it
+//! reads the key or an argument.
 //!
 //! The error state is permanent, so each case runs in a process of its own.
 
@@ -21,8 +23,8 @@ mod record_keys;
 #[path = "record_keys/start.rs"]
 mod start;
 
-use oxicrypt_aes::seam::{FailurePoint, fail_at, tls13_key_is_zero};
-use oxicrypt_aes::{GcmKey, ModeError, Tls13RecordKey, gcm_encrypt};
+use oxicrypt_aes::seam::{FailurePoint, fail_at, tls12_key_is_zero, tls13_key_is_zero};
+use oxicrypt_aes::{GcmKey, ModeError, Tls12RecordKey, Tls13RecordKey, gcm_encrypt};
 use oxicrypt_module::{AlgorithmProfile, Error, Rbg, RbgError, State, enter_error_state, state};
 use record_keys::{CONTENT_TYPE, KEY128, KEY256, RecordKey, SENTINEL, UNUSABLE, wrong_tag};
 use start::{isolated_case, start};
@@ -187,6 +189,8 @@ fn failure_replaces_the_answer() {
         Err(UNUSABLE),
         &[(END, 0)],
     );
+    seals::<Tls12RecordKey>(name);
+    good_and_wrong::<Tls12RecordKey>(name);
 }
 
 /// Asserts that a module that has failed gives its own refusal to every seal
@@ -235,6 +239,7 @@ fn failed_module<K: RecordKey>() {
 #[test]
 fn failed_module_answers_first() {
     failed_module::<Tls13RecordKey>();
+    failed_module::<Tls12RecordKey>();
 }
 
 /// A module that fails once a setter has derived the schedule leaves no byte
@@ -262,4 +267,6 @@ fn setter_release<K: RecordKey>(is_zero: fn(&K) -> bool) {
 fn setter_release_check() {
     assert_eq!(Tls13RecordKey::SETTERS.len(), 3);
     setter_release::<Tls13RecordKey>(tls13_key_is_zero);
+    assert_eq!(Tls12RecordKey::SETTERS.len(), 2);
+    setter_release::<Tls12RecordKey>(tls12_key_is_zero);
 }

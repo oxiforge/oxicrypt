@@ -120,13 +120,15 @@ pub(crate) enum WipedBuffer {
     /// last bytes are stolen (IEEE Std 1619-2007 §5.3.2 and §5.4.2 step 4).
     XtsStolen,
     /// The IV value a TLS record key holds, a CSP (FIPS 140-3 IG C.H
-    /// Additional Comment 10; RFC 8446 §5.3).
+    /// Additional Comment 10; RFC 8446 §5.3, RFC 5288 §3).
     RecordIvValue,
-    /// The IV of one TLS record, built from the IV value and the sequence
-    /// number (RFC 8446 §5.3).
+    /// The IV of one TLS record, built from the IV value and, but for a TLS
+    /// 1.2 record that is opened, the sequence number (RFC 8446 §5.3). That
+    /// one takes its last 8 bytes from the record (RFC 5288 §3).
     RecordNonce,
-    /// The plaintext of a TLS record while it is sealed: the content, the
-    /// content type and the padding (`TLSInnerPlaintext`, RFC 8446 §5.2).
+    /// The plaintext of a TLS 1.3 record while it is sealed: the content,
+    /// the content type and the padding (`TLSInnerPlaintext`, RFC 8446
+    /// §5.2).
     RecordPlaintext,
     /// The expanded round-key schedule of an AES key (FIPS 197 §5.2),
     /// wiped when the key is dropped.

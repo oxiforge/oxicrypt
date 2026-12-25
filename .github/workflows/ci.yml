@@ -834,6 +834,7 @@ jobs:
                    record_key_tests::faults::record_key_failed_opens \
                    record_key_tests::faults::record_key_limit \
                    record_key_tests::faults::record_key_wipes \
+                   tls12_record_tests::tls12_length_refusals_call_no_cipher \
                    tls13_record_tests::tls13_open_length_refusals_call_no_cipher \
                    failed_module_answers_first \
                    failure_replaces_the_answer \

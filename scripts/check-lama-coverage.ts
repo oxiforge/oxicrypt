@@ -680,7 +680,7 @@ function manifestNames(text: string): Map<string, Set<string>> {
 
 /// Public `*_internal` functions, those that GUARDED_MACROS define included,
 /// plus the extra guarded functions below.
-const GUARDED_COUNT = 187;
+const GUARDED_COUNT = 191;
 
 /// Service entry points of the KDF, TLS KDF, AES-mode and CMAC crates, approved
 /// or kept for a deprecated C function, and the ECB testing interfaces, which
@@ -702,6 +702,9 @@ const SERVICE_GATED: [string, string][] = [
   ]),
   ...["set_seal_key", "set_open_key", "set_open_key_skipping", "seal", "open"].map(
     (n): [string, string] => ["oxicrypt-aes/src/tls13_record.rs", n],
+  ),
+  ...["set_seal_key", "set_open_key", "seal", "open"].map(
+    (n): [string, string] => ["oxicrypt-aes/src/tls12_record.rs", n],
   ),
   ["oxicrypt-cmac/src/cmac.rs", "set_key"],
   ["oxicrypt-cmac/src/cmac.rs", "cmac"],

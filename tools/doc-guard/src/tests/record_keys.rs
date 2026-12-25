@@ -13,6 +13,7 @@ use super::slh_dsa_buffers::{first_top_level, matching_close};
 
 const AES_SOURCES: &str = "crates/oxicrypt-aes/src/";
 const SHARED_STATE: &str = "crates/oxicrypt-aes/src/record_key.rs";
+const TLS12: &str = "crates/oxicrypt-aes/src/tls12_record.rs";
 const TLS13: &str = "crates/oxicrypt-aes/src/tls13_record.rs";
 
 /// Sources as their path from the root and their text.
@@ -46,23 +47,40 @@ struct RecordKeyType {
     public: &'static [&'static str],
 }
 
-const RECORD_KEY_TYPES: [RecordKeyType; 1] = [RecordKeyType {
-    name: "Tls13RecordKey",
-    file: TLS13,
-    public: &[
-        "pub struct Tls13RecordKey",
-        "pub const fn new() -> Self",
-        "pub fn set_seal_key(&mut self, key: &[u8], iv: &[u8; 12]) -> Result<(), Error>",
-        "pub fn set_open_key(&mut self, key: &[u8], iv: &[u8; 12]) -> Result<(), Error>",
-        "pub fn set_open_key_skipping( &mut self, key: &[u8], iv: &[u8; 12], skip_bytes: u64, ) \
-         -> Result<(), Error>",
-        "pub fn seal( &mut self, content_type: u8, content: &[u8], padding: usize, \
-         record_out: &mut [u8], ) -> Result<usize, ModeError>",
-        "pub fn open( &mut self, record: &[u8], content_out: &mut [u8], ) \
-         -> Result<(u8, usize), ModeError>",
-        "pub const fn records_left(&self) -> u64",
-    ],
-}];
+const RECORD_KEY_TYPES: [RecordKeyType; 2] = [
+    RecordKeyType {
+        name: "Tls13RecordKey",
+        file: TLS13,
+        public: &[
+            "pub struct Tls13RecordKey",
+            "pub const fn new() -> Self",
+            "pub fn set_seal_key(&mut self, key: &[u8], iv: &[u8; 12]) -> Result<(), Error>",
+            "pub fn set_open_key(&mut self, key: &[u8], iv: &[u8; 12]) -> Result<(), Error>",
+            "pub fn set_open_key_skipping( &mut self, key: &[u8], iv: &[u8; 12], \
+             skip_bytes: u64, ) -> Result<(), Error>",
+            "pub fn seal( &mut self, content_type: u8, content: &[u8], padding: usize, \
+             record_out: &mut [u8], ) -> Result<usize, ModeError>",
+            "pub fn open( &mut self, record: &[u8], content_out: &mut [u8], ) \
+             -> Result<(u8, usize), ModeError>",
+            "pub const fn records_left(&self) -> u64",
+        ],
+    },
+    RecordKeyType {
+        name: "Tls12RecordKey",
+        file: TLS12,
+        public: &[
+            "pub struct Tls12RecordKey",
+            "pub const fn new() -> Self",
+            "pub fn set_seal_key(&mut self, key: &[u8], salt: &[u8; 4]) -> Result<(), Error>",
+            "pub fn set_open_key(&mut self, key: &[u8], salt: &[u8; 4]) -> Result<(), Error>",
+            "pub fn seal( &mut self, content_type: u8, content: &[u8], record_out: &mut [u8], ) \
+             -> Result<usize, ModeError>",
+            "pub fn open( &mut self, record: &[u8], content_out: &mut [u8], ) \
+             -> Result<(u8, usize), ModeError>",
+            "pub const fn records_left(&self) -> u64",
+        ],
+    },
+];
 
 /// The code of `src` in a build without the `fault-injection` feature.
 fn default_build(src: &str) -> String {
@@ -163,69 +181,156 @@ fn record_keys_expose_no_key_iv_or_sequence() {
     let files = aes_sources();
     assert_eq!(exposure_faults(&files), Vec::<String>::new());
 
-    let left = "    pub const fn records_left(&self)";
-    let with = |item: &str| format!("    {item}\n{left}");
-    let not_listed = "Tls13RecordKey: not listed: ";
-    // Each change of the source, and the start of the fault it causes.
-    for (file, from, to, expected) in [
-        (
-            TLS13,
-            left,
-            with("pub fn set_sequence(&mut self, n: u64) { self.key.sequence = n; }"),
-            format!("{not_listed}pub fn set_sequence"),
-        ),
-        (
-            TLS13,
-            left,
-            with("pub const fn iv(&self) -> &[u8; 12] { &self.key.iv }"),
-            format!("{not_listed}pub const fn iv"),
-        ),
-        (
-            TLS13,
-            "    #[cfg(feature = \"fault-injection\")]\n    #[doc(hidden)]",
-            "    #[doc(hidden)]".to_owned(),
-            format!("{not_listed}pub const fn preset_sequence"),
-        ),
-        (
-            TLS13,
-            "pub(crate) key: RecordKey<12>",
-            "pub key: RecordKey<12>".to_owned(),
-            format!("{not_listed}pub key: RecordKey"),
-        ),
-        (
-            TLS13,
-            "pub struct Tls13RecordKey {",
-            "#[derive(Clone)]\npub struct Tls13RecordKey {".to_owned(),
-            "Tls13RecordKey: a derived trait".to_owned(),
-        ),
-        (
-            TLS13,
-            "impl Default for Tls13RecordKey {",
-            "impl AsRef<[u8]> for Tls13RecordKey {".to_owned(),
-            "Tls13RecordKey: the blocks are ".to_owned(),
-        ),
-        (
-            SHARED_STATE,
-            "    pub(crate) sequence: u64,",
-            "    pub sequence: u64,".to_owned(),
-            "public in the shared state: pub sequence: u64".to_owned(),
-        ),
-        (
-            "crates/oxicrypt-aes/src/lib.rs",
-            "pub use tls13_record::Tls13RecordKey;",
-            "pub use tls13_record::Tls13RecordKey;\n\
-             pub fn sequence_of(key: &Tls13RecordKey) -> u64 { key.key.sequence }"
-                .to_owned(),
-            "Tls13RecordKey: named in crates/oxicrypt-aes/src/lib.rs: pub fn sequence_of"
-                .to_owned(),
-        ),
-    ] {
-        let faults = exposure_faults(&with_change(&files, file, from, &to));
+    let mut changes: Vec<Change> = RECORD_KEY_TYPES.iter().flat_map(exposures).collect();
+    changes.push((
+        SHARED_STATE,
+        "    pub(crate) sequence: u64,".to_owned(),
+        "    pub sequence: u64,".to_owned(),
+        "public in the shared state: pub sequence: u64".to_owned(),
+    ));
+    // A setter that skips is an item of the TLS 1.3 type alone.
+    changes.push((
+        TLS12,
+        RECORDS_LEFT.to_owned(),
+        format!("    pub fn set_open_key_skipping(&mut self) {{}}\n{RECORDS_LEFT}"),
+        "Tls12RecordKey: not listed: pub fn set_open_key_skipping".to_owned(),
+    ));
+    assert_eq!(changes.len(), 16);
+    for (file, from, to, expected) in changes {
+        let faults = exposure_faults(&with_change(&files, file, &from, &to));
         assert!(
             matches!(&faults[..], [fault, ..] if fault.starts_with(&expected)),
             "{to}: {faults:?}"
         );
     }
+}
+
+/// The attribute that keeps an item out of a build without the feature.
+const FAULT_GATE: &str = r#"#[cfg(feature = "fault-injection")]"#;
+
+/// What keeps `preset_sequence` of a record key from being one function that
+/// only `fault-injection` compiles.
+fn preset_faults(files: &Files) -> Vec<String> {
+    let mut faults = Vec::new();
+    for RecordKeyType { name, file, .. } in &RECORD_KEY_TYPES {
+        let (_, src) = files
+            .iter()
+            .find(|(found, _)| found == file)
+            .expect("a listed file");
+        let lines: Vec<&str> = src.lines().map(str::trim).collect();
+        let found: Vec<usize> = (0..lines.len())
+            .filter(|&at| lines[at].starts_with("pub const fn preset_sequence("))
+            .collect();
+        let [at] = found[..] else {
+            faults.push(format!("{name}: {} functions preset_sequence", found.len()));
+            continue;
+        };
+        let mut attributes = lines[..at]
+            .iter()
+            .rev()
+            .take_while(|line| line.starts_with("#["));
+        if !attributes.any(|&line| line == FAULT_GATE) {
+            faults.push(format!("{name}: preset_sequence is in every build"));
+        }
+    }
+    faults
+}
+
+/// `preset_sequence` of each record key compiles only with
+/// `fault-injection`: with it a caller could set the number back and repeat
+/// an IV.
+#[test]
+fn record_key_preset_needs_fault_injection() {
+    let files = aes_sources();
+    assert_eq!(preset_faults(&files), Vec::<String>::new());
+
+    for RecordKeyType { name, file, .. } in &RECORD_KEY_TYPES {
+        for (from, to, expected) in [
+            (
+                format!("    {FAULT_GATE}\n    #[doc(hidden)]"),
+                "    #[doc(hidden)]",
+                format!("{name}: preset_sequence is in every build"),
+            ),
+            (
+                "fn preset_sequence(".to_owned(),
+                "fn set_number(",
+                format!("{name}: 0 functions preset_sequence"),
+            ),
+        ] {
+            let faults = preset_faults(&with_change(&files, file, &from, to));
+            assert_eq!(faults, [expected], "{to}");
+        }
+    }
+}
+
+/// A file, a text in it, what replaces the text, and the start of the fault
+/// this causes.
+type Change = (&'static str, String, String, String);
+
+const RECORDS_LEFT: &str = "    pub const fn records_left(&self)";
+
+/// Changes that each let a caller reach the sequence number, the key or the
+/// IV value of `key`, or copy it.
+fn exposures(key: &RecordKeyType) -> [Change; 7] {
+    let RecordKeyType { name, file, .. } = *key;
+    let (module, iv_len) = match file {
+        TLS12 => ("tls12_record", 4),
+        _ => ("tls13_record", 12),
+    };
+    let not_listed = |item: &str| format!("{name}: not listed: {item}");
+    let exported = format!("pub use {module}::{name};");
+    [
+        (
+            file,
+            RECORDS_LEFT.to_owned(),
+            format!(
+                "    pub fn set_sequence(&mut self, n: u64) {{ self.key.sequence = n; }}\n\
+                 {RECORDS_LEFT}"
+            ),
+            not_listed("pub fn set_sequence"),
+        ),
+        (
+            file,
+            RECORDS_LEFT.to_owned(),
+            format!(
+                "    pub const fn iv(&self) -> &[u8; {iv_len}] {{ &self.key.iv }}\n{RECORDS_LEFT}"
+            ),
+            not_listed("pub const fn iv"),
+        ),
+        (
+            file,
+            "    #[cfg(feature = \"fault-injection\")]\n    #[doc(hidden)]".to_owned(),
+            "    #[doc(hidden)]".to_owned(),
+            not_listed("pub const fn preset_sequence"),
+        ),
+        (
+            file,
+            format!("pub(crate) key: RecordKey<{iv_len}>"),
+            format!("pub key: RecordKey<{iv_len}>"),
+            not_listed("pub key: RecordKey"),
+        ),
+        (
+            file,
+            format!("pub struct {name} {{"),
+            format!("#[derive(Clone)]\npub struct {name} {{"),
+            format!("{name}: a derived trait"),
+        ),
+        (
+            file,
+            format!("impl Default for {name} {{"),
+            format!("impl AsRef<[u8]> for {name} {{"),
+            format!("{name}: the blocks are "),
+        ),
+        (
+            "crates/oxicrypt-aes/src/lib.rs",
+            exported.clone(),
+            format!(
+                "{exported}\n\
+                 pub fn sequence_of(key: &{name}) -> u64 {{ key.key.sequence }}"
+            ),
+            format!("{name}: named in crates/oxicrypt-aes/src/lib.rs: pub fn sequence_of"),
+        ),
+    ]
 }
 
 // ----- the padding scan -----

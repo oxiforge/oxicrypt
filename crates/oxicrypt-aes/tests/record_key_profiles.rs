@@ -1,7 +1,7 @@
 //! Every setter of every TLS record key under each algorithm profile: it
 //! admits a key size exactly when the profile admits AES-GCM at that size, a
-//! refusal names the record-key service, and a key already set keeps
-//! working after it.
+//! refusal by the profile names the record-key service, and a key already
+//! set keeps working after that refusal and after one of the key's length.
 //!
 //! The profile is process-global and fixed once the module is operational,
 //! so each profile runs in a process of its own.
@@ -13,7 +13,7 @@ mod record_keys;
 #[path = "record_keys/start.rs"]
 mod start;
 
-use oxicrypt_aes::{GcmKey, Tls13RecordKey};
+use oxicrypt_aes::{GcmKey, Tls12RecordKey, Tls13RecordKey};
 use oxicrypt_module::{AlgorithmProfile, Error};
 use record_keys::{KEY128, KEY256, RecordKey};
 use start::{isolated_case, start};
@@ -81,6 +81,7 @@ fn record_key_profiles() {
         isolated_case(module_path!(), "record_key_profiles", case, || {
             start(profile);
             setters::<Tls13RecordKey>(profile);
+            setters::<Tls12RecordKey>(profile);
         });
     }
 }

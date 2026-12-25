@@ -450,7 +450,7 @@ fn each_in_a_process(test: &str, settings: &[String], body: impl Fn(&str)) {
 
 /// The crate's source files by module name, those of its tests left out.
 /// The crate root is `lib`.
-const SOURCES: [(&str, &str); 13] = [
+const SOURCES: [(&str, &str); 14] = [
     ("block", include_str!("block.rs")),
     ("ccm", include_str!("ccm.rs")),
     ("implementations", include_str!("implementations.rs")),
@@ -460,18 +460,20 @@ const SOURCES: [(&str, &str); 13] = [
     ("modes", include_str!("modes.rs")),
     ("observe", include_str!("observe.rs")),
     ("record_key", include_str!("record_key.rs")),
+    ("tls12_record", include_str!("tls12_record.rs")),
     ("tls13_record", include_str!("tls13_record.rs")),
     ("wipe", include_str!("wipe.rs")),
     ("xts", include_str!("xts.rs")),
     ("xts_alpha", include_str!("xts_alpha.rs")),
 ];
-const TEST_MODULES: [&str; 7] = [
+const TEST_MODULES: [&str; 8] = [
     "accel",
     "output_tests",
     "record_key_tests",
     "set_key_tests",
     "start",
     "tests",
+    "tls12_record_tests",
     "tls13_record_tests",
 ];
 
@@ -495,10 +497,12 @@ fn mode_error_functions(source: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The names of the public functions of the source that return a
-/// [`ModeError`], without those whose names end in `_internal`.
+/// [`ModeError`], without those whose names end in `_internal`. The
+/// operations of the record keys, which share their names, have the name of
+/// their module before them.
 /// Fails when a module of the crate is not among the files read, and when
 /// two of the functions share a name.
-fn source_functions() -> BTreeSet<&'static str> {
+fn source_functions() -> BTreeSet<String> {
     let declared: BTreeSet<&str> = SOURCES
         .iter()
         .flat_map(|(_, source)| source.lines().filter_map(declared_module))
@@ -508,9 +512,14 @@ fn source_functions() -> BTreeSet<&'static str> {
     read.extend(TEST_MODULES);
     assert_eq!(declared, read, "the crate's modules and the files read");
 
-    let mut names: Vec<&str> = SOURCES
+    let mut names: Vec<String> = SOURCES
         .iter()
-        .flat_map(|(_, source)| mode_error_functions(source))
+        .flat_map(|(module, source)| {
+            mode_error_functions(source).map(move |name| match *module {
+                "tls12_record" | "tls13_record" => format!("{module}::{name}"),
+                _ => String::from(name),
+            })
+        })
         .collect();
     names.sort_unstable();
     assert!(names.windows(2).all(|w| w[0] != w[1]), "{names:?}");
@@ -533,10 +542,15 @@ const LENGTH_CHECKS: [&str; 8] = [
     "kwp_wrapped_len",
 ];
 
-/// The operations of a TLS record key. Each call changes its key, and a
+/// The operations of the TLS record keys. Each call changes its key, and a
 /// refused record closes it, so `tests/record_key_states.rs` makes these
 /// checks for them, with a key of its own for each call.
-const RECORD_KEY_OPERATIONS: [&str; 2] = ["open", "seal"];
+const RECORD_KEY_OPERATIONS: [&str; 4] = [
+    "tls12_record::open",
+    "tls12_record::seal",
+    "tls13_record::open",
+    "tls13_record::seal",
+];
 
 /// [`FUNCTIONS`], [`LENGTH_CHECKS`] and [`RECORD_KEY_OPERATIONS`] list
 /// exactly the public functions of the source that return a [`ModeError`].
@@ -545,7 +559,8 @@ fn covers_source() {
     assert_eq!(listed.len(), 19);
     listed.extend(LENGTH_CHECKS);
     listed.extend(RECORD_KEY_OPERATIONS);
-    assert_eq!(listed, source_functions());
+    let found = source_functions();
+    assert_eq!(listed, found.iter().map(String::as_str).collect());
 }
 
 /// A module that fails after the last computation of a call, a comparison

@@ -3,22 +3,51 @@
 //! alone has.
 
 #![allow(
+    clippy::panic,
     clippy::unwrap_used,
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects
 )]
 
 use oxicrypt_module::Error;
+use std::format;
+use std::vec::Vec;
 
 use crate::test_support::start_module;
-use crate::{ModeError, Tls13RecordKey};
+use crate::{ModeError, Tls12RecordKey, Tls13RecordKey, tls12_record_tests, tls13_record_tests};
 
 #[path = "../tests/record_keys/mod.rs"]
 mod record_keys;
 
-use record_keys::{EXHAUSTED, KEY128, KEY256, RecordKey, SENTINEL, UNUSABLE, wrong_tag};
+use record_keys::{
+    CONTENT_TYPE, EXHAUSTED, IV, KEY128, KEY256, RecordKey, SALT, SENTINEL, UNUSABLE, wrong_tag,
+};
 
 const CONTENT: &[u8] = b"content of a record";
+
+/// The longest content of a record.
+const MAX: usize = 1 << 14;
+
+/// A record key whose records the tests also build from the definition of
+/// its version.
+trait Defined: RecordKey {
+    /// Record `sequence` of [`CONTENT`] under `key`.
+    fn defined(key: &[u8], sequence: u64) -> Vec<u8>;
+}
+
+impl Defined for Tls13RecordKey {
+    fn defined(key: &[u8], sequence: u64) -> Vec<u8> {
+        let inner = [CONTENT, &[CONTENT_TYPE]].concat();
+        tls13_record_tests::protect(key, &IV, sequence, [23, 3, 3], &inner)
+    }
+}
+
+impl Defined for Tls12RecordKey {
+    fn defined(key: &[u8], sequence: u64) -> Vec<u8> {
+        let header = [CONTENT_TYPE, 3, 3];
+        tls12_record_tests::protect(key, &SALT, sequence, sequence, header, CONTENT)
+    }
+}
 
 /// An open key that a record with a wrong tag has closed.
 fn closed<K: RecordKey>(key_bytes: &[u8]) -> K {
@@ -49,7 +78,8 @@ fn direction<K: RecordKey>() {
         let mut sealing = K::sealing(key_bytes);
         let mut opening = K::opening(key_bytes);
         let first = sealing.next_record(CONTENT);
-        assert_eq!(opening.content_of(&first).unwrap(), CONTENT);
+        let opened = opening.content_of(&first);
+        assert_eq!(opened.as_deref(), Ok(CONTENT), "{}", K::NAME);
 
         // Refused before an argument is read: a malformed record and a short
         // buffer give the same answer.
@@ -84,7 +114,8 @@ fn direction<K: RecordKey>() {
         // Both keys continue at the next sequence number.
         let second = sealing.next_record(CONTENT);
         assert_ne!(first, second, "{}", K::NAME);
-        assert_eq!(opening.content_of(&second).unwrap(), CONTENT);
+        let opened = opening.content_of(&second);
+        assert_eq!(opened.as_deref(), Ok(CONTENT), "{}", K::NAME);
     }
 }
 
@@ -92,12 +123,14 @@ fn direction<K: RecordKey>() {
 fn record_key_direction() {
     start_module();
     direction::<Tls13RecordKey>();
+    direction::<Tls12RecordKey>();
 }
 
 /// A refused setter leaves a key already set working at its sequence number,
 /// and a closed key closed. One that succeeds starts a closed key again.
 fn refused_setter<K: RecordKey>() {
     for (name, set) in K::SETTERS {
+        let name = &format!("{} {name}", K::NAME);
         let refuse = |key: &mut K| {
             for len in [0, 15, 17, 24, 31, 33] {
                 let refused = set(key, &[0x5a; 33][..len]);
@@ -107,15 +140,17 @@ fn refused_setter<K: RecordKey>() {
         let mut sealing = K::sealing(&KEY128);
         let mut opening = K::opening(&KEY128);
         let first = sealing.next_record(CONTENT);
-        assert_eq!(opening.content_of(&first).unwrap(), CONTENT);
+        assert_eq!(opening.content_of(&first).as_deref(), Ok(CONTENT), "{name}");
 
         // One key at a time: two that both started again would still agree.
         refuse(&mut sealing);
         let second = sealing.next_record(CONTENT);
-        assert_eq!(opening.content_of(&second).unwrap(), CONTENT, "{name}");
+        let opened = opening.content_of(&second);
+        assert_eq!(opened.as_deref(), Ok(CONTENT), "{name}");
         refuse(&mut opening);
         let third = sealing.next_record(CONTENT);
-        assert_eq!(opening.content_of(&third).unwrap(), CONTENT, "{name}");
+        let opened = opening.content_of(&third);
+        assert_eq!(opened.as_deref(), Ok(CONTENT), "{name}");
 
         let mut closed = closed::<K>(&KEY128);
         refuse(&mut closed);
@@ -131,6 +166,127 @@ fn record_key_refused_setter() {
     start_module();
     assert_eq!(Tls13RecordKey::SETTERS.len(), 3);
     refused_setter::<Tls13RecordKey>();
+    assert_eq!(Tls12RecordKey::SETTERS.len(), 2);
+    refused_setter::<Tls12RecordKey>();
+}
+
+/// The number advances by one for each record, past the 256 values of its
+/// low byte: a number that came again would repeat an IV.
+fn consecutive_records<K: Defined>() {
+    let mut sealing = K::sealing(&KEY128);
+    let mut opening = K::opening(&KEY128);
+    let left = [sealing.left(), opening.left()];
+    for number in 0..257 {
+        let what = format!("{} record {number}", K::NAME);
+        let record = sealing.next_record(CONTENT);
+        assert_eq!(record, K::defined(&KEY128, number), "{what}");
+        let opened = opening.content_of(&record);
+        assert_eq!(opened.as_deref(), Ok(CONTENT), "{what}");
+        let now = [sealing.left(), opening.left()];
+        assert_eq!(now, left.map(|left| left - number - 1), "{what}");
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "257 records for each type, made twice and opened")]
+fn record_key_consecutive_records() {
+    start_module();
+    consecutive_records::<Tls13RecordKey>();
+    consecutive_records::<Tls12RecordKey>();
+}
+
+/// A content whose length is 0 in 16 bits is over the limit. A length field
+/// over the limit is refused as that before the output is found too short,
+/// and a good record with more bytes after it than any record has is refused
+/// for the mismatch. None of these changes the output or the key.
+fn length_refusals<K: Defined>() {
+    let first = K::defined(&KEY128, 0);
+
+    let mut key = K::sealing(&KEY128);
+    let left = key.left();
+    let long = std::vec![0x5a; 1 << 16];
+    let mut out = std::vec![SENTINEL; K::OVERHEAD + long.len()];
+    let refused = key.seal_record(&long, &mut out);
+    assert_eq!(refused, Err(ModeError::InvalidPayloadLength), "{}", K::NAME);
+    assert!(out.iter().all(|&b| b == SENTINEL), "{}", K::NAME);
+    assert_eq!(key.left(), left, "{}", K::NAME);
+    assert_eq!(key.next_record(CONTENT), first, "{}", K::NAME);
+
+    let over = K::OVERHEAD - 5 + MAX + 1;
+    let mut over_limit = std::vec![0x5a; 5 + over];
+    over_limit[..3].copy_from_slice(&[23, 3, 3]);
+    over_limit[3..5].copy_from_slice(&u16::try_from(over).unwrap().to_be_bytes());
+    let mut with_tail = first.clone();
+    with_tail.resize(20_000, 0x5a);
+    for (what, record, expected) in [
+        ("over", over_limit, ModeError::InvalidPayloadLength),
+        ("tail", with_tail, ModeError::LengthMismatch),
+    ] {
+        let mut key = K::opening(&KEY128);
+        let mut out = std::vec![SENTINEL; MAX];
+        let refused = key.open_record(&record, &mut out);
+        assert_eq!(refused, Err(expected), "{} {what}", K::NAME);
+        assert!(out.iter().all(|&b| b == SENTINEL), "{} {what}", K::NAME);
+        assert_eq!(key.left(), u64::MAX, "{} {what}", K::NAME);
+        let opened = key.content_of(&first);
+        assert_eq!(opened.as_deref(), Ok(CONTENT), "{} {what}", K::NAME);
+    }
+}
+
+#[test]
+fn record_key_length_refusals() {
+    start_module();
+    length_refusals::<Tls13RecordKey>();
+    length_refusals::<Tls12RecordKey>();
+}
+
+/// A record with no content opens into the shortest output its version
+/// allows: an empty one for TLS 1.2, and one byte, for the content type, for
+/// TLS 1.3.
+fn empty_content<K: RecordKey>() {
+    let record = K::sealing(&KEY128).next_record(b"");
+    let mut out = std::vec![SENTINEL; K::INNER_OVERHEAD];
+    let opened = K::opening(&KEY128).open_record(&record, &mut out);
+    assert_eq!(opened, Ok((CONTENT_TYPE, 0)), "{}", K::NAME);
+    assert!(out.iter().all(|&b| b == 0), "{}", K::NAME);
+}
+
+#[test]
+fn record_key_empty_content() {
+    start_module();
+    assert_eq!(Tls13RecordKey::INNER_OVERHEAD, 1);
+    empty_content::<Tls13RecordKey>();
+    assert_eq!(Tls12RecordKey::INNER_OVERHEAD, 0);
+    empty_content::<Tls12RecordKey>();
+}
+
+/// Every content type that a seal accepts goes there and back, with no
+/// content and with one byte. Returns the number of types.
+fn content_types<K: RecordKey>() -> usize {
+    let mut sealing = K::sealing(&KEY128);
+    let mut opening = K::opening(&KEY128);
+    for content_type in K::TYPES {
+        for content in [&b""[..], b"x"] {
+            let len = content.len();
+            let what = format!("{} type {content_type}, {len} bytes", K::NAME);
+            let mut record = std::vec![0; K::OVERHEAD + len];
+            let sealed = sealing.seal_typed(content_type, content, &mut record);
+            assert_eq!(sealed, Ok(record.len()), "{what}");
+            let mut out = [SENTINEL; 4];
+            let opened = opening.open_record(&record, &mut out);
+            assert_eq!(opened, Ok((content_type, len)), "{what}");
+            assert_eq!(&out[..len], content, "{what}");
+        }
+    }
+    K::TYPES.count()
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "510 or 512 records for each type, sealed and opened")]
+fn record_key_content_types() {
+    start_module();
+    assert_eq!(content_types::<Tls13RecordKey>(), 255);
+    assert_eq!(content_types::<Tls12RecordKey>(), 256);
 }
 
 /// The tests that preset a sequence number, count wipes or block calls, or
@@ -139,27 +295,29 @@ fn record_key_refused_setter() {
 #[cfg(feature = "fault-injection")]
 mod faults {
     use super::{
-        CONTENT, EXHAUSTED, KEY128, KEY256, RecordKey, SENTINEL, UNUSABLE, assert_starts, wrong_tag,
+        CONTENT, Defined, EXHAUSTED, KEY128, KEY256, RecordKey, SENTINEL, UNUSABLE, assert_starts,
+        wrong_tag,
     };
     use crate::modes::gf_mul;
     use crate::observe::seam::block_calls;
     use crate::observe::setting::take_record_key_cleared;
-    use crate::seam::{FailurePoint, fail_at, tls13_key_is_zero};
+    use crate::seam::{FailurePoint, fail_at, tls12_key_is_zero, tls13_key_is_zero};
     use crate::test_support::{FAILED, isolated, start_module};
-    use crate::tls13_record::seal_core;
     use crate::tls13_record_tests::record_of_zeros;
     use crate::wipe::WipedBuffer::{RecordIvValue, RoundKeys};
     use crate::wipe::seam::wipes;
-    use crate::{ModeError, Tls13RecordKey};
+    use crate::{ModeError, Tls12RecordKey, Tls13RecordKey, tls12_record, tls13_record};
     use oxicrypt_module::{Error, State, state};
     use std::boxed::Box;
+    use std::format;
     use std::vec::Vec;
 
-    /// The whole number below 2^24.5 (RFC 8446 §5.5), the root of 2^49.
+    /// The whole number below 2^24.5 (RFC 8446 §5.5, RFC 9325 §4.4), the
+    /// root of 2^49.
     const SEAL_LIMIT: u64 = (1u64 << 49).isqrt();
 
     /// What these tests reach beside the public functions.
-    trait Inside: RecordKey {
+    trait Inside: Defined {
         fn preset(&mut self, sequence: u64);
         /// The number of the next record.
         fn sequence(&self) -> u64;
@@ -185,7 +343,30 @@ mod faults {
         fn record_at(&self, sequence: u64) -> Vec<u8> {
             let mut record = std::vec![0; Self::OVERHEAD + CONTENT.len()];
             let (schedule, iv) = (&self.key.schedule, &self.key.iv);
-            seal_core(schedule, &gf_mul, iv, sequence, 23, CONTENT, &mut record).unwrap();
+            tls13_record::seal_core(schedule, &gf_mul, iv, sequence, 23, CONTENT, &mut record)
+                .unwrap();
+            record
+        }
+    }
+
+    impl Inside for Tls12RecordKey {
+        fn preset(&mut self, sequence: u64) {
+            self.preset_sequence(sequence);
+        }
+
+        fn sequence(&self) -> u64 {
+            self.key.sequence
+        }
+
+        fn is_zero(&self) -> bool {
+            tls12_key_is_zero(self)
+        }
+
+        fn record_at(&self, sequence: u64) -> Vec<u8> {
+            let mut record = std::vec![0; Self::OVERHEAD + CONTENT.len()];
+            let (schedule, salt) = (&self.key.schedule, &self.key.iv);
+            tls12_record::seal_core(schedule, &gf_mul, salt, sequence, 23, CONTENT, &mut record)
+                .unwrap();
             record
         }
     }
@@ -244,6 +425,32 @@ mod faults {
         assert_eq!(opening.left(), u64::MAX - 1);
     }
 
+    /// The number carries into the next byte at every boundary a key reaches:
+    /// the three below the limit of a seal key, and all seven for an open
+    /// key.
+    fn byte_boundaries<K: Inside>() {
+        for boundary in [1 << 8, 1 << 16, 1 << 24] {
+            let mut key = K::sealing(&KEY128);
+            key.preset(boundary - 1);
+            for number in [boundary - 1, boundary] {
+                let what = format!("{} seal {number:#x}", K::NAME);
+                let record = key.next_record(CONTENT);
+                assert_eq!(record, K::defined(&KEY128, number), "{what}");
+                assert_eq!(key.left(), SEAL_LIMIT - number - 1, "{what}");
+            }
+        }
+        for boundary in (1..=7).map(|bytes| 1 << (8 * bytes)) {
+            let mut key = K::opening(&KEY128);
+            key.preset(boundary - 1);
+            for number in [boundary - 1, boundary] {
+                let what = format!("{} open {number:#x}", K::NAME);
+                let opened = key.content_of(&K::defined(&KEY128, number));
+                assert_eq!(opened.as_deref(), Ok(CONTENT), "{what}");
+                assert_eq!(key.left(), u64::MAX - number - 1, "{what}");
+            }
+        }
+    }
+
     /// A seal takes its number before the cipher runs, and one that fails
     /// after that closes the key, whose number is far below the limit.
     fn failed_seal<K: Inside>(point: FailurePoint) {
@@ -271,17 +478,44 @@ mod faults {
         assert_eq!(K::default().left(), 0, "{}", K::NAME);
     }
 
+    fn limit_case<K: Inside>(case: &str) {
+        match case {
+            "limits" => limits::<K>(),
+            "byte boundaries" => byte_boundaries::<K>(),
+            "first block" => failed_seal::<K>(FailurePoint::BlockCall),
+            "final state check" => failed_seal::<K>(FailurePoint::Computed),
+            _ => panic!("no case {case}"),
+        }
+    }
+
     #[test]
     fn record_key_limit() {
         isolated(
             "record_key_tests::faults::record_key_limit",
-            &["limits", "first block", "final state check"],
+            &[
+                "Tls13RecordKey limits",
+                "Tls13RecordKey byte boundaries",
+                "Tls13RecordKey first block",
+                "Tls13RecordKey final state check",
+                "Tls12RecordKey limits",
+                "Tls12RecordKey byte boundaries",
+                "Tls12RecordKey first block",
+                "Tls12RecordKey final state check",
+            ],
             |case| {
+                // The count is answered before the module is started too.
+                assert_eq!(state(), State::PowerOff);
+                let left = [
+                    (Tls13RecordKey::NAME, Tls13RecordKey::new().left()),
+                    (Tls12RecordKey::NAME, Tls12RecordKey::new().left()),
+                ];
+                assert_eq!(left.map(|(_, left)| left), [0, 0], "{left:?}");
+
                 start_module();
-                match case {
-                    "limits" => limits::<Tls13RecordKey>(),
-                    "first block" => failed_seal::<Tls13RecordKey>(FailurePoint::BlockCall),
-                    _ => failed_seal::<Tls13RecordKey>(FailurePoint::Computed),
+                match case.split_once(' ').unwrap() {
+                    (Tls12RecordKey::NAME, case) => limit_case::<Tls12RecordKey>(case),
+                    (Tls13RecordKey::NAME, case) => limit_case::<Tls13RecordKey>(case),
+                    _ => panic!("no case {case}"),
                 }
             },
         );
@@ -421,12 +655,14 @@ mod faults {
     fn record_key_failed_opens() {
         isolated(
             "record_key_tests::faults::record_key_failed_opens",
-            &["every version", "skipping"],
+            &["Tls13RecordKey", "Tls12RecordKey", "skipping"],
             |case| {
                 start_module();
                 match case {
                     "skipping" => skipped_records(),
-                    _ => failed_opens::<Tls13RecordKey>(),
+                    Tls12RecordKey::NAME => failed_opens::<Tls12RecordKey>(),
+                    Tls13RecordKey::NAME => failed_opens::<Tls13RecordKey>(),
+                    _ => panic!("no case {case}"),
                 }
             },
         );
@@ -465,10 +701,14 @@ mod faults {
     fn record_key_wipes() {
         isolated(
             "record_key_tests::faults::record_key_wipes",
-            &["operational"],
-            |_| {
+            &["Tls13RecordKey", "Tls12RecordKey"],
+            |case| {
                 start_module();
-                key_wipes::<Tls13RecordKey>();
+                match case {
+                    Tls12RecordKey::NAME => key_wipes::<Tls12RecordKey>(),
+                    Tls13RecordKey::NAME => key_wipes::<Tls13RecordKey>(),
+                    _ => panic!("no case {case}"),
+                }
             },
         );
     }

@@ -340,8 +340,38 @@ let content = &out[..content_len];
 
 The key builds each IV from its own sequence number. When an open fails, send
 the alert and end the connection. A tag that does not verify closes the key,
-and so does a record that verifies and holds no content type.
+and so does a record that verifies and holds no content type. The one exception
+is a key set with `set_open_key_skipping`, for a server that rejects early data:
+when an open returns `TagMismatch` and `records_left()` is still above 0, drop
+the record and continue.
 `records_left()` tells when a sealing key needs a key update.
+
+### TLS 1.2 records
+
+```rust
+use oxicrypt_aes::Tls12RecordKey;
+
+// The write key (16 or 32 bytes) and 4-byte salt of one direction, from the
+// key block of the handshake. Never set the same key bytes to seal twice.
+let mut sealing = Tls12RecordKey::new();
+sealing.set_seal_key(&write_key, &write_salt)?;
+
+// Content type 23 is application data.
+let mut record = vec![0u8; 5 + 8 + content.len() + 16];
+let len = sealing.seal(23, content, &mut record)?;
+
+let mut opening = Tls12RecordKey::new();
+opening.set_open_key(&read_key, &read_salt)?;
+// A record shorter than 29 bytes is refused, whatever the buffer.
+let mut out = vec![0u8; received.len().saturating_sub(29)];
+let (content_type, content_len) = opening.open(received, &mut out)?;
+let content = &out[..content_len];
+```
+
+The key writes its sequence number into each record as the explicit nonce. When
+an open fails, send the alert and end the connection: a tag that does not verify
+closes the key, and no TLS 1.2 key tolerates one. TLS 1.2 has no key update, so
+when `records_left()` of a sealing key nears 0, run a new handshake.
 
 ### Key wrapping (SP 800-38F)
 

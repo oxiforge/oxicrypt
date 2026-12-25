@@ -287,7 +287,7 @@ sequencing.
 |--------|-----------|----------|
 | Hashing | SHA-2 (224/256/384/512/512-224/512-256), SHA-3 (224/256/384/512), SHAKE128, SHAKE256 | FIPS 180-4, FIPS 202 |
 | MAC | HMAC over all 11 approved hashes, AES-CMAC (128/192/256) | FIPS 198-1, SP 800-38B |
-| Symmetric | AES-128/192/256 in CBC, CTR, GCM, CCM, KW, KWP modes; XTS-AES-128/256 for storage; AES-128/256-GCM protection of TLS 1.3 records, from Rust; ECB is compiled only for testing, with the default-off `testing-interfaces` feature | FIPS 197, SP 800-38A/C/D/E/F |
+| Symmetric | AES-128/192/256 in CBC, CTR, GCM, CCM, KW, KWP modes; XTS-AES-128/256 for storage; AES-128/256-GCM protection of TLS 1.2 and TLS 1.3 records, from Rust; ECB is compiled only for testing, with the default-off `testing-interfaces` feature | FIPS 197, SP 800-38A/C/D/E/F |
 | DRBG | CTR_DRBG (AES-128/192/256), Hash_DRBG (SHA-256/384/512), HMAC_DRBG (SHA-256/384/512) | SP 800-90A Rev. 1 |
 | KDF | SP 800-108r1 (counter/feedback/double-pipeline), SP 800-56C Rev 2 KDA-HKDF, TLS 1.2 KDF with the extended master secret (HMAC-SHA-256/384/512), TLS 1.3 KDF (HMAC-SHA-256/384), PBKDF2 | SP 800-108, SP 800-56Cr2, SP 800-132, SP 800-135r1, RFC 7627, RFC 8446 |
 | SP 800-185 | cSHAKE, KMAC, TupleHash, ParallelHash (+ XOF variants) | SP 800-185 |
@@ -399,7 +399,7 @@ Welch's t-test across twenty CSP-touching primitives. Two real timing leaks
 were discovered and fixed by this harness. For the comparison of secret values,
 `scripts/check-ct-eq-codegen.sh` also reads the compiled `ct_eq`.
 
-Kani proofs, run by hand, cover single functions of AES (XTS and the TLS 1.3
+Kani proofs, run by hand, cover single functions of AES (XTS and the TLS
 records included), CMAC, the hash functions and `oxicrypt-module`, and the C
 interface's address-range checks, not the whole module;
 [`prd/aes.md`](prd/aes.md#memory-safety-and-verification),

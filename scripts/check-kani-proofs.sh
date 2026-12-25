@@ -37,6 +37,8 @@ oxicrypt-aes modes::proofs::cbc_length_limits
 oxicrypt-aes modes::proofs::gcm_length_limits
 oxicrypt-aes modes::proofs::inc128_is_its_definition
 oxicrypt-aes modes::proofs::inc32_is_its_definition
+oxicrypt-aes tls12_record::proofs::record_lengths_accept_exactly_the_stated
+oxicrypt-aes tls12_record::proofs::tls12_nonce_and_aad_match_definition
 oxicrypt-aes tls13_record::proofs::record_lengths_accept_exactly_the_stated
 oxicrypt-aes tls13_record::proofs::tls13_nonce_is_iv_xor_sequence
 oxicrypt-aes tls13_record::proofs::tls13_padding_scan_finds_last_nonzero
