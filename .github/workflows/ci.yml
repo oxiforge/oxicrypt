@@ -1164,6 +1164,8 @@ jobs:
             || { echo "the oxicrypt-xof Miri run passed no tests" >&2; exit 1; }
       # `testing-interfaces` builds the module as the ACVP tests do, with the
       # ECB and raw functions public.
+      # The TLS record key tests, which the patterns `tls13_`, `tls12_` and
+      # `record_key` match, run in the next step.
       # `xts_cavp`, `xts_acvp_stealing` and `kats_xts_are_the_vendored_cases`
       # are skipped because they read the vendored NIST files, which Miri's
       # isolation refuses, and `xts_longest_data_unit` for its cost under
@@ -1175,8 +1177,10 @@ jobs:
       # The next seven skipped tests run their bodies through
       # `test_support::isolated`, which re-executes the test binary as a
       # child process; Miri cannot spawn a process and aborts the run. They
-      # run in the test job. So do the tests that the last three patterns match:
-      # the comparisons of each accelerated implementation with the portable
+      # run in the test job. So do the tests that the patterns `accel_oracle`,
+      # `implementation_self_tests_run_their_implementation` and
+      # `a_failed_self_test_leaves_its_implementation_untested` match: the
+      # comparisons of each accelerated implementation with the portable
       # one, which need the processor's instructions as well, the counts of
       # what each self-test ran, and the test of a failed self-test.
       # `record_services_are_refused_in_a_self_test` starts a child process
@@ -1235,9 +1239,33 @@ jobs:
             --skip ccm_invocation_accounting_long_aad \
             --skip accel_oracle \
             --skip implementation_self_tests_run_their_implementation \
-            --skip a_failed_self_test_leaves_its_implementation_untested 2>&1 | tee /tmp/miri-aes.log
+            --skip a_failed_self_test_leaves_its_implementation_untested \
+            --skip tls13_ \
+            --skip tls12_ \
+            --skip record_key 2>&1 | tee /tmp/miri-aes.log
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-aes.log \
             || { echo "the oxicrypt-aes Miri run passed no tests" >&2; exit 1; }
+      # The TLS record key tests of oxicrypt-aes. The six skipped tests run
+      # their bodies through `test_support::isolated`, which starts a child
+      # process, as in the step above. They compile only with
+      # `fault-injection`, and run in the `c-integration` job. An attribute of
+      # its own ignores each test that is too long to interpret or that reads
+      # a vector file, and says which. Those run in the test job.
+      # Fail closed on a failed run, one that prints a passing summary and then
+      # reports a leak included, and on a filter that matches no test.
+      - run: |
+          set -eo pipefail
+          for filter in tls13_ tls12_ record_key; do
+            cargo +nightly miri test -p oxicrypt-aes --features fault-injection --lib -- "$filter" \
+              --skip record_key_self_tests \
+              --skip record_key_failed_opens \
+              --skip record_key_limit \
+              --skip record_key_wipes \
+              --skip tls12_length_refusals_call_no_cipher \
+              --skip tls13_open_length_refusals_call_no_cipher 2>&1 | tee /tmp/miri-records.log
+            grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-records.log \
+              || { echo "no $filter test of oxicrypt-aes passed under Miri" >&2; exit 1; }
+          done
       # The two skipped tests run their bodies through the crate's own
       # `test_support::isolated`, which starts a child process, as in the
       # step above. They run in the test job. The other six callers are
@@ -1251,15 +1279,14 @@ jobs:
           grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-cmac.log \
             || { echo "the oxicrypt-cmac Miri run passed no tests" >&2; exit 1; }
       # The AES, DRBG, hash, comparison and module-setting unit tests of
-      # oxicrypt-ffi, `aes::tests::`, `rbg::tests::`, `drbg::tests::`,
-      # `hash::tests::`, `secret_eq::tests::` and `settings_tests::`. Many run
-      # alone in a child process
-      # of the test binary, through `in_own_process`; Miri cannot start a
-      # process. So each test runs in a Miri process of its own, with the
-      # variable that marks the child set, and its body runs in place as it
-      # would in the child. `fault-injection` supplies the seam that replaces the seed
-      # path's draw, because Miri cannot execute the entropy source's counter
-      # reads.
+      # oxicrypt-ffi, `aes::tests::`, `aes::record_tests::`, `rbg::tests::`,
+      # `drbg::tests::`, `hash::tests::`, `secret_eq::tests::` and
+      # `settings_tests::`. Many run alone in a child process of the test
+      # binary, through `in_own_process`; Miri cannot start a process. So each
+      # test runs in a Miri process of its own, with the variable that marks
+      # the child set, and its body runs in place as it would in the child.
+      # `fault-injection` supplies the seam that replaces the seed path's draw,
+      # because Miri cannot execute the entropy source's counter reads.
       # Skipped here. The `c-integration` job runs every test of the crate with
       # `fault-injection`, these among them:
       # - `rbg::tests::drbg_header_statements` and
@@ -1274,6 +1301,17 @@ jobs:
       #   twice, about 16,400 block operations in all. The same assertions on
       #   20 bytes run under Miri in
       #   `aes::tests::ccm_open_bad_nonce_length_returns_22_charged_as_a_wrong_tag`.
+      # - `aes::record_tests::tls_record_free_after_a_failure_or_a_fork` forks
+      #   the process, which Miri cannot do.
+      # - `aes::record_tests::tls_record_module_fails_during_a_call` runs each
+      #   of its cases in a child process of its own, which the variable
+      #   names, so the one value set here is none of them.
+      # - `aes::record_tests::tls_record_ranges_cover_their_last_byte` leaves
+      #   its handles to the end of the process, which Miri reports as leaks.
+      # - `aes::record_tests::tls_record_refusals_are_those_of_the_rust_key`
+      #   is skipped for its cost under interpretation: it seals and opens
+      #   records of up to 16,384 bytes, on the handle and on the Rust key. The
+      #   other tests of the module seal and open short records under Miri.
       # - The tests of `aes::fault_tests::` are not selected. They put every
       #   exported AES function through each refusal, and `aes::tests::` enters
       #   each of those functions under Miri.
@@ -1283,18 +1321,22 @@ jobs:
       #   needs an operational module.
       # `hash::tests::hmac_key_bounds` runs here with a 65,536-byte key for
       # one of the seven HMACs, for its cost under interpretation.
-      # Fail closed: every test must report one pass, and each module must
-      # have at least one test.
+      # Fail closed: every test must report one pass, each module must have at
+      # least one test, and the three tests named in the second loop, whose
+      # faults only Miri reports, must be among those it runs.
       - run: |
           set -euo pipefail
           args=(-p oxicrypt-ffi --features fault-injection --lib)
-          skip='^(rbg::tests::(drbg_header_statements|no_raw_output_copies|inherited_handle_is_taken_over_by_one_thread|label_index_knows_the_environment_row_label|label_index_knows_the_reported_label)|aes::tests::ccm_open_unrepresentable_length_returns_22_charged_as_a_wrong_tag)$'
+          skip='^(rbg::tests::(drbg_header_statements|no_raw_output_copies|inherited_handle_is_taken_over_by_one_thread|label_index_knows_the_environment_row_label|label_index_knows_the_reported_label)|aes::record_tests::(tls_record_free_after_a_failure_or_a_fork|tls_record_module_fails_during_a_call|tls_record_ranges_cover_their_last_byte|tls_record_refusals_are_those_of_the_rust_key)|aes::tests::ccm_open_unrepresentable_length_returns_22_charged_as_a_wrong_tag)$'
           listed="$(cargo +nightly miri test "${args[@]}" -- --list)"
-          tests="$(sed -n 's/: test$//p' <<<"$listed" | grep -E '^((aes|d?rbg|hash|secret_eq)::tests|settings_tests)::' | grep -Ev "$skip" || true)"
-          for m in aes::tests rbg::tests drbg::tests hash::tests secret_eq::tests settings_tests; do
+          tests="$(sed -n 's/: test$//p' <<<"$listed" | grep -E '^((aes|d?rbg|hash|secret_eq)::tests|aes::record_tests|settings_tests)::' | grep -Ev "$skip" || true)"
+          for m in aes::tests aes::record_tests rbg::tests drbg::tests hash::tests secret_eq::tests settings_tests; do
             n="$(grep -c "^$m::" <<<"$tests" || true)"
             [ "$n" -gt 0 ] || { echo "no $m:: test to run under Miri" >&2; exit 1; }
             echo "$m:: $n tests"
+          done
+          for t in hash::tests::threads_share_a_handle hash::tests::hmac_verify_holds_its_handle aes::record_tests::tls_record_two_sealers; do
+            grep -Fxq "$t" <<<"$tests" || { echo "$t is not among the tests to run under Miri" >&2; exit 1; }
           done
           export OXICRYPT_STATE_GUARD_CHILD=1
           export MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD

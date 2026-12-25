@@ -1,6 +1,7 @@
 //! The source of the module's comparison of byte strings, what its three
 //! forms document, and the Miri runs of its tests, against "Comparing secret
-//! values" of `prd/module.md`.
+//! values" of `prd/module.md`; and the Miri runs of the hash handle and TLS
+//! record key tests.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -372,7 +373,29 @@ struct MiriRun {
     filters: &'static [&'static str],
 }
 
-const MIRI_RUNS: [MiriRun; 2] = [
+const MIRI_RUNS: [MiriRun; 3] = [
+    MiriRun {
+        crate_name: "oxicrypt-aes",
+        // The tests skipped are part of the form: each starts a child
+        // process, and another name here would leave a test out.
+        step: &[
+            "- run: | set -eo pipefail for filter in ",
+            "; do cargo +nightly miri test -p oxicrypt-aes --features fault-injection --lib \
+             -- \"$filter\" \
+             --skip record_key_self_tests \
+             --skip record_key_failed_opens \
+             --skip record_key_limit \
+             --skip record_key_wipes \
+             --skip tls12_length_refusals_call_no_cipher \
+             --skip tls13_open_length_refusals_call_no_cipher 2>&1 \
+             | tee /tmp/miri-records.log \
+             grep -Eq \"test result: ok\\. [1-9][0-9]* passed\" /tmp/miri-records.log \
+             || { echo \"no $filter test of oxicrypt-aes passed under Miri\" >&2; exit 1; } \
+             done",
+        ],
+        selects: |found, filter| matches!(found, [list] if in_word_list(list, filter)),
+        filters: &["tls13_", "tls12_", "record_key"],
+    },
     MiriRun {
         crate_name: "oxicrypt-module",
         step: &[
@@ -396,7 +419,9 @@ const MIRI_RUNS: [MiriRun; 2] = [
             "' | grep -Ev \"$skip\" || true)\" for m in ",
             "; do n=\"$(grep -c \"^$m::\" <<<\"$tests\" || true)\" \
              [ \"$n\" -gt 0 ] || { echo \"no $m:: test to run under Miri\" >&2; exit 1; } \
-             echo \"$m:: $n tests\" done \
+             echo \"$m:: $n tests\" done for t in ",
+            "; do grep -Fxq \"$t\" <<<\"$tests\" \
+             || { echo \"$t is not among the tests to run under Miri\" >&2; exit 1; } done \
              export OXICRYPT_STATE_GUARD_CHILD=1 \
              export MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \
              for t in $tests; do \
@@ -407,31 +432,48 @@ const MIRI_RUNS: [MiriRun; 2] = [
              echo \"passed under Miri: $t\" done",
         ],
         selects: |found, filter| match found {
-            [skip, pattern, list] => {
-                let module = filter.trim_end_matches("::tests");
-                // The one form of pattern that is read: whole module names,
-                // from the start of a test's path.
+            [skip, pattern, list, required] => {
+                // The one form of pattern that is read: the modules whose
+                // tests are in `tests`, then whole module names, from the
+                // start of a test's path.
                 let listed = pattern
                     .strip_prefix("^((")
-                    .and_then(|rest| rest.strip_suffix(")::tests|settings_tests)::"))
-                    .is_some_and(|names| names.split('|').any(|name| name == module));
-                let named: &[&str] = if *filter == *HASH_TESTS {
-                    &HOLD_TESTS
-                } else {
-                    &COMPARISON_TESTS
+                    .and_then(|rest| rest.strip_suffix(")::"))
+                    .and_then(|rest| rest.split_once(")::tests|"))
+                    .is_some_and(|(names, whole)| {
+                        names
+                            .split('|')
+                            .any(|name| filter.strip_suffix("::tests") == Some(name))
+                            || whole.split('|').any(|name| name == filter)
+                    });
+                // The tests named, and whether the step itself must find them
+                // in Miri's own list, which leaves out a test that is not
+                // compiled under Miri.
+                let (named, checked): (&[&str], bool) = match filter {
+                    HASH_TESTS => (&HOLD_TESTS, true),
+                    RECORD_TESTS => (&RECORD_HOLD_TESTS, true),
+                    _ => (&COMPARISON_TESTS, false),
                 };
                 let kept = skipped_tests(skip).is_some_and(|skipped| {
-                    named
-                        .iter()
-                        .all(|test| !skipped.contains(&format!("{filter}::{test}")))
+                    named.iter().all(|test| {
+                        let path = format!("{filter}::{test}");
+                        !skipped.contains(&path) && (!checked || in_word_list(required, &path))
+                    })
                 });
                 listed && kept && in_word_list(list, filter)
             }
             _ => false,
         },
-        filters: &["secret_eq::tests", HASH_TESTS],
+        filters: &["secret_eq::tests", HASH_TESTS, RECORD_TESTS],
     },
 ];
+
+/// The TLS record key tests of `oxicrypt-ffi`, of which some run under Miri.
+const RECORD_TESTS: &str = "aes::record_tests";
+
+/// The test of [`RECORD_TESTS`] whose fault only Miri reports: two threads
+/// sealing on one handle.
+const RECORD_HOLD_TESTS: [&str; 1] = ["tls_record_two_sealers"];
 
 /// The hash, HMAC and SHAKE tests of `oxicrypt-ffi` that run under Miri.
 const HASH_TESTS: &str = "hash::tests";
@@ -553,6 +595,14 @@ fn miri_faults(workflow: &str) -> Vec<String> {
         return vec!["no miri job with steps".to_owned()];
     };
     let mut faults = Vec::new();
+    // A default shell without `-e` lets a step go on after a failed command.
+    // In the job, `defaults` is a key that MIRI_JOB_KEYS does not have.
+    if workflow.lines().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(key, _)| key.trim_end().trim_matches(['"', '\'']) == "defaults")
+    }) {
+        faults.push("the workflow sets defaults".to_owned());
+    }
     let keys: Vec<&str> = job[..at]
         .iter()
         .filter(|line| !line.starts_with("    name: "))
@@ -633,24 +683,152 @@ fn comparison_tests_are_the_named_ones() {
     );
 }
 
-/// Those of [`HOLD_TESTS`] that `source` does not hold as a test.
-fn missing_hold_tests(source: &str) -> Vec<&'static str> {
-    HOLD_TESTS
-        .into_iter()
+/// Those of `tests` that `source` does not hold as a test.
+fn missing_hold_tests<'a>(source: &str, tests: &[&'a str]) -> Vec<&'a str> {
+    tests
+        .iter()
+        .copied()
         .filter(|name| !source.contains(&format!("\n#[test]\nfn {name}() {{")))
         .collect()
 }
 
 #[test]
 fn hold_tests_are_there_to_be_selected() {
-    let source = read_source("crates/oxicrypt-ffi/src/hash/tests.rs");
-    assert_eq!(missing_hold_tests(&source), Vec::<&str>::new());
-    for name in HOLD_TESTS {
-        let ignored = format!("#[ignore]\nfn {name}() {{");
-        let source = changed(&source, &format!("fn {name}() {{"), &ignored);
-        assert_eq!(missing_hold_tests(&source), [name]);
+    for (file, tests) in [
+        ("crates/oxicrypt-ffi/src/hash/tests.rs", &HOLD_TESTS[..]),
+        (
+            "crates/oxicrypt-ffi/src/aes/record_tests.rs",
+            &RECORD_HOLD_TESTS,
+        ),
+    ] {
+        let source = read_source(file);
+        assert_eq!(missing_hold_tests(&source, tests), Vec::<&str>::new());
+        for name in tests {
+            let ignored = format!("#[ignore]\nfn {name}() {{");
+            let source = changed(&source, &format!("fn {name}() {{"), &ignored);
+            assert_eq!(missing_hold_tests(&source, tests), [*name]);
+        }
     }
 }
+
+const NO_RECORD_TESTS: &str = "oxicrypt-ffi: aes::record_tests is not selected";
+const NO_RECORD_STEP: &str = "oxicrypt-aes: 0 steps of the form";
+
+/// Changes to the Miri runs of the TLS record key tests: the text replaced,
+/// what replaces it, and the one fault it causes.
+const RECORD_RUN_CHANGES: [(&str, &str, &str); 21] = [
+    // A filter removed, or in part.
+    (
+        "in tls13_ tls12_ record_key; do",
+        "in tls12_ record_key; do",
+        "oxicrypt-aes: tls13_ is not selected",
+    ),
+    (
+        "in tls13_ tls12_ record_key; do",
+        "in tls13_ record_key; do",
+        "oxicrypt-aes: tls12_ is not selected",
+    ),
+    (
+        "in tls13_ tls12_ record_key; do",
+        "in tls13_ tls12_; do",
+        "oxicrypt-aes: record_key is not selected",
+    ),
+    (
+        "--skip record_key_limit ",
+        "--skip record_key_ ",
+        NO_RECORD_STEP,
+    ),
+    (
+        "|aes::record_tests|settings_tests)::'",
+        "|settings_tests)::'",
+        NO_RECORD_TESTS,
+    ),
+    (
+        " aes::record_tests rbg::tests ",
+        " rbg::tests ",
+        NO_RECORD_TESTS,
+    ),
+    (
+        "skip='^(",
+        "skip='^(aes::record_tests::tls_record_two_sealers|",
+        NO_RECORD_TESTS,
+    ),
+    // A filter that matches no test.
+    (
+        "in tls13_ tls12_ record_key; do",
+        "in tls13_ tls12_ record_key_none; do",
+        "oxicrypt-aes: record_key is not selected",
+    ),
+    (
+        "|aes::record_tests|settings_tests)::'",
+        "|aes::record_tests_none|settings_tests)::'",
+        NO_RECORD_TESTS,
+    ),
+    // A test that the step no longer looks for in Miri's list.
+    (
+        " aes::record_tests::tls_record_two_sealers; do",
+        "; do",
+        NO_RECORD_TESTS,
+    ),
+    (
+        "in hash::tests::threads_share_a_handle ",
+        "in ",
+        "oxicrypt-ffi: hash::tests is not selected",
+    ),
+    (
+        " hash::tests::hmac_verify_holds_its_handle aes::",
+        " aes::",
+        "oxicrypt-ffi: hash::tests is not selected",
+    ),
+    (
+        "|| { echo \"$t is not among the tests to run under Miri\" >&2; exit 1; }",
+        "|| true",
+        "oxicrypt-ffi: 0 steps of the form",
+    ),
+    // A default shell without `-e`.
+    (
+        "\njobs:\n",
+        "\ndefaults:\n  run:\n    shell: 'bash {0}'\n\njobs:\n",
+        "the workflow sets defaults",
+    ),
+    (
+        "\njobs:\n",
+        "\n\"defaults\": { run: { shell: 'bash {0}' } }\n\njobs:\n",
+        "the workflow sets defaults",
+    ),
+    (
+        "\n  miri:\n",
+        "\n  miri:\n    defaults:\n      run:\n        shell: 'bash {0}'\n",
+        "the miri job has the keys defaults: run: shell: 'bash {0}' runs-on: ubuntu-latest needs: \
+         scope if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}",
+    ),
+    // An exit status not read.
+    (
+        "          set -eo pipefail\n          for filter in tls13_",
+        "          set -o pipefail\n          for filter in tls13_",
+        NO_RECORD_STEP,
+    ),
+    (
+        "          set -eo pipefail\n          for filter in tls13_",
+        "          set -e\n          for filter in tls13_",
+        NO_RECORD_STEP,
+    ),
+    (
+        "      - run: |\n          set -eo pipefail\n          for filter in tls13_",
+        "      - continue-on-error: true\n        run: |\n          set -eo pipefail\n          for filter in tls13_",
+        NO_RECORD_STEP,
+    ),
+    (
+        "| tee /tmp/miri-records.log\n",
+        "| tee /tmp/miri-records.log || true\n",
+        NO_RECORD_STEP,
+    ),
+    (
+        "|| { echo \"no $filter test of oxicrypt-aes passed under Miri\" >&2; exit 1; }",
+        "|| true",
+        NO_RECORD_STEP,
+    ),
+];
 
 #[test]
 fn miri_job_runs_the_named_tests() {
@@ -724,11 +902,15 @@ fn miri_job_runs_the_named_tests() {
         (ffi_run, "|| true", changed_ffi),
         (ffi_empty, "|| true", changed_ffi),
         (ffi_none, "|| true", changed_ffi),
-    ] {
+    ]
+    .into_iter()
+    .chain(RECORD_RUN_CHANGES)
+    {
         let faults = miri_faults(&changed(&workflow, from, to));
         assert_eq!(faults, [expected], "{from} -> {to}");
     }
     // A skip pattern that is not a list of whole names keeps no test.
+    let no_ffi_test = [not_ffi, not_hash, NO_RECORD_TESTS];
     for (from, to) in [
         ("skip='^(", "skip='^(.*bad_range.*|"),
         ("skip='^(", "skip='^(rbg::tests::none|.*null_first|"),
@@ -738,7 +920,7 @@ fn miri_job_runs_the_named_tests() {
         ("a_wrong_tag)$'", "a_wrong_tag|)'"),
     ] {
         let faults = miri_faults(&changed(&workflow, from, to));
-        assert_eq!(faults, [not_ffi, not_hash], "{from} -> {to}");
+        assert_eq!(faults, no_ffi_test, "{from} -> {to}");
     }
 
     let (before, job) = workflow

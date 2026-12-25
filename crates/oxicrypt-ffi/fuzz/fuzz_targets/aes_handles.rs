@@ -17,9 +17,18 @@
 //!   reports an access outside the buffers passed);
 //! - a ciphertext, wrapped key or MAC made earlier in the sequence does not
 //!   open to its plaintext, or any other is accepted, one made under another
-//!   key or tag length or for another function of the mode included;
-//! - the count a GCM or CCM key reports is not what its calls have spent;
+//!   key or tag length or for another function of the mode included, and a TLS
+//!   record sealed under another key or IV value;
+//! - the count a GCM or CCM key reports is not what its calls have spent, or
+//!   that of a TLS record key not the records it has left, which for a held
+//!   key is read when the hold is released;
+//! - a TLS record is not sealed under the number the target counts, or is
+//!   opened under another, or two seals of one TLS 1.2 handle write the same
+//!   explicit bytes;
 //! - a free releases a handle of another mode, or a handle not zeroized.
+//!
+//! A TLS record key is held as another call would hold it, and its number is
+//! moved on towards the key's limit, by the library's test functions.
 //!
 //! The profile is fixed for a process, and the target runs under
 //! Unrestricted, so no call returns `AlgorithmRestricted`. The module stays
@@ -92,6 +101,12 @@ const KWP_MAX_CIPHERTEXT: usize = 1 << 32;
 const KWP_MAX_PLAINTEXT: usize = KWP_MAX_CIPHERTEXT - 8;
 /// SP 800-38E §4: 2^20 blocks.
 const XTS_MAX_DATA_UNIT: u64 = 1 << 24;
+/// The records one TLS key seals, as the header gives it.
+const SEAL_LIMIT: u64 = 23_726_566;
+/// The type, version and length bytes of a TLS record.
+const RECORD_HEADER: usize = 5;
+/// The longest content of a TLS record, with the padding of TLS 1.3.
+const MAX_CONTENT: usize = 1 << 14;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -102,23 +117,55 @@ enum Mode {
     Kw,
     Cmac,
     Xts,
+    Tls13,
+    Tls12,
+}
+
+/// The calls a key accepts: those of one direction for a TLS record key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    Any,
+    Seal,
+    Open,
 }
 
 impl Mode {
-    /// The invocations a new key of the mode may make, 0 for a mode that
-    /// counts none.
-    fn limit(self) -> u64 {
+    /// The invocations or records a new key of the mode may make, 0 for a
+    /// mode that counts none.
+    fn limit(self, usage: Use) -> u64 {
         match self {
             Mode::Gcm => GCM_LIMIT,
             Mode::Ccm => CCM_LIMIT,
             Mode::Cbc | Mode::Ctr | Mode::Kw | Mode::Cmac | Mode::Xts => 0,
+            Mode::Tls13 | Mode::Tls12 if usage == Use::Seal => SEAL_LIMIT,
+            Mode::Tls13 | Mode::Tls12 => u64::MAX,
         }
+    }
+
+    fn is_record(self) -> bool {
+        matches!(self, Mode::Tls13 | Mode::Tls12)
+    }
+
+    /// What a record holds after its header besides the content and the
+    /// padding: the content type and the tag, or the explicit bytes and the
+    /// tag.
+    fn record_overhead(self) -> usize {
+        if self == Mode::Tls13 { 1 + 16 } else { 8 + 16 }
+    }
+
+    /// The bytes an open writes for a record of `len` bytes: the decrypted
+    /// body, with the type and the padding in TLS 1.3 as zeros.
+    fn opened_len(self, len: usize) -> usize {
+        let body = len.saturating_sub(RECORD_HEADER);
+        body.saturating_sub(if self == Mode::Tls13 { 16 } else { 8 + 16 })
     }
 }
 
 // ── Constructors ─────────────────────────────────────────────────────
 
-type ConstructorCall = unsafe fn(*const u8, usize, &[u64], *mut *mut c_void) -> c_int;
+/// Takes the key and its length, the IV value of a record key or NULL, the
+/// extras and `out`.
+type ConstructorCall = unsafe fn(*const u8, usize, *const u8, &[u64], *mut *mut c_void) -> c_int;
 
 /// An argument of a constructor besides the key and `out`.
 #[derive(Clone, Copy)]
@@ -132,6 +179,8 @@ enum Extra {
     /// A data unit length, from 16 to `XTS_MAX_DATA_UNIT`, most often one of
     /// these.
     DataUnit(&'static [u64]),
+    /// The bytes of record body that may fail to verify, any number.
+    Skip,
 }
 
 impl Extra {
@@ -141,6 +190,7 @@ impl Extra {
             Extra::Used(max) => value <= max,
             Extra::Limit(max) => value != 0 && value <= max,
             Extra::DataUnit(_) => (16..=XTS_MAX_DATA_UNIT).contains(&value),
+            Extra::Skip => true,
         }
     }
 
@@ -166,6 +216,10 @@ impl Extra {
                 (1 << 32) + 16,
             ][b as usize % 5],
             (Extra::DataUnit(lengths), _) => lengths[b as usize % lengths.len()],
+            // The bodies of short records, and a count no record passes.
+            (Extra::Skip, 0) => [17, 18, 33, 34, 1 << 32, u64::MAX][b as usize % 6],
+            (Extra::Skip, 1) => 8 * b,
+            (Extra::Skip, _) => 0,
         };
         assert!(!valid || self.accepts(value));
         value
@@ -176,7 +230,10 @@ struct Constructor {
     name: &'static str,
     call: ConstructorCall,
     mode: Mode,
+    usage: Use,
     key_lens: &'static [usize],
+    /// The length of the IV value, 0 for a mode whose key takes none.
+    iv_len: usize,
     extras: &'static [Extra],
 }
 
@@ -193,6 +250,8 @@ const NEW_CODES: &[c_int] = &[
 const AES_KEYS: &[usize] = &[16, 24, 32];
 /// Two keys of AES-128 or AES-256.
 const XTS_KEYS: &[usize] = &[32, 64];
+/// SP 800-52 Rev. 2 §3.3.1.
+const TLS_KEYS: &[usize] = &[16, 32];
 /// SP 800-38C Appendix A.1, less the lengths under 64 bits.
 const CCM_TAGS: Extra = Extra::Tag(&[8, 10, 12, 14, 16]);
 /// SP 800-38B Appendix A.2, of 64 bits or more.
@@ -210,7 +269,13 @@ macro_rules! constructor {
         /// # Safety
         ///
         /// The C function's contract.
-        unsafe fn call(key: *const u8, len: usize, extra: &[u64], out: *mut *mut c_void) -> c_int {
+        unsafe fn call(
+            key: *const u8,
+            len: usize,
+            _iv: *const u8,
+            extra: &[u64],
+            out: *mut *mut c_void,
+        ) -> c_int {
             let _ = extra;
             // SAFETY: the arguments meet the C function's contract by this
             // function's.
@@ -220,7 +285,49 @@ macro_rules! constructor {
             name: stringify!($name),
             call,
             mode: Mode::$mode,
+            usage: Use::Any,
             key_lens: $key_lens,
+            iv_len: 0,
+            extras: $extras,
+        }
+    }};
+}
+
+/// One constructor of a TLS record key, which takes an IV value of
+/// `$iv_len` bytes after the key.
+macro_rules! record_constructor {
+    ($name:ident($($kind:ident $i:literal),*) $mode:ident $usage:ident, $iv_len:literal, $extras:expr) => {{
+        unsafe extern "C" {
+            fn $name(
+                key: *const u8,
+                key_len: usize,
+                iv: *const u8,
+                $(_: $kind,)*
+                out: *mut *mut c_void,
+            ) -> c_int;
+        }
+        /// # Safety
+        ///
+        /// The C function's contract.
+        unsafe fn call(
+            key: *const u8,
+            len: usize,
+            iv: *const u8,
+            extra: &[u64],
+            out: *mut *mut c_void,
+        ) -> c_int {
+            let _ = extra;
+            // SAFETY: the arguments meet the C function's contract by this
+            // function's.
+            unsafe { $name(key, len, iv, $(extra[$i] as $kind,)* out) }
+        }
+        Constructor {
+            name: stringify!($name),
+            call,
+            mode: Mode::$mode,
+            usage: Use::$usage,
+            key_lens: TLS_KEYS,
+            iv_len: $iv_len,
             extras: $extras,
         }
     }};
@@ -240,6 +347,10 @@ const CONSTRUCTORS: &[Constructor] = &[
     constructor!(oxi_aes_kw_key_new() Kw, AES_KEYS, &[]),
     constructor!(oxi_aes_cmac_key_new(usize 0) Cmac, AES_KEYS, &[CMAC_TAGS]),
     constructor!(oxi_aes_xts_key_new(usize 0) Xts, XTS_KEYS, &[XTS_DATA_UNITS]),
+    record_constructor!(oxi_aes_tls13_seal_key_new() Tls13 Seal, 12, &[]),
+    record_constructor!(oxi_aes_tls13_open_key_new(u64 0) Tls13 Open, 12, &[Extra::Skip]),
+    record_constructor!(oxi_aes_tls12_seal_key_new() Tls12 Seal, 4, &[]),
+    record_constructor!(oxi_aes_tls12_open_key_new() Tls12 Open, 4, &[]),
 ];
 
 // ── Free functions ───────────────────────────────────────────────────
@@ -271,6 +382,8 @@ const FREES: &[Free] = &[
     free!(oxi_aes_kw_key_free Kw),
     free!(oxi_aes_cmac_key_free Cmac),
     free!(oxi_aes_xts_key_free Xts),
+    free!(oxi_aes_tls13_key_free Tls13),
+    free!(oxi_aes_tls12_key_free Tls12),
 ];
 
 // ── Operations and count queries ─────────────────────────────────────
@@ -280,7 +393,8 @@ type OperationCall = unsafe fn(*mut c_void, &[Arg], &[usize]) -> c_int;
 /// The length of a pointer argument. `Fixed`, `Word`, `KeyTag` and `Rbg` are
 /// the fixed sizes, whose pointer is required: NULL returns `NullPointer`.
 /// The rest are functions of the call's length argument at the index given,
-/// and NULL is an empty range.
+/// and NULL is an empty range, except for `Record` and `Room`, whose pointer
+/// is required too.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Len {
     Fixed(usize),
@@ -298,11 +412,19 @@ enum Len {
     /// A capacity, of which the function writes the count it stores in its
     /// `Word` output.
     Capacity(usize),
+    /// A TLS record.
+    Record(usize),
+    /// The capacity for the record of a seal, or for the decrypted body of an
+    /// open.
+    Room(usize),
 }
 
 impl Len {
     fn required(self) -> bool {
-        matches!(self, Len::Fixed(_) | Len::Word | Len::KeyTag | Len::Rbg)
+        matches!(
+            self,
+            Len::Fixed(_) | Len::Word | Len::KeyTag | Len::Rbg | Len::Record(_) | Len::Room(_)
+        )
     }
 
     fn bytes(self, n: &[usize], tag: usize) -> usize {
@@ -311,7 +433,7 @@ impl Len {
             Len::Word => 8,
             Len::KeyTag => tag,
             Len::Rbg => unreachable!("a DRBG handle's length is its handle_extent"),
-            Len::Var(i) | Len::Capacity(i) => n[i],
+            Len::Var(i) | Len::Capacity(i) | Len::Record(i) | Len::Room(i) => n[i],
             Len::Longer(i) => n[i].saturating_add(8),
             Len::Shorter(i) => n[i].saturating_sub(8),
         }
@@ -340,6 +462,9 @@ impl Param {
 
 /// How a length argument is chosen.
 enum Size {
+    /// The content type of a TLS record, which is passed as a byte: any of
+    /// the 256, most often 0 or one of the types 20 to 23 that TLS uses.
+    Type,
     /// Among these values half of the time.
     Among(&'static [usize]),
     /// At or near this function of the lengths before it.
@@ -376,11 +501,13 @@ struct Operation {
     /// The pointer arguments in the order of the C signature, without the
     /// key.
     params: &'static [Param],
-    /// The length arguments in the order of the C signature.
+    /// The length arguments in the order of the C signature, with the content
+    /// type of a TLS record among them.
     sizes: &'static [Size],
     codes: &'static [c_int],
     /// The check of the lengths, the fifth of the header's steps, without the
-    /// XTS one, which is against the key's data unit length.
+    /// XTS one, which is against the key's data unit length, and that of a
+    /// TLS record, which [`State::check_open`] makes.
     check: fn(&[usize]) -> c_int,
     charge: Charge,
     /// Whether the function returns `TagMismatch` for an input that its
@@ -389,9 +516,24 @@ struct Operation {
     reverse: Option<Reverse>,
 }
 
+impl Operation {
+    /// The keys the function takes: a seal and an open of a TLS record each
+    /// take those built for them.
+    fn usage(&self) -> Use {
+        if !self.mode.is_record() || self.charge == Charge::Query {
+            Use::Any
+        } else if self.authenticates {
+            Use::Open
+        } else {
+            Use::Seal
+        }
+    }
+}
+
 macro_rules! c_type {
     (ptr) => { *mut u8 };
     (len) => { usize };
+    (byte) => { u8 };
 }
 
 macro_rules! c_value {
@@ -401,11 +543,14 @@ macro_rules! c_value {
     ($args:ident $n:ident len $i:literal) => {
         $n[$i]
     };
+    ($args:ident $n:ident byte $i:literal) => {
+        $n[$i] as u8
+    };
 }
 
 /// One operation: its name, its C arguments after the key as indexes into
-/// the pointer arguments (`ptr`) and the length arguments (`len`), and the
-/// fields of its `Operation`.
+/// the pointer arguments (`ptr`) and the length arguments (`len`, or `byte`
+/// for a content type), and the fields of its `Operation`.
 macro_rules! operation {
     ($name:ident($($kind:ident $i:literal),*) { $($field:ident: $value:expr,)* }) => {{
         unsafe extern "C" {
@@ -535,6 +680,32 @@ const CMAC_VERIFY_CODES: &[c_int] = &[
     TAG_MISMATCH,
 ];
 
+const RECORD_QUERY_CODES: &[c_int] = &[OK, NULL_POINTER, INVALID_INPUT, NOT_OPERATIONAL, BUSY];
+const RECORD_SEAL_CODES: &[c_int] = &[
+    OK,
+    NULL_POINTER,
+    INVALID_INPUT,
+    NOT_OPERATIONAL,
+    BUSY,
+    KEY_EXHAUSTED,
+    INVALID_PAYLOAD_LENGTH,
+    BUFFER_TOO_SMALL,
+    INTERNAL,
+];
+const RECORD_OPEN_CODES: &[c_int] = &[
+    OK,
+    NULL_POINTER,
+    INVALID_INPUT,
+    NOT_OPERATIONAL,
+    BUSY,
+    KEY_EXHAUSTED,
+    INVALID_PAYLOAD_LENGTH,
+    LENGTH_MISMATCH,
+    BUFFER_TOO_SMALL,
+    INTERNAL,
+    TAG_MISMATCH,
+];
+
 const GCM_SIZES: &[Size] = &[
     Size::Among(&[0, 1, 16, GCM_MAX_AAD, GCM_MAX_AAD + 1, isize::MAX as usize]),
     Size::Among(&[0, 1, 15, 16, 17, GCM_MAX_TEXT, GCM_MAX_TEXT + 1]),
@@ -603,6 +774,50 @@ const KWP_UNWRAP_SIZES: &[Size] = &[
     ]),
     Size::Near(|n| n[0].saturating_sub(8)),
 ];
+const CONTENT_SIZE: Size = Size::Among(&[0, 1, 16, 100, MAX_CONTENT, MAX_CONTENT + 1]);
+const TLS13_SEAL_SIZES: &[Size] = &[
+    Size::Type,
+    CONTENT_SIZE,
+    Size::Among(&[0, 0, 0, 1, 16, MAX_CONTENT, isize::MAX as usize]),
+    Size::Near(|n| sealed_len(Mode::Tls13, n)),
+];
+const TLS12_SEAL_SIZES: &[Size] = &[
+    Size::Type,
+    CONTENT_SIZE,
+    Size::Near(|n| sealed_len(Mode::Tls12, n)),
+];
+/// Both sides of a header, of the shortest record of each version, and of
+/// the longest.
+const TLS13_OPEN_SIZES: &[Size] = &[
+    Size::Among(&[0, 4, 5, 21, 22, 23, 38, 64, 16_406, 16_407]),
+    Size::Near(|n| Mode::Tls13.opened_len(n[0])),
+];
+const TLS12_OPEN_SIZES: &[Size] = &[
+    Size::Among(&[0, 4, 5, 28, 29, 30, 45, 64, 16_413, 16_414]),
+    Size::Near(|n| Mode::Tls12.opened_len(n[0])),
+];
+
+/// The length of the record a seal makes of the lengths `n`: the content
+/// type, the content, in TLS 1.3 the padding, and the capacity.
+fn sealed_len(mode: Mode, n: &[usize]) -> usize {
+    let padding = if mode == Mode::Tls13 { n[2] } else { 0 };
+    (RECORD_HEADER + mode.record_overhead())
+        .saturating_add(n[1])
+        .saturating_add(padding)
+}
+
+fn check_seal(mode: Mode, n: &[usize]) -> c_int {
+    let len = sealed_len(mode, n);
+    if mode == Mode::Tls13 && n[0] == 0 {
+        INVALID_INPUT
+    } else if len > RECORD_HEADER + mode.record_overhead() + MAX_CONTENT {
+        INVALID_PAYLOAD_LENGTH
+    } else if n[n.len() - 1] < len {
+        BUFFER_TOO_SMALL
+    } else {
+        OK
+    }
+}
 
 fn no_check(_: &[usize]) -> c_int {
     OK
@@ -682,7 +897,7 @@ fn ccm_cost(n: &[usize], passes: u64) -> u64 {
     2 + (encoding + aad).div_ceil(16) + passes * payload.div_ceil(16)
 }
 
-use Len::{Capacity, Fixed, KeyTag, Longer, Rbg, Shorter, Var, Word};
+use Len::{Capacity, Fixed, KeyTag, Longer, Rbg, Room, Shorter, Var, Word};
 use Param::{In, Out};
 
 macro_rules! kw_wrap {
@@ -745,13 +960,32 @@ macro_rules! kwp_unwrap {
     };
 }
 
+/// The open of a TLS record, whose lengths [`State::check_open`] checks.
+macro_rules! record_open {
+    ($name:ident $mode:ident, $sizes:expr) => {
+        operation!($name(ptr 0, len 0, ptr 1, len 1, ptr 2, ptr 3) {
+            mode: Mode::$mode,
+            params: &[In(Len::Record(0)), Out(Room(1)), Out(Fixed(1)), Out(Word)],
+            sizes: $sizes,
+            codes: RECORD_OPEN_CODES,
+            check: no_check,
+            charge: Charge::None,
+            authenticates: true,
+            reverse: None,
+        })
+    };
+}
+
 macro_rules! count_query {
     ($name:ident $mode:ident) => {
+        count_query!($name $mode, QUERY_CODES)
+    };
+    ($name:ident $mode:ident, $codes:expr) => {
         operation!($name(ptr 0) {
             mode: Mode::$mode,
             params: &[Out(Word)],
             sizes: &[],
-            codes: QUERY_CODES,
+            codes: $codes,
             check: no_check,
             charge: Charge::Query,
             authenticates: false,
@@ -907,7 +1141,48 @@ const OPERATIONS: &[Operation] = &[
         authenticates: true,
         reverse: None,
     }),
+    operation!(oxi_aes_tls13_seal(byte 0, ptr 0, len 1, len 2, ptr 1, len 3, ptr 2) {
+        mode: Mode::Tls13,
+        params: &[In(Var(1)), Out(Room(3)), Out(Word)],
+        sizes: TLS13_SEAL_SIZES,
+        codes: RECORD_SEAL_CODES,
+        check: |n| check_seal(Mode::Tls13, n),
+        charge: Charge::None,
+        authenticates: false,
+        reverse: Some(Reverse {
+            name: "oxi_aes_tls13_open",
+            inputs: &[1],
+            returns: Some(0),
+        }),
+    }),
+    record_open!(oxi_aes_tls13_open Tls13, TLS13_OPEN_SIZES),
+    count_query!(oxi_aes_tls13_key_records_left Tls13, RECORD_QUERY_CODES),
+    operation!(oxi_aes_tls12_seal(byte 0, ptr 0, len 1, ptr 1, len 2, ptr 2) {
+        mode: Mode::Tls12,
+        params: &[In(Var(1)), Out(Room(2)), Out(Word)],
+        sizes: TLS12_SEAL_SIZES,
+        codes: RECORD_SEAL_CODES,
+        check: |n| check_seal(Mode::Tls12, n),
+        charge: Charge::None,
+        authenticates: false,
+        reverse: Some(Reverse {
+            name: "oxi_aes_tls12_open",
+            inputs: &[1],
+            returns: Some(0),
+        }),
+    }),
+    record_open!(oxi_aes_tls12_open Tls12, TLS12_OPEN_SIZES),
+    count_query!(oxi_aes_tls12_key_records_left Tls12, RECORD_QUERY_CODES),
 ];
+
+// ── The hold and the sequence number of a TLS record key ─────────────
+
+unsafe extern "C" {
+    fn oxi_test_hold_tls13_key(k: *mut c_void, on: c_int);
+    fn oxi_test_hold_tls12_key(k: *mut c_void, on: c_int);
+    fn oxi_test_set_tls13_sequence(k: *mut c_void, sequence: u64);
+    fn oxi_test_set_tls12_sequence(k: *mut c_void, sequence: u64);
+}
 
 // ── The DRBG handles a GCM seal draws from ───────────────────────────
 
@@ -954,8 +1229,177 @@ struct Key {
     bytes: Vec<u8>,
     /// The tag, MAC or data unit length, 0 for a mode without one.
     tag: usize,
+    /// What the key's calls have spent. For a TLS record key it is the number
+    /// of its next record.
     used: u64,
     limit: u64,
+    usage: Use,
+    /// The IV value of a TLS record key.
+    iv: Vec<u8>,
+    held: bool,
+    /// Whether a TLS record key serves no more records, whatever its number.
+    closed: bool,
+    /// The bytes of record body that may still fail to verify.
+    skip_left: u64,
+    /// The explicit bytes of the records a TLS 1.2 key sealed.
+    explicit: Vec<Vec<u8>>,
+}
+
+impl Key {
+    /// The number of a TLS record key's next record, 0 for any other key.
+    fn sequence(&self) -> u64 {
+        if self.mode.is_record() { self.used } else { 0 }
+    }
+
+    /// What the key's count query writes: the invocations it has made, or the
+    /// records it has left.
+    fn count(&self) -> u64 {
+        if !self.mode.is_record() {
+            self.used
+        } else if self.closed {
+            0
+        } else {
+            self.limit - self.used
+        }
+    }
+
+    /// Whether the key opens `record`, a TLS record, as its next.
+    fn is_due(&self, record: &Record) -> bool {
+        self.matches(record) && self.sequence() == record.sequence && !self.held && self.count() > 0
+    }
+
+    /// Whether the key takes the calls that `record` is for, and holds the
+    /// same bytes and lengths as the key it was made under.
+    fn matches(&self, record: &Record) -> bool {
+        let op = &OPERATIONS[record.operation];
+        self.mode == op.mode
+            && self.usage == op.usage()
+            && self.bytes == record.key
+            && self.iv == record.iv
+            && self.tag == record.tag
+    }
+
+    /// The handle `h` that `c` built from these arguments.
+    fn new(c: &Constructor, h: *mut c_void, bytes: Vec<u8>, iv: Vec<u8>, extras: &[u64]) -> Self {
+        let mut key = Self {
+            h,
+            mode: c.mode,
+            bytes,
+            tag: 0,
+            used: 0,
+            limit: c.mode.limit(c.usage),
+            usage: c.usage,
+            iv,
+            held: false,
+            closed: false,
+            skip_left: 0,
+            explicit: Vec::new(),
+        };
+        for (e, &value) in c.extras.iter().zip(extras) {
+            match e {
+                Extra::Tag(_) | Extra::DataUnit(_) => key.tag = value as usize,
+                Extra::Used(_) => key.used = value,
+                Extra::Limit(_) => key.limit = value,
+                Extra::Skip => key.skip_left = value,
+            }
+        }
+        key
+    }
+
+    /// A key that opens records of `mode` from the number `sequence` on.
+    fn opening(mode: Mode, bytes: Vec<u8>, iv: Vec<u8>, sequence: u64) -> Self {
+        let c = CONSTRUCTORS
+            .iter()
+            .find(|c| c.mode == mode && c.usage == Use::Open)
+            .expect("every record mode has a constructor for its open");
+        let extras = vec![0; c.extras.len()];
+        let mut h = ptr::null_mut();
+        // SAFETY: the key and the IV value have the lengths of ones a
+        // constructor of this mode accepted, and `h` is valid for a write of
+        // one pointer.
+        let rc = unsafe {
+            (c.call)(
+                bytes.as_ptr(),
+                bytes.len(),
+                iv.as_ptr(),
+                &extras,
+                &raw mut h,
+            )
+        };
+        expect_eq(c.name, "for a record", rc, OK);
+        let mut key = Self::new(c, h, bytes, iv, &extras);
+        key.move_on(sequence);
+        key
+    }
+
+    /// Takes or releases the hold on a TLS record key. The count is read
+    /// again on a release, for a number that a refused call took.
+    fn hold(&mut self, on: bool) {
+        let hold = match self.mode {
+            Mode::Tls13 => oxi_test_hold_tls13_key,
+            Mode::Tls12 => oxi_test_hold_tls12_key,
+            _ => return,
+        };
+        // SAFETY: the handle is live, of the function's type, and in use by
+        // no call.
+        unsafe { hold(self.h, c_int::from(on)) };
+        self.held = on;
+        if !on {
+            self.query();
+        }
+    }
+
+    /// Moves a TLS record key on to the number `sequence`, once its count has
+    /// been read, which the move would otherwise hide. A hold is released for
+    /// that and taken again.
+    fn move_on(&mut self, sequence: u64) {
+        assert!(self.used <= sequence && sequence <= self.limit);
+        let set = match self.mode {
+            Mode::Tls13 => oxi_test_set_tls13_sequence,
+            Mode::Tls12 => oxi_test_set_tls12_sequence,
+            _ => return,
+        };
+        let held = self.held;
+        if held {
+            self.hold(false);
+        } else {
+            self.query();
+        }
+        // SAFETY: the handle is live, of the function's type, and one thread
+        // uses it.
+        unsafe { set(self.h, sequence) };
+        self.used = sequence;
+        if held {
+            self.hold(true);
+        }
+    }
+
+    /// Compares the count of the key with what its calls have spent, or finds
+    /// a held key in use.
+    fn query(&self) {
+        let query = |op: &&Operation| op.mode == self.mode && op.charge == Charge::Query;
+        let Some(op) = OPERATIONS.iter().find(query) else {
+            return;
+        };
+        let args = [Arg::fresh(vec![SENTINEL; 8])];
+        // SAFETY: the handle is live and the argument valid for 8 bytes.
+        let rc = unsafe { (op.call)(self.h, &args, &[]) };
+        let (want, count) = if self.held {
+            (BUSY, [SENTINEL; 8])
+        } else {
+            (OK, self.count().to_ne_bytes())
+        };
+        expect_eq(op.name, "between calls", rc, want);
+        let Place::Fresh(read) = &args[0].place else {
+            unreachable!("the argument has memory of its own");
+        };
+        assert!(
+            *read == count,
+            "{} between calls is not {}",
+            op.name,
+            self.count()
+        );
+    }
 }
 
 /// An input that `operation` must open under a key of these bytes.
@@ -966,6 +1410,10 @@ struct Record {
     tag: usize,
     inputs: Vec<Vec<u8>>,
     returns: Option<Vec<u8>>,
+    /// The IV value, the number and the content type of a TLS record.
+    iv: Vec<u8>,
+    sequence: u64,
+    content_type: u8,
 }
 
 struct State {
@@ -999,6 +1447,13 @@ fn aligned(arena: &[u8], off: usize) -> usize {
 
 fn decode_size(input: &mut Input<'_>, size: &Size, n: &[usize]) -> usize {
     let values = match size {
+        Size::Type => {
+            return match input.byte() % 8 {
+                b @ 0..=3 => 23 - usize::from(b),
+                4 => 0,
+                _ => usize::from(input.byte()),
+            };
+        }
         Size::Among(values) => values,
         Size::Near(f) => {
             let near = f(n);
@@ -1087,10 +1542,14 @@ impl State {
             }
             _ => Arg::fresh(key_material()),
         };
-        let key_bytes = match key.place {
+        let iv = self.iv_value(input, c.iv_len, valid);
+        // An IV value in the arena may lie over the key, so both are read
+        // back once both are in place.
+        let read_back = |a: &Arg| match a.place {
             Place::Null | Place::Handle | Place::Unbacked => Vec::new(),
-            Place::Fresh(_) | Place::Arena(_) => self.contents(&key).to_vec(),
+            Place::Fresh(_) | Place::Arena(_) => self.contents(a).to_vec(),
         };
+        let (key_bytes, iv_bytes) = (read_back(&key), read_back(&iv));
 
         let mut local = UNTOUCHED;
         let before = self.arena.clone();
@@ -1099,21 +1558,27 @@ impl State {
         let out: *mut *mut c_void = match if valid { 0 } else { input.byte() % 8 } {
             1 => ptr::null_mut(),
             2 | 3 => {
-                // Near an arena key, to overlap it or to lie next to it.
-                let near = key.range().map_or(0, |(off, _)| off) + pick(input, 48);
+                // Near an arena key or IV value, to overlap it or to lie next
+                // to it.
+                let read = [key.range(), iv.range()];
+                let base = read[pick(input, 2)].or(read[0]).or(read[1]);
+                let near = base.map_or(0, |(off, _)| off) + pick(input, 48);
                 let off = aligned(&self.arena, near.min(ARENA - 8));
-                overlap = key.range().is_some_and(|r| shares_byte(r, (off, 8)));
+                overlap = read.iter().flatten().any(|&r| shares_byte(r, (off, 8)));
                 in_arena = Some(off);
                 self.arena[off..off + 8].as_mut_ptr().cast()
             }
             _ => &raw mut local,
         };
 
-        let refused = key.len > isize::MAX as usize || matches!(key.place, Place::Unbacked);
+        let refused = key.len > isize::MAX as usize
+            || matches!(key.place, Place::Unbacked)
+            || matches!(iv.place, Place::Unbacked);
         let (key_1, key_2) = key_bytes.split_at(key_bytes.len() / 2);
         let accepted = c.extras.iter().zip(&extras).all(|(e, &v)| e.accepts(v))
             && (c.mode != Mode::Xts || key_1 != key_2);
-        let want = if key.ptr.is_null() || out.is_null() {
+        let no_iv = c.iv_len > 0 && iv.ptr.is_null();
+        let want = if key.ptr.is_null() || no_iv || out.is_null() {
             NULL_POINTER
         } else if refused || overlap || !c.key_lens.contains(&key_len) || !accepted {
             INVALID_INPUT
@@ -1122,9 +1587,10 @@ impl State {
         };
         // SAFETY: `key` is NULL, valid for `key_len` bytes, or a range above
         // `isize::MAX` or past the end of the address space, which the
-        // header's first step refuses; `out` is NULL or valid for a write of
-        // one pointer.
-        let rc = unsafe { (c.call)(key.ptr, key_len, &extras, out) };
+        // header's first step refuses; `iv` is NULL, valid for its length, or
+        // a range past the end of the address space, refused there too; `out`
+        // is NULL or valid for a write of one pointer.
+        let rc = unsafe { (c.call)(key.ptr, key_len, iv.ptr, &extras, out) };
         expect_in(c.name, "constructor", rc, NEW_CODES);
         expect_eq(c.name, "constructor", rc, want);
 
@@ -1143,33 +1609,93 @@ impl State {
         if let Place::Fresh(v) = &key.place {
             assert!(*v == key_bytes, "{} wrote to its key", c.name);
         }
+        if let Place::Fresh(v) = &iv.place {
+            assert!(*v == iv_bytes, "{} wrote to its IV value", c.name);
+        }
         if rc != OK {
             assert_eq!(local, UNTOUCHED, "{} failed and wrote *out", c.name);
             return None;
         }
         assert!(!h.is_null() && h != UNTOUCHED, "{} wrote {h:?}", c.name);
 
-        let mut key = Key {
-            h,
-            mode: c.mode,
-            bytes: key_bytes,
-            tag: 0,
-            used: 0,
-            limit: c.mode.limit(),
-        };
-        for (e, &value) in c.extras.iter().zip(&extras) {
-            match e {
-                Extra::Tag(_) | Extra::DataUnit(_) => key.tag = value as usize,
-                Extra::Used(_) => key.used = value,
-                Extra::Limit(_) => key.limit = value,
-            }
-        }
+        Some(self.keep(Key::new(c, h, key_bytes, iv_bytes, &extras)))
+    }
+
+    /// Adds `key` to the keys, in place of the oldest when there are
+    /// `MAX_KEYS`, and returns its index.
+    fn keep(&mut self, key: Key) -> usize {
         if self.keys.len() == MAX_KEYS {
             let oldest = self.keys.remove(0);
-            free_key(&oldest);
+            free_key(oldest);
         }
         self.keys.push(key);
-        Some(self.keys.len() - 1)
+        self.keys.len() - 1
+    }
+
+    /// The IV value argument of a constructor, one of two of its length. With
+    /// `valid` it is one the constructor accepts.
+    fn iv_value(&mut self, input: &mut Input<'_>, len: usize, valid: bool) -> Arg {
+        if len == 0 {
+            return Arg::null(0);
+        }
+        let mut bytes = pattern(0x5c, len);
+        // The two differ in the first byte. The number of a TLS 1.3 record is
+        // XORed into the last 8, where two IV values could give two numbers
+        // one IV.
+        if input.one_in(2) {
+            bytes[0] ^= 0x80;
+        }
+        match if valid { 0 } else { input.byte() % 8 } {
+            1 => Arg::null(len),
+            2 => Arg::unbacked(usize::MAX - len + 2, len),
+            3 | 4 => {
+                let off = usize::from(input.u16()) % (ARENA - len);
+                self.arena[off..off + len].copy_from_slice(&bytes);
+                Arg::arena(&mut self.arena, off, len)
+            }
+            _ => Arg::fresh(bytes),
+        }
+    }
+
+    /// Changes a TLS record key, which decides the codes of its calls from
+    /// the fourth of the header's steps on: takes or releases its hold, or
+    /// moves its number on, at most to its limit. A number never goes back,
+    /// since a seal key would then make two records under one IV. A key at
+    /// its last record is then used for two calls of its own function, so
+    /// that the second meets the limit, and one at its limit for one.
+    fn record_key(&mut self, input: &mut Input<'_>) {
+        let of_mode: Vec<usize> = (0..self.keys.len())
+            .filter(|&i| self.keys[i].mode.is_record())
+            .collect();
+        if of_mode.is_empty() {
+            return;
+        }
+        let key = &mut self.keys[of_mode[pick(input, of_mode.len())]];
+        let step = u64::from(input.byte());
+        match step % 4 {
+            0 | 1 => key.hold(!key.held),
+            2 => key.move_on(key.used.saturating_add(step).min(key.limit)),
+            _ => {
+                if key.held {
+                    key.hold(false);
+                }
+                let left = step / 128;
+                key.move_on(key.used.max(key.limit - left));
+                let (h, mode, usage) = (key.h, key.mode, key.usage);
+                let own = OPERATIONS
+                    .iter()
+                    .position(|o| o.mode == mode && o.usage() == usage)
+                    .expect("a record key has a function of its own");
+                for _ in 0..=left {
+                    // Opening what the first call sealed adds a key, which
+                    // may take the place of this one.
+                    let Some(k) = self.keys.iter().position(|k| k.h == h) else {
+                        return;
+                    };
+                    self.call(input, own, Some(k), Vec::new(), false);
+                }
+            }
+        }
     }
 
     /// Frees NULL, or a key by the function of some mode, and builds another
@@ -1195,7 +1721,7 @@ impl State {
             return;
         }
         let key = self.keys.swap_remove(i);
-        free_key(&key);
+        free_key(key);
         let c = &CONSTRUCTORS[pick(input, CONSTRUCTORS.len())];
         self.construct(input, c, true);
     }
@@ -1314,28 +1840,44 @@ impl State {
         }
     }
 
-    /// A key for an operation of `mode`: with `wild`, sometimes NULL or a
-    /// key of any mode.
-    fn pick_key(&mut self, input: &mut Input<'_>, mode: Mode, wild: bool) -> Option<usize> {
+    /// A key for an operation of `mode` that takes keys of `usage`: with
+    /// `wild`, sometimes NULL or a key of any mode. One time in four, and more
+    /// with `wild`, a TLS record key may be one the function refuses, of the
+    /// other direction, held or with no record left.
+    fn pick_key(
+        &mut self,
+        input: &mut Input<'_>,
+        mode: Mode,
+        usage: Use,
+        wild: bool,
+    ) -> Option<usize> {
+        let mut any = usage == Use::Any || input.one_in(4);
         if wild {
             match input.byte() % 8 {
                 0 => return None,
                 1 | 2 if !self.keys.is_empty() => return Some(pick(input, self.keys.len())),
+                3..=5 => any = true,
                 _ => {}
             }
         }
         let of_mode: Vec<usize> = (0..self.keys.len())
-            .filter(|&i| self.keys[i].mode == mode)
+            .filter(|&i| {
+                let k = &self.keys[i];
+                k.mode == mode && (any || (k.usage == usage && !k.held && k.count() > 0))
+            })
             .collect();
         if !of_mode.is_empty() {
             return Some(of_mode[pick(input, of_mode.len())]);
         }
-        self.build_key(input, mode)
+        self.build_key(input, mode, usage)
     }
 
-    /// Builds a key of `mode` by one of its constructors.
-    fn build_key(&mut self, input: &mut Input<'_>, mode: Mode) -> Option<usize> {
-        let builders: Vec<&Constructor> = CONSTRUCTORS.iter().filter(|c| c.mode == mode).collect();
+    /// Builds a key of `mode` for `usage` by one of its constructors.
+    fn build_key(&mut self, input: &mut Input<'_>, mode: Mode, usage: Use) -> Option<usize> {
+        let builders: Vec<&Constructor> = CONSTRUCTORS
+            .iter()
+            .filter(|c| c.mode == mode && (usage == Use::Any || c.usage == usage))
+            .collect();
         let c = builders[pick(input, builders.len())];
         self.construct(input, c, true)
     }
@@ -1396,12 +1938,12 @@ impl State {
         }
     }
 
-    /// Makes one call of an operation or a count query, on arguments decoded
-    /// from the input, and undoes it when it succeeds.
+    /// Chooses an operation or a count query, a key and, half of the time, the
+    /// inputs that an earlier call made for it, and makes the call.
     fn operate(&mut self, input: &mut Input<'_>) {
         let index = pick(input, OPERATIONS.len());
         let op = &OPERATIONS[index];
-        // An exhausted input reads as zeros, which make a valid call.
+        // An exhausted input reads as zeros, which leave this off.
         let wild = input.byte() % 4 == 3;
 
         // Half of the time, what an earlier call made for this function.
@@ -1414,19 +1956,38 @@ impl State {
                 .filter(|r| r.operation == index)
                 .collect();
             if !made.is_empty() {
-                let r = made[pick(input, made.len())];
-                key = self
-                    .keys
-                    .iter()
-                    .position(|k| k.mode == op.mode && k.bytes == r.key && k.tag == r.tag);
+                let r = made[pick(input, made.len())].clone();
+                // A TLS record goes half of the time to a key it is the next
+                // record of, and otherwise to one that must refuse it, unless
+                // the first that matches has come to its number.
+                key = if op.usage() == Use::Open && input.one_in(2) {
+                    Some(self.opener(op, &r))
+                } else {
+                    self.keys.iter().position(|k| k.matches(&r))
+                };
                 if key.is_some() {
                     replay.clone_from(&r.inputs);
                 }
             }
         }
         if key.is_none() {
-            key = self.pick_key(input, op.mode, wild);
+            key = self.pick_key(input, op.mode, op.usage(), wild);
         }
+        self.call(input, index, key, replay, wild);
+    }
+
+    /// Makes one call of the operation at `index` on `key`, or on NULL, and
+    /// undoes it when it succeeds. Its inputs are those of `replay`, one of
+    /// them changed in a bit some of the time, or new ones when it is empty.
+    fn call(
+        &mut self,
+        input: &mut Input<'_>,
+        index: usize,
+        key: Option<usize>,
+        mut replay: Vec<Vec<u8>>,
+        wild: bool,
+    ) {
+        let op = &OPERATIONS[index];
         let tag = match key {
             Some(k) if self.keys[k].mode == op.mode => self.keys[k].tag,
             // Refused for its handle, whatever the tag.
@@ -1439,7 +2000,7 @@ impl State {
         for (i, size) in op.sizes.iter().enumerate() {
             let replayed = ins()
                 .zip(&replay)
-                .find(|(p, _)| p.len() == Var(i))
+                .find(|(p, _)| [Var(i), Len::Record(i)].contains(&p.len()))
                 .map(|(_, bytes)| bytes.len());
             n.push(match replayed {
                 Some(len) => len,
@@ -1486,7 +2047,19 @@ impl State {
                 Some(match replay.next() {
                     Some(bytes) => bytes,
                     None if len > MAX_BACKED => Vec::new(),
-                    None => pattern(input.byte(), len),
+                    None => {
+                        let mut bytes = pattern(input.byte(), len);
+                        // The length field of a record that no seal made is
+                        // most often right, so that its tag is checked.
+                        if matches!(param.len(), Len::Record(_))
+                            && len >= RECORD_HEADER
+                            && !input.one_in(4)
+                        {
+                            let field = (len - RECORD_HEADER) as u16;
+                            bytes[3..5].copy_from_slice(&field.to_be_bytes());
+                        }
+                        bytes
+                    }
                 })
             };
             args.push(self.place(input, (i, param), len, contents, &handles, wild));
@@ -1498,12 +2071,24 @@ impl State {
     }
 
     /// Records what a successful call made and opens it on the same handle,
-    /// `key`. What an authenticating function opens is then offered, half of
-    /// the time, to another such function of the mode on the same handle,
-    /// and otherwise to the same function under another key or tag length.
+    /// `key`, or a TLS record on a key for its open. What an authenticating
+    /// function opens is then offered, half of the time, to another such
+    /// function of the mode on the same handle, and otherwise to the same
+    /// function under another key or tag length; a TLS record always to keys
+    /// that differ in the key and in the IV value.
     fn undo(&mut self, input: &mut Input<'_>, record: Record, key: usize) {
         let op = &OPERATIONS[record.operation];
         self.records.push(record.clone());
+        if op.usage() == Use::Open {
+            let opener = self.opener(op, &record);
+            self.open(op, opener, &record);
+            // The same record again, which is no longer the next one.
+            if input.one_in(4) {
+                self.open(op, opener, &record);
+            }
+            self.offer_to_others(input, op, &record);
+            return;
+        }
         self.open(op, key, &record);
         if op.authenticates {
             let others: Vec<&Operation> = OPERATIONS
@@ -1518,6 +2103,35 @@ impl State {
                 }
                 self.open(op, k, &record);
             }
+        }
+    }
+
+    /// The index of a key that opens `record`, a TLS record, as its next: one
+    /// that has come to its number, or a new one moved on to it. So a record
+    /// sealed under any number but the one the target counts is refused.
+    fn opener(&mut self, op: &Operation, record: &Record) -> usize {
+        if let Some(due) = self.keys.iter().position(|k| k.is_due(record)) {
+            return due;
+        }
+        let (key, iv) = (record.key.clone(), record.iv.clone());
+        self.keep(Key::opening(op.mode, key, iv, record.sequence))
+    }
+
+    /// Offers `record`, a TLS record, at its own number to an open key that
+    /// differs from the one it was made under in one bit of the key, and then
+    /// to one that differs in one bit of the IV value. Each must refuse it,
+    /// and is freed at once: a TLS 1.3 key whose IV value is close to another
+    /// can share an IV with it under another number.
+    fn offer_to_others(&mut self, input: &mut Input<'_>, op: &Operation, record: &Record) {
+        for of_iv in [false, true] {
+            let (mut key, mut iv) = (record.key.clone(), record.iv.clone());
+            let changed = if of_iv { &mut iv } else { &mut key };
+            let at = pick(input, changed.len());
+            changed[at] ^= 1 << (input.byte() % 8);
+            self.keys
+                .push(Key::opening(op.mode, key, iv, record.sequence));
+            self.open(op, self.keys.len() - 1, record);
+            free_key(self.keys.pop().expect("the key was added above"));
         }
     }
 
@@ -1551,7 +2165,7 @@ impl State {
             })
             .collect();
         if others.is_empty() || input.one_in(2) {
-            self.build_key(input, mode)
+            self.build_key(input, mode, Use::Any)
         } else {
             Some(others[pick(input, others.len())])
         }
@@ -1568,12 +2182,15 @@ impl State {
         let mut args = Vec::new();
         for param in op.params {
             args.push(if param.written() {
+                if let Room(i) = param.len() {
+                    n[i] = op.mode.opened_len(n[0]);
+                }
                 let len = param.len().bytes(&n, 0);
                 Arg::fresh(vec![SENTINEL; len])
             } else {
                 let mut bytes = inputs.next().expect("a record holds every input").clone();
                 match param.len() {
-                    Var(i) => n[i] = bytes.len(),
+                    Var(i) | Len::Record(i) => n[i] = bytes.len(),
                     KeyTag => bytes.resize(self.keys[key].tag, 0),
                     _ => {}
                 }
@@ -1581,6 +2198,29 @@ impl State {
             });
         }
         self.perform(op, Some(key), None, &args, &n);
+    }
+
+    /// The code of the lengths of a TLS record, the fifth of the header's
+    /// steps for an open, or `None` when it passes them or has no memory
+    /// behind it, which no refusal then keeps the function from reading.
+    fn check_open(&self, mode: Mode, record: &Arg, capacity: usize) -> Option<c_int> {
+        if matches!(record.place, Place::Unbacked) {
+            return None;
+        }
+        let bytes = self.contents(record);
+        let Some(&[_, _, _, high, low]) = bytes.first_chunk::<RECORD_HEADER>() else {
+            return Some(LENGTH_MISMATCH);
+        };
+        let field = usize::from(u16::from_be_bytes([high, low]));
+        if field > mode.record_overhead() + MAX_CONTENT {
+            Some(INVALID_PAYLOAD_LENGTH)
+        } else if field < mode.record_overhead() || field != bytes.len() - RECORD_HEADER {
+            Some(LENGTH_MISMATCH)
+        } else if capacity < mode.opened_len(bytes.len()) {
+            Some(BUFFER_TOO_SMALL)
+        } else {
+            None
+        }
     }
 
     /// The code of the header's steps 1, 4 and 5 for a call, or `None` when
@@ -1609,7 +2249,9 @@ impl State {
                 || a.len > isize::MAX as usize
                 || a.ptr.addr().checked_add(a.len).is_none()
         };
-        if args.iter().any(malformed) {
+        // A length that no pointer goes with, the padding of a TLS 1.3
+        // record, has the same bound.
+        if args.iter().any(malformed) || n.iter().any(|&len| len > isize::MAX as usize) {
             return Some(INVALID_INPUT);
         }
         let mut ranges = vec![((key.h.addr(), handle_extent(key.h)), true)];
@@ -1621,8 +2263,19 @@ impl State {
                 }
             }
         }
-        if rbg.is_some_and(|r| self.rbgs[r].held) {
+        if key.held || rbg.is_some_and(|r| self.rbgs[r].held) {
             return Some(BUSY);
+        }
+        if op.usage() != Use::Any {
+            if op.usage() != key.usage {
+                return Some(INVALID_INPUT);
+            }
+            if key.count() == 0 {
+                return Some(KEY_EXHAUSTED);
+            }
+        }
+        if op.usage() == Use::Open {
+            return self.check_open(op.mode, &args[0], n[1]);
         }
         if op.mode == Mode::Xts && n[0] != key.tag {
             return Some(LENGTH_MISMATCH);
@@ -1631,13 +2284,16 @@ impl State {
     }
 
     /// The record of a call with these inputs, when an earlier call made
-    /// them. A CMAC is a prefix of the longer CMACs of its message.
+    /// them. A CMAC is a prefix of the longer CMACs of its message. A TLS
+    /// record is opened only under its own number.
     fn record(&self, op: &Operation, key: &Key, inputs: &[Vec<u8>]) -> Option<&Record> {
         let cmac = op.mode == Mode::Cmac;
         self.records.iter().find(|r| {
             let ins = op.params.iter().filter(|p| !p.written());
             OPERATIONS[r.operation].name == op.name
                 && r.key == key.bytes
+                && r.iv == key.iv
+                && r.sequence == key.sequence()
                 && (r.tag == key.tag || cmac)
                 && ins.zip(&r.inputs).zip(inputs).all(|((p, made), given)| {
                     made == given || (cmac && p.len() == KeyTag && made.starts_with(given))
@@ -1664,15 +2320,19 @@ impl State {
         // `check_ccm_lengths` in a seal, `check_cbc_len`,
         // `check_kw_plaintext_len`, `check_kw_ciphertext_len`,
         // `kwp_wrapped_len` and its comparison with `out_cap`,
-        // `check_kwp_ciphertext_len`, `check_xts_len`). `oxi_aes_ccm_open`, `oxi_aes_ctr` and
-        // the CMAC functions have no length check, so they get one only
-        // with a refusal of the first kind.
+        // `check_kwp_ciphertext_len`, `check_xts_len`, `sealed_record_len`),
+        // or a TLS record key's hold, direction or limit. `opened_record_len`
+        // reads the record's header, so no refusal of its lengths counts
+        // here. `oxi_aes_ccm_open`, `oxi_aes_ctr` and the CMAC functions have
+        // no length check, so they get one only with a refusal of the first
+        // kind.
         if refusal.is_none() && args.iter().any(|a| matches!(a.place, Place::Unbacked)) {
             return None;
         }
 
         let mut inputs: Vec<Vec<u8>> = Vec::new();
-        let mut made = None;
+        let mut made: Option<Record> = None;
+        let sequence = key.map_or(0, |k| self.keys[k].sequence());
         let want = match (refusal, key) {
             (Some(rc), _) => rc,
             (None, None) => unreachable!("a NULL key is refused"),
@@ -1691,10 +2351,22 @@ impl State {
                     KEY_EXHAUSTED
                 } else {
                     self.keys[k].used += cost;
-                    made = self
-                        .record(op, &self.keys[k], &inputs)
-                        .map(|r| r.returns.clone());
-                    let returned = made.as_ref().and_then(Option::as_ref).map_or(0, Vec::len);
+                    made = self.record(op, &self.keys[k], &inputs).cloned();
+                    let returned = made.as_ref().and_then(|r| r.returns.as_ref());
+                    let returned = returned.map_or(0, Vec::len);
+                    if op.usage() != Use::Any {
+                        let key = &mut self.keys[k];
+                        if op.usage() == Use::Seal || made.is_some() {
+                            key.used += 1;
+                            key.skip_left = 0;
+                        } else {
+                            let body = (n[0] - RECORD_HEADER) as u64;
+                            match key.skip_left.checked_sub(body) {
+                                Some(left) => key.skip_left = left,
+                                None => key.closed = true,
+                            }
+                        }
+                    }
                     let fits = op.params.iter().all(|p| match p.len() {
                         Capacity(i) => returned <= n[i],
                         _ => true,
@@ -1749,13 +2421,17 @@ impl State {
         // The bytes of argument `i` a successful call may have written.
         let written = |i: usize| match op.params[i] {
             Out(Rbg) | In(_) => 0,
+            Out(Room(_)) if op.usage() == Use::Open => op.mode.opened_len(n[0]),
+            Out(Room(_)) => sealed_len(op.mode, n),
             Out(Capacity(_)) => word.expect("a capacity comes with a word") as usize,
             Out(_) => args[i].len,
         };
         if let Some(word) = word {
-            let want = match (op.charge, key, &made) {
-                (Charge::Query, Some(k), _) => self.keys[k].used,
-                (_, _, Some(Some(returned))) => returned.len() as u64,
+            let returned = made.as_ref().and_then(|r| r.returns.as_ref());
+            let want = match (op.charge, key, returned) {
+                (Charge::Query, Some(k), _) => self.keys[k].count(),
+                (_, _, Some(returned)) => returned.len() as u64,
+                _ if op.usage() == Use::Seal => sealed_len(op.mode, n) as u64,
                 _ => kwp_wrapped_len(n) as u64,
             };
             assert_eq!(word, want, "{} ({on}) wrote the count {word}", op.name);
@@ -1791,23 +2467,46 @@ impl State {
             }
         }
 
+        if op.usage() == Use::Seal && rc == OK {
+            let sealed = self.contents(&args[1])[..written(1)].to_vec();
+            let key = &mut self.keys[key.expect("a NULL key seals nothing")];
+            check_sealed(op, &on, key, &sealed, n[0] as u8, sequence);
+        }
+
         // A count query follows every call on a key that counts, so that a
         // charge is compared with the call that made it.
         if let Some(k) = key
             && op.charge != Charge::Query
         {
-            self.query(k);
+            self.keys[k].query();
         }
         if rc != OK {
             return None;
         }
 
-        if let Some(Some(want)) = &made {
+        if let Some(Record {
+            returns: Some(want),
+            content_type,
+            ..
+        }) = &made
+        {
             let i = op
                 .params
                 .iter()
                 .position(|p| p.written())
                 .expect("a function that returns a plaintext has an output");
+            let mut want = want.clone();
+            if op.usage() == Use::Open {
+                // Zeros follow the content where the type and the padding of
+                // a TLS 1.3 record were.
+                want.resize(written(i), 0);
+                assert_eq!(
+                    self.contents(&args[i + 1]),
+                    [*content_type],
+                    "{} ({on}) returned another content type",
+                    op.name
+                );
+            }
             assert!(
                 self.contents(&args[i])[..written(i)] == want[..],
                 "{} ({on}) did not return the plaintext",
@@ -1835,31 +2534,18 @@ impl State {
             tag: key.tag,
             inputs: reverse.inputs.iter().map(bytes).collect(),
             returns: reverse.returns.as_ref().map(bytes),
+            iv: key.iv.clone(),
+            sequence,
+            content_type: match op.usage() {
+                Use::Seal => n[0] as u8,
+                Use::Any | Use::Open => 0,
+            },
         })
-    }
-
-    /// Compares the count of a key with what its calls have spent.
-    fn query(&self, k: usize) {
-        let key = &self.keys[k];
-        let query = |op: &&Operation| op.mode == key.mode && op.charge == Charge::Query;
-        let Some(op) = OPERATIONS.iter().find(query) else {
-            return;
-        };
-        let args = [Arg::fresh(vec![SENTINEL; 8])];
-        // SAFETY: the handle is live and the argument valid for 8 bytes.
-        let rc = unsafe { (op.call)(key.h, &args, &[]) };
-        expect_eq(op.name, "after a call", rc, OK);
-        assert!(
-            *self.contents(&args[0]) == key.used.to_ne_bytes(),
-            "{} after a call is not {}",
-            op.name,
-            key.used
-        );
     }
 
     fn finish(&mut self) {
         for key in self.keys.drain(..) {
-            free_key(&key);
+            free_key(key);
         }
         for rbg in self.rbgs.drain(..) {
             free_rbg(&rbg);
@@ -1871,13 +2557,57 @@ impl State {
     }
 }
 
-fn free_key(key: &Key) {
+/// Checks the bytes of a record that `op` sealed under the number `sequence`
+/// of `key` and that no key hides: the header, and in TLS 1.2 the 8 explicit
+/// bytes, which no earlier record of the handle may have.
+fn check_sealed(
+    op: &Operation,
+    on: &str,
+    key: &mut Key,
+    record: &[u8],
+    content_type: u8,
+    sequence: u64,
+) {
+    let [high, low] = ((record.len() - RECORD_HEADER) as u16).to_be_bytes();
+    // RFC 8446 §5.2: the type of a TLS 1.3 record is encrypted, and its
+    // header says 23, application data.
+    let header_type = match op.mode {
+        Mode::Tls13 => 23,
+        _ => content_type,
+    };
+    assert_eq!(
+        record[..RECORD_HEADER],
+        [header_type, 3, 3, high, low],
+        "{} ({on}) made another header",
+        op.name
+    );
+    if op.mode == Mode::Tls12 {
+        let explicit = record[RECORD_HEADER..][..8].to_vec();
+        assert!(
+            !key.explicit.contains(&explicit),
+            "{} ({on}) made two records with the explicit bytes {explicit:?}",
+            op.name
+        );
+        assert_eq!(
+            explicit,
+            sequence.to_be_bytes(),
+            "{} ({on}) wrote another number into its record",
+            op.name
+        );
+        key.explicit.push(explicit);
+    }
+}
+
+fn free_key(mut key: Key) {
     let f = FREES
         .iter()
         .find(|f| f.mode == key.mode)
         .expect("every mode has a free function");
-    // SAFETY: the handle is live and of the function's mode, and its owner
-    // has been taken from the state, so it is freed once.
+    if key.held {
+        key.hold(false);
+    }
+    // SAFETY: the handle is live, of the function's mode and in use by no
+    // call, and its owner has been taken from the state, so it is freed once.
     let freed = unsafe { freed_bytes_zero(f.call, key.h) };
     assert_eq!(freed, 1, "{} did not zeroize all of the handle", f.name);
 }
@@ -1906,6 +2636,7 @@ fuzz_target!(
                     state.construct(&mut input, c, false);
                 }
                 1 => state.free(&mut input),
+                2 if input.one_in(2) => state.record_key(&mut input),
                 2 => state.rbg(&mut input),
                 _ => state.operate(&mut input),
             }

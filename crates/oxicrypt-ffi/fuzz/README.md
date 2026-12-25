@@ -36,13 +36,18 @@ Drives every DRBG function of `include/oxicrypt.h` (the nine typed handles, the 
 
 ## aes_handles
 
-Drives every `oxi_aes_*` function of `include/oxicrypt.h` over sequences of calls decoded from the input: live, NULL, freed-and-replaced and wrong-mode handles, NULL pointers, lengths on both sides of each limit, ranges past the end of the address space, and buffers that overlap each other or a handle, up to its last byte. The DRBG handles a GCM seal draws from are also NULL, never instantiated, held by another call, or due a reseed whose draw is busy.
+Drives every `oxi_aes_*` function of `include/oxicrypt.h` over sequences of calls decoded from the input: live, NULL, freed-and-replaced and wrong-mode handles, NULL pointers, lengths on both sides of each limit, ranges past the end of the address space, and buffers that overlap each other or a handle, up to its last byte. The DRBG handles a GCM seal draws from are also NULL, never instantiated, held by another call, or due a reseed whose draw is busy. The TLS record keys are also built for the other direction, held as another call would hold them, closed by a record that does not verify, or at or one before the limit on their records; the hold and the record number are set through the functions of `include/oxicrypt-test.h`.
 
 The target predicts the code of every call from the header's order of checks, and fails when the call returns any other. It also fails when:
 
 - a failed call writes to an output, or any call writes to an input or outside its outputs;
 - what a seal, encryption, wrap or CMAC made does not open to its plaintext, or an input that none of them made is accepted, including one made under another key or tag length or for another function of the mode;
 - the count a GCM or CCM key reports differs from what its calls have spent: one for each GCM encryption, and the block-cipher calls of SP 800-38C for each CCM operation;
+- an open accepts a TLS record sealed under another key or IV value: every sealed record is offered, at its own number, to an open key that differs in one bit of the key and to one that differs in one bit of the IV value;
+- the count a TLS record key reports differs from the records it has left. The count of a held key is read when the hold is released, so a refused call that took a number is found;
+- a TLS record is sealed under any number but the next, which an open key moved to that number then refuses, or an open accepts a record under a number that is not its own;
+- two successful seals of one TLS 1.2 handle write the same 8 explicit bytes;
+- the header of a sealed record, or the content type an open returns, is not the one due, or an open leaves anything but zeros where the type and the padding of a TLS 1.3 record were;
 - a free releases a handle of another mode, or releases a handle without zeroizing all of it.
 
 To add a function, add its entry to `CONSTRUCTORS`, `FREES` or `OPERATIONS` in `fuzz_targets/aes_handles.rs`. The entry declares the symbol too. A new mode is also a variant of `Mode`.
@@ -54,6 +59,9 @@ Not covered, because the profile and the module state belong to the whole proces
 - `Internal = 255`: AddressSanitizer stops the run when an allocation fails.
 - Handles used by two threads, or inherited across a fork.
 - A length that its function accepts but that is above 2^17 bytes, which the target puts no memory behind.
+- A TLS 1.3 record that verifies and holds no content type. The seal refuses type 0, so no call of the C interface makes one.
+- The successful open of the last record an open key may process, number 2^64 − 2. A seal key stops at 23,726,566 records, so no call makes a record of that number. The target opens none there, and finds `KeyExhausted` on a key moved to its limit. The test `record_key_failed_opens` in `crates/oxicrypt-aes/src/record_key_tests.rs` opens that record and then finds the key exhausted, for both versions.
+- The formula that makes a record's IV from its number. A seal and an open share it, so an error in it passes the round trip. The Kani proofs `tls13_nonce_is_iv_xor_sequence` in `crates/oxicrypt-aes/src/tls13_record.rs` and `tls12_nonce_and_aad_match_definition` in `crates/oxicrypt-aes/src/tls12_record.rs` compare it with its definition. In TLS 1.2 the target also checks that the explicit bytes, the last 8 of the IV, are the record's number.
 - A CBC, CTR or XTS key constructor that ignores part of its key: those modes authenticate nothing, so another key opens a ciphertext to other bytes and not to a refusal. The vectors of the module's own tests cover it.
 - A KWP ciphertext whose integrity value has the right 4-byte prefix and a wrong length indicator or non-zero padding. Every KWP ciphertext the target offers was either made by a wrap or fails at the prefix, so an unwrap that skips the other two checks goes unreported. The tests `kwp_unwrap_single_exit_masked_padding`, `kwp_unwrap_single_block_masked_padding` and `kwp_check_internal_refuses_each_fault` in `crates/oxicrypt-aes/src/kw.rs` cover them.
 

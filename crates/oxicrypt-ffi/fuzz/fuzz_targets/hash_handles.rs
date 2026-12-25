@@ -283,9 +283,9 @@ fn first_check(handle: Option<&Target>, ranges: &[(&Arg, Role)]) -> c_int {
         return NULL_POINTER;
     }
     let foreign = handle.is_some_and(|t| !t.own);
-    let malformed = ranges.iter().any(|(a, _)| {
-        matches!(a.place, Place::Unbacked) || (a.ptr.is_null() && a.len > 0)
-    });
+    let malformed = ranges
+        .iter()
+        .any(|(a, _)| matches!(a.place, Place::Unbacked) || (a.ptr.is_null() && a.len > 0));
     if foreign || malformed {
         return INVALID_INPUT;
     }
@@ -435,7 +435,11 @@ impl State {
         if let Some(out) = out {
             match &out.place {
                 Place::Fresh(now) => {
-                    assert_eq!(&now[..written.len()], written, "{what} wrote another output");
+                    assert_eq!(
+                        &now[..written.len()],
+                        written,
+                        "{what} wrote another output"
+                    );
                     assert!(
                         now[written.len()..].iter().all(|b| *b == SENTINEL),
                         "{what} wrote past its output, or failed and wrote"
@@ -545,7 +549,11 @@ impl State {
         if want == OK && a.kind() == Kind::Hmac && !(KEY_MIN..=KEY_MAX).contains(&key.len) {
             want = INVALID_INPUT;
         }
-        let key_bytes = if want == OK { self.contents(&key) } else { Vec::new() };
+        let key_bytes = if want == OK {
+            self.contents(&key)
+        } else {
+            Vec::new()
+        };
         let before = self.arena.clone();
         let key_before = Before::new(&key);
         let slot = out.ptr.cast::<*mut c_void>();
@@ -636,9 +644,7 @@ impl State {
     }
 
     fn block(&self, target: &Target) -> usize {
-        target
-            .slot
-            .map_or(64, |i| self.slots[i].algorithm.block)
+        target.slot.map_or(64, |i| self.slots[i].algorithm.block)
     }
 
     fn update(&mut self, input: &mut Input<'_>) {
@@ -657,7 +663,11 @@ impl State {
                 INVALID_INPUT
             };
         }
-        let absorbed = if want == OK { self.contents(&data) } else { Vec::new() };
+        let absorbed = if want == OK {
+            self.contents(&data)
+        } else {
+            Vec::new()
+        };
         let before = self.arena.clone();
         let data_before = Before::new(&data);
         // SAFETY: the handle is NULL or live, and the data is NULL, backed by
@@ -978,7 +988,11 @@ fn free_slot(slot: &Slot) {
         (t.hold)(slot.h, 0);
         freed_bytes_zero(t.free, slot.h)
     };
-    assert_eq!(freed, 1, "{} did not zeroize all of the handle", t.free_name);
+    assert_eq!(
+        freed, 1,
+        "{} did not zeroize all of the handle",
+        t.free_name
+    );
 }
 
 fuzz_target!(
