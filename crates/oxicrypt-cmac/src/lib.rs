@@ -50,18 +50,16 @@
 //!   makes under optimisation is outside what the module can observe.
 //! - **Tag computation intermediates** — the CBC-MAC state, which ends as
 //!   the full 128-bit tag, and the final block masked with K1 or K2 are
-//!   wiped on every exit of [`cmac()`] and [`cmac_verify()`], and the
-//!   XOR of the tag with the received MAC on every exit of its
-//!   comparison in [`cmac_verify()`]. That these wipes run when the module
-//!   fails part-way is unproven.
+//!   wiped on every exit of [`cmac()`] and [`cmac_verify()`]. That these
+//!   wipes run when the module fails part-way is unproven.
 //! - **The caller's MAC buffer** — [`cmac()`] writes it once, when the tag
 //!   is complete, and zeroizes it when the final state check refuses the
 //!   tag.
 //! - **Message / tag** — public. [`cmac_verify()`] compares a received
-//!   MAC with every byte read and no early exit. The `cmac_verify` target
-//!   of the constant-time harness `tools/ct-validation` measures that the
-//!   time of a refused MAC does not depend on where it differs from the
-//!   tag; nothing else about the comparison's timing is measured.
+//!   MAC with `oxicrypt_module::ct_eq`, whose documentation states what is
+//!   known of its timing. The `cmac_verify` target of the constant-time
+//!   harness `tools/ct-validation` measures that the time of a refused MAC
+//!   does not depend on where it differs from the tag.
 //!
 //! # FIPS module gating
 //!

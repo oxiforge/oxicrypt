@@ -982,7 +982,7 @@ fn byte_comparison_scan_leaves_out_test_modules_only() {
 
 /// What the table may hold: a reason in each entry, documents that exist, the
 /// two comparisons of ECDH among those not moved, and in the AES, CMAC and
-/// HMAC crates no comparison of secret bytes but the two named here.
+/// HMAC crates no comparison of secret bytes but the one named here.
 #[test]
 fn byte_comparison_table_keeps_its_rules() {
     let mut places = BTreeSet::new();
@@ -1013,8 +1013,7 @@ fn byte_comparison_table_keeps_its_rules() {
             ecdh.push((family, entry.function, entry.compared));
         }
     }
-    let aes = Some("prd/aes.md");
-    assert_eq!(secret, [("kwp_icv_fault", aes), ("ct_eq", aes)]);
+    assert_eq!(secret, [("kwp_icv_fault", Some("prd/aes.md"))]);
     let equal: &[&str] = &["z_a == z_b"];
     assert_eq!(
         ecdh,

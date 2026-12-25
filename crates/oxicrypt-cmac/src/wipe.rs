@@ -22,9 +22,6 @@ pub(crate) enum WipedBuffer {
     MacState,
     /// The final message block masked with K1 or K2 (SP 800-38B §6.2).
     FinalBlock,
-    /// The accumulated XOR of a computed tag with a received MAC in a
-    /// verification.
-    TagDiff,
 }
 
 /// A 16-byte intermediate that is wiped through [`wipe`] when it is
@@ -66,7 +63,7 @@ pub(crate) mod seam {
 
     /// Counter slots, one per [`WipedBuffer`] variant, indexed by its
     /// discriminant: the last variant's discriminant plus one.
-    const SLOTS: usize = WipedBuffer::TagDiff as usize + 1;
+    const SLOTS: usize = WipedBuffer::FinalBlock as usize + 1;
 
     static WIPES: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
 

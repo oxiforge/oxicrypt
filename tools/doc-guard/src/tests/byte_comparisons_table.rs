@@ -61,7 +61,6 @@ const fn not_moved(
 
 // The families whose comparisons are not moved, as §12.3 of the Security
 // Policy names them, each with the document that moves them.
-const AES_CMAC: (&str, Option<&str>) = ("AES-CMAC", Some("prd/aes.md"));
 const RSA: (&str, Option<&str>) = ("RSA", None);
 const ECDH: (&str, Option<&str>) = ("ECDH", None);
 const EDDSA: (&str, Option<&str>) = ("EdDSA", None);
@@ -71,7 +70,6 @@ const SLH_DSA: (&str, Option<&str>) = ("SLH-DSA", None);
 
 const AES_SELF_TESTS: &str = "crates/oxicrypt-aes/src/implementations.rs";
 const AES_KAT: &str = "crates/oxicrypt-aes/src/kat.rs";
-const CMAC: &str = "crates/oxicrypt-cmac/src/cmac.rs";
 const CMAC_KAT: &str = "crates/oxicrypt-cmac/src/kat.rs";
 const DRBG_KAT: &str = "crates/oxicrypt-drbg/src/kat.rs";
 const ECDH_LIB: &str = "crates/oxicrypt-ecdh/src/lib.rs";
@@ -341,14 +339,6 @@ pub(super) const TABLE: &[Entry] = &[
          values of an enumeration, which hold no bytes.",
     ),
     // ----- AES-CMAC -----
-    not_moved(
-        AES_CMAC,
-        CMAC,
-        "ct_eq",
-        &["diff.bytes[0] |= x ^ y", "fn ct_eq"],
-        "`cmac_verify` compares the computed tag, which is secret until it is shown to be right, \
-         with the received one.",
-    ),
     known(CMAC_KAT, "kat_aes128_example2", &["got == D1_EX2_TAG"]),
     known(CMAC_KAT, "kat_aes128_40_bytes", &["got == D1_EX3_TAG"]),
     known(CMAC_KAT, "kat_aes192_example2", &["got == D2_EX2_TAG"]),

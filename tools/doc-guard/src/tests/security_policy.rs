@@ -1340,7 +1340,8 @@ fn timing_statement() -> Statement {
                     "4.6",
                     "`oxicrypt_module::ct_eq` + outside the defined service interface \
                      / hidden from the documentation + takes no key + holds no state \
-                     + only through a service that makes the state checks",
+                     / services make the state checks around it + rust caller \
+                     + no service of the module + no state check",
                 ),
             ],
         )

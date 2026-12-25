@@ -3420,7 +3420,7 @@ functions:
 
   - name: ct_eq
     module: oxicrypt-module
-    description: Hidden comparison of two byte strings that secret_eq, the HMAC verification and the AES functions that check a tag, an integrity value or the halves of an XTS key make, for a service that makes its own state checks; reads no module state and is not a service.
+    description: Hidden comparison of two byte strings that secret_eq, the HMAC and CMAC verifications and the AES functions that check a tag, an integrity value or the halves of an XTS key make, for a service that makes its own state checks; reads no module state and is not a service.
     signature: "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool"
     parameters:
       - name: a
@@ -10193,7 +10193,7 @@ functions:
       - description: If Err, mac_out is as it was, except that a module that fails before the state check after the tag is written leaves it zeroized.
     thread_safety: thread-safe
     security:
-      constant_time: false  # The cmac_verify target of the constant-time harness tools/ct-validation measures that the time of a refused MAC does not depend on where it differs from the tag; nothing else about the comparison's timing is measured.
+      constant_time: false  # AES S-box indexed by secret data; no comparison is made here.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -10241,7 +10241,7 @@ functions:
       - description: Module must be Operational.
     thread_safety: thread-safe
     security:
-      constant_time: false  # The cmac_verify target of the constant-time harness tools/ct-validation measures that the time of a refused MAC does not depend on where it differs from the tag; nothing else about the comparison's timing is measured.
+      constant_time: false  # AES S-box indexed by secret data; the MAC is compared by oxicrypt_module::ct_eq. The cmac_verify target of the constant-time harness tools/ct-validation measures that the time of a refused MAC does not depend on where it differs from the tag.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -19942,7 +19942,7 @@ functions:
         - name: NotOperational
           condition: "The module entered its error state while the call ran, in place of the result."
     security:
-      constant_time: false  # Mirrors oxicrypt_cmac::cmac_verify: the compare has no early exit and the harness target cmac_verify measures that a refused MAC's timing does not depend on where it differs; nothing else about the comparison's timing is measured.
+      constant_time: false  # Mirrors oxicrypt_cmac::cmac_verify: the MAC is compared by oxicrypt_module::ct_eq, and the harness target cmac_verify measures that a refused MAC's timing does not depend on where it differs. The C function itself is not measured.
       handles_secrets: true
       fips_approved: true
 

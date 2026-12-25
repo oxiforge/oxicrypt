@@ -54,7 +54,7 @@
 use oxicrypt_aes::seam::{FailurePoint, reached};
 use oxicrypt_aes::{BlockCipher, EcbKey, ModeError};
 use oxicrypt_module::{
-    Error, SelfTestStarted, Service, require_allowed, require_operational,
+    Error, SelfTestStarted, Service, ct_eq, require_allowed, require_operational,
     require_operational_for_output, require_self_test_started, require_self_test_started_token,
 };
 use oxicrypt_zeroize::zeroize;
@@ -352,11 +352,10 @@ pub fn cmac(key: &CmacKey, message: &[u8], mac_out: &mut [u8]) -> Result<(), Mod
 /// §6.3): recompute the tag and compare its leftmost `mac.len()` bytes
 /// with `mac`, which must be the key's MAC length.
 ///
-/// The comparison reads every byte and does not stop at the first
-/// difference. The `cmac_verify` target of the constant-time harness
-/// `tools/ct-validation` measures that the time of a refused MAC does not
-/// depend on where it differs from the tag; nothing else about the
-/// comparison's timing is measured.
+/// `oxicrypt_module::ct_eq` makes the comparison, and its documentation
+/// states what is known of its timing. The `cmac_verify` target of the
+/// constant-time harness `tools/ct-validation` measures that the time of a
+/// refused MAC does not depend on where it differs from the tag.
 ///
 /// # Errors
 ///
@@ -379,27 +378,14 @@ pub fn cmac_verify(key: &CmacKey, message: &[u8], mac: &[u8]) -> Result<(), Mode
     let mut state = WipedBlock::new(WipedBuffer::MacState);
     cmac_core(key, message, &mut state.bytes)?;
     let equal = ct_eq(&state.bytes[..key.mac_len], mac);
+    #[cfg(feature = "fault-injection")]
+    reached(FailurePoint::Computed);
     require_operational_for_output()?;
     if equal {
         Ok(())
     } else {
         Err(ModeError::TagMismatch)
     }
-}
-
-/// Whether `a` and `b`, of equal length, are equal, accumulating the
-/// difference of every byte with no early exit. The difference is the
-/// XOR of the computed tag with the MAC, so it is held in storage that
-/// wipes it. The comparison is [`cmac_verify`]'s last computation, so with
-/// the `fault-injection` feature its end is the `Computed` failure point.
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = WipedBlock::new(WipedBuffer::TagDiff);
-    for (x, y) in a.iter().zip(b) {
-        diff.bytes[0] |= x ^ y;
-    }
-    #[cfg(feature = "fault-injection")]
-    reached(FailurePoint::Computed);
-    diff.bytes[0] == 0
 }
 
 /// The full 128-bit CMAC tag of `msg` under `key` into `c`, the CBC-MAC
@@ -643,9 +629,8 @@ mod tests {
     /// L is wiped once when the key is set, K1 and K2 before they are
     /// derived and when the key is dropped, the CBC-MAC state and the masked final block on each
     /// call of [`crate::cmac()`] and [`crate::cmac_verify()`], a failing
-    /// verification included, and the tag difference on each
-    /// verification; a call refused for its MAC length wipes nothing. The
-    /// test counts `wipe` calls per identity, not zeroed bytes.
+    /// verification included; a call refused for its MAC length wipes
+    /// nothing. The test counts `wipe` calls per identity, not zeroed bytes.
     #[cfg(feature = "fault-injection")]
     #[test]
     fn subkeys_zeroized_on_all_paths() {
@@ -654,13 +639,12 @@ mod tests {
         use oxicrypt_aes::ModeError;
 
         /// The secret intermediates of SP 800-38B §6.1 to §6.3.
-        const IDENTITIES: [WipedBuffer; 6] = [
+        const IDENTITIES: [WipedBuffer; 5] = [
             WipedBuffer::L,
             WipedBuffer::K1,
             WipedBuffer::K2,
             WipedBuffer::MacState,
             WipedBuffer::FinalBlock,
-            WipedBuffer::TagDiff,
         ];
 
         crate::test_support::isolated(
@@ -671,7 +655,7 @@ mod tests {
                 let counts = || IDENTITIES.map(wipes);
                 let start = counts();
                 let mut before = start;
-                let mut step = |name: &str, expected: [u64; 6]| {
+                let mut step = |name: &str, expected: [u64; 5]| {
                     let after = counts();
                     for i in 0..IDENTITIES.len() {
                         assert_eq!(
@@ -686,31 +670,31 @@ mod tests {
 
                 let mut key = CmacKey::new();
                 key.set_key(&[0x2b; 16], 16).unwrap();
-                step("set_key", [1, 1, 1, 0, 0, 0]);
+                step("set_key", [1, 1, 1, 0, 0]);
                 let mut tag = [0u8; 16];
                 cmac(&key, b"message", &mut tag).unwrap();
-                step("cmac", [0, 0, 0, 1, 1, 0]);
+                step("cmac", [0, 0, 0, 1, 1]);
                 assert_eq!(cmac_verify(&key, b"message", &tag), Ok(()));
-                step("a verification that passes", [0, 0, 0, 1, 1, 1]);
+                step("a verification that passes", [0, 0, 0, 1, 1]);
                 let mut short = [0u8; 15];
                 assert_eq!(
                     cmac(&key, b"message", &mut short),
                     Err(ModeError::LengthMismatch)
                 );
-                step("cmac with a wrong MAC length", [0, 0, 0, 0, 0, 0]);
+                step("cmac with a wrong MAC length", [0, 0, 0, 0, 0]);
                 assert_eq!(
                     cmac_verify(&key, b"message", &tag[..15]),
                     Err(ModeError::InvalidTagLength)
                 );
-                step("a verification with a wrong MAC length", [0, 0, 0, 0, 0, 0]);
+                step("a verification with a wrong MAC length", [0, 0, 0, 0, 0]);
                 tag[0] ^= 1;
                 assert_eq!(
                     cmac_verify(&key, b"message", &tag),
                     Err(ModeError::TagMismatch)
                 );
-                step("a verification that fails", [0, 0, 0, 1, 1, 1]);
+                step("a verification that fails", [0, 0, 0, 1, 1]);
                 drop(key);
-                step("drop", [0, 1, 1, 0, 0, 0]);
+                step("drop", [0, 1, 1, 0, 0]);
 
                 let end = counts();
                 for i in 0..IDENTITIES.len() {
