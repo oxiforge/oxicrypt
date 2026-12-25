@@ -25,6 +25,7 @@ use super::{
 };
 use acvp_harness::handlers::caps;
 use acvp_harness::json::{self, JsonValue};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 const HASH_PRD: &str = "prd/hash-and-hmac.md";
@@ -1163,10 +1164,12 @@ fn implementation_test_statement() -> Statement {
     }
 }
 
+/// The counts the documents write in words.
+const COUNTS: [&str; 10] = [
+    "no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+];
+
 fn configuration_statement() -> Statement {
-    const COUNTS: [&str; 10] = [
-        "no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
-    ];
     let definition = Definition::read();
     let triples: Vec<String> = definition
         .triples()
@@ -2156,6 +2159,360 @@ fn policy_aes_acceleration_statement() {
         return;
     };
     assert_statements_hold(&policy, &statements);
+}
+
+/// The documents that state totals of the AES self-tests.
+#[derive(Clone)]
+struct TotalsStated {
+    /// `crates/oxicrypt-aes/src/lib.rs`.
+    header: String,
+    /// `docs/llm-api-manifest/llm-api.yaml`.
+    manifest: String,
+    policy: Option<String>,
+}
+
+/// The self-tests of one mode that must pass and those that must be
+/// rejected, at 128, 192 and 256 bits of key.
+type BySize = [[usize; 2]; 3];
+
+/// The self-tests called `names`, by the mode the table of the crate header
+/// has a row for.
+fn self_tests_by_mode(names: &[&str]) -> BTreeMap<String, BySize> {
+    let mut modes: BTreeMap<String, BySize> = BTreeMap::new();
+    for name in names {
+        let (before, rest) = name.split_once("AES-").expect("a self-test of AES");
+        let (size, rest) = rest.split_at(3);
+        let size = ["128", "192", "256"].iter().position(|s| *s == size);
+        let mode = if before == "XTS-" {
+            "XTS".to_owned()
+        } else if let Some((mode, _)) = rest.split_once(" record KAT") {
+            format!("{} record", mode[1..].replacen(' ', ", ", 1))
+        } else {
+            rest[1..].split(' ').next().expect("a mode").to_owned()
+        };
+        let counts = &mut modes.entry(mode).or_default()[size.expect("a key size")];
+        counts[usize::from(name.contains("rejected"))] += 1;
+    }
+    modes
+}
+
+/// A cell of that table: a count, a count and "`n` negative", or a dash.
+fn counts_of_cell(cell: &str) -> Option<[usize; 2]> {
+    if cell == "-" {
+        return Some([0, 0]);
+    }
+    let (positive, negative) = match cell.split_once(" + ") {
+        Some((positive, negative)) => (positive, negative.strip_suffix(" negative")?),
+        None => (cell, "0"),
+    };
+    Some([positive.parse().ok()?, negative.parse().ok()?])
+}
+
+/// Each row of the table in `header` that differs from `modes`, and each
+/// mode without a row.
+fn table_faults(header: &[&str], modes: &BTreeMap<String, BySize>) -> Vec<String> {
+    let table: Vec<&str> = header
+        .iter()
+        .skip_while(|line| **line != "| Mode | AES-128 | AES-192 | AES-256 | Entries |")
+        .skip(2)
+        .take_while(|line| line.starts_with('|'))
+        .copied()
+        .collect();
+    let mut missing = modes.clone();
+    let mut out = Vec::new();
+    for row in table_rows(&table.join("\n")) {
+        let given = missing.remove(&row[0]).map(|sizes| {
+            let entries = sizes.iter().flatten().sum::<usize>();
+            let mut cells = sizes.map(Some).to_vec();
+            cells.push(Some([entries, 0]));
+            cells
+        });
+        let stated: Vec<_> = row[1..].iter().map(|cell| counts_of_cell(cell)).collect();
+        if given.as_ref() != Some(&stated) {
+            out.push(format!("{row:?}, the names of the entries give {given:?}"));
+        }
+    }
+    out.extend(missing.keys().map(|mode| format!("no row {mode:?}")));
+    out
+}
+
+/// The TLS version and the cipher of each self-test of a TLS record, as the
+/// manifest writes them.
+fn record_ciphers(names: &[&str]) -> Vec<String> {
+    let records = names.iter().filter(|name| name.contains(" record KAT"));
+    records
+        .map(|name| {
+            let (cipher, rest) = name.split_once(" TLS ").expect("a TLS version");
+            let (version, _) = rest.split_once(' ').expect("a TLS version");
+            format!("TLS {version} under {cipher}")
+        })
+        .collect()
+}
+
+/// What `stated` says of the AES algorithm self-tests and their `names` do
+/// not bear out, after the name of its document. It reads:
+///
+/// - in the crate header, the two totals, every row of the table, and the
+///   counts in words of the XTS, TLS record, AES-256 KW and negative entries;
+/// - in the manifest entry, every count, and the cipher of each TLS version;
+/// - in §10.1 of the policy, the entries, the positive and the negative ones,
+///   the rejected-tag cases, and the sums over the crates.
+fn total_faults(names: &[&str], stated: &TotalsStated) -> Vec<String> {
+    let count = |words: &[&str]| {
+        let holds_all = |name: &&&str| words.iter().all(|word| name.contains(word));
+        names.iter().filter(holds_all).count()
+    };
+    let total = names.len();
+    let negative = count(&["rejected"]);
+    let positive = total - negative;
+    let modes = self_tests_by_mode(names);
+    let known_answers = |mode: &str| {
+        let sizes = modes.get(mode).copied().unwrap_or_default();
+        COUNTS[sizes.iter().map(|size| size[0]).sum::<usize>()]
+    };
+    let mut out = Vec::new();
+    let mut require = |document: &str, text: &str, words: &str| {
+        if !text.contains(words) {
+            out.push(format!("{document}: no {words:?}"));
+        }
+    };
+
+    let header: Vec<&str> = stated
+        .header
+        .lines()
+        .filter_map(|line| line.strip_prefix("//!"))
+        .map(str::trim)
+        .collect();
+    let counts = format!("{positive} positive and {negative} negative");
+    let prose = header.join(" ");
+    for words in [
+        format!("this table, {counts}"),
+        format!("Of the {} XTS entries one", known_answers("XTS")),
+        format!(
+            "Of the {} entries of each TLS version one",
+            known_answers("GCM, TLS 1.3 record")
+        ),
+        format!(
+            "Of the {} entries of each TLS version one",
+            known_answers("GCM, TLS 1.2 record")
+        ),
+        format!(
+            "The KW entries at AES-256 are {} RFC 3394 vectors and {} inverse-cipher vector,",
+            COUNTS[count(&["AES-256-KW KAT (RFC 3394"])],
+            COUNTS[count(&["AES-256-KW inverse-cipher"])]
+        ),
+        format!("The {} negative entries pass", COUNTS[negative]),
+    ] {
+        require("lib.rs", &prose, &words);
+    }
+
+    let entry = stated
+        .manifest
+        .split("\n  - name: ")
+        .find(|entry| entry.starts_with("KATS\n    module: oxicrypt-aes\n"))
+        .unwrap_or_default();
+    let value = format!("value: \"{total} algorithm self-tests, then one entry per entry");
+    require("llm-api.yaml", entry, &value);
+    let both_directions = ["ECB", "CBC", "CTR", "GCM", "CCM"]
+        .map(|mode| format!("{} {mode}", known_answers(mode)))
+        .join(", ");
+    for words in [
+        format!(
+            "this crate, {positive} known-answer tests ({both_directions}, {} KW and {} KWP, \
+             each in both directions",
+            known_answers("KW"),
+            known_answers("KWP")
+        ),
+        format!(
+            "{} XTS-AES-256 encryption and {} decryption",
+            COUNTS[count(&["XTS-AES-256", ", encrypt,"])],
+            COUNTS[count(&["XTS-AES-256", ", decrypt,"])]
+        ),
+        format!(") and {} rejection tests (", COUNTS[negative]),
+    ] {
+        require("llm-api.yaml", entry, &words);
+    }
+    for words in record_ciphers(names) {
+        require("llm-api.yaml", entry, &words);
+    }
+    let table = table_faults(&header, &modes);
+    out.extend(
+        table
+            .iter()
+            .map(|fault| format!("lib.rs, the table: {fault}")),
+    );
+
+    if let Some(policy) = &stated.policy {
+        let (mut passages, never) = self_test_totals();
+        passages.push(p(
+            "10.1",
+            format!(
+                "{} rejected-tag cases + `oxicrypt_aes::KATS` + {total} entries, {counts}",
+                COUNTS[negative]
+            ),
+        ));
+        let totals = Statement {
+            never,
+            ..statement("Totals of the self-tests", passages)
+        };
+        let found = faults(&one_line_blocks(policy), &totals);
+        out.extend(found.iter().map(|fault| format!("the policy: {fault}")));
+    }
+    out
+}
+
+/// Words and table rows of the crate header, each with a wrong form.
+const HEADER_CHANGES: [(&str, &str); 8] = [
+    ("Of the two XTS entries", "Of the one XTS entries"),
+    ("Of the two entries of each", "Of the one entries of each"),
+    ("at AES-256 are three", "at AES-256 are two"),
+    ("The three negative entries", "The two negative entries"),
+    ("| CTR | 1 | 1 | 2 | 4 |", "| CTR | 1 | 2 | 1 | 4 |"),
+    (
+        "| 1 | 1 | 2 + 1 negative | 5 |\n//! | KW ",
+        "| 1 | 1 | 3 | 4 |\n//! | KW ",
+    ),
+    ("1.3 record | 2 | - | 0 |", "1.3 record | 0 | - | 2 |"),
+    ("1.2 record | 0 | - | 2 |", "1.2 record | 2 | - | 0 |"),
+];
+
+/// Words of the manifest entry, each with a wrong form.
+const MANIFEST_CHANGES: [(&str, &str); 12] = [
+    ("tests (three ECB, three CBC", "tests (two ECB, three CBC"),
+    ("three CBC, four CTR", "two CBC, four CTR"),
+    ("four CTR, four GCM", "three CTR, four GCM"),
+    ("four GCM, four CCM", "three GCM, four CCM"),
+    ("four CCM, seven KW", "three CCM, seven KW"),
+    ("seven KW and three KWP", "six KW and three KWP"),
+    ("KW and three KWP", "KW and two KWP"),
+    ("one XTS-AES-256 encryption", "two XTS-AES-256 encryption"),
+    (
+        "encryption and one decryption",
+        "encryption and two decryption",
+    ),
+    ("three rejection tests", "two rejection tests"),
+    ("TLS 1.3 under AES-128-GCM", "TLS 1.3 under AES-256-GCM"),
+    ("TLS 1.2 under AES-256-GCM", "TLS 1.2 under AES-128-GCM"),
+];
+
+/// The constant of the AES group and what [`total_faults`] reads in the crate
+/// header, the manifest entry and §10.1 of the policy agree with the list.
+#[test]
+fn self_test_totals_agree() {
+    let total = number(
+        &read_source("crates/oxicrypt-aes/src/kat.rs"),
+        "ALGORITHM_SELF_TESTS",
+    );
+    assert_eq!(
+        oxicrypt_aes::KATS.len(),
+        total + oxicrypt_aes::IMPLEMENTATIONS.len(),
+        "`ALGORITHM_SELF_TESTS` is not the count of the list"
+    );
+    let entries = &oxicrypt_aes::KATS[..total];
+    let names: Vec<&str> = entries.iter().map(|entry| entry.name).collect();
+    // The manifest and the crate header give each version one of each.
+    for record in ["TLS 1.3 record KAT", "TLS 1.2 record KAT"] {
+        for direction in [", seal)", ", open)"] {
+            let is_it = |name: &&&str| name.contains(record) && name.ends_with(direction);
+            assert_eq!(names.iter().filter(is_it).count(), 1, "{record}{direction}");
+        }
+    }
+    let stated = TotalsStated {
+        header: read_source("crates/oxicrypt-aes/src/lib.rs"),
+        manifest: read_source("docs/llm-api-manifest/llm-api.yaml"),
+        policy: read_policy(),
+    };
+    let found = total_faults(&names, &stated);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+
+    // Each count one less, and each key size changed, in one document is
+    // found there and nowhere else.
+    let assert_named = |document: &str, changed: &TotalsStated| {
+        let found = total_faults(&names, changed);
+        assert!(!found.is_empty(), "{document}: a changed count passes");
+        assert!(found.iter().all(|f| f.starts_with(document)), "{found:#?}");
+    };
+    // The policy, slow to read, is left out where it is not what changes.
+    let without_policy = TotalsStated {
+        policy: None,
+        ..stated.clone()
+    };
+    for (from, to) in HEADER_CHANGES {
+        let mut changed = without_policy.clone();
+        changed.header = with_changed(&changed.header, from, to);
+        assert_named("lib.rs", &changed);
+    }
+    for (from, to) in MANIFEST_CHANGES {
+        let mut changed = without_policy.clone();
+        changed.manifest = with_changed(&changed.manifest, from, to);
+        assert_named("llm-api.yaml", &changed);
+    }
+    for (before, after) in [
+        ("self-tests of this table, ", " positive"),
+        ("| XTS | 0 | - | 2 | ", " |"),
+    ] {
+        let mut changed = stated.clone();
+        changed.header = with_one_less(&changed.header, before, after);
+        assert_named("lib.rs", &changed);
+    }
+    let aes = "module: oxicrypt-aes\n    type: \"&[KatEntry]\"\n    value: \"";
+    for (before, after) in [
+        (aes, " algorithm self-tests"),
+        ("for this crate, ", " known-answer tests (three ECB"),
+    ] {
+        let mut changed = stated.clone();
+        changed.manifest = with_one_less(&changed.manifest, before, after);
+        assert_named("llm-api.yaml", &changed);
+    }
+    let Some(policy) = &stated.policy else {
+        skip_without_policy("self_test_totals_agree");
+        return;
+    };
+    for (before, after) in [
+        ("`oxicrypt_aes::KATS` (", " entries, "),
+        (" entries, ", " positive and "),
+        ("algorithm slices above: ", " algorithm self-tests"),
+        ("`oxicrypt_ml_kem`: ", " algorithm self-tests"),
+        ("on-demand test (§10.3): ", ", plus one"),
+        ("likewise run ", " power-up self-tests each"),
+        ("self-tests each, the ", " algorithm self-tests"),
+    ] {
+        let mut changed = stated.clone();
+        changed.policy = Some(with_one_less(policy, before, after));
+        assert_named("the policy", &changed);
+    }
+    let mut changed = stated.clone();
+    let (from, to) = ("three rejected-tag cases", "two rejected-tag cases");
+    changed.policy = Some(with_changed(policy, from, to));
+    assert_named("the policy", &changed);
+}
+
+/// `text` with its one `from` made `to`.
+fn with_changed(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(text.matches(from).count(), 1, "{from:?}");
+    text.replace(from, to)
+}
+
+/// `text` with the one number that stands between `before` and `after` made
+/// one less.
+fn with_one_less(text: &str, before: &str, after: &str) -> String {
+    let numbers: Vec<(Range<usize>, usize)> = text
+        .match_indices(before)
+        .filter_map(|(at, _)| {
+            let start = at + before.len();
+            let rest = &text[start..];
+            let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+            let number = rest[..digits].parse().ok()?;
+            let stands = rest[digits..].starts_with(after);
+            stands.then_some((start..start + digits, number))
+        })
+        .collect();
+    let [(at, number)] = numbers.as_slice() else {
+        panic!("{} numbers between {before:?} and {after:?}", numbers.len());
+    };
+    let mut changed = text.to_owned();
+    changed.replace_range(at.clone(), &(number - 1).to_string());
+    changed
 }
 
 /// The matching of words, sentences and blocks, on a text of its own.

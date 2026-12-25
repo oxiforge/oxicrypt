@@ -639,7 +639,7 @@ long AES-GCM answers and the TLS 1.2 records under
 GHASH, once it has reproduced three cases of the NIST CAVP GCM set. A KAT
 taken from a published example cites its source document: SP 800-38A
 Appendix F, McGrew-Viega Appendix B, NIST's CMAC examples, RFC 3394 §4,
-RFC 5649 §6, the NIST CAVP CCMVS vectors, and the ACVP-Server slim
+RFC 5649 §6, RFC 8448 §3, the NIST CAVP CCMVS vectors, and the ACVP-Server slim
 slices. The AES single-block KATs and the CMAC KATs over a 40-byte
 message cite none.
 

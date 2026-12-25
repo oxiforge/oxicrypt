@@ -1,5 +1,6 @@
-//! Observation of a CCM decryption's output writes, of block-cipher calls
-//! and of key expansions, and the points at which a test fails the module.
+//! Observation of a CCM decryption's output writes, of block-cipher calls,
+//! of key expansions and of calls of the TLS record cores, and the points at
+//! which a test fails the module.
 //!
 //! Every block-cipher call under an expanded key schedule reports itself
 //! with [`block_ciphered`]. With the `fault-injection` feature the calls
@@ -28,6 +29,11 @@
 //! nothing. A TLS record key reports itself in the same way with
 //! [`record_key_cleared`], which also reads the IV value, between those two
 //! steps of a setter and at the end of its drop.
+//!
+//! The four cores that seal and open TLS records report each call with
+//! [`record_core_entered`]. With the `fault-injection` feature the calls of
+//! a thread are counted and the place of the last is kept, so a test can
+//! see that two callers enter one core. Without it the call does nothing.
 
 use crate::block::KeySchedule;
 #[cfg(any(test, feature = "fault-injection"))]
@@ -91,10 +97,38 @@ pub(crate) fn tag_compared(equal: bool) {
     let _ = equal;
 }
 
-/// Process-global write and block-cipher call counters.
+#[cfg_attr(feature = "fault-injection", track_caller)]
+pub(crate) fn record_core_entered() {
+    #[cfg(feature = "fault-injection")]
+    seam::record_core_entered(core::panic::Location::caller());
+}
+
+/// Process-global write and block-cipher call counters, and the calls of
+/// the TLS record cores on each thread.
 #[cfg(feature = "fault-injection")]
 pub(crate) mod seam {
+    use core::cell::Cell;
+    use core::panic::Location;
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    std::thread_local! {
+        static RECORD_CORES: Cell<(u64, Option<&'static Location<'static>>)> =
+            const { Cell::new((0, None)) };
+    }
+
+    pub(super) fn record_core_entered(place: &'static Location<'static>) {
+        let (calls, _) = RECORD_CORES.get();
+        RECORD_CORES.set((calls.saturating_add(1), Some(place)));
+    }
+
+    /// The calls of a TLS record core made on this thread since the last
+    /// call of this function, and the place in the source at which the last
+    /// of them reported itself. The place tells one core from another, and
+    /// from a copy of it.
+    #[cfg(test)]
+    pub(crate) fn take_record_core_calls() -> (u64, Option<&'static Location<'static>>) {
+        RECORD_CORES.take()
+    }
 
     static VERIFIED: AtomicBool = AtomicBool::new(false);
     static BEFORE: AtomicU64 = AtomicU64::new(0);

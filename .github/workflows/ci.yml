@@ -823,6 +823,8 @@ jobs:
                    ccm::tests::ccm_malformed_same_work \
                    implementations::tests::dispatch_sites_keep_their_state_checks \
                    implementations::tests::gcm_working_values_of_a_self_test_are_wiped \
+                   kat::tests::algorithm_self_tests_fail_when_refused \
+                   kat::tests::record_key_self_tests \
                    kw::tests::kw_wrap_fail_leaves_buffer_wiped \
                    kw::tests::kwp_over_limit_makes_no_block_call \
                    modes::tests::intermediates::intermediates_zeroized_on_all_paths \
@@ -1162,7 +1164,9 @@ jobs:
       # run in the test job. So do the tests that the last three patterns match:
       # the comparisons of each accelerated implementation with the portable
       # one, which need the processor's instructions as well, the counts of
-      # what each self-test ran, and the test of a failed self-test. The other
+      # what each self-test ran, and the test of a failed self-test.
+      # `record_services_are_refused_in_a_self_test` starts a child process
+      # too, and an attribute of its own ignores it under Miri. The other
       # callers of `isolated` are behind `fault-injection` and compiled out of
       # this step. The self-tests of the portable implementations run here,
       # over a changed first and last byte of their expected values.

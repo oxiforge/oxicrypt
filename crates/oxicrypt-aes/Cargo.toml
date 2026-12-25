@@ -23,9 +23,10 @@ oxicrypt-platform = { workspace = true }
 
 [features]
 # Test seams counting each wipe of a named intermediate buffer or key
-# schedule, each write to a CCM decryption's output and each run of an
-# implementation of the block function or the GHASH multiplication, and
-# failing the module at a chosen point of a call, default OFF.
+# schedule, each write to a CCM decryption's output, each call of a TLS
+# record core and each run of an implementation of the block function or
+# the GHASH multiplication, and failing the module at a chosen point of a
+# call, default OFF.
 fault-injection = []
 # The ECB functions, for the ACVP tests and the benchmarks, and the raw
 # MixColumns, InvMixColumns, GHASH and KWP-check functions, for the

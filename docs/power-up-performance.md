@@ -175,6 +175,12 @@ the other two exited 0.
   extents differ from `oxi`'s.
 - **The cold, first-in-process cost of the algorithm self-tests** for
   `oxi_init` and the harness. Only `oxi` has a whole-process measurement.
+- **Part of the AES group.** The `aes` figure, and every total it is part of,
+  covers 23 self-tests: ECB, CBC, CTR, GCM and CCM once at each key size, six
+  of KW and two of KWP. It does not cover the second answers of CTR, GCM and
+  CCM, the three rejections, the inverse-cipher forms of KW and KWP, the two of
+  XTS, or the four of the TLS record keys, which seal and open one record of at
+  most 50 bytes of content for each TLS version.
 - **The self-tests of the implementations.** No figure here includes their time.
   Accelerated SHA-256, four-way Keccak, AES and GHASH code is compiled into every
   build and is part of the validated configuration. The module's acceleration

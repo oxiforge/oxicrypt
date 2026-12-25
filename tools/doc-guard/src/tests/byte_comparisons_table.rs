@@ -320,6 +320,33 @@ pub(super) const TABLE: &[Entry] = &[
         "The output buffer of a self-test, which must still hold the fill the source gives it.",
     ),
     known(AES_KAT, "xts_known_answer", &["output != *expected"]),
+    known(
+        AES_KAT,
+        "tls13_seal_known_answer",
+        &["record[..] != *vector.record"],
+    ),
+    known(
+        AES_KAT,
+        "tls13_open_known_answer",
+        &[
+            "content_type != vector.content_type",
+            "*content != *vector.content",
+            "*rest != [0u8; 1]",
+        ],
+    ),
+    known(
+        AES_KAT,
+        "tls12_seal_known_answer",
+        &["record[..] != *vector.record"],
+    ),
+    known(
+        AES_KAT,
+        "tls12_open_known_answer",
+        &[
+            "content_type != vector.content_type",
+            "*content != *vector.content",
+        ],
+    ),
     Entry {
         file: "crates/oxicrypt-aes/src/kw.rs",
         function: "kwp_icv_fault",

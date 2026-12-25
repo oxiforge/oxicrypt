@@ -35080,8 +35080,8 @@ constants:
   - name: KATS
     module: oxicrypt-aes
     type: "&[KatEntry]"
-    value: "33 algorithm self-tests, then one entry per entry of IMPLEMENTATIONS"
-    description: Power-up KAT slice for this crate, 30 known-answer tests (three ECB, three CBC, four CTR, four GCM, four CCM, seven KW and three KWP, each in both directions, and one XTS-AES-256 encryption and one decryption, each with a partial last block) and three rejection tests (a wrong GCM tag, KW integrity check value and CCM tag), then a self-test of each implementation of the AES block function and of the GHASH multiplication, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
+    value: "37 algorithm self-tests, then one entry per entry of IMPLEMENTATIONS"
+    description: Power-up KAT slice for this crate, 34 known-answer tests (three ECB, three CBC, four CTR, four GCM, four CCM, seven KW and three KWP, each in both directions, one XTS-AES-256 encryption and one decryption, each with a partial last block, and a seal and an open of one record for each TLS version, TLS 1.3 under AES-128-GCM and TLS 1.2 under AES-256-GCM) and three rejection tests (a wrong GCM tag, KW integrity check value and CCM tag), then a self-test of each implementation of the AES block function and of the GHASH multiplication, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
 
   - name: KATS
     module: oxicrypt-cmac

@@ -15,6 +15,7 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::block::KeySchedule;
+use crate::kat::TLS12_RECORD;
 use crate::modes::{gcm_encrypt_core, gf_mul};
 use crate::test_support::start_module;
 use crate::tls12_record::{open_core, seal_core};
@@ -146,16 +147,37 @@ fn vectors(section: &str) -> Vec<Vector> {
         match line {
             "{" => found.push(Vector(BTreeMap::new())),
             "]" | "]," => break,
-            _ => {
-                if let Some((name, value)) = line.split_once(": ") {
-                    let value = value.trim_end_matches(',').trim_matches('"');
-                    let fields = &mut found.last_mut().unwrap().0;
-                    fields.insert(name.trim_matches('"').to_string(), value.to_string());
-                }
-            }
+            _ => found.last_mut().unwrap().0.extend(field(line)),
         }
     }
     found
+}
+
+/// The name and the value on a line of the file, if it holds a field.
+fn field(line: &str) -> Option<(String, String)> {
+    let (name, value) = line.split_once(": ")?;
+    let value = value.trim_end_matches(',').trim_matches('"');
+    Some((name.trim_matches('"').to_string(), value.to_string()))
+}
+
+/// The constants of the two self-tests are the generator's record for them.
+#[test]
+#[cfg_attr(miri, ignore = "reads a vector file, which Miri's isolation refuses")]
+fn tls12_self_tests_hold_the_generators_record() {
+    let text = vendored("independent/tls12-records.json");
+    let lines = text.lines().map(str::trim);
+    let object = lines
+        .skip_while(|&line| line != "\"self_test\": {")
+        .skip(1)
+        .take_while(|&line| line != "}");
+    let v = Vector(object.filter_map(field).collect());
+    assert_eq!(v.text("key_bits"), "256");
+    assert_eq!(v.bytes("key"), TLS12_RECORD.key);
+    assert_eq!(v.salt(), TLS12_RECORD.iv);
+    assert_eq!(v.number("sequence_number"), TLS12_RECORD.sequence);
+    assert_eq!(v.content_type(), TLS12_RECORD.content_type);
+    assert_eq!(v.bytes("content"), TLS12_RECORD.content);
+    assert_eq!(v.bytes("record"), TLS12_RECORD.record);
 }
 
 /// The two key sizes of the generator's records, in bits.

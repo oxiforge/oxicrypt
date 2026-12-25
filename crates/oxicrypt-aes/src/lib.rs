@@ -61,7 +61,7 @@
 //!
 //! # Power-up self-tests
 //!
-//! [`KATS`] holds the algorithm self-tests of this table, 30 positive and
+//! [`KATS`] holds the algorithm self-tests of this table, 34 positive and
 //! 3 negative, and after them one entry per entry of [`IMPLEMENTATIONS`]:
 //!
 //! | Mode | AES-128 | AES-192 | AES-256 | Entries |
@@ -74,13 +74,21 @@
 //! | KW  | 1 | 2 | 4 + 1 negative | 8 |
 //! | KWP | 0 | 2 | 1 | 3 |
 //! | XTS | 0 | - | 2 | 2 |
+//! | GCM, TLS 1.3 record | 2 | - | 0 | 2 |
+//! | GCM, TLS 1.2 record | 0 | - | 2 | 2 |
 //!
-//! Each positive entry of the table but those of XTS encrypts (or wraps) the published
-//! plaintext, checks the ciphertext, then decrypts (or unwraps) it and
-//! checks the plaintext, so a failure in either direction fails the entry
-//! (FIPS 140-3 IG 10.3.A). Of the two XTS entries one encrypts and the
-//! other decrypts, each a data unit that ends in a partial block, where the
-//! two directions take the last two tweaks in opposite orders. The second AES-256 CTR entry ends inside a
+//! Each positive entry of the table but those of XTS and of the TLS records
+//! encrypts (or wraps) the published plaintext, checks the ciphertext, then
+//! decrypts (or unwraps) it and checks the plaintext, so a failure in either
+//! direction fails the entry (FIPS 140-3 IG 10.3.A). Of the two XTS entries
+//! one encrypts and the other decrypts, each a data unit that ends in a
+//! partial block, where the two directions take the last two tweaks in
+//! opposite orders. Of the two entries of each TLS version one seals a
+//! record and compares all of it, and the other opens that record and
+//! compares the content, its type and its length. That of TLS 1.3 also
+//! requires a zero in the byte that held the type. They run the code that
+//! `seal` and `open` of [`Tls13RecordKey`] and [`Tls12RecordKey`] run
+//! between their checks. The second AES-256 CTR entry ends inside a
 //! block, the second AES-256 GCM entry has a 20-byte AAD and a plaintext
 //! that ends inside a block, and the second AES-256 CCM entry has a
 //! 7-byte nonce and a payload that ends inside a block. The KW entries at AES-256 are three
@@ -97,8 +105,11 @@
 //! prints none and refers to NIST's published example values. The CBC and
 //! CTR vectors come from SP 800-38A Appendix F.2 / F.5. The others are the
 //! McGrew-Viega GCM Appendix B test cases, the NIST CAVP CCM vectors,
-//! the RFC 3394 §4 and RFC 5649 §6 examples, and the NIST ACVP-Server KW,
-//! KWP and XTS sample vectors.
+//! the RFC 3394 §4 and RFC 5649 §6 examples, the NIST ACVP-Server KW,
+//! KWP and XTS sample vectors, a TLS 1.3 record of the trace in RFC 8448
+//! §3, and a TLS 1.2 record from `scripts/gen-tls12-record-vectors.py`,
+//! which shares no code with the module and first reproduces three NIST
+//! CAVP GCM cases.
 //!
 //! ```
 //! use oxicrypt_aes::{IMPLEMENTATIONS, KATS};

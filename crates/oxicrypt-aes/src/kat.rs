@@ -37,6 +37,11 @@
 //!   * **XTS** — the NIST ACVP-Server sample vectors `ACVP-AES-XTS-2.0`,
 //!     `keyLen: 256`: tgId 5, tcId 237 (encrypt, 27 bytes) and tgId 15,
 //!     tcId 702 (decrypt, 21 bytes).
+//!   * **TLS 1.3 record** — a record of the trace in RFC 8448 §3, under
+//!     AES-128-GCM.
+//!   * **TLS 1.2 record** — a record under AES-256-GCM from
+//!     `scripts/gen-tls12-record-vectors.py`, which shares no code with
+//!     the module.
 //!
 //! The entries of [`IMPLEMENTATIONS`] have a self-test each, over the
 //! AES-256 one-block and GCM Test Case 15 vectors above. They stand last in
@@ -58,6 +63,7 @@ use crate::modes::{
     gf_mul,
 };
 use crate::xts::{Direction, xts_core};
+use crate::{tls12_record, tls13_record};
 
 // Shared SP 800-38A Appendix F plaintext (4 blocks, used by both CBC
 // and CTR vectors for all three key sizes).
@@ -1124,6 +1130,190 @@ fn xts_known_answer<const N: usize>(
     Ok(())
 }
 
+/// A TLS record under an AES-GCM key and what it protects. `IV` is the
+/// length of the version's IV value.
+pub(crate) struct RecordVector<'a, const IV: usize> {
+    pub key: &'a [u8],
+    pub iv: [u8; IV],
+    pub sequence: u64,
+    pub content_type: u8,
+    pub content: &'a [u8],
+    pub record: &'a [u8],
+}
+
+// RFC 8448 §3, "{server} send application_data record", under the key and
+// the IV of "{server} derive write traffic keys for application data". It is
+// the second record under that key, so its sequence number is 1.
+
+const RFC8448_KEY: [u8; 16] = [
+    0x9f, 0x02, 0x28, 0x3b, 0x6c, 0x9c, 0x07, 0xef, 0xc2, 0x6b, 0xb9, 0xf2, 0xac, 0x92, 0xe3, 0x56,
+];
+const RFC8448_CONTENT: [u8; 50] = [
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+    0x30, 0x31,
+];
+const RFC8448_RECORD: [u8; 72] = [
+    0x17, 0x03, 0x03, 0x00, 0x43, 0x2e, 0x93, 0x7e, 0x11, 0xef, 0x4a, 0xc7, 0x40, 0xe5, 0x38, 0xad,
+    0x36, 0x00, 0x5f, 0xc4, 0xa4, 0x69, 0x32, 0xfc, 0x32, 0x25, 0xd0, 0x5f, 0x82, 0xaa, 0x1b, 0x36,
+    0xe3, 0x0e, 0xfa, 0xf9, 0x7d, 0x90, 0xe6, 0xdf, 0xfc, 0x60, 0x2d, 0xcb, 0x50, 0x1a, 0x59, 0xa8,
+    0xfc, 0xc4, 0x9c, 0x4b, 0xf2, 0xe5, 0xf0, 0xa2, 0x1c, 0x00, 0x47, 0xc2, 0xab, 0xf3, 0x32, 0x54,
+    0x0d, 0xd0, 0x32, 0xe1, 0x67, 0xc2, 0x95, 0x5d,
+];
+pub(crate) const TLS13_RECORD: RecordVector<'static, 12> = RecordVector {
+    key: &RFC8448_KEY,
+    iv: [
+        0xcf, 0x78, 0x2b, 0x88, 0xdd, 0x83, 0x54, 0x9a, 0xad, 0xf1, 0xe9, 0x84,
+    ],
+    sequence: 1,
+    content_type: 23,
+    content: &RFC8448_CONTENT,
+    record: &RFC8448_RECORD,
+};
+
+// The record `self_test` of `vendor/nist/independent/tls12-records.json`,
+// which `scripts/gen-tls12-record-vectors.py` computes with its own AES and
+// GHASH once it has reproduced three cases of the NIST CAVP GCM set.
+
+const TLS12_KEY: [u8; 32] = [
+    0x42, 0xdb, 0x80, 0x09, 0x13, 0xd5, 0xbc, 0xde, 0x8f, 0xee, 0xdd, 0x26, 0x3c, 0x09, 0x69, 0x6b,
+    0x6d, 0x15, 0xe0, 0xf4, 0x53, 0xc7, 0x59, 0x03, 0xff, 0x99, 0x50, 0xa1, 0x1a, 0xc5, 0x26, 0x6e,
+];
+const TLS12_CONTENT: [u8; 37] = [
+    0xc5, 0x18, 0xf5, 0x73, 0xbc, 0x27, 0x2b, 0x23, 0x6d, 0xea, 0x30, 0x3a, 0xb5, 0x8c, 0xd2, 0xf6,
+    0x21, 0x46, 0x82, 0xba, 0x64, 0xb0, 0xd5, 0x6b, 0x72, 0x91, 0xbb, 0xdc, 0xc8, 0xe8, 0x18, 0x90,
+    0xa8, 0x10, 0xfb, 0xd5, 0x2a,
+];
+const TLS12_RECORD_BYTES: [u8; 66] = [
+    0x17, 0x03, 0x03, 0x00, 0x3d, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0xfd, 0xda, 0x4c,
+    0xe9, 0x81, 0x43, 0xc8, 0xc4, 0xdb, 0x73, 0xb0, 0xdb, 0xb2, 0x37, 0x73, 0x0a, 0x82, 0xd6, 0xe5,
+    0x31, 0x28, 0x64, 0xf2, 0x8a, 0x9d, 0xc6, 0x33, 0xcd, 0xe2, 0xeb, 0xc8, 0x9c, 0x0b, 0x89, 0xe1,
+    0x34, 0xbd, 0xf8, 0x62, 0xe9, 0x2f, 0x19, 0x74, 0x4b, 0xae, 0xcd, 0x10, 0x09, 0xa3, 0xf7, 0x98,
+    0x90, 0xb5,
+];
+pub(crate) const TLS12_RECORD: RecordVector<'static, 4> = RecordVector {
+    key: &TLS12_KEY,
+    iv: [0xf1, 0x1b, 0x71, 0xc9],
+    sequence: 0x1122_3344_5566_7788,
+    content_type: 23,
+    content: &TLS12_CONTENT,
+    record: &TLS12_RECORD_BYTES,
+};
+
+fn self_test_tls13_seal() -> Result<(), SelfTestFailure> {
+    tls13_seal_known_answer(&TLS13_RECORD)
+}
+
+fn self_test_tls13_open() -> Result<(), SelfTestFailure> {
+    tls13_open_known_answer(&TLS13_RECORD)
+}
+
+fn self_test_tls12_seal() -> Result<(), SelfTestFailure> {
+    tls12_seal_known_answer(&TLS12_RECORD)
+}
+
+fn self_test_tls12_open() -> Result<(), SelfTestFailure> {
+    tls12_open_known_answer(&TLS12_RECORD)
+}
+
+/// Passes when sealing the content of `vector` gives its record.
+fn tls13_seal_known_answer(vector: &RecordVector<'_, 12>) -> Result<(), SelfTestFailure> {
+    let mut k = EcbKey::new();
+    k.set_key(vector.key).map_err(|_| SelfTestFailure)?;
+    let mut record = [0u8; RFC8448_RECORD.len()];
+    tls13_record::seal_core(
+        &k,
+        &gf_mul,
+        &vector.iv,
+        vector.sequence,
+        vector.content_type,
+        vector.content,
+        &mut record,
+    )
+    .map_err(|_| SelfTestFailure)?;
+    if record[..] != *vector.record {
+        return Err(SelfTestFailure);
+    }
+    Ok(())
+}
+
+/// Passes when opening the record of `vector` gives its content, with its
+/// type and length, and leaves the output after the content zero.
+fn tls13_open_known_answer(vector: &RecordVector<'_, 12>) -> Result<(), SelfTestFailure> {
+    let mut k = EcbKey::new();
+    k.set_key(vector.key).map_err(|_| SelfTestFailure)?;
+    // The content type follows the content.
+    let mut inner = [0u8; RFC8448_CONTENT.len() + 1];
+    let opened = tls13_record::open_core(
+        &k,
+        &gf_mul,
+        &vector.iv,
+        vector.sequence,
+        vector.record,
+        &mut inner,
+    )
+    .map_err(|_| SelfTestFailure)?;
+    let Some((content_type, len)) = opened else {
+        return Err(SelfTestFailure);
+    };
+    let (Some(content), Some(rest)) = (inner.get(..len), inner.get(len..)) else {
+        return Err(SelfTestFailure);
+    };
+    if content_type != vector.content_type || *content != *vector.content {
+        return Err(SelfTestFailure);
+    }
+    if *rest != [0u8; 1] {
+        return Err(SelfTestFailure);
+    }
+    Ok(())
+}
+
+/// Passes when sealing the content of `vector` gives its record.
+fn tls12_seal_known_answer(vector: &RecordVector<'_, 4>) -> Result<(), SelfTestFailure> {
+    let mut k = EcbKey::new();
+    k.set_key(vector.key).map_err(|_| SelfTestFailure)?;
+    let mut record = [0u8; TLS12_RECORD_BYTES.len()];
+    tls12_record::seal_core(
+        &k,
+        &gf_mul,
+        &vector.iv,
+        vector.sequence,
+        vector.content_type,
+        vector.content,
+        &mut record,
+    )
+    .map_err(|_| SelfTestFailure)?;
+    if record[..] != *vector.record {
+        return Err(SelfTestFailure);
+    }
+    Ok(())
+}
+
+/// Passes when opening the record of `vector` gives its content, with its
+/// type and length.
+fn tls12_open_known_answer(vector: &RecordVector<'_, 4>) -> Result<(), SelfTestFailure> {
+    let mut k = EcbKey::new();
+    k.set_key(vector.key).map_err(|_| SelfTestFailure)?;
+    let mut content = [0u8; TLS12_CONTENT.len()];
+    let (content_type, len) = tls12_record::open_core(
+        &k,
+        &gf_mul,
+        &vector.iv,
+        vector.sequence,
+        vector.record,
+        &mut content,
+    )
+    .map_err(|_| SelfTestFailure)?;
+    let Some(content) = content.get(..len) else {
+        return Err(SelfTestFailure);
+    };
+    if content_type != vector.content_type || *content != *vector.content {
+        return Err(SelfTestFailure);
+    }
+    Ok(())
+}
+
 /// The implementations of each operation of this crate that has more than
 /// one, in the order the acceleration setting tries them, the portable one
 /// last.
@@ -1161,7 +1351,7 @@ pub const IMPLEMENTATIONS: &[Implementation] = &[
 /// The entries of [`KATS`] that test an algorithm. The others test one
 /// implementation of [`IMPLEMENTATIONS`] each.
 #[cfg(test)]
-pub(crate) const ALGORITHM_SELF_TESTS: usize = 33;
+pub(crate) const ALGORITHM_SELF_TESTS: usize = 37;
 
 /// The power-up self-tests of this crate, in the order they run: those of
 /// its algorithms, then one of every entry of [`IMPLEMENTATIONS`].
@@ -1299,6 +1489,22 @@ pub const KATS: &[KatEntry] = &[
         run: self_test_xts_aes256_decrypt,
     },
     KatEntry {
+        name: "AES-128-GCM TLS 1.3 record KAT (RFC 8448 §3, seal)",
+        run: self_test_tls13_seal,
+    },
+    KatEntry {
+        name: "AES-128-GCM TLS 1.3 record KAT (RFC 8448 §3, open)",
+        run: self_test_tls13_open,
+    },
+    KatEntry {
+        name: "AES-256-GCM TLS 1.2 record KAT (independent generator, seal)",
+        run: self_test_tls12_seal,
+    },
+    KatEntry {
+        name: "AES-256-GCM TLS 1.2 record KAT (independent generator, open)",
+        run: self_test_tls12_open,
+    },
+    KatEntry {
         name: "AES-256 block KAT (one block, and McGrew-Viega GCM test case 15) (aes-ni)",
         run: implementations::self_test_block_aes_ni,
     },
@@ -1319,13 +1525,30 @@ pub const KATS: &[KatEntry] = &[
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
+    #[cfg(feature = "fault-injection")]
+    use super::ALGORITHM_SELF_TESTS;
     use super::{
         ACVP_XTS_DEC_CT, ACVP_XTS_DEC_KEY, ACVP_XTS_DEC_PT, ACVP_XTS_DEC_TWEAK, ACVP_XTS_ENC_CT,
-        ACVP_XTS_ENC_KEY, ACVP_XTS_ENC_PT, ACVP_XTS_ENC_TWEAK, KATS,
+        ACVP_XTS_ENC_KEY, ACVP_XTS_ENC_PT, ACVP_XTS_ENC_TWEAK, EcbKey, KATS, RFC8448_CONTENT,
+        RecordVector, TLS12_RECORD, TLS13_RECORD, gf_mul, tls12_open_known_answer,
+        tls12_seal_known_answer, tls13_open_known_answer, tls13_seal_known_answer,
     };
+    use crate::block::KeySize;
+    #[cfg(feature = "fault-injection")]
+    use crate::observe::seam::take_record_core_calls;
+    use crate::record_key::{self, RecordKey};
+    #[cfg(feature = "fault-injection")]
+    use crate::seam::{FailurePoint, fail_at};
     use crate::test_support::{UNSIGNED_TEST_BINARY, isolated, start_module};
+    use crate::tls13_record::open_core;
+    use crate::tls13_record_tests::record_of_zeros;
     use crate::xts::{Direction, vectors::acvp_cases};
-    use oxicrypt_module::{State, initialize_with_tests, state};
+    use crate::{ModeError, Tls12RecordKey, Tls13RecordKey};
+    use oxicrypt_module::{
+        Error, KatEntry, SelfTestFailure, State, initialize_with_tests, require_self_test_started,
+        state,
+    };
+    use oxicrypt_platform::process_id;
 
     /// Makes the module operational and runs the function of the [`KATS`]
     /// entry called `name`. It pins the entry's name and requires its
@@ -1362,6 +1585,125 @@ mod tests {
         );
         run_named(
             "XTS-AES-256 KAT (NIST ACVP-Server sample tcId 702, decrypt, partial last block)",
+        );
+    }
+
+    type RecordTest<const IV: usize> = fn(&RecordVector<'_, IV>) -> Result<(), SelfTestFailure>;
+
+    fn assert_compares_whole<const IV: usize>(
+        vector: &RecordVector<'_, IV>,
+        seal: RecordTest<IV>,
+        open: RecordTest<IV>,
+    ) {
+        assert_eq!(seal(vector), Ok(()));
+        assert_eq!(open(vector), Ok(()));
+        // Under Miri the first and the last byte.
+        let bytes = |len: usize| (0..len).step_by(if cfg!(miri) { len - 1 } else { 1 });
+        for at in bytes(vector.record.len()) {
+            let mut record = vector.record.to_vec();
+            record[at] ^= 0x01;
+            let changed = RecordVector {
+                record: &record,
+                ..*vector
+            };
+            assert_eq!(seal(&changed), Err(SelfTestFailure), "record byte {at}");
+        }
+        for at in bytes(vector.content.len()) {
+            let mut content = vector.content.to_vec();
+            content[at] ^= 0x01;
+            let changed = RecordVector {
+                content: &content,
+                ..*vector
+            };
+            assert_eq!(open(&changed), Err(SelfTestFailure), "content byte {at}");
+        }
+        let changed = RecordVector {
+            content_type: vector.content_type ^ 0x01,
+            ..*vector
+        };
+        assert_eq!(open(&changed), Err(SelfTestFailure), "content type");
+        let longer = [vector.content, &[0]].concat();
+        for content in [&longer, &vector.content[..vector.content.len() - 1]] {
+            let changed = RecordVector { content, ..*vector };
+            assert_eq!(open(&changed), Err(SelfTestFailure), "{}", content.len());
+        }
+    }
+
+    /// A seal fails on any byte of the record that differs, and an open on
+    /// any byte of the content, on its type and on its length.
+    #[test]
+    fn record_known_answers_are_compared_whole() {
+        start_module();
+        assert_compares_whole(
+            &TLS13_RECORD,
+            tls13_seal_known_answer,
+            tls13_open_known_answer,
+        );
+        assert_compares_whole(
+            &TLS12_RECORD,
+            tls12_seal_known_answer,
+            tls12_open_known_answer,
+        );
+    }
+
+    /// An open fails on a record whose tag does not verify, and that of
+    /// TLS 1.3 on a record that verifies and holds no content type.
+    #[test]
+    fn record_opens_fail_on_a_refused_record() {
+        fn assert_fails<const IV: usize>(
+            vector: &RecordVector<'_, IV>,
+            record: &[u8],
+            open: RecordTest<IV>,
+        ) {
+            let changed = RecordVector { record, ..*vector };
+            assert_eq!(open(&changed), Err(SelfTestFailure));
+        }
+        fn with_changed_tag(record: &[u8]) -> std::vec::Vec<u8> {
+            let mut record = record.to_vec();
+            *record.last_mut().unwrap() ^= 0x01;
+            record
+        }
+
+        start_module();
+        let (v13, v12) = (&TLS13_RECORD, &TLS12_RECORD);
+        assert_fails(v13, &with_changed_tag(v13.record), tls13_open_known_answer);
+        assert_fails(v12, &with_changed_tag(v12.record), tls12_open_known_answer);
+
+        let mut inner = [0xa5u8; RFC8448_CONTENT.len() + 1];
+        let zeros = record_of_zeros(v13.key, &v13.iv, v13.sequence, inner.len());
+        let mut key = EcbKey::new();
+        key.set_key(v13.key).unwrap();
+        let opened = open_core(&key, &gf_mul, &v13.iv, v13.sequence, &zeros, &mut inner);
+        assert_eq!(opened, Ok(None), "the record must verify");
+        assert_fails(v13, &zeros, tls13_open_known_answer);
+    }
+
+    /// The function of each algorithm entry fails when the module fails as
+    /// its key is set, and when the module fails at its first block.
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    fn algorithm_self_tests_fail_when_refused() {
+        let settings: std::vec::Vec<_> = KATS[..ALGORITHM_SELF_TESTS]
+            .iter()
+            .flat_map(|entry| ["key", "block"].map(|at| std::format!("{at}: {}", entry.name)))
+            .collect();
+        let settings: std::vec::Vec<_> = settings.iter().map(std::string::String::as_str).collect();
+        isolated(
+            "kat::tests::algorithm_self_tests_fail_when_refused",
+            &settings,
+            |setting| {
+                let (at, name) = setting.split_once(": ").unwrap();
+                let point = match at {
+                    "key" => FailurePoint::KeyExpanded,
+                    "block" => FailurePoint::BlockCall,
+                    _ => panic!("{at:?} is no failure point of this test"),
+                };
+                let entry = KATS.iter().find(|e| e.name == name).unwrap();
+                start_module();
+                fail_at(point, 0);
+                assert_eq!((entry.run)(), Err(SelfTestFailure));
+                assert_eq!(state(), State::Error);
+            },
         );
     }
 
@@ -1417,5 +1759,227 @@ mod tests {
             initialize_with_tests(UNSIGNED_TEST_BINARY, KATS).unwrap();
             assert_eq!(state(), State::Operational);
         });
+    }
+
+    /// Sets `key` for `direction` with the values of `vector`, in the state
+    /// `SelfTest` too, where the public setters refuse. A seal starts at
+    /// number 0, because that of a vector may be over the limit of a seal
+    /// key.
+    fn set_ungated<const IV: usize>(
+        key: &mut RecordKey<IV>,
+        vector: &RecordVector<'_, IV>,
+        direction: record_key::Direction,
+    ) {
+        let size = KeySize::of(vector.key.len()).unwrap();
+        key.schedule
+            .set(vector.key, size, require_self_test_started)
+            .unwrap();
+        key.iv = vector.iv;
+        key.direction = Some(direction);
+        key.process = process_id();
+        key.sequence = match direction {
+            record_key::Direction::Seal => 0,
+            record_key::Direction::Open => vector.sequence,
+        };
+    }
+
+    /// Calls the public seal and open of each version on a usable key. A
+    /// refusal must leave the output and the key as they were.
+    fn call_record_services() -> [Result<(), ModeError>; 4] {
+        use record_key::Direction::{Open, Seal};
+
+        let (v13, v12) = (&TLS13_RECORD, &TLS12_RECORD);
+        let mut seal13 = Tls13RecordKey::new();
+        set_ungated(&mut seal13.key, v13, Seal);
+        let mut open13 = Tls13RecordKey::new();
+        set_ungated(&mut open13.key, v13, Open);
+        let mut seal12 = Tls12RecordKey::new();
+        set_ungated(&mut seal12.key, v12, Seal);
+        let mut open12 = Tls12RecordKey::new();
+        set_ungated(&mut open12.key, v12, Open);
+
+        let numbers = |keys: [&Tls13RecordKey; 2], others: [&Tls12RecordKey; 2]| {
+            let [a, b] = keys.map(|k| (k.key.sequence, k.records_left()));
+            let [c, d] = others.map(|k| (k.key.sequence, k.records_left()));
+            [a, b, c, d]
+        };
+        let before = numbers([&seal13, &open13], [&seal12, &open12]);
+        let mut outputs = [[0xa5u8; 80]; 4];
+        let [a, b, c, d] = &mut outputs;
+        let results = [
+            seal13.seal(v13.content_type, v13.content, 0, a).map(drop),
+            open13.open(v13.record, b).map(drop),
+            seal12.seal(v12.content_type, v12.content, c).map(drop),
+            open12.open(v12.record, d).map(drop),
+        ];
+        let after = numbers([&seal13, &open13], [&seal12, &open12]);
+        for (i, result) in results.iter().enumerate() {
+            let refused = result.is_err();
+            assert_eq!(outputs[i] == [0xa5; 80], refused, "output {i}");
+            assert_eq!(before[i] == after[i], refused, "key {i}");
+        }
+        results
+    }
+
+    /// Called from inside a self-test, a public seal or open is refused at
+    /// its entry. The same calls succeed once the module is operational.
+    #[test]
+    #[cfg_attr(miri, ignore = "starts a child process")]
+    fn record_services_are_refused_in_a_self_test() {
+        isolated(
+            "kat::tests::record_services_are_refused_in_a_self_test",
+            &["self-test"],
+            |_| {
+                let test = KatEntry {
+                    name: "record services",
+                    run: || {
+                        let refused = ModeError::Module(Error::NotOperational {
+                            current: State::SelfTest,
+                        });
+                        assert_eq!(call_record_services(), [Err(refused); 4]);
+                        Ok(())
+                    },
+                };
+                initialize_with_tests(UNSIGNED_TEST_BINARY, &[test]).unwrap();
+                assert_eq!(call_record_services(), [Ok(()); 4]);
+            },
+        );
+    }
+
+    /// A self-test of the record keys, beside its entry of [`KATS`].
+    #[cfg(feature = "fault-injection")]
+    struct RecordEntry {
+        name: &'static str,
+        /// One call of the public function.
+        public: fn(),
+        /// The self-test with one byte changed of the record it expects, in
+        /// the ciphertext, or of the content.
+        changed: fn() -> Result<(), SelfTestFailure>,
+    }
+
+    #[cfg(feature = "fault-injection")]
+    const CHANGED_BYTE: usize = 20;
+
+    #[cfg(feature = "fault-injection")]
+    fn changed_record<const IV: usize>(
+        vector: &RecordVector<'_, IV>,
+        run: RecordTest<IV>,
+    ) -> Result<(), SelfTestFailure> {
+        let mut record = vector.record.to_vec();
+        record[CHANGED_BYTE] ^= 0x01;
+        run(&RecordVector {
+            record: &record,
+            ..*vector
+        })
+    }
+
+    #[cfg(feature = "fault-injection")]
+    fn changed_content<const IV: usize>(
+        vector: &RecordVector<'_, IV>,
+        run: RecordTest<IV>,
+    ) -> Result<(), SelfTestFailure> {
+        let mut content = vector.content.to_vec();
+        content[CHANGED_BYTE] ^= 0x01;
+        run(&RecordVector {
+            content: &content,
+            ..*vector
+        })
+    }
+
+    #[cfg(feature = "fault-injection")]
+    const RECORD_ENTRIES: [RecordEntry; 4] = [
+        RecordEntry {
+            name: "AES-128-GCM TLS 1.3 record KAT (RFC 8448 §3, seal)",
+            public: || {
+                let mut key = Tls13RecordKey::new();
+                key.set_seal_key(TLS13_RECORD.key, &TLS13_RECORD.iv)
+                    .unwrap();
+                key.seal(23, TLS13_RECORD.content, 0, &mut [0; 80]).unwrap();
+            },
+            changed: || changed_record(&TLS13_RECORD, tls13_seal_known_answer),
+        },
+        RecordEntry {
+            name: "AES-128-GCM TLS 1.3 record KAT (RFC 8448 §3, open)",
+            public: || {
+                let mut key = Tls13RecordKey::new();
+                key.set_open_key(TLS13_RECORD.key, &TLS13_RECORD.iv)
+                    .unwrap();
+                key.preset_sequence(TLS13_RECORD.sequence);
+                key.open(TLS13_RECORD.record, &mut [0; 80]).unwrap();
+            },
+            changed: || changed_content(&TLS13_RECORD, tls13_open_known_answer),
+        },
+        RecordEntry {
+            name: "AES-256-GCM TLS 1.2 record KAT (independent generator, seal)",
+            public: || {
+                let mut key = Tls12RecordKey::new();
+                key.set_seal_key(TLS12_RECORD.key, &TLS12_RECORD.iv)
+                    .unwrap();
+                key.seal(23, TLS12_RECORD.content, &mut [0; 80]).unwrap();
+            },
+            changed: || changed_record(&TLS12_RECORD, tls12_seal_known_answer),
+        },
+        RecordEntry {
+            name: "AES-256-GCM TLS 1.2 record KAT (independent generator, open)",
+            public: || {
+                let mut key = Tls12RecordKey::new();
+                key.set_open_key(TLS12_RECORD.key, &TLS12_RECORD.iv)
+                    .unwrap();
+                key.preset_sequence(TLS12_RECORD.sequence);
+                key.open(TLS12_RECORD.record, &mut [0; 80]).unwrap();
+            },
+            changed: || changed_content(&TLS12_RECORD, tls12_open_known_answer),
+        },
+    ];
+
+    /// Each entry enters the core that its public function enters, once.
+    #[cfg(feature = "fault-injection")]
+    fn assert_cores_are_shared() {
+        start_module();
+        let mut cores = std::vec::Vec::new();
+        for RecordEntry { name, public, .. } in RECORD_ENTRIES {
+            let entry = KATS.iter().find(|e| e.name == name).unwrap();
+            let _ = take_record_core_calls();
+            public();
+            let (calls, core) = take_record_core_calls();
+            assert_eq!(calls, 1, "{name}: the public function");
+            assert_eq!((entry.run)(), Ok(()), "{name}");
+            assert_eq!(take_record_core_calls(), (calls, core), "{name}");
+            assert!(!cores.contains(&core), "{name}: the core of another entry");
+            cores.push(core);
+        }
+    }
+
+    /// The self-tests of the record keys run the cores of the public
+    /// functions, and one that fails takes the module to its error state.
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    fn record_key_self_tests() {
+        let [a, b, c, d] = RECORD_ENTRIES.map(|entry| entry.name);
+        isolated(
+            "kat::tests::record_key_self_tests",
+            &["cores", "unchanged", a, b, c, d],
+            |setting| {
+                if setting == "cores" {
+                    assert_cores_are_shared();
+                    return;
+                }
+                let mut entries = KATS.to_vec();
+                let changed = RECORD_ENTRIES.iter().find(|e| e.name == setting);
+                let Some(RecordEntry { name, changed, .. }) = changed else {
+                    assert_eq!(setting, "unchanged");
+                    initialize_with_tests(UNSIGNED_TEST_BINARY, &entries).unwrap();
+                    assert_eq!(state(), State::Operational);
+                    return;
+                };
+                let entry = entries.iter_mut().find(|e| e.name == *name).unwrap();
+                entry.run = *changed;
+                assert_eq!(
+                    initialize_with_tests(UNSIGNED_TEST_BINARY, &entries),
+                    Err(Error::SelfTestFailed { test: name })
+                );
+                assert_eq!(state(), State::Error);
+            },
+        );
     }
 }

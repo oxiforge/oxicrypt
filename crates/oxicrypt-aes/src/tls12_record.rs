@@ -16,6 +16,7 @@ use oxicrypt_module::{Error, Service, require_operational};
 use oxicrypt_zeroize::zeroize;
 
 use crate::modes::{BlockCipher, ModeError, gcm_decrypt_core, gcm_encrypt_core, gf_mul, release};
+use crate::observe;
 use crate::record_key::{Direction, HEADER_LEN, MAX_CONTENT_LEN, RecordKey, TAG_LEN, body_len};
 use crate::wipe::{Wiped, WipedBuffer};
 
@@ -379,6 +380,7 @@ pub(crate) fn seal_core<B: BlockCipher, M: Fn(&mut [u8; 16], &[u8; 16])>(
     content: &[u8],
     record: &mut [u8],
 ) -> Result<(), ModeError> {
+    observe::record_core_entered();
     let Some((header, body)) = record.split_first_chunk_mut::<HEADER_LEN>() else {
         return Err(ModeError::LengthMismatch);
     };
@@ -430,6 +432,7 @@ pub(crate) fn open_core<B: BlockCipher, M: Fn(&mut [u8; 16], &[u8; 16])>(
     record: &[u8],
     content: &mut [u8],
 ) -> Result<(u8, usize), ModeError> {
+    observe::record_core_entered();
     let Some((&[content_type, major, minor, _, _], body)) =
         record.split_first_chunk::<HEADER_LEN>()
     else {

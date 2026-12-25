@@ -11,6 +11,7 @@ use oxicrypt_module::Error;
 use std::vec::Vec;
 
 use crate::block::KeySchedule;
+use crate::kat::TLS13_RECORD;
 use crate::modes::{gcm_encrypt_core, gf_mul};
 use crate::test_support::start_module;
 use crate::tls13_record::seal_core;
@@ -340,6 +341,20 @@ fn tls13_open_reads_the_trace() {
         }
     }
     assert_eq!(records, 7);
+}
+
+/// The constants of the two self-tests are the application data record of
+/// the server in the trace.
+#[test]
+fn tls13_self_tests_hold_a_record_of_the_trace() {
+    let [_, _, server, _] = trace();
+    assert_eq!(server.key, TLS13_RECORD.key);
+    assert_eq!(server.iv, TLS13_RECORD.iv);
+    let sent = &server.sent[usize::try_from(TLS13_RECORD.sequence).unwrap()];
+    assert_eq!(sent.message, "{server} send application_data record");
+    assert_eq!(sent.content_type, TLS13_RECORD.content_type);
+    assert_eq!(sent.payload, TLS13_RECORD.content);
+    assert_eq!(sent.record, TLS13_RECORD.record);
 }
 
 // ----- records the tests build -----
