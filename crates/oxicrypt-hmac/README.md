@@ -21,6 +21,27 @@ New to oxicrypt? Start with
 [`oxicrypt-module`](https://crates.io/crates/oxicrypt-module) — it defines the
 cryptographic boundary and runs the power-up self-tests.
 
+## Checking a received MAC
+
+`verify` computes the MAC, compares it with the one received and does not
+return it. It takes the whole MAC only.
+
+```rust
+use oxicrypt_hmac::{HmacSha256, MacError};
+
+fn authentic(message: &[u8], received: &[u8; 32]) -> Result<bool, MacError> {
+    let mut mac = HmacSha256::new(b"a key of at least fourteen bytes")?;
+    mac.update(message);
+    match mac.verify(received) {
+        Ok(()) => Ok(true),
+        Err(MacError::Mismatch) => Ok(false),
+        Err(refused) => Err(refused),
+    }
+}
+```
+
+`finalize_into` makes a MAC.
+
 ## Validation status
 
 oxicrypt holds **no NIST certificate**. Its algorithms are graded on NIST's ACVP

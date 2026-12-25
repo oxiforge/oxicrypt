@@ -411,9 +411,9 @@ struct Documented {
     doc: String,
 }
 
-/// The public functions of `src` that return `Result<_, Error>` and are not
-/// hidden from the documentation. The self-tests, which return another
-/// error, are left out.
+/// The public functions of `src` that return a `Result` and are not hidden
+/// from the documentation. The self-tests, which return `SelfTestFailure`,
+/// are left out.
 fn fallible_fns(module: &'static str, src: &str) -> Vec<Documented> {
     pub_fns(src)
         .into_iter()
@@ -621,6 +621,21 @@ fn rust_order(module: &str, name: &str) -> Option<Vec<Cause>> {
                 &["when the message passed the length bound of the hash"],
             ),
         ],
+        ("oxicrypt-hmac", "Hmac", "verify") => vec![
+            (
+                "NotOperational",
+                &[
+                    "unless the module is operational before the computation and after the \
+                     comparison",
+                    "when an update found it outside the operational and self-test states",
+                ],
+            ),
+            (
+                "InvalidInput",
+                &["when the message passed the length bound of the hash"],
+            ),
+            ("Mismatch", &["is not the MAC of the message under the key"]),
+        ],
         ("oxicrypt-xof", "", _) => vec![BEFORE_AND_AFTER, NOT_PERMITTED],
         ("oxicrypt-xof", _, "new") => vec![UNLESS_OPERATIONAL, NOT_PERMITTED],
         ("oxicrypt-xof", _, "squeeze") if ty.ends_with("Reader") => vec![(
@@ -825,6 +840,7 @@ fn manifest_names(f: &Documented) -> Vec<String> {
     match (f.module, f.name.as_str()) {
         ("oxicrypt-hmac", "Hmac::new") => HMACS.iter().map(|h| format!("Hmac{h}::new")).collect(),
         ("oxicrypt-hmac", "Hmac::finalize_into") => vec!["HmacSha256::finalize_into".to_owned()],
+        ("oxicrypt-hmac", "Hmac::verify") => vec!["HmacSha256::verify".to_owned()],
         ("oxicrypt-sha", name) if name.starts_with("Sha3::") => vec![format!("sha3::{name}")],
         ("oxicrypt-sha", name) if name.starts_with("Sponge::") => vec![format!("keccak::{name}")],
         (_, name) => vec![name.to_owned()],
@@ -878,9 +894,24 @@ fn entry_fault(
         })
 }
 
-/// What the `# Errors` section `errors` of `what` lacks of `due`.
+/// `due` as the manifest lists it for `name`: `Hmac::verify` returns each
+/// error of the module inside `MacError::Module`.
+fn as_listed(name: &str, due: &[Cause]) -> Vec<Cause> {
+    due.iter()
+        .map(|(error, causes)| match *error {
+            "NotOperational" | "InvalidInput" if name == "Hmac::verify" => ("Module", *causes),
+            error => (error, *causes),
+        })
+        .collect()
+}
+
+/// What the `# Errors` section `errors` of `what` lacks of `due`. The variant
+/// of `MacError` that carries an error of the module is no error of its own.
 fn section_faults(what: &str, errors: &str, due: &[Cause]) -> Vec<String> {
-    let named = mode_errors_named(errors);
+    let errors = errors
+        .replace("[`MacError::Module`]", "a refusal")
+        .replace("MacError::", "Error::");
+    let named = mode_errors_named(&errors);
     let order: Vec<&str> = due.iter().map(|(error, _)| *error).collect();
     if named != order {
         return vec![format!("{what}: `# Errors` names {named:?}, due {order:?}")];
@@ -912,7 +943,7 @@ fn order_faults(all: &[Documented], manifest: &[ManifestFn]) -> Vec<String> {
                 manifest,
                 f.module,
                 &name,
-                &due,
+                &as_listed(&f.name, &due),
                 f.module != BINDINGS,
             ));
         }
@@ -939,7 +970,7 @@ fn hash_error_order_documented() {
             count("oxicrypt-xof"),
             count(BINDINGS)
         ],
-        [47, 2, 12, 38],
+        [47, 3, 12, 38],
         "the fallible functions of the family"
     );
     let text = read_source(MANIFEST);
@@ -974,6 +1005,11 @@ fn hash_error_order_documented() {
         "The key is under 14 or over 65,536 bytes",
         "The key is under 1 or over 65,536 bytes",
     );
+    let faults = order_faults(&all, &manifest_fns(&other));
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    // The entry of a verification without its answer for a wrong MAC.
+    let mismatch = "        - name: Mismatch\n          condition: mac is not the MAC";
+    let other = changed(&text, mismatch, &mismatch.replace("Mismatch", "Other"));
     let faults = order_faults(&all, &manifest_fns(&other));
     assert_eq!(faults.len(), 1, "{faults:?}");
 

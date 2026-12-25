@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `oxicrypt-zeroize` has `zeroize_m128` and `zeroize_m256` on x86-64.
 - `oxicrypt-sha` has `finalize_into` on the ten SHA-2 and SHA-3 types and a one-shot `*_into` function for each, which write the digest into the caller's array only on success. Use the by-value forms for public input only.
 - `Hmac::finalize_into` in `oxicrypt-hmac` consumes the object and writes the whole MAC into the caller's array.
+- `Hmac::verify` in `oxicrypt-hmac` checks a received MAC of the full length, with the comparison made inside the module. It returns `MacError::Mismatch` for a wrong MAC and `MacError::Module` when the module refuses the call.
 - `oxicrypt-xof` has `shake128_into` and `shake256_into`, and `into_reader` on `Shake128` and `Shake256`, which returns a `Shake128Reader` or `Shake256Reader` that can only squeeze.
 - `oxicrypt-sha`, `oxicrypt-hmac`, `oxicrypt-sha-accel`, `oxicrypt-keccak-accel` and `oxicrypt-aes-accel` have the cargo feature `fault-injection`, default off, for tests.
 - C handles that take a message in parts: `OxiHash` for the ten SHA-2 and SHA-3 digests, `OxiHmac` for the seven HMACs and `OxiShake` for SHAKE128 and SHAKE256, with a constructor per algorithm (`oxi_sha256_new`, `oxi_hmac_sha256_new`, `oxi_shake128_new`), `_update`, `_finalize` or `oxi_shake_squeeze`, and `_free`.

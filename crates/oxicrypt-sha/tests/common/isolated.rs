@@ -5,7 +5,11 @@
 
 /// Set in the child process that runs a case, to the process that started it
 /// and the name of the case.
-const CHILD: &str = "OXICRYPT_TEST_CASE";
+pub const CHILD: &str = "OXICRYPT_TEST_CASE";
+
+/// Before the name of a case on the line the child writes once its body has
+/// returned.
+const RAN: &str = "ran the case ";
 
 /// The arguments the child is started with, after the test's name.
 const CHILD_ARGS: [&str; 2] = ["--exact", "--test-threads=1"];
@@ -14,8 +18,8 @@ const CHILD_ARGS: [&str; 2] = ["--exact", "--test-threads=1"];
 /// `name` in the module `module` (`module_path!()`).
 ///
 /// In the parent it re-executes this binary for that one test and checks
-/// that exactly it ran and passed. In the child it runs the body of the
-/// case the child was started for and skips the others.
+/// that exactly it ran and passed, and that `body` ran. In the child it runs
+/// the body of the case the child was started for and skips the others.
 pub fn isolated_case(module: &str, name: &str, case: &str, body: impl FnOnce()) {
     if let Ok(value) = std::env::var(CHILD) {
         // The parent's own arguments and, where a process can tell, its
@@ -35,6 +39,10 @@ pub fn isolated_case(module: &str, name: &str, case: &str, body: impl FnOnce()) 
         );
         if wanted == case {
             body();
+            // Written to the handle: the test harness keeps what a passing
+            // test prints with `println!`.
+            let line = std::format!("\n{RAN}{case}\n");
+            std::io::Write::write_all(&mut std::io::stdout(), line.as_bytes()).unwrap();
         }
         return;
     }
@@ -53,6 +61,11 @@ pub fn isolated_case(module: &str, name: &str, case: &str, body: impl FnOnce()) 
         out.status.success() && stdout.contains("test result: ok. 1 passed"),
         "{test} [{case}] did not pass in its own process:\n{stdout}{}",
         std::string::String::from_utf8_lossy(&out.stderr)
+    );
+    let ran = std::format!("{RAN}{case}");
+    assert!(
+        stdout.lines().any(|line| line == ran),
+        "{test} [{case}] ran no such case in its own process:\n{stdout}"
     );
 }
 

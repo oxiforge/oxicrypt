@@ -56,12 +56,17 @@ fn unwiped(source: &str) -> Vec<(String, usize)> {
         .collect()
 }
 
-/// Whether `code` binds one new array to a zeroizing local.
+/// Whether `code` binds one new array, plain or as the `ComputedMac` of a
+/// verification, to a zeroizing local.
 fn zeroizing(code: &str) -> bool {
     code.strip_prefix("let mut ")
-        .and_then(|rest| rest.split_once(" = Zeroizing::new([0u8; "))
-        .is_some_and(|(name, size)| {
-            name.chars().all(|c| c.is_alphanumeric() || c == '_') && matches!(size, "B]);" | "L]);")
+        .and_then(|rest| rest.split_once(" = Zeroizing::new("))
+        .is_some_and(|(name, array)| {
+            name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && matches!(
+                    array,
+                    "[0u8; B]);" | "[0u8; L]);" | "ComputedMac([0u8; L]));"
+                )
         })
 }
 
@@ -118,6 +123,16 @@ fn the_scan_flags_every_other_way_to_hold_an_array() {
         assert_eq!(found.len(), 1, "{planted}");
         assert_eq!(found[0].0, "absorb_key", "{planted}");
     }
+
+    let zeroizing = "let mut computed = Zeroizing::new(ComputedMac([0u8; L]));";
+    for planted in [
+        "let mut computed = ComputedMac([0u8; L]);",
+        "let mut computed = ComputedMac([0u8; L]); oxicrypt_zeroize::zeroize(&mut computed.0);",
+    ] {
+        let found = unwiped(&source.replace(zeroizing, planted));
+        let functions: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(functions, ["verify", "verify_in_place"], "{planted}");
+    }
 }
 
 /// A copy that is built from no `[0u8; N]` is still a `let`.
@@ -151,4 +166,14 @@ fn the_scan_flags_every_other_let() {
         assert_eq!(found.len(), 1, "{to}");
         assert_eq!(found[0].0, function, "{to}");
     }
+
+    // The two verify functions hold the same comparison.
+    let compared = "let equal = oxicrypt_module::ct_eq(&computed.0, mac);";
+    assert_eq!(source.matches(compared).count(), 2);
+    let copied = format!("let copy = computed.0; {compared}");
+    let found: Vec<&str> = unlisted(&source.replace(compared, &copied))
+        .into_iter()
+        .map(|(function, _)| function)
+        .collect();
+    assert_eq!(found, ["verify", "verify_in_place"]);
 }

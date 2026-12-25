@@ -140,13 +140,19 @@ derivation over it use it internally.
 ## HMAC — `oxicrypt_hmac`
 
 All 11 types share: `new(key: &[u8]) -> Result<Self, Error>`,
-`update(&mut self, data: &[u8])` and
+`update(&mut self, data: &[u8])`,
 `finalize_into(self, out: &mut [u8; L]) -> Result<(), Error>`, which writes
-the whole MAC.
+the whole MAC, and `verify(self, mac: &[u8; L]) -> Result<(), MacError>`, which
+checks a received one.
 
 `new` accepts a key of 14 to 65,536 bytes and returns `Error::InvalidInput`
 for any other: SP 800-131A Rev. 2 disallows a key under 112 bits for HMAC
-generation.
+generation. The same bounds apply to a key used with `verify`.
+
+`verify` returns `MacError::Mismatch` when `mac` is not the MAC of the message
+under the key, and `MacError::Module`, carrying an `oxicrypt_module::Error`,
+when the module refuses the call. It verifies the whole MAC only, and does not
+return the MAC it computed. `MacError` is non-exhaustive.
 
 | Type | Output | Hash |
 |------|--------|------|

@@ -12,6 +12,9 @@ use oxicrypt_module::{Error, State, state};
 const CHILD: &str = "OXICRYPT_STATE_GUARD_CHILD";
 /// Names the one case a child process runs, for a test with several.
 const CASE: &str = "OXICRYPT_STATE_GUARD_CASE";
+/// Before the name of a case on the line the child writes once its body has
+/// returned.
+const RAN: &str = "ran the case ";
 
 /// The entry of `oxicrypt_integrity::KATS` named `name`.
 fn entry(name: &str) -> oxicrypt_module::KatEntry {
@@ -32,11 +35,15 @@ fn isolated(name: &str, body: impl FnOnce()) {
 }
 
 /// [`isolated`] for one of several cases of a test: the child runs `body`
-/// only for the case it was started for.
+/// only for the case it was started for, and the parent checks that it did.
 fn isolated_case(name: &str, case: &str, body: impl FnOnce()) {
     if std::env::var_os(CHILD).is_some() {
         if std::env::var(CASE).unwrap_or_default() == case {
             body();
+            // Written to the handle: the test harness keeps what a passing
+            // test prints with `println!`.
+            let line = format!("\n{RAN}{case}\n");
+            std::io::Write::write_all(&mut std::io::stdout(), line.as_bytes()).unwrap();
         }
         return;
     }
@@ -65,6 +72,26 @@ fn isolated_case(name: &str, case: &str, body: impl FnOnce()) {
         "{name} did not pass in its own process:\n{stdout}{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let ran = format!("{RAN}{case}");
+    assert!(
+        stdout.lines().any(|line| line == ran),
+        "{name} [{case}] ran no such case in its own process:\n{stdout}"
+    );
+}
+
+/// The child is offered another case than the one it was started for.
+#[test]
+fn a_child_that_ran_no_case_fails() {
+    let name = "a_child_that_ran_no_case_fails";
+    if std::env::var_os(CHILD).is_some() {
+        isolated_case(name, "second", || {});
+        return;
+    }
+    let failed = std::panic::catch_unwind(|| isolated_case(name, "first", || {}))
+        .unwrap_err()
+        .downcast::<String>()
+        .unwrap();
+    assert!(failed.contains("[first] ran no such case"), "{failed}");
 }
 
 #[test]

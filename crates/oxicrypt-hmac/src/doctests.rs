@@ -71,6 +71,28 @@ mod keyed_state_is_not_duplicated {}
 /// ```
 mod finalize_into_consumes {}
 
+/// `verify` takes an array of the whole length of the MAC, and it consumes
+/// the object.
+///
+/// ```compile_fail,E0308
+/// fn check(h: oxicrypt_hmac::HmacSha256, truncated: &[u8; 16]) -> bool {
+///     h.verify(truncated).is_ok()
+/// }
+/// ```
+///
+/// ```
+/// fn check(h: oxicrypt_hmac::HmacSha256, whole: &[u8; 32]) -> bool {
+///     h.verify(whole).is_ok()
+/// }
+/// ```
+///
+/// ```compile_fail,E0382
+/// fn check(h: oxicrypt_hmac::HmacSha256, whole: &[u8; 32]) -> bool {
+///     h.verify(whole).is_ok() || h.verify(whole).is_ok()
+/// }
+/// ```
+mod verify_takes_the_full_mac_only {}
+
 /// No type of another crate can be the hash of an `Hmac`.
 ///
 /// ```compile_fail,E0277

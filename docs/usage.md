@@ -103,6 +103,26 @@ The key is 14 to 65,536 bytes; `new` refuses any other length with
 whole MAC. A MAC that is itself a secret, such as one used as a key, goes in
 storage your code zeroizes.
 
+`verify` checks a MAC you received:
+
+```rust
+use oxicrypt_hmac::{HmacSha256, MacError};
+
+fn check(message: &[u8], received: &[u8; 32]) -> Result<(), MacError> {
+    let mut mac = HmacSha256::new(b"a key of at least fourteen bytes")?;
+    mac.update(message);
+    mac.verify(received)
+}
+```
+
+`Ok(())` means that `received` is the MAC of the message under the key. On
+`MacError::Mismatch`, discard the message. `MacError::Module` carries the
+module's refusal and says nothing about the MAC.
+
+`verify` consumes the object, computes the MAC, compares the two inside the module
+and does not return the computed MAC. It takes the whole MAC only: an array of
+another length does not compile. The module counts no failed verifications.
+
 All eleven HMAC instantiations are available: `HmacSha1`, `HmacSha224`,
 `HmacSha256`, `HmacSha384`, `HmacSha512`, `HmacSha512_224`,
 `HmacSha512_256`, `HmacSha3_224`, `HmacSha3_256`, `HmacSha3_384`,
@@ -602,9 +622,16 @@ Algorithm-specific crates may also return their own error types (e.g.,
 
 ## FIPS mode gating
 
-Every public function in the algorithm crates calls
-`oxicrypt_module::require_operational()` before performing any
-cryptographic operation. This means:
+Every call that starts a service, such as a constructor, a key setter or a
+one-call function, calls `oxicrypt_module::require_operational()` before any
+cryptographic operation. A call that takes the result from an object built
+earlier, such as `finalize_into`, `squeeze` or the `verify` of an HMAC, opens
+with `require_self_test_started()`, which refuses a module that has not started
+or has failed and also admits the thread running the power-up self-tests. Some
+calls, among them the `finalize_into` of the hash and HMAC types, the HMAC
+`verify`, the `squeeze` of `Shake128Reader` and `Shake256Reader`, and the
+one-call SHAKE functions, also require the operational state again before they
+release a result. This means:
 
 1. If you forget to initialize, you get a clear error on the first call.
 2. If a power-up KAT fails, the module locks out all services.

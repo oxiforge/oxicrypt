@@ -65,7 +65,9 @@
 // a macro in GUARDED_MACROS defines, `tests` directories left out, must have
 // `require_self_test_started()?;` as the first statement of its body (or
 // `let started = require_self_test_started_token()?;`, which runs that guard
-// and keeps its proof), or, for a function in SERVICE_GATED,
+// and keeps its proof, or that form with `.map_err(|why| self.refuse(why))`
+// before the `?`, which zeroizes the object of a refused call and returns the
+// refusal), or, for a function in SERVICE_GATED,
 // `require_operational()?;`, or, for a listed `new_with`, a
 // `&SelfTestStarted` parameter, and the number of such functions must equal
 // GUARDED_COUNT. The count stops the
@@ -678,7 +680,7 @@ function manifestNames(text: string): Map<string, Set<string>> {
 
 /// Public `*_internal` functions, those that GUARDED_MACROS define included,
 /// plus the extra guarded functions below.
-const GUARDED_COUNT = 180;
+const GUARDED_COUNT = 182;
 
 /// Service entry points of the KDF, TLS KDF, AES-mode and CMAC crates, approved
 /// or kept for a deprecated C function, and the ECB testing interfaces, which
@@ -737,6 +739,8 @@ const GUARDED_EXTRA: [string, string][] = [
   ]),
   ["oxicrypt-lms/src/hash.rs", "finalize"],
   ["oxicrypt-hmac/src/lib.rs", "finalize_into"],
+  ["oxicrypt-hmac/src/lib.rs", "verify"],
+  ["oxicrypt-hmac/src/lib.rs", "verify_in_place"],
   ["oxicrypt-xof/src/lib.rs", "squeeze"],
   ["oxicrypt-xof/src/lib.rs", "into_reader"],
   ["oxicrypt-xof/src/lib.rs", "finalize_into"],
@@ -875,10 +879,11 @@ function guardSweep(dir: string): [number, string[]] {
   const failures: string[] = [];
   let checked = 0;
   // The SelfTest-admitting guard or its token form (bound by value or by
-  // reference). A service entry point in SERVICE_GATED may instead open
-  // with the service gate.
+  // reference), whose refusal may pass through `self.refuse` on its way out.
+  // A service entry point in SERVICE_GATED may instead open with the service
+  // gate.
   const guard =
-    /^(?:(?:oxicrypt_module::)?require_self_test_started\(\)\?;|let \w+ = &?(?:oxicrypt_module::)?require_self_test_started_token\(\)\?;)/;
+    /^(?:(?:oxicrypt_module::)?require_self_test_started\(\)\?;|let \w+ = &?(?:oxicrypt_module::)?require_self_test_started_token\(\)(?:\.map_err\(\|(\w+)\| self\.refuse\(\1\)\))?\?;)/;
   const serviceGate = /^(?:oxicrypt_module::)?require_operational\(\)\?;/;
   for (const f of files) {
     const src = codeOnly(readFileSync(f, "utf8"));

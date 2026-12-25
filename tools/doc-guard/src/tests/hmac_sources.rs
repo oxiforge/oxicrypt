@@ -48,8 +48,8 @@ fn hmac_new_documents_key_minimum() {
 
 // ----- keyed in place -----
 
-/// Every `let` of `set_key`. [`PINNED`] has those of the functions it and
-/// `finalize_in_place` call.
+/// Every `let` of `set_key`. [`PINNED`] has those of `finalize_in_place`, of
+/// the two verify functions and of the functions these and `set_key` call.
 const SET_KEY: [&str; 2] = [
     "let Phase::Unkeyed = self.phase else {",
     "let started = require_self_test_started_token()?;",

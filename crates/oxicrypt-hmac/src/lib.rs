@@ -37,7 +37,9 @@
 //! [`Error::InvalidInput`] and no MAC. HMAC over SHA-3 has no bound a message
 //! can reach.
 //!
-//! The MAC is always the whole `L` bytes, written into the caller's storage.
+//! The MAC is always the whole `L` bytes. [`Hmac::finalize_into`] writes it
+//! into the caller's storage, and [`Hmac::verify`] checks a received one. No
+//! function returns or verifies a truncated MAC.
 //!
 //! # Power-up self-tests
 //!
@@ -45,7 +47,8 @@
 //! shortest [`Hmac::new`] accepts, a 32-byte message, and the whole MAC
 //! compared. NIST publishes no such case, so the vectors are computed by
 //! `scripts/gen-hash-cast-vectors.py`, which shares no code with the module
-//! and first reproduces an ACVP-Server case of each variant.
+//! and first reproduces an ACVP-Server case of each variant. Verification has
+//! no self-test of its own: it computes the MAC with the code these tests run.
 //!
 //! # Sensitive security parameters
 //!
@@ -56,15 +59,21 @@
 //!   the padded keys. It cannot be cloned or printed, and each state zeroizes
 //!   itself when it drops. Copies the compiler makes when it moves an object
 //!   are outside what the code can zeroize.
-//! - **Inner digest** — CSP, zeroized before the output call returns.
+//! - **Inner digest** — CSP, zeroized before the output or verify call
+//!   returns.
+//! - **Computed MAC of a verification** — CSP. [`Hmac::verify`] compares it
+//!   with the received MAC and does not return it. It is zeroized before the
+//!   call returns, whatever the answer.
 //!
 //! # FIPS module gating
 //!
 //! [`Hmac::new`] gates on [`oxicrypt_module::require_operational`] and
 //! [`oxicrypt_module::require_allowed`]. An update reads the module state
 //! before it compresses, and [`Hmac::finalize_into`] checks it before and
-//! after the computation. The key derivation functions, HMAC_DRBG and the
-//! self-tests use hidden forms that also run during the power-up self-tests.
+//! after the computation. [`Hmac::verify`] checks it before the computation
+//! and after the comparison, before it gives either answer. The key derivation
+//! functions, HMAC_DRBG and the self-tests use hidden forms that also run
+//! during the power-up self-tests.
 //!
 //! # Approval basis
 //!
@@ -77,7 +86,7 @@
 //!
 //! Test entry points: a message length preset, and a read of the two hash
 //! states and the phase in place. It turns on the feature of the same name
-//! in `oxicrypt-sha`.
+//! in `oxicrypt-module` and `oxicrypt-sha`.
 #![no_std]
 #![forbid(unsafe_code)]
 #![allow(
@@ -188,8 +197,63 @@ const OPAD_BYTE: u8 = 0x5c;
 enum Phase {
     Unkeyed,
     Keyed,
-    /// Every finalize returns this error.
+    /// Every finalize and verify returns this error.
     Refused(Error),
+}
+
+/// The error of [`Hmac::verify`].
+///
+/// The enum is non-exhaustive: a caller outside this crate matches it with
+/// a wildcard arm, which a variant added in a later release reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MacError {
+    /// The received MAC is not the MAC of the message under the key.
+    Mismatch,
+    /// The module refused the operation and gives no answer about the MAC,
+    /// for example [`Error::NotOperational`] once it has entered the error
+    /// state.
+    Module(Error),
+}
+
+impl From<Error> for MacError {
+    fn from(e: Error) -> Self {
+        Self::Module(e)
+    }
+}
+
+impl core::fmt::Display for MacError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Mismatch => write!(
+                f,
+                "the MAC did not verify; the message or the MAC was modified, \
+                 or the key is wrong"
+            ),
+            Self::Module(e) => write!(f, "the module refused the operation: {e}"),
+        }
+    }
+}
+
+/// The MAC a verification computes. The `Zeroizing` that holds it wipes it.
+struct ComputedMac<const L: usize>([u8; L]);
+
+impl<const L: usize> AsMut<[u8]> for ComputedMac<L> {
+    fn as_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+}
+
+/// Runs after the destructor of the `Zeroizing` around it, and counts the
+/// wipe if that left zeros.
+#[cfg(any(test, feature = "fault-injection"))]
+impl<const L: usize> Drop for ComputedMac<L> {
+    fn drop(&mut self) {
+        oxicrypt_sha::seam::count_wipe(
+            oxicrypt_sha::seam::Wipe::ComputedMac,
+            self.0.iter().all(|byte| *byte == 0),
+        );
+    }
 }
 
 /// Generic HMAC construction over any [`BlockHash`].
@@ -345,8 +409,8 @@ impl<H: BlockHash<B, L>, const B: usize, const L: usize> Hmac<H, B, L> {
     ///
     /// Outside the operational and self-test states, or when `data` takes
     /// the message past the length bound of the hash, it compresses nothing,
-    /// zeroizes the object and refuses it; the output call returns the
-    /// error.
+    /// zeroizes the object and refuses it; the output or verify call returns
+    /// the error.
     pub fn update(&mut self, data: &[u8]) {
         match self.phase {
             Phase::Refused(_) => {}
@@ -364,7 +428,7 @@ impl<H: BlockHash<B, L>, const B: usize, const L: usize> Hmac<H, B, L> {
     }
 
     /// Writes the MAC, all `L` bytes of it, into `out`. After an error `out`
-    /// holds no output.
+    /// holds no output. To check a received MAC, use [`Self::verify`].
     ///
     /// # Errors
     ///
@@ -382,6 +446,56 @@ impl<H: BlockHash<B, L>, const B: usize, const L: usize> Hmac<H, B, L> {
             return Err(e);
         }
         Ok(())
+    }
+
+    /// Checks that `mac`, a received MAC, is the MAC of the data fed to this
+    /// object under its key. To make a MAC, use [`Self::finalize_into`].
+    ///
+    /// `mac` is the full MAC, all `L` bytes of it. A truncated MAC is not
+    /// verified: an array of another length does not compile. The key has the
+    /// bounds [`Self::new`] gives, 14 to 65,536 bytes, for a verification as
+    /// for a MAC that is made, and the message has the length bound of the
+    /// hash.
+    ///
+    /// The computed MAC is not returned. `oxicrypt_module::ct_eq` compares it
+    /// with `mac`, and its documentation says what is known of the time that
+    /// takes. The module counts no failed verifications.
+    ///
+    /// ```
+    /// # fn check(
+    /// #     key: &[u8],
+    /// #     data: &[u8],
+    /// #     received: &[u8; 32],
+    /// # ) -> Result<(), oxicrypt_hmac::MacError> {
+    /// let mut mac = oxicrypt_hmac::HmacSha256::new(key)?;
+    /// mac.update(data);
+    /// mac.verify(received)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MacError::Module`], which says nothing about `mac`, with
+    /// [`Error::NotOperational`] unless the module is operational before the
+    /// computation and after the comparison, or when an update found it
+    /// outside the operational and self-test states, and with
+    /// [`Error::InvalidInput`] when the message passed the length bound of
+    /// the hash. Returns [`MacError::Mismatch`] when `mac` is not the MAC of
+    /// the message under the key.
+    pub fn verify(mut self, mac: &[u8; L]) -> Result<(), MacError> {
+        let started = require_self_test_started_token()?;
+        let mut computed = Zeroizing::new(ComputedMac([0u8; L]));
+        self.finalize_in_place(&started, &mut computed.0)?;
+        let equal = oxicrypt_module::ct_eq(&computed.0, mac);
+        #[cfg(any(test, feature = "fault-injection"))]
+        oxicrypt_sha::seam::reach(oxicrypt_sha::seam::Checkpoint::Release);
+        require_operational_for_output()?;
+        if equal {
+            Ok(())
+        } else {
+            Err(MacError::Mismatch)
+        }
     }
 
     /// [`Self::finalize_into`] for a caller that holds proof of its own
@@ -409,7 +523,9 @@ impl<H: BlockHash<B, L>, const B: usize, const L: usize> Hmac<H, B, L> {
     /// # Errors
     ///
     /// As [`Self::finalize_into_with`], and [`Error::InvalidInput`] on an
-    /// object this function has already finalized.
+    /// object already finalized or verified. An object that
+    /// [`Self::verify_in_place`] refused at entry keeps that
+    /// [`Error::NotOperational`], and this function returns it.
     #[doc(hidden)]
     pub fn finalize_in_place(
         &mut self,
@@ -423,6 +539,42 @@ impl<H: BlockHash<B, L>, const B: usize, const L: usize> Hmac<H, B, L> {
         }
         self.phase = Phase::Refused(result.err().unwrap_or(Error::InvalidInput));
         result
+    }
+
+    /// [`Self::verify`] for an object that cannot be moved: it zeroizes both
+    /// hash states where they lie and leaves the object refused, whatever it
+    /// returns.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::verify`], and [`MacError::Module`] with
+    /// [`Error::InvalidInput`] on an object that has no key or is already
+    /// finalized or verified. An object refused before its MAC was computed
+    /// keeps that refusal, and a later call that the module state admits
+    /// returns it.
+    #[doc(hidden)]
+    pub fn verify_in_place(&mut self, mac: &[u8; L]) -> Result<(), MacError> {
+        let started = require_self_test_started_token().map_err(|why| self.refuse(why))?;
+        let mut computed = Zeroizing::new(ComputedMac([0u8; L]));
+        self.finalize_in_place(&started, &mut computed.0)?;
+        let equal = oxicrypt_module::ct_eq(&computed.0, mac);
+        #[cfg(any(test, feature = "fault-injection"))]
+        oxicrypt_sha::seam::reach(oxicrypt_sha::seam::Checkpoint::Release);
+        require_operational_for_output()?;
+        if equal {
+            Ok(())
+        } else {
+            Err(MacError::Mismatch)
+        }
+    }
+
+    /// Zeroizes both hash states where they lie, refuses the object with
+    /// `why` and returns it.
+    fn refuse(&mut self, why: Error) -> Error {
+        self.inner.block_refuse();
+        self.outer.block_refuse();
+        self.phase = Phase::Refused(why);
+        why
     }
 
     /// FIPS 198-1 §4, steps 6, 8 and 9. A hasher it finalizes is zeroized.

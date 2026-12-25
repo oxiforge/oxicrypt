@@ -28,8 +28,12 @@ oxicrypt-sha = { path = "../oxicrypt-sha", features = ["fault-injection"] }
 
 [features]
 # Test entry points: `Hmac::preset_message_len`, and a read of the two hash
-# states and the phase.
-fault-injection = ["oxicrypt-sha/fault-injection"]
+# states and the phase. The features it turns on hold the fault and the
+# counters: those of the hash code, and that of the byte comparison.
+fault-injection = [
+    "oxicrypt-module/fault-injection",
+    "oxicrypt-sha/fault-injection",
+]
 
 [[test]]
 name = "absorb_reads_module_state"
@@ -49,6 +53,10 @@ required-features = ["fault-injection"]
 
 [[test]]
 name = "hmac_new_checks"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "hmac_verify_states"
 required-features = ["fault-injection"]
 
 [[test]]

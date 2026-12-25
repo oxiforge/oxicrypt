@@ -1,10 +1,10 @@
 //! Tests of the contract the eleven variants share, and of the self-tests.
 
 use crate::common::{
-    Counted, FAILED, Mac, PATTERN, UNSIGNED_TEST_BINARY, each_counted, each_mac,
-    ensure_initialized, fed, field, hex, isolated_case, pattern_out, recorded, vendored,
+    Check, Counted, FAILED, Mac, PATTERN, UNSIGNED_TEST_BINARY, changed_at, counting, each_counted,
+    each_mac, ensure_initialized, fed, field, hex, isolated_case, pattern_out, recorded, vendored,
 };
-use crate::{HmacSha3_256, HmacSha256, vector_self_test};
+use crate::{HmacSha3_256, HmacSha256, MacError, vector_self_test};
 use oxicrypt_module::{
     Error, KatEntry, SelfTestFailure, State, initialize_with_tests, require_self_test_started_token,
 };
@@ -244,6 +244,184 @@ fn preset_reads_back<T: Counted>() {
 fn hmac_preset_reaches_inner_hash() {
     ensure_initialized();
     assert_eq!(each_counted!(preset_reads_back()), 7);
+}
+
+// ----------------------------------------------------------------------
+// Verification
+// ----------------------------------------------------------------------
+
+/// The refusal a verify function gives for an input or an object it does not
+/// accept.
+const REFUSED: Result<(), MacError> = Err(MacError::Module(Error::InvalidInput));
+
+/// `verify`, and `verify_in_place` with a check of what it leaves.
+fn verify_forms<T: Mac>() -> [Check<T>; 2] {
+    [T::check, |mut object, mac| {
+        let answer = object.check_in_place(mac);
+        assert!(object.reads_zero(), "{}", T::NAME);
+        assert_eq!(object.phase_name(), "refused", "{}", T::NAME);
+        answer
+    }]
+}
+
+fn answers<T: Mac>(changed: &mut usize) {
+    for form in verify_forms::<T>() {
+        assert_eq!(form(fed::<T>(), T::VECTOR[2]), Ok(()), "{}", T::NAME);
+        // Under Miri the first and the last byte, in every variant.
+        let step = if cfg!(miri) { T::LEN - 1 } else { 1 };
+        for at in (0..T::LEN).step_by(step) {
+            assert_eq!(
+                form(fed::<T>(), &changed_at::<T>(at)),
+                Err(MacError::Mismatch),
+                "{} byte {at}",
+                T::NAME
+            );
+            *changed += 1;
+        }
+    }
+}
+
+#[test]
+fn hmac_verify_accepts_the_mac_and_no_changed_byte() {
+    ensure_initialized();
+    let mut changed = 0;
+    assert_eq!(each_mac!(answers(&mut changed)), 11);
+    // Two functions, over the 424 bytes of the eleven MACs.
+    let bytes = if cfg!(miri) { 11 * 2 } else { 424 };
+    assert_eq!(changed, 2 * bytes);
+}
+
+/// A key of 13 bytes, which `new` refuses before a verify function runs, and
+/// the shortest one accepted.
+fn key_minimum<T: Mac>() {
+    let [key, msg, mac] = T::VECTOR;
+    assert_eq!(key.len(), crate::MIN_KEY, "{}", T::NAME);
+    for form in verify_forms::<T>() {
+        let verified = |key: &[u8]| {
+            let mut object = T::gated(key)?;
+            object.feed(msg);
+            form(object, mac)
+        };
+        assert_eq!(verified(&key[..13]), REFUSED, "{}", T::NAME);
+        assert_eq!(verified(key), Ok(()), "{}", T::NAME);
+    }
+}
+
+#[test]
+fn hmac_verify_refuses_a_short_key() {
+    ensure_initialized();
+    assert_eq!(each_mac!(key_minimum()), 11);
+}
+
+/// The longest message is verified, and one of a byte more is refused.
+fn message_bound<T: Counted>() {
+    let started = require_self_test_started_token().unwrap();
+    let absorbed = |over: usize| {
+        let mut object = fed::<T>();
+        object.preset(T::HASH_BOUND - T::BLOCK as u64);
+        object.feed(&counting(T::BLOCK + over));
+        object
+    };
+    let mut mac = pattern_out::<T>();
+    absorbed(0).into_with(&started, &mut mac).unwrap();
+    for form in verify_forms::<T>() {
+        assert_eq!(form(absorbed(0), &mac), Ok(()), "{}", T::NAME);
+        assert_eq!(form(absorbed(1), &mac), REFUSED, "{}", T::NAME);
+    }
+}
+
+#[test]
+fn hmac_verify_refuses_a_message_past_the_bound() {
+    ensure_initialized();
+    assert_eq!(each_counted!(message_bound()), 7);
+}
+
+/// An object without a key, one updated without a key, and one each call
+/// that ends an object has ended.
+fn unusable_objects<T: Mac>() {
+    let started = require_self_test_started_token().unwrap();
+    let mac = T::VECTOR[2];
+    for form in verify_forms::<T>() {
+        assert_eq!(form(T::unkeyed(), mac), REFUSED, "{}", T::NAME);
+        let mut updated = T::unkeyed();
+        updated.feed(T::VECTOR[1]);
+        assert_eq!(form(updated, mac), REFUSED, "{}", T::NAME);
+
+        let mut finalized = fed::<T>();
+        finalized
+            .in_place(&started, &mut pattern_out::<T>())
+            .unwrap();
+        assert_eq!(form(finalized, mac), REFUSED, "{}", T::NAME);
+
+        for first in [mac.to_vec(), changed_at::<T>(0)] {
+            let mut verified = fed::<T>();
+            let answer = verified.check_in_place(&first);
+            assert_eq!(answer.is_ok(), first == mac, "{}", T::NAME);
+            assert_eq!(verified.key(T::VECTOR[0]), Err(Error::InvalidInput));
+            verified.feed(T::VECTOR[1]);
+            assert_eq!(form(verified, mac), REFUSED, "{}", T::NAME);
+        }
+    }
+}
+
+#[test]
+fn hmac_verify_refuses_an_unkeyed_or_finalized_object() {
+    ensure_initialized();
+    assert_eq!(each_mac!(unusable_objects()), 11);
+}
+
+/// The wipes that `call` counts, of computed MACs and of hash states.
+fn wiped_by(call: impl FnOnce()) -> [u64; 2] {
+    let counted = || [wipes(Wipe::ComputedMac), wipes(Wipe::Object)];
+    let before = counted();
+    call();
+    let after = counted();
+    [after[0] - before[0], after[1] - before[1]]
+}
+
+fn verify_wipes<T: Mac>() {
+    let mac = T::VECTOR[2];
+    let other = changed_at::<T>(T::LEN - 1);
+    for form in verify_forms::<T>() {
+        // Making the MAC wipes the same hash states and computes no MAC of
+        // its own.
+        let object = fed::<T>();
+        let [none, states] = wiped_by(|| object.into(&mut pattern_out::<T>()).unwrap());
+        assert_eq!(none, 0, "{}", T::NAME);
+        for (received, answer) in [(mac, Ok(())), (&other, Err(MacError::Mismatch))] {
+            let object = fed::<T>();
+            let wiped = wiped_by(|| assert_eq!(form(object, received), answer));
+            assert_eq!(wiped, [1, states], "{} {answer:?}", T::NAME);
+        }
+        // No MAC was written to the local: the count shows only that the
+        // destructor ran.
+        let object = T::unkeyed();
+        let [refused, _] = wiped_by(|| assert_eq!(form(object, mac), REFUSED));
+        assert_eq!(refused, 1, "{}", T::NAME);
+    }
+}
+
+/// The count moves only when the local reads zero after its destructor, so a
+/// local that keeps the MAC it computed is not counted.
+#[test]
+fn hmac_verify_wipes_the_computed_mac() {
+    ensure_initialized();
+    assert_eq!(each_mac!(verify_wipes()), 11);
+}
+
+#[test]
+fn hmac_verify_errors_are_told_apart() {
+    let refusal = MacError::from(FAILED);
+    assert_eq!(refusal, MacError::Module(FAILED));
+    assert_ne!(refusal, MacError::Mismatch);
+    assert_eq!(
+        format!("{}", MacError::Mismatch),
+        "the MAC did not verify; the message or the MAC was modified, or the key is wrong"
+    );
+    assert_eq!(
+        format!("{refusal}"),
+        format!("the module refused the operation: {FAILED}")
+    );
 }
 
 // ----------------------------------------------------------------------

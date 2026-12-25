@@ -426,7 +426,7 @@ families:
     applies_to: functions
 
   - name: hmac-type
-    description: HMAC keyed-hasher types exposing new/update/finalize_into with zeroize-on-drop ipad/opad state, neither Clone nor Debug.
+    description: HMAC keyed-hasher types exposing new/update/finalize_into/verify with zeroize-on-drop ipad/opad state, neither Clone nor Debug.
     applies_to: types
 
   - name: sha-self-test
@@ -775,23 +775,33 @@ types:
     security:
       contains_secret: true
       zeroize_on_drop: true
-      constant_time: true
+      constant_time: false  # The time is not measured.
 
   - name: Hmac
     module: oxicrypt-hmac
     kind: struct
-    description: HMAC (FIPS 198-1) over the hash H of block size B and output length L in bytes, made by new(key), fed by update(data) and consumed by finalize_into(out); used through the eleven aliases HmacSha1 to HmacSha3_512, and neither Clone nor Debug.
+    description: HMAC (FIPS 198-1) over the hash H of block size B and output length L in bytes, made by new(key), fed by update(data) and consumed by finalize_into(out), which writes the MAC, or by verify(mac), which checks a received one; used through the eleven aliases HmacSha1 to HmacSha3_512, and neither Clone nor Debug.
     size_bytes: null
     implements: []
     security:
       contains_secret: true
       zeroize_on_drop: true
-      constant_time: true
+      constant_time: false  # The time is not measured.
 
   - name: BlockHash
     module: oxicrypt-hmac
     kind: trait
     description: Sealed, hidden bound of Hmac naming the hash under it, implemented only for the eleven hash types of the HMAC aliases; a type outside oxicrypt-hmac cannot implement it.
+
+  - name: MacError
+    module: oxicrypt-hmac
+    kind: enum
+    description: Error type of Hmac::verify, non-exhaustive.
+    variants:
+      - name: Mismatch
+        description: The received MAC is not the MAC of the message under the key.
+      - name: Module
+        description: The module refused the operation (carries oxicrypt_module::Error) and gives no answer about the MAC.
 
   - name: GcmKey
     module: oxicrypt-aes
@@ -1195,7 +1205,7 @@ types:
     security:
       contains_secret: true
       zeroize_on_drop: true
-      constant_time: true
+      constant_time: false  # The time is not measured.
 
   - name: HmacSha224
     module: oxicrypt-hmac
@@ -1205,7 +1215,7 @@ types:
     security:
       contains_secret: true
       zeroize_on_drop: true
-      constant_time: true
+      constant_time: false  # The time is not measured.
 
   - name: HmacSha384
     module: oxicrypt-hmac
@@ -1215,7 +1225,7 @@ types:
     security:
       contains_secret: true
       zeroize_on_drop: true
-      constant_time: true
+      constant_time: false  # The time is not measured.
 
   - name: HmacSha512
     module: oxicrypt-hmac
@@ -1225,7 +1235,7 @@ types:
     security:
       contains_secret: true
       zeroize_on_drop: true
-      constant_time: true
+      constant_time: false  # The time is not measured.
 
   - name: HmacSha512_224
     module: oxicrypt-hmac
@@ -1235,7 +1245,7 @@ types:
     security:
       contains_secret: true
       zeroize_on_drop: true
-      constant_time: true
+      constant_time: false  # The time is not measured.
 
   - name: HmacSha512_256
     module: oxicrypt-hmac
@@ -1245,7 +1255,7 @@ types:
     security:
       contains_secret: true
       zeroize_on_drop: true
-      constant_time: true
+      constant_time: false  # The time is not measured.
 
   - name: HmacSha3_224
     module: oxicrypt-hmac
@@ -1255,7 +1265,7 @@ types:
     security:
       contains_secret: true
       zeroize_on_drop: true
-      constant_time: true
+      constant_time: false  # The time is not measured.
 
   - name: HmacSha3_256
     module: oxicrypt-hmac
@@ -1265,7 +1275,7 @@ types:
     security:
       contains_secret: true
       zeroize_on_drop: true
-      constant_time: true
+      constant_time: false  # The time is not measured.
 
   - name: HmacSha3_384
     module: oxicrypt-hmac
@@ -1275,7 +1285,7 @@ types:
     security:
       contains_secret: true
       zeroize_on_drop: true
-      constant_time: true
+      constant_time: false  # The time is not measured.
 
   - name: HmacSha3_512
     module: oxicrypt-hmac
@@ -1285,7 +1295,7 @@ types:
     security:
       contains_secret: true
       zeroize_on_drop: true
-      constant_time: true
+      constant_time: false  # The time is not measured.
 
   - name: Shake128
     module: oxicrypt-xof
@@ -3401,7 +3411,7 @@ functions:
 
   - name: ct_eq
     module: oxicrypt-module
-    description: Hidden comparison of two byte strings that secret_eq and the AES functions that check a tag, an integrity value or the halves of an XTS key make, for a service that makes its own state checks; reads no module state and is not a service.
+    description: Hidden comparison of two byte strings that secret_eq, the HMAC verification and the AES functions that check a tag, an integrity value or the halves of an XTS key make, for a service that makes its own state checks; reads no module state and is not a service.
     signature: "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool"
     parameters:
       - name: a
@@ -4800,7 +4810,7 @@ functions:
       - description: HMAC instance initialized with the key.
     thread_safety: not-thread-safe
     security:
-      constant_time: true
+      constant_time: false  # The time is not measured.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -4829,7 +4839,7 @@ functions:
       type: "()"
     thread_safety: not-thread-safe
     security:
-      constant_time: true
+      constant_time: false  # The time is not measured.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -4861,7 +4871,7 @@ functions:
       - description: The instance is consumed and zeroized; another MAC needs a new instance.
     thread_safety: not-thread-safe
     security:
-      constant_time: true
+      constant_time: false  # The time is not measured.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -4879,6 +4889,182 @@ functions:
           let mut mac = HmacSha256::new(key)?;
           mac.update(b"second message");
           mac.finalize_into(&mut second)?;
+
+  - name: "HmacSha256::verify"
+    module: oxicrypt-hmac
+    description: Consume the HMAC and check a received MAC of the whole length against the MAC of the data fed to it, which is not returned; applies to all HMAC variants, each with its own output length.
+    signature: "pub fn verify(self, mac: &[u8; 32]) -> Result<(), MacError>"
+    parameters:
+      - name: self
+        type: HmacSha256
+        direction: in
+        description: The HMAC instance.
+      - name: mac
+        type: "&[u8; 32]"
+        direction: in
+        description: The received MAC, whole; a truncated MAC does not compile.
+    returns:
+      type: "Result<(), MacError>"
+      description: Ok when mac is the HMAC-SHA-256 of the data under the key.
+      error_variants:
+        - name: Module
+          condition: NotOperational when the module is not Operational before the computation or after the comparison, or when an update found it outside the Operational and SelfTest states; InvalidInput when the message passed the length bound of the hash. It says nothing about mac.
+        - name: Mismatch
+          condition: mac is not the MAC of the data under the key.
+    preconditions:
+      - description: Module must be Operational.
+    postconditions:
+      - description: The instance is consumed, and it and the computed MAC are zeroized; another MAC needs a new instance.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false  # Evidence and no guarantee, that of oxicrypt_module::ct_eq, which makes the comparison.
+      handles_secrets: true
+      fips_approved: true
+      fips_gate: Operational
+    example:
+      language: rust
+      code: |
+        let mut mac = oxicrypt_hmac::HmacSha256::new(b"a key of at least fourteen bytes")?;
+        mac.update(b"message");
+        mac.verify(&received)?;
+
+  - name: "HmacSha256::empty"
+    module: oxicrypt-hmac
+    description: Hidden constructor, on every HMAC variant, of an object without a key, which set_key keys in place and any other use refuses; reads no module state and is not a service.
+    signature: "pub fn empty() -> Self"
+    returns:
+      type: HmacSha256
+      description: An object without a key.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+      fips_gate: null
+
+  - name: "HmacSha256::set_key"
+    module: oxicrypt-hmac
+    description: Hidden setter, on every HMAC variant, that keys an object from empty where it lies; makes the checks of new itself, on the module state, the profile and the key length.
+    signature: "pub fn set_key(&mut self, key: &[u8]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: "&mut HmacSha256"
+        direction: in-out
+        description: An object from empty that no other call has used.
+      - name: key
+        type: "&[u8]"
+        direction: in
+        description: HMAC key.
+        constraints:
+          valid_range: "14..=65536 bytes"
+    returns:
+      type: "Result<(), Error>"
+      description: Ok when the object is keyed.
+      error_variants:
+        - name: NotOperational
+          condition: The module is not Operational, or the hashing of the key found it outside the Operational and SelfTest states.
+        - name: AlgorithmRestricted
+          condition: HMAC with this hash is blocked by the active profile.
+        - name: InvalidInput
+          condition: The key is under 14 or over 65,536 bytes, or the object is not one from empty that no other call has used.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false  # The time is not measured.
+      handles_secrets: true
+      fips_approved: false
+      fips_gate: Operational
+
+  - name: "HmacSha256::finalize_into_with"
+    module: oxicrypt-hmac
+    description: Hidden form of finalize_into, on every HMAC variant, that takes proof of the caller's state check and reads no module state itself; the caller also makes the check before the output is released.
+    signature: "pub fn finalize_into_with(self, started: &SelfTestStarted, out: &mut [u8; 32]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: HmacSha256
+        direction: in
+        description: The HMAC instance.
+      - name: started
+        type: "&SelfTestStarted"
+        direction: in
+        description: Proof of the caller's state check.
+      - name: out
+        type: "&mut [u8; 32]"
+        direction: out
+        description: Receives the MAC; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: Ok when the MAC is in out.
+      error_variants:
+        - name: InvalidInput
+          condition: The message passed the length bound of the hash, or the object has no key.
+        - name: NotOperational
+          condition: An update found the module outside the Operational and SelfTest states.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false  # The time is not measured.
+      handles_secrets: true
+      fips_approved: false
+      fips_gate: null
+
+  - name: "HmacSha256::finalize_in_place"
+    module: oxicrypt-hmac
+    description: Hidden form of finalize_into_with, on every HMAC variant, for an object that cannot be moved; zeroizes both hash states where they lie, leaves the object refused whatever it returns, and reads no module state, the caller making both checks.
+    signature: "pub fn finalize_in_place(&mut self, started: &SelfTestStarted, out: &mut [u8; 32]) -> Result<(), Error>"
+    parameters:
+      - name: self
+        type: "&mut HmacSha256"
+        direction: in-out
+        description: The HMAC instance, refused after the call.
+      - name: started
+        type: "&SelfTestStarted"
+        direction: in
+        description: Proof of the caller's state check.
+      - name: out
+        type: "&mut [u8; 32]"
+        direction: out
+        description: Receives the MAC; unchanged on an error.
+    returns:
+      type: "Result<(), Error>"
+      description: Ok when the MAC is in out.
+      error_variants:
+        - name: InvalidInput
+          condition: The message passed the length bound of the hash, or the object has no key or is already finalized or verified.
+        - name: NotOperational
+          condition: The object keeps a refusal for the module state, from an update or from verify_in_place.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false  # The time is not measured.
+      handles_secrets: true
+      fips_approved: false
+      fips_gate: null
+
+  - name: "HmacSha256::verify_in_place"
+    module: oxicrypt-hmac
+    description: Hidden form of verify, on every HMAC variant, for an object that cannot be moved; makes the state checks of verify itself, at entry and after the comparison, zeroizes both hash states where they lie and leaves the object refused whatever it returns.
+    signature: "pub fn verify_in_place(&mut self, mac: &[u8; 32]) -> Result<(), MacError>"
+    parameters:
+      - name: self
+        type: "&mut HmacSha256"
+        direction: in-out
+        description: The HMAC instance, refused after the call.
+      - name: mac
+        type: "&[u8; 32]"
+        direction: in
+        description: The received MAC, whole.
+    returns:
+      type: "Result<(), MacError>"
+      description: Ok when mac is the HMAC-SHA-256 of the data under the key.
+      error_variants:
+        - name: Module
+          condition: Those of verify, and InvalidInput when the object has no key or is already finalized or verified. An object refused before its MAC was computed keeps that refusal for a later call.
+        - name: Mismatch
+          condition: mac is not the MAC of the data under the key.
+    thread_safety: not-thread-safe
+    security:
+      constant_time: false  # Evidence and no guarantee, that of oxicrypt_module::ct_eq, which makes the comparison.
+      handles_secrets: true
+      fips_approved: false
+      fips_gate: Operational
 
   # Remaining HMAC variant constructors.
 
@@ -4905,7 +5091,7 @@ functions:
         - name: InvalidInput
           condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
-      constant_time: true
+      constant_time: false  # The time is not measured.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -4933,7 +5119,7 @@ functions:
         - name: InvalidInput
           condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
-      constant_time: true
+      constant_time: false  # The time is not measured.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -4961,7 +5147,7 @@ functions:
         - name: InvalidInput
           condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
-      constant_time: true
+      constant_time: false  # The time is not measured.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -4989,7 +5175,7 @@ functions:
         - name: InvalidInput
           condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
-      constant_time: true
+      constant_time: false  # The time is not measured.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -5017,7 +5203,7 @@ functions:
         - name: InvalidInput
           condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
-      constant_time: true
+      constant_time: false  # The time is not measured.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -5045,7 +5231,7 @@ functions:
         - name: InvalidInput
           condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
-      constant_time: true
+      constant_time: false  # The time is not measured.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -5073,7 +5259,7 @@ functions:
         - name: InvalidInput
           condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
-      constant_time: true
+      constant_time: false  # The time is not measured.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -5101,7 +5287,7 @@ functions:
         - name: InvalidInput
           condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
-      constant_time: true
+      constant_time: false  # The time is not measured.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -5129,7 +5315,7 @@ functions:
         - name: InvalidInput
           condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
-      constant_time: true
+      constant_time: false  # The time is not measured.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -5157,7 +5343,7 @@ functions:
         - name: InvalidInput
           condition: The key is under 14 or over 65,536 bytes (SP 800-131A Rev. 2 §10 disallows a key under 112 bits for HMAC generation).
     security:
-      constant_time: true
+      constant_time: false  # The time is not measured.
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational

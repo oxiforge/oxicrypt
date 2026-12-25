@@ -17,7 +17,7 @@ pub use process::*;
 
 use oxicrypt_hmac::{
     HmacSha1, HmacSha3_224, HmacSha3_256, HmacSha3_384, HmacSha3_512, HmacSha224, HmacSha256,
-    HmacSha384, HmacSha512, HmacSha512_224, HmacSha512_256,
+    HmacSha384, HmacSha512, HmacSha512_224, HmacSha512_256, MacError,
 };
 use oxicrypt_module::{Error, SelfTestStarted, Service, State};
 use oxicrypt_sha::seam::Inspect;
@@ -51,6 +51,8 @@ pub trait Mac: Sized {
     fn into(self, out: &mut [u8]) -> Result<(), Error>;
     fn into_with(self, started: &SelfTestStarted, out: &mut [u8]) -> Result<(), Error>;
     fn in_place(&mut self, started: &SelfTestStarted, out: &mut [u8]) -> Result<(), Error>;
+    fn check(self, mac: &[u8]) -> Result<(), MacError>;
+    fn check_in_place(&mut self, mac: &[u8]) -> Result<(), MacError>;
     fn phase_name(&self) -> &'static str;
     /// The chaining value, buffer, fill and count of each hash state.
     fn states(&self) -> [(Vec<u8>, Vec<u8>, usize, u64); 2];
@@ -98,6 +100,12 @@ macro_rules! mac {
             }
             fn in_place(&mut self, started: &SelfTestStarted, out: &mut [u8]) -> Result<(), Error> {
                 self.finalize_in_place(started, out.try_into().unwrap())
+            }
+            fn check(self, mac: &[u8]) -> Result<(), MacError> {
+                self.verify(mac.try_into().unwrap())
+            }
+            fn check_in_place(&mut self, mac: &[u8]) -> Result<(), MacError> {
+                self.verify_in_place(mac.try_into().unwrap())
             }
             fn phase_name(&self) -> &'static str {
                 self.phase()
@@ -275,6 +283,16 @@ pub(crate) use each_counted;
 pub fn fed<T: Mac>() -> T {
     let mut mac = T::internal(T::VECTOR[0]).unwrap();
     mac.feed(T::VECTOR[1]);
+    mac
+}
+
+/// A verify function over an object it takes.
+pub type Check<T> = fn(T, &[u8]) -> Result<(), MacError>;
+
+/// The MAC of the self-test of `T` with the byte at `at` changed.
+pub fn changed_at<T: Mac>(at: usize) -> Vec<u8> {
+    let mut mac = T::VECTOR[2].to_vec();
+    *mac.get_mut(at).unwrap() ^= 0x01;
     mac
 }
 

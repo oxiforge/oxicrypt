@@ -753,7 +753,7 @@ jobs:
         run: cargo clippy -p oxicrypt-module --features fault-injection --all-targets -- -D warnings
       # The HMAC crate's integration test binaries that require the feature,
       # which cargo leaves out without a word when it is off. Fail closed on
-      # a run in which one of the six passed no test.
+      # a run in which one of the seven passed no test.
       - name: cargo nextest run -p oxicrypt-hmac --features fault-injection
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -763,7 +763,7 @@ jobs:
           grep -Eq "[1-9][0-9]* tests? run: [1-9][0-9]* passed" "$log" \
             || { echo "the oxicrypt-hmac fault-injection run passed no tests" >&2; exit 1; }
           for t in absorb_reads_module_state entry_gate hmac_in_place hmac_length_bound \
-                   hmac_new_checks output_entry_check; do
+                   hmac_new_checks hmac_verify_states output_entry_check; do
             grep -Eq "PASS \[.*\] .*oxicrypt-hmac::${t} " "$log" \
               || { echo "the oxicrypt-hmac fault-injection run did not pass $t" >&2; exit 1; }
           done

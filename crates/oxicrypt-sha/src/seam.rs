@@ -55,6 +55,8 @@ pub enum Wipe {
     /// The chaining value, buffer and message length, or the sponge state,
     /// of an object.
     Object,
+    /// The MAC that the verification of an HMAC computed.
+    ComputedMac,
 }
 
 /// A point inside a call at which [`fail_module_at`] can fail the module.
@@ -66,14 +68,15 @@ pub enum Checkpoint {
     /// In the keying of an HMAC, after its inner hash and before its outer
     /// hash absorbs the padded key.
     OuterKey,
-    /// After the last compression or permutation of an output call and
-    /// before its release check.
+    /// Before the release check of an output call, after its last compression
+    /// or permutation, or of the verification of an HMAC, after its
+    /// comparison.
     Release,
 }
 
 const FUNCTIONS: usize = Function::Keccak as usize + 1;
 const RUNS: usize = Run::AcceleratedPermutation as usize + 1;
-const WIPES: usize = Wipe::Object as usize + 1;
+const WIPES: usize = Wipe::ComputedMac as usize + 1;
 
 std::thread_local! {
     static RAN: [Cell<u64>; RUNS] = const { [const { Cell::new(0) }; RUNS] };

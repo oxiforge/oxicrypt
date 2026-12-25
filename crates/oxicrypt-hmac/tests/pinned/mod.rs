@@ -8,7 +8,7 @@
     reason = "each scan reads the part of the table it checks"
 )]
 
-/// A function that keys or finalizes an `Hmac` where it lies.
+/// A function that keys, finalizes or verifies an `Hmac` where it lies.
 pub struct Pinned {
     pub function: &'static str,
     /// Every `let` of the function, in order.
@@ -19,7 +19,7 @@ pub struct Pinned {
     pub long_key: &'static [&'static str],
 }
 
-pub const PINNED: [Pinned; 3] = [
+pub const PINNED: [Pinned; 5] = [
     Pinned {
         function: "absorb_key",
         lets: &[
@@ -43,6 +43,24 @@ pub const PINNED: [Pinned; 3] = [
     Pinned {
         function: "compute",
         lets: &["let mut inner_digest = Zeroizing::new([0u8; L]);"],
+        long_key: &[],
+    },
+    Pinned {
+        function: "verify",
+        lets: &[
+            "let started = require_self_test_started_token()?;",
+            "let mut computed = Zeroizing::new(ComputedMac([0u8; L]));",
+            "let equal = oxicrypt_module::ct_eq(&computed.0, mac);",
+        ],
+        long_key: &[],
+    },
+    Pinned {
+        function: "verify_in_place",
+        lets: &[
+            "let started = require_self_test_started_token().map_err(|why| self.refuse(why))?;",
+            "let mut computed = Zeroizing::new(ComputedMac([0u8; L]));",
+            "let equal = oxicrypt_module::ct_eq(&computed.0, mac);",
+        ],
         long_key: &[],
     },
 ];

@@ -248,10 +248,12 @@ const HASH_CORES: [Core; 10] = [
 ];
 
 /// Calls in these files whose results are not arrays: lengths, borrowed
-/// slices, hash objects and the combinators of `Result` and `Option`.
-const NON_ARRAY_CALLS: [&str; 8] = [
+/// slices, hash objects, the answer of a comparison and the combinators of
+/// `Result` and `Option`.
+const NON_ARRAY_CALLS: [&str; 9] = [
     "as_chunks",
     "block_empty",
+    "ct_eq",
     "len",
     "map_err",
     "ok_or",
@@ -263,7 +265,7 @@ const NON_ARRAY_CALLS: [&str; 8] = [
 /// The zeroizing bindings the hash cores hold: one aggregate for each
 /// compression function and the permutation, one buffer for each function
 /// that compresses a buffered block, and those of [`PINNED`].
-const MIN_ZEROIZING: usize = 12;
+const MIN_ZEROIZING: usize = 14;
 
 fn core_sources() -> Vec<(&'static str, String)> {
     HASH_CORES
@@ -508,6 +510,11 @@ fn hash_cores_have_no_plain_intermediate_buffers() {
             HMAC_LIB,
             "let mut inner_digest = Zeroizing::new([0u8; L]);",
             "let mut inner_digest = [0u8; L];",
+        ),
+        (
+            HMAC_LIB,
+            "refuse(why))?;\n        let mut computed = Zeroizing::new(ComputedMac([0u8; L]));",
+            "refuse(why))?;\n        let mut computed = ComputedMac([0u8; L]);",
         ),
         (
             HMAC_LIB,
