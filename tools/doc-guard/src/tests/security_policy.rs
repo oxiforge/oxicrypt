@@ -848,7 +848,7 @@ fn c_functions() -> Vec<String> {
 /// handle `kind`.
 fn c_names(stem: &str, kind: &str) -> String {
     let handle = format!("oxi_{kind}_");
-    let own = [format!("oxi_{stem}"), format!("oxi_{stem}_new")];
+    let own = ["", "_new", "_verify"].map(|end| format!("oxi_{stem}{end}"));
     let names: Vec<String> = c_functions()
         .iter()
         .filter(|name| {
@@ -859,7 +859,10 @@ fn c_names(stem: &str, kind: &str) -> String {
         })
         .map(|name| format!("`{name}`"))
         .collect();
-    assert_eq!(names.len(), 5, "{stem}: {names:?}");
+    // An HMAC has two more, one of its own and one on the handle, which
+    // verify a received MAC.
+    let count = if kind == "hmac" { 7 } else { 5 };
+    assert_eq!(names.len(), count, "{stem}: {names:?}");
     names.join(" / ")
 }
 
@@ -1324,7 +1327,9 @@ fn timing_statement() -> Statement {
                 p(
                     "12.3",
                     "operator + compares a received secret + `oxicrypt_module::secret_eq` \
-                     + `oxi_secret_eq` + never + byte-by-byte comparison",
+                     + `oxi_secret_eq` + never + byte-by-byte comparison \
+                     / received hmac + full length + `verify` + in c + `oxi_hmac_<hash>_verify` \
+                     + `oxi_hmac_verify` + makes the comparison",
                 ),
                 p(
                     "4.2",
@@ -1435,7 +1440,8 @@ fn service_rows() -> Statement {
         let stem = stem(&printed);
         let kind = stem.replacen('_', "", 1);
         let rust = format!(
-            "`oxicrypt_hmac::{kind}` + `new` + `update` + `finalize_into` + at least {min} bytes"
+            "`oxicrypt_hmac::{kind}` + `new` + `update` + `finalize_into` + `verify` \
+             + at least {min} bytes"
         );
         let c = if MACS.contains(&stem.trim_start_matches("hmac_")) {
             c_names(&stem, "hmac")
@@ -1750,6 +1756,34 @@ fn zeroization_statements() -> [Statement; 3] {
     ]
 }
 
+/// What a verification of a received MAC does, and which C functions report
+/// its answer. [`service_rows`] holds the names in each row.
+fn hmac_verification() -> Statement {
+    statement(
+        "HMAC verification",
+        vec![
+            p(
+                "4.2",
+                "verifies + full length only \
+                 / computes + with the code that generates one + compares + `oxicrypt_module::ct_eq` \
+                 + never outputs the computed mac + reads the module state \
+                 + before it returns either answer \
+                 / counts no failed verifications \
+                 / truncated mac + computes the mac + truncates + compares \
+                 + `oxicrypt_module::secret_eq` + `oxi_secret_eq`",
+            ),
+            p(
+                "4.8",
+                "hmac verification + reads the module state again + before it returns either answer",
+            ),
+            p(
+                "4.9",
+                "received mac + does not verify + `oxi_hmac_<hash>_verify` + `oxi_hmac_verify`",
+            ),
+        ],
+    )
+}
+
 fn state_checks() -> Statement {
     statement(
         "State checks",
@@ -1806,7 +1840,8 @@ fn indicator() -> Statement {
                 "4.8",
                 format!(
                     "error + unwritten / success return + one-shot + `oxi_hash_finalize` \
-                     + `oxi_hmac_finalize` + `oxi_shake_squeeze` + constructor + update + {only}"
+                     + `oxi_hmac_finalize` + `oxi_hmac_verify` + `oxi_shake_squeeze` \
+                     + constructor + update + {only}"
                 ),
             ),
         ],
@@ -1861,6 +1896,7 @@ fn hash_statements() -> Vec<Statement> {
         service_rows(),
         ssp_table(),
         self_test_rows(),
+        hmac_verification(),
         tested_domains(),
         state_checks(),
         statement(
@@ -2074,12 +2110,12 @@ const RULES: [&str; 2] = ["HMAC usage rules", "SHAKE usage rules"];
 fn policy_hash_statements() {
     let statements = hash_statements();
     let named: Vec<String> = prd_bullets(HASH_PRD).into_iter().map(|b| b.0).collect();
-    assert_eq!(named.len(), 17, "{named:#?}");
+    assert_eq!(named.len(), 18, "{named:#?}");
     let named: Vec<String> = named
         .into_iter()
         .filter(|heading| !RULES.iter().any(|rules| heading.starts_with(rules)))
         .collect();
-    assert_named_by(&statements, &named, 15);
+    assert_named_by(&statements, &named, 16);
     let Some(policy) = read_policy() else {
         skip_without_policy("policy_hash_statements");
         return;

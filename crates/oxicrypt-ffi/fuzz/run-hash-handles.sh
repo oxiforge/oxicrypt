@@ -16,7 +16,7 @@ export OXI_FUZZ_BUILD=fuzz-hash
 export OXI_FUZZ_FAMILY='hash, HMAC and SHAKE'
 # The names of the hash-based and HMAC-based DRBG functions begin the same
 # way, and do not match.
-export OXI_FUZZ_FUNCTIONS='oxi_(?:hmac_)?sha[0-9][a-z0-9_]*|oxi_shake(?:128|256)(?:_new)?|oxi_(?:hash|hmac|shake)_(?:update|finalize|squeeze|free)'
+export OXI_FUZZ_FUNCTIONS='oxi_(?:hmac_)?sha[0-9][a-z0-9_]*|oxi_shake(?:128|256)(?:_new)?|oxi_(?:hash|hmac|shake)_(?:update|finalize|verify|squeeze|free)'
 # As for run-aes-handles.sh: a run starts at the full input length and from
 # random bytes.
 export OXI_FUZZ_OPTIONS='-len_control=0 -max_len=512'

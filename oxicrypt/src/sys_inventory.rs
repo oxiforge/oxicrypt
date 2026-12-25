@@ -971,6 +971,21 @@ pub(crate) struct Inventory {
     pub(crate) oxi_shake_update: unsafe extern "C" fn(*mut OxiShake, *const u8, usize) -> c_int,
     pub(crate) oxi_shake_squeeze: unsafe extern "C" fn(*mut OxiShake, *mut u8, usize) -> c_int,
     pub(crate) oxi_shake_free: unsafe extern "C" fn(*mut OxiShake),
+    pub(crate) oxi_hmac_sha256_verify:
+        unsafe extern "C" fn(*const u8, usize, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_hmac_sha384_verify:
+        unsafe extern "C" fn(*const u8, usize, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_hmac_sha512_verify:
+        unsafe extern "C" fn(*const u8, usize, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_hmac_sha3_224_verify:
+        unsafe extern "C" fn(*const u8, usize, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_hmac_sha3_256_verify:
+        unsafe extern "C" fn(*const u8, usize, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_hmac_sha3_384_verify:
+        unsafe extern "C" fn(*const u8, usize, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_hmac_sha3_512_verify:
+        unsafe extern "C" fn(*const u8, usize, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_hmac_verify: unsafe extern "C" fn(*mut OxiHmac, *const u8, usize) -> c_int,
 }
 
 /// Kept by `#[used]` so the final link records an import of every declared
@@ -1374,11 +1389,19 @@ pub(crate) static INVENTORY: Inventory = Inventory {
     oxi_shake_update,
     oxi_shake_squeeze,
     oxi_shake_free,
+    oxi_hmac_sha256_verify,
+    oxi_hmac_sha384_verify,
+    oxi_hmac_sha512_verify,
+    oxi_hmac_sha3_224_verify,
+    oxi_hmac_sha3_256_verify,
+    oxi_hmac_sha3_384_verify,
+    oxi_hmac_sha3_512_verify,
+    oxi_hmac_verify,
 };
 
 impl Inventory {
-    /// The addresses of the table's 397 functions, none of them null.
-    pub(crate) fn addresses(&self) -> [usize; 397] {
+    /// The addresses of the table's 405 functions, none of them null.
+    pub(crate) fn addresses(&self) -> [usize; 405] {
         [
             self.lama_manifest as usize,
             self.oxi_abi_version as usize,
@@ -1777,6 +1800,14 @@ impl Inventory {
             self.oxi_shake_update as usize,
             self.oxi_shake_squeeze as usize,
             self.oxi_shake_free as usize,
+            self.oxi_hmac_sha256_verify as usize,
+            self.oxi_hmac_sha384_verify as usize,
+            self.oxi_hmac_sha512_verify as usize,
+            self.oxi_hmac_sha3_224_verify as usize,
+            self.oxi_hmac_sha3_256_verify as usize,
+            self.oxi_hmac_sha3_384_verify as usize,
+            self.oxi_hmac_sha3_512_verify as usize,
+            self.oxi_hmac_verify as usize,
         ]
     }
 }

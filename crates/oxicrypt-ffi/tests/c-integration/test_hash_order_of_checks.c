@@ -2,7 +2,8 @@
  * checks its call, as oxicrypt.h states it in the contract of the hash
  * family: 1 the pointers, NULL for a required one first, 2 the module state,
  * 3 the profile, 4 a handle that another process held at a fork, then a
- * handle in use, 5 the arguments and the state of the message.
+ * handle in use, 5 the arguments and the state of the message, and for a
+ * verification 6 its answer, 22 for a MAC that does not verify.
  *
  * Runs against a library built with the fault-injection feature.
  *
@@ -25,9 +26,9 @@
  * whose codes are equal show no order; the test makes them and prints them
  * too. Not made at all:
  *
- *   - the profile with a fault of an update, a finalize or a squeeze: a
- *     handle exists only for an algorithm the profile permits, and these
- *     functions do not read the profile;
+ *   - the profile with a fault of an update, a finalize, a squeeze or a
+ *     verification on a handle: a handle exists only for an algorithm the
+ *     profile permits, and these functions do not read the profile;
  *   - a handle held here with one held by another process: one word of the
  *     handle holds either;
  *   - a finalized SHAKE handle: a squeeze leaves one only when the module
@@ -91,6 +92,10 @@ static void *parent_held[TYPES];
 
 static const uint8_t DATA[32] = {0xd1, 0x5f, 0x98, 0xf2};
 
+/* The MAC a verification of valid arguments expects, and one that differs in
+ * its first byte. */
+static uint8_t right_mac[64], wrong_mac[64];
+
 /* The arguments of one call, of any function. A function ignores those it
  * does not take. */
 typedef struct {
@@ -103,6 +108,8 @@ typedef struct {
     uint8_t *out;
     uintptr_t cap;
     void **slot;
+    const uint8_t *mac;
+    uintptr_t mac_len;
 } Args;
 
 /* What a fault fixes in a call. Two faults that fix one thing differently
@@ -116,6 +123,8 @@ enum {
     F_OUT = 1 << 5,
     F_CAP = 1 << 6,
     F_SLOT = 1 << 7,
+    F_MAC = 1 << 8,
+    F_MAC_LEN = 1 << 9,
 };
 
 static const struct {
@@ -130,6 +139,8 @@ static const struct {
     {F_OUT, "both are the output pointer"},
     {F_CAP, "both are out_len or out_cap"},
     {F_SLOT, "both are the out of a constructor"},
+    {F_MAC, "both are the received MAC"},
+    {F_MAC_LEN, "both are mac_len"},
 };
 
 /* Where a check stands: ten times its step, plus its place in the step. */
@@ -164,6 +175,9 @@ FAULT(null_out, "NULL output", 10, NUL, F_OUT, a->out = NULL)
 FAULT(null_out_empty, "NULL output, length 0", 10, NUL, F_OUT | F_CAP,
       (a->out = NULL, a->cap = 0))
 FAULT(null_slot, "NULL out", 10, NUL, F_SLOT, a->slot = NULL)
+FAULT(null_mac, "NULL mac", 10, NUL, F_MAC, a->mac = NULL)
+FAULT(null_mac_empty, "NULL mac, mac_len 0", 10, NUL, F_MAC | F_MAC_LEN,
+      (a->mac = NULL, a->mac_len = 0))
 
 /* Step 1, the rest. */
 FAULT(huge_key_len, "key_len above SIZE_MAX / 2", 11, INV, F_KEY_LEN, a->key_len = TOO_LONG)
@@ -180,6 +194,9 @@ FAULT(slot_over_key, "out over key", 11, INV, F_KEY | F_SLOT,
       (a->key = (uint8_t *)OUT_SLOT - 16, a->slot = OUT_SLOT))
 FAULT(data_over_handle, "data over the handle", 11, INV, F_DATA | F_HANDLE, a->data = a->handle)
 FAULT(out_over_handle, "output over the handle", 11, INV, F_OUT | F_HANDLE, a->out = a->handle)
+FAULT(wrapping_mac, "mac past the address space", 11, INV, F_MAC, a->mac = WRAP_PTR)
+FAULT(huge_mac_len, "mac_len above SIZE_MAX / 2", 11, INV, F_MAC_LEN, a->mac_len = TOO_LONG)
+FAULT(mac_over_handle, "mac over the handle", 11, INV, F_MAC | F_HANDLE, a->mac = a->handle)
 FAULT(foreign, "handle of another type", 11, INV, F_HANDLE,
       a->handle = handles[(a->type + 1) % TYPES][LIVE])
 FAULT(foreign_held, "handle of another type, in use", 11, INV, F_HANDLE,
@@ -203,10 +220,14 @@ FAULT(squeezing, "squeezing handle", 50, INV, F_HANDLE, a->handle = handles[a->t
 FAULT(short_cap, "out_cap one byte short", 51, OXI_RESULT_BUFFER_TOO_SMALL, F_CAP, a->cap--)
 FAULT_(long_request, "65,537-byte SHAKE output", 51, OXI_RESULT_OUTPUT_TOO_LONG, F_CAP, 1,
        (a->cap = sizeof(long_out), a->out = long_out))
+FAULT(short_mac_len, "mac_len one byte short", 51, INV, F_MAC_LEN, a->mac_len--)
+
+/* Step 6. */
+FAULT(other_mac, "wrong mac", 60, OXI_RESULT_TAG_MISMATCH, F_MAC, a->mac = wrong_mac)
 
 /* One function: a one-shot function or a constructor of `a`, or a function
- * of its handle type. */
-enum { ONE_SHOT, NEW, UPDATE, OUTPUT };
+ * of its handle type, in that order. */
+enum { ONE_SHOT, VERIFY_ONE_SHOT, NEW, UPDATE, OUTPUT, VERIFY };
 typedef struct {
     int form;
     const algorithm *a;
@@ -216,10 +237,14 @@ static const char *function_name(Function f) {
     switch (f.form) {
     case ONE_SHOT:
         return f.a->name;
+    case VERIFY_ONE_SHOT:
+        return f.a->verify_name;
     case NEW:
         return f.a->new_name;
     case UPDATE:
         return OPS[f.a->type].update_name;
+    case VERIFY:
+        return "oxi_hmac_verify";
     default:
         return OPS[f.a->type].output_name;
     }
@@ -229,10 +254,14 @@ static int call(Function f, const Args *x) {
     switch (f.form) {
     case ONE_SHOT:
         return f.a->one_shot(x->key, x->key_len, x->data, x->data_len, x->out, x->cap);
+    case VERIFY_ONE_SHOT:
+        return f.a->verify(x->key, x->key_len, x->data, x->data_len, x->mac);
     case NEW:
         return f.a->new_handle(x->key, x->key_len, x->slot);
     case UPDATE:
         return OPS[f.a->type].update(x->handle, x->data, x->data_len);
+    case VERIFY:
+        return oxi_hmac_verify(x->handle, x->mac, x->mac_len);
     default:
         return OPS[f.a->type].output(x->handle, x->out, x->cap);
     }
@@ -261,18 +290,21 @@ static size_t faults_of(Function f, const Fault *to[MAX_FAULTS]) {
         }
         return n;
     }
-    if (f.form != OUTPUT) {
+    if (f.form <= UPDATE) {
         ADD(&null_data, &huge_data_len, &wrapping_data);
     }
-    if (f.form != UPDATE) {
+    if (f.form == ONE_SHOT || f.form == OUTPUT) {
         ADD(&null_out, &wrapping_out);
+    }
+    if (f.form == VERIFY_ONE_SHOT || f.form == VERIFY) {
+        ADD(&null_mac, &wrapping_mac, &other_mac);
     }
     if (f.form == ONE_SHOT) {
         ADD(&out_over_data);
         if (type == HMAC) {
             ADD(&out_over_key);
         }
-    } else {
+    } else if (f.form >= UPDATE) {
         ADD(&null_handle, &foreign, &foreign_held, &held_at_fork, &held);
         if (type != SHAKE) {
             ADD(&held_finalized, &finalized);
@@ -282,8 +314,10 @@ static size_t faults_of(Function f, const Fault *to[MAX_FAULTS]) {
             if (type == SHAKE) {
                 ADD(&held_squeezing, &squeezing);
             }
-        } else {
+        } else if (f.form == OUTPUT) {
             ADD(&out_over_handle);
+        } else {
+            ADD(&null_mac_empty, &huge_mac_len, &mac_over_handle, &short_mac_len);
         }
     }
     if (type == SHAKE && f.form != UPDATE) {
@@ -371,6 +405,13 @@ static void check(Function fn, const Fault *f, const Fault *g) {
     if (!failed_module && fn.form >= UPDATE) {
         prepare_handles();
     }
+    int code;
+    if ((fn.form == VERIFY_ONE_SHOT || fn.form == VERIFY) && ambient(fn, &code) == 0) {
+        /* The live handle absorbed nothing. */
+        one_shot(fn.a, DATA, fn.form == VERIFY ? 0 : sizeof(DATA), right_mac);
+        memcpy(wrong_mac, right_mac, sizeof(wrong_mac));
+        wrong_mac[0] ^= 0x01;
+    }
     Args a = {
         .type = fn.a->type,
         .key = FAMILY_KEY,
@@ -381,6 +422,8 @@ static void check(Function fn, const Fault *f, const Fault *g) {
         .out = OUT,
         .cap = fn.a->len,
         .slot = OUT_SLOT,
+        .mac = right_mac,
+        .mac_len = fn.a->len,
     };
     const int g_first = g != NULL && g->first;
     for (int i = 0; i < 2; i++) {
@@ -427,8 +470,8 @@ typedef struct {
  * function added above changes these numbers: read the pairs the test prints
  * before entering the new ones. */
 static const Pairs EXPECTED[2][2] = {
-    {{365, 168, 360}, {326, 0, 0}},
-    {{226, 0, 0}, {290, 0, 0}},
+    {{586, 247, 465}, {424, 0, 0}},
+    {{298, 0, 0}, {380, 0, 0}},
 };
 
 /* Every fault of a function alone and, in an operational module under the
@@ -493,18 +536,26 @@ static int run_functions(void) {
         run_function((Function){ONE_SHOT, &ALGORITHMS[i]}, &pairs);
         run_function((Function){NEW, &ALGORITHMS[i]}, &pairs);
         functions += 2;
+        if (ALGORITHMS[i].type == HMAC) {
+            run_function((Function){VERIFY_ONE_SHOT, &ALGORITHMS[i]}, &pairs);
+            functions++;
+        }
     }
     for (int t = 0; t < TYPES && !cnsa1; t++) {
         run_function((Function){UPDATE, of_type(t)}, &pairs);
         run_function((Function){OUTPUT, of_type(t)}, &pairs);
         functions += 2;
+        if (t == HMAC) {
+            run_function((Function){VERIFY, of_type(t)}, &pairs);
+            functions++;
+        }
     }
     const char *profile = cnsa1 ? "CNSA 1.0" : "unrestricted";
     const char *state = failed_module ? "failed" : "operational";
     printf(NAME ": %s, %s: %d functions, pairs: %d ordered, %d of one code, %d not made; "
                 "%d failures\n",
            profile, state, functions, pairs.ordered, pairs.same_code, pairs.not_made, failures);
-    expect(NAME, "functions", functions, cnsa1 ? 38 : 44);
+    expect(NAME, "functions", functions, cnsa1 ? 45 : 52);
     const Pairs *want = &EXPECTED[cnsa1][failed_module];
     expect(NAME, "pairs ordered", pairs.ordered, want->ordered);
     expect(NAME, "pairs of one code", pairs.same_code, want->same_code);

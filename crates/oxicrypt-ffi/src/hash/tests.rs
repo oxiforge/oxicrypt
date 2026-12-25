@@ -14,6 +14,7 @@ use crate::rbg::WIPED_AND_FREED;
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::ptr::{self, null, null_mut};
+use core::sync::atomic::AtomicUsize;
 use oxicrypt_module::{KatEntry, initialize_with_tests};
 use std::sync::Barrier;
 
@@ -23,6 +24,7 @@ pub(super) const NULL: c_int = R::NullPointer as c_int;
 pub(super) const TOO_SMALL: c_int = R::BufferTooSmall as c_int;
 pub(super) const TOO_LONG: c_int = R::OutputTooLong as c_int;
 pub(super) const BUSY: c_int = R::Busy as c_int;
+pub(super) const MISMATCH: c_int = R::TagMismatch as c_int;
 
 /// Stands in for the pre-operational integrity test, which cannot pass in an
 /// unsigned test binary.
@@ -143,6 +145,9 @@ pub(super) struct Algorithm {
     /// and an output, whose length SHAKE alone takes.
     pub(super) one_shot: fn(In, In, Out) -> c_int,
     new: fn(In, *mut *mut c_void) -> c_int,
+    /// The one-shot verification over a key, the data and a received MAC of
+    /// `len` bytes. HMAC alone has one.
+    verify: Option<fn(In, In, *const u8) -> c_int>,
     /// The Rust service.
     expected: fn(&[u8], &mut [u8]),
 }
@@ -186,11 +191,47 @@ impl Algorithm {
     pub(super) fn is_mac(&self) -> bool {
         self.ty == Type::Hmac
     }
+
+    /// The one-shot verification of an HMAC, over any pointers.
+    pub(super) fn verify_raw(&self, key: In, data: In, mac: *const u8) -> c_int {
+        (self.verify.unwrap())(key, data, mac)
+    }
+
+    /// The one-shot verification under a key of `key_len` bytes.
+    pub(super) fn verify(&self, key_len: usize, data: &[u8], mac: &[u8]) -> c_int {
+        assert_eq!(mac.len(), self.len);
+        let data = (data.as_ptr(), data.len());
+        self.verify_raw((KEY.as_ptr(), key_len), data, mac.as_ptr())
+    }
 }
 
-/// One row of [`ALGORITHMS`]. Every caller of `one_shot` and `new` passes
-/// pointers that are NULL, valid for the length beside them, or refused by
-/// the span checks; an output is a local of at least the function's length.
+/// `oxi_hmac_verify` over `mac`.
+pub(super) fn verify_handle(h: *mut c_void, mac: &[u8]) -> c_int {
+    verify_handle_raw(h, mac.as_ptr(), mac.len())
+}
+
+/// `oxi_hmac_verify`. Callers as for [`Type::update_raw`].
+pub(super) fn verify_handle_raw(h: *mut c_void, mac: *const u8, len: usize) -> c_int {
+    // SAFETY: the callers' obligation above is the function's contract.
+    unsafe { oxi_hmac_verify(h.cast(), mac, len) }
+}
+
+/// The algorithms that have a verification.
+pub(super) fn macs() -> impl Iterator<Item = &'static Algorithm> {
+    ALGORITHMS.iter().filter(|a| a.is_mac())
+}
+
+/// `mac` with a bit of its byte `at` changed.
+pub(super) fn altered(mac: &[u8], at: usize) -> Vec<u8> {
+    let mut mac = mac.to_vec();
+    mac[at] ^= 1;
+    mac
+}
+
+/// One row of [`ALGORITHMS`]. Every caller of `one_shot`, `new` and `verify`
+/// passes pointers that are NULL, valid for the length beside them, or
+/// refused by the span checks; an output is a local of at least the
+/// function's length, and so is a received MAC.
 macro_rules! algorithm {
     (digest $service:ident, $len:literal, $one_shot:ident, $new:ident, $rust:path) => {
         Algorithm {
@@ -202,10 +243,11 @@ macro_rules! algorithm {
             one_shot: |_, (data, n), (out, _)| unsafe { $one_shot(data, n, out) },
             // SAFETY: the callers' obligation above.
             new: |_, out| unsafe { $new(out.cast()) },
+            verify: None,
             expected: |data, out| $rust(data, out.try_into().unwrap()).unwrap(),
         }
     };
-    (mac $service:ident, $len:literal, $one_shot:ident, $new:ident, $rust:ident) => {
+    (mac $service:ident, $len:literal, $one_shot:ident, $new:ident, $verify:ident) => {
         Algorithm {
             name: stringify!($one_shot),
             ty: Type::Hmac,
@@ -215,8 +257,10 @@ macro_rules! algorithm {
             one_shot: |(key, k), (data, n), (out, _)| unsafe { $one_shot(key, k, data, n, out) },
             // SAFETY: the callers' obligation above.
             new: |(key, k), out| unsafe { $new(key, k, out.cast()) },
+            // SAFETY: the callers' obligation above.
+            verify: Some(|(key, k), (data, n), mac| unsafe { $verify(key, k, data, n, mac) }),
             expected: |data, out| {
-                let mut mac = $rust::new(&KEY).unwrap();
+                let mut mac = $service::new(&KEY).unwrap();
                 mac.update(data);
                 mac.finalize_into(out.try_into().unwrap()).unwrap();
             },
@@ -232,6 +276,7 @@ macro_rules! algorithm {
             one_shot: |_, (data, n), (out, len)| unsafe { $one_shot(data, n, out, len) },
             // SAFETY: the callers' obligation above.
             new: |_, out| unsafe { $new(out.cast()) },
+            verify: None,
             expected: |data, out| $rust(data, out).unwrap(),
         }
     };
@@ -248,13 +293,13 @@ pub(super) const ALGORITHMS: [Algorithm; 19] = [
     algorithm!(digest Sha3_256, 32, oxi_sha3_256, oxi_sha3_256_new, sha3_256_into),
     algorithm!(digest Sha3_384, 48, oxi_sha3_384, oxi_sha3_384_new, sha3_384_into),
     algorithm!(digest Sha3_512, 64, oxi_sha3_512, oxi_sha3_512_new, sha3_512_into),
-    algorithm!(mac HmacSha256, 32, oxi_hmac_sha256, oxi_hmac_sha256_new, HmacSha256),
-    algorithm!(mac HmacSha384, 48, oxi_hmac_sha384, oxi_hmac_sha384_new, HmacSha384),
-    algorithm!(mac HmacSha512, 64, oxi_hmac_sha512, oxi_hmac_sha512_new, HmacSha512),
-    algorithm!(mac HmacSha3_224, 28, oxi_hmac_sha3_224, oxi_hmac_sha3_224_new, HmacSha3_224),
-    algorithm!(mac HmacSha3_256, 32, oxi_hmac_sha3_256, oxi_hmac_sha3_256_new, HmacSha3_256),
-    algorithm!(mac HmacSha3_384, 48, oxi_hmac_sha3_384, oxi_hmac_sha3_384_new, HmacSha3_384),
-    algorithm!(mac HmacSha3_512, 64, oxi_hmac_sha3_512, oxi_hmac_sha3_512_new, HmacSha3_512),
+    algorithm!(mac HmacSha256, 32, oxi_hmac_sha256, oxi_hmac_sha256_new, oxi_hmac_sha256_verify),
+    algorithm!(mac HmacSha384, 48, oxi_hmac_sha384, oxi_hmac_sha384_new, oxi_hmac_sha384_verify),
+    algorithm!(mac HmacSha512, 64, oxi_hmac_sha512, oxi_hmac_sha512_new, oxi_hmac_sha512_verify),
+    algorithm!(mac HmacSha3_224, 28, oxi_hmac_sha3_224, oxi_hmac_sha3_224_new, oxi_hmac_sha3_224_verify),
+    algorithm!(mac HmacSha3_256, 32, oxi_hmac_sha3_256, oxi_hmac_sha3_256_new, oxi_hmac_sha3_256_verify),
+    algorithm!(mac HmacSha3_384, 48, oxi_hmac_sha3_384, oxi_hmac_sha3_384_new, oxi_hmac_sha3_384_verify),
+    algorithm!(mac HmacSha3_512, 64, oxi_hmac_sha3_512, oxi_hmac_sha3_512_new, oxi_hmac_sha3_512_verify),
     algorithm!(shake Shake128, oxi_shake128, oxi_shake128_new, shake128_into),
     algorithm!(shake Shake256, oxi_shake256, oxi_shake256_new, shake256_into),
 ];
@@ -497,8 +542,9 @@ fn malformed_ranges_return_5() {
     }
 }
 
-/// A key of 13 bytes and one of 65,537 return 5 from the one-shot functions
-/// and the constructors, and keys of 14 and 65,536 are accepted.
+/// A key of 13 bytes and one of 65,537 return 5 from the one-shot functions,
+/// the one-shot verifications and the constructors, and keys of 14 and 65,536
+/// are accepted.
 #[test]
 fn hmac_key_bounds() {
     setup();
@@ -515,6 +561,8 @@ fn hmac_key_bounds() {
             let rc = (a.one_shot)(key, (b"x".as_ptr(), 1), (out.as_mut_ptr(), a.len));
             assert_eq!(rc, expected, "{}: {key_len}", a.name);
             assert_eq!(out == vec![CANARY; a.len], rc != OK, "{}", a.name);
+            let rc = a.verify_raw(key, (b"x".as_ptr(), 1), out.as_ptr());
+            assert_eq!(rc, expected, "{}: {key_len}", a.name);
 
             let sentinel = ptr::dangling_mut::<c_void>();
             let mut h = sentinel;
@@ -553,6 +601,150 @@ fn a_finalized_handle_accepts_only_its_free() {
         // The state is checked before the capacity.
         assert_eq!(a.ty.output(h, &mut out[..1]), INVALID, "{}", a.name);
         assert_eq!(out, vec![CANARY; a.len + 1], "{}", a.name);
+        a.ty.free(h);
+    }
+}
+
+/// The MAC of the message returns 0 and one with a changed first or last byte
+/// returns 22, from the one-shot verification and from that of a handle. A
+/// handle that gave either answer returns 5 to every function but its free.
+#[test]
+fn hmac_verify_answers() {
+    setup();
+    let message: Vec<u8> = (0..=150).collect();
+    assert_eq!(macs().count(), 7);
+    for a in macs() {
+        let name = a.name;
+        let mac = a.expected(&message);
+        for (received, answer) in [
+            (mac.clone(), OK),
+            (altered(&mac, 0), MISMATCH),
+            (altered(&mac, a.len - 1), MISMATCH),
+        ] {
+            assert_eq!(a.verify(KEY.len(), &message, &received), answer, "{name}");
+            let h = a.handle();
+            assert_eq!(a.ty.update(h, &message[..3]), OK, "{name}");
+            assert_eq!(a.ty.update(h, &message[3..]), OK, "{name}");
+            assert_eq!(verify_handle(h, &received), answer, "{name}");
+
+            // The update is first: another call would itself end a handle left
+            // live.
+            assert_eq!(a.ty.update(h, b"x"), INVALID, "{name}");
+            assert_eq!(verify_handle(h, &mac), INVALID, "{name}");
+            assert_eq!(verify_handle(h, &mac[1..]), INVALID, "{name}");
+            let mut out = vec![CANARY; a.len];
+            assert_eq!(a.ty.output(h, &mut out), INVALID, "{name}");
+            assert_eq!(out, vec![CANARY; a.len], "{name}");
+            assert_eq!(front(h).holder.load(Ordering::SeqCst), 0, "{name}");
+            a.ty.free(h);
+        }
+        let none = (null(), 0);
+        let empty = a.expected(b"");
+        let key = (KEY.as_ptr(), KEY.len());
+        assert_eq!(a.verify_raw(key, none, empty.as_ptr()), OK, "{name}");
+    }
+}
+
+/// The key, the data and the received MAC of a one-shot verification may be
+/// the same bytes.
+#[test]
+fn hmac_verify_inputs_may_overlap() {
+    setup();
+    for a in macs() {
+        // The received MAC is the start of the key and of the data, and is not
+        // the MAC of the data.
+        let bytes = [0x0b_u8; 64];
+        let all = (bytes.as_ptr(), bytes.len());
+        assert_eq!(a.verify_raw(all, all, all.0), MISMATCH, "{}", a.name);
+
+        // The data ends where the received MAC begins.
+        let mut joined = b"abc".to_vec();
+        joined.extend(a.expected(b"abc"));
+        let key = (KEY.as_ptr(), KEY.len());
+        let rc = a.verify_raw(key, (joined.as_ptr(), 3), joined[3..].as_ptr());
+        assert_eq!(rc, OK, "{}", a.name);
+    }
+}
+
+/// A verification refused by its pointers, its key length or its hold, or for
+/// a MAC length that is not the handle's, gives no answer about the MAC and
+/// leaves the handle as it was.
+#[test]
+fn hmac_verify_refusals() {
+    setup();
+    let long = isize::MAX.unsigned_abs() + 1;
+    let top = ptr::without_provenance::<u8>(usize::MAX - 1);
+    for a in macs() {
+        let name = a.name;
+        let mac = a.expected(b"abc");
+        let (key, data) = ((KEY.as_ptr(), KEY.len()), (b"abc".as_ptr(), 3));
+        for data in [data, (null(), 1), (data.0, long)] {
+            assert_eq!(a.verify_raw(key, data, null()), NULL, "{name}");
+            for key_len in [0, 32, long] {
+                let rc = a.verify_raw((null(), key_len), data, mac.as_ptr());
+                assert_eq!(rc, NULL, "{name}");
+            }
+        }
+        for bad in [(null(), 1), (data.0, long), (top, 2)] {
+            assert_eq!(a.verify_raw(key, bad, mac.as_ptr()), INVALID, "{name}");
+        }
+        for bad in [(key.0, long), (top, 2)] {
+            assert_eq!(a.verify_raw(bad, data, mac.as_ptr()), INVALID, "{name}");
+        }
+        assert_eq!(a.verify_raw(key, data, top), INVALID, "{name}");
+        // A MAC whose end is one past the last address, which one byte less
+        // would not be.
+        let one_past = ptr::without_provenance::<u8>(usize::MAX - a.len + 1);
+        assert_eq!(a.verify_raw(key, data, one_past), INVALID, "{name}");
+        // A key too short under the MAC that key gives in full.
+        assert_eq!(a.verify(13, b"abc", &mac), INVALID, "{name}");
+
+        let h = a.handle();
+        assert_eq!(a.ty.update(h, b"ab"), OK, "{name}");
+        for len in [0, a.len, long] {
+            let rc = verify_handle_raw(null_mut(), mac.as_ptr(), len);
+            assert_eq!(rc, NULL, "{name}");
+            assert_eq!(verify_handle_raw(h, null(), len), NULL, "{name}");
+        }
+        let handle: *const u8 = h.cast_const().cast();
+        let last = handle.wrapping_add(a.ty.handle_size() - 1);
+        for bad in [(mac.as_ptr(), long), (top, 2), (handle, a.len), (last, 1)] {
+            assert_eq!(verify_handle_raw(h, bad.0, bad.1), INVALID, "{name}");
+        }
+        let mut longer = mac.clone();
+        longer.push(0);
+        for received in [&mac[..0], &mac[..16], &mac[..a.len - 1], &longer] {
+            assert_eq!(verify_handle(h, received), INVALID, "{name}");
+        }
+        for (holder, expected) in [(current_process(), BUSY), (current_process() + 1, INVALID)] {
+            front(h).holder.store(holder, Ordering::SeqCst);
+            assert_eq!(verify_handle(h, &mac), expected, "{name}");
+            // The hold is checked before the length.
+            assert_eq!(verify_handle(h, &mac[..1]), expected, "{name}");
+            assert_eq!(front(h).holder.load(Ordering::SeqCst), holder);
+        }
+        front(h).holder.store(0, Ordering::SeqCst);
+
+        // The control: the message goes on, and its MAC verifies.
+        assert_eq!(a.ty.update(h, b"c"), OK, "{name}");
+        assert_eq!(verify_handle(h, &mac), OK, "{name}");
+        a.ty.free(h);
+    }
+}
+
+/// A verification of a handle of another type returns 5 and leaves it as it
+/// was.
+#[test]
+fn hmac_verify_refuses_other_handles() {
+    setup();
+    for a in ALGORITHMS.iter().filter(|a| !a.is_mac()) {
+        let h = a.handle();
+        for len in [28, 32, 48, 64] {
+            assert_eq!(verify_handle(h, &[0; 64][..len]), INVALID, "{}", a.name);
+        }
+        let mut out = vec![0; a.len];
+        assert_eq!(a.ty.output(h, &mut out), OK, "{}", a.name);
+        assert_eq!(out, a.expected(b""), "{}", a.name);
         a.ty.free(h);
     }
 }
@@ -657,6 +849,52 @@ fn threads_share_a_handle() {
         }
     }
     assert!(cfg!(miri) || refused > 0, "no update met the hold");
+}
+
+/// Of two threads that verify one handle, one gets the answer. The other gets
+/// 32 while the first computes, or 5 once it is done.
+///
+/// A round in which neither met the hold shows nothing about it, so rounds
+/// run until one did. Only Miri sees a hold released before the computation:
+/// it reports the race, so there one round is enough.
+#[test]
+fn hmac_verify_holds_its_handle() {
+    setup();
+    let a = macs().next().unwrap();
+    let mac = a.expected(b"");
+    let most = if cfg!(miri) { 1 } else { 200_000 };
+    let mut busy = 0;
+    for _ in 0..most {
+        let h = a.handle();
+        let address = h.expose_provenance();
+        let ready = AtomicUsize::new(0);
+        let run = || {
+            let h = ptr::with_exposed_provenance_mut::<c_void>(address);
+            // A `Barrier` wakes its threads too far apart to meet. Relaxed,
+            // so that the start orders nothing in the calls for Miri.
+            ready.fetch_add(1, Ordering::Relaxed);
+            while ready.load(Ordering::Relaxed) < 2 {
+                std::thread::yield_now();
+            }
+            verify_handle(h, &mac)
+        };
+        let codes = std::thread::scope(|s| {
+            let other = s.spawn(run);
+            [run(), other.join().unwrap()]
+        });
+        a.ty.free(h);
+        let answers = codes.iter().filter(|rc| **rc == OK).count();
+        assert_eq!(answers, 1, "{codes:?}");
+        assert!(
+            codes.iter().all(|rc| [OK, INVALID, BUSY].contains(rc)),
+            "{codes:?}"
+        );
+        if codes.contains(&BUSY) {
+            busy += 1;
+            break;
+        }
+    }
+    assert!(cfg!(miri) || busy > 0, "no verification met the hold");
 }
 
 /// A constructor writes `*out` without reading it: a C caller may leave the

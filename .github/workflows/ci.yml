@@ -644,14 +644,16 @@ jobs:
           SIGNING_KEY="$INTEGRITY_SIGNING_KEY" bash crates/oxicrypt-ffi/tests/c-integration/require-ok.sh \
             test-cdylib test_buffer_contract test_aes_length_limits test_implementation_info \
             test_key_handle_kind_checked test_hash_known_answers test_hash_handle_states \
-            test_shake_handle_squeeze test_secret_eq_codes
+            test_shake_handle_squeeze test_secret_eq_codes test_hmac_verify_codes \
+            test_hmac_verify_handle
       - name: C tests as signed static-linked executables
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           SIGNING_KEY="$INTEGRITY_SIGNING_KEY" bash crates/oxicrypt-ffi/tests/c-integration/require-ok.sh \
             test-staticlib test_buffer_contract test_aes_length_limits test_implementation_info \
             test_key_handle_kind_checked test_hash_known_answers test_hash_handle_states \
-            test_shake_handle_squeeze test_secret_eq_codes
+            test_shake_handle_squeeze test_secret_eq_codes test_hmac_verify_codes \
+            test_hmac_verify_handle
       - name: Refusal test against unsigned artifacts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -C crates/oxicrypt-ffi/tests/c-integration SIGNING_KEY="$INTEGRITY_SIGNING_KEY" test-unsigned
@@ -720,8 +722,16 @@ jobs:
                    hash::fault_tests::hash_length_bound \
                    hash::fault_tests::hash_handles_not_operational \
                    hash::fault_tests::hash_allocation_failure \
+                   hash::fault_tests::hmac_verify_release_check \
+                   hash::fault_tests::hmac_verify_fails_while_keying \
+                   hash::fault_tests::hmac_verify_handle_under_cnsa1 \
                    hash::tests::hash_handle_headers \
                    hash::tests::hmac_key_bounds \
+                   hash::tests::hmac_verify_answers \
+                   hash::tests::hmac_verify_holds_its_handle \
+                   hash::tests::hmac_verify_inputs_may_overlap \
+                   hash::tests::hmac_verify_refusals \
+                   hash::tests::hmac_verify_refuses_other_handles \
                    secret_eq::fault_tests::secret_eq_release_check \
                    test_api::tests::test_header_matches_exports; do
             grep -Eq "PASS \[.*\] .*oxicrypt-ffi.* ${t}\$" "$log" \

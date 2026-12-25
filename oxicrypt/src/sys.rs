@@ -2151,4 +2151,54 @@ unsafe extern "C" {
     -> c_int;
     pub(crate) fn oxi_shake_squeeze(h: *mut OxiShake, out: *mut u8, out_len: usize) -> c_int;
     pub(crate) fn oxi_shake_free(h: *mut OxiShake);
+    pub(crate) fn oxi_hmac_sha256_verify(
+        key_ptr: *const u8,
+        key_len: usize,
+        data_ptr: *const u8,
+        data_len: usize,
+        mac: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_sha384_verify(
+        key_ptr: *const u8,
+        key_len: usize,
+        data_ptr: *const u8,
+        data_len: usize,
+        mac: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_sha512_verify(
+        key_ptr: *const u8,
+        key_len: usize,
+        data_ptr: *const u8,
+        data_len: usize,
+        mac: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_sha3_224_verify(
+        key_ptr: *const u8,
+        key_len: usize,
+        data_ptr: *const u8,
+        data_len: usize,
+        mac: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_sha3_256_verify(
+        key_ptr: *const u8,
+        key_len: usize,
+        data_ptr: *const u8,
+        data_len: usize,
+        mac: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_sha3_384_verify(
+        key_ptr: *const u8,
+        key_len: usize,
+        data_ptr: *const u8,
+        data_len: usize,
+        mac: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_sha3_512_verify(
+        key_ptr: *const u8,
+        key_len: usize,
+        data_ptr: *const u8,
+        data_len: usize,
+        mac: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_hmac_verify(h: *mut OxiHmac, mac: *const u8, mac_len: usize) -> c_int;
 }

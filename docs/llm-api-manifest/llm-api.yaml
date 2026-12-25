@@ -727,7 +727,7 @@ types:
       - name: InvalidIvLength
         description: An IV length is not the mode's; no exported function returns it.
       - name: TagMismatch
-        description: A GCM or CCM tag, a CMAC, a KW or KWP integrity check value or a signature did not verify; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce, and oxi_secret_eq for two strings that it finds unequal.
+        description: A GCM or CCM tag, a CMAC, an HMAC, a KW or KWP integrity check value or a signature did not verify; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce, and oxi_secret_eq for two strings that it finds unequal.
       - name: LengthMismatch
         description: An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, or an AES-XTS input is not of the key's data unit length.
       - name: InvalidNonceLength
@@ -15369,6 +15369,344 @@ functions:
         - name: NotOperational
           condition: The module entered its error state before the MAC was copied; out is unchanged.
 
+  # One-shot verification of a received HMAC. The comparison is that of oxicrypt_module::ct_eq; no timing target runs these functions.
+
+  - name: oxi_hmac_sha256_verify
+    module: oxicrypt-ffi
+    description: Compute HMAC-SHA-256 and compare all 32 bytes of it with a received MAC, without an exit at the first difference; the computed MAC is not returned, and the three inputs may overlap.
+    signature: "int oxi_hmac_sha256_verify(const uint8_t *key_ptr, uintptr_t key_len, const uint8_t *data_ptr, uintptr_t data_len, const uint8_t *mac)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+      - name: key_len
+        type: uintptr_t
+        direction: in
+      - name: data_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The message; NULL only with a length of 0.
+      - name: data_len
+        type: uintptr_t
+        direction: in
+      - name: mac
+        type: "const uint8_t *"
+        direction: in
+        description: The received MAC, 32 bytes.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok when the MAC verifies, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or mac was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, or a range wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536, or the message is longer than 2^61 - 65 bytes.
+        - name: NotOperational
+          condition: The module had failed when its state was read again after the comparison; returned in place of 0 and of 22.
+        - name: TagMismatch
+          condition: mac is not the MAC of the data under the key.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_sha384_verify
+    module: oxicrypt-ffi
+    description: Compute HMAC-SHA-384 and compare all 48 bytes of it with a received MAC, without an exit at the first difference; the computed MAC is not returned, and the three inputs may overlap.
+    signature: "int oxi_hmac_sha384_verify(const uint8_t *key_ptr, uintptr_t key_len, const uint8_t *data_ptr, uintptr_t data_len, const uint8_t *mac)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+      - name: key_len
+        type: uintptr_t
+        direction: in
+      - name: data_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The message; NULL only with a length of 0.
+      - name: data_len
+        type: uintptr_t
+        direction: in
+      - name: mac
+        type: "const uint8_t *"
+        direction: in
+        description: The received MAC, 48 bytes.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok when the MAC verifies, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or mac was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, or a range wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
+        - name: NotOperational
+          condition: The module had failed when its state was read again after the comparison; returned in place of 0 and of 22.
+        - name: TagMismatch
+          condition: mac is not the MAC of the data under the key.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_sha512_verify
+    module: oxicrypt-ffi
+    description: Compute HMAC-SHA-512 and compare all 64 bytes of it with a received MAC, without an exit at the first difference; the computed MAC is not returned, and the three inputs may overlap.
+    signature: "int oxi_hmac_sha512_verify(const uint8_t *key_ptr, uintptr_t key_len, const uint8_t *data_ptr, uintptr_t data_len, const uint8_t *mac)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+      - name: key_len
+        type: uintptr_t
+        direction: in
+      - name: data_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The message; NULL only with a length of 0.
+      - name: data_len
+        type: uintptr_t
+        direction: in
+      - name: mac
+        type: "const uint8_t *"
+        direction: in
+        description: The received MAC, 64 bytes.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok when the MAC verifies, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or mac was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, or a range wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
+        - name: NotOperational
+          condition: The module had failed when its state was read again after the comparison; returned in place of 0 and of 22.
+        - name: TagMismatch
+          condition: mac is not the MAC of the data under the key.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_sha3_224_verify
+    module: oxicrypt-ffi
+    description: Compute HMAC-SHA3-224 and compare all 28 bytes of it with a received MAC, without an exit at the first difference; the computed MAC is not returned, and the three inputs may overlap.
+    signature: "int oxi_hmac_sha3_224_verify(const uint8_t *key_ptr, uintptr_t key_len, const uint8_t *data_ptr, uintptr_t data_len, const uint8_t *mac)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+      - name: key_len
+        type: uintptr_t
+        direction: in
+      - name: data_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The message; NULL only with a length of 0.
+      - name: data_len
+        type: uintptr_t
+        direction: in
+      - name: mac
+        type: "const uint8_t *"
+        direction: in
+        description: The received MAC, 28 bytes.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok when the MAC verifies, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or mac was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, or a range wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
+        - name: NotOperational
+          condition: The module had failed when its state was read again after the comparison; returned in place of 0 and of 22.
+        - name: TagMismatch
+          condition: mac is not the MAC of the data under the key.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_sha3_256_verify
+    module: oxicrypt-ffi
+    description: Compute HMAC-SHA3-256 and compare all 32 bytes of it with a received MAC, without an exit at the first difference; the computed MAC is not returned, and the three inputs may overlap.
+    signature: "int oxi_hmac_sha3_256_verify(const uint8_t *key_ptr, uintptr_t key_len, const uint8_t *data_ptr, uintptr_t data_len, const uint8_t *mac)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+      - name: key_len
+        type: uintptr_t
+        direction: in
+      - name: data_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The message; NULL only with a length of 0.
+      - name: data_len
+        type: uintptr_t
+        direction: in
+      - name: mac
+        type: "const uint8_t *"
+        direction: in
+        description: The received MAC, 32 bytes.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok when the MAC verifies, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or mac was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, or a range wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
+        - name: NotOperational
+          condition: The module had failed when its state was read again after the comparison; returned in place of 0 and of 22.
+        - name: TagMismatch
+          condition: mac is not the MAC of the data under the key.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_sha3_384_verify
+    module: oxicrypt-ffi
+    description: Compute HMAC-SHA3-384 and compare all 48 bytes of it with a received MAC, without an exit at the first difference; the computed MAC is not returned, and the three inputs may overlap.
+    signature: "int oxi_hmac_sha3_384_verify(const uint8_t *key_ptr, uintptr_t key_len, const uint8_t *data_ptr, uintptr_t data_len, const uint8_t *mac)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+      - name: key_len
+        type: uintptr_t
+        direction: in
+      - name: data_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The message; NULL only with a length of 0.
+      - name: data_len
+        type: uintptr_t
+        direction: in
+      - name: mac
+        type: "const uint8_t *"
+        direction: in
+        description: The received MAC, 48 bytes.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok when the MAC verifies, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or mac was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, or a range wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
+        - name: NotOperational
+          condition: The module had failed when its state was read again after the comparison; returned in place of 0 and of 22.
+        - name: TagMismatch
+          condition: mac is not the MAC of the data under the key.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_sha3_512_verify
+    module: oxicrypt-ffi
+    description: Compute HMAC-SHA3-512 and compare all 64 bytes of it with a received MAC, without an exit at the first difference; the computed MAC is not returned, and the three inputs may overlap.
+    signature: "int oxi_hmac_sha3_512_verify(const uint8_t *key_ptr, uintptr_t key_len, const uint8_t *data_ptr, uintptr_t data_len, const uint8_t *mac)"
+    parameters:
+      - name: key_ptr
+        type: "const uint8_t *"
+        direction: in
+      - name: key_len
+        type: uintptr_t
+        direction: in
+      - name: data_ptr
+        type: "const uint8_t *"
+        direction: in
+        description: The message; NULL only with a length of 0.
+      - name: data_len
+        type: uintptr_t
+        direction: in
+      - name: mac
+        type: "const uint8_t *"
+        direction: in
+        description: The received MAC, 64 bytes.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok when the MAC verifies, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key_ptr or mac was NULL, whatever key_len is.
+        - name: InvalidInput
+          condition: data_ptr was NULL with a non-zero data_len, a length exceeds SIZE_MAX / 2, or a range wraps the address space.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: NotOperational
+          condition: The module entered its error state before the key was set or the message absorbed.
+        - name: InvalidInput
+          condition: key_len is under 14 or over 65,536.
+        - name: NotOperational
+          condition: The module had failed when its state was read again after the comparison; returned in place of 0 and of 22.
+        - name: TagMismatch
+          condition: mac is not the MAC of the data under the key.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
   # SHAKE (FIPS 202 §6.2), and the handles that take a hash, HMAC or SHAKE message in parts.
 
   - name: oxi_shake128
@@ -16213,7 +16551,7 @@ functions:
 
   - name: oxi_hmac_update
     module: oxicrypt-ffi
-    description: Absorb the next data_len bytes of an HMAC handle's message, where Ok acknowledges the call, an HMAC-SHA-2 message past its length bound is refused by oxi_hmac_finalize, and no output follows an update during which the module failed.
+    description: Absorb the next data_len bytes of an HMAC handle's message, where Ok acknowledges the call, an HMAC-SHA-2 message past its length bound is refused by oxi_hmac_finalize and oxi_hmac_verify, and no output follows an update during which the module failed.
     signature: "int oxi_hmac_update(OxiHmac *h, const uint8_t *data_ptr, uintptr_t data_len)"
     parameters:
       - name: h
@@ -16288,6 +16626,53 @@ functions:
           condition: The message passed its length bound, 2^61 - 65 bytes for HMAC-SHA-256 and 2^64 - 129 for HMAC-SHA-384 and HMAC-SHA-512.
         - name: NotOperational
           condition: The module entered its error state before the MAC was copied.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_hmac_verify
+    module: oxicrypt-ffi
+    description: Compute the MAC of an HMAC handle's message, compare all its bytes with a received MAC without an exit at the first difference, and finalize the handle, which then accepts only oxi_hmac_free; the computed MAC is not returned.
+    signature: "int oxi_hmac_verify(OxiHmac *h, const uint8_t *mac, uintptr_t mac_len)"
+    parameters:
+      - name: h
+        type: "OxiHmac *"
+        direction: in-out
+        description: Handle from an oxi_hmac_sha*_new function.
+      - name: mac
+        type: "const uint8_t *"
+        direction: in
+        description: The received MAC.
+      - name: mac_len
+        type: uintptr_t
+        direction: in
+        description: The length of the received MAC, which must be that of the handle's MAC.
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok when the MAC verifies, otherwise one of the error variants below, of which those up to the one for mac_len leave the handle as it was and the rest leave it finalized."
+      error_variants:
+        - name: NullPointer
+          condition: h or mac was NULL, whatever mac_len is.
+        - name: InvalidInput
+          condition: mac_len exceeds SIZE_MAX / 2, the received MAC wraps the address space or overlaps the handle, or h is a handle of another type.
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
+        - name: InvalidInput
+          condition: A thread of the parent process was using the handle at a fork.
+        - name: Busy
+          condition: Another call is using the handle.
+        - name: InvalidInput
+          condition: The handle is already finalized.
+        - name: InvalidInput
+          condition: mac_len is not the MAC length.
+        - name: InvalidInput
+          condition: The message passed its length bound, 2^61 - 65 bytes for HMAC-SHA-256 and 2^64 - 129 for HMAC-SHA-384 and HMAC-SHA-512.
+        - name: NotOperational
+          condition: The module had failed when its state was read again after the comparison; returned in place of 0 and of 22.
+        - name: TagMismatch
+          condition: mac is not the MAC of the message under the handle's key.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -32960,7 +33345,7 @@ error_types:
         user_action: Remove the duplicate call; the first init's outcome is authoritative and no state changed.
       - name: InvalidInput
         value: 5
-        description: "An input was refused before any cryptographic result: a value outside its domain, such as an out-of-range scalar or a point not on the curve, overlapping buffers, a range past the end of the address space, a length above SIZE_MAX / 2, a key handle of another mode, a DRBG handle inherited across fork, in an oxi_aes_*_key_new* function a key length other than 16, 24 or 32 (for AES-XTS other than 32 or 64), a tag length, MAC length, data unit length, count or limit out of range, or an AES-XTS key whose two halves are equal, or, in the AES functions and for the optional inputs of the DRBG functions, a NULL pointer with a non-zero length where the pointer may be NULL with a length of 0."
+        description: "An input was refused before any cryptographic result: a value outside its domain, such as an out-of-range scalar or a point not on the curve, overlapping buffers, a range past the end of the address space, a length above SIZE_MAX / 2, a key handle of another mode, a hash, HMAC or SHAKE handle of another type, a finalized one, or one in use at a fork, an HMAC key under 14 or over 65,536 bytes, a mac_len of oxi_hmac_verify that is not the MAC length, a SHA-2 message past its length bound, a DRBG handle inherited across fork, in an oxi_aes_*_key_new* function a key length other than 16, 24 or 32 (for AES-XTS other than 32 or 64), a tag length, MAC length, data unit length, count or limit out of range, or an AES-XTS key whose two halves are equal, or, in the hash, HMAC, SHAKE and AES functions and for the optional inputs of the DRBG functions, a NULL pointer with a non-zero length where the pointer may be NULL with a length of 0."
         recoverable: true
         user_action: Check the encoding and length of each input against the function's parameter constraints; this is raised before any cryptographic comparison. Re-instantiate an inherited DRBG handle in the child.
       - name: AlgorithmRestricted
@@ -32985,7 +33370,7 @@ error_types:
         user_action: Not returned through the C interface. The oxicrypt_drbg testing interface returns it from generate on an instance instantiated with a caller-supplied entropy input; reseed that instance through the same interface.
       - name: NullPointer
         value: 10
-        description: A required pointer was NULL, or a NULL pointer came with a non-zero length, for which the AES functions, and the DRBG functions for their optional inputs, return InvalidInput instead.
+        description: A required pointer was NULL, or a NULL pointer came with a non-zero length, for which the hash, HMAC, SHAKE and AES functions, and the DRBG functions for their optional inputs, return InvalidInput instead.
         recoverable: true
         user_action: Pass a valid pointer for every parameter the signature does not document as optional.
       - name: BufferTooSmall
@@ -33010,9 +33395,9 @@ error_types:
         user_action: None at this interface.
       - name: TagMismatch
         value: 22
-        description: "A cryptographic verification ran and failed: an AES-GCM or AES-CCM tag, a CMAC, an AES-KW or AES-KWP unwrap, or a signature; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce."
+        description: "A cryptographic verification ran and failed: an AES-GCM or AES-CCM tag, a CMAC, an HMAC, an AES-KW or AES-KWP unwrap, or a signature; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce, and oxi_secret_eq for two strings that differ."
         recoverable: false
-        user_action: Reject the message or signature. Do not retry and do not use any output; the AES functions write none.
+        user_action: Reject the message, the signature or the received value. Do not retry and do not use any output; the AES functions write none.
       - name: LengthMismatch
         value: 23
         description: "An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes: a KW plaintext below 16 bytes, a KW ciphertext below 24, a KWP ciphertext below 16, or any of these that is not a multiple of 8; an empty KWP plaintext; or an AES-XTS input that is not of the key's data unit length."

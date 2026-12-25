@@ -85,6 +85,28 @@ const NULL_KEY_OR_OUT: Step = (
     10,
     &["`key_ptr` or `out` is NULL, whatever `key_len` is"],
 );
+const NULL_KEY_OR_MAC: Step = (
+    "NullPointer",
+    10,
+    &["`key_ptr` or `mac` is NULL, whatever `key_len` is"],
+);
+const BAD_INPUT: Step = (
+    "InvalidInput",
+    5,
+    &[
+        "`data_ptr` is NULL with a non-zero `data_len`",
+        "`SIZE_MAX / 2`",
+        "past the end of the address space",
+    ],
+);
+const FAILED_AFTER_COMPARISON: Step = (
+    "NotOperational",
+    1,
+    &[
+        "The module state is read again after the comparison",
+        "in place of 0 and of 22",
+    ],
+);
 const NULL_HANDLE: Step = ("NullPointer", 10, &["`h` is NULL"]);
 const BAD_DATA: Step = (
     "InvalidInput",
@@ -166,8 +188,9 @@ fn c_steps(name: &str) -> Option<Vec<Step>> {
         ]);
     }
     if let Some(mac) = name.strip_prefix("hmac_") {
-        if MACS.contains(&mac) {
-            let key: Step = if mac == "sha256" {
+        let one_shot = mac.strip_suffix("_verify").unwrap_or(mac);
+        if MACS.contains(&one_shot) {
+            let key: Step = if one_shot == "sha256" {
                 (
                     "InvalidInput",
                     5,
@@ -179,6 +202,22 @@ fn c_steps(name: &str) -> Option<Vec<Step>> {
             } else {
                 KEY_LEN
             };
+            if one_shot != mac {
+                return Some(vec![
+                    NULL_KEY_OR_MAC,
+                    BAD_INPUT,
+                    NOT_OPERATIONAL,
+                    RESTRICTED,
+                    LEFT_BEFORE_KEY,
+                    key,
+                    FAILED_AFTER_COMPARISON,
+                    (
+                        "TagMismatch",
+                        22,
+                        &["`mac` is not the MAC of the data under the key"],
+                    ),
+                ]);
+            }
             return Some(vec![
                 NULL_KEY_OR_OUT,
                 BAD_DATA,
@@ -275,6 +314,40 @@ fn c_steps(name: &str) -> Option<Vec<Step>> {
                 LEFT_BEFORE_COPY,
             ],
         ),
+        "hmac_verify" => on_a_handle(
+            [
+                (
+                    "NullPointer",
+                    10,
+                    &["`h` or `mac` is NULL, whatever `mac_len` is"],
+                ),
+                (
+                    "InvalidInput",
+                    5,
+                    &[
+                        "`mac_len` exceeds `SIZE_MAX / 2`",
+                        "past the end of the address space",
+                        "`h` is a handle of another type",
+                        "shares a byte with the handle",
+                    ],
+                ),
+            ],
+            &[
+                ("InvalidInput", 5, &["the handle is already finalized"]),
+                (
+                    "InvalidInput",
+                    5,
+                    &["`mac_len` is not the handle's MAC length"],
+                ),
+                ("InvalidInput", 5, &["message passed its length bound"]),
+                FAILED_AFTER_COMPARISON,
+                (
+                    "TagMismatch",
+                    22,
+                    &["`mac` is not the MAC of the message under the handle's key"],
+                ),
+            ],
+        ),
         "shake_squeeze" => on_a_handle(
             [
                 (
@@ -360,12 +433,12 @@ fn contract_faults(header: &str) -> Vec<String> {
                 faults.push(format!("{name}: {code} does not name {cause:?}"));
             }
         }
+        let comment = collapsed(comment);
         if !comment.contains("in this order") {
             faults.push(format!("{name}: does not say its codes are in order"));
         }
         let failed_inside = "An update during which the module fails can return `Ok = 0`";
         let released = "no later call on the handle releases output";
-        let comment = collapsed(comment);
         if name.ends_with("_update")
             && !(comment.contains(failed_inside) && comment.contains(released))
         {
@@ -376,7 +449,7 @@ fn contract_faults(header: &str) -> Vec<String> {
 }
 
 /// Every contract of the header lists each code of its function, with each
-/// cause, in the order the function checks, over 47 functions, of which the
+/// cause, in the order the function checks, over 55 functions, of which the
 /// three `_free` functions return no code. Those of the update functions say
 /// what a failure of the module during the call does.
 #[test]
@@ -385,7 +458,7 @@ fn hash_header_contracts_list_every_code() {
     let functions = header_fns(&header);
     let names: BTreeSet<&str> = functions.iter().map(|(name, _)| *name).collect();
     let silent = functions.iter().filter(|(_, code)| !code).count();
-    assert_eq!((names.len(), functions.len(), silent), (47, 47, 3));
+    assert_eq!((names.len(), functions.len(), silent), (55, 55, 3));
     let faults = contract_faults(&header);
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 
@@ -399,6 +472,288 @@ fn hash_header_contracts_list_every_code() {
         " or not.",
     ));
     assert_eq!(without.len(), 1, "{without:?}");
+    // The answer for a wrong MAC taken out of the contract of each
+    // verification.
+    let answer = " - `TagMismatch = 22`: `mac` is not the MAC";
+    let verifications: Vec<&str> = functions
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| name.ends_with("_verify"))
+        .collect();
+    assert_eq!(verifications.len(), 8);
+    for name in verifications {
+        let (comment, _) = header_contract(&header, name).expect("read above");
+        let cut = changed(comment, answer, " `mac` is not the MAC");
+        let without = contract_faults(&changed(&header, comment, &cut));
+        assert_eq!(without.len(), 1, "{without:?}");
+        assert!(without[0].starts_with(&format!("{name}: ")), "{without:?}");
+    }
+}
+
+/// The MAC length of each one-shot verification, by the name of its hash.
+const MAC_LENGTHS: [(&str, u32); 7] = [
+    ("sha256", 32),
+    ("sha384", 48),
+    ("sha512", 64),
+    ("sha3_224", 28),
+    ("sha3_256", 32),
+    ("sha3_384", 48),
+    ("sha3_512", 64),
+];
+
+/// The two passages of the contract of `oxi_hmac_verify` that say how long
+/// the MAC is and what each code does to the handle.
+const HANDLE_VERIFY_PASSAGES: [&str; 2] = [
+    "`mac_len` is the MAC length: 28 bytes for HMAC-SHA3-224, 32 for HMAC-SHA-256 and \
+     HMAC-SHA3-256, 48 for HMAC-SHA-384 and HMAC-SHA3-384, 64 for HMAC-SHA-512 and \
+     HMAC-SHA3-512.",
+    "The refusals up to the one for a `mac_len` that is not the MAC length leave the handle as \
+     it was. The codes after it leave the handle finalized and its keyed state zeroized, as \
+     success does.",
+];
+
+/// The verification functions whose contract in `header` does not state the
+/// length of the MAC or, for a handle, what each code does to it.
+fn verify_contract_faults(header: &str) -> Vec<String> {
+    let stated = |name: &str, passages: &[String]| {
+        let comment = header_contract(header, name)
+            .map(|(comment, _)| collapsed(comment))
+            .unwrap_or_default();
+        passages.iter().all(|passage| comment.contains(passage))
+    };
+    let mut faults: Vec<String> = MAC_LENGTHS
+        .iter()
+        .map(|(hash, len)| (format!("oxi_hmac_{hash}_verify"), len))
+        .filter(|(name, len)| {
+            let passages = [
+                format!("`mac`, {len} readable bytes, the received MAC"),
+                format!("compares all {len} bytes with `mac`"),
+            ];
+            !stated(name, &passages)
+        })
+        .map(|(name, _)| name)
+        .collect();
+    let name = "oxi_hmac_verify";
+    if !stated(name, &HANDLE_VERIFY_PASSAGES.map(str::to_owned)) {
+        faults.push(name.to_owned());
+    }
+    faults
+}
+
+/// The contract of each one-shot verification states the length of its MAC,
+/// and that of the handle's verification the length for each HMAC, which
+/// refusals leave the handle as it was and which codes finalize it.
+#[test]
+fn hmac_verify_contracts_state_length_and_handle() {
+    let header = read_source(FFI_HEADER);
+    assert_eq!(MAC_LENGTHS.map(|(hash, _)| hash), MACS);
+    assert_eq!(verify_contract_faults(&header), Vec::<String>::new());
+
+    // A wrong length in each contract, and the two halves of the passage on
+    // the handle exchanged.
+    let fails = |name: &str, change: &dyn Fn(&str) -> String| {
+        let (comment, _) = header_contract(&header, name).expect("read above");
+        let wrong = changed(&header, comment, &change(comment));
+        assert_eq!(verify_contract_faults(&wrong), [name]);
+    };
+    for (hash, len) in MAC_LENGTHS {
+        let name = format!("oxi_hmac_{hash}_verify");
+        fails(&name, &|c| {
+            changed(c, &format!("`mac`, {len}"), "`mac`, 16")
+        });
+        fails(&name, &|c| changed(c, &format!("all {len}"), "all 16"));
+    }
+    let name = "oxi_hmac_verify";
+    for len in ["28 bytes for", "32 for", "48 for", "64 for"] {
+        fails(name, &|c| changed(c, len, "16 for"));
+    }
+    fails(name, &|c| {
+        let c = changed(c, "leave the handle finalized", "leave the handle AS IT");
+        let c = changed(&c, "leave the handle as it", "leave the handle finalized");
+        changed(&c, "AS IT", "as it")
+    });
+}
+
+// ----- the fuzz targets -----
+
+const FUZZ: &str = "crates/oxicrypt-ffi/fuzz";
+
+/// Whether the whole of `text` matches `pattern`, a regular expression of the
+/// forms the fuzz runners use: `|` between alternatives, `(?:…)` groups, `?`
+/// after a group, sets of ranges with an optional `*` or `+`, and characters
+/// for themselves.
+fn matches_whole(pattern: &str, text: &str) -> bool {
+    rests(pattern, text).contains(&"")
+}
+
+/// What is left of `text` after each way `pattern` can match its start.
+fn rests<'t>(pattern: &str, text: &'t str) -> BTreeSet<&'t str> {
+    let mut depth = 0_usize;
+    for (at, c) in pattern.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '|' if depth == 0 => {
+                let mut either = rests(&pattern[..at], text);
+                either.extend(rests(&pattern[at + 1..], text));
+                return either;
+            }
+            _ => {}
+        }
+    }
+    let Some(first) = pattern.chars().next() else {
+        return BTreeSet::from([text]);
+    };
+    if let Some(group) = pattern.strip_prefix("(?:") {
+        let mut open = 1_usize;
+        let end = group
+            .find(|c| {
+                open += usize::from(c == '(');
+                open -= usize::from(c == ')');
+                open == 0
+            })
+            .unwrap_or_else(|| panic!("a group of `{pattern}` does not end"));
+        let after = &group[end + 1..];
+        let optional = after.strip_prefix('?');
+        let mut from = rests(&group[..end], text);
+        if optional.is_some() {
+            from.insert(text);
+        }
+        return from
+            .into_iter()
+            .flat_map(|text| rests(optional.unwrap_or(after), text))
+            .collect();
+    }
+    if let Some(set) = pattern.strip_prefix('[') {
+        let (set, after) = set
+            .split_once(']')
+            .unwrap_or_else(|| panic!("a set of `{pattern}` does not end"));
+        let (least, most, after) = match after.chars().next() {
+            Some('*') => (0, usize::MAX, &after[1..]),
+            Some('+') => (1, usize::MAX, &after[1..]),
+            _ => (1, 1, after),
+        };
+        let longest = text
+            .bytes()
+            .take(most)
+            .take_while(|b| in_set(set, *b))
+            .count();
+        return (least..=longest)
+            .flat_map(|taken| rests(after, &text[taken..]))
+            .collect();
+    }
+    assert!(
+        first.is_ascii_alphanumeric() || first == '_',
+        "`{first}` of `{pattern}` is not read"
+    );
+    text.strip_prefix(first)
+        .map(|text| rests(&pattern[1..], text))
+        .unwrap_or_default()
+}
+
+/// Whether `set`, the inside of a `[…]`, holds `byte`.
+fn in_set(set: &str, byte: u8) -> bool {
+    match set.as_bytes() {
+        [low, b'-', high, rest @ ..] => {
+            (*low..=*high).contains(&byte) || in_set(&set[set.len() - rest.len()..], byte)
+        }
+        [one, ..] => *one == byte || in_set(&set[1..], byte),
+        [] => false,
+    }
+}
+
+/// Whether a C function belongs to a family.
+type InFamily = fn(&str) -> bool;
+
+/// The families of C functions that a fuzz target drives whole, by the name
+/// of the target's runner, each with the test of a name for the family.
+const FUZZED: [(&str, InFamily); 4] = [
+    ("run-aes-handles.sh", |name| name.starts_with("oxi_aes_")),
+    ("run-drbg-handles.sh", |name| {
+        [
+            "oxi_drbg_",
+            "oxi_hmac_drbg_",
+            "oxi_hash_drbg_",
+            "oxi_ctr_drbg_",
+        ]
+        .iter()
+        .any(|family| name.starts_with(family))
+    }),
+    ("run-hash-handles.sh", is_family_name),
+    ("run-module-settings.sh", |name| {
+        [
+            "oxi_init",
+            "oxi_init_accel",
+            "oxi_active_profile",
+            "oxi_active_acceleration",
+            "oxi_implementation_count",
+            "oxi_implementation_info",
+            "oxi_secret_eq",
+        ]
+        .contains(&name)
+    }),
+];
+
+/// The pattern by which `runner` selects the functions its coverage run must
+/// see called.
+fn fuzz_selector(runner: &str) -> &str {
+    let (_, after) = runner
+        .split_once("OXI_FUZZ_FUNCTIONS='")
+        .expect("a runner states its functions");
+    after.split_once('\'').expect("the pattern ends").0
+}
+
+/// The functions of `header` on which `selector` and `family` disagree.
+fn selector_faults(header: &str, selector: &str, family: InFamily) -> Vec<String> {
+    header
+        .lines()
+        .filter(|line| line.starts_with(|c: char| c.is_ascii_alphabetic()))
+        .filter(|line| !line.starts_with("typedef"))
+        .filter_map(|line| line.split_once('(')?.0.rsplit([' ', '*']).next())
+        .filter(|name| name.starts_with("oxi_"))
+        .filter(|name| matches_whole(selector, name) != family(name))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The function pattern of every fuzz runner selects each function of the
+/// header that belongs to its family, and no other, so a coverage run holds
+/// the target to all of them. `run-handles.sh`, which the runners call, has
+/// no pattern of its own.
+#[test]
+fn fuzz_selectors_cover_the_header() {
+    let header = read_source(FFI_HEADER);
+    let scripts = files_under(FUZZ, &[".sh"]);
+    let mut runners: Vec<&str> = scripts
+        .iter()
+        .filter_map(|(path, _)| path.rsplit('/').next())
+        .filter(|name| *name != "run-handles.sh")
+        .collect();
+    runners.sort_unstable();
+    let known = FUZZED.map(|(runner, _)| runner);
+    assert_eq!(runners, known, "the runners and their families");
+    for (runner, family) in FUZZED {
+        let script = read_source(&format!("{FUZZ}/{runner}"));
+        let faults = selector_faults(&header, fuzz_selector(&script), family);
+        assert!(faults.is_empty(), "{runner}: {faults:?}");
+    }
+
+    // A selector without the verification of a handle.
+    let script = read_source(&format!("{FUZZ}/run-hash-handles.sh"));
+    let cut = changed(&script, "|verify", "");
+    let faults = selector_faults(&header, fuzz_selector(&cut), is_family_name);
+    assert_eq!(faults, ["oxi_hmac_verify"]);
+
+    // The matcher, over each form it reads.
+    let pattern = "oxi_(?:a_)?b[0-9][a-c_]*|oxi_c(?:12|3)";
+    for name in ["oxi_b1", "oxi_a_b1", "oxi_b1a_c", "oxi_c12", "oxi_c3"] {
+        assert!(matches_whole(pattern, name), "{name}");
+    }
+    for name in [
+        "oxi_b", "oxi_b1d", "oxi_a_c3", "oxi_c1", "oxi_c12a", "xoxi_c3",
+    ] {
+        assert!(!matches_whole(pattern, name), "{name}");
+    }
 }
 
 // ----- the errors of the Rust functions -----

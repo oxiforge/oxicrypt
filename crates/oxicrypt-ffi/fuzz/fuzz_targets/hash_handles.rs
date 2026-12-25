@@ -8,10 +8,11 @@
 //! Each call must return the code of its first failing check in the order the
 //! header gives, leave its output unwritten when it fails, and write to
 //! nothing but its output. Every digest, MAC and output of a handle must be
-//! that of the one-shot function over the same message, and the reverse. No
-//! call may succeed on a finalized handle. AddressSanitizer, built into the
-//! library as well as this target, reports any access outside the buffers
-//! passed.
+//! that of the one-shot function over the same message, and the reverse. A
+//! verification must return 0 for the MAC the one-shot function gives, and
+//! 22 for any other of its length. No call may succeed on a finalized handle.
+//! AddressSanitizer, built into the library as well as this target, reports
+//! any access outside the buffers passed.
 //!
 //! The module stays operational, under profile 0 (Unrestricted).
 
@@ -32,6 +33,7 @@ use shared::{
 
 type DigestFn = unsafe extern "C" fn(*const u8, usize, *mut u8) -> c_int;
 type MacFn = unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u8) -> c_int;
+type MacVerifyFn = unsafe extern "C" fn(*const u8, usize, *const u8, usize, *const u8) -> c_int;
 type ShakeFn = unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> c_int;
 type MacNewFn = unsafe extern "C" fn(*const u8, usize, *mut *mut c_void) -> c_int;
 type UpdateFn = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> c_int;
@@ -40,6 +42,7 @@ type HoldFn = unsafe extern "C" fn(*mut c_void, c_int);
 
 const BUFFER_TOO_SMALL: c_int = 11;
 const OUTPUT_TOO_LONG: c_int = 12;
+const TAG_MISMATCH: c_int = 22;
 
 /// The HMAC key lengths the module accepts, in bytes.
 const KEY_MIN: usize = 14;
@@ -80,15 +83,17 @@ struct Type {
 #[derive(Clone, Copy)]
 enum Functions {
     Hash(DigestFn, NewFn),
-    Hmac(MacFn, MacNewFn),
+    Hmac(MacFn, MacNewFn, MacVerifyFn),
     Shake(ShakeFn, NewFn),
 }
 
-/// One algorithm: its two functions, its block or rate, and its digest or MAC
+/// One algorithm: its functions, its block or rate, and its digest or MAC
 /// length, 0 for SHAKE.
 struct Algorithm {
     name: &'static str,
     new_name: &'static str,
+    /// The one-shot verification of an HMAC, and empty for the others.
+    verify_name: &'static str,
     functions: Functions,
     block: usize,
     len: usize,
@@ -136,7 +141,7 @@ types! {
 
 macro_rules! algorithms {
     (hash { $($h:ident, $h_new:ident, $h_block:literal, $h_len:literal;)* }
-     hmac { $($m:ident, $m_new:ident, $m_block:literal, $m_len:literal;)* }
+     hmac { $($m:ident, $m_new:ident, $m_verify:ident, $m_block:literal, $m_len:literal;)* }
      shake { $($s:ident, $s_new:ident, $s_block:literal;)* }) => {
         unsafe extern "C" {
             $(
@@ -152,6 +157,13 @@ macro_rules! algorithms {
                     out: *mut u8,
                 ) -> c_int;
                 fn $m_new(key: *const u8, key_len: usize, out: *mut *mut c_void) -> c_int;
+                fn $m_verify(
+                    key: *const u8,
+                    key_len: usize,
+                    data: *const u8,
+                    data_len: usize,
+                    mac: *const u8,
+                ) -> c_int;
             )*
             $(
                 fn $s(data: *const u8, data_len: usize, out: *mut u8, out_len: usize) -> c_int;
@@ -163,6 +175,7 @@ macro_rules! algorithms {
             $(Algorithm {
                 name: stringify!($h),
                 new_name: stringify!($h_new),
+                verify_name: "",
                 functions: Functions::Hash($h, $h_new),
                 block: $h_block,
                 len: $h_len,
@@ -170,13 +183,15 @@ macro_rules! algorithms {
             $(Algorithm {
                 name: stringify!($m),
                 new_name: stringify!($m_new),
-                functions: Functions::Hmac($m, $m_new),
+                verify_name: stringify!($m_verify),
+                functions: Functions::Hmac($m, $m_new, $m_verify),
                 block: $m_block,
                 len: $m_len,
             },)*
             $(Algorithm {
                 name: stringify!($s),
                 new_name: stringify!($s_new),
+                verify_name: "",
                 functions: Functions::Shake($s, $s_new),
                 block: $s_block,
                 len: 0,
@@ -199,13 +214,13 @@ algorithms! {
         oxi_sha3_512, oxi_sha3_512_new, 72, 64;
     }
     hmac {
-        oxi_hmac_sha256, oxi_hmac_sha256_new, 64, 32;
-        oxi_hmac_sha384, oxi_hmac_sha384_new, 128, 48;
-        oxi_hmac_sha512, oxi_hmac_sha512_new, 128, 64;
-        oxi_hmac_sha3_224, oxi_hmac_sha3_224_new, 144, 28;
-        oxi_hmac_sha3_256, oxi_hmac_sha3_256_new, 136, 32;
-        oxi_hmac_sha3_384, oxi_hmac_sha3_384_new, 104, 48;
-        oxi_hmac_sha3_512, oxi_hmac_sha3_512_new, 72, 64;
+        oxi_hmac_sha256, oxi_hmac_sha256_new, oxi_hmac_sha256_verify, 64, 32;
+        oxi_hmac_sha384, oxi_hmac_sha384_new, oxi_hmac_sha384_verify, 128, 48;
+        oxi_hmac_sha512, oxi_hmac_sha512_new, oxi_hmac_sha512_verify, 128, 64;
+        oxi_hmac_sha3_224, oxi_hmac_sha3_224_new, oxi_hmac_sha3_224_verify, 144, 28;
+        oxi_hmac_sha3_256, oxi_hmac_sha3_256_new, oxi_hmac_sha3_256_verify, 136, 32;
+        oxi_hmac_sha3_384, oxi_hmac_sha3_384_new, oxi_hmac_sha3_384_verify, 104, 48;
+        oxi_hmac_sha3_512, oxi_hmac_sha3_512_new, oxi_hmac_sha3_512_verify, 72, 64;
     }
     shake {
         oxi_shake128, oxi_shake128_new, 168;
@@ -214,6 +229,7 @@ algorithms! {
 }
 
 unsafe extern "C" {
+    fn oxi_hmac_verify(h: *mut c_void, mac: *const u8, mac_len: usize) -> c_int;
     fn oxi_aes_ctr_key_new(key: *const u8, key_len: usize, out: *mut *mut c_void) -> c_int;
     fn oxi_aes_ctr_key_free(key: *mut c_void);
 }
@@ -473,7 +489,7 @@ impl State {
         let rc = unsafe {
             match a.functions {
                 Functions::Hash(f, _) => f(data.ptr, data.len, out.ptr),
-                Functions::Hmac(f, _) => f(key.ptr, key.len, data.ptr, data.len, out.ptr),
+                Functions::Hmac(f, ..) => f(key.ptr, key.len, data.ptr, data.len, out.ptr),
                 Functions::Shake(f, _) => f(data.ptr, data.len, out.ptr, out.len),
             }
         };
@@ -539,7 +555,7 @@ impl State {
         let rc = unsafe {
             match a.functions {
                 Functions::Hash(_, new) | Functions::Shake(_, new) => new(slot),
-                Functions::Hmac(_, new) => new(key.ptr, key.len, slot),
+                Functions::Hmac(_, new, _) => new(key.ptr, key.len, slot),
             }
         };
         expect_eq(a.new_name, "constructor", rc, want);
@@ -706,6 +722,149 @@ impl State {
         }
     }
 
+    /// The received MAC of a verification, at a stated length of `len` bytes:
+    /// `right` when the call can compute one, `right` with a bit changed, or
+    /// any range.
+    fn received(
+        &mut self,
+        input: &mut Input<'_>,
+        h: *mut c_void,
+        len: usize,
+        right: Option<Vec<u8>>,
+    ) -> Arg {
+        match (input.byte() % 8, right) {
+            (0..=2, Some(mac)) if mac.len() == len => Arg::fresh(mac),
+            (3..=4, Some(mut mac)) if mac.len() == len => {
+                let at = pick(input, len);
+                mac[at] ^= 1 << (input.byte() % 8);
+                Arg::fresh(mac)
+            }
+            _ => {
+                let seed = input.byte() & 0x7f;
+                self.range(input, h, len, seed)
+            }
+        }
+    }
+
+    /// One call of a one-shot verification, whose three ranges are all read.
+    fn verify_one_shot(&mut self, input: &mut Input<'_>) {
+        let macs: Vec<_> = ALGORITHMS
+            .iter()
+            .filter_map(|a| match a.functions {
+                Functions::Hmac(_, _, verify) => Some((a, verify)),
+                _ => None,
+            })
+            .collect();
+        let (a, verify) = macs[pick(input, macs.len())];
+        let data_len = length(input, a.block, MAX_REQUEST);
+        let seed = input.byte() & 0x7f;
+        let data = self.range(input, ptr::null_mut(), data_len, seed);
+        let key_len = self.key_len(input, a);
+        let key = self.range(input, ptr::null_mut(), key_len, seed ^ 0x55);
+        let key_fits = (KEY_MIN..=KEY_MAX).contains(&key.len);
+        let read = [(&data, Role::Optional), (&key, Role::Required)];
+        let right = (first_check(None, &read) == OK && key_fits)
+            .then(|| by_one_shot(a, &self.contents(&key), &self.contents(&data), a.len));
+        let mac = self.received(input, ptr::null_mut(), a.len, right.clone());
+        let mut want = first_check(None, &[read[0], read[1], (&mac, Role::Required)]);
+        if want == OK {
+            want = match right {
+                None => INVALID_INPUT,
+                Some(right) if right == self.contents(&mac) => OK,
+                Some(_) => TAG_MISMATCH,
+            };
+        }
+        let before = self.arena.clone();
+        let inputs = [&data, &key, &mac].map(Before::new);
+        // SAFETY: each range is NULL, backed by its length of memory, or one
+        // the function must refuse before it reads it.
+        let rc = unsafe { verify(key.ptr, key.len, data.ptr, data.len, mac.ptr) };
+        expect_eq(a.verify_name, "one-shot verification", rc, want);
+        self.wrote(a.verify_name, None, &before, None);
+        for input in inputs {
+            input.assert_unchanged(a.verify_name);
+        }
+    }
+
+    /// The handle of a verification: an HMAC handle most of the time, or
+    /// NULL, a handle of another type or a key handle.
+    fn hmac_target(&self, input: &mut Input<'_>) -> Target {
+        let choice = input.byte() % 16;
+        let is_hmac = |i: usize| self.slots[i].algorithm.kind() == Kind::Hmac;
+        let offered: Vec<usize> = (0..self.slots.len())
+            .filter(|i| choice < 4 || is_hmac(*i))
+            .collect();
+        if choice == 1 {
+            return Target {
+                h: self.foreign,
+                own: false,
+                slot: None,
+            };
+        }
+        if choice == 0 || offered.is_empty() {
+            return Target {
+                h: ptr::null_mut(),
+                own: false,
+                slot: None,
+            };
+        }
+        let i = offered[pick(input, offered.len())];
+        Target {
+            h: self.slots[i].h,
+            own: is_hmac(i),
+            slot: is_hmac(i).then_some(i),
+        }
+    }
+
+    /// One verification of a handle.
+    fn verify(&mut self, input: &mut Input<'_>) {
+        const NAME: &str = "oxi_hmac_verify";
+        let target = self.hmac_target(input);
+        let near = target
+            .slot
+            .map_or(MAX_DIGEST, |i| self.slots[i].algorithm.len);
+        let len = if input.one_in(4) {
+            length(input, near, MAX_REQUEST)
+        } else {
+            near
+        };
+        let right = target.slot.map(|i| self.slots[i].next_output(near));
+        let mac = self.received(input, target.h, len, right.clone());
+        let mut want = first_check(Some(&target), &[(&mac, Role::Required)]);
+        if let (OK, Some(i)) = (want, target.slot) {
+            let s = &self.slots[i];
+            want = if s.held {
+                BUSY
+            } else if s.phase == Phase::Finalized || len != s.algorithm.len {
+                INVALID_INPUT
+            } else if right == Some(self.contents(&mac)) {
+                OK
+            } else {
+                TAG_MISMATCH
+            };
+        }
+        let before = self.arena.clone();
+        let mac_before = Before::new(&mac);
+        // SAFETY: the handle is NULL or live, and the MAC is NULL, backed by
+        // its length of memory, or a range the function must refuse.
+        let rc = unsafe { oxi_hmac_verify(target.h, mac.ptr, mac.len) };
+        if target
+            .slot
+            .is_some_and(|i| self.slots[i].phase == Phase::Finalized)
+        {
+            assert!(
+                rc != OK && rc != TAG_MISMATCH,
+                "{NAME} answered on a finalized handle"
+            );
+        }
+        expect_eq(NAME, "verification", rc, want);
+        self.wrote(NAME, None, &before, None);
+        mac_before.assert_unchanged(NAME);
+        if let (OK | TAG_MISMATCH, Some(i)) = (rc, target.slot) {
+            self.slots[i].phase = Phase::Finalized;
+        }
+    }
+
     fn free(&mut self, input: &mut Input<'_>) {
         let (t, target) = self.target(input);
         match target.slot {
@@ -761,7 +920,7 @@ fn by_one_shot(a: &Algorithm, key: &[u8], data: &[u8], len: usize) -> Vec<u8> {
     let rc = unsafe {
         match a.functions {
             Functions::Hash(f, _) => f(data.as_ptr(), data.len(), out.as_mut_ptr()),
-            Functions::Hmac(f, _) => f(
+            Functions::Hmac(f, ..) => f(
                 key.as_ptr(),
                 key.len(),
                 data.as_ptr(),
@@ -789,7 +948,7 @@ fn by_handle(a: &Algorithm, key: &[u8], data: &[u8], split: usize, len: usize) -
     unsafe {
         let rc = match a.functions {
             Functions::Hash(_, new) | Functions::Shake(_, new) => new(&raw mut h),
-            Functions::Hmac(_, new) => new(key.as_ptr(), key.len(), &raw mut h),
+            Functions::Hmac(_, new, _) => new(key.as_ptr(), key.len(), &raw mut h),
         };
         expect_eq(a.new_name, "reference", rc, OK);
         for part in [&data[..split], &data[split..]] {
@@ -830,13 +989,15 @@ fuzz_target!(
             if input.is_empty() {
                 break;
             }
-            match input.byte() % 12 {
+            match input.byte() % 14 {
                 0 | 1 => state.one_shot(&mut input),
                 2..=4 => state.construct(&mut input),
                 5..=7 => state.update(&mut input),
                 8 | 9 => state.output(&mut input),
                 10 => state.free(&mut input),
-                _ => state.hold(&mut input),
+                11 => state.hold(&mut input),
+                12 => state.verify_one_shot(&mut input),
+                _ => state.verify(&mut input),
             }
         }
         state.finish();

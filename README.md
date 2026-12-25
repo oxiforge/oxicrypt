@@ -702,8 +702,9 @@ ten SHA-2 and SHA-3 digests, `OxiHmac` for the seven HMACs, `OxiShake` for
 SHAKE128 and SHAKE256. A constructor per algorithm makes it
 (`oxi_sha256_new`, `oxi_hmac_sha384_new`, `oxi_shake256_new`), and it
 computes one digest, one MAC or one output string: `oxi_hash_finalize` and
-`oxi_hmac_finalize` end it, and `oxi_shake_squeeze` may be called again for
-the next bytes. `oxi_hash_free`, `oxi_hmac_free` and `oxi_shake_free`
+`oxi_hmac_finalize` end it, `oxi_hmac_verify` ends it with a check of a
+received MAC instead, and `oxi_shake_squeeze` may be called again for the
+next bytes. `oxi_hash_free`, `oxi_hmac_free` and `oxi_shake_free`
 release it (NULL-safe).
 
 Build the C library:
@@ -798,7 +799,7 @@ The `oxicrypt-ffi` crate currently exposes:
 | Module lifecycle | `oxi_init`, `oxi_init_accel`, `oxi_active_profile`, `oxi_active_acceleration`, `oxi_is_operational`, `oxi_implementation_count`, `oxi_implementation_info` | FIPS 140-3 |
 | Comparison of secret values | `oxi_secret_eq`, for two byte strings of one length | None; not a security function |
 | Hash | SHA-224/256/384/512, SHA-512/224, SHA-512/256 and SHA3-224/256/384/512, in one call (`oxi_sha256`) or through an `OxiHash` handle (`oxi_sha256_new`, `oxi_hash_update`, `oxi_hash_finalize`) | FIPS 180-4, FIPS 202 |
-| HMAC | HMAC over SHA-256/384/512 and SHA3-224/256/384/512, in one call (`oxi_hmac_sha256`) or through an `OxiHmac` handle (`oxi_hmac_sha256_new`, `oxi_hmac_update`, `oxi_hmac_finalize`); keys of 14 to 65,536 bytes | FIPS 198-1 |
+| HMAC | HMAC over SHA-256/384/512 and SHA3-224/256/384/512, in one call (`oxi_hmac_sha256`) or through an `OxiHmac` handle (`oxi_hmac_sha256_new`, `oxi_hmac_update`, `oxi_hmac_finalize`), and a check of a received MAC of the full length (`oxi_hmac_sha256_verify`, `oxi_hmac_verify`); keys of 14 to 65,536 bytes | FIPS 198-1 |
 | SHAKE | SHAKE128/256, up to 65,536 bytes in one call (`oxi_shake128`, `oxi_shake256`) or an output of any length through an `OxiShake` handle (`oxi_shake256_new`, `oxi_shake_update`, `oxi_shake_squeeze`) | FIPS 202 §6.2 |
 | AES-128/192/256 (one opaque key handle per mode) | GCM with a module-drawn IV, CCM, CBC, CTR, XTS (128 and 256 only), KW, KWP, CMAC — `oxi_aes_*` | FIPS 197, SP 800-38A/B/C/D/E/F |
 | KDF | One-call HKDF, PBKDF2 and SP 800-108 counter / feedback / double-pipeline (SHA-256/384/512) + HKDF extract/expand for the TLS 1.3 key schedule (SHA-256/384; the SHA-512 pair is deprecated) + TLS 1.2 extended master secret / key expansion (SHA-256/384/512) + TLS 1.3 HKDF-Expand-Label / Derive-Secret (SHA-256/384) | SP 800-56C Rev. 2 §5, RFC 5869, SP 800-132, SP 800-108 Rev. 1, RFC 7627, RFC 5246 §6.3, RFC 8446 §7.1 |
@@ -818,8 +819,9 @@ The `oxicrypt-ffi` crate currently exposes:
 
 Verify-style mismatches collapse to `OxiResult::TagMismatch = 22`
 across every signature family (RSA, ECDSA, EdDSA, ML-DSA, SLH-DSA,
-LMS, XMSS, AEAD), so a single discriminant covers "well-formed-but-
-invalid signature/tag" everywhere a verify result is exposed.
+LMS, XMSS), AEAD, CMAC and HMAC, so a single discriminant covers
+"well-formed-but-invalid signature/tag" everywhere a verify result is
+exposed.
 `oxi_secret_eq` returns it as well, for two strings that differ.
 
 Per-function signatures, parameter constraints, buffer sizes, and

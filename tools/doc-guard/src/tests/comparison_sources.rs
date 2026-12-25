@@ -415,8 +415,13 @@ const MIRI_RUNS: [MiriRun; 2] = [
                     .strip_prefix("^((")
                     .and_then(|rest| rest.strip_suffix(")::tests|settings_tests)::"))
                     .is_some_and(|names| names.split('|').any(|name| name == module));
+                let named: &[&str] = if *filter == *HASH_TESTS {
+                    &HOLD_TESTS
+                } else {
+                    &COMPARISON_TESTS
+                };
                 let kept = skipped_tests(skip).is_some_and(|skipped| {
-                    COMPARISON_TESTS
+                    named
                         .iter()
                         .all(|test| !skipped.contains(&format!("{filter}::{test}")))
                 });
@@ -424,9 +429,16 @@ const MIRI_RUNS: [MiriRun; 2] = [
             }
             _ => false,
         },
-        filters: &["secret_eq::tests"],
+        filters: &["secret_eq::tests", HASH_TESTS],
     },
 ];
+
+/// The hash, HMAC and SHAKE tests of `oxicrypt-ffi` that run under Miri.
+const HASH_TESTS: &str = "hash::tests";
+
+/// The tests of [`HASH_TESTS`] whose fault only Miri reports: two threads on
+/// one handle, and a hold released before the work under it is done.
+const HOLD_TESTS: [&str; 2] = ["threads_share_a_handle", "hmac_verify_holds_its_handle"];
 
 /// The source of `oxi_secret_eq` and its tests.
 const FFI_SECRET_EQ: &str = "crates/oxicrypt-ffi/src/secret_eq.rs";
@@ -621,6 +633,25 @@ fn comparison_tests_are_the_named_ones() {
     );
 }
 
+/// Those of [`HOLD_TESTS`] that `source` does not hold as a test.
+fn missing_hold_tests(source: &str) -> Vec<&'static str> {
+    HOLD_TESTS
+        .into_iter()
+        .filter(|name| !source.contains(&format!("\n#[test]\nfn {name}() {{")))
+        .collect()
+}
+
+#[test]
+fn hold_tests_are_there_to_be_selected() {
+    let source = read_source("crates/oxicrypt-ffi/src/hash/tests.rs");
+    assert_eq!(missing_hold_tests(&source), Vec::<&str>::new());
+    for name in HOLD_TESTS {
+        let ignored = format!("#[ignore]\nfn {name}() {{");
+        let source = changed(&source, &format!("fn {name}() {{"), &ignored);
+        assert_eq!(missing_hold_tests(&source), [name]);
+    }
+}
+
 #[test]
 fn miri_job_runs_the_named_tests() {
     let workflow = read_source(WORKFLOW);
@@ -635,6 +666,7 @@ fn miri_job_runs_the_named_tests() {
     let ffi_none = "|| { echo \"$out\"; echo \"$t did not run under Miri\" >&2; exit 1; }";
     let not_module = "oxicrypt-module: ct_eq is not selected";
     let not_ffi = "oxicrypt-ffi: secret_eq::tests is not selected";
+    let not_hash = "oxicrypt-ffi: hash::tests is not selected";
     let changed_module = "oxicrypt-module: 0 steps of the form";
     let changed_ffi = "oxicrypt-ffi: 0 steps of the form";
     // Each change, and the one fault it causes.
@@ -656,17 +688,22 @@ fn miri_job_runs_the_named_tests() {
             "skip='^(secret_eq::tests::(none|secret_eq_refuses_in_the_error_state)|",
             not_ffi,
         ),
-        // A skip pattern that is not a list of whole names.
-        ("skip='^(", "skip='^(.*bad_range.*|", not_ffi),
+        ("|hash|secret_eq)::tests", "|secret_eq)::tests", not_hash),
+        (
+            " hash::tests secret_eq::tests ",
+            " secret_eq::tests ",
+            not_hash,
+        ),
         (
             "skip='^(",
-            "skip='^(rbg::tests::none|.*null_first|",
-            not_ffi,
+            "skip='^(hash::tests::threads_share_a_handle|",
+            not_hash,
         ),
-        ("skip='^(", "skip='^(secret_..::tests::(.*)|", not_ffi),
-        ("skip='^(", "skip='bad_range|^(", not_ffi),
-        ("a_wrong_tag)$'", "a_wrong_tag)$|bad_range'", not_ffi),
-        ("a_wrong_tag)$'", "a_wrong_tag|)'", not_ffi),
+        (
+            "skip='^(",
+            "skip='^(hash::tests::(none|hmac_verify_holds_its_handle)|",
+            not_hash,
+        ),
         // An exit status not read.
         (
             module_step,
@@ -690,6 +727,18 @@ fn miri_job_runs_the_named_tests() {
     ] {
         let faults = miri_faults(&changed(&workflow, from, to));
         assert_eq!(faults, [expected], "{from} -> {to}");
+    }
+    // A skip pattern that is not a list of whole names keeps no test.
+    for (from, to) in [
+        ("skip='^(", "skip='^(.*bad_range.*|"),
+        ("skip='^(", "skip='^(rbg::tests::none|.*null_first|"),
+        ("skip='^(", "skip='^(secret_..::tests::(.*)|"),
+        ("skip='^(", "skip='bad_range|^("),
+        ("a_wrong_tag)$'", "a_wrong_tag)$|bad_range'"),
+        ("a_wrong_tag)$'", "a_wrong_tag|)'"),
+    ] {
+        let faults = miri_faults(&changed(&workflow, from, to));
+        assert_eq!(faults, [not_ffi, not_hash], "{from} -> {to}");
     }
 
     let (before, job) = workflow

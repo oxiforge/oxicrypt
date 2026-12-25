@@ -10,8 +10,8 @@
 )]
 
 use super::tests::{
-    ALGORITHMS, Algorithm, BUSY, CANARY, INVALID, In, KEY, NULL, OK, TOO_LONG, TOO_SMALL, Type,
-    UNSIGNED_TEST_BINARY,
+    ALGORITHMS, Algorithm, BUSY, CANARY, INVALID, In, KEY, MISMATCH, NULL, OK, TOO_LONG, TOO_SMALL,
+    Type, UNSIGNED_TEST_BINARY, altered, macs, verify_handle,
 };
 use super::*;
 use crate::kdf::counting;
@@ -184,6 +184,110 @@ fn hash_final_state_check() {
         assert!(!is_readable(a) || object_reads_zero(a, h));
     }
     a.ty.free(h);
+}
+
+/// A module that fails after a verification compared the MACs and before it
+/// answers: each one-shot verification, and that of a handle, returns 1 for
+/// the right MAC and for a wrong one. The computed MAC is zeroized, and a
+/// handle is left finalized with its object zeroized.
+#[test]
+fn hmac_verify_release_check() {
+    use oxicrypt_sha::seam::{Checkpoint as Inside, Wipe, fail_module_at, wipes};
+    let test = "hash::fault_tests::hmac_verify_release_check";
+    let kinds = [
+        "one-shot-right",
+        "one-shot-wrong",
+        "handle-right",
+        "handle-wrong",
+    ];
+    let applies = |_: &str, a: &Algorithm| a.is_mac();
+    let Some((kind, a)) = pair_in_own_process(test, &kinds, applies) else {
+        return;
+    };
+    init(AlgorithmProfile::Unrestricted);
+    let mac = a.expected(b"abc");
+    let (received, answer) = if kind.ends_with("right") {
+        (mac, OK)
+    } else {
+        (altered(&mac, 0), MISMATCH)
+    };
+    let live = || {
+        let h = a.handle();
+        assert_eq!(a.ty.update(h, b"abc"), OK);
+        h
+    };
+
+    // The control: without the fault each gives its answer.
+    assert_eq!(a.verify(KEY.len(), b"abc", &received), answer);
+    let h = live();
+    assert!(!object_reads_zero(a, h));
+    assert_eq!(verify_handle(h, &received), answer);
+    assert!(state_word(a, h) == State::Finalized);
+    assert!(object_reads_zero(a, h));
+    a.ty.free(h);
+
+    let h = live();
+    let wiped = wipes(Wipe::ComputedMac);
+    fail_module_at(Inside::Release);
+    let rc = if kind.starts_with("one-shot") {
+        a.verify(KEY.len(), b"abc", &received)
+    } else {
+        verify_handle(h, &received)
+    };
+    assert_eq!(
+        state(),
+        ModuleState::Error,
+        "the checkpoint was not reached"
+    );
+    assert_eq!(rc, NOT_OPERATIONAL);
+    assert_eq!(wipes(Wipe::ComputedMac) - wiped, 1);
+    if kind.starts_with("handle") {
+        assert!(state_word(a, h) == State::Finalized);
+        assert!(object_reads_zero(a, h));
+    }
+    a.ty.free(h);
+}
+
+/// A module that fails while a one-shot verification sets the key gives 1,
+/// and not the 5 of a key it refuses.
+#[test]
+fn hmac_verify_fails_while_keying() {
+    use oxicrypt_sha::seam::{Checkpoint as Inside, fail_module_at};
+    let test = "hash::fault_tests::hmac_verify_fails_while_keying";
+    let applies = |_: &str, a: &Algorithm| a.is_mac();
+    let Some((_, a)) = pair_in_own_process(test, &["inner-key"], applies) else {
+        return;
+    };
+    init(AlgorithmProfile::Unrestricted);
+    let mac = a.expected(b"abc");
+    // The control: without the fault the MAC verifies.
+    assert_eq!(a.verify(KEY.len(), b"abc", &mac), OK);
+    fail_module_at(Inside::InnerKey);
+    let rc = a.verify(KEY.len(), b"abc", &mac);
+    assert_eq!(
+        state(),
+        ModuleState::Error,
+        "the checkpoint was not reached"
+    );
+    assert_eq!(rc, NOT_OPERATIONAL);
+}
+
+/// A handle of HMAC-SHA-384, the one HMAC that CNSA 1.0 admits, answers for
+/// the right MAC and for a wrong one under that profile.
+#[test]
+fn hmac_verify_handle_under_cnsa1() {
+    if !in_own_process("hash::fault_tests::hmac_verify_handle_under_cnsa1") {
+        return;
+    }
+    init(REFUSING);
+    let a = named("oxi_hmac_sha384");
+    let mac = a.expected(b"abc");
+    for (received, answer) in [(altered(&mac, 0), MISMATCH), (mac, OK)] {
+        let h = a.handle();
+        assert_eq!(a.ty.update(h, b"abc"), OK);
+        assert_eq!(verify_handle(h, &received), answer);
+        a.ty.free(h);
+    }
 }
 
 /// Runs `call`, a call of `a`, and returns what it returns and how many
@@ -467,17 +571,39 @@ fn hash_length_bound() {
         let freed = WIPED_AND_FREED.get();
         a.ty.free(h);
         assert_eq!(WIPED_AND_FREED.get() - freed, 1, "{}", a.name);
+
+        // A verification finalizes the handle too, and never answers for a
+        // message past the bound.
+        if a.is_mac() {
+            let h = a.handle();
+            preset(a, h, bound);
+            assert_eq!(a.ty.update(h, b"x"), OK, "{}", a.name);
+            assert_eq!(verify_handle(h, &out[..short]), INVALID, "{}", a.name);
+            assert!(state_word(a, h) == State::Live, "{}", a.name);
+            assert_eq!(verify_handle(h, &out), INVALID, "{}", a.name);
+            assert!(state_word(a, h) == State::Finalized, "{}", a.name);
+            // The refusal released its hold: 5, and not the 32 of a held
+            // handle.
+            assert_eq!(a.ty.update(h, b"x"), INVALID, "{}", a.name);
+            assert_eq!(verify_handle(h, &out), INVALID, "{}", a.name);
+            a.ty.free(h);
+        }
     }
     assert_eq!(driven, 9);
 }
 
-/// Each one-shot function and each constructor returns 1 and writes nothing.
+/// Each one-shot function, each one-shot verification and each constructor
+/// returns 1 and writes nothing.
 fn entry_functions_refuse() {
     for a in &ALGORITHMS {
         let mut out = vec![CANARY; a.len];
         let rc = a.one_shot(KEY.len(), b"abc", &mut out);
         assert_eq!(rc, NOT_OPERATIONAL, "{}", a.name);
         assert_eq!(out, vec![CANARY; a.len], "{}", a.name);
+        if a.is_mac() {
+            let rc = a.verify(KEY.len(), b"abc", &out);
+            assert_eq!(rc, NOT_OPERATIONAL, "{}_verify", a.name);
+        }
         let sentinel = ptr::dangling_mut::<c_void>();
         let mut h = sentinel;
         let rc = a.new_with_key(KEY.len(), &raw mut h);
@@ -545,6 +671,9 @@ fn hash_handles_not_operational() {
                 assert_eq!(a.ty.update(h, b"x"), NOT_OPERATIONAL, "{}", a.name);
                 assert_eq!(a.ty.output(h, &mut out), NOT_OPERATIONAL, "{}", a.name);
                 assert_eq!(out, vec![CANARY; a.len], "{}", a.name);
+                if a.is_mac() {
+                    assert_eq!(verify_handle(h, &out), NOT_OPERATIONAL, "{}", a.name);
+                }
                 assert_eq!(bytes(a, h), before, "{}: the handle changed", a.name);
                 let freed = WIPED_AND_FREED.get();
                 a.ty.free(h);
@@ -711,7 +840,7 @@ fn operation_allocations(a: &Algorithm) {
 /// and the module state and before the profile and the key length. The
 /// operations allocate in step 7 alone: a SHAKE call whose staging cannot be
 /// had returns 255 after 12, and a refusal at any earlier step allocates
-/// nothing.
+/// nothing. A verification never allocates.
 #[test]
 fn hash_allocation_failure() {
     let test = "hash::fault_tests::hash_allocation_failure";
@@ -729,6 +858,10 @@ fn hash_allocation_failure() {
             let mut out = vec![CANARY; a.len];
             let rc = counted(a, Unasked, || a.one_shot(13, b"x", &mut out));
             assert_eq!(rc, RESTRICTED, "{}", a.name);
+            if a.is_mac() {
+                let rc = counted(a, Unasked, || a.verify(13, b"x", &out));
+                assert_eq!(rc, RESTRICTED, "{}", a.name);
+            }
         }
         return;
     }
@@ -736,6 +869,17 @@ fn hash_allocation_failure() {
     for a in &ALGORITHMS {
         constructor_allocation(a);
         operation_allocations(a);
+    }
+    for a in macs() {
+        let mac = a.expected(b"");
+        for (received, answer) in [(altered(&mac, 0), MISMATCH), (mac, OK)] {
+            let rc = counted(a, Unasked, || a.verify(KEY.len(), b"", &received));
+            assert_eq!(rc, answer, "{}", a.name);
+            let h = a.handle();
+            let rc = counted(a, Unasked, || verify_handle(h, &received));
+            assert_eq!(rc, answer, "{}", a.name);
+            a.ty.free(h);
+        }
     }
 
     let handles = ALGORITHMS.each_ref().map(Algorithm::handle);

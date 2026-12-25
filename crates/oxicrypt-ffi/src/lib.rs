@@ -85,7 +85,9 @@
 //! [`oxi_secret_eq`] compares two secret byte strings of one length, such as
 //! a received MAC and the expected one, without an exit at the first
 //! difference. The lengths of the strings are not hidden. It is not an
-//! approved security function, and every profile offers it.
+//! approved security function, and every profile offers it. A received HMAC
+//! of the full length is checked by the `_verify` function of its hash, such
+//! as [`oxi_hmac_sha256_verify`], or by [`oxi_hmac_verify`] on a handle.
 
 // This crate is the FFI boundary — unsafe is required by definition.
 #![allow(unsafe_code, clippy::missing_safety_doc)]
@@ -153,13 +155,15 @@ pub use drbg::{
 pub use error::OxiResult;
 pub use hash::{
     OxiHash, OxiHmac, OxiShake, oxi_hash_finalize, oxi_hash_free, oxi_hash_update,
-    oxi_hmac_finalize, oxi_hmac_free, oxi_hmac_sha3_224, oxi_hmac_sha3_224_new, oxi_hmac_sha3_256,
-    oxi_hmac_sha3_256_new, oxi_hmac_sha3_384, oxi_hmac_sha3_384_new, oxi_hmac_sha3_512,
-    oxi_hmac_sha3_512_new, oxi_hmac_sha256, oxi_hmac_sha256_new, oxi_hmac_sha384,
-    oxi_hmac_sha384_new, oxi_hmac_sha512, oxi_hmac_sha512_new, oxi_hmac_update, oxi_sha3_224,
-    oxi_sha3_224_new, oxi_sha3_256, oxi_sha3_256_new, oxi_sha3_384, oxi_sha3_384_new, oxi_sha3_512,
-    oxi_sha3_512_new, oxi_sha224, oxi_sha224_new, oxi_sha256, oxi_sha256_new, oxi_sha384,
-    oxi_sha384_new, oxi_sha512, oxi_sha512_224, oxi_sha512_224_new, oxi_sha512_256,
+    oxi_hmac_finalize, oxi_hmac_free, oxi_hmac_sha3_224, oxi_hmac_sha3_224_new,
+    oxi_hmac_sha3_224_verify, oxi_hmac_sha3_256, oxi_hmac_sha3_256_new, oxi_hmac_sha3_256_verify,
+    oxi_hmac_sha3_384, oxi_hmac_sha3_384_new, oxi_hmac_sha3_384_verify, oxi_hmac_sha3_512,
+    oxi_hmac_sha3_512_new, oxi_hmac_sha3_512_verify, oxi_hmac_sha256, oxi_hmac_sha256_new,
+    oxi_hmac_sha256_verify, oxi_hmac_sha384, oxi_hmac_sha384_new, oxi_hmac_sha384_verify,
+    oxi_hmac_sha512, oxi_hmac_sha512_new, oxi_hmac_sha512_verify, oxi_hmac_update, oxi_hmac_verify,
+    oxi_sha3_224, oxi_sha3_224_new, oxi_sha3_256, oxi_sha3_256_new, oxi_sha3_384, oxi_sha3_384_new,
+    oxi_sha3_512, oxi_sha3_512_new, oxi_sha224, oxi_sha224_new, oxi_sha256, oxi_sha256_new,
+    oxi_sha384, oxi_sha384_new, oxi_sha512, oxi_sha512_224, oxi_sha512_224_new, oxi_sha512_256,
     oxi_sha512_256_new, oxi_sha512_new, oxi_shake_free, oxi_shake_squeeze, oxi_shake_update,
     oxi_shake128, oxi_shake128_new, oxi_shake256, oxi_shake256_new,
 };

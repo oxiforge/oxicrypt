@@ -20,8 +20,11 @@
  *     with a handle, and an input that shares a byte with a handle, return
  *     InvalidInput = 5;
  *   - a _key_new given a 15-byte key, or a tag length, MAC length, data
- *     unit length, count, limit or key its documentation refuses, and an
- *     HMAC function given a 13-byte key, returns InvalidInput = 5.
+ *     unit length, count, limit or key its documentation refuses, an HMAC
+ *     function given a 13-byte key, and oxi_hmac_verify given a MAC one
+ *     byte short, returns InvalidInput = 5;
+ *   - an HMAC verification given a MAC that lies in the data, which is no
+ *     fault of the call, compares it: TagMismatch = 22.
  *
  * Every refusal runs twice, with the outputs filled 0xA5 and then 0x5A,
  * and fails if any byte of an output, of an input or of the first 16 bytes
@@ -75,6 +78,8 @@ static union {
 #define I_IV (in.b + 80)
 #define I_TAG (in.b + 96)
 #define I_TAG2 (in.b + 112)
+/* A received HMAC of up to 64 bytes. */
+#define I_MAC (in.b + 64)
 #define O_DATA (out.b)
 #define O_IV (out.b + 64)
 #define O_TAG (out.b + 80)
@@ -716,6 +721,30 @@ static int row_one_shot(const algorithm *a) {
 #undef KEY_CALL
 }
 
+/* The three inputs of a verification may overlap, and it writes nothing. The
+ * MAC lies in `in`, past the data, where a write to it is seen. */
+static int row_verify_one_shot(const algorithm *a) {
+    const char *n = a->verify_name;
+    uint8_t *mac = I_MAC;
+    expect(a->name, "MAC of the data", a->one_shot(KEY, 32, I_DATA, 32, mac, a->len), 0);
+#define DATA_CALL(data, data_len) a->verify(KEY, 32, data, data_len, mac)
+#define KEY_CALL(key, key_len) a->verify(key, key_len, I_DATA, 32, mac)
+#define MAC_CALL(mac_ptr) a->verify(KEY, 32, I_DATA, 32, mac_ptr)
+    CHECK("NULL data, length 32", INV, DATA_CALL(NULL, 32));
+    CHECK("data wraps the address space", INV, DATA_CALL(WRAP_PTR, 32));
+    CHECK("data length SIZE_MAX / 2 + 1", INV, DATA_CALL(I_DATA, HUGE_LEN));
+    HMAC_KEY_ARMS(KEY_CALL);
+    CHECK("NULL mac", NUL, MAC_CALL(NULL));
+    CHECK("mac wraps the address space", INV, MAC_CALL(WRAP_PTR));
+    CHECK("mac in data", OXI_RESULT_TAG_MISMATCH, MAC_CALL(I_DATA + 1));
+    CHECK("NULL data, length 0", OXI_RESULT_TAG_MISMATCH, DATA_CALL(NULL, 0));
+    expect(n, "valid (control)", MAC_CALL(mac), 0);
+    return row_done(n);
+#undef DATA_CALL
+#undef KEY_CALL
+#undef MAC_CALL
+}
+
 static int row_new(const algorithm *a) {
     const char *n = a->new_name;
 #define KEY_CALL(key, key_len) a->new_handle(key, key_len, O_WORD)
@@ -780,18 +809,45 @@ static int row_output(const algorithm *a) {
     return row_done(n);
 }
 
-/* The first algorithm of each handle type drives its update and output
- * functions. */
+static int row_verify(const algorithm *a) {
+    const char *n = "oxi_hmac_verify";
+    const uintptr_t len = a->len;
+    uint8_t *mac = I_MAC;
+    expect(a->name, "MAC of no data", a->one_shot(KEY, 32, NULL, 0, mac, len), 0);
+    void *h = NULL;
+    expect(a->new_name, "constructor", a->new_handle(KEY, 32, &h), 0);
+    hash_handle = h;
+    CHECK("NULL handle", NUL, oxi_hmac_verify(NULL, mac, len));
+    CHECK("NULL mac", NUL, oxi_hmac_verify(h, NULL, len));
+    CHECK("NULL mac, length 0", NUL, oxi_hmac_verify(h, NULL, 0));
+    CHECK("mac wraps the address space", INV, oxi_hmac_verify(h, WRAP_PTR, len));
+    CHECK("mac length SIZE_MAX / 2 + 1", INV, oxi_hmac_verify(h, mac, HUGE_LEN));
+    CHECK("mac ends in the handle", INV,
+          oxi_hmac_verify(h, (uint8_t *)((uintptr_t)h - (len - 1)), len));
+    CHECK("mac in the handle", INV, oxi_hmac_verify(h, (uint8_t *)h + 8, len));
+    CHECK("mac length one byte short", INV, oxi_hmac_verify(h, mac, len - 1));
+    expect(n, "valid (control)", oxi_hmac_verify(h, mac, len), 0);
+    hash_handle = NULL;
+    oxi_hmac_free(h);
+    return row_done(n);
+}
+
+/* The first algorithm of each handle type drives the functions on its
+ * handles. */
 static int hash_rows(void) {
     int enumerated = 0;
     for (size_t i = 0; i < N_ALGORITHMS; i++) {
         const algorithm *a = &ALGORITHMS[i];
+        const int first = i == 0 || a[-1].type != a->type;
         enumerated += row_one_shot(a) + row_new(a);
-        if (i == 0 || a[-1].type != a->type) {
+        if (first) {
             enumerated += row_update(a) + row_output(a);
         }
+        if (a->type == HMAC) {
+            enumerated += row_verify_one_shot(a) + (first ? row_verify(a) : 0);
+        }
     }
-    expect("test_buffer_contract", "hash family functions", enumerated, 44);
+    expect("test_buffer_contract", "hash family functions", enumerated, 52);
     return enumerated;
 }
 

@@ -197,6 +197,22 @@ oxi_shake_free(s);
 if (rc != OXI_RESULT_OK) return rc;
 ```
 
+To check a received HMAC, pass it to the `_verify` function. It compares the
+whole MAC without an exit at the first difference and does not return the one
+it computed:
+
+```c
+int rc = oxi_hmac_sha256_verify(key, key_len, message, message_len, mac);
+if (rc == OXI_RESULT_TAG_MISMATCH) return reject(message);  /* not its MAC */
+if (rc != OXI_RESULT_OK) return rc;                         /* no answer */
+```
+
+`oxi_hmac_verify(h, mac, mac_len)` does the same for the message of an
+`OxiHmac` handle, in place of `oxi_hmac_finalize`, and ends the handle. A
+`mac_len` that is not the MAC length returns `OXI_RESULT_INVALID_INPUT` and
+leaves the handle as it was. For a truncated MAC, compute the MAC, truncate it
+and compare with `oxi_secret_eq`.
+
 A handle computes one digest, one MAC or one output, and has no reset. A
 Rust program that uses the signed library has the same three as
 `Module::hash`, `Module::hmac` and `Module::shake` in the `oxicrypt` crate.

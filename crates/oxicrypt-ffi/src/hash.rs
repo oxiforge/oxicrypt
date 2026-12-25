@@ -40,14 +40,15 @@
 //! returns the first failure:
 //!
 //! 1. Its pointers, the NULL ones first. A NULL required pointer returns
-//!    `NullPointer = 10` whatever the length: a handle, HMAC key bytes, every
-//!    output, one of length 0 included, and the `out` of a constructor. Then
-//!    `InvalidInput = 5` for a NULL data pointer with a non-zero length, a
-//!    length above `isize::MAX`, a range that ends past the top of the
-//!    address space, a handle whose header is not its type's, and an output
-//!    or a handle that shares a byte with any other range of the call. An
-//!    output counts at its stated capacity. In-place operation is therefore
-//!    refused.
+//!    `NullPointer = 10` whatever the length: a handle, HMAC key bytes, a
+//!    received MAC, every output, one of length 0 included, and the `out` of
+//!    a constructor. Then `InvalidInput = 5` for a NULL data pointer with a
+//!    non-zero length, a length above `isize::MAX`, a range that ends past
+//!    the top of the address space, a handle whose header is not its type's,
+//!    and an output or a handle that shares a byte with any other range of
+//!    the call. An output counts at its stated capacity. In-place operation
+//!    is therefore refused, and the key, the data and the received MAC of a
+//!    one-shot verification, which has no output, may overlap.
 //! 2. The module state: `NotOperational = 1`.
 //! 3. The profile: `AlgorithmRestricted = 6`, from the one-shot functions
 //!    and the constructors. A handle exists only for an algorithm the
@@ -57,11 +58,12 @@
 //! 5. A handle another call of this process holds: `Busy = 32`.
 //! 6. The arguments: `InvalidInput = 5` for an HMAC key under 14 or over
 //!    65,536 bytes, a call on a finalized handle, an update after a squeeze,
-//!    and a message past its length bound; `BufferTooSmall = 11` for a
-//!    capacity below the digest or MAC length; `OutputTooLong = 12` for a
-//!    SHAKE request above 65,536 bytes.
+//!    a received MAC whose length is not the handle's, and a message past its
+//!    length bound; `BufferTooSmall = 11` for a capacity below the digest or
+//!    MAC length; `OutputTooLong = 12` for a SHAKE request above 65,536 bytes.
 //! 7. The operation: `Internal = 255` when no memory can be had for a staged
-//!    SHAKE output, then the result.
+//!    SHAKE output, then the result, which for a verification is `Ok = 0` or
+//!    `TagMismatch = 22`.
 //!
 //! No operation allocates before step 7. A constructor allocates its handle
 //! between steps 2 and 3, so `Internal = 255` comes before its profile and
@@ -79,6 +81,10 @@
 //! module boundary, and copied to the caller only after the module state is
 //! read again. The staging buffer is zeroized on every path. On any failure
 //! the caller's output and `*out` are as they were.
+//!
+//! A verification has no output and stages nothing. The module computes the
+//! MAC, compares it with the received one and reads its state again before it
+//! gives either answer, so the computed MAC never reaches this crate.
 
 use crate::aes::{KEY_MAGIC, Null, OxiKeyHeader, Span, accepted, code, distinct, input, span};
 use crate::error::OxiResult as R;
@@ -331,6 +337,28 @@ impl Mac {
             Self::HmacSha3_512(mac) => mac.set_key(key),
         }
     }
+
+    /// Verifies `received`, which is of the object's MAC length, and leaves
+    /// the object zeroized, whatever the answer. The object is as it was, and
+    /// the answer `InvalidInput`, when `received` is of another length.
+    fn verify_in_place(&mut self, received: &[u8]) -> Result<(), R> {
+        fn answer<H: BlockHash<B, L>, const B: usize, const L: usize>(
+            mac: &mut Hmac<H, B, L>,
+            received: &[u8],
+        ) -> Result<(), R> {
+            let received = received.try_into().map_err(|_| R::InvalidInput)?;
+            mac.verify_in_place(received).map_err(R::from)
+        }
+        match self {
+            Self::HmacSha256(mac) => answer(mac, received),
+            Self::HmacSha384(mac) => answer(mac, received),
+            Self::HmacSha512(mac) => answer(mac, received),
+            Self::HmacSha3_224(mac) => answer(mac, received),
+            Self::HmacSha3_256(mac) => answer(mac, received),
+            Self::HmacSha3_384(mac) => answer(mac, received),
+            Self::HmacSha3_512(mac) => answer(mac, received),
+        }
+    }
 }
 
 family! {
@@ -475,6 +503,21 @@ fn keyed_spans(
     ]
 }
 
+/// The ranges of a one-shot HMAC verification: the key, the data, the
+/// received MAC. All three are read, so they may share bytes.
+fn verify_spans(
+    (key_ptr, key_len): (*const u8, usize),
+    (data_ptr, data_len): (*const u8, usize),
+    mac: *const u8,
+    mac_len: usize,
+) -> [Result<Span, R>; 3] {
+    [
+        span(key_ptr, key_len, false, Null::Required),
+        span(data_ptr, data_len, false, Null::Optional),
+        span(mac, mac_len, false, Null::Required),
+    ]
+}
+
 /// The pointer a constructor writes its handle to.
 fn slot_span<T>(out: *mut *mut T) -> Result<Span, R> {
     span(out, size_of::<*mut T>(), true, Null::Required)
@@ -520,6 +563,15 @@ fn output_spans<F: Family>(
     [
         span(h, size_of::<Handle<F>>(), true, Null::Required),
         span(out, out_cap, true, Null::Required),
+    ]
+}
+
+/// The memory of an HMAC handle, as for [`update_spans`], and then the
+/// received MAC at its stated length.
+fn received_spans(h: *const OxiHmac, mac: *const u8, mac_len: usize) -> [Result<Span, R>; 2] {
+    [
+        span(h, size_of::<Handle<Mac>>(), true, Null::Required),
+        span(mac, mac_len, false, Null::Required),
     ]
 }
 
@@ -664,6 +716,36 @@ unsafe fn mac_one_shot<H: BlockHash<B, L>, const B: usize, const L: usize>(
     // SAFETY: `out` was checked non-NULL, is valid for `L` bytes by contract,
     // and does not overlap the staging buffer, which is this call's own.
     unsafe { write_out(out, &staged.0) }
+}
+
+/// A one-shot HMAC verification, over the constructor `new` of its type. The
+/// computed MAC and the comparison are inside the module.
+///
+/// # Safety
+///
+/// `key` and `data`, each a pointer and its length, must be NULL or valid for
+/// reads of that length, and `received` NULL or valid for reads of `L` bytes.
+unsafe fn mac_verify_one_shot<H: BlockHash<B, L>, const B: usize, const L: usize>(
+    key: (*const u8, usize),
+    data: (*const u8, usize),
+    received: *const u8,
+    new: fn(&[u8]) -> Result<Hmac<H, B, L>, Error>,
+) -> Result<(), R> {
+    accepted(Ok(()), verify_spans(key, data, received, L))?;
+    admit(H::HMAC_SERVICE)?;
+    // SAFETY: the three pairs passed `accepted` above and are valid for reads
+    // by contract; the call writes to no range of the caller.
+    let (key, data, received) = unsafe {
+        (
+            input(key.0, key.1),
+            input(data.0, data.1),
+            input(received, L),
+        )
+    };
+    let received = received.try_into().map_err(|_| R::Internal)?;
+    let mut mac = new(key).map_err(R::from)?;
+    mac.update(data);
+    mac.verify(received).map_err(R::from)
 }
 
 /// A one-shot SHAKE function, over the into form `shake`.
@@ -877,6 +959,30 @@ unsafe fn finalize<F: Digests>(h: *mut F::Handle, out: *mut u8, out_cap: usize) 
     // least `len`, by contract, and does not overlap the staging buffer,
     // which is this call's own.
     unsafe { write_out(out, digest) }
+}
+
+/// [`oxi_hmac_verify`]. The computed MAC and the comparison are inside the
+/// module.
+///
+/// # Safety
+///
+/// `h` must be as [`handle_of`] requires, and `received` NULL or valid for
+/// reads of `received_len` bytes.
+unsafe fn verify(h: *mut OxiHmac, received: *const u8, received_len: usize) -> Result<(), R> {
+    // SAFETY: `h` is as `handle_of` requires, by contract.
+    let handle = unsafe { handle_of::<Mac>(h) };
+    let handle = accepted(handle, received_spans(h, received, received_len))?;
+    require_operational().map_err(R::from)?;
+    let mut held = enter(handle)?;
+    let (state, object) = held.parts()?;
+    if *state != State::Live || received_len != object.digest_len() {
+        return Err(R::InvalidInput);
+    }
+    // SAFETY: the pair passed `accepted` above, is valid for reads by
+    // contract, and shares no byte with the handle.
+    let received = unsafe { input(received, received_len) };
+    *state = State::Finalized;
+    object.verify_in_place(received)
 }
 
 /// [`oxi_shake_squeeze`].
@@ -1572,6 +1678,339 @@ pub unsafe extern "C" fn oxi_hmac_sha3_512(
     let (key, data) = ((key_ptr, key_len), (data_ptr, data_len));
     // SAFETY: the caller's contract is that of `mac_one_shot`.
     code(unsafe { mac_one_shot(key, data, out, HmacSha3_512::new) })
+}
+
+// ── One-shot HMAC verification ───────────────────────────────────────
+
+/// Verify `mac` as the HMAC-SHA-256 of `data_len` bytes at `data_ptr`
+/// (FIPS 198-1 §4).
+///
+/// Gated on the service `HMAC-SHA-256`, refused whenever the module is not
+/// operational, the error state included. The module computes the MAC,
+/// compares all 32 bytes with `mac` without an exit at the first difference,
+/// and does not return it. To check a truncated MAC, compute the MAC with
+/// [`oxi_hmac_sha256`], truncate it and compare with `oxi_secret_eq`.
+///
+/// Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+/// `data_len` readable bytes, NULL only with a length of 0; `mac`, 32
+/// readable bytes, the received MAC. The three may overlap. Nothing is
+/// written.
+///
+/// Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+/// order:
+/// - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+/// - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+///   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+///   address space.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit the
+///   service.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the key is set or the message is absorbed.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536, or the
+///   message is longer than 2^61 − 65 bytes.
+/// - `NotOperational = 1`: the module has failed. The module state is read
+///   again after the comparison, and this is returned in place of 0 and of
+///   22.
+/// - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+///
+/// # Safety
+///
+/// Each non-NULL pointer must be valid for the length `Buffers` states.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_hmac_sha256_verify(
+    key_ptr: *const u8,
+    key_len: usize,
+    data_ptr: *const u8,
+    data_len: usize,
+    mac: *const u8,
+) -> c_int {
+    let (key, data) = ((key_ptr, key_len), (data_ptr, data_len));
+    // SAFETY: the caller's contract is that of `mac_verify_one_shot`.
+    code(unsafe { mac_verify_one_shot(key, data, mac, HmacSha256::new) })
+}
+
+/// Verify `mac` as the HMAC-SHA-384 of `data_len` bytes at `data_ptr`
+/// (FIPS 198-1 §4).
+///
+/// Gated on the service `HMAC-SHA-384`, refused whenever the module is not
+/// operational, the error state included. Every profile admits it. The module
+/// computes the MAC, compares all 48 bytes with `mac` without an exit at the
+/// first difference, and does not return it. To check a truncated MAC,
+/// compute the MAC with [`oxi_hmac_sha384`], truncate it and compare with
+/// `oxi_secret_eq`.
+///
+/// Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+/// `data_len` readable bytes, NULL only with a length of 0; `mac`, 48
+/// readable bytes, the received MAC. The three may overlap. Nothing is
+/// written.
+///
+/// Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+/// order:
+/// - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+/// - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+///   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+///   address space.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit the
+///   service.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the key is set.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+/// - `NotOperational = 1`: the module has failed. The module state is read
+///   again after the comparison, and this is returned in place of 0 and of
+///   22.
+/// - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+///
+/// # Safety
+///
+/// Each non-NULL pointer must be valid for the length `Buffers` states.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_hmac_sha384_verify(
+    key_ptr: *const u8,
+    key_len: usize,
+    data_ptr: *const u8,
+    data_len: usize,
+    mac: *const u8,
+) -> c_int {
+    let (key, data) = ((key_ptr, key_len), (data_ptr, data_len));
+    // SAFETY: the caller's contract is that of `mac_verify_one_shot`.
+    code(unsafe { mac_verify_one_shot(key, data, mac, HmacSha384::new) })
+}
+
+/// Verify `mac` as the HMAC-SHA-512 of `data_len` bytes at `data_ptr`
+/// (FIPS 198-1 §4).
+///
+/// Gated on the service `HMAC-SHA-512`, refused whenever the module is not
+/// operational, the error state included. The module computes the MAC,
+/// compares all 64 bytes with `mac` without an exit at the first difference,
+/// and does not return it. To check a truncated MAC, compute the MAC with
+/// [`oxi_hmac_sha512`], truncate it and compare with `oxi_secret_eq`.
+///
+/// Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+/// `data_len` readable bytes, NULL only with a length of 0; `mac`, 64
+/// readable bytes, the received MAC. The three may overlap. Nothing is
+/// written.
+///
+/// Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+/// order:
+/// - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+/// - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+///   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+///   address space.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit the
+///   service.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the key is set.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+/// - `NotOperational = 1`: the module has failed. The module state is read
+///   again after the comparison, and this is returned in place of 0 and of
+///   22.
+/// - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+///
+/// # Safety
+///
+/// Each non-NULL pointer must be valid for the length `Buffers` states.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_hmac_sha512_verify(
+    key_ptr: *const u8,
+    key_len: usize,
+    data_ptr: *const u8,
+    data_len: usize,
+    mac: *const u8,
+) -> c_int {
+    let (key, data) = ((key_ptr, key_len), (data_ptr, data_len));
+    // SAFETY: the caller's contract is that of `mac_verify_one_shot`.
+    code(unsafe { mac_verify_one_shot(key, data, mac, HmacSha512::new) })
+}
+
+/// Verify `mac` as the HMAC-SHA3-224 of `data_len` bytes at `data_ptr`
+/// (FIPS 198-1 §4).
+///
+/// Gated on the service `HMAC-SHA3-224`, refused whenever the module is not
+/// operational, the error state included. The module computes the MAC,
+/// compares all 28 bytes with `mac` without an exit at the first difference,
+/// and does not return it. To check a truncated MAC, compute the MAC with
+/// [`oxi_hmac_sha3_224`], truncate it and compare with `oxi_secret_eq`.
+///
+/// Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+/// `data_len` readable bytes, NULL only with a length of 0; `mac`, 28
+/// readable bytes, the received MAC. The three may overlap. Nothing is
+/// written.
+///
+/// Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+/// order:
+/// - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+/// - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+///   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+///   address space.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit the
+///   service.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the key is set.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+/// - `NotOperational = 1`: the module has failed. The module state is read
+///   again after the comparison, and this is returned in place of 0 and of
+///   22.
+/// - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+///
+/// # Safety
+///
+/// Each non-NULL pointer must be valid for the length `Buffers` states.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_hmac_sha3_224_verify(
+    key_ptr: *const u8,
+    key_len: usize,
+    data_ptr: *const u8,
+    data_len: usize,
+    mac: *const u8,
+) -> c_int {
+    let (key, data) = ((key_ptr, key_len), (data_ptr, data_len));
+    // SAFETY: the caller's contract is that of `mac_verify_one_shot`.
+    code(unsafe { mac_verify_one_shot(key, data, mac, HmacSha3_224::new) })
+}
+
+/// Verify `mac` as the HMAC-SHA3-256 of `data_len` bytes at `data_ptr`
+/// (FIPS 198-1 §4).
+///
+/// Gated on the service `HMAC-SHA3-256`, refused whenever the module is not
+/// operational, the error state included. The module computes the MAC,
+/// compares all 32 bytes with `mac` without an exit at the first difference,
+/// and does not return it. To check a truncated MAC, compute the MAC with
+/// [`oxi_hmac_sha3_256`], truncate it and compare with `oxi_secret_eq`.
+///
+/// Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+/// `data_len` readable bytes, NULL only with a length of 0; `mac`, 32
+/// readable bytes, the received MAC. The three may overlap. Nothing is
+/// written.
+///
+/// Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+/// order:
+/// - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+/// - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+///   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+///   address space.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit the
+///   service.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the key is set.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+/// - `NotOperational = 1`: the module has failed. The module state is read
+///   again after the comparison, and this is returned in place of 0 and of
+///   22.
+/// - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+///
+/// # Safety
+///
+/// Each non-NULL pointer must be valid for the length `Buffers` states.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_hmac_sha3_256_verify(
+    key_ptr: *const u8,
+    key_len: usize,
+    data_ptr: *const u8,
+    data_len: usize,
+    mac: *const u8,
+) -> c_int {
+    let (key, data) = ((key_ptr, key_len), (data_ptr, data_len));
+    // SAFETY: the caller's contract is that of `mac_verify_one_shot`.
+    code(unsafe { mac_verify_one_shot(key, data, mac, HmacSha3_256::new) })
+}
+
+/// Verify `mac` as the HMAC-SHA3-384 of `data_len` bytes at `data_ptr`
+/// (FIPS 198-1 §4).
+///
+/// Gated on the service `HMAC-SHA3-384`, refused whenever the module is not
+/// operational, the error state included. The module computes the MAC,
+/// compares all 48 bytes with `mac` without an exit at the first difference,
+/// and does not return it. To check a truncated MAC, compute the MAC with
+/// [`oxi_hmac_sha3_384`], truncate it and compare with `oxi_secret_eq`.
+///
+/// Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+/// `data_len` readable bytes, NULL only with a length of 0; `mac`, 48
+/// readable bytes, the received MAC. The three may overlap. Nothing is
+/// written.
+///
+/// Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+/// order:
+/// - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+/// - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+///   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+///   address space.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit the
+///   service.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the key is set.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+/// - `NotOperational = 1`: the module has failed. The module state is read
+///   again after the comparison, and this is returned in place of 0 and of
+///   22.
+/// - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+///
+/// # Safety
+///
+/// Each non-NULL pointer must be valid for the length `Buffers` states.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_hmac_sha3_384_verify(
+    key_ptr: *const u8,
+    key_len: usize,
+    data_ptr: *const u8,
+    data_len: usize,
+    mac: *const u8,
+) -> c_int {
+    let (key, data) = ((key_ptr, key_len), (data_ptr, data_len));
+    // SAFETY: the caller's contract is that of `mac_verify_one_shot`.
+    code(unsafe { mac_verify_one_shot(key, data, mac, HmacSha3_384::new) })
+}
+
+/// Verify `mac` as the HMAC-SHA3-512 of `data_len` bytes at `data_ptr`
+/// (FIPS 198-1 §4).
+///
+/// Gated on the service `HMAC-SHA3-512`, refused whenever the module is not
+/// operational, the error state included. The module computes the MAC,
+/// compares all 64 bytes with `mac` without an exit at the first difference,
+/// and does not return it. To check a truncated MAC, compute the MAC with
+/// [`oxi_hmac_sha3_512`], truncate it and compare with `oxi_secret_eq`.
+///
+/// Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+/// `data_len` readable bytes, NULL only with a length of 0; `mac`, 64
+/// readable bytes, the received MAC. The three may overlap. Nothing is
+/// written.
+///
+/// Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+/// order:
+/// - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+/// - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+///   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+///   address space.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit the
+///   service.
+/// - `NotOperational = 1`: the module leaves the operational state before
+///   the key is set.
+/// - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+/// - `NotOperational = 1`: the module has failed. The module state is read
+///   again after the comparison, and this is returned in place of 0 and of
+///   22.
+/// - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+///
+/// # Safety
+///
+/// Each non-NULL pointer must be valid for the length `Buffers` states.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_hmac_sha3_512_verify(
+    key_ptr: *const u8,
+    key_len: usize,
+    data_ptr: *const u8,
+    data_len: usize,
+    mac: *const u8,
+) -> c_int {
+    let (key, data) = ((key_ptr, key_len), (data_ptr, data_len));
+    // SAFETY: the caller's contract is that of `mac_verify_one_shot`.
+    code(unsafe { mac_verify_one_shot(key, data, mac, HmacSha3_512::new) })
 }
 
 // ── One-shot SHAKE ───────────────────────────────────────────────────
@@ -2395,8 +2834,9 @@ pub unsafe extern "C" fn oxi_hmac_sha3_512_new(
 /// Refused whenever the module is not operational, the error state included.
 /// `Ok = 0` acknowledges the call only. An HMAC-SHA-256 message that passes
 /// 2^61 − 65 bytes, or an HMAC-SHA-384 or HMAC-SHA-512 message that passes
-/// 2^64 − 129, is refused by [`oxi_hmac_finalize`]: the update that passes
-/// the bound returns `Ok = 0` and zeroizes the keyed state.
+/// 2^64 − 129, is refused by [`oxi_hmac_finalize`] and [`oxi_hmac_verify`]:
+/// the update that passes the bound returns `Ok = 0` and zeroizes the keyed
+/// state.
 ///
 /// Buffers: `h`, a handle from an `oxi_hmac_sha*_new` function; `data_ptr`,
 /// `data_len` readable bytes, NULL only with a length of 0.
@@ -2475,6 +2915,53 @@ pub unsafe extern "C" fn oxi_hmac_finalize(
 ) -> c_int {
     // SAFETY: the caller's contract is that of `finalize`.
     code(unsafe { finalize::<Mac>(h, mac_out, mac_cap) })
+}
+
+/// Verify `mac` as the MAC of an HMAC handle's message and finalize the
+/// handle, which then accepts only [`oxi_hmac_free`].
+///
+/// Refused whenever the module is not operational, the error state included.
+/// The module computes the MAC, compares all its bytes with `mac` without an
+/// exit at the first difference, and does not return it. `mac_len` is the MAC
+/// length: 28 bytes for HMAC-SHA3-224, 32 for HMAC-SHA-256 and HMAC-SHA3-256,
+/// 48 for HMAC-SHA-384 and HMAC-SHA3-384, 64 for HMAC-SHA-512 and
+/// HMAC-SHA3-512. To check a truncated MAC, compute the MAC with
+/// [`oxi_hmac_finalize`], truncate it and compare with `oxi_secret_eq`.
+///
+/// Buffers: `h`, a handle from an `oxi_hmac_sha*_new` function; `mac`,
+/// `mac_len` readable bytes, the received MAC.
+///
+/// Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+/// order:
+/// - `NullPointer = 10`: `h` or `mac` is NULL, whatever `mac_len` is.
+/// - `InvalidInput = 5`: `mac_len` exceeds `SIZE_MAX / 2`; the received MAC
+///   runs past the end of the address space; `h` is a handle of another type;
+///   or the received MAC shares a byte with the handle.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `InvalidInput = 5`: a thread of the parent process held the handle at
+///   `fork`.
+/// - `Busy = 32`: another call holds the handle.
+/// - `InvalidInput = 5`: the handle is already finalized.
+/// - `InvalidInput = 5`: `mac_len` is not the handle's MAC length.
+/// - `InvalidInput = 5`: an HMAC-SHA-2 message passed its length bound.
+/// - `NotOperational = 1`: the module has failed. The module state is read
+///   again after the comparison, and this is returned in place of 0 and of
+///   22.
+/// - `TagMismatch = 22`: `mac` is not the MAC of the message under the
+///   handle's key.
+///
+/// The refusals up to the one for a `mac_len` that is not the MAC length
+/// leave the handle as it was. The codes after it leave the handle finalized
+/// and its keyed state zeroized, as success does.
+///
+/// # Safety
+///
+/// `h` must be NULL or a live handle; `mac` NULL or valid for reads of
+/// `mac_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_hmac_verify(h: *mut OxiHmac, mac: *const u8, mac_len: usize) -> c_int {
+    // SAFETY: the caller's contract is that of `verify`.
+    code(unsafe { verify(h, mac, mac_len) })
 }
 
 /// Free an HMAC handle. NULL is a no-op, and a handle of another type is not
@@ -2730,9 +3217,9 @@ mod proofs {
         assert!(result == expected);
     }
 
-    /// The pointer checks of the one-shot functions, of the constructors, of
-    /// an update and of an output call on a handle accept exactly the ranges
-    /// the contract states.
+    /// The pointer checks of the one-shot functions, of the constructors, and
+    /// of an update, an output call and a verification on a handle accept
+    /// exactly the ranges the contract states.
     ///
     /// Bound: none on the addresses and lengths, which are any `usize` of
     /// the 64-bit target the proof runs on. A handle's length is its type's;
@@ -2772,6 +3259,19 @@ mod proofs {
 
         let mac_new = mac_new_spans(key_ptr, key.len, slot_ptr);
         is_the_contract(accepted(Ok(()), mac_new), &[key, slot]);
+
+        let received = Range::any(false, true);
+        let received_ptr = without_provenance::<u8>(received.addr);
+        let verified = verify_spans(
+            (key_ptr, key.len),
+            (data_ptr, data.len),
+            received_ptr,
+            received.len,
+        );
+        is_the_contract(accepted(Ok(()), verified), &[key, data, received]);
+
+        let on_a_handle = received_spans(h, received_ptr, received.len);
+        is_the_contract(accepted(Ok(()), on_a_handle), &[handle, received]);
 
         let update = update_spans::<Mac>(h, data_ptr, data.len);
         is_the_contract(accepted(Ok(()), update), &[handle, data]);

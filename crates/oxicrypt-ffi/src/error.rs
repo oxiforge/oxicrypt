@@ -12,7 +12,9 @@
 //! - 8-9:         `oxicrypt_drbg::DrbgError` and `oxicrypt_module::RbgError` variants
 //! - 10-12:       null pointer and buffer too small (FFI layer); output too long
 //!   (FFI layer, `oxicrypt_kdf`, `oxicrypt_drbg`, `oxicrypt_module::RbgError`)
-//! - 20-27:       `oxicrypt_aes::ModeError` variants
+//! - 20-27:       `oxicrypt_aes::ModeError` variants; `TagMismatch` is also
+//!   `oxicrypt_hmac::MacError::Mismatch`, a signature that does not verify,
+//!   and two strings that `oxi_secret_eq` finds unequal
 //! - 28-30:       `IntegrityUnverified`
 //!   (`oxicrypt_module::Error`), then the DRBG minimum-length refusals
 //!   `EntropyInputTooShort` and `NonceTooShort`
@@ -90,6 +92,7 @@ pub enum OxiResult {
     /// - a finalized hash or HMAC handle, and an update of a SHAKE handle after its first squeeze;
     /// - a hash, HMAC or SHAKE handle that another thread was using at a `fork`, in the child;
     /// - an HMAC key shorter than 14 bytes, or longer than 65,536;
+    /// - a received MAC whose length is not that of the handle's MAC;
     /// - a message past the length bound of the SHA-2 function.
     InvalidInput = 5,
     /// The active algorithm profile does not admit the service, or the DRBG passed to it. The
@@ -158,10 +161,10 @@ pub enum OxiResult {
     InvalidIvLength = 21,
     /// Cryptographic verification mismatched, or two compared strings differ.
     ///
-    /// Covers the tag of AES-GCM and AES-CCM, a CMAC, the integrity check
-    /// value of AES-KW and AES-KWP, and
+    /// Covers the tag of AES-GCM and AES-CCM, a CMAC, an HMAC, the integrity
+    /// check value of AES-KW and AES-KWP, and
     /// signature verification (ECDSA `Ok(false)` from FIPS 186-5 §6.4.2,
-    /// and the other `_verify` functions). The semantic is uniform: "the
+    /// and the other signature `_verify` functions). The semantic is uniform: "the
     /// cryptographic verification primitive ran cleanly but the result
     /// disagrees with the claimed value." Distinct from
     /// [`OxiResult::InvalidInput`] (= 5), which signals input that failed
@@ -304,6 +307,19 @@ impl From<oxicrypt_aes::ModeError> for OxiResult {
             oxicrypt_aes::ModeError::RbgTooWeak => OxiResult::RbgTooWeak,
             oxicrypt_aes::ModeError::Module(e) => OxiResult::from(e),
             // `oxicrypt_aes::ModeError` is non-exhaustive, so a variant it
+            // adds later reaches this arm and reports `Internal` until it is
+            // mapped above.
+            _ => OxiResult::Internal,
+        }
+    }
+}
+
+impl From<oxicrypt_hmac::MacError> for OxiResult {
+    fn from(e: oxicrypt_hmac::MacError) -> Self {
+        match e {
+            oxicrypt_hmac::MacError::Mismatch => OxiResult::TagMismatch,
+            oxicrypt_hmac::MacError::Module(e) => OxiResult::from(e),
+            // `oxicrypt_hmac::MacError` is non-exhaustive, so a variant it
             // adds later reaches this arm and reports `Internal` until it is
             // mapped above.
             _ => OxiResult::Internal,
@@ -530,6 +546,22 @@ mod tests {
             .map(|error| (error, OxiResult::from(error) as i32))
             .collect();
         assert_eq!(mapped, expected);
+    }
+
+    /// A MAC that does not verify is code 22, and a refusal of the module
+    /// keeps its own code.
+    #[test]
+    fn mac_error_maps_to_distinct_oxi_results() {
+        use oxicrypt_hmac::MacError;
+        use oxicrypt_module::Error;
+        let mappings = [
+            (MacError::Mismatch, 22),
+            (MacError::Module(Error::InvalidInput), 5),
+            (MacError::Module(Error::KeyExhausted), 34),
+        ];
+        for (error, expected) in mappings {
+            assert_eq!(OxiResult::from(error) as i32, expected);
+        }
     }
 
     #[test]

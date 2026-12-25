@@ -73,8 +73,8 @@
  *
  * 1. Its pointers. A NULL required pointer returns OXI_RESULT_NULL_POINTER
  *    (10), before any other check and whatever its length: a handle, the key
- *    of an HMAC function, every output, and the `out` of a constructor. Then
- *    OXI_RESULT_INVALID_INPUT (5) is returned for
+ *    of an HMAC function, a received MAC, every output, and the `out` of a
+ *    constructor. Then OXI_RESULT_INVALID_INPUT (5) is returned for
  *    - `data_ptr` NULL with a non-zero length: NULL with a length of 0 is an
  *      empty message;
  *    - a length above SIZE_MAX / 2, or a range that runs past the top of
@@ -82,7 +82,8 @@
  *    - a handle of another type;
  *    - an output or a handle that shares a byte with any other range of the
  *      call, so in-place operation is refused. An output counts at its
- *      stated capacity.
+ *      stated capacity. The key, the data and the received MAC of a one-shot
+ *      verification may overlap: it has no output.
  * 2. The module state: OXI_RESULT_NOT_OPERATIONAL (1).
  * 3. In a one-shot function or a constructor, the active profile:
  *    OXI_RESULT_ALGORITHM_RESTRICTED (6).
@@ -97,9 +98,11 @@
  * had returns OXI_RESULT_INTERNAL (255). A constructor allocates its handle
  * after step 2, so 255 comes before the codes of steps 3 and 5.
  *
- * The module state is read again before an output or a handle is written: if
- * the module has failed, OXI_RESULT_NOT_OPERATIONAL (1) is returned. On any
- * refusal every output is left unwritten.
+ * The module state is read again before an output or a handle is written, and
+ * after the comparison of a verification: if the module has failed,
+ * OXI_RESULT_NOT_OPERATIONAL (1) is returned, for a verification in place of
+ * OXI_RESULT_OK (0) and of OXI_RESULT_TAG_MISMATCH (22). On any refusal every
+ * output is left unwritten.
  */
 
 
@@ -159,6 +162,7 @@ typedef enum {
    - a finalized hash or HMAC handle, and an update of a SHAKE handle after its first squeeze;
    - a hash, HMAC or SHAKE handle that another thread was using at a `fork`, in the child;
    - an HMAC key shorter than 14 bytes, or longer than 65,536;
+   - a received MAC whose length is not that of the handle's MAC;
    - a message past the length bound of the SHA-2 function.
    */
   OXI_RESULT_INVALID_INPUT = 5,
@@ -239,10 +243,10 @@ typedef enum {
   /*
    Cryptographic verification mismatched, or two compared strings differ.
 
-   Covers the tag of AES-GCM and AES-CCM, a CMAC, the integrity check
-   value of AES-KW and AES-KWP, and
+   Covers the tag of AES-GCM and AES-CCM, a CMAC, an HMAC, the integrity
+   check value of AES-KW and AES-KWP, and
    signature verification (ECDSA `Ok(false)` from FIPS 186-5 §6.4.2,
-   and the other `_verify` functions). The semantic is uniform: "the
+   and the other signature `_verify` functions). The semantic is uniform: "the
    cryptographic verification primitive ran cleanly but the result
    disagrees with the claimed value." Distinct from
    [`OxiResult::InvalidInput`] (= 5), which signals input that failed
@@ -10736,6 +10740,302 @@ int oxi_hmac_sha3_512(const uint8_t *key_ptr,
                       uint8_t *out);
 
 /*
+ Verify `mac` as the HMAC-SHA-256 of `data_len` bytes at `data_ptr`
+ (FIPS 198-1 §4).
+
+ Gated on the service `HMAC-SHA-256`, refused whenever the module is not
+ operational, the error state included. The module computes the MAC,
+ compares all 32 bytes with `mac` without an exit at the first difference,
+ and does not return it. To check a truncated MAC, compute the MAC with
+ [`oxi_hmac_sha256`], truncate it and compare with `oxi_secret_eq`.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `mac`, 32
+ readable bytes, the received MAC. The three may overlap. Nothing is
+ written.
+
+ Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+ order:
+ - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set or the message is absorbed.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536, or the
+   message is longer than 2^61 − 65 bytes.
+ - `NotOperational = 1`: the module has failed. The module state is read
+   again after the comparison, and this is returned in place of 0 and of
+   22.
+ - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha256_verify(const uint8_t *key_ptr,
+                           uintptr_t key_len,
+                           const uint8_t *data_ptr,
+                           uintptr_t data_len,
+                           const uint8_t *mac);
+
+/*
+ Verify `mac` as the HMAC-SHA-384 of `data_len` bytes at `data_ptr`
+ (FIPS 198-1 §4).
+
+ Gated on the service `HMAC-SHA-384`, refused whenever the module is not
+ operational, the error state included. Every profile admits it. The module
+ computes the MAC, compares all 48 bytes with `mac` without an exit at the
+ first difference, and does not return it. To check a truncated MAC,
+ compute the MAC with [`oxi_hmac_sha384`], truncate it and compare with
+ `oxi_secret_eq`.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `mac`, 48
+ readable bytes, the received MAC. The three may overlap. Nothing is
+ written.
+
+ Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+ order:
+ - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module has failed. The module state is read
+   again after the comparison, and this is returned in place of 0 and of
+   22.
+ - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha384_verify(const uint8_t *key_ptr,
+                           uintptr_t key_len,
+                           const uint8_t *data_ptr,
+                           uintptr_t data_len,
+                           const uint8_t *mac);
+
+/*
+ Verify `mac` as the HMAC-SHA-512 of `data_len` bytes at `data_ptr`
+ (FIPS 198-1 §4).
+
+ Gated on the service `HMAC-SHA-512`, refused whenever the module is not
+ operational, the error state included. The module computes the MAC,
+ compares all 64 bytes with `mac` without an exit at the first difference,
+ and does not return it. To check a truncated MAC, compute the MAC with
+ [`oxi_hmac_sha512`], truncate it and compare with `oxi_secret_eq`.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `mac`, 64
+ readable bytes, the received MAC. The three may overlap. Nothing is
+ written.
+
+ Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+ order:
+ - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module has failed. The module state is read
+   again after the comparison, and this is returned in place of 0 and of
+   22.
+ - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha512_verify(const uint8_t *key_ptr,
+                           uintptr_t key_len,
+                           const uint8_t *data_ptr,
+                           uintptr_t data_len,
+                           const uint8_t *mac);
+
+/*
+ Verify `mac` as the HMAC-SHA3-224 of `data_len` bytes at `data_ptr`
+ (FIPS 198-1 §4).
+
+ Gated on the service `HMAC-SHA3-224`, refused whenever the module is not
+ operational, the error state included. The module computes the MAC,
+ compares all 28 bytes with `mac` without an exit at the first difference,
+ and does not return it. To check a truncated MAC, compute the MAC with
+ [`oxi_hmac_sha3_224`], truncate it and compare with `oxi_secret_eq`.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `mac`, 28
+ readable bytes, the received MAC. The three may overlap. Nothing is
+ written.
+
+ Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+ order:
+ - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module has failed. The module state is read
+   again after the comparison, and this is returned in place of 0 and of
+   22.
+ - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha3_224_verify(const uint8_t *key_ptr,
+                             uintptr_t key_len,
+                             const uint8_t *data_ptr,
+                             uintptr_t data_len,
+                             const uint8_t *mac);
+
+/*
+ Verify `mac` as the HMAC-SHA3-256 of `data_len` bytes at `data_ptr`
+ (FIPS 198-1 §4).
+
+ Gated on the service `HMAC-SHA3-256`, refused whenever the module is not
+ operational, the error state included. The module computes the MAC,
+ compares all 32 bytes with `mac` without an exit at the first difference,
+ and does not return it. To check a truncated MAC, compute the MAC with
+ [`oxi_hmac_sha3_256`], truncate it and compare with `oxi_secret_eq`.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `mac`, 32
+ readable bytes, the received MAC. The three may overlap. Nothing is
+ written.
+
+ Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+ order:
+ - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module has failed. The module state is read
+   again after the comparison, and this is returned in place of 0 and of
+   22.
+ - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha3_256_verify(const uint8_t *key_ptr,
+                             uintptr_t key_len,
+                             const uint8_t *data_ptr,
+                             uintptr_t data_len,
+                             const uint8_t *mac);
+
+/*
+ Verify `mac` as the HMAC-SHA3-384 of `data_len` bytes at `data_ptr`
+ (FIPS 198-1 §4).
+
+ Gated on the service `HMAC-SHA3-384`, refused whenever the module is not
+ operational, the error state included. The module computes the MAC,
+ compares all 48 bytes with `mac` without an exit at the first difference,
+ and does not return it. To check a truncated MAC, compute the MAC with
+ [`oxi_hmac_sha3_384`], truncate it and compare with `oxi_secret_eq`.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `mac`, 48
+ readable bytes, the received MAC. The three may overlap. Nothing is
+ written.
+
+ Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+ order:
+ - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module has failed. The module state is read
+   again after the comparison, and this is returned in place of 0 and of
+   22.
+ - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha3_384_verify(const uint8_t *key_ptr,
+                             uintptr_t key_len,
+                             const uint8_t *data_ptr,
+                             uintptr_t data_len,
+                             const uint8_t *mac);
+
+/*
+ Verify `mac` as the HMAC-SHA3-512 of `data_len` bytes at `data_ptr`
+ (FIPS 198-1 §4).
+
+ Gated on the service `HMAC-SHA3-512`, refused whenever the module is not
+ operational, the error state included. The module computes the MAC,
+ compares all 64 bytes with `mac` without an exit at the first difference,
+ and does not return it. To check a truncated MAC, compute the MAC with
+ [`oxi_hmac_sha3_512`], truncate it and compare with `oxi_secret_eq`.
+
+ Buffers: `key_ptr`, `key_len` readable bytes, 14 to 65,536; `data_ptr`,
+ `data_len` readable bytes, NULL only with a length of 0; `mac`, 64
+ readable bytes, the received MAC. The three may overlap. Nothing is
+ written.
+
+ Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+ order:
+ - `NullPointer = 10`: `key_ptr` or `mac` is NULL, whatever `key_len` is.
+ - `InvalidInput = 5`: `data_ptr` is NULL with a non-zero `data_len`; a
+   length exceeds `SIZE_MAX / 2`; or a buffer runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state before
+   the key is set.
+ - `InvalidInput = 5`: `key_len` is under 14 or over 65,536.
+ - `NotOperational = 1`: the module has failed. The module state is read
+   again after the comparison, and this is returned in place of 0 and of
+   22.
+ - `TagMismatch = 22`: `mac` is not the MAC of the data under the key.
+
+ # Safety
+
+ Each non-NULL pointer must be valid for the length `Buffers` states.
+ */
+int oxi_hmac_sha3_512_verify(const uint8_t *key_ptr,
+                             uintptr_t key_len,
+                             const uint8_t *data_ptr,
+                             uintptr_t data_len,
+                             const uint8_t *mac);
+
+/*
  Compute `out_len` bytes of SHAKE128 output over `data_len` bytes at
  `data_ptr` (FIPS 202 §6.2).
 
@@ -11446,8 +11746,9 @@ int oxi_hmac_sha3_512_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **o
  Refused whenever the module is not operational, the error state included.
  `Ok = 0` acknowledges the call only. An HMAC-SHA-256 message that passes
  2^61 − 65 bytes, or an HMAC-SHA-384 or HMAC-SHA-512 message that passes
- 2^64 − 129, is refused by [`oxi_hmac_finalize`]: the update that passes
- the bound returns `Ok = 0` and zeroizes the keyed state.
+ 2^64 − 129, is refused by [`oxi_hmac_finalize`] and [`oxi_hmac_verify`]:
+ the update that passes the bound returns `Ok = 0` and zeroizes the keyed
+ state.
 
  Buffers: `h`, a handle from an `oxi_hmac_sha*_new` function; `data_ptr`,
  `data_len` readable bytes, NULL only with a length of 0.
@@ -11514,6 +11815,51 @@ int oxi_hmac_update(OxiHmac *h, const uint8_t *data_ptr, uintptr_t data_len);
  `mac_cap` bytes.
  */
 int oxi_hmac_finalize(OxiHmac *h, uint8_t *mac_out, uintptr_t mac_cap);
+
+/*
+ Verify `mac` as the MAC of an HMAC handle's message and finalize the
+ handle, which then accepts only [`oxi_hmac_free`].
+
+ Refused whenever the module is not operational, the error state included.
+ The module computes the MAC, compares all its bytes with `mac` without an
+ exit at the first difference, and does not return it. `mac_len` is the MAC
+ length: 28 bytes for HMAC-SHA3-224, 32 for HMAC-SHA-256 and HMAC-SHA3-256,
+ 48 for HMAC-SHA-384 and HMAC-SHA3-384, 64 for HMAC-SHA-512 and
+ HMAC-SHA3-512. To check a truncated MAC, compute the MAC with
+ [`oxi_hmac_finalize`], truncate it and compare with `oxi_secret_eq`.
+
+ Buffers: `h`, a handle from an `oxi_hmac_sha*_new` function; `mac`,
+ `mac_len` readable bytes, the received MAC.
+
+ Returns `Ok = 0` when the MAC verifies, otherwise the first of, in this
+ order:
+ - `NullPointer = 10`: `h` or `mac` is NULL, whatever `mac_len` is.
+ - `InvalidInput = 5`: `mac_len` exceeds `SIZE_MAX / 2`; the received MAC
+   runs past the end of the address space; `h` is a handle of another type;
+   or the received MAC shares a byte with the handle.
+ - `NotOperational = 1`: the module is not operational.
+ - `InvalidInput = 5`: a thread of the parent process held the handle at
+   `fork`.
+ - `Busy = 32`: another call holds the handle.
+ - `InvalidInput = 5`: the handle is already finalized.
+ - `InvalidInput = 5`: `mac_len` is not the handle's MAC length.
+ - `InvalidInput = 5`: an HMAC-SHA-2 message passed its length bound.
+ - `NotOperational = 1`: the module has failed. The module state is read
+   again after the comparison, and this is returned in place of 0 and of
+   22.
+ - `TagMismatch = 22`: `mac` is not the MAC of the message under the
+   handle's key.
+
+ The refusals up to the one for a `mac_len` that is not the MAC length
+ leave the handle as it was. The codes after it leave the handle finalized
+ and its keyed state zeroized, as success does.
+
+ # Safety
+
+ `h` must be NULL or a live handle; `mac` NULL or valid for reads of
+ `mac_len` bytes.
+ */
+int oxi_hmac_verify(OxiHmac *h, const uint8_t *mac, uintptr_t mac_len);
 
 /*
  Free an HMAC handle. NULL is a no-op, and a handle of another type is not

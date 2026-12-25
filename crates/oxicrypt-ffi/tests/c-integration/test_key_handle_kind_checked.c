@@ -128,7 +128,7 @@ static void *absorbed_abc(const algorithm *a) {
     return h;
 }
 
-/* The rows of the nine functions of the three hash family types. */
+/* The rows of the ten functions on a handle of the three hash family types. */
 static void hash_family_rows(const AesKeys *k) {
     const algorithm *of_type[TYPES] = {NULL};
     void *live[TYPES];
@@ -153,6 +153,11 @@ static void hash_family_rows(const AesKeys *k) {
                        OXI_RESULT_INVALID_INPUT);
                 expect(ops->output_name, check, ops->output(foreign[i], out.b, sizeof(out.b)),
                        OXI_RESULT_INVALID_INPUT);
+                if (t == HMAC) {
+                    expect("oxi_hmac_verify", check,
+                           oxi_hmac_verify(foreign[i], out.b, of_type[t]->len),
+                           OXI_RESULT_INVALID_INPUT);
+                }
                 ops->release(foreign[i]);
                 expect_unwritten(ops->output_name, check, out.b, sizeof(out.b), FILLS[f]);
             }
@@ -160,6 +165,9 @@ static void hash_family_rows(const AesKeys *k) {
         aes_keys_are_live(k, ops->free_name);
         printf("kind_row=%s\nkind_row=%s\nkind_row=%s\n", ops->update_name, ops->output_name,
                ops->free_name);
+        if (t == HMAC) {
+            printf("kind_row=oxi_hmac_verify\n");
+        }
     }
     for (int t = 0; t < TYPES; t++) {
         oxi_aes_gcm_key_free(live[t]);

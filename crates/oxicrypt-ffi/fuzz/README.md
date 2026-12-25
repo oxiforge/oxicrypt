@@ -59,16 +59,17 @@ Not covered, because the profile and the module state belong to the whole proces
 
 ## hash_handles
 
-Drives every hash, HMAC and SHAKE function of `include/oxicrypt.h` over sequences of calls decoded from the input: the 19 one-shot functions, and the constructors and the update, finalize, squeeze and free functions of `OxiHash`, `OxiHmac` and `OxiShake`. Handles are live, held, squeezing, finalized, NULL, of another of the three types, or an AES key handle. Pointers are NULL, lengths lie on both sides of each block, digest, key and request limit, ranges pass the end of the address space, and buffers overlap each other or a handle, up to its last byte.
+Drives every hash, HMAC and SHAKE function of `include/oxicrypt.h` over sequences of calls decoded from the input: the 19 one-shot functions, the seven one-shot HMAC verifications, and the constructors and the update, finalize, verify, squeeze and free functions of `OxiHash`, `OxiHmac` and `OxiShake`. Handles are live, held, squeezing, finalized, NULL, of another of the three types, or an AES key handle. Pointers are NULL, lengths lie on both sides of each block, digest, key and request limit, ranges pass the end of the address space, and buffers overlap each other or a handle, up to its last byte. A received MAC is the right one, the right one with a bit changed, or any range.
 
 The target predicts the code of every call from the header's order of checks, and fails when the call returns any other. It also fails when:
 
 - a failed call writes to its output, or any call writes to an input or outside its output;
+- a verification returns `0` for anything but the MAC the one-shot function gives, or another code than `22` for a wrong MAC of the right length;
 - a digest, MAC or output of a handle, over a message split across updates, differs from that of the one-shot function, or the reverse;
-- a finalize succeeds on a finalized handle;
+- a finalize succeeds, or a verification gives an answer, on a finalized handle;
 - a free releases a handle of another type, or releases a handle without zeroizing all of it.
 
-The inputs compared before and after a call are the data and the key. The comparison of outputs is between a handle and the one-shot function of the same library, so an error common to both passes it. The known-answer test `tests/c-integration/test_hash_known_answers.c` ties both to vectors NIST issued and, for HMAC, also to vectors computed independently of the module.
+The inputs compared before and after a call are the data, the key and the received MAC. The comparison of outputs is between a handle and the one-shot function of the same library, so an error common to both passes it. The known-answer test `tests/c-integration/test_hash_known_answers.c` ties both to vectors NIST issued and, for HMAC, also to vectors computed independently of the module.
 
 To add an algorithm, add its line to `algorithms!` in `fuzz_targets/hash_handles.rs`, which declares its functions too.
 

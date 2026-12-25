@@ -1,7 +1,9 @@
 /* One table over the hash family of oxicrypt.h: the ten digests, the seven
  * HMAC functions and the two SHAKE functions, each with its one-shot
- * function and its constructor behind one signature, and the update, output
- * and free functions of the three handle types.
+ * function and its constructor behind one signature and, for an HMAC, its
+ * one-shot verification, and the update, output and free functions of the
+ * three handle types. oxi_hmac_verify, the one other function on a handle,
+ * is called by its name.
  *
  * A wrapper passes on the arguments its function takes and drops the
  * others: the key for a digest or SHAKE, the output length for a digest or
@@ -43,6 +45,10 @@ typedef struct {
     int (*one_shot)(const uint8_t *key, uintptr_t key_len, const uint8_t *data,
                     uintptr_t data_len, uint8_t *out, uintptr_t out_len);
     int (*new_handle)(const uint8_t *key, uintptr_t key_len, void **out);
+    /* The one-shot verification of a received MAC. NULL but for an HMAC. */
+    const char *verify_name;
+    int (*verify)(const uint8_t *key, uintptr_t key_len, const uint8_t *data,
+                  uintptr_t data_len, const uint8_t *mac);
 } algorithm;
 
 #define TYPE_OPS(update_fn, output_fn, free_fn, type)                                    \
@@ -118,7 +124,12 @@ XOF(oxi_shake128)
 XOF(oxi_shake256)
 
 #define ROW(sym, type, len, block, in_cnsa1)                                             \
-    { #sym, #sym "_new", type, len, block, in_cnsa1, one_##sym, new_##sym }
+    { #sym, #sym "_new", type, len, block, in_cnsa1, one_##sym, new_##sym, NULL, NULL }
+#define MAC_ROW(sym, len, block, in_cnsa1)                                               \
+    {                                                                                    \
+        #sym, #sym "_new", HMAC, len, block, in_cnsa1, one_##sym, new_##sym,             \
+            #sym "_verify", sym##_verify                                                 \
+    }
 
 static const algorithm ALGORITHMS[] = {
     ROW(oxi_sha224, HASH, 28, 64, 0),
@@ -131,13 +142,13 @@ static const algorithm ALGORITHMS[] = {
     ROW(oxi_sha3_256, HASH, 32, 136, 0),
     ROW(oxi_sha3_384, HASH, 48, 104, 0),
     ROW(oxi_sha3_512, HASH, 64, 72, 0),
-    ROW(oxi_hmac_sha256, HMAC, 32, 64, 0),
-    ROW(oxi_hmac_sha384, HMAC, 48, 128, 1),
-    ROW(oxi_hmac_sha512, HMAC, 64, 128, 0),
-    ROW(oxi_hmac_sha3_224, HMAC, 28, 144, 0),
-    ROW(oxi_hmac_sha3_256, HMAC, 32, 136, 0),
-    ROW(oxi_hmac_sha3_384, HMAC, 48, 104, 0),
-    ROW(oxi_hmac_sha3_512, HMAC, 64, 72, 0),
+    MAC_ROW(oxi_hmac_sha256, 32, 64, 0),
+    MAC_ROW(oxi_hmac_sha384, 48, 128, 1),
+    MAC_ROW(oxi_hmac_sha512, 64, 128, 0),
+    MAC_ROW(oxi_hmac_sha3_224, 28, 144, 0),
+    MAC_ROW(oxi_hmac_sha3_256, 32, 136, 0),
+    MAC_ROW(oxi_hmac_sha3_384, 48, 104, 0),
+    MAC_ROW(oxi_hmac_sha3_512, 64, 72, 0),
     ROW(oxi_shake128, SHAKE, SHAKE_LEN, 168, 0),
     ROW(oxi_shake256, SHAKE, SHAKE_LEN, 136, 0),
 };
@@ -148,6 +159,7 @@ static const algorithm ALGORITHMS[] = {
 #undef MAC
 #undef XOF
 #undef ROW
+#undef MAC_ROW
 
 /* An HMAC key of 32 bytes. */
 static const uint8_t FAMILY_KEY[32] = {

@@ -220,17 +220,33 @@ int oxi_hmac_sha256(const uint8_t *key_ptr,
                     uint8_t *out);
 
 /*
+ * Checks a received MAC of 32 bytes: 0 when it is the HMAC of the data under
+ * the key, TagMismatch = 22 when it is not. The library compares without an
+ * exit at the first difference and does not return the MAC it computed. The
+ * header also declares the function for each of the other six HMACs. For a
+ * truncated MAC, compute the MAC, truncate it and call oxi_secret_eq.
+ */
+int oxi_hmac_sha256_verify(const uint8_t *key_ptr,
+                           uintptr_t key_len,
+                           const uint8_t *data_ptr,
+                           uintptr_t data_len,
+                           const uint8_t *mac);
+
+/*
  * A MAC of a message that arrives in parts. Each of the seven HMACs has a
  * constructor, oxi_hmac_sha256_new to oxi_hmac_sha3_512_new. The handle
  * holds the keyed hash states and not the key, which the caller zeroizes.
- * oxi_hmac_finalize writes the whole MAC and ends the handle, which then
- * accepts only oxi_hmac_free.
+ * oxi_hmac_finalize writes the whole MAC, and oxi_hmac_verify checks a
+ * received one. Either ends the handle, which then accepts only
+ * oxi_hmac_free. A mac_len that is not the MAC length returns
+ * InvalidInput = 5 and leaves the handle as it was.
  */
 typedef struct OxiHmac OxiHmac;
 
 int  oxi_hmac_sha256_new(const uint8_t *key_ptr, uintptr_t key_len, OxiHmac **out);
 int  oxi_hmac_update(OxiHmac *h, const uint8_t *data_ptr, uintptr_t data_len);
 int  oxi_hmac_finalize(OxiHmac *h, uint8_t *mac_out, uintptr_t mac_cap);
+int  oxi_hmac_verify(OxiHmac *h, const uint8_t *mac, uintptr_t mac_len);
 void oxi_hmac_free(OxiHmac *h);
 
 /*
@@ -487,7 +503,7 @@ const char *lama_manifest(void);
 | `_new`, `_new_rbg`, `_key_new`, `_private_key_new_generate` | Allocates a handle and returns it through a double pointer. |
 | `_free` | Deallocates a handle. Safe to call with NULL. |
 | Output-last | Output parameters come after the input parameters; a variable-length output is followed by its length or capacity. |
-| `_verify` | Returns `Ok = 0` for a valid signature and `TagMismatch = 22` for one that does not verify, a malformed key or signature included. `oxi_lms_verify_any` returns `InvalidInput = 5` for an input that names no parameter pair. |
+| `_verify` | Returns `Ok = 0` for a valid signature or MAC and `TagMismatch = 22` for one that does not verify. A malformed public key or signature returns 22 too; an HMAC or CMAC function returns the code of its refusal for a call it does not accept. `oxi_lms_verify_any` returns `InvalidInput = 5` for an input that names no parameter pair. |
 
 ## Memory model
 

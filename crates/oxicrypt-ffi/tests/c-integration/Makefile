@@ -78,7 +78,7 @@ TESTS := test_init test_aes_gcm test_aes_modes test_handles \
          test_tls12_kdf_codes test_tls13_kdf_codes test_kdf_codes test_kdf_bounds \
          test_hkdf_legacy_codes test_implementation_info \
          test_hash_known_answers test_hash_handle_states test_shake_handle_squeeze \
-         test_secret_eq_codes
+         test_secret_eq_codes test_hmac_verify_codes test_hmac_verify_handle
 
 # Compiled against the oxicrypt.h of $(PREVIOUS_RELEASE), the last release
 # without the SLH-DSA _keygen_rbg functions, read from git, and run in
@@ -118,24 +118,24 @@ AES_CONTRACT_CHECK = if echo " $(AES_CONTRACT_TESTS) " | grep -qF " $$t "; then 
 	  fi
 
 # The same for the digest, HMAC and SHAKE functions that return int, of which
-# oxicrypt.h must declare 44. The pattern leaves out the oxi_hash_drbg_* and
+# oxicrypt.h must declare 52. The pattern leaves out the oxi_hash_drbg_* and
 # oxi_hmac_drbg_* functions.
 HASH_CONTRACT_TESTS := test_buffer_contract test_hash_order_of_checks
-HASH_SYMBOL_NAME_PATTERN := '^int oxi_(sha[0-9]|hmac_sha[0-9]|shake[0-9]|shake_|hash_(update|finalize)|hmac_(update|finalize))[a-z0-9_]*\('
+HASH_SYMBOL_NAME_PATTERN := '^int oxi_(sha[0-9]|hmac_sha[0-9]|shake[0-9]|shake_|hash_(update|finalize)|hmac_(update|finalize|verify))[a-z0-9_]*\('
 # Run inside a test loop after $$t passed, with its output in $$out.
 HASH_CONTRACT_CHECK = if echo " $(HASH_CONTRACT_TESTS) " | grep -qF " $$t "; then \
 	    cmp_dir=$$(mktemp -d); \
 	    echo "$$out" | sed -n 's/^row=\(oxi_[a-z0-9_]*\)$$/\1/p' | grep -v '^oxi_aes_' | sort > "$$cmp_dir/got"; \
 	    grep -oE $(HASH_SYMBOL_NAME_PATTERN) $(INCLUDE_DIR)/oxicrypt.h | sed 's/^int //; s/($$//' | sort > "$$cmp_dir/want"; \
-	    if [ "$$(wc -l < "$$cmp_dir/want")" -ne 44 ]; then \
-	      echo "FAILED: $$t: oxicrypt.h declares $$(wc -l < "$$cmp_dir/want") hash family functions that return int, not 44"; \
+	    if [ "$$(wc -l < "$$cmp_dir/want")" -ne 52 ]; then \
+	      echo "FAILED: $$t: oxicrypt.h declares $$(wc -l < "$$cmp_dir/want") hash family functions that return int, not 52"; \
 	      failed=$$((failed + 1)); \
 	    elif ! cmp -s "$$cmp_dir/got" "$$cmp_dir/want"; then \
 	      echo "FAILED: $$t: its rows differ from the hash family functions in oxicrypt.h (< rows, > header):"; \
 	      diff "$$cmp_dir/got" "$$cmp_dir/want" | grep '^[<>]'; \
 	      failed=$$((failed + 1)); \
 	    else \
-	      echo "$$t: 44 rows match the hash family functions oxicrypt.h declares"; \
+	      echo "$$t: 52 rows match the hash family functions oxicrypt.h declares"; \
 	    fi; \
 	    rm -f "$$cmp_dir/got" "$$cmp_dir/want"; \
 	    rmdir "$$cmp_dir"; \
@@ -505,7 +505,8 @@ $(OUT_DIR)/cdylib/test_kdf_codes $(OUT_DIR)/staticlib/test_kdf_codes: kdf_bounda
 
 $(addprefix $(OUT_DIR)/fault/bin/,$(HASH_FAULT_TESTS)): hash_family.h
 $(foreach t,test_buffer_contract $(KIND_TEST) test_hash_known_answers test_hash_handle_states \
-            test_shake_handle_squeeze,$(OUT_DIR)/cdylib/$(t) $(OUT_DIR)/staticlib/$(t)): hash_family.h
+            test_shake_handle_squeeze test_hmac_verify_codes test_hmac_verify_handle, \
+            $(OUT_DIR)/cdylib/$(t) $(OUT_DIR)/staticlib/$(t)): hash_family.h
 
 # The vectors of test_hash_known_answers, as C arrays. hash-vectors.py names
 # the files it reads.
