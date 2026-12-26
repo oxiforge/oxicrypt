@@ -278,6 +278,10 @@ The `Display` text of a `ModeError` variant is one clause for each cause the var
 
 The `oxicrypt` crate, code 26: an AES input longer than the mode permits, for GCM, a CCM encryption, KW and KWP; an empty CBC input; and the record-key cause above. Code 23: an output slice that is not the length the operation writes, for GCM, CCM, CBC, CTR, XTS, KW and the CMAC output; the KW and KWP input causes and the XTS cause above; and a TLS record whose length field disagrees with the record or is under the minimum. An output too short for a KWP call or for a record is `BufferTooSmall = 11` there, and is not a cause of code 23.
 
+In both crates a TLS record shorter than its 5-byte header, which has no whole length field, is `LengthMismatch` too, and the clause about a record's length field names it.
+
+`KeyExhausted`, code 34, has two causes: the key cannot serve the call within its invocation limit, or it is a TLS record key that an earlier failure closed. Its text in `oxicrypt-module` and in the `oxicrypt` crate names both causes and the one action, to establish a new key, and the rustdoc of both variants lists them.
+
 A test in `oxicrypt-aes` and one in the `oxicrypt` crate hold a table with a row for each cause: a phrase for the cause and a phrase for its action. The text holds as many clauses as the table has rows. `cmac` returns the `ModeError` of `oxicrypt-aes`, so a test in `oxicrypt-cmac` calls it with a wrong output length and checks the clause of that cause, not the count. For each row the test finds the clause that holds the cause's phrase and requires the action's phrase in that clause and no other row's action there. For each cause a unit test can produce with a call, it makes the call and reads the text from the error returned. The others are checked against the text alone: a GCM text over its limit, the upper limits of KW and KWP, and a length the platform cannot hold.
 
 ### Tests of refusals and of long messages
