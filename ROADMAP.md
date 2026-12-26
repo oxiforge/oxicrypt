@@ -17,6 +17,7 @@ GitHub issue and is removed from here**.
 
 *(design-first epics — one-line pointers to their PRD under `prd/`; the entries below predate that rule and keep their `docs/design/` records.)*
 
+- **ECDH and ECDSA on P-256 and P-384.** Requirements at [`prd/ecdh-ecdsa.md`](prd/ecdh-ecdsa.md). A first build delivers ECDH and signature verification, and a second delivers signing, key generation and key import.
 - **AVX2/AVX-512 Keccak** — design-of-record at [`docs/design/avx2-keccak.md`](docs/design/avx2-keccak.md). The batched sponge is in `oxicrypt-sha` and the AVX2 4-way permutation in `oxicrypt-keccak-accel`. What remains: an eight-way permutation, which is a new operation with its own portable implementation, self-tests, dispatch sites and callers ([`prd/module.md`](prd/module.md), "Adding an implementation").
 - **ML-DSA: the batched matrix expansion.** The ML-DSA review adds a self-test of the batched expansion and decides how that expansion is selected, before `accel-keccak` of `oxicrypt-ml-dsa` may be on in the validated configuration ([`prd/hash-and-hmac.md`](prd/hash-and-hmac.md), Open risk R8).
 - **Accelerators outside the known list of IG 2.3.C.** The testing laboratory is asked whether the AVX2 four-way permutation and the carry-less GHASH multiplication, whose instructions the list does not name, are accelerators to claim, need a request to add them to the list, or are second implementations with nothing to claim ([`prd/module.md`](prd/module.md), Open risk R2).

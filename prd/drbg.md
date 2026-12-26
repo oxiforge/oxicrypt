@@ -83,7 +83,7 @@ The DRBGs meet SP 800-90A in their core algorithms. A review of every function a
 3. **A long-running caller** never sees "reseed required". The instance reseeds itself, and a caller meets only `Busy`, which means retry, or an entropy failure.
 4. **A caller on an environment with a row whose timer is unfit** gets an entropy failure and a module in its error state, never seed material from a source the claim does not cover.
 5. **An operator** can read which seed path the process took, from `oxi selftest` or `oxi_entropy_on_demand_test`. The wording does not say that the machine itself was assessed.
-6. **An existing C program that uses the typed handles** keeps working on ABI 4, and the header tells it to move to `OxiDrbg` before ABI 5.
+6. **An existing C program that uses the typed handles** keeps working on ABI 4, and the header tells it to move to `OxiDrbg` before ABI 5. The raw-key ECDH key generators are the exception: `prd/ecdh-ecdsa.md` makes them refuse.
 
 ## Interfaces
 
