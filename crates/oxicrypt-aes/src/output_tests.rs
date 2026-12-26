@@ -466,8 +466,9 @@ const SOURCES: [(&str, &str); 14] = [
     ("xts", include_str!("xts.rs")),
     ("xts_alpha", include_str!("xts_alpha.rs")),
 ];
-const TEST_MODULES: [&str; 8] = [
+const TEST_MODULES: [&str; 9] = [
     "accel",
+    "error_text_tests",
     "output_tests",
     "record_key_tests",
     "set_key_tests",

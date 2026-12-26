@@ -306,6 +306,35 @@ mod gate_tests {
         );
     }
 
+    /// The error of an output buffer that is not the key's MAC length has
+    /// the cause and its action in one clause of its text.
+    #[test]
+    fn cmac_error_text() {
+        start_module();
+        let mut key = CmacKey::new();
+        key.set_key(&KEY128, 16).unwrap();
+        for len in [15, 17] {
+            let error = cmac(&key, b"message", &mut [0u8; 17][..len]).unwrap_err();
+            assert_eq!(error, ModeError::LengthMismatch, "{len} bytes");
+            let text = std::string::ToString::to_string(&error);
+            let clauses: std::vec::Vec<&str> = text
+                .split("; ")
+                .filter(|clause| {
+                    clause.contains("the output buffer is not the length the function writes")
+                })
+                .collect();
+            let [clause] = clauses[..] else {
+                panic!("{} clauses hold the cause: {text}", clauses.len());
+            };
+            for phrase in [
+                "a CMAC",
+                "pass an output buffer of the length the function documents",
+            ] {
+                assert!(clause.contains(phrase), "{phrase:?} is not in {clause:?}");
+            }
+        }
+    }
+
     /// At each MAC length the tag verifies, every single-bit flip of it is
     /// rejected with `TagMismatch`, and a MAC one byte short or long is
     /// `InvalidTagLength`.

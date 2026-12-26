@@ -386,10 +386,14 @@ where it will stay and set it there.
 | `kw_wrap_inverse`, `kw_unwrap_inverse`, `kwp_wrap_inverse`, `kwp_unwrap_inverse` | KW, KWP | The AES inverse cipher as the designated cipher function (SP 800-38F §5.1): a wrap runs the inverse cipher and an unwrap the forward cipher, with the same lengths |
 
 A text, payload, plaintext or ciphertext over its limit is
-`InvalidPayloadLength`, except that `ccm_decrypt` returns `TagMismatch`. A KW
+`InvalidPayloadLength`, except that `ccm_decrypt` returns `TagMismatch`. An
+empty CBC input is `InvalidPayloadLength` too. A KW
 or KWP length that is too short, or that should be a multiple of 8 and is
 not, is `LengthMismatch`, and so is an XTS input that is not of the key's data
-unit length.
+unit length. An output buffer that is not the length the function writes is
+`LengthMismatch`, with three exceptions: a KWP wrap and a record key refuse only
+a shorter one, the CBC functions return `NotBlockAligned`, and `ccm_encrypt`
+returns `InvalidTagLength` for its tag buffer.
 
 Each mode function takes its mode's key and is gated on its mode's service
 at the key's size; the KWP functions gate on the KWP service.

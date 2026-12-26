@@ -448,29 +448,40 @@ pub enum ModeError {
     /// a ciphertext too long for its nonce. CMAC: the MAC did not verify.
     /// KW/KWP: the integrity check value did not verify.
     TagMismatch,
-    /// GCM/CCM/CTR: buffer length mismatch between the input and the
-    /// output. KW/KWP: a length the mode does not accept, below its
-    /// minimum, not a multiple of 8, or an output of the wrong size. XTS:
-    /// an input that is not as long as the key's data unit, or an output
-    /// that is not as long as the input. TLS records: a record whose length
-    /// field is not the length of what follows its header or is under the
-    /// minimum, or an output that is too short.
+    /// A length that does not fit the call, for one of these causes:
+    ///
+    /// - the output buffer is not the length the function writes (CTR, GCM,
+    ///   CCM, KW, XTS, a KWP unwrap or a CMAC) or is shorter than that (a
+    ///   KWP wrap or a TLS record);
+    /// - the KW input is under its minimum (16 bytes to wrap, 24 to unwrap)
+    ///   or not a multiple of 8 bytes, the KWP ciphertext is under 16 bytes
+    ///   or not a multiple of 8, or the KWP plaintext is empty (SP 800-38F
+    ///   §5.3.1 Table 1);
+    /// - the XTS input is not as long as the key's data unit;
+    /// - a TLS record is shorter than its 5-byte header, or its length field
+    ///   disagrees with the record or is under the minimum (17 in TLS 1.3,
+    ///   24 in TLS 1.2).
     LengthMismatch,
     /// CCM: nonce length is outside the SP 800-38C range (7..=13).
     InvalidNonceLength,
     /// CCM/CMAC: the tag or MAC buffer's length is not the one the key was
     /// set for.
     InvalidTagLength,
-    /// CCM: plaintext is too long for the chosen nonce length
-    /// (`2^(8*(15 - n))` bytes or more for an `n`-byte nonce). GCM: plaintext or ciphertext is
-    /// longer than 2^36 − 32 bytes (SP 800-38D §5.2.1.1). ECB/CBC: the
-    /// input is empty (SP 800-38A Appendix A). KW: a plaintext of 2^54
-    /// semiblocks or more, or a ciphertext of more than 2^54 semiblocks
-    /// (SP 800-38F §5.3.1 Table 1). KWP: a plaintext longer than
-    /// 2^32 − 8 bytes or whose wrapped length does not fit in a `usize`,
-    /// or a ciphertext longer than 2^32 bytes. TLS records: content and
-    /// padding longer than 2^14 bytes together, or a record whose length
-    /// field is over its limit (RFC 8446 §5.4, RFC 5246 §6.2.1).
+    /// An input of a length the mode does not process, for one of these
+    /// causes:
+    ///
+    /// - the input is longer than its mode permits (a GCM text over
+    ///   2^36 − 32 bytes (SP 800-38D §5.2.1.1), a CCM plaintext of
+    ///   2^(8 × (15 − n)) bytes or more under an n-byte nonce (SP 800-38C
+    ///   Appendix A.1), a KW plaintext of 2^54 semiblocks of 8 bytes or
+    ///   more, a KW ciphertext over 2^54 semiblocks, a KWP plaintext over
+    ///   2^32 − 8 bytes or with a wrapped length the platform cannot hold,
+    ///   or a KWP ciphertext over 2^32 bytes (SP 800-38F §5.3.1 Table 1));
+    /// - the ECB or CBC input is empty (SP 800-38A Appendix A);
+    /// - the content and padding of a TLS record are over 2^14 bytes
+    ///   together, or the length field of a record to open is over its
+    ///   limit (2^14 + 17 in TLS 1.3, 2^14 + 24 in TLS 1.2) (RFC 8446 §5.4,
+    ///   RFC 5246 §6.2.1).
     InvalidPayloadLength,
     /// GCM: associated data is longer than 2^61 − 1 bytes (SP 800-38D
     /// §5.2.1.1). No CCM function returns it: CCM's limit,
@@ -539,8 +550,21 @@ impl core::fmt::Display for ModeError {
             ),
             Self::LengthMismatch => write!(
                 f,
-                "output buffer length does not match ciphertext length; \
-                 allocate an output buffer of the same size as the ciphertext"
+                "the output buffer is not the length the function writes (CTR, GCM, \
+                 CCM, KW, XTS, a KWP unwrap or a CMAC) or is shorter than that (a \
+                 KWP wrap or a TLS record): pass an output buffer of the length \
+                 the function documents; \
+                 the KW input is under its minimum (16 bytes to wrap, 24 to unwrap) \
+                 or not a multiple of 8 bytes, the KWP ciphertext is under 16 bytes \
+                 or not a multiple of 8, or the KWP plaintext is empty: pass an \
+                 input of a permitted length, or wrap with KWP, which takes a \
+                 plaintext of 1 byte or more; \
+                 the XTS input is not as long as the key's data unit: pass one \
+                 whole data unit, or set the key for another data unit length; \
+                 a TLS record is shorter than its 5-byte header, or its length field \
+                 disagrees with the record or is under the minimum (17 in TLS 1.3, \
+                 24 in TLS 1.2): pass one whole record with its header, or reject \
+                 the record received"
             ),
             Self::InvalidNonceLength => write!(
                 f,
@@ -554,10 +578,19 @@ impl core::fmt::Display for ModeError {
             ),
             Self::InvalidPayloadLength => write!(
                 f,
-                "payload too long for the mode: CCM bounds it by the nonce \
-                 length (use a shorter nonce or split the data), GCM by \
-                 2^36 - 32 bytes (split the data), KWP by 2^32 - 8 bytes \
-                 of plaintext"
+                "the input is longer than its mode permits (a GCM text over \
+                 2^36 - 32 bytes, a CCM plaintext of 2^(8 * (15 - n)) bytes or more \
+                 under an n-byte nonce, a KW plaintext of 2^54 semiblocks of 8 \
+                 bytes or more, a KW ciphertext over 2^54 semiblocks, a KWP \
+                 plaintext over 2^32 - 8 bytes or with a wrapped length the \
+                 platform cannot hold, or a KWP ciphertext over 2^32 bytes): split \
+                 the data before encrypting it, or give CCM a shorter nonce; \
+                 the ECB or CBC input is empty: pass at least one 16-byte block; \
+                 the content and padding of a TLS record are over 2^14 bytes \
+                 together, or the length field of a record to open is over its \
+                 limit (2^14 + 17 in TLS 1.3, 2^14 + 24 in TLS 1.2): seal the \
+                 content in several records, use less padding, or reject the record \
+                 received"
             ),
             Self::InvalidAadLength => write!(
                 f,

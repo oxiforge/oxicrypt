@@ -85,6 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Corrected reuse of an `Hmac`: in every release through 0.28.0, a second `finalize` on one object, with or without another `update`, returned a value that is not the HMAC of the data. `finalize_into` consumes the object, so such a call no longer compiles.
 - Corrected the message length that SHA-384, SHA-512, SHA-512/224 and SHA-512/256 write into the padding: releases through 0.28.0 returned a wrong digest for a message of 2^61 bytes or more, and a wrong MAC for an HMAC message from 128 bytes less.
 - The ACVP harness hides every PIN in a hardware-token key address that it prints on standard error. In 0.28.0, when the address held a PIN and a PIN file was also given, the file's PIN was printed in clear.
+- Corrected the texts of `InvalidPayloadLength` and `LengthMismatch`, in `oxicrypt-aes` and in the `oxicrypt` crate, which now name each cause with the action that fixes it. In 0.28.0 an empty CBC input gave a text about a payload that is too long, and a KW input under 16 bytes, an empty KWP plaintext or an XTS input of the wrong length gave one about buffer lengths. The text of `KeyExhausted` in the `oxicrypt` crate now also says to establish a new key.
 
 ## [0.28.0] - 2026-12-20
 

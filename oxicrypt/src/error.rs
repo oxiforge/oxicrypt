@@ -105,12 +105,19 @@ pub enum Error {
     /// is closed by it, unless it is a TLS 1.3 key that is still skipping
     /// (see [`Module::aes_tls13_open_key`](crate::Module::aes_tls13_open_key)).
     TagMismatch,
-    /// Code 23: an AES-KW or AES-KWP input is too short or not a multiple of
-    /// 8 bytes, a KWP plaintext is empty, an AES-XTS input is not of the
-    /// key's data unit length, or a TLS record is too short or not of the
-    /// length its header states. Also returned by the crate,
-    /// without calling the library, when a caller's output slice is not the
-    /// length the operation writes.
+    /// Code 23: a length that does not fit the call, for one of these causes:
+    ///
+    /// - the output slice is not the length the operation writes (AES-GCM,
+    ///   CCM and its tag, CBC, CTR, XTS, KW, or a CMAC);
+    /// - the KW input is under its minimum (16 bytes to wrap, 24 to unwrap)
+    ///   or not a multiple of 8 bytes, the KWP ciphertext is under 16 bytes
+    ///   or not a multiple of 8, or the KWP plaintext is empty;
+    /// - the XTS input is not as long as the key's data unit;
+    /// - a TLS record is shorter than its 5-byte header, or its length field
+    ///   disagrees with the record or is under the minimum (17 in TLS 1.3,
+    ///   24 in TLS 1.2).
+    ///
+    /// The crate returns it for the output slice without calling the library.
     LengthMismatch,
     /// Code 24: the nonce of an AES-CCM encryption is outside 7 to 13 bytes.
     InvalidNonceLength,
@@ -123,11 +130,22 @@ pub enum Error {
     /// [`Module::aes_cmac`](crate::Module::aes_cmac) return
     /// [`Error::LengthMismatch`].
     InvalidTagLength,
-    /// Code 26: an AES input was longer than the mode permits, an AES-CBC
-    /// input was empty, or a TLS record is longer than its version permits:
-    /// its content, with the padding of TLS 1.3, to seal, or the length in
-    /// its header to open. Also returned by the crate, without calling the
-    /// library, for a GCM text too long to allocate an output for.
+    /// Code 26: an input of a length the mode does not process, for one of
+    /// these causes:
+    ///
+    /// - the AES input is longer than its mode permits (a GCM text over
+    ///   2^36 − 32 bytes, a CCM plaintext of 2^(8 × (15 − n)) bytes or more
+    ///   under an n-byte nonce, a KW plaintext of 2^54 semiblocks of 8 bytes
+    ///   or more, a KW ciphertext over 2^54 semiblocks, a KWP plaintext over
+    ///   2^32 − 8 bytes, or a KWP ciphertext over 2^32 bytes);
+    /// - the CBC input is empty;
+    /// - the content and padding of a TLS record are over 2^14 bytes
+    ///   together, or the length field of a record to open is over its
+    ///   limit (2^14 + 17 in TLS 1.3, 2^14 + 24 in TLS 1.2).
+    ///
+    /// [`Module::aes_gcm_seal_vec`](crate::Module::aes_gcm_seal_vec) and
+    /// [`Module::aes_gcm_open_vec`](crate::Module::aes_gcm_open_vec) return it
+    /// for a GCM text without calling the library.
     InvalidPayloadLength,
     /// Code 27: the associated data of an AES-GCM call is longer than
     /// 2^61 − 1 bytes.
@@ -158,8 +176,9 @@ pub enum Error {
     /// module has entered its error state.
     EntropyUnavailable,
     /// Code 34: the key cannot serve the call within the number of
-    /// invocations its mode permits under one key. The output slice is
-    /// zeroed; replace the key. An AES-GCM key has reached its limit, 2^32
+    /// invocations its mode permits under one key, or is a TLS record key
+    /// that an earlier failure has closed. The output slice is
+    /// zeroed; establish a new key. An AES-GCM key has reached its limit, 2^32
     /// encryptions (SP 800-38D §8.3) or the lower limit it was given, and
     /// stays exhausted. An AES-CCM key refuses a call that would take its
     /// count past 2^61 block-cipher invocations (SP 800-38C §5.1) and leaves
@@ -272,6 +291,37 @@ pub(crate) fn status(code: core::ffi::c_int, site: Site) -> Result<(), Error> {
     }
 }
 
+/// The text of [`Error::LengthMismatch`]: one clause for each cause, with the
+/// action that fixes it.
+const LENGTH_MISMATCH_TEXT: &str = "\
+    the output slice is not the length the operation writes (AES-GCM, CCM and \
+    its tag, CBC, CTR, XTS, KW, or a CMAC): pass an output slice of the length \
+    the method documents; \
+    the KW input is under its minimum (16 bytes to wrap, 24 to unwrap) or not a \
+    multiple of 8 bytes, the KWP ciphertext is under 16 bytes or not a multiple \
+    of 8, or the KWP plaintext is empty: pass an input of a permitted length, \
+    or wrap with KWP, which takes a plaintext of 1 byte or more; \
+    the XTS input is not as long as the key's data unit: pass one whole data \
+    unit, or make a key for another data unit length; \
+    a TLS record is shorter than its 5-byte header, or its length field \
+    disagrees with the record or is under the minimum (17 in TLS 1.3, 24 in \
+    TLS 1.2): pass one whole record with its header, or reject the record \
+    received";
+
+/// The text of [`Error::InvalidPayloadLength`], in the same form.
+const INVALID_PAYLOAD_LENGTH_TEXT: &str = "\
+    the AES input is longer than its mode permits (a GCM text over 2^36 - 32 \
+    bytes, a CCM plaintext of 2^(8 * (15 - n)) bytes or more under an n-byte \
+    nonce, a KW plaintext of 2^54 semiblocks of 8 bytes or more, a KW \
+    ciphertext over 2^54 semiblocks, a KWP plaintext over 2^32 - 8 bytes, or a \
+    KWP ciphertext over 2^32 bytes): split the data before encrypting it, or \
+    give CCM a shorter nonce; \
+    the CBC input is empty: pass at least one 16-byte block; \
+    the content and padding of a TLS record are over 2^14 bytes together, or \
+    the length field of a record to open is over its limit (2^14 + 17 in TLS \
+    1.3, 2^14 + 24 in TLS 1.2): seal the content in several records, use less \
+    padding, or reject the record received";
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -298,10 +348,10 @@ impl fmt::Display for Error {
             Self::NotBlockAligned => f.write_str("input not aligned to the cipher block size"),
             Self::InvalidIvLength => f.write_str("IV length does not match the mode"),
             Self::TagMismatch => f.write_str("authentication tag or MAC did not verify"),
-            Self::LengthMismatch => f.write_str("input and output buffer lengths differ"),
+            Self::LengthMismatch => f.write_str(LENGTH_MISMATCH_TEXT),
             Self::InvalidNonceLength => f.write_str("nonce length does not match the mode"),
             Self::InvalidTagLength => f.write_str("tag length does not match the mode"),
-            Self::InvalidPayloadLength => f.write_str("payload length exceeds the mode's maximum"),
+            Self::InvalidPayloadLength => f.write_str(INVALID_PAYLOAD_LENGTH_TEXT),
             Self::InvalidAadLength => f.write_str("AAD length exceeds the mode's maximum"),
             Self::IntegrityUnverified => {
                 f.write_str("module initialised without the software integrity test")
@@ -317,9 +367,10 @@ impl fmt::Display for Error {
             }
             Self::Busy => f.write_str("DRBG handle or seed path busy; retry after a pause"),
             Self::EntropyUnavailable => f.write_str("entropy source failed"),
-            Self::KeyExhausted => {
-                f.write_str("key cannot serve the call within its invocation limit")
-            }
+            Self::KeyExhausted => f.write_str(
+                "key cannot serve the call within its invocation limit, or is a TLS \
+                 record key that an earlier failure closed; establish a new key",
+            ),
             Self::Internal => f.write_str("internal error in the library"),
             Self::SignatureInvalid => f.write_str("signature did not verify"),
             Self::Unknown(code) => write!(f, "unknown status code {code}"),

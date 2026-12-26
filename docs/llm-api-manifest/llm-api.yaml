@@ -570,7 +570,7 @@ types:
       - name: RbgTooWeak
         description: The random bit generator handed to a service has a security strength below what that service requires.
       - name: KeyExhausted
-        description: A key cannot serve the call within the number of invocations its mode permits under one key, and a new key must be established; an AES-GCM key has reached its limit, 2^32 encryptions (SP 800-38D section 8.3) or the lower limit it was given, and refuses further encryption, while an AES-CCM key refuses a call that would take its count past 2^61 block-cipher invocations (SP 800-38C section 5.1) and leaves the count as it was, so a shorter message may still succeed.
+        description: A key cannot serve the call within the number of invocations its mode permits under one key, and a new key must be established; an AES-GCM key has reached its limit, 2^32 encryptions (SP 800-38D section 8.3) or the lower limit it was given, and refuses further encryption, while an AES-CCM key refuses a call that would take its count past 2^61 block-cipher invocations (SP 800-38C section 5.1) and leaves the count as it was, so a shorter message may still succeed; a TLS record key has reached its limit or an earlier failure has closed it, and it stays so.
 
   - name: Rbg
     module: oxicrypt-module
@@ -729,13 +729,13 @@ types:
       - name: TagMismatch
         description: A GCM or CCM tag, a CMAC, an HMAC, a KW or KWP integrity check value or a signature did not verify; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce, and oxi_secret_eq for two strings that it finds unequal.
       - name: LengthMismatch
-        description: An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, or an AES-XTS input is not of the key's data unit length.
+        description: An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, an AES-XTS input is not of the key's data unit length, or a TLS record to open is shorter than its header or has a length field that is too low or is not the length of what follows the header.
       - name: InvalidNonceLength
         description: oxi_aes_ccm_seal was given a nonce outside 7 to 13 bytes.
       - name: InvalidTagLength
         description: A tag or MAC length is not the key's; no exported function returns it.
       - name: InvalidPayloadLength
-        description: An AES input is longer than the mode allows, or an AES-CBC input is empty.
+        description: An AES input is longer than the mode allows, an AES-CBC input is empty, or the content and padding of a TLS record, or the length field of one to open, are over their limit.
       - name: InvalidAadLength
         description: The associated data of an AES-GCM call is longer than 2^61 - 1 bytes; no AES-CCM function returns it.
       - name: IntegrityUnverified
@@ -751,7 +751,7 @@ types:
       - name: EntropyUnavailable
         description: The entropy source failed while seeding or testing, and the module has entered its error state.
       - name: KeyExhausted
-        description: An AES-GCM or AES-CCM key cannot serve the call within the number of invocations its mode permits.
+        description: An AES-GCM or AES-CCM key cannot serve the call within the number of invocations its mode permits, or a TLS record key is at its limit or was closed by an earlier failure.
       - name: Internal
         description: Memory could not be allocated for a handle or for the buffer in which an operation stages its output, or a case that should not happen.
 
@@ -908,13 +908,13 @@ types:
       - name: TagMismatch
         description: A GCM or CCM tag, a CMAC, or a KW or KWP integrity check value did not verify; a CCM decryption also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce.
       - name: LengthMismatch
-        description: Input, output or buffer length not valid for the mode (GCM, CCM, CTR, XTS, KW, KWP), for XTS an input that is not of the key's data unit length included.
+        description: "The output buffer is not the length the function writes (CTR, GCM, CCM, KW, XTS, a KWP unwrap, a CMAC) or is shorter than that (a KWP wrap, a TLS record); a KW input is under 16 bytes to wrap or 24 to unwrap or not a multiple of 8, a KWP ciphertext is under 16 bytes or not a multiple of 8, or a KWP plaintext is empty; an XTS input is not as long as the key's data unit; or a TLS record is shorter than its 5-byte header, or its length field disagrees with the record or is under the minimum."
       - name: InvalidNonceLength
         description: The nonce of a CCM encryption is outside 7 to 13 bytes.
       - name: InvalidTagLength
         description: A CCM tag or CMAC buffer is not the length the key was set for.
       - name: InvalidPayloadLength
-        description: Payload exceeds the mode's maximum, or an ECB or CBC input is empty.
+        description: The input is longer than its mode permits, an ECB or CBC input is empty, or the content and padding of a TLS record, or the length field of one to open, are over their limit.
       - name: InvalidAadLength
         description: The associated data of a GCM operation is longer than 2^61 - 1 bytes; no CCM function returns it.
       - name: Rbg
@@ -2544,13 +2544,13 @@ types:
       - name: TagMismatch
         description: "Code 22 from an AES or HMAC function: a GCM or CCM tag, the tag of a TLS record, a CMAC, an HMAC, or a KW or KWP integrity check value did not verify; a CCM decryption also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce; a TLS record key is closed by it, unless it is a TLS 1.3 key that is still skipping."
       - name: LengthMismatch
-        description: "Code 23: an AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, an AES-XTS input is not of the key's data unit length, or a TLS record is too short or not of the length its header states; or an output slice that is not the length the operation writes, refused before calling."
+        description: "Code 23: an AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, an AES-XTS input is not as long as the key's data unit, or a TLS record is shorter than its 5-byte header, or its length field disagrees with the record or is under the minimum; or an output slice for GCM, CCM and its tag, CBC, CTR, XTS, KW or a CMAC is not the length the operation writes, refused before calling."
       - name: InvalidNonceLength
         description: "Code 24: the nonce of an AES-CCM encryption is outside 7 to 13 bytes."
       - name: InvalidTagLength
         description: "Code 25, which the library returns from no function; aes_ccm_open and aes_cmac_verify return it, without calling the library, when the tag or MAC to verify is not the key's fixed length."
       - name: InvalidPayloadLength
-        description: "Code 26: an AES input was longer than the mode permits, an AES-CBC input was empty, or a TLS record is longer than its version permits; or a GCM text too long to allocate an output for, refused before calling."
+        description: "Code 26: an AES input is longer than its mode permits, an AES-CBC input is empty, or the content and padding of a TLS record, or the length field of one to open, are over their limit; aes_gcm_seal_vec and aes_gcm_open_vec refuse a GCM text over its limit before calling."
       - name: InvalidAadLength
         description: "Code 27: the associated data of an AES-GCM call is longer than 2^61 - 1 bytes."
       - name: IntegrityUnverified
@@ -35006,9 +35006,9 @@ error_types:
         recoverable: false
         user_action: Reject the message. Do not use any output.
       - name: LengthMismatch
-        description: "An input and output differ in length, a KW or KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, or a KW or KWP output buffer is not the length the operation writes."
+        description: "An output buffer is not the length the function writes, or for a KWP wrap and a TLS record is shorter than that; a KW or KWP input is too short or not a multiple of 8 bytes, or a KWP plaintext is empty; an XTS input is not as long as the key's data unit; or a TLS record is shorter than its 5-byte header, or its length field disagrees with the record or is under the minimum."
         recoverable: true
-        user_action: Pass an input of an allowed length and an output buffer of the length the function documents.
+        user_action: Pass an input of a permitted length, for XTS one whole data unit, for a TLS record the whole record with its header, and an output buffer of the length the function documents. KWP wraps a plaintext of 1 byte or more. Reject a received record that is shorter than its header or whose own length field is wrong.
       - name: InvalidNonceLength
         description: The nonce of a CCM encryption is outside 7 to 13 bytes.
         recoverable: true
@@ -35018,9 +35018,9 @@ error_types:
         recoverable: true
         user_action: Pass a buffer of the key's tag or MAC length.
       - name: InvalidPayloadLength
-        description: An input is longer than the mode allows, or an ECB or CBC input is empty.
+        description: An input is longer than its mode permits, an ECB or CBC input is empty, or the content and padding of a TLS record, or the length field of one to open, are over their limit.
         recoverable: true
-        user_action: Split a long payload across messages, and give ECB and CBC at least one block.
+        user_action: Split the data before encrypting it, or give CCM a shorter nonce. Give ECB and CBC at least one 16-byte block. Seal TLS content in several records or use less padding, and reject a received record over its limit.
       - name: InvalidAadLength
         description: The associated data of a GCM operation is longer than 2^61 - 1 bytes.
         recoverable: true
@@ -35034,7 +35034,7 @@ error_types:
         recoverable: true
         user_action: Pass a generator of sufficient strength.
       - name: Module
-        description: The module refused the operation, for example with NotOperational once it has entered the error state, or with KeyExhausted when the key cannot serve the call within its invocation limit.
+        description: The module refused the operation, for example with NotOperational once it has entered the error state, or with KeyExhausted when the key cannot serve the call within its invocation limit or is a TLS record key that an earlier failure closed.
         recoverable: false
         user_action: Initialise the module before use; after it enters the Error state, restart the process. For KeyExhausted, establish a new key.
 
@@ -35208,7 +35208,7 @@ error_types:
         value: 26
         description: "An AES-CBC input is empty, or an AES input is longer than the mode allows: a GCM text above 2^36 - 32 bytes, an oxi_aes_ccm_seal payload of 2^(8 * (15 - n)) bytes or more under a nonce of n bytes, a KW plaintext of 2^54 semiblocks of 8 bytes or more, a KW ciphertext above 2^54 semiblocks, a KWP plaintext above 2^32 - 8 bytes or a KWP ciphertext above 2^32; or the content and padding of a TLS record are above 2^14 bytes together, or the length field of one to open is above 2^14 + 17 in TLS 1.3 or 2^14 + 24 in TLS 1.2."
         recoverable: true
-        user_action: Split a long payload across messages, and give CBC at least one block.
+        user_action: Split a long payload across messages, and give CBC at least one block. Seal TLS content in several records or use less padding, and reject a received record over its limit.
       - name: InvalidAadLength
         value: 27
         description: "The associated data of an AES-GCM call is longer than 2^61 - 1 bytes; no AES-CCM function returns it, and associated data above SIZE_MAX / 2 bytes returns InvalidInput in both."

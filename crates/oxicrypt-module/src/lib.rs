@@ -660,12 +660,15 @@ pub enum Error {
     /// strength below what that service requires.
     RbgTooWeak,
     /// A key cannot serve the call within the number of invocations its mode
-    /// permits under one key; establish a new key. An AES-GCM key has reached
+    /// permits under one key, or is a TLS record key that an earlier failure
+    /// has closed; establish a new key. An AES-GCM key has reached
     /// its limit, 2^32 encryptions with generated IVs (SP 800-38D §8.3) or
     /// the lower limit it was given, and refuses further encryption. An
     /// AES-CCM key refuses a call that would take its count past 2^61
     /// block-cipher invocations (SP 800-38C §5.1) and leaves the count as it
-    /// was, so a shorter message may still succeed.
+    /// was, so a shorter message may still succeed. A TLS record key that has
+    /// sealed 23,726,566 records or opened 2^64 − 1, or that a failure has
+    /// closed, stays so.
     KeyExhausted,
 }
 
@@ -710,7 +713,8 @@ impl fmt::Display for Error {
             Self::Rbg(e) => write!(f, "random bit generator: {e}"),
             Self::RbgTooWeak => f.write_str("random bit generator strength below the requirement"),
             Self::KeyExhausted => f.write_str(
-                "the key cannot serve this call within its invocation limit; \
+                "the key cannot serve this call within its invocation limit, or is \
+                 a TLS record key that an earlier failure closed; \
                  establish a new key",
             ),
         }
@@ -4453,13 +4457,14 @@ mod tests {
             Error::RbgTooWeak.to_string(),
             "random bit generator strength below the requirement"
         );
-        assert!(
-            Error::KeyExhausted
-                .to_string()
-                .contains("cannot serve this call within its invocation limit"),
-            "{}",
-            Error::KeyExhausted
-        );
+    }
+
+    #[test]
+    fn key_exhausted_text() {
+        let text = Error::KeyExhausted.to_string();
+        let end = "cannot serve this call within its invocation limit, or is a TLS record key \
+                   that an earlier failure closed; establish a new key";
+        assert!(text.ends_with(end), "{end:?} does not end {text:?}");
     }
 
     #[test]

@@ -423,7 +423,8 @@ jobs:
           env -u OXICRYPT_LIB_FINGERPRINT OXICRYPT_LIB_UNPINNED=1 \
             cargo test -p oxicrypt --color never 2>&1 | tee "$unpinned"
           # Fail closed on a run in which a test of the comparison, of the HMAC
-          # verification or of the TLS record keys did not pass.
+          # verification, of the TLS record keys or of the error texts did not
+          # pass.
           for log in "$pinned" "$unpinned"; do
             for t in answers_on_an_operational_module refuses_on_a_module_not_operational \
                      each_code_has_its_result verifies_the_mac_and_no_changed_byte \
@@ -444,7 +445,8 @@ jobs:
                      a_closed_key_is_refused_whatever_the_room \
                      the_library_decides_every_refusal \
                      an_unwinding_panic_frees_the_keys \
-                     no_freed_block_holds_the_key_or_the_content; do
+                     no_freed_block_holds_the_key_or_the_content \
+                     length_error_texts key_exhausted_text; do
               grep -Eq "^test ${t} \.\.\. ok\$" "$log" \
                 || { echo "the oxicrypt run in $log did not pass $t" >&2; exit 1; }
             done

@@ -494,6 +494,8 @@ extern crate self as oxicrypt_aes;
 #[cfg(test)]
 #[path = "../../oxicrypt-sha/tests/common/accel.rs"]
 mod accel;
+#[cfg(test)]
+mod error_text_tests;
 #[cfg(all(test, feature = "fault-injection"))]
 mod output_tests;
 #[cfg(test)]
