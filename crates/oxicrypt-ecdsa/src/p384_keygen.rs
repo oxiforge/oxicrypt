@@ -1,19 +1,26 @@
-//! P-384 key generation and DRBG-backed scalar sampling, per
-//! FIPS 186-5 §A.2.
+//! P-384 key generation, and the sampler that produces the private key
+//! `d` that key generation makes and the per-message secret `k` that
+//! signing with a random bit generator draws.
 //!
-//! See [`crate::p256_keygen`] for the design rationale; the P-384
-//! version is structurally identical with 48-byte scalars and
-//! 97-byte uncompressed public keys.
+//! The sampler is the one [`crate::p256_keygen`] describes, on draws of
+//! 48 bytes. A draw is rejected with probability below `2^(−190)`.
 
-#![allow(clippy::indexing_slicing)]
-
-use oxicrypt_module::{Error, Rbg, require_self_test_started};
+use oxicrypt_module::{Error, Rbg, RbgError, require_self_test_started};
 
 use crate::p384_ecdsa::{PRIVATE_KEY_LEN, PUBLIC_KEY_LEN, derive_public_key_internal};
-use crate::p384_scalar::Scalar384;
 
-/// Maximum number of rejection-sampling attempts.
+/// The most draws the sampler makes in one call.
 const MAX_SAMPLE_ATTEMPTS: usize = 64;
+
+/// `n − 2`, big-endian: the largest draw the sampler accepts.
+const N_MINUS_2: [u8; PRIVATE_KEY_LEN] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, //
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, //
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, //
+    0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf, //
+    0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, //
+    0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x71, //
+];
 
 /// Security strength, in bits, a random bit generator must report
 /// through [`Rbg::strength_bits`] before a P-384 scalar is drawn from
@@ -21,79 +28,88 @@ const MAX_SAMPLE_ATTEMPTS: usize = 64;
 /// with `f` = 384.
 pub const RBG_STRENGTH_BITS: u32 = 192;
 
-/// Draw a uniform scalar in `[1, n − 1]` from `drbg`, a random bit
-/// generator implementing [`Rbg`], using the rejection sampling method
-/// of FIPS 186-5 §A.2.2 for key generation and §A.3.2 for nonces
-/// (48-byte draws).
+/// Draws an integer in `[1, n − 1]` from `drbg`, big-endian, for a
+/// private key or a per-message secret.
 ///
-/// Returns `d`, a valid non-zero scalar byte representation,
-/// [`Error::RbgTooWeak`] before any draw if `drbg` reports less than
-/// [`RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random bit generator
-/// produces no output, or [`Error::InvalidInput`] if it produces no
-/// in-range value within `MAX_SAMPLE_ATTEMPTS` tries.
+/// Checks neither the approved-service gate nor the profile: a caller
+/// that is a service has checked both.
 ///
-/// Visibility is `pub` rather than `pub(crate)` because
-/// `oxicrypt-ecdh` reuses this primitive for ECDH P-384 keypair
-/// generation. See the P-256 counterpart
-/// [`crate::p256_keygen::sample_scalar_internal`] for the
-/// single-implementation rationale.
+/// # Errors
 ///
-/// Returns [`Error::NotOperational`] unless the module is `Operational`,
-/// or is in `SelfTest` on the thread running the power-up self-tests.
+/// In this order: [`Error::NotOperational`] unless the module is
+/// `Operational`, or is in `SelfTest` on the thread running the power-up
+/// self-tests; [`Error::RbgTooWeak`], before any draw, if `drbg` reports
+/// less than [`RBG_STRENGTH_BITS`]; [`Error::Rbg`] with the generator's
+/// own error if a draw fails; [`Error::Rbg`] with
+/// [`RbgError::OutputRejected`] after 64 rejected draws. The module stays
+/// operational after a rejection.
 #[doc(hidden)]
 pub fn sample_scalar_internal<R: Rbg>(drbg: &mut R) -> Result<[u8; PRIVATE_KEY_LEN], Error> {
     require_self_test_started()?;
     if drbg.strength_bits() < RBG_STRENGTH_BITS {
         return Err(Error::RbgTooWeak);
     }
-    sample_scalar_internal_unguarded(drbg)?.ok_or(Error::InvalidInput)
+    sample_scalar_internal_unguarded(drbg)
 }
 
 /// Body of [`sample_scalar_internal`], run once its guard has passed.
-fn sample_scalar_internal_unguarded<R: Rbg>(
-    drbg: &mut R,
-) -> Result<Option<[u8; PRIVATE_KEY_LEN]>, Error> {
-    let mut buf = [0u8; PRIVATE_KEY_LEN];
+///
+/// Every draw is zeroized before the next one and before every return:
+/// an accepted one, a rejected one, and what a failed `fill` left
+/// (unproven: no test observes the cleared memory).
+fn sample_scalar_internal_unguarded<R: Rbg>(drbg: &mut R) -> Result<[u8; PRIVATE_KEY_LEN], Error> {
+    let mut draw = [0u8; PRIVATE_KEY_LEN];
     for _ in 0..MAX_SAMPLE_ATTEMPTS {
-        if let Err(e) = drbg.fill(&mut buf) {
-            oxicrypt_zeroize::zeroize(&mut buf);
-            return Err(Error::Rbg(e));
+        let filled = drbg.fill(&mut draw);
+        if filled.is_ok() && at_most_n_minus_2(&draw) {
+            let scalar = plus_one(&draw);
+            oxicrypt_zeroize::zeroize(&mut draw);
+            return Ok(scalar);
         }
-        if let Some(s) = Scalar384::from_bytes(&buf)
-            && s.is_zero() == 0
-        {
-            let result = buf;
-            oxicrypt_zeroize::zeroize(&mut buf);
-            return Ok(Some(result));
-        }
-        oxicrypt_zeroize::zeroize(&mut buf);
+        oxicrypt_zeroize::zeroize(&mut draw);
+        filled.map_err(Error::Rbg)?;
     }
-    Ok(None)
+    Err(Error::Rbg(RbgError::OutputRejected))
 }
 
-/// Generate a fresh P-384 key pair.
+/// Whether `draw`, big-endian, is at most `n − 2`: `(n − 2) − draw`
+/// leaves no borrow. Reads every byte, so that the time does not depend
+/// on where the two differ (unproven: no timing target measures it).
+fn at_most_n_minus_2(draw: &[u8; PRIVATE_KEY_LEN]) -> bool {
+    let mut borrow = 0u16;
+    for (limit, byte) in N_MINUS_2.iter().zip(draw).rev() {
+        let difference = u16::from(*limit)
+            .wrapping_sub(u16::from(*byte))
+            .wrapping_sub(borrow);
+        borrow = difference >> 15;
+    }
+    borrow == 0
+}
+
+/// `draw + 1`, big-endian. `draw` is at most `n − 2`, so nothing is
+/// carried out of the first byte.
+fn plus_one(draw: &[u8; PRIVATE_KEY_LEN]) -> [u8; PRIVATE_KEY_LEN] {
+    let mut sum = [0u8; PRIVATE_KEY_LEN];
+    let mut carry = 1u8;
+    for (out, byte) in sum.iter_mut().zip(draw).rev() {
+        let (low, overflow) = byte.overflowing_add(carry);
+        *out = low;
+        carry = u8::from(overflow);
+    }
+    sum
+}
+
+/// Generates a P-384 key pair: `d` from the sampler, big-endian, and the
+/// uncompressed SEC1 encoding of `d · G`.
 ///
-/// Returns `(d_bytes, pk_bytes)` where `d_bytes` is a uniform
-/// scalar in `[1, n − 1]` and `pk_bytes` is the uncompressed SEC1
-/// encoding of `d · G`. `drbg` is a random bit generator implementing
-/// [`Rbg`]. Returns [`Error::Rbg`] if it produces no output, and
-/// [`Error::InvalidInput`] if it fails to produce an in-range scalar
-/// within `MAX_SAMPLE_ATTEMPTS` attempts. When public-key derivation
-/// fails, `d` is zeroized before the error returns (unproven: no test
+/// Runs no pairwise consistency test (FIPS 140-3 IG 10.3.A): the caller
+/// runs the one of its algorithm before the pair is used or returned.
+///
+/// # Errors
+///
+/// Those of [`sample_scalar_internal`]. When the derivation of the public
+/// key fails, `d` is zeroized before the error returns (unproven: no test
 /// observes the cleared memory).
-///
-/// This primitive does not run the IG 10.3.A pairwise consistency
-/// test; callers run the PCT appropriate to their family (ECDSA
-/// sign-and-verify, ECDH roundtrip).
-///
-/// Visibility is `pub` rather than `pub(crate)` because
-/// `oxicrypt-ecdh` reuses this primitive for ECDH P-384 keypair
-/// generation; see the P-256 counterpart
-/// [`crate::p256_keygen::generate_p256_internal`] for the
-/// single-implementation rationale.
-///
-/// Returns [`Error::NotOperational`] unless the module is `Operational`,
-/// or is in `SelfTest` on the thread running the power-up self-tests.
 #[doc(hidden)]
 pub fn generate_p384_internal<R: Rbg>(
     drbg: &mut R,
@@ -106,5 +122,108 @@ pub fn generate_p384_internal<R: Rbg>(
             oxicrypt_zeroize::zeroize(&mut d);
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::p256_keygen::tests::{Draws, RejectedThenError, bytes, small, start_module};
+    use core::cmp::Ordering;
+
+    const N: &str = "ffffffffffffffffffffffffffffffffffffffffffffffff\
+                     c7634d81f4372ddf581a0db248b0a77aecec196accc52973";
+    const N_LESS_1: &str = "ffffffffffffffffffffffffffffffffffffffffffffffff\
+                            c7634d81f4372ddf581a0db248b0a77aecec196accc52972";
+    const N_LESS_2: &str = "ffffffffffffffffffffffffffffffffffffffffffffffff\
+                            c7634d81f4372ddf581a0db248b0a77aecec196accc52971";
+
+    #[test]
+    fn sampler_returns_draw_plus_one() {
+        start_module();
+        // The first draw, the scalar, and the draws made. The second draw
+        // is 0x04ff, which carries into the last byte but one.
+        let mut second = small(0xff);
+        second[PRIVATE_KEY_LEN - 2] = 0x04;
+        let mut after_second = small(0x00);
+        after_second[PRIVATE_KEY_LEN - 2] = 0x05;
+        let cases = [
+            (small(0), small(1), 1),
+            (small(1), small(2), 1),
+            (bytes(N_LESS_2), bytes(N_LESS_1), 1),
+            (bytes(N_LESS_1), after_second, 2),
+            (bytes(N), after_second, 2),
+            ([0xff; PRIVATE_KEY_LEN], after_second, 2),
+        ];
+        let mut ran = 0;
+        for (first, scalar, calls) in cases {
+            let mut rbg = Draws {
+                draws: &[first, second],
+                calls: 0,
+            };
+            assert_eq!(sample_scalar_internal(&mut rbg), Ok(scalar), "case {ran}");
+            assert_eq!(rbg.calls, calls, "draws of case {ran}");
+            ran += 1;
+        }
+        assert_eq!(ran, 6);
+    }
+
+    #[test]
+    fn a_generator_error_after_a_rejected_draw_is_returned() {
+        start_module();
+        let mut rbg = RejectedThenError { calls: 0 };
+        assert_eq!(
+            sample_scalar_internal(&mut rbg),
+            Err(Error::Rbg(RbgError::ReseedRequired))
+        );
+        assert_eq!(rbg.calls, 2);
+    }
+
+    /// Arrays of one length compare in Rust as the big-endian integers they
+    /// hold.
+    #[test]
+    fn the_bound_reads_every_byte() {
+        let bound: [u8; PRIVATE_KEY_LEN] = bytes(N_LESS_2);
+        for i in 0..PRIVATE_KEY_LEN {
+            for value in 0..=u8::MAX {
+                let mut draw = bound;
+                draw[i] = value;
+                assert_eq!(at_most_n_minus_2(&draw), draw <= bound, "byte {i} {value}");
+                // Where the bound has 0xff, only larger bytes after it show
+                // that byte `i` decides.
+                draw[i + 1..].fill(0xff);
+                assert_eq!(at_most_n_minus_2(&draw), draw <= bound, "from {i} {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_carry_reaches_every_byte() {
+        for ones in 0..PRIVATE_KEY_LEN {
+            let last = PRIVATE_KEY_LEN - 1 - ones;
+            let draw = core::array::from_fn(|i| if i > last { 0xff } else { 7 });
+            let sum: [u8; PRIVATE_KEY_LEN] = core::array::from_fn(|i| match i.cmp(&last) {
+                Ordering::Less => 7,
+                Ordering::Equal => 8,
+                Ordering::Greater => 0,
+            });
+            assert_eq!(plus_one(&draw), sum, "carry into byte {last}");
+        }
+    }
+
+    #[test]
+    fn sampler_exhaustion_returns_output_rejected() {
+        start_module();
+        let mut rbg = Draws {
+            draws: &[[0xff; PRIVATE_KEY_LEN]],
+            calls: 0,
+        };
+        assert_eq!(
+            sample_scalar_internal(&mut rbg),
+            Err(Error::Rbg(RbgError::OutputRejected))
+        );
+        assert_eq!(rbg.calls, 64);
+        assert!(oxicrypt_module::is_operational());
     }
 }

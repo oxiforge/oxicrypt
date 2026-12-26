@@ -451,7 +451,8 @@ impl EcdsaP256PrivateKey {
     /// `Operational`, [`Error::RbgTooWeak`] before
     /// any draw if the random bit generator reports less than
     /// [`crate::p256_keygen::RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random
-    /// bit generator produces no output, or [`Error::InvalidInput`] on
+    /// bit generator produces no output, or 64 outputs in a row that the
+    /// sampler of the nonce rejects, or [`Error::InvalidInput`] on
     /// any of the construction / PCT failure modes above.
     pub fn from_bytes<R: Rbg>(
         drbg: &mut R,
@@ -473,8 +474,8 @@ impl EcdsaP256PrivateKey {
     /// `Operational`, [`Error::RbgTooWeak`] before
     /// any draw if the random bit generator reports less than
     /// [`crate::p256_keygen::RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random
-    /// bit generator produces no output, [`Error::InvalidInput`] on
-    /// scalar-sampling exhaustion, or [`Error::ConditionalTestFailed`]
+    /// bit generator produces no output, or 64 outputs in a row that the
+    /// sampler rejects, or [`Error::ConditionalTestFailed`]
     /// with the reason `ECDSA P-256 pairwise consistency` if the pairwise
     /// consistency test fails (ISO/IEC 19790 §7.10.3.3, FIPS 140-3
     /// IG 10.3.A). On that failure the pair is zeroized (unproven: no
@@ -502,8 +503,9 @@ impl EcdsaP256PrivateKey {
     /// `Operational`, [`Error::RbgTooWeak`] before
     /// any draw if the random bit generator reports less than
     /// [`crate::p256_keygen::RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random
-    /// bit generator produces no output, or [`Error::InvalidInput`] if
-    /// it fails to produce a working `k`.
+    /// bit generator produces no output, or 64 outputs in a row that the
+    /// sampler rejects, or [`Error::InvalidInput`] if no `k` within the cap
+    /// gives a non-zero `r` and `s`.
     pub fn sign_sha256<R: Rbg>(
         &self,
         drbg: &mut R,
@@ -726,6 +728,7 @@ pub fn self_test() -> Result<(), SelfTestFailure> {
 #[allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::p256_keygen::tests::{Draws, small};
     use oxicrypt_module::KatEntry;
 
     /// Stands in for the pre-operational integrity test.
@@ -904,19 +907,24 @@ mod tests {
         assert!(verify(&sk.public_key().unwrap(), b"p256 ctr128", &sig).expect("verify ok"));
     }
 
-    /// An [`Rbg`] reporting a strength the caller chooses; `fill`
-    /// refuses, so a call that draws from it fails with [`Error::Rbg`].
-    struct ReportsStrength(u32);
+    /// An [`Rbg`] reporting a strength the caller chooses; `fill` counts
+    /// the call and refuses, so a call that draws from it fails with
+    /// [`Error::Rbg`].
+    struct ReportsStrength {
+        bits: u32,
+        calls: usize,
+    }
 
     impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for ReportsStrength {}
 
     impl Rbg for ReportsStrength {
         fn fill(&mut self, _out: &mut [u8]) -> Result<(), oxicrypt_module::RbgError> {
+            self.calls += 1;
             Err(oxicrypt_module::RbgError::Uninstantiated)
         }
 
         fn strength_bits(&self) -> u32 {
-            self.0
+            self.bits
         }
     }
 
@@ -931,45 +939,76 @@ mod tests {
             .expect("drbg instantiates");
         let sk = EcdsaP256PrivateKey::generate(&mut drbg).expect("generate ok");
         let drew = Error::Rbg(oxicrypt_module::RbgError::Uninstantiated);
-        for (bits, expected) in [(127, Error::RbgTooWeak), (128, drew)] {
+        for (bits, expected, calls) in [(127, Error::RbgTooWeak, 0), (128, drew, 1)] {
+            let mut rbg = ReportsStrength { bits, calls: 0 };
             assert_eq!(
-                EcdsaP256PrivateKey::generate(&mut ReportsStrength(bits)).err(),
+                EcdsaP256PrivateKey::generate(&mut rbg).err(),
                 Some(expected)
             );
+            assert_eq!(rbg.calls, calls, "generate at {bits} bits");
+
+            let mut rbg = ReportsStrength { bits, calls: 0 };
             assert_eq!(
-                EcdsaP256PrivateKey::from_bytes(&mut ReportsStrength(bits), &KAT_D).err(),
+                EcdsaP256PrivateKey::from_bytes(&mut rbg, &KAT_D).err(),
                 Some(expected)
             );
-            assert_eq!(
-                sk.sign_sha256(&mut ReportsStrength(bits), b"p256 refusal"),
-                Err(expected)
-            );
+            assert_eq!(rbg.calls, calls, "from_bytes at {bits} bits");
+
+            let mut rbg = ReportsStrength { bits, calls: 0 };
+            assert_eq!(sk.sign_sha256(&mut rbg, b"p256 refusal"), Err(expected));
+            assert_eq!(rbg.calls, calls, "sign_sha256 at {bits} bits");
         }
     }
 
     #[test]
+    fn a_rejected_nonce_sampler_leaves_the_module_operational() {
+        let _ = init_with_tests(&[KatEntry {
+            name: "ecdsa-p256-sha256",
+            run: self_test,
+        }]);
+        let rejected = Error::Rbg(oxicrypt_module::RbgError::OutputRejected);
+
+        // The first draw makes `d`; the nonce of the pairwise consistency
+        // test gets the 64 rejected ones.
+        let mut rbg = Draws {
+            draws: &[small(4), [0xff; PRIVATE_KEY_LEN]],
+            calls: 0,
+        };
+        assert_eq!(
+            EcdsaP256PrivateKey::generate(&mut rbg).err(),
+            Some(rejected)
+        );
+        assert_eq!(rbg.calls, 65);
+        assert!(oxicrypt_module::is_operational());
+
+        let mut drbg = pct_drbg(b"p256-rejected-nonce");
+        let sk = EcdsaP256PrivateKey::generate(&mut drbg).expect("generate ok");
+        let mut rbg = Draws {
+            draws: &[[0xff; PRIVATE_KEY_LEN]],
+            calls: 0,
+        };
+        assert_eq!(sk.sign_sha256(&mut rbg, b"p256 rejected"), Err(rejected));
+        assert_eq!(rbg.calls, 64);
+        assert!(oxicrypt_module::is_operational());
+    }
+
+    #[test]
     fn keygen_output_is_pinned_for_a_fixed_stream() {
-        // Pin the random bit stream and assert that `generate` + PCT
-        // produces a byte-stable `(d, Q)`. This guards against any
-        // future refactor silently changing the order of random bit
-        // consumption inside the keygen / PCT / first-sign path.
-        //
-        // The two constants below are the pin. Without them the test
-        // asserts only properties that hold for ANY valid keypair from
-        // ANY seed, so it cannot see the reordering it exists to catch.
-        // If this breaks intentionally, re-capture the bytes, as the RSA
-        // keygen pin documents.
+        // `EXPECTED_D` is the first 32 bytes of the stream plus one, and
+        // `EXPECTED_Q` is `d · G` as OpenSSL computes it. They fail when
+        // key generation draws in another order, which a check that holds
+        // for every valid pair does not see.
         const EXPECTED_D: [u8; PRIVATE_KEY_LEN] = [
             0x7a, 0xcd, 0x58, 0x6a, 0x22, 0x6d, 0x77, 0x61, 0xac, 0x38, 0xad, 0x16, 0x0b, 0xce,
             0x29, 0xfd, 0xe8, 0xb0, 0xdd, 0xf5, 0x99, 0x47, 0xb6, 0x97, 0x92, 0xe8, 0xf6, 0xd9,
-            0x1f, 0x74, 0xee, 0xe0,
+            0x1f, 0x74, 0xee, 0xe1,
         ];
         const EXPECTED_Q: [u8; PUBLIC_KEY_LEN] = [
-            0x04, 0xb1, 0x79, 0x37, 0x9a, 0x4d, 0xbc, 0xa0, 0x8e, 0x69, 0x8c, 0x37, 0xab, 0x68,
-            0x4b, 0x1f, 0x39, 0xbd, 0x26, 0x07, 0x2e, 0x3a, 0x52, 0x35, 0xc0, 0x03, 0x1f, 0xdc,
-            0x32, 0x4d, 0xde, 0x5e, 0x2e, 0x68, 0xaa, 0x24, 0x90, 0xba, 0x06, 0x96, 0x9c, 0xcd,
-            0x62, 0x23, 0x7a, 0x29, 0x2d, 0xdb, 0x48, 0xd7, 0x4c, 0x97, 0x90, 0x69, 0xa5, 0xa4,
-            0x1c, 0xde, 0xdc, 0x5d, 0x7d, 0x06, 0x48, 0x50, 0x25,
+            0x04, 0x36, 0xaa, 0x11, 0x32, 0xaa, 0x54, 0x05, 0x70, 0x04, 0x6b, 0x07, 0xe8, 0xf1,
+            0x57, 0x1d, 0x69, 0x42, 0x1b, 0x7d, 0x7e, 0xb2, 0x8d, 0x16, 0x82, 0xf5, 0x9d, 0x32,
+            0xda, 0x10, 0x31, 0xa1, 0x15, 0xfb, 0xb0, 0xc0, 0xbc, 0xf8, 0x47, 0x49, 0xae, 0x5b,
+            0xbf, 0xc3, 0xa3, 0x6c, 0xc0, 0xa7, 0xfd, 0x47, 0xb2, 0x9e, 0x11, 0x7a, 0xe2, 0x0f,
+            0x60, 0x64, 0x2e, 0xe8, 0x42, 0xe2, 0xf2, 0x28, 0xf6,
         ];
 
         let _ = init_with_tests(&[KatEntry {

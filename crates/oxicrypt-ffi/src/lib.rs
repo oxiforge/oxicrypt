@@ -3596,7 +3596,7 @@ pub unsafe extern "C" fn oxi_ecdh_p384_compute_shared_secret(
 /// `NotOperational = 1` if the module is not operational;
 /// `AlgorithmRestricted = 6` if the active profile does not admit ECDH
 /// P-256 key generation; the DRBG's codes when it produces no output;
-/// `InvalidInput = 5` when scalar sampling exhausts its retries; and
+/// `RbgOutputRejected = 35` when the scalar sampler has rejected 64 draws; and
 /// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
 /// after which the module is in its error state. On a failure nothing is
 /// written, except that a refused second copy zeroes the private key
@@ -3666,7 +3666,7 @@ pub unsafe extern "C" fn oxi_ecdh_p256_generate_keypair(
 /// `NotOperational = 1` if the module is not operational;
 /// `AlgorithmRestricted = 6` if the active profile does not admit ECDH
 /// P-384 key generation; the DRBG's codes when it produces no output;
-/// `InvalidInput = 5` when scalar sampling exhausts its retries; and
+/// `RbgOutputRejected = 35` when the scalar sampler has rejected 64 draws; and
 /// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
 /// after which the module is in its error state. On a failure nothing is
 /// written, except that a refused second copy zeroes the private key
@@ -12922,8 +12922,8 @@ impl OxiEcdsaP384PrivateKey {
 /// `NotOperational = 1` when the module is not operational;
 /// `AlgorithmRestricted = 6` when the active
 /// profile does not admit ECDSA P-256 key generation; the DRBG's codes
-/// when it produces no output; `InvalidInput = 5` when scalar sampling
-/// exhausts its retries; and `ConditionalTestFailed = 3` when the
+/// when it produces no output; `RbgOutputRejected = 35` when the scalar
+/// sampler has rejected 64 draws; and `ConditionalTestFailed = 3` when the
 /// pairwise consistency test fails, after which the module is in its
 /// error state. On any failure `*out_key` is unchanged.
 ///
@@ -13028,9 +13028,10 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_public_key(
 ///
 /// Returns `OxiResult::NullPointer = 10` if `key`, `drbg` or `sig_out` is
 /// NULL, or `msg_ptr` is NULL with a non-zero `msg_len`. Returns
-/// `OxiResult::InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`, nonce
-/// sampling exhausts its attempts, or the bounded retry chain exhausts
-/// without a non-zero `(r, s)`. Returns the DRBG's codes
+/// `OxiResult::InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX` or 8
+/// draws of `k` give no non-zero `(r, s)`, and
+/// `OxiResult::RbgOutputRejected = 35` if the nonce sampler has rejected 64
+/// outputs of the DRBG for one `k`. Returns the DRBG's codes
 /// when it produces no output during nonce sampling: `Busy = 32` when its
 /// reseed waits too long on a seed path another thread holds;
 /// `EntropyUnavailable = 33` when the entropy source fails during that
@@ -13109,8 +13110,8 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_sign_sha256(
 /// `NotOperational = 1` when the module is not operational;
 /// `AlgorithmRestricted = 6` when the active
 /// profile does not admit ECDSA P-384 key generation; the DRBG's codes
-/// when it produces no output; `InvalidInput = 5` when scalar sampling
-/// exhausts its retries; and `ConditionalTestFailed = 3` when the
+/// when it produces no output; `RbgOutputRejected = 35` when the scalar
+/// sampler has rejected 64 draws; and `ConditionalTestFailed = 3` when the
 /// pairwise consistency test fails, after which the module is in its
 /// error state. On any failure `*out_key` is unchanged.
 ///
@@ -13213,9 +13214,10 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_public_key(
 ///
 /// Returns `OxiResult::NullPointer = 10` if `key`, `drbg` or `sig_out` is
 /// NULL, or `msg_ptr` is NULL with a non-zero `msg_len`. Returns
-/// `OxiResult::InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`, nonce
-/// sampling exhausts its attempts, or the bounded retry chain exhausts
-/// without a non-zero `(r, s)`. Returns the DRBG's codes when it produces
+/// `OxiResult::InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX` or 8
+/// draws of `k` give no non-zero `(r, s)`, and
+/// `OxiResult::RbgOutputRejected = 35` if the nonce sampler has rejected 64
+/// outputs of the DRBG for one `k`. Returns the DRBG's codes when it produces
 /// no output during nonce sampling: `Busy = 32` when its reseed waits too
 /// long on a seed path another thread holds; `EntropyUnavailable = 33`
 /// when the entropy source fails during that reseed, which puts the module

@@ -453,8 +453,8 @@ fn pairwise_consistency_failed(d: &mut [u8], q: &mut [u8], reason: &'static str)
 ///
 /// Returns [`Error::RbgTooWeak`] before any draw when the random bit
 /// generator reports less than [`RBG_STRENGTH_BITS`], [`Error::Rbg`]
-/// when it produces no output, and [`Error::InvalidInput`] on
-/// scalar-sampling exhaustion. On a pairwise consistency mismatch it
+/// when it produces no output, or 64 outputs in a row that the scalar
+/// sampler rejects. On a pairwise consistency mismatch it
 /// zeroizes the pair (unproven: no test observes the cleared memory),
 /// puts the module in its error state and returns
 /// [`Error::ConditionalTestFailed`] with the reason
@@ -524,8 +524,8 @@ fn keygen_p256<R: Rbg>(
 /// [`Error::AlgorithmRestricted`] if the active profile does not
 /// allow ECDH-P-256, [`Error::RbgTooWeak`] before any draw if the
 /// random bit generator reports less than [`RBG_STRENGTH_BITS`],
-/// [`Error::Rbg`] if the random bit generator produces no output,
-/// [`Error::InvalidInput`] on sampling exhaustion, or
+/// [`Error::Rbg`] if the random bit generator produces no output, or 64
+/// outputs in a row that the scalar sampler rejects, or
 /// [`Error::ConditionalTestFailed`] with the reason
 /// `ECDH P-256 pairwise consistency` if the pairwise consistency test
 /// fails (FIPS 140-3 IG 10.3.A), after which the module is in its error
@@ -1020,19 +1020,24 @@ mod tests {
         assert_eq!(q[0], 0x04);
     }
 
-    /// An [`Rbg`] reporting a strength the caller chooses; `fill`
-    /// refuses, so a call that draws from it fails with [`Error::Rbg`].
-    struct ReportsStrength(u32);
+    /// An [`Rbg`] reporting a strength the caller chooses; `fill` counts
+    /// the call and refuses, so a call that draws from it fails with
+    /// [`Error::Rbg`].
+    struct ReportsStrength {
+        bits: u32,
+        calls: usize,
+    }
 
     impl oxicrypt_module::NotApprovedOutsideWorkspaceSealed for ReportsStrength {}
 
     impl Rbg for ReportsStrength {
         fn fill(&mut self, _out: &mut [u8]) -> Result<(), oxicrypt_module::RbgError> {
+            self.calls += 1;
             Err(oxicrypt_module::RbgError::Uninstantiated)
         }
 
         fn strength_bits(&self) -> u32 {
-            self.0
+            self.bits
         }
     }
 
@@ -1040,17 +1045,15 @@ mod tests {
     fn keygen_refuses_an_rbg_below_each_curve_strength_before_drawing() {
         let _ = instantiated_drbg();
         let drew = Error::Rbg(oxicrypt_module::RbgError::Uninstantiated);
-        for (bits, expected) in [(127, Error::RbgTooWeak), (128, drew)] {
-            assert_eq!(
-                generate_keypair_p256(&mut ReportsStrength(bits)),
-                Err(expected)
-            );
+        for (bits, expected, calls) in [(127, Error::RbgTooWeak, 0), (128, drew, 1)] {
+            let mut rbg = ReportsStrength { bits, calls: 0 };
+            assert_eq!(generate_keypair_p256(&mut rbg), Err(expected));
+            assert_eq!(rbg.calls, calls, "P-256 at {bits} bits");
         }
-        for (bits, expected) in [(191, Error::RbgTooWeak), (192, drew)] {
-            assert_eq!(
-                generate_keypair_p384(&mut ReportsStrength(bits)),
-                Err(expected)
-            );
+        for (bits, expected, calls) in [(191, Error::RbgTooWeak, 0), (192, drew, 1)] {
+            let mut rbg = ReportsStrength { bits, calls: 0 };
+            assert_eq!(generate_keypair_p384(&mut rbg), Err(expected));
+            assert_eq!(rbg.calls, calls, "P-384 at {bits} bits");
         }
     }
 

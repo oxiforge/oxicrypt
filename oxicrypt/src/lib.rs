@@ -285,8 +285,9 @@
 //!         | E::LengthMismatch | E::InvalidNonceLength | E::InvalidTagLength
 //!         | E::InvalidPayloadLength | E::InvalidAadLength | E::IntegrityUnverified
 //!         | E::EntropyInputTooShort | E::NonceTooShort | E::RbgTooWeak | E::Busy
-//!         | E::EntropyUnavailable | E::KeyExhausted | E::Internal | E::SignatureInvalid
-//!         | E::Unknown(_) | E::LibraryAbi { .. } | E::LibraryVersion { .. }
+//!         | E::EntropyUnavailable | E::KeyExhausted | E::RbgOutputRejected
+//!         | E::Internal | E::SignatureInvalid | E::Unknown(_)
+//!         | E::LibraryAbi { .. } | E::LibraryVersion { .. }
 //!         | E::ProfileMismatch { .. } | E::AccelerationMismatch { .. }
 //!         | E::KeyFingerprint { .. } => false,
 //!     }

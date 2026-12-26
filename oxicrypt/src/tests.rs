@@ -177,6 +177,13 @@ fn code_34_is_key_exhausted_at_every_site() {
 }
 
 #[test]
+fn code_35_is_rbg_output_rejected_at_every_site() {
+    for site in SITES {
+        assert_eq!(Error::from_code(35, site), Error::RbgOutputRejected);
+    }
+}
+
+#[test]
 fn profile_and_integrity_codes_round_trip() {
     for code in -2..=12 {
         assert_eq!(Profile::from_code(code).code(), code);

@@ -25,6 +25,8 @@
 //!   another thread is using)
 //! - 34:          `KeyExhausted` (`oxicrypt_module::Error`), a call that the
 //!   key's invocation limit does not allow, or one on a closed TLS record key
+//! - 35:          `RbgOutputRejected` (`oxicrypt_module::RbgError`): the P-256
+//!   or P-384 scalar sampler rejected every draw it may make
 //! - 255:         `Internal`: memory that could not be allocated, and every
 //!   case that should not happen
 //!
@@ -258,6 +260,11 @@ pub enum OxiResult {
     /// record key has sealed 23,726,566 records or opened 2^64 − 1, or an
     /// earlier failure has closed it, and it stays so.
     KeyExhausted = 34,
+    /// The DRBG passed to a P-256 or P-384 key generation or signature gave
+    /// 64 outputs in a row outside the range a private key or per-message
+    /// secret is made from. A working DRBG does not do this: stop using that
+    /// handle. Nothing was written, and the module stays operational.
+    RbgOutputRejected = 35,
 
     /// Memory could not be allocated, for the handle in a constructor or for
     /// the buffer in which an operation stages its output, as every AES
@@ -292,6 +299,7 @@ impl From<oxicrypt_module::Error> for OxiResult {
                 oxicrypt_module::RbgError::EntropyUnavailable => OxiResult::EntropyUnavailable,
                 oxicrypt_module::RbgError::NotOperational => OxiResult::NotOperational,
                 oxicrypt_module::RbgError::Busy => OxiResult::Busy,
+                oxicrypt_module::RbgError::OutputRejected => OxiResult::RbgOutputRejected,
             },
             oxicrypt_module::Error::RbgTooWeak => OxiResult::RbgTooWeak,
             oxicrypt_module::Error::KeyExhausted => OxiResult::KeyExhausted,
@@ -480,6 +488,13 @@ mod tests {
             OxiResult::from(oxicrypt_drbg::DrbgError::RequestTooLong) as i32,
             12
         );
+    }
+
+    #[test]
+    fn rbg_output_rejected_is_35() {
+        use oxicrypt_module::{Error, RbgError};
+        let code = OxiResult::from(Error::Rbg(RbgError::OutputRejected));
+        assert_eq!(code as i32, 35);
     }
 
     #[test]

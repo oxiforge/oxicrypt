@@ -566,7 +566,7 @@ types:
       - name: NonceTooShort
         description: A DRBG instantiate was given a nonce shorter than security_strength/2 bits, the module's nonce floor (permitted by SP 800-90A Rev. 1 section 9.1 step 8; a nonce of that length can meet the entropy condition of section 8.6.7, and a shorter one meeting only its uniqueness condition is refused).
       - name: Rbg
-        description: A random bit generator refused or failed; the inner RbgError says why.
+        description: A random bit generator refused or failed, or a service could not use what it returned; the inner RbgError says why.
       - name: RbgTooWeak
         description: The random bit generator handed to a service has a security strength below what that service requires.
       - name: KeyExhausted
@@ -585,7 +585,7 @@ types:
   - name: RbgError
     module: oxicrypt-module
     kind: enum
-    description: Reason a Rbg produced no output; contains no Error.
+    description: Reason a Rbg produced no output, or a service that draws from one got nothing it could use; contains no Error.
     variants:
       - name: Uninstantiated
         description: The instance has not been instantiated.
@@ -599,6 +599,8 @@ types:
         description: The module is not operational.
       - name: Busy
         description: The seed path's lock spin bound was exhausted; retry after a pause.
+      - name: OutputRejected
+        description: The P-256 or P-384 scalar sampler rejected each of the 64 draws it may make, which a working generator does not cause; the module stays operational, and Rbg::fill never returns this.
 
   - name: AlgorithmProfile
     module: oxicrypt-module
@@ -752,6 +754,8 @@ types:
         description: The entropy source failed while seeding or testing, and the module has entered its error state.
       - name: KeyExhausted
         description: An AES-GCM or AES-CCM key cannot serve the call within the number of invocations its mode permits, or a TLS record key is at its limit or was closed by an earlier failure.
+      - name: RbgOutputRejected
+        description: The DRBG passed to a P-256 or P-384 key generation or signature gave 64 outputs in a row that the scalar sampler rejects; stop using that handle; nothing was written, and the module stays operational.
       - name: Internal
         description: Memory could not be allocated for a handle or for the buffer in which an operation stages its output, or a case that should not happen.
 
@@ -2567,6 +2571,8 @@ types:
         description: "Code 33: the entropy source failed while seeding or testing, and the module has entered its error state."
       - name: KeyExhausted
         description: "Code 34: the key cannot serve the call within the number of invocations its mode permits under one key; the output slice is zeroed; an AES-GCM key has reached its limit and stays exhausted, while an AES-CCM key refuses a call that would take its count past 2^61 block-cipher invocations and leaves the count as it was, so a shorter message may still succeed; a TLS record key has reached its limit or an earlier failure has closed it, and it stays so."
+      - name: RbgOutputRejected
+        description: "Code 35: the DRBG passed to a P-256 or P-384 key generation or signature gave 64 outputs in a row that the scalar sampler rejects; stop using it; no output was produced, and the module stays operational."
       - name: Internal
         description: "Code 255: the library could not allocate a handle or its staging memory, or met a case that should not happen; or the library reported a result that cannot be right."
       - name: SignatureInvalid
@@ -11173,7 +11179,7 @@ functions:
         - name: ConditionalTestFailed
           condition: 'The pairwise consistency test (sign-then-verify) failed, reason "ECDSA P-256 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
         - name: Rbg
-          condition: The generator produced no output.
+          condition: The generator produced no output, or gave 64 outputs in a row that the scalar sampler rejects (RbgError::OutputRejected).
         - name: RbgTooWeak
           condition: The generator reports a security strength below 128 bits (oxicrypt_ecdsa::p256_keygen::RBG_STRENGTH_BITS); returned before any draw.
     preconditions:
@@ -11214,7 +11220,7 @@ functions:
         - name: NotOperational
           condition: Module not initialized.
         - name: Rbg
-          condition: The generator produced no output.
+          condition: The generator produced no output, or gave 64 outputs in a row that the scalar sampler rejects (RbgError::OutputRejected).
         - name: RbgTooWeak
           condition: The generator reports a security strength below 128 bits (oxicrypt_ecdsa::p256_keygen::RBG_STRENGTH_BITS); returned before any draw.
     preconditions:
@@ -11424,12 +11430,10 @@ functions:
           condition: Module not initialized.
         - name: AlgorithmRestricted
           condition: ECDH-P-256 blocked by active profile.
-        - name: InvalidInput
-          condition: Rejection-sampling exhaustion; in practice only a broken DRBG.
         - name: ConditionalTestFailed
           condition: 'The pairwise consistency test failed, reason "ECDH P-256 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
         - name: Rbg
-          condition: The generator produced no output.
+          condition: The generator produced no output, or gave 64 outputs in a row that the scalar sampler rejects (RbgError::OutputRejected).
         - name: RbgTooWeak
           condition: The generator reports a security strength below 128 bits (oxicrypt_ecdh::RBG_STRENGTH_BITS); returned before any draw.
     preconditions:
@@ -11463,12 +11467,10 @@ functions:
           condition: Module not initialized.
         - name: AlgorithmRestricted
           condition: ECDH-P-384 blocked by active profile.
-        - name: InvalidInput
-          condition: Rejection-sampling exhaustion; in practice only a broken DRBG.
         - name: ConditionalTestFailed
           condition: 'The pairwise consistency test failed, reason "ECDH P-384 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
         - name: Rbg
-          condition: The generator produced no output.
+          condition: The generator produced no output, or gave 64 outputs in a row that the scalar sampler rejects (RbgError::OutputRejected).
         - name: RbgTooWeak
           condition: The generator reports a security strength below 192 bits (oxicrypt_ecdh::P384_RBG_STRENGTH_BITS); returned before any draw.
     preconditions:
@@ -21227,7 +21229,9 @@ functions:
         - name: Uninstantiated
           condition: "The DRBG handle was never instantiated."
         - name: InvalidInput
-          condition: "The DRBG handle was instantiated by another process, or scalar sampling exhausted its retries."
+          condition: "The DRBG handle was instantiated by another process."
+        - name: RbgOutputRejected
+          condition: "The scalar sampler rejected 64 outputs of the DRBG in a row; a working DRBG does not cause this."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -21318,7 +21322,9 @@ functions:
         - name: Uninstantiated
           condition: "The DRBG handle was never instantiated."
         - name: InvalidInput
-          condition: "msg_len exceeds PTRDIFF_MAX, the DRBG handle was instantiated by another process, nonce sampling exhausted its attempts, or the retry chain exhausted without a non-zero (r, s)."
+          condition: "msg_len exceeds PTRDIFF_MAX, the DRBG handle was instantiated by another process, or 8 draws of k gave no non-zero (r, s)."
+        - name: RbgOutputRejected
+          condition: "The nonce sampler rejected 64 outputs of the DRBG in a row for one k; a working DRBG does not cause this."
         - name: Busy
           condition: "A reseed waited too long on the module's seed path, which another thread holds; retry after a pause."
         - name: EntropyUnavailable
@@ -21358,7 +21364,9 @@ functions:
         - name: Uninstantiated
           condition: "The DRBG handle was never instantiated."
         - name: InvalidInput
-          condition: "The DRBG handle was instantiated by another process, or scalar sampling exhausted its retries."
+          condition: "The DRBG handle was instantiated by another process."
+        - name: RbgOutputRejected
+          condition: "The scalar sampler rejected 64 outputs of the DRBG in a row; a working DRBG does not cause this."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -21449,7 +21457,9 @@ functions:
         - name: Uninstantiated
           condition: "The DRBG handle was never instantiated."
         - name: InvalidInput
-          condition: "msg_len exceeds PTRDIFF_MAX, the DRBG handle was instantiated by another process, nonce sampling exhausted its attempts, or the retry chain exhausted without a non-zero (r, s)."
+          condition: "msg_len exceeds PTRDIFF_MAX, the DRBG handle was instantiated by another process, or 8 draws of k gave no non-zero (r, s)."
+        - name: RbgOutputRejected
+          condition: "The nonce sampler rejected 64 outputs of the DRBG in a row for one k; a working DRBG does not cause this."
         - name: Busy
           condition: "A reseed waited too long on the module's seed path, which another thread holds; retry after a pause."
         - name: EntropyUnavailable
@@ -21677,7 +21687,9 @@ functions:
         - name: Uninstantiated
           condition: "The DRBG handle was never instantiated."
         - name: InvalidInput
-          condition: "The DRBG handle was instantiated by another process, or scalar sampling exhausted its retries."
+          condition: "The DRBG handle was instantiated by another process."
+        - name: RbgOutputRejected
+          condition: "The scalar sampler rejected 64 outputs of the DRBG in a row; a working DRBG does not cause this."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -21717,7 +21729,9 @@ functions:
         - name: Uninstantiated
           condition: "The DRBG handle was never instantiated."
         - name: InvalidInput
-          condition: "The DRBG handle was instantiated by another process, or scalar sampling exhausted its retries."
+          condition: "The DRBG handle was instantiated by another process."
+        - name: RbgOutputRejected
+          condition: "The scalar sampler rejected 64 outputs of the DRBG in a row; a working DRBG does not cause this."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -35261,6 +35275,11 @@ error_types:
         description: "An AES-GCM or AES-CCM key cannot serve the call within the number of invocations its mode permits, or a TLS record key has sealed 23,726,566 records, opened 2^64 - 1 or been closed by an earlier failure; nothing was written and no IV was drawn."
         recoverable: true
         user_action: Establish a new key. A GCM key has reached its limit, 2^32 encryptions or the lower limit it was given, and stays exhausted. A CCM key refuses a call that would take its count past 2^61 block-cipher invocations and leaves the count as it was, so a shorter message may still succeed. A TLS record key stays exhausted; after a record failed, end the connection.
+      - name: RbgOutputRejected
+        value: 35
+        description: The DRBG passed to a P-256 or P-384 key generation or signature gave 64 outputs in a row that the scalar sampler rejects; nothing was written, and the module stays operational.
+        recoverable: true
+        user_action: Stop using that DRBG handle, since a working DRBG does not do this, and make the call again with another one.
       - name: Internal
         value: 255
         description: Memory could not be allocated, for the handle in a constructor or for the buffer in which an operation stages its output, as every AES operation but oxi_aes_cmac_verify does; or a case that should not happen, including an error the mapping does not name.

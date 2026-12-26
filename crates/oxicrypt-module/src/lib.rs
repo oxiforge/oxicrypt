@@ -654,7 +654,8 @@ pub enum Error {
     /// §8.6.7(a), and a shorter one that would meet only §8.6.7(b),
     /// the uniqueness condition, is refused.
     NonceTooShort,
-    /// A random bit generator refused or failed; the inner value says why.
+    /// A random bit generator refused or failed, or a service could not use
+    /// what it returned; the inner value says why.
     Rbg(RbgError),
     /// The random bit generator handed to a service has a security
     /// strength below what that service requires.
@@ -777,7 +778,8 @@ pub trait Rbg: NotApprovedOutsideWorkspaceSealed {
     fn strength_bits(&self) -> u32;
 }
 
-/// Why a [`Rbg`] produced no output.
+/// Why a [`Rbg`] produced no output, or why a service that draws from one
+/// got nothing it could use.
 ///
 /// [`Error`] contains an `RbgError` through [`Error::Rbg`]; `RbgError`
 /// contains no [`Error`].
@@ -797,6 +799,11 @@ pub enum RbgError {
     NotOperational,
     /// The seed path's lock spin bound was exhausted; retry after a pause.
     Busy,
+    /// The generator produced output, and the P-256 or P-384 scalar sampler
+    /// rejected each of the 64 draws it may make. A working generator does
+    /// not cause this; stop using the one that did. The module stays
+    /// operational. [`Rbg::fill`] never returns it.
+    OutputRejected,
 }
 
 impl fmt::Display for RbgError {
@@ -808,6 +815,7 @@ impl fmt::Display for RbgError {
             Self::EntropyUnavailable => "entropy unavailable",
             Self::NotOperational => "not operational",
             Self::Busy => "busy",
+            Self::OutputRejected => "output rejected",
         })
     }
 }
@@ -4456,6 +4464,15 @@ mod tests {
         assert_eq!(
             Error::RbgTooWeak.to_string(),
             "random bit generator strength below the requirement"
+        );
+    }
+
+    #[test]
+    fn rbg_output_rejected_text() {
+        assert_eq!(RbgError::OutputRejected.to_string(), "output rejected");
+        assert_eq!(
+            Error::Rbg(RbgError::OutputRejected).to_string(),
+            "random bit generator: output rejected"
         );
     }
 

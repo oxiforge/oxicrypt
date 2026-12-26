@@ -455,3 +455,4 @@ oxi_aes_tls13_open(OxiAesTls13Key *, const uint8_t *, uintptr_t, uint8_t *, uint
 oxi_aes_tls13_open_key_new(const uint8_t *, uintptr_t, const uint8_t *, uint64_t, OxiAesTls13Key **) -> int
 oxi_aes_tls13_seal(OxiAesTls13Key *, uint8_t, const uint8_t *, uintptr_t, uintptr_t, uint8_t *, uintptr_t, uintptr_t *) -> int
 oxi_aes_tls13_seal_key_new(const uint8_t *, uintptr_t, const uint8_t *, OxiAesTls13Key **) -> int
+OXI_RESULT_RBG_OUTPUT_REJECTED = 35

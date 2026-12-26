@@ -77,6 +77,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `oxicrypt` crate's build refuses a relative `OXICRYPT_LIB_DIR` and shows the path it would have read. Its refusal without `OXICRYPT_LIB_FINGERPRINT` says where the project publishes its release key's fingerprint, and a build without `OXICRYPT_LIB_DIR` that links the library warns that the variable is not set (cargo shows a crates.io dependency's warning only with `-vv`).
 - The ACVP harness registers large-data tests of 1, 2, 4 and 8 GiB for SHA-1, SHA-2 and SHA-3. Its HMAC registrations offer keys of 112 bits or more, and each function's full MAC length only.
 - **Breaking:** `Service` in `oxicrypt-module` gains `Aes128GcmTls13 = 78`, `Aes128GcmTls12 = 79`, `Aes256GcmTls13 = 88` and `Aes256GcmTls12 = 89`, which identify AES-GCM protection of TLS records. A `match` that lists every variant needs all four. The CNSA profiles admit the two AES-256 ones only.
+- **Breaking:** P-256 and P-384 key generation and signing return `Error::Rbg(RbgError::OutputRejected)`, where they returned `Error::InvalidInput`, when the random bit generator gives 64 unusable outputs in a row. The C functions return the new code `RbgOutputRejected = 35`, where they returned `InvalidInput = 5`, and the `oxicrypt` crate has `Error::RbgOutputRejected` for it. `OXI_ABI_VERSION` stays 4.
+- **Breaking:** `RbgError` in `oxicrypt-module` gains `OutputRejected`. A `match` that lists every variant needs it.
+- P-256 and P-384 private keys and per-message secrets are one more than the random bit generator's output, as SP 800-56A Rev. 3 §5.6.1.2.2 prints the method; in 0.28.0 they were the output itself. The same generator output gives another key than in 0.28.0.
 - The text of `Error::TagMismatch` in the `oxicrypt` crate is "authentication tag or MAC did not verify", since an HMAC that does not verify returns it too.
 
 ### Fixed

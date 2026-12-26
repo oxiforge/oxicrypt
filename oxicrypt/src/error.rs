@@ -186,6 +186,12 @@ pub enum Error {
     /// record key has sealed 23,726,566 records or opened 2^64 − 1, or an
     /// earlier failure has closed it, and it stays so.
     KeyExhausted,
+    /// Code 35: the DRBG passed to a P-256 or P-384 key generation or
+    /// signature gave 64 outputs in a row outside the range a private key or
+    /// per-message secret is made from. A working DRBG does not do this: stop
+    /// using that one. No output was produced, and the module stays
+    /// operational.
+    RbgOutputRejected,
     /// Code 255: the library could not allocate a handle or its staging
     /// memory, or met a case that should not happen. Also returned by the
     /// crate when the library reports a result that cannot be right.
@@ -277,6 +283,7 @@ impl Error {
             32 => Self::Busy,
             33 => Self::EntropyUnavailable,
             34 => Self::KeyExhausted,
+            35 => Self::RbgOutputRejected,
             255 => Self::Internal,
             other => Self::Unknown(other),
         }
@@ -370,6 +377,10 @@ impl fmt::Display for Error {
             Self::KeyExhausted => f.write_str(
                 "key cannot serve the call within its invocation limit, or is a TLS \
                  record key that an earlier failure closed; establish a new key",
+            ),
+            Self::RbgOutputRejected => f.write_str(
+                "every output drawn from the random bit generator was rejected; \
+                 stop using that generator",
             ),
             Self::Internal => f.write_str("internal error in the library"),
             Self::SignatureInvalid => f.write_str("signature did not verify"),
