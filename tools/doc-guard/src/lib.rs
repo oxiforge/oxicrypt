@@ -52,6 +52,7 @@ mod tests {
     mod hash_docs;
     mod hash_sources;
     mod hmac_sources;
+    mod package_scope;
     mod profile_tables;
     mod record_keys;
     mod security_policy;

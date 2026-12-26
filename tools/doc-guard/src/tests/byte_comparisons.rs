@@ -188,7 +188,7 @@ fn modules(file: &str, src: &str) -> Vec<Module> {
 /// The sources of `files` that are code of `crates`. Fails on a file that is
 /// declared both as a test or proof and as shipped code.
 pub(super) fn shipped_files<'a>(files: &'a Files, crates: &[&str]) -> BTreeMap<&'a str, &'a str> {
-    let inside: BTreeMap<&str, &str> = files
+    let inside = files
         .iter()
         .filter(|(file, _)| {
             crates
@@ -197,6 +197,14 @@ pub(super) fn shipped_files<'a>(files: &'a Files, crates: &[&str]) -> BTreeMap<&
         })
         .map(|(file, src)| (file.as_str(), src.as_str()))
         .collect();
+    shipped_sources(inside)
+}
+
+/// Those of `inside`, the sources of one package or more, that are neither a
+/// test nor a proof. Fails as [`shipped_files`] does.
+pub(super) fn shipped_sources<'a>(
+    inside: BTreeMap<&'a str, &'a str>,
+) -> BTreeMap<&'a str, &'a str> {
     let declared: Vec<(&str, Module)> = inside
         .iter()
         .flat_map(|(file, src)| modules(file, src).into_iter().map(|module| (*file, module)))

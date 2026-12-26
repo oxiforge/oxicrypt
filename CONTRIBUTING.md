@@ -121,18 +121,34 @@ The choice is announced in the hook's output, and only a full run records a pass
 
 Which optional gates a change needs is decided by `scripts/gate-scope.sh`, called by CI and by the pre-push hook. It is deliberately one file rather than a copy here and a copy in the workflow: two copies of a fail-closed rule drift, and the drift is silent in the dangerous direction. Everything it cannot resolve — no base ref, no merge base, a crate outside the known inventory — resolves to running the gate.
 
-`scripts/run-gates.py` runs the gates here. It reads the jobs from `.github/workflows/ci.yml`, asks `scripts/gate-scope.sh` what the change since `origin/main` needs, and runs that, so with no option it runs what the pull request will, and the Kani proofs, which continuous integration does not run:
+On a pull request, the tests run for the crates the change can affect: each changed crate, those built from it, including crates that use it only in their tests, and those that read the changed file. A file that a crate builds only for its tests, benches or examples reaches that crate and those that read it. Each other job, Miri part, Kani crate and fuzz target runs when the change reaches a crate or a file it uses. `fmt`, `lama`, `doc-guard`, `acvp-evidence` and `cast-vectors` run every time, because they read files from the whole repository or take seconds.
+
+The script holds a list for each of these: `package_scope`, `package_readers`, `job_scope`, `miri_scope`, `kani_scope` and `fuzz_scope`. Tests in `tools/doc-guard` and in `scripts/test_run_gates.py` compare them with the manifests, the sources and the steps of the jobs, so a dependency, a read or a job you add fails until you list it. A path that no list or pattern names runs everything, as do the root `Cargo.toml`, the toolchain and an outside dependency in `Cargo.lock`. An entry of a workspace crate in `Cargo.lock` counts as a change to that crate.
+
+Two kinds of fault can pass a pull request and are left to the daily run, which runs every job of `ci.yml`, but neither the Kani proofs nor the fuzz targets: one from a feature that a manifest turns on in another crate, and one from an edit to a script or a workflow that breaks a step which the change does not select. A step or a slice left with nothing to run passes and says why, and a check keeps its name. A new push cancels the run of the pull request's earlier one.
+
+`scripts/run-gates.py` runs the gates here. It reads the jobs from `.github/workflows/ci.yml`, asks `scripts/gate-scope.sh` what the change since `origin/main` needs, and runs that, so with no option it runs what the pull request will, and the Kani proofs and the fuzz targets, which continuous integration does not run:
 
 ```bash
-scripts/run-gates.py                    # what the change needs
+scripts/run-gates.py --commit           # at each commit: lint, the document checks, the tests
+scripts/run-gates.py                    # at the end: everything the change still needs
 scripts/run-gates.py --list             # the choice, not run
 scripts/run-gates.py --base <commit>    # only what changed since a commit that passed
 scripts/run-gates.py --only fmt,miri:aes
-scripts/run-gates.py --skip kani
-scripts/run-gates.py --all
+scripts/run-gates.py --skip kani,fuzz
+scripts/run-gates.py --all              # every gate, each for every crate
+scripts/run-gates.py --rerun            # also those that passed before
 ```
 
-A run exits 0 only when every gate the change needs passed. When an option left one out, it names that gate and exits 3, which is not a pass. It needs PyYAML and the tools the jobs use: the stable and nightly toolchains, the nightly `miri` component, cargo-nextest, Kani and bun among them. Steps that need root are left out, so install the 32-bit C runtime for the `i686` gate yourself.
+A gate that passed needs only what changed since. The script keeps the files each gate last passed on, and compares them with the files as they are, so an amended or rebased commit costs what it changed, and what `main` brought in counts. That pass no longer counts when the gate's commands, the environment, the toolchains, the scripts that choose and run it, an ignored file, or a file outside the tree that a gate reads, such as the Security Policy, differ. Then the gate needs what changed since the merge base. `--list` names each gate that is left out, with the reason.
+
+`--commit` leaves the slow gates, listed as `FINAL` in the script, to the run without it. They stay owed, and that run does each once, for everything since it last passed. Do that run before the merge: continuous integration runs neither the Kani proofs nor the fuzz targets, and nothing is owed for a commit that `main` holds. One run at a time works in a worktree, and a second one says so and stops.
+
+Each run prints the time its gates took and adds it to `run-gates-times.jsonl` in the git directory that the worktrees share. `scripts/run-gates.py --times` adds up those of the current branch by gate, and `--times all` those of every branch.
+
+A fuzz gate, `fuzz:<target>`, is one of the slow ones: `scripts/run-fuzz.sh <target>` runs a target of `crates/oxicrypt-ffi/fuzz` for an hour, and `estimators` of `crates/oxicrypt-maxwell/fuzz` for 45 seconds. The targets are built one after the other and then run beside each other and beside the other gates, with one worker each. `scripts/run-fuzz.sh --seconds 60 <target>` is a look at a target and does not count as the gate.
+
+A run exits 0 only when every gate the change needs passed, then or before. With `--commit` it says so of the commit gates, and its last line names the gates that wait. A gate whose inputs changed while it ran did not pass, so leave the tree alone until the run ends. When an option left one out, the run names that gate and exits 3, which is not a pass. It also exits 3 when it cannot read a file that a gate could, since it would not see an edit during the run. It needs PyYAML and the tools the jobs use: the stable and nightly toolchains, the nightly `miri` component, cargo-nextest, Kani, cargo-fuzz with the nightly `llvm-tools` component, and bun among them. Steps that need root are left out, so install the 32-bit C runtime for the `i686` gate yourself.
 
 ### SP 800-90B reference datasets (required for a meaningful test run)
 

@@ -24,6 +24,8 @@ crates/oxicrypt-ffi/fuzz/run-module-settings.sh <dir> -max_total_time=3600
 crates/oxicrypt-ffi/fuzz/run-module-settings.sh --coverage <dir>
 ```
 
+`scripts/run-gates.py` runs each target that a change can reach once, before the change is complete, through `scripts/run-fuzz.sh <target>`. That script takes a fresh directory, lets the target run for 3,600 seconds, checks how the run ended, runs `--coverage` on the corpus it made, and deletes the directory. It calls the target's script with `--build`, which builds and signs both copies and runs neither, and then with `--built`, which runs one without a build.
+
 `<dir>` must lie outside the source tree, and each target needs its own. It holds the key pair (`keys/`), the signed targets (`bin/`), the corpus (`corpus/`, which `run-aes-handles.sh`, `run-hash-handles.sh` and `run-module-settings.sh` start with 256 random inputs when it is empty), crash inputs (`artifacts/`) and, after `--coverage`, the per-function call counts of the corpus (`coverage/functions.txt`). `--coverage` exits non-zero, and names them, when the corpus never enters a function of the target's family that `include/oxicrypt.h` declares. Delete `<dir>` when the run is over: it holds a private key.
 
 Requires a nightly toolchain and `cargo-fuzz`, and for `--coverage` the `llvm-tools` component and `python3`.

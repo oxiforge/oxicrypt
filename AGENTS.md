@@ -250,18 +250,27 @@ optimization for iteration, never a correctness shortcut:
   sign-off — and never on a change to the maxwell entropy estimators, parity table, or IID gate,
   because the excluded tests (including the EA parity oracle) are exactly what validate that code, so
   `quick` would hide the regression it should catch.
-- The gate is CI. On every pull request it runs formatting and the document checks. It runs lint
-  and doctests unless only documents changed, and the tests when the change touches Rust code or
-  the build. The slow maxwell entropy tests are separate: CI runs them only when the change touches
-  code maxwell is built from. Each part of the Miri tests runs in a job of its own, when the change
-  touches a crate that part is built from. `scripts/gate-scope.sh` decides, and runs everything when
-  it cannot tell. Once a day CI runs everything on `main`, if `main` has changed since the last
-  daily run that passed. `scripts/run-gates.py` runs the same gates here, chosen in the same way, and
-  the Kani proofs, which are not in CI. `--list` prints the choice, `--only`, `--skip` and `--all`
-  override it, and `--base <commit>` covers only what changed since a commit that passed. It exits 3,
-  which is not a pass, when an override left out a gate the change needs. The pre-push hook runs its leak, dependency and manifest checks on every push, then
-  formatting, lint and doctests. It runs the test suite only when `OXICRYPT_PUSH_NEXTEST` is set:
-  `no-maxwell` for the tests without maxwell, `full` for those and maxwell. A run with
+- The gate is CI. On a pull request a job runs only when the change reaches a crate or a file it
+  uses. Formatting, `lama`, the document checks, the ACVP evidence and the CAST vectors run every
+  time. Tests run for the crates the change can affect: each changed crate, those built from it, and
+  those that read the changed file. A change to a test, bench or example file reaches only its own
+  crate and those that read it. The slow oxicrypt-maxwell tests are a job of their own, as is each
+  part of the Miri tests. `scripts/gate-scope.sh` decides from its lists, and runs everything when
+  it cannot tell. When you add a dependency, a read of another crate's file, or a file a job uses,
+  add it to those lists; a test of `tools/doc-guard` or `scripts/test_run_gates.py` fails until you
+  do. Once a day, overnight, CI runs every job on `main` on GitHub's machines, if `main` has changed
+  since the last daily run that passed. CI never runs the Kani proofs or the fuzz targets.
+  `scripts/run-gates.py` runs the same gates here, and those two kinds as well. A gate that passed
+  is needed again only for what changed since. At each commit run it with `--commit`: lint, the
+  document checks and the tests. At the end of the work, before the merge, run it without options:
+  it runs the slow gates that are still owed, once each, fuzz targets for an hour among them. Leave
+  the tree alone while it runs, since a run during which a file changed is no pass. `--list` prints
+  the choice and the reasons, `--only`, `--skip`, `--all` and `--rerun` override it,
+  `--base <commit>` covers only what changed since a commit that passed, and `--times` prints what
+  each gate took. Exit 3 is not a pass: a needed gate was left out, or the script could not read a
+  file that a gate could. The pre-push hook runs its leak, dependency and manifest checks on every
+  push, then formatting, lint and doctests. It runs the test suite only when `OXICRYPT_PUSH_NEXTEST`
+  is set: `no-maxwell` for the tests without maxwell, `full` for those and maxwell. A run with
   `--profile quick` is never evidence that tests pass. `git push --no-verify` also skips the leak
   checks, so never use it to get past a failing check.
 

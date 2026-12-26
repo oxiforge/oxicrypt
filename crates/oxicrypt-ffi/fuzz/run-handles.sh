@@ -16,6 +16,12 @@
 #
 #   <script> <dir> [libFuzzer argument ...]
 #   <script> --coverage <dir>
+#   <script> --build <dir>
+#   <script> --built [--coverage] <dir> [libFuzzer argument ...]
+#
+# --build makes the signed copies for both kinds of run and runs neither, and
+# --built runs one of them without building it, so that builds can be kept apart
+# from runs. After --build nothing reads <dir>/keys.
 #
 # <dir> holds the run's state and must lie outside the source tree. The first
 # run in it generates a key pair in <dir>/keys; later runs reuse it. The
@@ -53,17 +59,25 @@ functions="${OXI_FUZZ_FUNCTIONS:?}"
 read -ra options <<< "${OXI_FUZZ_OPTIONS:-}"
 
 coverage=0
-if [ "${1:-}" = "--coverage" ]; then
-  coverage=1
+build_it=1
+run_it=1
+while true; do
+  case "${1:-}" in
+    --coverage) coverage=1 ;;
+    --build) run_it=0 ;;
+    --built) build_it=0 ;;
+    *) break ;;
+  esac
   shift
-fi
-dir="${1:?usage: $script [--coverage] <dir> [libFuzzer argument ...]}"
+done
+dir="${1:?usage: $script [--build | --built] [--coverage] <dir> [libFuzzer argument ...]}"
 shift
 
 fuzz_dir="$(cd "$(dirname "$0")" && pwd)"
 ffi_dir="$(dirname "$fuzz_dir")"
 repo="$(cd "$ffi_dir/../.." && pwd)"
-target_dir="${CARGO_TARGET_DIR:-$repo/target}/$build"
+# Absolute, since one of the builds starts in another folder.
+target_dir="$(realpath -m -- "${CARGO_TARGET_DIR:-$repo/target}")/$build"
 triple="$(rustc +nightly -vV | sed -n 's/^host: //p')"
 
 mkdir -p "$dir"
@@ -72,47 +86,61 @@ case "$dir/" in
   "$repo"/*) echo "$script: <dir> must lie outside $repo" >&2; exit 2 ;;
 esac
 
-if [ "$coverage" -eq 1 ]; then
-  flavour=coverage
-  lib_flags="-Cinstrument-coverage"
-  fuzz_args=(--sanitizer none)
-  # cargo-fuzz appends its own flags to these.
-  fuzz_flags="-Cinstrument-coverage"
-else
-  flavour=asan
-  # The flags `cargo fuzz build` passes for the address sanitizer, with debug
-  # assertions and overflow checks, as it builds the target.
-  lib_flags="-Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=4 \
+# Build the target for `coverage` or `asan`, and leave the signed copy in
+# $dir/bin.
+build_signed() {
+  local flavour="$1" lib_flags fuzz_flags="" fuzz_args=() sign lib_target bin
+  if [ "$flavour" = coverage ]; then
+    lib_flags="-Cinstrument-coverage"
+    fuzz_args=(--sanitizer none)
+    # cargo-fuzz appends its own flags to these.
+    fuzz_flags="-Cinstrument-coverage"
+  else
+    # The flags `cargo fuzz build` passes for the address sanitizer, with debug
+    # assertions and overflow checks, as it builds the target.
+    lib_flags="-Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=4 \
 -Cllvm-args=-sanitizer-coverage-inline-8bit-counters -Cllvm-args=-sanitizer-coverage-pc-table \
 -Cllvm-args=-sanitizer-coverage-trace-compares --cfg fuzzing \
 -Cllvm-args=-simplifycfg-branch-fold-threshold=0 -Zsanitizer=address \
 -Cllvm-args=-sanitizer-coverage-stack-depth -Ccodegen-units=1 \
 -Cdebug-assertions -Coverflow-checks -Cdebuginfo=line-tables-only"
-  fuzz_args=()
-  fuzz_flags=""
-fi
+  fi
 
-cargo build --release --manifest-path "$repo/Cargo.toml" -p oxicrypt-integrity-sign \
-  --target-dir "$target_dir/signer"
-sign="$target_dir/signer/release/oxicrypt-integrity-sign"
+  cargo build --release --manifest-path "$repo/Cargo.toml" -p oxicrypt-integrity-sign \
+    --target-dir "$target_dir/signer"
+  sign="$target_dir/signer/release/oxicrypt-integrity-sign"
 
-if [ ! -f "$dir/keys/integrity-signing.key" ]; then
-  "$sign" --keygen "$dir/keys"
-fi
+  if [ ! -f "$dir/keys/integrity-signing.key" ]; then
+    "$sign" --keygen "$dir/keys"
+  fi
 
-lib_target="$target_dir/lib-$flavour"
-OXICRYPT_INTEGRITY_VERIFY_KEY="$dir/keys/integrity-verify.pub" RUSTFLAGS="$lib_flags" \
-  cargo +nightly build --release --manifest-path "$repo/Cargo.toml" -p oxicrypt-ffi \
-  --features fault-injection --target "$triple" --target-dir "$lib_target"
+  lib_target="$target_dir/lib-$flavour"
+  # So that a build that puts them elsewhere fails here, and none of an earlier
+  # build is taken for its own.
+  rm -f -- "$lib_target/$triple/release/liboxicrypt_ffi.a" \
+    "$target_dir/fuzz-$flavour/$triple/release/$target"
+  OXICRYPT_INTEGRITY_VERIFY_KEY="$dir/keys/integrity-verify.pub" RUSTFLAGS="$lib_flags" \
+    cargo +nightly build --release --manifest-path "$repo/Cargo.toml" -p oxicrypt-ffi \
+    --features fault-injection --target "$triple" --target-dir "$lib_target"
 
-(cd "$ffi_dir" && OXICRYPT_FFI_STATICLIB_DIR="$lib_target/$triple/release" RUSTFLAGS="$fuzz_flags" \
-  cargo +nightly fuzz build "${fuzz_args[@]}" "$target" --target-dir "$target_dir/fuzz-$flavour")
+  (cd "$ffi_dir" && OXICRYPT_FFI_STATICLIB_DIR="$lib_target/$triple/release" RUSTFLAGS="$fuzz_flags" \
+    cargo +nightly fuzz build "${fuzz_args[@]}" "$target" --target-dir "$target_dir/fuzz-$flavour")
+
+  bin="$dir/bin/$target-$flavour"
+  cp "$target_dir/fuzz-$flavour/$triple/release/$target" "$bin.tmp"
+  "$sign" --sign --key "$dir/keys/integrity-signing.key" "$bin.tmp"
+  mv "$bin.tmp" "$bin"
+}
 
 mkdir -p "$dir/bin" "$dir/corpus" "$dir/artifacts"
+if [ "$run_it" -eq 0 ]; then
+  build_signed asan
+  build_signed coverage
+  exit 0
+fi
+if [ "$coverage" -eq 1 ]; then flavour=coverage; else flavour=asan; fi
+if [ "$build_it" -eq 1 ]; then build_signed "$flavour"; fi
 bin="$dir/bin/$target-$flavour"
-cp "$target_dir/fuzz-$flavour/$triple/release/$target" "$bin.tmp"
-"$sign" --sign --key "$dir/keys/integrity-signing.key" "$bin.tmp"
-mv "$bin.tmp" "$bin"
 
 if [ "$coverage" -eq 0 ]; then
   if [ -z "$(ls -A "$dir/corpus")" ]; then

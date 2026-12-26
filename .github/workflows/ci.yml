@@ -21,6 +21,14 @@ on:
     - cron: '17 6 * * *'
   workflow_dispatch:
 
+# A push to a pull request cancels that pull request's earlier run, whose result
+# is no longer the one that counts. The group holds the pull request's number,
+# so no other is cancelled. A daily or a dispatched run is alone in its group,
+# which holds its run id, and is never cancelled.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
@@ -36,18 +44,30 @@ jobs:
   # decision — one fail-closed rule, two callers, rather than two copies that
   # drift silently in the dangerous direction.
   #
-  # Most jobs that read no document carry a job-level `if` on `code`, and GitHub
-  # reports a job skipped that way as successful. `clippy` runs on `lint`, which
-  # is `code` or a change to the sources of `tools/doc-guard`. `release-scripts`, which
-  # runs the commands the top-level README.md states, runs on `code` or
-  # `readme`. `fmt`, `lama`, `cast-vectors`, `doc-guard` and
-  # `acvp-evidence` carry none and run on every change. Only a whole workflow skipped
-  # by a `paths:` filter leaves a required check at Pending. The condition of
-  # a job keyed on `code`, `lint` or `readme` includes `!cancelled()`, so it runs
-  # when this job fails and its outputs are empty. The jobs scoped by `rust`,
-  # `maxwell`, `bindings` or `miri` pass early inside a step.
+  # Most jobs carry a job-level `if` on `jobs`, the names between commas of those
+  # that the change needs, and GitHub reports a job skipped that way as
+  # successful. `job_scope` in the script says what each of them reads, and
+  # `scripts/test_run_gates.py` compares that with its steps. `fmt`, `lama`,
+  # `cast-vectors`, `doc-guard` and `acvp-evidence` carry none and run on every
+  # change: they read files of every kind and take seconds, but for `doc-guard`,
+  # which holds the lists themselves to the sources. Only a whole workflow skipped
+  # by a `paths:` filter leaves a required check at Pending. The jobs scoped by
+  # `tests`, `maxwell` or `bindings` pass early inside a step, as does each part of
+  # `miri`.
   #
-  # A `workflow_dispatch` run has no base ref, so this emits `true` for
+  # The condition of every job that needs this one includes `!cancelled()`,
+  # since GitHub skips a job without it when this one fails. The outputs are
+  # then empty, and an empty output runs the work: each test of one asks for
+  # the value that skips, and `jobs` holds a comma even when it names no job.
+  # `miri` is also empty when no part is needed, so its test asks that this job
+  # succeeded as well.
+  #
+  # A step that tests one package asks `scripts/gate-scope.sh --unaffected`
+  # whether the change can reach it, and passes early, saying so, when it
+  # cannot. The script reads the answer from $PACKAGES, and lets the step run
+  # when that is empty.
+  #
+  # A `workflow_dispatch` run has no base ref, so this selects
   # everything and the run is full. So is a daily run, unless the last daily
   # run that passed was on this commit: then the base is the commit itself. A
   # question to GitHub that fails, or gives no answer, leaves the run full.
@@ -55,12 +75,11 @@ jobs:
     name: gate scope
     runs-on: ubuntu-latest
     outputs:
-      rust: ${{ steps.scope.outputs.rust }}
+      packages: ${{ steps.scope.outputs.packages }}
+      tests: ${{ steps.scope.outputs.tests }}
       maxwell: ${{ steps.scope.outputs.maxwell }}
       bindings: ${{ steps.scope.outputs.bindings }}
-      code: ${{ steps.scope.outputs.code }}
-      readme: ${{ steps.scope.outputs.readme }}
-      lint: ${{ steps.scope.outputs.lint }}
+      jobs: ${{ steps.scope.outputs.jobs }}
       miri: ${{ steps.scope.outputs.miri }}
     permissions:
       contents: read
@@ -69,9 +88,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # Fail closed: a script that cannot run, or prints no `rust=` line, would
-      # otherwise leave outputs empty, and the jobs scoped by `rust` or
-      # `maxwell` would skip their work.
+      # A script that cannot run, or leaves a decision out, fails this job. The
+      # jobs that need it then run everything, and the cause is in this log.
       - id: scope
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,8 +105,14 @@ jobs:
           fi
           out="$(./scripts/gate-scope.sh "$base" "${{ github.sha }}")"
           printf '%s\n' "$out"
-          grep -Eq '^rust=(true|false)$' <<<"$out" \
-            || { echo "scripts/gate-scope.sh printed no rust= decision" >&2; exit 1; }
+          grep -Eq '^maxwell=(true|false)$' <<<"$out" \
+            || { echo "scripts/gate-scope.sh printed no maxwell= decision" >&2; exit 1; }
+          grep -q '^packages=.' <<<"$out" \
+            || { echo "scripts/gate-scope.sh printed no packages= decision" >&2; exit 1; }
+          grep -q '^tests=.' <<<"$out" \
+            || { echo "scripts/gate-scope.sh printed no tests= decision" >&2; exit 1; }
+          grep -q '^jobs=,' <<<"$out" \
+            || { echo "scripts/gate-scope.sh printed no jobs= decision" >&2; exit 1; }
           grep -q '^miri=' <<<"$out" \
             || { echo "scripts/gate-scope.sh printed no miri= decision" >&2; exit 1; }
           printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
@@ -106,7 +130,7 @@ jobs:
     name: cargo clippy
     runs-on: ubuntu-latest
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.lint != 'false' }}
+    if: ${{ !cancelled() && (needs.scope.outputs.jobs == '' || contains(needs.scope.outputs.jobs, ',clippy,')) }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -154,6 +178,7 @@ jobs:
     name: cargo test (slice ${{ matrix.slice }}/4)
     runs-on: ubuntu-latest
     needs: scope
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -173,31 +198,12 @@ jobs:
         with:
           repository: usnistgov/SP800-90B_EntropyAssessment
           path: ea-reference
-      # Fail closed on a slice that selected nothing. A `--partition` expression
-      # matching no tests exits 0, which reads exactly like a pass — so a
-      # mis-specified slice would silently retire a quarter of the suite.
+      # The slice holds the tests of the packages the change can affect, without
+      # oxicrypt-maxwell, which runs in its own job with its slow EA-anchored
+      # tests. The script fails when the choice matches no test. A slice left
+      # without one, because fewer than four tests are chosen, passes and says
+      # so.
       #
-      # The assertion is made against `list`, not against the run's output.
-      # `CARGO_TERM_COLOR: always` is set workflow-wide, so nextest emits
-      # `457<ESC>[0m tests run`, and no pattern anchoring digits to
-      # " tests run" can match coloured output. Asking `list` how many tests the
-      # slice selects answers the actual question — is this slice non-empty —
-      # without parsing anything the terminal has decorated.
-      - name: Assert the slice is non-empty
-        run: |
-          if [ "${{ needs.scope.outputs.rust }}" != "true" ]; then
-            echo "no Rust-relevant paths in this change — skipping (scripts/gate-scope.sh)"
-            exit 0
-          fi
-          n="$(cargo nextest list --workspace -E 'not package(oxicrypt-maxwell)' --partition slice:${{ matrix.slice }}/4 | grep -c '::')"
-          echo "slice ${{ matrix.slice }}/4 selects $n tests"
-          [ "$n" -gt 0 ] || { echo "slice ${{ matrix.slice }}/4 selected no tests" >&2; exit 1; }
-      # No output parsing here: nextest's own exit code is the verdict.
-      #
-      # oxicrypt-maxwell is excluded and runs in its own job, with its slow
-      # EA-anchored tests. Excluding the PACKAGE
-      # rather than a list of test names is deliberate: a name list rots the
-      # moment someone adds a slow test, and nothing would report that it had.
       # Some tests build a crate themselves: `integrity-probe`'s
       # build_time_key tests build the probe into CARGO_TARGET_TMPDIR with a
       # key of their own, and `integrity-probe-so`'s tests build the cdylib
@@ -206,12 +212,13 @@ jobs:
       # OXICRYPT_INTEGRITY_VERIFY_KEY, so this job must not set it.
       - name: cargo nextest run (slice ${{ matrix.slice }}/4, without maxwell)
         run: |
-          if [ "${{ needs.scope.outputs.rust }}" != "true" ]; then
-            echo "no Rust-relevant paths in this change — skipping (scripts/gate-scope.sh)"
+          if [ "${{ needs.scope.outputs.tests }}" = "none" ]; then
+            echo "the change affects no test outside oxicrypt-maxwell — skipping (scripts/gate-scope.sh)"
             exit 0
           fi
-          cargo nextest run --workspace -E 'not package(oxicrypt-maxwell)' --partition slice:${{ matrix.slice }}/4
+          scripts/run-test-slice.sh ${{ matrix.slice }} ${{ strategy.job-total }}
         env:
+          TESTS: ${{ needs.scope.outputs.tests }}
           OXICRYPT_EA_DATA: ${{ github.workspace }}/ea-reference/bin
           # The Security Policy is withheld from this repository (docs/security-policy/README.md),
           # so the tests that read it skip; there is nothing to provision.
@@ -221,12 +228,12 @@ jobs:
   #
   # Maxwell carries the slow EA-anchored entropy-assessment tests. They run
   # when `scripts/gate-scope.sh` sets `maxwell`: a change to a crate in
-  # oxicrypt-maxwell's dependency closure, the manifests, the lockfile, the
-  # toolchain pin, rustfmt.toml or .cargo config.
+  # oxicrypt-maxwell's dependency closure or to the build configuration.
   maxwell:
     name: cargo test (oxicrypt-maxwell)
     runs-on: ubuntu-latest
     needs: scope
+    if: ${{ !cancelled() }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -252,7 +259,9 @@ jobs:
           path: ea-reference
       - name: cargo nextest run -p oxicrypt-maxwell
         run: |
-          if [ "${{ needs.scope.outputs.maxwell }}" != "true" ]; then
+          # Skip only on an explicit `false`: a missing or unexpected value
+          # runs the job.
+          if [ "${{ needs.scope.outputs.maxwell }}" = "false" ]; then
             echo "nothing oxicrypt-maxwell is built from changed — skipping (scripts/gate-scope.sh)"
             exit 0
           fi
@@ -276,6 +285,9 @@ jobs:
     name: cargo test (post-quantum testing interfaces)
     runs-on: ubuntu-latest
     needs: scope
+    if: ${{ !cancelled() && (needs.scope.outputs.jobs == '' || contains(needs.scope.outputs.jobs, ',testing-interfaces,')) }}
+    env:
+      PACKAGES: ${{ needs.scope.outputs.packages }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -284,10 +296,7 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - name: cargo nextest run -p oxicrypt-ml-dsa --features testing-interfaces
         run: |
-          if [ "${{ needs.scope.outputs.rust }}" != "true" ]; then
-            echo "no Rust-relevant paths in this change — skipping (scripts/gate-scope.sh)"
-            exit 0
-          fi
+          if scripts/gate-scope.sh --unaffected oxicrypt-ml-dsa; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-ml-dsa-testing-interfaces.log"
           cargo nextest run -p oxicrypt-ml-dsa --features testing-interfaces --color never 2>&1 | tee "$log"
@@ -300,10 +309,7 @@ jobs:
       - name: cargo nextest run -p oxicrypt-ml-kem --features testing-interfaces
         if: ${{ !cancelled() }}
         run: |
-          if [ "${{ needs.scope.outputs.rust }}" != "true" ]; then
-            echo "no Rust-relevant paths in this change — skipping (scripts/gate-scope.sh)"
-            exit 0
-          fi
+          if scripts/gate-scope.sh --unaffected oxicrypt-ml-kem; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-ml-kem-testing-interfaces.log"
           cargo nextest run -p oxicrypt-ml-kem --features testing-interfaces --color never 2>&1 | tee "$log"
@@ -316,10 +322,7 @@ jobs:
       - name: cargo nextest run -p oxicrypt-slh-dsa --features testing-interfaces
         if: ${{ !cancelled() }}
         run: |
-          if [ "${{ needs.scope.outputs.rust }}" != "true" ]; then
-            echo "no Rust-relevant paths in this change — skipping (scripts/gate-scope.sh)"
-            exit 0
-          fi
+          if scripts/gate-scope.sh --unaffected oxicrypt-slh-dsa; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-slh-dsa-testing-interfaces.log"
           cargo nextest run -p oxicrypt-slh-dsa --features testing-interfaces --color never 2>&1 | tee "$log"
@@ -335,12 +338,10 @@ jobs:
       - name: compile_fail doctests fail with the feature
         if: ${{ !cancelled() }}
         run: |
-          if [ "${{ needs.scope.outputs.rust }}" != "true" ]; then
-            echo "no Rust-relevant paths in this change — skipping (scripts/gate-scope.sh)"
-            exit 0
-          fi
+          if scripts/gate-scope.sh --unaffected oxicrypt-ml-dsa oxicrypt-ml-kem oxicrypt-slh-dsa; then exit 0; fi
           for want in oxicrypt-ml-dsa:8 oxicrypt-ml-kem:12 oxicrypt-slh-dsa:4; do
             pkg="${want%%:*}"; n="${want##*:}"
+            if scripts/gate-scope.sh --unaffected "$pkg"; then continue; fi
             log="$RUNNER_TEMP/doctest-control-$pkg.log"
             set +e
             cargo test -p "$pkg" --doc --features testing-interfaces --color never 2>&1 | tee "$log"
@@ -357,10 +358,7 @@ jobs:
       - name: cargo clippy, post-quantum, AES and CMAC crates (feature off)
         if: ${{ !cancelled() }}
         run: |
-          if [ "${{ needs.scope.outputs.rust }}" != "true" ]; then
-            echo "no Rust-relevant paths in this change — skipping (scripts/gate-scope.sh)"
-            exit 0
-          fi
+          if scripts/gate-scope.sh --unaffected oxicrypt-ml-dsa oxicrypt-ml-kem oxicrypt-slh-dsa oxicrypt-aes oxicrypt-cmac; then exit 0; fi
           cargo clippy -p oxicrypt-ml-dsa -p oxicrypt-ml-kem -p oxicrypt-slh-dsa --all-targets -- -D warnings
           cargo clippy -p oxicrypt-aes --all-targets -- -D warnings
           cargo clippy -p oxicrypt-cmac --all-targets -- -D warnings
@@ -374,10 +372,7 @@ jobs:
       - name: shipped packages enable neither testing-interfaces nor fault-injection
         if: ${{ !cancelled() }}
         run: |
-          if [ "${{ needs.scope.outputs.rust }}" != "true" ]; then
-            echo "no Rust-relevant paths in this change — skipping (scripts/gate-scope.sh)"
-            exit 0
-          fi
+          if scripts/gate-scope.sh --unaffected oxicrypt-ffi oxicrypt-cli acvp-harness; then exit 0; fi
           set -o pipefail
           enabled() {
             local feature="$1" tree
@@ -403,16 +398,17 @@ jobs:
           done
 
   # The `oxicrypt` crate against a library built and signed with a key this
-  # job generates. Gated on scripts/gate-scope.sh's `bindings` key: the crate,
-  # the C library and its header, the test vectors under vendor/, the signer,
-  # the signing and fixture scripts, the manifest the library embeds and the
-  # build configuration. The fixture build has its own target directory, so its
+  # job generates. Gated on scripts/gate-scope.sh's `bindings` key, for what the
+  # script's line `bindings` names: the crate and the files its tests read, what
+  # the C library and the signer are built from, and the signing and fixture
+  # scripts. The fixture build has its own target directory, so its
   # key-embedding release build of oxicrypt-ffi does not share outputs with any
   # other build.
   bindings:
     name: oxicrypt crate (signed library)
     runs-on: ubuntu-latest
     needs: scope
+    if: ${{ !cancelled() }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -482,7 +478,9 @@ jobs:
     name: cargo test --doc
     runs-on: ubuntu-latest
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
+    if: ${{ !cancelled() && (needs.scope.outputs.jobs == '' || contains(needs.scope.outputs.jobs, ',doctests,')) }}
+    env:
+      PACKAGES: ${{ needs.scope.outputs.packages }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -500,6 +498,7 @@ jobs:
             exit 1
           fi
           for pkg in $pkgs; do
+            if scripts/gate-scope.sh --unaffected "$pkg"; then continue; fi
             cargo test -p "$pkg" --doc --color never 2>&1 | tee "$RUNNER_TEMP/doctest-$pkg.log"
           done
           # The post-quantum crates' `compile_fail` probes must have run: at
@@ -507,6 +506,7 @@ jobs:
           # for SLH-DSA.
           for want in oxicrypt-ml-dsa:9 oxicrypt-ml-kem:12 oxicrypt-slh-dsa:5; do
             pkg="${want%%:*}"; min="${want##*:}"
+            if scripts/gate-scope.sh --unaffected "$pkg"; then continue; fi
             n="$(grep -Eo 'test result: ok\. [0-9]+ passed' "$RUNNER_TEMP/doctest-$pkg.log" \
               | awk '{s += $4} END {print s + 0}')"
             echo "$pkg: $n doctests passed"
@@ -534,6 +534,7 @@ jobs:
                      oxicrypt-drbg:testing-interfaces \
                      oxicrypt-hmac:fault-injection oxicrypt-sha:fault-injection; do
             pkg="${run%%:*}"; feature="${run##*:}"
+            if scripts/gate-scope.sh --unaffected "$pkg"; then continue; fi
             log="$RUNNER_TEMP/doctest-nightly-$pkg-${feature:-default}.log"
             cargo +nightly test --doc -p "$pkg" ${feature:+--features "$feature"} --color never 2>&1 | tee "$log"
             n="$({ grep -Eo 'test result: ok\. [0-9]+ passed' "$log" || true; } \
@@ -546,7 +547,7 @@ jobs:
     name: cargo build (release)
     runs-on: ubuntu-latest
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
+    if: ${{ !cancelled() && (needs.scope.outputs.jobs == '' || contains(needs.scope.outputs.jobs, ',build,')) }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -652,7 +653,9 @@ jobs:
     name: C integration tests (signed)
     runs-on: ubuntu-latest
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
+    if: ${{ !cancelled() && (needs.scope.outputs.jobs == '' || contains(needs.scope.outputs.jobs, ',c-integration,')) }}
+    env:
+      PACKAGES: ${{ needs.scope.outputs.packages }}
     steps:
       - uses: actions/checkout@v4
       # test_slh_dsa_old_header_links compiles against oxicrypt.h as released
@@ -727,6 +730,7 @@ jobs:
       - name: cargo nextest run -p oxicrypt-ffi --features fault-injection
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-ffi; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-ffi-fault.log"
           cargo nextest run -p oxicrypt-ffi --features fault-injection --color never 2>&1 | tee "$log"
@@ -798,6 +802,7 @@ jobs:
       - name: cargo nextest run -p oxicrypt-module --features fault-injection
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-module; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-module-fault.log"
           cargo nextest run -p oxicrypt-module --features fault-injection --color never 2>&1 | tee "$log"
@@ -814,13 +819,16 @@ jobs:
           done
       - name: cargo clippy -p oxicrypt-module --features fault-injection
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo clippy -p oxicrypt-module --features fault-injection --all-targets -- -D warnings
+        run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-module; then exit 0; fi
+          cargo clippy -p oxicrypt-module --features fault-injection --all-targets -- -D warnings
       # The HMAC crate's integration test binaries that require the feature,
       # which cargo leaves out without a word when it is off. Fail closed on
       # a run in which one of the seven passed no test.
       - name: cargo nextest run -p oxicrypt-hmac --features fault-injection
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-hmac; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-hmac-fault.log"
           cargo nextest run -p oxicrypt-hmac --features fault-injection --color never 2>&1 | tee "$log"
@@ -838,7 +846,9 @@ jobs:
       # also needs `testing-interfaces`.
       - name: cargo nextest run -p oxicrypt-drbg --features fault-injection,testing-interfaces
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo nextest run -p oxicrypt-drbg --features fault-injection,testing-interfaces
+        run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-drbg; then exit 0; fi
+          cargo nextest run -p oxicrypt-drbg --features fault-injection,testing-interfaces
         env:
           # The seed-table test reads the Security Policy when it is present;
           # the runner has no copy, as for the workspace job above.
@@ -864,6 +874,7 @@ jobs:
       - name: cargo nextest run -p oxicrypt-aes --features fault-injection,testing-interfaces
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-aes; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-aes-fault.log"
           cargo nextest run -p oxicrypt-aes --features fault-injection,testing-interfaces --color never 2>&1 | tee "$log"
@@ -899,6 +910,7 @@ jobs:
       - name: cargo nextest run -p oxicrypt-cmac --features fault-injection,testing-interfaces
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-cmac; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-cmac-fault.log"
           cargo nextest run -p oxicrypt-cmac --features fault-injection,testing-interfaces --color never 2>&1 | tee "$log"
@@ -933,7 +945,9 @@ jobs:
     name: cargo test (fault injection, key-generating families)
     runs-on: ubuntu-latest
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
+    if: ${{ !cancelled() && (needs.scope.outputs.jobs == '' || contains(needs.scope.outputs.jobs, ',fault-injection,')) }}
+    env:
+      PACKAGES: ${{ needs.scope.outputs.packages }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -945,6 +959,7 @@ jobs:
       - name: cargo nextest run -p oxicrypt-ml-dsa --features fault-injection
         if: ${{ !cancelled() }}
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-ml-dsa; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-ml-dsa-fault.log"
           cargo nextest run -p oxicrypt-ml-dsa --features fault-injection --color never 2>&1 | tee "$log"
@@ -959,7 +974,9 @@ jobs:
           done
       - name: cargo clippy -p oxicrypt-ml-dsa --features fault-injection
         if: ${{ !cancelled() }}
-        run: cargo clippy -p oxicrypt-ml-dsa --features fault-injection --all-targets -- -D warnings
+        run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-ml-dsa; then exit 0; fi
+          cargo clippy -p oxicrypt-ml-dsa --features fault-injection --all-targets -- -D warnings
       # The SLH-DSA pairwise consistency failure tests, one binary per
       # parameter set and corrupted half, which compile only with the
       # feature. They run in the release profile because that is the profile
@@ -967,6 +984,7 @@ jobs:
       - name: cargo nextest run -p oxicrypt-slh-dsa --features fault-injection --release
         if: ${{ !cancelled() }}
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-slh-dsa; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-slh-dsa-fault.log"
           cargo nextest run -p oxicrypt-slh-dsa --features fault-injection --release --color never 2>&1 | tee "$log"
@@ -982,12 +1000,15 @@ jobs:
           done
       - name: cargo clippy -p oxicrypt-slh-dsa --features fault-injection
         if: ${{ !cancelled() }}
-        run: cargo clippy -p oxicrypt-slh-dsa --features fault-injection --all-targets -- -D warnings
+        run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-slh-dsa; then exit 0; fi
+          cargo clippy -p oxicrypt-slh-dsa --features fault-injection --all-targets -- -D warnings
       # The ML-KEM pairwise consistency failure tests and the per-identity
       # wipe test, which compile only with the feature.
       - name: cargo nextest run -p oxicrypt-ml-kem --features fault-injection
         if: ${{ !cancelled() }}
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-ml-kem; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-ml-kem-fault.log"
           cargo nextest run -p oxicrypt-ml-kem --features fault-injection --color never 2>&1 | tee "$log"
@@ -1002,12 +1023,15 @@ jobs:
           done
       - name: cargo clippy -p oxicrypt-ml-kem --features fault-injection
         if: ${{ !cancelled() }}
-        run: cargo clippy -p oxicrypt-ml-kem --features fault-injection --all-targets -- -D warnings
+        run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-ml-kem; then exit 0; fi
+          cargo clippy -p oxicrypt-ml-kem --features fault-injection --all-targets -- -D warnings
       # The ECDH, ECDSA, Ed25519 and RSA pairwise consistency failure tests,
       # which compile only with the feature.
       - name: cargo nextest run -p oxicrypt-ecdh --features fault-injection
         if: ${{ !cancelled() }}
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-ecdh; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-ecdh-fault.log"
           cargo nextest run -p oxicrypt-ecdh --features fault-injection --color never 2>&1 | tee "$log"
@@ -1019,10 +1043,13 @@ jobs:
           done
       - name: cargo clippy -p oxicrypt-ecdh --features fault-injection
         if: ${{ !cancelled() }}
-        run: cargo clippy -p oxicrypt-ecdh --features fault-injection --all-targets -- -D warnings
+        run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-ecdh; then exit 0; fi
+          cargo clippy -p oxicrypt-ecdh --features fault-injection --all-targets -- -D warnings
       - name: cargo nextest run -p oxicrypt-ecdsa --features fault-injection
         if: ${{ !cancelled() }}
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-ecdsa; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-ecdsa-fault.log"
           cargo nextest run -p oxicrypt-ecdsa --features fault-injection --color never 2>&1 | tee "$log"
@@ -1034,10 +1061,13 @@ jobs:
           done
       - name: cargo clippy -p oxicrypt-ecdsa --features fault-injection
         if: ${{ !cancelled() }}
-        run: cargo clippy -p oxicrypt-ecdsa --features fault-injection --all-targets -- -D warnings
+        run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-ecdsa; then exit 0; fi
+          cargo clippy -p oxicrypt-ecdsa --features fault-injection --all-targets -- -D warnings
       - name: cargo nextest run -p oxicrypt-eddsa --features fault-injection
         if: ${{ !cancelled() }}
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-eddsa; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-eddsa-fault.log"
           cargo nextest run -p oxicrypt-eddsa --features fault-injection --color never 2>&1 | tee "$log"
@@ -1048,10 +1078,13 @@ jobs:
             || { echo "the oxicrypt-eddsa fault-injection run did not pass $t" >&2; exit 1; }
       - name: cargo clippy -p oxicrypt-eddsa --features fault-injection
         if: ${{ !cancelled() }}
-        run: cargo clippy -p oxicrypt-eddsa --features fault-injection --all-targets -- -D warnings
+        run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-eddsa; then exit 0; fi
+          cargo clippy -p oxicrypt-eddsa --features fault-injection --all-targets -- -D warnings
       - name: cargo nextest run -p oxicrypt-rsa --features fault-injection
         if: ${{ !cancelled() }}
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-rsa; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-rsa-fault.log"
           cargo nextest run -p oxicrypt-rsa --features fault-injection --color never 2>&1 | tee "$log"
@@ -1062,13 +1095,16 @@ jobs:
             || { echo "the oxicrypt-rsa fault-injection run did not pass $t" >&2; exit 1; }
       - name: cargo clippy -p oxicrypt-rsa --features fault-injection
         if: ${{ !cancelled() }}
-        run: cargo clippy -p oxicrypt-rsa --features fault-injection --all-targets -- -D warnings
+        run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-rsa; then exit 0; fi
+          cargo clippy -p oxicrypt-rsa --features fault-injection --all-targets -- -D warnings
       # The `oxi` tests that arm a seam through `OXI_FAULT`: verdicts for a
       # failed pairwise consistency test and for unavailable entropy, and the
       # output-installation failures, which compile only with the feature.
       - name: cargo nextest run -p oxicrypt-cli --features fault-injection
         if: ${{ !cancelled() }}
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-cli; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/nextest-cli-fault.log"
           cargo nextest run -p oxicrypt-cli --features fault-injection --color never 2>&1 | tee "$log"
@@ -1082,7 +1118,9 @@ jobs:
           done
       - name: cargo clippy -p oxicrypt-cli --features fault-injection
         if: ${{ !cancelled() }}
-        run: cargo clippy -p oxicrypt-cli --features fault-injection --all-targets -- -D warnings
+        run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-cli; then exit 0; fi
+          cargo clippy -p oxicrypt-cli --features fault-injection --all-targets -- -D warnings
 
   # The lock-protected static cell behind the DRBG seed path, zeroization,
   # the acceleration setting, the accelerated implementations, the hash
@@ -1098,7 +1136,7 @@ jobs:
     name: "Miri: ${{ matrix.part }}"
     runs-on: ubuntu-latest
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
+    if: ${{ !cancelled() && (needs.scope.outputs.jobs == '' || contains(needs.scope.outputs.jobs, ',miri,')) }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -1147,7 +1185,9 @@ jobs:
     name: release-build jitter guard
     runs-on: ubuntu-latest
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
+    if: ${{ !cancelled() && (needs.scope.outputs.jobs == '' || contains(needs.scope.outputs.jobs, ',release-guard,')) }}
+    env:
+      PACKAGES: ${{ needs.scope.outputs.packages }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -1158,6 +1198,7 @@ jobs:
       # silently disable this job, so the step requires at least one passed test.
       - name: cargo test --release -p oxicrypt-entropy --features raw-counter release_guard
         run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-entropy; then exit 0; fi
           set -o pipefail
           guard_out="$(cargo test --release -p oxicrypt-entropy --features raw-counter release_guard 2>&1)"
           echo "$guard_out"
@@ -1293,7 +1334,7 @@ jobs:
     name: release scripts
     runs-on: ubuntu-latest
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.outputs.code != 'false' || needs.scope.outputs.readme != 'false') }}
+    if: ${{ !cancelled() && (needs.scope.outputs.jobs == '' || contains(needs.scope.outputs.jobs, ',release-scripts,')) }}
     env:
       OXICRYPT_TEST_EXAMPLES: "1"
       OXICRYPT_TEST_REQUIRE_BUILT: "1"
@@ -1374,7 +1415,9 @@ jobs:
     name: cargo test (i686 KWP length arithmetic)
     runs-on: ubuntu-latest
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
+    if: ${{ !cancelled() && (needs.scope.outputs.jobs == '' || contains(needs.scope.outputs.jobs, ',i686,')) }}
+    env:
+      PACKAGES: ${{ needs.scope.outputs.packages }}
     steps:
       - uses: actions/checkout@v4
       - name: Install stable toolchain
@@ -1390,6 +1433,7 @@ jobs:
       # selected by its exact path and has a run and a check of its own, so no
       # other test can stand in for it.
       - run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-aes; then exit 0; fi
           set -o pipefail
           for t in kwp_length_arithmetic_does_not_wrap kwp_length_limits; do
             cargo test -p oxicrypt-aes --target i686-unknown-linux-gnu --lib -- --exact "kw::tests::$t" 2>&1 | tee "/tmp/i686-$t.log"
@@ -1415,8 +1459,9 @@ jobs:
     name: cargo test (accelerated implementations)
     runs-on: ubuntu-latest
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
+    if: ${{ !cancelled() && (needs.scope.outputs.jobs == '' || contains(needs.scope.outputs.jobs, ',accelerated,')) }}
     env:
+      PACKAGES: ${{ needs.scope.outputs.packages }}
       OXI_REQUIRE_ACCEL: "sha-ni,keccak-avx2,aes-ni,pclmul"
       # The Security Policy is withheld from this repository (docs/security-policy/README.md),
       # so the tests that read it skip; there is nothing to provision.
@@ -1433,12 +1478,15 @@ jobs:
       # ACVP harness names for each vector set. `ran` runs a command and fails closed
       # when it passes no test, so each package has a command of its own. It
       # requires one passed test for the package, not for each test file.
-      # `tools/doc-guard` reads this step and refuses another line or key in
+      # A command is left out when the change cannot reach its package, which
+      # is the fifth word: another word there names no package, and the command
+      # runs. `tools/doc-guard` reads this step and refuses another line or key in
       # it, and a command that leaves tests out.
       - name: Tests with the accelerated implementations required
         run: |
           set -euo pipefail
           ran() {
+            if scripts/gate-scope.sh --unaffected "$5"; then return 0; fi
             "$@" --color never 2>&1 | tee "$RUNNER_TEMP/ran.log"
             grep -Eq "test result: ok\. [1-9][0-9]* passed" "$RUNNER_TEMP/ran.log" \
               || { echo "no test passed: $*" >&2; return 1; }
@@ -1460,7 +1508,9 @@ jobs:
     name: cargo test (feature matrix)
     runs-on: ubuntu-latest
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
+    if: ${{ !cancelled() && (needs.scope.outputs.jobs == '' || contains(needs.scope.outputs.jobs, ',features,')) }}
+    env:
+      PACKAGES: ${{ needs.scope.outputs.packages }}
     strategy:
       matrix:
         include:
@@ -1510,6 +1560,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
       - run: |
+          if scripts/gate-scope.sh --unaffected ${{ matrix.crate }}; then exit 0; fi
           set -o pipefail
           log="$RUNNER_TEMP/feature-matrix.log"
           cargo test -p ${{ matrix.crate }} --release ${{ matrix.flags }} --color never 2>&1 | tee "$log"

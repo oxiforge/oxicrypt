@@ -1,7 +1,7 @@
 //! The parts of `scripts/run-miri.sh`: that the `miri` job of `ci.yml` runs
 //! each, that a failed test or a required one that did not run fails it, and
-//! that `scripts/gate-scope.sh` selects a part, and a crate for Kani, for a
-//! change to any crate it is built from.
+//! that `scripts/gate-scope.sh` selects a part, a crate for Kani and a fuzz
+//! target for a change to any crate it is built from.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,6 +9,7 @@ use super::comparison_sources::{
     COMPARISON_TESTS, HASH_TESTS, HOLD_TESTS, RECORD_HOLD_TESTS, RECORD_TESTS,
 };
 use super::hash_sources::{changed, collapsed};
+use super::package_scope::is_rust;
 use super::slh_dsa_buffers::blank_comments_and_literals;
 use super::{read_source, repo_root};
 
@@ -16,6 +17,7 @@ const WORKFLOW: &str = ".github/workflows/ci.yml";
 const MIRI: &str = "scripts/run-miri.sh";
 const SCOPE: &str = "scripts/gate-scope.sh";
 const KANI: &str = "scripts/check-kani-proofs.sh";
+const FUZZ: &str = "scripts/run-fuzz.sh";
 
 // ----- the Miri script -----
 
@@ -309,7 +311,8 @@ fn miri_script_runs_the_named_tests() {
 fn miri_job(parts: &[&str]) -> String {
     format!(
         "name: \"Miri: ${{{{ matrix.part }}}}\" runs-on: ubuntu-latest needs: scope \
-         if: ${{{{ !cancelled() && needs.scope.outputs.code != 'false' }}}} \
+         if: ${{{{ !cancelled() && (needs.scope.outputs.jobs == '' || \
+         contains(needs.scope.outputs.jobs, ',miri,')) }}}} \
          timeout-minutes: 90 strategy: fail-fast: false matrix: part: [{}] steps: - uses: actions/checkout@v4 \
          - id: part env: PARTS: ${{{{ needs.scope.outputs.miri }}}} run: | if [ \"${{{{ needs.scope.result }}}}\" = success ] \\ \
          && [[ \" $PARTS \" != *\" ${{{{ matrix.part }}}} \"* ]]; then \
@@ -330,12 +333,11 @@ fn miri_job(parts: &[&str]) -> String {
 const SCOPE_JOB: &str = r#"    name: gate scope
     runs-on: ubuntu-latest
     outputs:
-      rust: ${{ steps.scope.outputs.rust }}
+      packages: ${{ steps.scope.outputs.packages }}
+      tests: ${{ steps.scope.outputs.tests }}
       maxwell: ${{ steps.scope.outputs.maxwell }}
       bindings: ${{ steps.scope.outputs.bindings }}
-      code: ${{ steps.scope.outputs.code }}
-      readme: ${{ steps.scope.outputs.readme }}
-      lint: ${{ steps.scope.outputs.lint }}
+      jobs: ${{ steps.scope.outputs.jobs }}
       miri: ${{ steps.scope.outputs.miri }}
     permissions:
       contents: read
@@ -359,8 +361,14 @@ const SCOPE_JOB: &str = r#"    name: gate scope
           fi
           out="$(./scripts/gate-scope.sh "$base" "${{ github.sha }}")"
           printf '%s\n' "$out"
-          grep -Eq '^rust=(true|false)$' <<<"$out" \
-            || { echo "scripts/gate-scope.sh printed no rust= decision" >&2; exit 1; }
+          grep -Eq '^maxwell=(true|false)$' <<<"$out" \
+            || { echo "scripts/gate-scope.sh printed no maxwell= decision" >&2; exit 1; }
+          grep -q '^packages=.' <<<"$out" \
+            || { echo "scripts/gate-scope.sh printed no packages= decision" >&2; exit 1; }
+          grep -q '^tests=.' <<<"$out" \
+            || { echo "scripts/gate-scope.sh printed no tests= decision" >&2; exit 1; }
+          grep -q '^jobs=,' <<<"$out" \
+            || { echo "scripts/gate-scope.sh printed no jobs= decision" >&2; exit 1; }
           grep -q '^miri=' <<<"$out" \
             || { echo "scripts/gate-scope.sh printed no miri= decision" >&2; exit 1; }
           printf '%s\n' "$out" >> "$GITHUB_OUTPUT""#;
@@ -423,7 +431,7 @@ fn miri_job_runs_every_part() {
         ),
         (
             "needs.scope.outputs.miri }}",
-            "needs.scope.outputs.rust }}",
+            "needs.scope.outputs.kani }}",
             form,
         ),
         (
@@ -431,8 +439,14 @@ fn miri_job_runs_every_part() {
             "\n\"defaults\": { run: { shell: 'bash {0}' } }\n\njobs:\n",
             "the workflow sets defaults",
         ),
+        ("outputs.jobs, ',miri,'", "outputs.jobs, ',kani,'", form),
         (
             "      miri: ${{ steps.scope.outputs.miri }}\n",
+            "",
+            scope_form,
+        ),
+        (
+            "      jobs: ${{ steps.scope.outputs.jobs }}\n",
             "",
             scope_form,
         ),
@@ -464,12 +478,23 @@ fn scope_list(scope: &str, name: &str) -> BTreeMap<String, Crates> {
         .map(|(list, _)| {
             list.lines()
                 .filter_map(|line| {
-                    let mut words = line.split_whitespace().map(str::to_owned);
-                    Some((words.next()?, words.collect()))
+                    let mut words = line.split_whitespace().filter(|word| *word != "+");
+                    let name = words.next()?.to_owned();
+                    Some((name, words.map(str::to_owned).collect()))
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The list `miri_scope` with only the crates before each `+`, whose tests the
+/// part runs.
+fn tested_by_miri(scope: &str) -> BTreeMap<String, Crates> {
+    let lines: Vec<&str> = scope
+        .lines()
+        .map(|line| line.split(" + ").next().unwrap_or_default())
+        .collect();
+    scope_list(&lines.join("\n"), "miri_scope")
 }
 
 /// The workspace crates that `package` is built from, itself among them, with
@@ -518,30 +543,115 @@ const FFI_FILES: [&str; 7] = [
 ];
 const FFI_DIRS: [&str; 2] = ["aes", "hash"];
 
-/// The packages of the workspace crates that [`FFI_FILES`] and [`FFI_DIRS`]
-/// name. `settings_tests.rs` also calls functions of `lib.rs`, which names
-/// every module crate: before the module is operational they reach
-/// `oxicrypt-module` and `oxicrypt-integrity`, which are added here.
-fn ffi_uses() -> BTreeSet<String> {
-    let src = "crates/oxicrypt-ffi/src";
-    FFI_FILES
-        .iter()
-        .map(|file| read_source(&format!("{src}/{file}")))
-        .chain(
-            FFI_DIRS
-                .iter()
-                .map(|dir| super::read_source_dir(&format!("{src}/{dir}"))),
-        )
-        .flat_map(|text| {
-            blank_comments_and_literals(&text)
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .filter(|word| word.starts_with("oxicrypt_"))
-                .map(|word| word.replace('_', "-"))
-                .collect::<Vec<_>>()
-        })
+const FFI_SOURCES: &str = "crates/oxicrypt-ffi/src";
+
+/// The words of the code of `text`, which are its names and its keywords.
+fn code_words(text: &str) -> BTreeSet<String> {
+    blank_comments_and_literals(text)
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The packages of the workspace crates that `texts`, sources of `oxicrypt-ffi`,
+/// name, with those that starting the module needs.
+fn named_crates(texts: impl IntoIterator<Item = String>) -> BTreeSet<String> {
+    texts
+        .into_iter()
+        .flat_map(|text| code_words(&text))
+        .filter(|word| word.starts_with("oxicrypt_"))
+        .map(|word| word.replace('_', "-"))
         .filter(|name| repo_root().join("crates").join(name).is_dir())
         .chain(["oxicrypt-module", "oxicrypt-integrity"].map(str::to_owned))
         .collect()
+}
+
+/// The packages of the workspace crates that [`FFI_FILES`] and [`FFI_DIRS`]
+/// name. `settings_tests.rs` also calls functions of `lib.rs`, which names
+/// every module crate: before the module is operational they reach
+/// `oxicrypt-module` and `oxicrypt-integrity`, which [`named_crates`] adds.
+fn ffi_uses() -> BTreeSet<String> {
+    let files = FFI_FILES.map(|file| read_source(&format!("{FFI_SOURCES}/{file}")));
+    let dirs = FFI_DIRS.map(|dir| super::read_source_dir(&format!("{FFI_SOURCES}/{dir}")));
+    named_crates(files.into_iter().chain(dirs))
+}
+
+/// The sources of `oxicrypt-ffi` that name every module crate, so that a
+/// function of theirs counts by its own body.
+const FFI_WHOLE: [&str; 2] = ["lib.rs", "test_api.rs"];
+
+/// The packages of the crates that the fuzz target of `oxicrypt-ffi` with the
+/// source `target` reaches: those that each file defining a function it names
+/// names, or that the function does in a file of [`FFI_WHOLE`]. Fails for a
+/// function that no file defines.
+fn fuzz_uses(target: &str) -> BTreeSet<String> {
+    let files: Vec<(bool, String)> = std::fs::read_dir(repo_root().join(FFI_SOURCES))
+        .expect("the sources are read")
+        .map(|entry| entry.expect("an entry").file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| is_rust(name))
+        .map(|name| {
+            let text = read_source(&format!("{FFI_SOURCES}/{name}"));
+            (FFI_WHOLE.contains(&name.as_str()), text)
+        })
+        .collect();
+    let mut texts = BTreeSet::new();
+    for name in code_words(target) {
+        if !name.starts_with("oxi_") {
+            continue;
+        }
+        let head = format!("\npub unsafe extern \"C\" fn {name}(");
+        let safe = head.replace("unsafe ", "");
+        let (whole, text, body) = files
+            .iter()
+            .find_map(|(whole, text)| {
+                let body = text.split_once(&head).or_else(|| text.split_once(&safe))?.1;
+                Some((*whole, text, body))
+            })
+            .unwrap_or_else(|| panic!("no source of oxicrypt-ffi defines {name}"));
+        let body = body.split("\n}\n").next().unwrap_or_default();
+        texts.insert(if whole { body } else { text.as_str() });
+    }
+    named_crates(texts.into_iter().map(str::to_owned))
+}
+
+/// Each fuzz target of the repository with its package, from the manifests.
+fn fuzz_targets() -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    for entry in std::fs::read_dir(repo_root().join("crates")).expect("the crates are listed") {
+        let package = entry.expect("an entry").file_name();
+        let package = package.to_string_lossy().into_owned();
+        let manifest = format!("crates/{package}/fuzz/Cargo.toml");
+        if !repo_root().join(&manifest).exists() {
+            continue;
+        }
+        for table in read_source(&manifest).split("\n[[bin]]\n").skip(1) {
+            let name = table
+                .lines()
+                .find_map(|line| line.strip_prefix("name = \"")?.strip_suffix('"'));
+            found.insert(
+                name.expect("a target has a name").to_owned(),
+                package.clone(),
+            );
+        }
+    }
+    found
+}
+
+/// The table `targets` of the script `text`: each target with its package.
+fn fuzz_table(text: &str) -> BTreeMap<String, String> {
+    text.split_once("\ntargets='\n")
+        .and_then(|(_, rest)| rest.split_once("\n'\n"))
+        .map(|(table, _)| {
+            table
+                .lines()
+                .filter_map(|line| {
+                    let mut words = line.split_whitespace().map(str::to_owned);
+                    Some((words.next()?, words.next()?))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Where `list` differs from `expected`, in either direction.
@@ -564,6 +674,7 @@ fn list_faults(
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "three lists, and a table of faults")]
 fn gate_scope_lists_match_cargo() {
     let scope = read_source(SCOPE);
     let mut known: BTreeMap<String, Crates> = BTreeMap::new();
@@ -588,6 +699,7 @@ fn gate_scope_lists_match_cargo() {
     // Each part, by the packages its commands name.
     let script = read_source(MIRI);
     let lines = script_lines(&script);
+    let mut tested: BTreeMap<String, Crates> = BTreeMap::new();
     let miri: BTreeMap<String, Crates> = miri_parts(&lines)
         .into_iter()
         .map(|part| {
@@ -598,6 +710,8 @@ fn gate_scope_lists_match_cargo() {
                 .map(str::to_owned)
                 .collect();
             assert!(!named.is_empty(), "{part} names no crate");
+            let short = |name: &String| name.trim_start_matches("oxicrypt-").to_owned();
+            tested.insert(part.to_owned(), named.iter().map(short).collect());
             let packages = if named.contains("oxicrypt-ffi") {
                 &ffi
             } else {
@@ -623,22 +737,59 @@ fn gate_scope_lists_match_cargo() {
             (package.to_owned(), closure(packages))
         })
         .collect();
-    assert!(!miri.is_empty() && !kani.is_empty());
+    // Each target of a fuzz crate. One of `oxicrypt-ffi` by the functions it
+    // calls and by the packages its script builds, and one of another package by
+    // that package.
+    let built = |script: &str| -> BTreeSet<String> {
+        script
+            .split_whitespace()
+            .zip(script.split_whitespace().skip(1))
+            .filter(|(option, name)| *option == "-p" && name.starts_with("oxicrypt-"))
+            .map(|(_, name)| name.to_owned())
+            .collect()
+    };
+    let runner = built(&read_source("crates/oxicrypt-ffi/fuzz/run-handles.sh"));
+    assert!(runner.contains("oxicrypt-integrity-sign"), "{runner:?}");
+    let targets = fuzz_targets();
+    assert_eq!(fuzz_table(&read_source(FUZZ)), targets);
+    let fuzz: BTreeMap<String, Crates> = targets
+        .iter()
+        .map(|(target, package)| {
+            let mut packages = BTreeSet::from([package.clone()]);
+            if package == "oxicrypt-ffi" {
+                packages.extend(runner.iter().cloned());
+                // The target and what it shares with the others.
+                for file in [target, "shared"] {
+                    let source = format!("crates/{package}/fuzz/fuzz_targets/{file}.rs");
+                    packages.extend(fuzz_uses(&read_source(&source)));
+                }
+            }
+            (target.clone(), closure(&packages))
+        })
+        .collect();
+    assert!(!miri.is_empty() && !kani.is_empty() && !fuzz.is_empty());
 
+    for (name, expected) in [
+        ("miri_scope", &miri),
+        ("kani_scope", &kani),
+        ("fuzz_scope", &fuzz),
+    ] {
+        assert_eq!(
+            list_faults(&scope_list(&scope, name), expected),
+            Vec::<String>::new(),
+            "{name}"
+        );
+    }
     assert_eq!(
-        list_faults(&scope_list(&scope, "miri_scope"), &miri),
-        Vec::<String>::new()
-    );
-    assert_eq!(
-        list_faults(&scope_list(&scope, "kani_scope"), &kani),
+        list_faults(&tested_by_miri(&scope), &tested),
         Vec::<String>::new()
     );
 
     // A crate left out, one too many, a line left out, and no list.
     for (from, to, name) in [
-        ("\naes      aes aes-accel ", "\naes      aes ", "aes"),
-        ("\nhmac     hmac ", "\nhmac     hmac rsa ", "hmac"),
-        ("\nxof      ", "\nother    ", "other"),
+        ("\naes      aes + aes-accel ", "\naes      aes + ", "aes"),
+        ("\nhmac     hmac + ", "\nhmac     hmac + rsa ", "hmac"),
+        ("\nxof      xof ", "\nother    xof ", "other"),
     ] {
         let faults = list_faults(&scope_list(&changed(&scope, from, to), "miri_scope"), &miri);
         assert!(
@@ -646,6 +797,40 @@ fn gate_scope_lists_match_cargo() {
             "{from} -> {to}: {faults:?}"
         );
     }
+    // A crate whose tests a part runs moved after the `+`.
+    let moved = changed(
+        &scope,
+        " zeroize + imageread sha",
+        " + imageread sha zeroize",
+    );
+    let faults = list_faults(&tested_by_miri(&moved), &tested);
+    assert!(faults.iter().any(|f| f.starts_with("base: ")), "{faults:?}");
+    // A target that is in a manifest and in no list, and a call of a function
+    // from another family.
+    for (from, to, name) in [
+        ("\nhash_handles ", "\nother ", "hash_handles"),
+        (
+            "\naes_handles      aes aes-accel cmac ",
+            "\naes_handles      aes aes-accel ",
+            "aes_handles",
+        ),
+        (
+            "\nestimators       hmac ",
+            "\nestimators       ",
+            "estimators",
+        ),
+    ] {
+        let faults = list_faults(&scope_list(&changed(&scope, from, to), "fuzz_scope"), &fuzz);
+        assert!(
+            faults.iter().any(|f| f.starts_with(&format!("{name}: "))),
+            "{from} -> {to}: {faults:?}"
+        );
+    }
+    assert!(fuzz_uses("fn f() { oxi_ml_kem_1024_expand_key(); }").contains("oxicrypt-ml-kem"));
+    assert_ne!(
+        fuzz_table(&changed(&read_source(FUZZ), "\nestimators ", "\nother ")),
+        targets
+    );
     assert_eq!(
         list_faults(&scope_list(&scope, "no_scope"), &kani).len(),
         kani.len()

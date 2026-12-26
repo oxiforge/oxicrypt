@@ -1273,7 +1273,8 @@ fn jobs(text: &str) -> Vec<(String, String)> {
 
 /// The start of the script of a step whose commands fail when they pass no
 /// test, the space collapsed.
-const RAN: &str = "set -euo pipefail ran() { \"$@\" --color never 2>&1 | tee \"$RUNNER_TEMP/ran.log\" \
+const RAN: &str = "set -euo pipefail ran() { \
+    if scripts/gate-scope.sh --unaffected \"$5\"; then return 0; fi \"$@\" --color never 2>&1 | tee \"$RUNNER_TEMP/ran.log\" \
     grep -Eq \"test result: ok\\. [1-9][0-9]* passed\" \"$RUNNER_TEMP/ran.log\" \
     || { echo \"no test passed: $*\" >&2; return 1; } }";
 
