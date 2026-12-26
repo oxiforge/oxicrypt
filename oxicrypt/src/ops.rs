@@ -1,5 +1,5 @@
 //! The wrapped services, apart from the digest, HMAC and SHAKE services of
-//! `hash.rs`.
+//! `hash.rs` and the TLS record keys of `tls_record.rs`.
 
 use core::ffi::{CStr, c_char, c_int};
 use core::ptr::{self, NonNull};
@@ -62,9 +62,10 @@ pub(crate) fn gcm_text_len(len: usize) -> Result<(), Error> {
 /// The pointer for an input slice: NULL for an empty slice, which the header
 /// permits wherever a length accompanies the pointer, the key bytes of an
 /// AES key constructor and of an HMAC function, the received MAC of
-/// `oxi_hmac_verify` and the two strings of `oxi_secret_eq` apart. Those are
-/// passed by their own pointer, so an empty key or MAC is refused for its
-/// length, and two empty strings are compared.
+/// `oxi_hmac_verify`, the record of `oxi_aes_tls13_open` and
+/// `oxi_aes_tls12_open` and the two strings of `oxi_secret_eq` apart. Those
+/// are passed by their own pointer, so an empty key, MAC or record is refused
+/// for its length, and two empty strings are compared.
 pub(crate) fn input(bytes: &[u8]) -> *const u8 {
     if bytes.is_empty() {
         ptr::null()

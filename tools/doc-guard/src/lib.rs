@@ -1966,6 +1966,10 @@ mod tests {
                 "Module::aes_cbc_key",
                 "Module::aes_ctr_key",
                 "Module::aes_kw_key",
+                "Module::aes_tls13_seal_key",
+                "Module::aes_tls13_open_key",
+                "Module::aes_tls12_seal_key",
+                "Module::aes_tls12_open_key",
             ],
             "NotOperational Internal InvalidInput AlgorithmRestricted NotOperational \
              NullPointer",
@@ -2074,6 +2078,38 @@ mod tests {
             AES_MODULE,
             &["Module::aes_cmac_verify"],
             "NotOperational InvalidTagLength TagMismatch NotOperational",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_tls13_seal"],
+            "InvalidInput NotOperational InvalidInput KeyExhausted InvalidInput \
+             InvalidPayloadLength BufferTooSmall Internal NotOperational Internal",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_tls12_seal"],
+            "NotOperational InvalidInput KeyExhausted InvalidPayloadLength BufferTooSmall \
+             Internal NotOperational Internal",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_tls13_open"],
+            "NotOperational InvalidInput KeyExhausted InvalidPayloadLength LengthMismatch \
+             BufferTooSmall Internal TagMismatch InvalidInput NotOperational Internal",
+        ),
+        (
+            AES_MODULE,
+            &["Module::aes_tls12_open"],
+            "NotOperational InvalidInput KeyExhausted InvalidPayloadLength LengthMismatch \
+             BufferTooSmall Internal TagMismatch NotOperational Internal",
+        ),
+        (
+            AES_MODULE,
+            &[
+                "Module::aes_tls13_records_left",
+                "Module::aes_tls12_records_left",
+            ],
+            "NotOperational InvalidInput NotOperational",
         ),
     ];
 
@@ -2418,7 +2454,7 @@ mod tests {
                 in_module(CMAC_CRATE),
                 in_module(AES_MODULE)
             ),
-            (46, 3, 33),
+            (46, 3, 43),
             "the fallible AES and CMAC functions of the crates"
         );
 
@@ -2494,7 +2530,7 @@ mod tests {
             }
         }
         assert!(faults.is_empty(), "{}", faults.join("\n"));
-        assert_eq!(checked.len(), 123);
+        assert_eq!(checked.len(), 133);
     }
 
     /// The three warnings a caller acts on are in the documentation. The

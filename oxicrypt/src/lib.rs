@@ -170,6 +170,11 @@
 //! length, the AES method checks the slice's size, and on a module that is
 //! not operational it returns [`Error::NotOperational`] in place of the size
 //! error.
+//! The records of a TLS connection have keys of their own, [`AesTls13Key`]
+//! and [`AesTls12Key`], one for each direction, built from 16 or 32 key bytes
+//! to seal or to open. A key holds the sequence number, and one call seals or
+//! opens a whole record under AES-GCM ([`Module::aes_tls13_seal`],
+//! [`Module::aes_tls13_open`] and the same two for TLS 1.2).
 //! The module's DRBGs are reached through [`Drbg`], which the module seeds
 //! from its own entropy source when [`Drbg::instantiate`] and
 //! [`Drbg::reseed`] are called; [`Module::entropy_on_demand_test`] runs that
@@ -435,6 +440,18 @@
 //! - `oxi_aes_xts_key_free`
 //! - `oxi_aes_xts_encrypt`
 //! - `oxi_aes_xts_decrypt`
+//! - `oxi_aes_tls13_seal_key_new`
+//! - `oxi_aes_tls13_open_key_new`
+//! - `oxi_aes_tls13_seal`
+//! - `oxi_aes_tls13_open`
+//! - `oxi_aes_tls13_key_records_left`
+//! - `oxi_aes_tls13_key_free`
+//! - `oxi_aes_tls12_seal_key_new`
+//! - `oxi_aes_tls12_open_key_new`
+//! - `oxi_aes_tls12_seal`
+//! - `oxi_aes_tls12_open`
+//! - `oxi_aes_tls12_key_records_left`
+//! - `oxi_aes_tls12_key_free`
 //! - `oxi_hmac_drbg_sha256_new_rbg`
 //! - `oxi_hmac_drbg_sha384_new_rbg`
 //! - `oxi_hmac_drbg_sha512_new_rbg`
@@ -510,6 +527,7 @@ mod ops;
 mod platform;
 mod secret;
 mod sys;
+mod tls_record;
 
 #[cfg(test)]
 mod tests;
@@ -530,6 +548,7 @@ pub use secret::{
     MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
     Plaintext, SharedSecret, Tls12MasterSecret,
 };
+pub use tls_record::{AesTls12Key, AesTls13Key};
 
 /// The ABI number of the C interface this crate was built against.
 pub const OXI_ABI_VERSION: i32 = 4;

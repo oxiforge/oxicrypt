@@ -3,9 +3,11 @@
 //! functions accept and refuse. Also the
 //! DRBG functions the C header declares: the module-seeded
 //! ones present and no caller-seeded one; the AES functions: the per-mode
-//! key handle ones present and none of the `oxi_aes256_` family; the ML-DSA
-//! and ML-KEM functions, each one named by the safe layer; and the ABI
-//! number the crate is built against.
+//! key handle ones present and none of the `oxi_aes256_` family; the functions
+//! of the TLS record keys, each one named by the safe layer and in the
+//! crate's list of wrapped functions; the ML-DSA and ML-KEM functions, each
+//! one named by the safe layer; and the ABI number the crate is built
+//! against.
 
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
@@ -462,6 +464,40 @@ fn the_header_declares_the_aes_symbols() {
         AES_SYMBOLS.len(),
         "AES functions in the header: {aes:?}"
     );
+}
+
+/// The twelve functions of the TLS record keys that the header declares are
+/// the ones `tls_record.rs` names outside a comment, and each is in the list
+/// of wrapped functions in the crate's documentation.
+#[test]
+fn the_tls_record_functions_are_wrapped() {
+    let is_record = |n: &String| n.starts_with("oxi_aes_tls1");
+    let declared: BTreeSet<String> = header_function_names()
+        .into_iter()
+        .filter(is_record)
+        .collect();
+    assert_eq!(declared.len(), 12, "declared {declared:?}");
+
+    let source = |file: &str| {
+        let path = format!("{}/src/{file}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read_to_string(path).unwrap()
+    };
+    assert_eq!(
+        named_functions(&source("tls_record.rs")),
+        declared,
+        "the functions `oxicrypt::tls_record` names differ"
+    );
+
+    let lib = source("lib.rs");
+    let begin = lib.find("<!-- wrapped:begin -->").unwrap();
+    let end = lib.find("<!-- wrapped:end -->").unwrap();
+    let documented: BTreeSet<String> = lib[begin..end]
+        .lines()
+        .filter_map(|l| l.strip_prefix("//! - `")?.strip_suffix('`'))
+        .map(str::to_owned)
+        .filter(is_record)
+        .collect();
+    assert_eq!(documented, declared, "the wrapped list differs");
 }
 
 /// Whether `name` is a function of the digest, HMAC and SHAKE family, whose

@@ -473,22 +473,25 @@ handshake and sets the new keys, or ends the connection.
 ### TLS records through the C library
 
 `OxiAesTls13Key` and `OxiAesTls12Key` are the two record keys as opaque handles,
-with six functions each.
+with six functions each. In the `oxicrypt` crate they are `AesTls13Key` and
+`AesTls12Key`, with five methods of `Module` each.
 
-| Function, for `v` either `tls13` or `tls12` | Purpose |
-|---|---|
-| `oxi_aes_<v>_seal_key_new` | A handle that seals, from the key and the IV value or salt |
-| `oxi_aes_<v>_open_key_new` | A handle that opens; the TLS 1.3 one takes `skip_bytes`, 0 for every key but that of a server that skips rejected early data |
-| `oxi_aes_<v>_seal` | One record from content, type and, for TLS 1.3, padding |
-| `oxi_aes_<v>_open` | The content of one record, its type and its length |
-| `oxi_aes_<v>_key_records_left` | The records the key can still seal or open |
-| `oxi_aes_<v>_key_free` | Zeroize and release the handle; NULL is accepted |
+| Function, for `v` either `tls13` or `tls12` | `oxicrypt` crate | Purpose |
+|---|---|---|
+| `oxi_aes_<v>_seal_key_new` | `Module::aes_<v>_seal_key` | A handle that seals, from the key and the IV value or salt |
+| `oxi_aes_<v>_open_key_new` | `Module::aes_<v>_open_key` | A handle that opens; the TLS 1.3 one takes `skip_bytes`, 0 for every key but that of a server that skips rejected early data |
+| `oxi_aes_<v>_seal` | `Module::aes_<v>_seal` | One record from content, type and, for TLS 1.3, padding |
+| `oxi_aes_<v>_open` | `Module::aes_<v>_open` | The content of one record, its type and its length |
+| `oxi_aes_<v>_key_records_left` | `Module::aes_<v>_records_left` | The records the key can still seal or open |
+| `oxi_aes_<v>_key_free` | `Drop` | Zeroize and release the handle; NULL is accepted |
 
-Limits and closing are those of the Rust keys. A handle serves one call at a
-time, and a call that finds it in use returns `Busy = 32` and changes nothing.
-A handle that another process built returns `InvalidInput = 5`. A buffer that is
-too short returns `BufferTooSmall = 11`, where the Rust functions return
-`LengthMismatch`.
+Limits and closing are those of `Tls13RecordKey` and `Tls12RecordKey`. A handle
+serves one call at a time, and a call that finds it in use returns `Busy = 32` and
+changes nothing; the types of the `oxicrypt` crate cannot be shared between
+threads, so none of its calls does. A handle that another process built returns
+`InvalidInput = 5`. A buffer that is too short returns `BufferTooSmall = 11`, from
+the C functions and in the `oxicrypt` crate, where the functions of
+`oxicrypt-aes` return `LengthMismatch`.
 
 ### ECB
 

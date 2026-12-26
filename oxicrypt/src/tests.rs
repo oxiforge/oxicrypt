@@ -373,6 +373,7 @@ fn documented_wrapped_list_is_what_the_safe_layer_calls() {
         "ops.rs",
         "platform.rs",
         "secret.rs",
+        "tls_record.rs",
         "lib.rs",
     ] {
         let src = crate_file(&format!("src/{file}"));
@@ -939,7 +940,8 @@ mod forbidden_traits {
         Plaintext, SharedSecret, Tls12MasterSecret,
     };
     use crate::{
-        AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, AesXtsKey, Drbg,
+        AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, AesTls12Key, AesTls13Key,
+        AesXtsKey, Drbg,
     };
     use core::hash::Hash;
 
@@ -950,6 +952,8 @@ mod forbidden_traits {
     assert_not_impl!(AesKwKey: Clone, Copy);
     assert_not_impl!(AesCmacKey: Clone, Copy);
     assert_not_impl!(AesXtsKey: Clone, Copy);
+    assert_not_impl!(AesTls13Key: Clone, Copy, Sync);
+    assert_not_impl!(AesTls12Key: Clone, Copy, Sync);
     assert_not_impl!(Drbg: Clone, Copy, Sync);
     assert_not_impl!(HkdfSha256Prk: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(HkdfSha384Prk: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);

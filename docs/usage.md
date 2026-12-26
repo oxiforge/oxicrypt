@@ -410,6 +410,29 @@ the early data. Use a handle from one thread at a time, or retry on `Busy = 32`,
 and never in a child of the process that built it. The header lists, at each of
 the two types, what the TLS implementation that calls them has to do.
 
+### TLS records with the `oxicrypt` crate
+
+```rust
+// `module` is what `Module::init` returned.
+let mut sealing = module.aes_tls13_seal_key(&write_key, &write_iv)?;
+let mut record = vec![0u8; content.len() + 22];
+let record_len = module.aes_tls13_seal(&mut sealing, 23, &content, 0, &mut record)?;
+
+let mut opening = module.aes_tls13_open_key(&read_key, &read_iv, 0)?;
+let mut plain = vec![0u8; 16384 + 1];
+let (content_type, len) = module.aes_tls13_open(&mut opening, &received, &mut plain)?;
+let content = &plain[..len];
+```
+
+The last argument of `aes_tls13_open_key` is 0 for every key but that of a server
+that skips rejected early data, which derives it from its `max_early_data_size`.
+`module.aes_tls13_records_left(&sealing)?` tells when a key update is due. The five
+`aes_tls12_*` methods do the same for TLS 1.2, with a 4-byte salt and without the
+padding and the early data. On an error the output is zeroized, and the
+documentation of each method says whether the key can still be used. A key is
+zeroized and released when it is dropped. What the TLS implementation has to do is
+the same as in C, and the header is the place that lists it.
+
 ### Key wrapping (SP 800-38F)
 
 ```rust

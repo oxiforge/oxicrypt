@@ -164,9 +164,9 @@ fn an_over_long_drbg_request_on_a_module_not_operational_is_not_operational() {
 /// Each call `probe aes-sizes` makes: its name in the output, whose first
 /// word is the method, and the error and output state an operational module
 /// gives it. The slice is a byte too short, or a byte too long where the name
-/// says so. The KWP methods pass their output's length to the library, which
-/// refuses it.
-const AES_SIZE_CALLS: [(&str, &str); 24] = [
+/// says so. The KWP methods and those of the TLS records pass their output's
+/// length to the library, which refuses it.
+const AES_SIZE_CALLS: [(&str, &str); 28] = [
     ("aes_gcm_seal", "LengthMismatch output=zeroed"),
     ("aes_gcm_open", "LengthMismatch output=zeroed"),
     ("aes_ccm_seal ciphertext", "LengthMismatch output=zeroed"),
@@ -194,10 +194,14 @@ const AES_SIZE_CALLS: [(&str, &str); 24] = [
     ("aes_kwp_unwrap_inverse", "BufferTooSmall output=zeroed"),
     ("aes_cmac", "LengthMismatch output=zeroed"),
     ("aes_cmac_verify", "InvalidTagLength output=none"),
+    ("aes_tls13_seal", "BufferTooSmall output=zeroed"),
+    ("aes_tls13_open", "BufferTooSmall output=zeroed"),
+    ("aes_tls12_seal", "BufferTooSmall output=zeroed"),
+    ("aes_tls12_open", "BufferTooSmall output=zeroed"),
 ];
 
 /// The AES key constructors, in the order `probe aes-empty-keys` calls them.
-const AES_KEY_METHODS: [&str; 10] = [
+const AES_KEY_METHODS: [&str; 14] = [
     "aes_gcm_key",
     "aes_gcm_key_with_count",
     "aes_gcm_key_with_limit",
@@ -208,15 +212,21 @@ const AES_KEY_METHODS: [&str; 10] = [
     "aes_xts_key",
     "aes_kw_key",
     "aes_cmac_key",
+    "aes_tls13_seal_key",
+    "aes_tls13_open_key",
+    "aes_tls12_seal_key",
+    "aes_tls12_open_key",
 ];
 
 /// The AES methods that take neither a key slice nor an output, tag or MAC
 /// slice whose size is checked.
-const AES_OTHER_METHODS: [&str; 4] = [
+const AES_OTHER_METHODS: [&str; 6] = [
     "aes_gcm_invocations",
     "aes_ccm_invocations",
     "aes_gcm_seal_vec",
     "aes_gcm_open_vec",
+    "aes_tls13_records_left",
+    "aes_tls12_records_left",
 ];
 
 /// Every source file under the crate's `src`, its line comments removed and
@@ -308,7 +318,7 @@ fn every_aes_method_is_listed() {
         "the drop of `Plaintext` is not `wipe(&mut self.bytes);`"
     );
     found.sort_unstable();
-    assert_eq!(found.len(), 33);
+    assert_eq!(found.len(), 43);
 
     let mut listed: Vec<&str> = AES_SIZE_CALLS
         .iter()
@@ -343,9 +353,10 @@ fn an_aes_slice_of_the_wrong_size_is_refused_for_its_size() {
 /// On a module that is not operational the same calls return
 /// `NotOperational`, and the output is zeroized. The shim reports the module
 /// operational to `Module::init` and not operational from then on; the keys
-/// come from the library, which is operational. The four KWP functions are
-/// the shim's: each writes its output and returns status 1, which the method
-/// reports without a check of its own.
+/// come from the library, which is operational. The four KWP functions and
+/// the four that seal or open a TLS record are the shim's: each writes its
+/// output and returns status 1, which the method reports without a check of
+/// its own.
 #[test]
 fn an_aes_slice_of_the_wrong_size_on_a_module_not_operational_is_not_operational() {
     let so = shim(
@@ -355,7 +366,17 @@ fn an_aes_slice_of_the_wrong_size_on_a_module_not_operational_is_not_operational
          #define KWP(name) int oxi_aes_kwp_##name(const void *key, const uint8_t *in, \\\n\
              uintptr_t in_len, uint8_t *out, uintptr_t out_cap, uintptr_t *written) \\\n\
          { memset(out, 0x5A, out_cap); return 1; }\n\
-         KWP(wrap)\nKWP(unwrap)\nKWP(wrap_inverse)\nKWP(unwrap_inverse)\n",
+         KWP(wrap)\nKWP(unwrap)\nKWP(wrap_inverse)\nKWP(unwrap_inverse)\n\
+         int oxi_aes_tls13_seal(void *key, uint8_t type, const uint8_t *in, uintptr_t in_len,\n\
+             uintptr_t padding, uint8_t *out, uintptr_t out_cap, uintptr_t *written)\n\
+         { memset(out, 0x5A, out_cap); return 1; }\n\
+         int oxi_aes_tls12_seal(void *key, uint8_t type, const uint8_t *in, uintptr_t in_len,\n\
+             uint8_t *out, uintptr_t out_cap, uintptr_t *written)\n\
+         { memset(out, 0x5A, out_cap); return 1; }\n\
+         #define OPEN(name) int oxi_aes_##name##_open(void *key, const uint8_t *in, \\\n\
+             uintptr_t in_len, uint8_t *out, uintptr_t out_cap, uint8_t *type, uintptr_t *written) \\\n\
+         { memset(out, 0x5A, out_cap); return 1; }\n\
+         OPEN(tls13)\nOPEN(tls12)\n",
     );
     let (lines, ok) = run_with_shim(&so, &["aes-sizes", "1"]);
     let expected = after_init(AES_SIZE_CALLS.iter().map(|(name, result)| {

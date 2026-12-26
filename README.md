@@ -69,8 +69,8 @@ admits SHA-384 and not SHA-256; the how-to uses `Unrestricted`, which admits
 every approved algorithm, because its first result is a SHA-256 digest.
 
 The crate wraps part of the C functions, among them SHA-384, HKDF, PBKDF2, the
-SP 800-108 KDFs, AES-256-GCM, HMAC-DRBG, ML-KEM-1024, ML-DSA-87 and the TLS 1.2
-and 1.3 key derivations. [`oxicrypt/README.md`](oxicrypt/README.md) gives the
+SP 800-108 KDFs, AES-256-GCM, HMAC-DRBG, ML-KEM-1024, ML-DSA-87, and the key
+derivations and records of TLS 1.2 and 1.3. [`oxicrypt/README.md`](oxicrypt/README.md) gives the
 run-time search path and the build variables, and
 [Building and signing your own module](docs/integrity-signing.md#from-rust-through-the-shared-library)
 how to build and sign a library of your own for it.

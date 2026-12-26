@@ -2534,7 +2534,7 @@ types:
       - name: NullPointer
         description: "Code 10: a required pointer was null."
       - name: BufferTooSmall
-        description: "Code 11: an output buffer was smaller than the documented minimum, or than the wrapped or unwrapped length of AES-KWP."
+        description: "Code 11: an output buffer was smaller than the documented minimum, than the wrapped or unwrapped length of AES-KWP, or than what the seal or open of a TLS record needs."
       - name: OutputTooLong
         description: "Code 12, or a requested length over a bound the crate checks before allocating or calling."
       - name: NotBlockAligned
@@ -2542,15 +2542,15 @@ types:
       - name: InvalidIvLength
         description: "Code 21, which the library returns from no function."
       - name: TagMismatch
-        description: "Code 22 from an AES or HMAC function: a GCM or CCM tag, a CMAC, an HMAC, or a KW or KWP integrity check value did not verify; a CCM decryption also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce."
+        description: "Code 22 from an AES or HMAC function: a GCM or CCM tag, the tag of a TLS record, a CMAC, an HMAC, or a KW or KWP integrity check value did not verify; a CCM decryption also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce; a TLS record key is closed by it, unless it is a TLS 1.3 key that is still skipping."
       - name: LengthMismatch
-        description: "Code 23: an AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, or an AES-XTS input is not of the key's data unit length; or an output slice that is not the length the operation writes, refused before calling."
+        description: "Code 23: an AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, an AES-XTS input is not of the key's data unit length, or a TLS record is too short or not of the length its header states; or an output slice that is not the length the operation writes, refused before calling."
       - name: InvalidNonceLength
         description: "Code 24: the nonce of an AES-CCM encryption is outside 7 to 13 bytes."
       - name: InvalidTagLength
         description: "Code 25, which the library returns from no function; aes_ccm_open and aes_cmac_verify return it, without calling the library, when the tag or MAC to verify is not the key's fixed length."
       - name: InvalidPayloadLength
-        description: "Code 26: an AES input was longer than the mode permits, or an AES-CBC input was empty; or a GCM text too long to allocate an output for, refused before calling."
+        description: "Code 26: an AES input was longer than the mode permits, an AES-CBC input was empty, or a TLS record is longer than its version permits; or a GCM text too long to allocate an output for, refused before calling."
       - name: InvalidAadLength
         description: "Code 27: the associated data of an AES-GCM call is longer than 2^61 - 1 bytes."
       - name: IntegrityUnverified
@@ -2566,7 +2566,7 @@ types:
       - name: EntropyUnavailable
         description: "Code 33: the entropy source failed while seeding or testing, and the module has entered its error state."
       - name: KeyExhausted
-        description: "Code 34: the key cannot serve the call within the number of invocations its mode permits under one key; the output slice is zeroed; an AES-GCM key has reached its limit and stays exhausted, while an AES-CCM key refuses a call that would take its count past 2^61 block-cipher invocations and leaves the count as it was, so a shorter message may still succeed."
+        description: "Code 34: the key cannot serve the call within the number of invocations its mode permits under one key; the output slice is zeroed; an AES-GCM key has reached its limit and stays exhausted, while an AES-CCM key refuses a call that would take its count past 2^61 block-cipher invocations and leaves the count as it was, so a shorter message may still succeed; a TLS record key has reached its limit or an earlier failure has closed it, and it stays so."
       - name: Internal
         description: "Code 255: the library could not allocate a handle or its staging memory, or met a case that should not happen; or the library reported a result that cannot be right."
       - name: SignatureInvalid
@@ -2781,6 +2781,24 @@ types:
     module: oxicrypt
     kind: opaque
     description: "A CMAC key held by the library with its MAC length, freed exactly once when dropped; Send and Sync."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: false
+
+  - name: AesTls13Key
+    module: oxicrypt
+    kind: opaque
+    description: "An AES-GCM key held by the library, with its sequence number, for the records of one direction of a TLS 1.3 connection, built to seal or to open and freed exactly once when dropped; Send and not Sync; what ends a key and what its caller has to do is in the header's documentation of OxiAesTls13Key."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: false
+
+  - name: AesTls12Key
+    module: oxicrypt
+    kind: opaque
+    description: "An AES-GCM key held by the library, with its sequence number, for the records of one direction of a TLS 1.2 connection, built to seal or to open and freed exactly once when dropped; Send and not Sync; what ends a key and what its caller has to do is in the header's documentation of OxiAesTls12Key."
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -33256,6 +33274,284 @@ functions:
     security:
       constant_time: false
       handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::aes_tls13_seal_key"
+    module: oxicrypt
+    description: "A key that seals the records of one direction of a TLS 1.3 connection, from its traffic key and its 12-byte IV value; calls oxi_aes_tls13_seal_key_new and makes no copy of the key; the same key bytes must never be set to seal a second time."
+    signature: "pub fn Module::aes_tls13_seal_key(self, key: &[u8], iv: &[u8; 12]) -> Result<AesTls13Key, Error>"
+    returns:
+      type: "Result<AesTls13Key, Error>"
+      description: "The key handle."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a key of the wrong length."
+        - name: Internal
+          condition: "The library could not allocate the handle."
+        - name: InvalidInput
+          condition: "The key is not 16 or 32 bytes."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not allow the key size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::aes_tls13_open_key"
+    module: oxicrypt
+    description: "A key that opens the records of one direction of a TLS 1.3 connection, from its traffic key and its 12-byte IV value; calls oxi_aes_tls13_open_key_new and makes no copy of the key; skip_bytes is 0 for every key but that of a server that skips rejected early data, which derives it from its max_early_data_size and whose key then tolerates that many bytes of records, counted without their 5-byte headers, whose tag does not verify, until it opens one; no value of it is refused."
+    signature: "pub fn Module::aes_tls13_open_key(self, key: &[u8], iv: &[u8; 12], skip_bytes: u64) -> Result<AesTls13Key, Error>"
+    returns:
+      type: "Result<AesTls13Key, Error>"
+      description: "The key handle."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a key of the wrong length."
+        - name: Internal
+          condition: "The library could not allocate the handle."
+        - name: InvalidInput
+          condition: "The key is not 16 or 32 bytes."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not allow the key size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::aes_tls13_seal"
+    module: oxicrypt
+    description: "Seals one TLS 1.3 record (RFC 8446 section 5.2) of content, its type and padding zero bytes into the front of record_out, under the key's next sequence number; calls oxi_aes_tls13_seal with the slice's length as its capacity, and record_out is zeroed on every error."
+    signature: "pub fn Module::aes_tls13_seal(self, key: &mut AesTls13Key, content_type: u8, content: &[u8], padding: usize, record_out: &mut [u8]) -> Result<usize, Error>"
+    returns:
+      type: "Result<usize, Error>"
+      description: "The length of the record, content.len() + padding + 22."
+      error_variants:
+        - name: InvalidInput
+          condition: "padding is above isize::MAX; the key is as it was."
+        - name: NotOperational
+          condition: "The module is not operational; the key is as it was."
+        - name: InvalidInput
+          condition: "Another process built the key, or it was built to open; the key is as it was."
+        - name: KeyExhausted
+          condition: "The key is closed or has sealed 23,726,566 records."
+        - name: InvalidInput
+          condition: "content_type is 0; the key is as it was."
+        - name: InvalidPayloadLength
+          condition: "Content and padding together are over 2^14 bytes; the key is as it was."
+        - name: BufferTooSmall
+          condition: "record_out is shorter than the record; the key is as it was."
+        - name: Internal
+          condition: "The library could not allocate its staging memory; the key is as it was."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; the key is closed if its sequence number was taken."
+        - name: Internal
+          condition: "The library reported a length record_out does not have; the sequence number is spent."
+    thread_safety: "not-thread-safe; AesTls13Key is Send and not Sync"
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::aes_tls13_open"
+    module: oxicrypt
+    description: "Opens one whole TLS 1.3 record (RFC 8446 section 5.2) under the key's next sequence number into the front of content_out, which has to hold record.len() - 21 bytes; calls oxi_aes_tls13_open with the slice's length as its capacity, and content_out is zeroed on every error."
+    signature: "pub fn Module::aes_tls13_open(self, key: &mut AesTls13Key, record: &[u8], content_out: &mut [u8]) -> Result<(u8, usize), Error>"
+    returns:
+      type: "Result<(u8, usize), Error>"
+      description: "The content type and the length of the content, without its type and padding."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; the key is as it was."
+        - name: InvalidInput
+          condition: "Another process built the key, or it was built to seal; the key is as it was."
+        - name: KeyExhausted
+          condition: "The key is closed or has opened 2^64 - 1 records."
+        - name: InvalidPayloadLength
+          condition: "The record's length field is over 2^14 + 17; the key is as it was."
+        - name: LengthMismatch
+          condition: "The record is shorter than its header, or its length field is under 17 or is not the number of bytes after the header; the key is as it was."
+        - name: BufferTooSmall
+          condition: "content_out is shorter than record.len() - 21; the key is as it was."
+        - name: Internal
+          condition: "The library could not allocate its staging memory; the key is as it was."
+        - name: TagMismatch
+          condition: "The record did not verify; the key is closed unless it is still skipping."
+        - name: InvalidInput
+          condition: "The record verified and holds no content type; the key is closed."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; the key is as it was if the tag was not yet checked."
+        - name: Internal
+          condition: "The library reported a length content_out does not have; the sequence number is spent."
+    thread_safety: "not-thread-safe; AesTls13Key is Send and not Sync"
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::aes_tls13_records_left"
+    module: oxicrypt
+    description: "The records the key can still seal or open, which leaves the key as it was; calls oxi_aes_tls13_key_records_left."
+    signature: "pub fn Module::aes_tls13_records_left(self, key: &AesTls13Key) -> Result<u64, Error>"
+    returns:
+      type: "Result<u64, Error>"
+      description: "The count, 0 for a key that is closed or at its limit."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: InvalidInput
+          condition: "Another process built the key."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: "not-thread-safe; AesTls13Key is Send and not Sync"
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::aes_tls12_seal_key"
+    module: oxicrypt
+    description: "A key that seals the records of one direction of a TLS 1.2 connection, from its write key and its 4-byte salt; calls oxi_aes_tls12_seal_key_new and makes no copy of the key; the same key bytes must never be set to seal a second time."
+    signature: "pub fn Module::aes_tls12_seal_key(self, key: &[u8], salt: &[u8; 4]) -> Result<AesTls12Key, Error>"
+    returns:
+      type: "Result<AesTls12Key, Error>"
+      description: "The key handle."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a key of the wrong length."
+        - name: Internal
+          condition: "The library could not allocate the handle."
+        - name: InvalidInput
+          condition: "The key is not 16 or 32 bytes."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not allow the key size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::aes_tls12_open_key"
+    module: oxicrypt
+    description: "A key that opens the records of one direction of a TLS 1.2 connection, from its write key and its 4-byte salt; calls oxi_aes_tls12_open_key_new and makes no copy of the key."
+    signature: "pub fn Module::aes_tls12_open_key(self, key: &[u8], salt: &[u8; 4]) -> Result<AesTls12Key, Error>"
+    returns:
+      type: "Result<AesTls12Key, Error>"
+      description: "The key handle."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; reported ahead of a key of the wrong length."
+        - name: Internal
+          condition: "The library could not allocate the handle."
+        - name: InvalidInput
+          condition: "The key is not 16 or 32 bytes."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not allow the key size."
+        - name: NotOperational
+          condition: "The module entered its error state while the key was built."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::aes_tls12_seal"
+    module: oxicrypt
+    description: "Seals one TLS 1.2 record (RFC 5288 section 3) of content and its type, which may be any byte, into the front of record_out, under the key's next sequence number, which the record carries as its explicit nonce; calls oxi_aes_tls12_seal with the slice's length as its capacity, and record_out is zeroed on every error."
+    signature: "pub fn Module::aes_tls12_seal(self, key: &mut AesTls12Key, content_type: u8, content: &[u8], record_out: &mut [u8]) -> Result<usize, Error>"
+    returns:
+      type: "Result<usize, Error>"
+      description: "The length of the record, content.len() + 29."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; the key is as it was."
+        - name: InvalidInput
+          condition: "Another process built the key, or it was built to open; the key is as it was."
+        - name: KeyExhausted
+          condition: "The key is closed or has sealed 23,726,566 records."
+        - name: InvalidPayloadLength
+          condition: "The content is over 2^14 bytes; the key is as it was."
+        - name: BufferTooSmall
+          condition: "record_out is shorter than the record; the key is as it was."
+        - name: Internal
+          condition: "The library could not allocate its staging memory; the key is as it was."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; the key is closed if its sequence number was taken."
+        - name: Internal
+          condition: "The library reported a length record_out does not have; the sequence number is spent."
+    thread_safety: "not-thread-safe; AesTls12Key is Send and not Sync"
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::aes_tls12_open"
+    module: oxicrypt
+    description: "Opens one whole TLS 1.2 record (RFC 5288 section 3) under the key's next sequence number and the explicit nonce the record carries, into the front of content_out, which has to hold record.len() - 29 bytes; calls oxi_aes_tls12_open with the slice's length as its capacity, and content_out is zeroed on every error."
+    signature: "pub fn Module::aes_tls12_open(self, key: &mut AesTls12Key, record: &[u8], content_out: &mut [u8]) -> Result<(u8, usize), Error>"
+    returns:
+      type: "Result<(u8, usize), Error>"
+      description: "The content type as it was received and the length of the content."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational; the key is as it was."
+        - name: InvalidInput
+          condition: "Another process built the key, or it was built to seal; the key is as it was."
+        - name: KeyExhausted
+          condition: "The key is closed or has opened 2^64 - 1 records."
+        - name: InvalidPayloadLength
+          condition: "The record's length field is over 2^14 + 24; the key is as it was."
+        - name: LengthMismatch
+          condition: "The record is shorter than its header, or its length field is under 24 or is not the number of bytes after the header; the key is as it was."
+        - name: BufferTooSmall
+          condition: "content_out is shorter than record.len() - 29; the key is as it was."
+        - name: Internal
+          condition: "The library could not allocate its staging memory; the key is as it was."
+        - name: TagMismatch
+          condition: "The record did not verify; the key is closed."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran; the key is as it was if the tag was not yet checked."
+        - name: Internal
+          condition: "The library reported a length content_out does not have; the sequence number is spent."
+    thread_safety: "not-thread-safe; AesTls12Key is Send and not Sync"
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::aes_tls12_records_left"
+    module: oxicrypt
+    description: "The records the key can still seal or open, which leaves the key as it was; calls oxi_aes_tls12_key_records_left."
+    signature: "pub fn Module::aes_tls12_records_left(self, key: &AesTls12Key) -> Result<u64, Error>"
+    returns:
+      type: "Result<u64, Error>"
+      description: "The count, 0 for a key that is closed or at its limit."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational."
+        - name: InvalidInput
+          condition: "Another process built the key."
+        - name: NotOperational
+          condition: "The module entered its error state while the call ran."
+    thread_safety: "not-thread-safe; AesTls12Key is Send and not Sync"
+    security:
+      constant_time: false
+      handles_secrets: false
       fips_approved: false
 
   - name: "AesCcmKey::tag_len"

@@ -17,7 +17,8 @@ use crate::module::{Acceleration, Fingerprint, IntegrityStatus, Profile};
 /// site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Site {
-    /// An AEAD decryption (`oxi_aes_gcm_open`, `oxi_aes_ccm_open`).
+    /// An AEAD decryption (`oxi_aes_gcm_open`, `oxi_aes_ccm_open`,
+    /// `oxi_aes_tls13_open`, `oxi_aes_tls12_open`).
     AeadDecrypt,
     /// A signature verification (`oxi_ml_dsa_44_verify`, `oxi_ml_dsa_65_verify`,
     /// `oxi_ml_dsa_87_verify`).
@@ -55,9 +56,19 @@ pub enum Error {
     /// - a hash, HMAC or SHAKE handle that another thread was using at a
     ///   `fork`, in the child.
     ///
-    /// The library also returns it for two cases the types of this crate rule
-    /// out: a hash, HMAC or SHAKE handle of another type or kind, and a
-    /// finalized hash or HMAC handle.
+    /// From the methods of the TLS record keys
+    /// ([`AesTls13Key`](crate::AesTls13Key), [`AesTls12Key`](crate::AesTls12Key)):
+    ///
+    /// - a key that is not 16 or 32 bytes;
+    /// - a key that another process built, or that was built for the other
+    ///   direction;
+    /// - in TLS 1.3, a content type of 0 or a padding above `isize::MAX` to
+    ///   seal, and a record that verifies and holds no content type, which
+    ///   closes the key.
+    ///
+    /// The library also returns it for cases the types of this crate rule
+    /// out: a hash, HMAC or SHAKE handle of another type or kind, a finalized
+    /// hash or HMAC handle, and a record key of the other TLS version.
     InvalidInput,
     /// Code 6: the active algorithm profile does not permit the service, or
     /// the DRBG passed to it.
@@ -72,8 +83,9 @@ pub enum Error {
     /// Code 10: a required pointer was null.
     NullPointer,
     /// Code 11: an output buffer was smaller than the documented minimum,
-    /// than the wrapped or unwrapped length of AES-KWP, or than the digest or
-    /// MAC of a [`Hash`](crate::Hash) or [`Hmac`](crate::Hmac).
+    /// than the wrapped or unwrapped length of AES-KWP, than what the seal or
+    /// open of a TLS record needs, or than the digest or MAC of a
+    /// [`Hash`](crate::Hash) or [`Hmac`](crate::Hmac).
     BufferTooSmall,
     /// Code 12: more output was requested than the algorithm or the library
     /// permits, a SHAKE request above 65,536 bytes among them; a longer SHAKE
@@ -86,14 +98,17 @@ pub enum Error {
     /// Code 21: an IV length was not the mode's. The library returns it from
     /// no function.
     InvalidIvLength,
-    /// Code 22 from an AES or HMAC function: a GCM or CCM tag, a CMAC, an HMAC,
-    /// or a KW or KWP integrity check value did not verify. A CCM decryption
-    /// also returns it for a nonce outside 7 to 13 bytes and for a ciphertext
-    /// too long for its nonce.
+    /// Code 22 from an AES or HMAC function: a GCM or CCM tag, the tag of a
+    /// TLS record, a CMAC, an HMAC, or a KW or KWP integrity check value did
+    /// not verify. A CCM decryption also returns it for a nonce outside 7 to
+    /// 13 bytes and for a ciphertext too long for its nonce. A TLS record key
+    /// is closed by it, unless it is a TLS 1.3 key that is still skipping
+    /// (see [`Module::aes_tls13_open_key`](crate::Module::aes_tls13_open_key)).
     TagMismatch,
     /// Code 23: an AES-KW or AES-KWP input is too short or not a multiple of
-    /// 8 bytes, a KWP plaintext is empty, or an AES-XTS input is not of the
-    /// key's data unit length. Also returned by the crate,
+    /// 8 bytes, a KWP plaintext is empty, an AES-XTS input is not of the
+    /// key's data unit length, or a TLS record is too short or not of the
+    /// length its header states. Also returned by the crate,
     /// without calling the library, when a caller's output slice is not the
     /// length the operation writes.
     LengthMismatch,
@@ -108,8 +123,10 @@ pub enum Error {
     /// [`Module::aes_cmac`](crate::Module::aes_cmac) return
     /// [`Error::LengthMismatch`].
     InvalidTagLength,
-    /// Code 26: an AES input was longer than the mode permits, or an AES-CBC
-    /// input was empty. Also returned by the crate, without calling the
+    /// Code 26: an AES input was longer than the mode permits, an AES-CBC
+    /// input was empty, or a TLS record is longer than its version permits:
+    /// its content, with the padding of TLS 1.3, to seal, or the length in
+    /// its header to open. Also returned by the crate, without calling the
     /// library, for a GCM text too long to allocate an output for.
     InvalidPayloadLength,
     /// Code 27: the associated data of an AES-GCM call is longer than
@@ -124,11 +141,14 @@ pub enum Error {
     /// Code 31: the random bit generator handed to a service is weaker than
     /// the service requires.
     RbgTooWeak,
-    /// Code 32: a DRBG handle, or a hash, HMAC or SHAKE handle, is in use by
-    /// another call, or the module's seed path was held for longer than its
-    /// wait bound. [`Hash`](crate::Hash), [`Hmac`](crate::Hmac) and
-    /// [`Shake`](crate::Shake) never return it: each owns its handle, which
-    /// no other call can reach. No output was produced;
+    /// Code 32: a DRBG handle, a TLS record key, or a hash, HMAC or SHAKE
+    /// handle, is in use by another call, or the module's seed path was held
+    /// for longer than its wait bound. [`Hash`](crate::Hash),
+    /// [`Hmac`](crate::Hmac) and [`Shake`](crate::Shake), and the methods that
+    /// take an [`AesTls13Key`](crate::AesTls13Key) or
+    /// [`AesTls12Key`](crate::AesTls12Key), never return it: each of these
+    /// types owns its handle, which no other call can reach. No output was
+    /// produced;
     /// retry after a pause. When the seed path was busy, an AES-GCM
     /// encryption whose DRBG was due a reseed has spent one invocation of its
     /// key, and [`Drbg::instantiate`](crate::Drbg::instantiate) leaves the
@@ -143,7 +163,9 @@ pub enum Error {
     /// encryptions (SP 800-38D §8.3) or the lower limit it was given, and
     /// stays exhausted. An AES-CCM key refuses a call that would take its
     /// count past 2^61 block-cipher invocations (SP 800-38C §5.1) and leaves
-    /// the count as it was, so a shorter message may still succeed.
+    /// the count as it was, so a shorter message may still succeed. A TLS
+    /// record key has sealed 23,726,566 records or opened 2^64 − 1, or an
+    /// earlier failure has closed it, and it stays so.
     KeyExhausted,
     /// Code 255: the library could not allocate a handle or its staging
     /// memory, or met a case that should not happen. Also returned by the

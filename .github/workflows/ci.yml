@@ -422,14 +422,29 @@ jobs:
           # Unpinned, the second-key library is accepted rather than refused.
           env -u OXICRYPT_LIB_FINGERPRINT OXICRYPT_LIB_UNPINNED=1 \
             cargo test -p oxicrypt --color never 2>&1 | tee "$unpinned"
-          # Fail closed on a run in which a test of the comparison or of the
-          # HMAC verification did not pass.
+          # Fail closed on a run in which a test of the comparison, of the HMAC
+          # verification or of the TLS record keys did not pass.
           for log in "$pinned" "$unpinned"; do
             for t in answers_on_an_operational_module refuses_on_a_module_not_operational \
                      each_code_has_its_result verifies_the_mac_and_no_changed_byte \
                      refuses_a_mac_of_another_length refuses_a_key_length_and_a_restricted_hash \
                      refuses_to_verify_on_a_module_not_operational \
-                     each_verify_code_has_its_result; do
+                     each_verify_code_has_its_result \
+                     records_cross_the_c_interface a_key_counts_the_records_it_seals_and_opens \
+                     a_record_key_debug_prints_only_the_type_name \
+                     opens_the_independent_tls12_records \
+                     a_record_that_does_not_verify_closes_the_key_unless_it_skips \
+                     a_key_serves_one_direction \
+                     an_output_one_byte_too_short_leaves_the_key_as_it_was \
+                     a_refused_argument_leaves_the_key_as_it_was \
+                     a_tls12_key_takes_any_content_type \
+                     a_record_key_of_a_restricted_size_is_refused \
+                     a_record_key_on_a_module_not_operational_is_refused \
+                     each_record_code_has_its_result_and_a_drop_frees_once \
+                     a_closed_key_is_refused_whatever_the_room \
+                     the_library_decides_every_refusal \
+                     an_unwinding_panic_frees_the_keys \
+                     no_freed_block_holds_the_key_or_the_content; do
               grep -Eq "^test ${t} \.\.\. ok\$" "$log" \
                 || { echo "the oxicrypt run in $log did not pass $t" >&2; exit 1; }
             done

@@ -8,7 +8,7 @@
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use oxicrypt::{Acceleration, InitError, Module, Profile};
 
@@ -51,16 +51,27 @@ pub(crate) fn run_in_child_with_shim(name: &str, so: &Path) {
     run_test(test.env("LD_PRELOAD", so), name);
 }
 
-fn run_test(test: &mut Command, name: &str) {
-    let out = test
-        .args(["--exact", name, "--ignored", "--test-threads=1"])
+/// The output of the ignored test `name`, run as [`run_in_child_with_shim`]
+/// runs it, for a test that `so` has to end.
+pub(crate) fn output_of_child_with_shim(name: &str, so: &Path) -> Output {
+    let mut test = Command::new(std::env::current_exe().unwrap());
+    output_of(test.env("LD_PRELOAD", so), name)
+}
+
+fn output_of(test: &mut Command, name: &str) -> Output {
+    test.args(["--exact", name, "--ignored", "--test-threads=1"])
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn run_test(test: &mut Command, name: &str) {
+    let out = output_of(test, name);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
-        "{name} failed in its child process:\n{stdout}\n{stderr}"
+        "{name} failed in its child process, {}:\n{stdout}\n{stderr}",
+        out.status
     );
     assert!(
         stdout.contains("test result: ok. 1 passed;"),

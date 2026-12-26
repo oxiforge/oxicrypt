@@ -262,7 +262,38 @@ fn aes_sizes(profile: oxicrypt::Profile) -> Result<bool, oxicrypt::Error> {
     refused("aes_cmac_verify", 0, |_| {
         m.aes_cmac_verify(&cmac, &block, &[0; 15])
     });
+    tls_record_sizes(m)?;
     Ok(true)
+}
+
+/// The part of [`aes_sizes`] for the seal and open of a TLS record, each
+/// called with an output one byte too short.
+#[cfg(any(oxicrypt_pinned, oxicrypt_unpinned))]
+fn tls_record_sizes(m: oxicrypt::Module) -> Result<(), oxicrypt::Error> {
+    let (block, nonce) = ([7u8; 16], [8u8; 12]);
+    // Each record is refused before its tag is checked, so it holds no true
+    // one: a header of its right length, then zero bytes.
+    let mut seal13 = m.aes_tls13_seal_key(&[11; 32], &nonce)?;
+    let mut open13 = m.aes_tls13_open_key(&[11; 32], &nonce, 0)?;
+    let mut record13 = [0u8; 38];
+    record13[..5].copy_from_slice(&[23, 3, 3, 0, 33]);
+    refused("aes_tls13_seal", 37, |out| {
+        m.aes_tls13_seal(&mut seal13, 23, &block, 0, out).map(drop)
+    });
+    refused("aes_tls13_open", 16, |out| {
+        m.aes_tls13_open(&mut open13, &record13, out).map(drop)
+    });
+    let mut seal12 = m.aes_tls12_seal_key(&[12; 32], &[13; 4])?;
+    let mut open12 = m.aes_tls12_open_key(&[12; 32], &[13; 4])?;
+    let mut record12 = [0u8; 45];
+    record12[..5].copy_from_slice(&[23, 3, 3, 0, 40]);
+    refused("aes_tls12_seal", 44, |out| {
+        m.aes_tls12_seal(&mut seal12, 23, &block, out).map(drop)
+    });
+    refused("aes_tls12_open", 15, |out| {
+        m.aes_tls12_open(&mut open12, &record12, out).map(drop)
+    });
+    Ok(())
 }
 
 /// After a successful initialisation: each AES key constructor, called with
@@ -288,6 +319,18 @@ fn aes_empty_keys(profile: oxicrypt::Profile) -> bool {
     refused("aes_xts_key", 0, |_| m.aes_xts_key(&[], 16).map(drop));
     refused("aes_kw_key", 0, |_| m.aes_kw_key(&[]).map(drop));
     refused("aes_cmac_key", 0, |_| m.aes_cmac_key(&[], 16).map(drop));
+    refused("aes_tls13_seal_key", 0, |_| {
+        m.aes_tls13_seal_key(&[], &[0; 12]).map(drop)
+    });
+    refused("aes_tls13_open_key", 0, |_| {
+        m.aes_tls13_open_key(&[], &[0; 12], 0).map(drop)
+    });
+    refused("aes_tls12_seal_key", 0, |_| {
+        m.aes_tls12_seal_key(&[], &[0; 4]).map(drop)
+    });
+    refused("aes_tls12_open_key", 0, |_| {
+        m.aes_tls12_open_key(&[], &[0; 4]).map(drop)
+    });
     true
 }
 
