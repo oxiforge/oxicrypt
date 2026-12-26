@@ -5,17 +5,20 @@
 # Do NOT move any job to a larger runner: larger runners are billed
 # even for public repositories.
 #
-# Runs on every pull request and on main. `workflow_dispatch` gives a full
-# run on demand against any ref. Only a pull request has a base ref; a push
-# to main and a dispatch have none, so `scripts/gate-scope.sh` narrows
-# nothing and those runs run everything.
+# Runs on every pull request, narrowed by `scripts/gate-scope.sh` to what the
+# change needs, and once a day on main in full. A pull request merges by
+# fast-forward, so a push to main holds the commit its pull request tested and
+# starts no run of its own. The daily run catches what the narrowing missed. It
+# runs only the short jobs when the last daily run that passed was on the same
+# commit. `workflow_dispatch` gives a full run on demand against any
+# ref, and a release needs one on the commit it tags.
 
 name: ci
 
 on:
   pull_request:
-  push:
-    branches: [main]
+  schedule:
+    - cron: '17 6 * * *'
   workflow_dispatch:
 
 env:
@@ -41,11 +44,12 @@ jobs:
   # by a `paths:` filter leaves a required check at Pending. The condition of
   # a job keyed on `code` or `readme` includes `!cancelled()`, so it runs
   # when this job fails and its outputs are empty. The jobs scoped by `rust`,
-  # `maxwell` or `bindings` pass early inside a step.
+  # `maxwell`, `bindings` or `miri` pass early inside a step.
   #
-  # A push to main or a `workflow_dispatch` run has no base ref, so this emits
-  # `true` for everything and the run is full: the intended reading of a
-  # manual dispatch.
+  # A `workflow_dispatch` run has no base ref, so this emits `true` for
+  # everything and the run is full. So is a daily run, unless the last daily
+  # run that passed was on this commit: then the base is the commit itself. A
+  # question to GitHub that fails, or gives no answer, leaves the run full.
   scope:
     name: gate scope
     runs-on: ubuntu-latest
@@ -55,6 +59,10 @@ jobs:
       bindings: ${{ steps.scope.outputs.bindings }}
       code: ${{ steps.scope.outputs.code }}
       readme: ${{ steps.scope.outputs.readme }}
+      miri: ${{ steps.scope.outputs.miri }}
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,16 +71,24 @@ jobs:
       # otherwise leave outputs empty, and the jobs scoped by `rust` or
       # `maxwell` would skip their work.
       - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
           base=""
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             base="${{ github.event.pull_request.base.sha }}"
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            passed="$(gh run list --workflow ci.yml --event schedule --status success \
+              --limit 1 --json headSha --jq '.[0].headSha // ""' || true)"
+            if [ "$passed" = "${{ github.sha }}" ]; then base="$passed"; fi
           fi
           out="$(./scripts/gate-scope.sh "$base" "${{ github.sha }}")"
           printf '%s\n' "$out"
           grep -Eq '^rust=(true|false)$' <<<"$out" \
             || { echo "scripts/gate-scope.sh printed no rust= decision" >&2; exit 1; }
+          grep -q '^miri=' <<<"$out" \
+            || { echo "scripts/gate-scope.sh printed no miri= decision" >&2; exit 1; }
           printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
 
   fmt:
@@ -897,10 +913,35 @@ jobs:
             grep -Eq "PASS \[.*\] .*oxicrypt-cmac.* ${t}\$" "$log" \
               || { echo "the oxicrypt-cmac fault-injection run did not pass $t" >&2; exit 1; }
           done
+      # Requires the unsigned copy refused (integrity status 3), the signed copy operational (1), and a copy with one byte flipped inside the signed region refused (2).
+      - name: Unsigned, signed and tampered library through oxi_init
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cc -O1 -Wall -Wextra -o "$RUNNER_TEMP/harness" .github/probes/ffi-operational.c -ldl
+          bash scripts/release-load-check.sh library "$RUNNER_TEMP/harness" \
+            target/release/c-integration/unsigned/liboxicrypt_ffi.so \
+            target/release/c-integration/signed/liboxicrypt_ffi.so \
+            target/release/oxicrypt-integrity-sign
+
+  # The tests behind `fault-injection` of the crates that generate key pairs,
+  # and of the `oxi` program. They need no signed library, so they run beside
+  # `c-integration`, which holds the rest of that feature's tests.
+  fault-injection:
+    name: cargo test (fault injection, key-generating families)
+    runs-on: ubuntu-latest
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable toolchain
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
       # The ML-DSA pairwise consistency failure tests and the per-identity
       # wipe test, which compile only with the feature.
       - name: cargo nextest run -p oxicrypt-ml-dsa --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/nextest-ml-dsa-fault.log"
@@ -915,14 +956,14 @@ jobs:
               || { echo "the oxicrypt-ml-dsa fault-injection run did not pass $t" >&2; exit 1; }
           done
       - name: cargo clippy -p oxicrypt-ml-dsa --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo clippy -p oxicrypt-ml-dsa --features fault-injection --all-targets -- -D warnings
       # The SLH-DSA pairwise consistency failure tests, one binary per
       # parameter set and corrupted half, which compile only with the
       # feature. They run in the release profile because that is the profile
       # the shipped comparison is compiled in.
       - name: cargo nextest run -p oxicrypt-slh-dsa --features fault-injection --release
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/nextest-slh-dsa-fault.log"
@@ -938,12 +979,12 @@ jobs:
             done
           done
       - name: cargo clippy -p oxicrypt-slh-dsa --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo clippy -p oxicrypt-slh-dsa --features fault-injection --all-targets -- -D warnings
       # The ML-KEM pairwise consistency failure tests and the per-identity
       # wipe test, which compile only with the feature.
       - name: cargo nextest run -p oxicrypt-ml-kem --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/nextest-ml-kem-fault.log"
@@ -958,12 +999,12 @@ jobs:
               || { echo "the oxicrypt-ml-kem fault-injection run did not pass $t" >&2; exit 1; }
           done
       - name: cargo clippy -p oxicrypt-ml-kem --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo clippy -p oxicrypt-ml-kem --features fault-injection --all-targets -- -D warnings
       # The ECDH, ECDSA, Ed25519 and RSA pairwise consistency failure tests,
       # which compile only with the feature.
       - name: cargo nextest run -p oxicrypt-ecdh --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/nextest-ecdh-fault.log"
@@ -975,10 +1016,10 @@ jobs:
               || { echo "the oxicrypt-ecdh fault-injection run did not pass $t" >&2; exit 1; }
           done
       - name: cargo clippy -p oxicrypt-ecdh --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo clippy -p oxicrypt-ecdh --features fault-injection --all-targets -- -D warnings
       - name: cargo nextest run -p oxicrypt-ecdsa --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/nextest-ecdsa-fault.log"
@@ -990,10 +1031,10 @@ jobs:
               || { echo "the oxicrypt-ecdsa fault-injection run did not pass $t" >&2; exit 1; }
           done
       - name: cargo clippy -p oxicrypt-ecdsa --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo clippy -p oxicrypt-ecdsa --features fault-injection --all-targets -- -D warnings
       - name: cargo nextest run -p oxicrypt-eddsa --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/nextest-eddsa-fault.log"
@@ -1004,10 +1045,10 @@ jobs:
           grep -Eq "PASS \[.*\] .*oxicrypt-eddsa.* ${t}\$" "$log" \
             || { echo "the oxicrypt-eddsa fault-injection run did not pass $t" >&2; exit 1; }
       - name: cargo clippy -p oxicrypt-eddsa --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo clippy -p oxicrypt-eddsa --features fault-injection --all-targets -- -D warnings
       - name: cargo nextest run -p oxicrypt-rsa --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/nextest-rsa-fault.log"
@@ -1018,13 +1059,13 @@ jobs:
           grep -Eq "PASS \[.*\] .*oxicrypt-rsa.* ${t}\$" "$log" \
             || { echo "the oxicrypt-rsa fault-injection run did not pass $t" >&2; exit 1; }
       - name: cargo clippy -p oxicrypt-rsa --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo clippy -p oxicrypt-rsa --features fault-injection --all-targets -- -D warnings
       # The `oxi` tests that arm a seam through `OXI_FAULT`: verdicts for a
       # failed pairwise consistency test and for unavailable entropy, and the
       # output-installation failures, which compile only with the feature.
       - name: cargo nextest run -p oxicrypt-cli --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/nextest-cli-fault.log"
@@ -1038,18 +1079,8 @@ jobs:
               || { echo "the oxicrypt-cli fault-injection run did not pass $t" >&2; exit 1; }
           done
       - name: cargo clippy -p oxicrypt-cli --features fault-injection
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo clippy -p oxicrypt-cli --features fault-injection --all-targets -- -D warnings
-      # Requires the unsigned copy refused (integrity status 3), the signed copy operational (1), and a copy with one byte flipped inside the signed region refused (2).
-      - name: Unsigned, signed and tampered library through oxi_init
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          cc -O1 -Wall -Wextra -o "$RUNNER_TEMP/harness" .github/probes/ffi-operational.c -ldl
-          bash scripts/release-load-check.sh library "$RUNNER_TEMP/harness" \
-            target/release/c-integration/unsigned/liboxicrypt_ffi.so \
-            target/release/c-integration/signed/liboxicrypt_ffi.so \
-            target/release/oxicrypt-integrity-sign
 
   # The lock-protected static cell behind the DRBG seed path, zeroization,
   # the acceleration setting, the accelerated implementations, the hash
@@ -1057,328 +1088,37 @@ jobs:
   # and the AES, DRBG, hash, comparison and module-setting functions of the C
   # interface are checked for undefined behaviour under Miri; the SpinCell
   # tests build the cell with a reduced spin bound.
+  #
+  # Each part of `scripts/run-miri.sh`, which says what it runs and what it
+  # skips, has a job of its own. A part that the change does not reach passes
+  # early; one that this job cannot tell runs.
   miri:
-    name: "Miri: SpinCell, module setting, hash functions, HMAC, AES and DRBG interface soundness"
+    name: "Miri: ${{ matrix.part }}"
     runs-on: ubuntu-latest
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.code != 'false' }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [base, sha, hmac, xof, aes, records, cmac, ffi]
     steps:
       - uses: actions/checkout@v4
-      - name: Install nightly toolchain with Miri
+      - id: part
+        env:
+          PARTS: ${{ needs.scope.outputs.miri }}
+        run: |
+          if [ "${{ needs.scope.result }}" = success ] \
+            && [[ " $PARTS " != *" ${{ matrix.part }} "* ]]; then
+            echo "nothing this part is built from changed — skipping (scripts/gate-scope.sh)"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: ${{ steps.part.outputs.run != 'false' }}
         run: rustup toolchain install nightly --profile minimal --component miri
-      - run: cargo +nightly miri setup
-      # Every unit test of oxicrypt-platform, including those marked
-      # `cfg_attr(miri, ignore)`, which the skips below name. Skipped, each
-      # of which runs in the test job:
-      # - `tests::spincell_rebuilds_in_forked_child` and
-      #   `tests::spincell_child_wipes_parent_contents` fork the process,
-      #   which Miri cannot do.
-      # Fail closed on a run that passes no test.
-      - run: |
-          set -o pipefail
-          cargo +nightly miri test -p oxicrypt-platform --features fault-injection --lib -- \
-            --include-ignored \
-            --skip tests::spincell_rebuilds_in_forked_child \
-            --skip tests::spincell_child_wipes_parent_contents 2>&1 | tee /tmp/miri-platform.log
-          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-platform.log \
-            || { echo "the oxicrypt-platform Miri run passed no tests" >&2; exit 1; }
-      # Every unit test of oxicrypt-zeroize.
-      # Fail closed on a run that passes no test.
-      - run: |
-          set -o pipefail
-          cargo +nightly miri test -p oxicrypt-zeroize --lib 2>&1 | tee /tmp/miri-zeroize.log
-          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-zeroize.log \
-            || { echo "the oxicrypt-zeroize Miri run passed no tests" >&2; exit 1; }
-      # The unit tests of the acceleration setting, of the implementation
-      # status, over a list built in the test, and of the comparison of byte
-      # strings. The integration tests of all three start a child process,
-      # which Miri cannot do; the test job runs them.
-      # Fail closed on a filter that matches no test.
-      - run: |
-          set -o pipefail
-          for filter in tests::acceleration_ tests::implementation_status_ ct_eq; do
-            cargo +nightly miri test -p oxicrypt-module --lib -- "$filter" 2>&1 \
-              | tee /tmp/miri-module.log
-            grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-module.log \
-              || { echo "no $filter test of oxicrypt-module passed under Miri" >&2; exit 1; }
-          done
-      # The accelerated crates: for each implementation the probe over recorded
-      # register words, one known answer, or for the permutation a comparison
-      # with the portable one, and the zeroization of the working values. Miri
-      # interprets the accelerated instructions when the build enables their
-      # target features, and not CPUID, so these tests take the features of the
-      # build for the answer of the probe. The other tests run in the test and
-      # `accelerated` jobs. A line below names a crate and the known-answer test
-      # of each of its implementations; each implementation has the tests of
-      # `every` as well. Fail closed unless that many tests pass.
-      - run: |
-          set -o pipefail
-          export RUSTFLAGS="$RUSTFLAGS -C target-feature=+sha,+ssse3,+sse4.1,+avx2,+aes,+pclmulqdq"
-          every=(probe_decisions_match_recorded_words working_values_are_wiped)
-          while read -r crate names; do
-            read -ra answers <<<"$names"
-            due=$(( ${#answers[@]} * (1 + ${#every[@]}) ))
-            cargo +nightly miri test -p "$crate" --lib -- "${every[@]}" "${answers[@]}" 2>&1 \
-              </dev/null | tee /tmp/miri-accel.log
-            grep -Eq "test result: ok\. $due passed" /tmp/miri-accel.log \
-              || { echo "the $crate Miri run did not pass its $due tests" >&2; exit 1; }
-          done <<'RUNS'
-          oxicrypt-sha-accel kat_abc_matches_nist_example
-          oxicrypt-keccak-accel x4_matches_the_portable_permutation
-          oxicrypt-aes-accel kat_appendix_b_matches_fips_197 kat_case_2_matches_the_gcm_paper
-          RUNS
-      # Every unit test of oxicrypt-sha. The skipped tests, matched by their
-      # whole names, run in the test job: the last reads the vendored NIST
-      # files, which Miri's isolation refuses, and the others start a child
-      # process, which Miri cannot do.
-      # Fail closed on a run that passes no test.
-      - run: |
-          set -o pipefail
-          cargo +nightly miri test -p oxicrypt-sha --lib -- --exact \
-            --skip implementations::tests::a_failed_self_test_leaves_its_implementation_untested \
-            --skip implementations::tests::implementation_self_tests_refuse_outside_the_started_states \
-            --skip implementations::tests::implementation_self_tests_run_their_implementation \
-            --skip keccak::tests::sponge_phases \
-            --skip sha1::tests::length_bound_refuses_without_digest \
-            --skip sha256::accel_oracle_tests::accel_and_portable_digests_agree_across_block_boundaries \
-            --skip sha256::accel_oracle_tests::accel_compression_matches_portable_state_for_state \
-            --skip sha256::accel_oracle_tests::streaming_matches_one_shot_under_accel_dispatch \
-            --skip sha256::tests::length_bound_refuses_without_digest \
-            --skip sha512::tests::length_bound_refuses_without_digest \
-            --skip tests::final_state_check \
-            --skip tests::sponge_absorb_refuses_before_initialization_and_unverified \
-            --skip tests::token_forms_read_no_state \
-            --skip tests::cast_constants_are_the_generated_vectors 2>&1 | tee /tmp/miri-sha.log
-          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-sha.log \
-            || { echo "the oxicrypt-sha Miri run passed no tests" >&2; exit 1; }
-      # Every unit test of oxicrypt-hmac. The skipped tests, matched by their
-      # whole names, run in the test job: the first two start a child process,
-      # which Miri cannot do, and the other two read the vector files, which
-      # Miri's isolation refuses.
-      # Fail closed on a run that passes no test.
-      - run: |
-          set -o pipefail
-          cargo +nightly miri test -p oxicrypt-hmac --lib -- --exact \
-            --skip tests::final_state_check \
-            --skip tests::module_failure_while_keying_is_reported \
-            --skip tests::cast_constants_are_the_generated_vectors \
-            --skip tests::new_internal_takes_any_key_length 2>&1 | tee /tmp/miri-hmac.log
-          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-hmac.log \
-            || { echo "the oxicrypt-hmac Miri run passed no tests" >&2; exit 1; }
-      # Every unit test of oxicrypt-xof. The skipped tests, matched by their
-      # whole names, run in the test job: the last reads the vendored NIST
-      # files, which Miri's isolation refuses, and the others start a child
-      # process, which Miri cannot do.
-      # Fail closed on a run that passes no test.
-      - run: |
-          set -o pipefail
-          cargo +nightly miri test -p oxicrypt-xof --lib -- --exact \
-            --skip output_tests::hidden_forms_enter_error_state \
-            --skip output_tests::parallelhash_zeroizes_its_block_buffer \
-            --skip output_tests::final_state_check \
-            --skip output_tests::squeeze_returns_during_the_self_tests \
-            --skip shake_tests::shake_phases \
-            --skip shake_tests::zero_length_squeeze \
-            --skip shake_tests::final_state_check_of_the_reader_and_into_forms \
-            --skip shake_tests::cast_constants_are_the_generated_vectors 2>&1 | tee /tmp/miri-xof.log
-          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-xof.log \
-            || { echo "the oxicrypt-xof Miri run passed no tests" >&2; exit 1; }
-      # `testing-interfaces` builds the module as the ACVP tests do, with the
-      # ECB and raw functions public.
-      # The TLS record key tests, which the patterns `tls13_`, `tls12_` and
-      # `record_key` match, run in the next step.
-      # `xts_cavp`, `xts_acvp_stealing` and `kats_xts_are_the_vendored_cases`
-      # are skipped because they read the vendored NIST files, which Miri's
-      # isolation refuses, and `xts_longest_data_unit` for its cost under
-      # interpretation, about 3,000,000 block operations. The XTS code they
-      # drive runs under Miri in `xts_data_unit_number` and
-      # `xts_data_unit_length`. `xts_profiles` and
-      # `xts_data_unit_length_before_cipher` start a child process, as do
-      # the next seven. All six run in the test job.
-      # The next seven skipped tests run their bodies through
-      # `test_support::isolated`, which re-executes the test binary as a
-      # child process; Miri cannot spawn a process and aborts the run. They
-      # run in the test job. So do the tests that the patterns `accel_oracle`,
-      # `implementation_self_tests_run_their_implementation` and
-      # `a_failed_self_test_leaves_its_implementation_untested` match: the
-      # comparisons of each accelerated implementation with the portable
-      # one, which need the processor's instructions as well, the counts of
-      # what each self-test ran, and the test of a failed self-test.
-      # `record_services_are_refused_in_a_self_test`,
-      # `profile_refusals_name_the_service`, `module_state_is_read_first` and
-      # `opens_check_the_profile_in_its_place` start a child process too, and
-      # an attribute of their own ignores them under Miri. The other
-      # callers of `isolated` are behind `fault-injection` and compiled out of
-      # this step. The self-tests of the portable implementations run here,
-      # over a changed first and last byte of their expected values.
-      # `ccm_aad_length_encoding_boundary` is skipped for its cost under
-      # interpretation: each of its two cases puts about 65 KB of associated
-      # data, some 4,100 AES blocks, through the CBC-MAC three times (its own
-      # reference computation, the seal and the open), about 24,000 block
-      # operations in all. The CCM formatting and CBC-MAC it exercises run
-      # under Miri in this module's other CCM tests, `ccm_invocation_accounting`
-      # among them, and the encoding of the length at each boundary in
-      # `ccm_aad_length_prefix`. The round trip is checked by the test job.
-      # `ccm_substitute_nonce_never_verifies_long_payload` is skipped for its
-      # cost under interpretation: it seals 65,536 bytes and opens them
-      # twice, about 28,700 block operations in all. The same assertions on a
-      # 20-byte payload run under Miri in
-      # `ccm_substitute_nonce_never_verifies`, and the long payload is checked
-      # by the test job.
-      # `ccm_decrypt_one_error_for_all_invalid_inputs_long_payload` is skipped
-      # for its cost under interpretation: it opens 65,536 bytes, about 8,200
-      # block operations. The other invalid inputs run under Miri in
-      # `ccm_decrypt_one_error_for_all_invalid_inputs`, and the long payload
-      # is checked by the test job.
-      # `ccm_invocation_accounting_long_aad` is skipped for its cost under
-      # interpretation: four passes over 0xFF00 bytes of associated data,
-      # about 16,300 block operations in all. The other lengths run under
-      # Miri in `ccm_invocation_accounting`, and the long associated data is
-      # checked by the test job.
-      # `kwp_length_limits` runs in part: its calls of the four public KWP
-      # functions on inputs up to 2^32 + 8 bytes are compiled out under Miri,
-      # which would allocate the whole input. The length functions they call
-      # run under Miri at the same limits, and the test job makes the calls.
-      # Fail closed on a run that passes no test.
-      - run: |
-          set -o pipefail
-          cargo +nightly miri test -p oxicrypt-aes --features testing-interfaces --lib -- \
-            --skip xts_cavp \
-            --skip xts_acvp_stealing \
-            --skip kats_xts_are_the_vendored_cases \
-            --skip xts_longest_data_unit \
-            --skip xts_profiles \
-            --skip xts_data_unit_length_before_cipher \
-            --skip all_kats_pass \
-            --skip forbidden_mode_refused_under_cnsa_profile \
-            --skip held_token_refused_after_error_state \
-            --skip kw_unwrap_fail_leaves_buffer_wiped \
-            --skip set_key_states_profile_refused \
-            --skip set_key_states_module_failed \
-            --skip ecb_key_self_test_admission \
-            --skip ccm_aad_length_encoding_boundary \
-            --skip ccm_substitute_nonce_never_verifies_long_payload \
-            --skip ccm_decrypt_one_error_for_all_invalid_inputs_long_payload \
-            --skip ccm_invocation_accounting_long_aad \
-            --skip accel_oracle \
-            --skip implementation_self_tests_run_their_implementation \
-            --skip a_failed_self_test_leaves_its_implementation_untested \
-            --skip tls13_ \
-            --skip tls12_ \
-            --skip record_key 2>&1 | tee /tmp/miri-aes.log
-          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-aes.log \
-            || { echo "the oxicrypt-aes Miri run passed no tests" >&2; exit 1; }
-      # The TLS record key tests of oxicrypt-aes. The six skipped tests run
-      # their bodies through `test_support::isolated`, which starts a child
-      # process, as in the step above. They compile only with
-      # `fault-injection`, and run in the `c-integration` job. An attribute of
-      # its own ignores each test that is too long to interpret or that reads
-      # a vector file, and says which. Those run in the test job. The attribute
-      # also ignores three tests that start a child process:
-      # `records_left_answers_in_every_module_state`, which runs in the test
-      # job, and `tls13_skipping_open_module_failure_state` and
-      # `tls13_seal_refusals_call_no_cipher`, which run in the `c-integration`
-      # job.
-      # Fail closed on a failed run, one that prints a passing summary and then
-      # reports a leak included, and on a filter that matches no test.
-      - run: |
-          set -eo pipefail
-          for filter in tls13_ tls12_ record_key; do
-            cargo +nightly miri test -p oxicrypt-aes --features fault-injection --lib -- "$filter" \
-              --skip record_key_self_tests \
-              --skip record_key_failed_opens \
-              --skip record_key_limit \
-              --skip record_key_wipes \
-              --skip tls12_length_refusals_call_no_cipher \
-              --skip tls13_open_length_refusals_call_no_cipher 2>&1 | tee /tmp/miri-records.log
-            grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-records.log \
-              || { echo "no $filter test of oxicrypt-aes passed under Miri" >&2; exit 1; }
-          done
-      # The two skipped tests run their bodies through the crate's own
-      # `test_support::isolated`, which starts a child process, as in the
-      # step above. `profile_refusals_name_the_service`,
-      # `module_state_is_read_first` and
-      # `cmac_verify_reads_the_module_state_first` start one too, and an
-      # attribute of their own ignores them under Miri. All five run in the
-      # test job. The other seven callers are behind `fault-injection` and
-      # compiled out of this step.
-      # Fail closed on a run that passes no test.
-      - run: |
-          set -o pipefail
-          cargo +nightly miri test -p oxicrypt-cmac --features testing-interfaces --lib -- \
-            --skip all_kats_pass \
-            --skip forbidden_mode_refused_under_cnsa_profile 2>&1 | tee /tmp/miri-cmac.log
-          grep -Eq "test result: ok\. [1-9][0-9]* passed" /tmp/miri-cmac.log \
-            || { echo "the oxicrypt-cmac Miri run passed no tests" >&2; exit 1; }
-      # The AES, DRBG, hash, comparison and module-setting unit tests of
-      # oxicrypt-ffi, `aes::tests::`, `aes::record_tests::`, `rbg::tests::`,
-      # `drbg::tests::`, `hash::tests::`, `secret_eq::tests::` and
-      # `settings_tests::`. Many run alone in a child process of the test
-      # binary, through `in_own_process`; Miri cannot start a process. So each
-      # test runs in a Miri process of its own, with the variable that marks
-      # the child set, and its body runs in place as it would in the child.
-      # `fault-injection` supplies the seam that replaces the seed path's draw,
-      # because Miri cannot execute the entropy source's counter reads.
-      # Skipped here. The `c-integration` job runs every test of the crate with
-      # `fault-injection`, these among them:
-      # - `rbg::tests::drbg_header_statements` and
-      #   `rbg::tests::no_raw_output_copies` read the crate's source files,
-      #   which Miri's isolation refuses. They run no unsafe code.
-      # - `rbg::tests::inherited_handle_is_taken_over_by_one_thread`,
-      #   `rbg::tests::label_index_knows_the_environment_row_label` and
-      #   `rbg::tests::label_index_knows_the_reported_label` draw from the
-      #   entropy source itself, whose counter reads Miri cannot execute.
-      # - `aes::tests::ccm_open_unrepresentable_length_returns_22_charged_as_a_wrong_tag`
-      #   is skipped for its cost under interpretation: it opens 65,536 bytes
-      #   twice, about 16,400 block operations in all. The same assertions on
-      #   20 bytes run under Miri in
-      #   `aes::tests::ccm_open_bad_nonce_length_returns_22_charged_as_a_wrong_tag`.
-      # - `aes::record_tests::tls_record_free_after_a_failure_or_a_fork` forks
-      #   the process, which Miri cannot do.
-      # - `aes::record_tests::tls_record_module_fails_during_a_call` runs each
-      #   of its cases in a child process of its own, which the variable
-      #   names, so the one value set here is none of them.
-      # - `aes::record_tests::tls_record_ranges_cover_their_last_byte` leaves
-      #   its handles to the end of the process, which Miri reports as leaks.
-      # - `aes::record_tests::tls_record_refusals_are_those_of_the_rust_key`
-      #   is skipped for its cost under interpretation: it seals and opens
-      #   records of up to 16,384 bytes, on the handle and on the Rust key. The
-      #   other tests of the module seal and open short records under Miri.
-      # - The tests of `aes::fault_tests::` are not selected. They put every
-      #   exported AES function through each refusal, and `aes::tests::` enters
-      #   each of those functions under Miri.
-      # - The tests of `hash::fault_tests::` are not selected. They repeat, at
-      #   each refusal, the calls `hash::tests::` makes under Miri.
-      # - `secret_eq::fault_tests::secret_eq_release_check` is not selected. It
-      #   needs an operational module.
-      # `hash::tests::hmac_key_bounds` runs here with a 65,536-byte key for
-      # one of the seven HMACs, for its cost under interpretation.
-      # Fail closed: every test must report one pass, each module must have at
-      # least one test, and the three tests named in the second loop, whose
-      # faults only Miri reports, must be among those it runs.
-      - run: |
-          set -euo pipefail
-          args=(-p oxicrypt-ffi --features fault-injection --lib)
-          skip='^(rbg::tests::(drbg_header_statements|no_raw_output_copies|inherited_handle_is_taken_over_by_one_thread|label_index_knows_the_environment_row_label|label_index_knows_the_reported_label)|aes::record_tests::(tls_record_free_after_a_failure_or_a_fork|tls_record_module_fails_during_a_call|tls_record_ranges_cover_their_last_byte|tls_record_refusals_are_those_of_the_rust_key)|aes::tests::ccm_open_unrepresentable_length_returns_22_charged_as_a_wrong_tag)$'
-          listed="$(cargo +nightly miri test "${args[@]}" -- --list)"
-          tests="$(sed -n 's/: test$//p' <<<"$listed" | grep -E '^((aes|d?rbg|hash|secret_eq)::tests|aes::record_tests|settings_tests)::' | grep -Ev "$skip" || true)"
-          for m in aes::tests aes::record_tests rbg::tests drbg::tests hash::tests secret_eq::tests settings_tests; do
-            n="$(grep -c "^$m::" <<<"$tests" || true)"
-            [ "$n" -gt 0 ] || { echo "no $m:: test to run under Miri" >&2; exit 1; }
-            echo "$m:: $n tests"
-          done
-          for t in hash::tests::threads_share_a_handle hash::tests::hmac_verify_holds_its_handle aes::record_tests::tls_record_two_sealers; do
-            grep -Fxq "$t" <<<"$tests" || { echo "$t is not among the tests to run under Miri" >&2; exit 1; }
-          done
-          export OXICRYPT_STATE_GUARD_CHILD=1
-          export MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD
-          for t in $tests; do
-            out="$(cargo +nightly miri test "${args[@]}" -- "$t" --exact --test-threads=1 2>&1)" \
-              || { echo "$out"; echo "$t failed under Miri" >&2; exit 1; }
-            grep -q "test result: ok\. 1 passed" <<<"$out" \
-              || { echo "$out"; echo "$t did not run under Miri" >&2; exit 1; }
-            echo "passed under Miri: $t"
-          done
+      - if: ${{ steps.part.outputs.run != 'false' }}
+        uses: taiki-e/install-action@nextest
+      - if: ${{ steps.part.outputs.run != 'false' }}
+        run: scripts/run-miri.sh ${{ matrix.part }}
 
   # The release-build guard, on a second machine.
   #
@@ -1425,7 +1165,7 @@ jobs:
   # LAMA manifest conformance, with the guard sweep. The pre-push
   # hook runs the same script locally, but skips it when bun is absent and
   # no manifest changed, so this job, which runs on every pull request and
-  # every push to main, is the gate of record for the guard sweep.
+  # every day on main, is the gate of record for the guard sweep.
   #
   # Not a cargo step: it runs a vendored TypeScript linter, so it needs a
   # bun runtime rather than a toolchain. Deliberately NOT a doc-guard
@@ -1499,6 +1239,9 @@ jobs:
             || { echo "doc-guard passed no tests" >&2; exit 1; }
         env:
           OXICRYPT_SECURITY_POLICY_OPTIONAL: "1"
+      # The local runner reads this workflow, so a change here can break it.
+      - name: scripts/run-gates.py chooses and reports as it states
+        run: python3 scripts/test_run_gates.py
       # The guard's warning goes to stderr, which the test harness discards on
       # a passing test, so without this summary the caveat is invisible in
       # every green run. It is written by this job because this job runs on

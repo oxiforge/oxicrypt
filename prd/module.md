@@ -223,7 +223,7 @@ A later accelerated implementation of an operation that exists, on any architect
 - one entry in its crate's `IMPLEMENTATIONS` and one entry in `KATS` that runs it;
 - one row in each of the two tables in the tests of its crate's `implementations` module;
 - one row in `SERVED` of the ACVP harness and one in `MODULES` of the C interface's dispatch test;
-- where the `miri` job of CI runs its crate on its architecture, the name of its known-answer test on that crate's line of the job's table and its target feature in that step's build flags, and a line there for its crate if the crate is new;
+- where the `miri` job of CI runs its crate on its architecture, the name of its known-answer test on that crate's line of the table in the part `base` of `scripts/run-miri.sh` and its target feature in that part's build flags, and a line there for its crate if the crate is new;
 - one line in the validated-configuration definition, and its crate there if the crate is new;
 - its name in `OXI_REQUIRE_ACCEL` of a CI job on a runner whose processor has it;
 - where its working values have a vector type for which `oxicrypt-zeroize` has no function, that function;

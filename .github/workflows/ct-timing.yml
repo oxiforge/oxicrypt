@@ -1,0 +1,94 @@
+# Times the comparisons of secret values on every release target that has a
+# hosted runner, with a control for each that must be reported as a leak:
+#
+#   secret_eq    `oxicrypt_module::secret_eq` on two 64-byte strings
+#   hmac_verify  the whole of HMAC-SHA-256 verification
+#   cmac_verify  the whole of AES-CMAC verification
+#
+# The two Android targets have no hosted runner that is a device, and an
+# emulator's timing says nothing about one, so they are not measured here.
+#
+# This workflow measures and gates nothing. A clean verdict says that no
+# difference was detected on the processor and with the compiler of the run,
+# which the first step prints. A shared runner is a noisy machine, so read a
+# LEAK beside its control and run the job again before acting on it.
+#
+# Started by hand. A pull request that changes this file runs it too, because
+# a workflow can be started by hand only once it is on the default branch.
+
+name: comparison timing
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/ct-timing.yml'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  OXICRYPT_LIB_OPTIONAL: "1"
+
+jobs:
+  timing:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Processor and compiler
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Linux) lscpu | grep -E '^(Architecture|Vendor ID|Model name)' ;;
+            macOS) sysctl -n machdep.cpu.brand_string ;;
+            Windows) powershell -NoProfile -Command '(Get-CimInstance Win32_Processor).Name' ;;
+          esac
+          rustc -vV | tee "$RUNNER_TEMP/rustc.txt"
+          grep -qx 'host: ${{ matrix.target }}' <(tr -d '\r' < "$RUNNER_TEMP/rustc.txt") \
+            || { echo "the runner does not build for ${{ matrix.target }}" >&2; exit 1; }
+      - name: Build
+        run: cargo build --release -p ct-validation --features fixture
+      - name: Controls that must be reported as leaks
+        run: |
+          set -euo pipefail
+          for control in secret_eq_leaky hmac_verify_leaky cmac_verify_leaky; do
+            status=0
+            cargo run --quiet --release -p ct-validation --features fixture -- --strict "$control" \
+              > "$RUNNER_TEMP/$control.txt" || status=$?
+            cat "$RUNNER_TEMP/$control.txt"
+            if [ "$status" -ne 1 ] || ! grep -q LEAK "$RUNNER_TEMP/$control.txt"; then
+              echo "$control was not reported as a leak (exit $status)" >&2
+              exit 1
+            fi
+          done
+      # Every target is measured, even after one that is not CLEAN, and the
+      # step fails at the end if any was not.
+      - name: Measurements
+        run: |
+          set -uo pipefail
+          failed=0
+          for target in secret_eq hmac_verify cmac_verify; do
+            cargo run --quiet --release -p ct-validation --features fixture -- --strict "$target" \
+              || { echo "$target: exit $?" >&2; failed=1; }
+          done
+          exit "$failed"

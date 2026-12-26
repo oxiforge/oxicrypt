@@ -20,6 +20,13 @@
 #   readme=true|false    the top-level README.md changed. The release-scripts
 #                        job runs the commands it states, so that job runs
 #                        when `code` or `readme` is true
+#   miri=<parts>         the parts of `scripts/run-miri.sh` to run, separated
+#                        by spaces: those whose crates, or a crate they are
+#                        built from, changed. Empty when none did
+#   kani=<crates>        the crates to give `scripts/check-kani-proofs.sh`,
+#                        chosen in the same way. Empty when none did, and that
+#                        script takes an empty list for every crate, so a
+#                        caller does not run it then
 #
 # Why a script rather than a `paths:` filter in the workflow, or a second copy
 # of the regexes in YAML:
@@ -32,13 +39,13 @@
 #     document an `if` on `code` or `readme`; GitHub reports a job skipped
 #     that way as successful; a job
 #     scoped by `rust`, `maxwell` or `bindings` always runs and passes early
-#     inside a step.
+#     inside a step, as does each part of the `miri` job.
 #
 #   * `scripts/git-hooks/pre-push` reads its `bindings` decision from this
 #     script rather than keeping its own copy. Two copies of a fail-closed rule
 #     drift, and the drift is silent in the dangerous direction: a widened
-#     local skip that CI does not share reads as a passing push. One file, two
-#     callers.
+#     local skip that CI does not share reads as a passing push.
+#     `scripts/run-gates.py` asks it too. One file, three callers.
 #
 # Usage:
 #   scripts/gate-scope.sh <base-ref> [head-ref]
@@ -58,7 +65,56 @@ set -uo pipefail
 base="${1:-}"
 head="${2:-HEAD}"
 
+# What each part of `scripts/run-miri.sh`, and each crate of
+# `scripts/check-kani-proofs.sh`, is built from: the name, then the crates
+# without their `oxicrypt-` prefix, development dependencies included. The
+# `ffi` lines hold the crates that the functions their tests and proofs reach
+# are built from, not every crate the C library links: a fault that only
+# compiling one of the others under Miri or Kani shows is left to the daily
+# run and to the run of every proof before a release. The `tools/doc-guard`
+# test `gate_scope_lists_match_cargo` compares both lists with Cargo's own.
+miri_scope='
+base     aes-accel imageread keccak-accel module platform sha sha-accel test-vectors zeroize
+sha      imageread keccak-accel module sha sha-accel test-vectors zeroize
+hmac     hmac imageread keccak-accel module sha sha-accel test-vectors zeroize
+xof      imageread keccak-accel module sha sha-accel test-vectors xof zeroize
+aes      aes aes-accel imageread module platform zeroize
+records  aes aes-accel imageread module platform zeroize
+cmac     aes aes-accel cmac imageread module platform zeroize
+ffi      aes aes-accel cmac drbg entropy ffi hmac imageread integrity keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
+'
+kani_scope='
+oxicrypt-aes     aes aes-accel imageread module platform zeroize
+oxicrypt-cmac    aes aes-accel cmac imageread module platform zeroize
+oxicrypt-ffi     aes aes-accel cmac drbg entropy ffi hmac imageread integrity keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
+oxicrypt-module  imageread keccak-accel module sha sha-accel test-vectors zeroize
+oxicrypt-sha     imageread keccak-accel module sha sha-accel test-vectors zeroize
+'
+
+# The names of the lines of the list $1, separated by spaces: every one when
+# $2 is `all`, else those that name a crate of the space-separated list $2.
+select_lines() {
+    awk -v changed="$2" '
+        BEGIN { n = split(changed, c, " "); for (i = 1; i <= n; i++) is[c[i]] = 1 }
+        NF {
+            hit = (changed == "all")
+            for (i = 2; i <= NF; i++) if ($i in is) hit = 1
+            if (hit) { printf "%s%s", sep, $1; sep = " " }
+        }
+    ' <<<"$1"
+}
+
+# $7 is the changed crates for the two lists. Without it, a full run selects
+# every line and a run with nothing in scope selects none.
 emit() {
+    local crates="${7-}"
+    if [ $# -lt 7 ] && [ "$4" = true ]; then crates=all; fi
+    # A selection that failed is no decision, so nothing is printed.
+    local miri kani
+    miri="$(select_lines "$miri_scope" "$crates")" || exit 1
+    kani="$(select_lines "$kani_scope" "$crates")" || exit 1
+    echo "miri=$miri"
+    echo "kani=$kani"
     echo "rust=$1"
     echo "maxwell=$2"
     echo "bindings=$3"
@@ -92,8 +148,9 @@ else
     fi
 
     # `--no-renames` lists both names of a moved file, so code moved to a
-    # document's path still counts as code.
-    if ! changed="$(git diff --no-renames --name-only "$merge_base" "$head" 2>/dev/null)"; then
+    # document's path still counts as code. `core.quotepath=off` prints a name
+    # with letters outside ASCII as it is, so the patterns below match it.
+    if ! changed="$(git -c core.quotepath=off diff --no-renames --name-only "$merge_base" "$head" 2>/dev/null)"; then
         emit true true true true true "could not compute the diff"
     fi
 
@@ -109,7 +166,7 @@ fi
 # header), so narrowing this to `*.rs` would open a real hole to save minutes.
 # The CI workflow is in scope too, so a change to a Rust job's own steps runs
 # that job, and so is vendor/, whose test vectors the crates' tests read.
-rust_re='^(crates|benches|acvp-harness|esv-harness|oxi|oxicrypt|tools|playground|vendor|xtask)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^rustfmt\.toml$|^\.cargo/|^\.github/workflows/ci\.yml$'
+rust_re='^(crates|benches|acvp-harness|esv-harness|oxi|oxicrypt|tools|playground|vendor|xtask)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^rustfmt\.toml$|^\.cargo/|^\.config/nextest\.toml$|^\.github/workflows/ci\.yml$'
 
 # The paths that set maxwell=true: the crates oxicrypt-maxwell, -hmac,
 # -integrity, -ml-dsa, -module, -sha, -test-vectors, -xof and -zeroize, which
@@ -119,7 +176,7 @@ rust_re='^(crates|benches|acvp-harness|esv-harness|oxi|oxicrypt|tools|playground
 # the toolchain pin and .cargo config are in it too — a codegen or toolchain
 # change moves floating-point results, which is exactly what a <=1e-6 parity
 # bound is sensitive to.
-maxwell_closure_re='^crates/oxicrypt-(hmac|integrity|maxwell|ml-dsa|module|sha|test-vectors|xof|zeroize)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^rustfmt\.toml$|^\.cargo/'
+maxwell_closure_re='^crates/oxicrypt-(hmac|integrity|maxwell|ml-dsa|module|sha|test-vectors|xof|zeroize)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^rustfmt\.toml$|^\.cargo/|^\.config/nextest\.toml$'
 
 # What the `oxicrypt` crate's linked tests are built from: the crate; the C
 # library, which links every module crate under crates/, its header and its
@@ -144,7 +201,15 @@ known_crates_re='^crates/oxicrypt-(aes|aes-accel|cmac|dh|drbg|ecdh|ecdsa|eddsa|e
 # out for the same reason and is matched by `readme_re` instead: of the jobs
 # keyed on `code`, only the release-scripts job reads it, so a change to it
 # sets `readme` rather than `code`.
-document_re='^(AGENTS|CHANGELOG|CLAUDE|CONTRIBUTING|ISA|ROADMAP|SECURITY)\.md$|^prd/[^/]+\.md$|^docs/.+\.md$|^docs/validation/acvp-demo-evidence\.json$'
+#
+# The three workflows named here only measure: no job of `ci.yml` but
+# `doc-guard` reads them. `ci.yml` and `release-artifacts.yml` are left out,
+# and so count as code: one holds the gates, the other builds what is released.
+document_re='^(AGENTS|CHANGELOG|CLAUDE|CONTRIBUTING|ISA|ROADMAP|SECURITY)\.md$|^prd/[^/]+\.md$|^docs/.+\.md$|^docs/validation/acvp-demo-evidence\.json$|^\.github/workflows/(ct-timing|first-instantiate-latency|integrity-image-probe)\.yml$'
+
+# A change to one of these selects every Miri part and every Kani crate: the
+# build configuration, the test vectors, and what selects and runs the two.
+every_line_re='^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^\.cargo/|^\.config/nextest\.toml$|^vendor/|^scripts/(gate-scope|run-miri|check-kani-proofs)\.sh$|^\.github/workflows/ci\.yml$'
 
 # The top-level README alone. A README under `docs/` is a listed document and
 # sets neither key; every other README, `examples/README.md` among them, is
@@ -157,9 +222,15 @@ bindings=false
 code=false
 readme=false
 unknown_crate=false
+crates=""
 
 while IFS= read -r f; do
     [ -z "$f" ] && continue
+    # Git quotes a name that holds a quote, a backslash or a control character,
+    # and no pattern below would match it.
+    if [[ "$f" == '"'* ]]; then
+        emit true true true true true "a changed path has a name that git quotes"
+    fi
     grep -qE "$rust_re" <<<"$f" && rust=true
     grep -qE "$maxwell_closure_re" <<<"$f" && maxwell=true
     grep -qE "$bindings_re" <<<"$f" && bindings=true
@@ -168,8 +239,13 @@ while IFS= read -r f; do
     else
         grep -qE "$document_re" <<<"$f" || code=true
     fi
+    if grep -qE "$every_line_re" <<<"$f"; then crates=all; fi
     case "$f" in
-        crates/*) grep -qE "$known_crates_re" <<<"$f" || unknown_crate=true ;;
+        crates/*)
+            grep -qE "$known_crates_re" <<<"$f" || unknown_crate=true
+            name="${f#crates/oxicrypt-}"
+            [ "$crates" = all ] || crates="$crates ${name%%/*}"
+            ;;
     esac
 done <<<"$changed"
 
@@ -177,4 +253,4 @@ if [ "$unknown_crate" = true ]; then
     emit true true true true true "a changed crates/ path is outside the known workspace inventory"
 fi
 
-emit "$rust" "$maxwell" "$bindings" "$code" "$readme" "computed from $(wc -l <<<"$changed") changed path(s)"
+emit "$rust" "$maxwell" "$bindings" "$code" "$readme" "computed from $(wc -l <<<"$changed") changed path(s)" "$crates"

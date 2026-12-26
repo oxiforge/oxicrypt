@@ -253,8 +253,13 @@ optimization for iteration, never a correctness shortcut:
 - The gate is CI. On every pull request it runs formatting and the document checks. It runs lint
   and doctests unless only documents changed, and the tests when the change touches Rust code or
   the build. The slow maxwell entropy tests are separate: CI runs them only when the change touches
-  code maxwell is built from. `scripts/gate-scope.sh` decides, and runs everything when it cannot
-  tell. The pre-push hook runs its leak, dependency and manifest checks on every push, then
+  code maxwell is built from. Each part of the Miri tests runs in a job of its own, when the change
+  touches a crate that part is built from. `scripts/gate-scope.sh` decides, and runs everything when
+  it cannot tell. Once a day CI runs everything on `main`, if `main` has changed since the last
+  daily run that passed. `scripts/run-gates.py` runs the same gates here, chosen in the same way, and
+  the Kani proofs, which are not in CI. `--list` prints the choice, `--only`, `--skip` and `--all`
+  override it, and `--base <commit>` covers only what changed since a commit that passed. It exits 3,
+  which is not a pass, when an override left out a gate the change needs. The pre-push hook runs its leak, dependency and manifest checks on every push, then
   formatting, lint and doctests. It runs the test suite only when `OXICRYPT_PUSH_NEXTEST` is set:
   `no-maxwell` for the tests without maxwell, `full` for those and maxwell. A run with
   `--profile quick` is never evidence that tests pass. `git push --no-verify` also skips the leak

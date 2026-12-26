@@ -47,6 +47,7 @@ mod tests {
     mod byte_comparisons;
     mod comparison_sources;
     mod error_texts;
+    mod gate_scope;
     mod hash_casts;
     mod hash_docs;
     mod hash_sources;

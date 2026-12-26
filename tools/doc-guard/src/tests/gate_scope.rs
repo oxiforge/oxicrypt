@@ -1,0 +1,652 @@
+//! The parts of `scripts/run-miri.sh`: that the `miri` job of `ci.yml` runs
+//! each, that a failed test or a required one that did not run fails it, and
+//! that `scripts/gate-scope.sh` selects a part, and a crate for Kani, for a
+//! change to any crate it is built from.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::comparison_sources::{
+    COMPARISON_TESTS, HASH_TESTS, HOLD_TESTS, RECORD_HOLD_TESTS, RECORD_TESTS,
+};
+use super::hash_sources::{changed, collapsed};
+use super::slh_dsa_buffers::blank_comments_and_literals;
+use super::{read_source, repo_root};
+
+const WORKFLOW: &str = ".github/workflows/ci.yml";
+const MIRI: &str = "scripts/run-miri.sh";
+const SCOPE: &str = "scripts/gate-scope.sh";
+const KANI: &str = "scripts/check-kani-proofs.sh";
+
+// ----- the Miri script -----
+
+/// The lines of the script `text`: comments and blank lines left out, a line
+/// that a backslash ends joined to the next, white space collapsed.
+fn script_lines(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut open = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(start) = line.strip_suffix('\\') {
+            open.push_str(start);
+            open.push(' ');
+        } else {
+            open.push_str(line);
+            lines.push(collapsed(&open));
+            open.clear();
+        }
+    }
+    lines
+}
+
+/// The lines of the function `name` between its braces.
+fn body<'a>(lines: &'a [String], name: &str) -> &'a [String] {
+    let opening = format!("{name}() {{");
+    let mut starts = lines.iter().enumerate().filter(|(_, l)| **l == opening);
+    let (Some((at, _)), None) = (starts.next(), starts.next()) else {
+        return &[];
+    };
+    let rest = lines.get(at.saturating_add(1)..).unwrap_or_default();
+    let end = rest.iter().position(|l| l == "}").unwrap_or_default();
+    rest.get(..end).unwrap_or_default()
+}
+
+/// The parts `scripts/run-miri.sh` runs for `all`.
+fn miri_parts(lines: &[String]) -> Vec<&str> {
+    lines
+        .iter()
+        .find_map(|l| l.strip_prefix("every=(")?.strip_suffix(')'))
+        .map(|list| list.split(' ').collect())
+        .unwrap_or_default()
+}
+
+/// All of the script but its comments and the bodies of its parts: the shell
+/// options, the functions every run goes through, and the loop over the parts.
+const FRAME: &str = r#"set -euo pipefail
+me="run-miri.sh"
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+log="$(mktemp)"
+trap 'rm -f -- "$log"' EXIT
+run() {
+  cargo +nightly miri nextest run --no-fail-fast --no-tests=fail --ignore-default-filter \
+    --color never "$@" 2>&1 | tee "$log"
+}
+require() {
+  local pattern
+  for pattern in "$@"; do
+    grep -Eq "PASS \[.*\] .* oxicrypt-[a-z0-9-]+ $pattern" "$log" \
+      || { echo "$me: no test matching $pattern passed under Miri" >&2; exit 1; }
+  done
+}
+require_count() {
+  grep -Eq "Summary \[.*\] +$1 tests? run: $1 passed" "$log" \
+    || { echo "$me: the run did not pass its $1 tests" >&2; exit 1; }
+}
+skip() {
+  local name filter="all()"
+  for name in "$@"; do filter="$filter and not test($name)"; done
+  echo "$filter"
+}
+skip_exact() {
+  local name filter="all()"
+  for name in "$@"; do filter="$filter and not test(=$name)"; done
+  echo "$filter"
+}
+every=(base sha hmac xof aes records cmac ffi)
+[ $# -gt 0 ] || { echo "usage: $me <part>... | all" >&2; exit 2; }
+parts=("$@")
+if [ "$*" = all ]; then parts=("${every[@]}"); fi
+for part in "${parts[@]}"; do
+  [[ " ${every[*]} " == *" $part "* ]] || { echo "$me: no such part: $part" >&2; exit 2; }
+done
+for part in "${parts[@]}"; do
+  echo "== Miri: $part"
+  "part_$part"
+done"#;
+
+/// How the part `base` ends: the run that must pass the comparison tests of
+/// `oxicrypt-module`, and those of the accelerated crates, which are counted.
+const BASE_END: &str = r#"  run -p oxicrypt-module --lib \
+    -E 'test(tests::acceleration_) or test(tests::implementation_status_) or test(ct_eq)'
+  require '.*tests::acceleration_' '.*tests::implementation_status_' '.*ct_eq'
+  local crate names answer filter
+  while read -r crate names; do
+    read -ra answers <<<"$names"
+    filter="test(probe_decisions_match_recorded_words) or test(working_values_are_wiped)"
+    for answer in "${answers[@]}"; do filter="$filter or test($answer)"; done
+    RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+sha,+ssse3,+sse4.1,+avx2,+aes,+pclmulqdq" \
+      run -p "$crate" --lib -E "$filter" </dev/null
+    require_count "$(( ${#answers[@]} * 3 ))"
+  done <<'RUNS'
+oxicrypt-sha-accel kat_abc_matches_nist_example
+oxicrypt-keccak-accel x4_matches_the_portable_permutation
+oxicrypt-aes-accel kat_appendix_b_matches_fips_197 kat_case_2_matches_the_gcm_paper
+RUNS"#;
+
+/// The part `records`. The names it skips are part of the form: each starts a
+/// child process, and another name here would leave a test out.
+const RECORDS: &str = r#"  run -p oxicrypt-aes --features fault-injection --lib -E "(test(tls13_) or test(tls12_) or test(record_key)) and $(skip \
+    record_key_self_tests \
+    record_key_failed_opens \
+    record_key_limit \
+    record_key_wipes \
+    tls12_length_refusals_call_no_cipher \
+    tls13_open_length_refusals_call_no_cipher)"
+  require '.*tls13_' '.*tls12_' '.*record_key'"#;
+
+/// The part `ffi`, with the names it skips and the modules it selects. The
+/// files of those modules are [`FFI_FILES`] and [`FFI_DIRS`].
+const FFI: &str = r#"  local skipped='^(rbg::tests::(drbg_header_statements|no_raw_output_copies|inherited_handle_is_taken_over_by_one_thread|label_index_knows_the_environment_row_label|label_index_knows_the_reported_label)|aes::record_tests::(tls_record_free_after_a_failure_or_a_fork|tls_record_module_fails_during_a_call|tls_record_ranges_cover_their_last_byte|tls_record_refusals_are_those_of_the_rust_key)|aes::tests::ccm_open_unrepresentable_length_returns_22_charged_as_a_wrong_tag)$'
+  local modules='^((aes|d?rbg|hash|secret_eq)::tests|aes::record_tests|settings_tests)::'
+  OXICRYPT_STATE_GUARD_CHILD=1 MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \
+    run -p oxicrypt-ffi --features fault-injection --lib --run-ignored all \
+    -E "test(/$modules/) and not test(/$skipped/)"
+  require aes::tests:: aes::record_tests:: rbg::tests:: drbg::tests:: hash::tests:: \
+    settings_tests:: 'hash::tests::threads_share_a_handle$' \
+    'hash::tests::hmac_verify_holds_its_handle$' 'aes::record_tests::tls_record_two_sealers$' \
+    'secret_eq::tests::secret_eq_refuses_null_first$' \
+    'secret_eq::tests::secret_eq_refuses_a_bad_range_before_the_state$' \
+    'secret_eq::tests::secret_eq_refuses_before_the_module_is_operational$' \
+    'secret_eq::tests::secret_eq_refuses_in_the_error_state$'"#;
+
+/// The lines of `lines` outside the bodies of the parts.
+fn frame(lines: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in lines {
+        if line.starts_with("part_") && line.ends_with("() {") {
+            inside = true;
+        } else if !inside {
+            out.push(line.clone());
+        } else if line == "}" {
+            inside = false;
+        }
+    }
+    out
+}
+
+/// Whether `line` is one run of a crate's tests and nothing else, so that
+/// `set -e` stops the script when it fails.
+fn is_plain_run(line: &str) -> bool {
+    let without_skips = line.replace("$(skip_exact ", "").replace("$(skip ", "");
+    line.starts_with("run -p oxicrypt-")
+        && !without_skips.contains(['|', '&', ';', '`', '$', '<', '>'])
+}
+
+/// The patterns that a `require` of the part `ffi` must hold.
+fn required_of_ffi() -> Vec<String> {
+    [
+        (HASH_TESTS, &HOLD_TESTS[..]),
+        (RECORD_TESTS, &RECORD_HOLD_TESTS[..]),
+        ("secret_eq::tests", &COMPARISON_TESTS[..]),
+    ]
+    .iter()
+    .flat_map(|(module, tests)| tests.iter().map(move |t| format!("'{module}::{t}$'")))
+    .collect()
+}
+
+/// What keeps the script `text` from failing on a failed test, or on a
+/// required one that did not run.
+fn script_faults(text: &str) -> Vec<String> {
+    let lines = script_lines(text);
+    let mut faults = Vec::new();
+    if frame(&lines) != script_lines(FRAME) {
+        faults.push("the script is not of the form".to_owned());
+    }
+    for part in miri_parts(&lines) {
+        let body = body(&lines, &format!("part_{part}"));
+        let form = script_lines(match part {
+            "base" => BASE_END,
+            "records" => RECORDS,
+            "ffi" => FFI,
+            _ => "",
+        });
+        let Some(plain) = body.strip_suffix(&form[..]) else {
+            faults.push(format!("{part} is not of the form"));
+            continue;
+        };
+        if body.is_empty() {
+            faults.push(format!("{part} runs nothing"));
+        }
+        for line in plain.iter().filter(|l| !is_plain_run(l)) {
+            faults.push(format!("{part} holds more than runs: {line}"));
+        }
+    }
+    faults
+}
+
+#[test]
+fn miri_script_runs_the_named_tests() {
+    let script = read_source(MIRI);
+    assert_eq!(script_faults(&script), Vec::<String>::new());
+
+    // The tests that must have passed are those that the sources hold.
+    for pattern in required_of_ffi() {
+        assert!(FFI.contains(&pattern), "{pattern} is not required");
+    }
+
+    let form = |name: &str| format!("{name} is not of the form");
+    for (from, to, expected) in [
+        ("set -euo pipefail", "set -uo pipefail", form("the script")),
+        (" --no-tests=fail", "", form("the script")),
+        (" --ignore-default-filter", "", form("the script")),
+        (
+            "| tee \"$log\"\n",
+            "| tee \"$log\" ||true\n",
+            form("the script"),
+        ),
+        ("; exit 1; }", "; }", form("the script")),
+        (
+            "EXIT\n",
+            "EXIT\nexport MIRIFLAGS=-Zmiri-ignore-leaks\n",
+            form("the script"),
+        ),
+        ("EXIT\n", "EXIT\nrun () { :; }\n", form("the script")),
+        ("parts=(\"$@\")", "parts=()", form("the script")),
+        ("(=$name)", "($name)", form("the script")),
+        (
+            "  \"part_$part\"\n",
+            "  \"part_$part\" || true\n",
+            form("the script"),
+        ),
+        (" '.*ct_eq'", "", form("base")),
+        (" or test(ct_eq)", "", form("base")),
+        ("    require_count ", "    echo ", form("base")),
+        (" '.*record_key'", "", form("records")),
+        (
+            "    record_key_limit \\\n",
+            "    record_key_ \\\n",
+            form("records"),
+        ),
+        (
+            "local skipped='^(",
+            "local skipped='^(hash::tests::(sha|shake).*|",
+            form("ffi"),
+        ),
+        ("|settings_tests)::'", ")::'", form("ffi")),
+        (
+            "not test(/$skipped/)",
+            "not test(/$skipped|gcm/)",
+            form("ffi"),
+        ),
+        (
+            "'aes::record_tests::tls_record_two_sealers$'",
+            "",
+            form("ffi"),
+        ),
+        ("  OXICRYPT_STATE_GUARD_CHILD=1 ", "  ", form("ffi")),
+        (
+            "\npart_sha() {\n",
+            "\npart_sha() {\n  set +e\n",
+            "sha holds more than runs: set +e".to_owned(),
+        ),
+        (
+            "  run -p oxicrypt-zeroize --lib\n",
+            "  run -p oxicrypt-zeroize --lib ||true\n",
+            "base holds more than runs: run -p oxicrypt-zeroize --lib ||true".to_owned(),
+        ),
+        (
+            "  run -p oxicrypt-zeroize --lib\n",
+            "  local out=\"$(run -p oxicrypt-zeroize --lib)\"\n",
+            "base holds more than runs: local out=\"$(run -p oxicrypt-zeroize --lib)\"".to_owned(),
+        ),
+        (
+            "\npart_xof() {\n",
+            "\npart_other() {\n",
+            "xof runs nothing".to_owned(),
+        ),
+    ] {
+        let faults = script_faults(&changed(&script, from, to));
+        assert_eq!(faults, [expected], "{from} -> {to}");
+    }
+}
+
+// ----- the Miri job -----
+
+/// The `miri` job for `parts`, comments left out and white space collapsed.
+fn miri_job(parts: &[&str]) -> String {
+    format!(
+        "name: \"Miri: ${{{{ matrix.part }}}}\" runs-on: ubuntu-latest needs: scope \
+         if: ${{{{ !cancelled() && needs.scope.outputs.code != 'false' }}}} \
+         timeout-minutes: 90 strategy: fail-fast: false matrix: part: [{}] steps: - uses: actions/checkout@v4 \
+         - id: part env: PARTS: ${{{{ needs.scope.outputs.miri }}}} run: | if [ \"${{{{ needs.scope.result }}}}\" = success ] \\ \
+         && [[ \" $PARTS \" != *\" ${{{{ matrix.part }}}} \"* ]]; then \
+         echo \"nothing this part is built from changed — skipping (scripts/gate-scope.sh)\" \
+         echo \"run=false\" >> \"$GITHUB_OUTPUT\" fi \
+         - if: ${{{{ steps.part.outputs.run != 'false' }}}} \
+         run: rustup toolchain install nightly --profile minimal --component miri \
+         - if: ${{{{ steps.part.outputs.run != 'false' }}}} uses: taiki-e/install-action@nextest \
+         - if: ${{{{ steps.part.outputs.run != 'false' }}}} \
+         run: scripts/run-miri.sh ${{{{ matrix.part }}}}",
+        parts.join(", ")
+    )
+}
+
+/// The `scope` job, which gives the parts: a scope script that fails or prints
+/// no decision fails the job, and only a daily run on a commit that a daily run
+/// passed on is narrowed to nothing.
+const SCOPE_JOB: &str = r#"    name: gate scope
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.scope.outputs.rust }}
+      maxwell: ${{ steps.scope.outputs.maxwell }}
+      bindings: ${{ steps.scope.outputs.bindings }}
+      code: ${{ steps.scope.outputs.code }}
+      readme: ${{ steps.scope.outputs.readme }}
+      miri: ${{ steps.scope.outputs.miri }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          base=""
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            passed="$(gh run list --workflow ci.yml --event schedule --status success \
+              --limit 1 --json headSha --jq '.[0].headSha // ""' || true)"
+            if [ "$passed" = "${{ github.sha }}" ]; then base="$passed"; fi
+          fi
+          out="$(./scripts/gate-scope.sh "$base" "${{ github.sha }}")"
+          printf '%s\n' "$out"
+          grep -Eq '^rust=(true|false)$' <<<"$out" \
+            || { echo "scripts/gate-scope.sh printed no rust= decision" >&2; exit 1; }
+          grep -q '^miri=' <<<"$out" \
+            || { echo "scripts/gate-scope.sh printed no miri= decision" >&2; exit 1; }
+          printf '%s\n' "$out" >> "$GITHUB_OUTPUT""#;
+
+/// The lines of the job `name` of `workflow`, comments left out and white
+/// space collapsed.
+fn job_text(workflow: &str, name: &str) -> String {
+    let opening = format!("  {name}:");
+    let job: Vec<&str> = workflow
+        .lines()
+        .skip_while(|line| *line != opening)
+        .skip(1)
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .take_while(|line| line.starts_with("   "))
+        .collect();
+    collapsed(&job.join(" "))
+}
+
+/// What keeps the `miri` job of `workflow` from running each of `parts`.
+fn job_faults(workflow: &str, parts: &[&str]) -> Vec<&'static str> {
+    let mut faults = Vec::new();
+    if job_text(workflow, "miri") != miri_job(parts) {
+        faults.push("the miri job is not of the form");
+    }
+    if job_text(workflow, "scope") != collapsed(SCOPE_JOB) {
+        faults.push("the scope job is not of the form");
+    }
+    // A default shell without `-e` lets a step go on after a failed command.
+    if workflow.lines().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(key, _)| key.trim_end().trim_matches(['"', '\'']) == "defaults")
+    }) {
+        faults.push("the workflow sets defaults");
+    }
+    faults
+}
+
+#[test]
+fn miri_job_runs_every_part() {
+    let workflow = read_source(WORKFLOW);
+    let lines = script_lines(&read_source(MIRI));
+    let parts = miri_parts(&lines);
+    assert!(parts.len() > 1, "{parts:?}");
+    assert_eq!(job_faults(&workflow, &parts), Vec::<&str>::new());
+
+    let form = "the miri job is not of the form";
+    let scope_form = "the scope job is not of the form";
+    for (from, to, expected) in [
+        ("part: [base, ", "part: [", form),
+        ("\n  miri:\n", "\n  other:\n", form),
+        (
+            "\n  miri:\n",
+            "\n  miri:\n    continue-on-error: true\n",
+            form,
+        ),
+        (
+            "run: scripts/run-miri.sh ${{ matrix.part }}\n",
+            "run: scripts/run-miri.sh ${{ matrix.part }} || true\n",
+            form,
+        ),
+        (
+            "needs.scope.outputs.miri }}",
+            "needs.scope.outputs.rust }}",
+            form,
+        ),
+        (
+            "\njobs:\n",
+            "\n\"defaults\": { run: { shell: 'bash {0}' } }\n\njobs:\n",
+            "the workflow sets defaults",
+        ),
+        (
+            "      miri: ${{ steps.scope.outputs.miri }}\n",
+            "",
+            scope_form,
+        ),
+        (
+            "          grep -q '^miri=' <<<\"$out\"",
+            "          true || grep -q '^miri=' <<<\"$out\"",
+            scope_form,
+        ),
+        (
+            "; then base=\"$passed\"; fi",
+            "; then :; fi; base=\"$passed\"",
+            scope_form,
+        ),
+    ] {
+        let faults = job_faults(&changed(&workflow, from, to), &parts);
+        assert_eq!(faults, [expected], "{from} -> {to}");
+    }
+}
+
+// ----- what each part is built from -----
+
+type Crates = BTreeSet<String>;
+
+/// The list `name` of `scripts/gate-scope.sh`: each line's name and crates.
+fn scope_list(scope: &str, name: &str) -> BTreeMap<String, Crates> {
+    scope
+        .split_once(&format!("\n{name}='\n"))
+        .and_then(|(_, rest)| rest.split_once("\n'\n"))
+        .map(|(list, _)| {
+            list.lines()
+                .filter_map(|line| {
+                    let mut words = line.split_whitespace().map(str::to_owned);
+                    Some((words.next()?, words.collect()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The workspace crates that `package` is built from, itself among them, with
+/// every feature, target and kind of dependency.
+///
+/// `$CARGO` is the Cargo that runs this test.
+fn built_from(package: &str) -> Crates {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let output = std::process::Command::new(cargo)
+        .current_dir(repo_root())
+        .args(["tree", "--locked", "--all-features", "--target", "all"])
+        .args(["--edges", "normal,build,dev", "--prefix", "none"])
+        .args(["--package", package])
+        .output()
+        .expect("cargo runs");
+    assert!(
+        output.status.success(),
+        "cargo tree of {package} failed; one cause is a registry cache without the locked \
+         packages on a machine that is offline:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let crates: Crates = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|l| l.split(' ').next()?.strip_prefix("oxicrypt-"))
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        package
+            .strip_prefix("oxicrypt-")
+            .is_some_and(|own| crates.contains(own)),
+        "cargo tree of {package} does not name it"
+    );
+    crates
+}
+
+/// The files of `oxicrypt-ffi` that hold the functions its Miri tests and its
+/// Kani proofs call, and those tests.
+const FFI_FILES: [&str; 7] = [
+    "aes.rs",
+    "drbg.rs",
+    "handle.rs",
+    "hash.rs",
+    "rbg.rs",
+    "secret_eq.rs",
+    "settings_tests.rs",
+];
+const FFI_DIRS: [&str; 2] = ["aes", "hash"];
+
+/// The packages of the workspace crates that [`FFI_FILES`] and [`FFI_DIRS`]
+/// name. `settings_tests.rs` also calls functions of `lib.rs`, which names
+/// every module crate: before the module is operational they reach
+/// `oxicrypt-module` and `oxicrypt-integrity`, which are added here.
+fn ffi_uses() -> BTreeSet<String> {
+    let src = "crates/oxicrypt-ffi/src";
+    FFI_FILES
+        .iter()
+        .map(|file| read_source(&format!("{src}/{file}")))
+        .chain(
+            FFI_DIRS
+                .iter()
+                .map(|dir| super::read_source_dir(&format!("{src}/{dir}"))),
+        )
+        .flat_map(|text| {
+            blank_comments_and_literals(&text)
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .filter(|word| word.starts_with("oxicrypt_"))
+                .map(|word| word.replace('_', "-"))
+                .collect::<Vec<_>>()
+        })
+        .filter(|name| repo_root().join("crates").join(name).is_dir())
+        .chain(["oxicrypt-module", "oxicrypt-integrity"].map(str::to_owned))
+        .collect()
+}
+
+/// Where `list` differs from `expected`, in either direction.
+fn list_faults(
+    list: &BTreeMap<String, Crates>,
+    expected: &BTreeMap<String, Crates>,
+) -> Vec<String> {
+    let names: BTreeSet<&String> = list.keys().chain(expected.keys()).collect();
+    names
+        .into_iter()
+        .filter(|name| list.get(*name) != expected.get(*name))
+        .map(|name| {
+            format!(
+                "{name}: listed {:?}, built from {:?}",
+                list.get(name),
+                expected.get(name)
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn gate_scope_lists_match_cargo() {
+    let scope = read_source(SCOPE);
+    let mut known: BTreeMap<String, Crates> = BTreeMap::new();
+    let mut closure = |packages: &BTreeSet<String>| -> Crates {
+        let mut all = Crates::new();
+        for package in packages {
+            if package == "oxicrypt-ffi" {
+                all.insert("ffi".to_owned());
+                continue;
+            }
+            let crates = known
+                .entry(package.clone())
+                .or_insert_with(|| built_from(package));
+            all.extend(crates.iter().cloned());
+        }
+        all
+    };
+    let mut ffi = ffi_uses();
+    assert!(ffi.contains("oxicrypt-aes"), "{ffi:?}");
+    ffi.insert("oxicrypt-ffi".to_owned());
+
+    // Each part, by the packages its commands name.
+    let script = read_source(MIRI);
+    let lines = script_lines(&script);
+    let miri: BTreeMap<String, Crates> = miri_parts(&lines)
+        .into_iter()
+        .map(|part| {
+            let named: BTreeSet<String> = body(&lines, &format!("part_{part}"))
+                .iter()
+                .flat_map(|l| l.split(' '))
+                .filter(|word| word.starts_with("oxicrypt-"))
+                .map(str::to_owned)
+                .collect();
+            assert!(!named.is_empty(), "{part} names no crate");
+            let packages = if named.contains("oxicrypt-ffi") {
+                &ffi
+            } else {
+                &named
+            };
+            (part.to_owned(), closure(packages))
+        })
+        .collect();
+    // Each crate that has a harness, by its first word on the line.
+    let kani: BTreeMap<String, Crates> = read_source(KANI)
+        .lines()
+        .filter(|l| l.starts_with("oxicrypt-") && l.contains("::"))
+        .filter_map(|l| l.split(' ').next())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|package| {
+            let own = BTreeSet::from([package.to_owned()]);
+            let packages = if package == "oxicrypt-ffi" {
+                &ffi
+            } else {
+                &own
+            };
+            (package.to_owned(), closure(packages))
+        })
+        .collect();
+    assert!(!miri.is_empty() && !kani.is_empty());
+
+    assert_eq!(
+        list_faults(&scope_list(&scope, "miri_scope"), &miri),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        list_faults(&scope_list(&scope, "kani_scope"), &kani),
+        Vec::<String>::new()
+    );
+
+    // A crate left out, one too many, a line left out, and no list.
+    for (from, to, name) in [
+        ("\naes      aes aes-accel ", "\naes      aes ", "aes"),
+        ("\nhmac     hmac ", "\nhmac     hmac rsa ", "hmac"),
+        ("\nxof      ", "\nother    ", "other"),
+    ] {
+        let faults = list_faults(&scope_list(&changed(&scope, from, to), "miri_scope"), &miri);
+        assert!(
+            faults.iter().any(|f| f.starts_with(&format!("{name}: "))),
+            "{from} -> {to}: {faults:?}"
+        );
+    }
+    assert_eq!(
+        list_faults(&scope_list(&scope, "no_scope"), &kani).len(),
+        kani.len()
+    );
+}

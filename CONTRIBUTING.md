@@ -105,7 +105,7 @@ None of it, unless you ask.
 
 The pre-push hook always runs fmt, Clippy over all targets, **doctests**, the **release construction guard**, plus the containment, internal-dependency and LAMA checks, and builds a signed fixture library for the `oxicrypt` crate's tests when `scripts/gate-scope.sh` says the push needs them — about a minute against a warm target directory. Those catch the overwhelming majority of mistakes before a push, which is why a local hook exists at all.
 
-`cargo nextest run --workspace` is **opt-in** as of 2026-08-10. CI is the gate of record: it runs on every pull request and on `main`, it slices the suite four ways, it isolates `oxicrypt-maxwell` in its own job, and it carries the feature-matrix configurations this hook structurally cannot — the hook tests default features only. It also cannot be bypassed with `--no-verify`.
+`cargo nextest run --workspace` is **opt-in** as of 2026-08-10. CI is the gate of record: it runs on every pull request, narrowed to what the change needs, and once a day in full on `main` when `main` has changed, it slices the suite four ways, it isolates `oxicrypt-maxwell` in its own job, and it carries the feature-matrix configurations this hook structurally cannot — the hook tests default features only. It also cannot be bypassed with `--no-verify`.
 
 `oxicrypt-maxwell` carries the SP 800-90B estimator tests anchored to the NIST EA reference datasets, and one of them exceeds 1300s on a CI runner. Isolating that package is why an ordinary pull request settles in about ten minutes rather than forty.
 
@@ -119,7 +119,20 @@ cargo nextest run --profile quick             # no push involved
 
 The choice is announced in the hook's output, and only a full run records a pass in the stamp cache — a narrower run is a real pass over a smaller set and must not satisfy a later push that needs the full one.
 
-Which optional gates a change needs is decided by `scripts/gate-scope.sh`, called by CI. It is deliberately one file rather than a copy here and a copy in the workflow: two copies of a fail-closed rule drift, and the drift is silent in the dangerous direction. Everything it cannot resolve — no base ref, no merge base, a crate outside the known inventory — resolves to running the gate.
+Which optional gates a change needs is decided by `scripts/gate-scope.sh`, called by CI and by the pre-push hook. It is deliberately one file rather than a copy here and a copy in the workflow: two copies of a fail-closed rule drift, and the drift is silent in the dangerous direction. Everything it cannot resolve — no base ref, no merge base, a crate outside the known inventory — resolves to running the gate.
+
+`scripts/run-gates.py` runs the gates here. It reads the jobs from `.github/workflows/ci.yml`, asks `scripts/gate-scope.sh` what the change since `origin/main` needs, and runs that, so with no option it runs what the pull request will, and the Kani proofs, which continuous integration does not run:
+
+```bash
+scripts/run-gates.py                    # what the change needs
+scripts/run-gates.py --list             # the choice, not run
+scripts/run-gates.py --base <commit>    # only what changed since a commit that passed
+scripts/run-gates.py --only fmt,miri:aes
+scripts/run-gates.py --skip kani
+scripts/run-gates.py --all
+```
+
+A run exits 0 only when every gate the change needs passed. When an option left one out, it names that gate and exits 3, which is not a pass. It needs PyYAML and the tools the jobs use: the stable and nightly toolchains, the nightly `miri` component, cargo-nextest, Kani and bun among them. Steps that need root are left out, so install the 32-bit C runtime for the `i686` gate yourself.
 
 ### SP 800-90B reference datasets (required for a meaningful test run)
 
@@ -277,9 +290,10 @@ Releases are deliberate, separate acts. **Every version literal is bumped by `sc
 1. Decide the release version `X.Y.Z` per [semver](https://semver.org/). Note that `0.x` is not a lesser kind of version: cargo treats a `0.x` **minor** bump as incompatible, so the pre-1.0 track already carries the "may break you" contract that a major bump carries above 1.0.
 2. On a `chore/release-X.Y.Z` branch, run `./scripts/bump-version.sh X.Y.Z`. It rewrites `Cargo.toml`, `docs/llm-api-manifest/llm-api.yaml`, `lama.yaml` and the manifests of the Rust examples, renames the changelog's `## [Unreleased]` heading to `## [X.Y.Z] - YYYY-MM-DD`, fails if any file still declares the old version, and lists the lines that only mention it.
 3. Open the PR, merge it signature-preserving.
-4. Tag the release commit on `main` `vX.Y.Z` — annotated **and signed** — then `git push origin vX.Y.Z`.
-5. Approve the release workflow's run under "Review deployments". It builds and signs the release tarballs for every platform and attaches them to a draft release for the tag.
-6. Download the draft's files, test them, write the release notes on the draft, and publish it.
+4. Run every gate on the release commit: start the `ci` workflow by hand on `main` (`gh workflow run ci.yml --ref main`), which narrows nothing, and run `scripts/check-kani-proofs.sh` with no argument, which checks every crate. Continuous integration does not run Kani.
+5. Tag the release commit on `main` `vX.Y.Z` — annotated **and signed** — then `git push origin vX.Y.Z`.
+6. Approve the release workflow's run under "Review deployments". It builds and signs the release tarballs for every platform and attaches them to a draft release for the tag.
+7. Download the draft's files, test them, write the release notes on the draft, and publish it.
 
 Pushing the tag starts the release workflow, which refuses a tag that is not annotated, not signed by a key in `keys/allowed-signers`, not on `main`, or whose `X.Y.Z` is not the workspace version. The workflow never publishes: the files tested from the draft are the files published. Publishing to crates.io is a separate step a maintainer runs after the release: 32 of the workspace's 42 members carry `publish = true` and go to crates.io. Note that crates.io reads the version from `Cargo.toml` at publish time and never sees a git tag.
 

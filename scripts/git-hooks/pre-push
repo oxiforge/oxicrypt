@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Pre-push hook: the fast half of `.github/workflows/ci.yml`.
 #
-# CI is the gate of record: it runs on every pull request and on main, it
-# carries the feature matrix this hook does not (it tests default features
-# only), and it cannot be bypassed with --no-verify. This hook is the fast
-# pre-flight, so a failure is found before the push rather than in CI.
+# CI is the gate of record: it runs on every pull request and once a day on
+# main, it carries the feature matrix this hook does not (it tests default
+# features only), and it cannot be bypassed with --no-verify. This hook is the
+# fast pre-flight, so a failure is found before the push rather than in CI.
 #
 # Gates:
 #   1. cargo fmt --all -- --check
@@ -30,10 +30,10 @@
 # nextest does not run doctests, so a separate per-package `cargo test --doc`
 # step covers them. ci.yml runs the same pair.
 #
-# Tag-only pushes skip the three gates: ci.yml triggers on `push: branches:
-#   [main]` and pull requests only, and the commits behind a tag were gated
-#   when they landed on a branch. When every pushed ref is under refs/tags/,
-#   the hook exits clean without the gate cycle.
+# Tag-only pushes skip the three gates: the commits behind a tag were gated
+#   when they landed on a branch, by the pull request that brought them.
+#   When every pushed ref is under refs/tags/, the hook exits clean without
+#   the gate cycle.
 #
 # Stamp cache:
 #   After all three gates pass, the hook records a digest of the exact gated
