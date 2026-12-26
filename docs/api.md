@@ -8,13 +8,13 @@ build the rustdoc with `cargo doc --workspace --no-deps`.
 
 | Crate | Purpose | `no_std` |
 |-------|---------|----------|
-| `oxicrypt-module` | Module state machine, self-test runner | Yes |
+| `oxicrypt-module` | Module state machine, self-test runner, comparison of secret values | Yes |
 | `oxicrypt-integrity` | Pre-operational software integrity check (§7.10.2.2) | No (`std`) |
 | `oxicrypt-sha` | SHA-2 and SHA-3 hash families, and SHA-1 for HMAC | Yes |
 | `oxicrypt-xof` | SHAKE, cSHAKE, KMAC, TupleHash, ParallelHash | Yes |
 | `oxicrypt-hmac` | HMAC over all 11 approved hashes | Yes |
 | `oxicrypt-cmac` | AES-CMAC (SP 800-38B) | Yes |
-| `oxicrypt-aes` | AES block cipher and modes | Yes |
+| `oxicrypt-aes` | AES block cipher and modes, AES-GCM protection of TLS 1.2 and TLS 1.3 records | Yes |
 | `oxicrypt-drbg` | CTR_DRBG, Hash_DRBG, HMAC_DRBG | Yes |
 | `oxicrypt-kdf` | SP 800-108 KBKDF, HKDF, PBKDF2 | Yes |
 | `oxicrypt-tls-kdf` | TLS 1.2 KDF with the extended master secret (RFC 7627), TLS 1.3 KDF (RFC 8446 §7.1) | Yes |

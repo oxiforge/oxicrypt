@@ -287,7 +287,7 @@ sequencing.
 |--------|-----------|----------|
 | Hashing | SHA-2 (224/256/384/512/512-224/512-256), SHA-3 (224/256/384/512), SHAKE128, SHAKE256 | FIPS 180-4, FIPS 202 |
 | MAC | HMAC over all 11 approved hashes, AES-CMAC (128/192/256) | FIPS 198-1, SP 800-38B |
-| Symmetric | AES-128/192/256 in CBC, CTR, GCM, CCM, KW, KWP modes; XTS-AES-128/256 for storage; AES-128/256-GCM protection of TLS 1.2 and TLS 1.3 records, from Rust; ECB is compiled only for testing, with the default-off `testing-interfaces` feature | FIPS 197, SP 800-38A/C/D/E/F |
+| Symmetric | AES-128/192/256 in CBC, CTR, GCM, CCM, KW, KWP modes; XTS-AES-128/256 for storage; AES-128/256-GCM protection of TLS 1.2 and TLS 1.3 records, from Rust and from C; ECB is compiled only for testing, with the default-off `testing-interfaces` feature | FIPS 197, SP 800-38A/C/D/E/F, RFC 5288, RFC 8446 |
 | DRBG | CTR_DRBG (AES-128/192/256), Hash_DRBG (SHA-256/384/512), HMAC_DRBG (SHA-256/384/512) | SP 800-90A Rev. 1 |
 | KDF | SP 800-108r1 (counter/feedback/double-pipeline), SP 800-56C Rev 2 KDA-HKDF, TLS 1.2 KDF with the extended master secret (HMAC-SHA-256/384/512), TLS 1.3 KDF (HMAC-SHA-256/384), PBKDF2 | SP 800-108, SP 800-56Cr2, SP 800-132, SP 800-135r1, RFC 7627, RFC 8446 |
 | SP 800-185 | cSHAKE, KMAC, TupleHash, ParallelHash (+ XOF variants) | SP 800-185 |
@@ -316,7 +316,7 @@ crates — plus tools:
 
 ```
 crates/
-  oxicrypt-module        State machine, algorithm-profile gating, self-test runner
+  oxicrypt-module        State machine, algorithm-profile gating, self-test runner, comparison of secret values
   oxicrypt-integrity     Pre-operational software integrity check (§7.10.2.2)
   oxicrypt-sha           SHA-2 and SHA-3 hash families, and SHA-1 for HMAC
   oxicrypt-sha-accel     x86_64 SHA-NI SHA-256 compression, selected by the acceleration setting
@@ -324,7 +324,7 @@ crates/
   oxicrypt-xof           SHAKE128, SHAKE256, cSHAKE, KMAC, TupleHash, ParallelHash
   oxicrypt-hmac          HMAC over all 11 approved hashes
   oxicrypt-cmac          AES-CMAC (SP 800-38B)
-  oxicrypt-aes           AES block cipher and all approved modes
+  oxicrypt-aes           AES block cipher and all approved modes, and AES-GCM protection of TLS 1.2 and TLS 1.3 records
   oxicrypt-aes-accel     x86_64 AES-NI block function and PCLMULQDQ GHASH multiplication, selected by the acceleration setting
   oxicrypt-drbg          CTR_DRBG, Hash_DRBG, HMAC_DRBG, each seeded by the module from the in-boundary entropy source or the operating system's generator
   oxicrypt-kdf           SP 800-108 KBKDF, HKDF, PBKDF2
@@ -405,9 +405,15 @@ interface's address-range checks, not the whole module;
 [`prd/aes.md`](prd/aes.md#memory-safety-and-verification),
 [`prd/hash-and-hmac.md`](prd/hash-and-hmac.md#memory-safety-and-verification)
 and [`prd/module.md`](prd/module.md#memory-safety-and-verification)
-have the lists and the limits. CI runs AES, CMAC, DRBG, hash, SHAKE and HMAC
-tests under Miri. The C interface's AES and DRBG functions have
-[fuzz targets](crates/oxicrypt-ffi/fuzz/).
+have the lists and the limits. Under Miri, CI runs tests of AES and its TLS
+records, CMAC, DRBG, hash, SHAKE and HMAC, of the accelerated implementations,
+of the module's acceleration setting and comparison of secret values, and of
+the zeroization and platform crates. The C interface has
+[fuzz targets](crates/oxicrypt-ffi/fuzz/) for its AES functions, those of the
+TLS records included, its DRBG functions, its hash, HMAC and SHAKE functions,
+and its functions that initialise the module, read its settings and compare
+secret values. The entropy estimators of `oxicrypt-maxwell` have
+[one](crates/oxicrypt-maxwell/fuzz/) too.
 
 ### Performance
 
@@ -827,9 +833,9 @@ The `oxicrypt-ffi` crate currently exposes:
 
 Verify-style mismatches collapse to `OxiResult::TagMismatch = 22`
 across every signature family (RSA, ECDSA, EdDSA, ML-DSA, SLH-DSA,
-LMS, XMSS), AEAD, CMAC and HMAC, so a single discriminant covers
-"well-formed-but-invalid signature/tag" everywhere a verify result is
-exposed.
+LMS, XMSS), AEAD, TLS records, KW and KWP, CMAC and HMAC, so a single
+discriminant covers "well-formed-but-invalid signature/tag" everywhere a
+verify result is exposed.
 `oxi_secret_eq` returns it as well, for two strings that differ.
 
 Per-function signatures, parameter constraints, buffer sizes, and

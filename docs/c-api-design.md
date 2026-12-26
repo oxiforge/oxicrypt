@@ -562,10 +562,12 @@ const char *lama_manifest(void);
   first calls are also safe: one runs the self-tests, and the others
   wait for it to finish and return `Ok = 0` if it succeeded or
   `NotOperational = 1` if it failed.
-- Any number of threads may use one AES key handle at once.
-- Calls on one `OxiHash`, `OxiHmac`, `OxiShake` or `OxiDrbg` handle from
-  several threads are safe: a call that finds the handle in use returns
-  `Busy = 32` and changes nothing.
+- Any number of threads may use one AES key handle at once, unless it is a
+  TLS record key, `OxiAesTls13Key` or `OxiAesTls12Key`.
+- Calls on one `OxiHash`, `OxiHmac`, `OxiShake`, `OxiDrbg`,
+  `OxiAesTls13Key` or `OxiAesTls12Key` handle from several threads are
+  safe: a call that finds the handle in use returns `Busy = 32` and
+  changes nothing.
 - The typed DRBG handles, such as `OxiHmacDrbgSha256`, have no such
   check. Serialise every call on one of them, or use one handle per
   thread.

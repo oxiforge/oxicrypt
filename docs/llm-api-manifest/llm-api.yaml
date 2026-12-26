@@ -707,7 +707,7 @@ types:
       - name: AlreadyInitialized
         description: oxi_init called more than once.
       - name: InvalidInput
-        description: "An argument the function does not accept: an invalid domain element, a length out of range, overlapping ranges, a range past the end of the address space, a NULL optional pointer with a non-zero length, a key handle of another mode, or a DRBG handle inherited across fork."
+        description: "An argument the function does not accept: an invalid domain element, a length out of range, overlapping ranges, a range past the end of the address space, a NULL optional pointer with a non-zero length, a key handle of another mode, a DRBG handle inherited across fork, a TLS record key handle that another process built or that was built for the other direction, or a mac_len of oxi_hmac_verify that is not the MAC length."
       - name: AlgorithmRestricted
         description: The active algorithm profile does not admit the service, or the DRBG passed to it.
       - name: NotImplemented
@@ -727,7 +727,7 @@ types:
       - name: InvalidIvLength
         description: An IV length is not the mode's; no exported function returns it.
       - name: TagMismatch
-        description: A GCM or CCM tag, a CMAC, an HMAC, a KW or KWP integrity check value or a signature did not verify; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce, and oxi_secret_eq for two strings that it finds unequal.
+        description: A GCM or CCM tag, the tag of a TLS record, a CMAC, an HMAC, a KW or KWP integrity check value or a signature did not verify; oxi_aes_ccm_open also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce, and oxi_secret_eq for two strings that it finds unequal.
       - name: LengthMismatch
         description: An AES-KW or AES-KWP input is too short or not a multiple of 8 bytes, a KWP plaintext is empty, an AES-XTS input is not of the key's data unit length, or a TLS record to open is shorter than its header or has a length field that is too low or is not the length of what follows the header.
       - name: InvalidNonceLength
@@ -747,7 +747,7 @@ types:
       - name: RbgTooWeak
         description: The DRBG passed to a service is below the security strength the service requires.
       - name: Busy
-        description: The DRBG handle is in use by another call, or the module's seed path was held past its wait bound.
+        description: The DRBG handle, or the TLS record key, hash, HMAC or SHAKE handle, is in use by another call, or the module's seed path was held past its wait bound.
       - name: EntropyUnavailable
         description: The entropy source failed while seeding or testing, and the module has entered its error state.
       - name: KeyExhausted
@@ -906,7 +906,7 @@ types:
       - name: InvalidIvLength
         description: A GCM IV is not 12 bytes.
       - name: TagMismatch
-        description: A GCM or CCM tag, a CMAC, or a KW or KWP integrity check value did not verify; a CCM decryption also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce.
+        description: A GCM or CCM tag, the tag of a TLS record, a CMAC, or a KW or KWP integrity check value did not verify; a CCM decryption also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce.
       - name: LengthMismatch
         description: "The output buffer is not the length the function writes (CTR, GCM, CCM, KW, XTS, a KWP unwrap, a CMAC) or is shorter than that (a KWP wrap, a TLS record); a KW input is under 16 bytes to wrap or 24 to unwrap or not a multiple of 8, a KWP ciphertext is under 16 bytes or not a multiple of 8, or a KWP plaintext is empty; an XTS input is not as long as the key's data unit; or a TLS record is shorter than its 5-byte header, or its length field disagrees with the record or is under the minimum."
       - name: InvalidNonceLength
@@ -9780,7 +9780,7 @@ functions:
     description: "While true, a matching row's timer is treated as failing the adequacy check, so constructing its source is an entropy failure; available with the fault-injection feature or in the crate's own tests."
     signature: "pub fn force_timer_inadequate(on: bool)"
     parameters:
-      - name: on
+      - name: "on"
         type: "bool"
         direction: in
         description: "Whether to force the failure."
@@ -9869,7 +9869,7 @@ functions:
     description: "While true, the next service to reach its output re-check parks there until release_parked or until 2^32 spins have passed; available with the fault-injection feature or in the crate's own tests."
     signature: "pub fn park_before_output(on: bool)"
     parameters:
-      - name: on
+      - name: "on"
         type: "bool"
         direction: in
         description: "Whether to arm the park."
@@ -26005,7 +26005,7 @@ functions:
         type: "OxiDrbg *"
         direction: in
         description: "Live handle, or NULL for no effect"
-      - name: on
+      - name: "on"
         type: "int"
         direction: in
         description: "Non-zero sets the flag, zero clears it"
@@ -26027,7 +26027,7 @@ functions:
         type: "OxiHash *"
         direction: in
         description: "Live handle, or NULL for no effect"
-      - name: on
+      - name: "on"
         type: "int"
         direction: in
         description: "Non-zero takes the hold, zero releases it"
@@ -26049,7 +26049,7 @@ functions:
         type: "OxiHmac *"
         direction: in
         description: "Live handle, or NULL for no effect"
-      - name: on
+      - name: "on"
         type: "int"
         direction: in
         description: "Non-zero takes the hold, zero releases it"
@@ -26071,7 +26071,7 @@ functions:
         type: "OxiShake *"
         direction: in
         description: "Live handle, or NULL for no effect"
-      - name: on
+      - name: "on"
         type: "int"
         direction: in
         description: "Non-zero takes the hold, zero releases it"
@@ -26093,7 +26093,7 @@ functions:
         type: "OxiAesTls13Key *"
         direction: in
         description: "Live handle, or NULL for no effect"
-      - name: on
+      - name: "on"
         type: "int"
         direction: in
         description: "Non-zero takes the hold, zero releases it"
@@ -26115,7 +26115,7 @@ functions:
         type: "OxiAesTls12Key *"
         direction: in
         description: "Live handle, or NULL for no effect"
-      - name: on
+      - name: "on"
         type: "int"
         direction: in
         description: "Non-zero takes the hold, zero releases it"
@@ -26261,7 +26261,7 @@ functions:
     description: "Arm or disarm a pairwise consistency test failure in the next key generation of each of ML-DSA, ML-KEM, ECDSA, ECDH and RSA, each then returning ConditionalTestFailed and putting the module in its error state; Ed25519 is not armed, since no C function runs the Ed25519 pairwise consistency test, and SLH-DSA is not armed, since oxi_test_corrupt_next_pk_slh_dsa arms it; available with the fault-injection feature"
     signature: "void oxi_test_corrupt_next_key(int on)"
     parameters:
-      - name: on
+      - name: "on"
         type: "int"
         direction: in
         description: "Non-zero arms all five families, zero disarms them"
@@ -34990,6 +34990,18 @@ error_types:
         recoverable: true
         user_action: Supply a nonce of at least half the security strength (16 bytes for Hash_DRBG and HMAC_DRBG, half the AES key length for CTR_DRBG with a derivation function).
 
+  - name: MacError
+    module: oxicrypt-hmac
+    variants:
+      - name: Mismatch
+        description: The received MAC is not the MAC of the message under the key.
+        recoverable: false
+        user_action: Reject the message.
+      - name: Module
+        description: The module refused the operation (carries oxicrypt_module::Error) and gives no answer about the MAC, with NotOperational when it is not operational or with InvalidInput when the message passed the length bound of the hash.
+        recoverable: false
+        user_action: Do not accept the message, since its MAC was not checked. For NotOperational, initialise the module before use, or restart the process after it enters the Error state.
+
   - name: ModeError
     module: oxicrypt-aes
     variants:
@@ -35002,7 +35014,7 @@ error_types:
         recoverable: true
         user_action: Pass the 12-byte IV that the encryption returned.
       - name: TagMismatch
-        description: "A GCM or CCM tag, a CMAC, or the integrity check value of a KW or KWP unwrap did not verify. ccm_decrypt also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce."
+        description: "A GCM or CCM tag, the tag of a TLS record, a CMAC, or the integrity check value of a KW or KWP unwrap did not verify. ccm_decrypt also returns it for a nonce outside 7 to 13 bytes and for a ciphertext too long for its nonce."
         recoverable: false
         user_action: Reject the message. Do not use any output.
       - name: LengthMismatch
@@ -35166,7 +35178,7 @@ error_types:
         user_action: Pass a valid pointer for every parameter the signature does not document as optional.
       - name: BufferTooSmall
         value: 11
-        description: A caller-allocated output buffer is smaller than the documented minimum for the operation, which for AES-KWP is the wrapped length or, once the key has verified, the unwrapped length.
+        description: A caller-allocated output buffer is smaller than the documented minimum for the operation, which for AES-KWP is the wrapped length or, once the key has verified, the unwrapped length, for the seal of a TLS record the length of the record, and for an open that of the decrypted body.
         recoverable: true
         user_action: Allocate at least the size named in the function's parameter constraints and retry; nothing was written.
       - name: OutputTooLong
@@ -35238,7 +35250,7 @@ error_types:
         value: 32
         description: "The DRBG handle, or the TLS record key, hash, HMAC or SHAKE handle, is in use by another call, or the module's seed path was held by another thread past its wait bound; no output was written."
         recoverable: true
-        user_action: Retry after a pause, or use one handle per thread. A call that finds the handle in use changes nothing. When the seed path was busy, an oxi_aes_gcm_seal whose DRBG was due a reseed has spent one invocation of its key, and an instantiation leaves its DRBG handle uninstantiated.
+        user_action: Retry after a pause, or use one handle per thread, but never a second TLS record key handle to seal under the same key. A call that finds the handle in use changes nothing. When the seed path was busy, an oxi_aes_gcm_seal whose DRBG was due a reseed has spent one invocation of its key, and an instantiation leaves its DRBG handle uninstantiated.
       - name: EntropyUnavailable
         value: 33
         description: The entropy source failed while seeding or testing, and the module has entered its error state.
