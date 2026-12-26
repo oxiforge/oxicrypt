@@ -636,7 +636,15 @@ NIST `usnistgov/ACVP-Server` is vendored at pinned commit
 slim-slice strategy — per-algorithm `kat-slice.json` files plus a
 `MANIFEST.toml` carrying SHA-256 metadata and selected tgId/tcIds. A row
 of `MANIFEST.toml` that names its own `commit` was cut from that commit
-instead. `PBKDF-1.0/kat-slice.json` is not issued by NIST:
+instead, and a file that a program `acvp-harness/tests/gen_*.rs` writes
+holds this module's own answers. Each RSA row names its origin in
+`source`, whatever folder its file is in: a file NIST published, vector
+sets of NIST's ACVP demo server as `geomys/acvp-testdata` publishes them,
+trimmed, a file of Wycheproof, or `module output`. A row with a second
+origin names it in `source2`.
+[`THIRD-PARTY-NOTICES.md`](vendor/nist/THIRD-PARTY-NOTICES.md) has the
+terms that came with each publication and what was changed.
+`PBKDF-1.0/kat-slice.json` is not issued by NIST:
 `scripts/gen-kdf-vectors.py` computes it with Python's `hashlib`,
 independently of the module, and its `MANIFEST.toml` row says so. The
 long AES-GCM answers and the TLS 1.2 records under
@@ -961,6 +969,10 @@ Licensed under either of
   <http://opensource.org/licenses/MIT>)
 
 at your option.
+
+The third-party test vectors under `vendor/` keep their own terms.
+[`vendor/nist/THIRD-PARTY-NOTICES.md`](vendor/nist/THIRD-PARTY-NOTICES.md)
+prints those that came with them, and names the sources that state none.
 
 The licences above grant rights in the code, not in the `oxicrypt`&trade; name.
 

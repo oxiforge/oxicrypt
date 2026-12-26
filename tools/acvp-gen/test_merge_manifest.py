@@ -68,7 +68,7 @@ B = [
 
 def rows(lines):
     out = set()
-    for name, body in generate._manifest_sections(lines):
+    for name, _, body in generate._manifest_sections(lines):
         for key, entry in generate._entries(body):
             if key is not None:
                 out.add((name, tuple(entry)))
@@ -85,13 +85,26 @@ class MergeManifest(unittest.TestCase):
         twice = generate.merge_manifest(GENERATED, "\n".join(once) + "\n")
         self.assertEqual(once, twice)
 
+    def test_a_comment_above_a_header_stays_with_that_section(self):
+        """Between the two sections that the existing file has next to each
+        other, the generated text puts a third."""
+        existing = "[a]\nX = 1\n\n# about b\n# more about b\n[b]\nY = 1\n\n# about hand\n[hand]\nZ = 1\n"
+        generated = ["[a]", "X = 2", "", "[new]", "N = 2", "", "# about b", "[b]", "Y = 2", ""]
+        expected = (
+            "[a]\nX = 2\n\n[new]\nN = 2\n\n# about b\n# more about b\n[b]\nY = 2\n\n"
+            "# about hand\n[hand]\nZ = 1"
+        )
+        merged = generate.merge_manifest(generated, existing)
+        self.assertEqual("\n".join(merged), expected)
+        self.assertEqual(generate.merge_manifest(generated, "\n".join(merged)), merged)
+
     def test_the_vendored_manifest_survives_a_regeneration(self):
         """Regenerating without the sections and rows the generator does not
         write loses none of them."""
         text = (HERE.parents[1] / "vendor" / "nist" / "MANIFEST.toml").read_text()
         hand = {"[acvp_ml_dsa_spec]", "[acvp_server.pbkdf]", "[acvp_server.pqc]"}
         generated = []
-        for name, body in generate._manifest_sections(text.splitlines()):
+        for name, _, body in generate._manifest_sections(text.splitlines()):
             if name in hand:
                 continue
             if name is not None:

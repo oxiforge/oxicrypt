@@ -1197,15 +1197,22 @@ MANIFEST_HEADER = (
 _ROW = re.compile(r"^([A-Za-z0-9_]+)\s*=")
 
 
-def _manifest_sections(lines: list[str]) -> list[tuple[str | None, list[str]]]:
-    """Split manifest lines into (section header, lines) in order; the
-    lines before the first header are the `None` section."""
-    sections: list[tuple[str | None, list[str]]] = [(None, [])]
+def _manifest_sections(lines: list[str]) -> list[tuple[str | None, list[str], list[str]]]:
+    """Split manifest lines into (section header, comment lines directly
+    above the header, lines) in order; the lines before the first header are
+    the `None` section."""
+    sections: list[tuple[str | None, list[str], list[str]]] = [(None, [], [])]
     for line in lines:
+        body = sections[-1][2]
         if line.startswith("["):
-            sections.append((line.strip(), []))
+            start = len(body)
+            while start and body[start - 1].startswith("#"):
+                start -= 1
+            above = body[start:]
+            del body[start:]
+            sections.append((line.strip(), above, []))
         else:
-            sections[-1][1].append(line)
+            body.append(line)
     return sections
 
 
@@ -1246,25 +1253,29 @@ def merge_manifest(generated: list[str], existing: str) -> list[str]:
     A row is a `KEY = value` entry under a `[section]` header, with the
     comment lines before it and, for a value written over several lines, its
     continuation lines. A section this generator does not write is kept
-    whole, as found, after the generated sections. In a section it does
-    write, a row under a key it does not write is kept at the end of the
-    section, comments after the last row are kept after it, and the comments
-    before a row it does write are kept before the regenerated row, unless
-    the generated text already carries them there. Rows the
-    generator writes replace the existing ones, so a regeneration still
-    updates every pin it owns.
+    whole, as found, after the generated sections. The comment lines directly
+    above a section's header stay above it. In a section it does write, a row
+    under a key it does not write is kept at the end of the section, comments
+    after the last row are kept after it, and the comments before a row it
+    does write are kept before the regenerated row, unless the generated text
+    already carries them there. Rows the generator writes replace the
+    existing ones, so a regeneration still updates every pin it owns.
     """
     gen = _manifest_sections(generated)
-    gen_names = {name for name, _ in gen}
-    old = dict(_manifest_sections(existing.splitlines()))
+    gen_names = {name for name, _, _ in gen}
+    kept = _manifest_sections(existing.splitlines())
+    old = {name: (above, body) for name, above, body in kept}
     out: list[str] = []
-    for name, body in gen:
+    for name, above, body in gen:
+        old_above, old_body = old.get(name, ([], []))
+        out.extend(old_above)
+        out.extend(c for c in above if c not in old_above)
         if name is not None:
             out.append(name)
         if name is None or name not in old:
             out.extend(body)
             continue
-        old_entries = _entries(old[name])
+        old_entries = _entries(old_body)
         gen_keys = {key for key, _ in _entries(body) if key is not None}
         comments = {
             key: [l for l in lines if l.strip().startswith("#")]
@@ -1293,8 +1304,9 @@ def merge_manifest(generated: list[str], existing: str) -> list[str]:
             if key not in gen_keys:
                 section.extend(lines)
         out.extend(section + [""])
-    for name, body in _manifest_sections(existing.splitlines()):
+    for name, above, body in kept:
         if name is not None and name not in gen_names:
+            out.extend(above)
             out.append(name)
             out.extend(body)
     while out and not out[-1].strip():
@@ -1320,7 +1332,7 @@ def main() -> int:
     rust_parts: list[str] = [GENERATED_HEADER, ""]
     manifest: list[str] = [
         MANIFEST_HEADER,
-        "# Source pins for NIST-derived KAT vectors.",
+        "# Source pins for the vendored vectors. THIRD-PARTY-NOTICES.md beside this file covers their terms.",
         "",
         '[acvp_server]',
         f'commit = "{ACVP_COMMIT}"',
