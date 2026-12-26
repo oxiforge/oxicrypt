@@ -8,10 +8,11 @@
 #   maxwell=true|false   anything oxicrypt-maxwell is BUILT FROM changed
 #   bindings=true|false  anything the `oxicrypt` crate's linked tests depend
 #                        on changed: the crate, any crate under crates/ (the
-#                        C library and the module crates it links), the
-#                        signer, the signing and fixture scripts, the API
-#                        manifest the library embeds, the gate that runs the
-#                        fixture, or the build configuration
+#                        C library and the module crates it links), the test
+#                        vectors under vendor/, the signer, the signing and
+#                        fixture scripts, the API manifest the library embeds,
+#                        the gate that runs the fixture, or the build
+#                        configuration
 #   code=true|false      anything other than a listed document or the
 #                        top-level README.md changed. `false` means every
 #                        changed path is one of those files, which no build,
@@ -107,8 +108,8 @@ fi
 # crates/ can change a build output (cbindgen.toml regenerates a shipped
 # header), so narrowing this to `*.rs` would open a real hole to save minutes.
 # The CI workflow is in scope too, so a change to a Rust job's own steps runs
-# that job.
-rust_re='^(crates|benches|acvp-harness|esv-harness|oxi|oxicrypt|tools|playground|xtask)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^rustfmt\.toml$|^\.cargo/|^\.github/workflows/ci\.yml$'
+# that job, and so is vendor/, whose test vectors the crates' tests read.
+rust_re='^(crates|benches|acvp-harness|esv-harness|oxi|oxicrypt|tools|playground|vendor|xtask)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^rustfmt\.toml$|^\.cargo/|^\.github/workflows/ci\.yml$'
 
 # The paths that set maxwell=true: the crates oxicrypt-maxwell, -hmac,
 # -integrity, -ml-dsa, -module, -sha, -test-vectors, -xof and -zeroize, which
@@ -122,12 +123,13 @@ maxwell_closure_re='^crates/oxicrypt-(hmac|integrity|maxwell|ml-dsa|module|sha|t
 
 # What the `oxicrypt` crate's linked tests are built from: the crate; the C
 # library, which links every module crate under crates/, its header and its
-# embedded manifest; the signer and the scripts that sign and build the
+# embedded manifest; the test vectors under vendor/, which the linked tests
+# read; the signer and the scripts that sign and build the
 # fixture, and the library's delivered name, its staging and its staged load
 # probe; the gate itself (this file, the pre-push hook and the CI workflow
 # that run the fixture); and the build configuration, for the same reason as
 # above.
-bindings_re='^oxicrypt/|^crates/|^tools/oxicrypt-integrity-sign/|^scripts/(bindings-fixture|release-sign|release-signing-key|gate-scope|library-file-name)\.sh$|^scripts/git-hooks/pre-push$|^\.github/workflows/(ci|release-artifacts)\.yml$|^\.github/probes/staged-link\.c$|^docs/llm-api-manifest/llm-api\.yaml$|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^\.cargo/'
+bindings_re='^oxicrypt/|^crates/|^vendor/|^tools/oxicrypt-integrity-sign/|^scripts/(bindings-fixture|release-sign|release-signing-key|gate-scope|library-file-name)\.sh$|^scripts/git-hooks/pre-push$|^\.github/workflows/(ci|release-artifacts)\.yml$|^\.github/probes/staged-link\.c$|^docs/llm-api-manifest/llm-api\.yaml$|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^\.cargo/'
 
 # The crates this file has classified. A changed `crates/<name>/` path
 # outside it is a crate this file has never seen, so it is treated as INSIDE

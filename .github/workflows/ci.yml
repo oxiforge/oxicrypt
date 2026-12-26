@@ -386,10 +386,11 @@ jobs:
 
   # The `oxicrypt` crate against a library built and signed with a key this
   # job generates. Gated on scripts/gate-scope.sh's `bindings` key: the crate,
-  # the C library and its header, the signer, the signing and fixture scripts,
-  # the manifest the library embeds and the build configuration. The fixture
-  # build has its own target directory, so its key-embedding release build of
-  # oxicrypt-ffi does not share outputs with any other build.
+  # the C library and its header, the test vectors under vendor/, the signer,
+  # the signing and fixture scripts, the manifest the library embeds and the
+  # build configuration. The fixture build has its own target directory, so its
+  # key-embedding release build of oxicrypt-ffi does not share outputs with any
+  # other build.
   bindings:
     name: oxicrypt crate (signed library)
     runs-on: ubuntu-latest
