@@ -198,14 +198,18 @@ mod gate_tests {
     use crate::test_support::{UNSIGNED_TEST_BINARY, isolated, start_module};
     use crate::{CmacKey, cmac, cmac_verify};
     use oxicrypt_aes::ModeError;
-    use oxicrypt_module::{AlgorithmProfile, Error, initialize_with_profile};
+    use oxicrypt_module::{
+        AlgorithmProfile, Error, KatEntry, Service, State, enter_error_state,
+        initialize_with_profile, initialize_with_tests, require_allowed, state,
+    };
+    use std::vec::Vec;
 
     /// An AES-128 key, which the CNSA 2.0 profile refuses.
     const KEY128: [u8; 16] = [0x2b; 16];
 
     /// Under the CNSA 2.0 profile the setter, [`cmac()`] and
-    /// [`cmac_verify()`] refuse an AES-128 key with `AlgorithmRestricted`;
-    /// under the unrestricted profile all three succeed.
+    /// [`cmac_verify()`] refuse an AES-128 key with `AlgorithmRestricted`
+    /// naming its service; under the unrestricted profile all three succeed.
     #[test]
     fn forbidden_mode_refused_under_cnsa_profile() {
         isolated(
@@ -234,15 +238,195 @@ mod gate_tests {
                 ];
                 for (name, result) in results {
                     if profile == AlgorithmProfile::Cnsa2 {
-                        assert!(
-                            matches!(
-                                result,
-                                Err(ModeError::Module(Error::AlgorithmRestricted { .. }))
-                            ),
-                            "{name} under CNSA 2.0 returned {result:?}"
+                        let service = Service::CmacAes128;
+                        assert_eq!(
+                            result,
+                            Err(ModeError::Module(Error::AlgorithmRestricted { service })),
+                            "{name} under CNSA 2.0"
                         );
                     } else {
                         assert_eq!(result, Ok(()), "{name} without a profile");
+                    }
+                }
+            },
+        );
+    }
+
+    /// The service of each key length in bytes, which every function of
+    /// [`CHECKING_FUNCTIONS`] checks.
+    const SERVICES: [(usize, Service); 3] = [
+        (16, Service::CmacAes128),
+        (24, Service::CmacAes192),
+        (32, Service::CmacAes256),
+    ];
+
+    /// Calls one function with the key and a MAC of the length given. The
+    /// setter sets the key in an empty one and takes no MAC. The others take
+    /// the key set for 16 bytes without the profile check, or not set when it
+    /// has no bytes.
+    type Call = fn(&[u8], usize) -> Result<(), ModeError>;
+
+    /// A function that checks a service.
+    struct CheckingFunction {
+        name: &'static str,
+        call: Call,
+    }
+
+    const fn row(name: &'static str, call: Call) -> CheckingFunction {
+        CheckingFunction { name, call }
+    }
+
+    /// The MAC length of [`ungated`] and a wrong one.
+    const MAC_LENS: [usize; 2] = [16, 15];
+
+    fn ungated(key: &[u8]) -> CmacKey {
+        let mut k = CmacKey::new();
+        if !key.is_empty() {
+            k.set_key_ungated(key, MAC_LENS[0]).unwrap();
+        }
+        k
+    }
+
+    /// Every function of the crate that checks a service.
+    /// `aes_profile_tables_hold_every_checking_function` of
+    /// `tools/doc-guard` reads this table and holds it to the source.
+    const CHECKING_FUNCTIONS: [CheckingFunction; 3] = [
+        row("CmacKey::set_key", |key, _| {
+            CmacKey::new().set_key(key, 16).map_err(ModeError::from)
+        }),
+        row("cmac", |key, len| {
+            cmac(&ungated(key), b"message", &mut [0; 16][..len])
+        }),
+        row("cmac_verify", |key, len| {
+            cmac_verify(&ungated(key), b"message", &[0; 16][..len])
+        }),
+    ];
+
+    const PROFILES: [(&str, AlgorithmProfile); 4] = [
+        ("unrestricted", AlgorithmProfile::Unrestricted),
+        ("cnsa2", AlgorithmProfile::Cnsa2),
+        ("cnsa1", AlgorithmProfile::Cnsa1),
+        ("migration", AlgorithmProfile::Migration),
+    ];
+
+    /// The pairs of a function of [`CHECKING_FUNCTIONS`] and a key length
+    /// that `profile` refuses, and those that it admits: the three restricted
+    /// profiles admit AES-256 alone, so each of the 3 functions refuses
+    /// AES-128 and AES-192.
+    const fn refused_and_admitted(profile: AlgorithmProfile) -> [usize; 2] {
+        match profile {
+            AlgorithmProfile::Unrestricted => [0, 9],
+            AlgorithmProfile::Cnsa2 | AlgorithmProfile::Cnsa1 | AlgorithmProfile::Migration => {
+                [6, 3]
+            }
+        }
+    }
+
+    /// Under every profile, each function that checks a service the profile
+    /// does not admit refuses with `AlgorithmRestricted` naming that service,
+    /// also for a MAC of a wrong length, and a service that it admits meets
+    /// no refusal of the module. A key that is not set is refused as that.
+    /// Which services a profile admits is read from `require_allowed`. A
+    /// failure lists each function with the service, the length of the MAC
+    /// and what it returned.
+    #[test]
+    #[cfg_attr(miri, ignore = "starts a child process")]
+    fn profile_refusals_name_the_service() {
+        isolated(
+            "gate_tests::profile_refusals_name_the_service",
+            &PROFILES.map(|(setting, _)| setting),
+            |setting| {
+                let mut profiles = PROFILES.iter().filter(|(name, _)| *name == setting);
+                let (_, profile) = *profiles.next().unwrap();
+                initialize_with_profile(UNSIGNED_TEST_BINARY, &[], profile).unwrap();
+
+                let not_set = Err(ModeError::Module(Error::InvalidInput));
+                let [mut refused, mut admitted] = [0_usize; 2];
+                let mut wrong = Vec::new();
+                for function in &CHECKING_FUNCTIONS {
+                    for mac_len in MAC_LENS {
+                        let result = (function.call)(&[], mac_len);
+                        if result != not_set {
+                            wrong.push((function.name, None, mac_len, result));
+                        }
+                    }
+                    for (len, service) in SERVICES {
+                        let admits = require_allowed(service).is_ok();
+                        let count = if admits { &mut admitted } else { &mut refused };
+                        *count = count.saturating_add(1);
+                        for mac_len in MAC_LENS {
+                            let result = (function.call)(&[0x2b; 32][..len], mac_len);
+                            let due = Error::AlgorithmRestricted { service };
+                            let holds = if admits {
+                                !matches!(result, Err(ModeError::Module(_)))
+                            } else {
+                                result == Err(ModeError::Module(due))
+                            };
+                            if !holds {
+                                wrong.push((function.name, Some(service), mac_len, result));
+                            }
+                        }
+                    }
+                }
+                assert_eq!(wrong, [], "(function, service, MAC length, result)");
+                let counts = refused_and_admitted(profile);
+                assert_eq!([refused, admitted], counts, "under {setting}");
+                let restricted = profile != AlgorithmProfile::Unrestricted;
+                assert_eq!(refused > 0, restricted, "refusals under {setting}");
+            },
+        );
+    }
+
+    /// Inside a self-test and after a failure of the module, each function
+    /// returns `NotOperational` where an operational module refuses the key
+    /// or the length of the MAC.
+    #[test]
+    #[cfg_attr(miri, ignore = "starts a child process")]
+    fn module_state_is_read_first() {
+        /// What each function answers to a key that is not set, and to a key
+        /// of 16 bytes with a MAC of a wrong length.
+        fn answers() -> Vec<(&'static str, [Result<(), ModeError>; 2])> {
+            let [right, wrong] = MAC_LENS;
+            let calls = CHECKING_FUNCTIONS.iter().map(|f| {
+                let answers = [(f.call)(&[], right), (f.call)(&KEY128, wrong)];
+                (f.name, answers)
+            });
+            calls.collect()
+        }
+
+        isolated(
+            "gate_tests::module_state_is_read_first",
+            &["in a self-test, operational, failed"],
+            |_| {
+                let test = KatEntry {
+                    name: "the functions that check a service",
+                    run: || {
+                        let current = State::SelfTest;
+                        let refused = Err(ModeError::Module(Error::NotOperational { current }));
+                        for (name, answers) in answers() {
+                            assert_eq!(answers, [refused; 2], "{name}, in a self-test");
+                        }
+                        Ok(())
+                    },
+                };
+                initialize_with_tests(UNSIGNED_TEST_BINARY, &[test]).unwrap();
+
+                let not_set = Err(ModeError::Module(Error::InvalidInput));
+                let operational = [
+                    ("CmacKey::set_key", [not_set, Ok(())]),
+                    ("cmac", [not_set, Err(ModeError::LengthMismatch)]),
+                    ("cmac_verify", [not_set, Err(ModeError::InvalidTagLength)]),
+                ];
+                assert_eq!(answers(), operational);
+
+                enter_error_state("a test of the first check of each function");
+                // No key can be set any more.
+                let current = State::Error;
+                let refused = Err(ModeError::Module(Error::NotOperational { current }));
+                for function in &CHECKING_FUNCTIONS {
+                    for mac_len in MAC_LENS {
+                        let result = (function.call)(&[], mac_len);
+                        assert_eq!(result, refused, "{}, after a failure", function.name);
                     }
                 }
             },
@@ -335,9 +519,111 @@ mod gate_tests {
         }
     }
 
-    /// At each MAC length the tag verifies, every single-bit flip of it is
-    /// rejected with `TagMismatch`, and a MAC one byte short or long is
-    /// `InvalidTagLength`.
+    /// At every MAC length a key can be set for, the right MAC is accepted,
+    /// and the same MAC with any one bit flipped is refused with
+    /// `TagMismatch`. A MAC of every other length up to 17 is refused with
+    /// `InvalidTagLength`: the first bytes of the full tag, and for 17 the
+    /// full tag followed by a zero byte. A failure lists each case as the MAC
+    /// length with the byte and the bit, or with the length given.
+    #[test]
+    fn cmac_verify_compares_every_mac_bit() {
+        start_module();
+        let mut full = [0u8; 17];
+        full[..16].copy_from_slice(&crate::cmac::full_tag(&KEY128, b"message").unwrap());
+        let mut lens = Vec::new();
+        let [mut cases, mut lengths_given] = [0_usize; 2];
+        let mut not_refused = Vec::new();
+        let mut wrong_length = Vec::new();
+        for mac_len in 0..=17 {
+            let mut key = CmacKey::new();
+            if key.set_key(&KEY128, mac_len).is_err() {
+                continue;
+            }
+            lens.push(mac_len);
+            let right = cmac_verify(&key, b"message", &full[..mac_len]);
+            assert_eq!(right, Ok(()), "the right MAC at MAC length {mac_len}");
+            for byte in 0..mac_len {
+                for bit in 0..8 {
+                    let mut flipped = full;
+                    flipped[byte] ^= 1 << bit;
+                    let result = cmac_verify(&key, b"message", &flipped[..mac_len]);
+                    if result != Err(ModeError::TagMismatch) {
+                        not_refused.push((mac_len, byte, bit));
+                    }
+                    cases = cases.saturating_add(1);
+                }
+            }
+            for len in (0..=17).filter(|&len| len != mac_len) {
+                let result = cmac_verify(&key, b"message", &full[..len]);
+                if result != Err(ModeError::InvalidTagLength) {
+                    wrong_length.push((mac_len, len, result));
+                }
+                lengths_given = lengths_given.saturating_add(1);
+            }
+        }
+        assert_eq!(lens, [8, 9, 10, 11, 12, 13, 14, 15, 16]);
+        assert_eq!(not_refused, [], "(MAC length, byte, bit) not refused");
+        assert_eq!(wrong_length, [], "(MAC length, length given, result)");
+        // 8 bits for each of the 8 + 9 + ... + 16 = 108 bytes.
+        assert_eq!(cases, 864);
+        // 17 lengths for each of the 9 MAC lengths.
+        assert_eq!(lengths_given, 153);
+    }
+
+    /// [`cmac_verify()`] in a module that is not operational returns
+    /// `NotOperational` where an operational one refuses the length of the
+    /// MAC or a key that is not set.
+    #[test]
+    #[cfg_attr(miri, ignore = "starts a child process")]
+    fn cmac_verify_reads_the_module_state_first() {
+        isolated(
+            "gate_tests::cmac_verify_reads_the_module_state_first",
+            &["before the start and after a failure"],
+            |_| {
+                let refused = |current| Err(ModeError::Module(Error::NotOperational { current }));
+                let empty = CmacKey::new();
+                // No key can be set before the module starts.
+                assert_eq!(state(), State::PowerOff);
+                for len in [15, 16] {
+                    assert_eq!(
+                        cmac_verify(&empty, b"message", &[0; 16][..len]),
+                        refused(State::PowerOff),
+                        "{len} bytes, before the start"
+                    );
+                }
+
+                start_module();
+                let mut key = CmacKey::new();
+                key.set_key(&KEY128, 16).unwrap();
+                let mac = crate::cmac::full_tag(&KEY128, b"message").unwrap();
+                let not_set = Err(ModeError::Module(Error::InvalidInput));
+                let calls = [
+                    ("the right MAC", &key, &mac[..], Ok(())),
+                    (
+                        "a MAC of the wrong length",
+                        &key,
+                        &mac[..15],
+                        Err(ModeError::InvalidTagLength),
+                    ),
+                    ("a key that is not set", &empty, &mac[..], not_set),
+                    ("both", &empty, &mac[..15], not_set),
+                ];
+                for (what, key, mac, answer) in calls {
+                    let result = cmac_verify(key, b"message", mac);
+                    assert_eq!(result, answer, "{what}, on an operational module");
+                }
+                enter_error_state("CMAC verification refusal test");
+                for (what, key, mac, _) in calls {
+                    let result = cmac_verify(key, b"message", mac);
+                    assert_eq!(result, refused(State::Error), "{what}, after a failure");
+                }
+            },
+        );
+    }
+
+    /// At the MAC lengths 8 and 16, the shortest and the longest, the tag
+    /// verifies, every single-bit flip of it is rejected with `TagMismatch`,
+    /// and a MAC one byte short or long is `InvalidTagLength`.
     #[test]
     fn cmac_verify_rejects_one_bit_flip() {
         start_module();

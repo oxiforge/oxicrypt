@@ -88,7 +88,7 @@ pub(super) fn families_not_moved() -> BTreeSet<&'static str> {
 // ----- the code read -----
 
 /// Sources by their path from the root.
-type Files = BTreeMap<String, String>;
+pub(super) type Files = BTreeMap<String, String>;
 
 /// The code of `src` with comments, literals, tests and proofs blanked, every
 /// byte offset kept.
@@ -187,7 +187,7 @@ fn modules(file: &str, src: &str) -> Vec<Module> {
 
 /// The sources of `files` that are code of `crates`. Fails on a file that is
 /// declared both as a test or proof and as shipped code.
-fn shipped_files<'a>(files: &'a Files, crates: &[&str]) -> BTreeMap<&'a str, &'a str> {
+pub(super) fn shipped_files<'a>(files: &'a Files, crates: &[&str]) -> BTreeMap<&'a str, &'a str> {
     let inside: BTreeMap<&str, &str> = files
         .iter()
         .filter(|(file, _)| {

@@ -2314,6 +2314,23 @@ mod tests {
         assert_eq!(cases, 128);
     }
 
+    /// An empty ciphertext opens under its own tag and is refused with
+    /// `TagMismatch` under a wrong one, with and without associated data.
+    #[test]
+    fn gcm_empty_ciphertext_wrong_tag() {
+        crate::test_support::start_module();
+        let mut k = GcmKey::new();
+        k.set_key(&KEY).unwrap();
+        for aad in [&b""[..], b"aad"] {
+            let sealed = gcm_encrypt(&k, &mut CountingRbg(1), aad, &[], &mut []).unwrap();
+            let open = |tag| gcm_decrypt(&k, &sealed.iv, aad, &[], tag, &mut []);
+            assert_eq!(open(&sealed.tag), Ok(()), "{aad:?}");
+            let mut wrong = sealed.tag;
+            wrong[7] ^= 0x10;
+            assert_eq!(open(&wrong), Err(ModeError::TagMismatch), "{aad:?}");
+        }
+    }
+
     /// The drawn IV is held in a `Zeroizing<[u8; 12]>` buffer that is
     /// wiped before return: the production code passes that buffer to this
     /// function, whose parameter type is fixed here, so a change of the

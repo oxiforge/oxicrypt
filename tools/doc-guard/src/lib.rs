@@ -51,6 +51,7 @@ mod tests {
     mod hash_docs;
     mod hash_sources;
     mod hmac_sources;
+    mod profile_tables;
     mod record_keys;
     mod security_policy;
     mod validated_configuration;

@@ -25,6 +25,7 @@ use oxicrypt_module::{
 use crate::block::KeySchedule;
 use crate::modes::gf_mul;
 use crate::observe::setting;
+use crate::profile_tests::aes128_service;
 use crate::seam::{FailurePoint, fail_at};
 use crate::test_support::{FAILED, UNSIGNED_TEST_BINARY, isolated, start_module};
 use crate::{
@@ -626,9 +627,11 @@ impl Check for Profile {
         for call in [setter.set].iter().chain(setter.refused) {
             let before = (schedule_bytes(&key), key.settings());
             let refusal = call(&mut key, K::KEY128);
-            assert!(
-                matches!(refusal, Err(Error::AlgorithmRestricted { .. })),
-                "{name}: {refusal:?}"
+            let service = aes128_service(name);
+            assert_eq!(
+                refusal,
+                Err(Error::AlgorithmRestricted { service }),
+                "{name}"
             );
             assert_eq!((schedule_bytes(&key), key.settings()), before, "{name}");
             assert_eq!(key.encrypt().unwrap(), first, "{name}: the key changed");

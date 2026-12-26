@@ -86,7 +86,7 @@ const RECORD_KEY_TYPES: [RecordKeyType; 2] = [
 ];
 
 /// The code of `src` in a build without the `fault-injection` feature.
-fn default_build(src: &str) -> String {
+pub(super) fn default_build(src: &str) -> String {
     let src = src
         .replace(
             r#"cfg(any(test, feature = "fault-injection"))"#,

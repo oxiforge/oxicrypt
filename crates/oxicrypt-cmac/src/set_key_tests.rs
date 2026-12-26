@@ -65,8 +65,8 @@ mod states {
     use crate::{CmacKey, cmac};
     use oxicrypt_aes::seam::{FailurePoint, fail_at};
     use oxicrypt_module::{
-        AlgorithmProfile, Error, KatEntry, SelfTestFailure, State, initialize_with_profile,
-        initialize_with_tests, state,
+        AlgorithmProfile, Error, KatEntry, SelfTestFailure, Service, State,
+        initialize_with_profile, initialize_with_tests, state,
     };
     use std::vec::Vec;
 
@@ -158,10 +158,8 @@ mod states {
                 let first = mac(&key);
                 for mac_len in [16, 7] {
                     let refusal = key.set_key(&KEY128, mac_len);
-                    assert!(
-                        matches!(refusal, Err(Error::AlgorithmRestricted { .. })),
-                        "{refusal:?}"
-                    );
+                    let service = Service::CmacAes128;
+                    assert_eq!(refusal, Err(Error::AlgorithmRestricted { service }));
                     assert_eq!(key.mac_len(), FIRST_MAC_LEN);
                     assert_eq!(key.subkeys(), (&k1, &k2), "{mac_len}");
                     assert_eq!(mac(&key), first);

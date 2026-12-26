@@ -9,11 +9,12 @@
     clippy::arithmetic_side_effects
 )]
 
-use oxicrypt_module::Error;
+use oxicrypt_module::{Error, KatEntry, State, enter_error_state, initialize_with_tests, state};
 use std::format;
 use std::vec::Vec;
 
-use crate::test_support::start_module;
+use crate::record_key::Direction;
+use crate::test_support::{UNSIGNED_TEST_BINARY, isolated, start_module};
 use crate::{ModeError, Tls12RecordKey, Tls13RecordKey, tls12_record_tests, tls13_record_tests};
 
 #[path = "../tests/record_keys/mod.rs"]
@@ -242,13 +243,15 @@ fn record_key_length_refusals() {
 
 /// A record with no content opens into the shortest output its version
 /// allows: an empty one for TLS 1.2, and one byte, for the content type, for
-/// TLS 1.3.
+/// TLS 1.3. With a wrong tag it is refused.
 fn empty_content<K: RecordKey>() {
     let record = K::sealing(&KEY128).next_record(b"");
     let mut out = std::vec![SENTINEL; K::INNER_OVERHEAD];
     let opened = K::opening(&KEY128).open_record(&record, &mut out);
     assert_eq!(opened, Ok((CONTENT_TYPE, 0)), "{}", K::NAME);
     assert!(out.iter().all(|&b| b == 0), "{}", K::NAME);
+    let refused = K::opening(&KEY128).content_of(&wrong_tag(&record));
+    assert_eq!(refused, Err(ModeError::TagMismatch), "{}", K::NAME);
 }
 
 #[test]
@@ -258,6 +261,62 @@ fn record_key_empty_content() {
     empty_content::<Tls13RecordKey>();
     assert_eq!(Tls12RecordKey::INNER_OVERHEAD, 0);
     empty_content::<Tls12RecordKey>();
+}
+
+/// Opens the first record of a key to its content, then the same record with
+/// each single bit of its tag flipped. Each open has a key of its own from
+/// `set_open_key`, so that the record is the first of its key. A flipped tag
+/// is refused with `TagMismatch` and the whole output holds its fill. A
+/// failure lists each case as the byte and the bit of the tag. Returns the
+/// number of flipped cases.
+fn every_tag_bit<K: RecordKey>() -> usize {
+    assert_eq!(CONTENT.len(), 19);
+    assert!(CONTENT.iter().all(|&b| b != SENTINEL));
+    let record = K::sealing(&KEY128).next_record(CONTENT);
+    let opened = K::opening(&KEY128).content_of(&record);
+    assert_eq!(opened.as_deref(), Ok(CONTENT), "{}", K::NAME);
+
+    let tag = record.len() - 16;
+    let mut cases = 0;
+    let mut not_refused = Vec::new();
+    let mut output_changed = Vec::new();
+    for byte in 0..16 {
+        for bit in 0..8 {
+            let mut flipped = record.clone();
+            flipped[tag + byte] ^= 1 << bit;
+            let mut out = [SENTINEL; 64];
+            let result = K::opening(&KEY128).open_record(&flipped, &mut out);
+            if result != Err(ModeError::TagMismatch) {
+                not_refused.push((byte, bit));
+            }
+            if out != [SENTINEL; 64] {
+                output_changed.push((byte, bit));
+            }
+            cases += 1;
+        }
+    }
+    let name = K::NAME;
+    assert_eq!(not_refused, [], "{name}: (byte, bit) not refused");
+    assert_eq!(
+        output_changed,
+        [],
+        "{name}: (byte, bit) with the output changed"
+    );
+    cases
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "129 records, each opened by a new key")]
+fn record_key_every_tag_bit_tls13() {
+    start_module();
+    assert_eq!(every_tag_bit::<Tls13RecordKey>(), 128);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "129 records, each opened by a new key")]
+fn record_key_every_tag_bit_tls12() {
+    start_module();
+    assert_eq!(every_tag_bit::<Tls12RecordKey>(), 128);
 }
 
 /// Every content type that a seal accepts goes there and back, with no
@@ -287,6 +346,70 @@ fn record_key_content_types() {
     start_module();
     assert_eq!(content_types::<Tls13RecordKey>(), 255);
     assert_eq!(content_types::<Tls12RecordKey>(), 256);
+}
+
+/// Asserts that the module is in `expected` and that keys of both types
+/// give their counts there: a seal key at number 5 and an open key at 7. The
+/// setters refuse outside `Operational`, so the fields are written.
+fn assert_counts_in(expected: State) {
+    assert_eq!(state(), expected);
+    for (direction, sequence, left) in [
+        (Direction::Seal, 5, 23_726_561),
+        (Direction::Open, 7, u64::MAX - 7),
+    ] {
+        let mut tls13 = Tls13RecordKey::new();
+        tls13.key.direction = Some(direction);
+        tls13.key.sequence = sequence;
+        let what = format!("Tls13RecordKey {direction:?} in {expected}");
+        assert_eq!(tls13.records_left(), left, "{what}");
+
+        let mut tls12 = Tls12RecordKey::new();
+        tls12.key.direction = Some(direction);
+        tls12.key.sequence = sequence;
+        let what = format!("Tls12RecordKey {direction:?} in {expected}");
+        assert_eq!(tls12.records_left(), left, "{what}");
+    }
+}
+
+/// `records_left` has no state gate: it gives the count of a key in every
+/// module state.
+#[test]
+#[cfg_attr(miri, ignore = "starts a child process")]
+fn records_left_answers_in_every_module_state() {
+    isolated(
+        "record_key_tests::records_left_answers_in_every_module_state",
+        &[
+            "PowerOff",
+            "SelfTest and Operational",
+            "Error",
+            "IntegrityUnverified",
+        ],
+        |case| match case {
+            "PowerOff" => assert_counts_in(State::PowerOff),
+            "SelfTest and Operational" => {
+                let test = KatEntry {
+                    name: "records left",
+                    run: || {
+                        assert_counts_in(State::SelfTest);
+                        Ok(())
+                    },
+                };
+                initialize_with_tests(UNSIGNED_TEST_BINARY, &[test]).unwrap();
+                assert_counts_in(State::Operational);
+            }
+            "Error" => {
+                start_module();
+                enter_error_state("a test of the count");
+                assert_counts_in(State::Error);
+            }
+            "IntegrityUnverified" => {
+                let refused = initialize_with_tests(&[], &[]);
+                assert_eq!(refused, Err(Error::IntegrityNotAttested));
+                assert_counts_in(State::IntegrityUnverified);
+            }
+            _ => panic!("no case {case}"),
+        },
+    );
 }
 
 /// The tests that preset a sequence number, count wipes or block calls, or
@@ -526,9 +649,11 @@ mod faults {
         let first = sealing.next_record(CONTENT);
         let second = sealing.next_record(CONTENT);
 
+        // A wrong tag closes the key, and its sequence number stays.
         let mut key = K::opening(&KEY128);
         let refused = key.content_of(&wrong_tag(&first));
         assert_eq!(refused, Err(ModeError::TagMismatch));
+        assert_eq!(key.sequence(), 0, "{}", K::NAME);
         assert_ended(&mut key, &first);
         let mut wrong_length = first.clone();
         wrong_length[4] ^= 1;
@@ -541,6 +666,7 @@ mod faults {
         assert_eq!(key.content_of(&first).unwrap(), CONTENT);
         let refused = key.content_of(&wrong_tag(&second));
         assert_eq!(refused, Err(ModeError::TagMismatch));
+        assert_eq!(key.sequence(), 1, "{}", K::NAME);
         assert_ended(&mut key, &second);
 
         // A refusal before the cipher runs closes nothing.
@@ -664,6 +790,84 @@ mod faults {
                     Tls13RecordKey::NAME => failed_opens::<Tls13RecordKey>(),
                     _ => panic!("no case {case}"),
                 }
+            },
+        );
+    }
+
+    /// A module that fails during an open by a key that skips: a refused
+    /// block leaves the key as it was, and what an operation that has run
+    /// brought about stays when the final state check refuses. For a wrong
+    /// tag that is the bytes it spent of the total, or the end of the key,
+    /// and for a good record the next number and the end of the skipping.
+    #[test]
+    #[cfg_attr(miri, ignore = "starts a child process")]
+    fn tls13_skipping_open_module_failure_state() {
+        /// Whether the record's tag is wrong, the failure with the calls to
+        /// let pass, and the bodies that the key may skip.
+        type Case = (bool, FailurePoint, u32, u64);
+        /// The sequence number, the records left, which are 0 when the key
+        /// is closed, and the bodies that the key may still skip.
+        type After = (u64, u64, u64);
+
+        // The hash subkey and the tag mask, then two blocks of keystream.
+        let cases: [(&str, Case, After); 7] = [
+            (
+                "wrong tag, first block",
+                (true, FailurePoint::BlockCall, 0, 3),
+                (0, u64::MAX, 3),
+            ),
+            (
+                "wrong tag, last block",
+                (true, FailurePoint::BlockCall, 1, 3),
+                (0, u64::MAX, 3),
+            ),
+            (
+                "good, last block",
+                (false, FailurePoint::BlockCall, 3, 3),
+                (0, u64::MAX, 3),
+            ),
+            (
+                "wrong tag, final check",
+                (true, FailurePoint::Computed, 0, 3),
+                (0, u64::MAX, 2),
+            ),
+            (
+                "last wrong tag, final check",
+                (true, FailurePoint::Computed, 0, 1),
+                (0, u64::MAX, 0),
+            ),
+            (
+                "one wrong tag too many, final check",
+                (true, FailurePoint::Computed, 0, 0),
+                (0, 0, 0),
+            ),
+            (
+                "good, final check",
+                (false, FailurePoint::Computed, 0, 3),
+                (1, u64::MAX - 1, 0),
+            ),
+        ];
+        isolated(
+            "record_key_tests::faults::tls13_skipping_open_module_failure_state",
+            &cases.map(|(name, ..)| name),
+            |name| {
+                start_module();
+                let mut found = cases.iter().filter(|(case, ..)| *case == name);
+                let &(_, (is_wrong, point, skip, bodies), after) = found.next().unwrap();
+                let mut record = Tls13RecordKey::sealing(&KEY128).next_record(CONTENT);
+                let body = record.len() as u64 - 5;
+                if is_wrong {
+                    record = wrong_tag(&record);
+                }
+                let mut key = skipping(bodies * body);
+
+                fail_at(point, skip);
+                let failed = key.open_record(&record, &mut [SENTINEL; 64]);
+                assert_eq!(failed, Err(ModeError::Module(FAILED)), "{name}");
+                assert_eq!(state(), State::Error, "{name}");
+                let (sequence, left, bodies_left) = after;
+                let now = (key.sequence(), key.left(), key.key.skip_left);
+                assert_eq!(now, (sequence, left, bodies_left * body), "{name}");
             },
         );
     }

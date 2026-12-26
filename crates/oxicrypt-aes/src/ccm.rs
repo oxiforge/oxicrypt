@@ -1616,6 +1616,24 @@ mod tests {
         );
     }
 
+    /// With neither payload nor associated data the tag is still checked: a
+    /// wrong tag and one a byte short of the key's tag length are refused.
+    #[test]
+    fn ccm_empty_payload_and_aad_round_trip() {
+        crate::test_support::start_module();
+        let mut k = CcmKey::new();
+        k.set_key(&KEY, 16).unwrap();
+        let (ct, tag) = seal(&k, b"", b"");
+        assert!(ct.is_empty());
+        assert_eq!(tag.len(), 16);
+        let open = |tag: &[u8]| ccm_decrypt(&k, &NONCE, b"", &[], tag, &mut []);
+        assert_eq!(open(&tag), Ok(()));
+        let mut bad = tag.clone();
+        bad[7] ^= 0x10;
+        assert_eq!(open(&bad), Err(ModeError::TagMismatch));
+        assert_eq!(open(&tag[..15]), Err(ModeError::InvalidTagLength));
+    }
+
     /// Each operation is charged the block-cipher calls that a successful
     /// operation of its direction and lengths makes, counted through
     /// [`Counting`]: with no AAD, with AAD under the 2-byte length encoding,

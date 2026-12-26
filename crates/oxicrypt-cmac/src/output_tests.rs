@@ -118,6 +118,41 @@ fn final_state_check() {
     );
 }
 
+/// A module that fails at any block of [`cmac_verify()`]'s computation makes
+/// it return `NotOperational`, in place of the verdict on a right MAC and on
+/// a wrong one. The computation over [`MESSAGE`] has three blocks: a call
+/// that may pass three gives its verdict.
+#[test]
+fn cmac_verify_fails_at_every_block() {
+    isolated(
+        "output_tests::cmac_verify_fails_at_every_block",
+        &[
+            "0 right", "0 wrong", "1 right", "1 wrong", "2 right", "2 wrong",
+        ],
+        |setting| {
+            let (block, mac_given) = setting.split_once(' ').unwrap();
+            start_module();
+            let mut key = CmacKey::new();
+            key.set_key(&KEY, 16).unwrap();
+            let mut mac = [0u8; 16];
+            cmac(&key, &MESSAGE, &mut mac).unwrap();
+            let verdict = if mac_given == "wrong" {
+                mac[15] ^= 1;
+                Err(ModeError::TagMismatch)
+            } else {
+                Ok(())
+            };
+            fail_at(FailurePoint::BlockCall, 3);
+            assert_eq!(cmac_verify(&key, &MESSAGE, &mac), verdict, "{setting}");
+            assert_eq!(state(), State::Operational, "{setting}");
+
+            fail_at(FailurePoint::BlockCall, block.parse().unwrap());
+            assert_eq!(cmac_verify(&key, &MESSAGE, &mac), FAILED, "{setting}");
+            assert_eq!(state(), State::Error, "{setting}");
+        },
+    );
+}
+
 /// [`cmac()`] writes the MAC once, at its end. A module that fails at the
 /// last block before that leaves the buffer as it was, and one that fails at
 /// the final state check leaves it zero, at every MAC length, with the

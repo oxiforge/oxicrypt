@@ -499,6 +499,8 @@ mod error_text_tests;
 #[cfg(all(test, feature = "fault-injection"))]
 mod output_tests;
 #[cfg(test)]
+mod profile_tests;
+#[cfg(test)]
 mod record_key_tests;
 #[cfg(test)]
 mod set_key_tests;
@@ -657,6 +659,7 @@ pub(crate) mod test_support {
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod gate_tests {
     use crate::block::{KeySchedule, KeySize};
+    use crate::profile_tests::aes128_service;
     use crate::record_key::{Direction, RecordKey};
     use crate::test_support::{UNSIGNED_TEST_BINARY, isolated, start_module};
     use crate::{
@@ -872,8 +875,8 @@ mod gate_tests {
     }
 
     /// Under the CNSA 2.0 profile every entry point refuses an AES-128 key
-    /// with `AlgorithmRestricted`; under the unrestricted profile each
-    /// succeeds.
+    /// with `AlgorithmRestricted` naming its service; under the unrestricted
+    /// profile each succeeds.
     #[test]
     fn forbidden_mode_refused_under_cnsa_profile() {
         isolated(
@@ -889,12 +892,11 @@ mod gate_tests {
                 assert_eq!(results.len(), 37);
                 for (name, result) in results {
                     if profile == AlgorithmProfile::Cnsa2 {
-                        assert!(
-                            matches!(
-                                result,
-                                Err(ModeError::Module(Error::AlgorithmRestricted { .. }))
-                            ),
-                            "{name} under CNSA 2.0 returned {result:?}"
+                        let service = aes128_service(name);
+                        assert_eq!(
+                            result,
+                            Err(ModeError::Module(Error::AlgorithmRestricted { service })),
+                            "{name} under CNSA 2.0"
                         );
                     } else {
                         assert_eq!(result, Ok(()), "{name} without a profile");

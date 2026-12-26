@@ -407,47 +407,73 @@ fn tls13_seal_is_gcm_over_the_inner_plaintext() {
     }
 }
 
-/// Every refusal of an argument writes nothing and takes no sequence number:
-/// the next seal still makes record 0.
-#[test]
-fn tls13_seal_refusals() {
-    start_module();
-    let mut key = sealing(&KEY, &IV);
-    let mut out = std::vec![SENTINEL; 5 + MAX + 100];
+/// Every refusal of an argument of a seal, each on a new key and a new
+/// output, writes nothing, takes no sequence number and leaves the count
+/// that `block_calls` reads as it was: the next seal makes record 0.
+fn seal_refusals(block_calls: fn() -> u64) {
+    /// An output with room for more than the longest record.
+    const LONG: usize = 5 + MAX + 100;
+    let first = protect(&KEY, &IV, 0, [23, 3, 3], b"abc\x17\0\0");
     let full = content(MAX);
-    let refusals = [
+    for (content_type, content, padding, out_len, expected) in [
         // A content type of 0, before any length.
-        (key.seal(0, b"abc", 0, &mut out), INVALID),
-        (key.seal(0, &full, 1, &mut out), INVALID),
+        (0, &b"abc"[..], 0, LONG, INVALID),
+        (0, &full, 1, LONG, INVALID),
         // Over the limit, before the length of the buffer.
+        (23, &full, 1, LONG, ModeError::InvalidPayloadLength),
+        (23, b"", MAX + 1, 3, ModeError::InvalidPayloadLength),
         (
-            key.seal(23, &full, 1, &mut out),
-            ModeError::InvalidPayloadLength,
-        ),
-        (
-            key.seal(23, b"", MAX + 1, &mut out[..3]),
-            ModeError::InvalidPayloadLength,
-        ),
-        (
-            key.seal(23, b"abc", usize::MAX, &mut out),
+            23,
+            b"abc",
+            usize::MAX,
+            LONG,
             ModeError::InvalidPayloadLength,
         ),
         // One byte short of the record.
-        (
-            key.seal(23, b"abc", 2, &mut out[..26]),
-            ModeError::LengthMismatch,
-        ),
-        (key.seal(23, b"abc", 0, &mut []), ModeError::LengthMismatch),
-    ];
-    for (i, (result, expected)) in refusals.into_iter().enumerate() {
-        assert_eq!(result, Err(expected), "refusal {i}");
+        (23, b"abc", 2, 26, ModeError::LengthMismatch),
+        (23, b"abc", 0, 0, ModeError::LengthMismatch),
+    ] {
+        let what = std::format!(
+            "type {content_type}, {} bytes and {padding} into {out_len}",
+            content.len()
+        );
+        let mut key = sealing(&KEY, &IV);
+        let mut out = std::vec![SENTINEL; LONG];
+        let calls = block_calls();
+        let refused = key.seal(content_type, content, padding, &mut out[..out_len]);
+        assert_eq!(refused, Err(expected), "{what}");
+        assert_eq!(block_calls(), calls, "{what}: cipher calls");
+        assert!(out.iter().all(|&b| b == SENTINEL), "{what}: output");
+        assert_eq!(key.seal(23, b"abc", 2, &mut out[..27]), Ok(27), "{what}");
+        assert_eq!(out[..27], first, "{what}");
     }
-    assert!(out.iter().all(|&b| b == SENTINEL));
+}
 
-    let sealed = key.seal(23, b"abc", 2, &mut out[..27]);
-    assert_eq!(sealed, Ok(27));
-    let expected = protect(&KEY, &IV, 0, [23, 3, 3], b"abc\x17\0\0");
-    assert_eq!(out[..27], expected);
+#[test]
+fn tls13_seal_refusals() {
+    start_module();
+    // The calls are counted in `tls13_seal_refusals_call_no_cipher`.
+    seal_refusals(|| 0);
+}
+
+/// A refusal of an argument of a seal comes before the cipher runs.
+#[test]
+#[cfg(feature = "fault-injection")]
+#[cfg_attr(miri, ignore = "starts a child process")]
+fn tls13_seal_refusals_call_no_cipher() {
+    use crate::observe::seam::block_calls;
+    crate::test_support::isolated(
+        "tls13_record_tests::tls13_seal_refusals_call_no_cipher",
+        &["every refusal"],
+        |_| {
+            start_module();
+            let mut key = sealing(&KEY, &IV);
+            let before = block_calls();
+            assert_eq!(key.seal(23, b"", 0, &mut [0; 22]), Ok(22));
+            assert_ne!(block_calls(), before, "a seal that succeeds counts");
+            seal_refusals(block_calls);
+        },
+    );
 }
 
 /// The core refuses a record with no room for the content type, and one
@@ -700,7 +726,8 @@ fn tls13_open_length_refusals_call_no_cipher() {
 }
 
 /// A record of zeros alone verifies and holds no content type: the call
-/// clears the output over the decrypted body and closes the key.
+/// clears the output over the decrypted body and closes the key, whose
+/// sequence number stays.
 #[test]
 fn tls13_open_without_a_content_type() {
     start_module();
@@ -711,6 +738,7 @@ fn tls13_open_without_a_content_type() {
         assert_eq!(key.open(&zeros, &mut out), Err(INVALID), "{len}");
         assert_eq!(out[..len], std::vec![0; len], "{len}");
         assert_eq!(out[len..], [SENTINEL; 4], "{len}");
+        assert_eq!(key.key.sequence, 0, "{len}");
         let next = protect(&KEY, &IV, 0, [23, 3, 3], b"content\x17");
         let exhausted = ModeError::Module(Error::KeyExhausted);
         assert_eq!(key.open(&next, &mut out), Err(exhausted), "{len}");

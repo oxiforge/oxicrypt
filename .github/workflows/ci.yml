@@ -867,8 +867,10 @@ jobs:
                    record_key_tests::faults::record_key_failed_opens \
                    record_key_tests::faults::record_key_limit \
                    record_key_tests::faults::record_key_wipes \
+                   record_key_tests::faults::tls13_skipping_open_module_failure_state \
                    tls12_record_tests::tls12_length_refusals_call_no_cipher \
                    tls13_record_tests::tls13_open_length_refusals_call_no_cipher \
+                   tls13_record_tests::tls13_seal_refusals_call_no_cipher \
                    failed_module_answers_first \
                    failure_replaces_the_answer \
                    setter_release_check; do
@@ -884,6 +886,7 @@ jobs:
           grep -Eq "[1-9][0-9]* tests? run: [1-9][0-9]* passed" "$log" \
             || { echo "the oxicrypt-cmac fault-injection run passed no tests" >&2; exit 1; }
           for t in cmac::tests::subkeys_zeroized_on_all_paths \
+                   output_tests::cmac_verify_fails_at_every_block \
                    output_tests::final_state_check \
                    output_tests::failure_zeroizes_output \
                    set_key_tests::states::set_key_states_in_process \
@@ -1200,8 +1203,10 @@ jobs:
       # comparisons of each accelerated implementation with the portable
       # one, which need the processor's instructions as well, the counts of
       # what each self-test ran, and the test of a failed self-test.
-      # `record_services_are_refused_in_a_self_test` starts a child process
-      # too, and an attribute of its own ignores it under Miri. The other
+      # `record_services_are_refused_in_a_self_test`,
+      # `profile_refusals_name_the_service`, `module_state_is_read_first` and
+      # `opens_check_the_profile_in_its_place` start a child process too, and
+      # an attribute of their own ignores them under Miri. The other
       # callers of `isolated` are behind `fault-injection` and compiled out of
       # this step. The self-tests of the portable implementations run here,
       # over a changed first and last byte of their expected values.
@@ -1267,7 +1272,12 @@ jobs:
       # process, as in the step above. They compile only with
       # `fault-injection`, and run in the `c-integration` job. An attribute of
       # its own ignores each test that is too long to interpret or that reads
-      # a vector file, and says which. Those run in the test job.
+      # a vector file, and says which. Those run in the test job. The attribute
+      # also ignores three tests that start a child process:
+      # `records_left_answers_in_every_module_state`, which runs in the test
+      # job, and `tls13_skipping_open_module_failure_state` and
+      # `tls13_seal_refusals_call_no_cipher`, which run in the `c-integration`
+      # job.
       # Fail closed on a failed run, one that prints a passing summary and then
       # reports a leak included, and on a filter that matches no test.
       - run: |
@@ -1285,8 +1295,12 @@ jobs:
           done
       # The two skipped tests run their bodies through the crate's own
       # `test_support::isolated`, which starts a child process, as in the
-      # step above. They run in the test job. The other six callers are
-      # behind `fault-injection` and compiled out of this step.
+      # step above. `profile_refusals_name_the_service`,
+      # `module_state_is_read_first` and
+      # `cmac_verify_reads_the_module_state_first` start one too, and an
+      # attribute of their own ignores them under Miri. All five run in the
+      # test job. The other seven callers are behind `fault-injection` and
+      # compiled out of this step.
       # Fail closed on a run that passes no test.
       - run: |
           set -o pipefail

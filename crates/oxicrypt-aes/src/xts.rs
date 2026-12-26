@@ -959,9 +959,11 @@ mod tests {
                     assert_eq!(result, Ok(()));
                     assert_eq!(decrypt(&k, 1, &encrypt(&k, 1, &pt)), pt);
                 } else {
-                    assert!(
-                        matches!(result, Err(Error::AlgorithmRestricted { .. })),
-                        "{setting}: {result:?}"
+                    let service = Service::Aes128Xts;
+                    assert_eq!(
+                        result,
+                        Err(Error::AlgorithmRestricted { service }),
+                        "{setting}"
                     );
                 }
             },
