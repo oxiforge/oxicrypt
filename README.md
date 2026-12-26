@@ -907,8 +907,8 @@ cargo run -p oxicrypt-ecdh  --example ecdh_p256
 
 Criterion benchmarks cover the hot paths: SHA-1, SHA-2 (one-shot, and streaming
 for SHA-256 and SHA-512), SHA3-256, HMAC-SHA-256 and HMAC-SHA-512, AES-256-GCM
-and ECB, HMAC_DRBG-SHA-256 and Hash_DRBG-SHA-256, ECDSA P-256
-(sign/verify/keygen), Ed25519 (sign/verify), and ECDH P-256.
+and ECB, HMAC_DRBG-SHA-256 and Hash_DRBG-SHA-256, ECDSA P-256 and P-384
+(sign/verify/keygen), Ed25519 (sign/verify), and ECDH P-256 and P-384.
 
 ```bash
 # Run all benchmarks
