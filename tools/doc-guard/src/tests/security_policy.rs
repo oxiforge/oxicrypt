@@ -1256,7 +1256,13 @@ fn register_limits(policy: &str) -> Vec<String> {
 
 /// The release targets on which the timing of `secret_eq` was measured. §12.3
 /// names every other one.
-const TIMED: [&str; 1] = ["x86_64-unknown-linux-gnu"];
+const TIMED: [&str; 5] = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+];
 
 /// What the two lists of §12.3 name too much or too little: a family stands
 /// in `- **name:**` and a release target in a `` - `triple` ``. The families
@@ -2098,7 +2104,7 @@ fn policy_acceleration_statements() {
     assert_eq!(lists(family, family), 0);
     assert_eq!(lists(family, "\n- "), 1);
     assert_eq!(lists(family, &more), 1);
-    let target = "\n- `aarch64-apple-darwin`";
+    let target = "\n- `aarch64-linux-android`";
     assert_eq!(lists(target, "\n- "), 1);
     assert_eq!(lists(target, &format!("\n- `{}`{target}", TIMED[0])), 1);
 
