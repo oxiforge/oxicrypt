@@ -167,7 +167,7 @@ def scope_of(paths):
         text=True,
     )
     scope = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
-    keys = {"rust", "maxwell", "bindings", "code", "readme", "miri", "kani"}
+    keys = {"rust", "maxwell", "bindings", "code", "lint", "readme", "miri", "kani"}
     if done.returncode != 0 or not keys <= scope.keys():
         raise Unreadable(f"scripts/gate-scope.sh gave no decision: {done.stdout}{done.stderr}")
     return scope
@@ -231,8 +231,14 @@ def choose(gates, scope, everything=False, only=None, skip=None):
 # ----- the runs -----
 
 # A gate that is run is run whole: the scope chose it, or the caller did.
-WHOLE = {"rust": "true", "maxwell": "true", "bindings": "true", "code": "true", "readme": "true"}
-
+WHOLE = {
+    "rust": "true",
+    "maxwell": "true",
+    "bindings": "true",
+    "code": "true",
+    "lint": "true",
+    "readme": "true",
+}
 
 KEPT = {"OXICRYPT_EA_DATA", "OXICRYPT_SECURITY_POLICY"}
 

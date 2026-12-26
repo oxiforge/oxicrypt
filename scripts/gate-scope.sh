@@ -4,7 +4,8 @@
 # Prints `key=value` lines suitable for appending to $GITHUB_OUTPUT, and the
 # same lines are readable by a human or by the pre-push hook:
 #
-#   rust=true|false      any Rust-relevant path changed
+#   rust=true|false      any Rust-relevant path other than a source file of
+#                        `tools/doc-guard` changed
 #   maxwell=true|false   anything oxicrypt-maxwell is BUILT FROM changed
 #   bindings=true|false  anything the `oxicrypt` crate's linked tests depend
 #                        on changed: the crate, any crate under crates/ (the
@@ -13,10 +14,13 @@
 #                        fixture scripts, the API manifest the library embeds,
 #                        the gate that runs the fixture, or the build
 #                        configuration
-#   code=true|false      anything other than a listed document or the
-#                        top-level README.md changed. `false` means every
-#                        changed path is one of those files, which no build,
-#                        lint or Miri job reads, or that no path changed
+#   code=true|false      anything other than a listed document, the top-level
+#                        README.md or a source file of `tools/doc-guard`
+#                        changed. `false` means every changed path is one of
+#                        those files, for which no build, doctest or Miri job
+#                        is needed, or that no path changed
+#   lint=true|false      `code`, or a source file of `tools/doc-guard` changed:
+#                        the clippy job compiles those files too
 #   readme=true|false    the top-level README.md changed. The release-scripts
 #                        job runs the commands it states, so that job runs
 #                        when `code` or `readme` is true
@@ -34,12 +38,13 @@
 #   * A required check in a workflow skipped by GitHub's `paths:` filter never
 #     reports at all — it sits at Pending and blocks the pull request forever.
 #     `.github/workflows/ci.yml` instead reads the values this prints in two
-#     ways: a job that reads neither a listed document nor README.md may carry
-#     a job-level `if` on `code`, and one that reads README.md and no listed
-#     document an `if` on `code` or `readme`; GitHub reports a job skipped
-#     that way as successful; a job
-#     scoped by `rust`, `maxwell` or `bindings` always runs and passes early
-#     inside a step, as does each part of the `miri` job.
+#     ways. A job that reads no listed document may carry a job-level `if`: on
+#     `code` when it reads neither README.md nor a source file of
+#     `tools/doc-guard`, on `lint` when it also reads those source files, and
+#     on `code` or `readme` when it also reads README.md. GitHub reports a job
+#     skipped that way as successful. A job scoped by `rust`, `maxwell` or
+#     `bindings` always runs and passes early inside a step, as does each part
+#     of the `miri` job.
 #
 #   * `scripts/git-hooks/pre-push` reads its `bindings` decision from this
 #     script rather than keeping its own copy. Two copies of a fail-closed rule
@@ -104,6 +109,9 @@ select_lines() {
     ' <<<"$1"
 }
 
+# Whether a source file of `tools/doc-guard` changed.
+doc_guard=false
+
 # $7 is the changed crates for the two lists. Without it, a full run selects
 # every line and a run with nothing in scope selects none.
 emit() {
@@ -120,6 +128,7 @@ emit() {
     echo "bindings=$3"
     echo "code=$4"
     echo "readme=$5"
+    if [ "$4" = true ] || [ "$doc_guard" = true ]; then echo "lint=true"; else echo "lint=false"; fi
     [ -n "${6:-}" ] && echo "reason=$6"
     exit 0
 }
@@ -207,6 +216,12 @@ known_crates_re='^crates/oxicrypt-(aes|aes-accel|cmac|dh|drbg|ecdh|ecdsa|eddsa|e
 # and so count as code: one holds the gates, the other builds what is released.
 document_re='^(AGENTS|CHANGELOG|CLAUDE|CONTRIBUTING|ISA|ROADMAP|SECURITY)\.md$|^prd/[^/]+\.md$|^docs/.+\.md$|^docs/validation/acvp-demo-evidence\.json$|^\.github/workflows/(ct-timing|first-instantiate-latency|integrity-image-probe)\.yml$'
 
+# The sources of `tools/doc-guard`. No other package is built from it, and the
+# `doc-guard` job, which always runs, runs all of its tests, so a change to
+# them needs that job, fmt and clippy. Its manifest is left out, and so counts
+# as code: it can change the features other packages are built with.
+doc_guard_re='^tools/doc-guard/src/.+\.rs$'
+
 # A change to one of these selects every Miri part and every Kani crate: the
 # build configuration, the test vectors, and what selects and runs the two.
 every_line_re='^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^\.cargo/|^\.config/nextest\.toml$|^vendor/|^scripts/(gate-scope|run-miri|check-kani-proofs)\.sh$|^\.github/workflows/ci\.yml$'
@@ -230,6 +245,10 @@ while IFS= read -r f; do
     # and no pattern below would match it.
     if [[ "$f" == '"'* ]]; then
         emit true true true true true "a changed path has a name that git quotes"
+    fi
+    if grep -qE "$doc_guard_re" <<<"$f"; then
+        doc_guard=true
+        continue
     fi
     grep -qE "$rust_re" <<<"$f" && rust=true
     grep -qE "$maxwell_closure_re" <<<"$f" && maxwell=true

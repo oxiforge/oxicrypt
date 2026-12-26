@@ -51,6 +51,19 @@ class Choice(unittest.TestCase):
     def test_a_document_chooses_the_jobs_that_always_run(self):
         self.assertEqual(chosen("prd/aes.md"), ALWAYS)
 
+    def test_a_source_of_doc_guard_adds_clippy(self):
+        source = "tools/doc-guard/src/tests/gate_scope.rs"
+        self.assertEqual(chosen(source), ALWAYS | {"clippy"})
+        self.assertEqual(chosen("ISA.md", source), ALWAYS | {"clippy"})
+        crate = "crates/oxicrypt-rsa/src/lib.rs"
+        self.assertEqual(chosen(source, crate), chosen(crate))
+        for path in (
+            "tools/doc-guard/Cargo.toml",
+            "tools/doc-guard/src/data.txt",
+            "tools/ct-validation/src/main.rs",
+        ):
+            self.assertLessEqual({"clippy", "test:1", "build"}, chosen(path))
+
     def test_the_readme_adds_the_release_scripts(self):
         self.assertEqual(chosen("README.md"), ALWAYS | {"release-scripts"})
 

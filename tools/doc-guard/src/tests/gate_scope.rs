@@ -335,6 +335,7 @@ const SCOPE_JOB: &str = r#"    name: gate scope
       bindings: ${{ steps.scope.outputs.bindings }}
       code: ${{ steps.scope.outputs.code }}
       readme: ${{ steps.scope.outputs.readme }}
+      lint: ${{ steps.scope.outputs.lint }}
       miri: ${{ steps.scope.outputs.miri }}
     permissions:
       contents: read
