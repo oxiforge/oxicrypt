@@ -670,7 +670,6 @@ dependencies = [
  "oxicrypt-drbg",
  "oxicrypt-ecdsa",
  "oxicrypt-module",
- "oxicrypt-zeroize",
 ]
 
 [[package]]

@@ -37,13 +37,6 @@ oxicrypt-drbg type HashDrbgSha512
 oxicrypt-drbg type HmacDrbgSha256
 oxicrypt-drbg type HmacDrbgSha384
 oxicrypt-drbg type HmacDrbgSha512
-oxicrypt-ecdh const P384_PRIVATE_KEY_LEN
-oxicrypt-ecdh const P384_PUBLIC_KEY_LEN
-oxicrypt-ecdh const P384_SHARED_SECRET_LEN
-oxicrypt-ecdh const PRIVATE_KEY_LEN
-oxicrypt-ecdh const PUBLIC_KEY_LEN
-oxicrypt-ecdh const SHARED_SECRET_LEN
-oxicrypt-ecdh fn self_test_p384
 oxicrypt-ecdsa const p256_field::Fp::ONE
 oxicrypt-ecdsa const p256_field::Fp::ZERO
 oxicrypt-ecdsa const p256_scalar::Scalar::ONE

@@ -5,6 +5,7 @@
 // Usage:
 //     bun scripts/check-lama-coverage.ts [--list] [<repo-root>]
 //     bun scripts/check-lama-coverage.ts --guard-sweep <dir> <expected-count>
+//     bun scripts/check-lama-coverage.ts --coverage-only <repo-root>
 //
 // <repo-root> defaults to the current directory. It must contain the root
 // `Cargo.toml`, every workspace member it lists and
@@ -27,8 +28,9 @@
 //
 // What counts as public: an item declared `pub` (not `pub(crate)` or another
 // restricted form) at module level, in a module reachable from the crate root
-// through `pub mod` declarations, or re-exported by a `pub use` inside the
-// crate, outside `#[cfg(test)]` code, `#[doc(hidden)]` or not. Kinds: fn,
+// through `pub mod` declarations, or re-exported by a `pub use`, from the
+// crate itself or from another crate of the roster, outside `#[cfg(test)]`
+// code, `#[doc(hidden)]` or not. Kinds: fn,
 // struct, enum, union, trait, type, const, static, and the `pub const` items
 // of an inherent impl, named `Type::NAME`. Methods, and the items of a trait
 // impl, are not items here; the manifest documents methods selectively by
@@ -59,6 +61,18 @@
 // shares. In `oxicrypt-integrity-sign`, where the crate root, `elf`, `macho`
 // and `pe` each have a `classify`, an entry named `classify` therefore covers
 // only the crate-root function.
+//
+// An item that one crate of the roster declares and another re-exports needs
+// an entry that names the re-exporting crate, and that entry covers it in the
+// declaring crate too. An entry that names the declaring crate alone does not
+// cover the re-export. A `pub use` of a roster crate that names nothing the
+// scan found there fails the check, unless it names a `seam` module.
+// A re-export through a private `use` or `extern crate` alias, or of a module
+// through a private module, is not followed, so its item can be absent
+// without this check noticing.
+// `scripts/fixtures/reexports` holds two such crates, with one item covered
+// and the others not; `--coverage-only` runs the check over it without the
+// guard sweep, and must fail and name each item that is not covered.
 //
 // Guard sweep: before the coverage check, every `pub fn *_internal` under
 // `crates/`, every other function named in GUARDED_EXTRA, and every function
@@ -558,7 +572,13 @@ interface PubItem {
   paths: string[][];
 }
 
-function collectCrate(srcLib: string, warnings: string[]): Map<string, PubItem> {
+/// `outside` gives the public items of the roster crate a `pub use` path
+/// starts with, and null for any other first segment.
+function collectCrate(
+  srcLib: string,
+  warnings: string[],
+  outside: (first: string) => Map<string, PubItem> | null,
+): Map<string, PubItem> {
   const root: Mod = {
     name: "",
     isPub: true,
@@ -619,11 +639,33 @@ function collectCrate(srcLib: string, warnings: string[]): Map<string, PubItem> 
     }
     return cur;
   };
+  // re-exports from another crate of the roster
+  for (const m of all) {
+    for (const u of m.uses) {
+      const theirs = outside(u.path[0]);
+      if (!theirs) continue;
+      const star = u.path[u.path.length - 1] === "*";
+      const want = u.path.slice(1, star ? -1 : undefined);
+      let found = want[want.length - 1] === "seam";
+      for (const p of theirs.values()) {
+        for (const path of p.paths) {
+          if (want.some((seg, k) => path[k] !== seg)) continue;
+          found = true;
+          const inner = path.slice(want.length);
+          const here = star ? inner : [u.alias, ...inner];
+          const mine = reexports.get(m)!;
+          if (here.length === 1) mine.set(here[0], [...(mine.get(here[0]) ?? []), p.item]);
+          else if (reachable(m)) add(p.item, [...pathOf(m), ...here]);
+        }
+      }
+      if (!found) warnings.push(`${m.file}: nothing public found for pub use ${u.path.join("::")}`);
+    }
+  }
   for (let pass = 0; pass < 4; pass++) {
     for (const m of all) {
       for (const u of m.uses) {
         const target = resolveMod(m, u.path.slice(0, -1));
-        if (!target) continue; // external crate or unresolvable: not this crate's item
+        if (!target) continue; // another crate, or unresolvable: not this crate's item
         const last = u.path[u.path.length - 1];
         const tgt = reexports.get(target)!;
         const mine = reexports.get(m)!;
@@ -680,7 +722,7 @@ function manifestNames(text: string): Map<string, Set<string>> {
 
 /// Public `*_internal` functions, those that GUARDED_MACROS define included,
 /// plus the extra guarded functions below.
-const GUARDED_COUNT = 191;
+const GUARDED_COUNT = 189;
 
 /// Service entry points of the KDF, TLS KDF, AES-mode and CMAC crates, approved
 /// or kept for a deprecated C function, and the ECB testing interfaces, which
@@ -994,9 +1036,10 @@ if (args[0] === "--guard-sweep") {
   process.exit(0);
 }
 const list = args.includes("--list");
-const rest = args.filter((a) => a !== "--list");
-if (rest.some((a) => a.startsWith("-")) || rest.length > 1) {
-  console.error("usage: bun scripts/check-lama-coverage.ts [--list] [<repo-root>]");
+const coverageOnly = args[0] === "--coverage-only";
+const rest = args.filter((a, i) => a !== "--list" && !(coverageOnly && i === 0));
+if (rest.some((a) => a.startsWith("-")) || rest.length > 1 || (coverageOnly && args.length !== 2)) {
+  console.error("usage: bun scripts/check-lama-coverage.ts [--list] [<repo-root>] | --coverage-only <repo-root>");
   process.exit(2);
 }
 const repo = rest[0] ?? ".";
@@ -1005,7 +1048,7 @@ const fail = (msg: string): never => {
   process.exit(1);
 };
 
-runGuardSweep(join(repo, "crates"), GUARDED_COUNT);
+if (!coverageOnly) runGuardSweep(join(repo, "crates"), GUARDED_COUNT);
 
 const manifestPath = join(repo, MANIFEST);
 if (!existsSync(manifestPath)) fail(`${MANIFEST} not found under ${repo}`);
@@ -1037,10 +1080,24 @@ const crates = [...memberName.keys()].sort();
 if (crates.length === 0) fail("no publishable library crates found; the roster reader is broken");
 
 const warnings: string[] = [];
-const missing: string[] = [];
+const misses: { declaredHere: boolean; key: string; line: string }[] = [];
+const coveredElsewhere = new Set<string>(); // definitions covered by a crate that re-exports them
+const collected = new Map<string, Map<string, PubItem>>();
+const itemsOf = (c: string): Map<string, PubItem> => {
+  if (!collected.has(c)) {
+    const lib = join(repo, memberName.get(c)!, "src", "lib.rs");
+    const outside = (first: string) => {
+      const other = crates.find((o) => o !== c && o.replaceAll("-", "_") === first);
+      return other ? itemsOf(other) : null;
+    };
+    collected.set(c, collectCrate(lib, warnings, outside));
+  }
+  return collected.get(c)!;
+};
 let scanned = 0;
 for (const c of crates) {
-  const items = collectCrate(join(repo, memberName.get(c)!, "src", "lib.rs"), warnings);
+  const items = itemsOf(c);
+  const own = join(repo, memberName.get(c)!) + "/";
   // Positive control: every roster crate has a public surface. A crate that
   // yields nothing means the parser lost its place, not that it is empty.
   if (items.size === 0) fail(`found no public items in ${c}; the source scanner is broken`);
@@ -1064,10 +1121,11 @@ for (const c of crates) {
     );
     if (!hit) {
       const shortest = p.paths.map((x) => x.join("::")).sort((a, b) => a.length - b.length || a.localeCompare(b))[0];
-      missing.push(`${c} ${it.kind} ${shortest}`);
-    }
+      misses.push({ declaredHere: it.file.startsWith(own), key: p.key, line: `${c} ${it.kind} ${shortest}` });
+    } else if (!it.file.startsWith(own)) coveredElsewhere.add(p.key);
   }
 }
+const missing = misses.filter((m) => !(m.declaredHere && coveredElsewhere.has(m.key))).map((m) => m.line);
 missing.sort();
 const uniq = [...new Set(missing)];
 

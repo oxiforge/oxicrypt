@@ -178,16 +178,21 @@ impl Fp {
     /// Encode to a big-endian 32-byte string, the canonical SEC1
     /// field element representation.
     pub fn to_bytes(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        self.to_bytes_into(&mut out);
+        out
+    }
+
+    /// [`Fp::to_bytes`], written to `out`.
+    pub(crate) fn to_bytes_into(&self, out: &mut [u8; 32]) {
         // Convert out of Montgomery form: mont_mul(x, 1).
         let mut canonical = Wiped::<4>::new(WipedLimbs::Canonical);
         mont_mul(&self.limbs, &[1, 0, 0, 0], &mut canonical.limbs);
 
-        let mut out = [0u8; 32];
         for i in 0..4 {
             let off = 24 - 8 * i;
             out[off..off + 8].copy_from_slice(&canonical.limbs[i].to_be_bytes());
         }
-        out
     }
 
     /// Field addition, `self + other mod p`.

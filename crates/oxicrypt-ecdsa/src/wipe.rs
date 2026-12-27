@@ -1,19 +1,20 @@
-//! Zeroization of the arithmetic types of both curves and of the arrays
-//! their routines work in.
+//! Zeroization of the arithmetic types of both curves, of the arrays their
+//! routines work in, and of the keys, draws and secrets of ECDH.
 //!
-//! Every wipe goes through [`wipe`], which takes the identity of the
-//! limbs as a [`WipedLimbs`]: the `Drop` of each field, scalar and point
-//! type calls it, and so does that of [`Wiped`], the array of a routine.
+//! These wipes go through [`wipe`], for limbs, or [`wipe_bytes`]. Each
+//! takes the identity of what it clears as a [`WipedLimbs`]: the `Drop` of
+//! each field, scalar and point type and of each ECDH type calls one, and
+//! so does that of [`Wiped`], the array of a routine.
 //! What the compiler keeps in a register, or spills from one to the stack,
 //! is outside what these wipes reach.
 //!
-//! With the `fault-injection` feature each wipe that leaves its limbs zero
-//! also counts those limbs, per identity and per thread, so a test can
-//! observe that every limb of a value was cleared.
-//! Without the feature [`wipe`] is [`oxicrypt_zeroize::zeroize_u64`] and
-//! nothing is recorded.
+//! With the `fault-injection` feature each wipe that leaves its limbs or
+//! bytes zero also counts them, per identity and per thread, so a test can
+//! observe that all of a value was cleared.
+//! Without the feature the two are [`oxicrypt_zeroize::zeroize_u64`] and
+//! [`oxicrypt_zeroize::zeroize`], and nothing is recorded.
 
-/// The limbs a [`wipe`] call clears.
+/// What a [`wipe`] or [`wipe_bytes`] call clears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WipedLimbs {
     /// A [`Fp`](crate::p256_field::Fp).
@@ -32,6 +33,19 @@ pub(crate) enum WipedLimbs {
     Canonical,
     /// The working array of a field or scalar routine.
     Working,
+    /// The bytes of an [`EcdhP256PrivateKey`](crate::ecdh::EcdhP256PrivateKey).
+    EcdhP256Key,
+    /// The bytes of an [`EcdhP384PrivateKey`](crate::ecdh::EcdhP384PrivateKey).
+    EcdhP384Key,
+    /// The bytes of a [`SharedSecretP256`](crate::ecdh::SharedSecretP256).
+    SharedSecretP256,
+    /// The bytes of a [`SharedSecretP384`](crate::ecdh::SharedSecretP384).
+    SharedSecretP384,
+    /// The bytes a generator gave that made no scalar: a rejected draw, or
+    /// what a failed one left.
+    Draw,
+    /// The public key of an ECDH pair that is not returned.
+    EcdhPublicKey,
 }
 
 /// An array of `N` limbs that is wiped through [`wipe`] when it is
@@ -63,13 +77,33 @@ impl<const N: usize> Drop for Wiped<N> {
 pub(crate) fn wipe(identity: WipedLimbs, limbs: &mut [u64]) {
     oxicrypt_zeroize::zeroize_u64(limbs);
     #[cfg(feature = "fault-injection")]
-    seam::record(identity, limbs);
+    if limbs.iter().all(|&limb| limb == 0) {
+        seam::record(identity, limbs.len());
+    }
     #[cfg(not(feature = "fault-injection"))]
     let _ = identity;
 }
 
-/// Counters of wiped limbs per identity, per thread, so a test reads only
-/// the wipes of its own values.
+/// Zeroizes `bytes`, the contents of `identity`.
+#[inline]
+pub(crate) fn wipe_bytes(identity: WipedLimbs, bytes: &mut [u8]) {
+    oxicrypt_zeroize::zeroize(bytes);
+    #[cfg(feature = "fault-injection")]
+    if bytes.iter().all(|&byte| byte == 0) {
+        seam::record(identity, bytes.len());
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = identity;
+}
+
+/// How many limbs or bytes of `identity` this thread has wiped.
+#[cfg(feature = "fault-injection")]
+pub(crate) fn wiped(identity: WipedLimbs) -> usize {
+    seam::counted(identity)
+}
+
+/// Counters of wiped limbs or bytes per identity, per thread, so a test
+/// reads only the wipes of its own values.
 #[cfg(feature = "fault-injection")]
 mod seam {
     use core::cell::Cell;
@@ -78,24 +112,26 @@ mod seam {
 
     /// Counter slots; a [`WipedLimbs`] variant indexes one by its
     /// discriminant.
-    pub(super) const SLOTS: usize = 8;
+    pub(super) const SLOTS: usize = 14;
 
-    const _: () = assert!((WipedLimbs::Working as usize) < SLOTS);
+    const _: () = assert!((WipedLimbs::EcdhPublicKey as usize) < SLOTS);
 
     std::thread_local! {
         static WIPED: [Cell<usize>; SLOTS] = const { [const { Cell::new(0) }; SLOTS] };
     }
 
-    /// Adds the length of `limbs` to the count of `identity` when all of
-    /// them read zero.
-    pub(super) fn record(identity: WipedLimbs, limbs: &[u64]) {
-        if limbs.iter().all(|&limb| limb == 0) {
-            WIPED.with(|wiped| {
-                if let Some(count) = wiped.get(identity as usize) {
-                    count.set(count.get().saturating_add(limbs.len()));
-                }
-            });
-        }
+    /// Adds `length` to the count of `identity`.
+    pub(super) fn record(identity: WipedLimbs, length: usize) {
+        WIPED.with(|wiped| {
+            if let Some(count) = wiped.get(identity as usize) {
+                count.set(count.get().saturating_add(length));
+            }
+        });
+    }
+
+    /// The count of `identity` on this thread.
+    pub(super) fn counted(identity: WipedLimbs) -> usize {
+        WIPED.with(|wiped| wiped.get(identity as usize).map_or(0, Cell::get))
     }
 
     /// The counters of this thread.
@@ -105,34 +141,34 @@ mod seam {
     }
 }
 
-/// Fails to compile when a listed type is `Clone`, and so when it is
-/// `Copy`, whose supertrait `Clone` is: the function then has two
-/// candidates and its type parameter cannot be inferred.
-macro_rules! assert_not_clone {
-    ($($listed:ty),+ $(,)?) => {
+/// Fails to compile when the type implements a listed trait: the function
+/// then has two candidates and its type parameter cannot be inferred. A
+/// type that is not `Clone` is not `Copy` either, whose supertrait it is.
+macro_rules! assert_not_implemented {
+    ($listed:ty: $($bound:path),+ $(,)?) => {
         $(const _: fn() = {
-            trait UnambiguousUnlessClone<Marker> {
+            trait UnambiguousUnlessImplemented<Marker> {
                 fn candidate() {}
             }
-            impl<T> UnambiguousUnlessClone<()> for T {}
-            struct IsClone;
-            impl<T: Clone> UnambiguousUnlessClone<IsClone> for T {}
-            <$listed as UnambiguousUnlessClone<_>>::candidate
+            impl<T: ?Sized> UnambiguousUnlessImplemented<()> for T {}
+            struct Implemented;
+            impl<T: ?Sized + $bound> UnambiguousUnlessImplemented<Implemented> for T {}
+            <$listed as UnambiguousUnlessImplemented<_>>::candidate
         };)+
     };
 }
+pub(crate) use assert_not_implemented;
 
-assert_not_clone!(
-    crate::p256_field::Fp,
-    crate::p256_scalar::Scalar,
-    crate::p256_point::Point,
-    crate::p384_field::Fp384,
-    crate::p384_scalar::Scalar384,
-    crate::p384_point::Point384,
-);
+assert_not_implemented!(crate::p256_field::Fp: Clone);
+assert_not_implemented!(crate::p256_scalar::Scalar: Clone);
+assert_not_implemented!(crate::p256_point::Point: Clone);
+assert_not_implemented!(crate::p384_field::Fp384: Clone);
+assert_not_implemented!(crate::p384_scalar::Scalar384: Clone);
+assert_not_implemented!(crate::p384_point::Point384: Clone);
 
 #[cfg(test)]
 mod tests {
+    use crate::ecdh::tests::{key_p256, key_p384, secret_p256, secret_p384};
     use crate::p256_field::Fp;
     use crate::p256_point::Point;
     use crate::p256_scalar::Scalar;
@@ -142,13 +178,17 @@ mod tests {
 
     #[test]
     fn debug_prints_no_limb() {
-        let printed: [(&dyn core::fmt::Debug, &str); 6] = [
+        let printed: [(&dyn core::fmt::Debug, &str); 10] = [
             (&Fp::ONE, "Fp"),
             (&Scalar::ONE, "Scalar"),
             (&Point::generator(), "Point"),
             (&Fp384::ONE, "Fp384"),
             (&Scalar384::ONE, "Scalar384"),
             (&Point384::generator(), "Point384"),
+            (&key_p256([1; 32]), "EcdhP256PrivateKey"),
+            (&key_p384([1; 48]), "EcdhP384PrivateKey"),
+            (&secret_p256([1; 32]), "SharedSecretP256"),
+            (&secret_p384([1; 48]), "SharedSecretP384"),
         ];
         for (value, name) in printed {
             assert_eq!(std::format!("{value:?}"), name);
@@ -159,11 +199,13 @@ mod tests {
     #[cfg(feature = "fault-injection")]
     mod counted {
         use super::super::WipedLimbs::{
-            self, Canonical, Fp as FpLimbs, Fp384 as Fp384Limbs, Point as PointLimbs,
-            Point384 as Point384Limbs, Scalar as ScalarLimbs, Scalar384 as Scalar384Limbs, Working,
+            self, Canonical, EcdhP256Key, EcdhP384Key, Fp as FpLimbs, Fp384 as Fp384Limbs,
+            Point as PointLimbs, Point384 as Point384Limbs, Scalar as ScalarLimbs,
+            Scalar384 as Scalar384Limbs, SharedSecretP256, SharedSecretP384, Working,
         };
         use super::super::seam::{SLOTS, wiped};
         use super::{Fp, Fp384, Point, Point384, Scalar, Scalar384};
+        use super::{key_p256, key_p384, secret_p256, secret_p384};
 
         /// How far `call` moves each counter.
         fn moved(call: impl FnOnce()) -> [usize; SLOTS] {
@@ -206,6 +248,14 @@ mod tests {
             let (point, point384) = (Point::generator(), Point384::generator());
             assert_eq!(moved(|| drop(point)), only(&[(PointLimbs, 12)]));
             assert_eq!(moved(|| drop(point384)), only(&[(Point384Limbs, 18)]));
+
+            let (key, key384) = (key_p256([1; 32]), key_p384([1; 48]));
+            assert_eq!(moved(|| drop(key)), only(&[(EcdhP256Key, 32)]));
+            assert_eq!(moved(|| drop(key384)), only(&[(EcdhP384Key, 48)]));
+
+            let (z, z384) = (secret_p256([1; 32]), secret_p384([1; 48]));
+            assert_eq!(moved(|| drop(z)), only(&[(SharedSecretP256, 32)]));
+            assert_eq!(moved(|| drop(z384)), only(&[(SharedSecretP384, 48)]));
 
             let without = WithoutDrop { limbs: [1; 4] };
             let dropped = moved(|| {

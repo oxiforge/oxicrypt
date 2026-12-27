@@ -566,15 +566,21 @@ let valid = oxicrypt_eddsa::verify(&pk, b"message", &sig)?;
 ## ECDH P-256
 
 ```rust
-use oxicrypt_ecdh::compute_shared_secret_p256;
+use oxicrypt_ecdh::{compute_shared_secret_p256, generate_keypair_p256};
 
-// Given our private scalar and the peer's public key (SEC1 uncompressed)
-let shared_secret = compute_shared_secret_p256(&our_d, &peer_pk)?;  // [u8; 32]
+// `drbg` is an instantiated DRBG. Send `public_key` to the peer.
+let (key, public_key) = generate_keypair_p256(&mut drbg)?;  // [u8; 65], SEC1 uncompressed
+
+// The call takes the key, which serves this one agreement.
+let shared_secret = compute_shared_secret_p256(key, &peer_public_key)?;
+let z = shared_secret.as_bytes();  // &[u8; 32]
 ```
 
-The shared secret is the x-coordinate of the resulting point, suitable
-for input to a KDF such as the one-call HKDF, `HkdfSha256::derive`
-(SP 800-56C Rev. 2 §5.1).
+The shared secret is the x-coordinate of the resulting point. Before any
+other use, derive keys from it with a method SP 800-56C Rev. 2 approves,
+such as the one-call HKDF, `HkdfSha256::derive` (§5.1). It is zeroized when
+`shared_secret` is dropped, so drop it once the keys are derived. The P-384
+functions have the same form.
 
 ## DH-3072 (finite-field key agreement)
 

@@ -1126,7 +1126,7 @@ fn disarming_every_family_restores_key_generation() {
     assert_eq!(ml_dsa_keygen(h).0, 0);
     assert_eq!(ml_kem_keygen(h).0, 0);
     assert_eq!(ecdsa_generate(typed), 0);
-    assert_eq!(ecdh_generate(typed).0, 0);
+    assert_eq!(ecdh_generate(h), 0);
     assert_eq!(rsa_generate(typed), 0);
     free(h);
     // SAFETY: `typed` is live and no other thread uses it.
@@ -1163,14 +1163,20 @@ fn ecdsa_generate(h: *mut OxiHmacDrbgSha256) -> c_int {
     }
 }
 
-/// An ECDH P-256 key pair generation from `h`: the code and whether both
-/// outputs are untouched.
+/// An ECDH P-256 key generation from `h`, which writes nothing on a
+/// failure; a key it returns is freed.
 #[cfg(feature = "fault-injection")]
-fn ecdh_generate(h: *mut OxiHmacDrbgSha256) -> (c_int, bool) {
-    let (mut d, mut q) = ([SENTINEL; 32], [SENTINEL; 65]);
-    // SAFETY: `h` is live and the outputs are locals of the stated lengths.
-    let rc = unsafe { oxi_ecdh_p256_generate_keypair(h, d.as_mut_ptr(), q.as_mut_ptr()) };
-    (rc, untouched(&[&d, &q]))
+fn ecdh_generate(h: *mut OxiDrbg) -> c_int {
+    let (mut q, mut key) = ([SENTINEL; 65], ptr::null_mut());
+    // SAFETY: `h` is live, `q` is a local of the length the function writes
+    // and `key` a writable local; a returned key is live until freed here.
+    unsafe {
+        let rc = oxi_ecdh_p256_private_key_new_generate_rbg(h, q.as_mut_ptr(), &raw mut key);
+        assert_eq!(rc != 0, key.is_null());
+        assert_eq!(rc != 0, untouched(&[&q]));
+        oxi_ecdh_p256_private_key_free(key);
+        rc
+    }
 }
 
 /// An RSA-2048 key generation from `h`; a key it returns is freed.
@@ -1211,11 +1217,13 @@ fn ecdsa_pct_failure(arm: Arm) {
 
 #[cfg(feature = "fault-injection")]
 fn ecdh_pct_failure(arm: Arm) {
-    classical_pct_failure(arm, |h| {
-        let (rc, untouched) = ecdh_generate(h);
-        assert!(rc == 0 || untouched, "nothing is written on a failure");
-        rc
-    });
+    init(AlgorithmProfile::Unrestricted);
+    let h = instantiated(oxi_hmac_drbg_sha512_new_rbg);
+    assert_eq!(ecdh_generate(h), 0, "control");
+    arm();
+    assert_eq!(ecdh_generate(h), 3);
+    assert_eq!(ecdh_generate(h), 1);
+    free(h);
 }
 
 #[cfg(feature = "fault-injection")]

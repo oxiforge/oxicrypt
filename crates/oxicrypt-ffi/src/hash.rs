@@ -87,6 +87,7 @@
 //! gives either answer, so the computed MAC never reaches this crate.
 
 use crate::aes::{KEY_MAGIC, Null, OxiKeyHeader, Span, accepted, code, distinct, input, span};
+use crate::ecc::ECDH_MAGIC;
 use crate::error::OxiResult as R;
 use crate::pq::admit;
 use crate::rbg::{current_process, wipe_and_free, write_out};
@@ -387,7 +388,7 @@ impl Xof {
 }
 
 const _: () = assert!(
-    distinct(&[Digest::MAGIC, Mac::MAGIC, Xof::MAGIC, KEY_MAGIC]),
+    distinct(&[Digest::MAGIC, Mac::MAGIC, Xof::MAGIC, KEY_MAGIC, ECDH_MAGIC]),
     "two handle types share a magic"
 );
 

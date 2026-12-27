@@ -988,14 +988,13 @@ fn byte_comparison_scan_leaves_out_test_modules_only() {
     }
 }
 
-/// What the table may hold: a reason in each entry, documents that exist, the
-/// two comparisons of ECDH among those not moved, and in the AES, CMAC and
-/// HMAC crates no comparison of secret bytes but the one named here.
+/// What the table may hold: a reason in each entry, documents that exist, no
+/// comparison of ECDH among those not moved, and in the AES, CMAC and HMAC
+/// crates no comparison of secret bytes but the one named here.
 #[test]
 fn byte_comparison_table_keeps_its_rules() {
     let mut places = BTreeSet::new();
     let mut secret = Vec::new();
-    let mut ecdh = Vec::new();
     for entry in TABLE {
         let name = format!("{} {}", entry.file, entry.function);
         assert!(places.insert((entry.file, entry.function)), "{name}: twice");
@@ -1015,19 +1014,9 @@ fn byte_comparison_table_keeps_its_rules() {
         if family {
             secret.push((entry.function, document));
         }
-        if entry.file.starts_with("crates/oxicrypt-ecdh/")
-            && let Kind::NotMoved { family, .. } = entry.kind
-        {
-            ecdh.push((family, entry.function, entry.compared));
-        }
     }
     assert_eq!(secret, [("kwp_icv_fault", Some("prd/aes.md"))]);
-    let equal: &[&str] = &["z_a == z_b"];
-    assert_eq!(
-        ecdh,
-        [
-            ("ECDH", "pairwise_consistency_p256", equal),
-            ("ECDH", "pairwise_consistency_p384", equal),
-        ]
-    );
+    let families = families_not_moved();
+    assert!(families.contains("RSA"), "{families:?}");
+    assert!(!families.contains("ECDH"), "{families:?}");
 }

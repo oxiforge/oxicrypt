@@ -93,7 +93,8 @@ pub enum OxiResult {
     /// functions return it for a public key that fails validation and for an `r` or `s` out of
     /// range. The AES functions, the DRBG functions for their optional inputs, and the digest,
     /// HMAC, SHAKE and ECDSA `_verify` functions for the message return it for a NULL pointer
-    /// with a non-zero length where the pointer may be NULL with a length of 0.
+    /// with a non-zero length where the pointer may be NULL with a length of 0. The ECDH
+    /// shared-secret functions return it for a key handle of another type.
     ///
     /// The digest, HMAC and SHAKE functions also return it for:
     ///
@@ -105,7 +106,8 @@ pub enum OxiResult {
     /// - a message past the length bound of the SHA-2 function.
     InvalidInput = 5,
     /// The active algorithm profile does not admit the service, or the DRBG passed to it. The
-    /// profile cannot change without a process restart.
+    /// profile cannot change without a process restart. A retired function returns this code
+    /// under every profile.
     AlgorithmRestricted = 6,
     /// A service the module names but does not provide.
     NotImplemented = 7,

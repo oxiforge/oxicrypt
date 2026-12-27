@@ -293,7 +293,7 @@ sequencing.
 | SP 800-185 | cSHAKE, KMAC, TupleHash, ParallelHash (+ XOF variants) | SP 800-185 |
 | RSA | RSA-2048/3072/4096 PKCS#1 v1.5 and PSS sign/verify, OAEP encrypt/decrypt, keygen with CRT + Bellcore | FIPS 186-5, SP 800-56Br2 |
 | ECDSA | P-256 and P-384 sign/verify/keygen with DRBG-backed rejection sampling | FIPS 186-5 |
-| ECDH | P-256 and P-384 CDH shared secret computation | SP 800-56Ar3 |
+| ECDH | P-256 and P-384 ephemeral key generation and shared secret computation; a private key serves one agreement | SP 800-56Ar3 |
 | EdDSA | Ed25519 deterministic sign/verify/keygen | RFC 8032, FIPS 186-5 §7.4, §7.6 and §7.7 |
 | ML-KEM | ML-KEM-512/-768/-1024 keygen/encaps/decaps | FIPS 203 |
 | ML-DSA | ML-DSA-44/-65/-87 sign/verify/keygen | FIPS 204 |
@@ -825,9 +825,9 @@ The `oxicrypt-ffi` crate currently exposes:
 | AES-128/192/256 (one opaque key handle per mode) | GCM with a module-drawn IV, CCM, CBC, CTR, XTS (128 and 256 only), KW, KWP, CMAC — `oxi_aes_*` | FIPS 197, SP 800-38A/B/C/D/E/F |
 | TLS records (AES-128/256-GCM) | One handle per direction that seals and opens whole records — `oxi_aes_tls13_*`, `oxi_aes_tls12_*` | RFC 8446 §5.2, RFC 5288 §3 |
 | KDF | One-call HKDF, PBKDF2 and SP 800-108 counter / feedback / double-pipeline (SHA-256/384/512) + HKDF extract/expand for the TLS 1.3 key schedule (SHA-256/384; the SHA-512 pair is deprecated) + TLS 1.2 extended master secret / key expansion (SHA-256/384/512) + TLS 1.3 HKDF-Expand-Label / Derive-Secret (SHA-256/384) | SP 800-56C Rev. 2 §5, RFC 5869, SP 800-132, SP 800-108 Rev. 1, RFC 7627, RFC 5246 §6.3, RFC 8446 §7.1 |
-| ECDSA | P-256 / P-384 stateless (`derive_public_key`, `verify`, and the deprecated `sign_with_k`) + DRBG-driven handle (`new_generate`, `public_key`, `sign_sha*`, `free`) | FIPS 186-5, IG 10.3.A |
+| ECDSA | P-256 / P-384 stateless (`verify`, the deprecated `derive_public_key`, and `sign_with_k`, which refuses every call) + DRBG-driven handle (`new_generate`, `public_key`, `sign_sha*`, `free`) | FIPS 186-5, IG 10.3.A |
 | EdDSA | Ed25519 sign / verify, and the deprecated seed-taking `oxi_ed25519_keygen` | RFC 8032, FIPS 186-5 §7.4, §7.6 and §7.7 |
-| ECDH | P-256 / P-384 raw shared secret + DRBG-driven keygen | SP 800-56Ar3, FIPS 186-5 §A.2.2, IG 10.3.A |
+| ECDH (opaque key handle) | P-256 / P-384 DRBG-driven keygen (`new_generate_rbg`) + `shared_secret`, which destroys the key, + `free`; the four functions on raw private keys refuse every call | SP 800-56Ar3, IG 10.3.A |
 | DH | DH-3072 shared secret + DRBG-driven keygen | RFC 3526 Group 15, SP 800-56Ar3 |
 | RSA (opaque key handle) | 2048/3072/4096 verify (PKCS#1 v1.5, PSS) + DRBG-driven keygen + sign + OAEP encrypt/decrypt + `n`/`e` accessors | FIPS 186-5, RFC 8017 |
 | ML-KEM | ML-KEM-512/-768/-1024 keygen / encaps / decaps | FIPS 203 |

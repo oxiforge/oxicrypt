@@ -17,6 +17,8 @@
 use crate::dispatch::{AlgorithmHandler, DispatchError, primitive_err};
 use crate::hex;
 use crate::json::JsonValue;
+use oxicrypt_drbg::HmacDrbgSha256;
+use oxicrypt_ecdh::{SharedSecretP256, SharedSecretP384};
 
 /// KAS-ECC-SSC dispatcher.
 pub struct KasEccSscHandler;
@@ -44,17 +46,18 @@ impl AlgorithmHandler for KasEccSscHandler {
 /// - **AFT** (algorithm functional test): for the live demo's
 ///   ephemeralUnified scheme the prompt only carries the server's
 ///   ephemeral public key; the IUT samples its own ephemeral keypair
-///   via DRBG (FIPS 186-5 §A.2.2 + IG 10.3.A PCT, reusing
-///   `oxicrypt_ecdsa::EcdsaP*PrivateKey::generate` since ECDH and
-///   ECDSA share scalar/point shape on each curve), reports the IUT
-///   public coordinates and the computed `z`. Vendored offline kat-
-///   slice fixtures use a deterministic shape — `d` and
-///   `peerPublicKeyX`/`peerPublicKeyY` per test, response just `z` —
-///   detected by `peerPublicKeyX` presence.
+///   with the ECDH key generation service from a DRBG (SP 800-56A Rev. 3
+///   §5.6.1.2.2, with the IG 10.3.A pairwise test), computes `z` with
+///   the shared-secret service, and reports the IUT public coordinates
+///   and `z`. Vendored offline kat-slice fixtures use a deterministic
+///   shape — `d` and `peerPublicKeyX`/`peerPublicKeyY` per test,
+///   response just `z` — detected by `peerPublicKeyX` presence. No
+///   service takes a private key, so these reach the computation
+///   through the crate's testing interface.
 /// - **VAL** (validation): IUT computes `z` from supplied
-///   `ephemeralPrivateIut` + server's ephemeral public key, compares
-///   against the candidate `z` shipped with the test, and reports
-///   `testPassed`.
+///   `ephemeralPrivateIut` + server's ephemeral public key, through the
+///   same testing interface, compares against the candidate `z` shipped
+///   with the test, and reports `testPassed`.
 #[derive(Debug, Clone, Copy)]
 enum TestKind {
     Aft,
@@ -137,12 +140,7 @@ fn handle_aft_p256(tc: &JsonValue) -> Result<JsonValue, DispatchError> {
         let peer_pk =
             decode_uncompressed_p256(tc, "ephemeralPublicServerX", "ephemeralPublicServerY")?;
         let mut drbg = super::os_entropy::build_seeded_drbg()?;
-        let sk = oxicrypt_ecdsa::p256_ecdsa::EcdsaP256PrivateKey::generate(&mut drbg)
-            .map_err(|_| DispatchError::Crypto("KAS-ECC-SSC P-256: ephemeral keygen failed"))?;
-        let d = *sk.private_scalar()?;
-        let pk = sk.public_key()?;
-        let z = oxicrypt_ecdh::compute_shared_secret_p256_internal(&d, &peer_pk)
-            .map_err(primitive_err("KAS-ECC-SSC P-256: ECDH computation failed"))?;
+        let (pk, z) = ephemeral_p256(&mut drbg, &peer_pk)?;
         Ok(JsonValue::Object(vec![
             ("tcId".to_string(), JsonValue::Number(tc_id)),
             (
@@ -153,9 +151,25 @@ fn handle_aft_p256(tc: &JsonValue) -> Result<JsonValue, DispatchError> {
                 "ephemeralPublicIutY".to_string(),
                 JsonValue::String(hex::encode_upper(&pk[33..65])),
             ),
-            ("z".to_string(), JsonValue::String(hex::encode_upper(&z))),
+            (
+                "z".to_string(),
+                JsonValue::String(hex::encode_upper(z.as_bytes())),
+            ),
         ]))
     }
+}
+
+/// Generates an ephemeral P-256 key pair with the ECDH service and computes
+/// its shared secret with `peer_pk`. Returns the public key and the secret.
+fn ephemeral_p256(
+    drbg: &mut HmacDrbgSha256,
+    peer_pk: &[u8; 65],
+) -> Result<([u8; 65], SharedSecretP256), DispatchError> {
+    let (key, pk) = oxicrypt_ecdh::generate_keypair_p256(drbg)
+        .map_err(primitive_err("KAS-ECC-SSC P-256: ephemeral keygen failed"))?;
+    let z = oxicrypt_ecdh::compute_shared_secret_p256(key, peer_pk)
+        .map_err(primitive_err("KAS-ECC-SSC P-256: ECDH computation failed"))?;
+    Ok((pk, z))
 }
 
 // ── AFT (P-384) ─────────────────────────────────────────────────────
@@ -179,12 +193,7 @@ fn handle_aft_p384(tc: &JsonValue) -> Result<JsonValue, DispatchError> {
         let peer_pk =
             decode_uncompressed_p384(tc, "ephemeralPublicServerX", "ephemeralPublicServerY")?;
         let mut drbg = super::os_entropy::build_seeded_drbg()?;
-        let sk = oxicrypt_ecdsa::p384_ecdsa::EcdsaP384PrivateKey::generate(&mut drbg)
-            .map_err(|_| DispatchError::Crypto("KAS-ECC-SSC P-384: ephemeral keygen failed"))?;
-        let d = *sk.private_scalar()?;
-        let pk = sk.public_key()?;
-        let z = oxicrypt_ecdh::compute_shared_secret_p384_internal(&d, &peer_pk)
-            .map_err(primitive_err("KAS-ECC-SSC P-384: ECDH computation failed"))?;
+        let (pk, z) = ephemeral_p384(&mut drbg, &peer_pk)?;
         Ok(JsonValue::Object(vec![
             ("tcId".to_string(), JsonValue::Number(tc_id)),
             (
@@ -195,9 +204,24 @@ fn handle_aft_p384(tc: &JsonValue) -> Result<JsonValue, DispatchError> {
                 "ephemeralPublicIutY".to_string(),
                 JsonValue::String(hex::encode_upper(&pk[49..97])),
             ),
-            ("z".to_string(), JsonValue::String(hex::encode_upper(&z))),
+            (
+                "z".to_string(),
+                JsonValue::String(hex::encode_upper(z.as_bytes())),
+            ),
         ]))
     }
+}
+
+/// [`ephemeral_p256`] for P-384.
+fn ephemeral_p384(
+    drbg: &mut HmacDrbgSha256,
+    peer_pk: &[u8; 97],
+) -> Result<([u8; 97], SharedSecretP384), DispatchError> {
+    let (key, pk) = oxicrypt_ecdh::generate_keypair_p384(drbg)
+        .map_err(primitive_err("KAS-ECC-SSC P-384: ephemeral keygen failed"))?;
+    let z = oxicrypt_ecdh::compute_shared_secret_p384(key, peer_pk)
+        .map_err(primitive_err("KAS-ECC-SSC P-384: ECDH computation failed"))?;
+    Ok((pk, z))
 }
 
 // ── VAL (P-256) ─────────────────────────────────────────────────────

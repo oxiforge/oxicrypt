@@ -676,16 +676,20 @@ fn accelerated() -> Vec<(Implementation, String, Vec<&'static str>)> {
 
 /// The names in the `KATS` list of `krate`: from the crate where this one
 /// depends on it, else from its source, where every element of the list must
-/// be written out. A name that is not a literal directly after its field is
-/// returned empty: it counts, and [`tested`] refuses it.
+/// be written out. The source of `oxicrypt-ecdh`'s list is the module of
+/// `oxicrypt-ecdsa` it re-exports. A name that is not a literal directly
+/// after its field is returned empty: it counts, and [`tested`] refuses it.
 fn self_tests(krate: &str) -> Vec<String> {
     let compiled = match krate {
         "oxicrypt_sha" => oxicrypt_sha::KATS,
         "oxicrypt_aes" => oxicrypt_aes::KATS,
         _ => {
-            let dir = format!("crates/{}/src", krate.replace('_', "-"));
-            return listed_self_tests(&read_source_dir(&dir))
-                .unwrap_or_else(|e| panic!("{dir}: {e}"));
+            let source = match krate {
+                "oxicrypt_ecdsa" => read_source("crates/oxicrypt-ecdsa/src/lib.rs"),
+                "oxicrypt_ecdh" => read_source("crates/oxicrypt-ecdsa/src/ecdh.rs"),
+                _ => read_source_dir(&format!("crates/{}/src", krate.replace('_', "-"))),
+            };
+            return listed_self_tests(&source).unwrap_or_else(|e| panic!("{krate}: {e}"));
         }
     };
     compiled.iter().map(|k| k.name.to_owned()).collect()
@@ -2099,7 +2103,7 @@ fn policy_acceleration_statements() {
         assert_eq!(policy.matches(from).count(), 1, "{from:?}");
         uncovered_lists(&one_line_blocks(&policy.replace(from, to))).len()
     };
-    let family = "\n- **ECDH:**";
+    let family = "\n- **EdDSA:**";
     let more = format!("\n- **HMAC:** none{family}");
     assert_eq!(lists(family, family), 0);
     assert_eq!(lists(family, "\n- "), 1);
@@ -2681,6 +2685,13 @@ fn values_are_read_from_code_alone() {
     };
     let two = vec!["n".to_owned(); 2];
     assert_eq!(list(&format!("{entry}, {entry}")), Ok(two));
+    // Two lists in one crate, each read as its own.
+    for (krate, algorithm) in [("oxicrypt_ecdsa", "ECDSA-"), ("oxicrypt_ecdh", "ECDH-")] {
+        let names = self_tests(krate);
+        assert!(!names.is_empty() && names.iter().all(|n| n.starts_with(algorithm)));
+    }
+    // `oxicrypt-ecdh` has no list of its own that the first would hide.
+    assert!(!read_source("crates/oxicrypt-ecdh/src/lib.rs").contains("const KATS"));
     assert!(list(&format!("{entry}, EXTRA")).is_err());
     for name in [
         "/* \"n\" */ N",

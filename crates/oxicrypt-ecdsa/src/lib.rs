@@ -1,4 +1,5 @@
-//! ECDSA per FIPS 186-5.
+//! ECDSA per FIPS 186-5, and ECDH per SP 800-56A Rev. 3 on the same
+//! arithmetic.
 //!
 //! # Approved services
 //!
@@ -14,6 +15,10 @@
 //! | P-384 ECDSA sign (DRBG-sampled `k`) | FIPS 186-5 §6.4.1, §A.3.2 | [`p384_ecdsa::EcdsaP384PrivateKey::sign_sha384`] |
 //! | P-384 ECDSA keygen (DRBG-sampled `d`) | FIPS 186-5 §A.2.2 | [`p384_ecdsa::EcdsaP384PrivateKey::generate`] |
 //! | P-384 ECDSA verify | FIPS 186-5 §6.4.2 | [`p384_ecdsa::verify`] |
+//! | P-256 ECDH keygen | SP 800-56A Rev. 3 §5.6.1.2.2 | [`ecdh::generate_keypair_p256`] |
+//! | P-256 ECDH shared secret | SP 800-56A Rev. 3 §5.7.1.2 | [`ecdh::compute_shared_secret_p256`] |
+//! | P-384 ECDH keygen | SP 800-56A Rev. 3 §5.6.1.2.2 | [`ecdh::generate_keypair_p384`] |
+//! | P-384 ECDH shared secret | SP 800-56A Rev. 3 §5.7.1.2 | [`ecdh::compute_shared_secret_p384`] |
 //!
 //! P-521 is not implemented.
 //!
@@ -31,6 +36,8 @@
 //!     with full public-key validation.
 //!   * [`p256_ecdsa`] / [`p384_ecdsa`] — FIPS 186-5 sign and
 //!     verify on top of the above layers.
+//!   * [`ecdh`] — key agreement on both curves, on top of the same
+//!     layers.
 //!
 //! # Sign API shape
 //!
@@ -56,7 +63,8 @@
 //! verification, and rejection of a tampered signature. The
 //! workspace test inventory wires them into
 //! `oxicrypt_module::initialize_with_tests` alongside the other
-//! crates' KATs.
+//! crates' KATs. [`KATS`] holds these two; the two of ECDH are in
+//! [`ecdh::KATS`].
 //!
 //! # Conditional self-tests
 //!
@@ -77,30 +85,48 @@
 //!   `ECDSA P-256 pairwise consistency` or
 //!   `ECDSA P-384 pairwise consistency`; every service then returns
 //!   `Error::NotOperational` until the process restarts.
+//! - **ECDH**: [`ecdh`] states the validation of the peer's public key and
+//!   the two tests of a new pair.
 //!
 //! # The `fault-injection` feature (default OFF)
 //!
-//! Compiles the `seam` module and the per-thread counters by which this
-//! crate's tests observe the zeroization of the arithmetic types. In the
-//! module, `corrupt_next_pk` makes the next key generation's pairwise
-//! consistency test fail, `fail_after_verification` puts the module in its
-//! error state between the work of the next verification and its final
-//! state check, and `fail_self_test` makes a verification of the next
-//! power-up self-test answer wrongly, for the tests of those three paths.
+//! Compiles the `seam` module, the `ecdh::seam` module and the per-thread
+//! counters by which tests observe the zeroization of the arithmetic types
+//! and of the ECDH types. In `seam`, `corrupt_next_pk` makes the next key
+//! generation's pairwise consistency test fail, and
+//! `fail_after_verification` puts the module in its error state between the
+//! work of the next verification and its final state check, and
+//! `fail_self_test` makes a verification of the next power-up self-test
+//! answer wrongly, for the tests of those three paths. `ecdh::seam` does the
+//! same for ECDH, with its own switches, and makes the validation of a new
+//! public key, a power-up self-test or every draw of a key generation fail.
 //! It links `std`. No shipped build enables it.
+//!
+//! # The `testing-interfaces` feature (default OFF)
+//!
+//! Compiles `ecdh::compute_shared_secret_p256_internal` and
+//! `ecdh::compute_shared_secret_p384_internal`, which take the private key
+//! as bytes, for ACVP and the constant-time harness, and
+//! `ecdh::self_test_vectors`, the vectors of the ECDH self-tests. No shipped
+//! build enables it.
 //!
 //! # Sensitive security parameters
 //!
-//! - **Private key `d`** (`[u8; 32]` for P-256, `[u8; 48]` for
+//! - **ECDSA private key `d`** (`[u8; 32]` for P-256, `[u8; 48]` for
 //!   P-384) — CSP. Consumed by `derive_public_key` / `sign_with_k`
 //!   and not retained beyond the call; held by
 //!   `EcdsaP{256,384}PrivateKey` for the handle's lifetime.
+//! - **ECDH private key** — CSP. Held by `EcdhP{256,384}PrivateKey`, which
+//!   one shared-secret call consumes, and wiped on drop.
+//! - **Shared secret `Z`** — CSP. Held by `SharedSecretP{256,384}`, which
+//!   the caller owns, and wiped on drop.
 //! - **Per-signature nonce `k`** — CSP. In the DRBG-backed sign
 //!   wrapper, `k` is sampled fresh on every call by the FIPS 186-5
 //!   §A.3.2 rejection sampler; in `sign_with_k` the caller supplies
 //!   `k` and is responsible for unpredictability and single-use
 //!   discipline. Reuse under the same key reveals `d`.
-//! - **Public key `Q`** — public. `verify` runs full validation on it.
+//! - **Public key `Q`** — public. `verify` and the ECDH services run full
+//!   validation on it.
 //! - **Signature `(r, s)`** — public output.
 //!
 //! The field, scalar and point types and the arrays their routines work in
@@ -120,11 +146,13 @@
 //! times the scalar multiplication and the scalar inverse of both curves;
 //! each module says what it does not reach. Verification uses the same
 //! scalar multiplication on public inputs, and its public-key validation
-//! and its final addition branch on them.
+//! and its final addition branch on them. ECDH validates the peer's key in
+//! the same way, and its pairwise consistency test compares two secrets with
+//! [`oxicrypt_module::ct_eq`].
 //!
 //! # FIPS module gating
 //!
-//! Every public ECDSA entry point calls
+//! Every public ECDSA and ECDH entry point calls
 //! [`oxicrypt_module::require_operational`]; the `*_internal` helpers
 //! skip the gate so that self-tests can run during `SelfTest`. They call
 //! [`oxicrypt_module::require_self_test_started`] instead, so they return
@@ -133,7 +161,8 @@
 //!
 //! A verification holds its result and reads the module state again before
 //! it returns any answer, so one that the module fails during returns
-//! `NotOperational` whatever the key and the signature are.
+//! `NotOperational` whatever the key and the signature are. The ECDH
+//! shared-secret services and their two testing interfaces do the same.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -142,6 +171,7 @@ extern crate std;
 
 use oxicrypt_module::{Error, KatEntry};
 
+pub mod ecdh;
 mod in_place;
 pub mod p256_ecdsa;
 pub mod p256_field;

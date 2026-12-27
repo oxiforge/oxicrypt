@@ -167,7 +167,8 @@ typedef enum {
    functions return it for a public key that fails validation and for an `r` or `s` out of
    range. The AES functions, the DRBG functions for their optional inputs, and the digest,
    HMAC, SHAKE and ECDSA `_verify` functions for the message return it for a NULL pointer
-   with a non-zero length where the pointer may be NULL with a length of 0.
+   with a non-zero length where the pointer may be NULL with a length of 0. The ECDH
+   shared-secret functions return it for a key handle of another type.
 
    The digest, HMAC and SHAKE functions also return it for:
 
@@ -181,7 +182,8 @@ typedef enum {
   OXI_RESULT_INVALID_INPUT = 5,
   /*
    The active algorithm profile does not admit the service, or the DRBG passed to it. The
-   profile cannot change without a process restart.
+   profile cannot change without a process restart. A retired function returns this code
+   under every profile.
    */
   OXI_RESULT_ALGORITHM_RESTRICTED = 6,
   /*
@@ -703,6 +705,34 @@ typedef struct OxiCtrDrbgAes256 OxiCtrDrbgAes256;
 typedef struct OxiDrbg OxiDrbg;
 
 /*
+ The private key of one ECDH P-256 key agreement, made by
+ [`oxi_ecdh_p256_private_key_new_generate_rbg`]. One call of
+ [`oxi_ecdh_p256_private_key_shared_secret`] consumes it, and
+ [`oxi_ecdh_p256_private_key_free`] releases one that is not used. No
+ function returns or accepts its bytes. One thread uses it at a time: the
+ handle has no busy flag.
+
+ After `fork` the child has its own copy of a key that was not used, and
+ the library does not detect it. Use the key in one process only, and free
+ the copy in the other.
+ */
+typedef struct OxiEcdhP256PrivateKey OxiEcdhP256PrivateKey;
+
+/*
+ The private key of one ECDH P-384 key agreement, made by
+ [`oxi_ecdh_p384_private_key_new_generate_rbg`]. One call of
+ [`oxi_ecdh_p384_private_key_shared_secret`] consumes it, and
+ [`oxi_ecdh_p384_private_key_free`] releases one that is not used. No
+ function returns or accepts its bytes. One thread uses it at a time: the
+ handle has no busy flag.
+
+ After `fork` the child has its own copy of a key that was not used, and
+ the library does not detect it. Use the key in one process only, and free
+ the copy in the other.
+ */
+typedef struct OxiEcdhP384PrivateKey OxiEcdhP384PrivateKey;
+
+/*
  Opaque ECDSA P-256 private-key handle that has passed an IG 10.3.A
  pairwise consistency test at construction time.
 
@@ -1217,6 +1247,10 @@ int oxi_integrity_status_detail(uint8_t *out, uintptr_t out_len, uintptr_t *writ
  `AlgorithmRestricted = 6` when the active profile does not admit the
  service.
 
+ Deprecated, with no replacement in this release. The function takes the
+ private key as bytes and runs no pairwise consistency test on it. It is
+ removed at ABI 5, the next ABI number.
+
  # Safety
 
  All pointer/length pairs must be valid. `public_key_out` must be a
@@ -1225,31 +1259,30 @@ int oxi_integrity_status_detail(uint8_t *out, uintptr_t out_len, uintptr_t *writ
 int oxi_ecdsa_p256_derive_public_key(const uint8_t *d_ptr, uint8_t *public_key_out);
 
 /*
- Sign `msg` with ECDSA P-256 using a caller-supplied per-message
- secret `k` (FIPS 186-5 §6.4.1).
+ Retired: signs nothing. It took the private key and the per-message
+ secret `k` of an ECDSA P-256 signature from the caller.
 
- `d_ptr` and `k_ptr` must each point to exactly 32 bytes; `k` must
- be uniformly random in `[1, n-1]` per FIPS 186-5 §A.3 — the FFI
- cannot enforce uniformity, only document the requirement. On
- success, writes 64 bytes (`r(32) || s(32)`) into `sig_out`.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `d_ptr`, `k_ptr` or `sig_out` is NULL, or `msg_ptr`
+   is NULL with a non-zero `msg_len`.
+ - `InvalidInput = 5`: `msg_len` exceeds `SIZE_MAX / 2`, a range runs past
+   the end of the address space, or the 64 bytes at `sig_out` overlap the
+   message or the 32 bytes at `d_ptr` or `k_ptr`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: every other call, under every profile. From
+   this function the code means that the function is retired.
 
- Returns `Ok = 0` on success, `NullPointer = 10` if `d_ptr`, `k_ptr` or
- `sig_out` is NULL or `msg_ptr` is NULL with a non-zero `msg_len`,
- `InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`, `d` or `k` is
- outside `[1, n-1]`, or `r` or `s` is zero, `NotOperational = 1` when the
- module is not operational, or `AlgorithmRestricted = 6` when the active
- profile does not admit the service.
+ `sig_out` is never written.
 
  Deprecated: use [`oxi_ecdsa_p256_private_key_sign_sha256`] on a key handle,
  which draws `k` from a DRBG inside the module. FIPS 186-5 §A.3 derives
- `k` from the output of an approved DRBG, and this function cannot check
+ `k` from the output of an approved DRBG, and this function could not check
  where a caller's `k` came from. It is removed at ABI 5, the next ABI
  number.
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a
- non-NULL writable pointer to ≥64 bytes.
+ None: no pointer is read or written.
  */
 int oxi_ecdsa_p256_sign_with_k(const uint8_t *d_ptr,
                                const uint8_t *msg_ptr,
@@ -1304,6 +1337,10 @@ int oxi_ecdsa_p256_verify(const uint8_t *public_key_ptr,
  `AlgorithmRestricted = 6` when the active profile does not admit the
  service.
 
+ Deprecated, with no replacement in this release. The function takes the
+ private key as bytes and runs no pairwise consistency test on it. It is
+ removed at ABI 5, the next ABI number.
+
  # Safety
 
  All pointer/length pairs must be valid. `public_key_out` must be a
@@ -1312,30 +1349,30 @@ int oxi_ecdsa_p256_verify(const uint8_t *public_key_ptr,
 int oxi_ecdsa_p384_derive_public_key(const uint8_t *d_ptr, uint8_t *public_key_out);
 
 /*
- Sign `msg` with ECDSA P-384 using a caller-supplied per-message
- secret `k` (FIPS 186-5 §6.4.1).
+ Retired: signs nothing. It took the private key and the per-message
+ secret `k` of an ECDSA P-384 signature from the caller.
 
- `d_ptr` and `k_ptr` must each point to exactly 48 bytes; `k` must
- be uniformly random in `[1, n-1]` per FIPS 186-5 §A.3. On
- success, writes 96 bytes (`r(48) || s(48)`) into `sig_out`.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `d_ptr`, `k_ptr` or `sig_out` is NULL, or `msg_ptr`
+   is NULL with a non-zero `msg_len`.
+ - `InvalidInput = 5`: `msg_len` exceeds `SIZE_MAX / 2`, a range runs past
+   the end of the address space, or the 96 bytes at `sig_out` overlap the
+   message or the 48 bytes at `d_ptr` or `k_ptr`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: every other call, under every profile. From
+   this function the code means that the function is retired.
 
- Returns `Ok = 0` on success, `NullPointer = 10` if `d_ptr`, `k_ptr` or
- `sig_out` is NULL or `msg_ptr` is NULL with a non-zero `msg_len`,
- `InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`, `d` or `k` is
- outside `[1, n-1]`, or `r` or `s` is zero, `NotOperational = 1` when the
- module is not operational, or `AlgorithmRestricted = 6` when the active
- profile does not admit the service.
+ `sig_out` is never written.
 
  Deprecated: use [`oxi_ecdsa_p384_private_key_sign_sha384`] on a key handle,
  which draws `k` from a DRBG inside the module. FIPS 186-5 §A.3 derives
- `k` from the output of an approved DRBG, and this function cannot check
+ `k` from the output of an approved DRBG, and this function could not check
  where a caller's `k` came from. It is removed at ABI 5, the next ABI
  number.
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a
- non-NULL writable pointer to ≥96 bytes.
+ None: no pointer is read or written.
  */
 int oxi_ecdsa_p384_sign_with_k(const uint8_t *d_ptr,
                                const uint8_t *msg_ptr,
@@ -2865,146 +2902,110 @@ int oxi_ed25519_verify(const uint8_t *public_key_ptr,
                        const uint8_t *sig_ptr);
 
 /*
- Compute the SP 800-56Ar3 §5.7.1.2 ECC CDH shared secret for
- P-256: `Z = x(d * Q)`.
+ Retired: computes nothing. It took a P-256 private key as bytes and wrote
+ its shared secret with a peer.
 
- Reads exactly 32 bytes from `d_ptr` (the caller's private scalar)
- and exactly 65 bytes from `peer_public_key_ptr` (the peer's
- uncompressed SEC1 public key, `0x04 || X(32) || Y(32)`). Writes
- 32 bytes (the raw big-endian x-coordinate of `d * Q`) into
- `shared_secret_out`. The shared secret is the **raw** ECDH output
- per SP 800-56Ar3.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: a pointer is NULL.
+ - `InvalidInput = 5`: a range runs past the end of the address space, or
+   the 32 bytes at `shared_secret_out` overlap the 32 at `d_ptr` or the 65
+   at `peer_public_key_ptr`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: every other call, under every profile. From
+   this function the code means that the function is retired.
 
- `Z` is not a key: before using it as keying material, the caller MUST
- derive keys from it with a key-derivation method SP 800-56C Rev. 2
- approves. The module offers two. Its one-call HKDF is the §5 two-step
- KDF, with HMAC as the extraction MAC. Its TLS 1.2 KDF, an SP 800-135
- Rev. 1 method that SP 800-56C Rev. 2 §6 approves, takes `Z` as the
- pre-master secret. The SP 800-108 KBKDF does not extract from `Z`: it
- expands from a key-derivation key, which SP 800-108 Rev. 1 §4 requires
- to be a cryptographic key.
+ `shared_secret_out` is never written.
 
- The peer public key undergoes full SP 800-56Ar3 §5.6.2.3.3 validation.
- Returns `Ok = 0` on success, `NullPointer = 10` if a pointer is NULL,
- `InvalidInput = 5` if the peer key fails that validation or `d` is
- outside `[1, n-1]`, `NotOperational = 1` when the module is not
- operational, or `AlgorithmRestricted = 6` when the active profile does
- not admit the service.
+ Deprecated: use [`oxi_ecdh_p256_private_key_shared_secret`], whose key
+ handle keeps the private key inside the library and serves one
+ computation. It is removed at ABI 5, the next ABI number.
 
  # Safety
 
- All pointer/length pairs must be valid. `shared_secret_out` must
- be a non-NULL writable pointer to ≥32 bytes.
+ None: no pointer is read or written.
  */
 int oxi_ecdh_p256_compute_shared_secret(const uint8_t *d_ptr,
                                         const uint8_t *peer_public_key_ptr,
                                         uint8_t *shared_secret_out);
 
 /*
- Compute the SP 800-56Ar3 §5.7.1.2 ECC CDH shared secret for
- P-384: `Z = x(d * Q)`.
+ Retired: computes nothing. It took a P-384 private key as bytes and wrote
+ its shared secret with a peer.
 
- Reads exactly 48 bytes from `d_ptr` and exactly 97 bytes from
- `peer_public_key_ptr` (uncompressed SEC1, `0x04 || X(48) || Y(48)`).
- Writes 48 bytes (raw big-endian x-coordinate) into
- `shared_secret_out`. The shared secret is the raw ECDH output.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: a pointer is NULL.
+ - `InvalidInput = 5`: a range runs past the end of the address space, or
+   the 48 bytes at `shared_secret_out` overlap the 48 at `d_ptr` or the 97
+   at `peer_public_key_ptr`.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: every other call, under every profile. From
+   this function the code means that the function is retired.
 
- `Z` is not a key: before using it as keying material, the caller MUST
- derive keys from it with a key-derivation method SP 800-56C Rev. 2
- approves. The module offers two. Its one-call HKDF is the §5 two-step
- KDF, with HMAC as the extraction MAC. Its TLS 1.2 KDF, an SP 800-135
- Rev. 1 method that SP 800-56C Rev. 2 §6 approves, takes `Z` as the
- pre-master secret. The SP 800-108 KBKDF does not extract from `Z`: it
- expands from a key-derivation key, which SP 800-108 Rev. 1 §4 requires
- to be a cryptographic key.
+ `shared_secret_out` is never written.
 
- The peer public key undergoes full SP 800-56Ar3 §5.6.2.3.3 validation.
- Returns `Ok = 0` on success, `NullPointer = 10` if a pointer is NULL,
- `InvalidInput = 5` if the peer key fails that validation or `d` is
- outside `[1, n-1]`, `NotOperational = 1` when the module is not
- operational, or `AlgorithmRestricted = 6` when the active profile does
- not admit the service.
+ Deprecated: use [`oxi_ecdh_p384_private_key_shared_secret`], whose key
+ handle keeps the private key inside the library and serves one
+ computation. It is removed at ABI 5, the next ABI number.
 
  # Safety
 
- All pointer/length pairs must be valid. `shared_secret_out` must
- be a non-NULL writable pointer to ≥48 bytes.
+ None: no pointer is read or written.
  */
 int oxi_ecdh_p384_compute_shared_secret(const uint8_t *d_ptr,
                                         const uint8_t *peer_public_key_ptr,
                                         uint8_t *shared_secret_out);
 
 /*
- Generate a fresh ECDH P-256 key pair via the FIPS 186-5 §A.2.2
- rejection sampler driven by `drbg`, run the IG 10.3.A pairwise
- consistency test, and write the private/public key bytes to the
- caller-provided buffers.
+ Retired: generates nothing. It wrote a P-256 private key to the caller as
+ bytes.
 
- On success, writes 32 bytes (the private scalar `d` in canonical
- big-endian encoding, in `[1, n − 1]`) into `private_out` and
- 65 bytes (the SEC1 uncompressed public key `0x04 || X(32) || Y(32)`
- of `Q = d · G`) into `public_out`. Callers must serialise concurrent
- calls on the same `drbg`.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: a pointer is NULL.
+ - `InvalidInput = 5`: a range runs past the end of the address space, or
+   two of the DRBG handle, the 32 bytes at `private_out` and the 65 at
+   `public_out` overlap.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: every other call, under every profile and in
+   whatever state the DRBG is. From this function the code means that the
+   function is retired.
 
- Returns `Ok = 0` on success, otherwise, in this order:
- `NullPointer = 10` if any pointer is NULL; `InvalidInput = 5` for a
- DRBG handle instantiated by another process and `Uninstantiated = 8`
- for one with no current instantiation, both checked before the module
- state;
- `NotOperational = 1` if the module is not operational;
- `AlgorithmRestricted = 6` if the active profile does not admit ECDH
- P-256 key generation; the DRBG's codes when it produces no output;
- `RbgOutputRejected = 35` when the scalar sampler has rejected 64 draws; and
- `ConditionalTestFailed = 3` when the pairwise consistency test fails,
- after which the module is in its error state. On a failure nothing is
- written, except that a refused second copy zeroes the private key
- already copied.
+ Neither output is ever written, and the DRBG is not used.
+
+ Deprecated: use [`oxi_ecdh_p256_private_key_new_generate_rbg`], which
+ keeps the private key in a handle inside the library. It is removed at
+ ABI 5, the next ABI number.
 
  # Safety
 
- `drbg` must be a live, instantiated handle from
- [`oxi_hmac_drbg_sha256_new`] +
- [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `private_out` must be a
- non-NULL writable pointer to ≥32 bytes. `public_out` must be a
- non-NULL writable pointer to ≥65 bytes. The caller MUST
- serialise concurrent calls on the same `drbg` pointer.
+ None: no pointer is read or written.
  */
 int oxi_ecdh_p256_generate_keypair(OxiHmacDrbgSha256 *drbg,
                                    uint8_t *private_out,
                                    uint8_t *public_out);
 
 /*
- Generate a fresh ECDH P-384 key pair via the FIPS 186-5 §A.2.2
- rejection sampler driven by `drbg`, run the IG 10.3.A pairwise
- consistency test, and write the private/public key bytes to the
- caller-provided buffers.
+ Retired: generates nothing. It wrote a P-384 private key to the caller as
+ bytes.
 
- On success, writes 48 bytes (the private scalar `d` in canonical
- big-endian encoding, in `[1, n − 1]`) into `private_out` and 97 bytes
- (the SEC1 uncompressed public key `0x04 || X(48) || Y(48)` of
- `Q = d · G`) into `public_out`. Callers must serialise concurrent calls
- on the same `drbg`.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: a pointer is NULL.
+ - `InvalidInput = 5`: a range runs past the end of the address space, or
+   two of the DRBG handle, the 48 bytes at `private_out` and the 97 at
+   `public_out` overlap.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: every other call, under every profile and in
+   whatever state the DRBG is. From this function the code means that the
+   function is retired.
 
- Returns `Ok = 0` on success, otherwise, in this order:
- `NullPointer = 10` if any pointer is NULL; `InvalidInput = 5` for a
- DRBG handle instantiated by another process and `Uninstantiated = 8`
- for one with no current instantiation, both checked before the module
- state;
- `NotOperational = 1` if the module is not operational;
- `AlgorithmRestricted = 6` if the active profile does not admit ECDH
- P-384 key generation; the DRBG's codes when it produces no output;
- `RbgOutputRejected = 35` when the scalar sampler has rejected 64 draws; and
- `ConditionalTestFailed = 3` when the pairwise consistency test fails,
- after which the module is in its error state. On a failure nothing is
- written, except that a refused second copy zeroes the private key
- already copied.
+ Neither output is ever written, and the DRBG is not used.
+
+ Deprecated: use [`oxi_ecdh_p384_private_key_new_generate_rbg`], which
+ keeps the private key in a handle inside the library. It is removed at
+ ABI 5, the next ABI number.
 
  # Safety
 
- `drbg` must be a live, instantiated handle. `private_out` must be
- a non-NULL writable pointer to ≥48 bytes. `public_out` must be a
- non-NULL writable pointer to ≥97 bytes. Callers MUST serialise
- concurrent calls on the same `drbg` pointer.
+ None: no pointer is read or written.
  */
 int oxi_ecdh_p384_generate_keypair(OxiHmacDrbgSha256 *drbg,
                                    uint8_t *private_out,
@@ -10783,6 +10784,186 @@ int oxi_ctr_drbg_aes256_generate_df(OxiCtrDrbgAes256 *handle,
                                     uintptr_t additional_input_len,
                                     uint8_t *out,
                                     uintptr_t out_len);
+
+/*
+ Generate a P-256 key pair for one key agreement (SP 800-56A Rev. 3
+ §5.6.1.2.2), from an instantiated DRBG handle.
+
+ On success, writes the public key `0x04 || X || Y`, 65 bytes, to
+ `public_key_out` and the private key's handle to `*out`. The key is
+ consumed by [`oxi_ecdh_p256_private_key_shared_secret`] or released with
+ [`oxi_ecdh_p256_private_key_free`]. The public key passed full validation
+ and the pair a pairwise consistency test (FIPS 140-3 IG 10.3.A).
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: a pointer is NULL.
+ - `InvalidInput = 5`: a range runs past the end of the address space, or
+   two of the DRBG handle, the 65 bytes and `*out` overlap.
+ - `NotOperational = 1`: the module is not operational.
+ - `Internal = 255`: no memory for the handle.
+ - `AlgorithmRestricted = 6`: the active profile does not admit ECDH on
+   P-256, or does not admit the DRBG.
+ - `InvalidInput = 5`: the DRBG handle is inherited from another process.
+ - `Busy = 32`: the DRBG handle is in use.
+ - `Uninstantiated = 8`: the DRBG has no current instantiation.
+   `Busy = 32`: its reseed finds the entropy source busy. The module stays
+   operational. `EntropyUnavailable = 33`: its reseed fails. The module is
+   in its error state.
+ - `RbgOutputRejected = 35`: the sampler rejected 64 draws.
+ - `ConditionalTestFailed = 3`: the new pair failed its validation or its
+   pairwise consistency test. The module is in its error state.
+ - `NotOperational = 1`: the module failed during the call.
+ - `Ok = 0`.
+
+ On an error the pair is wiped and `*out` is not written.
+ `public_key_out` is not written either, unless the module failed after
+ that write, which zeroes it.
+
+ # Safety
+
+ `drbg` must be NULL or a live handle from a `_new_rbg` function,
+ `public_key_out` NULL or valid for writes of 65 bytes, and `out` NULL or
+ valid for a write of one pointer.
+ */
+int oxi_ecdh_p256_private_key_new_generate_rbg(OxiDrbg *drbg,
+                                               uint8_t *public_key_out,
+                                               OxiEcdhP256PrivateKey **out);
+
+/*
+ Compute the P-256 shared secret `Z` (SP 800-56A Rev. 3 §5.7.1.2) from the
+ private key at `*key` and the peer's public key, and destroy the key.
+
+ `peer_public_key` is `0x04 || X || Y`, 65 bytes, and undergoes full
+ validation (SP 800-56A Rev. 3 §5.6.2.3.3). On success, writes `Z`, the
+ 32-byte big-endian x-coordinate, to `shared_secret_out`.
+
+ Before any other use of `Z`, the caller MUST derive keys from it with a
+ key-derivation method SP 800-56C Rev. 2 approves, such as
+ [`oxi_hkdf_sha256`] or the TLS key-derivation functions, and then zeroize
+ it.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `key` or `*key` is NULL.
+ - `InvalidInput = 5`: `*key` is a handle of another type. It is left
+   alone, and `*key` keeps it.
+
+ From here on the key is the call's: whatever it returns, the handle is
+ wiped and freed and `*key` is NULL.
+ - `NullPointer = 10`: another pointer is NULL.
+ - `InvalidInput = 5`: a range runs past the end of the address space, or
+   one of `*key`, the handle and the 32 bytes overlaps another range.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit ECDH on
+   P-256.
+ - `NotOperational = 1`: the module failed during the call, whatever the
+   answer was.
+ - `InvalidInput = 5`: the peer's public key fails validation, or the
+   shared point is the identity.
+ - `Ok = 0`.
+
+ On an error `shared_secret_out` is not written, but if it overlaps `*key`
+ or the handle, the bytes it shares with them change when `*key` becomes
+ NULL and the handle is wiped and freed.
+
+ # Safety
+
+ `key` must be NULL or valid and aligned for a read and a write of one
+ pointer. `*key` must be NULL or a live ECDH, AES key, hash, HMAC or SHAKE
+ handle that no other thread is using. `peer_public_key` must be NULL or
+ valid for reads of 65 bytes, and `shared_secret_out` NULL or valid for
+ writes of 32 bytes.
+ */
+int oxi_ecdh_p256_private_key_shared_secret(OxiEcdhP256PrivateKey **key,
+                                            const uint8_t *peer_public_key,
+                                            uint8_t *shared_secret_out);
+
+/*
+ Free a P-256 private key that was not used. NULL is a no-op.
+
+ Every byte of the handle is zeroized before its memory is released. A
+ handle of another type is not freed and stays live.
+
+ # Safety
+
+ `key` must be NULL or a live ECDH, AES key, hash, HMAC or SHAKE handle
+ that no other thread is using.
+ */
+void oxi_ecdh_p256_private_key_free(OxiEcdhP256PrivateKey *key);
+
+/*
+ Generate a P-384 key pair for one key agreement (SP 800-56A Rev. 3
+ §5.6.1.2.2), from an instantiated DRBG handle.
+
+ On success, writes the public key `0x04 || X || Y`, 97 bytes, to
+ `public_key_out` and the private key's handle to `*out`. The key is
+ consumed by [`oxi_ecdh_p384_private_key_shared_secret`] or released with
+ [`oxi_ecdh_p384_private_key_free`]. The public key passed full validation
+ and the pair a pairwise consistency test (FIPS 140-3 IG 10.3.A).
+
+ Returns the codes of [`oxi_ecdh_p256_private_key_new_generate_rbg`] in
+ the same order, with P-384 as the curve and 97 as the length, and
+ `RbgTooWeak = 31` after the check that the DRBG handle is not in use: the
+ DRBG has less than 192 bits of security strength.
+
+ On an error the pair is wiped and `*out` is not written.
+ `public_key_out` is not written either, unless the module failed after
+ that write, which zeroes it.
+
+ # Safety
+
+ `drbg` must be NULL or a live handle from a `_new_rbg` function,
+ `public_key_out` NULL or valid for writes of 97 bytes, and `out` NULL or
+ valid for a write of one pointer.
+ */
+int oxi_ecdh_p384_private_key_new_generate_rbg(OxiDrbg *drbg,
+                                               uint8_t *public_key_out,
+                                               OxiEcdhP384PrivateKey **out);
+
+/*
+ Compute the P-384 shared secret `Z` (SP 800-56A Rev. 3 §5.7.1.2) from the
+ private key at `*key` and the peer's public key, and destroy the key.
+
+ `peer_public_key` is `0x04 || X || Y`, 97 bytes, and undergoes full
+ validation (SP 800-56A Rev. 3 §5.6.2.3.3). On success, writes `Z`, the
+ 48-byte big-endian x-coordinate, to `shared_secret_out`.
+
+ Before any other use of `Z`, the caller MUST derive keys from it with a
+ key-derivation method SP 800-56C Rev. 2 approves, such as
+ [`oxi_hkdf_sha384`] or the TLS key-derivation functions, and then zeroize
+ it.
+
+ Returns the codes of [`oxi_ecdh_p256_private_key_shared_secret`] in the
+ same order, with P-384 as the curve and 97 and 48 as the lengths. Once
+ `*key` is found to be a P-384 ECDH key, whatever the call returns, the
+ handle is wiped and freed and `*key` is NULL. On an error
+ `shared_secret_out` is not written, but if it overlaps `*key` or the
+ handle, the bytes it shares with them change when `*key` becomes NULL and
+ the handle is wiped and freed.
+
+ # Safety
+
+ `key` must be NULL or valid and aligned for a read and a write of one
+ pointer. `*key` must be NULL or a live ECDH, AES key, hash, HMAC or SHAKE
+ handle that no other thread is using. `peer_public_key` must be NULL or
+ valid for reads of 97 bytes, and `shared_secret_out` NULL or valid for
+ writes of 48 bytes.
+ */
+int oxi_ecdh_p384_private_key_shared_secret(OxiEcdhP384PrivateKey **key,
+                                            const uint8_t *peer_public_key,
+                                            uint8_t *shared_secret_out);
+
+/*
+ Free a P-384 private key that was not used. NULL is a no-op.
+
+ Every byte of the handle is zeroized before its memory is released. A
+ handle of another type is not freed and stays live.
+
+ # Safety
+
+ `key` must be NULL or a live ECDH, AES key, hash, HMAC or SHAKE handle
+ that no other thread is using.
+ */
+void oxi_ecdh_p384_private_key_free(OxiEcdhP384PrivateKey *key);
 
 /*
  Compute the SHA-224 digest of `data_len` bytes at `data_ptr` (FIPS 180-4

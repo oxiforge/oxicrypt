@@ -16,6 +16,7 @@
 use oxicrypt_module::{Error, Rbg, RbgError, require_self_test_started};
 
 use crate::p256_ecdsa::{PRIVATE_KEY_LEN, PUBLIC_KEY_LEN, derive_public_key_internal};
+use crate::wipe::{WipedLimbs, wipe_bytes};
 
 /// The most draws the sampler makes in one call.
 const MAX_SAMPLE_ATTEMPTS: usize = 64;
@@ -55,24 +56,33 @@ pub fn sample_scalar_internal<R: Rbg>(drbg: &mut R) -> Result<[u8; PRIVATE_KEY_L
     if drbg.strength_bits() < RBG_STRENGTH_BITS {
         return Err(Error::RbgTooWeak);
     }
-    sample_scalar_internal_unguarded(drbg)
+    // The scalar is written into the value that is returned.
+    let mut scalar = Ok([0u8; PRIVATE_KEY_LEN]);
+    if let Ok(out) = &mut scalar
+        && let Err(e) = sample_scalar_into(drbg, out)
+    {
+        scalar = Err(e);
+    }
+    scalar
 }
 
-/// Body of [`sample_scalar_internal`], run once its guard has passed.
+/// Draws the scalar of [`sample_scalar_internal`] into `out`, for a caller
+/// that has made the checks of that function.
 ///
-/// Every draw is zeroized before the next one and before every return:
-/// an accepted one, a rejected one, and what a failed `fill` left
-/// (unproven: no test observes the cleared memory).
-fn sample_scalar_internal_unguarded<R: Rbg>(drbg: &mut R) -> Result<[u8; PRIVATE_KEY_LEN], Error> {
-    let mut draw = [0u8; PRIVATE_KEY_LEN];
+/// Each draw is made in `out`. A rejected one, and what a failed `fill`
+/// left, is wiped before the next draw and before the error returns, so an
+/// error leaves `out` zero.
+pub(crate) fn sample_scalar_into<R: Rbg>(
+    drbg: &mut R,
+    out: &mut [u8; PRIVATE_KEY_LEN],
+) -> Result<(), Error> {
     for _ in 0..MAX_SAMPLE_ATTEMPTS {
-        let filled = drbg.fill(&mut draw);
-        if filled.is_ok() && at_most_n_minus_2(&draw) {
-            let scalar = plus_one(&draw);
-            oxicrypt_zeroize::zeroize(&mut draw);
-            return Ok(scalar);
+        let filled = drbg.fill(out);
+        if filled.is_ok() && at_most_n_minus_2(out) {
+            add_one(out);
+            return Ok(());
         }
-        oxicrypt_zeroize::zeroize(&mut draw);
+        wipe_bytes(WipedLimbs::Draw, out);
         filled.map_err(Error::Rbg)?;
     }
     Err(Error::Rbg(RbgError::OutputRejected))
@@ -92,17 +102,17 @@ fn at_most_n_minus_2(draw: &[u8; PRIVATE_KEY_LEN]) -> bool {
     borrow == 0
 }
 
-/// `draw + 1`, big-endian. `draw` is at most `n − 2`, so nothing is
+/// Adds 1 to `draw`, big-endian. It is at most `n − 2`, so nothing is
 /// carried out of the first byte.
-fn plus_one(draw: &[u8; PRIVATE_KEY_LEN]) -> [u8; PRIVATE_KEY_LEN] {
-    let mut sum = [0u8; PRIVATE_KEY_LEN];
-    let mut carry = 1u8;
-    for (out, byte) in sum.iter_mut().zip(draw).rev() {
-        let (low, overflow) = byte.overflowing_add(carry);
-        *out = low;
-        carry = u8::from(overflow);
+fn add_one(draw: &mut [u8; PRIVATE_KEY_LEN]) {
+    let mut carry = 1u16;
+    for byte in draw.iter_mut().rev() {
+        let [high, low] = u16::from(*byte).wrapping_add(carry).to_be_bytes();
+        *byte = low;
+        // `black_box` asks the compiler not to end the loop at the byte
+        // that takes the carry.
+        carry = core::hint::black_box(u16::from(high));
     }
-    sum
 }
 
 /// Generates a P-256 key pair: `d` from the sampler, big-endian, and the
@@ -276,13 +286,14 @@ pub(crate) mod tests {
     fn a_carry_reaches_every_byte() {
         for ones in 0..PRIVATE_KEY_LEN {
             let last = PRIVATE_KEY_LEN - 1 - ones;
-            let draw = core::array::from_fn(|i| if i > last { 0xff } else { 7 });
+            let mut draw = core::array::from_fn(|i| if i > last { 0xff } else { 7 });
             let sum: [u8; PRIVATE_KEY_LEN] = core::array::from_fn(|i| match i.cmp(&last) {
                 Ordering::Less => 7,
                 Ordering::Equal => 8,
                 Ordering::Greater => 0,
             });
-            assert_eq!(plus_one(&draw), sum, "carry into byte {last}");
+            add_one(&mut draw);
+            assert_eq!(draw, sum, "carry into byte {last}");
         }
     }
 

@@ -30,7 +30,8 @@ oxicrypt-dh = { workspace = true }
 # The CAVP DRBG vectors supply the entropy input, so the harness needs the
 # caller-entropy forms.
 oxicrypt-drbg = { workspace = true, features = ["testing-interfaces"] }
-oxicrypt-ecdh = { workspace = true }
+# The vendored and VAL vectors supply the private key, which no service takes.
+oxicrypt-ecdh = { workspace = true, features = ["testing-interfaces"] }
 oxicrypt-ecdsa = { workspace = true }
 oxicrypt-eddsa = { workspace = true }
 oxicrypt-module = { workspace = true }

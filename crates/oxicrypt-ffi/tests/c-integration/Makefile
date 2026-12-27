@@ -79,7 +79,7 @@ TESTS := test_init test_aes_gcm test_aes_modes test_handles \
          test_hkdf_legacy_codes test_implementation_info \
          test_hash_known_answers test_hash_handle_states test_shake_handle_squeeze \
          test_secret_eq_codes test_hmac_verify_codes test_hmac_verify_handle \
-         test_tls_record_codes
+         test_tls_record_codes test_ecdh_handles_p256 test_ecdh_handles_p384
 
 # Compiled against the oxicrypt.h of $(PREVIOUS_RELEASE), the last release
 # without the SLH-DSA _keygen_rbg functions, read from git, and run in
@@ -504,6 +504,9 @@ $(addprefix $(OUT_DIR)/fault/bin/,$(SLH_PCT_TESTS)): slh_dsa_pct_fault.h
 $(addprefix $(OUT_DIR)/fault/bin/,$(DRBG_HANDLE_TESTS)): drbg_handles.h
 
 $(OUT_DIR)/cdylib/test_kdf_codes $(OUT_DIR)/staticlib/test_kdf_codes: kdf_boundary_vectors.h
+
+$(foreach t,test_ecdh_handles_p256 test_ecdh_handles_p384, \
+            $(OUT_DIR)/cdylib/$(t) $(OUT_DIR)/staticlib/$(t)): ecdh_handles.h
 
 $(addprefix $(OUT_DIR)/fault/bin/,$(HASH_FAULT_TESTS)): hash_family.h
 $(foreach t,test_buffer_contract $(KIND_TEST) test_hash_known_answers test_hash_handle_states \

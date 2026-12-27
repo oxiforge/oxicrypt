@@ -1,12 +1,13 @@
-/* ECDH P-256 key generation refuses a typed DRBG handle inherited across fork.
+/* ECDH P-256 key generation refuses a DRBG handle inherited across fork.
  *
  * Runs against a library built with the fault-injection feature.
  *
  * The parent instantiates an HMAC_DRBG-SHA-256 handle from the module's
  * seed path and forks. In the child the inherited handle was instantiated
- * by another process, so key generation with it returns InvalidInput = 5.
- * The child reports the code through its exit status. The parent then
- * generates a key with the same handle, which succeeds.
+ * by another process, so key generation with it returns InvalidInput = 5
+ * and writes no key handle. The child reports the code through its exit
+ * status. The parent then generates a key with the same handle, which
+ * succeeds.
  */
 
 #include "oxicrypt.h"
@@ -15,10 +16,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static int keygen(OxiHmacDrbgSha256 *drbg) {
-    uint8_t private_key[32];
+/* Returns the code of the call, or 100 if a handle was written on a failure
+ * or none on a success. */
+static int keygen(OxiDrbg *drbg) {
     uint8_t public_key[65];
-    int rc = oxi_ecdh_p256_generate_keypair(drbg, private_key, public_key);
+    OxiEcdhP256PrivateKey *key = NULL;
+    int rc = oxi_ecdh_p256_private_key_new_generate_rbg(drbg, public_key, &key);
+    if ((rc == 0) != (key != NULL)) return 100;
+    oxi_ecdh_p256_private_key_free(key);
     return rc;
 }
 
@@ -27,9 +32,8 @@ int main(void) {
         fprintf(stderr, "oxi_init failed\n");
         return 1;
     }
-    OxiHmacDrbgSha256 *drbg = NULL;
-    if (oxi_hmac_drbg_sha256_new(&drbg) != 0 ||
-        oxi_hmac_drbg_sha256_instantiate_from_module(drbg, NULL, 0) != 0) {
+    OxiDrbg *drbg = NULL;
+    if (oxi_hmac_drbg_sha256_new_rbg(&drbg) != 0 || oxi_drbg_instantiate(drbg, NULL, 0) != 0) {
         fprintf(stderr, "HMAC_DRBG-SHA-256 setup failed\n");
         return 2;
     }
@@ -52,7 +56,7 @@ int main(void) {
         fprintf(stderr, "parent key generation after fork: rc=%d\n", rc);
         return 5;
     }
-    oxi_hmac_drbg_sha256_free(drbg);
+    oxi_drbg_free(drbg);
     printf("test_typed_handle_fork_refusal_ecdh: OK (child 5, parent 0)\n");
     return 0;
 }

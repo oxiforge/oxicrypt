@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `oxicrypt` crate adds to `Module` the methods `sha224`, `sha512`, `sha512_224`, `sha512_256` and `sha3_224` to `sha3_512`, an `_into` form of all ten digests, `hmac_sha256` to `hmac_sha3_512`, `shake128`, `shake256`, and `hash`, `hmac` and `shake`, which return a `Hash`, `Hmac` or `Shake`. A method that writes into the caller's storage zeroizes it on every error.
 - A program that uses the `oxicrypt` crate can check a received HMAC of the full length in one call with `Module::hmac_sha256_verify`, or the method of any of the other six hashes, and check that of a message fed in parts with `Hmac::verify`.
 - A program that uses the `oxicrypt` crate can seal and open whole TLS 1.3 and TLS 1.2 records under AES-128-GCM or AES-256-GCM, with the new key types `AesTls13Key` and `AesTls12Key`. `Module::aes_tls13_seal_key` and `Module::aes_tls13_open_key` make a key for one direction, `Module::aes_tls13_seal` and `Module::aes_tls13_open` take it for each record, and `Module::aes_tls13_records_left` returns how many records it has left. The five `aes_tls12_*` methods do the same for TLS 1.2.
+- Added ECDH private-key handles to the C interface, `OxiEcdhP256PrivateKey` and `OxiEcdhP384PrivateKey`, with `oxi_ecdh_<curve>_private_key_new_generate_rbg`, which takes an `OxiDrbg`, `oxi_ecdh_<curve>_private_key_shared_secret` and `oxi_ecdh_<curve>_private_key_free`, where `<curve>` is `p256` or `p384`. The private key stays inside the library. Once the shared-secret call accepts a handle, it destroys the key whatever it returns, and sets the caller's pointer to NULL. `OXI_ABI_VERSION` stays 4.
+- Added the module `ecdh` to `oxicrypt-ecdsa`, which holds the ECDH implementation. `oxicrypt-ecdh` offers the same items.
+- Added the cargo feature `testing-interfaces`, default off, to `oxicrypt-ecdh` and `oxicrypt-ecdsa`, for algorithm testing.
 - The ACVP harness takes `--acceleration off|on`, default off. For each vector set it computes, it reports the setting and the accelerated implementations that served it; a demo-server session also records them in its transcript and in `run.json` in the vector set's directory.
 
 ### Changed
@@ -92,6 +95,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** Changed `oxi_ecdsa_p256_verify` and `oxi_ecdsa_p384_verify` to report a NULL public key or signature before any other error, so a NULL signature with a message length above `SIZE_MAX / 2` returns `NullPointer = 10`, where it returned `InvalidInput = 5`.
 - **Breaking:** Changed `oxi_ecdsa_p256_verify` and `oxi_ecdsa_p384_verify` to return `InvalidInput = 5` for a public key, message or signature that runs past the end of the address space.
 - Changed `p256_ecdsa::verify` and `p384_ecdsa::verify` in `oxicrypt-ecdsa`, and the C functions `oxi_ecdsa_p256_verify` and `oxi_ecdsa_p384_verify`, to return `NotOperational` in place of their answer when the module fails during the call.
+- **Breaking:** Changed `generate_keypair_p256` and `generate_keypair_p384` in `oxicrypt-ecdh` to return the private key as `EcdhP256PrivateKey` or `EcdhP384PrivateKey`. The types give no access to the bytes, cannot be made from bytes, are not `Clone`, and are zeroized on drop.
+- **Breaking:** Changed `compute_shared_secret_p256` and `compute_shared_secret_p384` in `oxicrypt-ecdh` to take that private key by value, so a key serves one agreement, and to return the shared secret as `SharedSecretP256` or `SharedSecretP384`, which is zeroized on drop; read it with `as_bytes()`.
+- **Breaking:** Removed `generate_keypair_p256_internal` and `generate_keypair_p384_internal` from `oxicrypt-ecdh`, and put `compute_shared_secret_p256_internal` and `compute_shared_secret_p384_internal` behind the cargo feature `testing-interfaces`.
+- **Breaking:** Changed `oxi_ecdh_p256_generate_keypair`, `oxi_ecdh_p384_generate_keypair`, `oxi_ecdh_p256_compute_shared_secret` and `oxi_ecdh_p384_compute_shared_secret` to compute nothing and return `AlgorithmRestricted = 6` under every profile, once their pointer and module state checks pass. The ECDH key handles replace them.
+- **Breaking:** Changed `oxi_ecdsa_p256_sign_with_k` and `oxi_ecdsa_p384_sign_with_k` to sign nothing and return `AlgorithmRestricted = 6` under every profile, once their pointer and module state checks pass. The ECDSA key handles replace them.
+- Changed ECDH key generation on P-256 and P-384 to validate its new public key in full as a separate test, before the pairwise consistency test. A failure returns `ConditionalTestFailed` with the reason `ECDH P-256 public-key validation` or `ECDH P-384 public-key validation`, and puts the module in its error state.
+- Changed `compute_shared_secret_p256` and `compute_shared_secret_p384` in `oxicrypt-ecdh` to return `NotOperational` in place of their answer when the module fails during the call.
+
+### Deprecated
+
+- `oxi_ecdh_p256_generate_keypair` and `oxi_ecdh_p384_generate_keypair`, which generate nothing. Use `oxi_ecdh_p256_private_key_new_generate_rbg` and `oxi_ecdh_p384_private_key_new_generate_rbg`. They are removed at ABI 5.
+- `oxi_ecdh_p256_compute_shared_secret` and `oxi_ecdh_p384_compute_shared_secret`, which compute nothing. Use `oxi_ecdh_p256_private_key_shared_secret` and `oxi_ecdh_p384_private_key_shared_secret`. They are removed at ABI 5.
+- `oxi_ecdsa_p256_derive_public_key` and `oxi_ecdsa_p384_derive_public_key`, which take the private key as bytes. They have no replacement in this release and are removed at ABI 5.
 
 ### Fixed
 

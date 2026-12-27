@@ -20,7 +20,7 @@ build the rustdoc with `cargo doc --workspace --no-deps`.
 | `oxicrypt-tls-kdf` | TLS 1.2 KDF with the extended master secret (RFC 7627), TLS 1.3 KDF (RFC 8446 §7.1) | Yes |
 | `oxicrypt-rsa` | RSA-2048 sign/verify/encrypt/decrypt/keygen | Yes |
 | `oxicrypt-ecdsa` | ECDSA P-256 sign/verify/keygen | Yes |
-| `oxicrypt-ecdh` | ECDH P-256 shared secret | Yes |
+| `oxicrypt-ecdh` | ECDH P-256 and P-384 key generation and shared secret | Yes |
 | `oxicrypt-eddsa` | Ed25519 sign/verify/keygen | Yes |
 | `oxicrypt-dh` | Finite-field DH-3072 (RFC 3526 Group 15) | Yes |
 | `oxicrypt-ml-kem` | ML-KEM-512/768/1024 (FIPS 203) | Yes |
@@ -629,11 +629,12 @@ and reseed return the module's `Error` directly.
 |----------|-------------|
 | `verify(pk, msg, sig)` | Verify Ed25519 signature |
 
-## ECDH P-256 — `oxicrypt_ecdh`
+## ECDH P-256 and P-384 — `oxicrypt_ecdh`
 
 | Function | Description |
 |----------|-------------|
-| `compute_shared_secret_p256(d, peer_pk)` | SP 800-56Ar3 CDH: x-coordinate of d * Q |
+| `generate_keypair_p256(rbg)`, `generate_keypair_p384(rbg)` | The private key of one key agreement, in a type that gives no access to its bytes, and the public key for the peer |
+| `compute_shared_secret_p256(key, peer_public_key)`, `compute_shared_secret_p384(key, peer_public_key)` | SP 800-56A Rev. 3 §5.7.1.2: the shared secret `Z`, in a type that is zeroized on drop; takes the key by value and destroys it |
 
 ## KDF — `oxicrypt_kdf`
 

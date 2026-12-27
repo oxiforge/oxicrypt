@@ -785,8 +785,13 @@ class Choice(unittest.TestCase):
 
 TRACKED = rg.git("ls-files").splitlines()
 FOLDERS = {name[:i] for name in TRACKED for i, letter in enumerate(name) if letter == "/"}
-# What a script may name without its folder.
-SCRIPTS = {f.rpartition("/")[2]: f for f in TRACKED if f.startswith(("scripts/", ".github/probes/"))}
+# What a script may name without its folder. A fixture is named by its path: one
+# may be called `Cargo.toml`, which in a script means the file of the workspace.
+SCRIPTS = {
+    f.rpartition("/")[2]: f
+    for f in TRACKED
+    if f.startswith(("scripts/", ".github/probes/")) and not f.startswith("scripts/fixtures/")
+}
 
 
 def without_comments(text):

@@ -316,7 +316,7 @@ const HASH_SYMBOLS: [&str; 55] = [
     "oxi_hmac_verify",
 ];
 
-const HEADER_OXI_FUNCTIONS: usize = 416;
+const HEADER_OXI_FUNCTIONS: usize = 422;
 
 const PQ_SYMBOLS: [&str; 24] = [
     "oxi_ml_dsa_44_keygen_rbg",

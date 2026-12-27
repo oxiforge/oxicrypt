@@ -41,7 +41,7 @@ void oxi_test_set_tls13_sequence(OxiAesTls13Key *k, uint64_t sequence);
 /* As oxi_test_set_tls13_sequence, for a TLS 1.2 record key handle. Requires the fault-injection feature. */
 void oxi_test_set_tls12_sequence(OxiAesTls12Key *k, uint64_t sequence);
 
-/* Simulates a pairwise consistency test failure in the next key generation of each of ML-DSA, ML-KEM, ECDSA, ECDH and RSA (on non-zero arms all five, 0 disarms them): each returns 3 and the module enters its error state. Ed25519 is not armed: no C function runs the Ed25519 pairwise consistency test. SLH-DSA is not armed: oxi_test_corrupt_next_pk_slh_dsa arms it. Requires the fault-injection feature. */
+/* Simulates a pairwise consistency test failure in the next key generation of each of ML-DSA, ML-KEM, ECDSA, ECDH and RSA (on non-zero arms all five, 0 disarms them): each returns 3 and the module enters its error state. For ECDH it is the next key generation on the calling thread. Ed25519 is not armed: no C function runs the Ed25519 pairwise consistency test. SLH-DSA is not armed: oxi_test_corrupt_next_pk_slh_dsa arms it. Requires the fault-injection feature. */
 void oxi_test_corrupt_next_key(int on);
 
 /* Simulates a pairwise consistency test failure in the next ML-DSA key generation or key expansion of any parameter set: it returns 3 and the module enters its error state. Requires the fault-injection feature. */
@@ -53,7 +53,7 @@ void oxi_test_corrupt_next_dk_ml_kem(void);
 /* Simulates a pairwise consistency test failure in the next ECDSA key generation of either curve: it returns 3 and the module enters its error state. Requires the fault-injection feature. */
 void oxi_test_corrupt_next_pk_ecdsa(void);
 
-/* Simulates a pairwise consistency test failure in the next ECDH key generation of either curve: it returns 3 and the module enters its error state. Requires the fault-injection feature. */
+/* Simulates a pairwise consistency test failure in the next ECDH key generation of either curve on the calling thread: it returns 3 and the module enters its error state. Requires the fault-injection feature. */
 void oxi_test_corrupt_next_pk_ecdh(void);
 
 /* Simulates a pairwise consistency test failure in the next RSA key generation of any modulus size: it returns 3 and the module enters its error state. Requires the fault-injection feature. */
@@ -68,10 +68,10 @@ void oxi_test_poison_entropy(void);
 /* Simulates an on-demand health test failure: the next oxi_entropy_on_demand_test returns 33 and the module enters its error state. Requires the fault-injection feature. */
 void oxi_test_fail_next_on_demand(void);
 
-/* Reports whether the last handle allocation the module wiped and released, a DRBG, AES key, hash, HMAC or SHAKE handle, read as all zero after its wipe and before release: 1 yes, 0 no, -1 none released since the last call, which each call clears. Requires the fault-injection feature. */
+/* Reports whether the last handle allocation the module wiped and released, a DRBG, AES key, ECDH key, hash, HMAC or SHAKE handle, read as all zero after its wipe and before release: 1 yes, 0 no, -1 none released since the last call, which each call clears. Requires the fault-injection feature. */
 int oxi_test_last_freed_bytes_zero(void);
 
-/* Simulates an allocation failure: the next DRBG handle constructor, a _new_rbg or a typed _new, returns 255 and writes nothing to *out. Requires the fault-injection feature. */
+/* Simulates an allocation failure: the next DRBG handle constructor, a _new_rbg or a typed _new, or the next ECDH key generation, whichever asks for memory first, returns 255 and writes nothing to *out. Requires the fault-injection feature. */
 void oxi_test_fail_next_alloc(void);
 
 /* Simulates a module failure at the end of an AES mode, CMAC or CMAC-key function: the module enters its error state after the next such function's last computation, for oxi_aes_cmac_verify the comparison, and before its final state check, so that call returns 1. Requires the fault-injection feature. */

@@ -4,9 +4,10 @@
 //! Each DRBG has its own handle type and functions: HMAC_DRBG with
 //! SHA-256, SHA-384 and SHA-512, Hash_DRBG with the same three hashes, and
 //! CTR_DRBG with AES-128, AES-192 and AES-256. The HMAC_DRBG-SHA-256 handle
-//! is the one the ECDH, ECDSA, RSA and DH functions take, for key
-//! generation, signing and OAEP encryption. The other functions that draw
-//! take an `OxiDrbg`.
+//! is the one the ECDSA, RSA and DH functions take, for key generation,
+//! signing and OAEP encryption. The other functions that draw take an
+//! `OxiDrbg`. The two retired ECDH functions that take the typed handle do
+//! not use it.
 //!
 //! # Lifecycle
 //!
@@ -136,7 +137,7 @@ pub(crate) trait TypedDrbg {
 ///   that is not operational returns `NotOperational = 1` from them
 ///   whatever the handle's state.
 /// - The key generation, signing and encryption functions that take a
-///   typed handle (ECDH, ECDSA, RSA and DH) check their pointers, call
+///   typed handle (ECDSA, RSA and DH) check their pointers, call
 ///   this, and then call the service, which runs `require_operational`
 ///   and `require_allowed` itself before it draws from the DRBG. A module
 ///   that is not operational returns `NotOperational = 1` from them only

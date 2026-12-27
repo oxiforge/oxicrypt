@@ -36,10 +36,7 @@ dependencies = [
 name = "oxicrypt-ecdh"
 version = "0.28.0"
 dependencies = [
- "oxicrypt-drbg",
  "oxicrypt-ecdsa",
- "oxicrypt-module",
- "oxicrypt-zeroize",
 ]
 
 [[package]]

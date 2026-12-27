@@ -36,7 +36,6 @@ pub(crate) fn in_own_process(name: &str) -> bool {
 /// Anywhere else it runs the test `name` alone in a child process for each
 /// case, as [`in_own_process`] does, and returns `None`. A test calls it
 /// first and returns at once on `None`.
-#[cfg(feature = "fault-injection")]
 pub(crate) fn case_in_own_process<'a>(name: &str, cases: &[&'a str]) -> Option<&'a str> {
     if let Some(case) = std::env::var_os(CHILD) {
         let case = cases.iter().find(|c| case == **c);

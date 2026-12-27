@@ -11,7 +11,9 @@ description = "dudect-style constant-time validation harness for oxicrypt"
 [dependencies]
 oxicrypt-rsa = { workspace = true }
 oxicrypt-ecdsa = { workspace = true }
-oxicrypt-ecdh = { workspace = true }
+# The two ECDH targets time a computation from a fixed private key, which is a
+# testing interface.
+oxicrypt-ecdh = { workspace = true, features = ["testing-interfaces"] }
 oxicrypt-eddsa = { workspace = true }
 oxicrypt-drbg = { workspace = true }
 oxicrypt-hmac = { workspace = true }

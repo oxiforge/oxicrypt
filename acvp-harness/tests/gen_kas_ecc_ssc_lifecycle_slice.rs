@@ -19,10 +19,10 @@
 //!
 //! - `KAS-ECC-SSC-Sp800-56Ar3/lifecycle-slice.json`
 //!
-//! Reuses the same five DRBG-generated P-256 private keys from the
-//! ECDSA lifecycle and pairs each with a fresh "peer" key.
-//! The shared secret `z = x(d * Q_peer)` is computed for each pair,
-//! proving that ECDSA-generated keys also work correctly for ECDH.
+//! Takes the five fixed private keys of the ECDSA lifecycle slice, which are
+//! raw output of a fixed-seed DRBG, and pairs each with a fixed peer key. The
+//! shared secret `z = x(d * Q_peer)` is computed for each pair in both
+//! directions.
 //!
 //!   cargo test -p acvp-harness --test gen_kas_ecc_ssc_lifecycle_slice -- --ignored --nocapture
 

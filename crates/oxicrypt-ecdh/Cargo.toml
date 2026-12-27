@@ -17,16 +17,26 @@ workspace = true
 
 [features]
 default = []
-# The test seam `oxicrypt_ecdh::seam`, which corrupts the next generated
-# public key before its pairwise consistency test. Default OFF, and enabled
-# by no shipped build.
-fault-injection = []
+# The test seam `oxicrypt_ecdh::seam`, which makes the conditional and
+# power-up self-tests fail, a generator's output be rejected, and the module
+# fail before a shared secret is released. Default OFF, and enabled by no
+# shipped build.
+fault-injection = ["oxicrypt-ecdsa/fault-injection"]
+# The ECDH primitive on a private key the caller supplies, for ACVP and the
+# constant-time harness. Default OFF, and enabled by no shipped build.
+testing-interfaces = ["oxicrypt-ecdsa/testing-interfaces"]
 
 [dependencies]
-oxicrypt-drbg = { workspace = true }
 oxicrypt-ecdsa = { workspace = true }
-oxicrypt-module = { workspace = true }
-oxicrypt-zeroize = { workspace = true }
+
+# For this crate's own tests: the vectors of the self-tests and the counters
+# of wiped bytes. Cargo leaves the features of a development dependency out
+# of every build but the tests, examples and benchmarks of this package.
+# Path-only: a development dependency on a workspace crate carries no version.
+[dev-dependencies]
+oxicrypt-drbg = { path = "../oxicrypt-drbg" }
+oxicrypt-ecdsa = { path = "../oxicrypt-ecdsa", features = ["fault-injection", "testing-interfaces"] }
+oxicrypt-module = { path = "../oxicrypt-module" }
 
 [[test]]
 name = "pct_fault_p256"
@@ -36,6 +46,11 @@ required-features = ["fault-injection"]
 [[test]]
 name = "pct_fault_p384"
 path = "tests/pct_fault_p384.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "service_faults"
+path = "tests/service_faults.rs"
 required-features = ["fault-injection"]
 
 [package.metadata.lama]

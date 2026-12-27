@@ -49,6 +49,8 @@ opaque!(
     OxiCtrDrbgAes192,
     OxiCtrDrbgAes256,
     OxiDrbg,
+    OxiEcdhP256PrivateKey,
+    OxiEcdhP384PrivateKey,
     OxiEcdsaP256PrivateKey,
     OxiEcdsaP384PrivateKey,
     OxiHash,
@@ -2269,4 +2271,26 @@ unsafe extern "C" {
         mac: *const u8,
     ) -> c_int;
     pub(crate) fn oxi_hmac_verify(h: *mut OxiHmac, mac: *const u8, mac_len: usize) -> c_int;
+    pub(crate) fn oxi_ecdh_p256_private_key_new_generate_rbg(
+        drbg: *mut OxiDrbg,
+        public_key_out: *mut u8,
+        out: *mut *mut OxiEcdhP256PrivateKey,
+    ) -> c_int;
+    pub(crate) fn oxi_ecdh_p256_private_key_shared_secret(
+        key: *mut *mut OxiEcdhP256PrivateKey,
+        peer_public_key: *const u8,
+        shared_secret_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_ecdh_p256_private_key_free(key: *mut OxiEcdhP256PrivateKey);
+    pub(crate) fn oxi_ecdh_p384_private_key_new_generate_rbg(
+        drbg: *mut OxiDrbg,
+        public_key_out: *mut u8,
+        out: *mut *mut OxiEcdhP384PrivateKey,
+    ) -> c_int;
+    pub(crate) fn oxi_ecdh_p384_private_key_shared_secret(
+        key: *mut *mut OxiEcdhP384PrivateKey,
+        peer_public_key: *const u8,
+        shared_secret_out: *mut u8,
+    ) -> c_int;
+    pub(crate) fn oxi_ecdh_p384_private_key_free(key: *mut OxiEcdhP384PrivateKey);
 }

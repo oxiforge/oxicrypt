@@ -1037,6 +1037,16 @@ pub(crate) struct Inventory {
     pub(crate) oxi_hmac_sha3_512_verify:
         unsafe extern "C" fn(*const u8, usize, *const u8, usize, *const u8) -> c_int,
     pub(crate) oxi_hmac_verify: unsafe extern "C" fn(*mut OxiHmac, *const u8, usize) -> c_int,
+    pub(crate) oxi_ecdh_p256_private_key_new_generate_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut *mut OxiEcdhP256PrivateKey) -> c_int,
+    pub(crate) oxi_ecdh_p256_private_key_shared_secret:
+        unsafe extern "C" fn(*mut *mut OxiEcdhP256PrivateKey, *const u8, *mut u8) -> c_int,
+    pub(crate) oxi_ecdh_p256_private_key_free: unsafe extern "C" fn(*mut OxiEcdhP256PrivateKey),
+    pub(crate) oxi_ecdh_p384_private_key_new_generate_rbg:
+        unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut *mut OxiEcdhP384PrivateKey) -> c_int,
+    pub(crate) oxi_ecdh_p384_private_key_shared_secret:
+        unsafe extern "C" fn(*mut *mut OxiEcdhP384PrivateKey, *const u8, *mut u8) -> c_int,
+    pub(crate) oxi_ecdh_p384_private_key_free: unsafe extern "C" fn(*mut OxiEcdhP384PrivateKey),
 }
 
 /// Kept by `#[used]` so the final link records an import of every declared
@@ -1460,11 +1470,17 @@ pub(crate) static INVENTORY: Inventory = Inventory {
     oxi_hmac_sha3_384_verify,
     oxi_hmac_sha3_512_verify,
     oxi_hmac_verify,
+    oxi_ecdh_p256_private_key_new_generate_rbg,
+    oxi_ecdh_p256_private_key_shared_secret,
+    oxi_ecdh_p256_private_key_free,
+    oxi_ecdh_p384_private_key_new_generate_rbg,
+    oxi_ecdh_p384_private_key_shared_secret,
+    oxi_ecdh_p384_private_key_free,
 };
 
 impl Inventory {
-    /// The addresses of the table's 417 functions, none of them null.
-    pub(crate) fn addresses(&self) -> [usize; 417] {
+    /// The addresses of the table's 423 functions, none of them null.
+    pub(crate) fn addresses(&self) -> [usize; 423] {
         [
             self.lama_manifest as usize,
             self.oxi_abi_version as usize,
@@ -1883,6 +1899,12 @@ impl Inventory {
             self.oxi_hmac_sha3_384_verify as usize,
             self.oxi_hmac_sha3_512_verify as usize,
             self.oxi_hmac_verify as usize,
+            self.oxi_ecdh_p256_private_key_new_generate_rbg as usize,
+            self.oxi_ecdh_p256_private_key_shared_secret as usize,
+            self.oxi_ecdh_p256_private_key_free as usize,
+            self.oxi_ecdh_p384_private_key_new_generate_rbg as usize,
+            self.oxi_ecdh_p384_private_key_shared_secret as usize,
+            self.oxi_ecdh_p384_private_key_free as usize,
         ]
     }
 }

@@ -78,7 +78,7 @@ pub fn derive_public_key_internal(
 }
 
 /// Body of [`derive_public_key_internal`], run once its guard has passed.
-fn derive_public_key_internal_unguarded(
+pub(crate) fn derive_public_key_internal_unguarded(
     d_bytes: &[u8; PRIVATE_KEY_LEN],
 ) -> Option<[u8; PUBLIC_KEY_LEN]> {
     let mut d = Scalar::ZERO;
@@ -852,6 +852,29 @@ mod tests {
         fail_self_test();
         disarm();
         assert_eq!(self_test(), Ok(()));
+    }
+
+    /// Each entry of `KATS` names its own curve and computes on the points of
+    /// that one alone.
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    fn each_known_answer_test_is_of_its_own_curve() {
+        use crate::wipe::{WipedLimbs, wiped};
+        let used = || [WipedLimbs::Point, WipedLimbs::Point384].map(|p| wiped(p) > 0);
+        assert_eq!(crate::KATS.len(), 2);
+        for (entry, curve, expected) in [
+            (0, "ECDSA-P256 KAT ", [true, false]),
+            (1, "ECDSA-P384 KAT ", [false, true]),
+        ] {
+            assert!(crate::KATS[entry].name.starts_with(curve), "entry {entry}");
+            // The counters are the thread's.
+            let on_new_thread = std::thread::spawn(move || {
+                start_module();
+                assert_eq!((crate::KATS[entry].run)(), Ok(()));
+                used()
+            });
+            assert_eq!(on_new_thread.join().unwrap(), expected, "entry {entry}");
+        }
     }
 
     #[test]

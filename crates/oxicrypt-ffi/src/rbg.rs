@@ -40,6 +40,7 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_char, c_int};
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::alloc::{Layout, alloc, dealloc};
 
@@ -389,8 +390,9 @@ static FAIL_NEXT_ALLOC: core::sync::atomic::AtomicBool = core::sync::atomic::Ato
 #[cfg(feature = "fault-injection")]
 static LAST_FREED_ZERO: core::sync::atomic::AtomicI8 = core::sync::atomic::AtomicI8::new(-1);
 
-/// Makes the next handle constructor, a `_new_rbg` or a typed `_new`,
-/// return `Internal` without allocating.
+/// Makes the next handle constructor that allocates through [`allocate`], a
+/// `_new_rbg`, a typed `_new` or an ECDH key generation, return `Internal`
+/// without allocating.
 #[cfg(feature = "fault-injection")]
 pub(crate) fn fail_next_alloc() {
     FAIL_NEXT_ALLOC.store(true, Ordering::SeqCst);
@@ -435,32 +437,34 @@ pub(crate) unsafe fn alloc_handle<T>(out: *mut *mut T, value: T) -> c_int {
     if out.is_null() {
         return R::NullPointer as c_int;
     }
-    #[cfg(feature = "fault-injection")]
-    if FAIL_NEXT_ALLOC.swap(false, Ordering::SeqCst) {
-        return R::Internal as c_int;
-    }
-    let layout = Layout::new::<T>();
-    if layout.size() == 0 {
-        return R::Internal as c_int;
-    }
-    // SAFETY: the layout has a non-zero size, checked above.
-    let raw = unsafe { alloc(layout) };
-    if raw.is_null() {
-        return R::Internal as c_int;
-    }
-    #[allow(
-        clippy::cast_ptr_alignment,
-        reason = "the allocation was made with the layout of `T`"
-    )]
-    let handle = raw.cast::<T>();
-    // SAFETY: `handle` is a fresh, non-NULL allocation with the size and
-    // alignment of `T`; `out` is non-NULL and the caller guarantees it is
-    // writable.
+    let handle = match allocate::<T>() {
+        Ok(handle) => handle.as_ptr(),
+        Err(e) => return e as c_int,
+    };
+    // SAFETY: `handle` is a fresh allocation with the size and alignment of
+    // `T`; `out` is non-NULL and the caller guarantees it is writable.
     unsafe {
         handle.write(value);
         *out = handle;
     }
     R::Ok as c_int
+}
+
+/// An uninitialised allocation with the layout of `T`, or `Internal` when
+/// the memory cannot be had. Once a `T` is written into it,
+/// [`wipe_and_free`] releases it.
+pub(crate) fn allocate<T>() -> Result<NonNull<T>, R> {
+    #[cfg(feature = "fault-injection")]
+    if FAIL_NEXT_ALLOC.swap(false, Ordering::SeqCst) {
+        return Err(R::Internal);
+    }
+    let layout = Layout::new::<T>();
+    if layout.size() == 0 {
+        return Err(R::Internal);
+    }
+    // SAFETY: the layout has a non-zero size, checked above.
+    let raw = unsafe { alloc(layout) };
+    NonNull::new(raw.cast::<T>()).ok_or(R::Internal)
 }
 
 /// Construct an uninstantiated handle holding HMAC_DRBG with SHA-256.
@@ -891,9 +895,9 @@ const FREE_FILL: u8 = 0xA5;
 /// # Safety
 ///
 /// `h` must be non-NULL and point to a live `T` in an allocation the global
-/// allocator made with the layout of `T` (by `construct`, `alloc_handle` of
-/// `drbg.rs`, the AES `key_new_with_iv`, or `new_handle` of `hash.rs`), which no
-/// other thread is using and which is released once.
+/// allocator made with the layout of `T` (by [`allocate`], the AES
+/// `key_new_with_iv`, or `new_handle` of `hash.rs`), which no other thread is
+/// using and which is released once.
 pub(crate) unsafe fn wipe_and_free<T>(h: *mut T) {
     let layout = Layout::new::<T>();
     let bytes = h.cast::<u8>();

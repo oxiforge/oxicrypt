@@ -356,19 +356,38 @@ fn hkdf_sha512_deprecations_name_their_replacement() {
 }
 
 /// The two ECDSA functions that take the per-message secret from the caller
-/// keep their declarations, and each header comment marks the function
-/// deprecated, names the key handle function of the same curve and names the
-/// next ABI number as the one that removes it. `oxi_ed25519_keygen` has no
-/// replacement: its comment says so and names the same ABI number.
+/// and the four ECDH functions that pass a raw private key keep their
+/// declarations, and each header comment marks the function deprecated,
+/// names the key handle function of the same curve and names the next ABI
+/// number as the one that removes it. The comments of the two ECDSA
+/// `derive_public_key` functions say that this release has no replacement,
+/// that of `oxi_ed25519_keygen` that this ABI has none, and all three name
+/// the same ABI number.
 #[test]
 fn caller_secret_deprecations_name_their_replacements() {
     let header = read("include/oxicrypt.h");
     let next = crate::OXI_ABI_VERSION + 1;
-    let p256 = "oxi_ecdsa_p256_private_key_sign_sha256";
-    let p384 = "oxi_ecdsa_p384_private_key_sign_sha384";
+    let sign_p256 = "oxi_ecdsa_p256_private_key_sign_sha256";
+    let sign_p384 = "oxi_ecdsa_p384_private_key_sign_sha384";
+    let new_p256 = "oxi_ecdh_p256_private_key_new_generate_rbg";
+    let new_p384 = "oxi_ecdh_p384_private_key_new_generate_rbg";
+    let secret_p256 = "oxi_ecdh_p256_private_key_shared_secret";
+    let secret_p384 = "oxi_ecdh_p384_private_key_shared_secret";
     for (name, replacement, other_curve) in [
-        ("oxi_ecdsa_p256_sign_with_k", p256, p384),
-        ("oxi_ecdsa_p384_sign_with_k", p384, p256),
+        ("oxi_ecdsa_p256_sign_with_k", sign_p256, sign_p384),
+        ("oxi_ecdsa_p384_sign_with_k", sign_p384, sign_p256),
+        ("oxi_ecdh_p256_generate_keypair", new_p256, new_p384),
+        ("oxi_ecdh_p384_generate_keypair", new_p384, new_p256),
+        (
+            "oxi_ecdh_p256_compute_shared_secret",
+            secret_p256,
+            secret_p384,
+        ),
+        (
+            "oxi_ecdh_p384_compute_shared_secret",
+            secret_p384,
+            secret_p256,
+        ),
     ] {
         assert!(
             header.contains(&format!("\nint {replacement}(")),
@@ -386,11 +405,17 @@ fn caller_secret_deprecations_name_their_replacements() {
         assert!(!names_its_replacement(&undeprecated, replacement, next));
     }
 
-    let name = "oxi_ed25519_keygen";
-    let doc = doc_comment(&header, name).unwrap_or_else(|| panic!("{name}: no comment"));
-    let words = doc.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(words.contains("Deprecated, with no replacement in this ABI."));
-    assert!(words.contains(&format!("removed at ABI {next},")));
+    for (name, scope) in [
+        ("oxi_ecdsa_p256_derive_public_key", "release"),
+        ("oxi_ecdsa_p384_derive_public_key", "release"),
+        ("oxi_ed25519_keygen", "ABI"),
+    ] {
+        let doc = doc_comment(&header, name).unwrap_or_else(|| panic!("{name}: no comment"));
+        let words = doc.split_whitespace().collect::<Vec<_>>().join(" ");
+        let none = format!("Deprecated, with no replacement in this {scope}.");
+        assert!(words.contains(&none), "{name}");
+        assert!(words.contains(&format!("removed at ABI {next},")), "{name}");
+    }
 }
 
 /// The nine typed DRBG handles, as the C function names spell them, with

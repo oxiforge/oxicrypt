@@ -1,0 +1,4 @@
+# A fixture for scripts/check-lama-coverage.ts, which reads the members below.
+# `declares` holds the items and `front` re-exports them. No build reads it.
+[workspace]
+members = ["declares", "front"]

@@ -96,7 +96,6 @@
 mod abi_tests;
 mod aes;
 mod drbg;
-#[cfg(test)]
 mod ecc;
 mod error;
 mod handle;
@@ -157,6 +156,12 @@ pub use drbg::{
     oxi_hmac_drbg_sha384_new, oxi_hmac_drbg_sha384_reseed_from_module, oxi_hmac_drbg_sha512_free,
     oxi_hmac_drbg_sha512_generate, oxi_hmac_drbg_sha512_instantiate_from_module,
     oxi_hmac_drbg_sha512_new, oxi_hmac_drbg_sha512_reseed_from_module,
+};
+pub use ecc::{
+    OxiEcdhP256PrivateKey, OxiEcdhP384PrivateKey, oxi_ecdh_p256_private_key_free,
+    oxi_ecdh_p256_private_key_new_generate_rbg, oxi_ecdh_p256_private_key_shared_secret,
+    oxi_ecdh_p384_private_key_free, oxi_ecdh_p384_private_key_new_generate_rbg,
+    oxi_ecdh_p384_private_key_shared_secret,
 };
 pub use error::OxiResult;
 pub use hash::{
@@ -934,6 +939,10 @@ pub unsafe extern "C" fn oxi_integrity_status_detail(
 /// `AlgorithmRestricted = 6` when the active profile does not admit the
 /// service.
 ///
+/// Deprecated, with no replacement in this release. The function takes the
+/// private key as bytes and runs no pairwise consistency test on it. It is
+/// removed at ABI 5, the next ABI number.
+///
 /// # Safety
 ///
 /// All pointer/length pairs must be valid. `public_key_out` must be a
@@ -965,31 +974,62 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_derive_public_key(
     R::Ok as c_int
 }
 
-/// Sign `msg` with ECDSA P-256 using a caller-supplied per-message
-/// secret `k` (FIPS 186-5 §6.4.1).
+/// The answer of a retired function, which computes nothing and reads none
+/// of its arguments' memory: `NullPointer` when a range is refused with it,
+/// `InvalidInput` for any other refused range or an overlap, `NotOperational`
+/// for a module that is not operational, and `AlgorithmRestricted` for every
+/// other call, whatever the profile.
+fn retired<const N: usize>(ranges: [Result<aes::Span, R>; N]) -> c_int {
+    let checked = aes::accepted(Ok(()), ranges)
+        .and_then(|()| oxicrypt_module::require_operational().map_err(R::from));
+    match checked {
+        Ok(()) => R::AlgorithmRestricted as c_int,
+        Err(e) => e as c_int,
+    }
+}
+
+/// [`retired`] for an ECDSA signature under a caller's `k`: `d`, `k` and half
+/// the signature are `N` bytes each.
+fn retired_sign_with_k<const N: usize>(
+    d: *const u8,
+    msg: *const u8,
+    msg_len: usize,
+    k: *const u8,
+    sig_out: *mut u8,
+) -> c_int {
+    use aes::Null::RequiredWithLength;
+    retired([
+        aes::span(d, N, false, RequiredWithLength),
+        aes::span(msg, msg_len, false, RequiredWithLength),
+        aes::span(k, N, false, RequiredWithLength),
+        aes::span(sig_out, N.saturating_mul(2), true, RequiredWithLength),
+    ])
+}
+
+/// Retired: signs nothing. It took the private key and the per-message
+/// secret `k` of an ECDSA P-256 signature from the caller.
 ///
-/// `d_ptr` and `k_ptr` must each point to exactly 32 bytes; `k` must
-/// be uniformly random in `[1, n-1]` per FIPS 186-5 §A.3 — the FFI
-/// cannot enforce uniformity, only document the requirement. On
-/// success, writes 64 bytes (`r(32) || s(32)`) into `sig_out`.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: `d_ptr`, `k_ptr` or `sig_out` is NULL, or `msg_ptr`
+///   is NULL with a non-zero `msg_len`.
+/// - `InvalidInput = 5`: `msg_len` exceeds `SIZE_MAX / 2`, a range runs past
+///   the end of the address space, or the 64 bytes at `sig_out` overlap the
+///   message or the 32 bytes at `d_ptr` or `k_ptr`.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: every other call, under every profile. From
+///   this function the code means that the function is retired.
 ///
-/// Returns `Ok = 0` on success, `NullPointer = 10` if `d_ptr`, `k_ptr` or
-/// `sig_out` is NULL or `msg_ptr` is NULL with a non-zero `msg_len`,
-/// `InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`, `d` or `k` is
-/// outside `[1, n-1]`, or `r` or `s` is zero, `NotOperational = 1` when the
-/// module is not operational, or `AlgorithmRestricted = 6` when the active
-/// profile does not admit the service.
+/// `sig_out` is never written.
 ///
 /// Deprecated: use [`oxi_ecdsa_p256_private_key_sign_sha256`] on a key handle,
 /// which draws `k` from a DRBG inside the module. FIPS 186-5 §A.3 derives
-/// `k` from the output of an approved DRBG, and this function cannot check
+/// `k` from the output of an approved DRBG, and this function could not check
 /// where a caller's `k` came from. It is removed at ABI 5, the next ABI
 /// number.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a
-/// non-NULL writable pointer to ≥64 bytes.
+/// None: no pointer is read or written.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdsa_p256_sign_with_k(
     d_ptr: *const u8,
@@ -998,37 +1038,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_sign_with_k(
     k_ptr: *const u8,
     sig_out: *mut u8,
 ) -> c_int {
-    let d = match unsafe { slice_from_raw(d_ptr, 32) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let msg = match unsafe { slice_from_raw(msg_ptr, msg_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let k = match unsafe { slice_from_raw(k_ptr, 32) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    if sig_out.is_null() {
-        return R::NullPointer as c_int;
-    }
-    let Ok(d_arr) = <&[u8; 32]>::try_from(d) else {
-        return R::Internal as c_int;
-    };
-    let Ok(k_arr) = <&[u8; 32]>::try_from(k) else {
-        return R::Internal as c_int;
-    };
-    let sig = match oxicrypt_ecdsa::p256_ecdsa::sign_with_k(d_arr, msg, k_arr) {
-        Ok(s) => s,
-        Err(e) => return R::from(e) as c_int,
-    };
-    // SAFETY: `sig_out` is valid for writes of 64 bytes by contract,
-    // and the local `sig` does not overlap it.
-    if let Err(e) = unsafe { write_out(sig_out, &sig[..64]) } {
-        return e as c_int;
-    }
-    R::Ok as c_int
+    retired_sign_with_k::<32>(d_ptr, msg_ptr, msg_len, k_ptr, sig_out)
 }
 
 /// Verify an ECDSA P-256 signature over `msg` against the public key
@@ -1120,6 +1130,10 @@ unsafe fn signed_message<'a, const K: usize, const S: usize>(
 /// `AlgorithmRestricted = 6` when the active profile does not admit the
 /// service.
 ///
+/// Deprecated, with no replacement in this release. The function takes the
+/// private key as bytes and runs no pairwise consistency test on it. It is
+/// removed at ABI 5, the next ABI number.
+///
 /// # Safety
 ///
 /// All pointer/length pairs must be valid. `public_key_out` must be a
@@ -1151,30 +1165,30 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_derive_public_key(
     R::Ok as c_int
 }
 
-/// Sign `msg` with ECDSA P-384 using a caller-supplied per-message
-/// secret `k` (FIPS 186-5 §6.4.1).
+/// Retired: signs nothing. It took the private key and the per-message
+/// secret `k` of an ECDSA P-384 signature from the caller.
 ///
-/// `d_ptr` and `k_ptr` must each point to exactly 48 bytes; `k` must
-/// be uniformly random in `[1, n-1]` per FIPS 186-5 §A.3. On
-/// success, writes 96 bytes (`r(48) || s(48)`) into `sig_out`.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: `d_ptr`, `k_ptr` or `sig_out` is NULL, or `msg_ptr`
+///   is NULL with a non-zero `msg_len`.
+/// - `InvalidInput = 5`: `msg_len` exceeds `SIZE_MAX / 2`, a range runs past
+///   the end of the address space, or the 96 bytes at `sig_out` overlap the
+///   message or the 48 bytes at `d_ptr` or `k_ptr`.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: every other call, under every profile. From
+///   this function the code means that the function is retired.
 ///
-/// Returns `Ok = 0` on success, `NullPointer = 10` if `d_ptr`, `k_ptr` or
-/// `sig_out` is NULL or `msg_ptr` is NULL with a non-zero `msg_len`,
-/// `InvalidInput = 5` if `msg_len` exceeds `PTRDIFF_MAX`, `d` or `k` is
-/// outside `[1, n-1]`, or `r` or `s` is zero, `NotOperational = 1` when the
-/// module is not operational, or `AlgorithmRestricted = 6` when the active
-/// profile does not admit the service.
+/// `sig_out` is never written.
 ///
 /// Deprecated: use [`oxi_ecdsa_p384_private_key_sign_sha384`] on a key handle,
 /// which draws `k` from a DRBG inside the module. FIPS 186-5 §A.3 derives
-/// `k` from the output of an approved DRBG, and this function cannot check
+/// `k` from the output of an approved DRBG, and this function could not check
 /// where a caller's `k` came from. It is removed at ABI 5, the next ABI
 /// number.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a
-/// non-NULL writable pointer to ≥96 bytes.
+/// None: no pointer is read or written.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdsa_p384_sign_with_k(
     d_ptr: *const u8,
@@ -1183,37 +1197,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_sign_with_k(
     k_ptr: *const u8,
     sig_out: *mut u8,
 ) -> c_int {
-    let d = match unsafe { slice_from_raw(d_ptr, 48) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let msg = match unsafe { slice_from_raw(msg_ptr, msg_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let k = match unsafe { slice_from_raw(k_ptr, 48) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    if sig_out.is_null() {
-        return R::NullPointer as c_int;
-    }
-    let Ok(d_arr) = <&[u8; 48]>::try_from(d) else {
-        return R::Internal as c_int;
-    };
-    let Ok(k_arr) = <&[u8; 48]>::try_from(k) else {
-        return R::Internal as c_int;
-    };
-    let sig = match oxicrypt_ecdsa::p384_ecdsa::sign_with_k(d_arr, msg, k_arr) {
-        Ok(s) => s,
-        Err(e) => return R::from(e) as c_int,
-    };
-    // SAFETY: `sig_out` is valid for writes of 96 bytes by contract,
-    // and the local `sig` does not overlap it.
-    if let Err(e) = unsafe { write_out(sig_out, &sig[..96]) } {
-        return e as c_int;
-    }
-    R::Ok as c_int
+    retired_sign_with_k::<48>(d_ptr, msg_ptr, msg_len, k_ptr, sig_out)
 }
 
 /// Verify an ECDSA P-384 signature over `msg` against the public key
@@ -3462,275 +3446,161 @@ pub unsafe extern "C" fn oxi_ed25519_verify(
 }
 
 // ── ECDH (SP 800-56Ar3 §5.7.1.2) ─────────────────────────────────
+//
+// The key handles and the services on them are in `ecc.rs`. The four
+// functions here passed a raw private key across the interface. They stay
+// declared and compute nothing.
 
-// ── ECDH P-256 ───────────────────────────────────────────────────
+/// [`retired`] for a shared secret from a private key of `N` bytes and a
+/// public key of `P`.
+fn retired_shared_secret<const N: usize, const P: usize>(
+    d: *const u8,
+    peer: *const u8,
+    shared_secret_out: *mut u8,
+) -> c_int {
+    use aes::Null::Required;
+    retired([
+        aes::span(d, N, false, Required),
+        aes::span(peer, P, false, Required),
+        aes::span(shared_secret_out, N, true, Required),
+    ])
+}
 
-/// Compute the SP 800-56Ar3 §5.7.1.2 ECC CDH shared secret for
-/// P-256: `Z = x(d * Q)`.
+/// [`retired`] for a key pair written as a private key of `N` bytes and a
+/// public key of `P`.
+fn retired_generate_keypair<const N: usize, const P: usize>(
+    drbg: *mut OxiHmacDrbgSha256,
+    private_out: *mut u8,
+    public_out: *mut u8,
+) -> c_int {
+    use aes::Null::Required;
+    retired([
+        aes::span(drbg, size_of::<OxiHmacDrbgSha256>(), true, Required),
+        aes::span(private_out, N, true, Required),
+        aes::span(public_out, P, true, Required),
+    ])
+}
+
+/// Retired: computes nothing. It took a P-256 private key as bytes and wrote
+/// its shared secret with a peer.
 ///
-/// Reads exactly 32 bytes from `d_ptr` (the caller's private scalar)
-/// and exactly 65 bytes from `peer_public_key_ptr` (the peer's
-/// uncompressed SEC1 public key, `0x04 || X(32) || Y(32)`). Writes
-/// 32 bytes (the raw big-endian x-coordinate of `d * Q`) into
-/// `shared_secret_out`. The shared secret is the **raw** ECDH output
-/// per SP 800-56Ar3.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: a pointer is NULL.
+/// - `InvalidInput = 5`: a range runs past the end of the address space, or
+///   the 32 bytes at `shared_secret_out` overlap the 32 at `d_ptr` or the 65
+///   at `peer_public_key_ptr`.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: every other call, under every profile. From
+///   this function the code means that the function is retired.
 ///
-/// `Z` is not a key: before using it as keying material, the caller MUST
-/// derive keys from it with a key-derivation method SP 800-56C Rev. 2
-/// approves. The module offers two. Its one-call HKDF is the §5 two-step
-/// KDF, with HMAC as the extraction MAC. Its TLS 1.2 KDF, an SP 800-135
-/// Rev. 1 method that SP 800-56C Rev. 2 §6 approves, takes `Z` as the
-/// pre-master secret. The SP 800-108 KBKDF does not extract from `Z`: it
-/// expands from a key-derivation key, which SP 800-108 Rev. 1 §4 requires
-/// to be a cryptographic key.
+/// `shared_secret_out` is never written.
 ///
-/// The peer public key undergoes full SP 800-56Ar3 §5.6.2.3.3 validation.
-/// Returns `Ok = 0` on success, `NullPointer = 10` if a pointer is NULL,
-/// `InvalidInput = 5` if the peer key fails that validation or `d` is
-/// outside `[1, n-1]`, `NotOperational = 1` when the module is not
-/// operational, or `AlgorithmRestricted = 6` when the active profile does
-/// not admit the service.
+/// Deprecated: use [`oxi_ecdh_p256_private_key_shared_secret`], whose key
+/// handle keeps the private key inside the library and serves one
+/// computation. It is removed at ABI 5, the next ABI number.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `shared_secret_out` must
-/// be a non-NULL writable pointer to ≥32 bytes.
+/// None: no pointer is read or written.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdh_p256_compute_shared_secret(
     d_ptr: *const u8,
     peer_public_key_ptr: *const u8,
     shared_secret_out: *mut u8,
 ) -> c_int {
-    let d = match unsafe { slice_from_raw(d_ptr, 32) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let peer_pk = match unsafe { slice_from_raw(peer_public_key_ptr, 65) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    if shared_secret_out.is_null() {
-        return R::NullPointer as c_int;
-    }
-    let Ok(d_arr) = <&[u8; 32]>::try_from(d) else {
-        return R::Internal as c_int;
-    };
-    let Ok(peer_pk_arr) = <&[u8; 65]>::try_from(peer_pk) else {
-        return R::Internal as c_int;
-    };
-    let z = match oxicrypt_ecdh::compute_shared_secret_p256(d_arr, peer_pk_arr) {
-        Ok(z) => z,
-        Err(e) => return R::from(e) as c_int,
-    };
-    // SAFETY: `shared_secret_out` is valid for writes of 32 bytes by
-    // contract, and the local `z` does not overlap it.
-    if let Err(e) = unsafe { write_out(shared_secret_out, &z[..32]) } {
-        return e as c_int;
-    }
-    R::Ok as c_int
+    retired_shared_secret::<32, 65>(d_ptr, peer_public_key_ptr, shared_secret_out)
 }
 
-// ── ECDH P-384 ───────────────────────────────────────────────────
-
-/// Compute the SP 800-56Ar3 §5.7.1.2 ECC CDH shared secret for
-/// P-384: `Z = x(d * Q)`.
+/// Retired: computes nothing. It took a P-384 private key as bytes and wrote
+/// its shared secret with a peer.
 ///
-/// Reads exactly 48 bytes from `d_ptr` and exactly 97 bytes from
-/// `peer_public_key_ptr` (uncompressed SEC1, `0x04 || X(48) || Y(48)`).
-/// Writes 48 bytes (raw big-endian x-coordinate) into
-/// `shared_secret_out`. The shared secret is the raw ECDH output.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: a pointer is NULL.
+/// - `InvalidInput = 5`: a range runs past the end of the address space, or
+///   the 48 bytes at `shared_secret_out` overlap the 48 at `d_ptr` or the 97
+///   at `peer_public_key_ptr`.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: every other call, under every profile. From
+///   this function the code means that the function is retired.
 ///
-/// `Z` is not a key: before using it as keying material, the caller MUST
-/// derive keys from it with a key-derivation method SP 800-56C Rev. 2
-/// approves. The module offers two. Its one-call HKDF is the §5 two-step
-/// KDF, with HMAC as the extraction MAC. Its TLS 1.2 KDF, an SP 800-135
-/// Rev. 1 method that SP 800-56C Rev. 2 §6 approves, takes `Z` as the
-/// pre-master secret. The SP 800-108 KBKDF does not extract from `Z`: it
-/// expands from a key-derivation key, which SP 800-108 Rev. 1 §4 requires
-/// to be a cryptographic key.
+/// `shared_secret_out` is never written.
 ///
-/// The peer public key undergoes full SP 800-56Ar3 §5.6.2.3.3 validation.
-/// Returns `Ok = 0` on success, `NullPointer = 10` if a pointer is NULL,
-/// `InvalidInput = 5` if the peer key fails that validation or `d` is
-/// outside `[1, n-1]`, `NotOperational = 1` when the module is not
-/// operational, or `AlgorithmRestricted = 6` when the active profile does
-/// not admit the service.
+/// Deprecated: use [`oxi_ecdh_p384_private_key_shared_secret`], whose key
+/// handle keeps the private key inside the library and serves one
+/// computation. It is removed at ABI 5, the next ABI number.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `shared_secret_out` must
-/// be a non-NULL writable pointer to ≥48 bytes.
+/// None: no pointer is read or written.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdh_p384_compute_shared_secret(
     d_ptr: *const u8,
     peer_public_key_ptr: *const u8,
     shared_secret_out: *mut u8,
 ) -> c_int {
-    let d = match unsafe { slice_from_raw(d_ptr, 48) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let peer_pk = match unsafe { slice_from_raw(peer_public_key_ptr, 97) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    if shared_secret_out.is_null() {
-        return R::NullPointer as c_int;
-    }
-    let Ok(d_arr) = <&[u8; 48]>::try_from(d) else {
-        return R::Internal as c_int;
-    };
-    let Ok(peer_pk_arr) = <&[u8; 97]>::try_from(peer_pk) else {
-        return R::Internal as c_int;
-    };
-    let z = match oxicrypt_ecdh::compute_shared_secret_p384(d_arr, peer_pk_arr) {
-        Ok(z) => z,
-        Err(e) => return R::from(e) as c_int,
-    };
-    // SAFETY: `shared_secret_out` is valid for writes of 48 bytes by
-    // contract, and the local `z` does not overlap it.
-    if let Err(e) = unsafe { write_out(shared_secret_out, &z[..48]) } {
-        return e as c_int;
-    }
-    R::Ok as c_int
+    retired_shared_secret::<48, 97>(d_ptr, peer_public_key_ptr, shared_secret_out)
 }
 
-// ── ECDH P-256 — DRBG-driven keypair generation ──────────────────
-
-/// Generate a fresh ECDH P-256 key pair via the FIPS 186-5 §A.2.2
-/// rejection sampler driven by `drbg`, run the IG 10.3.A pairwise
-/// consistency test, and write the private/public key bytes to the
-/// caller-provided buffers.
+/// Retired: generates nothing. It wrote a P-256 private key to the caller as
+/// bytes.
 ///
-/// On success, writes 32 bytes (the private scalar `d` in canonical
-/// big-endian encoding, in `[1, n − 1]`) into `private_out` and
-/// 65 bytes (the SEC1 uncompressed public key `0x04 || X(32) || Y(32)`
-/// of `Q = d · G`) into `public_out`. Callers must serialise concurrent
-/// calls on the same `drbg`.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: a pointer is NULL.
+/// - `InvalidInput = 5`: a range runs past the end of the address space, or
+///   two of the DRBG handle, the 32 bytes at `private_out` and the 65 at
+///   `public_out` overlap.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: every other call, under every profile and in
+///   whatever state the DRBG is. From this function the code means that the
+///   function is retired.
 ///
-/// Returns `Ok = 0` on success, otherwise, in this order:
-/// `NullPointer = 10` if any pointer is NULL; `InvalidInput = 5` for a
-/// DRBG handle instantiated by another process and `Uninstantiated = 8`
-/// for one with no current instantiation, both checked before the module
-/// state;
-/// `NotOperational = 1` if the module is not operational;
-/// `AlgorithmRestricted = 6` if the active profile does not admit ECDH
-/// P-256 key generation; the DRBG's codes when it produces no output;
-/// `RbgOutputRejected = 35` when the scalar sampler has rejected 64 draws; and
-/// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
-/// after which the module is in its error state. On a failure nothing is
-/// written, except that a refused second copy zeroes the private key
-/// already copied.
+/// Neither output is ever written, and the DRBG is not used.
+///
+/// Deprecated: use [`oxi_ecdh_p256_private_key_new_generate_rbg`], which
+/// keeps the private key in a handle inside the library. It is removed at
+/// ABI 5, the next ABI number.
 ///
 /// # Safety
 ///
-/// `drbg` must be a live, instantiated handle from
-/// [`oxi_hmac_drbg_sha256_new`] +
-/// [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `private_out` must be a
-/// non-NULL writable pointer to ≥32 bytes. `public_out` must be a
-/// non-NULL writable pointer to ≥65 bytes. The caller MUST
-/// serialise concurrent calls on the same `drbg` pointer.
+/// None: no pointer is read or written.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdh_p256_generate_keypair(
     drbg: *mut crate::drbg::OxiHmacDrbgSha256,
     private_out: *mut u8,
     public_out: *mut u8,
 ) -> c_int {
-    if drbg.is_null() || private_out.is_null() || public_out.is_null() {
-        return R::NullPointer as c_int;
-    }
-    // SAFETY: `drbg` is a live handle nothing else reaches during this
-    // call, by contract; the borrow ends with this function.
-    let drbg_ref = match unsafe { crate::drbg::typed_drbg_access(drbg) } {
-        Ok(d) => d,
-        Err(e) => return e as c_int,
-    };
-    let (d, q) = match oxicrypt_ecdh::generate_keypair_p256(drbg_ref) {
-        Ok(pair) => pair,
-        Err(e) => return R::from(e) as c_int,
-    };
-    // SAFETY: `private_out` is valid for writes of 32 bytes by contract,
-    // and the local `d` does not overlap it.
-    if let Err(e) = unsafe { write_out(private_out, &d[..32]) } {
-        return e as c_int;
-    }
-    // SAFETY: `public_out` is valid for writes of 65 bytes by contract,
-    // and the local `q` does not overlap it.
-    if let Err(e) = unsafe { write_out(public_out, &q[..65]) } {
-        // SAFETY: `private_out` is valid for writes of 32 bytes by contract;
-        // the output already written there does not survive the failure.
-        unsafe { zero_out(private_out, 32) };
-        return e as c_int;
-    }
-    R::Ok as c_int
+    retired_generate_keypair::<32, 65>(drbg, private_out, public_out)
 }
 
-// ── ECDH P-384 — DRBG-driven keypair generation ──────────────────
-
-/// Generate a fresh ECDH P-384 key pair via the FIPS 186-5 §A.2.2
-/// rejection sampler driven by `drbg`, run the IG 10.3.A pairwise
-/// consistency test, and write the private/public key bytes to the
-/// caller-provided buffers.
+/// Retired: generates nothing. It wrote a P-384 private key to the caller as
+/// bytes.
 ///
-/// On success, writes 48 bytes (the private scalar `d` in canonical
-/// big-endian encoding, in `[1, n − 1]`) into `private_out` and 97 bytes
-/// (the SEC1 uncompressed public key `0x04 || X(48) || Y(48)` of
-/// `Q = d · G`) into `public_out`. Callers must serialise concurrent calls
-/// on the same `drbg`.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: a pointer is NULL.
+/// - `InvalidInput = 5`: a range runs past the end of the address space, or
+///   two of the DRBG handle, the 48 bytes at `private_out` and the 97 at
+///   `public_out` overlap.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: every other call, under every profile and in
+///   whatever state the DRBG is. From this function the code means that the
+///   function is retired.
 ///
-/// Returns `Ok = 0` on success, otherwise, in this order:
-/// `NullPointer = 10` if any pointer is NULL; `InvalidInput = 5` for a
-/// DRBG handle instantiated by another process and `Uninstantiated = 8`
-/// for one with no current instantiation, both checked before the module
-/// state;
-/// `NotOperational = 1` if the module is not operational;
-/// `AlgorithmRestricted = 6` if the active profile does not admit ECDH
-/// P-384 key generation; the DRBG's codes when it produces no output;
-/// `RbgOutputRejected = 35` when the scalar sampler has rejected 64 draws; and
-/// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
-/// after which the module is in its error state. On a failure nothing is
-/// written, except that a refused second copy zeroes the private key
-/// already copied.
+/// Neither output is ever written, and the DRBG is not used.
+///
+/// Deprecated: use [`oxi_ecdh_p384_private_key_new_generate_rbg`], which
+/// keeps the private key in a handle inside the library. It is removed at
+/// ABI 5, the next ABI number.
 ///
 /// # Safety
 ///
-/// `drbg` must be a live, instantiated handle. `private_out` must be
-/// a non-NULL writable pointer to ≥48 bytes. `public_out` must be a
-/// non-NULL writable pointer to ≥97 bytes. Callers MUST serialise
-/// concurrent calls on the same `drbg` pointer.
+/// None: no pointer is read or written.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdh_p384_generate_keypair(
     drbg: *mut crate::drbg::OxiHmacDrbgSha256,
     private_out: *mut u8,
     public_out: *mut u8,
 ) -> c_int {
-    if drbg.is_null() || private_out.is_null() || public_out.is_null() {
-        return R::NullPointer as c_int;
-    }
-    // SAFETY: `drbg` is a live handle nothing else reaches during this
-    // call, by contract; the borrow ends with this function.
-    let drbg_ref = match unsafe { crate::drbg::typed_drbg_access(drbg) } {
-        Ok(d) => d,
-        Err(e) => return e as c_int,
-    };
-    let (d, q) = match oxicrypt_ecdh::generate_keypair_p384(drbg_ref) {
-        Ok(pair) => pair,
-        Err(e) => return R::from(e) as c_int,
-    };
-    // SAFETY: `private_out` is valid for writes of 48 bytes by contract,
-    // and the local `d` does not overlap it.
-    if let Err(e) = unsafe { write_out(private_out, &d[..48]) } {
-        return e as c_int;
-    }
-    // SAFETY: `public_out` is valid for writes of 97 bytes by contract,
-    // and the local `q` does not overlap it.
-    if let Err(e) = unsafe { write_out(public_out, &q[..97]) } {
-        // SAFETY: `private_out` is valid for writes of 48 bytes by contract;
-        // the output already written there does not survive the failure.
-        unsafe { zero_out(private_out, 48) };
-        return e as c_int;
-    }
-    R::Ok as c_int
+    retired_generate_keypair::<48, 97>(drbg, private_out, public_out)
 }
 
 // ── DH-3072 (RFC 3526 Group 15, SP 800-56Ar3 §5.7.1.1) ───────────
@@ -15197,8 +15067,8 @@ mod partial_output_tests {
     fn second_write_refused_zeroizes_first_output() {
         setup();
         let mut drbg = ptr::null_mut();
-        let mut private = [0xA5_u8; 32];
-        let mut public = [0x5A_u8; 65];
+        let mut private = [0xA5_u8; 384];
+        let mut public = [0x5A_u8; 384];
         // SAFETY: `drbg` is a writable local and the handle is live from
         // `_new` to `_free`; both key buffers are writable locals of the
         // sizes the function writes.
@@ -15209,13 +15079,13 @@ mod partial_output_tests {
                 0
             );
             let healthy =
-                oxi_ecdh_p256_generate_keypair(drbg, private.as_mut_ptr(), public.as_mut_ptr());
+                oxi_dh3072_generate_keypair(drbg, private.as_mut_ptr(), public.as_mut_ptr());
             let written = private.iter().any(|&b| b != 0xA5 && b != 0);
             assert!(written, "the healthy call wrote no private key");
-            private = [0xA5_u8; 32];
+            private = [0xA5_u8; 384];
             WRITES_BEFORE_REFUSAL.set(Some(1));
             let refused =
-                oxi_ecdh_p256_generate_keypair(drbg, private.as_mut_ptr(), public.as_mut_ptr());
+                oxi_dh3072_generate_keypair(drbg, private.as_mut_ptr(), public.as_mut_ptr());
             crate::drbg::oxi_hmac_drbg_sha256_free(drbg);
             (healthy, refused)
         };

@@ -456,3 +456,9 @@ oxi_aes_tls13_open_key_new(const uint8_t *, uintptr_t, const uint8_t *, uint64_t
 oxi_aes_tls13_seal(OxiAesTls13Key *, uint8_t, const uint8_t *, uintptr_t, uintptr_t, uint8_t *, uintptr_t, uintptr_t *) -> int
 oxi_aes_tls13_seal_key_new(const uint8_t *, uintptr_t, const uint8_t *, OxiAesTls13Key **) -> int
 OXI_RESULT_RBG_OUTPUT_REJECTED = 35
+oxi_ecdh_p256_private_key_free(OxiEcdhP256PrivateKey *) -> void
+oxi_ecdh_p256_private_key_new_generate_rbg(OxiDrbg *, uint8_t *, OxiEcdhP256PrivateKey **) -> int
+oxi_ecdh_p256_private_key_shared_secret(OxiEcdhP256PrivateKey **, const uint8_t *, uint8_t *) -> int
+oxi_ecdh_p384_private_key_free(OxiEcdhP384PrivateKey *) -> void
+oxi_ecdh_p384_private_key_new_generate_rbg(OxiDrbg *, uint8_t *, OxiEcdhP384PrivateKey **) -> int
+oxi_ecdh_p384_private_key_shared_secret(OxiEcdhP384PrivateKey **, const uint8_t *, uint8_t *) -> int

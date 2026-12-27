@@ -361,7 +361,7 @@ int oxi_aes_tls13_open(OxiAesTls13Key *k,
  * The header also declares a typed handle per DRBG, each with _new,
  * _instantiate_from_module, _reseed_from_module and _free, and _generate
  * for the HMAC and Hash DRBGs or _generate_df for the CTR DRBGs. Of
- * these, the ECDSA, ECDH, RSA and DH-3072 functions take
+ * these, the ECDSA, RSA and DH-3072 functions take
  * OxiHmacDrbgSha256 only.
  */
 typedef struct OxiHmacDrbgSha256 OxiHmacDrbgSha256;
@@ -411,10 +411,12 @@ int  oxi_rsa_pkcs1_v15_verify_2048_sha256(const uint8_t *n_ptr,
 /* ── ECDSA P-256 ──────────────────────────────────────────────────── */
 
 /*
- * The header declares the same functions for P-384 with SHA-384, and
- * oxi_ecdsa_p256_sign_with_k and oxi_ecdsa_p384_sign_with_k, which take
- * the private scalar and the per-message secret k from the caller. Both
- * are deprecated and are removed at ABI 5.
+ * The header declares the same functions for P-384 with SHA-384. It also
+ * declares four functions that are removed at ABI 5:
+ * oxi_ecdsa_p256_sign_with_k and oxi_ecdsa_p384_sign_with_k, which took
+ * the private scalar and the per-message secret k from the caller and
+ * refuse every call, and oxi_ecdsa_p256_derive_public_key and
+ * oxi_ecdsa_p384_derive_public_key, which take the private scalar.
  */
 typedef struct OxiEcdsaP256PrivateKey OxiEcdsaP256PrivateKey;
 
@@ -466,16 +468,29 @@ int oxi_ed25519_verify(const uint8_t *public_key_ptr,
 /* ── ECDH P-256 ───────────────────────────────────────────────────── */
 
 /*
- * The shared secret is the 32-byte x-coordinate (SP 800-56Ar3
- * §5.7.1.2); pass it through a KDF before using it as keying material.
- * The header declares the same functions for P-384.
+ * A key handle serves one key agreement, and no function returns or
+ * accepts its private key. public_key_out takes the 65-byte uncompressed
+ * SEC1 public key. The shared-secret call destroys the key whatever it
+ * returns: once *key is found to be a P-256 ECDH key, the handle is
+ * zeroized and freed and *key is NULL. That is why it takes the address of
+ * the caller's pointer. The shared secret is the 32-byte x-coordinate
+ * (SP 800-56Ar3 §5.7.1.2); pass it through a KDF before using it as keying
+ * material. The free function is for a key that was not used.
+ *
+ * The header declares the same functions for P-384, and four that passed
+ * private keys as bytes: oxi_ecdh_p256_generate_keypair,
+ * oxi_ecdh_p256_compute_shared_secret and their P-384 forms. They refuse
+ * every call and are removed at ABI 5.
  */
-int oxi_ecdh_p256_generate_keypair(OxiHmacDrbgSha256 *drbg,
-                                   uint8_t *private_out,
-                                   uint8_t *public_out);
-int oxi_ecdh_p256_compute_shared_secret(const uint8_t *d_ptr,
-                                        const uint8_t *peer_public_key_ptr,
-                                        uint8_t *shared_secret_out);
+typedef struct OxiEcdhP256PrivateKey OxiEcdhP256PrivateKey;
+
+int  oxi_ecdh_p256_private_key_new_generate_rbg(OxiDrbg *drbg,
+                                                uint8_t *public_key_out,
+                                                OxiEcdhP256PrivateKey **out);
+int  oxi_ecdh_p256_private_key_shared_secret(OxiEcdhP256PrivateKey **key,
+                                             const uint8_t *peer_public_key,
+                                             uint8_t *shared_secret_out);
+void oxi_ecdh_p256_private_key_free(OxiEcdhP256PrivateKey *key);
 
 /* ── SLH-DSA ──────────────────────────────────────────────────────── */
 
@@ -554,7 +569,9 @@ const char *lama_manifest(void);
   exposed as opaque pointers.
 - Output buffers are always caller-allocated with known sizes.
 - Handles must be freed with the corresponding `_free` function, once,
-  and not while another thread uses them.
+  and not while another thread uses them. The ECDH shared-secret call
+  frees the key handle it takes and sets the caller's pointer to NULL, so
+  only an unused ECDH key goes to `_free`.
 - Passing NULL to `_free` is a no-op (safe).
 
 ## Thread safety
@@ -572,6 +589,8 @@ const char *lama_manifest(void);
 - The typed DRBG handles, such as `OxiHmacDrbgSha256`, have no such
   check. Serialise every call on one of them, or use one handle per
   thread.
+- An ECDH private-key handle has no busy flag. One thread uses it at a
+  time.
 
 ## Implementation plan
 

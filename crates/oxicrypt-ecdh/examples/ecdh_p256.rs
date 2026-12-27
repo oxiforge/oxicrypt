@@ -22,32 +22,25 @@ fn main() {
     drbg.instantiate_from_module(b"ecdh-example")
         .expect("drbg instantiate");
 
-    let alice = oxicrypt_ecdsa::EcdsaP256PrivateKey::generate(&mut drbg).expect("alice keygen");
-    let bob = oxicrypt_ecdsa::EcdsaP256PrivateKey::generate(&mut drbg).expect("bob keygen");
+    let (alice, alice_public) =
+        oxicrypt_ecdh::generate_keypair_p256(&mut drbg).expect("alice keygen");
+    let (bob, bob_public) = oxicrypt_ecdh::generate_keypair_p256(&mut drbg).expect("bob keygen");
 
-    println!(
-        "Alice pub: {}...",
-        hex(&alice.public_key().expect("public key")[..24])
+    println!("Alice pub: {}...", hex(&alice_public[..24]));
+    println!("Bob pub:   {}...", hex(&bob_public[..24]));
+
+    // Each call takes the key, which serves this one computation.
+    let secret_ab =
+        oxicrypt_ecdh::compute_shared_secret_p256(alice, &bob_public).expect("ecdh alice->bob");
+    let secret_ba =
+        oxicrypt_ecdh::compute_shared_secret_p256(bob, &alice_public).expect("ecdh bob->alice");
+
+    assert_eq!(
+        secret_ab.as_bytes(),
+        secret_ba.as_bytes(),
+        "shared secrets must match"
     );
-    println!(
-        "Bob pub:   {}...",
-        hex(&bob.public_key().expect("public key")[..24])
-    );
-
-    let secret_ab = oxicrypt_ecdh::compute_shared_secret_p256(
-        alice.private_scalar().expect("private scalar"),
-        &bob.public_key().expect("public key"),
-    )
-    .expect("ecdh alice->bob");
-
-    let secret_ba = oxicrypt_ecdh::compute_shared_secret_p256(
-        bob.private_scalar().expect("private scalar"),
-        &alice.public_key().expect("public key"),
-    )
-    .expect("ecdh bob->alice");
-
-    assert_eq!(secret_ab, secret_ba, "shared secrets must match");
-    println!("Shared:    {}", hex(&secret_ab));
+    println!("Shared:    {}", hex(secret_ab.as_bytes()));
     println!("Match:     OK");
 }
 

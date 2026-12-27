@@ -174,16 +174,21 @@ impl Fp384 {
     /// Encode to a big-endian 48-byte string, the canonical SEC1
     /// field element representation.
     pub fn to_bytes(&self) -> [u8; 48] {
+        let mut out = [0u8; 48];
+        self.to_bytes_into(&mut out);
+        out
+    }
+
+    /// [`Fp384::to_bytes`], written to `out`.
+    pub(crate) fn to_bytes_into(&self, out: &mut [u8; 48]) {
         // Convert out of Montgomery form: mont_mul(x, 1).
         let mut canonical = Wiped::<6>::new(WipedLimbs::Canonical);
         mont_mul(&self.limbs, &[1, 0, 0, 0, 0, 0], &mut canonical.limbs);
 
-        let mut out = [0u8; 48];
         for i in 0..6 {
             let off = 40 - 8 * i;
             out[off..off + 8].copy_from_slice(&canonical.limbs[i].to_be_bytes());
         }
-        out
     }
 
     /// Field addition, `self + other mod p`.

@@ -17,12 +17,16 @@ workspace = true
 
 [features]
 default = []
-# The test seams `oxicrypt_ecdsa::seam`, which corrupt the next generated
-# public key before its pairwise consistency test, make a power-up self-test
-# fail, and fail the module during the next verification, and the counters by
-# which the crate's tests observe zeroization. Default OFF, and enabled by no
-# shipped build.
+# The test seams `oxicrypt_ecdsa::seam` and `oxicrypt_ecdsa::ecdh::seam`,
+# which make the conditional and power-up self-tests fail, a generator's
+# output be rejected, and the module fail between the work of a service and
+# its final state check, and the counters by which tests observe
+# zeroization. Default OFF, and enabled by no shipped build.
 fault-injection = []
+# The ECDH primitive on a private key the caller supplies, for ACVP and the
+# constant-time harness, and the vectors of the ECDH self-tests, for the test
+# that checks them. Default OFF, and enabled by no shipped build.
+testing-interfaces = []
 
 [dependencies]
 oxicrypt-module = { workspace = true }

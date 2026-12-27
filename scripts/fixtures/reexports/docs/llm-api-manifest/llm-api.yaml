@@ -1,0 +1,7 @@
+# The manifest of the fixture: one item listed under each crate.
+functions:
+  - name: listed_in_front
+    module: fixture-front
+
+  - name: listed_in_declares
+    module: fixture-declares

@@ -148,7 +148,7 @@ modules:
       - oxicrypt-drbg
 
   - name: oxicrypt-ecdsa
-    description: ECDSA P-256 and P-384 sign/verify/keygen with DRBG-backed rejection sampling and pairwise consistency tests.
+    description: ECDSA P-256 and P-384 sign/verify/keygen with DRBG-backed rejection sampling and pairwise consistency tests, and the ECDH implementation that oxicrypt-ecdh re-exports.
     no_std: true
     depends_on:
       - oxicrypt-module
@@ -156,10 +156,9 @@ modules:
       - oxicrypt-drbg
 
   - name: oxicrypt-ecdh
-    description: ECDH P-256 and P-384 CDH shared secret (SP 800-56Ar3).
+    description: Ephemeral ECDH on P-256 and P-384 up to the shared secret (SP 800-56A Rev. 3), re-exported from oxicrypt-ecdsa, whose ecdh module holds the implementation.
     no_std: true
     depends_on:
-      - oxicrypt-module
       - oxicrypt-ecdsa
 
   - name: oxicrypt-dh
@@ -711,7 +710,7 @@ types:
       - name: InvalidInput
         description: "An argument the function does not accept: an invalid domain element, a length out of range, overlapping ranges, a range past the end of the address space, a NULL optional pointer with a non-zero length, a key handle of another mode, a DRBG handle inherited across fork, a TLS record key handle that another process built or that was built for the other direction, or a mac_len of oxi_hmac_verify that is not the MAC length."
       - name: AlgorithmRestricted
-        description: The active algorithm profile does not admit the service, or the DRBG passed to it.
+        description: The active algorithm profile does not admit the service, or the DRBG passed to it, or the function is a retired one, which returns this code under every profile.
       - name: NotImplemented
         description: No service returns this error.
       - name: Uninstantiated
@@ -1822,6 +1821,36 @@ types:
     kind: opaque
     module: oxicrypt-ffi
     description: Opaque ECDSA P-384 private-key handle that passed an IG 10.3.A pairwise consistency test at construction; carries the 48-byte scalar d and 97-byte SEC1 public key Q, and zeroises d on drop.
+
+  - name: EcdhP256PrivateKey
+    kind: struct
+    module: oxicrypt-ecdh
+    description: "The private key of one P-256 key agreement, made by generate_keypair_p256 and consumed by compute_shared_secret_p256; it has no constructor from bytes and no accessor, is neither Clone nor Copy, prints its type name alone and wipes itself on drop."
+
+  - name: EcdhP384PrivateKey
+    kind: struct
+    module: oxicrypt-ecdh
+    description: "The private key of one P-384 key agreement, made by generate_keypair_p384 and consumed by compute_shared_secret_p384; it has no constructor from bytes and no accessor, is neither Clone nor Copy, prints its type name alone and wipes itself on drop."
+
+  - name: SharedSecretP256
+    kind: struct
+    module: oxicrypt-ecdh
+    description: "The 32-byte shared secret Z of a P-256 key agreement, read with as_bytes as the input of a key derivation; it prints its type name alone and wipes itself on drop."
+
+  - name: SharedSecretP384
+    kind: struct
+    module: oxicrypt-ecdh
+    description: "The 48-byte shared secret Z of a P-384 key agreement, read with as_bytes as the input of a key derivation; it prints its type name alone and wipes itself on drop."
+
+  - name: OxiEcdhP256PrivateKey
+    kind: opaque
+    module: oxicrypt-ffi
+    description: "Opaque private-key handle of one ECDH P-256 key agreement, whose first field is a module-written header naming its type; one shared-secret call consumes it, no function returns or accepts its bytes, and it is zeroized before its memory is released."
+
+  - name: OxiEcdhP384PrivateKey
+    kind: opaque
+    module: oxicrypt-ffi
+    description: "Opaque private-key handle of one ECDH P-384 key agreement, whose first field is a module-written header naming its type; one shared-secret call consumes it, no function returns or accepts its bytes, and it is zeroized before its memory is released."
 
   - name: OxiAesGcmKey
     kind: opaque
@@ -11371,38 +11400,38 @@ functions:
 
   - name: compute_shared_secret_p256
     module: oxicrypt-ecdh
-    description: Compute ECDH P-256 shared secret (SP 800-56Ar3 CDH); returns the x-coordinate of d * Q.
+    description: Compute the ECDH P-256 shared secret Z (SP 800-56A Rev. 3 §5.7.1.2) of a private key and the peer's public key; takes the key by value and destroys it whatever the result is, so a key serves one agreement.
     signature: >-
-      pub fn compute_shared_secret_p256(d: &[u8; 32], peer_pk: &[u8; 65])
-      -> Result<[u8; 32], Error>
+      pub fn compute_shared_secret_p256(key: EcdhP256PrivateKey,
+      peer_public_key: &[u8; 65]) -> Result<SharedSecretP256, Error>
     parameters:
-      - name: d
-        type: "&[u8; 32]"
+      - name: key
+        type: EcdhP256PrivateKey
         direction: in
-        description: Our private scalar (big-endian).
-        constraints:
-          size: 32
-          encoding: big-endian
-      - name: peer_pk
+        description: The private key from generate_keypair_p256; consumed.
+      - name: peer_public_key
         type: "&[u8; 65]"
         direction: in
-        description: Peer's uncompressed SEC1 public key (0x04 || X || Y); point validation performed internally.
+        description: Peer's uncompressed SEC1 public key (0x04 || X || Y); the call runs full validation of it (SP 800-56A Rev. 3 §5.6.2.3.3).
         constraints:
           size: 65
           encoding: "SEC1 uncompressed (first byte must be 0x04)"
     returns:
-      type: "Result<[u8; 32], Error>"
-      description: 32-byte shared secret (x-coordinate); feed to a KDF, do NOT use directly as a key.
+      type: "Result<SharedSecretP256, Error>"
+      description: The 32-byte shared secret in a type that wipes itself on drop; feed SharedSecretP256::as_bytes to a KDF, do NOT use it directly as a key.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational at entry, or it left Operational during the call, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: ECDH-P-256 blocked by active profile.
         - name: InvalidInput
-          condition: Peer public key fails point validation.
+          condition: Peer public key fails full validation.
     preconditions:
       - description: Module must be Operational.
       - description: Peer public key must be a valid P-256 point.
     postconditions:
-      - description: Returns the x-coordinate of d * peer_pk; the caller MUST pass this through a KDF before use as keying material.
+      - description: Returns the x-coordinate of d * peer_public_key; the caller MUST pass this through a KDF before use as keying material.
+      - description: The private key is wiped, on every return.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11412,50 +11441,50 @@ functions:
     pitfalls:
       - description: The raw ECDH shared secret must not be used directly as a symmetric key; always derive through a KDF (HKDF, SP 800-56Cr2).
         wrong: |
-          let key_bytes = compute_shared_secret_p256(&d, &pk)?;
+          let z = compute_shared_secret_p256(key, &peer_public_key)?;
           let mut aes_key = GcmKey::new();
-          aes_key.set_key(&key_bytes)?;  // WRONG — no KDF
+          aes_key.set_key(z.as_bytes())?;  // WRONG — no KDF
         right: |
-          let z = compute_shared_secret_p256(&d, &pk)?;
+          let z = compute_shared_secret_p256(key, &peer_public_key)?;
           let mut okm = [0u8; 32];
-          hkdf_sha256(&salt, &z, &info, &mut okm)?;
+          hkdf_sha256(&salt, z.as_bytes(), &info, &mut okm)?;
           let mut aes_key = GcmKey::new();
           aes_key.set_key(&okm)?;
 
   - name: compute_shared_secret_p384
     module: oxicrypt-ecdh
-    description: Compute ECDH P-384 shared secret (SP 800-56Ar3 CDH); returns the x-coordinate of d * Q.
+    description: Compute the ECDH P-384 shared secret Z (SP 800-56A Rev. 3 §5.7.1.2) of a private key and the peer's public key; takes the key by value and destroys it whatever the result is, so a key serves one agreement.
     signature: >-
-      pub fn compute_shared_secret_p384(d: &[u8; 48], peer_pk: &[u8; 97])
-      -> Result<[u8; 48], Error>
+      pub fn compute_shared_secret_p384(key: EcdhP384PrivateKey,
+      peer_public_key: &[u8; 97]) -> Result<SharedSecretP384, Error>
     parameters:
-      - name: d
-        type: "&[u8; 48]"
+      - name: key
+        type: EcdhP384PrivateKey
         direction: in
-        description: Our private scalar (big-endian).
-        constraints:
-          size: 48
-          encoding: big-endian
-      - name: peer_pk
+        description: The private key from generate_keypair_p384; consumed.
+      - name: peer_public_key
         type: "&[u8; 97]"
         direction: in
-        description: Peer's uncompressed SEC1 public key (0x04 || X || Y); point validation performed internally.
+        description: Peer's uncompressed SEC1 public key (0x04 || X || Y); the call runs full validation of it (SP 800-56A Rev. 3 §5.6.2.3.3).
         constraints:
           size: 97
           encoding: "SEC1 uncompressed (first byte must be 0x04)"
     returns:
-      type: "Result<[u8; 48], Error>"
-      description: 48-byte shared secret (x-coordinate); feed to a KDF, do NOT use directly as a key.
+      type: "Result<SharedSecretP384, Error>"
+      description: The 48-byte shared secret in a type that wipes itself on drop; feed SharedSecretP384::as_bytes to a KDF, do NOT use it directly as a key.
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational at entry, or it left Operational during the call, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: ECDH-P-384 blocked by active profile.
         - name: InvalidInput
-          condition: Peer public key fails point validation.
+          condition: Peer public key fails full validation.
     preconditions:
       - description: Module must be Operational.
       - description: Peer public key must be a valid P-384 point.
     postconditions:
-      - description: Returns the x-coordinate of d * peer_pk; the caller MUST pass this through a KDF before use as keying material.
+      - description: Returns the x-coordinate of d * peer_public_key; the caller MUST pass this through a KDF before use as keying material.
+      - description: The private key is wiped, on every return.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -11465,34 +11494,34 @@ functions:
 
   - name: generate_keypair_p256
     module: oxicrypt-ecdh
-    description: Generate a fresh ECDH P-256 key pair (d, Q) via the FIPS 186-5 §A.2.2 rejection sampler driven by the supplied DRBG, then run the IG 10.3.A pairwise consistency test before returning.
+    description: Generate an ECDH P-256 key pair for one key agreement via the SP 800-56A Rev. 3 §5.6.1.2.2 rejection sampler driven by the supplied generator, validate its public key in full and run the IG 10.3.A pairwise consistency test before returning.
     signature: >-
-      pub fn generate_keypair_p256<R: Rbg>(drbg: &mut R)
-      -> Result<([u8; 32], [u8; 65]), Error>
+      pub fn generate_keypair_p256<R: Rbg>(rbg: &mut R)
+      -> Result<(EcdhP256PrivateKey, [u8; 65]), Error>
     parameters:
-      - name: drbg
+      - name: rbg
         type: "&mut R"
         direction: inout
         description: "Any random bit generator implementing oxicrypt_module::Rbg (R: Rbg), such as a module-seeded DRBG, used for scalar sampling; it may be reused for subsequent calls."
     returns:
-      type: "Result<([u8; 32], [u8; 65]), Error>"
-      description: "On success returns (d, Q): d the 32-byte private scalar in [1, n-1], Q the 65-byte SEC1 uncompressed public key of d*G."
+      type: "Result<(EcdhP256PrivateKey, [u8; 65]), Error>"
+      description: "On success returns the private key, which no function returns as bytes, and the 65-byte SEC1 uncompressed public key for the peer."
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational at entry, or it left Operational during the call.
         - name: AlgorithmRestricted
           condition: ECDH-P-256 blocked by active profile.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ECDH P-256 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
+          condition: 'The new public key failed full validation, reason "ECDH P-256 public-key validation", or the pairwise consistency test failed, reason "ECDH P-256 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
         - name: Rbg
           condition: The generator produced no output, or gave 64 outputs in a row that the scalar sampler rejects (RbgError::OutputRejected).
         - name: RbgTooWeak
           condition: The generator reports a security strength below 128 bits (oxicrypt_ecdh::RBG_STRENGTH_BITS); returned before any draw.
     preconditions:
       - description: Module must be Operational.
-      - description: DRBG handle must be live and instantiated.
+      - description: The generator must be instantiated.
     postconditions:
-      - description: Returns a freshly sampled (d, Q) pair that has passed the IG 10.3.A pairwise consistency test, with Q = d*G.
+      - description: Returns a freshly sampled pair whose public key passed full validation and which passed the IG 10.3.A pairwise consistency test.
     thread_safety: not-thread-safe-on-shared-drbg
     security:
       constant_time: true
@@ -11502,34 +11531,34 @@ functions:
 
   - name: generate_keypair_p384
     module: oxicrypt-ecdh
-    description: Generate a fresh ECDH P-384 key pair via the FIPS 186-5 §A.2.2 rejection sampler, with the IG 10.3.A PCT against the RFC 5903 §8.2 responder keypair.
+    description: Generate an ECDH P-384 key pair for one key agreement via the SP 800-56A Rev. 3 §5.6.1.2.2 rejection sampler driven by the supplied generator, validate its public key in full and run the IG 10.3.A pairwise consistency test before returning.
     signature: >-
-      pub fn generate_keypair_p384<R: Rbg>(drbg: &mut R)
-      -> Result<([u8; 48], [u8; 97]), Error>
+      pub fn generate_keypair_p384<R: Rbg>(rbg: &mut R)
+      -> Result<(EcdhP384PrivateKey, [u8; 97]), Error>
     parameters:
-      - name: drbg
+      - name: rbg
         type: "&mut R"
         direction: inout
         description: "Any random bit generator implementing oxicrypt_module::Rbg (R: Rbg), such as a module-seeded DRBG."
     returns:
-      type: "Result<([u8; 48], [u8; 97]), Error>"
-      description: "On success returns (d, Q): d the 48-byte private scalar in [1, n-1], Q the 97-byte SEC1 uncompressed public key of d*G."
+      type: "Result<(EcdhP384PrivateKey, [u8; 97]), Error>"
+      description: "On success returns the private key, which no function returns as bytes, and the 97-byte SEC1 uncompressed public key for the peer."
       error_variants:
         - name: NotOperational
-          condition: Module not initialized.
+          condition: Module not operational at entry, or it left Operational during the call.
         - name: AlgorithmRestricted
           condition: ECDH-P-384 blocked by active profile.
         - name: ConditionalTestFailed
-          condition: 'The pairwise consistency test failed, reason "ECDH P-384 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
+          condition: 'The new public key failed full validation, reason "ECDH P-384 public-key validation", or the pairwise consistency test failed, reason "ECDH P-384 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
         - name: Rbg
           condition: The generator produced no output, or gave 64 outputs in a row that the scalar sampler rejects (RbgError::OutputRejected).
         - name: RbgTooWeak
           condition: The generator reports a security strength below 192 bits (oxicrypt_ecdh::P384_RBG_STRENGTH_BITS); returned before any draw.
     preconditions:
       - description: Module must be Operational.
-      - description: DRBG handle must be live and instantiated.
+      - description: The generator must be instantiated.
     postconditions:
-      - description: Returns a freshly sampled (d, Q) pair that has passed the IG 10.3.A PCT, with Q = d*G.
+      - description: Returns a freshly sampled pair whose public key passed full validation and which passed the IG 10.3.A pairwise consistency test.
     thread_safety: not-thread-safe-on-shared-drbg
     security:
       constant_time: true
@@ -11537,33 +11566,20 @@ functions:
       fips_approved: true
       fips_gate: Operational
 
+  - name: self_test_p384
+    module: oxicrypt-ecdh
+    description: Run the P-384 known-answer test, the RFC 5903 §8.2 vectors in both directions and the refusal of an altered public key; KATS holds it and module initialization runs it.
+    signature: "pub fn self_test_p384() -> Result<(), SelfTestFailure>"
+    returns:
+      type: "Result<(), SelfTestFailure>"
+      description: "Ok when every answer matches, otherwise the failure that names the test."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
   # ── Classical key-generation fault seams ────────────────────────
-
-  - name: "seam::corrupt_next_pk"
-    module: oxicrypt-ecdh
-    description: "Arms the next ECDH key generation in the process, P-256 or P-384, through generate_keypair_p256 or generate_keypair_p384, to flip byte 1 of the encoded public key (the first x-coordinate byte) before its pairwise consistency test, which then fails and puts the module in its error state; available with the fault-injection feature or in the crate's own tests."
-    signature: "pub fn corrupt_next_pk()"
-    returns:
-      type: "()"
-      description: "Nothing."
-    thread_safety: thread-safe
-    security:
-      constant_time: false
-      handles_secrets: false
-      fips_approved: false
-
-  - name: "seam::disarm"
-    module: oxicrypt-ecdh
-    description: "Disarms seam::corrupt_next_pk, so the next key generation takes its production path; available with the fault-injection feature or in the crate's own tests."
-    signature: "pub fn disarm()"
-    returns:
-      type: "()"
-      description: "Nothing."
-    thread_safety: thread-safe
-    security:
-      constant_time: false
-      handles_secrets: false
-      fips_approved: false
 
   - name: "seam::corrupt_next_pk"
     module: oxicrypt-ecdsa
@@ -21056,7 +21072,7 @@ functions:
 
   - name: oxi_ecdsa_p256_derive_public_key
     module: oxicrypt-ffi
-    description: Derive the uncompressed SEC1 public key for an ECDSA P-256 private scalar (FIPS 186-5 §6.2.1); reads 32 bytes from d_ptr, writes 65 bytes (0x04 || X(32) || Y(32)) into public_key_out.
+    description: Derive the uncompressed SEC1 public key for an ECDSA P-256 private scalar (FIPS 186-5 §6.2.1), with no pairwise consistency test; deprecated, with no replacement in this release, and removed at ABI 5; reads 32 bytes from d_ptr, writes 65 bytes (0x04 || X(32) || Y(32)) into public_key_out.
     signature: >-
       int oxi_ecdsa_p256_derive_public_key(const uint8_t *d_ptr, uint8_t *public_key_out)
     parameters:
@@ -21087,7 +21103,7 @@ functions:
 
   - name: oxi_ecdsa_p256_sign_with_k
     module: oxicrypt-ffi
-    description: "Deprecated ECDSA P-256 signing of a raw message with a per-message secret k from the caller (FIPS 186-5 §6.4.1), removed at ABI 5 and replaced by oxi_ecdsa_p256_private_key_sign_sha256 on a key handle; k must be uniformly random in [1, n-1], which the FFI cannot enforce."
+    description: "Retired ECDSA P-256 signing with a per-message secret k from the caller, which refuses every call, is replaced by oxi_ecdsa_p256_private_key_sign_sha256 on a key handle and is removed at ABI 5."
     signature: >-
       int oxi_ecdsa_p256_sign_with_k(const uint8_t *d_ptr,
       const uint8_t *msg_ptr, size_t msg_len,
@@ -21096,37 +21112,38 @@ functions:
       - name: d_ptr
         type: const uint8_t *
         direction: in
-        description: 32-byte private scalar
+        description: 32 bytes, never read
       - name: msg_ptr
         type: const uint8_t *
         direction: in
+        description: msg_len bytes, never read
       - name: msg_len
         type: size_t
         direction: in
       - name: k_ptr
         type: const uint8_t *
         direction: in
-        description: 32-byte uniformly-random per-message secret
+        description: 32 bytes, never read
       - name: sig_out
         type: uint8_t *
         direction: out
-        description: Output buffer >= 64 bytes; receives r(32) || s(32)
+        description: 64 bytes, never written
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      description: "OxiResult discriminant: never Ok; the first of the error variants below."
       error_variants:
-        - name: InvalidInput
-          condition: An argument was not a valid domain element, such as a scalar out of range or a point not on the curve.
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: d_ptr, k_ptr or sig_out is NULL, or msg_ptr is NULL with a non-zero msg_len.
+        - name: InvalidInput
+          condition: msg_len exceeds SIZE_MAX / 2, a range runs past the end of the address space, or the output overlaps an input.
+        - name: NotOperational
+          condition: The module is not operational.
         - name: AlgorithmRestricted
-          condition: The active algorithm profile does not permit this service.
+          condition: Every other call, under every profile; the function is retired.
     security:
       constant_time: true
-      handles_secrets: true
-      fips_approved: true
+      handles_secrets: false
+      fips_approved: false
 
   - name: oxi_ecdsa_p256_verify
     module: oxicrypt-ffi
@@ -21171,7 +21188,7 @@ functions:
 
   - name: oxi_ecdsa_p384_derive_public_key
     module: oxicrypt-ffi
-    description: Derive the uncompressed SEC1 public key for an ECDSA P-384 private scalar (FIPS 186-5 §6.2.1); reads 48 bytes from d_ptr, writes 97 bytes (0x04 || X(48) || Y(48)) into public_key_out.
+    description: Derive the uncompressed SEC1 public key for an ECDSA P-384 private scalar (FIPS 186-5 §6.2.1), with no pairwise consistency test; deprecated, with no replacement in this release, and removed at ABI 5; reads 48 bytes from d_ptr, writes 97 bytes (0x04 || X(48) || Y(48)) into public_key_out.
     signature: >-
       int oxi_ecdsa_p384_derive_public_key(const uint8_t *d_ptr, uint8_t *public_key_out)
     parameters:
@@ -21202,7 +21219,7 @@ functions:
 
   - name: oxi_ecdsa_p384_sign_with_k
     module: oxicrypt-ffi
-    description: "Deprecated ECDSA P-384 signing of a raw message with a per-message secret k from the caller (FIPS 186-5 §6.4.1), removed at ABI 5 and replaced by oxi_ecdsa_p384_private_key_sign_sha384 on a key handle; k must be uniformly random in [1, n-1], which the FFI cannot enforce."
+    description: "Retired ECDSA P-384 signing with a per-message secret k from the caller, which refuses every call, is replaced by oxi_ecdsa_p384_private_key_sign_sha384 on a key handle and is removed at ABI 5."
     signature: >-
       int oxi_ecdsa_p384_sign_with_k(const uint8_t *d_ptr,
       const uint8_t *msg_ptr, size_t msg_len,
@@ -21211,37 +21228,38 @@ functions:
       - name: d_ptr
         type: const uint8_t *
         direction: in
-        description: 48-byte private scalar
+        description: 48 bytes, never read
       - name: msg_ptr
         type: const uint8_t *
         direction: in
+        description: msg_len bytes, never read
       - name: msg_len
         type: size_t
         direction: in
       - name: k_ptr
         type: const uint8_t *
         direction: in
-        description: 48-byte uniformly-random per-message secret
+        description: 48 bytes, never read
       - name: sig_out
         type: uint8_t *
         direction: out
-        description: Output buffer >= 96 bytes; receives r(48) || s(48)
+        description: 96 bytes, never written
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      description: "OxiResult discriminant: never Ok; the first of the error variants below."
       error_variants:
-        - name: InvalidInput
-          condition: An argument was not a valid domain element, such as a scalar out of range or a point not on the curve.
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: d_ptr, k_ptr or sig_out is NULL, or msg_ptr is NULL with a non-zero msg_len.
+        - name: InvalidInput
+          condition: msg_len exceeds SIZE_MAX / 2, a range runs past the end of the address space, or the output overlaps an input.
+        - name: NotOperational
+          condition: The module is not operational.
         - name: AlgorithmRestricted
-          condition: The active algorithm profile does not permit this service.
+          condition: Every other call, under every profile; the function is retired.
     security:
       constant_time: true
-      handles_secrets: true
-      fips_approved: true
+      handles_secrets: false
+      fips_approved: false
 
   - name: oxi_ecdsa_p384_verify
     module: oxicrypt-ffi
@@ -21665,11 +21683,223 @@ functions:
       handles_secrets: false
       fips_approved: true
 
-  # ECDH (SP 800-56Ar3 §5.7.1.2) — stateless entry points, one per curve.
+  # ECDH (SP 800-56A Rev. 3 §5.7.1.2) — private keys in handles that one agreement consumes.
+
+  - name: oxi_ecdh_p256_private_key_new_generate_rbg
+    module: oxicrypt-ffi
+    description: Generate a P-256 key pair for one key agreement from an instantiated DRBG handle, write its 65-byte public key and put the private key's handle in *out; the public key passes full validation and the pair an IG 10.3.A pairwise consistency test first.
+    signature: >-
+      int oxi_ecdh_p256_private_key_new_generate_rbg(OxiDrbg *drbg,
+      uint8_t *public_key_out, OxiEcdhP256PrivateKey **out)
+    parameters:
+      - name: drbg
+        type: OxiDrbg *
+        direction: in
+        description: Live, instantiated DRBG handle from a _new_rbg function
+      - name: public_key_out
+        type: uint8_t *
+        direction: out
+        description: Output buffer >= 65 bytes; receives the SEC1 uncompressed public key (0x04 || X || Y)
+      - name: out
+        type: OxiEcdhP256PrivateKey **
+        direction: out
+        description: Receives the handle, which oxi_ecdh_p256_private_key_shared_secret consumes or oxi_ecdh_p256_private_key_free releases
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, with the pair wiped, *out not written, and public_key_out not written or zeroed."
+      error_variants:
+        - name: NullPointer
+          condition: A pointer is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "A range runs past the end of the address space or two ranges overlap, checked before the module state; or the DRBG handle is inherited from another process."
+        - name: NotOperational
+          condition: The module is not operational, or it failed during the call.
+        - name: Internal
+          condition: No memory for the handle.
+        - name: AlgorithmRestricted
+          condition: The active profile does not admit ECDH on P-256, or does not admit the DRBG.
+        - name: Busy
+          condition: The DRBG handle is in use, or its reseed finds the entropy source busy.
+        - name: Uninstantiated
+          condition: The DRBG has no current instantiation.
+        - name: EntropyUnavailable
+          condition: The DRBG's reseed failed; the module has entered its error state.
+        - name: RbgOutputRejected
+          condition: The scalar sampler rejected 64 outputs of the DRBG in a row; a working DRBG does not cause this.
+        - name: ConditionalTestFailed
+          condition: The new public key failed full validation or the pair its pairwise consistency test; the module has entered its error state.
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_ecdh_p256_private_key_shared_secret
+    module: oxicrypt-ffi
+    description: "Compute the P-256 shared secret Z (SP 800-56A Rev. 3 §5.7.1.2), the input of an approved KDF, from the private key at *key and the peer's public key, and destroy the key: once *key is found to be a P-256 ECDH key, every return wipes and frees it and sets *key to NULL."
+    signature: >-
+      int oxi_ecdh_p256_private_key_shared_secret(OxiEcdhP256PrivateKey **key,
+      const uint8_t *peer_public_key, uint8_t *shared_secret_out)
+    parameters:
+      - name: key
+        type: OxiEcdhP256PrivateKey **
+        direction: inout
+        description: Address of the caller's handle pointer; *key is NULL after the call unless it was a handle of another type
+      - name: peer_public_key
+        type: const uint8_t *
+        direction: in
+        description: 65-byte SEC1 uncompressed peer public key (0x04 || X || Y), validated in full
+      - name: shared_secret_out
+        type: uint8_t *
+        direction: out
+        description: Output buffer >= 32 bytes; receives Z, the big-endian x-coordinate, and is not written on an error, except that bytes it shares with *key or with the handle change when *key becomes NULL and the handle is wiped and freed
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key or *key is NULL, checked first; or another pointer is NULL, after which the key is gone.
+        - name: InvalidInput
+          condition: "*key is a handle of another type, which is left alone; or a range runs past the end of the address space or overlaps another, checked before the module state; or the peer's public key fails validation or the shared point is the identity."
+        - name: NotOperational
+          condition: The module is not operational, or it failed during the call, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active profile does not admit ECDH on P-256.
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+    pitfalls:
+      - description: A refused call ends the key too, so a retry needs a new key pair and a new public key for the peer.
+
+  - name: oxi_ecdh_p256_private_key_free
+    module: oxicrypt-ffi
+    description: Zeroize and free a P-256 ECDH private key that was not used; NULL is a no-op, and a handle of another type is not freed and stays live.
+    signature: >-
+      void oxi_ecdh_p256_private_key_free(OxiEcdhP256PrivateKey *key)
+    parameters:
+      - name: key
+        type: OxiEcdhP256PrivateKey *
+        direction: in
+        description: The handle, or NULL
+    returns:
+      type: void
+      description: "Nothing."
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_ecdh_p384_private_key_new_generate_rbg
+    module: oxicrypt-ffi
+    description: Generate a P-384 key pair for one key agreement from an instantiated DRBG handle of at least 192 bits of security strength, write its 97-byte public key and put the private key's handle in *out; the public key passes full validation and the pair an IG 10.3.A pairwise consistency test first.
+    signature: >-
+      int oxi_ecdh_p384_private_key_new_generate_rbg(OxiDrbg *drbg,
+      uint8_t *public_key_out, OxiEcdhP384PrivateKey **out)
+    parameters:
+      - name: drbg
+        type: OxiDrbg *
+        direction: in
+        description: Live, instantiated DRBG handle from a _new_rbg function
+      - name: public_key_out
+        type: uint8_t *
+        direction: out
+        description: Output buffer >= 97 bytes; receives the SEC1 uncompressed public key (0x04 || X || Y)
+      - name: out
+        type: OxiEcdhP384PrivateKey **
+        direction: out
+        description: Receives the handle, which oxi_ecdh_p384_private_key_shared_secret consumes or oxi_ecdh_p384_private_key_free releases
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise the first of the error variants below, with the pair wiped, *out not written, and public_key_out not written or zeroed."
+      error_variants:
+        - name: NullPointer
+          condition: A pointer is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "A range runs past the end of the address space or two ranges overlap, checked before the module state; or the DRBG handle is inherited from another process."
+        - name: NotOperational
+          condition: The module is not operational, or it failed during the call.
+        - name: Internal
+          condition: No memory for the handle.
+        - name: AlgorithmRestricted
+          condition: The active profile does not admit ECDH on P-384, or does not admit the DRBG.
+        - name: Busy
+          condition: The DRBG handle is in use, or its reseed finds the entropy source busy.
+        - name: RbgTooWeak
+          condition: The DRBG has less than 192 bits of security strength.
+        - name: Uninstantiated
+          condition: The DRBG has no current instantiation.
+        - name: EntropyUnavailable
+          condition: The DRBG's reseed failed; the module has entered its error state.
+        - name: RbgOutputRejected
+          condition: The scalar sampler rejected 64 outputs of the DRBG in a row; a working DRBG does not cause this.
+        - name: ConditionalTestFailed
+          condition: The new public key failed full validation or the pair its pairwise consistency test; the module has entered its error state.
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+
+  - name: oxi_ecdh_p384_private_key_shared_secret
+    module: oxicrypt-ffi
+    description: "Compute the P-384 shared secret Z (SP 800-56A Rev. 3 §5.7.1.2), the input of an approved KDF, from the private key at *key and the peer's public key, and destroy the key: once *key is found to be a P-384 ECDH key, every return wipes and frees it and sets *key to NULL."
+    signature: >-
+      int oxi_ecdh_p384_private_key_shared_secret(OxiEcdhP384PrivateKey **key,
+      const uint8_t *peer_public_key, uint8_t *shared_secret_out)
+    parameters:
+      - name: key
+        type: OxiEcdhP384PrivateKey **
+        direction: inout
+        description: Address of the caller's handle pointer; *key is NULL after the call unless it was a handle of another type
+      - name: peer_public_key
+        type: const uint8_t *
+        direction: in
+        description: 97-byte SEC1 uncompressed peer public key (0x04 || X || Y), validated in full
+      - name: shared_secret_out
+        type: uint8_t *
+        direction: out
+        description: Output buffer >= 48 bytes; receives Z, the big-endian x-coordinate, and is not written on an error, except that bytes it shares with *key or with the handle change when *key becomes NULL and the handle is wiped and freed
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: key or *key is NULL, checked first; or another pointer is NULL, after which the key is gone.
+        - name: InvalidInput
+          condition: "*key is a handle of another type, which is left alone; or a range runs past the end of the address space or overlaps another, checked before the module state; or the peer's public key fails validation or the shared point is the identity."
+        - name: NotOperational
+          condition: The module is not operational, or it failed during the call, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active profile does not admit ECDH on P-384.
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+    pitfalls:
+      - description: A refused call ends the key too, so a retry needs a new key pair and a new public key for the peer.
+
+  - name: oxi_ecdh_p384_private_key_free
+    module: oxicrypt-ffi
+    description: Zeroize and free a P-384 ECDH private key that was not used; NULL is a no-op, and a handle of another type is not freed and stays live.
+    signature: >-
+      void oxi_ecdh_p384_private_key_free(OxiEcdhP384PrivateKey *key)
+    parameters:
+      - name: key
+        type: OxiEcdhP384PrivateKey *
+        direction: in
+        description: The handle, or NULL
+    returns:
+      type: void
+      description: "Nothing."
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: true
+
+  # The ECDH functions on raw private keys, which refuse every call and are removed at ABI 5.
 
   - name: oxi_ecdh_p256_compute_shared_secret
     module: oxicrypt-ffi
-    description: Compute the SP 800-56Ar3 §5.7.1.2 ECC CDH shared secret for P-256, Z = x(d * Q); reads 32 bytes from d_ptr and 65 bytes from peer_public_key_ptr, writes the 32-byte big-endian x-coordinate into shared_secret_out.
+    description: Retired ECDH P-256 shared secret of a private key passed as bytes, which refuses every call, is replaced by oxi_ecdh_p256_private_key_shared_secret and is removed at ABI 5.
     signature: >-
       int oxi_ecdh_p256_compute_shared_secret(const uint8_t *d_ptr,
       const uint8_t *peer_public_key_ptr,
@@ -21678,35 +21908,35 @@ functions:
       - name: d_ptr
         type: const uint8_t *
         direction: in
-        description: 32-byte private scalar (the secret material)
+        description: 32 bytes, never read
       - name: peer_public_key_ptr
         type: const uint8_t *
         direction: in
-        description: 65-byte SEC1 uncompressed peer public key (0x04 || X || Y)
+        description: 65 bytes, never read
       - name: shared_secret_out
         type: uint8_t *
         direction: out
-        description: Output buffer >= 32 bytes; receives the raw shared-secret x-coordinate
+        description: 32 bytes, never written
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      description: "OxiResult discriminant: never Ok; the first of the error variants below."
       error_variants:
-        - name: InvalidInput
-          condition: An argument was not a valid domain element, such as a scalar out of range or a point not on the curve.
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: A pointer is NULL.
+        - name: InvalidInput
+          condition: A range runs past the end of the address space, or the output overlaps an input.
+        - name: NotOperational
+          condition: The module is not operational.
         - name: AlgorithmRestricted
-          condition: The active algorithm profile does not permit this service.
+          condition: Every other call, under every profile; the function is retired.
     security:
       constant_time: true
-      handles_secrets: true
-      fips_approved: true
+      handles_secrets: false
+      fips_approved: false
 
   - name: oxi_ecdh_p384_compute_shared_secret
     module: oxicrypt-ffi
-    description: Compute the SP 800-56Ar3 §5.7.1.2 ECC CDH shared secret for P-384, Z = x(d * Q); reads 48 bytes from d_ptr and 97 bytes from peer_public_key_ptr, writes the 48-byte x-coordinate into shared_secret_out.
+    description: Retired ECDH P-384 shared secret of a private key passed as bytes, which refuses every call, is replaced by oxi_ecdh_p384_private_key_shared_secret and is removed at ABI 5.
     signature: >-
       int oxi_ecdh_p384_compute_shared_secret(const uint8_t *d_ptr,
       const uint8_t *peer_public_key_ptr,
@@ -21715,35 +21945,35 @@ functions:
       - name: d_ptr
         type: const uint8_t *
         direction: in
-        description: 48-byte private scalar (the secret material)
+        description: 48 bytes, never read
       - name: peer_public_key_ptr
         type: const uint8_t *
         direction: in
-        description: 97-byte SEC1 uncompressed peer public key (0x04 || X || Y)
+        description: 97 bytes, never read
       - name: shared_secret_out
         type: uint8_t *
         direction: out
-        description: Output buffer >= 48 bytes; receives the raw shared-secret x-coordinate
+        description: 48 bytes, never written
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      description: "OxiResult discriminant: never Ok; the first of the error variants below."
       error_variants:
-        - name: InvalidInput
-          condition: An argument was not a valid domain element, such as a scalar out of range or a point not on the curve.
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: A pointer is NULL.
+        - name: InvalidInput
+          condition: A range runs past the end of the address space, or the output overlaps an input.
+        - name: NotOperational
+          condition: The module is not operational.
         - name: AlgorithmRestricted
-          condition: The active algorithm profile does not permit this service.
+          condition: Every other call, under every profile; the function is retired.
     security:
       constant_time: true
-      handles_secrets: true
-      fips_approved: true
+      handles_secrets: false
+      fips_approved: false
 
   - name: oxi_ecdh_p256_generate_keypair
     module: oxicrypt-ffi
-    description: Generate a fresh ECDH P-256 key pair via the FIPS 186-5 §A.2.2 rejection sampler on the caller's DRBG, run the IG 10.3.A PCT against the RFC 5903 §8.1 responder keypair, and write private/public bytes to the caller buffers; the caller MUST serialise concurrent calls on the same DRBG pointer.
+    description: Retired ECDH P-256 key generation that wrote the private key to the caller as bytes, which refuses every call, is replaced by oxi_ecdh_p256_private_key_new_generate_rbg and is removed at ABI 5.
     signature: >-
       int oxi_ecdh_p256_generate_keypair(OxiHmacDrbgSha256 *drbg,
       uint8_t *private_out, uint8_t *public_out)
@@ -21751,41 +21981,35 @@ functions:
       - name: drbg
         type: OxiHmacDrbgSha256 *
         direction: in
-        description: Live, instantiated HMAC-DRBG-SHA-256 handle
+        description: DRBG handle, never used
       - name: private_out
         type: uint8_t *
         direction: out
-        description: 32-byte big-endian private scalar d in [1, n-1]
+        description: 32 bytes, never written
       - name: public_out
         type: uint8_t *
         direction: out
-        description: 65-byte SEC1 uncompressed public key 0x04 || X(32) || Y(32) of d * G
+        description: 65 bytes, never written
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      description: "OxiResult discriminant: never Ok; the first of the error variants below."
       error_variants:
-        - name: ConditionalTestFailed
-          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state."
-        - name: Uninstantiated
-          condition: "The DRBG handle was never instantiated."
-        - name: InvalidInput
-          condition: "The DRBG handle was instantiated by another process."
-        - name: RbgOutputRejected
-          condition: "The scalar sampler rejected 64 outputs of the DRBG in a row; a working DRBG does not cause this."
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: AlgorithmRestricted
-          condition: The active algorithm profile does not permit this service.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: A pointer is NULL.
+        - name: InvalidInput
+          condition: A range runs past the end of the address space, or two ranges overlap.
+        - name: NotOperational
+          condition: The module is not operational.
+        - name: AlgorithmRestricted
+          condition: Every other call, under every profile and in whatever state the DRBG is; the function is retired.
     security:
       constant_time: true
-      handles_secrets: true
-      fips_approved: true
+      handles_secrets: false
+      fips_approved: false
 
   - name: oxi_ecdh_p384_generate_keypair
     module: oxicrypt-ffi
-    description: Generate a fresh ECDH P-384 key pair via the FIPS 186-5 §A.2.2 rejection sampler; 48-byte private scalar, 97-byte SEC1 public key, IG 10.3.A PCT against the RFC 5903 §8.2 responder keypair.
+    description: Retired ECDH P-384 key generation that wrote the private key to the caller as bytes, which refuses every call, is replaced by oxi_ecdh_p384_private_key_new_generate_rbg and is removed at ABI 5.
     signature: >-
       int oxi_ecdh_p384_generate_keypair(OxiHmacDrbgSha256 *drbg,
       uint8_t *private_out, uint8_t *public_out)
@@ -21793,37 +22017,31 @@ functions:
       - name: drbg
         type: OxiHmacDrbgSha256 *
         direction: in
-        description: Live, instantiated HMAC-DRBG-SHA-256 handle
+        description: DRBG handle, never used
       - name: private_out
         type: uint8_t *
         direction: out
-        description: 48-byte big-endian private scalar d in [1, n-1]
+        description: 48 bytes, never written
       - name: public_out
         type: uint8_t *
         direction: out
-        description: 97-byte SEC1 uncompressed public key 0x04 || X(48) || Y(48) of d * G
+        description: 97 bytes, never written
     returns:
       type: int
-      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      description: "OxiResult discriminant: never Ok; the first of the error variants below."
       error_variants:
-        - name: ConditionalTestFailed
-          condition: "The pairwise consistency test failed; nothing is written, the module has entered its error state."
-        - name: Uninstantiated
-          condition: "The DRBG handle was never instantiated."
-        - name: InvalidInput
-          condition: "The DRBG handle was instantiated by another process."
-        - name: RbgOutputRejected
-          condition: "The scalar sampler rejected 64 outputs of the DRBG in a row; a working DRBG does not cause this."
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
-        - name: AlgorithmRestricted
-          condition: The active algorithm profile does not permit this service.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: A pointer is NULL.
+        - name: InvalidInput
+          condition: A range runs past the end of the address space, or two ranges overlap.
+        - name: NotOperational
+          condition: The module is not operational.
+        - name: AlgorithmRestricted
+          condition: Every other call, under every profile and in whatever state the DRBG is; the function is retired.
     security:
       constant_time: true
-      handles_secrets: true
-      fips_approved: true
+      handles_secrets: false
+      fips_approved: false
 
   # DH-3072 (RFC 3526 Group 15, SP 800-56Ar3 §5.7.1.1) — a stateless entry point computing Z = y^x mod p over the 3072-bit safe prime.
 
@@ -35722,6 +35940,102 @@ constants:
     type: u32
     value: "192"
     description: "Security strength in bits (SP 800-57 Part 1 Rev. 5 Table 2, ECC f = 384) a random bit generator must report before any P-384 key or per-signature nonce is drawn from it, below which the call returns Error::RbgTooWeak."
+
+  - name: PRIVATE_KEY_LEN
+    module: oxicrypt-ecdh
+    type: usize
+    value: "32"
+    description: "Length in bytes of an ECDH P-256 private key d, big-endian; no function returns one."
+
+  - name: PUBLIC_KEY_LEN
+    module: oxicrypt-ecdh
+    type: usize
+    value: "65"
+    description: "ECDH P-256 uncompressed SEC1 public key: 0x04 || X || Y."
+
+  - name: SHARED_SECRET_LEN
+    module: oxicrypt-ecdh
+    type: usize
+    value: "32"
+    description: "ECDH P-256 shared secret Z: the big-endian x-coordinate of the shared point."
+
+  - name: P384_PRIVATE_KEY_LEN
+    module: oxicrypt-ecdh
+    type: usize
+    value: "48"
+    description: "Length in bytes of an ECDH P-384 private key d, big-endian; no function returns one."
+
+  - name: P384_PUBLIC_KEY_LEN
+    module: oxicrypt-ecdh
+    type: usize
+    value: "97"
+    description: "ECDH P-384 uncompressed SEC1 public key: 0x04 || X || Y."
+
+  - name: P384_SHARED_SECRET_LEN
+    module: oxicrypt-ecdh
+    type: usize
+    value: "48"
+    description: "ECDH P-384 shared secret Z: the big-endian x-coordinate of the shared point."
+
+  - name: "ecdh::self_test_vectors::P256_INITIATOR_PRIVATE"
+    module: oxicrypt-ecdsa
+    type: "[u8; 32]"
+    value: "RFC 5903 §8.1, i"
+    description: "The initiator's private key of the P-256 ECDH self-test, for the tests that check the vectors; compiled with the testing-interfaces feature or in the crate's own tests."
+
+  - name: "ecdh::self_test_vectors::P256_INITIATOR_PUBLIC"
+    module: oxicrypt-ecdsa
+    type: "[u8; 65]"
+    value: "RFC 5903 §8.1, 0x04 || gix || giy"
+    description: "The initiator's public key of the P-256 ECDH self-test, for the tests that check the vectors; compiled with the testing-interfaces feature or in the crate's own tests."
+
+  - name: "ecdh::self_test_vectors::P256_RESPONDER_PRIVATE"
+    module: oxicrypt-ecdsa
+    type: "[u8; 32]"
+    value: "RFC 5903 §8.1, r"
+    description: "The responder's private key of the P-256 ECDH self-test, for the tests that check the vectors; compiled with the testing-interfaces feature or in the crate's own tests."
+
+  - name: "ecdh::self_test_vectors::P256_RESPONDER_PUBLIC"
+    module: oxicrypt-ecdsa
+    type: "[u8; 65]"
+    value: "RFC 5903 §8.1, 0x04 || grx || gry"
+    description: "The responder's public key of the P-256 ECDH self-test, for the tests that check the vectors; compiled with the testing-interfaces feature or in the crate's own tests."
+
+  - name: "ecdh::self_test_vectors::P256_SHARED_SECRET"
+    module: oxicrypt-ecdsa
+    type: "[u8; 32]"
+    value: "RFC 5903 §8.1, girx"
+    description: "The shared secret of the P-256 ECDH self-test, for the tests that check the vectors; compiled with the testing-interfaces feature or in the crate's own tests."
+
+  - name: "ecdh::self_test_vectors::P384_INITIATOR_PRIVATE"
+    module: oxicrypt-ecdsa
+    type: "[u8; 48]"
+    value: "RFC 5903 §8.2, i"
+    description: "The initiator's private key of the P-384 ECDH self-test, for the tests that check the vectors; compiled with the testing-interfaces feature or in the crate's own tests."
+
+  - name: "ecdh::self_test_vectors::P384_INITIATOR_PUBLIC"
+    module: oxicrypt-ecdsa
+    type: "[u8; 97]"
+    value: "RFC 5903 §8.2, 0x04 || gix || giy"
+    description: "The initiator's public key of the P-384 ECDH self-test, for the tests that check the vectors; compiled with the testing-interfaces feature or in the crate's own tests."
+
+  - name: "ecdh::self_test_vectors::P384_RESPONDER_PRIVATE"
+    module: oxicrypt-ecdsa
+    type: "[u8; 48]"
+    value: "RFC 5903 §8.2, r"
+    description: "The responder's private key of the P-384 ECDH self-test, for the tests that check the vectors; compiled with the testing-interfaces feature or in the crate's own tests."
+
+  - name: "ecdh::self_test_vectors::P384_RESPONDER_PUBLIC"
+    module: oxicrypt-ecdsa
+    type: "[u8; 97]"
+    value: "RFC 5903 §8.2, 0x04 || grx || gry"
+    description: "The responder's public key of the P-384 ECDH self-test, for the tests that check the vectors; compiled with the testing-interfaces feature or in the crate's own tests."
+
+  - name: "ecdh::self_test_vectors::P384_SHARED_SECRET"
+    module: oxicrypt-ecdsa
+    type: "[u8; 48]"
+    value: "RFC 5903 §8.2, girx"
+    description: "The shared secret of the P-384 ECDH self-test, for the tests that check the vectors; compiled with the testing-interfaces feature or in the crate's own tests."
 
   - name: RBG_STRENGTH_BITS
     module: oxicrypt-ecdh

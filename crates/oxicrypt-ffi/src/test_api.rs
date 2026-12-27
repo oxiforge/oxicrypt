@@ -163,7 +163,8 @@ pub unsafe extern "C" fn oxi_test_set_tls12_sequence(k: *mut OxiAesTls12Key, seq
 /// the five `oxi_test_corrupt_next_*_<family>` functions do one family at a
 /// time: the next key generation or key expansion of each armed family
 /// returns `ConditionalTestFailed = 3` and puts the module in its error
-/// state. Ed25519 is not armed: no C function runs the Ed25519 pairwise
+/// state. For ECDH it is the next key generation on the calling thread.
+/// Ed25519 is not armed: no C function runs the Ed25519 pairwise
 /// consistency test. SLH-DSA is not armed: [`oxi_test_corrupt_next_pk_slh_dsa`]
 /// arms it.
 #[unsafe(no_mangle)]
@@ -207,8 +208,8 @@ pub extern "C" fn oxi_test_corrupt_next_pk_ecdsa() {
     oxicrypt_ecdsa::seam::corrupt_next_pk();
 }
 
-/// Make the next ECDH key generation in the process, of either curve, fail
-/// its pairwise consistency test: it returns `ConditionalTestFailed = 3`
+/// Make the next ECDH key generation on the calling thread, of either curve,
+/// fail its pairwise consistency test: it returns `ConditionalTestFailed = 3`
 /// and the module enters its error state.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_test_corrupt_next_pk_ecdh() {
@@ -259,9 +260,9 @@ pub extern "C" fn oxi_test_fail_next_on_demand() {
 }
 
 /// `1` when the last allocation `wipe_and_free` released, a DRBG, AES key,
-/// hash, HMAC or SHAKE handle, read as all zero after its wipe and before
-/// its memory was released, `0` when it did not, `-1` when none has been
-/// released since the last call. Each call clears the record.
+/// ECDH key, hash, HMAC or SHAKE handle, read as all zero after its wipe and
+/// before its memory was released, `0` when it did not, `-1` when none has
+/// been released since the last call. Each call clears the record.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_test_last_freed_bytes_zero() -> c_int {
     crate::rbg::last_freed_bytes_zero()
@@ -291,9 +292,9 @@ pub extern "C" fn oxi_test_fail_next_draw_entropy(skip: c_int) {
     }
 }
 
-/// Make the next DRBG handle constructor, a `_new_rbg` or a typed `_new`,
-/// fail as an allocation failure does, returning `Internal = 255` without
-/// allocating.
+/// Make the next DRBG handle constructor, a `_new_rbg` or a typed `_new`, or
+/// the next ECDH key generation, whichever asks for memory first, fail as an
+/// allocation failure does, returning `Internal = 255` without allocating.
 #[unsafe(no_mangle)]
 pub extern "C" fn oxi_test_fail_next_alloc() {
     crate::rbg::fail_next_alloc();

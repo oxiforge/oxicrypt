@@ -357,8 +357,8 @@ fn package_scope_matches_the_manifests() {
         // An edge left out, one too many, one that is only for tests moved to
         // the others, another directory, and a line left out.
         (
-            " drbg ecdsa module zeroize\n",
-            " drbg module zeroize\n",
+            " ecdsa + drbg module\n",
+            " + drbg module\n",
             "oxicrypt-ecdh",
         ),
         (
@@ -390,8 +390,8 @@ fn package_scope_matches_the_manifests() {
     assert_eq!(selection_faults(&scope, &manifests, paths), Names::new());
     for (from, to, path) in [
         (
-            " drbg ecdsa module zeroize\n",
-            " drbg module zeroize\n",
+            " ecdsa + drbg module\n",
+            " + drbg module\n",
             "crates/oxicrypt-ecdsa/src/lib.rs",
         ),
         (

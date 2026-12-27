@@ -1,350 +1,592 @@
-//! The tests of the ECDSA verification functions of the C interface,
-//! `oxi_ecdsa_p256_verify` and `oxi_ecdsa_p384_verify`: the code of each
-//! refusal and answer, and the order in which they come.
-
-#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+//! C ABI for ECDH key agreement on P-256 and P-384: a private key held in an
+//! opaque handle, which one shared-secret call consumes.
+//!
+//! # Lifecycle
+//!
+//! ```c
+//! OxiEcdhP256PrivateKey *key = NULL;
+//! uint8_t mine[65], peer[65], z[32];
+//! if (oxi_ecdh_p256_private_key_new_generate_rbg(drbg, mine, &key) != 0) { /* error */ }
+//! /* send `mine`, receive `peer` */
+//! int rc = oxi_ecdh_p256_private_key_shared_secret(&key, peer, z);
+//! /* `key` is NULL now, whatever `rc` is */
+//! ```
+//!
+//! A key that is not used goes to its `_free` function, which accepts NULL.
+//!
+//! # Handles
+//!
+//! A handle is an allocation of this crate that starts with an
+//! [`OxiKeyHeader`], as an AES key handle does, with a kind per curve and a
+//! magic of its own. Every function reads the header before it forms a
+//! reference of the handle's type. A handle of another type that starts with
+//! that header, which is every AES key, hash, HMAC and SHAKE handle, is
+//! refused and left alone.
+//!
+//! The Rust constructor returns the key, which is copied once into the
+//! allocation and wiped where it was. The shared-secret call moves it once
+//! out of the allocation into the Rust service, which wipes it. A handle is
+//! released only through [`wipe_and_free`], which zeroizes every byte of the
+//! allocation.
+//!
+//! # Check order
+//!
+//! Key generation checks, in this order: a NULL pointer; a range that ends
+//! past the address space, or two that overlap; the module state; the memory
+//! for the handle; the profile, for the curve and then for the DRBG; a DRBG
+//! handle inherited from another process, then one in use. The operation
+//! comes last.
+//!
+//! The shared-secret call looks at the key first: a NULL `key` or `*key`,
+//! then a handle that is not this curve's. From there on the call owns the
+//! handle, and every return wipes it, frees it and leaves `*key` NULL. The
+//! other pointers, their ranges, the module state, the profile and the
+//! operation follow.
 
 use core::ffi::c_int;
-use core::ptr::{null, without_provenance};
+use core::mem::offset_of;
+use core::ptr::{NonNull, addr_of_mut, null_mut};
 
-use oxicrypt_drbg::HmacDrbgSha384;
-use oxicrypt_ecdsa::p256_ecdsa::EcdsaP256PrivateKey;
-use oxicrypt_ecdsa::p384_ecdsa::EcdsaP384PrivateKey;
-use oxicrypt_module::{AlgorithmProfile, KatEntry, State, initialize_with_profile, state};
+use oxicrypt_ecdh::{EcdhP256PrivateKey, EcdhP384PrivateKey, SharedSecretP256, SharedSecretP384};
+use oxicrypt_module::{Error, Service, require_allowed, require_operational};
 
+use crate::aes::{Null, OxiKeyHeader, Span, accepted, code, input, span, write_all};
 use crate::error::OxiResult as R;
-use crate::test_process::in_own_process;
-use crate::{oxi_ecdsa_p256_verify, oxi_ecdsa_p384_verify};
+use crate::pq::{admit, array};
+use crate::rbg::{DrbgKind, OxiDrbg, allocate, wipe_and_free, with_held};
 
-const OK: c_int = R::Ok as c_int;
-const NOT_OPERATIONAL: c_int = R::NotOperational as c_int;
-const INVALID: c_int = R::InvalidInput as c_int;
-const RESTRICTED: c_int = R::AlgorithmRestricted as c_int;
-const NULL: c_int = R::NullPointer as c_int;
-const MISMATCH: c_int = R::TagMismatch as c_int;
+/// The magic every live ECDH key handle carries.
+pub(crate) const ECDH_MAGIC: u32 = 0x4F58_4543;
 
-const MESSAGE: &[u8] = b"message";
-const TOO_LONG: usize = isize::MAX.unsigned_abs() + 1;
-
-/// Stands in for the pre-operational integrity test, which cannot pass in an
-/// unsigned test binary.
-const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
-    name: "integrity not verifiable in an unsigned test binary",
-    run: || Ok(()),
-}];
-
-type Verify = unsafe extern "C" fn(*const u8, *const u8, usize, *const u8) -> c_int;
-
-/// One of the two functions, and a key with its signatures of [`MESSAGE`]
-/// and of the empty message.
-struct Curve {
-    name: &'static str,
-    verify: Verify,
-    order: Vec<u8>,
-    key: Vec<u8>,
-    sig: Vec<u8>,
-    sig_of_empty: Vec<u8>,
+/// The private key of one ECDH P-256 key agreement, made by
+/// [`oxi_ecdh_p256_private_key_new_generate_rbg`]. One call of
+/// [`oxi_ecdh_p256_private_key_shared_secret`] consumes it, and
+/// [`oxi_ecdh_p256_private_key_free`] releases one that is not used. No
+/// function returns or accepts its bytes. One thread uses it at a time: the
+/// handle has no busy flag.
+///
+/// After `fork` the child has its own copy of a key that was not used, and
+/// the library does not detect it. Use the key in one process only, and free
+/// the copy in the other.
+pub struct OxiEcdhP256PrivateKey {
+    _opaque: [u8; 0],
 }
 
-impl Curve {
-    /// Calls the function with whole ranges.
-    fn call(&self, key: &[u8], msg: &[u8], sig: &[u8]) -> c_int {
-        assert_eq!((key.len(), sig.len()), (self.key.len(), self.sig.len()));
-        self.call_raw(key.as_ptr(), msg.as_ptr(), msg.len(), sig.as_ptr())
+/// The private key of one ECDH P-384 key agreement, made by
+/// [`oxi_ecdh_p384_private_key_new_generate_rbg`]. One call of
+/// [`oxi_ecdh_p384_private_key_shared_secret`] consumes it, and
+/// [`oxi_ecdh_p384_private_key_free`] releases one that is not used. No
+/// function returns or accepts its bytes. One thread uses it at a time: the
+/// handle has no busy flag.
+///
+/// After `fork` the child has its own copy of a key that was not used, and
+/// the library does not detect it. Use the key in one process only, and free
+/// the copy in the other.
+pub struct OxiEcdhP384PrivateKey {
+    _opaque: [u8; 0],
+}
+
+/// One curve's Rust key and services, with the kind of its handles and their
+/// C type. The key owns nothing but its bytes, which its drop wipes.
+trait EcdhKey: Sized {
+    type Handle;
+    type PublicKey: AsRef<[u8]> + Copy;
+    /// `Z`, which wipes itself on drop.
+    type Secret;
+    const KIND: u32;
+    const SERVICE: Service;
+    const PUBLIC_KEY_LEN: usize;
+    const SECRET_LEN: usize;
+
+    fn generate(rbg: &mut DrbgKind) -> Result<(Self, Self::PublicKey), Error>;
+    fn public_key(bytes: &[u8]) -> Result<&Self::PublicKey, R>;
+    fn agree(self, peer: &Self::PublicKey) -> Result<Self::Secret, Error>;
+    fn bytes(secret: &Self::Secret) -> &[u8];
+}
+
+impl EcdhKey for EcdhP256PrivateKey {
+    type Handle = OxiEcdhP256PrivateKey;
+    type PublicKey = [u8; oxicrypt_ecdh::PUBLIC_KEY_LEN];
+    type Secret = SharedSecretP256;
+    const KIND: u32 = 1;
+    const SERVICE: Service = Service::EcdhP256;
+    const PUBLIC_KEY_LEN: usize = oxicrypt_ecdh::PUBLIC_KEY_LEN;
+    const SECRET_LEN: usize = oxicrypt_ecdh::SHARED_SECRET_LEN;
+
+    fn generate(rbg: &mut DrbgKind) -> Result<(Self, Self::PublicKey), Error> {
+        oxicrypt_ecdh::generate_keypair_p256(rbg)
     }
-
-    fn call_raw(&self, key: *const u8, msg: *const u8, len: usize, sig: *const u8) -> c_int {
-        // SAFETY: every caller passes NULL, a range the function refuses
-        // before it is read, or a range of a live buffer of the length the
-        // function reads, which no thread writes.
-        unsafe { (self.verify)(key, msg, len, sig) }
+    fn public_key(bytes: &[u8]) -> Result<&Self::PublicKey, R> {
+        array(bytes)
     }
-
-    /// The signature with `r` or `s`, its half number `half`, set to `value`.
-    fn sig_with(&self, half: usize, value: &[u8]) -> Vec<u8> {
-        let mut sig = self.sig.clone();
-        sig.chunks_exact_mut(value.len())
-            .nth(half)
-            .unwrap()
-            .copy_from_slice(value);
-        sig
+    fn agree(self, peer: &Self::PublicKey) -> Result<Self::Secret, Error> {
+        oxicrypt_ecdh::compute_shared_secret_p256(self, peer)
     }
-}
-
-fn altered(bytes: &[u8], at: usize, bits: u8) -> Vec<u8> {
-    let mut bytes = bytes.to_vec();
-    bytes[at] ^= bits;
-    bytes
-}
-
-fn initialise(profile: AlgorithmProfile) {
-    initialize_with_profile(UNSIGNED_TEST_BINARY, &[], profile).unwrap();
-    assert_eq!(state(), State::Operational);
-}
-
-/// Both curves, with keys and signatures the module makes.
-fn curves() -> [Curve; 2] {
-    let mut drbg = drbg();
-    let p256 = EcdsaP256PrivateKey::generate(&mut drbg).unwrap();
-    [
-        Curve {
-            name: "P-256",
-            verify: oxi_ecdsa_p256_verify,
-            order: hex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"),
-            key: p256.public_key().unwrap().to_vec(),
-            sig: p256.sign_sha256(&mut drbg, MESSAGE).unwrap().to_vec(),
-            sig_of_empty: p256.sign_sha256(&mut drbg, b"").unwrap().to_vec(),
-        },
-        p384(&mut drbg),
-    ]
-}
-
-fn drbg() -> HmacDrbgSha384 {
-    let mut drbg = HmacDrbgSha384::new();
-    drbg.instantiate_from_module(b"ecc").unwrap();
-    drbg
-}
-
-/// P-384 alone, with a key and signatures the module makes.
-fn p384(drbg: &mut HmacDrbgSha384) -> Curve {
-    let p384 = EcdsaP384PrivateKey::generate(drbg).unwrap();
-    Curve {
-        name: "P-384",
-        verify: oxi_ecdsa_p384_verify,
-        order: hex("ffffffffffffffffffffffffffffffffffffffffffffffff\
-             c7634d81f4372ddf581a0db248b0a77aecec196accc52973"),
-        key: p384.public_key().unwrap().to_vec(),
-        sig: p384.sign_sha384(drbg, MESSAGE).unwrap().to_vec(),
-        sig_of_empty: p384.sign_sha384(drbg, b"").unwrap().to_vec(),
+    fn bytes(secret: &Self::Secret) -> &[u8] {
+        secret.as_bytes()
     }
 }
 
-/// Both curves with zeros in place of a key and a signature, for a profile
-/// under which the module makes none.
-fn zeroed_curves() -> [Curve; 2] {
-    let zeroed = |name, verify: Verify, key, sig| Curve {
-        name,
-        verify,
-        order: Vec::new(),
-        key: vec![0; key],
-        sig: vec![0; sig],
-        sig_of_empty: Vec::new(),
+impl EcdhKey for EcdhP384PrivateKey {
+    type Handle = OxiEcdhP384PrivateKey;
+    type PublicKey = [u8; oxicrypt_ecdh::P384_PUBLIC_KEY_LEN];
+    type Secret = SharedSecretP384;
+    const KIND: u32 = 2;
+    const SERVICE: Service = Service::EcdhP384;
+    const PUBLIC_KEY_LEN: usize = oxicrypt_ecdh::P384_PUBLIC_KEY_LEN;
+    const SECRET_LEN: usize = oxicrypt_ecdh::P384_SHARED_SECRET_LEN;
+
+    fn generate(rbg: &mut DrbgKind) -> Result<(Self, Self::PublicKey), Error> {
+        oxicrypt_ecdh::generate_keypair_p384(rbg)
+    }
+    fn public_key(bytes: &[u8]) -> Result<&Self::PublicKey, R> {
+        array(bytes)
+    }
+    fn agree(self, peer: &Self::PublicKey) -> Result<Self::Secret, Error> {
+        oxicrypt_ecdh::compute_shared_secret_p384(self, peer)
+    }
+    fn bytes(secret: &Self::Secret) -> &[u8] {
+        secret.as_bytes()
+    }
+}
+
+const _: () = assert!(
+    EcdhP256PrivateKey::KIND != EcdhP384PrivateKey::KIND,
+    "the two curves share a header kind"
+);
+
+/// A handle's allocation: the header, then the key, which is `None` while
+/// the handle is being made and once the shared-secret call has taken it.
+#[repr(C)]
+struct KeyHandle<K> {
+    header: OxiKeyHeader,
+    key: Option<K>,
+}
+
+const _: () = assert!(
+    offset_of!(KeyHandle<EcdhP256PrivateKey>, header) == 0
+        && offset_of!(KeyHandle<EcdhP384PrivateKey>, header) == 0
+);
+
+/// The header a live handle of `K`'s curve carries.
+const fn header_of<K: EcdhKey>() -> OxiKeyHeader {
+    OxiKeyHeader {
+        kind: K::KIND,
+        magic: ECDH_MAGIC,
+    }
+}
+
+/// A handle the call owns. Dropping it wipes and frees the allocation.
+struct Owned<K: EcdhKey>(NonNull<KeyHandle<K>>);
+
+impl<K: EcdhKey> Owned<K> {
+    /// A new handle with no key.
+    fn new() -> Result<Self, R> {
+        let handle = allocate::<KeyHandle<K>>()?;
+        // SAFETY: the allocation is fresh and has the layout of
+        // `KeyHandle<K>`, which this write initialises.
+        unsafe {
+            handle.write(KeyHandle {
+                header: header_of::<K>(),
+                key: None,
+            });
+        }
+        Ok(Self(handle))
+    }
+
+    /// Takes the handle at `*key` and leaves NULL there. `NullPointer` for a
+    /// NULL `key` or `*key`, and `InvalidInput` for a handle whose header is
+    /// not `K`'s, change nothing.
+    ///
+    /// # Safety
+    ///
+    /// `key` must be NULL or valid and aligned for a read and a write of one
+    /// pointer, which must be NULL or a live handle that starts with an
+    /// [`OxiKeyHeader`] and that no other thread is using.
+    unsafe fn take(key: *mut *mut K::Handle) -> Result<Self, R> {
+        if key.is_null() {
+            return Err(R::NullPointer);
+        }
+        // SAFETY: `key` is non-NULL here, and valid and aligned for the read
+        // by contract.
+        let handle = NonNull::new(unsafe { *key }).ok_or(R::NullPointer)?;
+        // SAFETY: the handle is live and starts with an `OxiKeyHeader` by
+        // contract, so the read stays inside its allocation.
+        if unsafe { handle.cast::<OxiKeyHeader>().read() } != header_of::<K>() {
+            return Err(R::InvalidInput);
+        }
+        // SAFETY: `key` is valid and aligned for the write by contract.
+        unsafe { *key = null_mut() };
+        // The header names `K`'s curve and carries the magic, which only
+        // `new` writes, at the start of a `KeyHandle<K>` allocation.
+        Ok(Self(handle.cast()))
+    }
+
+    /// The key's place in the allocation.
+    fn key(&mut self) -> &mut Option<K> {
+        // SAFETY: `new` and `take` give a live `KeyHandle<K>` that this
+        // value alone reaches, and the borrow is tied to `&mut self`.
+        unsafe { &mut (*self.0.as_ptr()).key }
+    }
+
+    /// The memory of the handle, which the call writes.
+    fn span(&self) -> Result<Span, R> {
+        span(
+            self.0.as_ptr(),
+            size_of::<KeyHandle<K>>(),
+            true,
+            Null::Required,
+        )
+    }
+}
+
+impl<K: EcdhKey> Drop for Owned<K> {
+    fn drop(&mut self) {
+        // SAFETY: `new` made the allocation with the layout of
+        // `KeyHandle<K>`, and `take` accepts only such a one. This value
+        // alone reaches it, so it is released once.
+        unsafe { wipe_and_free(self.0.as_ptr()) };
+    }
+}
+
+/// Generates a key pair from the caller's DRBG handle: the public key goes
+/// to `public_key_out` and the handle to `out`.
+///
+/// # Safety
+///
+/// `drbg` must be NULL or a live handle from a `_new_rbg` function,
+/// `public_key_out` NULL or valid for writes of the curve's public key, and
+/// `out` NULL or valid for a write of one pointer.
+unsafe fn generate<K: EcdhKey>(
+    drbg: *mut OxiDrbg,
+    public_key_out: *mut u8,
+    out: *mut *mut K::Handle,
+) -> Result<(), R> {
+    accepted(
+        Ok(()),
+        [
+            span(drbg, size_of::<OxiDrbg>(), true, Null::Required),
+            span(public_key_out, K::PUBLIC_KEY_LEN, true, Null::Required),
+            span(out, size_of::<*mut K::Handle>(), true, Null::Required),
+        ],
+    )?;
+    require_operational().map_err(R::from)?;
+    let mut owned = Owned::<K>::new()?;
+    require_allowed(K::SERVICE).map_err(R::from)?;
+    let place = owned.key();
+    let fill = |rbg: &mut DrbgKind| {
+        // The key is copied and not moved: the drop of `made` wipes the one
+        // here, where a move would leave its bytes.
+        let made = K::generate(rbg);
+        match &made {
+            Ok((key, public_key)) => {
+                // SAFETY: `key` is a live `K`, which owns nothing but its
+                // bytes, so each of the two copies may be dropped.
+                *place = Some(unsafe { core::ptr::read(key) });
+                Ok(*public_key)
+            }
+            Err(e) => Err(R::from(*e)),
+        }
     };
-    [
-        zeroed("P-256", oxi_ecdsa_p256_verify, 65, 64),
-        zeroed("P-384", oxi_ecdsa_p384_verify, 97, 96),
-    ]
+    // SAFETY: `drbg` is non-NULL after `accepted` and a live handle by
+    // contract.
+    let public_key = unsafe { with_held(drbg, fill) }??;
+    let handle = owned.0.as_ptr().cast::<K::Handle>();
+    // SAFETY: `handle` is a local that lives for this call, and its bytes are
+    // initialised.
+    let handle_bytes = unsafe {
+        core::slice::from_raw_parts(
+            core::ptr::from_ref(&handle).cast::<u8>(),
+            size_of::<*mut K::Handle>(),
+        )
+    };
+    // SAFETY: `accepted` found both destinations non-NULL and disjoint. Each
+    // is valid for its source's length by contract, and neither is memory of
+    // this function. The state is read again before each copy, and a refused
+    // second copy zeroes the public key.
+    unsafe {
+        write_all(&[
+            (public_key_out, public_key.as_ref()),
+            (out.cast::<u8>(), handle_bytes),
+        ])
+    }?;
+    // The caller owns the handle now.
+    core::mem::forget(owned);
+    Ok(())
 }
 
-fn hex(digits: &str) -> Vec<u8> {
-    digits
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect()
+/// Computes `Z` from the key at `*key` and the peer's public key, writes it
+/// to `shared_secret_out`, and destroys the key.
+///
+/// # Safety
+///
+/// `key` must be NULL or valid and aligned for a read and a write of one
+/// pointer, which is as for [`Owned::take`]. `peer` must be NULL or valid for
+/// reads of the curve's public key, and `shared_secret_out` NULL or valid for
+/// writes of its shared secret.
+unsafe fn shared_secret<K: EcdhKey>(
+    key: *mut *mut K::Handle,
+    peer: *const u8,
+    shared_secret_out: *mut u8,
+) -> Result<(), R> {
+    // SAFETY: the contract is this function's own.
+    let mut owned = unsafe { Owned::<K>::take(key) }?;
+    accepted(
+        Ok(()),
+        [
+            span(key, size_of::<*mut K::Handle>(), true, Null::Required),
+            owned.span(),
+            span(peer, K::PUBLIC_KEY_LEN, false, Null::Required),
+            span(shared_secret_out, K::SECRET_LEN, true, Null::Required),
+        ],
+    )?;
+    admit(K::SERVICE)?;
+    // SAFETY: `accepted` found `peer` non-NULL and disjoint from every range
+    // the call writes, and it is valid for the read by contract.
+    let peer = K::public_key(unsafe { input(peer, K::PUBLIC_KEY_LEN) })?;
+    // `Z` stays where the service wrote it, and the drop of `answer` wipes it
+    // there: `?` or a conversion of the answer could move it and leave a copy
+    // (unproven: no test here reads the stack).
+    let answer = owned.key().take().ok_or(R::Internal)?.agree(peer);
+    let secret = answer.as_ref().map_err(|e| R::from(*e))?;
+    // SAFETY: `accepted` found `shared_secret_out` non-NULL. It is valid for
+    // the write by contract, and `answer` is this function's own.
+    unsafe { write_all(&[(shared_secret_out, K::bytes(secret))]) }
 }
 
-/// The refusals of a pointer or a length, each given with the other
-/// arguments valid or refused later, and the code of each.
-fn check_ranges(c: &Curve) -> usize {
-    let (key, msg, sig) = (c.key.as_ptr(), MESSAGE.as_ptr(), c.sig.as_ptr());
-    // Four bytes from here pass the end of the address space.
-    let top = without_provenance(usize::MAX - 2);
-    let cases = [
-        ("NULL key", null(), msg, 7, sig, NULL),
-        ("NULL signature", key, msg, 7, null(), NULL),
-        ("NULL key, long message", null(), msg, TOO_LONG, sig, NULL),
-        ("NULL sig, long message", key, msg, TOO_LONG, null(), NULL),
-        ("NULL sig, NULL message", key, null(), 7, null(), NULL),
-        ("NULL key, wrapping sig", null(), msg, 7, top, NULL),
-        ("NULL message", key, null(), 7, sig, INVALID),
-        ("long message", key, msg, TOO_LONG, sig, INVALID),
-        ("longest message", key, msg, usize::MAX, sig, INVALID),
-        ("wrapping message", key, top, 4, sig, INVALID),
-        ("wrapping key", top, msg, 7, sig, INVALID),
-        ("wrapping signature", key, msg, 7, top, INVALID),
-    ];
-    for (what, key, msg, len, sig, code) in cases {
-        assert_eq!(c.call_raw(key, msg, len, sig), code, "{}: {what}", c.name);
-    }
-    cases.len()
+/// Wipes and frees a handle of `K`'s curve. NULL, or a handle of another
+/// type, frees nothing.
+///
+/// # Safety
+///
+/// `key` must be NULL or a live handle that starts with an [`OxiKeyHeader`]
+/// and that no other thread is using.
+unsafe fn free<K: EcdhKey>(mut key: *mut K::Handle) {
+    // SAFETY: `key` is a local, and what it holds is as the contract of
+    // `take` requires. The handle is freed when the result drops.
+    drop(unsafe { Owned::<K>::take(addr_of_mut!(key)) });
 }
 
-/// The answers of the function in an operational module.
+// ── ECDH P-256 ───────────────────────────────────────────────────
+
+/// Generate a P-256 key pair for one key agreement (SP 800-56A Rev. 3
+/// §5.6.1.2.2), from an instantiated DRBG handle.
+///
+/// On success, writes the public key `0x04 || X || Y`, 65 bytes, to
+/// `public_key_out` and the private key's handle to `*out`. The key is
+/// consumed by [`oxi_ecdh_p256_private_key_shared_secret`] or released with
+/// [`oxi_ecdh_p256_private_key_free`]. The public key passed full validation
+/// and the pair a pairwise consistency test (FIPS 140-3 IG 10.3.A).
+///
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: a pointer is NULL.
+/// - `InvalidInput = 5`: a range runs past the end of the address space, or
+///   two of the DRBG handle, the 65 bytes and `*out` overlap.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `Internal = 255`: no memory for the handle.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit ECDH on
+///   P-256, or does not admit the DRBG.
+/// - `InvalidInput = 5`: the DRBG handle is inherited from another process.
+/// - `Busy = 32`: the DRBG handle is in use.
+/// - `Uninstantiated = 8`: the DRBG has no current instantiation.
+///   `Busy = 32`: its reseed finds the entropy source busy. The module stays
+///   operational. `EntropyUnavailable = 33`: its reseed fails. The module is
+///   in its error state.
+/// - `RbgOutputRejected = 35`: the sampler rejected 64 draws.
+/// - `ConditionalTestFailed = 3`: the new pair failed its validation or its
+///   pairwise consistency test. The module is in its error state.
+/// - `NotOperational = 1`: the module failed during the call.
+/// - `Ok = 0`.
+///
+/// On an error the pair is wiped and `*out` is not written.
+/// `public_key_out` is not written either, unless the module failed after
+/// that write, which zeroes it.
+///
+/// # Safety
+///
+/// `drbg` must be NULL or a live handle from a `_new_rbg` function,
+/// `public_key_out` NULL or valid for writes of 65 bytes, and `out` NULL or
+/// valid for a write of one pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_ecdh_p256_private_key_new_generate_rbg(
+    drbg: *mut OxiDrbg,
+    public_key_out: *mut u8,
+    out: *mut *mut OxiEcdhP256PrivateKey,
+) -> c_int {
+    // SAFETY: the contract is this function's own.
+    code(unsafe { generate::<EcdhP256PrivateKey>(drbg, public_key_out, out) })
+}
+
+/// Compute the P-256 shared secret `Z` (SP 800-56A Rev. 3 §5.7.1.2) from the
+/// private key at `*key` and the peer's public key, and destroy the key.
+///
+/// `peer_public_key` is `0x04 || X || Y`, 65 bytes, and undergoes full
+/// validation (SP 800-56A Rev. 3 §5.6.2.3.3). On success, writes `Z`, the
+/// 32-byte big-endian x-coordinate, to `shared_secret_out`.
+///
+/// Before any other use of `Z`, the caller MUST derive keys from it with a
+/// key-derivation method SP 800-56C Rev. 2 approves, such as
+/// [`oxi_hkdf_sha256`] or the TLS key-derivation functions, and then zeroize
+/// it.
+///
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: `key` or `*key` is NULL.
+/// - `InvalidInput = 5`: `*key` is a handle of another type. It is left
+///   alone, and `*key` keeps it.
+///
+/// From here on the key is the call's: whatever it returns, the handle is
+/// wiped and freed and `*key` is NULL.
+/// - `NullPointer = 10`: another pointer is NULL.
+/// - `InvalidInput = 5`: a range runs past the end of the address space, or
+///   one of `*key`, the handle and the 32 bytes overlaps another range.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit ECDH on
+///   P-256.
+/// - `NotOperational = 1`: the module failed during the call, whatever the
+///   answer was.
+/// - `InvalidInput = 5`: the peer's public key fails validation, or the
+///   shared point is the identity.
+/// - `Ok = 0`.
+///
+/// On an error `shared_secret_out` is not written, but if it overlaps `*key`
+/// or the handle, the bytes it shares with them change when `*key` becomes
+/// NULL and the handle is wiped and freed.
+///
+/// # Safety
+///
+/// `key` must be NULL or valid and aligned for a read and a write of one
+/// pointer. `*key` must be NULL or a live ECDH, AES key, hash, HMAC or SHAKE
+/// handle that no other thread is using. `peer_public_key` must be NULL or
+/// valid for reads of 65 bytes, and `shared_secret_out` NULL or valid for
+/// writes of 32 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_ecdh_p256_private_key_shared_secret(
+    key: *mut *mut OxiEcdhP256PrivateKey,
+    peer_public_key: *const u8,
+    shared_secret_out: *mut u8,
+) -> c_int {
+    // SAFETY: the contract is this function's own.
+    code(unsafe { shared_secret::<EcdhP256PrivateKey>(key, peer_public_key, shared_secret_out) })
+}
+
+/// Free a P-256 private key that was not used. NULL is a no-op.
+///
+/// Every byte of the handle is zeroized before its memory is released. A
+/// handle of another type is not freed and stays live.
+///
+/// # Safety
+///
+/// `key` must be NULL or a live ECDH, AES key, hash, HMAC or SHAKE handle
+/// that no other thread is using.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_ecdh_p256_private_key_free(key: *mut OxiEcdhP256PrivateKey) {
+    // SAFETY: the contract is this function's own.
+    unsafe { free::<EcdhP256PrivateKey>(key) };
+}
+
+// ── ECDH P-384 ───────────────────────────────────────────────────
+
+/// Generate a P-384 key pair for one key agreement (SP 800-56A Rev. 3
+/// §5.6.1.2.2), from an instantiated DRBG handle.
+///
+/// On success, writes the public key `0x04 || X || Y`, 97 bytes, to
+/// `public_key_out` and the private key's handle to `*out`. The key is
+/// consumed by [`oxi_ecdh_p384_private_key_shared_secret`] or released with
+/// [`oxi_ecdh_p384_private_key_free`]. The public key passed full validation
+/// and the pair a pairwise consistency test (FIPS 140-3 IG 10.3.A).
+///
+/// Returns the codes of [`oxi_ecdh_p256_private_key_new_generate_rbg`] in
+/// the same order, with P-384 as the curve and 97 as the length, and
+/// `RbgTooWeak = 31` after the check that the DRBG handle is not in use: the
+/// DRBG has less than 192 bits of security strength.
+///
+/// On an error the pair is wiped and `*out` is not written.
+/// `public_key_out` is not written either, unless the module failed after
+/// that write, which zeroes it.
+///
+/// # Safety
+///
+/// `drbg` must be NULL or a live handle from a `_new_rbg` function,
+/// `public_key_out` NULL or valid for writes of 97 bytes, and `out` NULL or
+/// valid for a write of one pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_ecdh_p384_private_key_new_generate_rbg(
+    drbg: *mut OxiDrbg,
+    public_key_out: *mut u8,
+    out: *mut *mut OxiEcdhP384PrivateKey,
+) -> c_int {
+    // SAFETY: the contract is this function's own.
+    code(unsafe { generate::<EcdhP384PrivateKey>(drbg, public_key_out, out) })
+}
+
+/// Compute the P-384 shared secret `Z` (SP 800-56A Rev. 3 §5.7.1.2) from the
+/// private key at `*key` and the peer's public key, and destroy the key.
+///
+/// `peer_public_key` is `0x04 || X || Y`, 97 bytes, and undergoes full
+/// validation (SP 800-56A Rev. 3 §5.6.2.3.3). On success, writes `Z`, the
+/// 48-byte big-endian x-coordinate, to `shared_secret_out`.
+///
+/// Before any other use of `Z`, the caller MUST derive keys from it with a
+/// key-derivation method SP 800-56C Rev. 2 approves, such as
+/// [`oxi_hkdf_sha384`] or the TLS key-derivation functions, and then zeroize
+/// it.
+///
+/// Returns the codes of [`oxi_ecdh_p256_private_key_shared_secret`] in the
+/// same order, with P-384 as the curve and 97 and 48 as the lengths. Once
+/// `*key` is found to be a P-384 ECDH key, whatever the call returns, the
+/// handle is wiped and freed and `*key` is NULL. On an error
+/// `shared_secret_out` is not written, but if it overlaps `*key` or the
+/// handle, the bytes it shares with them change when `*key` becomes NULL and
+/// the handle is wiped and freed.
+///
+/// # Safety
+///
+/// `key` must be NULL or valid and aligned for a read and a write of one
+/// pointer. `*key` must be NULL or a live ECDH, AES key, hash, HMAC or SHAKE
+/// handle that no other thread is using. `peer_public_key` must be NULL or
+/// valid for reads of 97 bytes, and `shared_secret_out` NULL or valid for
+/// writes of 48 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_ecdh_p384_private_key_shared_secret(
+    key: *mut *mut OxiEcdhP384PrivateKey,
+    peer_public_key: *const u8,
+    shared_secret_out: *mut u8,
+) -> c_int {
+    // SAFETY: the contract is this function's own.
+    code(unsafe { shared_secret::<EcdhP384PrivateKey>(key, peer_public_key, shared_secret_out) })
+}
+
+/// Free a P-384 private key that was not used. NULL is a no-op.
+///
+/// Every byte of the handle is zeroized before its memory is released. A
+/// handle of another type is not freed and stays live.
+///
+/// # Safety
+///
+/// `key` must be NULL or a live ECDH, AES key, hash, HMAC or SHAKE handle
+/// that no other thread is using.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn oxi_ecdh_p384_private_key_free(key: *mut OxiEcdhP384PrivateKey) {
+    // SAFETY: the contract is this function's own.
+    unsafe { free::<EcdhP384PrivateKey>(key) };
+}
+
+#[cfg(test)]
+mod ecdh_tests;
+#[cfg(test)]
+mod tests;
+
+/// The answers of the two verification functions in an operational module.
+#[cfg(test)]
 #[test]
 fn verify_codes() {
-    if !in_own_process("ecc::verify_codes") {
-        return;
-    }
-    initialise(AlgorithmProfile::Unrestricted);
-    for c in &curves() {
-        let zero = vec![0; c.order.len()];
-        let largest = vec![0xff; c.order.len()];
-        let last_of_r = c.order.len().checked_sub(1).unwrap();
-        let last_of_y = c.key.len().checked_sub(1).unwrap();
-        let (key, sig) = (&c.key, &c.sig);
-        let cases = [
-            ("valid", key.clone(), MESSAGE, sig.clone(), OK),
-            (
-                "changed message",
-                key.clone(),
-                b"massage",
-                sig.clone(),
-                MISMATCH,
-            ),
-            (
-                "changed r",
-                key.clone(),
-                MESSAGE,
-                altered(sig, last_of_r, 1),
-                MISMATCH,
-            ),
-            ("r = 0", key.clone(), MESSAGE, c.sig_with(0, &zero), INVALID),
-            ("s = 0", key.clone(), MESSAGE, c.sig_with(1, &zero), INVALID),
-            (
-                "r = n",
-                key.clone(),
-                MESSAGE,
-                c.sig_with(0, &c.order),
-                INVALID,
-            ),
-            (
-                "s = n",
-                key.clone(),
-                MESSAGE,
-                c.sig_with(1, &c.order),
-                INVALID,
-            ),
-            (
-                "r above n",
-                key.clone(),
-                MESSAGE,
-                c.sig_with(0, &largest),
-                INVALID,
-            ),
-            (
-                "s above n",
-                key.clone(),
-                MESSAGE,
-                c.sig_with(1, &largest),
-                INVALID,
-            ),
-            (
-                "off-curve key",
-                altered(key, last_of_y, 1),
-                MESSAGE,
-                sig.clone(),
-                INVALID,
-            ),
-            (
-                "wrong first byte",
-                altered(key, 0, 6),
-                MESSAGE,
-                sig.clone(),
-                INVALID,
-            ),
-            (
-                "empty message",
-                key.clone(),
-                b"",
-                c.sig_of_empty.clone(),
-                OK,
-            ),
-        ];
-        assert_eq!(cases.len(), 12);
-        for (what, key, msg, sig, code) in &cases {
-            assert_eq!(c.call(key, msg, sig), *code, "{}: {what}", c.name);
-        }
-        let empty = c.call_raw(key.as_ptr(), null(), 0, c.sig_of_empty.as_ptr());
-        assert_eq!(empty, OK, "{}: NULL message of length 0", c.name);
-        assert_eq!(check_ranges(c), 12);
-    }
+    tests::verify_codes();
 }
 
-/// A pointer or a length is refused before the module state, and the module
-/// state before the inputs are looked at.
+/// The six retired functions refuse every call that passes their pointer and
+/// state checks, under each profile.
+#[cfg(test)]
 #[test]
-fn verify_codes_in_the_error_state() {
-    if !in_own_process("ecc::verify_codes_in_the_error_state") {
-        return;
-    }
-    initialise(AlgorithmProfile::Unrestricted);
-    let curves = curves();
-    oxicrypt_module::enter_error_state("test");
-    for c in &curves {
-        assert_eq!(check_ranges(c), 12);
-        let wrong_key = altered(&c.key, 0, 6);
-        assert_eq!(c.call(&c.key, MESSAGE, &c.sig), NOT_OPERATIONAL);
-        assert_eq!(c.call(&wrong_key, MESSAGE, &c.sig), NOT_OPERATIONAL);
-    }
-}
-
-/// A profile that does not admit the service refuses it before the inputs
-/// are looked at, after the pointers and lengths and after the module state.
-#[test]
-fn verify_codes_under_a_refusing_profile() {
-    if !in_own_process("ecc::verify_codes_under_a_refusing_profile") {
-        return;
-    }
-    initialise(AlgorithmProfile::Cnsa2);
-    let curves = zeroed_curves();
-    for c in &curves {
-        assert_eq!(check_ranges(c), 12);
-        assert_eq!(c.call(&c.key, MESSAGE, &c.sig), RESTRICTED, "{}", c.name);
-    }
-    oxicrypt_module::enter_error_state("test");
-    for c in &curves {
-        let code = c.call(&c.key, MESSAGE, &c.sig);
-        assert_eq!(code, NOT_OPERATIONAL, "{} in the error state", c.name);
-    }
-}
-
-/// Each function is gated on the service of its own curve: CNSA 1.0 admits
-/// P-384 and not P-256.
-#[test]
-fn verify_codes_under_cnsa1() {
-    if !in_own_process("ecc::verify_codes_under_cnsa1") {
-        return;
-    }
-    initialise(AlgorithmProfile::Cnsa1);
-    let [p256, _] = zeroed_curves();
-    assert_eq!(p256.call(&p256.key, MESSAGE, &p256.sig), RESTRICTED);
-    let p384 = p384(&mut drbg());
-    assert_eq!(p384.call(&p384.key, MESSAGE, &p384.sig), OK);
-    assert_eq!(p384.call(&p384.key, b"massage", &p384.sig), MISMATCH);
-}
-
-/// The final state check comes before every answer. Each case has a process
-/// of its own, since a call in the error state is refused at its gate.
-#[cfg(feature = "fault-injection")]
-#[test]
-fn c_verify_gives_no_verdict_after_error_state() {
-    let test = "ecc::c_verify_gives_no_verdict_after_error_state";
-    let cases = [
-        "P-256: valid",
-        "P-256: failed signature",
-        "P-256: invalid key",
-        "P-384: valid",
-        "P-384: failed signature",
-        "P-384: invalid key",
-    ];
-    let Some(case) = crate::test_process::case_in_own_process(test, &cases) else {
-        return;
-    };
-    let (curve, input) = case.split_once(": ").unwrap();
-    initialise(AlgorithmProfile::Unrestricted);
-    let curves = curves();
-    let c = curves.iter().find(|c| c.name == curve).unwrap();
-    let (key, msg, code) = match input {
-        "valid" => (c.key.clone(), MESSAGE, OK),
-        "failed signature" => (c.key.clone(), &b"massage"[..], MISMATCH),
-        "invalid key" => (altered(&c.key, 0, 6), MESSAGE, INVALID),
-        _ => panic!("{case}"),
-    };
-    // Unarmed, the same call answers: the refusal below is the fault's.
-    assert_eq!(c.call(&key, msg, &c.sig), code, "{case}");
-    oxicrypt_ecdsa::seam::fail_after_verification();
-    assert_eq!(state(), State::Operational);
-    assert_eq!(c.call(&key, msg, &c.sig), NOT_OPERATIONAL, "{case}");
-    assert_eq!(state(), State::Error);
+fn deprecated_functions_refuse() {
+    tests::deprecated_functions_refuse();
 }

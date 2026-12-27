@@ -62,7 +62,6 @@ const fn not_moved(
 // The families whose comparisons are not moved, as §12.3 of the Security
 // Policy names them, each with the document that moves them.
 const RSA: (&str, Option<&str>) = ("RSA", None);
-const ECDH: (&str, Option<&str>) = ("ECDH", None);
 const EDDSA: (&str, Option<&str>) = ("EdDSA", None);
 const ML_KEM: (&str, Option<&str>) = ("ML-KEM", None);
 const ML_DSA: (&str, Option<&str>) = ("ML-DSA", None);
@@ -72,7 +71,6 @@ const AES_SELF_TESTS: &str = "crates/oxicrypt-aes/src/implementations.rs";
 const AES_KAT: &str = "crates/oxicrypt-aes/src/kat.rs";
 const CMAC_KAT: &str = "crates/oxicrypt-cmac/src/kat.rs";
 const DRBG_KAT: &str = "crates/oxicrypt-drbg/src/kat.rs";
-const ECDH_LIB: &str = "crates/oxicrypt-ecdh/src/lib.rs";
 const ED25519: &str = "crates/oxicrypt-eddsa/src/ed25519.rs";
 const EDWARDS: &str = "crates/oxicrypt-eddsa/src/edwards.rs";
 const COLLECTION: &str = "crates/oxicrypt-entropy/src/collection.rs";
@@ -452,27 +450,6 @@ pub(super) const TABLE: &[Entry] = &[
         &["row.arch == arch", "row.os == os"],
         "Names of a processor architecture and an operating system, from a table in the source \
          and from the build target.",
-    ),
-    // ----- ECDH -----
-    not_moved(
-        ECDH,
-        ECDH_LIB,
-        "pairwise_consistency_p256",
-        &["z_a == z_b"],
-        "Two shared secrets computed with a new private key.",
-    ),
-    not_moved(
-        ECDH,
-        ECDH_LIB,
-        "pairwise_consistency_p384",
-        &["z_a == z_b"],
-        "Two shared secrets computed with a new private key.",
-    ),
-    known(ECDH_LIB, "self_test", &["z1 != KAT_Z", "z2 != KAT_Z"]),
-    known(
-        ECDH_LIB,
-        "self_test_p384",
-        &["z1 != KAT_P384_Z", "z2 != KAT_P384_Z"],
     ),
     // ----- ECDSA -----
     known(

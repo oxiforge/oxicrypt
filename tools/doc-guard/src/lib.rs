@@ -4709,11 +4709,7 @@ documented here only for completeness:
 
     /// Crates whose keygen primitives hold temporary SSP material on the
     /// stack, and must clear it through the volatile path.
-    const VOLATILE_SCRATCH_CRATES: [&str; 3] = [
-        "crates/oxicrypt-ecdh",
-        "crates/oxicrypt-dh",
-        "crates/oxicrypt-ecdsa",
-    ];
+    const VOLATILE_SCRATCH_CRATES: [&str; 2] = ["crates/oxicrypt-dh", "crates/oxicrypt-ecdsa"];
 
     /// ISO/IEC 19790:2012 §7.9.7 [09.32] requires temporary SSPs to be
     /// zeroized when they are no longer needed, at security levels 2 to 4

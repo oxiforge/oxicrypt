@@ -61,7 +61,7 @@ pub fn derive_public_key_internal(
 }
 
 /// Body of [`derive_public_key_internal`], run once its guard has passed.
-fn derive_public_key_internal_unguarded(
+pub(crate) fn derive_public_key_internal_unguarded(
     d_bytes: &[u8; PRIVATE_KEY_LEN],
 ) -> Option<[u8; PUBLIC_KEY_LEN]> {
     let mut d = Scalar384::ZERO;

@@ -5,10 +5,11 @@
  *
  * For each of P-256 and P-384, in its own child process, because the error
  * state lasts until the process ends: an unfaulted
- * oxi_ecdh_pNNN_generate_keypair returns 0 and writes both outputs; with
- * oxi_test_corrupt_next_pk_ecdh armed it returns ConditionalTestFailed = 3,
- * and then it and oxi_sha256 return NotOperational = 1. Every refusal
- * leaves both outputs holding their 0xA5 fill.
+ * oxi_ecdh_pNNN_private_key_new_generate_rbg returns 0 and writes the public
+ * key and a handle; with oxi_test_corrupt_next_pk_ecdh armed it returns
+ * ConditionalTestFailed = 3, and then it and oxi_sha256 return
+ * NotOperational = 1. Every refusal leaves the public key holding its 0xA5
+ * fill and the handle NULL.
  */
 
 #include "oxicrypt.h"
@@ -36,42 +37,45 @@ static int all_fill(const uint8_t *b, size_t len) {
     return 1;
 }
 
-#define CURVE_CHILD(curve, priv_len, pub_len)                                                 \
+#define CURVE_CHILD(curve, key_type, pub_len)                                                 \
     static int child_##curve(void) {                                                          \
         const char *n = "ECDH " #curve;                                                      \
-        uint8_t priv[priv_len], pub[pub_len];                                                 \
+        uint8_t pub[pub_len];                                                                 \
+        key_type *key = NULL;                                                                 \
         if (oxi_init(0) != 0) return 1;                                                       \
-        OxiHmacDrbgSha256 *drbg = NULL;                                                       \
-        if (oxi_hmac_drbg_sha256_new(&drbg) != 0 ||                                           \
-            oxi_hmac_drbg_sha256_instantiate_from_module(drbg, NULL, 0) != 0)                 \
-            return 1;                                                                         \
-        memset(priv, FILL, sizeof priv);                                                      \
+        OxiDrbg *drbg = NULL;                                                                 \
+        if (oxi_hmac_drbg_sha256_new_rbg(&drbg) != 0) return 1;                               \
+        if (oxi_drbg_instantiate(drbg, NULL, 0) != 0) return 1;                               \
         memset(pub, FILL, sizeof pub);                                                        \
-        expect(n, "unfaulted", oxi_ecdh_##curve##_generate_keypair(drbg, priv, pub),          \
+        expect(n, "unfaulted",                                                                \
+               oxi_ecdh_##curve##_private_key_new_generate_rbg(drbg, pub, &key),              \
                OXI_RESULT_OK);                                                                \
-        if (all_fill(priv, sizeof priv) || all_fill(pub, sizeof pub)) {                       \
+        if (key == NULL || all_fill(pub, sizeof pub)) {                                       \
             fprintf(stderr, "%s: the unfaulted call left an output unwritten\n", n);          \
             failures++;                                                                       \
         }                                                                                     \
+        oxi_ecdh_##curve##_private_key_free(key);                                             \
+        key = NULL;                                                                           \
         oxi_test_corrupt_next_pk_ecdh();                                                      \
-        memset(priv, FILL, sizeof priv);                                                      \
         memset(pub, FILL, sizeof pub);                                                        \
-        expect(n, "PCT armed", oxi_ecdh_##curve##_generate_keypair(drbg, priv, pub),          \
+        expect(n, "PCT armed",                                                                \
+               oxi_ecdh_##curve##_private_key_new_generate_rbg(drbg, pub, &key),              \
                OXI_RESULT_CONDITIONAL_TEST_FAILED);                                           \
-        expect(n, "next key generation", oxi_ecdh_##curve##_generate_keypair(drbg, priv, pub), \
+        expect(n, "next key generation",                                                      \
+               oxi_ecdh_##curve##_private_key_new_generate_rbg(drbg, pub, &key),              \
                OXI_RESULT_NOT_OPERATIONAL);                                                   \
         uint8_t digest[32];                                                                   \
         expect(n, "next oxi_sha256", oxi_sha256((const uint8_t *)"abc", 3, digest),          \
                OXI_RESULT_NOT_OPERATIONAL);                                                   \
-        if (!all_fill(priv, sizeof priv) || !all_fill(pub, sizeof pub)) {                     \
+        if (key != NULL || !all_fill(pub, sizeof pub)) {                                      \
             fprintf(stderr, "%s: an output changed on a refusal\n", n);                       \
             failures++;                                                                       \
         }                                                                                     \
         return failures != 0;                                                                 \
     }
 
-CURVE_CHILD(p256, 32, 65)
-CURVE_CHILD(p384, 48, 97)
+CURVE_CHILD(p256, OxiEcdhP256PrivateKey, 65)
+CURVE_CHILD(p384, OxiEcdhP384PrivateKey, 97)
 
 /* The alarm fails a child that hangs instead of hanging the run. */
 static void in_child(const char *name, int (*body)(void)) {
