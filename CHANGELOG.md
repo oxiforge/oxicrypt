@@ -81,9 +81,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `RbgError` in `oxicrypt-module` gains `OutputRejected`. A `match` that lists every variant needs it.
 - P-256 and P-384 private keys and per-message secrets are one more than the random bit generator's output, as SP 800-56A Rev. 3 §5.6.1.2.2 prints the method; in 0.28.0 they were the output itself. The same generator output gives another key than in 0.28.0.
 - The text of `Error::TagMismatch` in the `oxicrypt` crate is "authentication tag or MAC did not verify", since an HMAC that does not verify returns it too.
+- **Breaking:** Removed `Copy` and `Clone` from `Fp`, `Fp384`, `Scalar`, `Scalar384`, `Point` and `Point384` in `oxicrypt-ecdsa`; code that copies or clones one must borrow or move it. Their `Debug` output is the type name alone.
+- Added zeroization of P-256 and P-384 field elements, scalars and points when they are dropped, and of the arrays their arithmetic works in. Values the compiler keeps in processor registers, or spills from them to the stack, are not zeroized.
+- Added the computation of `n·Q`, the last step of full public-key validation, to ECDH and ECDSA verification on P-256 and P-384. The accepted keys are the same, and each call takes longer.
 
 ### Fixed
 
+- Guarded the range check of a P-384 private key or per-message secret with `core::hint::black_box`, as a best effort to keep its steps the same for every value below the group order; in 0.28.0 the number of steps can depend on the value.
+- Corrected the crate description of `oxicrypt-ecdsa` to name P-256 and P-384, the curves it implements.
 - Stopped `oxicrypt-keccak-accel` from using AVX2 where the operating system or hypervisor has left the 256-bit registers disabled. In releases through 0.28.0, a build with `accel-keccak` stopped there with an illegal-instruction fault when the four-way permutation ran; it now runs the portable one.
 - Refused a SHAKE, SP 800-185 or sponge call made out of order in every build, with `Error::InvalidInput` where the call returns a `Result`; release builds through 0.28.0 returned wrong bytes and reported success.
 - Corrected reuse of an `Hmac`: in every release through 0.28.0, a second `finalize` on one object, with or without another `update`, returned a value that is not the HMAC of the data. `finalize_into` consumes the object, so such a call no longer compiles.

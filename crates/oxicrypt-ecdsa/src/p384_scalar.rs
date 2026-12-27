@@ -21,6 +21,13 @@
 //! the precomputed `R mod n` and `R^2 mod n`, and the `n - 2` exponent
 //! used by the Fermat inverse. Duplicating the arithmetic instead of
 //! parameterizing it keeps the two modules independently auditable.
+//!
+//! A [`Scalar384`] zeroizes its limbs on drop, and each routine zeroizes
+//! the arrays it works in; `arithmetic_types_wipe_on_drop` and
+//! `working_arrays_are_wiped` of the `wipe` module count both. A result
+//! returned by value can leave a copy in the stack frame of the call,
+//! which nothing zeroizes: the `_into` form of a routine, for secrets,
+//! writes it where it stays.
 
 #![allow(
     clippy::indexing_slicing,
@@ -33,6 +40,9 @@
     clippy::needless_range_loop,
     clippy::many_single_char_names
 )]
+
+use crate::select_mask;
+use crate::wipe::{Wiped, WipedLimbs, wipe};
 
 // ------------------------------------------------------------------
 // Curve constants
@@ -83,9 +93,29 @@ const R2_MOD_N: [u64; 6] = [
 /// Use [`Scalar384::from_bytes`] / [`Scalar384::to_bytes`] to move
 /// between big-endian byte strings (the SEC1 scalar encoding) and
 /// this type.
-#[derive(Copy, Clone, Debug)]
+///
+/// The limbs are zeroized on drop, `Debug` prints the type name alone,
+/// and the type is neither `Copy` nor `Clone`:
+///
+/// ```compile_fail,E0277
+/// fn needs_clone<T: Clone>(_: &T) {}
+/// needs_clone(&oxicrypt_ecdsa::p384_scalar::Scalar384::ONE);
+/// ```
 pub struct Scalar384 {
     limbs: [u64; 6],
+}
+
+impl Drop for Scalar384 {
+    #[inline]
+    fn drop(&mut self) {
+        wipe(WipedLimbs::Scalar384, &mut self.limbs);
+    }
+}
+
+impl core::fmt::Debug for Scalar384 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Scalar384")
+    }
 }
 
 impl Scalar384 {
@@ -102,11 +132,24 @@ impl Scalar384 {
     /// `[1, n-1]`. This constructor only enforces the upper bound;
     /// callers that need to exclude zero (e.g. sign/verify) must do so
     /// themselves using [`Scalar384::is_zero`].
+    ///
+    /// For a public scalar; [`Scalar384::from_bytes_into`] is for a secret
+    /// one.
     pub fn from_bytes(bytes: &[u8; 48]) -> Option<Scalar384> {
-        let mut raw = [0u64; 6];
+        let mut out = Some(Scalar384::ZERO);
+        Scalar384::from_bytes_into(bytes, out.as_mut()?)?;
+        out
+    }
+
+    /// [`Scalar384::from_bytes`], written to `out`, which a refused
+    /// encoding leaves as it was. The source takes the same steps for every
+    /// value below `n` (unproven for the compiled code: no test reads it).
+    #[must_use]
+    pub fn from_bytes_into(bytes: &[u8; 48], out: &mut Scalar384) -> Option<()> {
+        let mut raw = Wiped::<6>::new(WipedLimbs::Working);
         for i in 0..6 {
             let off = 40 - 8 * i;
-            raw[i] = u64::from_be_bytes([
+            raw.limbs[i] = u64::from_be_bytes([
                 bytes[off],
                 bytes[off + 1],
                 bytes[off + 2],
@@ -117,20 +160,21 @@ impl Scalar384 {
                 bytes[off + 7],
             ]);
         }
-        // Reject raw >= n.
+        // Reject raw >= n: the subtraction then leaves no borrow. Without
+        // `black_box` the compiler can turn the chain of borrows into a
+        // comparison that stops at the limb that decides it.
         let mut borrow: u128 = 0;
         for i in 0..6 {
-            let diff = (raw[i] as u128)
+            let diff = (raw.limbs[i] as u128)
                 .wrapping_sub(N[i] as u128)
                 .wrapping_sub(borrow);
-            borrow = (diff >> 127) & 1;
+            borrow = core::hint::black_box((diff >> 127) & 1);
         }
         if borrow == 0 {
             return None;
         }
-        Some(Scalar384 {
-            limbs: mont_mul(&raw, &R2_MOD_N),
-        })
+        mont_mul(&raw.limbs, &R2_MOD_N, &mut out.limbs);
+        Some(())
     }
 
     /// Reduce a 48-byte big-endian integer mod `n`, returning the
@@ -141,10 +185,10 @@ impl Scalar384 {
     /// mod `n` (step 9). Unlike [`Scalar384::from_bytes`], it never
     /// rejects the input.
     pub fn from_bytes_reduced(bytes: &[u8; 48]) -> Scalar384 {
-        let mut raw = [0u64; 6];
+        let mut raw = Wiped::<6>::new(WipedLimbs::Working);
         for i in 0..6 {
             let off = 40 - 8 * i;
-            raw[i] = u64::from_be_bytes([
+            raw.limbs[i] = u64::from_be_bytes([
                 bytes[off],
                 bytes[off + 1],
                 bytes[off + 2],
@@ -157,61 +201,71 @@ impl Scalar384 {
         }
         // Conditionally subtract n. `raw` is in [0, 2^384), which is
         // less than 2n since n > 2^383, so one subtraction suffices.
-        let reduced = cond_sub_n(&raw, 0);
-        Scalar384 {
-            limbs: mont_mul(&reduced, &R2_MOD_N),
-        }
+        let mut reduced = Wiped::<6>::new(WipedLimbs::Working);
+        cond_sub_n(&raw.limbs, 0, &mut reduced.limbs);
+        let mut out = Scalar384::ZERO;
+        mont_mul(&reduced.limbs, &R2_MOD_N, &mut out.limbs);
+        out
+    }
+
+    /// Writes the scalar as an integer below `n`, out of Montgomery form,
+    /// to the limbs of `out`, least significant first.
+    pub(crate) fn write_canonical(&self, out: &mut Wiped<6>) {
+        mont_mul(&self.limbs, &[1, 0, 0, 0, 0, 0], &mut out.limbs);
     }
 
     /// Encode to a big-endian 48-byte string, the canonical SEC1
     /// scalar representation.
     pub fn to_bytes(&self) -> [u8; 48] {
-        let mut one = [0u64; 6];
-        one[0] = 1;
-        let canonical = mont_mul(&self.limbs, &one);
+        let mut canonical = Wiped::new(WipedLimbs::Canonical);
+        self.write_canonical(&mut canonical);
 
         let mut out = [0u8; 48];
         for i in 0..6 {
             let off = 40 - 8 * i;
-            out[off..off + 8].copy_from_slice(&canonical[i].to_be_bytes());
+            out[off..off + 8].copy_from_slice(&canonical.limbs[i].to_be_bytes());
         }
         out
     }
 
     /// Scalar addition, `self + other mod n`.
     pub fn add(&self, other: &Scalar384) -> Scalar384 {
-        let mut sum = [0u64; 6];
+        let mut out = Scalar384::ZERO;
+        self.add_into(other, &mut out);
+        out
+    }
+
+    /// [`Scalar384::add`], written to `out`.
+    pub(crate) fn add_into(&self, other: &Scalar384, out: &mut Scalar384) {
+        let mut sum = Wiped::<6>::new(WipedLimbs::Working);
         let mut carry: u128 = 0;
         for i in 0..6 {
             let s = (self.limbs[i] as u128) + (other.limbs[i] as u128) + carry;
-            sum[i] = s as u64;
+            sum.limbs[i] = s as u64;
             carry = s >> 64;
         }
-        Scalar384 {
-            limbs: cond_sub_n(&sum, carry as u64),
-        }
+        cond_sub_n(&sum.limbs, carry as u64, &mut out.limbs);
     }
 
     /// Scalar subtraction, `self - other mod n`.
     pub fn sub(&self, other: &Scalar384) -> Scalar384 {
-        let mut diff = [0u64; 6];
+        let mut out = Scalar384::ZERO;
         let mut borrow: u128 = 0;
         for i in 0..6 {
             let d = (self.limbs[i] as u128)
                 .wrapping_sub(other.limbs[i] as u128)
                 .wrapping_sub(borrow);
-            diff[i] = d as u64;
+            out.limbs[i] = d as u64;
             borrow = (d >> 127) & 1;
         }
-        let mask = 0u64.wrapping_sub(borrow as u64);
+        let mask = select_mask(borrow as u64);
         let mut carry: u128 = 0;
         for i in 0..6 {
-            let s = (diff[i] as u128) + ((N[i] & mask) as u128) + carry;
-            diff[i] = s as u64;
+            let s = (out.limbs[i] as u128) + ((N[i] & mask) as u128) + carry;
+            out.limbs[i] = s as u64;
             carry = s >> 64;
         }
-        let _ = carry;
-        Scalar384 { limbs: diff }
+        out
     }
 
     /// Scalar negation, `-self mod n`.
@@ -221,9 +275,14 @@ impl Scalar384 {
 
     /// Scalar multiplication via Montgomery multiplication.
     pub fn mul(&self, other: &Scalar384) -> Scalar384 {
-        Scalar384 {
-            limbs: mont_mul(&self.limbs, &other.limbs),
-        }
+        let mut out = Scalar384::ZERO;
+        self.mul_into(other, &mut out);
+        out
+    }
+
+    /// [`Scalar384::mul`], written to `out`.
+    pub(crate) fn mul_into(&self, other: &Scalar384, out: &mut Scalar384) {
+        mont_mul(&self.limbs, &other.limbs, &mut out.limbs);
     }
 
     /// Scalar squaring, through [`Scalar384::mul`].
@@ -237,6 +296,13 @@ impl Scalar384 {
     /// Returns `Scalar384::ZERO` if `self == 0`. ECDSA sign/verify
     /// treat zero as an error condition separately.
     pub fn invert(&self) -> Scalar384 {
+        let mut out = Scalar384::ZERO;
+        self.invert_into(&mut out);
+        out
+    }
+
+    /// [`Scalar384::invert`], written to `out`.
+    pub(crate) fn invert_into(&self, out: &mut Scalar384) {
         // n - 2 as big-endian bytes.
         const N_MINUS_2: [u8; 48] = [
             0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -245,20 +311,23 @@ impl Scalar384 {
             0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x71,
         ];
 
-        let mut result = Scalar384::ONE;
+        // The power so far is in `out`.
+        let mut square = Scalar384::ZERO;
+        let mut product = Scalar384::ZERO;
+        out.limbs = R_MOD_N;
         for byte in N_MINUS_2 {
             for bit_idx in (0..8).rev() {
-                result = result.square();
+                out.mul_into(out, &mut square);
                 let bit = (byte >> bit_idx) & 1;
-                let prod = result.mul(self);
-                result = Scalar384::conditional_select(&result, &prod, bit);
+                square.mul_into(self, &mut product);
+                Scalar384::conditional_select_into(&square, &product, bit, out);
             }
         }
-        result
     }
 
     /// Equality test without a branch on the limbs (constant time is
-    /// unproven).
+    /// unproven). Returns `1` if the two scalars represent the same
+    /// value, `0` otherwise.
     pub fn ct_eq(&self, other: &Scalar384) -> u8 {
         let mut acc: u64 = 0;
         for i in 0..6 {
@@ -276,19 +345,23 @@ impl Scalar384 {
     /// `choice ∈ {0, 1}`.
     #[inline]
     pub fn conditional_select(a: &Scalar384, b: &Scalar384, choice: u8) -> Scalar384 {
-        let mask = 0u64.wrapping_sub(choice as u64);
-        let mut out = [0u64; 6];
-        for i in 0..6 {
-            out[i] = a.limbs[i] ^ (mask & (a.limbs[i] ^ b.limbs[i]));
-        }
-        Scalar384 { limbs: out }
+        let mut out = Scalar384::ZERO;
+        Scalar384::conditional_select_into(a, b, choice, &mut out);
+        out
     }
 
-    /// Access the raw little-endian limbs.
+    /// [`Scalar384::conditional_select`], written to `out`.
     #[inline]
-    #[allow(dead_code)]
-    pub(crate) fn limbs(&self) -> &[u64; 6] {
-        &self.limbs
+    pub(crate) fn conditional_select_into(
+        a: &Scalar384,
+        b: &Scalar384,
+        choice: u8,
+        out: &mut Scalar384,
+    ) {
+        let mask = select_mask(choice as u64);
+        for i in 0..6 {
+            out.limbs[i] = a.limbs[i] ^ (mask & (a.limbs[i] ^ b.limbs[i]));
+        }
     }
 }
 
@@ -297,8 +370,15 @@ impl Scalar384 {
 // ------------------------------------------------------------------
 
 /// Montgomery multiplication mod `n` (SOS variant).
-fn mont_mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
-    let mut t = [0u64; 13];
+///
+/// The operands and the product written to `out` are canonical Montgomery
+/// representatives (`< n`). The number of steps does not depend on the
+/// operands.
+fn mont_mul(a: &[u64; 6], b: &[u64; 6], out: &mut [u64; 6]) {
+    let mut product = Wiped::<13>::new(WipedLimbs::Working);
+    let t = &mut product.limbs;
+
+    // Schoolbook 6×6 → 12-limb multiply.
     for i in 0..6 {
         let bi = b[i] as u128;
         let mut carry: u128 = 0;
@@ -310,6 +390,7 @@ fn mont_mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
         t[i + 6] = carry as u64;
     }
 
+    // Word-at-a-time Montgomery reduction.
     for i in 0..6 {
         let m = t[i].wrapping_mul(N_PRIME) as u128;
         let mut carry: u128 = 0;
@@ -318,6 +399,9 @@ fn mont_mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
             t[i + j] = sum as u64;
             carry = sum >> 64;
         }
+        // Propagate the tail carry through t[i+6..13] unconditionally.
+        // Stopping at a zero carry would make the iteration count
+        // depend on secret operands.
         let mut k = i + 6;
         while k < 13 {
             let sum = (t[k] as u128) + carry;
@@ -328,29 +412,28 @@ fn mont_mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
         debug_assert_eq!(carry, 0);
     }
 
-    let r = [t[6], t[7], t[8], t[9], t[10], t[11]];
-    let extra = t[12];
-    cond_sub_n(&r, extra)
+    let [_, _, _, _, _, _, r @ .., extra] = t;
+    cond_sub_n(r, *extra, out);
 }
 
-/// Conditional subtraction of `n`.
-fn cond_sub_n(r: &[u64; 6], extra: u64) -> [u64; 6] {
-    let mut diff = [0u64; 6];
+/// Writes `r - n` to `out` if `extra == 1` or `r >= n`, and `r`
+/// otherwise. `extra` (0 or 1) is the overflow bit above the six limbs
+/// of `r`. The selection is by mask.
+fn cond_sub_n(r: &[u64; 6], extra: u64, out: &mut [u64; 6]) {
+    let mut diff = Wiped::<6>::new(WipedLimbs::Working);
     let mut borrow: u128 = 0;
     for i in 0..6 {
         let d = (r[i] as u128)
             .wrapping_sub(N[i] as u128)
             .wrapping_sub(borrow);
-        diff[i] = d as u64;
+        diff.limbs[i] = d as u64;
         borrow = (d >> 127) & 1;
     }
     let take_diff = extra | ((borrow ^ 1) as u64);
-    let mask = 0u64.wrapping_sub(take_diff);
-    let mut out = [0u64; 6];
+    let mask = select_mask(take_diff);
     for i in 0..6 {
-        out[i] = r[i] ^ (mask & (r[i] ^ diff[i]));
+        out[i] = r[i] ^ (mask & (r[i] ^ diff.limbs[i]));
     }
-    out
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 # oxicrypt-ecdsa
 
-ECDSA (P-256, P-384, P-521) per FIPS 186-5
+ECDSA (P-256, P-384) per FIPS 186-5
 
 Part of [oxicrypt](https://github.com/oxiforge/oxicrypt) — a cryptographic module targeting
 FIPS 140-3 Level 1, written entirely in Rust. No C, and no FFI into legacy

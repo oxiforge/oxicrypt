@@ -1055,7 +1055,10 @@ jobs:
           cargo nextest run -p oxicrypt-ecdsa --features fault-injection --color never 2>&1 | tee "$log"
           grep -Eq "[1-9][0-9]* tests? run: [1-9][0-9]* passed" "$log" \
             || { echo "the oxicrypt-ecdsa fault-injection run passed no tests" >&2; exit 1; }
-          for t in pct_fault_p256 pct_fault_p384; do
+          for t in pct_fault_p256 pct_fault_p384 \
+            wipe::tests::counted::arithmetic_types_wipe_on_drop \
+            wipe::tests::counted::working_arrays_are_wiped \
+            wipe::tests::counted::scalar_copy_of_a_multiplication_is_wiped; do
             grep -Eq "PASS \[.*\] .*oxicrypt-ecdsa.* ${t}\$" "$log" \
               || { echo "the oxicrypt-ecdsa fault-injection run did not pass $t" >&2; exit 1; }
           done

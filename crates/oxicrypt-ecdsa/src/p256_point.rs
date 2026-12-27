@@ -14,14 +14,25 @@
 //! affine representative is `(X · Z^-2, Y · Z^-3)`. The point at
 //! infinity is `Z = 0`.
 //!
-//! # Constant-time contract
+//! # Secret scalars
 //!
-//! Every operation that depends on a secret scalar (`mul`, the inner
-//! `conditional_select`) is constant time in the scalar bits. Point
-//! addition is implemented with the "complete" formula only at
-//! compression time; during scalar multiplication we use the
-//! Montgomery-ladder-style "always add" pattern with masked selects
-//! so the branch structure is independent of the scalar.
+//! [`Point::mul`] and [`Point::mul_into`] are the only operations here
+//! that take a secret scalar. They double and add for every bit and select
+//! by mask: the source has no branch or index on the scalar, and
+//! `select_mask` keeps the compiler from making one of the mask, as far as
+//! `black_box` does. That the compiled code has none is unproven: no test
+//! reads it. The `ecdsa_p256_scalar_mul` and `ecdh_p256_cdh` targets of
+//! `tools/ct-validation` time it. The other operations may branch on their
+//! operands, as each states.
+//!
+//! # Zeroization
+//!
+//! A [`Point`] zeroizes its coordinates on drop, and the multiplication
+//! its copy of the scalar; `arithmetic_types_wipe_on_drop` and
+//! `scalar_copy_of_a_multiplication_is_wiped` of the `wipe` module count
+//! both. A result returned by value can leave a copy in the stack frame of
+//! the call, which nothing zeroizes: [`Point::mul_into`] and
+//! [`Point::to_affine_into`], for secrets, write it where it stays.
 
 #![allow(
     clippy::indexing_slicing,
@@ -35,8 +46,13 @@
     clippy::many_single_char_names
 )]
 
+use core::mem::ManuallyDrop;
+
+use crate::in_place::in_place;
 use crate::p256_field::Fp;
-use crate::p256_scalar::Scalar;
+use crate::p256_scalar::{N, Scalar};
+use crate::signed_digits::signed_digits;
+use crate::wipe::{Wiped, WipedLimbs, wipe};
 
 /// The curve constant `b` for P-256, big-endian SEC1 encoding. Pinned
 /// from SP 800-186. Used by [`Point::is_on_curve_affine`] and
@@ -60,69 +76,96 @@ const G_Y_BYTES: [u8; 32] = [
 ];
 
 /// A point on P-256 in Jacobian coordinates.
-#[derive(Copy, Clone, Debug)]
+///
+/// The limbs of the three coordinates are zeroized on drop, `Debug` prints
+/// the type name alone, and the type is neither `Copy` nor `Clone`:
+///
+/// ```compile_fail,E0277
+/// fn needs_clone<T: Clone>(_: &T) {}
+/// needs_clone(&oxicrypt_ecdsa::p256_point::Point::generator());
+/// ```
 pub struct Point {
-    pub(crate) x: Fp,
-    pub(crate) y: Fp,
-    pub(crate) z: Fp,
+    // `ManuallyDrop`, so that the point's own `Drop` wipes each coordinate
+    // once and the coordinate's does not wipe it again.
+    x: ManuallyDrop<Fp>,
+    y: ManuallyDrop<Fp>,
+    z: ManuallyDrop<Fp>,
+}
+
+impl Drop for Point {
+    #[inline]
+    fn drop(&mut self) {
+        for coordinate in [&mut self.x, &mut self.y, &mut self.z] {
+            wipe(WipedLimbs::Point, coordinate.limbs_mut());
+        }
+    }
+}
+
+impl core::fmt::Debug for Point {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Point")
+    }
 }
 
 impl Point {
-    /// Overwrites all three coordinates with zeros, for a temporary that
-    /// must not outlive its use.
-    pub(crate) fn wipe(&mut self) {
-        self.x.wipe();
-        self.y.wipe();
-        self.z.wipe();
-    }
-
-    /// The point at infinity. `Z = 0` is the standard Jacobian
-    /// encoding; we set `X = Y = 1` so that `is_identity` doesn't
-    /// accidentally depend on the value of `X` / `Y`.
-    pub const fn identity() -> Point {
+    /// The point `(x, y, z)`.
+    #[inline]
+    const fn new(x: Fp, y: Fp, z: Fp) -> Point {
         Point {
-            x: Fp::ONE,
-            y: Fp::ONE,
-            z: Fp::ZERO,
+            x: ManuallyDrop::new(x),
+            y: ManuallyDrop::new(y),
+            z: ManuallyDrop::new(z),
         }
     }
 
-    /// Construct the generator `G`. Rebuilt at call time from the
-    /// SEC1 byte constants so the representation (Montgomery form)
-    /// is consistent with `Fp::from_bytes`. The `from_bytes`
-    /// decodes are infallible because `G_X_BYTES` and `G_Y_BYTES`
-    /// are compile-time constants known to be less than `p`; the
-    /// fallback to `Fp::ZERO` on `None` preserves clippy's
-    /// no-`expect` stance without affecting correctness.
+    /// The point at infinity, `Z = 0`, with `X = Y = 1`.
+    pub const fn identity() -> Point {
+        Point::new(Fp::ONE, Fp::ONE, Fp::ZERO)
+    }
+
+    /// The generator `G`, decoded from its SEC1 byte constants. Both are
+    /// less than `p`, so the fallback to `Fp::ZERO` is not reached.
     pub fn generator() -> Point {
         let x = Fp::from_bytes(&G_X_BYTES).unwrap_or(Fp::ZERO);
         let y = Fp::from_bytes(&G_Y_BYTES).unwrap_or(Fp::ZERO);
-        Point { x, y, z: Fp::ONE }
+        Point::new(x, y, Fp::ONE)
     }
 
-    /// Constant-time test for the point at infinity. Returns `1` if
+    /// Test for the point at infinity, without a branch. Returns `1` if
     /// `self` is the identity, `0` otherwise.
     pub fn is_identity(&self) -> u8 {
         self.z.is_zero()
     }
 
     /// Convert to affine coordinates `(x, y)` via a single field
-    /// inversion. Returns `None` if `self` is the identity.
+    /// inversion. Returns `None` if `self` is the identity, and returns
+    /// early then, so the time tells whether the point is the identity.
     ///
-    /// Note: the inversion here uses [`Fp::invert`], which is
-    /// constant time in the coordinate being inverted. The early
-    /// return on the identity makes this routine **not** constant
-    /// time with respect to whether the input is the point at
-    /// infinity — callers that must keep that fact secret should
-    /// branch on `is_identity` themselves.
+    /// For public coordinates; [`Point::to_affine_into`] is for secret
+    /// ones.
     pub fn to_affine(&self) -> Option<(Fp, Fp)> {
+        let mut out = Some((Fp::ZERO, Fp::ZERO));
+        let (x, y) = out.as_mut()?;
+        self.to_affine_into(x, y)?;
+        out
+    }
+
+    /// [`Point::to_affine`], written to `x` and `y`, which the identity
+    /// leaves as they were.
+    #[must_use]
+    pub fn to_affine_into(&self, x: &mut Fp, y: &mut Fp) -> Option<()> {
         if self.is_identity() == 1 {
             return None;
         }
-        let zinv = self.z.invert();
-        let zinv2 = zinv.square();
-        let zinv3 = zinv2.mul(&zinv);
-        Some((self.x.mul(&zinv2), self.y.mul(&zinv3)))
+        let mut zinv = Fp::ZERO;
+        self.z.invert_into(&mut zinv);
+        in_place! { Fp:
+            zinv2 = zinv * zinv;
+            zinv3 = zinv2 * zinv;
+        }
+        self.x.mul_into(&zinv2, x);
+        self.y.mul_into(&zinv3, y);
+        Some(())
     }
 
     /// Jacobian doubling with the `a = -3` optimization (EFD
@@ -130,6 +173,13 @@ impl Point {
     /// identity returns the identity because every output is
     /// multiplied by `Z` (which is zero).
     pub fn double(&self) -> Point {
+        let mut out = Point::identity();
+        self.double_into(&mut out);
+        out
+    }
+
+    /// [`Point::double`], written to `out`.
+    fn double_into(&self, out: &mut Point) {
         //   delta = Z^2
         //   gamma = Y^2
         //   beta  = X * gamma
@@ -137,66 +187,52 @@ impl Point {
         //   X3 = alpha^2 - 8*beta
         //   Z3 = (Y + Z)^2 - gamma - delta
         //   Y3 = alpha * (4*beta - X3) - 8*gamma^2
-        let delta = self.z.square();
-        let gamma = self.y.square();
-        let beta = self.x.mul(&gamma);
+        let Point { x, y, z } = self;
+        in_place! { Fp:
+            delta = z * z;
+            gamma = y * y;
+            beta = x * gamma;
 
-        let t0 = self.x.sub(&delta);
-        let t1 = self.x.add(&delta);
-        let t2 = t0.mul(&t1);
-        let alpha = t2.add(&t2).add(&t2); // 3 * t2
+            t0 = x - delta;
+            t1 = x + delta;
+            t2 = t0 * t1;
+            two_t2 = t2 + t2;
+            alpha = two_t2 + t2;
 
-        let alpha2 = alpha.square();
-        let eight_beta = {
-            let two = beta.add(&beta);
-            let four = two.add(&two);
-            four.add(&four)
-        };
-        let x3 = alpha2.sub(&eight_beta);
+            alpha2 = alpha * alpha;
+            two_beta = beta + beta;
+            four_beta = two_beta + two_beta;
+            eight_beta = four_beta + four_beta;
 
-        let yz = self.y.add(&self.z);
-        let yz2 = yz.square();
-        let z3 = yz2.sub(&gamma).sub(&delta);
-
-        let four_beta = {
-            let two = beta.add(&beta);
-            two.add(&two)
-        };
-        let gamma2 = gamma.square();
-        let eight_gamma2 = {
-            let two = gamma2.add(&gamma2);
-            let four = two.add(&two);
-            four.add(&four)
-        };
-        let y3 = alpha.mul(&four_beta.sub(&x3)).sub(&eight_gamma2);
-
-        Point {
-            x: x3,
-            y: y3,
-            z: z3,
+            yz = y + z;
+            yz2 = yz * yz;
+            yz2_less_gamma = yz2 - gamma;
         }
+        alpha2.sub_into(&eight_beta, &mut out.x);
+        yz2_less_gamma.sub_into(&delta, &mut out.z);
+
+        let x3 = &out.x;
+        in_place! { Fp:
+            gamma2 = gamma * gamma;
+            two_gamma2 = gamma2 + gamma2;
+            four_gamma2 = two_gamma2 + two_gamma2;
+            eight_gamma2 = four_gamma2 + four_gamma2;
+            four_beta_less_x3 = four_beta - x3;
+            product = alpha * four_beta_less_x3;
+        }
+        product.sub_into(&eight_gamma2, &mut out.y);
     }
 
     /// Jacobian mixed addition `self + other` where `other` is in
-    /// affine form (`Z2 = 1`). Uses the EFD `madd-2007-bl` formulas
-    /// but with explicit fallbacks to `double` and `identity` in the
-    /// degenerate cases (equal points, negation, operands that are
-    /// themselves the identity).
+    /// affine form (`Z2 = 1`): the EFD `madd-2007-bl` formulas, with
+    /// `double` for equal points, the identity for a point and its
+    /// negation, and `other` when `self` is the identity.
     ///
-    /// This routine is **not** constant time in the identity /
-    /// equality branches. Our scalar multiplication never takes
-    /// those branches on secret data: the ladder is initialized with
-    /// the identity and always calls `add_mixed(G, ...)` where `G` is
-    /// public, so the only branch dependence is on curve structure
-    /// and the fixed-iteration loop bound.
+    /// It branches on those cases, so it is for public operands. A secret
+    /// scalar goes through [`Point::mul`], which does not call it.
     pub fn add_mixed(&self, other_x: &Fp, other_y: &Fp) -> Point {
-        // Short-circuit on identities.
         if self.is_identity() == 1 {
-            return Point {
-                x: *other_x,
-                y: *other_y,
-                z: Fp::ONE,
-            };
+            return Point::new(other_x.duplicate(), other_y.duplicate(), Fp::ONE);
         }
 
         //   Z1Z1 = Z1^2
@@ -256,151 +292,158 @@ impl Point {
             z1_plus_h.square().sub(&z1z1).sub(&hh)
         };
 
-        Point {
-            x: x3,
-            y: y3,
-            z: z3,
+        Point::new(x3, y3, z3)
+    }
+
+    /// Jacobian mixed addition for the ladder of [`Point::mul`], written to
+    /// `out`: always computes the EFD `madd-2007-bl` formula of
+    /// [`Point::add_mixed`], then selects `other` by mask when `self` is the
+    /// identity. The accumulator of the ladder is the identity until the
+    /// first set bit of the scalar, so a branch there, as
+    /// [`Point::add_mixed`] has, would make the time depend on the scalar's
+    /// leading zero bits.
+    ///
+    /// The result is wrong when `self` is `±other`, which
+    /// [`add_mixed`](Self::add_mixed) handles. With a scalar below `n` the
+    /// ladder reaches that only at the last bit of `n − 1`, which is clear,
+    /// so the sum is not selected.
+    fn add_mixed_ct(&self, other_x: &Fp, other_y: &Fp, out: &mut Point) {
+        let Point { x, y, z } = self;
+        in_place! { Fp:
+            z1z1 = z * z;
+            u2 = other_x * z1z1;
+            y2_z1 = other_y * z;
+            s2 = y2_z1 * z1z1;
+            h = u2 - x;
+            r_raw = s2 - y;
+
+            hh = h * h;
+            two_hh = hh + hh;
+            i = two_hh + two_hh;
+            j = h * i;
+            r = r_raw + r_raw;
+            v = x * i;
+
+            r2 = r * r;
+            r2_less_j = r2 - j;
+            two_v = v + v;
+            x3 = r2_less_j - two_v;
+
+            v_less_x3 = v - x3;
+            r_v_less_x3 = r * v_less_x3;
+            y1_j = y * j;
+            two_y1_j = y1_j + y1_j;
+            y3 = r_v_less_x3 - two_y1_j;
+
+            z1_plus_h = z + h;
+            square = z1_plus_h * z1_plus_h;
+            square_less_z1z1 = square - z1z1;
+            z3 = square_less_z1z1 - hh;
+        }
+
+        // `(other_x, other_y, 1)` when `self` is the identity.
+        let identity = self.is_identity();
+        Fp::conditional_select_into(&x3, other_x, identity, &mut out.x);
+        Fp::conditional_select_into(&y3, other_y, identity, &mut out.y);
+        Fp::conditional_select_into(&z3, &Fp::ONE, identity, &mut out.z);
+    }
+
+    /// Scalar multiplication `[k] self`, the left-to-right binary ladder.
+    ///
+    /// Each of the 256 iterations doubles the accumulator, adds `self` to
+    /// it with `add_mixed_ct`, and selects between the two by mask on
+    /// the scalar bit, so the sequence of operations does not depend on `k`.
+    ///
+    /// `self` must be public: it is converted to affine form first, and an
+    /// identity returns early.
+    ///
+    /// For a public result; [`Point::mul_into`] is for a secret one.
+    pub fn mul(&self, k: &Scalar) -> Point {
+        let mut out = Point::identity();
+        self.mul_into(k, &mut out);
+        out
+    }
+
+    /// [`Point::mul`], written to `out`, whatever `out` held. An identity
+    /// `self` gives the identity.
+    pub fn mul_into(&self, k: &Scalar, out: &mut Point) {
+        *out = Point::identity();
+        let Some((ax, ay)) = self.to_affine() else {
+            return;
+        };
+
+        let mut canonical = Wiped::new(WipedLimbs::Canonical);
+        k.write_canonical(&mut canonical);
+
+        // The accumulator is in `out`.
+        let mut doubled = Point::identity();
+        let mut sum = Point::identity();
+        for limb in canonical.limbs.iter().rev() {
+            for bit_idx in (0..64).rev() {
+                out.double_into(&mut doubled);
+                let bit = ((limb >> bit_idx) & 1) as u8;
+                doubled.add_mixed_ct(&ax, &ay, &mut sum);
+                Point::conditional_select_into(&doubled, &sum, bit, out);
+            }
         }
     }
 
-    /// Jacobian mixed addition specialised for the scalar-mul ladder:
-    /// always computes the full "normal" EFD `madd-2007-bl` formula
-    /// with no early returns, and CT-selects against the degenerate
-    /// `self == identity` result at the end.
-    ///
-    /// This exists because [`Point::add_mixed`] short-circuits with
-    /// `if self.is_identity() == 1 { return ... }` on the identity —
-    /// for external callers that's fine, but inside the ladder the
-    /// accumulator *is* the identity for every iteration before the
-    /// first set bit of the scalar, so the short-circuit makes the
-    /// per-iteration cycle count depend on the number of leading
-    /// zero bits. dudect catches that as a multi-sigma leak on
-    /// `Point::mul` and therefore on `ecdh_p256_cdh`.
-    ///
-    /// The equal-points / point-plus-negation exceptional cases that
-    /// [`add_mixed`](Self::add_mixed) handles with `h.is_zero()` are
-    /// **not** handled here. In the ladder they can only fire if the
-    /// running accumulator equals `±self`, which for a 256-bit scalar
-    /// happens with probability ≈ `256 · 2⁻²⁵⁶` — not an
-    /// observable timing artifact and not a correctness concern for
-    /// the secret-scalar use cases (ECDSA sign, ECDH CDH). Callers
-    /// that need those paths should use [`Point::add_mixed`].
-    fn add_mixed_ct(&self, other_x: &Fp, other_y: &Fp) -> Point {
-        let z1z1 = self.z.square();
-        let u2 = other_x.mul(&z1z1);
-        let s2 = other_y.mul(&self.z).mul(&z1z1);
-        let h = u2.sub(&self.x);
-        let r_raw = s2.sub(&self.y);
-
-        let hh = h.square();
-        let i = {
-            let two = hh.add(&hh);
-            two.add(&two)
-        };
-        let j = h.mul(&i);
-        let r = r_raw.add(&r_raw);
-        let v = self.x.mul(&i);
-
-        let x3 = {
-            let r2 = r.square();
-            let two_v = v.add(&v);
-            r2.sub(&j).sub(&two_v)
-        };
-        let y3 = {
-            let v_minus_x3 = v.sub(&x3);
-            let rvx = r.mul(&v_minus_x3);
-            let two_y1_j = {
-                let y1j = self.y.mul(&j);
-                y1j.add(&y1j)
-            };
-            rvx.sub(&two_y1_j)
-        };
-        let z3 = {
-            let z1_plus_h = self.z.add(&h);
-            z1_plus_h.square().sub(&z1z1).sub(&hh)
-        };
-
-        let normal = Point {
-            x: x3,
-            y: y3,
-            z: z3,
-        };
-        // "if self was the identity, the result is just (other, 1)".
-        let other_as_jac = Point {
-            x: *other_x,
-            y: *other_y,
-            z: Fp::ONE,
-        };
-        Point::conditional_select(&normal, &other_as_jac, self.is_identity())
+    /// Conditional select by mask on three coordinates. Callers must pass
+    /// `choice ∈ {0, 1}`.
+    #[inline]
+    pub fn conditional_select(a: &Point, b: &Point, choice: u8) -> Point {
+        let mut out = Point::identity();
+        Point::conditional_select_into(a, b, choice, &mut out);
+        out
     }
 
-    /// Constant-time scalar multiplication `[k] self` using the
-    /// left-to-right binary ladder with masked add.
-    ///
-    /// Each iteration does a double, then computes
-    /// `candidate = current + self_affine`, and conditionally
-    /// replaces `current` with `candidate` based on the scalar bit.
-    /// Both the add and the select are performed unconditionally so
-    /// the timing is independent of the scalar. The mixed-add uses
-    /// the dedicated `add_mixed_ct` helper that does **not**
-    /// short-circuit on the identity accumulator; that short-circuit
-    /// used to make the per-iteration cycle count depend on the
-    /// number of leading zero bits of the scalar, which dudect (see
-    /// `tools/ct-validation` and §12.1) picked up as a multi-sigma
-    /// leak on `ecdsa_p256_scalar_mul` and `ecdh_p256_cdh`.
-    ///
-    /// The input point is converted to affine once up front — that
-    /// inversion depends on `self.z`, which is a public curve
-    /// parameter for the generator case (`z = 1`). For ECDH `d · Q`
-    /// it depends on the peer's public key `Q`, which is also public
-    /// by definition.
-    pub fn mul(&self, k: &Scalar) -> Point {
-        // Precompute `self` in affine form so the inner loop uses
-        // mixed addition.
-        let Some((ax, ay)) = self.to_affine() else {
-            return Point::identity();
-        };
+    /// [`Point::conditional_select`], written to `out`.
+    #[inline]
+    fn conditional_select_into(a: &Point, b: &Point, choice: u8, out: &mut Point) {
+        Fp::conditional_select_into(&a.x, &b.x, choice, &mut out.x);
+        Fp::conditional_select_into(&a.y, &b.y, choice, &mut out.y);
+        Fp::conditional_select_into(&a.z, &b.z, choice, &mut out.z);
+    }
 
-        // Read scalar in canonical (non-Montgomery) form, big-endian.
-        let k_bytes = k.to_bytes();
-
+    /// `multiplier · (x, y)` for a public multiplier and a public point on
+    /// the curve: it branches on both. It doubles for each signed digit of
+    /// the multiplier, and adds `(x, y)` for a 1 and `(x, -y)` for a −1.
+    /// [`Point::add_mixed`] handles every sum it can meet.
+    fn mul_public(x: &Fp, y: &Fp, multiplier: &[u64; 4]) -> Point {
+        let minus_y = y.neg();
         let mut acc = Point::identity();
-        for byte in k_bytes {
-            for bit_idx in (0..8).rev() {
-                acc = acc.double();
-                let bit = (byte >> bit_idx) & 1;
-                let candidate = acc.add_mixed_ct(&ax, &ay);
-                acc = Point::conditional_select(&acc, &candidate, bit);
+        for digit in signed_digits(*multiplier) {
+            acc = acc.double();
+            match digit {
+                1 => acc = acc.add_mixed(x, y),
+                -1 => acc = acc.add_mixed(x, &minus_y),
+                _ => {}
             }
         }
         acc
     }
 
-    /// Constant-time conditional select on three coordinates. Callers
-    /// must pass `choice ∈ {0, 1}`.
-    #[inline]
-    pub fn conditional_select(a: &Point, b: &Point, choice: u8) -> Point {
-        Point {
-            x: Fp::conditional_select(&a.x, &b.x, choice),
-            y: Fp::conditional_select(&a.y, &b.y, choice),
-            z: Fp::conditional_select(&a.z, &b.z, choice),
-        }
+    /// `n · (x, y)` for a public point on the curve, with `n` the group
+    /// order.
+    fn mul_by_order(x: &Fp, y: &Fp) -> Point {
+        #[cfg(test)]
+        let order = crate::seam::order_check::multiplier(N);
+        #[cfg(not(test))]
+        let order = N;
+        Self::mul_public(x, y, &order)
     }
 
-    /// The P-256 curve constant `b`, decoded into an [`Fp`]. The
-    /// `unwrap_or` branch is unreachable because `B_BYTES` is a pinned
-    /// constant strictly less than `p`; the fallback keeps this callable
-    /// from a `const`-free context without `expect`.
+    /// The P-256 curve constant `b`. `B_BYTES` is less than `p`, so the
+    /// fallback to `Fp::ZERO` is not reached.
     fn b_constant() -> Fp {
         Fp::from_bytes(&B_BYTES).unwrap_or(Fp::ZERO)
     }
 
-    /// Constant-time on-curve check for an affine point `(x, y)`.
-    /// Returns `1` iff `y^2 ≡ x^3 - 3·x + b (mod p)`, `0` otherwise.
+    /// On-curve check for an affine point `(x, y)`. Returns `1` iff
+    /// `y^2 ≡ x^3 - 3·x + b (mod p)`, `0` otherwise.
     ///
-    /// Independent of any secret scalar, this routine is intended for
-    /// public-key validation per SP 800-56Ar3 §5.6.2.3.3 step 3, where
-    /// the inputs are peer-supplied and therefore already public.
+    /// It is step 3 of the public-key validation of SP 800-56Ar3
+    /// §5.6.2.3.3, whose inputs are public.
     pub fn is_on_curve_affine(x: &Fp, y: &Fp) -> u8 {
         // lhs = y^2
         let lhs = y.square();
@@ -413,41 +456,51 @@ impl Point {
         lhs.ct_eq(&rhs)
     }
 
-    /// Decode an uncompressed SEC1 public key `0x04 || X || Y` and
-    /// perform SP 800-56Ar3 §5.6.2.3.3 "full" public-key validation:
+    /// Decode an uncompressed SEC1 public key `0x04 || X || Y` with the
+    /// full public-key validation of SP 800-56Ar3 §5.6.2.3.3, whose four
+    /// steps run in this order and stop at the first failure:
     ///
-    ///   1. Check that `Q != O` (the identity — enforced by rejecting
-    ///      an all-zero encoding once both coordinates are parsed).
-    ///   2. Check that `x_Q, y_Q ∈ [0, p-1]` (enforced by
-    ///      [`Fp::from_bytes`], which rejects non-canonical encodings).
-    ///   3. Check that `y^2 ≡ x^3 - 3·x + b (mod p)`.
+    ///   1. `Q` is not the identity: the first byte is `0x04`, and the
+    ///      coordinates are not both zero.
+    ///   2. `x_Q` and `y_Q` are in `[0, p-1]`.
+    ///   3. `y^2 ≡ x^3 - 3·x + b (mod p)`.
+    ///   4. `n·Q`, computed, is the identity.
     ///
-    /// Step 4 ("`n·Q = O`") is vacuous for P-256 because its cofactor
-    /// is 1 and the curve order `n` equals the group order.
-    ///
-    /// Returns the decoded [`Point`] in Jacobian coordinates with
-    /// `Z = 1`, or `None` on any validation failure.
+    /// Returns the decoded [`Point`] with `Z = 1`, or `None` when a step
+    /// fails.
     pub fn from_sec1_uncompressed_validated(pk_bytes: &[u8; 65]) -> Option<Point> {
-        if pk_bytes[0] != 0x04 {
+        Self::decode_validated(pk_bytes)
+    }
+
+    /// Body of [`Point::from_sec1_uncompressed_validated`], for an
+    /// encoding of any length. One of another length, such as the one-byte
+    /// identity or a compressed point, is refused.
+    fn decode_validated(encoding: &[u8]) -> Option<Point> {
+        #[cfg(test)]
+        crate::seam::order_check::begin(1);
+        let [0x04, coordinates @ ..] = encoding else {
+            return None;
+        };
+        let (x_bytes, y_bytes) = coordinates.split_first_chunk::<32>()?;
+        let y_bytes: &[u8; 32] = y_bytes.try_into().ok()?;
+        if coordinates.iter().all(|&byte| byte == 0) {
             return None;
         }
-        let mut x_bytes = [0u8; 32];
-        let mut y_bytes = [0u8; 32];
-        x_bytes.copy_from_slice(&pk_bytes[1..33]);
-        y_bytes.copy_from_slice(&pk_bytes[33..65]);
-        let x = Fp::from_bytes(&x_bytes)?;
-        let y = Fp::from_bytes(&y_bytes)?;
-        // Reject the encoding of the point at infinity as `(0, 0)`.
-        // P-256 does not have (0, 0) on the curve so the on-curve
-        // check below would also catch it, but being explicit here
-        // keeps the intent obvious.
-        if x.is_zero() == 1 && y.is_zero() == 1 {
-            return None;
-        }
+        #[cfg(test)]
+        crate::seam::order_check::begin(2);
+        let x = Fp::from_bytes(x_bytes)?;
+        let y = Fp::from_bytes(y_bytes)?;
+        #[cfg(test)]
+        crate::seam::order_check::begin(3);
         if Self::is_on_curve_affine(&x, &y) != 1 {
             return None;
         }
-        Some(Point { x, y, z: Fp::ONE })
+        #[cfg(test)]
+        crate::seam::order_check::begin(4);
+        if Self::mul_by_order(&x, &y).is_identity() != 1 {
+            return None;
+        }
+        Some(Point::new(x, y, Fp::ONE))
     }
 }
 
@@ -455,6 +508,7 @@ impl Point {
 #[allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::seam::order_check;
 
     /// Helper: decode a big-endian hex-like byte array into an `Fp`.
     fn fp(bytes: [u8; 32]) -> Fp {
@@ -599,6 +653,22 @@ mod tests {
     }
 
     #[test]
+    fn results_written_to_a_used_place() {
+        let g = Point::generator();
+        let mut out = g.mul(&small(5));
+        g.mul_into(&small(2), &mut out);
+        assert_affine_eq(&out, G2_X, G2_Y);
+        Point::identity().mul_into(&small(2), &mut out);
+        assert_eq!(out.is_identity(), 1);
+
+        let (mut x, mut y) = (fp(G3_X), fp(G3_Y));
+        assert!(Point::identity().to_affine_into(&mut x, &mut y).is_none());
+        assert_eq!((x.to_bytes(), y.to_bytes()), (G3_X, G3_Y));
+        assert!(g.to_affine_into(&mut x, &mut y).is_some());
+        assert_eq!((x.to_bytes(), y.to_bytes()), (G1_X, G1_Y));
+    }
+
+    #[test]
     fn scalar_mul_matches_small_multiples() {
         let g = Point::generator();
         assert_affine_eq(&g.mul(&small(1)), G1_X, G1_Y);
@@ -696,6 +766,117 @@ mod tests {
         pk[1..33].copy_from_slice(&p_bytes);
         pk[33..65].copy_from_slice(&G1_Y);
         assert!(Point::from_sec1_uncompressed_validated(&pk).is_none());
+    }
+
+    #[test]
+    fn mul_by_order_is_the_identity() {
+        let g = Point::generator();
+        // G, 2G, ..., 17G.
+        let points: [(Fp, Fp); 17] =
+            core::array::from_fn(|i| g.mul(&small(i as u64 + 1)).to_affine().unwrap());
+        let (mut above, mut below) = (N, N);
+        above[0] += 1;
+        below[0] -= 1;
+        for (x, y) in &points {
+            assert_eq!(Point::mul_by_order(x, y).is_identity(), 1);
+            let next = Point::mul_public(x, y, &above);
+            assert_affine_eq(&next, x.to_bytes(), y.to_bytes());
+            let previous = Point::mul_public(x, y, &below);
+            assert_affine_eq(&previous, x.to_bytes(), y.neg().to_bytes());
+            let short = order_check::one_short(|| Point::mul_by_order(x, y));
+            assert_eq!(short.is_identity(), 0);
+        }
+    }
+
+    #[test]
+    fn decoder_refusals() {
+        let encode = |tag: u8, x: &[u8; 32], y: &[u8; 32]| {
+            let mut encoding = [tag; 65];
+            encoding[1..33].copy_from_slice(x);
+            encoding[33..].copy_from_slice(y);
+            encoding
+        };
+        let compressed = |tag: u8| {
+            let mut encoding = [tag; 33];
+            encoding[1..].copy_from_slice(&G1_X);
+            encoding
+        };
+        let mut p = [0u8; 32];
+        for (bytes, limb) in p.chunks_exact_mut(8).zip(crate::p256_field::P.iter().rev()) {
+            bytes.copy_from_slice(&limb.to_be_bytes());
+        }
+        let mut p_plus_one = p;
+        for byte in p_plus_one.iter_mut().rev() {
+            let (sum, carried) = byte.overflowing_add(1);
+            *byte = sum;
+            if !carried {
+                break;
+            }
+        }
+        let mut one = [0u8; 32];
+        one[31] = 1;
+        // `y^2 = b`, so `(0, y_of_x_0)` is on the curve, and with `x = p`
+        // the range check alone refuses it. `(x_of_y_1, 1)` is on the curve
+        // too, and `y = p + 1` does the same for `y`; no point has `y = 0`,
+        // which would make its order 2.
+        let y_of_x_0: [u8; 32] = [
+            0x66, 0x48, 0x5c, 0x78, 0x0e, 0x2f, 0x83, 0xd7, 0x24, 0x33, 0xbd, 0x5d, 0x84, 0xa0,
+            0x6b, 0xb6, 0x54, 0x1c, 0x2a, 0xf3, 0x1d, 0xae, 0x87, 0x17, 0x28, 0xbf, 0x85, 0x6a,
+            0x17, 0x4f, 0x93, 0xf4,
+        ];
+        let x_of_y_1: [u8; 32] = [
+            0x09, 0xe7, 0x8d, 0x4e, 0xf6, 0x0d, 0x05, 0xf7, 0x50, 0xf6, 0x63, 0x62, 0x09, 0x09,
+            0x2b, 0xc4, 0x3c, 0xbd, 0xd6, 0xb4, 0x7e, 0x11, 0xa9, 0xde, 0x20, 0xa9, 0xfe, 0xb2,
+            0xa5, 0x0b, 0xb9, 0x6c,
+        ];
+        let mut off_curve_y = G1_Y;
+        off_curve_y[31] ^= 1;
+        let valid = encode(0x04, &G1_X, &G1_Y);
+        let mut long = [0u8; 66];
+        long[..65].copy_from_slice(&valid);
+
+        // Each with the steps the decoder begins, as digits.
+        let refused: [(&str, &[u8], u32); 16] = [
+            ("empty", &[], 1),
+            ("identity", &[0x00], 1),
+            ("first byte alone", &[0x04], 1),
+            ("first byte 0x00", &encode(0x00, &G1_X, &G1_Y), 1),
+            ("first byte 0x05", &encode(0x05, &G1_X, &G1_Y), 1),
+            ("hybrid", &encode(0x06, &G1_X, &G1_Y), 1),
+            ("compressed, even y", &compressed(0x02), 1),
+            ("compressed, odd y", &compressed(0x03), 1),
+            ("one byte short", &valid[..64], 1),
+            ("one byte long", &long, 1),
+            ("(0, 0)", &encode(0x04, &[0; 32], &[0; 32]), 1),
+            ("x = p", &encode(0x04, &p, &G1_Y), 12),
+            ("y = p", &encode(0x04, &G1_X, &p), 12),
+            ("x = p for 0", &encode(0x04, &p, &y_of_x_0), 12),
+            ("y = p + 1 for 1", &encode(0x04, &x_of_y_1, &p_plus_one), 12),
+            ("off the curve", &encode(0x04, &G1_X, &off_curve_y), 123),
+        ];
+        for (name, encoding, expected) in refused {
+            let before = order_check::calls();
+            let (point, steps) = order_check::steps(|| Point::decode_validated(encoding));
+            assert!(point.is_none(), "{name}");
+            assert_eq!(steps, expected, "{name}");
+            assert_eq!(order_check::calls(), before, "{name}");
+        }
+
+        for accepted in [
+            valid,
+            encode(0x04, &[0; 32], &y_of_x_0),
+            encode(0x04, &x_of_y_1, &one),
+        ] {
+            let before = order_check::calls();
+            let (point, steps) =
+                order_check::steps(|| Point::from_sec1_uncompressed_validated(&accepted));
+            assert!(point.is_some());
+            assert_eq!(steps, 1234);
+            assert_eq!(order_check::calls(), before + 1);
+        }
+        // Every point of the curve has order `n`, so only another
+        // multiplier shows that the decoder acts on the result.
+        assert!(order_check::one_short(|| Point::decode_validated(&valid)).is_none());
     }
 
     #[test]

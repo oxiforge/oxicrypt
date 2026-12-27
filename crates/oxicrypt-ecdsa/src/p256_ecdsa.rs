@@ -38,6 +38,7 @@ use oxicrypt_module::{
     require_self_test_started,
 };
 use oxicrypt_sha::sha256::Sha256;
+use oxicrypt_zeroize::Zeroizing;
 
 use crate::p256_field::Fp;
 use crate::p256_keygen::{generate_p256_internal, sample_scalar_internal};
@@ -79,11 +80,13 @@ pub fn derive_public_key_internal(
 fn derive_public_key_internal_unguarded(
     d_bytes: &[u8; PRIVATE_KEY_LEN],
 ) -> Option<[u8; PUBLIC_KEY_LEN]> {
-    let d = Scalar::from_bytes(d_bytes)?;
+    let mut d = Scalar::ZERO;
+    Scalar::from_bytes_into(d_bytes, &mut d)?;
     if d.is_zero() == 1 {
         return None;
     }
-    let q = Point::generator().mul(&d);
+    let mut q = Point::identity();
+    Point::generator().mul_into(&d, &mut q);
     encode_public_key(&q)
 }
 
@@ -116,16 +119,14 @@ fn sign_with_k_internal_unguarded(
     msg: &[u8],
     k_bytes: &[u8; 32],
 ) -> Result<Option<[u8; SIGNATURE_LEN]>, Error> {
-    let Some(d) = Scalar::from_bytes(d_bytes) else {
-        return Ok(None);
-    };
-    if d.is_zero() == 1 {
+    // Every secret value computed from `d` or `k` is written in place, so
+    // that no move leaves a copy of it behind. `r` is public.
+    let mut d = Scalar::ZERO;
+    if Scalar::from_bytes_into(d_bytes, &mut d).is_none() || d.is_zero() == 1 {
         return Ok(None);
     }
-    let Some(k) = Scalar::from_bytes(k_bytes) else {
-        return Ok(None);
-    };
-    if k.is_zero() == 1 {
+    let mut k = Scalar::ZERO;
+    if Scalar::from_bytes_into(k_bytes, &mut k).is_none() || k.is_zero() == 1 {
         return Ok(None);
     }
 
@@ -133,20 +134,27 @@ fn sign_with_k_internal_unguarded(
     // s = k⁻¹(e + r·d) mod n.
     let e = hash_message_to_scalar(msg)?;
 
-    let big_r = Point::generator().mul(&k);
-    let Some((x1, _y1)) = big_r.to_affine() else {
+    let mut big_r = Point::identity();
+    Point::generator().mul_into(&k, &mut big_r);
+    let mut x1 = Fp::ZERO;
+    let mut y1 = Fp::ZERO;
+    if big_r.to_affine_into(&mut x1, &mut y1).is_none() {
         return Ok(None);
-    };
+    }
     let x1_bytes = x1.to_bytes();
     let r = Scalar::from_bytes_reduced(&x1_bytes);
     if r.is_zero() == 1 {
         return Ok(None);
     }
 
-    let k_inv = k.invert();
-    let rd = r.mul(&d);
-    let sum = e.add(&rd);
-    let s = k_inv.mul(&sum);
+    let mut k_inv = Scalar::ZERO;
+    k.invert_into(&mut k_inv);
+    let mut rd = Scalar::ZERO;
+    r.mul_into(&d, &mut rd);
+    let mut sum = Scalar::ZERO;
+    e.add_into(&rd, &mut sum);
+    let mut s = Scalar::ZERO;
+    k_inv.mul_into(&sum, &mut s);
     if s.is_zero() == 1 {
         return Ok(None);
     }
@@ -180,127 +188,47 @@ fn verify_internal_unguarded(
     msg: &[u8],
     sig: &[u8; SIGNATURE_LEN],
 ) -> Result<bool, Error> {
-    // Every temporary lives in `t`, whose `Drop` zeroizes it on each return
-    // path, so no intermediate of a verification outlives it (unproven: no
-    // test observes the cleared memory).
-    let mut t = VerifyTemporaries::new();
-
     // The steps of FIPS 186-5 §6.4.2, in order.
     // 1. Decode public key.
-    t.q = match decode_public_key(pk_bytes) {
-        Some(q) => q,
-        None => return Ok(false),
+    let Some(q) = decode_public_key(pk_bytes) else {
+        return Ok(false);
     };
 
     // 2. Parse (r, s) and enforce r, s in [1, n-1].
-    t.r_bytes.copy_from_slice(&sig[..32]);
-    t.s_bytes.copy_from_slice(&sig[32..]);
-    t.r = match Scalar::from_bytes(&t.r_bytes) {
-        Some(r) => r,
-        None => return Ok(false),
+    let mut r_bytes = Zeroizing::new([0u8; 32]);
+    let mut s_bytes = Zeroizing::new([0u8; 32]);
+    r_bytes.copy_from_slice(&sig[..32]);
+    s_bytes.copy_from_slice(&sig[32..]);
+    let Some(r) = Scalar::from_bytes(&r_bytes) else {
+        return Ok(false);
     };
-    t.s = match Scalar::from_bytes(&t.s_bytes) {
-        Some(s) => s,
-        None => return Ok(false),
+    let Some(s) = Scalar::from_bytes(&s_bytes) else {
+        return Ok(false);
     };
-    if t.r.is_zero() == 1 || t.s.is_zero() == 1 {
+    if r.is_zero() == 1 || s.is_zero() == 1 {
         return Ok(false);
     }
 
     // 3. e = SHA-256(msg) mod n.
-    t.e = hash_message_to_scalar(msg)?;
+    let e = hash_message_to_scalar(msg)?;
 
     // 4. w = s^-1 mod n ; u1 = e*w ; u2 = r*w.
-    t.w = t.s.invert();
-    t.u1 = t.e.mul(&t.w);
-    t.u2 = t.r.mul(&t.w);
+    let w = s.invert();
+    let u1 = e.mul(&w);
+    let u2 = r.mul(&w);
 
     // 5. (x1, y1) = u1*G + u2*Q. Reject if the sum is the identity.
-    t.p1 = Point::generator().mul(&t.u1);
-    t.p2 = t.q.mul(&t.u2);
-    t.sum = point_add(&t.p1, &t.p2);
-    let Some(mut affine) = t.sum.to_affine() else {
+    let p1 = Point::generator().mul(&u1);
+    let p2 = q.mul(&u2);
+    let sum = point_add(p1, &p2);
+    let Some((x1, _y1)) = sum.to_affine() else {
         return Ok(false);
     };
-    (t.x1, t.y1) = affine;
-    // The coordinates are `Copy`; the copies in `t` are wiped by its `Drop`,
-    // and this binding's are wiped here.
-    affine.0.wipe();
-    affine.1.wipe();
 
     // 6. Accept iff (x1 mod n) == r.
-    t.x1_bytes = t.x1.to_bytes();
-    t.x1_mod_n = Scalar::from_bytes_reduced(&t.x1_bytes);
-    Ok(t.x1_mod_n.ct_eq(&t.r) == 1)
-}
-
-/// The temporaries of [`verify_internal_unguarded`], zeroized when they go
-/// out of scope so that none outlives the verification on any path
-/// (unproven: no test observes the cleared memory).
-struct VerifyTemporaries {
-    r_bytes: [u8; 32],
-    s_bytes: [u8; 32],
-    x1_bytes: [u8; 32],
-    r: Scalar,
-    s: Scalar,
-    e: Scalar,
-    w: Scalar,
-    u1: Scalar,
-    u2: Scalar,
-    x1_mod_n: Scalar,
-    q: Point,
-    p1: Point,
-    p2: Point,
-    sum: Point,
-    x1: Fp,
-    y1: Fp,
-}
-
-impl VerifyTemporaries {
-    const fn new() -> Self {
-        Self {
-            r_bytes: [0; 32],
-            s_bytes: [0; 32],
-            x1_bytes: [0; 32],
-            r: Scalar::ZERO,
-            s: Scalar::ZERO,
-            e: Scalar::ZERO,
-            w: Scalar::ZERO,
-            u1: Scalar::ZERO,
-            u2: Scalar::ZERO,
-            x1_mod_n: Scalar::ZERO,
-            q: Point::identity(),
-            p1: Point::identity(),
-            p2: Point::identity(),
-            sum: Point::identity(),
-            x1: Fp::ZERO,
-            y1: Fp::ZERO,
-        }
-    }
-}
-
-impl Drop for VerifyTemporaries {
-    fn drop(&mut self) {
-        oxicrypt_zeroize::zeroize(&mut self.r_bytes);
-        oxicrypt_zeroize::zeroize(&mut self.s_bytes);
-        oxicrypt_zeroize::zeroize(&mut self.x1_bytes);
-        for scalar in [
-            &mut self.r,
-            &mut self.s,
-            &mut self.e,
-            &mut self.w,
-            &mut self.u1,
-            &mut self.u2,
-            &mut self.x1_mod_n,
-        ] {
-            scalar.wipe();
-        }
-        for point in [&mut self.q, &mut self.p1, &mut self.p2, &mut self.sum] {
-            point.wipe();
-        }
-        self.x1.wipe();
-        self.y1.wipe();
-    }
+    let x1_bytes = Zeroizing::new(x1.to_bytes());
+    let x1_mod_n = Scalar::from_bytes_reduced(&x1_bytes);
+    Ok(x1_mod_n.ct_eq(&r) == 1)
 }
 
 // ------------------------------------------------------------------
@@ -376,7 +304,9 @@ fn hash_message_to_scalar(msg: &[u8]) -> Result<Scalar, Error> {
 /// format `0x04 || X || Y`. Returns `None` if the point is the
 /// identity.
 fn encode_public_key(q: &Point) -> Option<[u8; PUBLIC_KEY_LEN]> {
-    let (ax, ay) = q.to_affine()?;
+    let mut ax = Fp::ZERO;
+    let mut ay = Fp::ZERO;
+    q.to_affine_into(&mut ax, &mut ay)?;
     let mut out = [0u8; PUBLIC_KEY_LEN];
     out[0] = 0x04;
     out[1..33].copy_from_slice(&ax.to_bytes());
@@ -386,23 +316,18 @@ fn encode_public_key(q: &Point) -> Option<[u8; PUBLIC_KEY_LEN]> {
 
 /// Decode an uncompressed SEC1 public-key encoding with full SP
 /// 800-56Ar3 §5.6.2.3.3 public-key validation. Delegates to
-/// [`Point::from_sec1_uncompressed_validated`]; any off-curve or
-/// non-canonical input returns `None` and causes `verify` to return
-/// `false`.
+/// [`Point::from_sec1_uncompressed_validated`]. A key that fails it gives
+/// `None`, and `verify` returns `false`.
 fn decode_public_key(pk_bytes: &[u8; PUBLIC_KEY_LEN]) -> Option<Point> {
     Point::from_sec1_uncompressed_validated(pk_bytes)
 }
 
-/// Sum two Jacobian points by converting the right-hand operand to
-/// affine and calling [`Point::add_mixed`]. Only used by `verify`
-/// where operand-dependent timing is not a concern (both `u1` and
-/// `u2` are derived from public values).
-fn point_add(p1: &Point, p2: &Point) -> Point {
-    if p2.is_identity() == 1 {
-        return *p1;
-    }
+/// The sum of two points, for public operands: it branches on the identity,
+/// and so does [`Point::add_mixed`], which it calls with `p2` in affine
+/// form.
+fn point_add(p1: Point, p2: &Point) -> Point {
     let Some((ax, ay)) = p2.to_affine() else {
-        return *p1;
+        return p1;
     };
     p1.add_mixed(&ax, &ay)
 }
@@ -767,6 +692,26 @@ mod tests {
         start_module();
         let sig = sign_with_k_internal(&KAT_D, KAT_MSG, &KAT_K).unwrap();
         assert_eq!(sig, KAT_SIGNATURE);
+    }
+
+    #[test]
+    fn sign_with_k_refuses_zero_and_n() {
+        start_module();
+        let n: [u8; 32] = [
+            0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2,
+            0xfc, 0x63, 0x25, 0x51,
+        ];
+        for refused in [[0; 32], n] {
+            assert_eq!(
+                sign_with_k_internal(&refused, KAT_MSG, &KAT_K),
+                Err(Error::InvalidInput)
+            );
+            assert_eq!(
+                sign_with_k_internal(&KAT_D, KAT_MSG, &refused),
+                Err(Error::InvalidInput)
+            );
+        }
     }
 
     #[test]

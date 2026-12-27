@@ -1,6 +1,6 @@
 [package]
 name = "oxicrypt-ecdsa"
-description = "ECDSA (P-256, P-384, P-521) per FIPS 186-5"
+description = "ECDSA (P-256, P-384) per FIPS 186-5"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,8 +18,9 @@ workspace = true
 [features]
 default = []
 # The test seam `oxicrypt_ecdsa::seam`, which corrupts the next generated
-# public key before its pairwise consistency test. Default OFF, and enabled
-# by no shipped build.
+# public key before its pairwise consistency test, and the counters by which
+# the crate's tests observe zeroization. Default OFF, and enabled by no
+# shipped build.
 fault-injection = []
 
 [dependencies]

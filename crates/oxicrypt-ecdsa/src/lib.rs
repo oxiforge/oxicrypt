@@ -22,15 +22,13 @@
 //! Each curve is built bottom-up. P-256 uses four 64-bit limbs;
 //! P-384 uses six:
 //!
-//!   * [`p256_field`] / [`p384_field`] — arithmetic in `GF(p)`.
-//!     Montgomery form, constant-time, `no_std`.
+//!   * [`p256_field`] / [`p384_field`] — arithmetic in `GF(p)`,
+//!     in Montgomery form.
 //!   * [`p256_scalar`] / [`p384_scalar`] — arithmetic mod the
-//!     group order `n`, used for signature scalars and nonce
-//!     reduction.
+//!     group order `n`.
 //!   * [`p256_point`] / [`p384_point`] — Jacobian point
-//!     representation, constant-time scalar multiplication,
-//!     SEC1 encoding/decoding with full public-key validation
-//!     (on-curve, not identity, order-n).
+//!     representation, scalar multiplication, and SEC1 decoding
+//!     with full public-key validation.
 //!   * [`p256_ecdsa`] / [`p384_ecdsa`] — FIPS 186-5 sign and
 //!     verify on top of the above layers.
 //!
@@ -63,10 +61,11 @@
 //! # Conditional self-tests
 //!
 //! - **Public-key validation** (SP 800-56A Rev. 3 §5.6.2.3.3):
-//!   all imported public keys are checked for SEC1 format, on-
-//!   curve, not-identity, and order-n membership inside
-//!   [`p256_point`] / [`p384_point`] before verify proceeds.
-//!   A key that fails validation makes `verify` return `Ok(false)`.
+//!   `verify` first runs the four steps of full validation on the
+//!   public key, in [`p256_point`] / [`p384_point`]: not the identity,
+//!   coordinates below `p`, on the curve, and `n·Q`, computed, equal to
+//!   the identity. A key that fails one makes `verify` return
+//!   `Ok(false)`.
 //! - **Pairwise consistency test** (ISO/IEC 19790 §7.10.3.3,
 //!   FIPS 140-3 IG 10.3.A): every `EcdsaP{256,384}PrivateKey`
 //!   constructor (keygen or import) signs a fixed probe message
@@ -83,7 +82,9 @@
 //!
 //! Compiles the `seam` module, whose `corrupt_next_pk` makes the next key
 //! generation's pairwise consistency test fail, for the tests of that
-//! failure path. No shipped build enables it.
+//! failure path, and the per-thread counters by which this crate's tests
+//! observe the zeroization of the arithmetic types. It links `std`. No
+//! shipped build enables it.
 //!
 //! # Sensitive security parameters
 //!
@@ -96,19 +97,27 @@
 //!   §A.3.2 rejection sampler; in `sign_with_k` the caller supplies
 //!   `k` and is responsible for unpredictability and single-use
 //!   discipline. Reuse under the same key reveals `d`.
-//! - **Public key `Q`** — public. Subject to full validation
-//!   on import.
+//! - **Public key `Q`** — public. `verify` runs full validation on it.
 //! - **Signature `(r, s)`** — public output.
+//!
+//! The field, scalar and point types and the arrays their routines work in
+//! are zeroized on drop; `arithmetic_types_wipe_on_drop` and
+//! `working_arrays_are_wiped` observe it. A secret value computed from `d`
+//! or `k` in these types is written where it stays, since a move would
+//! leave a copy (unproven: no test here reads the stack). What the compiler
+//! keeps in a register, or spills from one to the stack, is not zeroized.
 //!
 //! # Side-channel posture
 //!
-//! Scalar arithmetic and point operations are written to run in
-//! constant time with no secret-dependent table lookups or
-//! branches. Verification uses the same routines but with
-//! non-secret inputs, so the constant-time properties are simply
-//! a cost rather than a requirement there. FIPS 140-3 Level 1
-//! does not mandate side-channel resistance; the Security Policy
-//! will disclose the actual posture.
+//! The source of the arithmetic on secret scalars has no branch or index
+//! on a secret after the range check of the scalar's encoding. Every mask
+//! goes through `black_box`, which keeps the compiler from making a branch
+//! or an index of it as a best effort, so the compiled code is unproven.
+//! `tools/ct-validation`
+//! times the scalar multiplication and the scalar inverse of both curves;
+//! each module says what it does not reach. Verification uses the same
+//! scalar multiplication on public inputs, and its public-key validation
+//! and its final addition branch on them.
 //!
 //! # FIPS module gating
 //!
@@ -121,8 +130,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(any(test, feature = "fault-injection"))]
+extern crate std;
+
 use oxicrypt_module::KatEntry;
 
+mod in_place;
 pub mod p256_ecdsa;
 pub mod p256_field;
 pub mod p256_keygen;
@@ -142,6 +155,19 @@ pub mod p384_stub;
 /// `fault-injection` feature or in the crate's own tests.
 #[cfg(any(test, feature = "fault-injection"))]
 pub mod seam;
+mod signed_digits;
+mod wipe;
+
+/// The mask of a selection on a secret `bit`: all ones for 1, zero for 0.
+///
+/// `black_box` hides from the compiler that the mask has only two values.
+/// Without it the compiler can turn the selection into a branch or into a
+/// choice between two addresses. The standard library documents it as best
+/// effort, not as a guarantee.
+#[inline]
+pub(crate) fn select_mask(bit: u64) -> u64 {
+    core::hint::black_box(0u64.wrapping_sub(bit))
+}
 
 /// Whether the test seam armed this key generation, read and cleared at
 /// the entry of `generate` so that an early error cannot leave it armed;

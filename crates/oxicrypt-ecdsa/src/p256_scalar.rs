@@ -20,6 +20,13 @@
 //! the precomputed `R mod n` and `R^2 mod n`, and the `n - 2` exponent
 //! used by the Fermat inverse. Duplicating the arithmetic instead of
 //! parameterizing it keeps the two modules independently auditable.
+//!
+//! A [`Scalar`] zeroizes its limbs on drop, and each routine zeroizes the
+//! arrays it works in; `arithmetic_types_wipe_on_drop` and
+//! `working_arrays_are_wiped` of the `wipe` module count both. A result
+//! returned by value can leave a copy in the stack frame of the call,
+//! which nothing zeroizes: the `_into` form of a routine, for secrets,
+//! writes it where it stays.
 
 #![allow(
     clippy::indexing_slicing,
@@ -32,6 +39,9 @@
     clippy::needless_range_loop,
     clippy::many_single_char_names
 )]
+
+use crate::select_mask;
+use crate::wipe::{Wiped, WipedLimbs, wipe};
 
 // ------------------------------------------------------------------
 // Curve constants
@@ -77,19 +87,32 @@ const R2_MOD_N: [u64; 4] = [
 /// The internal representation is `value · R mod n` where `R = 2^256`.
 /// Use [`Scalar::from_bytes`] / [`Scalar::to_bytes`] to move between
 /// big-endian byte strings (the SEC1 scalar encoding) and this type.
-#[derive(Copy, Clone, Debug)]
+///
+/// The limbs are zeroized on drop, `Debug` prints the type name alone,
+/// and the type is neither `Copy` nor `Clone`:
+///
+/// ```compile_fail,E0277
+/// fn needs_clone<T: Clone>(_: &T) {}
+/// needs_clone(&oxicrypt_ecdsa::p256_scalar::Scalar::ONE);
+/// ```
 pub struct Scalar {
     limbs: [u64; 4],
 }
 
-impl Scalar {
-    /// Overwrites the limbs with zeros. `Scalar` is `Copy` and has no
-    /// destructor, so a temporary that must not outlive its use is wiped
-    /// explicitly.
-    pub(crate) fn wipe(&mut self) {
-        oxicrypt_zeroize::zeroize_u64(&mut self.limbs);
+impl Drop for Scalar {
+    #[inline]
+    fn drop(&mut self) {
+        wipe(WipedLimbs::Scalar, &mut self.limbs);
     }
+}
 
+impl core::fmt::Debug for Scalar {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Scalar")
+    }
+}
+
+impl Scalar {
     /// The additive identity (`0`).
     pub const ZERO: Scalar = Scalar { limbs: [0; 4] };
 
@@ -103,11 +126,24 @@ impl Scalar {
     /// `[1, n-1]`. This constructor only enforces the upper bound;
     /// callers that need to exclude zero (e.g. sign/verify) must do so
     /// themselves using [`Scalar::is_zero`].
+    ///
+    /// For a public scalar; [`Scalar::from_bytes_into`] is for a secret
+    /// one.
     pub fn from_bytes(bytes: &[u8; 32]) -> Option<Scalar> {
-        let mut raw = [0u64; 4];
+        let mut out = Some(Scalar::ZERO);
+        Scalar::from_bytes_into(bytes, out.as_mut()?)?;
+        out
+    }
+
+    /// [`Scalar::from_bytes`], written to `out`, which a refused encoding
+    /// leaves as it was. The source takes the same steps for every value
+    /// below `n` (unproven for the compiled code: no test reads it).
+    #[must_use]
+    pub fn from_bytes_into(bytes: &[u8; 32], out: &mut Scalar) -> Option<()> {
+        let mut raw = Wiped::<4>::new(WipedLimbs::Working);
         for i in 0..4 {
             let off = 24 - 8 * i;
-            raw[i] = u64::from_be_bytes([
+            raw.limbs[i] = u64::from_be_bytes([
                 bytes[off],
                 bytes[off + 1],
                 bytes[off + 2],
@@ -118,20 +154,21 @@ impl Scalar {
                 bytes[off + 7],
             ]);
         }
-        // Reject raw >= n: the subtraction then leaves no borrow.
+        // Reject raw >= n: the subtraction then leaves no borrow. Without
+        // `black_box` the compiler can turn the chain of borrows into a
+        // comparison that stops at the limb that decides it.
         let mut borrow: u128 = 0;
         for i in 0..4 {
-            let diff = (raw[i] as u128)
+            let diff = (raw.limbs[i] as u128)
                 .wrapping_sub(N[i] as u128)
                 .wrapping_sub(borrow);
-            borrow = (diff >> 127) & 1;
+            borrow = core::hint::black_box((diff >> 127) & 1);
         }
         if borrow == 0 {
             return None;
         }
-        Some(Scalar {
-            limbs: mont_mul(&raw, &R2_MOD_N),
-        })
+        mont_mul(&raw.limbs, &R2_MOD_N, &mut out.limbs);
+        Some(())
     }
 
     /// Reduce a 32-byte big-endian integer mod `n`, returning the
@@ -142,10 +179,10 @@ impl Scalar {
     /// mod `n` (step 9). Unlike [`Scalar::from_bytes`], it never
     /// rejects the input.
     pub fn from_bytes_reduced(bytes: &[u8; 32]) -> Scalar {
-        let mut raw = [0u64; 4];
+        let mut raw = Wiped::<4>::new(WipedLimbs::Working);
         for i in 0..4 {
             let off = 24 - 8 * i;
-            raw[i] = u64::from_be_bytes([
+            raw.limbs[i] = u64::from_be_bytes([
                 bytes[off],
                 bytes[off + 1],
                 bytes[off + 2],
@@ -158,61 +195,71 @@ impl Scalar {
         }
         // Conditionally subtract n. `raw` is in [0, 2^256), which is
         // less than 2n since n > 2^255, so one subtraction suffices.
-        let reduced = cond_sub_n(&raw, 0);
-        Scalar {
-            limbs: mont_mul(&reduced, &R2_MOD_N),
-        }
+        let mut reduced = Wiped::<4>::new(WipedLimbs::Working);
+        cond_sub_n(&raw.limbs, 0, &mut reduced.limbs);
+        let mut out = Scalar::ZERO;
+        mont_mul(&reduced.limbs, &R2_MOD_N, &mut out.limbs);
+        out
+    }
+
+    /// Writes the scalar as an integer below `n`, out of Montgomery form,
+    /// to the limbs of `out`, least significant first.
+    pub(crate) fn write_canonical(&self, out: &mut Wiped<4>) {
+        mont_mul(&self.limbs, &[1, 0, 0, 0], &mut out.limbs);
     }
 
     /// Encode to a big-endian 32-byte string, the canonical SEC1
     /// scalar representation.
     pub fn to_bytes(&self) -> [u8; 32] {
-        let mut one = [0u64; 4];
-        one[0] = 1;
-        let canonical = mont_mul(&self.limbs, &one);
+        let mut canonical = Wiped::new(WipedLimbs::Canonical);
+        self.write_canonical(&mut canonical);
 
         let mut out = [0u8; 32];
         for i in 0..4 {
             let off = 24 - 8 * i;
-            out[off..off + 8].copy_from_slice(&canonical[i].to_be_bytes());
+            out[off..off + 8].copy_from_slice(&canonical.limbs[i].to_be_bytes());
         }
         out
     }
 
     /// Scalar addition, `self + other mod n`.
     pub fn add(&self, other: &Scalar) -> Scalar {
-        let mut sum = [0u64; 4];
+        let mut out = Scalar::ZERO;
+        self.add_into(other, &mut out);
+        out
+    }
+
+    /// [`Scalar::add`], written to `out`.
+    pub(crate) fn add_into(&self, other: &Scalar, out: &mut Scalar) {
+        let mut sum = Wiped::<4>::new(WipedLimbs::Working);
         let mut carry: u128 = 0;
         for i in 0..4 {
             let s = (self.limbs[i] as u128) + (other.limbs[i] as u128) + carry;
-            sum[i] = s as u64;
+            sum.limbs[i] = s as u64;
             carry = s >> 64;
         }
-        Scalar {
-            limbs: cond_sub_n(&sum, carry as u64),
-        }
+        cond_sub_n(&sum.limbs, carry as u64, &mut out.limbs);
     }
 
     /// Scalar subtraction, `self - other mod n`.
     pub fn sub(&self, other: &Scalar) -> Scalar {
-        let mut diff = [0u64; 4];
+        let mut out = Scalar::ZERO;
         let mut borrow: u128 = 0;
         for i in 0..4 {
             let d = (self.limbs[i] as u128)
                 .wrapping_sub(other.limbs[i] as u128)
                 .wrapping_sub(borrow);
-            diff[i] = d as u64;
+            out.limbs[i] = d as u64;
             borrow = (d >> 127) & 1;
         }
-        let mask = 0u64.wrapping_sub(borrow as u64);
+        let mask = select_mask(borrow as u64);
         let mut carry: u128 = 0;
         for i in 0..4 {
-            let s = (diff[i] as u128) + ((N[i] & mask) as u128) + carry;
-            diff[i] = s as u64;
+            let s = (out.limbs[i] as u128) + ((N[i] & mask) as u128) + carry;
+            out.limbs[i] = s as u64;
             carry = s >> 64;
         }
-        let _ = carry;
-        Scalar { limbs: diff }
+        out
     }
 
     /// Scalar negation, `-self mod n`.
@@ -222,9 +269,14 @@ impl Scalar {
 
     /// Scalar multiplication via Montgomery multiplication.
     pub fn mul(&self, other: &Scalar) -> Scalar {
-        Scalar {
-            limbs: mont_mul(&self.limbs, &other.limbs),
-        }
+        let mut out = Scalar::ZERO;
+        self.mul_into(other, &mut out);
+        out
+    }
+
+    /// [`Scalar::mul`], written to `out`.
+    pub(crate) fn mul_into(&self, other: &Scalar, out: &mut Scalar) {
+        mont_mul(&self.limbs, &other.limbs, &mut out.limbs);
     }
 
     /// Scalar squaring, through [`Scalar::mul`].
@@ -238,6 +290,13 @@ impl Scalar {
     /// Returns `Scalar::ZERO` if `self == 0`. ECDSA sign/verify treat
     /// zero as an error condition separately.
     pub fn invert(&self) -> Scalar {
+        let mut out = Scalar::ZERO;
+        self.invert_into(&mut out);
+        out
+    }
+
+    /// [`Scalar::invert`], written to `out`.
+    pub(crate) fn invert_into(&self, out: &mut Scalar) {
         // n - 2 as big-endian bytes, pinned:
         //   n - 2 = 0xffffffff00000000ffffffffffffffff
         //           bce6faada7179e84f3b9cac2fc63254f
@@ -248,16 +307,18 @@ impl Scalar {
             0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x4f, //
         ];
 
-        let mut result = Scalar::ONE;
+        // The power so far is in `out`.
+        let mut square = Scalar::ZERO;
+        let mut product = Scalar::ZERO;
+        out.limbs = R_MOD_N;
         for byte in N_MINUS_2 {
             for bit_idx in (0..8).rev() {
-                result = result.square();
+                out.mul_into(out, &mut square);
                 let bit = (byte >> bit_idx) & 1;
-                let prod = result.mul(self);
-                result = Scalar::conditional_select(&result, &prod, bit);
+                square.mul_into(self, &mut product);
+                Scalar::conditional_select_into(&square, &product, bit, out);
             }
         }
-        result
     }
 
     /// Equality test without a branch on the limbs (constant time is
@@ -280,19 +341,18 @@ impl Scalar {
     /// `choice ∈ {0, 1}`.
     #[inline]
     pub fn conditional_select(a: &Scalar, b: &Scalar, choice: u8) -> Scalar {
-        let mask = 0u64.wrapping_sub(choice as u64);
-        let mut out = [0u64; 4];
-        for i in 0..4 {
-            out[i] = a.limbs[i] ^ (mask & (a.limbs[i] ^ b.limbs[i]));
-        }
-        Scalar { limbs: out }
+        let mut out = Scalar::ZERO;
+        Scalar::conditional_select_into(a, b, choice, &mut out);
+        out
     }
 
-    /// The raw little-endian limbs, in Montgomery form.
+    /// [`Scalar::conditional_select`], written to `out`.
     #[inline]
-    #[allow(dead_code)]
-    pub(crate) fn limbs(&self) -> &[u64; 4] {
-        &self.limbs
+    pub(crate) fn conditional_select_into(a: &Scalar, b: &Scalar, choice: u8, out: &mut Scalar) {
+        let mask = select_mask(choice as u64);
+        for i in 0..4 {
+            out.limbs[i] = a.limbs[i] ^ (mask & (a.limbs[i] ^ b.limbs[i]));
+        }
     }
 }
 
@@ -302,11 +362,14 @@ impl Scalar {
 
 /// Montgomery multiplication mod `n` (SOS variant).
 ///
-/// Inputs and outputs are canonical Montgomery representatives
-/// (`< n`). Constant time in both operands.
-fn mont_mul(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+/// The operands and the product written to `out` are canonical Montgomery
+/// representatives (`< n`). The number of steps does not depend on the
+/// operands.
+fn mont_mul(a: &[u64; 4], b: &[u64; 4], out: &mut [u64; 4]) {
+    let mut product = Wiped::<9>::new(WipedLimbs::Working);
+    let t = &mut product.limbs;
+
     // Schoolbook 4x4 → 8 limb multiply.
-    let mut t = [0u64; 9];
     for i in 0..4 {
         let bi = b[i] as u128;
         let mut carry: u128 = 0;
@@ -340,31 +403,28 @@ fn mont_mul(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
         debug_assert_eq!(carry, 0);
     }
 
-    let r = [t[4], t[5], t[6], t[7]];
-    let extra = t[8];
-    cond_sub_n(&r, extra)
+    let [_, _, _, _, r @ .., extra] = t;
+    cond_sub_n(r, *extra, out);
 }
 
-/// Conditional subtraction of `n` from a 4-limb value `r`, given an
-/// optional carry-in `extra` (0 or 1). If `extra == 1` or `r >= n`,
-/// returns `r - n`; otherwise returns `r`. Constant time.
-fn cond_sub_n(r: &[u64; 4], extra: u64) -> [u64; 4] {
-    let mut diff = [0u64; 4];
+/// Writes `r - n` to `out` if `extra == 1` or `r >= n`, and `r`
+/// otherwise. `extra` (0 or 1) is the overflow bit above the four limbs
+/// of `r`. The selection is by mask.
+fn cond_sub_n(r: &[u64; 4], extra: u64, out: &mut [u64; 4]) {
+    let mut diff = Wiped::<4>::new(WipedLimbs::Working);
     let mut borrow: u128 = 0;
     for i in 0..4 {
         let d = (r[i] as u128)
             .wrapping_sub(N[i] as u128)
             .wrapping_sub(borrow);
-        diff[i] = d as u64;
+        diff.limbs[i] = d as u64;
         borrow = (d >> 127) & 1;
     }
     let take_diff = extra | ((borrow ^ 1) as u64);
-    let mask = 0u64.wrapping_sub(take_diff);
-    let mut out = [0u64; 4];
+    let mask = select_mask(take_diff);
     for i in 0..4 {
-        out[i] = r[i] ^ (mask & (r[i] ^ diff[i]));
+        out[i] = r[i] ^ (mask & (r[i] ^ diff.limbs[i]));
     }
-    out
 }
 
 #[cfg(test)]

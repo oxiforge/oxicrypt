@@ -28,6 +28,7 @@ use oxicrypt_module::{
 };
 use oxicrypt_sha::sha384::Sha384;
 
+use crate::p384_field::Fp384;
 use crate::p384_keygen::{generate_p384_internal, sample_scalar_internal};
 use crate::p384_point::Point384;
 use crate::p384_scalar::Scalar384;
@@ -62,11 +63,13 @@ pub fn derive_public_key_internal(
 fn derive_public_key_internal_unguarded(
     d_bytes: &[u8; PRIVATE_KEY_LEN],
 ) -> Option<[u8; PUBLIC_KEY_LEN]> {
-    let d = Scalar384::from_bytes(d_bytes)?;
+    let mut d = Scalar384::ZERO;
+    Scalar384::from_bytes_into(d_bytes, &mut d)?;
     if d.is_zero() == 1 {
         return None;
     }
-    let q = Point384::generator().mul(&d);
+    let mut q = Point384::identity();
+    Point384::generator().mul_into(&d, &mut q);
     encode_public_key(&q)
 }
 
@@ -93,16 +96,14 @@ fn sign_with_k_internal_unguarded(
     msg: &[u8],
     k_bytes: &[u8; PRIVATE_KEY_LEN],
 ) -> Result<Option<[u8; SIGNATURE_LEN]>, Error> {
-    let Some(d) = Scalar384::from_bytes(d_bytes) else {
-        return Ok(None);
-    };
-    if d.is_zero() == 1 {
+    // Every secret value computed from `d` or `k` is written in place, so
+    // that no move leaves a copy of it behind. `r` is public.
+    let mut d = Scalar384::ZERO;
+    if Scalar384::from_bytes_into(d_bytes, &mut d).is_none() || d.is_zero() == 1 {
         return Ok(None);
     }
-    let Some(k) = Scalar384::from_bytes(k_bytes) else {
-        return Ok(None);
-    };
-    if k.is_zero() == 1 {
+    let mut k = Scalar384::ZERO;
+    if Scalar384::from_bytes_into(k_bytes, &mut k).is_none() || k.is_zero() == 1 {
         return Ok(None);
     }
 
@@ -110,20 +111,27 @@ fn sign_with_k_internal_unguarded(
     // s = k⁻¹(e + r·d) mod n.
     let e = hash_message_to_scalar(msg)?;
 
-    let big_r = Point384::generator().mul(&k);
-    let Some((x1, _y1)) = big_r.to_affine() else {
+    let mut big_r = Point384::identity();
+    Point384::generator().mul_into(&k, &mut big_r);
+    let mut x1 = Fp384::ZERO;
+    let mut y1 = Fp384::ZERO;
+    if big_r.to_affine_into(&mut x1, &mut y1).is_none() {
         return Ok(None);
-    };
+    }
     let x1_bytes = x1.to_bytes();
     let r = Scalar384::from_bytes_reduced(&x1_bytes);
     if r.is_zero() == 1 {
         return Ok(None);
     }
 
-    let k_inv = k.invert();
-    let rd = r.mul(&d);
-    let sum = e.add(&rd);
-    let s = k_inv.mul(&sum);
+    let mut k_inv = Scalar384::ZERO;
+    k.invert_into(&mut k_inv);
+    let mut rd = Scalar384::ZERO;
+    r.mul_into(&d, &mut rd);
+    let mut sum = Scalar384::ZERO;
+    e.add_into(&rd, &mut sum);
+    let mut s = Scalar384::ZERO;
+    k_inv.mul_into(&sum, &mut s);
     if s.is_zero() == 1 {
         return Ok(None);
     }
@@ -182,7 +190,7 @@ fn verify_internal_unguarded(
 
     let p1 = Point384::generator().mul(&u1);
     let p2 = q.mul(&u2);
-    let sum = point_add(&p1, &p2);
+    let sum = point_add(p1, &p2);
     let Some((x1, _y1)) = sum.to_affine() else {
         return Ok(false);
     };
@@ -241,7 +249,9 @@ fn hash_message_to_scalar(msg: &[u8]) -> Result<Scalar384, Error> {
 
 /// Encode a Jacobian point as uncompressed SEC1 `0x04 || X || Y`.
 fn encode_public_key(q: &Point384) -> Option<[u8; PUBLIC_KEY_LEN]> {
-    let (ax, ay) = q.to_affine()?;
+    let mut ax = Fp384::ZERO;
+    let mut ay = Fp384::ZERO;
+    q.to_affine_into(&mut ax, &mut ay)?;
     let mut out = [0u8; PUBLIC_KEY_LEN];
     out[0] = 0x04;
     out[1..49].copy_from_slice(&ax.to_bytes());
@@ -255,13 +265,12 @@ fn decode_public_key(pk_bytes: &[u8; PUBLIC_KEY_LEN]) -> Option<Point384> {
     Point384::from_sec1_uncompressed_validated(pk_bytes)
 }
 
-/// Sum two Jacobian points (convert right to affine, mixed-add).
-fn point_add(p1: &Point384, p2: &Point384) -> Point384 {
-    if p2.is_identity() == 1 {
-        return *p1;
-    }
+/// The sum of two points, for public operands: it branches on the identity,
+/// and so does [`Point384::add_mixed`], which it calls with `p2` in affine
+/// form.
+fn point_add(p1: Point384, p2: &Point384) -> Point384 {
     let Some((ax, ay)) = p2.to_affine() else {
-        return *p1;
+        return p1;
     };
     p1.add_mixed(&ax, &ay)
 }
@@ -592,6 +601,27 @@ mod tests {
         start_module();
         let sig = sign_with_k_internal(&KAT_D, KAT_MSG, &KAT_K).unwrap();
         assert_eq!(sig, KAT_SIGNATURE);
+    }
+
+    #[test]
+    fn sign_with_k_refuses_zero_and_n() {
+        start_module();
+        let n: [u8; 48] = [
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81,
+            0xf4, 0x37, 0x2d, 0xdf, 0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec,
+            0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73,
+        ];
+        for refused in [[0; 48], n] {
+            assert_eq!(
+                sign_with_k_internal(&refused, KAT_MSG, &KAT_K),
+                Err(Error::InvalidInput)
+            );
+            assert_eq!(
+                sign_with_k_internal(&KAT_D, KAT_MSG, &refused),
+                Err(Error::InvalidInput)
+            );
+        }
     }
 
     #[test]

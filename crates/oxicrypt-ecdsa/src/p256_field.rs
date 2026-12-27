@@ -7,30 +7,37 @@
 //! ```
 //!
 //! Elements are represented in **Montgomery form** as four little-endian
-//! `u64` limbs. Arithmetic is constant time with respect to element
-//! values; public-parameter-dependent loop bounds (e.g. limb counts,
-//! the bit length of `p - 2`) are not considered secret.
+//! `u64` limbs. Loop bounds (limb count, bit length of `p - 2`) are
+//! public parameters, and reductions select by mask. The
+//! `ecdsa_p256_scalar_mul` and `ecdh_p256_cdh` targets of
+//! `tools/ct-validation` time this arithmetic inside the scalar
+//! multiplication; no target times a routine of this module alone.
+//! [`Fp::from_bytes`] returns early on a value `>= p`.
 //!
 //! # Why Montgomery and not Solinas
 //!
-//! P-256 admits a fast Solinas-style reduction that exploits the
-//! structure of the prime (`2^256 - 2^224 + 2^192 + 2^96 - 1` decomposes
-//! into a handful of shifted copies of the top half of the input). It
-//! is faster than Montgomery in absolute terms, but the reduction
-//! itself is brittle — small sign/shift errors produce values that are
-//! "almost right" and slip past coarse unit tests. Montgomery
-//! multiplication is uniform, well-understood, easier to get correct
-//! on the first try, and ports directly to P-384 and P-521 by changing
-//! the prime constant and the `-p^(-1) mod 2^64` factor. We'll revisit
-//! Solinas when Phase 4 optimization comes around.
+//! The prime admits a Solinas reduction, a sum of shifted copies of the
+//! top half of the input that is specific to this prime. Montgomery
+//! reduction is the same loop for every modulus:
+//! [`crate::p256_scalar`], [`crate::p384_field`] and
+//! [`crate::p384_scalar`] differ from this module in constants and limb
+//! count.
 //!
 //! # Representation invariants
 //!
 //! A valid [`Fp`] stores the Montgomery representative
-//! `a · R mod p` where `R = 2^256`, with each limb in `[0, 2^64)` and
-//! the full four-limb value strictly less than `p`. Every public
-//! constructor and arithmetic operation preserves the "< p" invariant
-//! via a final constant-time conditional subtraction.
+//! `a · R mod p` where `R = 2^256`, with the four-limb value less than
+//! `p`. Every constructor and arithmetic operation keeps it below `p` by
+//! a final conditional subtraction or addition of `p`.
+//!
+//! # Zeroization
+//!
+//! An [`Fp`] zeroizes its limbs on drop, and each routine zeroizes the
+//! arrays it works in; `arithmetic_types_wipe_on_drop` and
+//! `working_arrays_are_wiped` of the `wipe` module count both. A result
+//! returned by value can leave a copy in the stack frame of the call,
+//! which nothing zeroizes: the `_into` form of a routine, for secrets,
+//! writes it where it stays.
 
 #![allow(
     clippy::indexing_slicing,
@@ -43,6 +50,9 @@
     clippy::needless_range_loop,
     clippy::many_single_char_names
 )]
+
+use crate::select_mask;
+use crate::wipe::{Wiped, WipedLimbs, wipe};
 
 // ------------------------------------------------------------------
 // Curve constants
@@ -92,18 +102,32 @@ const R2_MOD_P: [u64; 4] = [
 /// Use [`Fp::from_bytes`] / [`Fp::to_bytes`] to move between
 /// big-endian byte strings (SEC1 field element encoding) and this
 /// type. All arithmetic methods preserve the Montgomery invariant.
-#[derive(Copy, Clone, Debug)]
+///
+/// The limbs are zeroized on drop, `Debug` prints the type name alone,
+/// and the type is neither `Copy` nor `Clone`:
+///
+/// ```compile_fail,E0277
+/// fn needs_clone<T: Clone>(_: &T) {}
+/// needs_clone(&oxicrypt_ecdsa::p256_field::Fp::ONE);
+/// ```
 pub struct Fp {
     limbs: [u64; 4],
 }
 
-impl Fp {
-    /// Overwrites the limbs with zeros, for a temporary that must not
-    /// outlive its use.
-    pub(crate) fn wipe(&mut self) {
-        oxicrypt_zeroize::zeroize_u64(&mut self.limbs);
+impl Drop for Fp {
+    #[inline]
+    fn drop(&mut self) {
+        wipe(WipedLimbs::Fp, &mut self.limbs);
     }
+}
 
+impl core::fmt::Debug for Fp {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Fp")
+    }
+}
+
+impl Fp {
     /// The additive identity (`0`).
     pub const ZERO: Fp = Fp { limbs: [0; 4] };
 
@@ -117,14 +141,13 @@ impl Fp {
     /// SEC1 §2.3.6 specifies that field elements are encoded as
     /// fixed-width big-endian byte strings. This constructor returns
     /// `None` for any 32-byte string that does not represent a
-    /// canonical element of `GF(p)`. Constant time with respect to
-    /// the input bytes up to the canonicalization check.
+    /// canonical element of `GF(p)`.
     pub fn from_bytes(bytes: &[u8; 32]) -> Option<Fp> {
         // Parse big-endian into little-endian u64 limbs.
-        let mut raw = [0u64; 4];
+        let mut raw = Wiped::<4>::new(WipedLimbs::Working);
         for i in 0..4 {
             let off = 24 - 8 * i;
-            raw[i] = u64::from_be_bytes([
+            raw.limbs[i] = u64::from_be_bytes([
                 bytes[off],
                 bytes[off + 1],
                 bytes[off + 2],
@@ -135,76 +158,83 @@ impl Fp {
                 bytes[off + 7],
             ]);
         }
-        // Reject raw >= p. Constant time: use an unsigned borrow chain.
+        // Reject raw >= p: the subtraction then leaves no borrow.
         let mut borrow: u128 = 0;
         for i in 0..4 {
-            let diff = (raw[i] as u128)
+            let diff = (raw.limbs[i] as u128)
                 .wrapping_sub(P[i] as u128)
                 .wrapping_sub(borrow);
             borrow = (diff >> 127) & 1;
         }
         if borrow == 0 {
-            // raw >= p — not canonical.
             return None;
         }
         // Convert to Montgomery form: raw · R mod p = mont_mul(raw, R^2).
-        Some(Fp {
-            limbs: mont_mul(&raw, &R2_MOD_P),
-        })
+        let mut out = Fp::ZERO;
+        mont_mul(&raw.limbs, &R2_MOD_P, &mut out.limbs);
+        Some(out)
     }
 
     /// Encode to a big-endian 32-byte string, the canonical SEC1
     /// field element representation.
     pub fn to_bytes(&self) -> [u8; 32] {
         // Convert out of Montgomery form: mont_mul(x, 1).
-        let mut one = [0u64; 4];
-        one[0] = 1;
-        let canonical = mont_mul(&self.limbs, &one);
+        let mut canonical = Wiped::<4>::new(WipedLimbs::Canonical);
+        mont_mul(&self.limbs, &[1, 0, 0, 0], &mut canonical.limbs);
 
         let mut out = [0u8; 32];
         for i in 0..4 {
             let off = 24 - 8 * i;
-            out[off..off + 8].copy_from_slice(&canonical[i].to_be_bytes());
+            out[off..off + 8].copy_from_slice(&canonical.limbs[i].to_be_bytes());
         }
         out
     }
 
     /// Field addition, `self + other mod p`.
     pub fn add(&self, other: &Fp) -> Fp {
-        let mut sum = [0u64; 4];
+        let mut out = Fp::ZERO;
+        self.add_into(other, &mut out);
+        out
+    }
+
+    /// [`Fp::add`], written to `out`.
+    pub(crate) fn add_into(&self, other: &Fp, out: &mut Fp) {
+        let mut sum = Wiped::<4>::new(WipedLimbs::Working);
         let mut carry: u128 = 0;
         for i in 0..4 {
             let s = (self.limbs[i] as u128) + (other.limbs[i] as u128) + carry;
-            sum[i] = s as u64;
+            sum.limbs[i] = s as u64;
             carry = s >> 64;
         }
-        // `sum` may be in [0, 2p). Conditionally subtract p.
-        Fp {
-            limbs: cond_sub_p(&sum, carry as u64),
-        }
+        // The sum is in [0, 2p).
+        cond_sub_p(&sum.limbs, carry as u64, &mut out.limbs);
     }
 
     /// Field subtraction, `self - other mod p`.
     pub fn sub(&self, other: &Fp) -> Fp {
-        let mut diff = [0u64; 4];
+        let mut out = Fp::ZERO;
+        self.sub_into(other, &mut out);
+        out
+    }
+
+    /// [`Fp::sub`], written to `out`.
+    pub(crate) fn sub_into(&self, other: &Fp, out: &mut Fp) {
         let mut borrow: u128 = 0;
         for i in 0..4 {
             let d = (self.limbs[i] as u128)
                 .wrapping_sub(other.limbs[i] as u128)
                 .wrapping_sub(borrow);
-            diff[i] = d as u64;
+            out.limbs[i] = d as u64;
             borrow = (d >> 127) & 1;
         }
-        // If we borrowed, add p back.
-        let mask = 0u64.wrapping_sub(borrow as u64);
+        // Add p back if the subtraction borrowed.
+        let mask = select_mask(borrow as u64);
         let mut carry: u128 = 0;
         for i in 0..4 {
-            let s = (diff[i] as u128) + ((P[i] & mask) as u128) + carry;
-            diff[i] = s as u64;
+            let s = (out.limbs[i] as u128) + ((P[i] & mask) as u128) + carry;
+            out.limbs[i] = s as u64;
             carry = s >> 64;
         }
-        let _ = carry;
-        Fp { limbs: diff }
     }
 
     /// Field negation, `-self mod p`.
@@ -214,13 +244,17 @@ impl Fp {
 
     /// Field multiplication via Montgomery multiplication.
     pub fn mul(&self, other: &Fp) -> Fp {
-        Fp {
-            limbs: mont_mul(&self.limbs, &other.limbs),
-        }
+        let mut out = Fp::ZERO;
+        self.mul_into(other, &mut out);
+        out
     }
 
-    /// Field squaring. Currently routes through [`Fp::mul`]; a
-    /// dedicated squaring routine is a Phase 4 optimization.
+    /// [`Fp::mul`], written to `out`.
+    pub(crate) fn mul_into(&self, other: &Fp, out: &mut Fp) {
+        mont_mul(&self.limbs, &other.limbs, &mut out.limbs);
+    }
+
+    /// Field squaring, through [`Fp::mul`].
     pub fn square(&self) -> Fp {
         self.mul(self)
     }
@@ -228,13 +262,16 @@ impl Fp {
     /// Multiplicative inverse via Fermat's little theorem:
     /// `self^(p-2) mod p`.
     ///
-    /// Returns `Fp::ZERO` if `self == 0`; the only caller that can
-    /// tolerate a zero input is the projective-to-affine conversion,
-    /// which handles zero separately.
+    /// Returns `Fp::ZERO` if `self == 0`.
     pub fn invert(&self) -> Fp {
-        // Exponent: p - 2, big-endian byte order. Pinned here as a
-        // constant so the square-and-multiply loop below is constant
-        // time in the input. Computed once from the curve parameter:
+        let mut out = Fp::ZERO;
+        self.invert_into(&mut out);
+        out
+    }
+
+    /// [`Fp::invert`], written to `out`.
+    pub(crate) fn invert_into(&self, out: &mut Fp) {
+        // The exponent, a public constant, in big-endian byte order:
         //     p - 2 = 0xffffffff 00000001 00000000 00000000
         //             00000000 ffffffff ffffffff fffffffd
         const P_MINUS_2: [u8; 32] = [
@@ -244,58 +281,64 @@ impl Fp {
             0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfd, //
         ];
 
-        let mut result = Fp::ONE;
+        // The power so far is in `out`.
+        let mut square = Fp::ZERO;
+        let mut product = Fp::ZERO;
+        out.limbs = R_MOD_P;
         for byte in P_MINUS_2 {
             for bit_idx in (0..8).rev() {
-                result = result.square();
+                out.mul_into(out, &mut square);
                 let bit = (byte >> bit_idx) & 1;
-                // Constant-time conditional multiply: select between
-                // `result` and `result * self` based on the public
-                // exponent bit.
-                let prod = result.mul(self);
-                result = Fp::conditional_select(&result, &prod, bit);
+                square.mul_into(self, &mut product);
+                Fp::conditional_select_into(&square, &product, bit, out);
             }
         }
-        result
     }
 
-    /// Constant-time equality test. Returns `1` if the two elements
-    /// represent the same field value, `0` otherwise.
+    /// Equality test without a branch on the limbs (constant time is
+    /// unproven). Returns `1` if the two elements represent the same
+    /// field value, `0` otherwise.
     pub fn ct_eq(&self, other: &Fp) -> u8 {
         let mut acc: u64 = 0;
         for i in 0..4 {
             acc |= self.limbs[i] ^ other.limbs[i];
         }
-        // acc == 0 → return 1; acc != 0 → return 0.
         (((acc | acc.wrapping_neg()) >> 63) ^ 1) as u8
     }
 
-    /// Constant-time test for the zero element. Returns `1` for
-    /// `Fp::ZERO` and `0` otherwise.
+    /// Test for the zero element, through [`Fp::ct_eq`].
     pub fn is_zero(&self) -> u8 {
         self.ct_eq(&Fp::ZERO)
     }
 
-    /// Constant-time conditional select. Returns `a` if `choice == 0`
-    /// and `b` if `choice == 1`. Any other value of `choice` produces
-    /// unspecified output; callers must pass `0` or `1`.
+    /// Conditional select by mask: `a` if `choice == 0`, `b` if
+    /// `choice == 1`. Callers must pass `choice ∈ {0, 1}`.
     #[inline]
     pub fn conditional_select(a: &Fp, b: &Fp, choice: u8) -> Fp {
-        let mask = 0u64.wrapping_sub(choice as u64);
-        let mut out = [0u64; 4];
-        for i in 0..4 {
-            out[i] = a.limbs[i] ^ (mask & (a.limbs[i] ^ b.limbs[i]));
-        }
-        Fp { limbs: out }
+        let mut out = Fp::ZERO;
+        Fp::conditional_select_into(a, b, choice, &mut out);
+        out
     }
 
-    /// Access the raw little-endian limbs. `pub(crate)` so higher
-    /// layers in this crate (scalar mul, point ops) can build on top
-    /// without exposing the representation publicly.
+    /// [`Fp::conditional_select`], written to `out`.
     #[inline]
-    #[allow(dead_code)]
-    pub(crate) fn limbs(&self) -> &[u64; 4] {
-        &self.limbs
+    pub(crate) fn conditional_select_into(a: &Fp, b: &Fp, choice: u8, out: &mut Fp) {
+        let mask = select_mask(choice as u64);
+        for i in 0..4 {
+            out.limbs[i] = a.limbs[i] ^ (mask & (a.limbs[i] ^ b.limbs[i]));
+        }
+    }
+
+    /// A second element of the same value, for a point that is built from
+    /// borrowed coordinates.
+    pub(crate) fn duplicate(&self) -> Fp {
+        Fp { limbs: self.limbs }
+    }
+
+    /// The limbs, for the `Drop` of the point that holds this element.
+    #[inline]
+    pub(crate) fn limbs_mut(&mut self) -> &mut [u64; 4] {
+        &mut self.limbs
     }
 }
 
@@ -308,13 +351,13 @@ impl Fp {
 /// apply word-at-a-time Montgomery reduction.
 ///
 /// Inputs are expected to be less than `p` (i.e. canonical Montgomery
-/// representatives). The output is the Montgomery product, also less
-/// than `p`.
-///
-/// Constant time in the value of both operands.
-fn mont_mul(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+/// representatives). `out` receives the Montgomery product, also less
+/// than `p`. The number of steps does not depend on the operands.
+fn mont_mul(a: &[u64; 4], b: &[u64; 4], out: &mut [u64; 4]) {
+    let mut product = Wiped::<9>::new(WipedLimbs::Working);
+    let t = &mut product.limbs;
+
     // -------- 1) Schoolbook 4x4 → 8 limb multiply --------
-    let mut t = [0u64; 9];
     for i in 0..4 {
         let bi = b[i] as u128;
         let mut carry: u128 = 0;
@@ -341,12 +384,8 @@ fn mont_mul(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
             carry = sum >> 64;
         }
         // Propagate the tail carry through t[i+4..9] unconditionally.
-        // Earlier versions short-circuited with `if carry == 0 { break; }`,
-        // which made the loop iteration count depend on whether the
-        // intermediate carry happened to be zero — the ct-validation
-        // harness picked that up as a large leak on `Fp::mul`. The full
-        // chain is at most five add-with-carry steps, so iterating the
-        // fixed upper bound is cheap and restores constant time.
+        // Stopping at a zero carry would make the iteration count
+        // depend on secret operands.
         let mut k = i + 4;
         while k < 9 {
             let sum = (t[k] as u128) + carry;
@@ -361,45 +400,32 @@ fn mont_mul(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
     }
 
     // -------- 3) Conditional final subtraction of p --------
-    // The result in t[4..8] is less than 2p. t[8] is 0 or 1 and
-    // represents the "overflow" bit. If t[8] == 1 OR t[4..8] >= p,
-    // subtract p once.
-    let r = [t[4], t[5], t[6], t[7]];
-    let extra = t[8];
-    cond_sub_p(&r, extra)
+    // The result in t[4..8] is less than 2p, and t[8] is its overflow
+    // bit, 0 or 1.
+    let [_, _, _, _, r @ .., extra] = t;
+    cond_sub_p(r, *extra, out);
 }
 
-/// Conditional subtraction of `p` from a 4-limb value `r`, given an
-/// optional carry-in `extra` (0 or 1) representing an overflow bit.
-///
-/// If `extra == 1` or `r >= p`, the result is `r - p`; otherwise `r`
-/// is returned unchanged. Constant time in `r` and `extra`.
-fn cond_sub_p(r: &[u64; 4], extra: u64) -> [u64; 4] {
-    // Compute `r - p` and track the borrow.
-    let mut diff = [0u64; 4];
+/// Writes `r - p` to `out` if `extra == 1` or `r >= p`, and `r`
+/// otherwise. `extra` (0 or 1) is the overflow bit above the four limbs
+/// of `r`. The selection is by mask.
+fn cond_sub_p(r: &[u64; 4], extra: u64, out: &mut [u64; 4]) {
+    let mut diff = Wiped::<4>::new(WipedLimbs::Working);
     let mut borrow: u128 = 0;
     for i in 0..4 {
         let d = (r[i] as u128)
             .wrapping_sub(P[i] as u128)
             .wrapping_sub(borrow);
-        diff[i] = d as u64;
+        diff.limbs[i] = d as u64;
         borrow = (d >> 127) & 1;
     }
-    // If there was no borrow (r >= p) OR the high overflow bit was
-    // set, we want the subtracted result. `extra == 1` forces the
-    // selection of `diff` regardless of the borrow, because the true
-    // value `(extra << 256) + r` is always >= p in that case.
-    //
-    //   take_diff = extra | !borrow
-    //
-    // which is 1 iff we should keep `diff`, 0 iff we should keep `r`.
+    // No borrow means r >= p. With `extra` set the value is
+    // `2^256 + r`, above p whatever the borrow.
     let take_diff = extra | ((borrow ^ 1) as u64);
-    let mask = 0u64.wrapping_sub(take_diff);
-    let mut out = [0u64; 4];
+    let mask = select_mask(take_diff);
     for i in 0..4 {
-        out[i] = r[i] ^ (mask & (r[i] ^ diff[i]));
+        out[i] = r[i] ^ (mask & (r[i] ^ diff.limbs[i]));
     }
-    out
 }
 
 #[cfg(test)]

@@ -32,13 +32,12 @@
 //! # Public-key validation
 //!
 //! Peer public keys are subject to **full** public-key validation
-//! per SP 800-56Ar3 §5.6.2.3.3: canonical SEC1 uncompressed encoding
-//! (`0x04 || X || Y`), coordinate canonicality (`0 ≤ X, Y < p`),
-//! non-identity, and the on-curve equation
-//! `y² ≡ x³ − 3x + b (mod p)`. Both P-256 and P-384 have
-//! cofactor 1, making the order check vacuous. A peer key that
-//! fails any of these checks causes the compute function to return
-//! an error *without* performing the scalar multiplication.
+//! per SP 800-56Ar3 §5.6.2.3.3. The key is the uncompressed SEC1
+//! encoding `0x04 || X || Y`, and the four steps run in this order:
+//! non-identity, coordinate canonicality (`0 ≤ X, Y < p`), the on-curve
+//! equation `y² ≡ x³ − 3x + b (mod p)`, and `n·Q`, computed, equal to
+//! the identity. A peer key that fails a step causes the compute
+//! function to return an error *without* multiplying by `d`.
 //!
 //! # Power-up self-tests
 //!
@@ -75,8 +74,9 @@
 //! # Sensitive security parameters
 //!
 //! - **Private key `d`** (`[u8; 32]` for P-256, `[u8; 48]` for
-//!   P-384) — CSP. Canonicalized to a `Scalar` / `Scalar384`
-//!   in-place and not retained beyond the call.
+//!   P-384) — CSP. Decoded into a `Scalar` / `Scalar384`, which
+//!   `oxicrypt-ecdsa` zeroizes on drop at the end of the call; the
+//!   caller owns the byte array.
 //! - **Shared secret `Z`** (`[u8; 32]` for P-256, `[u8; 48]`
 //!   for P-384) — CSP. Returned raw; the caller derives keys from
 //!   it, as stated above, before using it as keying material.
@@ -84,9 +84,12 @@
 //!
 //! # Side-channel posture
 //!
-//! Scalar multiplication is constant-time in `d` via the underlying
-//! `p256_point` / `p384_point` ladders; public-key validation
-//! branches only on public data. Level-1 disclosure only.
+//! The scalar multiplication is the ladder of `p256_point` /
+//! `p384_point`, whose source has no branch or index on `d`; those
+//! modules say what is unproven of the compiled code. The
+//! `ecdh_p256_cdh` and `ecdh_p384_cdh` targets of `tools/ct-validation`
+//! time each primitive. Public-key validation branches only on public
+//! data.
 //!
 //! # FIPS module gating
 //!
@@ -106,8 +109,10 @@
     clippy::many_single_char_names
 )]
 
+use oxicrypt_ecdsa::p256_field::Fp;
 use oxicrypt_ecdsa::p256_point::Point;
 use oxicrypt_ecdsa::p256_scalar::Scalar;
+use oxicrypt_ecdsa::p384_field::Fp384;
 use oxicrypt_ecdsa::p384_point::Point384;
 use oxicrypt_ecdsa::p384_scalar::Scalar384;
 use oxicrypt_module::{
@@ -167,7 +172,11 @@ fn compute_shared_secret_p256_internal_unguarded(
     // [1, n-1]. The ECDH primitive itself doesn't require d != 0,
     // but Z = 0 * Q = O would be rejected below anyway; failing here
     // returns early with a clearer reason.
-    let d = Scalar::from_bytes(d_bytes)?;
+    //
+    // `d`, the point and its coordinates are written where they stay, so
+    // that no move leaves a copy of them behind.
+    let mut d = Scalar::ZERO;
+    Scalar::from_bytes_into(d_bytes, &mut d)?;
     if d.is_zero() == 1 {
         return None;
     }
@@ -175,15 +184,15 @@ fn compute_shared_secret_p256_internal_unguarded(
     // Peer public key: full SP 800-56Ar3 §5.6.2.3.3 validation.
     let q = Point::from_sec1_uncompressed_validated(peer_pk)?;
 
-    let z_point = q.mul(&d);
+    let mut z_point = Point::identity();
+    q.mul_into(&d, &mut z_point);
 
     // SP 800-56Ar3 §5.7.1.2 step 2: if the result is the identity,
-    // output "error". For P-256 (cofactor 1, prime order), this
-    // only happens when d ≡ 0 mod n, rejected above, or when Q has
-    // order dividing d — impossible on a prime-order curve with d in
-    // [1, n-1]. The explicit check keeps the code correct without
-    // relying on the curve having cofactor 1.
-    let (zx, _zy) = z_point.to_affine()?;
+    // output "error". It is not reached: Q has the prime order n, and d
+    // is in [1, n-1].
+    let mut zx = Fp::ZERO;
+    let mut zy = Fp::ZERO;
+    z_point.to_affine_into(&mut zx, &mut zy)?;
     Some(zx.to_bytes())
 }
 
@@ -255,14 +264,19 @@ fn compute_shared_secret_p384_internal_unguarded(
     d_bytes: &[u8; P384_PRIVATE_KEY_LEN],
     peer_pk: &[u8; P384_PUBLIC_KEY_LEN],
 ) -> Option<[u8; P384_SHARED_SECRET_LEN]> {
-    let d = Scalar384::from_bytes(d_bytes)?;
+    // Each secret is written where it stays, as in the P-256 primitive.
+    let mut d = Scalar384::ZERO;
+    Scalar384::from_bytes_into(d_bytes, &mut d)?;
     if d.is_zero() == 1 {
         return None;
     }
 
     let q = Point384::from_sec1_uncompressed_validated(peer_pk)?;
-    let z_point = q.mul(&d);
-    let (zx, _zy) = z_point.to_affine()?;
+    let mut z_point = Point384::identity();
+    q.mul_into(&d, &mut z_point);
+    let mut zx = Fp384::ZERO;
+    let mut zy = Fp384::ZERO;
+    z_point.to_affine_into(&mut zx, &mut zy)?;
     Some(zx.to_bytes())
 }
 
