@@ -398,9 +398,13 @@ int  oxi_rsa_2048_modulus(const OxiRsaPrivateKey2048 *key, uint8_t *modulus_out)
 void oxi_rsa_2048_private_key_free(OxiRsaPrivateKey2048 *key);
 
 /*
- * Returns Ok = 0 for a valid signature and TagMismatch = 22 for any
- * verification failure, an invalid modulus or a malformed signature
- * included, or NotOperational = 1 or AlgorithmRestricted = 6.
+ * Returns Ok = 0 for a valid signature, TagMismatch = 22 for one that does
+ * not verify, and InvalidInput = 5 for an argument the function does not
+ * accept, an invalid modulus or exponent and a signature not below the
+ * modulus included. An argument error, NotOperational = 1 or
+ * AlgorithmRestricted = 6 comes before any answer about the signature, and
+ * NotOperational = 1 replaces that answer if the module fails during the
+ * call.
  */
 int  oxi_rsa_pkcs1_v15_verify_2048_sha256(const uint8_t *n_ptr,
                                           uint64_t e,
@@ -561,7 +565,7 @@ const char *lama_manifest(void);
 | `_new`, `_new_rbg`, `_key_new`, `_private_key_new_generate` | Allocates a handle and returns it through a double pointer. |
 | `_free` | Deallocates a handle. Safe to call with NULL. |
 | Output-last | Output parameters come after the input parameters; a variable-length output is followed by its length or capacity. |
-| `_verify` | Returns `Ok = 0` for a valid signature or MAC and `TagMismatch = 22` for one that does not verify. A malformed public key or signature returns 22 too, except from an ECDSA function, which returns `InvalidInput = 5` for an invalid key or an `r` or `s` out of range; an HMAC or CMAC function returns the code of its refusal for a call it does not accept. `oxi_lms_verify_any` returns `InvalidInput = 5` for an input that names no parameter pair. |
+| `_verify` | Returns `Ok = 0` for a valid signature or MAC and `TagMismatch = 22` for one that does not verify. A malformed public key or signature returns 22 too, except from an ECDSA or RSA function, which returns `InvalidInput = 5` for an invalid key, an `r` or `s` out of range or an RSA signature not below the modulus; an HMAC or CMAC function returns the code of its refusal for a call it does not accept. `oxi_lms_verify_any` returns `InvalidInput = 5` for an input that names no parameter pair. |
 
 ## Memory model
 

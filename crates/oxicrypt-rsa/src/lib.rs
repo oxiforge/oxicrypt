@@ -15,14 +15,21 @@
 //!
 //! | Service | Spec | Entry point |
 //! |---------|------|-------------|
-//! | RSASSA-PKCS1-v1_5 verify, SHA-256 | FIPS 186-5 §5.4 / RFC 8017 §8.2 | [`rsa_pkcs1_v15_verify_2048_sha256`] |
+//! | RSASSA-PKCS1-v1_5 verify, SHA-256, SHA-384 or SHA-512 | FIPS 186-5 §5.4 / RFC 8017 §8.2 | [`pkcs1_v15_verify_2048`], [`pkcs1_v15_verify_3072`], [`pkcs1_v15_verify_4096`] |
 //! | RSASSA-PKCS1-v1_5 sign, SHA-256   | FIPS 186-5 §5.4 / RFC 8017 §8.2 | [`RsaPrivateKey2048::sign_pkcs1_v15_sha256`] |
-//! | RSASSA-PSS verify, SHA-256, MGF1  | FIPS 186-5 §5.4 / RFC 8017 §8.1 | [`rsa_pss_verify_2048_sha256`] |
+//! | RSASSA-PSS verify, SHA-256, SHA-384 or SHA-512, MGF1 with the same hash | FIPS 186-5 §5.4 / RFC 8017 §8.1 | [`pss_verify_2048`], [`pss_verify_3072`], [`pss_verify_4096`] |
 //! | RSASSA-PSS sign, SHA-256, MGF1    | FIPS 186-5 §5.4 / RFC 8017 §8.1 | [`RsaPrivateKey2048::sign_pss_sha256_with_salt`] and [`RsaPrivateKey2048::sign_pss_sha256`] |
 //! | RSA key generation                | FIPS 186-5 §A.1.3 / §B.3.1      | [`RsaPrivateKey2048::generate`] |
 //! | RSA CRT sign w/ Bellcore check    | FIPS 186-5 §5.4                 | [`RsaPrivateKey2048::from_components_crt`] |
 //!
-//! The PSS scheme uses MGF1-SHA-256 with `sLen = hLen = 32` and
+//! A verification takes the hash as an [`RsaHash`], and each scheme, size
+//! and hash is a service of its own. It returns `Ok(())` for a valid
+//! signature, [`SignatureError::Mismatch`] for one that does not verify and
+//! [`SignatureError::Module`] for a refusal, such as a public key with an
+//! even `e` or an `e` of at most 2^16. PSS verification accepts a salt of
+//! exactly the hash's length.
+//!
+//! PSS signing uses MGF1-SHA-256 with `sLen = hLen = 32` and
 //! `emBits = 2047` per FIPS 186-5 §5.4 and RFC 8017 §9.1. The PSS
 //! sign surface is duplicated: a caller-supplied-salt form (used
 //! by the power-up KAT and by deterministic-reproducibility tests)
@@ -41,7 +48,9 @@
 //! # Power-up self-tests
 //!
 //! [`self_test`] runs one pinned PKCS#1 v1.5 sign-and-verify KAT
-//! and one pinned PSS sign-and-verify KAT. Both use hidden
+//! and one pinned PSS sign-and-verify KAT. Both use RSA-2048 with
+//! SHA-256, and their verifications do not run the code of the public
+//! verification functions. Both use hidden
 //! `*_internal` primitives that skip
 //! [`oxicrypt_module::require_operational`] so they can execute while
 //! the module is still in `SelfTest`; they call
@@ -74,9 +83,13 @@
 //!
 //! # The `fault-injection` feature (default OFF)
 //!
-//! Compiles the `seam` module, whose `corrupt_next_pk` makes the next key
-//! generation's pairwise consistency test fail, for the tests of that
-//! failure path. No shipped build enables it.
+//! Compiles the `seam` module, for the tests of three paths.
+//! `corrupt_next_pk` makes the next key generation's pairwise consistency
+//! test fail, `fail_after_verification` puts the module in its error state
+//! between the work of the next verification and its final state check, and
+//! `preset_message_len` makes the hash of the next verification count bytes
+//! that were never given. It links `std` and turns on the `fault-injection`
+//! feature of `oxicrypt-sha`. No shipped build enables it.
 //!
 //! # Sensitive security parameters (SSPs)
 //!
@@ -122,9 +135,11 @@
 //!   reduction of the input mod `p` and mod `q` before the ladders
 //!   branches on comparisons with those secret moduli and is not
 //!   constant time; no timing probe covers it.
-//! - Verification uses `mont2048::MontCtx2048::pow_public_u64`,
+//! - Verification uses `pow_public_u64` of the modulus size, such as
+//!   `mont2048::MontCtx2048::pow_public_u64`,
 //!   which is explicitly **not** constant-time in the public
-//!   exponent `e`; that is acceptable because `e` is public.
+//!   exponent `e`; that is acceptable because `e` is public. Its checks
+//!   stop at the first that fails, on public values.
 //! - Miller-Rabin during keygen uses
 //!   [`mont1024::MontCtx1024::pow_public_u1024`], which is
 //!   non-constant-time in the exponent, the odd part of the
@@ -135,15 +150,22 @@
 //! # FIPS module gating
 //!
 //! Every public service routes through
-//! [`oxicrypt_module::require_operational`]. A hidden `*_internal`
-//! twin of each primitive skips that gate so
+//! [`oxicrypt_module::require_operational`]. A verification holds its
+//! result and reads the module state again before it returns any answer, so
+//! if the module fails during the call, the answer is `NotOperational`
+//! whatever the key and the signature are. The hidden `*_internal`
+//! functions, for signing, encryption, decryption and RSA-2048 verification
+//! with SHA-256, skip that gate so
 //! [`self_test`] can run while the module is still in
-//! `SelfTest`, and returns `NotOperational` unless the module is
+//! `SelfTest`, and return `NotOperational` unless the module is
 //! `Operational`, or is in `SelfTest` on the thread running the power-up
 //! self-tests ([`oxicrypt_module::require_self_test_started`]). Callers in application code should never need to
 //! touch the `*_internal` surface; it is `#[doc(hidden)]`.
 #![no_std]
 #![forbid(unsafe_code)]
+
+#[cfg(any(test, feature = "fault-injection"))]
+extern crate std;
 
 #[doc(hidden)]
 pub mod bigint1024;
@@ -184,10 +206,23 @@ pub mod rsa3072;
 pub mod rsa4096;
 pub mod rsa_3072_4096_stub;
 mod rsa_wide_impl;
-/// The test seam for key generation; available with the
+/// The test seams for key generation and verification; available with the
 /// `fault-injection` feature or in the crate's own tests.
 #[cfg(any(test, feature = "fault-injection"))]
 pub mod seam;
+mod verify;
+
+pub use verify::{
+    RsaHash, SignatureError, pkcs1_v15_verify_2048, pkcs1_v15_verify_3072, pkcs1_v15_verify_4096,
+    pss_verify_2048, pss_verify_3072, pss_verify_4096,
+};
+
+/// Marks the point of a verification at which its result is held and its
+/// final state check has not run. Nothing in a build without the seam.
+pub(crate) fn verification_held() {
+    #[cfg(any(test, feature = "fault-injection"))]
+    seam::verification_held();
+}
 
 /// Whether the test seam armed this key generation, read and cleared at
 /// the entry of `generate` so that an early error cannot leave it armed;
@@ -252,8 +287,8 @@ pub(crate) const RSA_PCT_REASON: &str = "RSA pairwise consistency";
 // ------------------------------------------------------------------
 
 /// RSASSA-PKCS1-v1_5 verify for RSA-2048 / SHA-256, skipping the
-/// operational and profile gates. Intended for power-up KAT use only;
-/// production callers use [`rsa_pkcs1_v15_verify_2048_sha256`].
+/// operational and profile gates and the check on `e`. Intended for power-up
+/// KAT use only; production callers use [`pkcs1_v15_verify_2048`].
 ///
 /// Returns `true` iff:
 ///   * `n` is a valid 2048-bit odd integer with the top bit set
@@ -317,7 +352,7 @@ fn rsa_pkcs1_v15_verify_2048_sha256_internal_unguarded(
     if pkcs1_v15::encode_sha256(&digest, &mut em_expected).is_none() {
         return Ok(false);
     }
-    Ok(pkcs1_v15::ct_eq(&em_recovered, &em_expected) == 1)
+    Ok(oxicrypt_module::ct_eq(&em_recovered, &em_expected))
 }
 
 // ------------------------------------------------------------------
@@ -1155,8 +1190,8 @@ fn rsa_oaep_decrypt_2048_sha256_crt_internal_unguarded(
 }
 
 /// RSASSA-PSS verify for RSA-2048 / SHA-256, skipping the operational and
-/// profile gates. Intended for power-up KAT use only; production callers
-/// use [`rsa_pss_verify_2048_sha256`].
+/// profile gates and the check on `e`. Intended for power-up KAT use only;
+/// production callers use [`pss_verify_2048`].
 ///
 /// Returns [`Error::NotOperational`] unless
 /// [`oxicrypt_module::require_self_test_started`] admits the call: in
@@ -1200,62 +1235,8 @@ fn rsa_pss_verify_2048_sha256_internal_unguarded(
 }
 
 // ------------------------------------------------------------------
-// Public verify API (gated)
+// Public encrypt API (gated)
 // ------------------------------------------------------------------
-
-/// Verify an RSASSA-PKCS1-v1_5 signature over `msg` under the 2048-bit
-/// public key `(n_bytes, e)` using SHA-256 as the message digest.
-///
-/// # Errors
-///
-/// Returns [`Error::NotOperational`] if the containing FIPS module
-/// has not finished its power-up self-tests. Returns
-/// [`Error::AlgorithmRestricted`] when the active profile does not
-/// admit the service. Returns [`Error::InvalidInput`] if the signature
-/// fails to verify for any reason — invalid modulus, out-of-range
-/// signature integer, digest mismatch, or malformed EM.
-///
-/// On a successful verification, returns `Ok(())`.
-pub fn rsa_pkcs1_v15_verify_2048_sha256(
-    n_bytes: &[u8; RSA_2048_MODULUS_BYTES],
-    e: u64,
-    msg: &[u8],
-    sig_bytes: &[u8; RSA_2048_SIGNATURE_BYTES],
-) -> Result<(), Error> {
-    require_operational()?;
-    require_allowed(Service::RsaPkcs1v15Verify2048)?;
-    if rsa_pkcs1_v15_verify_2048_sha256_internal_unguarded(n_bytes, e, msg, sig_bytes)? {
-        Ok(())
-    } else {
-        Err(Error::InvalidInput)
-    }
-}
-
-/// Verify an RSASSA-PSS signature over `msg` under the 2048-bit public
-/// key `(n_bytes, e)` using SHA-256 as both the message hash and the
-/// MGF1 hash, with salt length fixed to `hLen = 32` bytes.
-///
-/// # Errors
-///
-/// Returns [`Error::NotOperational`] if the FIPS module has not
-/// finished power-up self-tests. Returns [`Error::AlgorithmRestricted`]
-/// when the active profile does not admit the service. Returns
-/// [`Error::InvalidInput`] if the signature does not verify for any
-/// reason.
-pub fn rsa_pss_verify_2048_sha256(
-    n_bytes: &[u8; RSA_2048_MODULUS_BYTES],
-    e: u64,
-    msg: &[u8],
-    sig_bytes: &[u8; RSA_2048_SIGNATURE_BYTES],
-) -> Result<(), Error> {
-    require_operational()?;
-    require_allowed(Service::RsaPssVerify2048)?;
-    if rsa_pss_verify_2048_sha256_internal_unguarded(n_bytes, e, msg, sig_bytes)? {
-        Ok(())
-    } else {
-        Err(Error::InvalidInput)
-    }
-}
 
 /// Encrypt `msg` under the 2048-bit public key `(n_bytes, e)` using
 /// RSAES-OAEP with SHA-256 for both the label hash and the MGF1 hash.
@@ -2166,7 +2147,7 @@ mod tests {
             .sign_pkcs1_v15_sha256(KAT_MSG)
             .expect("module operational, sign succeeds");
         assert_eq!(sig, KAT_SIG_BYTES);
-        rsa_pkcs1_v15_verify_2048_sha256(&KAT_N_BYTES, KAT_E, KAT_MSG, &sig)
+        pkcs1_v15_verify_2048(RsaHash::Sha256, &KAT_N_BYTES, KAT_E, KAT_MSG, &sig)
             .expect("freshly produced signature verifies");
     }
 
@@ -2278,7 +2259,7 @@ mod tests {
             .sign_pss_sha256_with_salt(KAT_PSS_MSG, &KAT_PSS_SALT)
             .expect("module operational, PSS sign succeeds");
         assert_eq!(sig, KAT_PSS_SIG_BYTES);
-        rsa_pss_verify_2048_sha256(&KAT_N_BYTES, KAT_E, KAT_PSS_MSG, &sig)
+        pss_verify_2048(RsaHash::Sha256, &KAT_N_BYTES, KAT_E, KAT_PSS_MSG, &sig)
             .expect("pinned PSS signature verifies via gated API");
     }
 
@@ -2356,8 +2337,8 @@ mod tests {
         assert_ne!(sig1, sig2, "PSS signatures must differ (fresh salt)");
 
         let n = sk.modulus_bytes().unwrap();
-        rsa_pss_verify_2048_sha256(n, 65537, msg, &sig1).expect("sig1 verifies");
-        rsa_pss_verify_2048_sha256(n, 65537, msg, &sig2).expect("sig2 verifies");
+        pss_verify_2048(RsaHash::Sha256, n, 65537, msg, &sig1).expect("sig1 verifies");
+        pss_verify_2048(RsaHash::Sha256, n, 65537, msg, &sig2).expect("sig2 verifies");
     }
 
     /// A freshly-generated key exposes the CRT path and the CRT
@@ -2462,8 +2443,8 @@ mod tests {
         let sig = sk
             .sign_pss_sha256_with_salt(b"CRT PSS probe", &salt)
             .unwrap();
-        rsa_pss_verify_2048_sha256(sk.modulus_bytes().unwrap(), 65537, b"CRT PSS probe", &sig)
-            .unwrap();
+        let n = sk.modulus_bytes().unwrap();
+        pss_verify_2048(RsaHash::Sha256, n, 65537, b"CRT PSS probe", &sig).unwrap();
     }
 
     #[test]

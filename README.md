@@ -486,7 +486,7 @@ all test types the demo server is expected to send:
 | LDT | SHA-1, SHA-2 family, SHA-3 family |
 | GDT | RSA SigVer, RSA SigGen |
 
-112 ACVP round-trip tests plus 7 CAVP SHS round-trip tests check the answers
+113 ACVP round-trip tests plus 7 CAVP SHS round-trip tests check the answers
 of the handlers they cover against the vendored answer fields byte-for-byte,
 except that a GCM encryption must decrypt to the case's plaintext and that of
 a Monte Carlo result only the entries the slice holds are compared, and
@@ -672,7 +672,7 @@ DH-3072 (RFC 3526 Group 15), ML-KEM-512/-768/-1024 (FIPS 203),
 ML-DSA-44/-65/-87 (FIPS 204), SLH-DSA full family — SHA2 + SHAKE — (FIPS 205), LMS — verification across the SP 800-208 §4.1–§4.4 grid (80 pairs) — and XMSS
 (SP 800-208). CNSA 2.0 / CNSA 1.0 / Migration algorithm-profile gating enforced
 across all algorithm crates and the C ABI (`oxicrypt-ffi`). 83 ACVP
-handlers, the power-up self-tests and 119 ACVP/CAVP round-trip tests, all
+handlers, the power-up self-tests and 120 ACVP/CAVP round-trip tests, all
 green at this release.
 
 **Phase 3 (current)** — ACVP demo-server grading, gap resolution, and
@@ -844,10 +844,11 @@ Verify-style mismatches collapse to `OxiResult::TagMismatch = 22`
 across every signature family (RSA, ECDSA, EdDSA, ML-DSA, SLH-DSA,
 LMS, XMSS), AEAD, TLS records, KW and KWP, CMAC and HMAC, so a single
 discriminant covers "well-formed-but-invalid signature/tag" everywhere a
-verify result is exposed. The two ECDSA functions return
-`InvalidInput = 5` for an invalid public key or an `r` or `s` out of
-range.
-`oxi_secret_eq` returns it as well, for two strings that differ.
+verify result is exposed. The ECDSA and RSA functions return
+`InvalidInput = 5` for an invalid public key, an `r` or `s` out of
+range, or an RSA signature not below the modulus.
+`oxi_secret_eq` returns `TagMismatch = 22` as well, for two strings that
+differ.
 
 Per-function signatures, parameter constraints, buffer sizes, and
 the full `OxiResult` discriminant mapping live in

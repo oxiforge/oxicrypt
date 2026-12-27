@@ -426,7 +426,7 @@ pub unsafe extern "C" fn oxi_ecdh_p256_private_key_new_generate_rbg(
 ///
 /// Before any other use of `Z`, the caller MUST derive keys from it with a
 /// key-derivation method SP 800-56C Rev. 2 approves, such as
-/// [`oxi_hkdf_sha256`] or the TLS key-derivation functions, and then zeroize
+/// `oxi_hkdf_sha256` or the TLS key-derivation functions, and then zeroize
 /// it.
 ///
 /// Returns the first of, in this order:
@@ -528,7 +528,7 @@ pub unsafe extern "C" fn oxi_ecdh_p384_private_key_new_generate_rbg(
 ///
 /// Before any other use of `Z`, the caller MUST derive keys from it with a
 /// key-derivation method SP 800-56C Rev. 2 approves, such as
-/// [`oxi_hkdf_sha384`] or the TLS key-derivation functions, and then zeroize
+/// `oxi_hkdf_sha384` or the TLS key-derivation functions, and then zeroize
 /// it.
 ///
 /// Returns the codes of [`oxi_ecdh_p256_private_key_shared_secret`] in the

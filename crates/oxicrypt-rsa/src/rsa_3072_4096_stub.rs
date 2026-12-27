@@ -1,4 +1,6 @@
-//! RSA-3072 and RSA-4096 public entry points — CNSA 1.0.
+//! RSA-3072 and RSA-4096 public entry points for key generation, signing
+//! and OAEP encryption. Those for verification are at the crate root, such
+//! as [`crate::pss_verify_3072`].
 //!
 //! These entry points dispatch to the implementations in
 //! [`crate::rsa3072`] and [`crate::rsa4096`]. The simple-signature entry points provided
@@ -50,21 +52,6 @@ pub fn pkcs1_v15_sign_3072(
     crate::rsa3072::pkcs1_v15_sign_internal(n_bytes, d_bytes, msg)
 }
 
-/// RSA-PKCS1v1.5 verify with a 3072-bit key.
-///
-/// # Errors
-///
-/// Returns [`Error::NotOperational`], [`Error::AlgorithmRestricted`],
-/// or [`Error::InvalidInput`].
-pub fn pkcs1_v15_verify_3072(
-    n_bytes: &[u8; 384],
-    e: u64,
-    msg: &[u8],
-    sig: &[u8; 384],
-) -> Result<(), Error> {
-    crate::rsa3072::pkcs1_v15_verify(n_bytes, e, msg, sig)
-}
-
 /// RSA-PSS sign with a 3072-bit key (raw byte interface).
 ///
 /// # Errors
@@ -80,21 +67,6 @@ pub fn pss_sign_3072(
     oxicrypt_module::require_operational()?;
     oxicrypt_module::require_allowed(Service::RsaPssSign3072)?;
     crate::rsa3072::pss_sign_internal(n_bytes, d_bytes, msg, salt)
-}
-
-/// RSA-PSS verify with a 3072-bit key.
-///
-/// # Errors
-///
-/// Returns [`Error::NotOperational`], [`Error::AlgorithmRestricted`],
-/// or [`Error::InvalidInput`].
-pub fn pss_verify_3072(
-    n_bytes: &[u8; 384],
-    e: u64,
-    msg: &[u8],
-    sig: &[u8; 384],
-) -> Result<(), Error> {
-    crate::rsa3072::pss_verify(n_bytes, e, msg, sig)
 }
 
 /// RSA-OAEP encrypt with a 3072-bit key, drawing the seed from `drbg`,
@@ -153,21 +125,6 @@ pub fn pkcs1_v15_sign_4096(
     crate::rsa4096::pkcs1_v15_sign_internal(n_bytes, d_bytes, msg)
 }
 
-/// RSA-PKCS1v1.5 verify with a 4096-bit key.
-///
-/// # Errors
-///
-/// Returns [`Error::NotOperational`], [`Error::AlgorithmRestricted`],
-/// or [`Error::InvalidInput`].
-pub fn pkcs1_v15_verify_4096(
-    n_bytes: &[u8; 512],
-    e: u64,
-    msg: &[u8],
-    sig: &[u8; 512],
-) -> Result<(), Error> {
-    crate::rsa4096::pkcs1_v15_verify(n_bytes, e, msg, sig)
-}
-
 /// RSA-PSS sign with a 4096-bit key (raw byte interface).
 ///
 /// # Errors
@@ -183,21 +140,6 @@ pub fn pss_sign_4096(
     oxicrypt_module::require_operational()?;
     oxicrypt_module::require_allowed(Service::RsaPssSign4096)?;
     crate::rsa4096::pss_sign_internal(n_bytes, d_bytes, msg, salt)
-}
-
-/// RSA-PSS verify with a 4096-bit key.
-///
-/// # Errors
-///
-/// Returns [`Error::NotOperational`], [`Error::AlgorithmRestricted`],
-/// or [`Error::InvalidInput`].
-pub fn pss_verify_4096(
-    n_bytes: &[u8; 512],
-    e: u64,
-    msg: &[u8],
-    sig: &[u8; 512],
-) -> Result<(), Error> {
-    crate::rsa4096::pss_verify(n_bytes, e, msg, sig)
 }
 
 /// RSA-OAEP encrypt with a 4096-bit key, drawing the seed from `drbg`,

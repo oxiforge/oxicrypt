@@ -516,6 +516,10 @@ families:
     description: ML-DSA signature verification, one per FIPS 204 parameter set.
     applies_to: functions
 
+  - name: rsa-verify
+    description: RSA signature verification, one per scheme (PKCS#1 v1.5, PSS) and modulus size (2048, 3072, 4096 bits), with the hash as an argument.
+    applies_to: functions
+
 # ─────────────────────────────────────────────────────────────────────
 # Types
 # ─────────────────────────────────────────────────────────────────────
@@ -718,7 +722,7 @@ types:
       - name: ReseedRequired
         description: The reseed counter passed the SP 800-90A reseed interval on an instance that does not reseed itself, a state no exported function reaches.
       - name: NullPointer
-        description: Caller passed a NULL pointer where one is required, or with a non-zero length; the AES functions, the DRBG functions for their optional inputs, and the digest, HMAC, SHAKE and ECDSA verification functions for the message, return InvalidInput in the second case.
+        description: Caller passed a NULL pointer where one is required, or with a non-zero length; the AES functions, the DRBG functions for their optional inputs, and the digest, HMAC, SHAKE, ECDSA verification and RSA verification functions for the message, return InvalidInput in the second case.
       - name: BufferTooSmall
         description: Caller-allocated output buffer is smaller than the documented minimum.
       - name: OutputTooLong
@@ -815,6 +819,28 @@ types:
         description: The signature is not one of the message under the public key.
       - name: Module
         description: The module refused the operation (carries oxicrypt_module::Error), with InvalidInput for a public key that fails validation, an r or s out of range or a message too long for the hash; that last refusal is unproven.
+
+  - name: SignatureError
+    module: oxicrypt-rsa
+    kind: enum
+    description: Error type of the RSA signature verification functions, non-exhaustive.
+    variants:
+      - name: Mismatch
+        description: The signature is not one of the message under the public key.
+      - name: Module
+        description: The module refused the operation (carries oxicrypt_module::Error), with InvalidInput for an invalid modulus or exponent, a signature not below the modulus or a message too long for the hash.
+
+  - name: RsaHash
+    module: oxicrypt-rsa
+    kind: enum
+    description: The hash of an RSA signature, non-exhaustive.
+    variants:
+      - name: Sha256
+        description: SHA-256.
+      - name: Sha384
+        description: SHA-384, the one hash CNSA 1.0 and Migration admit, at 3072 and 4096 bits.
+      - name: Sha512
+        description: SHA-512.
 
   - name: GcmKey
     module: oxicrypt-aes
@@ -11206,17 +11232,22 @@ functions:
       fips_approved: true
       fips_gate: Operational
 
-  - name: rsa_pkcs1_v15_verify_2048_sha256
+  - name: pkcs1_v15_verify_2048
     module: oxicrypt-rsa
-    description: Verify an RSA-2048 PKCS#1 v1.5 SHA-256 signature.
+    family: rsa-verify
+    description: Verify an RSA-2048 PKCS#1 v1.5 signature with SHA-256, SHA-384 or SHA-512.
     signature: >-
-      pub fn rsa_pkcs1_v15_verify_2048_sha256(n: &[u8; 256], e: u64,
-      msg: &[u8], sig: &[u8; 256]) -> bool
+      pub fn pkcs1_v15_verify_2048(hash: RsaHash, n: &[u8; 256], e: u64,
+      message: &[u8], signature: &[u8; 256]) -> Result<(), SignatureError>
     parameters:
+      - name: hash
+        type: RsaHash
+        direction: in
+        description: The hash of the signature.
       - name: n
         type: "&[u8; 256]"
         direction: in
-        description: RSA modulus (256 bytes, big-endian).
+        description: RSA modulus, odd and with its top bit set.
         constraints:
           size: 256
           encoding: big-endian
@@ -11226,22 +11257,112 @@ functions:
         description: Public exponent (typically 65537).
         constraints:
           valid_range: "odd, >= 65537"
-      - name: msg
+      - name: message
         type: "&[u8]"
         direction: in
         description: Original message that was signed.
-      - name: sig
+      - name: signature
         type: "&[u8; 256]"
         direction: in
-        description: Signature to verify.
+        description: Signature to verify, below the modulus.
         constraints:
           size: 256
           encoding: big-endian
     returns:
-      type: bool
-      description: true if signature is valid, false otherwise.
+      type: "Result<(), SignatureError>"
+      description: Ok(()) for a valid signature; any error means the signature is not accepted.
+      error_variants:
+        - name: Mismatch
+          condition: The signature does not verify.
+        - name: Module
+          condition: "The module refused the call. It carries NotOperational when the module is not operational or leaves that state during the call, whatever the answer was; AlgorithmRestricted when the active profile does not admit the size with the hash; and InvalidInput when e is even or below 65537, n is even or its top bit is clear, the signature is not below n, or the message is longer than the hash accepts."
     preconditions:
       - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: false  # Verification is public-data only
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: pkcs1_v15_verify_3072
+    module: oxicrypt-rsa
+    family: rsa-verify
+    description: As pkcs1_v15_verify_2048, for a modulus and a signature of 384 bytes.
+    signature: >-
+      pub fn pkcs1_v15_verify_3072(hash: RsaHash, n: &[u8; 384], e: u64,
+      message: &[u8], signature: &[u8; 384]) -> Result<(), SignatureError>
+    returns:
+      type: "Result<(), SignatureError>"
+      description: As pkcs1_v15_verify_2048.
+    thread_safety: thread-safe
+    security:
+      constant_time: false  # Verification is public-data only
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: pkcs1_v15_verify_4096
+    module: oxicrypt-rsa
+    family: rsa-verify
+    description: As pkcs1_v15_verify_2048, for a modulus and a signature of 512 bytes.
+    signature: >-
+      pub fn pkcs1_v15_verify_4096(hash: RsaHash, n: &[u8; 512], e: u64,
+      message: &[u8], signature: &[u8; 512]) -> Result<(), SignatureError>
+    returns:
+      type: "Result<(), SignatureError>"
+      description: As pkcs1_v15_verify_2048.
+    thread_safety: thread-safe
+    security:
+      constant_time: false  # Verification is public-data only
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: pss_verify_2048
+    module: oxicrypt-rsa
+    family: rsa-verify
+    description: Verify an RSA-2048 PSS signature with SHA-256, SHA-384 or SHA-512, MGF1 over the same hash and a salt of exactly the hash's length; parameters and errors as pkcs1_v15_verify_2048.
+    signature: >-
+      pub fn pss_verify_2048(hash: RsaHash, n: &[u8; 256], e: u64,
+      message: &[u8], signature: &[u8; 256]) -> Result<(), SignatureError>
+    returns:
+      type: "Result<(), SignatureError>"
+      description: As pkcs1_v15_verify_2048.
+    thread_safety: thread-safe
+    security:
+      constant_time: false  # Verification is public-data only
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: pss_verify_3072
+    module: oxicrypt-rsa
+    family: rsa-verify
+    description: As pss_verify_2048, for a modulus and a signature of 384 bytes.
+    signature: >-
+      pub fn pss_verify_3072(hash: RsaHash, n: &[u8; 384], e: u64,
+      message: &[u8], signature: &[u8; 384]) -> Result<(), SignatureError>
+    returns:
+      type: "Result<(), SignatureError>"
+      description: As pkcs1_v15_verify_2048.
+    thread_safety: thread-safe
+    security:
+      constant_time: false  # Verification is public-data only
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: pss_verify_4096
+    module: oxicrypt-rsa
+    family: rsa-verify
+    description: As pss_verify_2048, for a modulus and a signature of 512 bytes.
+    signature: >-
+      pub fn pss_verify_4096(hash: RsaHash, n: &[u8; 512], e: u64,
+      message: &[u8], signature: &[u8; 512]) -> Result<(), SignatureError>
+    returns:
+      type: "Result<(), SignatureError>"
+      description: As pkcs1_v15_verify_2048.
     thread_safety: thread-safe
     security:
       constant_time: false  # Verification is public-data only
@@ -11925,6 +12046,32 @@ functions:
     module: oxicrypt-rsa
     description: "Disarms seam::corrupt_next_pk, so the next key generation takes its production path; available with the fault-injection feature or in the crate's own tests."
     signature: "pub fn disarm()"
+    returns:
+      type: "()"
+      description: "Nothing."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "seam::fail_after_verification"
+    module: oxicrypt-rsa
+    description: "Makes the next RSA signature verification on this thread put the module in its error state after its work and before its final state check; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn fail_after_verification()"
+    returns:
+      type: "()"
+      description: "Nothing."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "seam::preset_message_len"
+    module: oxicrypt-rsa
+    description: "Makes the message hash of the next RSA signature verification on this thread count as if it had already read the given number of bytes, so a test can pass the length bound of the hash; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn preset_message_len(bytes: u64)"
     returns:
       type: "()"
       description: "Nothing."
@@ -22384,7 +22531,7 @@ functions:
       - name: e
         type: uint64_t
         direction: in
-        description: Public exponent (common values 3, 17, 65537 = F4)
+        description: Public exponent, odd and at least 65537
       - name: msg_ptr
         type: const uint8_t *
         direction: in
@@ -22399,14 +22546,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: The cryptographic verification ran cleanly and the result disagreed with the claimed value.
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, the signature is not below the modulus, or the message is longer than 2^61 - 1 bytes."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
     security:
       constant_time: false
       handles_secrets: false
@@ -22441,14 +22590,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: The cryptographic verification ran cleanly and the result disagreed with the claimed value.
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, the signature is not below the modulus, or the message is longer than 2^61 - 1 bytes."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
     security:
       constant_time: false
       handles_secrets: false
@@ -22483,14 +22634,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: The cryptographic verification ran cleanly and the result disagreed with the claimed value.
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, the signature is not below the modulus, or the message is longer than 2^61 - 1 bytes."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
     security:
       constant_time: false
       handles_secrets: false
@@ -22525,14 +22678,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: The cryptographic verification ran cleanly and the result disagreed with the claimed value.
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, the signature is not below the modulus, or the message is longer than 2^61 - 1 bytes."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
     security:
       constant_time: false
       handles_secrets: false
@@ -22567,14 +22722,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: The cryptographic verification ran cleanly and the result disagreed with the claimed value.
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, the signature is not below the modulus, or the message is longer than 2^61 - 1 bytes."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
     security:
       constant_time: false
       handles_secrets: false
@@ -22609,14 +22766,16 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: The cryptographic verification ran cleanly and the result disagreed with the claimed value.
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, the signature is not below the modulus, or the message is longer than 2^61 - 1 bytes."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
     security:
       constant_time: false
       handles_secrets: false
@@ -35838,6 +35997,18 @@ error_types:
         user_action: Reject the message.
       - name: Module
         description: "The module refused the operation (carries oxicrypt_module::Error): InvalidInput for a public key that fails validation, an r or s out of range or a message too long for the hash (that last refusal is unproven), NotOperational when the module is not operational or fails during the call, or AlgorithmRestricted under a profile that does not admit the service."
+        recoverable: false
+        user_action: Do not accept the message. For NotOperational, initialise the module before use, or restart the process after it enters the Error state.
+
+  - name: SignatureError
+    module: oxicrypt-rsa
+    variants:
+      - name: Mismatch
+        description: The signature is not one of the message under the public key.
+        recoverable: false
+        user_action: Reject the message.
+      - name: Module
+        description: "The module refused the operation (carries oxicrypt_module::Error): InvalidInput for an invalid modulus or exponent, a signature not below the modulus or a message too long for the hash, NotOperational when the module is not operational or fails during the call, or AlgorithmRestricted under a profile that does not admit the size with the hash."
         recoverable: false
         user_action: Do not accept the message. For NotOperational, initialise the module before use, or restart the process after it enters the Error state.
 

@@ -165,10 +165,12 @@ typedef enum {
    other direction, for a content type of 0 to seal under TLS 1.3, and for a TLS 1.3 record
    that verifies and holds no content type, which closes the key. The ECDSA `_verify`
    functions return it for a public key that fails validation and for an `r` or `s` out of
-   range. The AES functions, the DRBG functions for their optional inputs, and the digest,
-   HMAC, SHAKE and ECDSA `_verify` functions for the message return it for a NULL pointer
-   with a non-zero length where the pointer may be NULL with a length of 0. The ECDH
-   shared-secret functions return it for a key handle of another type.
+   range. The RSA `_verify` functions return it for an invalid modulus or exponent and for a
+   signature not below the modulus. The AES functions, the DRBG functions for their optional
+   inputs, and the digest, HMAC, SHAKE, ECDSA `_verify` and RSA `_verify` functions for the
+   message return it for a NULL pointer with a non-zero length where the pointer may be NULL
+   with a length of 0. The ECDH shared-secret functions return it for a key handle of another
+   type.
 
    The digest, HMAC and SHAKE functions also return it for:
 
@@ -208,8 +210,8 @@ typedef enum {
   /*
    Caller passed a NULL pointer where one is required, or a NULL pointer with a non-zero
    length. The AES functions, the DRBG functions for their optional inputs, and the digest,
-   HMAC, SHAKE and ECDSA `_verify` functions for the message return `InvalidInput = 5` in the
-   second case.
+   HMAC, SHAKE, ECDSA `_verify` and RSA `_verify` functions for the message return
+   `InvalidInput = 5` in the second case.
    */
   OXI_RESULT_NULL_POINTER = 10,
   /*
@@ -262,9 +264,10 @@ typedef enum {
 
    Covers the tag of AES-GCM, AES-CCM and a TLS record, a CMAC, an HMAC,
    the integrity check value of AES-KW and AES-KWP, and signature
-   verification by every signature `_verify` function. For ECDSA it means
-   only that the signature does not verify: an invalid public key or an
-   `r` or `s` out of range is `InvalidInput = 5`. The semantic is uniform: "the
+   verification by every signature `_verify` function. For ECDSA and RSA
+   it means only that the signature does not verify: an invalid public
+   key, an `r` or `s` out of range or an RSA signature not below the
+   modulus is `InvalidInput = 5`. The semantic is uniform: "the
    cryptographic verification primitive ran cleanly but the result
    disagrees with the claimed value." Distinct from
    [`OxiResult::InvalidInput`] (= 5), which signals input that failed
@@ -3097,19 +3100,27 @@ int oxi_dh3072_generate_keypair(OxiHmacDrbgSha256 *drbg, uint8_t *private_out, u
  the public exponent `e` as a `uint64_t`, reads `msg_len` bytes
  from `msg_ptr`, and reads exactly 256 bytes from `sig_ptr`.
 
- Returns `Ok = 0` for a valid signature, otherwise:
- - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
-   NULL with a non-zero `msg_len`.
- - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit RSA-2048
-   PKCS#1 v1.5 verification.
- - `TagMismatch = 22`: the signature does not verify, an invalid modulus
-   or a malformed signature included.
+   PKCS#1 v1.5 verification with SHA-256.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, the signature is not below the modulus, or the
+   message is longer than 2^61 − 1 bytes.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
  */
 int oxi_rsa_pkcs1_v15_verify_2048_sha256(const uint8_t *n_ptr,
                                          uint64_t e,
@@ -3126,19 +3137,27 @@ int oxi_rsa_pkcs1_v15_verify_2048_sha256(const uint8_t *n_ptr,
  reads `msg_len` bytes from `msg_ptr`, and reads exactly 256 bytes
  from `sig_ptr`.
 
- Returns `Ok = 0` for a valid signature, otherwise:
- - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
-   NULL with a non-zero `msg_len`.
- - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit RSA-2048
-   PSS verification.
- - `TagMismatch = 22`: the signature does not verify, an invalid modulus
-   or a malformed signature included.
+   PSS verification with SHA-256.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, the signature is not below the modulus, or the
+   message is longer than 2^61 − 1 bytes.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
  */
 int oxi_rsa_pss_verify_2048_sha256(const uint8_t *n_ptr,
                                    uint64_t e,
@@ -3154,19 +3173,27 @@ int oxi_rsa_pss_verify_2048_sha256(const uint8_t *n_ptr,
  public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
  `msg_ptr`, and reads exactly 384 bytes from `sig_ptr`.
 
- Returns `Ok = 0` for a valid signature, otherwise:
- - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
-   NULL with a non-zero `msg_len`.
- - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit RSA-3072
-   PKCS#1 v1.5 verification.
- - `TagMismatch = 22`: the signature does not verify, an invalid modulus
-   or a malformed signature included.
+   PKCS#1 v1.5 verification with SHA-256.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, the signature is not below the modulus, or the
+   message is longer than 2^61 − 1 bytes.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
  */
 int oxi_rsa_pkcs1_v15_verify_3072_sha256(const uint8_t *n_ptr,
                                          uint64_t e,
@@ -3184,19 +3211,27 @@ int oxi_rsa_pkcs1_v15_verify_3072_sha256(const uint8_t *n_ptr,
  `msg_ptr`, and reads exactly 384 bytes from `sig_ptr`. PSS parameters:
  `emBits = 3071`, `emLen = 384`, `sLen = hLen = 32`.
 
- Returns `Ok = 0` for a valid signature, otherwise:
- - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
-   NULL with a non-zero `msg_len`.
- - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit RSA-3072
-   PSS verification.
- - `TagMismatch = 22`: the signature does not verify, an invalid modulus
-   or a malformed signature included.
+   PSS verification with SHA-256.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, the signature is not below the modulus, or the
+   message is longer than 2^61 − 1 bytes.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
  */
 int oxi_rsa_pss_verify_3072_sha256(const uint8_t *n_ptr,
                                    uint64_t e,
@@ -3212,19 +3247,27 @@ int oxi_rsa_pss_verify_3072_sha256(const uint8_t *n_ptr,
  public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
  `msg_ptr`, and reads exactly 512 bytes from `sig_ptr`.
 
- Returns `Ok = 0` for a valid signature, otherwise:
- - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
-   NULL with a non-zero `msg_len`.
- - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit RSA-4096
-   PKCS#1 v1.5 verification.
- - `TagMismatch = 22`: the signature does not verify, an invalid modulus
-   or a malformed signature included.
+   PKCS#1 v1.5 verification with SHA-256.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, the signature is not below the modulus, or the
+   message is longer than 2^61 − 1 bytes.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
  */
 int oxi_rsa_pkcs1_v15_verify_4096_sha256(const uint8_t *n_ptr,
                                          uint64_t e,
@@ -3242,19 +3285,27 @@ int oxi_rsa_pkcs1_v15_verify_4096_sha256(const uint8_t *n_ptr,
  `msg_ptr`, and reads exactly 512 bytes from `sig_ptr`. PSS parameters:
  `emBits = 4095`, `emLen = 512`, `sLen = hLen = 32`.
 
- Returns `Ok = 0` for a valid signature, otherwise:
- - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
-   NULL with a non-zero `msg_len`.
- - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit RSA-4096
-   PSS verification.
- - `TagMismatch = 22`: the signature does not verify, an invalid modulus
-   or a malformed signature included.
+   PSS verification with SHA-256.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, the signature is not below the modulus, or the
+   message is longer than 2^61 − 1 bytes.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
  */
 int oxi_rsa_pss_verify_4096_sha256(const uint8_t *n_ptr,
                                    uint64_t e,
@@ -10839,7 +10890,7 @@ int oxi_ecdh_p256_private_key_new_generate_rbg(OxiDrbg *drbg,
 
  Before any other use of `Z`, the caller MUST derive keys from it with a
  key-derivation method SP 800-56C Rev. 2 approves, such as
- [`oxi_hkdf_sha256`] or the TLS key-derivation functions, and then zeroize
+ `oxi_hkdf_sha256` or the TLS key-derivation functions, and then zeroize
  it.
 
  Returns the first of, in this order:
@@ -10929,7 +10980,7 @@ int oxi_ecdh_p384_private_key_new_generate_rbg(OxiDrbg *drbg,
 
  Before any other use of `Z`, the caller MUST derive keys from it with a
  key-derivation method SP 800-56C Rev. 2 approves, such as
- [`oxi_hkdf_sha384`] or the TLS key-derivation functions, and then zeroize
+ `oxi_hkdf_sha384` or the TLS key-derivation functions, and then zeroize
  it.
 
  Returns the codes of [`oxi_ecdh_p256_private_key_shared_secret`] in the

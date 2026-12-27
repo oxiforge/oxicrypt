@@ -19,6 +19,13 @@
 use crate::dispatch::{AlgorithmHandler, DispatchError};
 use crate::hex;
 use crate::json::JsonValue;
+use oxicrypt_rsa::{
+    RsaHash, SignatureError, pkcs1_v15_verify_2048, pkcs1_v15_verify_3072, pkcs1_v15_verify_4096,
+    pss_verify_2048, pss_verify_3072, pss_verify_4096,
+};
+
+/// The hash of every group the handler accepts.
+const HASH: RsaHash = RsaHash::Sha256;
 
 /// RSA SigVer dispatcher.
 pub struct RsaSigVerHandler;
@@ -135,8 +142,10 @@ fn handle_sigver_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
                 let passed = if signature.len() == 256 {
                     let sig: &[u8; 256] = signature.as_slice().try_into().unwrap_or(&[0u8; 256]);
                     match sig_type {
-                        "pkcs1v1.5" => rsa_pkcs1_verify_2048(&n, e_val, &message, sig),
-                        "pss" => rsa_pss_verify_2048(&n, e_val, &message, sig),
+                        "pkcs1v1.5" => {
+                            sigver_verdict(pkcs1_v15_verify_2048(HASH, &n, e_val, &message, sig))?
+                        }
+                        "pss" => sigver_verdict(pss_verify_2048(HASH, &n, e_val, &message, sig))?,
                         _ => false,
                     }
                 } else {
@@ -195,8 +204,10 @@ fn handle_sigver_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
                 let passed = if signature.len() == 384 {
                     let sig: &[u8; 384] = signature.as_slice().try_into().unwrap_or(&[0u8; 384]);
                     match sig_type {
-                        "pkcs1v1.5" => rsa_pkcs1_verify_3072(&n, e_val, &message, sig),
-                        "pss" => rsa_pss_verify_3072(&n, e_val, &message, sig),
+                        "pkcs1v1.5" => {
+                            sigver_verdict(pkcs1_v15_verify_3072(HASH, &n, e_val, &message, sig))?
+                        }
+                        "pss" => sigver_verdict(pss_verify_3072(HASH, &n, e_val, &message, sig))?,
                         _ => false,
                     }
                 } else {
@@ -255,8 +266,10 @@ fn handle_sigver_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
                 let passed = if signature.len() == 512 {
                     let sig: &[u8; 512] = signature.as_slice().try_into().unwrap_or(&[0u8; 512]);
                     match sig_type {
-                        "pkcs1v1.5" => rsa_pkcs1_verify_4096(&n, e_val, &message, sig),
-                        "pss" => rsa_pss_verify_4096(&n, e_val, &message, sig),
+                        "pkcs1v1.5" => {
+                            sigver_verdict(pkcs1_v15_verify_4096(HASH, &n, e_val, &message, sig))?
+                        }
+                        "pss" => sigver_verdict(pss_verify_4096(HASH, &n, e_val, &message, sig))?,
                         _ => false,
                     }
                 } else {
@@ -284,26 +297,77 @@ fn handle_sigver_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
 
 // ── Crypto helpers ──────────────────────────────────────────────────
 
-fn rsa_pkcs1_verify_2048(n: &[u8; 256], e: u64, msg: &[u8], sig: &[u8; 256]) -> bool {
-    oxicrypt_rsa::rsa_pkcs1_v15_verify_2048_sha256(n, e, msg, sig).is_ok()
+/// The `testPassed` value for what a verification answered: `false` for a
+/// signature that does not verify, and for an invalid public key or a
+/// signature not below the modulus. Any other refusal of the module is an
+/// error, not a verdict.
+fn sigver_verdict(answer: Result<(), SignatureError>) -> Result<bool, DispatchError> {
+    match answer {
+        Ok(()) => Ok(true),
+        Err(
+            SignatureError::Mismatch | SignatureError::Module(oxicrypt_module::Error::InvalidInput),
+        ) => Ok(false),
+        Err(SignatureError::Module(e)) => Err(DispatchError::Module(e)),
+        // The enum is non-exhaustive.
+        Err(_) => Err(DispatchError::Crypto("RSA SigVer: unknown error")),
+    }
 }
 
-fn rsa_pss_verify_2048(n: &[u8; 256], e: u64, msg: &[u8], sig: &[u8; 256]) -> bool {
-    oxicrypt_rsa::rsa_pss_verify_2048_sha256(n, e, msg, sig).is_ok()
-}
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::{DispatchError, JsonValue, SignatureError, handle_sigver_group, sigver_verdict};
+    use oxicrypt_module::{Error, State};
 
-fn rsa_pkcs1_verify_3072(n: &[u8; 384], e: u64, msg: &[u8], sig: &[u8; 384]) -> bool {
-    oxicrypt_rsa::rsa3072::pkcs1_v15_verify(n, e, msg, sig).is_ok()
-}
+    #[test]
+    fn only_an_answer_about_the_signature_is_a_verdict() {
+        assert!(sigver_verdict(Ok(())).unwrap());
+        for refused in [
+            SignatureError::Mismatch,
+            SignatureError::Module(Error::InvalidInput),
+        ] {
+            assert!(!sigver_verdict(Err(refused)).unwrap(), "{refused}");
+        }
+        let current = State::Error;
+        let service = oxicrypt_module::Service::RsaPssVerify2048Sha256;
+        for error in [
+            Error::NotOperational { current },
+            Error::AlgorithmRestricted { service },
+        ] {
+            let answer = sigver_verdict(Err(SignatureError::Module(error)));
+            assert!(
+                matches!(answer, Err(DispatchError::Module(e)) if e == error),
+                "{error}"
+            );
+        }
+    }
 
-fn rsa_pss_verify_3072(n: &[u8; 384], e: u64, msg: &[u8], sig: &[u8; 384]) -> bool {
-    oxicrypt_rsa::rsa3072::pss_verify(n, e, msg, sig).is_ok()
-}
-
-fn rsa_pkcs1_verify_4096(n: &[u8; 512], e: u64, msg: &[u8], sig: &[u8; 512]) -> bool {
-    oxicrypt_rsa::rsa4096::pkcs1_v15_verify(n, e, msg, sig).is_ok()
-}
-
-fn rsa_pss_verify_4096(n: &[u8; 512], e: u64, msg: &[u8], sig: &[u8; 512]) -> bool {
-    oxicrypt_rsa::rsa4096::pss_verify(n, e, msg, sig).is_ok()
+    /// An exponent the module cannot be given fails the run at each size. It
+    /// is no `testPassed: false`.
+    #[test]
+    fn an_exponent_above_64_bits_is_no_verdict() {
+        for modulo in [2048, 3072, 4096] {
+            for e_bytes in [9, 33] {
+                let text = |value: &str| JsonValue::String(value.to_string());
+                let group = JsonValue::Object(vec![
+                    ("tgId".to_string(), JsonValue::Number(1)),
+                    ("testType".to_string(), text("GDT")),
+                    ("sigType".to_string(), text("pss")),
+                    ("hashAlg".to_string(), text("SHA2-256")),
+                    ("modulo".to_string(), JsonValue::Number(modulo)),
+                    (
+                        "n".to_string(),
+                        text(&"ff".repeat(usize::try_from(modulo >> 3).unwrap())),
+                    ),
+                    ("e".to_string(), text(&"01".repeat(e_bytes))),
+                    ("tests".to_string(), JsonValue::Array(Vec::new())),
+                ]);
+                let answer = handle_sigver_group(&group);
+                assert!(
+                    matches!(answer, Err(DispatchError::Crypto(why)) if why.contains("8 bytes")),
+                    "{modulo}, {e_bytes} bytes: {answer:?}"
+                );
+            }
+        }
+    }
 }

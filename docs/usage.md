@@ -473,7 +473,7 @@ and `HmacDrbgSha256` / `HmacDrbgSha384` / `HmacDrbgSha512`.
 ### Sign and verify
 
 ```rust
-use oxicrypt_rsa::{RsaPrivateKey2048, rsa_pkcs1_v15_verify_2048_sha256};
+use oxicrypt_rsa::{RsaHash, RsaPrivateKey2048, SignatureError, pkcs1_v15_verify_2048};
 
 // Import a key (runs pairwise consistency test on construction)
 let key = RsaPrivateKey2048::from_components(&n_bytes, 65537, &d_bytes)?;
@@ -482,9 +482,15 @@ let key = RsaPrivateKey2048::from_components(&n_bytes, 65537, &d_bytes)?;
 let signature = key.sign_pkcs1_v15_sha256(b"message to sign")?;  // [u8; 256]
 
 // Verify (standalone function, only needs public key)
-let valid = rsa_pkcs1_v15_verify_2048_sha256(
-    key.modulus_bytes(), key.public_exponent(), b"message to sign", &signature
-);
+let (n, e) = (key.modulus_bytes()?, key.public_exponent()?);
+match pkcs1_v15_verify_2048(RsaHash::Sha256, n, e, b"message to sign", &signature) {
+    Ok(()) => { /* the signature is valid */ }
+    Err(SignatureError::Mismatch) => { /* reject the message */ }
+    // The module refused the call: InvalidInput for an invalid modulus or
+    // exponent or a signature not below the modulus, NotOperational after a
+    // failure. Reject the message here too.
+    Err(e) => { /* reject the message and report e */ }
+}
 ```
 
 ### PSS signatures
@@ -504,7 +510,7 @@ use oxicrypt_drbg::HmacDrbgSha256;
 
 let mut drbg = HmacDrbgSha256::new();
 drbg.instantiate_from_module(b"")?;
-let key = RsaPrivateKey2048::generate(&mut drbg)?;
+let key = RsaPrivateKey2048::generate(&mut drbg, 65537)?;
 ```
 
 ## ECDSA P-256

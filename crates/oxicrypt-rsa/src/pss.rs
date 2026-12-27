@@ -7,6 +7,10 @@
 //! `sLen = hLen = 32`, a typical length per RFC 8017 §9.1. No other
 //! salt length is supported.
 //!
+//! PSS signing uses this module, and so does the verification of the
+//! power-up self-test. The verification services decode for their three
+//! hashes themselves, each with a salt of the hash's length.
+//!
 //! # emBits / emLen
 //!
 //! For RSA-2048 `modBits = 2048` and therefore `emBits = 2047`,
@@ -216,11 +220,11 @@ pub fn emsa_pss_verify(m_hash: &[u8; HLEN], em: &[u8; EM_LEN]) -> Result<bool, E
     let h_prime = sha256_digest(&m_prime)?;
 
     // Step 14: H == H'.
-    Ok(crate::pkcs1_v15::ct_eq(&h_prime, h) == 1)
+    Ok(oxicrypt_module::ct_eq(&h_prime, h))
 }
 
 // ------------------------------------------------------------------
-// Slice-based PSS encode / verify for RSA-3072 and RSA-4096
+// Slice-based PSS encode for RSA-3072 and RSA-4096, and its check
 // ------------------------------------------------------------------
 
 /// Maximum `emLen` supported by the slice-based variants: that of
@@ -297,6 +301,8 @@ pub fn emsa_pss_encode_n(
 
 /// Slice-based EMSA-PSS-VERIFY for SHA-256 with `sLen = hLen = 32`.
 ///
+/// No service calls it: the tests of [`emsa_pss_encode_n`] do.
+///
 /// `em_bits` is `modBits − 1`. `em.len()` must equal `ceil(em_bits / 8)`.
 ///
 /// # Errors
@@ -359,7 +365,7 @@ pub fn emsa_pss_verify_n(m_hash: &[u8; HLEN], em_bits: usize, em: &[u8]) -> Resu
     m_prime[8 + HLEN..].copy_from_slice(salt);
     let h_prime = sha256_digest(&m_prime)?;
 
-    Ok(crate::pkcs1_v15::ct_eq(&h_prime, h) == 1)
+    Ok(oxicrypt_module::ct_eq(&h_prime, h))
 }
 
 #[cfg(test)]

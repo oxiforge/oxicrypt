@@ -1,11 +1,11 @@
 //! Declarative macro that generates the full RSA-3072 / RSA-4096 key
-//! struct and all sign/verify/encrypt/decrypt internals, parameterized
+//! struct and all sign/encrypt/decrypt internals, parameterized
 //! on half-width and full-width big-integer types.
 //!
 //! This is the encoding/wiring counterpart to `keygen_impl.rs`, which
-//! generates the keygen pipeline. Together the two macros cover the
-//! entire RSA lifecycle from key generation through signature and
-//! encryption operations.
+//! generates the keygen pipeline. Together the two macros cover key
+//! generation, signing and encryption. The verification services are in
+//! `verify.rs`.
 //!
 //! # Generated items
 //!
@@ -16,7 +16,8 @@
 //! | `crt_private_exp_internal` | `pub(crate)` | CRT sign/decrypt + Bellcore |
 //! | `pairwise_consistency_test_internal` | `pub` (hidden) | IG 10.3.A PCT on `(n, e, d)` |
 //! | `RsaPrivateKey$NLEN` | `pub` | Validated private-key handle; `generate` latches the module error state on a PCT failure (ISO/IEC 19790 §7.10.1) |
-//! | Verify / sign / encrypt / decrypt internals | `#[doc(hidden)]` | Primitives without the operational gate |
+//! | `pkcs1_v15_verify_internal_unguarded` | private | The verification of the pairwise consistency tests |
+//! | Sign / encrypt / decrypt internals | `#[doc(hidden)]` | Primitives without the operational gate |
 //! | Public gated wrappers | `pub` | Module-gated entry points |
 
 #![allow(unused_macros)]
@@ -52,9 +53,7 @@ macro_rules! define_rsa_wide {
         // Service variants.
         svc_keygen = $svc_keygen:expr;
         svc_pkcs1_sign = $svc_pkcs1_sign:expr;
-        svc_pkcs1_verify = $svc_pkcs1_verify:expr;
         svc_pss_sign = $svc_pss_sign:expr;
-        svc_pss_verify = $svc_pss_verify:expr;
         svc_oaep = $svc_oaep:expr;
     ) => {
         use oxicrypt_module::{
@@ -118,26 +117,11 @@ macro_rules! define_rsa_wide {
             $full { limbs }
         }
 
-        // ────────── Core verify primitive (no operational gate) ────
+        // ────────── Verify of the pairwise consistency tests ────
 
-        /// RSASSA-PKCS1-v1_5 verify, skipping the operational and profile gates.
-        ///
-        /// Returns [`Error::NotOperational`] unless
-        /// [`oxicrypt_module::require_self_test_started`] admits the call: in
-        /// `Operational`, or in `SelfTest` on the thread running the power-up
-        /// self-tests.
-        #[doc(hidden)]
-        pub fn pkcs1_v15_verify_internal(
-            n_bytes: &[u8; MODULUS_BYTES],
-            e: u64,
-            msg: &[u8],
-            sig_bytes: &[u8; SIGNATURE_BYTES],
-        ) -> Result<bool, Error> {
-            require_self_test_started()?;
-            pkcs1_v15_verify_internal_unguarded(n_bytes, e, msg, sig_bytes)
-        }
-
-        /// Body of [`pkcs1_v15_verify_internal`], run once its guard has passed.
+        /// RSASSA-PKCS1-v1_5 verify with SHA-256, for the pairwise
+        /// consistency tests of this size, which have passed their gates. It
+        /// makes no check on `e`.
         fn pkcs1_v15_verify_internal_unguarded(
             n_bytes: &[u8; MODULUS_BYTES],
             e: u64,
@@ -159,7 +143,7 @@ macro_rules! define_rsa_wide {
             if crate::pkcs1_v15::encode_sha256(&digest, &mut em_expected).is_none() {
                 return Ok(false);
             }
-            Ok(crate::pkcs1_v15::ct_eq(&em_recovered, &em_expected) == 1)
+            Ok(oxicrypt_module::ct_eq(&em_recovered, &em_expected))
         }
 
         // ────────── Core sign primitive (no operational gate) ──────
@@ -246,46 +230,6 @@ macro_rules! define_rsa_wide {
             let m = $full::from_be_bytes(&em);
             let s = ctx.pow_secret(&m, &d);
             Ok(Some(s.to_be_bytes()))
-        }
-
-        // ────────── PSS verify ─────────────────────────────────
-
-        /// RSASSA-PSS verify.
-        ///
-        /// Returns [`Error::NotOperational`] unless
-        /// [`oxicrypt_module::require_self_test_started`] admits the call: in
-        /// `Operational`, or in `SelfTest` on the thread running the power-up
-        /// self-tests.
-        #[doc(hidden)]
-        pub fn pss_verify_internal(
-            n_bytes: &[u8; MODULUS_BYTES],
-            e: u64,
-            msg: &[u8],
-            sig_bytes: &[u8; SIGNATURE_BYTES],
-        ) -> Result<bool, Error> {
-            require_self_test_started()?;
-            pss_verify_internal_unguarded(n_bytes, e, msg, sig_bytes)
-        }
-
-        /// Body of [`pss_verify_internal`], run once its guard has passed.
-        fn pss_verify_internal_unguarded(
-            n_bytes: &[u8; MODULUS_BYTES],
-            e: u64,
-            msg: &[u8],
-            sig_bytes: &[u8; SIGNATURE_BYTES],
-        ) -> Result<bool, Error> {
-            let n = $full::from_be_bytes(n_bytes);
-            let Some(ctx) = $fmont::new(n) else {
-                return Ok(false);
-            };
-            let s = $full::from_be_bytes(sig_bytes);
-            if s.ct_lt(&ctx.n) != 1 {
-                return Ok(false);
-            }
-            let m = ctx.pow_public_u64(&s, e);
-            let em = m.to_be_bytes();
-            let digest = crate::pkcs1_v15::sha256_digest(msg)?;
-            crate::pss::emsa_pss_verify_n(&digest, $embits, &em)
         }
 
         // ────────── CRT private exponent + Bellcore ────────────
@@ -643,38 +587,6 @@ macro_rules! define_rsa_wide {
         }
 
         // ──── Public gated wrappers ────────────────────────────
-
-        /// Verify an RSASSA-PKCS1-v1_5 signature.
-        pub fn pkcs1_v15_verify(
-            n_bytes: &[u8; MODULUS_BYTES],
-            e: u64,
-            msg: &[u8],
-            sig_bytes: &[u8; SIGNATURE_BYTES],
-        ) -> Result<(), Error> {
-            require_operational()?;
-            require_allowed($svc_pkcs1_verify)?;
-            if pkcs1_v15_verify_internal_unguarded(n_bytes, e, msg, sig_bytes)? {
-                Ok(())
-            } else {
-                Err(Error::InvalidInput)
-            }
-        }
-
-        /// Verify an RSASSA-PSS signature.
-        pub fn pss_verify(
-            n_bytes: &[u8; MODULUS_BYTES],
-            e: u64,
-            msg: &[u8],
-            sig_bytes: &[u8; SIGNATURE_BYTES],
-        ) -> Result<(), Error> {
-            require_operational()?;
-            require_allowed($svc_pss_verify)?;
-            if pss_verify_internal_unguarded(n_bytes, e, msg, sig_bytes)? {
-                Ok(())
-            } else {
-                Err(Error::InvalidInput)
-            }
-        }
 
         /// Encrypt with RSAES-OAEP SHA-256, sampling the seed from
         /// `drbg`, a random bit generator implementing

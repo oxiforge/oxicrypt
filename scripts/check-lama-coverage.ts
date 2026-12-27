@@ -722,7 +722,7 @@ function manifestNames(text: string): Map<string, Set<string>> {
 
 /// Public `*_internal` functions, those that GUARDED_MACROS define included,
 /// plus the extra guarded functions below.
-const GUARDED_COUNT = 189;
+const GUARDED_COUNT = 187;
 
 /// Service entry points of the KDF, TLS KDF, AES-mode and CMAC crates, approved
 /// or kept for a deprecated C function, and the ECB testing interfaces, which

@@ -1699,6 +1699,26 @@ fn rsa_pss_sigver_round_trip() {
     );
 }
 
+/// One vendored slice for each scheme, size and hash the handler accepts
+/// beyond the 2048-bit PKCS #1 v1.5 groups of `rsa_sigver_round_trip`.
+#[test]
+fn rsa_sigver_each_size_round_trip() {
+    for name in [
+        "pkcs1-3072-sha256",
+        "pkcs1-4096-sha256",
+        "pss-2048-sha256",
+        "pss-3072-sha256",
+        "pss-4096-sha256",
+    ] {
+        assert_bool_round_trip(
+            &format!(
+                "../vendor/nist/acvp-server/gen-val/json-files/RSA-sigVer-FIPS186-5/{name}-slice.json"
+            ),
+            name,
+        );
+    }
+}
+
 #[test]
 fn kbkdf_round_trip() {
     assert_round_trip(

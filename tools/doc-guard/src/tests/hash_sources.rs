@@ -625,6 +625,7 @@ const HMAC_DRBG: &str = "crates/oxicrypt-drbg/src/hmac.rs";
 const SEED: &str = "crates/oxicrypt-drbg/src/seed.rs";
 const KDF: &str = "crates/oxicrypt-kdf/src/lib.rs";
 const TLS_KDF: &str = "crates/oxicrypt-tls-kdf/src/lib.rs";
+const RSA_VERIFY: &str = "crates/oxicrypt-rsa/src/verify.rs";
 /// The C functions of the family, and the copy to the caller they end with.
 const FFI_HASH: &str = "crates/oxicrypt-ffi/src/hash.rs";
 const FFI_WRITE_OUT: &str = "crates/oxicrypt-ffi/src/rbg.rs";
@@ -679,7 +680,15 @@ const fn derivation(
     }
 }
 
-const CALLERS: [Caller; 28] = [
+const CALLERS: [Caller; 29] = [
+    Caller {
+        file: RSA_VERIFY,
+        function: "digest",
+        form: "finalize_into_with",
+        calls: 3,
+        checked_in: &[(RSA_VERIFY, "verify")],
+        exception: "",
+    },
     Caller {
         file: FFI_HASH,
         function: "digest_in_place",

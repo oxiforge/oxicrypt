@@ -18,7 +18,7 @@ build the rustdoc with `cargo doc --workspace --no-deps`.
 | `oxicrypt-drbg` | CTR_DRBG, Hash_DRBG, HMAC_DRBG | Yes |
 | `oxicrypt-kdf` | SP 800-108 KBKDF, HKDF, PBKDF2 | Yes |
 | `oxicrypt-tls-kdf` | TLS 1.2 KDF with the extended master secret (RFC 7627), TLS 1.3 KDF (RFC 8446 §7.1) | Yes |
-| `oxicrypt-rsa` | RSA-2048 sign/verify/encrypt/decrypt/keygen | Yes |
+| `oxicrypt-rsa` | RSA-2048/3072/4096 sign/verify/encrypt/decrypt/keygen | Yes |
 | `oxicrypt-ecdsa` | ECDSA P-256 and P-384 sign/verify/keygen | Yes |
 | `oxicrypt-ecdh` | ECDH P-256 and P-384 key generation and shared secret | Yes |
 | `oxicrypt-eddsa` | Ed25519 sign/verify/keygen | Yes |
@@ -562,7 +562,7 @@ oxicrypt workspace is not approved; a service is approved only when the
 `Module(Error)` for a module-level refusal. The module-seeded instantiate
 and reseed return the module's `Error` directly.
 
-## RSA-2048 — `oxicrypt_rsa`
+## RSA — `oxicrypt_rsa`
 
 ### Key construction
 
@@ -570,7 +570,7 @@ and reseed return the module's `Error` directly.
 |--------|-------------|
 | `RsaPrivateKey2048::from_components(n, e, d)` | Import key (runs PCT) |
 | `RsaPrivateKey2048::from_components_crt(n, e, d, p, q, dp, dq, qinv)` | Import CRT form |
-| `RsaPrivateKey2048::generate(drbg)` | FIPS 186-5 keygen |
+| `RsaPrivateKey2048::generate(drbg, e)` | FIPS 186-5 keygen |
 
 ### Signing
 
@@ -584,8 +584,16 @@ and reseed return the module's `Error` directly.
 
 | Function | Standard |
 |----------|----------|
-| `rsa_pkcs1_v15_verify_2048_sha256(n, e, msg, sig)` | RSASSA-PKCS1-v1_5 |
-| `rsa_pss_verify_2048_sha256(n, e, msg, sig)` | RSASSA-PSS |
+| `pkcs1_v15_verify_2048(hash, n, e, message, signature)`, and the same for `_3072` and `_4096` | RSASSA-PKCS1-v1_5; the whole encoded message is compared, with NULL parameters |
+| `pss_verify_2048(hash, n, e, message, signature)`, and the same for `_3072` and `_4096` | RSASSA-PSS with MGF1 over the same hash and a salt of exactly the hash's length |
+
+`hash` is `RsaHash::Sha256`, `Sha384` or `Sha512`. Each function returns
+`Ok(())`, `SignatureError::Mismatch` for a signature that does not verify, or
+`SignatureError::Module` with the module's refusal: `InvalidInput` for an even
+`e` or one below 65537, an even modulus or one without its top bit, a
+signature that is not below the modulus, or a message longer than the hash
+accepts. CNSA 1.0 and Migration admit SHA-384
+at 3072 and 4096 bits and no other combination; CNSA 2.0 admits none.
 
 ### OAEP encryption
 

@@ -1140,13 +1140,11 @@ fn package_readers_that_are_new_are_found() {
             "#[path = \"../../oxicrypt-aes/src/wipe.rs\"]\nmod a;",
             vec![aes],
         ),
-        // What that file reads and the modules it declares count as well.
+        // What that file reads and the modules it declares count as well. The
+        // folder it lies in is listed.
         (
             "#[path = \"../../oxicrypt-sha/tests/common/mod.rs\"]\nmod a;",
-            vec![
-                "not listed: rsa reads crates/oxicrypt-sha/tests/common",
-                "not listed: rsa reads docs/validation/validated-configuration.toml",
-            ],
+            vec!["not listed: rsa reads docs/validation/validated-configuration.toml"],
         ),
         (
             "concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../oxicrypt-aes/Cargo.toml\")",

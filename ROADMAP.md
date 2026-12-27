@@ -72,7 +72,7 @@ GitHub issue and is removed from here**.
   - `oxicrypt-entropy`: the conditioned-seed digest (`pipeline.rs:234`).
   - `oxicrypt-eddsa`: the Ed25519 digest sites (`ed25519.rs:81`, `:100`, `:111`).
   - `oxicrypt-ecdsa`: the ECDSA digest sites (`hash_message_to_scalar` in `p256_ecdsa.rs` and `p384_ecdsa.rs`).
-  - `oxicrypt-rsa`: the RSA digest site (`pss.rs:71`).
+  - `oxicrypt-rsa`: the RSA digest sites of signing, OAEP and the pairwise consistency test (`sha256_digest` in `pkcs1_v15.rs` and `mgf1_sha256` in `pss.rs`).
   - `oxicrypt-ml-kem`: its digest and XOF sites, and its calls of the hidden squeeze forms that return nothing, which move to a squeeze that returns `Result`.
   - `oxicrypt-ml-dsa`: its digest and XOF sites, and its calls of the hidden squeeze forms that return nothing, which move to a squeeze that returns `Result`.
   - `oxicrypt-slh-dsa`: its digest and XOF sites, and its calls of the hidden squeeze forms that return nothing, which move to a squeeze that returns `Result`.

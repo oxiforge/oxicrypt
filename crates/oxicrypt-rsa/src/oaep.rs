@@ -140,7 +140,7 @@ pub fn emsa_oaep_encode(
 #[inline]
 fn ct_eq_u8(a: u8, b: u8) -> u8 {
     let x = a ^ b;
-    // x == 0 → result 1, else 0. Same trick as `pkcs1_v15::ct_eq`.
+    // The top bit of `x | -x` is 0 only for `x == 0`, which gives 1.
     let nz = (x | x.wrapping_neg()) >> 7;
     1 ^ nz
 }

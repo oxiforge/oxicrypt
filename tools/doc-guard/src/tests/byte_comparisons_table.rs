@@ -956,15 +956,6 @@ pub(super) const TABLE: &[Entry] = &[
         &["bad |= db[i] ^ lhash[i]"],
         "The label hash recovered by decryption against the one of the caller's label.",
     ),
-    not_moved(
-        RSA,
-        "crates/oxicrypt-rsa/src/pkcs1_v15.rs",
-        "ct_eq",
-        &["acc |= a[i] ^ b[i]", "fn ct_eq"],
-        "Signature verification compares encoded messages and hash values with it. It also checks \
-         signatures the module makes with a new key and does not release, and an RSA signature \
-         made with a fault can reveal the key, so the operands are not shown to be public.",
-    ),
     // ----- the hash functions -----
     known(
         "crates/oxicrypt-sha/src/implementations.rs",

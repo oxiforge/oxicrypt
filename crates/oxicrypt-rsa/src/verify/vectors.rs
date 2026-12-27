@@ -1,0 +1,220 @@
+//! Valid signatures for the tests of verification, public values only.
+//!
+//! In each of them `s + n` fits the length of the signature, so a
+//! verification without the range check would accept it in place of `s`.
+//! Four public exponents need more than 32 bits, and one of them all 64.
+//!
+//! The rows with a test group and case are from the ACVP server's
+//! `RSA-SigVer-FIPS186-5/internalProjection.json`. The 4096-bit key with its
+//! two signatures, and the 2048-bit key whose exponent is 2^64 - 1 with its
+//! signature, were made with OpenSSL 3.5.5. The low 32 bits of the 4096-bit
+//! key's exponent are 65537, which would pass the check on `e` alone.
+
+use super::{RsaHash, Scheme};
+
+pub(super) struct Vector {
+    pub(super) scheme: Scheme,
+    pub(super) hash: RsaHash,
+    pub(super) n: &'static str,
+    pub(super) e: u64,
+    pub(super) message: &'static str,
+    pub(super) signature: &'static str,
+}
+
+pub(super) const VECTORS: [Vector; 7] = [
+    // tgId 4, tcId 24.
+    Vector {
+        scheme: Scheme::Pkcs1V15,
+        hash: RsaHash::Sha256,
+        n: "ca5e640e31ac508d307ffe4b89852116079fc0c155bd77672041de53128e4e8585451332e162a32f\
+            49dd14c794e3f81dfeb962deda47f09f5edd79441b439d1a3ee3d4bc1abf6cc37ae5160d516ace9d\
+            645d9a6e3a2c59896488934bd8beb3e182e3bb4ac0f9fc64376cffedf8a96667012a72fc2cbd33eb\
+            4edf29ccaa2bf918a02fe19389b0da15e56d6390fba108de52992f4d2d4ce13e40294e7064bbb450\
+            7a5d96f500668157708245d20fdf21c67e13a188895007aac33aaf43633636bc634536bc4cf457e2\
+            de70ea4755e117d2ac88798f1e77c4422749ed9bc66e91349ee0a281c8648dee5f4bd5b646f5106a\
+            9f536a8f192c0662f487e6a03be0d055",
+        e: 0x02_8c4a_0728_a913,
+        message: "6092b0491928eb41a532ab2e438a23e01cff602ee105476530a4f5a514dac79c3e5ed013409edcfd\
+                  cfd3439118bba5d5301a3748c3868130a5f1e7f625ba14e9c4c4eae95f54fa534824b56336ec5718\
+                  9a1a6028c38c60294830673bf125218436797e70d43fef9043fbd523afc9610c2dd91b463e4a6243\
+                  34be294fe43e4e1d",
+        signature: "133dabc09bfd047f3aedfb3795b1a3e36b1c4191c4a2c0adbeeefea67532768ad920a7210db3775c\
+                    595ccf46361913144eb4e30c8639775849ac5e9ef8d3094707e6b326606ca7a40caab81962c8c0b4\
+                    2e71b38ed1e66755129d993453a7eab277de7ee8814a20ef8cd8d55194dff96f0d99286280e6b2f6\
+                    4050022f19ad68dffc249bf8813e488d4179fcafe7586baa9a4a9ad99c1dbacfdac0fc2094d5a271\
+                    dff77e8af0d16fec835059a52b9520e6f6fa1901c92a9addecee94a13d35dcb14beeaf1dfab42a11\
+                    9988f6c284cea8eddc5fc6bca4fc169c43b7626d6d000ebeec38839b94183929b17e6b55bacdaea0\
+                    a73c05e0c0cf397fb59fdfe3d2e7df18",
+    },
+    // tgId 20, tcId 120.
+    Vector {
+        scheme: Scheme::Pkcs1V15,
+        hash: RsaHash::Sha384,
+        n: "b3888846ba80fb63af059b1b9bd87b07bd9ccdf243a0e1a5eba6a421e709c5871f79a29aa7b92bab\
+            3b57dff7261456d1aafc0870e91c3c60f66fccbe0778299013006cd3570c75d4bc046e298d150641\
+            fd1a0185a734fa2f7335a09e2f5a03fa4ebd9b249297c1891dcc73d116dd968757b916edc2c1374f\
+            b20f9dda36acbd3eca3c93fb78ef5ce0764b992251efb3660a6863dc672e1e4decf028dbb7502712\
+            887983ce3a8efb5fae4950ad46a14678fc8e6c42f09e0535149bded60623df46b4f8c1d465a6b604\
+            ab966cb572d08d6a12cb38a65148db84e357c814f3587a93292c4b7232b7225c46fb37a9b1dde694\
+            721fe32610497884f89f7570e3ea515cc2cf998c488cc7a30256106d2df2c72f9265a59d120c7cea\
+            b923da278205e2cff3d40bdc025d9d98106b877774b12331dd73daf8c2e6b30be15e63e5bb15fc54\
+            aed328590641de6e1c7c9f930856630e689dc0726f76229a4ea347e704fd3eb10d6e03b3c2a12ac4\
+            669ff75a37859da075707a33512b18c3aacff5036bf0c08f",
+        e: 65537,
+        message: "d39d398ac2e029a24db9c8f4866ac4fa4a3712a1b882b7b56b0106f0b6f85d577663a63a848ce9b7\
+                  82ced604dbcf77a5561971f6d581ec79d7bd16ab97ab7024bda3c3fe0f1b13bb2de822a4fc8e7382\
+                  ad9e9c271c1bfb3a61b6559747169fa573d2934e512443f2418e11d1bb4e2f2c555ec23751e3f751\
+                  f11522530e54493fb9ddf32bbbc8e16fd5ed0b136ced4f830963ec9156598366fe4e16329319df4c\
+                  a17ebe0ad2389041f01891d44af59f0848b66ceda0ebbe78e8c5644b0ad18866",
+        signature: "303c369958e2d216050f6332a16385b4a4d3ff76a85fb0ad681ba594c3f4495084c188165c330c01\
+                    adfb2bcfb688930e1657a74bc10e39a4838838c8c168fea1b767485ec79eba9c6542aea33caf4aab\
+                    f150bd66975c904dd35ce22f55cd91760012eea18b3fba10b6fa49e5be90fd0a53ec2b19ce29f205\
+                    0d9ddfdad0ce12003fe7e1bcb149dd345f8826c5e72613bc069ee5e566fa7c4768492d55c1ec06a0\
+                    c5f99ce14156b4930c9b3751c83f92dccb97eeabb5534c1bed9ad731656a2b5f57ce5e9ff6adc005\
+                    f0be8aaaeebc901347448eda83ebbb77a99529a5b9dead179cd298c57d7f04c9ab5aba007c2d730e\
+                    b6602eaf8402c0861e73604bcd7ea97a01b77120271bf92ba79cb4c410ac3004f2b5e30649c50bd6\
+                    5fc30f93a576df7e41980442b813a1df3ad884eb6b2f18ac2efbbfe50895107da0efd17130ce1d6d\
+                    f3a05e5a8474c86d9552a3c57f195117d10482f7ec45aec510f30e9f2627805282642c5d18f282fe\
+                    fcbb7c7c64eab3ab724c0afcfcea4c45dd5054439cd17bd2",
+    },
+    // tgId 57, tcId 342.
+    Vector {
+        scheme: Scheme::Pss,
+        hash: RsaHash::Sha384,
+        n: "9a17ae431af43317352fdeddb5e61f598d10222312da5face630c05c8365f24005dc71c54842342e\
+            943982236c79f1f3272de3c8700331768f93d538a8574e37d52d3ce81bf4171ab00ade89e317d8c0\
+            bdb3d04f4e9cb50764b63d5fc20cab51db6af5f97b6a193e4d7fdeef44aaa850fecec6a3c57fc193\
+            739c3e5969e8c4c9d28906fb27ae365e94921174ba22a36a30bf4ae3f8363ed3ac74eec84b7c09e1\
+            57aa6fb24e55896a57e313352c7de92784f6ed43d94542729ae87d21c5b28336be395cb3c0976b91\
+            cd0ddb7e942fa8b9356556a39cf6891e37ce5b4020f80b36c63699de8d910bd9287bd46e255756c6\
+            1cca2ec027bcf90842f341582fc90c7c3dbec1623e9431d7fd7d0adcf61a982e517e06647155ff17\
+            6414384b5cf93afb4628a710de5644d6024fa12363fefca0f7b0d183ca6056db806c6d889b043b75\
+            aa1f624a5096a1565f8e6383e3f639070d05097fe9a4c955ef98b57760995d6e359deae89b84927e\
+            97805b4b3e3471c5d39a31ad27968f8ead3ea8e213a5cf7d",
+        e: 65537,
+        message: "bead1336d20ffdffe9b90d0fb6869d476878ed2f30039668b23997053e0536dc0c67979f73255055\
+                  1fe0cbaba242145d366f73a7f942e3564c875b23651ce0b564b051cae4d3b7dc1fe7721459e2f00e\
+                  5cfc211eba9a8c5e317b722a016f3d91f4258d9250705a588d2e4186a015d2bfb15d93a2add4daf1\
+                  42a23b3f2c450b616e13292ba2a16bf09ecff3958ccf016cbb9e6f0cd1aba51e513034bc60f92881\
+                  c3ce56a2818d5e216a644d52f32b22765f9b3854c6ce30c4b5abb900c3d654ec",
+        signature: "021e5aeb027fff04cea95a6ca4471e957aad6895a857d4781f2847800a3acabc8f1b01d4ffeb5d01\
+                    eae38d44b6e900dc1f36c53992860cf9347b6c21b3e0e47560bee507924e8a6452d3927721c4be17\
+                    2733c579754866d89ab1f7f64f69cc3ca316cb1fe4734e9a868ded6e1eb12ca7a52b427a08b60308\
+                    3345089fc2588b193c81283bfc9a7100143c888da91c1160f5f805efc48322456721881f7e86854f\
+                    b861b2725e06dc58f7949c238d85b2f60f87c40d726ef74356bbc1ff9515c9df7e95516813794ec1\
+                    bbec53757a45ec2617acf61d13106f05c123ae99ec9ce1ca6d27d24a2719e69b6aa9da1971eb9399\
+                    9147d9dbd7c345bfe2faa8bc0988c03bbd25cd08f10cd58fb5a820a8cbd8e71551a575c097ade47e\
+                    4dd4a32c56595e1d8a798fce831ac9ce7a07a2ca6760693597abcfb2e5e0185e08a50f01fbcdac7a\
+                    6afcf30b47d5025921ee72ea8d0ea180dd4e74d6d6840a680afc47f5884aa6b306d3379f662ceef1\
+                    09f698b792c91a042ba298900e107d123a990826e09cb55c",
+    },
+    // tgId 82, tcId 492.
+    Vector {
+        scheme: Scheme::Pss,
+        hash: RsaHash::Sha512,
+        n: "ad94408ccf4ba62b4d4dd8f189ef637a183337cc9a9484d9cd7dc847980b20addb8264a12bb40126\
+            16201d31e43203c283ab56562c87a8faaaf8fcc2452ec9098b421454834b2c5e693f24e1e67ae417\
+            215a85a43ce602d22ce5c8c535a89aab100c373419c7119099da2439cc72453bc01d6b84105ae1cb\
+            c08dbde730108f26def5288b566f3f6368dd2c706390c1bcebc7bdb26692bf44757d941fb4fc0d3a\
+            26266f9cfca933a67620afab12f336df215d8caf460ca92df452e0fff734e6b1add8bdaf746066b0\
+            2f2fffd0e86ba65c9b2169bcff495d919f291cb53cd37ea21b3351b9af798fb3043b871e22b2e2d2\
+            a4e15a62a11f4200805cf950a7b17a7d2739afcd5bc2eb66e66265b7657cfc7e5d677abc297aaff5\
+            1d2559306434555357007e5fcbb05b53d3bbf122f7ef2b11687a9c537f1ec130f1a055e706ae1e4f\
+            c5ebc78bfbbcd2209fefee06fe8280380f7754fc6c55ea9b9e7b0171c0f68cdfa365213816d654da\
+            03e000228225b28ff7e08583065e18db65da19f2b56631c5",
+        e: 0xa0c5_0ef3_28eb,
+        message: "698a0ebf91656db382f55147b06bd6f63dd00788a5af10cf0e90099bac47bd4854049641957d3115\
+                  e7c9de4639ba8718aa81ca24fef52bffcba43cc27a547d603b8a023883807808f4057dd0afdc744b\
+                  5383f02aa7f9d2563d1ac20d85251a649a8d22ad05db9c9aab721dd14b681a8eb2c2e895b917ed5e\
+                  370714201b237b12d6c839c96a260d3c19aa4295580a5e513add310038f12dd3568dd31317b545ed\
+                  0876dba9b9546ce3c32086e7eb44ec0b1a2bd561108388b272f21dd70ad05ca0",
+        signature: "3e2cb44d74c5ee61feaad099b1a9c128432f7a5305eeef8bae8d51ff3f9658d48c431f7dc890b042\
+                    b17a66d0a9e79a09f95f63f3e344994de2b479748d4fc4f4d5ccc990959a97cb5ccdcf236a2adc63\
+                    795470425c7f420821d304609b9d2c74c27b765da0e4c1cb3ec39c13c11e5f29339b02439d5c162c\
+                    2423c6d0da0346ff46286be583ffac7eeeffd37782476f1b43f26afbb150013d531367df616cd379\
+                    b43f8512b7483dfb91e1b56cb5124f3cb257ff2a26acc0b2dad8c4ce2dd8de87109496de2d86a599\
+                    e5a380ef86ca5c870ee94d40ae2696ca01bebbe290d1133668de304e49421bc69518b3c5dfdc3945\
+                    0c4d41d6c0fd857261817227d160f1426b3eb1d742ea66f14fead49d945cbcbc23613ad5071e5145\
+                    84d4410ddf3f1298b189a601dac1b7b5dd62a76766cad68113c33d4421278aa05429d0767e428cb4\
+                    2c1eab2a5b099ead944384e65b446b42d22ec93bec8a01a0dcbf4f450ea9c234a241927b7dd76492\
+                    19a11dc6257b326bad8a2c7da9212fbcea5da9ba497b47fd",
+    },
+    Vector {
+        scheme: Scheme::Pkcs1V15,
+        hash: RsaHash::Sha384,
+        n: N_4096,
+        e: 0x1_0000_0001_0001,
+        message: MESSAGE_4096,
+        signature: "16481b00c1c80f2936f909179f9a370141c29fa0ba990598299de3c2b6a7d3a86195e6bb03e204e0\
+                    e727220792f805eb76b39642829337cec80193c95adcb39e0f556171b238504383469dfbf7102b7c\
+                    b4a371310456e5460ea9d2977c3243251f10e8b9948ffb2e6d84f7c6d5c2226dc0881927183b7fd5\
+                    2eeefdbc32aa1dcb704f3e6813eee44b84a58f4976d173be46feff3f8da5490de0f1570582527326\
+                    e0ef250627eb811598507da6b94445e9fde0672aa80a61d6207f1d2c8bb122bfa7aeeacd282e8d12\
+                    5290b3e13f650474f3cc56f9a123b78b7f55d34bff385b3faba0a295947a3a2b138b9654a97c647f\
+                    84c043d752bd304e0630a9044ef5822cb7583d7398519071d3d0eaa342783599477d7d0075bc3116\
+                    663f8237d89582a9c3ade22f00da22c039b80fb9746e4070f64421a407edd68b3cd5310aab41c91d\
+                    19618994d36fc1ffa14ede0dd7bcd55e5a4ddea3fe342b2e39617c155dbcd9f9de85b900f9564b32\
+                    03fb3ef0d646126999b89f535023673e31216217789f360e82298782d89dc8b187218ce66551d471\
+                    b2f6d056d3abc046015771f009776adc2ddb6d197370914efcfd80c0ffad3aee12c76059220704e2\
+                    e1dda1f981736add179d77d5e750e78a88bde38d66666f956e426c65b9be10cacc8cbe20a0abf42a\
+                    3adf12e651782dd95cc15af2dfc603fbfa04e8629e7bf4cc9e29044c05f6b71a",
+    },
+    Vector {
+        scheme: Scheme::Pss,
+        hash: RsaHash::Sha384,
+        n: N_4096,
+        e: 0x1_0000_0001_0001,
+        message: MESSAGE_4096,
+        signature: "003dd706551b532706a6493d8dab565dcb9323a9db8defb2755fe1d01c2a7a83a116914d00deba51\
+                    0606838627c493c44626786e7661214d7d0f0af751e810c65d0e243bbb86d5edbed8be815a08add3\
+                    0d131699c6c4161f8d3806f4919ef32bf9160b3ba92d48f3db85d1f1bebf9920f1636a0e96be9737\
+                    f8731f99677bdbbd0e6f681183f2d97c58514a061c4b4747798c561a268c783cde6be043d00d7b77\
+                    1aba0ba25a864857cf767298469270fb50a87794b96f37b4d367ab82f6aa422d91e4d2b283f27053\
+                    4a81c1853d56e3d7f7337930cfadba3ca29bc171eccdc6d88872fb8e329a53fb7558ecf0e6c6c18f\
+                    3cca4a0071da4d0bc2e315f55b2217f12bae14e4dd478c98857e03cd5a6dd2ac62629233c3400f62\
+                    a38e11a9dc2b1b0afd8514b3e4cb4c84b20bdbbfaeaa10a3e9949888a9ea1f2824fc9bc4b36886b3\
+                    837f54c5dcd31cc745e137020d124341b36590f4434f666f5503cce55ec86fecb9dfae9b3c1a4770\
+                    4a4fe1c636aa51fa324e68f60713319b18acd21529d6efce26007802c6b3aa9bcd2fd0de6e87e513\
+                    b029f9c71d5aa75dc3a86f7e0c4efdd0ff1a33caf932774d9f232fd3288e0b4a8bb14c7f4b1d9c87\
+                    b3090cc1cf96d4f64c43696a2ec28c2219f8452a0367deed48d72fece17950a9b132218ac2f4bdbe\
+                    4028643d82fe36b41bd1fa23852f13bf01f61f3760b9d8dce12d552ef808105a",
+    },
+    Vector {
+        scheme: Scheme::Pkcs1V15,
+        hash: RsaHash::Sha256,
+        n: "d5ff9fa3209701d062688daf7a2804f45671d15d1b39912a949291a472eac6420967477a498d1812\
+            d561bc757ec7db68c07f3221220c2b9d0b7a6168f0af0bfc9906aaf79306eba6c4186d5cf55697d5\
+            b3aa42eb7e21914924fde2f80f09e3a054d50d8f3f6e8b27fc4af3490923a5383b3ccc57e2ebb02b\
+            f06b2f6c7ca6bbac9d01da8f79b7d2ea88734036f42ac647ff9aaa9f401368d2a978806cc7410b33\
+            4d94536e0eb017e0516a03b66ed17bd5dfcf30e04a3531a58e6fcee5b38ee70ff062a114c7b610e0\
+            883e69b11011da7a9bc63de125cfbf198499111b0c8b8530af281e8203c8a53e7c6f584ad603c334\
+            0d6170476bf39889497dd6ab866e6b9b",
+        e: u64::MAX,
+        // The text `message 2`.
+        message: "6d6573736167652032",
+        signature: "25978c585a70e7243c03f52464215e850e4c76e8dce7a78d6d7ec5f3a30ca077f59111d36f289a66\
+                    27f3d4409fb7588461d15f5145d2bc8096f1d549659f0c3486220d658cb91716a62ca113394b6fca\
+                    88503273194666eee3ee0e3a0eb12df3b73b1490fcc19e337162dc952dc246a844aaf9c9cc9a7f7b\
+                    e53c679d1a16e6ded99dd70cb665d29aaac2613128e7d4292336359ef09df5d9aac2dcd5e79d02ee\
+                    0b425d5a4d23142ed80566193bb8107944a06912de8144a6325aa8405e6ba2e3089bc15394d5982b\
+                    0a34d10417440b201daabd18a9775f48c1504bd052d1c18e6c6786b1d24c0bbb24dd143ab78e1381\
+                    acdf6433990f57727709e9f390e0b1ec",
+    },
+];
+
+/// The text `message 1`.
+const MESSAGE_4096: &str = "6d6573736167652031";
+
+const N_4096: &str = "c1ba696296ac3c98823024ec4987dcb6b21b1aff5214bde0d5b9ce7c3d7c2053706f780b30f9b468\
+     fc866dc916b361a14a383110322ea1b779303bcbf81d02d4f663dc13c0becb1ccd7a985f1c2a6bdf\
+     e9e52e24c407ac5ac918e714c791cda651d22ad0d9572e9871d303c023427df88a5f62e5314236ec\
+     eaa0bc97e105c5cc10dbdd642adc94815ee129076661476b9875a10e420794e6513f2ab303be4de6\
+     3ef3e2e8145bff7533728267b53f129c956b989d45c7482b000b7754f532b6a27472a3a31cc214e3\
+     04c691692b09cd144d9eb23c83b1cef568f841520fef3d49792e933a2a0da12fe6e0fac4af639670\
+     2e66bf70bddbace9be52d72428be91452d43df4b29257f8e523189a69b9a53e55ec0e4637985b9ea\
+     e5c4c6405aa55e1d1317a2211f635f587e1689c6c7ec9cf125329b41b4cecf8cbc204e77458a5212\
+     130ed4ed4d83d5c834d0ec769d3d86a4e551a40c54f4ebc2ea1884366a131a58f1195fd40e9dddef\
+     37673d1311adf07f2a51ac2748f2d59189fb3d13c5a3f1b47ddb8591f66b290555afeeb027619c1e\
+     716039ef0872ecc58f7450eee37e9ad7fba096143eedb7c59cbacb38fcb9613af18fe18eb474c41d\
+     c52b6cc7c6ff68c7377b33b55c01d5bc3c3c2ebeeec708394c0d223947996aab022353c294b1e066\
+     6ae031081a1abd5cbd70d34108e2ad51a148b212502bc5c60c604319c5ec8ce7";

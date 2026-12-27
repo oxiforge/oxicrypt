@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added the cargo feature `testing-interfaces`, default off, to `oxicrypt-ecdh` and `oxicrypt-ecdsa`, for algorithm testing.
 - Added `Debug` to `EcdsaP256PrivateKey` and `EcdsaP384PrivateKey` in `oxicrypt-ecdsa`, which prints the type name alone.
 - Added `EcdsaP384PrivateKey` to the root of `oxicrypt-ecdsa`.
+- Added RSA signature verification with SHA-384 and SHA-512 to `oxicrypt-rsa`, beside SHA-256, for PKCS #1 v1.5 and PSS at 2048, 3072 and 4096 bits. The functions are `pkcs1_v15_verify_2048`, `pss_verify_2048` and the same for `_3072` and `_4096`, and the new type `RsaHash` selects the hash.
 - The ACVP harness takes `--acceleration off|on`, default off. For each vector set it computes, it reports the setting and the accelerated implementations that served it; a demo-server session also records them in its transcript and in `run.json` in the vector set's directory.
 
 ### Changed
@@ -112,6 +113,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** Changed `oxi_ecdsa_p256_sign_with_k` and `oxi_ecdsa_p384_sign_with_k` to sign nothing and return `AlgorithmRestricted = 6` under every profile, once their pointer and module state checks pass. The ECDSA key handles replace them.
 - Changed ECDH key generation on P-256 and P-384 to validate its new public key in full as a separate test, before the pairwise consistency test. A failure returns `ConditionalTestFailed` with the reason `ECDH P-256 public-key validation` or `ECDH P-384 public-key validation`, and puts the module in its error state.
 - Changed `compute_shared_secret_p256` and `compute_shared_secret_p384` in `oxicrypt-ecdh` to return `NotOperational` in place of their answer when the module fails during the call.
+- **Breaking:** Removed `rsa_pkcs1_v15_verify_2048_sha256` and `rsa_pss_verify_2048_sha256` from `oxicrypt-rsa`, `pkcs1_v15_verify` and `pss_verify` from its modules `rsa3072` and `rsa4096`, and the four `_verify_` functions of `rsa_3072_4096_stub`. Use `pkcs1_v15_verify_<bits>` and `pss_verify_<bits>` with `RsaHash::Sha256`.
+- **Breaking:** Changed the answers of RSA signature verification in `oxicrypt-rsa`. The new functions return `Err(SignatureError::Mismatch)`, where the old ones returned `Err(Error::InvalidInput)`, for a signature that does not verify, and `Err(SignatureError::Module(error))` for a refusal, with `Error::InvalidInput` for an invalid modulus or exponent, a signature not below the modulus or a message longer than the hash accepts.
+- **Breaking:** Removed `pkcs1_v15_verify_internal` and `pss_verify_internal` from the modules `rsa3072` and `rsa4096` of `oxicrypt-rsa`, and `ct_eq` from its module `pkcs1_v15`.
+- **Breaking:** Changed RSA signature verification, in Rust and in C, to refuse a public exponent that is even or below 65537. In 0.28.0 a signature under such a key, 3 included, could verify. The C functions return `InvalidInput = 5` for one.
+- **Breaking:** Changed the six C functions `oxi_rsa_pkcs1_v15_verify_<bits>_sha256` and `oxi_rsa_pss_verify_<bits>_sha256` to return `InvalidInput = 5`, where they returned `TagMismatch = 22`, for an invalid modulus or a signature that is not below the modulus.
+- **Breaking:** Changed the same six functions to return `InvalidInput = 5`, where they returned `NullPointer = 10`, for a NULL message pointer with a non-zero length.
+- **Breaking:** Changed the same six functions to report a NULL modulus or signature before any other error, so a NULL signature with a message length above `SIZE_MAX / 2` returns `NullPointer = 10`, where it returned `InvalidInput = 5`.
+- **Breaking:** Changed the same six functions to return `InvalidInput = 5` for a modulus, message or signature that runs past the end of the address space.
+- **Breaking:** Changed RSA signature verification, in Rust and in C, to refuse a message longer than its hash accepts, which is 2^61 − 1 bytes for SHA-256. In 0.28.0 such a message was hashed to a wrong digest, and a signature over that digest could verify. The C functions return `InvalidInput = 5` for one.
+- Changed RSA signature verification, in Rust and in C, to return `NotOperational` in place of its answer when the module fails during the call.
+- **Breaking:** Changed CNSA 1.0 and Migration to admit RSA signature verification with SHA-384 alone, at 3072 and 4096 bits; in 0.28.0 they admitted SHA-256 at those sizes. The four C functions for those sizes, which verify with SHA-256, return `AlgorithmRestricted = 6` under both profiles, so no C function verifies RSA signatures under either.
+- **Breaking:** Renamed the six RSA verification services of `Service` in `oxicrypt-module` to name their hash, so `RsaPssVerify2048` is `RsaPssVerify2048Sha256`. The text each prints as also ends in the hash, such as `RSA-PSS-Verify-2048 (SHA-256)`. Their values are unchanged.
+- **Breaking:** Added twelve RSA verification services with SHA-384 and SHA-512 to `Service` in `oxicrypt-module`, 156 to 159, 166 to 169 and 176 to 179. A `match` that lists every variant needs them.
+- Changed the ACVP harness to stop with an error, where it reported `testPassed: false`, when the module refuses an RSA signature verification for a reason other than its inputs.
 
 ### Deprecated
 

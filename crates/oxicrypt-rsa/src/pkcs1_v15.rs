@@ -1,8 +1,10 @@
 //! RSASSA-PKCS1-v1_5 encoded-message (EM) construction for SHA-256.
 //!
 //! This module implements the EMSA-PKCS1-v1_5 encoding step from
-//! RFC 8017 §9.2 for exactly one hash function, SHA-256. The EM
-//! format is:
+//! RFC 8017 §9.2 for exactly one hash function, SHA-256. Signing uses it,
+//! and so does the verification of the pairwise consistency test and of
+//! the power-up self-test; the verification services encode for their
+//! three hashes themselves. The EM format is:
 //!
 //! ```text
 //!   EM = 0x00 || 0x01 || PS || 0x00 || T
@@ -21,9 +23,10 @@
 //! gives `PS` length `256 - 51 - 3 = 202` octets of `0xff`, then the
 //! final EM is 256 bytes.
 //!
-//! The verify path reconstructs this fixed EM from the expected
-//! message hash and does a byte-exact constant-time comparison
-//! against the EM recovered from RSAVP1. No lax parsing, no
+//! That verification reconstructs this fixed EM from the expected
+//! message hash and compares every byte of it, by
+//! [`oxicrypt_module::ct_eq`],
+//! with the EM recovered from RSAVP1. No lax parsing, no
 //! "parameters absent or NULL" wiggle room — we accept exactly the
 //! canonical encoding RFC 8017 §9.2 step 2 specifies.
 
@@ -87,24 +90,6 @@ pub fn encode_sha256(digest: &[u8; SHA256_DIGEST_SIZE], em: &mut [u8]) -> Option
     Some(())
 }
 
-/// Constant-time byte-equality check over two equal-length slices.
-///
-/// Returns `1` if the slices are equal, `0` otherwise. The caller
-/// must ensure the slices have the same length; unequal-length
-/// slices trivially return `0`.
-pub fn ct_eq(a: &[u8], b: &[u8]) -> u8 {
-    if a.len() != b.len() {
-        return 0;
-    }
-    let mut acc: u8 = 0;
-    for i in 0..a.len() {
-        acc |= a[i] ^ b[i];
-    }
-    // acc==0 → result 1, else 0.
-    let nz = (acc | acc.wrapping_neg()) >> 7;
-    (1 ^ nz) & 1
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
 mod tests {
@@ -136,13 +121,5 @@ mod tests {
         let digest = [0u8; SHA256_DIGEST_SIZE];
         let mut em = [0u8; 61]; // tLen + 11 = 62, so 61 is too small
         assert!(encode_sha256(&digest, &mut em).is_none());
-    }
-
-    #[test]
-    fn ct_eq_zero_for_mismatch() {
-        crate::test_support::start_module();
-        assert_eq!(ct_eq(b"abc", b"abd"), 0);
-        assert_eq!(ct_eq(b"abc", b"abc"), 1);
-        assert_eq!(ct_eq(b"abc", b"abcd"), 0);
     }
 }

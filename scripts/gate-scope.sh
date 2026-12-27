@@ -146,12 +146,13 @@ ecdh             crates/oxicrypt-sha/tests/common
 ecdsa            crates/oxicrypt-sha/tests/common
 cli              =docs/llm-api-manifest/llm-api.yaml examples/README.md
 esv-harness      =docs/llm-api-manifest/llm-api.yaml
-ffi              =docs/llm-api-manifest/llm-api.yaml crates/oxicrypt-sha/tests/common docs/validation/validated-configuration.toml
+ffi              =docs/llm-api-manifest/llm-api.yaml vendor/nist/acvp-server/gen-val/json-files/RSA-sigVer-FIPS186-5 crates/oxicrypt-sha/tests/common docs/validation/validated-configuration.toml
 hmac             vendor/nist crates/oxicrypt-sha/tests/common docs/validation/validated-configuration.toml
 integrity        vendor/nist/MANIFEST.toml
 kdf              vendor/nist/acvp-server/gen-val/json-files
 keccak-accel     crates/oxicrypt-sha/tests/common docs/validation/validated-configuration.toml
 lms              vendor/nist/acvp-server/gen-val/json-files/LMS-sigVer-1.0
+rsa              crates/oxicrypt-sha/tests/common
 sha              vendor/nist docs/validation/validated-configuration.toml
 sha-accel        crates/oxicrypt-sha/tests/common docs/validation/validated-configuration.toml
 tls-kdf          vendor/nist/acvp-server/gen-val/json-files/TLS-v1.2-KDF-RFC7627

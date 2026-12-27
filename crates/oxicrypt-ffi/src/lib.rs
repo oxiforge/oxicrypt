@@ -106,6 +106,7 @@ mod pq;
 #[cfg(test)]
 mod pq_tests;
 mod rbg;
+mod rsa;
 mod secret_eq;
 #[cfg(test)]
 mod settings_tests;
@@ -207,6 +208,11 @@ use core::ffi::{c_char, c_int};
 use kat_tests::initialize_with;
 #[cfg(not(test))]
 use oxicrypt_module::initialize_with;
+use oxicrypt_rsa::RsaHash::Sha256;
+use oxicrypt_rsa::{
+    pkcs1_v15_verify_2048, pkcs1_v15_verify_3072, pkcs1_v15_verify_4096, pss_verify_2048,
+    pss_verify_3072, pss_verify_4096,
+};
 
 // ── Helpers ──────────────────────────────────────────────────────
 
@@ -1083,12 +1089,13 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_verify(
     }
 }
 
-/// The public key, message and signature of an ECDSA verification.
+/// The public key, message and signature of a verification: the ECDSA public
+/// key or the RSA modulus.
 type SignedMessage<'a, const K: usize, const S: usize> = (&'a [u8; K], &'a [u8], &'a [u8; S]);
 
-/// The arguments of an ECDSA verification, borrowed from the caller once every
-/// pointer and length is checked: a NULL key or signature, then the ranges,
-/// of which the message may be NULL with length 0.
+/// The arguments of an ECDSA or RSA verification, borrowed from the caller
+/// once every pointer and length is checked: a NULL key or signature, then
+/// the ranges, of which the message may be NULL with length 0.
 ///
 /// # Safety
 ///
@@ -3754,19 +3761,27 @@ pub unsafe extern "C" fn oxi_dh3072_generate_keypair(
 /// the public exponent `e` as a `uint64_t`, reads `msg_len` bytes
 /// from `msg_ptr`, and reads exactly 256 bytes from `sig_ptr`.
 ///
-/// Returns `Ok = 0` for a valid signature, otherwise:
-/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
-///   NULL with a non-zero `msg_len`.
-/// - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+/// - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+///   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+///   address space.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit RSA-2048
-///   PKCS#1 v1.5 verification.
-/// - `TagMismatch = 22`: the signature does not verify, an invalid modulus
-///   or a malformed signature included.
+///   PKCS#1 v1.5 verification with SHA-256.
+/// - `NotOperational = 1`: the module leaves the operational state during
+///   the verification, whichever answer it was.
+/// - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+///   even or below 65537, the signature is not below the modulus, or the
+///   message is longer than 2^61 − 1 bytes.
+/// - `TagMismatch = 22`: the signature does not verify.
+/// - `Ok = 0`: the signature is valid.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+/// above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+/// thread may write any of the three during the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_pkcs1_v15_verify_2048_sha256(
     n_ptr: *const u8,
@@ -3775,28 +3790,17 @@ pub unsafe extern "C" fn oxi_rsa_pkcs1_v15_verify_2048_sha256(
     msg_len: usize,
     sig_ptr: *const u8,
 ) -> c_int {
-    let n = match unsafe { slice_from_raw(n_ptr, 256) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let msg = match unsafe { slice_from_raw(msg_ptr, msg_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let sig = match unsafe { slice_from_raw(sig_ptr, 256) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let Ok(n_arr) = <&[u8; 256]>::try_from(n) else {
-        return R::Internal as c_int;
-    };
-    let Ok(sig_arr) = <&[u8; 256]>::try_from(sig) else {
-        return R::Internal as c_int;
-    };
-    match oxicrypt_rsa::rsa_pkcs1_v15_verify_2048_sha256(n_arr, e, msg, sig_arr) {
-        Ok(()) => R::Ok as c_int,
-        Err(oxicrypt_module::Error::InvalidInput) => R::TagMismatch as c_int,
-        Err(e) => R::from(e) as c_int,
+    // SAFETY: the contract is this function's own.
+    unsafe {
+        rsa::verify(
+            pkcs1_v15_verify_2048,
+            Sha256,
+            n_ptr,
+            e,
+            msg_ptr,
+            msg_len,
+            sig_ptr,
+        )
     }
 }
 
@@ -3810,19 +3814,27 @@ pub unsafe extern "C" fn oxi_rsa_pkcs1_v15_verify_2048_sha256(
 /// reads `msg_len` bytes from `msg_ptr`, and reads exactly 256 bytes
 /// from `sig_ptr`.
 ///
-/// Returns `Ok = 0` for a valid signature, otherwise:
-/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
-///   NULL with a non-zero `msg_len`.
-/// - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+/// - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+///   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+///   address space.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit RSA-2048
-///   PSS verification.
-/// - `TagMismatch = 22`: the signature does not verify, an invalid modulus
-///   or a malformed signature included.
+///   PSS verification with SHA-256.
+/// - `NotOperational = 1`: the module leaves the operational state during
+///   the verification, whichever answer it was.
+/// - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+///   even or below 65537, the signature is not below the modulus, or the
+///   message is longer than 2^61 − 1 bytes.
+/// - `TagMismatch = 22`: the signature does not verify.
+/// - `Ok = 0`: the signature is valid.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+/// above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+/// thread may write any of the three during the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_pss_verify_2048_sha256(
     n_ptr: *const u8,
@@ -3831,29 +3843,8 @@ pub unsafe extern "C" fn oxi_rsa_pss_verify_2048_sha256(
     msg_len: usize,
     sig_ptr: *const u8,
 ) -> c_int {
-    let n = match unsafe { slice_from_raw(n_ptr, 256) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let msg = match unsafe { slice_from_raw(msg_ptr, msg_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let sig = match unsafe { slice_from_raw(sig_ptr, 256) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let Ok(n_arr) = <&[u8; 256]>::try_from(n) else {
-        return R::Internal as c_int;
-    };
-    let Ok(sig_arr) = <&[u8; 256]>::try_from(sig) else {
-        return R::Internal as c_int;
-    };
-    match oxicrypt_rsa::rsa_pss_verify_2048_sha256(n_arr, e, msg, sig_arr) {
-        Ok(()) => R::Ok as c_int,
-        Err(oxicrypt_module::Error::InvalidInput) => R::TagMismatch as c_int,
-        Err(e) => R::from(e) as c_int,
-    }
+    // SAFETY: the contract is this function's own.
+    unsafe { rsa::verify(pss_verify_2048, Sha256, n_ptr, e, msg_ptr, msg_len, sig_ptr) }
 }
 
 // ── RSA-3072 PKCS#1 v1.5 verify ──────────────────────────────────
@@ -3865,19 +3856,27 @@ pub unsafe extern "C" fn oxi_rsa_pss_verify_2048_sha256(
 /// public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
 /// `msg_ptr`, and reads exactly 384 bytes from `sig_ptr`.
 ///
-/// Returns `Ok = 0` for a valid signature, otherwise:
-/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
-///   NULL with a non-zero `msg_len`.
-/// - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+/// - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+///   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+///   address space.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit RSA-3072
-///   PKCS#1 v1.5 verification.
-/// - `TagMismatch = 22`: the signature does not verify, an invalid modulus
-///   or a malformed signature included.
+///   PKCS#1 v1.5 verification with SHA-256.
+/// - `NotOperational = 1`: the module leaves the operational state during
+///   the verification, whichever answer it was.
+/// - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+///   even or below 65537, the signature is not below the modulus, or the
+///   message is longer than 2^61 − 1 bytes.
+/// - `TagMismatch = 22`: the signature does not verify.
+/// - `Ok = 0`: the signature is valid.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+/// above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+/// thread may write any of the three during the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_pkcs1_v15_verify_3072_sha256(
     n_ptr: *const u8,
@@ -3886,28 +3885,17 @@ pub unsafe extern "C" fn oxi_rsa_pkcs1_v15_verify_3072_sha256(
     msg_len: usize,
     sig_ptr: *const u8,
 ) -> c_int {
-    let n = match unsafe { slice_from_raw(n_ptr, 384) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let msg = match unsafe { slice_from_raw(msg_ptr, msg_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let sig = match unsafe { slice_from_raw(sig_ptr, 384) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let Ok(n_arr) = <&[u8; 384]>::try_from(n) else {
-        return R::Internal as c_int;
-    };
-    let Ok(sig_arr) = <&[u8; 384]>::try_from(sig) else {
-        return R::Internal as c_int;
-    };
-    match oxicrypt_rsa::rsa_3072_4096_stub::pkcs1_v15_verify_3072(n_arr, e, msg, sig_arr) {
-        Ok(()) => R::Ok as c_int,
-        Err(oxicrypt_module::Error::InvalidInput) => R::TagMismatch as c_int,
-        Err(e) => R::from(e) as c_int,
+    // SAFETY: the contract is this function's own.
+    unsafe {
+        rsa::verify(
+            pkcs1_v15_verify_3072,
+            Sha256,
+            n_ptr,
+            e,
+            msg_ptr,
+            msg_len,
+            sig_ptr,
+        )
     }
 }
 
@@ -3922,19 +3910,27 @@ pub unsafe extern "C" fn oxi_rsa_pkcs1_v15_verify_3072_sha256(
 /// `msg_ptr`, and reads exactly 384 bytes from `sig_ptr`. PSS parameters:
 /// `emBits = 3071`, `emLen = 384`, `sLen = hLen = 32`.
 ///
-/// Returns `Ok = 0` for a valid signature, otherwise:
-/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
-///   NULL with a non-zero `msg_len`.
-/// - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+/// - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+///   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+///   address space.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit RSA-3072
-///   PSS verification.
-/// - `TagMismatch = 22`: the signature does not verify, an invalid modulus
-///   or a malformed signature included.
+///   PSS verification with SHA-256.
+/// - `NotOperational = 1`: the module leaves the operational state during
+///   the verification, whichever answer it was.
+/// - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+///   even or below 65537, the signature is not below the modulus, or the
+///   message is longer than 2^61 − 1 bytes.
+/// - `TagMismatch = 22`: the signature does not verify.
+/// - `Ok = 0`: the signature is valid.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+/// above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+/// thread may write any of the three during the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_pss_verify_3072_sha256(
     n_ptr: *const u8,
@@ -3943,29 +3939,8 @@ pub unsafe extern "C" fn oxi_rsa_pss_verify_3072_sha256(
     msg_len: usize,
     sig_ptr: *const u8,
 ) -> c_int {
-    let n = match unsafe { slice_from_raw(n_ptr, 384) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let msg = match unsafe { slice_from_raw(msg_ptr, msg_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let sig = match unsafe { slice_from_raw(sig_ptr, 384) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let Ok(n_arr) = <&[u8; 384]>::try_from(n) else {
-        return R::Internal as c_int;
-    };
-    let Ok(sig_arr) = <&[u8; 384]>::try_from(sig) else {
-        return R::Internal as c_int;
-    };
-    match oxicrypt_rsa::rsa_3072_4096_stub::pss_verify_3072(n_arr, e, msg, sig_arr) {
-        Ok(()) => R::Ok as c_int,
-        Err(oxicrypt_module::Error::InvalidInput) => R::TagMismatch as c_int,
-        Err(e) => R::from(e) as c_int,
-    }
+    // SAFETY: the contract is this function's own.
+    unsafe { rsa::verify(pss_verify_3072, Sha256, n_ptr, e, msg_ptr, msg_len, sig_ptr) }
 }
 
 // ── RSA-4096 PKCS#1 v1.5 verify ──────────────────────────────────
@@ -3977,19 +3952,27 @@ pub unsafe extern "C" fn oxi_rsa_pss_verify_3072_sha256(
 /// public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
 /// `msg_ptr`, and reads exactly 512 bytes from `sig_ptr`.
 ///
-/// Returns `Ok = 0` for a valid signature, otherwise:
-/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
-///   NULL with a non-zero `msg_len`.
-/// - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+/// - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+///   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+///   address space.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit RSA-4096
-///   PKCS#1 v1.5 verification.
-/// - `TagMismatch = 22`: the signature does not verify, an invalid modulus
-///   or a malformed signature included.
+///   PKCS#1 v1.5 verification with SHA-256.
+/// - `NotOperational = 1`: the module leaves the operational state during
+///   the verification, whichever answer it was.
+/// - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+///   even or below 65537, the signature is not below the modulus, or the
+///   message is longer than 2^61 − 1 bytes.
+/// - `TagMismatch = 22`: the signature does not verify.
+/// - `Ok = 0`: the signature is valid.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+/// above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+/// thread may write any of the three during the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_pkcs1_v15_verify_4096_sha256(
     n_ptr: *const u8,
@@ -3998,28 +3981,17 @@ pub unsafe extern "C" fn oxi_rsa_pkcs1_v15_verify_4096_sha256(
     msg_len: usize,
     sig_ptr: *const u8,
 ) -> c_int {
-    let n = match unsafe { slice_from_raw(n_ptr, 512) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let msg = match unsafe { slice_from_raw(msg_ptr, msg_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let sig = match unsafe { slice_from_raw(sig_ptr, 512) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let Ok(n_arr) = <&[u8; 512]>::try_from(n) else {
-        return R::Internal as c_int;
-    };
-    let Ok(sig_arr) = <&[u8; 512]>::try_from(sig) else {
-        return R::Internal as c_int;
-    };
-    match oxicrypt_rsa::rsa_3072_4096_stub::pkcs1_v15_verify_4096(n_arr, e, msg, sig_arr) {
-        Ok(()) => R::Ok as c_int,
-        Err(oxicrypt_module::Error::InvalidInput) => R::TagMismatch as c_int,
-        Err(e) => R::from(e) as c_int,
+    // SAFETY: the contract is this function's own.
+    unsafe {
+        rsa::verify(
+            pkcs1_v15_verify_4096,
+            Sha256,
+            n_ptr,
+            e,
+            msg_ptr,
+            msg_len,
+            sig_ptr,
+        )
     }
 }
 
@@ -4034,19 +4006,27 @@ pub unsafe extern "C" fn oxi_rsa_pkcs1_v15_verify_4096_sha256(
 /// `msg_ptr`, and reads exactly 512 bytes from `sig_ptr`. PSS parameters:
 /// `emBits = 4095`, `emLen = 512`, `sLen = hLen = 32`.
 ///
-/// Returns `Ok = 0` for a valid signature, otherwise:
-/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL, or `msg_ptr` is
-///   NULL with a non-zero `msg_len`.
-/// - `InvalidInput = 5`: `msg_len` exceeds `PTRDIFF_MAX`.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+/// - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+///   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+///   address space.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit RSA-4096
-///   PSS verification.
-/// - `TagMismatch = 22`: the signature does not verify, an invalid modulus
-///   or a malformed signature included.
+///   PSS verification with SHA-256.
+/// - `NotOperational = 1`: the module leaves the operational state during
+///   the verification, whichever answer it was.
+/// - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+///   even or below 65537, the signature is not below the modulus, or the
+///   message is longer than 2^61 − 1 bytes.
+/// - `TagMismatch = 22`: the signature does not verify.
+/// - `Ok = 0`: the signature is valid.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+/// above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+/// thread may write any of the three during the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_pss_verify_4096_sha256(
     n_ptr: *const u8,
@@ -4055,29 +4035,8 @@ pub unsafe extern "C" fn oxi_rsa_pss_verify_4096_sha256(
     msg_len: usize,
     sig_ptr: *const u8,
 ) -> c_int {
-    let n = match unsafe { slice_from_raw(n_ptr, 512) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let msg = match unsafe { slice_from_raw(msg_ptr, msg_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let sig = match unsafe { slice_from_raw(sig_ptr, 512) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let Ok(n_arr) = <&[u8; 512]>::try_from(n) else {
-        return R::Internal as c_int;
-    };
-    let Ok(sig_arr) = <&[u8; 512]>::try_from(sig) else {
-        return R::Internal as c_int;
-    };
-    match oxicrypt_rsa::rsa_3072_4096_stub::pss_verify_4096(n_arr, e, msg, sig_arr) {
-        Ok(()) => R::Ok as c_int,
-        Err(oxicrypt_module::Error::InvalidInput) => R::TagMismatch as c_int,
-        Err(e) => R::from(e) as c_int,
-    }
+    // SAFETY: the contract is this function's own.
+    unsafe { rsa::verify(pss_verify_4096, Sha256, n_ptr, e, msg_ptr, msg_len, sig_ptr) }
 }
 
 // ── ML-DSA-87 (FIPS 204) ─────────────────────────────────────────

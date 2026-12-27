@@ -14,9 +14,9 @@
 //!   (FFI layer, `oxicrypt_kdf`, `oxicrypt_drbg`, `oxicrypt_module::RbgError`)
 //! - 20-27:       `oxicrypt_aes::ModeError` variants; `TagMismatch` is also
 //!   `oxicrypt_hmac::MacError::Mismatch`,
-//!   `oxicrypt_ecdsa::SignatureError::Mismatch`, a signature of another
-//!   family that does not verify, and two strings that `oxi_secret_eq` finds
-//!   unequal
+//!   `oxicrypt_ecdsa::SignatureError::Mismatch`,
+//!   `oxicrypt_rsa::SignatureError::Mismatch`, a signature of another family
+//!   that does not verify, and two strings that `oxi_secret_eq` finds unequal
 //! - 28-30:       `IntegrityUnverified`
 //!   (`oxicrypt_module::Error`), then the DRBG minimum-length refusals
 //!   `EntropyInputTooShort` and `NonceTooShort`
@@ -91,10 +91,12 @@ pub enum OxiResult {
     /// other direction, for a content type of 0 to seal under TLS 1.3, and for a TLS 1.3 record
     /// that verifies and holds no content type, which closes the key. The ECDSA `_verify`
     /// functions return it for a public key that fails validation and for an `r` or `s` out of
-    /// range. The AES functions, the DRBG functions for their optional inputs, and the digest,
-    /// HMAC, SHAKE and ECDSA `_verify` functions for the message return it for a NULL pointer
-    /// with a non-zero length where the pointer may be NULL with a length of 0. The ECDH
-    /// shared-secret functions return it for a key handle of another type.
+    /// range. The RSA `_verify` functions return it for an invalid modulus or exponent and for a
+    /// signature not below the modulus. The AES functions, the DRBG functions for their optional
+    /// inputs, and the digest, HMAC, SHAKE, ECDSA `_verify` and RSA `_verify` functions for the
+    /// message return it for a NULL pointer with a non-zero length where the pointer may be NULL
+    /// with a length of 0. The ECDH shared-secret functions return it for a key handle of another
+    /// type.
     ///
     /// The digest, HMAC and SHAKE functions also return it for:
     ///
@@ -130,8 +132,8 @@ pub enum OxiResult {
     // FFI-layer errors, and the output bound shared by several crates
     /// Caller passed a NULL pointer where one is required, or a NULL pointer with a non-zero
     /// length. The AES functions, the DRBG functions for their optional inputs, and the digest,
-    /// HMAC, SHAKE and ECDSA `_verify` functions for the message return `InvalidInput = 5` in the
-    /// second case.
+    /// HMAC, SHAKE, ECDSA `_verify` and RSA `_verify` functions for the message return
+    /// `InvalidInput = 5` in the second case.
     NullPointer = 10,
     /// Caller-allocated output buffer is smaller than the documented minimum. For AES-KWP,
     /// `out_cap` is below the wrapped length or, once the key has verified, below the unwrapped
@@ -176,9 +178,10 @@ pub enum OxiResult {
     ///
     /// Covers the tag of AES-GCM, AES-CCM and a TLS record, a CMAC, an HMAC,
     /// the integrity check value of AES-KW and AES-KWP, and signature
-    /// verification by every signature `_verify` function. For ECDSA it means
-    /// only that the signature does not verify: an invalid public key or an
-    /// `r` or `s` out of range is `InvalidInput = 5`. The semantic is uniform: "the
+    /// verification by every signature `_verify` function. For ECDSA and RSA
+    /// it means only that the signature does not verify: an invalid public
+    /// key, an `r` or `s` out of range or an RSA signature not below the
+    /// modulus is `InvalidInput = 5`. The semantic is uniform: "the
     /// cryptographic verification primitive ran cleanly but the result
     /// disagrees with the claimed value." Distinct from
     /// [`OxiResult::InvalidInput`] (= 5), which signals input that failed
@@ -366,8 +369,25 @@ impl From<oxicrypt_ecdsa::SignatureError> for OxiResult {
     }
 }
 
-/// Convert the answer of an ECDSA verification into the C `int` status code.
-pub(crate) fn status_signature(r: Result<(), oxicrypt_ecdsa::SignatureError>) -> c_int {
+impl From<oxicrypt_rsa::SignatureError> for OxiResult {
+    fn from(e: oxicrypt_rsa::SignatureError) -> Self {
+        match e {
+            oxicrypt_rsa::SignatureError::Mismatch => OxiResult::TagMismatch,
+            oxicrypt_rsa::SignatureError::Module(e) => OxiResult::from(e),
+            // `oxicrypt_rsa::SignatureError` is non-exhaustive, so a variant
+            // it adds later reaches this arm and reports `Internal` until it
+            // is mapped above.
+            _ => OxiResult::Internal,
+        }
+    }
+}
+
+/// Convert the answer of an ECDSA or RSA verification into the C `int` status
+/// code.
+pub(crate) fn status_signature<E>(r: Result<(), E>) -> c_int
+where
+    OxiResult: From<E>,
+{
     r.map_or_else(OxiResult::from, |()| OxiResult::Ok) as c_int
 }
 
@@ -619,15 +639,14 @@ mod tests {
     /// malformed signature keeps the code of the module's refusal.
     #[test]
     fn signature_error_maps_to_distinct_oxi_results() {
-        use oxicrypt_ecdsa::SignatureError;
+        use oxicrypt_ecdsa::SignatureError as Ecdsa;
         use oxicrypt_module::Error;
-        let mappings = [
-            (SignatureError::Mismatch, 22),
-            (SignatureError::Module(Error::InvalidInput), 5),
-            (SignatureError::Module(Error::KeyExhausted), 34),
-        ];
-        for (error, expected) in mappings {
-            assert_eq!(OxiResult::from(error) as i32, expected);
+        use oxicrypt_rsa::SignatureError as Rsa;
+        assert_eq!(OxiResult::from(Ecdsa::Mismatch) as i32, 22);
+        assert_eq!(OxiResult::from(Rsa::Mismatch) as i32, 22);
+        for (error, expected) in [(Error::InvalidInput, 5), (Error::KeyExhausted, 34)] {
+            assert_eq!(OxiResult::from(Ecdsa::Module(error)) as i32, expected);
+            assert_eq!(OxiResult::from(Rsa::Module(error)) as i32, expected);
         }
     }
 

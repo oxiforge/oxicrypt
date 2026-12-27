@@ -775,14 +775,14 @@ jobs:
       # failure or a fork and a module that fails during a record,
       # the hash, HMAC and SHAKE functions when the module
       # fails, memory runs out or a message passes its length bound, the
-      # comparison of byte strings and ECDSA verification when the module
-      # fails, every way in which an ECDH key handle is refused, consumed or
+      # comparison of byte strings and ECDSA and RSA verification when the
+      # module fails, every way in which an ECDH key handle is refused, consumed or
       # freed, and the pairwise consistency failure of each key-generating
       # family.
       # Fail closed on a run that passes no test, and on a run in which a
       # named pairwise consistency, SLH-DSA draw failure, AES, CMAC, hash,
-      # ECDSA, ECDH, comparison or header test did not pass. The named tests of `hash::tests::` are the
-      # ones the Miri job runs too.
+      # ECDSA, ECDH, RSA verification, comparison or header test did not pass.
+      # The named tests of `hash::tests::` are the ones the Miri job runs too.
       - name: cargo nextest run -p oxicrypt-ffi --features fault-injection
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -849,6 +849,12 @@ jobs:
                    ecc::ecdh_tests::faults::ecdh_generate_without_memory \
                    ecc::ecdh_tests::faults::ecdh_shared_secret_refused_after_error_state \
                    ecc::ecdh_tests::faults::ecdh_every_end_of_a_handle_wipes_the_key \
+                   rsa::verify_tests::verify_codes \
+                   rsa::verify_tests::verify_reads_all_of_e \
+                   rsa::verify_tests::verify_codes_in_the_error_state \
+                   rsa::verify_tests::verify_codes_under_a_refusing_profile \
+                   rsa::verify_tests::c_verify_gives_no_verdict_after_error_state \
+                   rsa::verify_tests::c_verify_refuses_message_longer_than_sha256_accepts \
                    hash::fault_tests::hash_final_state_check \
                    hash::fault_tests::hash_handle_new \
                    hash::fault_tests::hash_handle_finalize_wipes \
@@ -1212,9 +1218,26 @@ jobs:
           cargo nextest run -p oxicrypt-rsa --features fault-injection --color never 2>&1 | tee "$log"
           grep -Eq "[1-9][0-9]* tests? run: [1-9][0-9]* passed" "$log" \
             || { echo "the oxicrypt-rsa fault-injection run passed no tests" >&2; exit 1; }
-          t=pct_fault_rsa
-          grep -Eq "PASS \[.*\] .*oxicrypt-rsa.* ${t}\$" "$log" \
-            || { echo "the oxicrypt-rsa fault-injection run did not pass $t" >&2; exit 1; }
+          for t in pct_fault_rsa \
+                   verify::tests::verify_state_check_precedes_the_verdict \
+                   verify::tests::verify_state_check_holds_for_every_hash \
+                   verify::tests::verify_refuses_message_longer_than_the_hash_accepts \
+                   verify::tests::verify_gate_precedes_the_inputs \
+                   verify::profile::each_profile_admits_its_services \
+                   verify::profile::sha384_verifies_under_cnsa1 \
+                   verify::encoding::whole_messages_are_hashed \
+                   verify::encoding::every_byte_of_the_encoding_counts \
+                   verify::encoding::pkcs1_absent_parameters_is_a_mismatch \
+                   verify::encoding::pkcs1_trailing_bytes_is_a_mismatch \
+                   verify::encoding::pkcs1_short_padding_is_a_mismatch \
+                   verify::encoding::pss_salt_of_another_length_is_a_mismatch \
+                   verify::encoding::pss_salt_length_is_fixed_at_every_size \
+                   verify::encoding::every_bit_of_the_pss_padding_counts \
+                   verify::encoding::pss_mgf_of_another_hash_is_a_mismatch \
+                   verify::encoding::pss_bit_above_the_encoding_is_a_mismatch; do
+            grep -Eq "PASS \[.*\] .*oxicrypt-rsa.* ${t}\$" "$log" \
+              || { echo "the oxicrypt-rsa fault-injection run did not pass $t" >&2; exit 1; }
+          done
       - name: cargo clippy -p oxicrypt-rsa --features fault-injection
         if: ${{ !cancelled() }}
         run: |

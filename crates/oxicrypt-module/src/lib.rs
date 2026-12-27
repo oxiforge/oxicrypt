@@ -110,7 +110,8 @@
 //!   services those need at matching strength. SHA-256 is
 //!   refused: the suite admits it only under a near-term
 //!   allowance scoped to UNCLASSIFIED data, a condition the
-//!   module cannot evaluate.
+//!   module cannot evaluate. RSA signing at 3072 and 4096 bits,
+//!   which uses SHA-256, is still admitted.
 //! - **Migration** — both suites at once, for a deployment
 //!   moving between them. It is **not** a CNSA profile and no
 //!   standard defines it; it is the union of the two above, and
@@ -1597,20 +1598,32 @@ pub enum Service {
     RsaPkcs1v15Sign2048 = 151,
     RsaPssSign2048 = 152,
     RsaOaep2048 = 153,
-    RsaPkcs1v15Verify2048 = 154,
-    RsaPssVerify2048 = 155,
+    RsaPkcs1v15Verify2048Sha256 = 154,
+    RsaPssVerify2048Sha256 = 155,
+    RsaPkcs1v15Verify2048Sha384 = 156,
+    RsaPkcs1v15Verify2048Sha512 = 157,
+    RsaPssVerify2048Sha384 = 158,
+    RsaPssVerify2048Sha512 = 159,
     RsaKeygen3072 = 160,
     RsaPkcs1v15Sign3072 = 161,
     RsaPssSign3072 = 162,
     RsaOaep3072 = 163,
-    RsaPkcs1v15Verify3072 = 164,
-    RsaPssVerify3072 = 165,
+    RsaPkcs1v15Verify3072Sha256 = 164,
+    RsaPssVerify3072Sha256 = 165,
+    RsaPkcs1v15Verify3072Sha384 = 166,
+    RsaPkcs1v15Verify3072Sha512 = 167,
+    RsaPssVerify3072Sha384 = 168,
+    RsaPssVerify3072Sha512 = 169,
     RsaKeygen4096 = 170,
     RsaPkcs1v15Sign4096 = 171,
     RsaPssSign4096 = 172,
     RsaOaep4096 = 173,
-    RsaPkcs1v15Verify4096 = 174,
-    RsaPssVerify4096 = 175,
+    RsaPkcs1v15Verify4096Sha256 = 174,
+    RsaPssVerify4096Sha256 = 175,
+    RsaPkcs1v15Verify4096Sha384 = 176,
+    RsaPkcs1v15Verify4096Sha512 = 177,
+    RsaPssVerify4096Sha384 = 178,
+    RsaPssVerify4096Sha512 = 179,
 
     // ----- oxicrypt-ecdsa: FIPS 186-5 -----
     EcdsaP256Sign = 200,
@@ -1938,20 +1951,32 @@ impl fmt::Display for Service {
             Self::RsaPkcs1v15Sign2048 => "RSA-PKCS1v1.5-Sign-2048",
             Self::RsaPssSign2048 => "RSA-PSS-Sign-2048",
             Self::RsaOaep2048 => "RSA-OAEP-2048",
-            Self::RsaPkcs1v15Verify2048 => "RSA-PKCS1v1.5-Verify-2048",
-            Self::RsaPssVerify2048 => "RSA-PSS-Verify-2048",
+            Self::RsaPkcs1v15Verify2048Sha256 => "RSA-PKCS1v1.5-Verify-2048 (SHA-256)",
+            Self::RsaPssVerify2048Sha256 => "RSA-PSS-Verify-2048 (SHA-256)",
+            Self::RsaPkcs1v15Verify2048Sha384 => "RSA-PKCS1v1.5-Verify-2048 (SHA-384)",
+            Self::RsaPkcs1v15Verify2048Sha512 => "RSA-PKCS1v1.5-Verify-2048 (SHA-512)",
+            Self::RsaPssVerify2048Sha384 => "RSA-PSS-Verify-2048 (SHA-384)",
+            Self::RsaPssVerify2048Sha512 => "RSA-PSS-Verify-2048 (SHA-512)",
             Self::RsaKeygen3072 => "RSA-3072 keygen",
             Self::RsaPkcs1v15Sign3072 => "RSA-PKCS1v1.5-Sign-3072",
             Self::RsaPssSign3072 => "RSA-PSS-Sign-3072",
             Self::RsaOaep3072 => "RSA-OAEP-3072",
-            Self::RsaPkcs1v15Verify3072 => "RSA-PKCS1v1.5-Verify-3072",
-            Self::RsaPssVerify3072 => "RSA-PSS-Verify-3072",
+            Self::RsaPkcs1v15Verify3072Sha256 => "RSA-PKCS1v1.5-Verify-3072 (SHA-256)",
+            Self::RsaPssVerify3072Sha256 => "RSA-PSS-Verify-3072 (SHA-256)",
+            Self::RsaPkcs1v15Verify3072Sha384 => "RSA-PKCS1v1.5-Verify-3072 (SHA-384)",
+            Self::RsaPkcs1v15Verify3072Sha512 => "RSA-PKCS1v1.5-Verify-3072 (SHA-512)",
+            Self::RsaPssVerify3072Sha384 => "RSA-PSS-Verify-3072 (SHA-384)",
+            Self::RsaPssVerify3072Sha512 => "RSA-PSS-Verify-3072 (SHA-512)",
             Self::RsaKeygen4096 => "RSA-4096 keygen",
             Self::RsaPkcs1v15Sign4096 => "RSA-PKCS1v1.5-Sign-4096",
             Self::RsaPssSign4096 => "RSA-PSS-Sign-4096",
             Self::RsaOaep4096 => "RSA-OAEP-4096",
-            Self::RsaPkcs1v15Verify4096 => "RSA-PKCS1v1.5-Verify-4096",
-            Self::RsaPssVerify4096 => "RSA-PSS-Verify-4096",
+            Self::RsaPkcs1v15Verify4096Sha256 => "RSA-PKCS1v1.5-Verify-4096 (SHA-256)",
+            Self::RsaPssVerify4096Sha256 => "RSA-PSS-Verify-4096 (SHA-256)",
+            Self::RsaPkcs1v15Verify4096Sha384 => "RSA-PKCS1v1.5-Verify-4096 (SHA-384)",
+            Self::RsaPkcs1v15Verify4096Sha512 => "RSA-PKCS1v1.5-Verify-4096 (SHA-512)",
+            Self::RsaPssVerify4096Sha384 => "RSA-PSS-Verify-4096 (SHA-384)",
+            Self::RsaPssVerify4096Sha512 => "RSA-PSS-Verify-4096 (SHA-512)",
             Self::EcdsaP256Sign => "ECDSA-P256 sign",
             Self::EcdsaP256Verify => "ECDSA-P256 verify",
             Self::EcdsaP256Keygen => "ECDSA-P256 keygen",
@@ -2426,15 +2451,16 @@ const fn is_cnsa1_allowed(service: Service) -> bool {
             | Service::RsaKeygen4096
             | Service::RsaOaep3072
             | Service::RsaOaep4096
-            // RSA digital signatures — FIPS PUB 186-4, minimum 3072-bit modulus
+            // RSA digital signatures — FIPS PUB 186-4, minimum 3072-bit modulus.
+            // A verification is admitted when its hash is the suite's SHA-384.
             | Service::RsaPkcs1v15Sign3072
             | Service::RsaPkcs1v15Sign4096
-            | Service::RsaPkcs1v15Verify3072
-            | Service::RsaPkcs1v15Verify4096
+            | Service::RsaPkcs1v15Verify3072Sha384
+            | Service::RsaPkcs1v15Verify4096Sha384
             | Service::RsaPssSign3072
             | Service::RsaPssSign4096
-            | Service::RsaPssVerify3072
-            | Service::RsaPssVerify4096
+            | Service::RsaPssVerify3072Sha384
+            | Service::RsaPssVerify4096Sha384
             // Supporting services at the suite's own strength: the DRBGs that
             // seed key generation for the algorithms above, and the MACs and
             // KDFs at the SHA-384 / AES-256 level.
@@ -3434,7 +3460,7 @@ mod tests {
     /// `match` with no wildcard over the same names, so a variant added to
     /// `Service` but not listed here does not compile, and a name listed
     /// twice is an unreachable pattern, which `-D warnings` rejects.
-    const ALL_SERVICES: [Service; 288] = every_service![
+    const ALL_SERVICES: [Service; 300] = every_service![
         Service::Sha1,
         Service::Sha224,
         Service::Sha256,
@@ -3551,20 +3577,32 @@ mod tests {
         Service::RsaPkcs1v15Sign2048,
         Service::RsaPssSign2048,
         Service::RsaOaep2048,
-        Service::RsaPkcs1v15Verify2048,
-        Service::RsaPssVerify2048,
+        Service::RsaPkcs1v15Verify2048Sha256,
+        Service::RsaPssVerify2048Sha256,
+        Service::RsaPkcs1v15Verify2048Sha384,
+        Service::RsaPkcs1v15Verify2048Sha512,
+        Service::RsaPssVerify2048Sha384,
+        Service::RsaPssVerify2048Sha512,
         Service::RsaKeygen3072,
         Service::RsaPkcs1v15Sign3072,
         Service::RsaPssSign3072,
         Service::RsaOaep3072,
-        Service::RsaPkcs1v15Verify3072,
-        Service::RsaPssVerify3072,
+        Service::RsaPkcs1v15Verify3072Sha256,
+        Service::RsaPssVerify3072Sha256,
+        Service::RsaPkcs1v15Verify3072Sha384,
+        Service::RsaPkcs1v15Verify3072Sha512,
+        Service::RsaPssVerify3072Sha384,
+        Service::RsaPssVerify3072Sha512,
         Service::RsaKeygen4096,
         Service::RsaPkcs1v15Sign4096,
         Service::RsaPssSign4096,
         Service::RsaOaep4096,
-        Service::RsaPkcs1v15Verify4096,
-        Service::RsaPssVerify4096,
+        Service::RsaPkcs1v15Verify4096Sha256,
+        Service::RsaPssVerify4096Sha256,
+        Service::RsaPkcs1v15Verify4096Sha384,
+        Service::RsaPkcs1v15Verify4096Sha512,
+        Service::RsaPssVerify4096Sha384,
+        Service::RsaPssVerify4096Sha512,
         Service::EcdsaP256Sign,
         Service::EcdsaP256Verify,
         Service::EcdsaP256Keygen,
@@ -3751,14 +3789,14 @@ mod tests {
         Service::RsaPkcs1v15Sign3072,
         Service::RsaPssSign3072,
         Service::RsaOaep3072,
-        Service::RsaPkcs1v15Verify3072,
-        Service::RsaPssVerify3072,
+        Service::RsaPkcs1v15Verify3072Sha384,
+        Service::RsaPssVerify3072Sha384,
         Service::RsaKeygen4096,
         Service::RsaPkcs1v15Sign4096,
         Service::RsaPssSign4096,
         Service::RsaOaep4096,
-        Service::RsaPkcs1v15Verify4096,
-        Service::RsaPssVerify4096,
+        Service::RsaPkcs1v15Verify4096Sha384,
+        Service::RsaPssVerify4096Sha384,
         Service::EcdsaP384Sign,
         Service::EcdsaP384Verify,
         Service::EcdsaP384Keygen,
@@ -3993,6 +4031,76 @@ mod tests {
                 "{svc} has a retired value"
             );
         }
+    }
+
+    /// The 18 RSA verification services: the value and the printed name of
+    /// each, no two alike and no value retired or reserved, and which profile
+    /// admits which. `Unrestricted` admits all, CNSA 1.0 and Migration the
+    /// four that hash with SHA-384 at 3072 and 4096 bits, CNSA 2.0 none.
+    #[test]
+    fn rsa_verify_services() {
+        let expected = [
+            (Service::RsaPkcs1v15Verify2048Sha256, 154, false),
+            (Service::RsaPssVerify2048Sha256, 155, false),
+            (Service::RsaPkcs1v15Verify2048Sha384, 156, false),
+            (Service::RsaPkcs1v15Verify2048Sha512, 157, false),
+            (Service::RsaPssVerify2048Sha384, 158, false),
+            (Service::RsaPssVerify2048Sha512, 159, false),
+            (Service::RsaPkcs1v15Verify3072Sha256, 164, false),
+            (Service::RsaPssVerify3072Sha256, 165, false),
+            (Service::RsaPkcs1v15Verify3072Sha384, 166, true),
+            (Service::RsaPkcs1v15Verify3072Sha512, 167, false),
+            (Service::RsaPssVerify3072Sha384, 168, true),
+            (Service::RsaPssVerify3072Sha512, 169, false),
+            (Service::RsaPkcs1v15Verify4096Sha256, 174, false),
+            (Service::RsaPssVerify4096Sha256, 175, false),
+            (Service::RsaPkcs1v15Verify4096Sha384, 176, true),
+            (Service::RsaPkcs1v15Verify4096Sha512, 177, false),
+            (Service::RsaPssVerify4096Sha384, 178, true),
+            (Service::RsaPssVerify4096Sha512, 179, false),
+        ];
+        let mut values = std::collections::BTreeSet::new();
+        let mut names = std::collections::BTreeSet::new();
+        for (svc, value, in_cnsa1) in expected {
+            assert_eq!(svc as u16, value, "{svc}");
+            assert!(
+                !matches!(value, 120 | 133..=135 | 240 | 241),
+                "{svc} has a retired or reserved value"
+            );
+            values.insert(value);
+
+            // The printed name states the scheme, size and hash of the
+            // variant's own name.
+            let variant = std::format!("{svc:?}");
+            let (scheme, rest) = variant.split_once("Verify").unwrap();
+            let (bits, hash) = rest.split_once("Sha").unwrap();
+            let scheme = match scheme {
+                "RsaPkcs1v15" => "RSA-PKCS1v1.5",
+                "RsaPss" => "RSA-PSS",
+                other => panic!("{other}"),
+            };
+            let name = std::format!("{scheme}-Verify-{bits} (SHA-{hash})");
+            assert_eq!(svc.to_string(), name);
+            names.insert(name);
+
+            for (profile, admitted) in [
+                (AlgorithmProfile::Unrestricted, true),
+                (AlgorithmProfile::Cnsa1, in_cnsa1),
+                (AlgorithmProfile::Cnsa2, false),
+                (AlgorithmProfile::Migration, in_cnsa1),
+            ] {
+                assert_eq!(is_allowed(profile, svc), admitted, "{svc} under {profile}");
+            }
+        }
+        assert_eq!((values.len(), names.len()), (18, 18));
+
+        // No other service verifies with RSA.
+        let listed = ALL_SERVICES
+            .iter()
+            .map(|svc| std::format!("{svc:?}"))
+            .filter(|name| name.starts_with("Rsa") && name.contains("Verify"))
+            .count();
+        assert_eq!(listed, 18);
     }
 
     /// Migration is the union of the two suites and nothing more.

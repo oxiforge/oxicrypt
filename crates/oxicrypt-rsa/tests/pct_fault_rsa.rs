@@ -10,17 +10,19 @@ mod pct_fault;
 
 use oxicrypt_rsa::rsa3072::RsaPrivateKey3072;
 use oxicrypt_rsa::rsa4096::RsaPrivateKey4096;
-use oxicrypt_rsa::{RsaPrivateKey2048, rsa_pkcs1_v15_verify_2048_sha256, rsa3072, rsa4096};
+use oxicrypt_rsa::{
+    RsaHash, RsaPrivateKey2048, pkcs1_v15_verify_2048, pkcs1_v15_verify_3072, pkcs1_v15_verify_4096,
+};
 use pct_fault::module_drbg;
 
 /// An unfaulted key of each size signs, and its public key verifies the
-/// signature. Each verification returns `Result<(), Error>`, `Ok` only for
-/// a valid signature.
+/// signature.
 fn control() {
     let key = RsaPrivateKey2048::generate(&mut module_drbg(), 65537).unwrap();
     let sig = key.sign_pkcs1_v15_sha256(b"control").unwrap();
     assert_eq!(
-        rsa_pkcs1_v15_verify_2048_sha256(
+        pkcs1_v15_verify_2048(
+            RsaHash::Sha256,
             key.modulus_bytes().unwrap(),
             key.public_exponent().unwrap(),
             b"control",
@@ -32,7 +34,8 @@ fn control() {
     let key = RsaPrivateKey3072::generate(&mut module_drbg(), 65537).unwrap();
     let sig = key.sign_pkcs1_v15_sha256(b"control").unwrap();
     assert_eq!(
-        rsa3072::pkcs1_v15_verify(
+        pkcs1_v15_verify_3072(
+            RsaHash::Sha256,
             key.modulus_bytes().unwrap(),
             key.public_exponent().unwrap(),
             b"control",
@@ -44,7 +47,8 @@ fn control() {
     let key = RsaPrivateKey4096::generate(&mut module_drbg(), 65537).unwrap();
     let sig = key.sign_pkcs1_v15_sha256(b"control").unwrap();
     assert_eq!(
-        rsa4096::pkcs1_v15_verify(
+        pkcs1_v15_verify_4096(
+            RsaHash::Sha256,
             key.modulus_bytes().unwrap(),
             key.public_exponent().unwrap(),
             b"control",
