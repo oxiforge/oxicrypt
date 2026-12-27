@@ -2,7 +2,8 @@
 //!
 //! Each type zeroes its bytes when dropped and prints only its name from
 //! `Debug`. Each ML-DSA and ML-KEM parameter set has its own seed and key
-//! types, so a value of one set cannot reach another set's call;
+//! types, so a value of one set cannot reach another set's call, and each
+//! ECDH curve has its own shared-secret type;
 //! [`Tls12MasterSecret`] is one type for all three TLS 1.2 hashes. None
 //! implements `Clone`, `Copy`,
 //! `PartialEq`, `Eq`, `Hash`, `Display`, `Deref` or `AsRef<[u8]>`: comparison
@@ -18,8 +19,9 @@
 //! decapsulation keys, [`HkdfSha256Prk`], [`HkdfSha384Prk`],
 //! [`Tls12MasterSecret`], [`Okm`] and [`Plaintext`] are boxed, so a move
 //! carries a pointer.
-//! [`SharedSecret`] and the seed types hold their 32 or 64 bytes inline, and
-//! for them that is a stated limitation. Copies the application makes are the application's.
+//! [`SharedSecret`], [`EcdhP256SharedSecret`], [`EcdhP384SharedSecret`] and
+//! the seed types hold their 32, 48 or 64 bytes inline, and for them that is
+//! a stated limitation. Copies the application makes are the application's.
 
 use core::fmt;
 use core::sync::atomic::{Ordering, compiler_fence};
@@ -165,6 +167,30 @@ stack_secret!(
     /// set.
     SharedSecret,
     ML_KEM_SHARED_SECRET_LEN
+);
+
+stack_secret!(
+    /// The 32-byte shared secret `Z` of one ECDH P-256 key agreement
+    /// (SP 800-56A Rev. 3 §5.7.1.2), from
+    /// [`EcdhP256PrivateKey::ecdh_shared_secret`](crate::EcdhP256PrivateKey::ecdh_shared_secret).
+    /// Before any other use of it, derive keys from it with an approved
+    /// method (SP 800-56C Rev. 2), such as
+    /// [`Module::hkdf_sha256`](crate::Module::hkdf_sha256) or the TLS key
+    /// derivations, then drop it.
+    EcdhP256SharedSecret,
+    32
+);
+
+stack_secret!(
+    /// The 48-byte shared secret `Z` of one ECDH P-384 key agreement
+    /// (SP 800-56A Rev. 3 §5.7.1.2), from
+    /// [`EcdhP384PrivateKey::ecdh_shared_secret`](crate::EcdhP384PrivateKey::ecdh_shared_secret).
+    /// Before any other use of it, derive keys from it with an approved
+    /// method (SP 800-56C Rev. 2), such as
+    /// [`Module::hkdf_sha384`](crate::Module::hkdf_sha384) or the TLS key
+    /// derivations, then drop it.
+    EcdhP384SharedSecret,
+    48
 );
 
 stack_secret!(

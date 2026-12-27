@@ -21,7 +21,8 @@ pub enum Site {
     /// `oxi_aes_tls13_open`, `oxi_aes_tls12_open`).
     AeadDecrypt,
     /// A signature verification (`oxi_ml_dsa_44_verify`, `oxi_ml_dsa_65_verify`,
-    /// `oxi_ml_dsa_87_verify`).
+    /// `oxi_ml_dsa_87_verify`, `oxi_ecdsa_p256_verify`,
+    /// `oxi_ecdsa_p384_verify`).
     SignatureVerify,
     /// Any other function.
     Other,
@@ -66,9 +67,22 @@ pub enum Error {
     ///   seal, and a record that verifies and holds no content type, which
     ///   closes the key.
     ///
+    /// From ECDH and ECDSA on P-256 and P-384:
+    ///
+    /// - a public key that fails validation;
+    /// - an `r` or `s` outside [1, n − 1], to verify;
+    /// - a message longer than 2^61 − 1 bytes, to verify on P-256;
+    /// - a [`Drbg`](crate::Drbg) instantiated in another process, to generate
+    ///   a key;
+    /// - from the functions that read a DER signature, which do not call the
+    ///   library, any input but the shortest encoding of a sequence of two
+    ///   non-negative integers of at most 32 bytes each on P-256, or 48 on
+    ///   P-384.
+    ///
     /// The library also returns it for cases the types of this crate rule
     /// out: a hash, HMAC or SHAKE handle of another type or kind, a finalized
-    /// hash or HMAC handle, and a record key of the other TLS version.
+    /// hash or HMAC handle, a record key of the other TLS version, and an
+    /// ECDH key of the other curve.
     InvalidInput,
     /// Code 6: the active algorithm profile does not permit the service, or
     /// the DRBG passed to it.
@@ -196,8 +210,11 @@ pub enum Error {
     /// memory, or met a case that should not happen. Also returned by the
     /// crate when the library reports a result that cannot be right.
     Internal,
-    /// Code 22 from a signature verification: the signature did not verify,
-    /// or the signature or key did not decode.
+    /// Code 22 from a signature verification: the signature did not verify.
+    /// ML-DSA verification also returns it for a signature or key that does
+    /// not decode and a context over 255 bytes. ECDSA verification returns
+    /// [`Error::InvalidInput`] for an invalid key and for an `r` or `s` out of
+    /// range.
     SignatureInvalid,
     /// Any other code: negative, or not assigned by this version of the C ABI.
     Unknown(i32),

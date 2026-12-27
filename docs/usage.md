@@ -543,6 +543,26 @@ match verify(&public_key, b"message", &signature) {
 }
 ```
 
+### Verification with the `oxicrypt` crate
+
+```rust
+use oxicrypt::{Error, ecdsa_p256_signature_from_der};
+
+// `module` is what `Module::init` returned, and `der` the signature as a TLS
+// message or a certificate carries it. Any but the shortest DER encoding is
+// refused with InvalidInput.
+let signature = ecdsa_p256_signature_from_der(&der)?;  // [u8; 64] = r || s
+match module.ecdsa_p256_verify(&public_key, &message, &signature) {
+    Ok(()) => { /* the signature is valid */ }
+    Err(Error::SignatureInvalid) => { /* reject the message */ }
+    // As above: reject the message here too.
+    Err(e) => { /* reject the message and report e */ }
+}
+```
+
+The P-384 functions have the same form, with SHA-384, a 97-byte public key and
+a 96-byte signature.
+
 ## Ed25519
 
 ```rust
@@ -581,6 +601,25 @@ other use, derive keys from it with a method SP 800-56C Rev. 2 approves,
 such as the one-call HKDF, `HkdfSha256::derive` (§5.1). It is zeroized when
 `shared_secret` is dropped, so drop it once the keys are derived. The P-384
 functions have the same form.
+
+### ECDH with the `oxicrypt` crate
+
+```rust
+// `module` is what `Module::init` returned, and `drbg` an instantiated `Drbg`.
+let (key, public_key) = module.ecdh_p256_generate(&mut drbg)?;  // [u8; 65]
+let shared_secret = key.ecdh_shared_secret(&peer_public_key)?;  // consumes the key
+let z = shared_secret.as_bytes();  // &[u8; 32]
+```
+
+The library holds the private key and destroys it in the second call, whatever
+that returns, or when a key that was not used is dropped. After `fork` the child
+has its own copy of a key that was not used, and the library does not detect it.
+Use the key in one process only, and drop the copy in the other.
+
+Before any other use of the shared secret, derive keys from it with a method
+SP 800-56C Rev. 2 approves, such as the one-call HKDF, `Module::hkdf_sha256`
+(§5). It is zeroized when `shared_secret` is dropped, so drop it once the keys
+are derived. The P-384 functions have the same form.
 
 ## DH-3072 (finite-field key agreement)
 

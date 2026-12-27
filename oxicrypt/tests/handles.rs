@@ -1,4 +1,5 @@
-//! Each handle is freed when dropped.
+//! Each handle is freed when dropped, and that of an ECDH key also when a
+//! shared-secret call ends it.
 //!
 //! The library allocates a handle with the process's C allocator, which this
 //! test reads through glibc's `mallinfo2` (glibc 2.33 and later). Handles
@@ -156,28 +157,96 @@ fn one_free_each<T: core::fmt::Debug>(
     in_use: impl Fn() -> isize,
     name: &str,
     type_name: &str,
-    new: impl Fn() -> T,
+    new: impl FnMut() -> T,
+) {
+    one_free_each_of(N, in_use, name, type_name, new, drop);
+}
+
+/// [`one_free_each`] for `count` handles, each of which `end` takes.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn one_free_each_of<T: core::fmt::Debug>(
+    count: usize,
+    in_use: impl Fn() -> isize,
+    name: &str,
+    type_name: &str,
+    mut new: impl FnMut() -> T,
+    end: impl Fn(T),
 ) {
     assert_eq!(format!("{:?}", new()), type_name, "{name}");
     // A first round fills glibc's per-thread cache, whose freed blocks the
     // census counts as in use.
-    let mut kept: Vec<T> = (0..N).map(|_| new()).collect();
-    kept.clear();
+    let mut kept: Vec<T> = (0..count).map(|_| new()).collect();
+    kept.drain(..).for_each(&end);
     let before = in_use();
-    kept.extend((0..N).map(|_| new()));
+    kept.extend((0..count).map(|_| new()));
     let alive = in_use() - before;
     // Positive control: a handle holds at least the 28 bytes of the shortest
     // digest.
     assert!(
-        alive >= (N * 28) as isize,
-        "{name}: the census does not see the handles: {alive} bytes for {N}"
+        alive >= (count * 28) as isize,
+        "{name}: the census does not see the handles: {alive} bytes for {count}"
     );
-    kept.clear();
+    kept.drain(..).for_each(&end);
     let leaked = in_use() - before;
     assert!(
-        leaked * (N as isize) < alive,
-        "{name}: {leaked} bytes still allocated after dropping {N} handles of {alive} bytes"
+        leaked * (count as isize) < alive,
+        "{name}: {leaked} bytes still allocated after the end of {count} handles of {alive} bytes"
     );
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn ecdh_keys_are_freed_however_they_end() {
+    common::run_in_child("ecdh_keys_are_freed_however_they_end_child");
+}
+
+/// A key dropped unused, one that gave a shared secret and one whose peer
+/// key was refused.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "run by ecdh_keys_are_freed_however_they_end in a process where no other test allocates"]
+fn ecdh_keys_are_freed_however_they_end_child() {
+    /// Fewer than [`N`]: each key costs a key generation and its self-test.
+    const KEYS: usize = 200;
+
+    let Some(mallinfo2) = census::lookup(c"mallinfo2") else {
+        assert!(
+            !census::has_mallinfo2(),
+            "glibc 2.33 or later, but mallinfo2 was not found"
+        );
+        eprintln!("skipped: this glibc has no mallinfo2 (glibc 2.33 and later have it)");
+        return;
+    };
+    let in_use = || census::in_use(mallinfo2);
+    let m = common::init(oxicrypt::Profile::Unrestricted).unwrap();
+    let mut drbg = m.drbg(oxicrypt::DrbgKind::HmacSha384).unwrap();
+    drbg.instantiate(b"").unwrap();
+    let peer = m.ecdh_p256_generate(&mut drbg).unwrap().1;
+    for (name, peer) in [
+        ("P-256, not used", None),
+        ("P-256, used", Some((peer, true))),
+        ("P-256, refused", Some(([0; 65], false))),
+    ] {
+        let new = || m.ecdh_p256_generate(&mut drbg).unwrap().0;
+        one_free_each_of(KEYS, in_use, name, "EcdhP256PrivateKey", new, |key| {
+            if let Some((peer, serves)) = &peer {
+                assert_eq!(key.ecdh_shared_secret(peer).is_ok(), *serves);
+            }
+        });
+    }
+    let peer = m.ecdh_p384_generate(&mut drbg).unwrap().1;
+    for (name, peer) in [
+        ("P-384, not used", None),
+        ("P-384, used", Some((peer, true))),
+        ("P-384, refused", Some(([0; 97], false))),
+    ] {
+        let new = || m.ecdh_p384_generate(&mut drbg).unwrap().0;
+        one_free_each_of(KEYS, in_use, name, "EcdhP384PrivateKey", new, |key| {
+            if let Some((peer, serves)) = &peer {
+                assert_eq!(key.ecdh_shared_secret(peer).is_ok(), *serves);
+            }
+        });
+    }
 }
 
 /// Each of the 19 constructors' handles, fed a secret and dropped: every

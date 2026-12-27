@@ -472,7 +472,8 @@ jobs:
           env -u OXICRYPT_LIB_FINGERPRINT OXICRYPT_LIB_UNPINNED=1 \
             cargo test -p oxicrypt --color never 2>&1 | tee "$unpinned"
           # Fail closed on a run in which a test of the comparison, of the HMAC
-          # verification, of the TLS record keys or of the error texts did not
+          # verification, of the TLS record keys, of ECDH, of ECDSA
+          # verification, of the DER signatures or of the error texts did not
           # pass.
           for log in "$pinned" "$unpinned"; do
             for t in answers_on_an_operational_module refuses_on_a_module_not_operational \
@@ -495,6 +496,18 @@ jobs:
                      the_library_decides_every_refusal \
                      an_unwinding_panic_frees_the_keys \
                      no_freed_block_holds_the_key_or_the_content \
+                     two_parties_agree_on_z an_ecdh_key_debug_prints_only_the_type_name \
+                     rfc6979_signatures_verify a_changed_signature_is_signature_invalid \
+                     an_invalid_key_or_range_is_invalid_input \
+                     verification_refuses_a_range_that_der_accepts \
+                     an_invalid_peer_key_is_refused a_drbg_that_cannot_serve_is_refused \
+                     profiles_admit_their_curves ecc_on_a_module_not_operational_is_refused \
+                     each_ecc_code_has_its_result the_library_decides_every_ecc_refusal \
+                     each_ecdh_handle_is_freed_once ecdh_keys_are_freed_however_they_end \
+                     the_ecc_functions_are_wrapped tests::der_cases \
+                     tests::der_element_reads_no_long_form \
+                     tests::der_accepts_one_encoding_of_a_signature \
+                     tests::der_short_inputs \
                      length_error_texts key_exhausted_text; do
               grep -Eq "^test ${t} \.\.\. ok\$" "$log" \
                 || { echo "the oxicrypt run in $log did not pass $t" >&2; exit 1; }

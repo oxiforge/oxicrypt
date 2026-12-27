@@ -5,7 +5,8 @@
 //! ones present and no caller-seeded one; the AES functions: the per-mode
 //! key handle ones present and none of the `oxi_aes256_` family; the functions
 //! of the TLS record keys, each one named by the safe layer and in the
-//! crate's list of wrapped functions; the ML-DSA and ML-KEM functions, each
+//! crate's list of wrapped functions; the ECDH and ECDSA functions, each one
+//! wrapped or on a list of those that are not; the ML-DSA and ML-KEM functions, each
 //! one named by the safe layer; and the ABI number the crate is built
 //! against.
 
@@ -349,9 +350,27 @@ fn is_pq(name: &str) -> bool {
     name.starts_with("oxi_ml_dsa_") || name.starts_with("oxi_ml_kem_")
 }
 
-fn ops_source() -> String {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/ops.rs");
+fn crate_source(file: &str) -> String {
+    let path = format!("{}/src/{file}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(path).unwrap()
+}
+
+fn ops_source() -> String {
+    crate_source("ops.rs")
+}
+
+/// The functions that `keep` selects of the list of wrapped functions in the
+/// crate's documentation.
+fn documented_wrapped(keep: impl Fn(&String) -> bool) -> BTreeSet<String> {
+    let lib = crate_source("lib.rs");
+    let begin = lib.find("<!-- wrapped:begin -->").unwrap();
+    let end = lib.find("<!-- wrapped:end -->").unwrap();
+    lib[begin..end]
+        .lines()
+        .filter_map(|l| l.strip_prefix("//! - `")?.strip_suffix('`'))
+        .map(str::to_owned)
+        .filter(keep)
+        .collect()
 }
 
 /// `src` with every line comment and every block comment, nested or not,
@@ -478,26 +497,71 @@ fn the_tls_record_functions_are_wrapped() {
         .collect();
     assert_eq!(declared.len(), 12, "declared {declared:?}");
 
-    let source = |file: &str| {
-        let path = format!("{}/src/{file}", env!("CARGO_MANIFEST_DIR"));
-        std::fs::read_to_string(path).unwrap()
-    };
     assert_eq!(
-        named_functions(&source("tls_record.rs")),
+        named_functions(&crate_source("tls_record.rs")),
         declared,
         "the functions `oxicrypt::tls_record` names differ"
     );
+    assert_eq!(
+        documented_wrapped(is_record),
+        declared,
+        "the wrapped list differs"
+    );
+}
 
-    let lib = source("lib.rs");
-    let begin = lib.find("<!-- wrapped:begin -->").unwrap();
-    let end = lib.find("<!-- wrapped:end -->").unwrap();
-    let documented: BTreeSet<String> = lib[begin..end]
-        .lines()
-        .filter_map(|l| l.strip_prefix("//! - `")?.strip_suffix('`'))
-        .map(str::to_owned)
-        .filter(is_record)
+/// The functions of ECDH and ECDSA on P-256 and P-384 that have no wrapper,
+/// per curve, with `NNN` for the curve: those that refuse every call or are
+/// deprecated, then those of the ECDSA private key.
+const EC_NOT_WRAPPED: [&str; 7] = [
+    "oxi_ecdh_NNN_compute_shared_secret",
+    "oxi_ecdh_NNN_generate_keypair",
+    "oxi_ecdsa_NNN_sign_with_k",
+    "oxi_ecdsa_NNN_derive_public_key",
+    "oxi_ecdsa_NNN_private_key_new_generate",
+    "oxi_ecdsa_NNN_private_key_public_key",
+    "oxi_ecdsa_NNN_private_key_free",
+];
+
+/// Of the ECDH and ECDSA functions the header declares, `ops.rs` names the
+/// key agreement and the verification of each curve outside a comment, and
+/// the list of wrapped functions has the same. Every other one is in
+/// [`EC_NOT_WRAPPED`] or signs, so a function the header gains is noticed.
+#[test]
+fn the_ecc_functions_are_wrapped() {
+    let is_ecc = |n: &String| n.starts_with("oxi_ecdh_") || n.starts_with("oxi_ecdsa_");
+    let per_curve = |names: &[&str]| -> BTreeSet<String> {
+        ["p256", "p384"]
+            .iter()
+            .flat_map(|curve| names.iter().map(|n| n.replace("NNN", curve)))
+            .collect()
+    };
+    let wrapped = per_curve(&[
+        "oxi_ecdh_NNN_private_key_new_generate_rbg",
+        "oxi_ecdh_NNN_private_key_shared_secret",
+        "oxi_ecdh_NNN_private_key_free",
+        "oxi_ecdsa_NNN_verify",
+    ]);
+    let mut not_wrapped = per_curve(&EC_NOT_WRAPPED);
+    not_wrapped.extend([
+        "oxi_ecdsa_p256_private_key_sign_sha256".to_owned(),
+        "oxi_ecdsa_p384_private_key_sign_sha384".to_owned(),
+    ]);
+    assert_eq!((wrapped.len(), not_wrapped.len()), (8, 16));
+
+    let declared: BTreeSet<String> = header_function_names().into_iter().filter(is_ecc).collect();
+    let known: BTreeSet<String> = wrapped.union(&not_wrapped).cloned().collect();
+    assert_eq!(declared, known, "the header's functions differ");
+
+    let named: BTreeSet<String> = named_functions(&ops_source())
+        .into_iter()
+        .filter(is_ecc)
         .collect();
-    assert_eq!(documented, declared, "the wrapped list differs");
+    assert_eq!(named, wrapped, "the functions `oxicrypt::ops` names differ");
+    assert_eq!(
+        documented_wrapped(is_ecc),
+        wrapped,
+        "the wrapped list differs"
+    );
 }
 
 /// Whether `name` is a function of the digest, HMAC and SHAKE family, whose

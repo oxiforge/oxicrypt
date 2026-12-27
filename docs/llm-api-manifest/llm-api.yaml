@@ -2632,7 +2632,7 @@ types:
       - name: Internal
         description: "Code 255: the library could not allocate a handle or its staging memory, or met a case that should not happen; or the library reported a result that cannot be right."
       - name: SignatureInvalid
-        description: "Code 22 from a signature verification."
+        description: "Code 22 from a signature verification: the signature did not verify; ML-DSA verification also returns it for a signature or key that does not decode, while ECDSA verification returns InvalidInput for an invalid key and for an r or s out of range."
       - name: Unknown
         description: "Any other code."
       - name: LibraryAbi
@@ -2861,6 +2861,42 @@ types:
     module: oxicrypt
     kind: opaque
     description: "An AES-GCM key held by the library, with its sequence number, for the records of one direction of a TLS 1.2 connection, built to seal or to open and freed exactly once when dropped; Send and not Sync; what ends a key and what its caller has to do is in the header's documentation of OxiAesTls12Key."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: false
+
+  - name: EcdhP256PrivateKey
+    module: oxicrypt
+    kind: opaque
+    description: "The private key of one ECDH P-256 key agreement, held by the library, made by Module::ecdh_p256_generate and consumed by its ecdh_shared_secret, freed exactly once however it ends; no constructor from bytes and no accessor, not Clone, Send and not Sync; a child of fork has its own copy, which the library does not detect, so use the key in one process only and drop the copy in the other."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: false
+
+  - name: EcdhP384PrivateKey
+    module: oxicrypt
+    kind: opaque
+    description: "The private key of one ECDH P-384 key agreement, held by the library, made by Module::ecdh_p384_generate and consumed by its ecdh_shared_secret, freed exactly once however it ends; no constructor from bytes and no accessor, not Clone, Send and not Sync; a child of fork has its own copy, which the library does not detect, so use the key in one process only and drop the copy in the other."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: false
+
+  - name: EcdhP256SharedSecret
+    module: oxicrypt
+    kind: struct
+    description: "The 32-byte shared secret Z of a P-256 key agreement from EcdhP256PrivateKey::ecdh_shared_secret, read with as_bytes as the input of an approved key derivation, zeroed on drop, whose Debug prints only the type name and which implements no Clone, Copy, PartialEq or Hash."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: false
+
+  - name: EcdhP384SharedSecret
+    module: oxicrypt
+    kind: struct
+    description: "The 48-byte shared secret Z of a P-384 key agreement from EcdhP384PrivateKey::ecdh_shared_secret, read with as_bytes as the input of an approved key derivation, zeroed on drop, whose Debug prints only the type name and which implements no Clone, Copy, PartialEq or Hash."
     security:
       contains_secret: true
       zeroize_on_drop: true
@@ -34277,6 +34313,270 @@ functions:
     security:
       constant_time: false  # The library's oxi_secret_eq compares, and the evidence is the one given there. This method itself is not measured.
       handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::ecdh_p256_generate"
+    module: oxicrypt
+    description: "Generate a P-256 key pair for one key agreement (SP 800-56A Rev. 3 §5.6.1.2.2) from drbg; the private key stays in the library; calls oxi_ecdh_p256_private_key_new_generate_rbg."
+    signature: "pub fn Module::ecdh_p256_generate(&self, drbg: &mut Drbg) -> Result<(EcdhP256PrivateKey, [u8; 65]), Error>"
+    returns:
+      type: "Result<(EcdhP256PrivateKey, [u8; 65]), Error>"
+      description: "The private key and the public key for the peer, 0x04 || X || Y."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational, or failed during the call."
+        - name: Internal
+          condition: "The library could not allocate the handle."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit ECDH on P-256, or the DRBG."
+        - name: InvalidInput
+          condition: "The DRBG was instantiated in another process, as after fork; Drbg::instantiate in this process makes it usable."
+        - name: Uninstantiated
+          condition: "The DRBG was not instantiated."
+        - name: Busy
+          condition: "A reseed waited too long on the module's seed path, which another thread holds; retry after a pause."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed during a reseed; the module is then in its error state."
+        - name: RbgOutputRejected
+          condition: "The sampler rejected 64 draws."
+        - name: ConditionalTestFailed
+          condition: "The new pair failed its validation or its pairwise consistency test; the module is then in its error state."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
+    thread_safety: "not-thread-safe; Drbg is Send and not Sync"
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::ecdh_p384_generate"
+    module: oxicrypt
+    description: "Generate a P-384 key pair for one key agreement (SP 800-56A Rev. 3 §5.6.1.2.2) from drbg; the private key stays in the library; calls oxi_ecdh_p384_private_key_new_generate_rbg."
+    signature: "pub fn Module::ecdh_p384_generate(&self, drbg: &mut Drbg) -> Result<(EcdhP384PrivateKey, [u8; 97]), Error>"
+    returns:
+      type: "Result<(EcdhP384PrivateKey, [u8; 97]), Error>"
+      description: "The private key and the public key for the peer, 0x04 || X || Y."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational, or failed during the call."
+        - name: Internal
+          condition: "The library could not allocate the handle."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit ECDH on P-384, or the DRBG."
+        - name: InvalidInput
+          condition: "The DRBG was instantiated in another process, as after fork; Drbg::instantiate in this process makes it usable."
+        - name: RbgTooWeak
+          condition: "The DRBG's security strength is below 192 bits; nothing is drawn."
+        - name: Uninstantiated
+          condition: "The DRBG was not instantiated."
+        - name: Busy
+          condition: "A reseed waited too long on the module's seed path, which another thread holds; retry after a pause."
+        - name: EntropyUnavailable
+          condition: "The entropy source failed during a reseed; the module is then in its error state."
+        - name: RbgOutputRejected
+          condition: "The sampler rejected 64 draws."
+        - name: ConditionalTestFailed
+          condition: "The new pair failed its validation or its pairwise consistency test; the module is then in its error state."
+        - name: NullPointer
+          condition: "The library reported success without returning a handle."
+    thread_safety: "not-thread-safe; Drbg is Send and not Sync"
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "EcdhP256PrivateKey::ecdh_shared_secret"
+    module: oxicrypt
+    description: "Compute the P-256 shared secret Z with the peer's public key (SP 800-56A Rev. 3 §5.7.1.2) and destroy the key, whatever the result; calls oxi_ecdh_p256_private_key_shared_secret."
+    signature: "pub fn EcdhP256PrivateKey::ecdh_shared_secret(self, peer_public_key: &[u8; 65]) -> Result<EcdhP256SharedSecret, Error>"
+    returns:
+      type: "Result<EcdhP256SharedSecret, Error>"
+      description: "The 32-byte shared secret, zeroed when dropped."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational, or failed during the call."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit ECDH on P-256."
+        - name: InvalidInput
+          condition: "The peer's public key fails full validation (SP 800-56A Rev. 3 §5.6.2.3.3)."
+    thread_safety: "not-thread-safe; EcdhP256PrivateKey is Send and not Sync"
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "EcdhP384PrivateKey::ecdh_shared_secret"
+    module: oxicrypt
+    description: "Compute the P-384 shared secret Z with the peer's public key (SP 800-56A Rev. 3 §5.7.1.2) and destroy the key, whatever the result; calls oxi_ecdh_p384_private_key_shared_secret."
+    signature: "pub fn EcdhP384PrivateKey::ecdh_shared_secret(self, peer_public_key: &[u8; 97]) -> Result<EcdhP384SharedSecret, Error>"
+    returns:
+      type: "Result<EcdhP384SharedSecret, Error>"
+      description: "The 48-byte shared secret, zeroed when dropped."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational, or failed during the call."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit ECDH on P-384."
+        - name: InvalidInput
+          condition: "The peer's public key fails full validation (SP 800-56A Rev. 3 §5.6.2.3.3)."
+    thread_safety: "not-thread-safe; EcdhP384PrivateKey is Send and not Sync"
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "EcdhP256SharedSecret::from_bytes"
+    module: oxicrypt
+    description: "Take a copy of 32 bytes; the caller's array is the caller's to zero."
+    signature: "pub fn EcdhP256SharedSecret::from_bytes(bytes: &[u8; 32]) -> EcdhP256SharedSecret"
+    returns:
+      type: "EcdhP256SharedSecret"
+      description: "A copy, zeroed when dropped."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "EcdhP256SharedSecret::as_bytes"
+    module: oxicrypt
+    description: "The secret bytes."
+    signature: "pub fn EcdhP256SharedSecret::as_bytes(&self) -> &[u8; 32]"
+    returns:
+      type: "&[u8; 32]"
+      description: "The secret bytes."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "EcdhP384SharedSecret::from_bytes"
+    module: oxicrypt
+    description: "Take a copy of 48 bytes; the caller's array is the caller's to zero."
+    signature: "pub fn EcdhP384SharedSecret::from_bytes(bytes: &[u8; 48]) -> EcdhP384SharedSecret"
+    returns:
+      type: "EcdhP384SharedSecret"
+      description: "A copy, zeroed when dropped."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "EcdhP384SharedSecret::as_bytes"
+    module: oxicrypt
+    description: "The secret bytes."
+    signature: "pub fn EcdhP384SharedSecret::as_bytes(&self) -> &[u8; 48]"
+    returns:
+      type: "&[u8; 48]"
+      description: "The secret bytes."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "Module::ecdsa_p256_verify"
+    module: oxicrypt
+    description: "Verify an ECDSA P-256 signature r || s of message with SHA-256 (FIPS 186-5 §6.4.2); calls oxi_ecdsa_p256_verify."
+    signature: "pub fn Module::ecdsa_p256_verify(&self, public_key: &[u8; 65], message: &[u8], signature: &[u8; 64]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the signature verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational, or failed during the call."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit ECDSA verification on P-256."
+        - name: InvalidInput
+          condition: "The public key fails validation, r or s is outside [1, n - 1], or the message is longer than 2^61 - 1 bytes."
+        - name: SignatureInvalid
+          condition: "The signature does not verify."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::ecdsa_p384_verify"
+    module: oxicrypt
+    description: "Verify an ECDSA P-384 signature r || s of message with SHA-384 (FIPS 186-5 §6.4.2); calls oxi_ecdsa_p384_verify."
+    signature: "pub fn Module::ecdsa_p384_verify(&self, public_key: &[u8; 97], message: &[u8], signature: &[u8; 96]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the signature verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational, or failed during the call."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit ECDSA verification on P-384."
+        - name: InvalidInput
+          condition: "The public key fails validation, or r or s is outside [1, n - 1]."
+        - name: SignatureInvalid
+          condition: "The signature does not verify."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: ecdsa_p256_signature_from_der
+    module: oxicrypt
+    description: "The raw P-256 signature r || s from its DER ECDSA-Sig-Value, outside the module and in every module state; the range of r and s is checked by Module::ecdsa_p256_verify."
+    signature: "pub fn ecdsa_p256_signature_from_der(der: &[u8]) -> Result<[u8; 64], Error>"
+    returns:
+      type: "Result<[u8; 64], Error>"
+      description: "The raw signature."
+      error_variants:
+        - name: InvalidInput
+          condition: "der is not the shortest encoding of a sequence of two non-negative integers of at most 32 bytes of value each, with nothing after it."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: ecdsa_p256_signature_to_der
+    module: oxicrypt
+    description: "The DER ECDSA-Sig-Value of a raw P-256 signature r || s, in the one form ecdsa_p256_signature_from_der accepts, outside the module and in every module state."
+    signature: "pub fn ecdsa_p256_signature_to_der(raw: &[u8; 64]) -> Vec<u8>"
+    returns:
+      type: "Vec<u8>"
+      description: "The encoding, at most 72 bytes."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: ecdsa_p384_signature_from_der
+    module: oxicrypt
+    description: "The raw P-384 signature r || s from its DER ECDSA-Sig-Value, outside the module and in every module state; the range of r and s is checked by Module::ecdsa_p384_verify."
+    signature: "pub fn ecdsa_p384_signature_from_der(der: &[u8]) -> Result<[u8; 96], Error>"
+    returns:
+      type: "Result<[u8; 96], Error>"
+      description: "The raw signature."
+      error_variants:
+        - name: InvalidInput
+          condition: "der is not the shortest encoding of a sequence of two non-negative integers of at most 48 bytes of value each, with nothing after it."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: ecdsa_p384_signature_to_der
+    module: oxicrypt
+    description: "The DER ECDSA-Sig-Value of a raw P-384 signature r || s, in the one form ecdsa_p384_signature_from_der accepts, outside the module and in every module state."
+    signature: "pub fn ecdsa_p384_signature_to_der(raw: &[u8; 96]) -> Vec<u8>"
+    returns:
+      type: "Vec<u8>"
+      description: "The encoding, at most 104 bytes."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
       fips_approved: false
 
   - name: "Module::ml_dsa_44_keygen"

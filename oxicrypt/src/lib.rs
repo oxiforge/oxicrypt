@@ -144,6 +144,18 @@
 //! pair from it. A seed built with `from_bytes` is a private key imported
 //! into the module.
 //!
+//! ECDH and ECDSA verification are on P-256 and P-384.
+//! [`Module::ecdh_p256_generate`] and [`Module::ecdh_p384_generate`] take a
+//! [`Drbg`] and return the public key for the peer with a private key that
+//! stays inside the module, [`EcdhP256PrivateKey`] or [`EcdhP384PrivateKey`].
+//! Its `ecdh_shared_secret` method consumes it and returns the shared secret,
+//! [`EcdhP256SharedSecret`] or [`EcdhP384SharedSecret`], from which the caller
+//! derives keys. [`Module::ecdsa_p256_verify`] and
+//! [`Module::ecdsa_p384_verify`] take a raw signature `r || s`.
+//! [`ecdsa_p256_signature_from_der`], [`ecdsa_p256_signature_to_der`] and
+//! their P-384 forms convert it from and to the DER encoding TLS and
+//! certificates carry.
+//!
 //! The TLS key derivations are methods named for their TLS version and hash:
 //! the TLS 1.2 extended master secret (RFC 7627), returned as
 //! [`Tls12MasterSecret`], and the TLS 1.2 key block, with HMAC-SHA-256,
@@ -187,7 +199,8 @@
 //!
 //! Secrets the crate returns zero themselves when dropped (see
 //! [`HkdfSha256Prk`], [`HkdfSha384Prk`], [`Okm`], [`Tls12MasterSecret`], the ML-DSA secret keys, the ML-KEM
-//! decapsulation keys, [`SharedSecret`] and the seed types), as does the
+//! decapsulation keys, [`SharedSecret`], [`EcdhP256SharedSecret`],
+//! [`EcdhP384SharedSecret`] and the seed types), as does the
 //! [`Plaintext`] of [`Module::aes_gcm_open_vec`]; an output is
 //! exposed only when the library returned status 0.
 //!
@@ -493,6 +506,14 @@
 //! - `oxi_ml_kem_1024_expand_key`
 //! - `oxi_ml_kem_1024_encapsulate_rbg`
 //! - `oxi_ml_kem_1024_decapsulate`
+//! - `oxi_ecdh_p256_private_key_new_generate_rbg`
+//! - `oxi_ecdh_p256_private_key_shared_secret`
+//! - `oxi_ecdh_p256_private_key_free`
+//! - `oxi_ecdh_p384_private_key_new_generate_rbg`
+//! - `oxi_ecdh_p384_private_key_shared_secret`
+//! - `oxi_ecdh_p384_private_key_free`
+//! - `oxi_ecdsa_p256_verify`
+//! - `oxi_ecdsa_p384_verify`
 //! <!-- wrapped:end -->
 //!
 //! # Versions
@@ -541,13 +562,14 @@ pub use module::{
 };
 pub use ops::{
     AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, AesXtsKey, Drbg, DrbgKind,
-    GcmSealed,
+    EcdhP256PrivateKey, EcdhP384PrivateKey, GcmSealed, ecdsa_p256_signature_from_der,
+    ecdsa_p256_signature_to_der, ecdsa_p384_signature_from_der, ecdsa_p384_signature_to_der,
 };
 pub use secret::{
-    HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
-    MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
-    MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
-    Plaintext, SharedSecret, Tls12MasterSecret,
+    EcdhP256SharedSecret, EcdhP384SharedSecret, HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey,
+    MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey, MlDsa87Seed,
+    MlKem512DecapsulationKey, MlKem512Seed, MlKem768DecapsulationKey, MlKem768Seed,
+    MlKem1024DecapsulationKey, MlKem1024Seed, Okm, Plaintext, SharedSecret, Tls12MasterSecret,
 };
 pub use tls_record::{AesTls12Key, AesTls13Key};
 

@@ -7,10 +7,11 @@ use core::ptr::{self, NonNull};
 use crate::error::{Error, Site, status};
 use crate::module::{Module, check, is_operational};
 use crate::secret::{
-    HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
-    MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
-    MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
-    Plaintext, SharedSecret, Tls12MasterSecret, wipe,
+    EcdhP256SharedSecret, EcdhP384SharedSecret, HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey,
+    MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey, MlDsa87Seed,
+    MlKem512DecapsulationKey, MlKem512Seed, MlKem768DecapsulationKey, MlKem768Seed,
+    MlKem1024DecapsulationKey, MlKem1024Seed, Okm, Plaintext, SharedSecret, Tls12MasterSecret,
+    wipe,
 };
 use crate::sys;
 use crate::{
@@ -3101,4 +3102,471 @@ impl core::fmt::Debug for Drbg {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("Drbg")
     }
+}
+
+/// ECDH and ECDSA verification on P-256 and P-384. A public key is
+/// `0x04 || X || Y`, and a signature `r || s`, each half big-endian and as
+/// long as the curve's order.
+impl Module {
+    /// Generates a P-256 key pair for one key agreement (SP 800-56A Rev. 3
+    /// §5.6.1.2.2) from `drbg`: the private key, which the library holds, and
+    /// the public key for the peer.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`] unless the
+    /// module is operational; [`Error::Internal`] when the library has no
+    /// memory for the key; [`Error::AlgorithmRestricted`] when the active
+    /// profile does not admit ECDH on P-256, or the DRBG;
+    /// [`Error::InvalidInput`] for a DRBG instantiated in another process;
+    /// [`Error::Uninstantiated`] for one with no current instantiation; from a
+    /// reseed the DRBG starts, [`Error::Busy`] (retry after a pause) or
+    /// [`Error::EntropyUnavailable`], after which the module is in its error
+    /// state; [`Error::RbgOutputRejected`] when the sampler rejected 64 draws;
+    /// [`Error::ConditionalTestFailed`] when the new pair failed its
+    /// validation or its pairwise consistency test (FIPS 140-3 IG 10.3.A),
+    /// after which the module is in its error state;
+    /// [`Error::NotOperational`] when the module failed during the call; and
+    /// [`Error::NullPointer`] if the library reports success without returning
+    /// a handle.
+    pub fn ecdh_p256_generate(
+        &self,
+        drbg: &mut Drbg,
+    ) -> Result<(EcdhP256PrivateKey, [u8; 65]), Error> {
+        let mut public_key = [0u8; 65];
+        let mut handle = ptr::null_mut();
+        // SAFETY: U1; U4 for `drbg`; U3, `public_key` is the 65 bytes written;
+        // `handle` points to a live local.
+        let code = unsafe {
+            sys::oxi_ecdh_p256_private_key_new_generate_rbg(
+                drbg.ptr.as_ptr(),
+                public_key.as_mut_ptr(),
+                &raw mut handle,
+            )
+        };
+        let ptr = owned(code, handle)?.as_ptr();
+        Ok((EcdhP256PrivateKey { ptr }, public_key))
+    }
+
+    /// Generates a P-384 key pair for one key agreement (SP 800-56A Rev. 3
+    /// §5.6.1.2.2) from `drbg`, as [`Module::ecdh_p256_generate`] does on
+    /// P-256.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::ecdh_p256_generate`] in the same order, for P-384,
+    /// and [`Error::RbgTooWeak`] before [`Error::Uninstantiated`], for a DRBG
+    /// of less than 192 bits of security strength.
+    pub fn ecdh_p384_generate(
+        &self,
+        drbg: &mut Drbg,
+    ) -> Result<(EcdhP384PrivateKey, [u8; 97]), Error> {
+        let mut public_key = [0u8; 97];
+        let mut handle = ptr::null_mut();
+        // SAFETY: U1; U4 for `drbg`; U3, `public_key` is the 97 bytes written;
+        // `handle` points to a live local.
+        let code = unsafe {
+            sys::oxi_ecdh_p384_private_key_new_generate_rbg(
+                drbg.ptr.as_ptr(),
+                public_key.as_mut_ptr(),
+                &raw mut handle,
+            )
+        };
+        let ptr = owned(code, handle)?.as_ptr();
+        Ok((EcdhP384PrivateKey { ptr }, public_key))
+    }
+
+    /// Verifies an ECDSA P-256 signature of `message` with SHA-256
+    /// (FIPS 186-5 §6.4.2). A TLS signature is DER, which
+    /// [`ecdsa_p256_signature_from_der`] converts.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`] unless the
+    /// module is operational; [`Error::AlgorithmRestricted`] when the active
+    /// profile does not admit ECDSA verification on P-256;
+    /// [`Error::NotOperational`] when the module failed during the call;
+    /// [`Error::InvalidInput`] for a public key that fails validation, an `r`
+    /// or `s` outside [1, n − 1], or a message longer than 2^61 − 1 bytes;
+    /// [`Error::SignatureInvalid`] for a signature that does not verify, and
+    /// for nothing else.
+    pub fn ecdsa_p256_verify(
+        &self,
+        public_key: &[u8; 65],
+        message: &[u8],
+        signature: &[u8; 64],
+    ) -> Result<(), Error> {
+        // SAFETY: U1; U3, `public_key` and `signature` are the lengths the
+        // function reads, fixed by their types; U2 for `message`.
+        let code = unsafe {
+            sys::oxi_ecdsa_p256_verify(
+                public_key.as_ptr(),
+                input(message),
+                message.len(),
+                signature.as_ptr(),
+            )
+        };
+        status(code, Site::SignatureVerify)
+    }
+
+    /// Verifies an ECDSA P-384 signature of `message` with SHA-384
+    /// (FIPS 186-5 §6.4.2). A TLS signature is DER, which
+    /// [`ecdsa_p384_signature_from_der`] converts.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::ecdsa_p256_verify`] in the same order, for P-384.
+    /// The length bound of SHA-384 is out of a slice's reach.
+    pub fn ecdsa_p384_verify(
+        &self,
+        public_key: &[u8; 97],
+        message: &[u8],
+        signature: &[u8; 96],
+    ) -> Result<(), Error> {
+        // SAFETY: U1; U3, `public_key` and `signature` are the lengths the
+        // function reads, fixed by their types; U2 for `message`.
+        let code = unsafe {
+            sys::oxi_ecdsa_p384_verify(
+                public_key.as_ptr(),
+                input(message),
+                message.len(),
+                signature.as_ptr(),
+            )
+        };
+        status(code, Site::SignatureVerify)
+    }
+}
+
+/// The private key of one ECDH P-256 key agreement, held by the library, from
+/// [`Module::ecdh_p256_generate`]. Its bytes cannot be read or supplied.
+///
+/// [`ecdh_shared_secret`](Self::ecdh_shared_secret) consumes it. A key that is
+/// not used is freed when dropped. The library zeroizes it either way.
+///
+/// After `fork` the child has its own copy of a key that was not used, and
+/// the library does not detect it. Use the key in one process only, and drop
+/// the copy in the other.
+///
+/// One key serves one agreement:
+/// ```compile_fail,E0382
+/// fn twice(key: oxicrypt::EcdhP256PrivateKey, peer: &[u8; 65]) {
+///     let _ = key.ecdh_shared_secret(peer);
+///     let _ = key.ecdh_shared_secret(peer);
+/// }
+/// ```
+/// ```
+/// fn once(key: oxicrypt::EcdhP256PrivateKey, peer: &[u8; 65]) {
+///     let _ = key.ecdh_shared_secret(peer);
+/// }
+/// ```
+/// It is not `Clone`:
+/// ```compile_fail,E0599
+/// fn copy(key: oxicrypt::EcdhP256PrivateKey) {
+///     let _ = key.clone();
+/// }
+/// ```
+/// A public key of the other curve cannot reach it:
+/// ```compile_fail,E0308
+/// fn crossed(key: oxicrypt::EcdhP256PrivateKey, peer: &[u8; 97]) {
+///     let _ = key.ecdh_shared_secret(peer);
+/// }
+/// ```
+/// It can move to another thread but not be shared between threads:
+/// ```compile_fail,E0277
+/// fn share(key: &oxicrypt::EcdhP256PrivateKey) {
+///     std::thread::scope(|s| {
+///         s.spawn(|| format!("{key:?}"));
+///     });
+/// }
+/// ```
+/// ```
+/// fn hand_over(key: oxicrypt::EcdhP256PrivateKey, peer: &[u8; 65]) {
+///     std::thread::scope(|s| {
+///         s.spawn(move || key.ecdh_shared_secret(peer));
+///     });
+/// }
+/// ```
+pub struct EcdhP256PrivateKey {
+    /// The live handle, or NULL once the library has consumed it.
+    ptr: *mut sys::OxiEcdhP256PrivateKey,
+}
+
+// SAFETY: U7, the handle is private to this type, which is not `Sync`, so
+// moving it to another thread moves its sole user.
+unsafe impl Send for EcdhP256PrivateKey {}
+
+impl EcdhP256PrivateKey {
+    /// Computes the shared secret `Z` with the peer's public key (SP 800-56A
+    /// Rev. 3 §5.7.1.2) and destroys the key, whatever the result.
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`] unless the
+    /// module is operational; [`Error::AlgorithmRestricted`] when the active
+    /// profile does not admit ECDH on P-256; [`Error::NotOperational`] when
+    /// the module failed during the call; [`Error::InvalidInput`] when the
+    /// peer's public key fails full validation (SP 800-56A Rev. 3
+    /// §5.6.2.3.3).
+    pub fn ecdh_shared_secret(
+        mut self,
+        peer_public_key: &[u8; 65],
+    ) -> Result<EcdhP256SharedSecret, Error> {
+        let mut z = EcdhP256SharedSecret::zeroed();
+        // SAFETY: U1; U4, the library frees the handle and writes NULL to
+        // `self.ptr`; U3, `peer_public_key` is the 65 bytes read and `z.bytes`
+        // the 32 written, owned by the zeroing type.
+        let code = unsafe {
+            sys::oxi_ecdh_p256_private_key_shared_secret(
+                &raw mut self.ptr,
+                peer_public_key.as_ptr(),
+                z.bytes.as_mut_ptr(),
+            )
+        };
+        check(code)?;
+        Ok(z)
+    }
+}
+
+impl Drop for EcdhP256PrivateKey {
+    fn drop(&mut self) {
+        // SAFETY: U4, `ptr` is the handle of a successful constructor, or NULL
+        // once the library has freed it, which `_free` accepts.
+        unsafe { sys::oxi_ecdh_p256_private_key_free(self.ptr) };
+    }
+}
+
+impl core::fmt::Debug for EcdhP256PrivateKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("EcdhP256PrivateKey")
+    }
+}
+
+/// The private key of one ECDH P-384 key agreement, held by the library, from
+/// [`Module::ecdh_p384_generate`]. Its bytes cannot be read or supplied.
+///
+/// [`ecdh_shared_secret`](Self::ecdh_shared_secret) consumes it. A key that is
+/// not used is freed when dropped. The library zeroizes it either way.
+///
+/// After `fork` the child has its own copy of a key that was not used, and
+/// the library does not detect it. Use the key in one process only, and drop
+/// the copy in the other.
+///
+/// One key serves one agreement:
+/// ```compile_fail,E0382
+/// fn twice(key: oxicrypt::EcdhP384PrivateKey, peer: &[u8; 97]) {
+///     let _ = key.ecdh_shared_secret(peer);
+///     let _ = key.ecdh_shared_secret(peer);
+/// }
+/// ```
+/// ```
+/// fn once(key: oxicrypt::EcdhP384PrivateKey, peer: &[u8; 97]) {
+///     let _ = key.ecdh_shared_secret(peer);
+/// }
+/// ```
+/// It is not `Clone`:
+/// ```compile_fail,E0599
+/// fn copy(key: oxicrypt::EcdhP384PrivateKey) {
+///     let _ = key.clone();
+/// }
+/// ```
+/// A public key of the other curve cannot reach it:
+/// ```compile_fail,E0308
+/// fn crossed(key: oxicrypt::EcdhP384PrivateKey, peer: &[u8; 65]) {
+///     let _ = key.ecdh_shared_secret(peer);
+/// }
+/// ```
+/// It can move to another thread but not be shared between threads:
+/// ```compile_fail,E0277
+/// fn share(key: &oxicrypt::EcdhP384PrivateKey) {
+///     std::thread::scope(|s| {
+///         s.spawn(|| format!("{key:?}"));
+///     });
+/// }
+/// ```
+/// ```
+/// fn hand_over(key: oxicrypt::EcdhP384PrivateKey, peer: &[u8; 97]) {
+///     std::thread::scope(|s| {
+///         s.spawn(move || key.ecdh_shared_secret(peer));
+///     });
+/// }
+/// ```
+pub struct EcdhP384PrivateKey {
+    /// The live handle, or NULL once the library has consumed it.
+    ptr: *mut sys::OxiEcdhP384PrivateKey,
+}
+
+// SAFETY: U7, the handle is private to this type, which is not `Sync`, so
+// moving it to another thread moves its sole user.
+unsafe impl Send for EcdhP384PrivateKey {}
+
+impl EcdhP384PrivateKey {
+    /// Computes the shared secret `Z` with the peer's public key (SP 800-56A
+    /// Rev. 3 §5.7.1.2) and destroys the key, whatever the result.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`EcdhP256PrivateKey::ecdh_shared_secret`] in the same order,
+    /// for P-384.
+    pub fn ecdh_shared_secret(
+        mut self,
+        peer_public_key: &[u8; 97],
+    ) -> Result<EcdhP384SharedSecret, Error> {
+        let mut z = EcdhP384SharedSecret::zeroed();
+        // SAFETY: U1; U4, the library frees the handle and writes NULL to
+        // `self.ptr`; U3, `peer_public_key` is the 97 bytes read and `z.bytes`
+        // the 48 written, owned by the zeroing type.
+        let code = unsafe {
+            sys::oxi_ecdh_p384_private_key_shared_secret(
+                &raw mut self.ptr,
+                peer_public_key.as_ptr(),
+                z.bytes.as_mut_ptr(),
+            )
+        };
+        check(code)?;
+        Ok(z)
+    }
+}
+
+impl Drop for EcdhP384PrivateKey {
+    fn drop(&mut self) {
+        // SAFETY: U4, `ptr` is the handle of a successful constructor, or NULL
+        // once the library has freed it, which `_free` accepts.
+        unsafe { sys::oxi_ecdh_p384_private_key_free(self.ptr) };
+    }
+}
+
+impl core::fmt::Debug for EcdhP384PrivateKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("EcdhP384PrivateKey")
+    }
+}
+
+/// The DER tag of an INTEGER.
+const DER_INTEGER: u8 = 0x02;
+/// The DER tag of a SEQUENCE.
+const DER_SEQUENCE: u8 = 0x30;
+/// The first length byte that is not a length itself: DER uses it only for
+/// a content of 128 bytes or more.
+const DER_LONG_FORM: u8 = 0x80;
+
+/// The content of the element of `tag` that `der` starts with, and what
+/// follows the element. `None` for another tag, a length in long form and a
+/// content that runs past the end.
+pub(crate) fn der_element(der: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+    match der {
+        [t, len, rest @ ..] if *t == tag && *len < DER_LONG_FORM => {
+            rest.split_at_checked(usize::from(*len))
+        }
+        _ => None,
+    }
+}
+
+/// Reads the INTEGER that `der` starts with into `field`, big-endian and
+/// right-aligned, and returns what follows it. `field` holds zeros. `None`
+/// unless it is the shortest encoding of a non-negative integer that fits
+/// `field`.
+fn der_integer<'a>(der: &'a [u8], field: &mut [u8]) -> Option<&'a [u8]> {
+    let (content, rest) = der_element(der, DER_INTEGER)?;
+    let value = match content {
+        // The zero byte is needed before a value whose first bit is set.
+        [0, value @ ..] if value.first().is_some_and(|b| *b >= 0x80) => value,
+        // Not an integer; a negative one; a zero byte that is not needed.
+        [] | [0x80..=0xFF, ..] | [0, _, ..] => return None,
+        value => value,
+    };
+    let start = field.len().checked_sub(value.len())?;
+    field.get_mut(start..)?.copy_from_slice(value);
+    Some(rest)
+}
+
+/// The raw signature `r || s`, each of `HALF` bytes, from its DER encoding.
+fn signature_from_der<const HALF: usize, const LEN: usize>(der: &[u8]) -> Result<[u8; LEN], Error> {
+    const { assert!(LEN == 2 * HALF) };
+    let mut raw = [0u8; LEN];
+    let (r, s) = raw.split_at_mut(HALF);
+    let decoded = match der_element(der, DER_SEQUENCE) {
+        Some((integers, [])) => der_integer(integers, r).and_then(|rest| der_integer(rest, s)),
+        _ => None,
+    };
+    match decoded {
+        Some([]) => Ok(raw),
+        _ => Err(Error::InvalidInput),
+    }
+}
+
+/// The DER element of `tag` with `content`, which is under 128 bytes, so its
+/// length is one byte.
+fn der_encoded(tag: u8, content: &[u8]) -> Vec<u8> {
+    let [len, ..] = content.len().to_le_bytes();
+    let mut der = vec![tag, len];
+    der.extend_from_slice(content);
+    der
+}
+
+/// The DER encoding of the raw signature `r || s`, each of `HALF` bytes.
+fn signature_to_der<const HALF: usize, const LEN: usize>(raw: &[u8; LEN]) -> Vec<u8> {
+    // Each integer is at most a tag, a length, a zero byte and its half.
+    const { assert!(LEN == 2 * HALF && LEN + 6 < DER_LONG_FORM as usize) };
+    let (r, s) = raw.split_at(HALF);
+    let mut integers = Vec::new();
+    for half in [r, s] {
+        let mut value: Vec<u8> = half.iter().copied().skip_while(|b| *b == 0).collect();
+        // Zero is one zero byte, and a set first bit would mean a negative
+        // integer.
+        if value.first().is_none_or(|b| *b >= 0x80) {
+            value.insert(0, 0);
+        }
+        integers.extend(der_encoded(DER_INTEGER, &value));
+    }
+    der_encoded(DER_SEQUENCE, &integers)
+}
+
+/// The raw P-256 signature `r || s` from the DER `ECDSA-Sig-Value` a TLS
+/// message or a certificate carries (RFC 8446 §4.2.3; SEC 1 §C.5, without the
+/// optional fields `a` and `y`).
+///
+/// This runs outside the module and in every module state. It checks the
+/// encoding only: [`Module::ecdsa_p256_verify`] refuses an `r` or `s` that is
+/// 0 or not below the curve's order.
+///
+/// # Errors
+///
+/// [`Error::InvalidInput`] unless `der` is the shortest encoding of a
+/// sequence of two non-negative integers, each of at most 32 bytes of value,
+/// with nothing after it.
+pub fn ecdsa_p256_signature_from_der(der: &[u8]) -> Result<[u8; 64], Error> {
+    signature_from_der::<32, 64>(der)
+}
+
+/// The DER `ECDSA-Sig-Value` of the raw P-256 signature `r || s`, in the one
+/// form [`ecdsa_p256_signature_from_der`] accepts, at most 72 bytes. This runs
+/// outside the module and in every module state.
+#[must_use]
+pub fn ecdsa_p256_signature_to_der(raw: &[u8; 64]) -> Vec<u8> {
+    signature_to_der::<32, 64>(raw)
+}
+
+/// The raw P-384 signature `r || s` from the DER `ECDSA-Sig-Value` a TLS
+/// message or a certificate carries (RFC 8446 §4.2.3; SEC 1 §C.5, without the
+/// optional fields `a` and `y`).
+///
+/// This runs outside the module and in every module state. It checks the
+/// encoding only: [`Module::ecdsa_p384_verify`] refuses an `r` or `s` that is
+/// 0 or not below the curve's order.
+///
+/// # Errors
+///
+/// [`Error::InvalidInput`] unless `der` is the shortest encoding of a
+/// sequence of two non-negative integers, each of at most 48 bytes of value,
+/// with nothing after it.
+pub fn ecdsa_p384_signature_from_der(der: &[u8]) -> Result<[u8; 96], Error> {
+    signature_from_der::<48, 96>(der)
+}
+
+/// The DER `ECDSA-Sig-Value` of the raw P-384 signature `r || s`, in the one
+/// form [`ecdsa_p384_signature_from_der`] accepts, at most 104 bytes. This
+/// runs outside the module and in every module state.
+#[must_use]
+pub fn ecdsa_p384_signature_to_der(raw: &[u8; 96]) -> Vec<u8> {
+    signature_to_der::<48, 96>(raw)
 }

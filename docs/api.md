@@ -622,6 +622,16 @@ at the crate root.
 default-off `testing-interfaces` feature, for the ACVP tests, as do the two
 functions the constant-time harness measures. No shipped build enables it.
 
+### Verification with the `oxicrypt` crate
+
+| Function | Description |
+|----------|-------------|
+| `Module::ecdsa_p256_verify(public_key, message, signature)`, `Module::ecdsa_p384_verify(...)` | `Ok(())`, `Error::SignatureInvalid` for a signature that does not verify, or `Error::InvalidInput` for an invalid key or an `r` or `s` out of range |
+| `ecdsa_p256_signature_from_der(der)`, `ecdsa_p384_signature_from_der(der)` | The raw signature `r \|\| s` from the DER form TLS and certificates carry; `Error::InvalidInput` for any but the shortest encoding |
+| `ecdsa_p256_signature_to_der(raw)`, `ecdsa_p384_signature_to_der(raw)` | The DER form of a raw signature |
+
+The DER functions run outside the module and call no C function.
+
 ## Ed25519 — `oxicrypt_eddsa`
 
 ### Key handle
@@ -645,6 +655,12 @@ functions the constant-time harness measures. No shipped build enables it.
 |----------|-------------|
 | `generate_keypair_p256(rbg)`, `generate_keypair_p384(rbg)` | The private key of one key agreement, in a type that gives no access to its bytes, and the public key for the peer |
 | `compute_shared_secret_p256(key, peer_public_key)`, `compute_shared_secret_p384(key, peer_public_key)` | SP 800-56A Rev. 3 §5.7.1.2: the shared secret `Z`, in a type that is zeroized on drop; takes the key by value and destroys it |
+
+In the `oxicrypt` crate, `Module::ecdh_p256_generate(drbg)` and
+`Module::ecdh_p384_generate(drbg)` return an `EcdhP256PrivateKey` or
+`EcdhP384PrivateKey` with the public key. `ecdh_shared_secret(peer_public_key)`
+on that key consumes it and returns an `EcdhP256SharedSecret` or
+`EcdhP384SharedSecret`, zeroized on drop.
 
 ## KDF — `oxicrypt_kdf`
 

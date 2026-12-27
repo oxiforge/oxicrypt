@@ -197,7 +197,7 @@ The ML-KEM shared secret is 32 bytes for every parameter set.
 
 Freeing a DRBG handle with `oxi_drbg_free` zeroizes its state. **Open:** whether the Go, Node.js and Python runtimes ever move or copy the buffers the examples zeroize, which the examples assume they do not. Probe: each runtime's documentation of its allocator for those types (Go heap objects, Node.js `Buffer` backing stores, `ctypes` buffers).
 
-**Encodings.** The library produces and accepts only the raw byte strings of FIPS 203, FIPS 204 and the other algorithms' standards. An application that needs PEM, DER, SubjectPublicKeyInfo or PKCS#8 wraps and unwraps the raw bytes itself, or with an encoding library outside the module, and passes the module only the raw key. Unwrapping happens outside the boundary, so treat a private key decoded from a file as an imported key, as for a stored seed.
+**Encodings.** The library produces and accepts only the raw byte strings of FIPS 203, FIPS 204 and the other algorithms' standards. An application that needs PEM, DER, SubjectPublicKeyInfo or PKCS#8 wraps and unwraps the raw bytes itself, or with an encoding library outside the module, and passes the module only the raw key. For the DER form of an ECDSA signature, the `oxicrypt` crate has `ecdsa_p256_signature_from_der`, `ecdsa_p256_signature_to_der` and their P-384 forms, which also run outside the module. Unwrapping happens outside the boundary, so treat a private key decoded from a file as an imported key, as for a stored seed.
 
 ## From a shared secret to traffic keys
 

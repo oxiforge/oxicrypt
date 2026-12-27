@@ -16,14 +16,19 @@ use std::path::PathBuf;
 use crate::error::{Error, Site};
 use crate::module::{Fingerprint, IntegrityStatus, Profile, manifest_library_version};
 use crate::secret::{
-    HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
-    MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
-    MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
-    Plaintext, SharedSecret, Tls12MasterSecret, wipe,
+    EcdhP256SharedSecret, EcdhP384SharedSecret, HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey,
+    MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey, MlDsa87Seed,
+    MlKem512DecapsulationKey, MlKem512Seed, MlKem768DecapsulationKey, MlKem768Seed,
+    MlKem1024DecapsulationKey, MlKem1024Seed, Okm, Plaintext, SharedSecret, Tls12MasterSecret,
+    wipe,
 };
 
 #[path = "../build/select.rs"]
 mod select;
+
+#[path = "../tests/common/rfc6979.rs"]
+#[allow(dead_code)]
+mod rfc6979;
 
 fn workspace_file(rel: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -579,6 +584,18 @@ fn stack_secrets_zero_themselves_on_drop() {
     assert!(before.iter().all(|b| *b == 0x3C), "positive control");
     assert!(after.iter().all(|b| *b == 0));
 
+    let z = EcdhP256SharedSecret::from_bytes(&[0x5E; 32]);
+    assert_eq!(z.as_bytes(), &[0x5E; 32]);
+    let (before, after) = observe_drop!(EcdhP256SharedSecret, z, 32);
+    assert!(before.iter().all(|b| *b == 0x5E), "positive control");
+    assert!(after.iter().all(|b| *b == 0));
+
+    let z = EcdhP384SharedSecret::from_bytes(&[0x5E; 48]);
+    assert_eq!(z.as_bytes(), &[0x5E; 48]);
+    let (before, after) = observe_drop!(EcdhP384SharedSecret, z, 48);
+    assert!(before.iter().all(|b| *b == 0x5E), "positive control");
+    assert!(after.iter().all(|b| *b == 0));
+
     let (before, after) = observe_drop!(MlDsa44Seed, MlDsa44Seed::from_bytes(&[0x7E; 32]), 32);
     assert!(before.iter().all(|b| *b == 0x7E), "positive control");
     assert!(after.iter().all(|b| *b == 0));
@@ -874,6 +891,8 @@ fn secret_debug_prints_only_the_type_name() {
         format!("{:?}", HkdfSha256Prk::from_bytes(&[1; 32])),
         format!("{:?}", HkdfSha384Prk::from_bytes(&[1; 48])),
         format!("{:?}", SharedSecret::from_bytes(&[1; 32])),
+        format!("{:?}", EcdhP256SharedSecret::from_bytes(&[1; 32])),
+        format!("{:?}", EcdhP384SharedSecret::from_bytes(&[1; 48])),
         format!("{:?}", MlDsa44Seed::from_bytes(&[1; 32])),
         format!("{:?}", MlDsa65Seed::from_bytes(&[1; 32])),
         format!("{:?}", MlDsa87Seed::from_bytes(&[1; 32])),
@@ -903,6 +922,8 @@ fn secret_debug_prints_only_the_type_name() {
             "HkdfSha256Prk",
             "HkdfSha384Prk",
             "SharedSecret",
+            "EcdhP256SharedSecret",
+            "EcdhP384SharedSecret",
             "MlDsa44Seed",
             "MlDsa65Seed",
             "MlDsa87Seed",
@@ -941,14 +962,14 @@ macro_rules! assert_not_impl {
 
 mod forbidden_traits {
     use crate::secret::{
-        HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey, MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed,
-        MlDsa87SecretKey, MlDsa87Seed, MlKem512DecapsulationKey, MlKem512Seed,
-        MlKem768DecapsulationKey, MlKem768Seed, MlKem1024DecapsulationKey, MlKem1024Seed, Okm,
-        Plaintext, SharedSecret, Tls12MasterSecret,
+        EcdhP256SharedSecret, EcdhP384SharedSecret, HkdfSha256Prk, HkdfSha384Prk, MlDsa44SecretKey,
+        MlDsa44Seed, MlDsa65SecretKey, MlDsa65Seed, MlDsa87SecretKey, MlDsa87Seed,
+        MlKem512DecapsulationKey, MlKem512Seed, MlKem768DecapsulationKey, MlKem768Seed,
+        MlKem1024DecapsulationKey, MlKem1024Seed, Okm, Plaintext, SharedSecret, Tls12MasterSecret,
     };
     use crate::{
         AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, AesTls12Key, AesTls13Key,
-        AesXtsKey, Drbg,
+        AesXtsKey, Drbg, EcdhP256PrivateKey, EcdhP384PrivateKey,
     };
     use core::hash::Hash;
 
@@ -962,6 +983,10 @@ mod forbidden_traits {
     assert_not_impl!(AesTls13Key: Clone, Copy, Sync);
     assert_not_impl!(AesTls12Key: Clone, Copy, Sync);
     assert_not_impl!(Drbg: Clone, Copy, Sync);
+    assert_not_impl!(EcdhP256PrivateKey: Clone, Copy, Sync, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(EcdhP384PrivateKey: Clone, Copy, Sync, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(EcdhP256SharedSecret: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+    assert_not_impl!(EcdhP384SharedSecret: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(HkdfSha256Prk: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(HkdfSha384Prk: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(Okm: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
@@ -980,6 +1005,269 @@ mod forbidden_traits {
     assert_not_impl!(MlKem512DecapsulationKey: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(MlKem768DecapsulationKey: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
     assert_not_impl!(MlKem1024DecapsulationKey: Clone, Copy, PartialEq, Hash, core::fmt::Display, core::ops::Deref, AsRef<[u8]>);
+}
+
+// ----- DER signatures -----
+
+/// One curve's conversions, over slices.
+struct DerCurve {
+    name: &'static str,
+    /// The bytes of `r`, and of `s`, in a raw signature.
+    width: usize,
+    from_der: fn(&[u8]) -> Result<Vec<u8>, Error>,
+    to_der: fn(&[u8]) -> Vec<u8>,
+    rfc: &'static rfc6979::Vectors,
+}
+
+const DER_CURVES: [DerCurve; 2] = [
+    DerCurve {
+        name: "P-256",
+        width: 32,
+        from_der: |der| crate::ecdsa_p256_signature_from_der(der).map(|raw| raw.to_vec()),
+        to_der: |raw| crate::ecdsa_p256_signature_to_der(raw.try_into().unwrap()),
+        rfc: &rfc6979::P256,
+    },
+    DerCurve {
+        name: "P-384",
+        width: 48,
+        from_der: |der| crate::ecdsa_p384_signature_from_der(der).map(|raw| raw.to_vec()),
+        to_der: |raw| crate::ecdsa_p384_signature_to_der(raw.try_into().unwrap()),
+        rfc: &rfc6979::P384,
+    },
+];
+
+fn unhex(text: &str) -> Vec<u8> {
+    let digit = |at: usize| u8::from_str_radix(&text[at..at + 2], 16).unwrap();
+    (0..text.len()).step_by(2).map(digit).collect()
+}
+
+/// An element of `tag`, with its length in one byte.
+fn element(tag: u8, content: &[u8]) -> Vec<u8> {
+    let len = u8::try_from(content.len()).unwrap();
+    [&[tag, len], content].concat()
+}
+
+/// A SEQUENCE of `parts`.
+fn sequence(parts: &[&[u8]]) -> Vec<u8> {
+    element(0x30, &parts.concat())
+}
+
+/// `value` as a half of a raw signature.
+fn half(width: usize, value: &[u8]) -> Vec<u8> {
+    [&vec![0; width - value.len()], value].concat()
+}
+
+/// The encodings to accept, with their raw signatures: those of RFC 6979,
+/// and each value below in both places beside a 1.
+fn accepted(curve: &DerCurve) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let w = curve.width;
+    let n = u8::try_from(w).unwrap();
+    let full = |first: u8| [vec![first], vec![0xFF; w - 1]].concat();
+    let integers = [
+        (vec![2, 1, 0], vec![0]),
+        (vec![2, 1, 1], vec![1]),
+        (vec![2, 1, 0x7F], vec![0x7F]),
+        (vec![2, 2, 0, 0x80], vec![0x80]),
+        (vec![2, 2, 1, 0], vec![1, 0]),
+        // The value one byte short of the width, and the largest of the
+        // width with a first bit of 0 and of 1.
+        (
+            [vec![2, n, 0], vec![0xFF; w - 1]].concat(),
+            vec![0xFF; w - 1],
+        ),
+        ([vec![2, n], full(0x7F)].concat(), full(0x7F)),
+        ([vec![2, n + 1, 0], full(0xFF)].concat(), full(0xFF)),
+    ];
+    let one: &[u8] = &[2, 1, 1];
+    let mut cases = Vec::new();
+    for (integer, value) in &integers {
+        let (value, unit) = (half(w, value), half(w, &[1]));
+        cases.push((sequence(&[integer, one]), [&value[..], &unit].concat()));
+        cases.push((sequence(&[one, integer]), [&unit[..], &value].concat()));
+    }
+    for signed in &curve.rfc.signed {
+        cases.push((unhex(&signed.der()), unhex(&signed.raw())));
+    }
+    cases
+}
+
+/// The encodings to refuse, each with the rule it breaks. The length of the
+/// sequence is right unless it is what the case is about.
+fn refused(curve: &DerCurve) -> Vec<(&'static str, Vec<u8>)> {
+    let w = curve.width;
+    let n = u8::try_from(w).unwrap();
+    let one: &[u8] = &[2, 1, 1];
+    let integers: [(&str, Vec<u8>); 20] = [
+        ("tag 03", vec![3, 1, 1]),
+        ("tag 82", vec![0x82, 1, 1]),
+        ("tag 00", vec![0, 1, 1]),
+        ("a zero byte before 01", vec![2, 2, 0, 1]),
+        ("a zero byte before 00", vec![2, 2, 0, 0]),
+        ("two zero bytes before 80", vec![2, 3, 0, 0, 0x80]),
+        (
+            "a zero byte before the width with a first bit of 0",
+            element(2, &[vec![0, 0x7F], vec![0xFF; w - 1]].concat()),
+        ),
+        ("negative, one byte", vec![2, 1, 0x80]),
+        ("-1", vec![2, 1, 0xFF]),
+        ("negative, the width", element(2, &vec![0xFF; w])),
+        ("no content", vec![2, 0]),
+        (
+            "one value byte over the width",
+            element(2, &[vec![1], vec![0; w]].concat()),
+        ),
+        (
+            "one value byte over the width, first bit of 1",
+            element(2, &[vec![0, 0x80], vec![0; w]].concat()),
+        ),
+        ("length 81 01", vec![2, 0x81, 1, 1]),
+        (
+            "the width, length 81",
+            [vec![2, 0x81, n, 0x7F], vec![0xFF; w - 1]].concat(),
+        ),
+        ("length 82 00 01", vec![2, 0x82, 0, 1, 1]),
+        ("indefinite length", vec![2, 0x80, 1, 0, 0]),
+        ("a length past the end", vec![2, 0x7F, 1]),
+        ("a length one past the end", vec![2, 2]),
+        ("a tag alone", vec![2]),
+    ];
+    let mut cases = Vec::new();
+    for (name, integer) in &integers {
+        cases.push((*name, sequence(&[integer, one])));
+        cases.push((*name, sequence(&[one, integer])));
+    }
+
+    let sample = unhex(&curve.rfc.signed[0].der());
+    let (len, integers) = (sample[1], &sample[2..]);
+    let headed = |head: &[u8]| [head, integers].concat();
+    cases.extend([
+        ("empty", vec![]),
+        ("a sequence tag alone", vec![0x30]),
+        ("an empty sequence", vec![0x30, 0]),
+        ("one integer", sequence(&[one])),
+        ("sequence tag 31", headed(&[0x31, len])),
+        ("sequence tag 10", headed(&[0x10, len])),
+        ("sequence length one less", headed(&[0x30, len - 1])),
+        ("sequence length one more", headed(&[0x30, len + 1])),
+        ("sequence length 81", headed(&[0x30, 0x81, len])),
+        ("sequence length 82 00", headed(&[0x30, 0x82, 0, len])),
+        (
+            "indefinite sequence",
+            [headed(&[0x30, 0x80]), vec![0, 0]].concat(),
+        ),
+        (
+            "81 before 129 bytes",
+            [headed(&[0x30, 0x81]), vec![0; 129 - usize::from(len)]].concat(),
+        ),
+        ("a zero byte after", [&sample[..], &[0]].concat()),
+        ("a byte after", [&sample[..], &[1]].concat()),
+        ("a zero byte after s", sequence(&[integers, &[0]])),
+        ("a NULL after s", sequence(&[integers, &[5, 0]])),
+        ("a third integer", sequence(&[integers, one])),
+        ("a sequence in a sequence", sequence(&[&sample])),
+    ]);
+    if w == 32 {
+        let p384 = unhex(&rfc6979::P384.signed[0].der());
+        cases.push(("a P-384 signature", p384));
+    }
+    cases
+}
+
+#[test]
+fn der_cases() {
+    for curve in &DER_CURVES {
+        let name = curve.name;
+        let cases = accepted(curve);
+        assert_eq!(cases.len(), 18, "{name}");
+        for (der, raw) in &cases {
+            assert_eq!((curve.from_der)(der).as_ref(), Ok(raw), "{name} {der:02X?}");
+            assert_eq!((curve.to_der)(raw), *der, "{name} {raw:02X?}");
+        }
+        let cases = refused(curve);
+        let expected = if curve.width == 32 { 59 } else { 58 };
+        assert_eq!(cases.len(), expected, "{name}");
+        for (rule, der) in &cases {
+            let got = (curve.from_der)(der);
+            assert_eq!(got, Err(Error::InvalidInput), "{name}, {rule}: {der:02X?}");
+        }
+    }
+}
+
+/// The length of an element is one byte below 80. No signature reaches a
+/// content of 128 bytes, so this calls the reader of one element.
+#[test]
+fn der_element_reads_no_long_form() {
+    for len in 0..=u8::MAX {
+        let der = element(2, &vec![1; usize::from(len)]);
+        let expected = (len < 0x80).then(|| der.split_at(2).1);
+        let got = crate::ops::der_element(&der, 2);
+        assert_eq!(got.map(|(content, _)| content), expected, "{len:02X}");
+        assert!(got.is_none_or(|(_, rest)| rest.is_empty()), "{len:02X}");
+    }
+}
+
+/// A signature has one accepted encoding: whatever `from_der` accepts,
+/// `to_der` gives back. The inputs are each encoding of [`accepted`] with one
+/// byte set to each value, cut or extended to each length up to 130 bytes
+/// more, and cut inside the sequence, whose length is then right.
+#[test]
+fn der_accepts_one_encoding_of_a_signature() {
+    for curve in &DER_CURVES {
+        let name = curve.name;
+        for (der, _) in accepted(curve) {
+            let mut same = 0;
+            for at in 0..der.len() {
+                for byte in 0..=u8::MAX {
+                    let mut changed = der.clone();
+                    changed[at] = byte;
+                    if let Ok(raw) = (curve.from_der)(&changed) {
+                        assert_eq!((curve.to_der)(&raw), changed, "{name}");
+                        same += usize::from(changed == der);
+                    }
+                }
+            }
+            assert_eq!(same, der.len(), "control: {name} {der:02X?}");
+            for fill in [0, 1, 0xFF] {
+                for len in 0..=der.len() + 130 {
+                    let mut resized = der.clone();
+                    resized.resize(len, fill);
+                    let accepted = (curve.from_der)(&resized).is_ok();
+                    assert_eq!(accepted, len == der.len(), "{name} {len} {der:02X?}");
+                }
+            }
+            for len in 0..=der.len() - 2 {
+                let cut = sequence(&[&der[2..2 + len]]);
+                let accepted = (curve.from_der)(&cut).is_ok();
+                assert_eq!(accepted, cut == der, "{name} {cut:02X?}");
+            }
+        }
+    }
+}
+
+/// Every input of up to 5 of these bytes, and every 6 of them as the content
+/// of a sequence. The only signatures among them are `02 01 r 02 01 s` with
+/// both values under 80.
+#[test]
+#[allow(clippy::integer_division)]
+fn der_short_inputs() {
+    const BYTES: [u8; 10] = [0, 1, 2, 3, 6, 0x30, 0x7F, 0x80, 0x81, 0xFF];
+    for curve in &DER_CURVES {
+        let mut accepted = 0;
+        for len in 0..=6 {
+            for index in 0..BYTES.len().pow(len) {
+                let digits = (0..len).map(|place| BYTES[index / BYTES.len().pow(place) % 10]);
+                let mut der: Vec<u8> = digits.collect();
+                if len == 6 {
+                    der.splice(0..0, [0x30, 6]);
+                }
+                if let Ok(raw) = (curve.from_der)(&der) {
+                    assert_eq!((curve.to_der)(&raw), der, "{}", curve.name);
+                    accepted += 1;
+                }
+            }
+        }
+        assert_eq!(accepted, 7 * 7, "{}", curve.name);
+    }
 }
 
 // ----- the integrity detail text -----
