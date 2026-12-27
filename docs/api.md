@@ -19,7 +19,7 @@ build the rustdoc with `cargo doc --workspace --no-deps`.
 | `oxicrypt-kdf` | SP 800-108 KBKDF, HKDF, PBKDF2 | Yes |
 | `oxicrypt-tls-kdf` | TLS 1.2 KDF with the extended master secret (RFC 7627), TLS 1.3 KDF (RFC 8446 §7.1) | Yes |
 | `oxicrypt-rsa` | RSA-2048 sign/verify/encrypt/decrypt/keygen | Yes |
-| `oxicrypt-ecdsa` | ECDSA P-256 sign/verify/keygen | Yes |
+| `oxicrypt-ecdsa` | ECDSA P-256 and P-384 sign/verify/keygen | Yes |
 | `oxicrypt-ecdh` | ECDH P-256 and P-384 key generation and shared secret | Yes |
 | `oxicrypt-eddsa` | Ed25519 sign/verify/keygen | Yes |
 | `oxicrypt-dh` | Finite-field DH-3072 (RFC 3526 Group 15) | Yes |
@@ -610,7 +610,17 @@ and reseed return the module's `Error` directly.
 |----------|-------------|
 | `verify(pk, msg, sig)` | Verify ECDSA-P256-SHA256 signature: `Ok(())`, `SignatureError::Mismatch`, or `SignatureError::Module` with the module's refusal, `InvalidInput` for an invalid key or signature encoding |
 | `derive_public_key(d)` | Compute Q = d * G |
-| `sign_with_k(d, msg, k)` | Sign with explicit k (KAT use) |
+
+P-384 has the same functions in the module `p384_ecdsa`, with SHA-384, and
+its key handle `EcdsaP384PrivateKey`, which signs with `sign_sha384`, is also
+at the crate root.
+
+`sign_with_k`, which takes the per-message secret from the caller,
+`verify_internal`, which is `verify` without the profile check,
+`validate_public_key`, which validates a public key alone, and
+`private_scalar`, which reads a private key, compile only with the
+default-off `testing-interfaces` feature, for the ACVP tests, as do the two
+functions the constant-time harness measures. No shipped build enables it.
 
 ## Ed25519 — `oxicrypt_eddsa`
 

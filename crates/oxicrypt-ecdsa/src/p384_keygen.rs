@@ -4,10 +4,12 @@
 //!
 //! The sampler is the one [`crate::p256_keygen`] describes, on draws of
 //! 48 bytes. A draw is rejected with probability below `2^(−190)`.
+//!
+//! [`RBG_STRENGTH_BITS`] is all that another crate can name here.
 
 use oxicrypt_module::{Error, Rbg, RbgError, require_self_test_started};
 
-use crate::p384_ecdsa::{PRIVATE_KEY_LEN, PUBLIC_KEY_LEN, derive_public_key_internal};
+use crate::p384_ecdsa::{PRIVATE_KEY_LEN, PUBLIC_KEY_LEN, derive_public_key_guarded};
 use crate::wipe::{WipedLimbs, wipe_bytes};
 
 /// The most draws the sampler makes in one call.
@@ -44,8 +46,7 @@ pub const RBG_STRENGTH_BITS: u32 = 192;
 /// own error if a draw fails; [`Error::Rbg`] with
 /// [`RbgError::OutputRejected`] after 64 rejected draws. The module stays
 /// operational after a rejection.
-#[doc(hidden)]
-pub fn sample_scalar_internal<R: Rbg>(drbg: &mut R) -> Result<[u8; PRIVATE_KEY_LEN], Error> {
+pub(crate) fn sample_scalar_internal<R: Rbg>(drbg: &mut R) -> Result<[u8; PRIVATE_KEY_LEN], Error> {
     require_self_test_started()?;
     if drbg.strength_bits() < RBG_STRENGTH_BITS {
         return Err(Error::RbgTooWeak);
@@ -120,13 +121,12 @@ fn add_one(draw: &mut [u8; PRIVATE_KEY_LEN]) {
 /// Those of [`sample_scalar_internal`]. When the derivation of the public
 /// key fails, `d` is zeroized before the error returns (unproven: no test
 /// observes the cleared memory).
-#[doc(hidden)]
-pub fn generate_p384_internal<R: Rbg>(
+pub(crate) fn generate_p384_internal<R: Rbg>(
     drbg: &mut R,
 ) -> Result<([u8; PRIVATE_KEY_LEN], [u8; PUBLIC_KEY_LEN]), Error> {
     require_self_test_started()?;
     let mut d = sample_scalar_internal(drbg)?;
-    match derive_public_key_internal(&d) {
+    match derive_public_key_guarded(&d) {
         Ok(pk) => Ok((d, pk)),
         Err(e) => {
             oxicrypt_zeroize::zeroize(&mut d);

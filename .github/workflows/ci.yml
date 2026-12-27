@@ -275,10 +275,10 @@ jobs:
   # The ML-DSA, ML-KEM and SLH-DSA integration tests call the internal
   # functions that FIPS 204 §6, FIPS 203 §3.3 and FIPS 205 §9 restrict to
   # testing, which compile only with `testing-interfaces`; without it their
-  # binaries are empty. The ECDH primitives on a private key the caller
-  # supplies stand behind the same feature in `oxicrypt-ecdsa` and
-  # `oxicrypt-ecdh`. Each
-  # package runs on its own, so the feature is enabled on that crate directly
+  # binaries are empty. The ECDH and ECDSA functions that take a private key,
+  # a per-message secret or a scalar for vectors and timing stand behind the
+  # same feature in `oxicrypt-ecdsa` and `oxicrypt-ecdh`. Each package runs on
+  # its own, so the feature is enabled on that crate directly
   # rather than through another crate's features. Fail closed on a run that
   # passes no test, and on an integration binary that passes none. The output
   # is uncoloured, since the workflow-wide CARGO_TERM_COLOR splits the lines
@@ -342,7 +342,11 @@ jobs:
           log="$RUNNER_TEMP/nextest-ecdsa-testing-interfaces.log"
           cargo nextest run -p oxicrypt-ecdsa --features testing-interfaces --color never 2>&1 | tee "$log"
           for t in ecdh::tests::the_testing_interface_answers_during_the_self_tests \
-                   ecdh::tests::rfc5903_in_both_directions; do
+                   ecdh::tests::rfc5903_in_both_directions \
+                   internal_admits_self_test_and_casts_run \
+                   internal_refuses_in_error_after_failed_init \
+                   internal_refuses_in_integrity_unverified \
+                   internal_refuses_in_power_off; do
             grep -Eq "PASS \[.*\] .*oxicrypt-ecdsa.* ${t}\$" "$log" \
               || { echo "the oxicrypt-ecdsa testing-interfaces run did not pass $t" >&2; exit 1; }
           done
@@ -553,7 +557,9 @@ jobs:
         run: rustup toolchain install nightly --profile minimal
       # One package to a command, so that no other package turns a feature on.
       # rustdoc prints a result line for each of its runs, so the passed
-      # counts are summed. Fail closed on a package that passes no doctest.
+      # counts are summed. Fail closed on a package that passes no doctest, and
+      # on an ECDSA or ECDH run that passes fewer than its probes and trait
+      # doctests.
       - name: doctests-nightly
         if: ${{ !cancelled() }}
         run: |
@@ -561,7 +567,8 @@ jobs:
           for run in oxicrypt: oxicrypt-aes: oxicrypt-cmac: oxicrypt-drbg: oxicrypt-ecdh: oxicrypt-ecdsa: \
                      oxicrypt-hmac: oxicrypt-module: oxicrypt-sha: oxicrypt-xof: \
                      oxicrypt-aes:testing-interfaces oxicrypt-cmac:testing-interfaces \
-                     oxicrypt-drbg:testing-interfaces \
+                     oxicrypt-drbg:testing-interfaces oxicrypt-ecdh:testing-interfaces \
+                     oxicrypt-ecdsa:testing-interfaces \
                      oxicrypt-hmac:fault-injection oxicrypt-sha:fault-injection; do
             pkg="${run%%:*}"; feature="${run##*:}"
             if scripts/gate-scope.sh --unaffected "$pkg"; then continue; fi
@@ -570,7 +577,8 @@ jobs:
             n="$({ grep -Eo 'test result: ok\. [0-9]+ passed' "$log" || true; } \
               | awk '{s += $4} END {print s + 0}')"
             echo "$pkg (${feature:-default features}): $n doctests passed on nightly"
-            [ "$n" -gt 0 ] || { echo "$pkg (${feature:-default features}) passed no doctest on nightly" >&2; exit 1; }
+            case "$pkg" in oxicrypt-ecdsa) min=47 ;; oxicrypt-ecdh) min=40 ;; *) min=1 ;; esac
+            [ "$n" -ge "$min" ] || { echo "$pkg (${feature:-default features}) passed $n doctests on nightly, expected at least $min" >&2; exit 1; }
           done
 
   build:
@@ -1153,6 +1161,13 @@ jobs:
             grep -Eq "PASS \[.*\] .*oxicrypt-ecdsa.* ${t}\$" "$log" \
               || { echo "the oxicrypt-ecdsa fault-injection run did not pass $t" >&2; exit 1; }
           done
+      # With `testing-interfaces` as well, the same tests also cover
+      # `verify_internal` and `validate_public_key` after a failure.
+      - name: cargo nextest run -p oxicrypt-ecdsa --features fault-injection,testing-interfaces --test verify_state_check
+        if: ${{ !cancelled() }}
+        run: |
+          if scripts/gate-scope.sh --unaffected oxicrypt-ecdsa; then exit 0; fi
+          cargo nextest run -p oxicrypt-ecdsa --features fault-injection,testing-interfaces --test verify_state_check
       - name: cargo clippy -p oxicrypt-ecdsa --features fault-injection
         if: ${{ !cancelled() }}
         run: |

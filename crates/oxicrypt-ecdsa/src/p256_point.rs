@@ -78,13 +78,15 @@ const G_Y_BYTES: [u8; 32] = [
 /// A point on P-256 in Jacobian coordinates.
 ///
 /// The limbs of the three coordinates are zeroized on drop, `Debug` prints
-/// the type name alone, and the type is neither `Copy` nor `Clone`:
+/// the type name alone, and the type is neither `Copy` nor `Clone`, which
+/// `assert_not_implemented` of the `wipe` module proves. The type is
+/// private to this crate, which is what this block shows:
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail,E0603
 /// fn needs_clone<T: Clone>(_: &T) {}
 /// needs_clone(&oxicrypt_ecdsa::p256_point::Point::generator());
 /// ```
-pub struct Point {
+pub(crate) struct Point {
     // `ManuallyDrop`, so that the point's own `Drop` wipes each coordinate
     // once and the coordinate's does not wipe it again.
     x: ManuallyDrop<Fp>,
@@ -119,13 +121,13 @@ impl Point {
     }
 
     /// The point at infinity, `Z = 0`, with `X = Y = 1`.
-    pub const fn identity() -> Point {
+    pub(crate) const fn identity() -> Point {
         Point::new(Fp::ONE, Fp::ONE, Fp::ZERO)
     }
 
     /// The generator `G`, decoded from its SEC1 byte constants. Both are
     /// less than `p`, so the fallback to `Fp::ZERO` is not reached.
-    pub fn generator() -> Point {
+    pub(crate) fn generator() -> Point {
         let x = Fp::from_bytes(&G_X_BYTES).unwrap_or(Fp::ZERO);
         let y = Fp::from_bytes(&G_Y_BYTES).unwrap_or(Fp::ZERO);
         Point::new(x, y, Fp::ONE)
@@ -133,7 +135,7 @@ impl Point {
 
     /// Test for the point at infinity, without a branch. Returns `1` if
     /// `self` is the identity, `0` otherwise.
-    pub fn is_identity(&self) -> u8 {
+    pub(crate) fn is_identity(&self) -> u8 {
         self.z.is_zero()
     }
 
@@ -143,7 +145,7 @@ impl Point {
     ///
     /// For public coordinates; [`Point::to_affine_into`] is for secret
     /// ones.
-    pub fn to_affine(&self) -> Option<(Fp, Fp)> {
+    pub(crate) fn to_affine(&self) -> Option<(Fp, Fp)> {
         let mut out = Some((Fp::ZERO, Fp::ZERO));
         let (x, y) = out.as_mut()?;
         self.to_affine_into(x, y)?;
@@ -153,7 +155,7 @@ impl Point {
     /// [`Point::to_affine`], written to `x` and `y`, which the identity
     /// leaves as they were.
     #[must_use]
-    pub fn to_affine_into(&self, x: &mut Fp, y: &mut Fp) -> Option<()> {
+    pub(crate) fn to_affine_into(&self, x: &mut Fp, y: &mut Fp) -> Option<()> {
         if self.is_identity() == 1 {
             return None;
         }
@@ -172,7 +174,7 @@ impl Point {
     /// `dbl-2001-b`). Handles the identity correctly: doubling the
     /// identity returns the identity because every output is
     /// multiplied by `Z` (which is zero).
-    pub fn double(&self) -> Point {
+    pub(crate) fn double(&self) -> Point {
         let mut out = Point::identity();
         self.double_into(&mut out);
         out
@@ -230,7 +232,7 @@ impl Point {
     ///
     /// It branches on those cases, so it is for public operands. A secret
     /// scalar goes through [`Point::mul`], which does not call it.
-    pub fn add_mixed(&self, other_x: &Fp, other_y: &Fp) -> Point {
+    pub(crate) fn add_mixed(&self, other_x: &Fp, other_y: &Fp) -> Point {
         if self.is_identity() == 1 {
             return Point::new(other_x.duplicate(), other_y.duplicate(), Fp::ONE);
         }
@@ -358,7 +360,7 @@ impl Point {
     /// identity returns early.
     ///
     /// For a public result; [`Point::mul_into`] is for a secret one.
-    pub fn mul(&self, k: &Scalar) -> Point {
+    pub(crate) fn mul(&self, k: &Scalar) -> Point {
         let mut out = Point::identity();
         self.mul_into(k, &mut out);
         out
@@ -366,7 +368,7 @@ impl Point {
 
     /// [`Point::mul`], written to `out`, whatever `out` held. An identity
     /// `self` gives the identity.
-    pub fn mul_into(&self, k: &Scalar, out: &mut Point) {
+    pub(crate) fn mul_into(&self, k: &Scalar, out: &mut Point) {
         *out = Point::identity();
         let Some((ax, ay)) = self.to_affine() else {
             return;
@@ -388,16 +390,9 @@ impl Point {
         }
     }
 
-    /// Conditional select by mask on three coordinates. Callers must pass
+    /// Conditional select by mask on three coordinates, written to `out`:
+    /// `a` if `choice == 0`, `b` if `choice == 1`. Callers must pass
     /// `choice ∈ {0, 1}`.
-    #[inline]
-    pub fn conditional_select(a: &Point, b: &Point, choice: u8) -> Point {
-        let mut out = Point::identity();
-        Point::conditional_select_into(a, b, choice, &mut out);
-        out
-    }
-
-    /// [`Point::conditional_select`], written to `out`.
     #[inline]
     fn conditional_select_into(a: &Point, b: &Point, choice: u8, out: &mut Point) {
         Fp::conditional_select_into(&a.x, &b.x, choice, &mut out.x);
@@ -444,7 +439,7 @@ impl Point {
     ///
     /// It is step 3 of the public-key validation of SP 800-56Ar3
     /// §5.6.2.3.3, whose inputs are public.
-    pub fn is_on_curve_affine(x: &Fp, y: &Fp) -> u8 {
+    pub(crate) fn is_on_curve_affine(x: &Fp, y: &Fp) -> u8 {
         // lhs = y^2
         let lhs = y.square();
         // rhs = x^3 - 3x + b = x*(x^2 - 3) + b
@@ -468,7 +463,7 @@ impl Point {
     ///
     /// Returns the decoded [`Point`] with `Z = 1`, or `None` when a step
     /// fails.
-    pub fn from_sec1_uncompressed_validated(pk_bytes: &[u8; 65]) -> Option<Point> {
+    pub(crate) fn from_sec1_uncompressed_validated(pk_bytes: &[u8; 65]) -> Option<Point> {
         Self::decode_validated(pk_bytes)
     }
 

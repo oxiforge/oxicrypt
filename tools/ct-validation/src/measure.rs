@@ -61,7 +61,8 @@ pub fn strict_rerun_config(cfg: &RunConfig) -> RunConfig {
 ///
 /// The `&[u8]` argument is whatever "secret input" means for this
 /// target. For `mont2048::pow_secret` it's a 256-byte secret
-/// exponent. For `p256_point::mul` it's a 32-byte secret scalar.
+/// exponent. For `p256_ecdsa::scalar_mul` it's a 32-byte secret
+/// scalar.
 /// For OAEP decode it's a 96-byte seed-and-plaintext pair, from which
 /// the target builds the encoded message.
 pub type TargetFn<'a> = Box<dyn FnMut(&[u8]) + 'a>;

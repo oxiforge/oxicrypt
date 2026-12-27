@@ -11,9 +11,8 @@
 //! `u64` limbs. Loop bounds (limb count, bit length of `n - 2`) are
 //! public parameters, and reductions select by mask. The
 //! `ecdsa_p256_scalar_invert` target of `tools/ct-validation` times
-//! [`Scalar::invert`]. No target reaches [`Scalar::add`],
-//! [`Scalar::sub`] or [`Scalar::neg`]: their constant time is unproven.
-//! [`Scalar::from_bytes`] returns early on a value `>= n`.
+//! [`Scalar::invert`]. No target reaches [`Scalar::add_into`]: its
+//! constant time is unproven. [`Scalar::from_bytes`] returns early on a value `>= n`.
 //!
 //! The structure mirrors [`crate::p256_field`] — the arithmetic differs
 //! only in the modulus `N`, the Montgomery multiplier `-n^(-1) mod 2^64`,
@@ -79,7 +78,7 @@ const R2_MOD_N: [u64; 4] = [
 ];
 
 // ------------------------------------------------------------------
-// Public type
+// The scalar
 // ------------------------------------------------------------------
 
 /// An element of the P-256 scalar field `Z/nZ` in Montgomery form.
@@ -89,13 +88,15 @@ const R2_MOD_N: [u64; 4] = [
 /// big-endian byte strings (the SEC1 scalar encoding) and this type.
 ///
 /// The limbs are zeroized on drop, `Debug` prints the type name alone,
-/// and the type is neither `Copy` nor `Clone`:
+/// and the type is neither `Copy` nor `Clone`, which
+/// `assert_not_implemented` of the `wipe` module proves. The type is
+/// private to this crate, which is what this block shows:
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail,E0603
 /// fn needs_clone<T: Clone>(_: &T) {}
-/// needs_clone(&oxicrypt_ecdsa::p256_scalar::Scalar::ONE);
+/// needs_clone(&oxicrypt_ecdsa::p256_scalar::Scalar::ZERO);
 /// ```
-pub struct Scalar {
+pub(crate) struct Scalar {
     limbs: [u64; 4],
 }
 
@@ -114,10 +115,11 @@ impl core::fmt::Debug for Scalar {
 
 impl Scalar {
     /// The additive identity (`0`).
-    pub const ZERO: Scalar = Scalar { limbs: [0; 4] };
+    pub(crate) const ZERO: Scalar = Scalar { limbs: [0; 4] };
 
     /// The multiplicative identity (`1`). Stored as `R mod n`.
-    pub const ONE: Scalar = Scalar { limbs: R_MOD_N };
+    #[cfg(test)]
+    pub(crate) const ONE: Scalar = Scalar { limbs: R_MOD_N };
 
     /// Decode a big-endian 32-byte scalar encoding, rejecting values
     /// `>= n`.
@@ -129,7 +131,7 @@ impl Scalar {
     ///
     /// For a public scalar; [`Scalar::from_bytes_into`] is for a secret
     /// one.
-    pub fn from_bytes(bytes: &[u8; 32]) -> Option<Scalar> {
+    pub(crate) fn from_bytes(bytes: &[u8; 32]) -> Option<Scalar> {
         let mut out = Some(Scalar::ZERO);
         Scalar::from_bytes_into(bytes, out.as_mut()?)?;
         out
@@ -139,7 +141,7 @@ impl Scalar {
     /// leaves as it was. The source takes the same steps for every value
     /// below `n` (unproven for the compiled code: no test reads it).
     #[must_use]
-    pub fn from_bytes_into(bytes: &[u8; 32], out: &mut Scalar) -> Option<()> {
+    pub(crate) fn from_bytes_into(bytes: &[u8; 32], out: &mut Scalar) -> Option<()> {
         let mut raw = Wiped::<4>::new(WipedLimbs::Working);
         for i in 0..4 {
             let off = 24 - 8 * i;
@@ -178,7 +180,7 @@ impl Scalar {
     /// serves the integer `e` of step 2, which enters only arithmetic
     /// mod `n` (step 9). Unlike [`Scalar::from_bytes`], it never
     /// rejects the input.
-    pub fn from_bytes_reduced(bytes: &[u8; 32]) -> Scalar {
+    pub(crate) fn from_bytes_reduced(bytes: &[u8; 32]) -> Scalar {
         let mut raw = Wiped::<4>::new(WipedLimbs::Working);
         for i in 0..4 {
             let off = 24 - 8 * i;
@@ -210,7 +212,7 @@ impl Scalar {
 
     /// Encode to a big-endian 32-byte string, the canonical SEC1
     /// scalar representation.
-    pub fn to_bytes(&self) -> [u8; 32] {
+    pub(crate) fn to_bytes(&self) -> [u8; 32] {
         let mut canonical = Wiped::new(WipedLimbs::Canonical);
         self.write_canonical(&mut canonical);
 
@@ -222,14 +224,15 @@ impl Scalar {
         out
     }
 
-    /// Scalar addition, `self + other mod n`.
-    pub fn add(&self, other: &Scalar) -> Scalar {
+    /// [`Scalar::add_into`], by value.
+    #[cfg(test)]
+    pub(crate) fn add(&self, other: &Scalar) -> Scalar {
         let mut out = Scalar::ZERO;
         self.add_into(other, &mut out);
         out
     }
 
-    /// [`Scalar::add`], written to `out`.
+    /// Scalar addition, `self + other mod n`, written to `out`.
     pub(crate) fn add_into(&self, other: &Scalar, out: &mut Scalar) {
         let mut sum = Wiped::<4>::new(WipedLimbs::Working);
         let mut carry: u128 = 0;
@@ -241,8 +244,9 @@ impl Scalar {
         cond_sub_n(&sum.limbs, carry as u64, &mut out.limbs);
     }
 
-    /// Scalar subtraction, `self - other mod n`.
-    pub fn sub(&self, other: &Scalar) -> Scalar {
+    /// Scalar subtraction, `self - other mod n`, for the tests.
+    #[cfg(test)]
+    pub(crate) fn sub(&self, other: &Scalar) -> Scalar {
         let mut out = Scalar::ZERO;
         let mut borrow: u128 = 0;
         for i in 0..4 {
@@ -262,13 +266,14 @@ impl Scalar {
         out
     }
 
-    /// Scalar negation, `-self mod n`.
-    pub fn neg(&self) -> Scalar {
+    /// Scalar negation, `-self mod n`, for the tests.
+    #[cfg(test)]
+    pub(crate) fn neg(&self) -> Scalar {
         Scalar::ZERO.sub(self)
     }
 
     /// Scalar multiplication via Montgomery multiplication.
-    pub fn mul(&self, other: &Scalar) -> Scalar {
+    pub(crate) fn mul(&self, other: &Scalar) -> Scalar {
         let mut out = Scalar::ZERO;
         self.mul_into(other, &mut out);
         out
@@ -279,17 +284,12 @@ impl Scalar {
         mont_mul(&self.limbs, &other.limbs, &mut out.limbs);
     }
 
-    /// Scalar squaring, through [`Scalar::mul`].
-    pub fn square(&self) -> Scalar {
-        self.mul(self)
-    }
-
     /// Multiplicative inverse via Fermat's little theorem:
     /// `self^(n-2) mod n`.
     ///
     /// Returns `Scalar::ZERO` if `self == 0`. ECDSA sign/verify treat
     /// zero as an error condition separately.
-    pub fn invert(&self) -> Scalar {
+    pub(crate) fn invert(&self) -> Scalar {
         let mut out = Scalar::ZERO;
         self.invert_into(&mut out);
         out
@@ -324,7 +324,7 @@ impl Scalar {
     /// Equality test without a branch on the limbs (constant time is
     /// unproven). Returns `1` if the two scalars represent the same
     /// value, `0` otherwise.
-    pub fn ct_eq(&self, other: &Scalar) -> u8 {
+    pub(crate) fn ct_eq(&self, other: &Scalar) -> u8 {
         let mut acc: u64 = 0;
         for i in 0..4 {
             acc |= self.limbs[i] ^ other.limbs[i];
@@ -333,20 +333,12 @@ impl Scalar {
     }
 
     /// Test for the zero scalar, through [`Scalar::ct_eq`].
-    pub fn is_zero(&self) -> u8 {
+    pub(crate) fn is_zero(&self) -> u8 {
         self.ct_eq(&Scalar::ZERO)
     }
 
-    /// Conditional select by mask. Callers must pass
-    /// `choice ∈ {0, 1}`.
-    #[inline]
-    pub fn conditional_select(a: &Scalar, b: &Scalar, choice: u8) -> Scalar {
-        let mut out = Scalar::ZERO;
-        Scalar::conditional_select_into(a, b, choice, &mut out);
-        out
-    }
-
-    /// [`Scalar::conditional_select`], written to `out`.
+    /// Conditional select by mask, written to `out`: `a` if `choice == 0`,
+    /// `b` if `choice == 1`. Callers must pass `choice ∈ {0, 1}`.
     #[inline]
     pub(crate) fn conditional_select_into(a: &Scalar, b: &Scalar, choice: u8, out: &mut Scalar) {
         let mask = select_mask(choice as u64);
@@ -600,16 +592,6 @@ mod tests {
             0xe2, 0x7b, 0xd6, 0x82,
         ];
         assert_eq!(a.mul(&b).to_bytes(), expected);
-    }
-
-    #[test]
-    fn square_matches_mul() {
-        let a = be([
-            0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x0f, 0xed, 0xcb, 0xa9, 0x87, 0x65,
-            0x43, 0x21, 0xde, 0xad, 0xbe, 0xef, 0xca, 0xfe, 0xba, 0xbe, 0xfe, 0xed, 0xfa, 0xce,
-            0x13, 0x37, 0xc0, 0xde,
-        ]);
-        assert_eq!(a.square().to_bytes(), a.mul(&a).to_bytes());
     }
 
     #[test]

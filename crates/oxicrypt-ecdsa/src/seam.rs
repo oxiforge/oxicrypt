@@ -13,7 +13,7 @@
 //!
 //! [`fail_after_verification`](crate::seam::fail_after_verification) is a
 //! flag of the calling thread, shared by both curves and cleared by the next
-//! verification that reaches it.
+//! verification, or validation by `validate_public_key`, that reaches it.
 //! [`fail_self_test`](crate::seam::fail_self_test) is one too, cleared by the
 //! next power-up self-test of ECDSA that makes the verification it is for.
 //!
@@ -69,7 +69,8 @@ pub(crate) fn take_corrupt_next_pk() -> bool {
 /// Makes the next verification on this thread put the module in its error
 /// state once its result is held and before its final state check, whatever
 /// the result is. The verification inside a pairwise consistency test
-/// counts as one.
+/// counts as one, and so does a call of `validate_public_key`, a testing
+/// interface.
 pub fn fail_after_verification() {
     FAIL_AFTER_VERIFICATION.set(true);
 }

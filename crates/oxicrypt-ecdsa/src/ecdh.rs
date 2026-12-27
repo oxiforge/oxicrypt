@@ -34,6 +34,31 @@
 //! in a register, or spills from one to the stack, is not zeroized: on
 //! P-256 such spills can hold all of `Z`. The caller's own move of a
 //! returned key or `Z` can leave a copy that nothing wipes.
+//!
+//! # Testing interfaces
+//!
+//! `compute_shared_secret_p256_internal` and
+//! `compute_shared_secret_p384_internal`, which take the private key as
+//! bytes, and the module `self_test_vectors` exist only with the
+//! `testing-interfaces` feature. Without it none of the three compiles, and
+//! each block below is a `compile_fail` test; with the feature on, as a
+//! workspace build that includes the ACVP harness has it, each block is an
+//! ordinary doctest:
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_ecdsa::ecdh::compute_shared_secret_p256_internal(&[1; 32], &[4; 65]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_ecdsa::ecdh::compute_shared_secret_p384_internal(&[1; 48], &[4; 97]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0433")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_ecdsa::ecdh::self_test_vectors::P256_SHARED_SECRET;
+//! ```
 
 #![allow(
     clippy::indexing_slicing,
@@ -539,8 +564,7 @@ pub fn generate_keypair_p256<R: Rbg>(
             p256_keygen::sample_scalar_into(&mut seam::AllOnes, d)?;
         }
         p256_keygen::sample_scalar_into(rbg, d)?;
-        *q = p256_ecdsa::derive_public_key_internal_unguarded(d)
-            .ok_or(failed(P256_VALIDATION_REASON))?;
+        *q = p256_ecdsa::derive_public_key_unguarded(d).ok_or(failed(P256_VALIDATION_REASON))?;
         #[cfg(any(test, feature = "fault-injection"))]
         seam::corrupt_public_key(fault, q, &P256_VECTORS.initiator_public);
         let point =
@@ -620,8 +644,7 @@ pub fn generate_keypair_p384<R: Rbg>(
             p384_keygen::sample_scalar_into(&mut seam::AllOnes, d)?;
         }
         p384_keygen::sample_scalar_into(rbg, d)?;
-        *q = p384_ecdsa::derive_public_key_internal_unguarded(d)
-            .ok_or(failed(P384_VALIDATION_REASON))?;
+        *q = p384_ecdsa::derive_public_key_unguarded(d).ok_or(failed(P384_VALIDATION_REASON))?;
         #[cfg(any(test, feature = "fault-injection"))]
         seam::corrupt_public_key(fault, q, &P384_VECTORS.initiator_public);
         let point =

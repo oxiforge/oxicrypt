@@ -32,7 +32,10 @@ oxicrypt-dh = { workspace = true }
 oxicrypt-drbg = { workspace = true, features = ["testing-interfaces"] }
 # The vendored and VAL vectors supply the private key, which no service takes.
 oxicrypt-ecdh = { workspace = true, features = ["testing-interfaces"] }
-oxicrypt-ecdsa = { workspace = true }
+# Vectors that fix the private key and `k`, verification and public-key
+# validation without a profile, and the private key that key generation
+# reports.
+oxicrypt-ecdsa = { workspace = true, features = ["testing-interfaces"] }
 oxicrypt-eddsa = { workspace = true }
 oxicrypt-module = { workspace = true }
 oxicrypt-rsa = { workspace = true }

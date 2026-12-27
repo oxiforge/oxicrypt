@@ -107,7 +107,19 @@
 //! Compiles `compute_shared_secret_p256_internal` and
 //! `compute_shared_secret_p384_internal`, which take the private key as
 //! bytes, for ACVP and the constant-time harness. No shipped build enables
-//! it.
+//! it. Without the feature neither compiles, and each block below is a
+//! `compile_fail` test; with the feature on, as a workspace build that
+//! includes the ACVP harness has it, each block is an ordinary doctest:
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_ecdh::compute_shared_secret_p256_internal(&[1; 32], &[4; 65]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_ecdh::compute_shared_secret_p384_internal(&[1; 48], &[4; 97]);
+//! ```
 //!
 //! # Sensitive security parameters
 //!

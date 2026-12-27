@@ -93,7 +93,7 @@ const R2_MOD_P: [u64; 4] = [
 ];
 
 // ------------------------------------------------------------------
-// Public type
+// The field element
 // ------------------------------------------------------------------
 
 /// An element of the P-256 base field `GF(p)` in Montgomery form.
@@ -104,13 +104,15 @@ const R2_MOD_P: [u64; 4] = [
 /// type. All arithmetic methods preserve the Montgomery invariant.
 ///
 /// The limbs are zeroized on drop, `Debug` prints the type name alone,
-/// and the type is neither `Copy` nor `Clone`:
+/// and the type is neither `Copy` nor `Clone`, which
+/// `assert_not_implemented` of the `wipe` module proves. The type is
+/// private to this crate, which is what this block shows:
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail,E0603
 /// fn needs_clone<T: Clone>(_: &T) {}
 /// needs_clone(&oxicrypt_ecdsa::p256_field::Fp::ONE);
 /// ```
-pub struct Fp {
+pub(crate) struct Fp {
     limbs: [u64; 4],
 }
 
@@ -129,11 +131,11 @@ impl core::fmt::Debug for Fp {
 
 impl Fp {
     /// The additive identity (`0`).
-    pub const ZERO: Fp = Fp { limbs: [0; 4] };
+    pub(crate) const ZERO: Fp = Fp { limbs: [0; 4] };
 
     /// The multiplicative identity (`1`). Stored as `R mod p`, i.e.
     /// the Montgomery form of the integer `1`.
-    pub const ONE: Fp = Fp { limbs: R_MOD_P };
+    pub(crate) const ONE: Fp = Fp { limbs: R_MOD_P };
 
     /// Decode a big-endian 32-byte field element encoding, rejecting
     /// values `>= p`.
@@ -142,7 +144,7 @@ impl Fp {
     /// fixed-width big-endian byte strings. This constructor returns
     /// `None` for any 32-byte string that does not represent a
     /// canonical element of `GF(p)`.
-    pub fn from_bytes(bytes: &[u8; 32]) -> Option<Fp> {
+    pub(crate) fn from_bytes(bytes: &[u8; 32]) -> Option<Fp> {
         // Parse big-endian into little-endian u64 limbs.
         let mut raw = Wiped::<4>::new(WipedLimbs::Working);
         for i in 0..4 {
@@ -177,7 +179,7 @@ impl Fp {
 
     /// Encode to a big-endian 32-byte string, the canonical SEC1
     /// field element representation.
-    pub fn to_bytes(&self) -> [u8; 32] {
+    pub(crate) fn to_bytes(&self) -> [u8; 32] {
         let mut out = [0u8; 32];
         self.to_bytes_into(&mut out);
         out
@@ -196,7 +198,7 @@ impl Fp {
     }
 
     /// Field addition, `self + other mod p`.
-    pub fn add(&self, other: &Fp) -> Fp {
+    pub(crate) fn add(&self, other: &Fp) -> Fp {
         let mut out = Fp::ZERO;
         self.add_into(other, &mut out);
         out
@@ -216,7 +218,7 @@ impl Fp {
     }
 
     /// Field subtraction, `self - other mod p`.
-    pub fn sub(&self, other: &Fp) -> Fp {
+    pub(crate) fn sub(&self, other: &Fp) -> Fp {
         let mut out = Fp::ZERO;
         self.sub_into(other, &mut out);
         out
@@ -243,12 +245,12 @@ impl Fp {
     }
 
     /// Field negation, `-self mod p`.
-    pub fn neg(&self) -> Fp {
+    pub(crate) fn neg(&self) -> Fp {
         Fp::ZERO.sub(self)
     }
 
     /// Field multiplication via Montgomery multiplication.
-    pub fn mul(&self, other: &Fp) -> Fp {
+    pub(crate) fn mul(&self, other: &Fp) -> Fp {
         let mut out = Fp::ZERO;
         self.mul_into(other, &mut out);
         out
@@ -260,21 +262,20 @@ impl Fp {
     }
 
     /// Field squaring, through [`Fp::mul`].
-    pub fn square(&self) -> Fp {
+    pub(crate) fn square(&self) -> Fp {
         self.mul(self)
     }
 
-    /// Multiplicative inverse via Fermat's little theorem:
-    /// `self^(p-2) mod p`.
-    ///
-    /// Returns `Fp::ZERO` if `self == 0`.
-    pub fn invert(&self) -> Fp {
+    /// [`Fp::invert_into`], by value.
+    #[cfg(test)]
+    fn invert(&self) -> Fp {
         let mut out = Fp::ZERO;
         self.invert_into(&mut out);
         out
     }
 
-    /// [`Fp::invert`], written to `out`.
+    /// Multiplicative inverse via Fermat's little theorem,
+    /// `self^(p-2) mod p`, written to `out`: `Fp::ZERO` if `self == 0`.
     pub(crate) fn invert_into(&self, out: &mut Fp) {
         // The exponent, a public constant, in big-endian byte order:
         //     p - 2 = 0xffffffff 00000001 00000000 00000000
@@ -303,7 +304,7 @@ impl Fp {
     /// Equality test without a branch on the limbs (constant time is
     /// unproven). Returns `1` if the two elements represent the same
     /// field value, `0` otherwise.
-    pub fn ct_eq(&self, other: &Fp) -> u8 {
+    pub(crate) fn ct_eq(&self, other: &Fp) -> u8 {
         let mut acc: u64 = 0;
         for i in 0..4 {
             acc |= self.limbs[i] ^ other.limbs[i];
@@ -312,20 +313,20 @@ impl Fp {
     }
 
     /// Test for the zero element, through [`Fp::ct_eq`].
-    pub fn is_zero(&self) -> u8 {
+    pub(crate) fn is_zero(&self) -> u8 {
         self.ct_eq(&Fp::ZERO)
     }
 
-    /// Conditional select by mask: `a` if `choice == 0`, `b` if
-    /// `choice == 1`. Callers must pass `choice ∈ {0, 1}`.
-    #[inline]
-    pub fn conditional_select(a: &Fp, b: &Fp, choice: u8) -> Fp {
+    /// [`Fp::conditional_select_into`], by value.
+    #[cfg(test)]
+    fn conditional_select(a: &Fp, b: &Fp, choice: u8) -> Fp {
         let mut out = Fp::ZERO;
         Fp::conditional_select_into(a, b, choice, &mut out);
         out
     }
 
-    /// [`Fp::conditional_select`], written to `out`.
+    /// Conditional select by mask, written to `out`: `a` if `choice == 0`,
+    /// `b` if `choice == 1`. Callers must pass `choice ∈ {0, 1}`.
     #[inline]
     pub(crate) fn conditional_select_into(a: &Fp, b: &Fp, choice: u8, out: &mut Fp) {
         let mask = select_mask(choice as u64);

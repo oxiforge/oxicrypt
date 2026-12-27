@@ -1091,6 +1091,23 @@ types:
       zeroize_on_drop: true
       constant_time: true
 
+  - name: EcdsaP384PrivateKey
+    module: oxicrypt-ecdsa
+    kind: struct
+    description: ECDSA P-384 private key handle storing (d, Q); runs a sign-and-verify PCT on construction, whose failure in generate returns ConditionalTestFailed with reason "ECDSA P-384 pairwise consistency" and puts the module in its error state, and whose failure in from_bytes returns InvalidInput and leaves the module operational.
+    fields:
+      - name: d
+        type: "[u8; 48]"
+        description: Private scalar.
+        constraints: "1 <= d < n (P-384 group order)"
+      - name: q
+        type: "[u8; 97]"
+        description: "Uncompressed SEC1 public key: 0x04 || X || Y."
+    security:
+      contains_secret: true
+      zeroize_on_drop: true
+      constant_time: true
+
   - name: Ed25519PrivateKey
     module: oxicrypt-eddsa
     kind: struct
@@ -11364,6 +11381,202 @@ functions:
       fips_approved: true
       fips_gate: Operational
 
+  - name: sign_with_k
+    module: oxicrypt-ecdsa
+    description: Sign with ECDSA P-256 and SHA-256 under a per-message secret the caller gives, for vectors that fix it; a testing interface that compiles only with the default-off testing-interfaces feature, and not an approved service.
+    signature: >-
+      pub fn sign_with_k(d_bytes: &[u8; 32], msg: &[u8], k_bytes: &[u8; 32])
+      -> Result<[u8; 64], Error>
+    parameters:
+      - name: d_bytes
+        type: "&[u8; 32]"
+        direction: in
+        description: Private scalar d, big-endian.
+      - name: msg
+        type: "&[u8]"
+        direction: in
+        description: Message to sign (hashed internally with SHA-256).
+      - name: k_bytes
+        type: "&[u8; 32]"
+        direction: in
+        description: "Per-message secret k, big-endian; a k that is reused or disclosed discloses d."
+    returns:
+      type: "Result<[u8; 64], Error>"
+      description: "64-byte signature: r (32 bytes) || s (32 bytes), big-endian."
+      error_variants:
+        - name: NotOperational
+          condition: The module is neither Operational nor in SelfTest on the thread running the power-up self-tests.
+        - name: InvalidInput
+          condition: "d or k is outside [1, n-1], r or s is zero, or the message is longer than SHA-256 accepts, which is unproven: no test hashes one of 2^61 bytes here."
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "p384_ecdsa::sign_with_k"
+    module: oxicrypt-ecdsa
+    description: Sign with ECDSA P-384 and SHA-384 under a per-message secret the caller gives, for vectors that fix it; a testing interface that compiles only with the default-off testing-interfaces feature, and not an approved service.
+    signature: >-
+      pub fn sign_with_k(d_bytes: &[u8; 48], msg: &[u8], k_bytes: &[u8; 48])
+      -> Result<[u8; 96], Error>
+    parameters:
+      - name: d_bytes
+        type: "&[u8; 48]"
+        direction: in
+        description: Private scalar d, big-endian.
+      - name: msg
+        type: "&[u8]"
+        direction: in
+        description: Message to sign (hashed internally with SHA-384).
+      - name: k_bytes
+        type: "&[u8; 48]"
+        direction: in
+        description: "Per-message secret k, big-endian; a k that is reused or disclosed discloses d."
+    returns:
+      type: "Result<[u8; 96], Error>"
+      description: "96-byte signature: r (48 bytes) || s (48 bytes), big-endian."
+      error_variants:
+        - name: NotOperational
+          condition: The module is neither Operational nor in SelfTest on the thread running the power-up self-tests.
+        - name: InvalidInput
+          condition: d or k is outside [1, n-1], or r or s is zero.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "p256_ecdsa::validate_public_key"
+    module: oxicrypt-ecdsa
+    description: The full public-key validation of SP 800-56A Rev. 3 §5.6.2.3.3 alone on P-256, for ACVP key verification; a testing interface that compiles only with the default-off testing-interfaces feature, and not an approved service.
+    signature: "pub fn validate_public_key(pk_bytes: &[u8; 65]) -> Result<(), Error>"
+    parameters:
+      - name: pk_bytes
+        type: "&[u8; 65]"
+        direction: in
+        description: "Uncompressed SEC1 public key 0x04 || X(32) || Y(32)."
+    returns:
+      type: "Result<(), Error>"
+      description: Ok(()) for a key that passes every step.
+      error_variants:
+        - name: NotOperational
+          condition: The module is neither Operational nor in SelfTest on the thread running the power-up self-tests, or it enters its error state during the call, whatever the answer was.
+        - name: InvalidInput
+          condition: The key fails a step of the validation.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "p384_ecdsa::validate_public_key"
+    module: oxicrypt-ecdsa
+    description: The full public-key validation of SP 800-56A Rev. 3 §5.6.2.3.3 alone on P-384, for ACVP key verification; a testing interface that compiles only with the default-off testing-interfaces feature, and not an approved service.
+    signature: "pub fn validate_public_key(pk_bytes: &[u8; 97]) -> Result<(), Error>"
+    parameters:
+      - name: pk_bytes
+        type: "&[u8; 97]"
+        direction: in
+        description: "Uncompressed SEC1 public key 0x04 || X(48) || Y(48)."
+    returns:
+      type: "Result<(), Error>"
+      description: Ok(()) for a key that passes every step.
+      error_variants:
+        - name: NotOperational
+          condition: The module is neither Operational nor in SelfTest on the thread running the power-up self-tests, or it enters its error state during the call, whatever the answer was.
+        - name: InvalidInput
+          condition: The key fails a step of the validation.
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "p256_ecdsa::scalar_mul"
+    module: oxicrypt-ecdsa
+    description: Multiply the P-256 base point by a scalar and discard the product, for the constant-time harness; a testing interface that compiles only with the default-off testing-interfaces feature, and not an approved service.
+    signature: "pub fn scalar_mul(k_bytes: &[u8; 32]) -> Result<(), Error>"
+    parameters:
+      - name: k_bytes
+        type: "&[u8; 32]"
+        direction: in
+        description: Scalar, big-endian, reduced mod n; every value is accepted.
+    returns:
+      type: "Result<(), Error>"
+      description: Ok(()) once the product is computed.
+      error_variants:
+        - name: NotOperational
+          condition: The module is neither Operational nor in SelfTest on the thread running the power-up self-tests.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "p384_ecdsa::scalar_mul"
+    module: oxicrypt-ecdsa
+    description: Multiply the P-384 base point by a scalar and discard the product, for the constant-time harness; a testing interface that compiles only with the default-off testing-interfaces feature, and not an approved service.
+    signature: "pub fn scalar_mul(k_bytes: &[u8; 48]) -> Result<(), Error>"
+    parameters:
+      - name: k_bytes
+        type: "&[u8; 48]"
+        direction: in
+        description: Scalar, big-endian, reduced mod n; every value is accepted.
+    returns:
+      type: "Result<(), Error>"
+      description: Ok(()) once the product is computed.
+      error_variants:
+        - name: NotOperational
+          condition: The module is neither Operational nor in SelfTest on the thread running the power-up self-tests.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "p256_ecdsa::scalar_invert"
+    module: oxicrypt-ecdsa
+    description: Invert a scalar modulo the P-256 group order and discard the inverse, for the constant-time harness; a testing interface that compiles only with the default-off testing-interfaces feature, and not an approved service.
+    signature: "pub fn scalar_invert(a_bytes: &[u8; 32]) -> Result<(), Error>"
+    parameters:
+      - name: a_bytes
+        type: "&[u8; 32]"
+        direction: in
+        description: Scalar, big-endian, reduced mod n; every value is accepted.
+    returns:
+      type: "Result<(), Error>"
+      description: Ok(()) once the inverse is computed.
+      error_variants:
+        - name: NotOperational
+          condition: The module is neither Operational nor in SelfTest on the thread running the power-up self-tests.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: false
+
+  - name: "p384_ecdsa::scalar_invert"
+    module: oxicrypt-ecdsa
+    description: Invert a scalar modulo the P-384 group order and discard the inverse, for the constant-time harness; a testing interface that compiles only with the default-off testing-interfaces feature, and not an approved service.
+    signature: "pub fn scalar_invert(a_bytes: &[u8; 48]) -> Result<(), Error>"
+    parameters:
+      - name: a_bytes
+        type: "&[u8; 48]"
+        direction: in
+        description: Scalar, big-endian, reduced mod n; every value is accepted.
+    returns:
+      type: "Result<(), Error>"
+      description: Ok(()) once the inverse is computed.
+      error_variants:
+        - name: NotOperational
+          condition: The module is neither Operational nor in SelfTest on the thread running the power-up self-tests.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: true
+      fips_approved: false
+
   # ── Ed25519 ───────────────────────────────────────────────────────
 
   - name: "Ed25519PrivateKey::sign"
@@ -11609,7 +11822,7 @@ functions:
 
   - name: "seam::fail_after_verification"
     module: oxicrypt-ecdsa
-    description: "Makes the next ECDSA verification on the calling thread, P-256 or P-384, put the module in its error state once its result is held and before its final state check, whatever the result is; the verification inside a pairwise consistency test counts as one; available with the fault-injection feature or in the crate's own tests."
+    description: "Makes the next ECDSA verification on the calling thread, P-256 or P-384, put the module in its error state once its result is held and before its final state check, whatever the result is; the verification inside a pairwise consistency test counts as one, and so does a call of validate_public_key, a testing interface; available with the fault-injection feature or in the crate's own tests."
     signature: "pub fn fail_after_verification()"
     returns:
       type: "()"

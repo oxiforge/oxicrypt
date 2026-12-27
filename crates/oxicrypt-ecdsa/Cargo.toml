@@ -23,9 +23,12 @@ default = []
 # its final state check, and the counters by which tests observe
 # zeroization. Default OFF, and enabled by no shipped build.
 fault-injection = []
-# The ECDH primitive on a private key the caller supplies, for ACVP and the
-# constant-time harness, and the vectors of the ECDH self-tests, for the test
-# that checks them. Default OFF, and enabled by no shipped build.
+# For ACVP and the constant-time harness: signing with a private key and a
+# per-message secret the caller supplies, verification without the profile
+# gate, public-key validation alone, the timed scalar operations, the reading
+# of a private key, and the ECDH primitive on a private key the caller
+# supplies. Also the vectors of the ECDH self-tests, for the test that checks
+# them. Default OFF, and enabled by no shipped build.
 testing-interfaces = []
 
 [dependencies]

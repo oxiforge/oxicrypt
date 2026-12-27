@@ -79,13 +79,15 @@ const G_Y_BYTES: [u8; 48] = [
 /// A point on P-384 in Jacobian coordinates.
 ///
 /// The limbs of the three coordinates are zeroized on drop, `Debug` prints
-/// the type name alone, and the type is neither `Copy` nor `Clone`:
+/// the type name alone, and the type is neither `Copy` nor `Clone`, which
+/// `assert_not_implemented` of the `wipe` module proves. The type is
+/// private to this crate, which is what this block shows:
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail,E0603
 /// fn needs_clone<T: Clone>(_: &T) {}
 /// needs_clone(&oxicrypt_ecdsa::p384_point::Point384::generator());
 /// ```
-pub struct Point384 {
+pub(crate) struct Point384 {
     // `ManuallyDrop`, so that the point's own `Drop` wipes each coordinate
     // once and the coordinate's does not wipe it again.
     x: ManuallyDrop<Fp384>,
@@ -120,13 +122,13 @@ impl Point384 {
     }
 
     /// The point at infinity, `Z = 0`, with `X = Y = 1`.
-    pub const fn identity() -> Point384 {
+    pub(crate) const fn identity() -> Point384 {
         Point384::new(Fp384::ONE, Fp384::ONE, Fp384::ZERO)
     }
 
     /// The generator `G`, decoded from its SEC1 byte constants. Both are
     /// less than `p`, so the fallback to `Fp384::ZERO` is not reached.
-    pub fn generator() -> Point384 {
+    pub(crate) fn generator() -> Point384 {
         let x = Fp384::from_bytes(&G_X_BYTES).unwrap_or(Fp384::ZERO);
         let y = Fp384::from_bytes(&G_Y_BYTES).unwrap_or(Fp384::ZERO);
         Point384::new(x, y, Fp384::ONE)
@@ -134,7 +136,7 @@ impl Point384 {
 
     /// Test for the point at infinity, without a branch. Returns `1` if
     /// `self` is the identity, `0` otherwise.
-    pub fn is_identity(&self) -> u8 {
+    pub(crate) fn is_identity(&self) -> u8 {
         self.z.is_zero()
     }
 
@@ -144,7 +146,7 @@ impl Point384 {
     ///
     /// For public coordinates; [`Point384::to_affine_into`] is for secret
     /// ones.
-    pub fn to_affine(&self) -> Option<(Fp384, Fp384)> {
+    pub(crate) fn to_affine(&self) -> Option<(Fp384, Fp384)> {
         let mut out = Some((Fp384::ZERO, Fp384::ZERO));
         let (x, y) = out.as_mut()?;
         self.to_affine_into(x, y)?;
@@ -154,7 +156,7 @@ impl Point384 {
     /// [`Point384::to_affine`], written to `x` and `y`, which the identity
     /// leaves as they were.
     #[must_use]
-    pub fn to_affine_into(&self, x: &mut Fp384, y: &mut Fp384) -> Option<()> {
+    pub(crate) fn to_affine_into(&self, x: &mut Fp384, y: &mut Fp384) -> Option<()> {
         if self.is_identity() == 1 {
             return None;
         }
@@ -171,7 +173,7 @@ impl Point384 {
 
     /// Jacobian doubling with the `a = -3` optimization (EFD
     /// `dbl-2001-b`).
-    pub fn double(&self) -> Point384 {
+    pub(crate) fn double(&self) -> Point384 {
         let mut out = Point384::identity();
         self.double_into(&mut out);
         out
@@ -222,7 +224,7 @@ impl Point384 {
     ///
     /// It branches on those cases, so it is for public operands. A secret
     /// scalar goes through [`Point384::mul`], which does not call it.
-    pub fn add_mixed(&self, other_x: &Fp384, other_y: &Fp384) -> Point384 {
+    pub(crate) fn add_mixed(&self, other_x: &Fp384, other_y: &Fp384) -> Point384 {
         if self.is_identity() == 1 {
             return Point384::new(other_x.duplicate(), other_y.duplicate(), Fp384::ONE);
         }
@@ -326,7 +328,7 @@ impl Point384 {
     /// identity returns early.
     ///
     /// For a public result; [`Point384::mul_into`] is for a secret one.
-    pub fn mul(&self, k: &Scalar384) -> Point384 {
+    pub(crate) fn mul(&self, k: &Scalar384) -> Point384 {
         let mut out = Point384::identity();
         self.mul_into(k, &mut out);
         out
@@ -334,7 +336,7 @@ impl Point384 {
 
     /// [`Point384::mul`], written to `out`, whatever `out` held. An identity
     /// `self` gives the identity.
-    pub fn mul_into(&self, k: &Scalar384, out: &mut Point384) {
+    pub(crate) fn mul_into(&self, k: &Scalar384, out: &mut Point384) {
         *out = Point384::identity();
         let Some((ax, ay)) = self.to_affine() else {
             return;
@@ -356,16 +358,9 @@ impl Point384 {
         }
     }
 
-    /// Conditional select by mask on three coordinates. Callers must pass
+    /// Conditional select by mask on three coordinates, written to `out`:
+    /// `a` if `choice == 0`, `b` if `choice == 1`. Callers must pass
     /// `choice ∈ {0, 1}`.
-    #[inline]
-    pub fn conditional_select(a: &Point384, b: &Point384, choice: u8) -> Point384 {
-        let mut out = Point384::identity();
-        Point384::conditional_select_into(a, b, choice, &mut out);
-        out
-    }
-
-    /// [`Point384::conditional_select`], written to `out`.
     #[inline]
     fn conditional_select_into(a: &Point384, b: &Point384, choice: u8, out: &mut Point384) {
         Fp384::conditional_select_into(&a.x, &b.x, choice, &mut out.x);
@@ -412,7 +407,7 @@ impl Point384 {
     ///
     /// It is step 3 of the public-key validation of SP 800-56Ar3
     /// §5.6.2.3.3, whose inputs are public.
-    pub fn is_on_curve_affine(x: &Fp384, y: &Fp384) -> u8 {
+    pub(crate) fn is_on_curve_affine(x: &Fp384, y: &Fp384) -> u8 {
         let lhs = y.square();
         let x2 = x.square();
         let three = Fp384::ONE.add(&Fp384::ONE).add(&Fp384::ONE);
@@ -434,7 +429,7 @@ impl Point384 {
     ///
     /// Returns the decoded [`Point384`] with `Z = 1`, or `None` when a
     /// step fails.
-    pub fn from_sec1_uncompressed_validated(pk_bytes: &[u8; 97]) -> Option<Point384> {
+    pub(crate) fn from_sec1_uncompressed_validated(pk_bytes: &[u8; 97]) -> Option<Point384> {
         Self::decode_validated(pk_bytes)
     }
 

@@ -23,7 +23,7 @@
 //!   ACVTS prompts carry no `d`; the IUT samples fresh per-test via
 //!   `EcdsaP*PrivateKey::generate`. Vendored offline fixtures supply
 //!   `d` per test for deterministic round-trip; the handler derives
-//!   `qx`/`qy` via `derive_public_key_internal`. Group-level
+//!   `qx`/`qy` via `derive_public_key`. Group-level
 //!   `secretGenerationMode` is observed (we only support
 //!   `"testing candidates"` per FIPS 186-5 §A.2.2;
 //!   `"extra random bits"` is rejected).
@@ -284,8 +284,8 @@ fn handle_keyver_group(group: &JsonValue) -> Result<JsonValue, DispatchError> {
         )?;
 
         let passed = match curve {
-            "P-256" => ecdsa_p256_key_validate(&qx, &qy),
-            "P-384" => ecdsa_p384_key_validate(&qx, &qy),
+            "P-256" => ecdsa_p256_key_validate(&qx, &qy)?,
+            "P-384" => ecdsa_p384_key_validate(&qx, &qy)?,
             _ => false,
         };
 
@@ -496,8 +496,8 @@ fn sign_group_p256_deterministic(
         .as_slice()
         .try_into()
         .map_err(|_| DispatchError::Crypto("ECDSA SigGen P-256: d is not 32 bytes"))?;
-    let pk = oxicrypt_ecdsa::p256_ecdsa::derive_public_key_internal(&d).map_err(primitive_err(
-        "ECDSA SigGen P-256: derive_public_key_internal failed",
+    let pk = oxicrypt_ecdsa::p256_ecdsa::derive_public_key(&d).map_err(primitive_err(
+        "ECDSA SigGen P-256: derive_public_key failed",
     ))?;
     let qx_hex = hex::encode_upper(&pk[1..33]);
     let qy_hex = hex::encode_upper(&pk[33..65]);
@@ -523,7 +523,7 @@ fn sign_group_p256_deterministic(
             .try_into()
             .map_err(|_| DispatchError::Crypto("ECDSA SigGen P-256: k is not 32 bytes"))?;
         let sig = oxicrypt_ecdsa::p256_ecdsa::sign_with_k(&d, &message, &k)
-            .map_err(|_| DispatchError::Crypto("ECDSA SigGen P-256: sign_with_k failed"))?;
+            .map_err(primitive_err("ECDSA SigGen P-256: sign_with_k failed"))?;
         results.push(JsonValue::Object(vec![
             ("tcId".to_string(), JsonValue::Number(tc_id)),
             (
@@ -554,8 +554,8 @@ fn sign_group_p384_deterministic(
         .as_slice()
         .try_into()
         .map_err(|_| DispatchError::Crypto("ECDSA SigGen P-384: d is not 48 bytes"))?;
-    let pk = oxicrypt_ecdsa::p384_ecdsa::derive_public_key_internal(&d).map_err(primitive_err(
-        "ECDSA SigGen P-384: derive_public_key_internal failed",
+    let pk = oxicrypt_ecdsa::p384_ecdsa::derive_public_key(&d).map_err(primitive_err(
+        "ECDSA SigGen P-384: derive_public_key failed",
     ))?;
     let qx_hex = hex::encode_upper(&pk[1..49]);
     let qy_hex = hex::encode_upper(&pk[49..97]);
@@ -580,9 +580,8 @@ fn sign_group_p384_deterministic(
             .as_slice()
             .try_into()
             .map_err(|_| DispatchError::Crypto("ECDSA SigGen P-384: k is not 48 bytes"))?;
-        let sig = oxicrypt_ecdsa::p384_ecdsa::sign_with_k_internal(&d, &message, &k).map_err(
-            primitive_err("ECDSA SigGen P-384: sign_with_k_internal failed"),
-        )?;
+        let sig = oxicrypt_ecdsa::p384_ecdsa::sign_with_k(&d, &message, &k)
+            .map_err(primitive_err("ECDSA SigGen P-384: sign_with_k failed"))?;
         results.push(JsonValue::Object(vec![
             ("tcId".to_string(), JsonValue::Number(tc_id)),
             (
@@ -703,9 +702,9 @@ fn derive_keygen_p256(
             .as_slice()
             .try_into()
             .map_err(|_| DispatchError::Crypto("ECDSA KeyGen P-256: d is not 32 bytes"))?;
-        let pk = oxicrypt_ecdsa::p256_ecdsa::derive_public_key_internal(&d).map_err(
-            primitive_err("ECDSA KeyGen P-256: derive_public_key_internal failed"),
-        )?;
+        let pk = oxicrypt_ecdsa::p256_ecdsa::derive_public_key(&d).map_err(primitive_err(
+            "ECDSA KeyGen P-256: derive_public_key failed",
+        ))?;
         results.push(JsonValue::Object(vec![
             ("tcId".to_string(), JsonValue::Number(tc_id)),
             (
@@ -740,9 +739,9 @@ fn derive_keygen_p384(
             .as_slice()
             .try_into()
             .map_err(|_| DispatchError::Crypto("ECDSA KeyGen P-384: d is not 48 bytes"))?;
-        let pk = oxicrypt_ecdsa::p384_ecdsa::derive_public_key_internal(&d).map_err(
-            primitive_err("ECDSA KeyGen P-384: derive_public_key_internal failed"),
-        )?;
+        let pk = oxicrypt_ecdsa::p384_ecdsa::derive_public_key(&d).map_err(primitive_err(
+            "ECDSA KeyGen P-384: derive_public_key failed",
+        ))?;
         results.push(JsonValue::Object(vec![
             ("tcId".to_string(), JsonValue::Number(tc_id)),
             (
@@ -771,7 +770,7 @@ fn generate_keygen_p256(
             .ok_or(DispatchError::MissingField("tcId"))?;
         let sk = oxicrypt_ecdsa::p256_ecdsa::EcdsaP256PrivateKey::generate(drbg)
             .map_err(|_| DispatchError::Crypto("ECDSA KeyGen P-256: generate failed"))?;
-        let d_hex = hex::encode_upper(sk.private_scalar()?);
+        let d_hex = hex::encode_upper(&sk.private_scalar()?);
         let pk = sk.public_key()?;
         results.push(JsonValue::Object(vec![
             ("tcId".to_string(), JsonValue::Number(tc_id)),
@@ -802,7 +801,7 @@ fn generate_keygen_p384(
             .ok_or(DispatchError::MissingField("tcId"))?;
         let sk = oxicrypt_ecdsa::p384_ecdsa::EcdsaP384PrivateKey::generate(drbg)
             .map_err(|_| DispatchError::Crypto("ECDSA KeyGen P-384: generate failed"))?;
-        let d_hex = hex::encode_upper(sk.private_scalar()?);
+        let d_hex = hex::encode_upper(&sk.private_scalar()?);
         let pk = sk.public_key()?;
         results.push(JsonValue::Object(vec![
             ("tcId".to_string(), JsonValue::Number(tc_id)),
@@ -828,7 +827,9 @@ fn generate_keygen_p384(
 
 /// Build the 65-byte uncompressed SEC1 public key (0x04 || qx || qy)
 /// and the 64-byte signature (r || s), then call
-/// `oxicrypt_ecdsa::p256_ecdsa::verify`.
+/// `oxicrypt_ecdsa::p256_ecdsa::verify_internal`.
+///
+/// Malformed lengths are a failed verification.
 fn ecdsa_p256_verify(
     msg: &[u8],
     qx: &[u8],
@@ -849,7 +850,7 @@ fn ecdsa_p256_verify(
     sig[..32].copy_from_slice(r);
     sig[32..].copy_from_slice(s);
 
-    sigver_verdict(oxicrypt_ecdsa::p256_ecdsa::verify(&pk, msg, &sig))
+    sigver_verdict(oxicrypt_ecdsa::p256_ecdsa::verify_internal(&pk, msg, &sig))
 }
 
 /// The `testPassed` value for what a verification answered: `false` for a
@@ -868,17 +869,28 @@ fn sigver_verdict(answer: Result<(), SignatureError>) -> Result<bool, DispatchEr
     }
 }
 
-/// Build the 65-byte uncompressed SEC1 public key and validate it via
-/// the full SP 800-56Ar3 §5.6.2.3.3 public-key validation.
-fn ecdsa_p256_key_validate(qx: &[u8], qy: &[u8]) -> bool {
-    // If qx/qy are not exactly 32 bytes each, the key is invalid.
-    // ACVP KeyVer vectors may provide oversize coordinates to test
-    // rejection of out-of-range values.
-    if qx.len() > 32 || qy.len() > 32 {
-        return false;
+/// The `testPassed` value for what a public-key validation answered: `false`
+/// for a key that failed it. Any other refusal of the module is an error,
+/// not a verdict.
+fn keyver_verdict(answer: Result<(), oxicrypt_module::Error>) -> Result<bool, DispatchError> {
+    match answer {
+        Ok(()) => Ok(true),
+        Err(oxicrypt_module::Error::InvalidInput) => Ok(false),
+        Err(e) => Err(DispatchError::Module(e)),
     }
-    // Left-pad to 32 bytes (coordinates < 32 bytes are valid but
-    // unusual; ACVP doesn't seem to test this, but be correct).
+}
+
+/// Build the 65-byte uncompressed SEC1 public key and validate it via
+/// `oxicrypt_ecdsa::p256_ecdsa::validate_public_key`, the full SP 800-56Ar3
+/// §5.6.2.3.3 public-key validation.
+fn ecdsa_p256_key_validate(qx: &[u8], qy: &[u8]) -> Result<bool, DispatchError> {
+    // A coordinate longer than 32 bytes encodes no field element: the key
+    // is invalid.
+    if qx.len() > 32 || qy.len() > 32 {
+        return Ok(false);
+    }
+    // A shorter coordinate is a value with its leading zero bytes left
+    // out: left-pad it to 32 bytes.
     let mut pk = [0u8; 65];
     pk[0] = 0x04;
     // Right-align qx into pk[1..33]
@@ -888,7 +900,7 @@ fn ecdsa_p256_key_validate(qx: &[u8], qy: &[u8]) -> bool {
     let qy_offset = 65 - qy.len();
     pk[qy_offset..65].copy_from_slice(qy);
 
-    oxicrypt_ecdsa::p256_point::Point::from_sec1_uncompressed_validated(&pk).is_some()
+    keyver_verdict(oxicrypt_ecdsa::p256_ecdsa::validate_public_key(&pk))
 }
 
 /// Build the 97-byte uncompressed SEC1 public key (0x04 || qx || qy) and the
@@ -919,16 +931,16 @@ fn ecdsa_p384_verify(
 }
 
 /// Build the 97-byte uncompressed SEC1 public key and validate it via
-/// the full SP 800-56Ar3 §5.6.2.3.3 public-key validation.
-fn ecdsa_p384_key_validate(qx: &[u8], qy: &[u8]) -> bool {
-    // If qx/qy are not exactly 48 bytes each, the key is invalid.
-    // ACVP KeyVer vectors may provide oversize coordinates to test
-    // rejection of out-of-range values.
+/// `oxicrypt_ecdsa::p384_ecdsa::validate_public_key`, the full SP 800-56Ar3
+/// §5.6.2.3.3 public-key validation.
+fn ecdsa_p384_key_validate(qx: &[u8], qy: &[u8]) -> Result<bool, DispatchError> {
+    // A coordinate longer than 48 bytes encodes no field element: the key
+    // is invalid.
     if qx.len() > 48 || qy.len() > 48 {
-        return false;
+        return Ok(false);
     }
-    // Left-pad to 48 bytes (coordinates < 48 bytes are valid but
-    // unusual; ACVP doesn't seem to test this, but be correct).
+    // A shorter coordinate is a value with its leading zero bytes left
+    // out: left-pad it to 48 bytes.
     let mut pk = [0u8; 97];
     pk[0] = 0x04;
     // Right-align qx into pk[1..49]
@@ -938,5 +950,5 @@ fn ecdsa_p384_key_validate(qx: &[u8], qy: &[u8]) -> bool {
     let qy_offset = 97 - qy.len();
     pk[qy_offset..97].copy_from_slice(qy);
 
-    oxicrypt_ecdsa::p384_point::Point384::from_sec1_uncompressed_validated(&pk).is_some()
+    keyver_verdict(oxicrypt_ecdsa::p384_ecdsa::validate_public_key(&pk))
 }

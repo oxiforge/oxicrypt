@@ -1,35 +1,33 @@
-//! ct-validation target: [`oxicrypt_ecdsa::p256_scalar::Scalar::invert`].
+//! ct-validation target: [`oxicrypt_ecdsa::p256_ecdsa::scalar_invert`], the
+//! inverse mod the P-256 group order.
 //!
-//! The Fermat-ladder modular inverse is the second secret-dependent
-//! operation on the ECDSA sign hot path — it's used to compute
-//! `k^(-1) mod n`. The ladder has a fixed number of squarings and
-//! conditional multiplications driven by the bits of `n − 2`, which
-//! is a **public** constant, so the *schedule* is data-independent.
-//! What this harness checks is that the timing of the underlying
-//! scalar multiplications doesn't depend on the limbs of the
-//! operand being inverted.
+//! ECDSA signing computes `k^(-1) mod n` with it. The inverse is a power by
+//! Fermat's theorem whose exponent `n − 2` is a **public** constant, so the
+//! sequence of multiplications is the same for every operand. The target
+//! checks that the time of those multiplications does not depend on the
+//! limbs of the operand.
+//!
+//! The function reduces its input mod `n` and refuses none, so every timed
+//! call does the same work.
 
 use crate::measure::{RunConfig, run_target};
 use crate::stats::VerdictReport;
-use oxicrypt_ecdsa::p256_scalar::Scalar;
+use oxicrypt_ecdsa::p256_ecdsa::{PRIVATE_KEY_LEN, scalar_invert};
 
-const FIXED_SCALAR: [u8; 32] = [0x7e; 32];
+const FIXED_SCALAR: [u8; PRIVATE_KEY_LEN] = [0x7e; PRIVATE_KEY_LEN];
 
-/// Build a scalar via `from_bytes_reduced` — no rejection branch,
-/// uniform code path regardless of the input's relation to `n`.
-fn bytes_to_scalar(bytes: &[u8]) -> Scalar {
-    let mut k = [0u8; 32];
-    k.copy_from_slice(bytes);
-    Scalar::from_bytes_reduced(&k)
-}
-
-/// Measure [`Scalar::invert`] under the paired-class protocol and
-/// return the cropped t-test report.
+/// Measure [`scalar_invert`] under the paired-class protocol and return the
+/// cropped t-test report.
+///
+/// # Panics
+///
+/// When the module refuses the call: a refusal is not the work to time.
 pub fn run(cfg: &RunConfig) -> VerdictReport {
-    let target = Box::new(move |secret: &[u8]| {
-        let s = bytes_to_scalar(secret);
-        let inv = s.invert();
-        std::hint::black_box(inv);
+    assert_eq!(scalar_invert(&FIXED_SCALAR), Ok(()));
+    let target = Box::new(|secret: &[u8]| {
+        let mut a = [0u8; PRIVATE_KEY_LEN];
+        a.copy_from_slice(secret);
+        let _ = std::hint::black_box(scalar_invert(&a));
     });
 
     run_target("ecdsa_p256_scalar_invert", &FIXED_SCALAR, target, cfg)

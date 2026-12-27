@@ -1,8 +1,8 @@
 //! Tests of ACVP handlers against the prompt shapes ACVTS sends. The
 //! `// ── … ──` banners map the file: ctrDRBG no-df additional input,
-//! KDA-HKDF VAL groups, ECDSA without field `d` and its sigVer verdicts, KMAC XOF dispatch,
-//! SP 800-108 generative AFT, SLH-DSA keyGen seed fields, and LMS
-//! verification only.
+//! KDA-HKDF VAL groups, ECDSA without field `d` and its sigVer and keyVer
+//! verdicts, KAS-ECC-SSC AFT and VAL groups, KMAC XOF dispatch, SP 800-108
+//! generative AFT, SLH-DSA keyGen seed fields, and LMS verification only.
 //!
 //! The ctrDRBG tests check dispatch only: neither compares
 //! `returnedBits` to an expected value, so the padding of the additional
@@ -560,6 +560,297 @@ fn ecdsa_sigver_refuses_a_second_encoding() {
     }
 }
 
+/// Sends `cases`, each a name, `qx`, `qy` and the `testPassed` it is due, as
+/// one keyVer group and checks the verdict of each.
+fn assert_keyver_verdicts(curve: &str, cases: &[(&str, &str, &str, bool)]) {
+    let tests: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .map(|(id, (_, qx, qy, _))| format!(r#"{{"tcId": {id}, "qx": "{qx}", "qy": "{qy}"}}"#))
+        .collect();
+    let response = dispatch_ok(&parse(&format!(
+        r#"{{"algorithm": "ECDSA", "mode": "keyVer", "revision": "FIPS186-5",
+             "testGroups": [{{"tgId": 1, "testType": "AFT", "curve": "{curve}",
+                              "tests": [{}]}}]}}"#,
+        tests.join(",")
+    )));
+    let group = &response
+        .get("testGroups")
+        .and_then(JsonValue::as_array)
+        .unwrap()[0];
+    let answered = group.get("tests").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(answered.len(), cases.len());
+    for (id, (test, (name, _, _, due))) in answered.iter().zip(cases).enumerate() {
+        let tc_id = test.get("tcId").and_then(JsonValue::as_i64);
+        assert_eq!(tc_id, i64::try_from(id).ok(), "{curve}: {name}");
+        let verdict = test.get("testPassed").and_then(JsonValue::as_bool);
+        assert_eq!(verdict, Some(*due), "{curve}: {name}");
+    }
+}
+
+/// Points of one curve in hexadecimal, each computed outside the module.
+struct KeyVerPoints {
+    curve: &'static str,
+    /// The coordinates of `d·G` whose x starts with a zero byte: `d` is 379
+    /// on P-256 and 197 on P-384.
+    short_x: [&'static str; 2],
+    /// The coordinates of `d·G` whose y starts with a zero byte: `d` is 43
+    /// on P-256 and 176 on P-384.
+    short_y: [&'static str; 2],
+    /// The point with the smallest positive x on the curve, and that x plus
+    /// `p`, which fits the field's length.
+    small_x: [&'static str; 2],
+    x_plus_p: &'static str,
+}
+
+/// A keyVer prompt gets `testPassed: true` for a point of the curve, its
+/// coordinates of full length or without their leading zero byte, and
+/// `false` for one off the curve, one with a coordinate not below `p` and
+/// one with a coordinate too long. The byte that makes a coordinate too long
+/// is the one a decoder that let it run into the byte before would find
+/// there.
+#[test]
+fn ecdsa_keyver_answers_each_case_on_both_curves() {
+    ensure_initialized().unwrap();
+    let curves = [
+        KeyVerPoints {
+            curve: "P-256",
+            short_x: [
+                "005543894AF3D00ED7D740ABDBD75C96B06877B787DB5F70EEA78B90A8D7C00A",
+                "BB4C85A3D8EA29EFAAFA24406912DD84D5B14DC32BF656EF6C6BD58A5D943F92",
+            ],
+            short_y: [
+                "986AE2506F1FF104D04230861D8F4B498F4BC4C6D009B30F7544DC129B82D28D",
+                "003CCCC0A6460E0AE328A4D97D3C7B61D86FC6289C189F2525110C441BB07E97",
+            ],
+            small_x: [
+                "0000000000000000000000000000000000000000000000000000000000000005",
+                "459243B9AA581806FE913BCE99817ADE11CA503C64D9A3C533415C083248FBCC",
+            ],
+            x_plus_p: "FFFFFFFF00000001000000000000000000000001000000000000000000000004",
+        },
+        KeyVerPoints {
+            curve: "P-384",
+            short_x: [
+                "004D104B26EE5671F72C10C986841D3E65D285E2516161B7\
+                 BAA341B12631B9E32B6F0D5896D8431C51D5D93A37CBC90E",
+                "F11A1E3F8B7B90538EE42CC00EE934A6E2EE25541607D8FB\
+                 65C7A8B11E2F886853886EEF3865EC933200B9F25599F29F",
+            ],
+            short_y: [
+                "D03AA748F5F48EB3E0C54B683F25D2E2D7D7E3201282A95B\
+                 57A59FFB8F94CF4C43B1107CA944B9211C351112DE16ED18",
+                "000A08C602DC5E0031DAD088C19305F6B252A2BC3F245F7A\
+                 5B80B484C7B99F6981C32374C714A7683255F5331F66BB06",
+            ],
+            small_x: [
+                "000000000000000000000000000000000000000000000000\
+                 000000000000000000000000000000000000000000000002",
+                "8CDEADBBD04911A3C1931E26DF3FA6439DCA9C7EB286FBD4\
+                 6FC319F0E2BB780232BAF57825FC0C1912ADA2FEFE84024C",
+            ],
+            x_plus_p: "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\
+                       FFFFFFFFFFFFFFFEFFFFFFFF000000000000000100000001",
+        },
+    ];
+    for points in &curves {
+        let [x, y] = points.short_x;
+        let [other_x, other_y] = points.short_y;
+        let [small_x, its_y] = points.small_x;
+        let mut off_curve = hex::decode(y).unwrap();
+        *off_curve.last_mut().unwrap() ^= 1;
+        let off_curve = hex::encode_upper(&off_curve);
+        let long_x = format!("04{x}");
+        let long_y = format!("{}{y}", &x[x.len() - 2..]);
+        assert_keyver_verdicts(
+            points.curve,
+            &[
+                ("valid", x, y, true),
+                ("x without its zero byte", &x[2..], y, true),
+                ("y without its zero byte", other_x, &other_y[2..], true),
+                ("off the curve", x, &off_curve, false),
+                ("off the curve and short", &x[2..], &off_curve, false),
+                ("smallest x", small_x, its_y, true),
+                ("x + p", points.x_plus_p, its_y, false),
+                ("long x", &long_x, y, false),
+                ("long y", x, &long_y, false),
+                ("coordinates exchanged", y, x, false),
+                ("both zero", "00", "00", false),
+            ],
+        );
+    }
+}
+
+// ── KAS-ECC-SSC AFT and VAL groups ──────────────────────────────────
+
+/// Every byte of the IUT's private key in a VAL group.
+const IUT_PRIVATE: u8 = 1;
+/// Every byte of the server's private key.
+const SERVER_PRIVATE: u8 = 2;
+
+/// The key agreement of those two private keys on one curve, computed
+/// outside the module: the server's public coordinates and the shared
+/// secret, in hexadecimal.
+struct KasEcc {
+    curve: &'static str,
+    server_public: [&'static str; 2],
+    z: &'static str,
+}
+
+fn kas_ecc_curves() -> [KasEcc; 2] {
+    [
+        KasEcc {
+            curve: "P-256",
+            server_public: [
+                "550F471003F3DF97C3DF506AC797F6721FB1A1FB7B8F6F83D224498A65C88E24",
+                "136093D7012E509A73715CBD0B00A3CC0FF4B5C01B3FFA196AB1FB327036B8E6",
+            ],
+            z: "EB459A6B30D70EB4C0DDCD34EA96ED59E8F8D1843C22DD895AB603AA13D9A81D",
+        },
+        KasEcc {
+            curve: "P-384",
+            server_public: [
+                "316140C268C8841CDDD1DCBB51A11D516D285CDDA6979F1D\
+                 B9230B9A9436F07EA3BACB8F4200E382634338484D19CDF4",
+                "94A1A457DF42B3E7E22A255300495305B5D6F0208F2AADA1\
+                 741AF1A9BAAA73C39DB971EF06D180D9524E1A2A4D33DFA0",
+            ],
+            z: "49CA5424673F106FC1968DA5DEB509BB51AF15F9A4FFDA8F\
+                0A41DD2528A086E7A9F0F24B9B2AC7F90577C5363CE9A445",
+        },
+    ]
+}
+
+/// A KAS-ECC-SSC prompt of one group with `tests`, a JSON array.
+fn kas_ecc_prompt(curve: &str, test_type: &str, tests: &str) -> JsonValue {
+    parse(&format!(
+        r#"{{"algorithm": "KAS-ECC-SSC", "revision": "Sp800-56Ar3",
+             "testGroups": [{{"tgId": 1, "testType": "{test_type}",
+                              "domainParameterGenerationMode": "{curve}",
+                              "scheme": "ephemeralUnified", "tests": {tests}}}]}}"#
+    ))
+}
+
+/// The answers of a response of one group.
+fn answers(response: &JsonValue) -> &[JsonValue] {
+    response
+        .get("testGroups")
+        .and_then(JsonValue::as_array)
+        .unwrap()[0]
+        .get("tests")
+        .and_then(JsonValue::as_array)
+        .unwrap()
+}
+
+#[test]
+fn kas_ecc_ssc_val_answers_each_case_on_both_curves() {
+    ensure_initialized().unwrap();
+    for case in kas_ecc_curves() {
+        let [x, y] = case.server_public;
+        let test = |id: usize, y: &str, z: &str| {
+            format!(
+                r#"{{"tcId": {id}, "ephemeralPrivateIut": "{}", "ephemeralPublicServerX": "{x}",
+                     "ephemeralPublicServerY": "{y}", "z": "{z}"}}"#,
+                hex::encode_upper(&[IUT_PRIVATE]).repeat(x.len().div_ceil(2))
+            )
+        };
+        let cut = &case.z[..case.z.len() - 2];
+        let mut verdicts = vec![
+            ("right".to_owned(), case.z.to_owned(), true),
+            ("last byte left out".to_owned(), cut.to_owned(), false),
+            ("one byte more".to_owned(), format!("{}00", case.z), false),
+            ("the server's x".to_owned(), x.to_owned(), false),
+        ];
+        let right = hex::decode(case.z).unwrap();
+        for at in 0..right.len() {
+            let mut z = right.clone();
+            z[at] ^= 1;
+            verdicts.push((format!("byte {at} changed"), hex::encode_upper(&z), false));
+        }
+        let tests: Vec<String> = verdicts
+            .iter()
+            .enumerate()
+            .map(|(id, (_, z, _))| test(id, y, z))
+            .collect();
+        let prompt = kas_ecc_prompt(case.curve, "VAL", &format!("[{}]", tests.join(",")));
+        let response = dispatch_ok(&prompt);
+        let answered = answers(&response);
+        assert_eq!(answered.len(), verdicts.len());
+        for (answer, (name, _, due)) in answered.iter().zip(&verdicts) {
+            let verdict = answer.get("testPassed").and_then(JsonValue::as_bool);
+            assert_eq!(verdict, Some(*due), "{}: {name}", case.curve);
+        }
+
+        // A server key off the curve ends the run: the module refuses it, so
+        // there is no `z` to compare.
+        let mut off_curve = hex::decode(y).unwrap();
+        *off_curve.last_mut().unwrap() ^= 1;
+        let tests = format!("[{}]", test(1, &hex::encode_upper(&off_curve), case.z));
+        let refused = dispatch::process(
+            &kas_ecc_prompt(case.curve, "VAL", &tests),
+            &dispatch::with_default_handlers(),
+        );
+        assert!(
+            matches!(refused, Err(dispatch::DispatchError::Crypto(_))),
+            "{}: {refused:?}",
+            case.curve
+        );
+    }
+}
+
+/// `Z` from the private key whose bytes are all `private` and the public key
+/// of coordinates `x` and `y`.
+fn z_from(curve: &str, private: u8, x: &[u8], y: &[u8]) -> Vec<u8> {
+    let key = [&[4], x, y].concat();
+    if curve == "P-256" {
+        let key = key.as_slice().try_into().unwrap();
+        oxicrypt_ecdh::compute_shared_secret_p256_internal(&[private; 32], key)
+            .unwrap()
+            .to_vec()
+    } else {
+        let key = key.as_slice().try_into().unwrap();
+        oxicrypt_ecdh::compute_shared_secret_p384_internal(&[private; 48], key)
+            .unwrap()
+            .to_vec()
+    }
+}
+
+/// The live AFT prompt gives the server's public key alone. The answer holds
+/// a public key of the IUT and the `z` that the server computes from it and
+/// its own private key, and each test case has a key of its own.
+#[test]
+fn kas_ecc_ssc_live_aft_agrees_with_the_server_on_both_curves() {
+    ensure_initialized().unwrap();
+    for case in kas_ecc_curves() {
+        // The function that checks the answers gives the known `z`.
+        let [x, y] = case.server_public.map(|field| hex::decode(field).unwrap());
+        let known = z_from(case.curve, IUT_PRIVATE, &x, &y);
+        assert_eq!(hex::encode_upper(&known), case.z, "{}", case.curve);
+
+        let [x, y] = case.server_public;
+        let test = |id: u8| {
+            format!(
+                r#"{{"tcId": {id}, "ephemeralPublicServerX": "{x}",
+                     "ephemeralPublicServerY": "{y}"}}"#
+            )
+        };
+        let tests = format!("[{}, {}]", test(1), test(2));
+        let response = dispatch_ok(&kas_ecc_prompt(case.curve, "AFT", &tests));
+        let answered = answers(&response);
+        assert_eq!(answered.len(), 2);
+        let mut keys = std::collections::HashSet::new();
+        for answer in answered {
+            let [iut_x, iut_y, z] = ["ephemeralPublicIutX", "ephemeralPublicIutY", "z"]
+                .map(|name| hex::decode(answer.get(name).unwrap().as_str().unwrap()).unwrap());
+            let due = z_from(case.curve, SERVER_PRIVATE, &iut_x, &iut_y);
+            assert_eq!(z, due, "{}", case.curve);
+            assert!(keys.insert(iut_x), "{}: one key twice", case.curve);
+        }
+    }
+}
+
+// ── ECDSA keyGen without `d`, and an unsupported sigGen pair ────────
+
 #[test]
 fn ecdsa_keygen_p256_dispatches_without_d() {
     ensure_initialized().unwrap();
@@ -581,6 +872,9 @@ fn ecdsa_keygen_p256_dispatches_without_d() {
         assert_eq!(d.len(), 64);
         assert_eq!(qx.len(), 64);
         assert_eq!(qy.len(), 64);
+        let private = hex::decode(d).unwrap().try_into().unwrap();
+        let public = oxicrypt_ecdsa::p256_ecdsa::derive_public_key(&private).unwrap();
+        assert_eq!(hex::encode_upper(&public), format!("04{qx}{qy}"));
         // Each test gets a distinct keypair (vanishing collision probability).
         assert!(
             seen_d.insert(d.to_string()),
@@ -598,6 +892,7 @@ fn ecdsa_keygen_p384_dispatches_without_d() {
         .and_then(JsonValue::as_array)
         .unwrap()[0];
     let tests = g.get("tests").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(tests.len(), 3);
     for t in tests {
         let d = t.get("d").and_then(JsonValue::as_str).unwrap();
         let qx = t.get("qx").and_then(JsonValue::as_str).unwrap();
@@ -605,6 +900,9 @@ fn ecdsa_keygen_p384_dispatches_without_d() {
         assert_eq!(d.len(), 96);
         assert_eq!(qx.len(), 96);
         assert_eq!(qy.len(), 96);
+        let private = hex::decode(d).unwrap().try_into().unwrap();
+        let public = oxicrypt_ecdsa::p384_ecdsa::derive_public_key(&private).unwrap();
+        assert_eq!(hex::encode_upper(&public), format!("04{qx}{qy}"));
     }
 }
 

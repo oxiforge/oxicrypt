@@ -1,19 +1,65 @@
 //! ECDSA with P-384 and SHA-384 per FIPS 186-5 §6.4.
 //!
-//! Three public entry points:
+//! The entry points:
 //!
-//!   * [`derive_public_key`] — given a 48-byte private scalar `d`,
-//!     compute the uncompressed SEC1 public key `[04 || X || Y]`.
-//!   * [`sign_with_k`] — deterministic sign primitive taking an
-//!     externally provided per-message secret `k`.
+//!   * [`EcdsaP384PrivateKey`] — a private key that the module generates
+//!     or imports, and signing with it.
 //!   * [`verify`] — verify an `(r, s)` signature against a public key
 //!     per FIPS 186-5 §6.4.2.
+//!   * [`derive_public_key`] — given a 48-byte private scalar `d`,
+//!     compute the uncompressed SEC1 public key `[04 || X || Y]`.
+//!     It draws nothing and runs no pairwise consistency test, so it is
+//!     not key generation.
 //!
-//! All three public entry points gate on
+//! Each service of the three gates on
 //! [`oxicrypt_module::require_operational`] and
-//! [`oxicrypt_module::require_allowed`]. The KATs go through the
-//! `*_internal` helpers, which skip the gate and call
-//! [`oxicrypt_module::require_self_test_started`] instead.
+//! [`oxicrypt_module::require_allowed`], but `public_key`, which calls
+//! [`oxicrypt_module::require_self_test_started`]. [`self_test`] and the
+//! testing interfaces call that one too. It admits a call when the module is
+//! `Operational`, or is in `SelfTest` on the thread running the power-up
+//! self-tests.
+//!
+//! # Testing interfaces
+//!
+//! `sign_with_k`, `verify_internal`, `validate_public_key`, `scalar_mul`,
+//! `scalar_invert` and `EcdsaP384PrivateKey::private_scalar` exist only with
+//! the `testing-interfaces` feature, for ACVP and the constant-time harness.
+//! None is an approved service. Without the feature none of the six
+//! compiles, and each block below is a `compile_fail` test; with the feature
+//! on, as a workspace build that includes the ACVP harness has it, each
+//! block is an ordinary doctest:
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_ecdsa::p384_ecdsa::sign_with_k(&[1; 48], b"message", &[2; 48]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_ecdsa::p384_ecdsa::verify_internal(&[4; 97], b"message", &[1; 96]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_ecdsa::p384_ecdsa::validate_public_key(&[4; 97]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_ecdsa::p384_ecdsa::scalar_mul(&[1; 48]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_ecdsa::p384_ecdsa::scalar_invert(&[1; 48]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0599")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! fn read(key: &oxicrypt_ecdsa::p384_ecdsa::EcdsaP384PrivateKey) {
+//!     let _ = key.private_scalar();
+//! }
+//! ```
 
 #![allow(
     clippy::indexing_slicing,
@@ -43,25 +89,27 @@ pub const PUBLIC_KEY_LEN: usize = 97;
 pub const SIGNATURE_LEN: usize = 96;
 
 // ------------------------------------------------------------------
-// Raw `*_internal` primitives
+// The primitives, private to the crate
 // ------------------------------------------------------------------
 
 /// Derive the uncompressed SEC1 public key for a private scalar
 /// `d_bytes`. Returns [`Error::InvalidInput`] if `d_bytes` does not encode a valid
 /// non-zero scalar mod `n`.
 ///
+/// The common work of [`derive_public_key`], key generation, import and the
+/// power-up self-test, which runs in `SelfTest`.
+///
 /// Returns [`Error::NotOperational`] unless the module is `Operational`,
 /// or is in `SelfTest` on the thread running the power-up self-tests.
-#[doc(hidden)]
-pub fn derive_public_key_internal(
+pub(crate) fn derive_public_key_guarded(
     d_bytes: &[u8; PRIVATE_KEY_LEN],
 ) -> Result<[u8; PUBLIC_KEY_LEN], Error> {
     require_self_test_started()?;
-    derive_public_key_internal_unguarded(d_bytes).ok_or(Error::InvalidInput)
+    derive_public_key_unguarded(d_bytes).ok_or(Error::InvalidInput)
 }
 
-/// Body of [`derive_public_key_internal`], run once its guard has passed.
-pub(crate) fn derive_public_key_internal_unguarded(
+/// Body of [`derive_public_key_guarded`], run once its guard has passed.
+pub(crate) fn derive_public_key_unguarded(
     d_bytes: &[u8; PRIVATE_KEY_LEN],
 ) -> Option<[u8; PUBLIC_KEY_LEN]> {
     let mut d = Scalar384::ZERO;
@@ -81,18 +129,17 @@ pub(crate) fn derive_public_key_internal_unguarded(
 /// [`oxicrypt_module::require_self_test_started`] admits the call: in
 /// `Operational`, or in `SelfTest` on the thread running the power-up
 /// self-tests.
-#[doc(hidden)]
-pub fn sign_with_k_internal(
+fn sign_guarded(
     d_bytes: &[u8; PRIVATE_KEY_LEN],
     msg: &[u8],
     k_bytes: &[u8; PRIVATE_KEY_LEN],
 ) -> Result<[u8; SIGNATURE_LEN], Error> {
     require_self_test_started()?;
-    sign_with_k_internal_unguarded(d_bytes, msg, k_bytes)?.ok_or(Error::InvalidInput)
+    sign_unguarded(d_bytes, msg, k_bytes)?.ok_or(Error::InvalidInput)
 }
 
-/// Body of [`sign_with_k_internal`], run once its guard has passed.
-fn sign_with_k_internal_unguarded(
+/// Body of [`sign_guarded`], run once its guard has passed.
+fn sign_unguarded(
     d_bytes: &[u8; PRIVATE_KEY_LEN],
     msg: &[u8],
     k_bytes: &[u8; PRIVATE_KEY_LEN],
@@ -149,8 +196,7 @@ fn sign_with_k_internal_unguarded(
 /// [`oxicrypt_module::require_self_test_started`], so it answers in
 /// `Operational`, and in `SelfTest` on the thread running the power-up
 /// self-tests, and otherwise returns [`Error::NotOperational`].
-#[doc(hidden)]
-pub fn verify_internal(
+fn verify_guarded(
     pk_bytes: &[u8; PUBLIC_KEY_LEN],
     msg: &[u8],
     sig: &[u8; SIGNATURE_LEN],
@@ -162,7 +208,7 @@ pub fn verify_internal(
     held
 }
 
-/// The work of [`verify`] and [`verify_internal`], which check the module
+/// The work of [`verify`] and [`verify_guarded`], which check the module
 /// state before it and again before they return its result.
 fn verify_unchecked(
     pk_bytes: &[u8; PUBLIC_KEY_LEN],
@@ -202,25 +248,137 @@ fn verify_unchecked(
 }
 
 // ------------------------------------------------------------------
-// Public gated entry points
+// Testing interfaces
 // ------------------------------------------------------------------
 
-/// Derive the uncompressed SEC1 public key for private scalar `d`.
-pub fn derive_public_key(d_bytes: &[u8; PRIVATE_KEY_LEN]) -> Result<[u8; PUBLIC_KEY_LEN], Error> {
-    require_operational()?;
-    require_allowed(Service::EcdsaP384Keygen)?;
-    derive_public_key_internal(d_bytes)
-}
-
-/// Sign `msg` with private key `d` and per-message secret `k`.
+/// Sign `msg` with private key `d` and per-message secret `k`, for vectors
+/// that fix both. Compiled with the `testing-interfaces` feature. It is not
+/// an approved service.
+///
+/// # Errors
+///
+/// In this order: [`Error::NotOperational`] unless the module is
+/// `Operational`, or is in `SelfTest` on the thread running the power-up
+/// self-tests; [`Error::InvalidInput`] if `d` or `k` is not in `[1, n-1]`,
+/// or `r` or `s` is zero.
+#[cfg(any(test, feature = "testing-interfaces"))]
+#[doc(hidden)]
 pub fn sign_with_k(
     d_bytes: &[u8; PRIVATE_KEY_LEN],
     msg: &[u8],
     k_bytes: &[u8; PRIVATE_KEY_LEN],
 ) -> Result<[u8; SIGNATURE_LEN], Error> {
+    require_self_test_started()?;
+    sign_guarded(d_bytes, msg, k_bytes)
+}
+
+/// [`verify`] without its profile gate, for ACVP. Compiled with the
+/// `testing-interfaces` feature. It is not an approved service.
+///
+/// # Errors
+///
+/// Those of [`verify`] but [`Error::AlgorithmRestricted`]. It answers in
+/// `Operational`, and in `SelfTest` on the thread running the power-up
+/// self-tests.
+#[cfg(any(test, feature = "testing-interfaces"))]
+#[doc(hidden)]
+pub fn verify_internal(
+    pk_bytes: &[u8; PUBLIC_KEY_LEN],
+    msg: &[u8],
+    sig: &[u8; SIGNATURE_LEN],
+) -> Result<(), SignatureError> {
+    require_self_test_started()?;
+    verify_guarded(pk_bytes, msg, sig)
+}
+
+/// The full public-key validation of SP 800-56A Rev. 3 §5.6.2.3.3 alone, on
+/// `0x04 || X || Y`, for ACVP key verification. Compiled with the
+/// `testing-interfaces` feature. It is not an approved service.
+///
+/// # Errors
+///
+/// In this order: [`Error::NotOperational`] unless the module is
+/// `Operational`, or is in `SelfTest` on the thread running the power-up
+/// self-tests; the same when the module enters its error state during the
+/// call, whatever the answer was; [`Error::InvalidInput`] if the key fails a
+/// step.
+#[cfg(any(test, feature = "testing-interfaces"))]
+#[doc(hidden)]
+pub fn validate_public_key(pk_bytes: &[u8; PUBLIC_KEY_LEN]) -> Result<(), Error> {
+    require_self_test_started()?;
+    let valid = decode_public_key(pk_bytes).map(drop);
+    crate::verification_held();
+    require_self_test_started()?;
+    valid.ok_or(Error::InvalidInput)
+}
+
+/// Multiplies the base point by `k_bytes` mod `n` and gives the product to
+/// `black_box`, for the constant-time harness. It accepts every input, and
+/// the source does not branch on it. Compiled with the `testing-interfaces`
+/// feature. It is not an approved service.
+///
+/// # Errors
+///
+/// [`Error::NotOperational`] unless the module is `Operational`, or is in
+/// `SelfTest` on the thread running the power-up self-tests.
+#[cfg(any(test, feature = "testing-interfaces"))]
+#[doc(hidden)]
+pub fn scalar_mul(k_bytes: &[u8; PRIVATE_KEY_LEN]) -> Result<(), Error> {
+    require_self_test_started()?;
+    let product = core::hint::black_box(base_point_multiple(k_bytes));
+    #[cfg(test)]
+    tests::LAST_PRODUCT.set(encode_public_key(&product));
+    drop(product);
+    Ok(())
+}
+
+/// `(k mod n) · G`.
+#[cfg(any(test, feature = "testing-interfaces"))]
+fn base_point_multiple(k_bytes: &[u8; PRIVATE_KEY_LEN]) -> Point384 {
+    Point384::generator().mul(&Scalar384::from_bytes_reduced(k_bytes))
+}
+
+/// Inverts `a_bytes` mod `n` and gives the inverse to `black_box`, for the
+/// constant-time harness. It accepts every input, and the source does not
+/// branch on it. Compiled with the `testing-interfaces` feature. It is not an
+/// approved service.
+///
+/// # Errors
+///
+/// As [`scalar_mul`].
+#[cfg(any(test, feature = "testing-interfaces"))]
+#[doc(hidden)]
+pub fn scalar_invert(a_bytes: &[u8; PRIVATE_KEY_LEN]) -> Result<(), Error> {
+    require_self_test_started()?;
+    let inverted = core::hint::black_box(inverse(a_bytes));
+    #[cfg(test)]
+    tests::LAST_INVERSE.set(inverted.to_bytes());
+    drop(inverted);
+    Ok(())
+}
+
+/// `(a mod n)^-1 mod n`, and zero for a multiple of `n`.
+#[cfg(any(test, feature = "testing-interfaces"))]
+fn inverse(a_bytes: &[u8; PRIVATE_KEY_LEN]) -> Scalar384 {
+    Scalar384::from_bytes_reduced(a_bytes).invert()
+}
+
+// ------------------------------------------------------------------
+// Public gated entry points
+// ------------------------------------------------------------------
+
+/// Derive the uncompressed SEC1 public key for private scalar `d`.
+///
+/// # Errors
+///
+/// In this order: [`Error::NotOperational`] unless the module is
+/// `Operational`; [`Error::AlgorithmRestricted`] when the active profile
+/// does not admit P-384 key generation; [`Error::InvalidInput`] if `d` is
+/// not in `[1, n-1]`.
+pub fn derive_public_key(d_bytes: &[u8; PRIVATE_KEY_LEN]) -> Result<[u8; PUBLIC_KEY_LEN], Error> {
     require_operational()?;
-    require_allowed(Service::EcdsaP384Sign)?;
-    sign_with_k_internal(d_bytes, msg, k_bytes)
+    require_allowed(Service::EcdsaP384Keygen)?;
+    derive_public_key_guarded(d_bytes)
 }
 
 /// Verify an ECDSA signature per FIPS 186-5 §6.4.2. `Ok(())` means that
@@ -308,10 +466,23 @@ const PCT_REASON: &str = "ECDSA P-384 pairwise consistency";
 ///
 /// A failure of the test in [`Self::generate`] puts the module in its
 /// error state and produces no handle.
-#[derive(Clone)]
+///
+/// Without the `testing-interfaces` feature it has no accessor for `d`.
+/// `Debug` prints the type name alone, and it is neither `Copy` nor `Clone`.
 pub struct EcdsaP384PrivateKey {
     d: [u8; PRIVATE_KEY_LEN],
     q: [u8; PUBLIC_KEY_LEN],
+}
+
+crate::wipe::assert_not_implemented!(
+    EcdsaP384PrivateKey: Clone, PartialEq, Eq, core::hash::Hash, core::fmt::Display,
+    core::ops::Deref, AsRef<[u8]>,
+);
+
+impl core::fmt::Debug for EcdsaP384PrivateKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("EcdsaP384PrivateKey")
+    }
 }
 
 impl EcdsaP384PrivateKey {
@@ -360,9 +531,10 @@ impl EcdsaP384PrivateKey {
     }
 
     /// Sign `msg` with SHA-384, sampling a fresh nonce from `drbg`, a
-    /// random bit generator implementing [`Rbg`]. Each nonce is zeroized
-    /// after its use, on every exit (unproven: no test observes the
-    /// cleared memory).
+    /// random bit generator implementing [`Rbg`]. The buffer of each nonce is
+    /// zeroized after its use, on every exit (unproven: no test observes the
+    /// cleared memory). Copies of the nonce that the compiler makes on the
+    /// stack are not zeroized.
     ///
     /// # Errors
     ///
@@ -395,18 +567,21 @@ impl EcdsaP384PrivateKey {
         Ok(self.q)
     }
 
-    /// Return a reference to the private scalar bytes.
+    /// A copy of the private scalar `d`, big-endian, for ACVP key
+    /// generation, which reports it. The caller zeroizes the copy. Compiled
+    /// with the `testing-interfaces` feature. It is not an approved service.
     ///
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] unless
     /// [`oxicrypt_module::require_self_test_started`] admits the call (in
     /// `Operational`, or in `SelfTest` on the thread running the power-up
-    /// self-tests), so a CSP is not output in `PowerOff`, `Error` or
-    /// `IntegrityUnverified`.
-    pub fn private_scalar(&self) -> Result<&[u8; PRIVATE_KEY_LEN], Error> {
+    /// self-tests).
+    #[cfg(any(test, feature = "testing-interfaces"))]
+    #[doc(hidden)]
+    pub fn private_scalar(&self) -> Result<[u8; PRIVATE_KEY_LEN], Error> {
         require_self_test_started()?;
-        Ok(&self.d)
+        Ok(self.d)
     }
 
     // -- internal helpers --
@@ -415,7 +590,7 @@ impl EcdsaP384PrivateKey {
         drbg: &mut R,
         d_bytes: &[u8; PRIVATE_KEY_LEN],
     ) -> Result<Self, Error> {
-        let pk = derive_public_key_internal(d_bytes)?;
+        let pk = derive_public_key_guarded(d_bytes)?;
         let handle = EcdsaP384PrivateKey { d: *d_bytes, q: pk };
         if !handle.pairwise_consistency(drbg)? {
             return Err(Error::InvalidInput);
@@ -457,11 +632,11 @@ impl EcdsaP384PrivateKey {
     fn pairwise_consistency<R: Rbg>(&self, drbg: &mut R) -> Result<bool, Error> {
         for _ in 0..MAX_SIGN_RETRIES {
             let mut k = sample_scalar_internal(drbg)?;
-            let signed = sign_with_k_internal(&self.d, PCT_PROBE_MSG, &k);
+            let signed = sign_guarded(&self.d, PCT_PROBE_MSG, &k);
             oxicrypt_zeroize::zeroize(&mut k);
             match signed {
                 Ok(sig) => {
-                    return crate::pair_agrees(verify_internal(&self.q, PCT_PROBE_MSG, &sig));
+                    return crate::pair_agrees(verify_guarded(&self.q, PCT_PROBE_MSG, &sig));
                 }
                 // A zero `r` or `s`: FIPS 186-5 §6.4.1 draws a fresh `k`.
                 Err(Error::InvalidInput) => {}
@@ -489,7 +664,7 @@ impl EcdsaP384PrivateKey {
     ) -> Result<[u8; SIGNATURE_LEN], Error> {
         for _ in 0..MAX_SIGN_RETRIES {
             let mut k = sample_scalar_internal(drbg)?;
-            let signed = sign_with_k_internal(&self.d, msg, &k);
+            let signed = sign_guarded(&self.d, msg, &k);
             oxicrypt_zeroize::zeroize(&mut k);
             match signed {
                 Ok(sig) => return Ok(sig),
@@ -554,15 +729,15 @@ const KAT_SIGNATURE: [u8; 96] = [
 
 /// Power-up known-answer test for ECDSA P-384 / SHA-384.
 pub fn self_test() -> Result<(), SelfTestFailure> {
-    let pk = derive_public_key_internal(&KAT_D).map_err(|_| SelfTestFailure)?;
+    let pk = derive_public_key_guarded(&KAT_D).map_err(|_| SelfTestFailure)?;
     if pk != KAT_PUBLIC_KEY {
         return Err(SelfTestFailure);
     }
-    let sig = sign_with_k_internal(&KAT_D, KAT_MSG, &KAT_K).map_err(|_| SelfTestFailure)?;
+    let sig = sign_guarded(&KAT_D, KAT_MSG, &KAT_K).map_err(|_| SelfTestFailure)?;
     if sig != KAT_SIGNATURE {
         return Err(SelfTestFailure);
     }
-    let answer = verify_internal(&KAT_PUBLIC_KEY, KAT_MSG, &KAT_SIGNATURE);
+    let answer = verify_guarded(&KAT_PUBLIC_KEY, KAT_MSG, &KAT_SIGNATURE);
     #[cfg(any(test, feature = "fault-injection"))]
     let answer = crate::seam::self_test_answer(crate::seam::SelfTestSignature::Stored, answer);
     answer.map_err(|_| SelfTestFailure)?;
@@ -570,7 +745,7 @@ pub fn self_test() -> Result<(), SelfTestFailure> {
     // The altered `r` is still in range, so the arithmetic refuses it.
     let mut tampered = KAT_SIGNATURE;
     tampered[0] ^= 0x01;
-    let answer = verify_internal(&KAT_PUBLIC_KEY, KAT_MSG, &tampered);
+    let answer = verify_guarded(&KAT_PUBLIC_KEY, KAT_MSG, &tampered);
     #[cfg(any(test, feature = "fault-injection"))]
     let answer = crate::seam::self_test_answer(crate::seam::SelfTestSignature::Altered, answer);
     match answer {
@@ -588,6 +763,7 @@ pub fn self_test() -> Result<(), SelfTestFailure> {
 mod tests {
     use super::*;
     use crate::p256_keygen::tests::{Draws, small};
+    use core::cell::Cell;
     use oxicrypt_module::KatEntry;
 
     /// Stands in for the pre-operational integrity test.
@@ -607,8 +783,8 @@ mod tests {
     }
 
     /// Brings the module out of `PowerOff` so that a test can call the
-    /// `*_internal` functions, which refuse until the self-tests have
-    /// started. A second call in the same process is a no-op.
+    /// functions that refuse until the self-tests have started. A second
+    /// call in the same process is a no-op.
     fn start_module() {
         let _ = init_with_tests(&[]);
         assert_eq!(oxicrypt_module::require_self_test_started(), Ok(()));
@@ -617,33 +793,162 @@ mod tests {
     #[test]
     fn kat_public_key_matches() {
         start_module();
-        let pk = derive_public_key_internal(&KAT_D).unwrap();
+        let pk = derive_public_key_guarded(&KAT_D).unwrap();
         assert_eq!(pk, KAT_PUBLIC_KEY);
     }
 
     #[test]
     fn kat_signature_matches() {
         start_module();
-        let sig = sign_with_k_internal(&KAT_D, KAT_MSG, &KAT_K).unwrap();
+        let sig = sign_with_k(&KAT_D, KAT_MSG, &KAT_K).unwrap();
         assert_eq!(sig, KAT_SIGNATURE);
     }
 
+    /// The group order, big-endian.
+    const N: [u8; 48] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37,
+        0x2d, 0xdf, 0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc,
+        0xc5, 0x29, 0x73,
+    ];
+
+    /// `N` with its last byte raised by `by`, which carries nothing.
+    fn above_n(by: u8) -> [u8; 48] {
+        let mut value = N;
+        value[47] = value[47].checked_add(by).unwrap();
+        value
+    }
+
     #[test]
-    fn sign_with_k_refuses_zero_and_n() {
+    fn derive_public_key_refuses_zero_n_and_above() {
         start_module();
-        let n: [u8; 48] = [
-            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81,
-            0xf4, 0x37, 0x2d, 0xdf, 0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec,
-            0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73,
-        ];
-        for refused in [[0; 48], n] {
+        for refused in [[0; 48], N, above_n(1), [0xff; 48]] {
+            assert_eq!(derive_public_key(&refused), Err(Error::InvalidInput));
+        }
+        let mut last = N;
+        last[47] -= 1;
+        assert!(derive_public_key(&last).is_ok());
+    }
+
+    #[test]
+    fn validate_public_key_answers() {
+        start_module();
+        let flipped = |at: usize, bits: u8| {
+            let mut key = KAT_PUBLIC_KEY;
+            key[at] ^= bits;
+            key
+        };
+        let mut identity = [0; 97];
+        identity[0] = 0x04;
+        let mut x_above_p = KAT_PUBLIC_KEY;
+        x_above_p[1..49].fill(0xff);
+        // The same point, with `y` written as 1 and as `p + 1`.
+        let mut y_is_one = [0; 97];
+        y_is_one[0] = 0x04;
+        y_is_one[1..49].copy_from_slice(&X_WHERE_Y_IS_ONE);
+        y_is_one[96] = 1;
+        let mut y_above_p = y_is_one;
+        y_above_p[49..].copy_from_slice(&P_PLUS_ONE);
+        let invalid = Err(Error::InvalidInput);
+        for (name, key, answer) in [
+            ("valid", KAT_PUBLIC_KEY, Ok(())),
+            ("y = 1", y_is_one, Ok(())),
+            ("y = p + 1", y_above_p, invalid),
+            ("coordinates zero", identity, invalid),
+            ("x above p", x_above_p, invalid),
+            ("off the curve by x", flipped(48, 1), invalid),
+            ("off the curve by y", flipped(96, 1), invalid),
+        ] {
+            assert_eq!(validate_public_key(&key), answer, "{name}");
+        }
+        for bits in 1..=u8::MAX {
+            let key = flipped(0, bits);
+            assert_eq!(validate_public_key(&key), invalid, "byte {:#x}", key[0]);
+        }
+    }
+
+    /// The x-coordinate of a point of the curve whose y-coordinate is 1.
+    const X_WHERE_Y_IS_ONE: [u8; 48] = [
+        0x22, 0x61, 0xb2, 0xbf, 0x60, 0x5c, 0x22, 0xf2, 0xf3, 0xae, 0xf6, 0x33, 0x87, 0x19, 0xb2,
+        0xc4, 0x86, 0x38, 0x8a, 0xd5, 0x24, 0x07, 0x19, 0xa5, 0x25, 0x73, 0x15, 0x96, 0x9e, 0xf0,
+        0x1b, 0xa2, 0x7f, 0x0a, 0x10, 0x4c, 0x89, 0x70, 0x47, 0x73, 0xa8, 0x1f, 0xda, 0xbe, 0xe6,
+        0xab, 0x5c, 0x78,
+    ];
+
+    /// The field prime plus 1, big-endian.
+    const P_PLUS_ONE: [u8; 48] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, 0x00, 0x00,
+    ];
+
+    std::thread_local! {
+        /// The point the last [`scalar_mul`] on this thread computed, and
+        /// `None` for the identity.
+        pub(super) static LAST_PRODUCT: Cell<Option<[u8; 97]>> = const { Cell::new(None) };
+        /// The scalar the last [`scalar_invert`] on this thread computed.
+        pub(super) static LAST_INVERSE: Cell<[u8; 48]> = const { Cell::new([0; 48]) };
+    }
+
+    /// The two operations the constant-time harness times are the ones their
+    /// names say, on an input reduced mod `n`.
+    #[test]
+    fn timed_operations_compute_on_the_reduced_input() {
+        start_module();
+        // Each cell starts from a value that no input gives.
+        let product = |k: &[u8; 48]| {
+            LAST_PRODUCT.set(Some([0; 97]));
+            assert_eq!(scalar_mul(k), Ok(()));
+            LAST_PRODUCT.get()
+        };
+        let inverted = |a: &[u8; 48]| {
+            LAST_INVERSE.set([0xff; 48]);
+            assert_eq!(scalar_invert(a), Ok(()));
+            LAST_INVERSE.get()
+        };
+        let one: [u8; 48] = small(1);
+        let generator = derive_public_key(&one).unwrap();
+        assert_eq!(product(&KAT_D), Some(KAT_PUBLIC_KEY));
+        assert_eq!(product(&one), Some(generator));
+        assert_eq!(product(&above_n(1)), Some(generator));
+        for zero in [[0; 48], N] {
+            assert_eq!(product(&zero), None);
+            assert_eq!(inverted(&zero), [0; 48]);
+        }
+        let two: [u8; 48] = small(2);
+        for (a, reduced) in [(KAT_D, KAT_D), (above_n(1), one), (above_n(2), two)] {
+            let inverse = Scalar384::from_bytes(&inverted(&a)).unwrap();
+            let a = Scalar384::from_bytes(&reduced).unwrap();
+            assert_eq!(a.mul(&inverse).to_bytes(), one);
+        }
+        let largest = Scalar384::from_bytes_reduced(&[0xff; 48]).to_bytes();
+        assert_eq!(product(&[0xff; 48]), derive_public_key(&largest).ok());
+        assert_eq!(inverted(&[0xff; 48]), inverted(&largest));
+    }
+
+    #[test]
+    fn debug_prints_the_type_name_alone() {
+        start_module();
+        let key = EcdsaP384PrivateKey {
+            d: KAT_D,
+            q: KAT_PUBLIC_KEY,
+        };
+        assert_eq!(std::format!("{key:?}"), "EcdsaP384PrivateKey");
+        assert_eq!(std::format!("{key:#?}"), "EcdsaP384PrivateKey");
+        assert_eq!(key.private_scalar(), Ok(KAT_D));
+    }
+
+    #[test]
+    fn sign_with_k_refuses_zero_n_and_above() {
+        start_module();
+        for refused in [[0; 48], N, above_n(1), [0xff; 48]] {
             assert_eq!(
-                sign_with_k_internal(&refused, KAT_MSG, &KAT_K),
+                sign_with_k(&refused, KAT_MSG, &KAT_K),
                 Err(Error::InvalidInput)
             );
             assert_eq!(
-                sign_with_k_internal(&KAT_D, KAT_MSG, &refused),
+                sign_with_k(&KAT_D, KAT_MSG, &refused),
                 Err(Error::InvalidInput)
             );
         }
@@ -651,12 +956,6 @@ mod tests {
 
     #[test]
     fn verify_answers() {
-        const N: [u8; 48] = [
-            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81,
-            0xf4, 0x37, 0x2d, 0xdf, 0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec,
-            0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73,
-        ];
         let invalid = Err(SignatureError::Module(Error::InvalidInput));
         let mismatch = Err(SignatureError::Mismatch);
         let with_r = |r: &[u8; 48]| {
@@ -685,7 +984,7 @@ mod tests {
         // the identity.
         let mut one = [0; 48];
         one[47] = 1;
-        let generator = derive_public_key_internal(&one).unwrap();
+        let generator = derive_public_key_guarded(&one).unwrap();
         let minus_e = hash_message_to_scalar(KAT_MSG).unwrap().neg().to_bytes();
         let mut identity = with_r(&minus_e);
         identity[48..].copy_from_slice(&one);
@@ -694,7 +993,7 @@ mod tests {
         let long = [0x5a; 300];
         let mut changed = long;
         changed[299] ^= 1;
-        let long_signature = sign_with_k_internal(&KAT_D, &long, &KAT_K).unwrap();
+        let long_signature = sign_guarded(&KAT_D, &long, &KAT_K).unwrap();
 
         let key = KAT_PUBLIC_KEY;
         let cases = [
@@ -834,7 +1133,7 @@ mod tests {
         // Built through the raw struct, which skips the constructors'
         // test, so that the test itself is what rejects the pair.
         let forged = EcdsaP384PrivateKey {
-            d: *honest.private_scalar().unwrap(),
+            d: honest.private_scalar().unwrap(),
             q: decoy.public_key().unwrap(),
         };
         assert_eq!(

@@ -104,11 +104,11 @@
 //! | `rsa_mont2048_pow_secret`   | `oxicrypt_rsa::mont2048::MontCtx2048::pow_secret`       |
 //! | `rsa_mont1024_pow_secret`   | `oxicrypt_rsa::mont1024::MontCtx1024::pow_secret` (CRT) |
 //! | `rsa_oaep_decode`           | `oxicrypt_rsa::oaep::emsa_oaep_decode` (Manger-framing) |
-//! | `ecdsa_p256_scalar_mul`     | `oxicrypt_ecdsa::p256_point::Point::mul`                |
-//! | `ecdsa_p256_scalar_invert`  | `oxicrypt_ecdsa::p256_scalar::Scalar::invert` (Fermat)  |
+//! | `ecdsa_p256_scalar_mul`     | `oxicrypt_ecdsa::p256_ecdsa::scalar_mul`                |
+//! | `ecdsa_p256_scalar_invert`  | `oxicrypt_ecdsa::p256_ecdsa::scalar_invert` (Fermat)    |
 //! | `ecdh_p256_cdh`             | `oxicrypt_ecdh::compute_shared_secret_p256_internal`    |
-//! | `ecdsa_p384_scalar_mul`     | `oxicrypt_ecdsa::p384_point::Point384::mul`             |
-//! | `ecdsa_p384_scalar_invert`  | `oxicrypt_ecdsa::p384_scalar::Scalar384::invert`        |
+//! | `ecdsa_p384_scalar_mul`     | `oxicrypt_ecdsa::p384_ecdsa::scalar_mul`                |
+//! | `ecdsa_p384_scalar_invert`  | `oxicrypt_ecdsa::p384_ecdsa::scalar_invert` (Fermat)    |
 //! | `ecdh_p384_cdh`             | `oxicrypt_ecdh::compute_shared_secret_p384_internal`    |
 //! | `eddsa_ed25519_scalar_mul`  | `oxicrypt_eddsa::edwards::EdwardsPoint::mul` (clamped)  |
 //! | `ghash`                     | `oxicrypt_aes::modes::ghash_mul_portable_internal`      |
@@ -185,12 +185,13 @@
 //!
 //! Two properties of the P-256 code are load-bearing for its timing
 //! and are the kind this harness detects the loss of. The Montgomery
-//! tail-carry loops in `oxicrypt_ecdsa::p256_field::Fp::mul` and
-//! `oxicrypt_ecdsa::p256_scalar::Scalar::mul` iterate to a fixed
+//! tail-carry loops of the field and scalar multiplications
+//! (`crates/oxicrypt-ecdsa/src/p256_field.rs` and `p256_scalar.rs`)
+//! iterate to a fixed
 //! bound with no carry-dependent early exit, so the iteration count
 //! does not depend on the operands. `Point::add_mixed_ct` runs the
 //! full EFD `madd-2007-bl` formula unconditionally and CT-selects the
-//! identity case with `Point::conditional_select`, so the scalar-mul
+//! identity case with `Point::conditional_select_into`, so the scalar-mul
 //! ladder's per-iteration cost does not depend on the leading zero
 //! bits of the secret scalar. Both are disclosed in §12.1.
 

@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added ECDH private-key handles to the C interface, `OxiEcdhP256PrivateKey` and `OxiEcdhP384PrivateKey`, with `oxi_ecdh_<curve>_private_key_new_generate_rbg`, which takes an `OxiDrbg`, `oxi_ecdh_<curve>_private_key_shared_secret` and `oxi_ecdh_<curve>_private_key_free`, where `<curve>` is `p256` or `p384`. The private key stays inside the library. Once the shared-secret call accepts a handle, it destroys the key whatever it returns, and sets the caller's pointer to NULL. `OXI_ABI_VERSION` stays 4.
 - Added the module `ecdh` to `oxicrypt-ecdsa`, which holds the ECDH implementation. `oxicrypt-ecdh` offers the same items.
 - Added the cargo feature `testing-interfaces`, default off, to `oxicrypt-ecdh` and `oxicrypt-ecdsa`, for algorithm testing.
+- Added `Debug` to `EcdsaP256PrivateKey` and `EcdsaP384PrivateKey` in `oxicrypt-ecdsa`, which prints the type name alone.
+- Added `EcdsaP384PrivateKey` to the root of `oxicrypt-ecdsa`.
 - The ACVP harness takes `--acceleration off|on`, default off. For each vector set it computes, it reports the setting and the accelerated implementations that served it; a demo-server session also records them in its transcript and in `run.json` in the vector set's directory.
 
 ### Changed
@@ -84,7 +86,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `RbgError` in `oxicrypt-module` gains `OutputRejected`. A `match` that lists every variant needs it.
 - P-256 and P-384 private keys and per-message secrets are one more than the random bit generator's output, as SP 800-56A Rev. 3 §5.6.1.2.2 prints the method; in 0.28.0 they were the output itself. The same generator output gives another key than in 0.28.0.
 - The text of `Error::TagMismatch` in the `oxicrypt` crate is "authentication tag or MAC did not verify", since an HMAC that does not verify returns it too.
-- **Breaking:** Removed `Copy` and `Clone` from `Fp`, `Fp384`, `Scalar`, `Scalar384`, `Point` and `Point384` in `oxicrypt-ecdsa`; code that copies or clones one must borrow or move it. Their `Debug` output is the type name alone.
+- **Breaking:** Made the modules `p256_field`, `p256_scalar`, `p256_point`, `p384_field`, `p384_scalar` and `p384_point` of `oxicrypt-ecdsa` private. Use the key types, `verify` and `derive_public_key`.
+- **Breaking:** Removed the public functions `derive_public_key_internal`, `sign_with_k_internal`, `sample_scalar_internal`, `generate_p256_internal` and `generate_p384_internal` from `oxicrypt-ecdsa`. Use `derive_public_key`, and `generate`, `sign_sha256` or `sign_sha384` of the key types.
+- **Breaking:** Removed the module `p384_stub` from `oxicrypt-ecdsa`. In place of its `keygen`, `sign` and `verify`, use `EcdsaP384PrivateKey::generate`, `EcdsaP384PrivateKey::sign_sha384` and `p384_ecdsa::verify`.
+- **Breaking:** Moved `sign_with_k`, `verify_internal` and the key accessor `private_scalar` of `oxicrypt-ecdsa` behind the cargo feature `testing-interfaces`, default off. Sign with `sign_sha256` or `sign_sha384` of the key types.
+- **Breaking:** Changed three functions of `oxicrypt-ecdsa` that need `testing-interfaces`: `sign_with_k` has no profile check, `verify_internal` returns `Result<(), SignatureError>`, where it returned `Result<bool, Error>`, and `private_scalar` returns a copy of the key, where it returned a reference.
+- **Breaking:** Removed `Clone` from `EcdsaP256PrivateKey` and `EcdsaP384PrivateKey` in `oxicrypt-ecdsa`; borrow or move the key instead.
 - Added zeroization of P-256 and P-384 field elements, scalars and points when they are dropped, and of the arrays their arithmetic works in. Values the compiler keeps in processor registers, or spills from them to the stack, are not zeroized.
 - Added the computation of `n·Q`, the last step of full public-key validation, to ECDH and ECDSA verification on P-256 and P-384. The accepted keys are the same, and each call takes longer.
 - **Breaking:** Changed `p256_ecdsa::verify` and `p384_ecdsa::verify` in `oxicrypt-ecdsa` to return `Result<(), SignatureError>`, where they returned `Result<bool, Error>`.

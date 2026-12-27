@@ -551,10 +551,10 @@ fn declared_modules(code: &str) -> Vec<(Vec<String>, bool)> {
 }
 
 /// One source file of a crate, as the library compiles it.
-struct Source {
-    file: PathBuf,
+pub(super) struct Source {
+    pub(super) file: PathBuf,
     raw: String,
-    code: String,
+    pub(super) code: String,
 }
 
 /// The line of the first `include!` in `source` that is not of a file in
@@ -575,7 +575,7 @@ fn unread_include(source: &str, code: &str) -> Option<usize> {
 /// The source files of the crate at `dir` that hold code of the library, and
 /// any file under `src/` that no module declaration reaches, which is read as
 /// a crate root. The binaries under `src/bin/` are not code of the library.
-fn library_sources(
+pub(super) fn library_sources(
     dir: &Path,
     feature: &dyn Fn(&str) -> Option<bool>,
 ) -> Result<Vec<Source>, String> {

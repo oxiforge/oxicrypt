@@ -71,7 +71,7 @@ GitHub issue and is removed from here**.
 - **Digests and MACs written into caller storage in the remaining crates.** [`prd/hash-and-hmac.md`](prd/hash-and-hmac.md) adds forms of every hash, HMAC and SHAKE function that write into storage the caller owns and can zeroize, and moves key derivation, the DRBGs and the integrity test to them. Each crate below moves in the review of its own family, and its line is removed then.
   - `oxicrypt-entropy`: the conditioned-seed digest (`pipeline.rs:234`).
   - `oxicrypt-eddsa`: the Ed25519 digest sites (`ed25519.rs:81`, `:100`, `:111`).
-  - `oxicrypt-ecdsa`: the ECDSA digest site (`p384_ecdsa.rs:238`).
+  - `oxicrypt-ecdsa`: the ECDSA digest sites (`hash_message_to_scalar` in `p256_ecdsa.rs` and `p384_ecdsa.rs`).
   - `oxicrypt-rsa`: the RSA digest site (`pss.rs:71`).
   - `oxicrypt-ml-kem`: its digest and XOF sites, and its calls of the hidden squeeze forms that return nothing, which move to a squeeze that returns `Result`.
   - `oxicrypt-ml-dsa`: its digest and XOF sites, and its calls of the hidden squeeze forms that return nothing, which move to a squeeze that returns `Result`.

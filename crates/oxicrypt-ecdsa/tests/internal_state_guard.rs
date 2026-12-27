@@ -1,4 +1,4 @@
-//! A representative `*_internal` function of `oxicrypt-ecdsa` calls
+//! A representative testing interface of `oxicrypt-ecdsa` calls
 //! `oxicrypt_module::require_self_test_started`, which admits a call in
 //! `Operational`, and in `SelfTest` only on the thread running the power-up
 //! self-tests. These tests show it refused in `PowerOff`, `Error` and
@@ -8,6 +8,7 @@
 //! every test here runs in a fresh process of its own (see [`isolated`]),
 //! under `cargo nextest` and `cargo test` alike.
 
+#![cfg(feature = "testing-interfaces")]
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use oxicrypt_module::{Error, KatEntry, SelfTestFailure, State, initialize_with_tests, state};
@@ -46,11 +47,11 @@ const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
     run: || Ok(()),
 }];
 
-/// Calls a representative `*_internal` function. Any outcome other than a
+/// Calls a representative testing interface. Any outcome other than a
 /// refusal, including the primitive rejecting its input, means the guard
 /// admitted the call.
 fn probe() -> Result<(), Error> {
-    match oxicrypt_ecdsa::p256_ecdsa::derive_public_key_internal(&[1u8; 32]) {
+    match oxicrypt_ecdsa::p256_ecdsa::validate_public_key(&[0u8; 65]) {
         Err(e @ Error::NotOperational { .. }) => Err(e),
         _ => Ok(()),
     }

@@ -25,7 +25,7 @@ fn hex_upper(b: &[u8]) -> String {
 }
 
 /// Ten deterministic P-256 private scalars (32 bytes each).
-/// Each produces a known public key via `derive_public_key_internal`.
+/// Each produces a known public key via `derive_public_key`.
 const SCALARS: [[u8; 32]; 10] = [
     // Various hand-picked scalars in [1, n-1] for P-256.
     [
@@ -86,8 +86,8 @@ fn generate_ecdsa_keygen_slice() {
     ensure_initialized().expect("FIPS init");
     let mut tests_json = Vec::new();
     for (i, d) in SCALARS.iter().enumerate() {
-        let pk = oxicrypt_ecdsa::p256_ecdsa::derive_public_key_internal(d)
-            .unwrap_or_else(|e| panic!("derive_public_key_internal failed for test {i}: {e:?}"));
+        let pk = oxicrypt_ecdsa::p256_ecdsa::derive_public_key(d)
+            .unwrap_or_else(|e| panic!("derive_public_key failed for test {i}: {e:?}"));
         // pk is 65 bytes: 0x04 || X(32) || Y(32)
         assert_eq!(pk[0], 0x04, "not uncompressed SEC1");
         let qx = &pk[1..33];

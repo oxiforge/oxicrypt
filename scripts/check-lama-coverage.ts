@@ -780,6 +780,12 @@ const GUARDED_EXTRA: [string, string][] = [
   ["oxicrypt-rsa/src/lib.rs", "public_exponent"],
   ["oxicrypt-rsa/src/rsa_wide_impl.rs", "modulus_bytes"],
   ["oxicrypt-rsa/src/rsa_wide_impl.rs", "public_exponent"],
+  // The ECDSA testing interfaces, compiled only with `testing-interfaces`.
+  ...["p256_ecdsa", "p384_ecdsa"].flatMap((file) =>
+    ["sign_with_k", "validate_public_key", "scalar_mul", "scalar_invert"].map(
+      (n): [string, string] => [`oxicrypt-ecdsa/src/${file}.rs`, n],
+    ),
+  ),
   // Hash, XOF and MAC output points.
   ...["sha224", "sha256", "sha384", "sha512", "sha512_t", "sha3"].flatMap((file): [string, string][] => [
     [`oxicrypt-sha/src/${file}.rs`, "finalize"],

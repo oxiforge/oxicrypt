@@ -10,7 +10,9 @@ description = "dudect-style constant-time validation harness for oxicrypt"
 
 [dependencies]
 oxicrypt-rsa = { workspace = true }
-oxicrypt-ecdsa = { workspace = true }
+# The four ECDSA targets time `scalar_mul` and `scalar_invert`, which are
+# testing interfaces.
+oxicrypt-ecdsa = { workspace = true, features = ["testing-interfaces"] }
 # The two ECDH targets time a computation from a fixed private key, which is a
 # testing interface.
 oxicrypt-ecdh = { workspace = true, features = ["testing-interfaces"] }

@@ -78,7 +78,7 @@ fn generate_kas_ecc_ssc_lifecycle_slice() {
             .expect("peer drbg generate");
 
         // Derive peer public key.
-        let peer_pk = oxicrypt_ecdsa::p256_ecdsa::derive_public_key_internal(&peer_d)
+        let peer_pk = oxicrypt_ecdsa::p256_ecdsa::derive_public_key(&peer_d)
             .expect("derive peer public key failed");
 
         // Compute shared secret: Z = x(d * Q_peer).
@@ -86,8 +86,8 @@ fn generate_kas_ecc_ssc_lifecycle_slice() {
             .expect("ECDH shared secret computation failed");
 
         // Also verify the reverse direction: Z' = x(peer_d * Q).
-        let my_pk = oxicrypt_ecdsa::p256_ecdsa::derive_public_key_internal(d)
-            .expect("derive own public key failed");
+        let my_pk =
+            oxicrypt_ecdsa::p256_ecdsa::derive_public_key(d).expect("derive own public key failed");
         let z_reverse = oxicrypt_ecdh::compute_shared_secret_p256_internal(&peer_d, &my_pk)
             .expect("ECDH reverse shared secret failed");
         assert_eq!(

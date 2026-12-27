@@ -5,13 +5,11 @@
 //!
 //! | Service | Standard | Entry point |
 //! |---------|----------|-------------|
-//! | P-256 public-key derivation | FIPS 186-5 §6.2.1 | [`p256_ecdsa::derive_public_key`] |
-//! | P-256 ECDSA sign (caller-supplied `k`) | FIPS 186-5 §6.4.1 | [`p256_ecdsa::sign_with_k`] |
+//! | P-256 public-key derivation | FIPS 186-5 §A.2.2 step 5 | [`p256_ecdsa::derive_public_key`] |
 //! | P-256 ECDSA sign (DRBG-sampled `k`) | FIPS 186-5 §6.4.1, §A.3.2 | [`p256_ecdsa::EcdsaP256PrivateKey::sign_sha256`] |
 //! | P-256 ECDSA keygen (DRBG-sampled `d`) | FIPS 186-5 §A.2.2 | [`p256_ecdsa::EcdsaP256PrivateKey::generate`] |
 //! | P-256 ECDSA verify | FIPS 186-5 §6.4.2 | [`p256_ecdsa::verify`] |
-//! | P-384 public-key derivation | FIPS 186-5 §6.2.1 | [`p384_ecdsa::derive_public_key`] |
-//! | P-384 ECDSA sign (caller-supplied `k`) | FIPS 186-5 §6.4.1 | [`p384_ecdsa::sign_with_k`] |
+//! | P-384 public-key derivation | FIPS 186-5 §A.2.2 step 5 | [`p384_ecdsa::derive_public_key`] |
 //! | P-384 ECDSA sign (DRBG-sampled `k`) | FIPS 186-5 §6.4.1, §A.3.2 | [`p384_ecdsa::EcdsaP384PrivateKey::sign_sha384`] |
 //! | P-384 ECDSA keygen (DRBG-sampled `d`) | FIPS 186-5 §A.2.2 | [`p384_ecdsa::EcdsaP384PrivateKey::generate`] |
 //! | P-384 ECDSA verify | FIPS 186-5 §6.4.2 | [`p384_ecdsa::verify`] |
@@ -27,11 +25,11 @@
 //! Each curve is built bottom-up. P-256 uses four 64-bit limbs;
 //! P-384 uses six:
 //!
-//!   * [`p256_field`] / [`p384_field`] — arithmetic in `GF(p)`,
+//!   * `p256_field` / `p384_field` — arithmetic in `GF(p)`,
 //!     in Montgomery form.
-//!   * [`p256_scalar`] / [`p384_scalar`] — arithmetic mod the
+//!   * `p256_scalar` / `p384_scalar` — arithmetic mod the
 //!     group order `n`.
-//!   * [`p256_point`] / [`p384_point`] — Jacobian point
+//!   * `p256_point` / `p384_point` — Jacobian point
 //!     representation, scalar multiplication, and SEC1 decoding
 //!     with full public-key validation.
 //!   * [`p256_ecdsa`] / [`p384_ecdsa`] — FIPS 186-5 sign and
@@ -39,22 +37,19 @@
 //!   * [`ecdh`] — key agreement on both curves, on top of the same
 //!     layers.
 //!
-//! # Sign API shape
+//! The field, scalar and point modules, the decoder and the sampler are
+//! private to this crate: another crate can build no point and no scalar,
+//! and reads no limb. `ecdsa_outside_surface_is_listed` of `tools/doc-guard`
+//! compares with a list every item that the source declares `pub`, every
+//! trait that an `impl` block implements for a public type or in terms of
+//! one, and every trait that a public type derives.
 //!
-//! Each curve exposes two sign entry points:
+//! # Signing
 //!
-//!   * `sign_with_k` — raw primitive taking the per-signature nonce
-//!     `k` as an explicit argument. This is the shape used by
-//!     FIPS 186-5 / CAVP KATs that pin `k`, and by internal test
-//!     code; it must never be called with a reused `k`.
-//!   * `EcdsaP{256,384}PrivateKey::sign_sha{256,384}` — DRBG-backed
-//!     wrappers that sample a fresh `k` from an approved HMAC_DRBG
-//!     on every call via the FIPS 186-5 §A.3.2 rejection sampler.
-//!     This is the path production code should use.
-//!
-//! Deterministic ECDSA (FIPS 186-5 §6.3.2, Appendix A.3.3) is not
-//! offered here: the DRBG-backed wrappers draw every `k` from an
-//! approved RBG by the FIPS 186-5 §A.3.2 rejection sampler.
+//! `EcdsaP{256,384}PrivateKey::sign_sha{256,384}` draws a fresh `k` for each
+//! signature from the caller's random bit generator, by the FIPS 186-5
+//! §A.3.2 rejection sampler. No service takes `k`. Deterministic ECDSA
+//! (FIPS 186-5 §6.3.2, Appendix A.3.3) is not offered.
 //!
 //! # Power-up self-tests
 //!
@@ -70,7 +65,7 @@
 //!
 //! - **Public-key validation** (SP 800-56A Rev. 3 §5.6.2.3.3):
 //!   `verify` first runs the four steps of full validation on the
-//!   public key, in [`p256_point`] / [`p384_point`]: not the identity,
+//!   public key, in `p256_point` / `p384_point`: not the identity,
 //!   coordinates below `p`, on the curve, and `n·Q`, computed, equal to
 //!   the identity. A key that fails one makes `verify` return
 //!   `SignatureError::Module(Error::InvalidInput)`.
@@ -104,27 +99,34 @@
 //!
 //! # The `testing-interfaces` feature (default OFF)
 //!
-//! Compiles `ecdh::compute_shared_secret_p256_internal` and
-//! `ecdh::compute_shared_secret_p384_internal`, which take the private key
-//! as bytes, for ACVP and the constant-time harness, and
-//! `ecdh::self_test_vectors`, the vectors of the ECDH self-tests. No shipped
-//! build enables it.
+//! Compiles, for ACVP and the constant-time harness, what is no service. On
+//! each curve that is `sign_with_k`, `verify_internal`,
+//! `validate_public_key`, `scalar_mul`, `scalar_invert` and the method
+//! `private_scalar` of the ECDSA key, which [`p256_ecdsa`] and
+//! [`p384_ecdsa`] describe, and in [`ecdh`] the two functions that take the
+//! private key as bytes and `self_test_vectors`, the vectors of the ECDH
+//! self-tests. The crate root offers the P-256 `sign_with_k` too. No shipped
+//! build enables it:
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let _ = oxicrypt_ecdsa::sign_with_k(&[1; 32], b"message", &[2; 32]);
+//! ```
 //!
 //! # Sensitive security parameters
 //!
 //! - **ECDSA private key `d`** (`[u8; 32]` for P-256, `[u8; 48]` for
-//!   P-384) — CSP. Consumed by `derive_public_key` / `sign_with_k`
-//!   and not retained beyond the call; held by
-//!   `EcdsaP{256,384}PrivateKey` for the handle's lifetime.
+//!   P-384) — CSP. Read by `derive_public_key`, which keeps no copy past
+//!   the call. Held by `EcdsaP{256,384}PrivateKey` until it is dropped;
+//!   the type is not `Clone` and, without `testing-interfaces`, gives no
+//!   access to `d`.
 //! - **ECDH private key** — CSP. Held by `EcdhP{256,384}PrivateKey`, which
 //!   one shared-secret call consumes, and wiped on drop.
 //! - **Shared secret `Z`** — CSP. Held by `SharedSecretP{256,384}`, which
 //!   the caller owns, and wiped on drop.
-//! - **Per-signature nonce `k`** — CSP. In the DRBG-backed sign
-//!   wrapper, `k` is sampled fresh on every call by the FIPS 186-5
-//!   §A.3.2 rejection sampler; in `sign_with_k` the caller supplies
-//!   `k` and is responsible for unpredictability and single-use
-//!   discipline. Reuse under the same key reveals `d`.
+//! - **Per-signature nonce `k`** — CSP. Drawn fresh for every signature by
+//!   the FIPS 186-5 §A.3.2 rejection sampler. Reuse under the same key
+//!   reveals `d`.
 //! - **Public key `Q`** — public. `verify` and the ECDH services run full
 //!   validation on it.
 //! - **Signature `(r, s)`** — public output.
@@ -152,9 +154,9 @@
 //!
 //! # FIPS module gating
 //!
-//! Every public ECDSA and ECDH entry point calls
-//! [`oxicrypt_module::require_operational`]; the `*_internal` helpers
-//! skip the gate so that self-tests can run during `SelfTest`. They call
+//! Every ECDSA and ECDH service calls
+//! [`oxicrypt_module::require_operational`]. The self-tests, the testing
+//! interfaces and `public_key` of the ECDSA keys call
 //! [`oxicrypt_module::require_self_test_started`] instead, so they return
 //! `NotOperational` unless the module is `Operational`, or is in `SelfTest`
 //! on the thread running the power-up self-tests.
@@ -162,7 +164,8 @@
 //! A verification holds its result and reads the module state again before
 //! it returns any answer, so one that the module fails during returns
 //! `NotOperational` whatever the key and the signature are. The ECDH
-//! shared-secret services and their two testing interfaces do the same.
+//! shared-secret services, their two testing interfaces and
+//! `validate_public_key` do the same.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -174,20 +177,15 @@ use oxicrypt_module::{Error, KatEntry};
 pub mod ecdh;
 mod in_place;
 pub mod p256_ecdsa;
-pub mod p256_field;
+mod p256_field;
 pub mod p256_keygen;
-#[doc(hidden)]
-pub mod p256_point;
-#[doc(hidden)]
-pub mod p256_scalar;
+mod p256_point;
+mod p256_scalar;
 pub mod p384_ecdsa;
-pub mod p384_field;
+mod p384_field;
 pub mod p384_keygen;
-#[doc(hidden)]
-pub mod p384_point;
-#[doc(hidden)]
-pub mod p384_scalar;
-pub mod p384_stub;
+mod p384_point;
+mod p384_scalar;
 /// The test seams for key generation, verification and the power-up
 /// self-tests; available with the `fault-injection` feature or in the
 /// crate's own tests.
@@ -244,8 +242,9 @@ pub(crate) fn pair_agrees(verified: Result<(), SignatureError>) -> Result<bool, 
     }
 }
 
-/// Marks the point of a verification at which its result is held and its
-/// final state check has not run. Nothing in a build without the seam.
+/// Marks the point of a verification, or of `validate_public_key`, at which
+/// its result is held and its final state check has not run. Nothing in a
+/// build without the seam.
 pub(crate) fn verification_held() {
     #[cfg(any(test, feature = "fault-injection"))]
     seam::verification_held();
@@ -279,9 +278,47 @@ pub(crate) fn take_corrupt_next_pk() -> bool {
 // ── Crate-root re-exports ────────────────────────────────────────
 
 pub use p256_ecdsa::{
-    EcdsaP256PrivateKey, PRIVATE_KEY_LEN, PUBLIC_KEY_LEN, SIGNATURE_LEN, derive_public_key,
-    sign_with_k, verify,
+    EcdsaP256PrivateKey, PRIVATE_KEY_LEN, PUBLIC_KEY_LEN, SIGNATURE_LEN, derive_public_key, verify,
 };
+pub use p384_ecdsa::EcdsaP384PrivateKey;
+
+#[cfg(feature = "testing-interfaces")]
+#[doc(hidden)]
+pub use p256_ecdsa::sign_with_k;
+
+/// One doctest per key type and per trait that the type does not implement,
+/// and per type one for `Debug`, which it does, so that a doctest that fails
+/// for another reason than the trait is seen.
+#[cfg(doctest)]
+macro_rules! implements_none_of {
+    ($($listed:literal lacks $($refused:literal)+;)+) => {
+        $(
+            #[doc = concat!(
+                "```\nfn needs<T: core::fmt::Debug>() {}\nneeds::<oxicrypt_ecdsa::", $listed,
+                ">();\n```"
+            )]
+            const _: () = ();
+            implements_none_of!(@each $listed $($refused)+);
+        )+
+    };
+    (@each $listed:literal $($refused:literal)+) => {
+        $(
+            #[doc = concat!(
+                "```compile_fail,E0277\nfn needs<T: ", $refused,
+                ">() {}\nneeds::<oxicrypt_ecdsa::", $listed, ">();\n```"
+            )]
+            const _: () = ();
+        )+
+    };
+}
+
+#[cfg(doctest)]
+implements_none_of! {
+    "EcdsaP256PrivateKey" lacks "Clone" "Copy" "PartialEq" "Eq" "std::hash::Hash"
+        "std::fmt::Display" "std::ops::Deref" "AsRef<[u8]>" "Into<[u8; 32]>";
+    "EcdsaP384PrivateKey" lacks "Clone" "Copy" "PartialEq" "Eq" "std::hash::Hash"
+        "std::fmt::Display" "std::ops::Deref" "AsRef<[u8]>" "Into<[u8; 48]>";
+}
 
 /// Power-up KATs exported by this crate.
 pub const KATS: &[KatEntry] = &[

@@ -67,8 +67,8 @@ fn generate_ecdsa_lifecycle_slices() {
         let mut d = [0u8; 32];
         drbg.generate(None, &mut d).expect("drbg generate");
         // Ensure d is a valid P-256 scalar by deriving the public key.
-        let pk = oxicrypt_ecdsa::p256_ecdsa::derive_public_key_internal(&d)
-            .expect("derive_public_key_internal failed — d may be zero or >= n");
+        let pk = oxicrypt_ecdsa::p256_ecdsa::derive_public_key(&d)
+            .expect("derive_public_key failed — d may be zero or >= n");
         private_keys.push(d);
         public_keys.push(pk);
     }
