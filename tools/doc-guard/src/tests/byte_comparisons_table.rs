@@ -509,6 +509,13 @@ pub(super) const TABLE: &[Entry] = &[
         LIMBS,
         SCALAR,
     ),
+    public(
+        "crates/oxicrypt-ecdsa/src/seam.rs",
+        "self_test_answer",
+        &["armed == signature"],
+        "Both sides are values of an enum that says which of a self-test's two signatures is \
+         verified. No shipped build compiles the module.",
+    ),
     // ----- Ed25519 -----
     known(
         ED25519,

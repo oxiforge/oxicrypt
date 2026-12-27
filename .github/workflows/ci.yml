@@ -721,11 +721,12 @@ jobs:
       # failure or a fork and a module that fails during a record,
       # the hash, HMAC and SHAKE functions when the module
       # fails, memory runs out or a message passes its length bound, the
-      # comparison of byte strings when the module fails, and the pairwise
-      # consistency failure of each key-generating family.
+      # comparison of byte strings and ECDSA verification when the module
+      # fails, and the pairwise consistency failure of each key-generating
+      # family.
       # Fail closed on a run that passes no test, and on a run in which a
       # named pairwise consistency, SLH-DSA draw failure, AES, CMAC, hash,
-      # comparison or header test did not pass. The named tests of `hash::tests::` are the
+      # ECDSA, comparison or header test did not pass. The named tests of `hash::tests::` are the
       # ones the Miri job runs too.
       - name: cargo nextest run -p oxicrypt-ffi --features fault-injection
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -773,6 +774,11 @@ jobs:
                    aes::record_tests::tls_record_skip_bytes_are_exact \
                    aes::record_tests::tls_record_free_after_a_failure_or_a_fork \
                    aes::record_tests::tls_record_module_fails_during_a_call \
+                   ecc::c_verify_gives_no_verdict_after_error_state \
+                   ecc::verify_codes \
+                   ecc::verify_codes_in_the_error_state \
+                   ecc::verify_codes_under_a_refusing_profile \
+                   ecc::verify_codes_under_cnsa1 \
                    hash::fault_tests::hash_final_state_check \
                    hash::fault_tests::hash_handle_new \
                    hash::fault_tests::hash_handle_finalize_wipes \
@@ -1056,6 +1062,25 @@ jobs:
           grep -Eq "[1-9][0-9]* tests? run: [1-9][0-9]* passed" "$log" \
             || { echo "the oxicrypt-ecdsa fault-injection run passed no tests" >&2; exit 1; }
           for t in pct_fault_p256 pct_fault_p384 \
+            kat_fault_p256 kat_fault_p384 \
+            p256_ecdsa::tests::self_test_passes \
+            p384_ecdsa::tests::self_test_passes \
+            p256_ecdsa::tests::self_test_needs_both_answers \
+            p384_ecdsa::tests::self_test_needs_both_answers \
+            p256_ecdsa::tests::verify_answers \
+            p384_ecdsa::tests::verify_answers \
+            p256_keygen::tests::sampler_returns_draw_plus_one \
+            p384_keygen::tests::sampler_returns_draw_plus_one \
+            p256_keygen::tests::sampler_exhaustion_returns_output_rejected \
+            p384_keygen::tests::sampler_exhaustion_returns_output_rejected \
+            p256_point::tests::mul_by_order_is_the_identity \
+            p384_point::tests::mul_by_order_is_the_identity \
+            p256_point::tests::decoder_refusals \
+            p384_point::tests::decoder_refusals \
+            wipe::tests::debug_prints_no_limb \
+            generate_reports_a_module_that_fails_in_its_pairwise_test \
+            verify_checks_the_state_before_the_profile \
+            verify_gives_no_verdict_after_error_state \
             wipe::tests::counted::arithmetic_types_wipe_on_drop \
             wipe::tests::counted::working_arrays_are_wiped \
             wipe::tests::counted::scalar_copy_of_a_multiplication_is_wiped; do

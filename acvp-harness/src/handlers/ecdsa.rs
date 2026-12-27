@@ -38,6 +38,7 @@
 use crate::dispatch::{AlgorithmHandler, DispatchError, primitive_err};
 use crate::hex;
 use crate::json::JsonValue;
+use oxicrypt_ecdsa::SignatureError;
 
 // ── SigVer handler ──────────────────────────────────────────────────
 
@@ -848,8 +849,23 @@ fn ecdsa_p256_verify(
     sig[..32].copy_from_slice(r);
     sig[32..].copy_from_slice(s);
 
-    oxicrypt_ecdsa::p256_ecdsa::verify(&pk, msg, &sig)
-        .map_err(primitive_err("ECDSA SigVer P-256: verify failed"))
+    sigver_verdict(oxicrypt_ecdsa::p256_ecdsa::verify(&pk, msg, &sig))
+}
+
+/// The `testPassed` value for what a verification answered: `false` for a
+/// signature that does not verify and for an invalid public key or an `r` or
+/// `s` out of range. Any other refusal of the module is an error, not a
+/// verdict.
+fn sigver_verdict(answer: Result<(), SignatureError>) -> Result<bool, DispatchError> {
+    match answer {
+        Ok(()) => Ok(true),
+        Err(
+            SignatureError::Mismatch | SignatureError::Module(oxicrypt_module::Error::InvalidInput),
+        ) => Ok(false),
+        Err(SignatureError::Module(e)) => Err(DispatchError::Module(e)),
+        // The enum is non-exhaustive.
+        Err(_) => Err(DispatchError::Crypto("ECDSA SigVer: unknown error")),
+    }
 }
 
 /// Build the 65-byte uncompressed SEC1 public key and validate it via
@@ -878,8 +894,7 @@ fn ecdsa_p256_key_validate(qx: &[u8], qy: &[u8]) -> bool {
 /// Build the 97-byte uncompressed SEC1 public key (0x04 || qx || qy) and the
 /// 96-byte signature (r || s), then call `oxicrypt_ecdsa::p384_ecdsa::verify_internal`.
 ///
-/// Malformed lengths are a failed verification; a refusal from the
-/// module is an error, not a verdict.
+/// Malformed lengths are a failed verification.
 fn ecdsa_p384_verify(
     msg: &[u8],
     qx: &[u8],
@@ -900,7 +915,7 @@ fn ecdsa_p384_verify(
     sig[..48].copy_from_slice(r);
     sig[48..].copy_from_slice(s);
 
-    Ok(oxicrypt_ecdsa::p384_ecdsa::verify_internal(&pk, msg, &sig)?)
+    sigver_verdict(oxicrypt_ecdsa::p384_ecdsa::verify_internal(&pk, msg, &sig))
 }
 
 /// Build the 97-byte uncompressed SEC1 public key and validate it via

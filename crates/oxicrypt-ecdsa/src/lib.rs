@@ -65,7 +65,7 @@
 //!   public key, in [`p256_point`] / [`p384_point`]: not the identity,
 //!   coordinates below `p`, on the curve, and `n·Q`, computed, equal to
 //!   the identity. A key that fails one makes `verify` return
-//!   `Ok(false)`.
+//!   `SignatureError::Module(Error::InvalidInput)`.
 //! - **Pairwise consistency test** (ISO/IEC 19790 §7.10.3.3,
 //!   FIPS 140-3 IG 10.3.A): every `EcdsaP{256,384}PrivateKey`
 //!   constructor (keygen or import) signs a fixed probe message
@@ -80,11 +80,14 @@
 //!
 //! # The `fault-injection` feature (default OFF)
 //!
-//! Compiles the `seam` module, whose `corrupt_next_pk` makes the next key
-//! generation's pairwise consistency test fail, for the tests of that
-//! failure path, and the per-thread counters by which this crate's tests
-//! observe the zeroization of the arithmetic types. It links `std`. No
-//! shipped build enables it.
+//! Compiles the `seam` module and the per-thread counters by which this
+//! crate's tests observe the zeroization of the arithmetic types. In the
+//! module, `corrupt_next_pk` makes the next key generation's pairwise
+//! consistency test fail, `fail_after_verification` puts the module in its
+//! error state between the work of the next verification and its final
+//! state check, and `fail_self_test` makes a verification of the next
+//! power-up self-test answer wrongly, for the tests of those three paths.
+//! It links `std`. No shipped build enables it.
 //!
 //! # Sensitive security parameters
 //!
@@ -127,13 +130,17 @@
 //! [`oxicrypt_module::require_self_test_started`] instead, so they return
 //! `NotOperational` unless the module is `Operational`, or is in `SelfTest`
 //! on the thread running the power-up self-tests.
+//!
+//! A verification holds its result and reads the module state again before
+//! it returns any answer, so one that the module fails during returns
+//! `NotOperational` whatever the key and the signature are.
 #![no_std]
 #![forbid(unsafe_code)]
 
 #[cfg(any(test, feature = "fault-injection"))]
 extern crate std;
 
-use oxicrypt_module::KatEntry;
+use oxicrypt_module::{Error, KatEntry};
 
 mod in_place;
 pub mod p256_ecdsa;
@@ -151,12 +158,68 @@ pub mod p384_point;
 #[doc(hidden)]
 pub mod p384_scalar;
 pub mod p384_stub;
-/// The test seam for key generation; available with the
-/// `fault-injection` feature or in the crate's own tests.
+/// The test seams for key generation, verification and the power-up
+/// self-tests; available with the `fault-injection` feature or in the
+/// crate's own tests.
 #[cfg(any(test, feature = "fault-injection"))]
 pub mod seam;
 mod signed_digits;
 mod wipe;
+
+/// The error of [`p256_ecdsa::verify`] and [`p384_ecdsa::verify`].
+///
+/// The enum is non-exhaustive: a caller outside this crate matches it with
+/// a wildcard arm, which a variant added in a later release reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SignatureError {
+    /// The signature is not one of the message under the public key.
+    Mismatch,
+    /// The module refused the operation. It gives no answer about the
+    /// signature, except with [`Error::InvalidInput`]: the public key
+    /// failed validation, `r` or `s` is outside `[1, n-1]`, or the hash
+    /// does not accept a message of that length (unproven: no test hashes
+    /// one of 2^61 bytes here).
+    Module(Error),
+}
+
+impl From<Error> for SignatureError {
+    fn from(e: Error) -> Self {
+        Self::Module(e)
+    }
+}
+
+impl core::fmt::Display for SignatureError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Mismatch => write!(
+                f,
+                "the signature did not verify; the message or the signature \
+                 was modified, or the public key is another signer's"
+            ),
+            Self::Module(e) => write!(f, "the module refused the operation: {e}"),
+        }
+    }
+}
+
+/// The result of a pairwise consistency test, from what its verification
+/// answered. `false` for a signature that does not verify and for a public
+/// key or signature that verification refuses as invalid, since the module
+/// made both; any other refusal of the module is an error.
+pub(crate) fn pair_agrees(verified: Result<(), SignatureError>) -> Result<bool, Error> {
+    match verified {
+        Ok(()) => Ok(true),
+        Err(SignatureError::Mismatch | SignatureError::Module(Error::InvalidInput)) => Ok(false),
+        Err(SignatureError::Module(e)) => Err(e),
+    }
+}
+
+/// Marks the point of a verification at which its result is held and its
+/// final state check has not run. Nothing in a build without the seam.
+pub(crate) fn verification_held() {
+    #[cfg(any(test, feature = "fault-injection"))]
+    seam::verification_held();
+}
 
 /// The mask of a selection on a secret `bit`: all ones for 1, zero for 0.
 ///

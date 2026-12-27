@@ -719,7 +719,7 @@ types:
       - name: ReseedRequired
         description: The reseed counter passed the SP 800-90A reseed interval on an instance that does not reseed itself, a state no exported function reaches.
       - name: NullPointer
-        description: Caller passed a NULL pointer where one is required, or with a non-zero length; the AES functions, the DRBG functions for their optional inputs, and the digest, HMAC and SHAKE functions for the message, return InvalidInput in the second case.
+        description: Caller passed a NULL pointer where one is required, or with a non-zero length; the AES functions, the DRBG functions for their optional inputs, and the digest, HMAC, SHAKE and ECDSA verification functions for the message, return InvalidInput in the second case.
       - name: BufferTooSmall
         description: Caller-allocated output buffer is smaller than the documented minimum.
       - name: OutputTooLong
@@ -806,6 +806,16 @@ types:
         description: The received MAC is not the MAC of the message under the key.
       - name: Module
         description: The module refused the operation (carries oxicrypt_module::Error) and gives no answer about the MAC.
+
+  - name: SignatureError
+    module: oxicrypt-ecdsa
+    kind: enum
+    description: Error type of ECDSA verify on P-256 and P-384, non-exhaustive.
+    variants:
+      - name: Mismatch
+        description: The signature is not one of the message under the public key.
+      - name: Module
+        description: The module refused the operation (carries oxicrypt_module::Error), with InvalidInput for a public key that fails validation, an r or s out of range or a message too long for the hash; that last refusal is unproven.
 
   - name: GcmKey
     module: oxicrypt-aes
@@ -11246,7 +11256,7 @@ functions:
     description: Verify an ECDSA P-256 SHA-256 signature.
     signature: >-
       pub fn verify(pk: &[u8; 65], msg: &[u8], sig: &[u8; 64])
-      -> Result<bool, Error>
+      -> Result<(), SignatureError>
     parameters:
       - name: pk
         type: "&[u8; 65]"
@@ -11267,13 +11277,55 @@ functions:
           size: 64
           encoding: big-endian
     returns:
-      type: "Result<bool, Error>"
-      description: Ok(true) if valid, Ok(false) if invalid.
+      type: "Result<(), SignatureError>"
+      description: Ok(()) for a valid signature; any error means the signature is not accepted.
       error_variants:
-        - name: NotOperational
-          condition: Module not initialized.
-        - name: InvalidInput
-          condition: Public key fails point validation.
+        - name: Mismatch
+          condition: The signature does not verify.
+        - name: Module
+          condition: "The module refused the call. It carries NotOperational when the module is not operational or leaves that state during the call, whatever the answer was; AlgorithmRestricted when the active profile does not admit the service; and InvalidInput when the public key fails validation, r or s is outside [1, n-1], or the message is longer than SHA-256 accepts, which is unproven: no test hashes one of 2^61 bytes here."
+    preconditions:
+      - description: Module must be Operational.
+    thread_safety: thread-safe
+    security:
+      constant_time: false  # Verification operates on public data only
+      handles_secrets: false
+      fips_approved: true
+      fips_gate: Operational
+
+  - name: "p384_ecdsa::verify"
+    module: oxicrypt-ecdsa
+    description: Verify an ECDSA P-384 SHA-384 signature.
+    signature: >-
+      pub fn verify(pk: &[u8; 97], msg: &[u8], sig: &[u8; 96])
+      -> Result<(), SignatureError>
+    parameters:
+      - name: pk
+        type: "&[u8; 97]"
+        direction: in
+        description: Uncompressed SEC1 public key 0x04 || X(48) || Y(48); full SP 800-56Ar3 §5.6.2.3.3 point validation is performed.
+        constraints:
+          size: 97
+          encoding: "SEC1 uncompressed (first byte must be 0x04)"
+      - name: msg
+        type: "&[u8]"
+        direction: in
+        description: Original message.
+      - name: sig
+        type: "&[u8; 96]"
+        direction: in
+        description: "Signature: r (48 bytes) || s (48 bytes), big-endian."
+        constraints:
+          size: 96
+          encoding: big-endian
+    returns:
+      type: "Result<(), SignatureError>"
+      description: Ok(()) for a valid signature; any error means the signature is not accepted.
+      error_variants:
+        - name: Mismatch
+          condition: The signature does not verify.
+        - name: Module
+          condition: "The module refused the call. It carries NotOperational when the module is not operational or leaves that state during the call, whatever the answer was; AlgorithmRestricted when the active profile does not admit the service; and InvalidInput when the public key fails validation or r or s is outside [1, n-1]."
     preconditions:
       - description: Module must be Operational.
     thread_safety: thread-safe
@@ -11528,12 +11580,38 @@ functions:
 
   - name: "seam::disarm"
     module: oxicrypt-ecdsa
-    description: "Disarms seam::corrupt_next_pk, so the next key generation takes its production path; available with the fault-injection feature or in the crate's own tests."
+    description: "Disarms seam::corrupt_next_pk, so the next key generation takes its production path, and seam::fail_self_test for the calling thread; available with the fault-injection feature or in the crate's own tests."
     signature: "pub fn disarm()"
     returns:
       type: "()"
       description: "Nothing."
     thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "seam::fail_after_verification"
+    module: oxicrypt-ecdsa
+    description: "Makes the next ECDSA verification on the calling thread, P-256 or P-384, put the module in its error state once its result is held and before its final state check, whatever the result is; the verification inside a pairwise consistency test counts as one; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn fail_after_verification()"
+    returns:
+      type: "()"
+      description: "Nothing."
+    thread_safety: "affects the calling thread only"
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "seam::fail_self_test"
+    module: oxicrypt-ecdsa
+    description: "Makes the next power-up self-test of ECDSA on the calling thread, P-256 or P-384, fail: the verification of its stored signature answers a mismatch; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn fail_self_test()"
+    returns:
+      type: "()"
+      description: "Nothing."
+    thread_safety: "affects the calling thread only"
     security:
       constant_time: false
       handles_secrets: false
@@ -21052,7 +21130,7 @@ functions:
 
   - name: oxi_ecdsa_p256_verify
     module: oxicrypt-ffi
-    description: Verify an ECDSA P-256 signature over msg against the public key (FIPS 186-5 §6.4.2); returns 0 (Ok) for valid, 22 (TagMismatch) for any verification failure, an invalid public key or a malformed signature included.
+    description: Verify an ECDSA P-256 signature over msg against the public key (FIPS 186-5 §6.4.2); returns 0 (Ok) for valid, 22 (TagMismatch) for one that does not verify, and 5 (InvalidInput) for an invalid public key or an r or s out of range.
     signature: >-
       int oxi_ecdsa_p256_verify(const uint8_t *public_key_ptr,
       const uint8_t *msg_ptr, size_t msg_len,
@@ -21076,16 +21154,18 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: The cryptographic verification ran cleanly and the result disagreed with the claimed value.
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: public_key_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the public key fails validation, r or s is outside [1, n-1], or the message is longer than 2^61 - 1 bytes, which is unproven: no test hashes one of 2^61 bytes here."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
     security:
-      constant_time: true
+      constant_time: false  # Verification operates on public data only
       handles_secrets: false
       fips_approved: true
 
@@ -21165,7 +21245,7 @@ functions:
 
   - name: oxi_ecdsa_p384_verify
     module: oxicrypt-ffi
-    description: Verify an ECDSA P-384 signature over msg against the public key (FIPS 186-5 §6.4.2); returns 0 (Ok) for valid, 22 (TagMismatch) for any verification failure, an invalid public key or a malformed signature included.
+    description: Verify an ECDSA P-384 signature over msg against the public key (FIPS 186-5 §6.4.2); returns 0 (Ok) for valid, 22 (TagMismatch) for one that does not verify, and 5 (InvalidInput) for an invalid public key or an r or s out of range.
     signature: >-
       int oxi_ecdsa_p384_verify(const uint8_t *public_key_ptr,
       const uint8_t *msg_ptr, size_t msg_len,
@@ -21189,16 +21269,18 @@ functions:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
-        - name: TagMismatch
-          condition: The cryptographic verification ran cleanly and the result disagreed with the claimed value.
-        - name: NotOperational
-          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: NullPointer
-          condition: A pointer argument that the call requires was NULL.
+          condition: public_key_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the public key fails validation or r or s is outside [1, n-1]."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
     security:
-      constant_time: true
+      constant_time: false  # Verification operates on public data only
       handles_secrets: false
       fips_approved: true
 
@@ -35016,6 +35098,18 @@ error_types:
         recoverable: false
         user_action: Do not accept the message, since its MAC was not checked. For NotOperational, initialise the module before use, or restart the process after it enters the Error state.
 
+  - name: SignatureError
+    module: oxicrypt-ecdsa
+    variants:
+      - name: Mismatch
+        description: The signature is not one of the message under the public key.
+        recoverable: false
+        user_action: Reject the message.
+      - name: Module
+        description: "The module refused the operation (carries oxicrypt_module::Error): InvalidInput for a public key that fails validation, an r or s out of range or a message too long for the hash (that last refusal is unproven), NotOperational when the module is not operational or fails during the call, or AlgorithmRestricted under a profile that does not admit the service."
+        recoverable: false
+        user_action: Do not accept the message. For NotOperational, initialise the module before use, or restart the process after it enters the Error state.
+
   - name: ModeError
     module: oxicrypt-aes
     variants:
@@ -35162,7 +35256,7 @@ error_types:
         user_action: Remove the duplicate call; the first init's outcome is authoritative and no state changed.
       - name: InvalidInput
         value: 5
-        description: "An input was refused before any cryptographic result: a value outside its domain, such as an out-of-range scalar or a point not on the curve, overlapping buffers, a range past the end of the address space, a length above SIZE_MAX / 2, a key handle of another mode, a hash, HMAC or SHAKE handle of another type, a finalized one, or one in use at a fork, an HMAC key under 14 or over 65,536 bytes, a mac_len of oxi_hmac_verify that is not the MAC length, a SHA-2 message past its length bound, a DRBG handle inherited across fork, in an oxi_aes_*_key_new* function a key length other than 16, 24 or 32 (for AES-XTS other than 32 or 64), a tag length, MAC length, data unit length, count or limit out of range, or an AES-XTS key whose two halves are equal, a TLS record key of other than 16 or 32 bytes, one that another process built or that was built for the other direction, a content type of 0 to seal under TLS 1.3, a TLS 1.3 record that verifies and holds no content type, which closes the key, or, in the hash, HMAC, SHAKE and AES functions and for the optional inputs of the DRBG functions, a NULL pointer with a non-zero length where the pointer may be NULL with a length of 0."
+        description: "An input was refused before any cryptographic result: a value outside its domain, such as an out-of-range scalar, a point not on the curve or an ECDSA signature whose r or s is out of range, overlapping buffers, a range past the end of the address space, a length above SIZE_MAX / 2, a key handle of another mode, a hash, HMAC or SHAKE handle of another type, a finalized one, or one in use at a fork, an HMAC key under 14 or over 65,536 bytes, a mac_len of oxi_hmac_verify that is not the MAC length, a SHA-2 message past its length bound, a DRBG handle inherited across fork, in an oxi_aes_*_key_new* function a key length other than 16, 24 or 32 (for AES-XTS other than 32 or 64), a tag length, MAC length, data unit length, count or limit out of range, or an AES-XTS key whose two halves are equal, a TLS record key of other than 16 or 32 bytes, one that another process built or that was built for the other direction, a content type of 0 to seal under TLS 1.3, a TLS 1.3 record that verifies and holds no content type, which closes the key, or, in the hash, HMAC, SHAKE and AES functions, for the message of the ECDSA verification functions and for the optional inputs of the DRBG functions, a NULL pointer with a non-zero length where the pointer may be NULL with a length of 0."
         recoverable: true
         user_action: Check the encoding and length of each input against the function's parameter constraints; this is raised before any cryptographic comparison. Re-instantiate an inherited DRBG handle in the child.
       - name: AlgorithmRestricted
@@ -35187,7 +35281,7 @@ error_types:
         user_action: Not returned through the C interface. The oxicrypt_drbg testing interface returns it from generate on an instance instantiated with a caller-supplied entropy input; reseed that instance through the same interface.
       - name: NullPointer
         value: 10
-        description: A required pointer was NULL, or a NULL pointer came with a non-zero length, for which the hash, HMAC, SHAKE and AES functions, and the DRBG functions for their optional inputs, return InvalidInput instead.
+        description: A required pointer was NULL, or a NULL pointer came with a non-zero length, for which the hash, HMAC, SHAKE and AES functions, the ECDSA verification functions for the message, and the DRBG functions for their optional inputs, return InvalidInput instead.
         recoverable: true
         user_action: Pass a valid pointer for every parameter the signature does not document as optional.
       - name: BufferTooSmall

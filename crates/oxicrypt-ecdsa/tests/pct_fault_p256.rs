@@ -16,7 +16,7 @@ fn control() {
     let mut drbg = module_drbg();
     let key = EcdsaP256PrivateKey::generate(&mut drbg).unwrap();
     let sig = key.sign_sha256(&mut drbg, b"control").unwrap();
-    assert!(verify(&key.public_key().unwrap(), b"control", &sig).unwrap());
+    assert_eq!(verify(&key.public_key().unwrap(), b"control", &sig), Ok(()));
 }
 
 #[test]

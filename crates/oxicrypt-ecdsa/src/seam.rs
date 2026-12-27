@@ -1,5 +1,6 @@
-//! The test seam for the key-generation services, compiled only with the
-//! `fault-injection` feature or in this crate's own tests.
+//! The test seams for key generation, verification and the power-up
+//! self-tests of ECDSA, compiled only with the `fault-injection` feature or
+//! in this crate's own tests.
 //!
 //! [`corrupt_next_pk`](crate::seam::corrupt_next_pk) is process-global:
 //! one flag, shared by P-256 and P-384, read and cleared at the entry of
@@ -10,13 +11,40 @@
 //! pairwise consistency test exercised is the path where verification
 //! rejects the key.
 //!
+//! [`fail_after_verification`](crate::seam::fail_after_verification) is a
+//! flag of the calling thread, shared by both curves and cleared by the next
+//! verification that reaches it.
+//! [`fail_self_test`](crate::seam::fail_self_test) is one too, cleared by the
+//! next power-up self-test of ECDSA that makes the verification it is for.
+//!
 //! In this crate's own tests the `order_check` module also records the
 //! steps public-key validation begins, counts its `n·Q` computations, and
 //! can make them use `n − 1`.
 
+use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use crate::SignatureError;
+
+/// The two signatures a power-up self-test verifies.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelfTestSignature {
+    /// The stored one, which verifies.
+    Stored,
+    /// The stored one with a bit changed, which is a mismatch.
+    Altered,
+}
+
+/// What a verification answers.
+type Answer = Result<(), SignatureError>;
+
 static CORRUPT_NEXT_PK: AtomicBool = AtomicBool::new(false);
+
+std::thread_local! {
+    static FAIL_AFTER_VERIFICATION: Cell<bool> = const { Cell::new(false) };
+    static SELF_TEST_ANSWER: Cell<Option<(SelfTestSignature, Answer)>> =
+        const { Cell::new(None) };
+}
 
 /// Arms the next key generation in the process, through
 /// `EcdsaP256PrivateKey::generate` or `EcdsaP384PrivateKey::generate`, to
@@ -27,14 +55,59 @@ pub fn corrupt_next_pk() {
     CORRUPT_NEXT_PK.store(true, Ordering::SeqCst);
 }
 
-/// Disarms [`corrupt_next_pk`].
+/// Disarms [`corrupt_next_pk`], and [`fail_self_test`] for this thread.
 pub fn disarm() {
     CORRUPT_NEXT_PK.store(false, Ordering::SeqCst);
+    SELF_TEST_ANSWER.set(None);
 }
 
 /// Whether [`corrupt_next_pk`] armed this call; clears the flag.
 pub(crate) fn take_corrupt_next_pk() -> bool {
     CORRUPT_NEXT_PK.swap(false, Ordering::SeqCst)
+}
+
+/// Makes the next verification on this thread put the module in its error
+/// state once its result is held and before its final state check, whatever
+/// the result is. The verification inside a pairwise consistency test
+/// counts as one.
+pub fn fail_after_verification() {
+    FAIL_AFTER_VERIFICATION.set(true);
+}
+
+/// Marks the point at which the result is held, and fails the module if
+/// [`fail_after_verification`] armed the thread.
+pub(crate) fn verification_held() {
+    if FAIL_AFTER_VERIFICATION.replace(false) {
+        oxicrypt_module::enter_error_state("simulated fault");
+    }
+}
+
+/// Makes the next power-up self-test of ECDSA on this thread, of either
+/// curve, fail: the verification of its stored signature answers
+/// [`SignatureError::Mismatch`].
+pub fn fail_self_test() {
+    let mismatch = Err(SignatureError::Mismatch);
+    SELF_TEST_ANSWER.set(Some((SelfTestSignature::Stored, mismatch)));
+}
+
+/// Makes the next power-up self-test of ECDSA on this thread get `answer`
+/// from its verification of `signature`.
+#[cfg(test)]
+pub(crate) fn answer_in_self_test(signature: SelfTestSignature, answer: Answer) {
+    SELF_TEST_ANSWER.set(Some((signature, answer)));
+}
+
+/// What a power-up self-test reads as the answer of its verification of
+/// `signature`: `answer`, or the wrong one if the thread is armed for that
+/// signature, which clears it.
+pub(crate) fn self_test_answer(signature: SelfTestSignature, answer: Answer) -> Answer {
+    match SELF_TEST_ANSWER.get() {
+        Some((armed, wrong)) if armed == signature => {
+            SELF_TEST_ANSWER.set(None);
+            wrong
+        }
+        _ => answer,
+    }
 }
 
 /// The steps of public-key validation and its computations of `n·Q`,

@@ -90,8 +90,9 @@ fn generate_ecdsa_lifecycle_slices() {
                 .unwrap_or_else(|_| panic!("sign_with_k failed key={ki} msg={mi}"));
 
             // Verify round-trips.
-            assert!(
-                oxicrypt_ecdsa::p256_ecdsa::verify(pk, msg, &sig).unwrap_or(false),
+            assert_eq!(
+                oxicrypt_ecdsa::p256_ecdsa::verify(pk, msg, &sig),
+                Ok(()),
                 "verify failed during generation key={ki} msg={mi}"
             );
 

@@ -843,7 +843,9 @@ Verify-style mismatches collapse to `OxiResult::TagMismatch = 22`
 across every signature family (RSA, ECDSA, EdDSA, ML-DSA, SLH-DSA,
 LMS, XMSS), AEAD, TLS records, KW and KWP, CMAC and HMAC, so a single
 discriminant covers "well-formed-but-invalid signature/tag" everywhere a
-verify result is exposed.
+verify result is exposed. The two ECDSA functions return
+`InvalidInput = 5` for an invalid public key or an `r` or `s` out of
+range.
 `oxi_secret_eq` returns it as well, for two strings that differ.
 
 Per-function signatures, parameter constraints, buffer sizes, and

@@ -24,10 +24,11 @@
 
 use oxicrypt_module::{
     Error, Rbg, SelfTestFailure, Service, require_allowed, require_operational,
-    require_self_test_started,
+    require_operational_for_output, require_self_test_started,
 };
 use oxicrypt_sha::sha384::Sha384;
 
+use crate::SignatureError;
 use crate::p384_field::Fp384;
 use crate::p384_keygen::{generate_p384_internal, sample_scalar_internal};
 use crate::p384_point::Point384;
@@ -142,44 +143,42 @@ fn sign_with_k_internal_unguarded(
     Ok(Some(sig))
 }
 
-/// Verify an ECDSA signature per FIPS 186-5 §6.4.2.
+/// [`verify`] without its gate.
 ///
-/// Returns [`Error::NotOperational`] unless
-/// [`oxicrypt_module::require_self_test_started`] admits the call: in
-/// `Operational`, or in `SelfTest` on the thread running the power-up
-/// self-tests.
+/// The check at its start and the final state check are
+/// [`oxicrypt_module::require_self_test_started`], so it answers in
+/// `Operational`, and in `SelfTest` on the thread running the power-up
+/// self-tests, and otherwise returns [`Error::NotOperational`].
 #[doc(hidden)]
 pub fn verify_internal(
     pk_bytes: &[u8; PUBLIC_KEY_LEN],
     msg: &[u8],
     sig: &[u8; SIGNATURE_LEN],
-) -> Result<bool, Error> {
+) -> Result<(), SignatureError> {
     require_self_test_started()?;
-    verify_internal_unguarded(pk_bytes, msg, sig)
+    let held = verify_unchecked(pk_bytes, msg, sig);
+    crate::verification_held();
+    require_self_test_started()?;
+    held
 }
 
-/// Body of [`verify_internal`], run once its guard has passed.
-fn verify_internal_unguarded(
+/// The work of [`verify`] and [`verify_internal`], which check the module
+/// state before it and again before they return its result.
+fn verify_unchecked(
     pk_bytes: &[u8; PUBLIC_KEY_LEN],
     msg: &[u8],
     sig: &[u8; SIGNATURE_LEN],
-) -> Result<bool, Error> {
-    let Some(q) = decode_public_key(pk_bytes) else {
-        return Ok(false);
-    };
+) -> Result<(), SignatureError> {
+    let q = decode_public_key(pk_bytes).ok_or(Error::InvalidInput)?;
 
     let mut r_bytes = [0u8; 48];
     let mut s_bytes = [0u8; 48];
     r_bytes.copy_from_slice(&sig[..48]);
     s_bytes.copy_from_slice(&sig[48..]);
-    let Some(r) = Scalar384::from_bytes(&r_bytes) else {
-        return Ok(false);
-    };
-    let Some(s) = Scalar384::from_bytes(&s_bytes) else {
-        return Ok(false);
-    };
+    let r = Scalar384::from_bytes(&r_bytes).ok_or(Error::InvalidInput)?;
+    let s = Scalar384::from_bytes(&s_bytes).ok_or(Error::InvalidInput)?;
     if r.is_zero() == 1 || s.is_zero() == 1 {
-        return Ok(false);
+        return Err(Error::InvalidInput.into());
     }
 
     let e = hash_message_to_scalar(msg)?;
@@ -191,13 +190,15 @@ fn verify_internal_unguarded(
     let p1 = Point384::generator().mul(&u1);
     let p2 = q.mul(&u2);
     let sum = point_add(p1, &p2);
-    let Some((x1, _y1)) = sum.to_affine() else {
-        return Ok(false);
-    };
+    let (x1, _y1) = sum.to_affine().ok_or(SignatureError::Mismatch)?;
 
     let x1_bytes = x1.to_bytes();
     let x1_mod_n = Scalar384::from_bytes_reduced(&x1_bytes);
-    Ok(x1_mod_n.ct_eq(&r) == 1)
+    if x1_mod_n.ct_eq(&r) == 1 {
+        Ok(())
+    } else {
+        Err(SignatureError::Mismatch)
+    }
 }
 
 // ------------------------------------------------------------------
@@ -222,15 +223,32 @@ pub fn sign_with_k(
     sign_with_k_internal(d_bytes, msg, k_bytes)
 }
 
-/// Verify an ECDSA signature per FIPS 186-5 §6.4.2.
+/// Verify an ECDSA signature per FIPS 186-5 §6.4.2. `Ok(())` means that
+/// `sig` is a valid signature of `msg` under `pk_bytes`.
+///
+/// # Errors
+///
+/// Returns the first of, in this order:
+///
+/// - [`SignatureError::Module`] with [`Error::NotOperational`] unless the
+///   module is `Operational`, or with [`Error::AlgorithmRestricted`] when
+///   the active profile does not admit the service.
+/// - [`SignatureError::Module`] with [`Error::NotOperational`] when the
+///   module leaves `Operational` during the call, whatever the answer was.
+/// - [`SignatureError::Module`] with [`Error::InvalidInput`] when the public
+///   key fails validation, or `r` or `s` is outside `[1, n-1]`.
+/// - [`SignatureError::Mismatch`] when the signature does not verify.
 pub fn verify(
     pk_bytes: &[u8; PUBLIC_KEY_LEN],
     msg: &[u8],
     sig: &[u8; SIGNATURE_LEN],
-) -> Result<bool, Error> {
+) -> Result<(), SignatureError> {
     require_operational()?;
     require_allowed(Service::EcdsaP384Verify)?;
-    verify_internal(pk_bytes, msg, sig)
+    let held = verify_unchecked(pk_bytes, msg, sig);
+    crate::verification_held();
+    require_operational_for_output()?;
+    held
 }
 
 // ------------------------------------------------------------------
@@ -431,7 +449,8 @@ impl EcdsaP384PrivateKey {
     /// The pairwise consistency test (ISO/IEC 19790 §7.10.3.3, FIPS 140-3
     /// IG 10.3.A): signs [`PCT_PROBE_MSG`] with a nonce drawn from `drbg`
     /// and verifies the signature under the handle's public key. `false`
-    /// when the signature does not verify, or when no nonce within
+    /// when the signature does not verify, when the public key fails
+    /// validation, or when no nonce within
     /// [`MAX_SIGN_RETRIES`] draws yields a signature. Each nonce is
     /// zeroized after its use (unproven: no test observes the cleared
     /// memory).
@@ -441,7 +460,9 @@ impl EcdsaP384PrivateKey {
             let signed = sign_with_k_internal(&self.d, PCT_PROBE_MSG, &k);
             oxicrypt_zeroize::zeroize(&mut k);
             match signed {
-                Ok(sig) => return verify_internal(&self.q, PCT_PROBE_MSG, &sig),
+                Ok(sig) => {
+                    return crate::pair_agrees(verify_internal(&self.q, PCT_PROBE_MSG, &sig));
+                }
                 // A zero `r` or `s`: FIPS 186-5 §6.4.1 draws a fresh `k`.
                 Err(Error::InvalidInput) => {}
                 Err(e) => return Err(e),
@@ -541,17 +562,21 @@ pub fn self_test() -> Result<(), SelfTestFailure> {
     if sig != KAT_SIGNATURE {
         return Err(SelfTestFailure);
     }
-    if !verify_internal(&KAT_PUBLIC_KEY, KAT_MSG, &KAT_SIGNATURE).map_err(|_| SelfTestFailure)? {
-        return Err(SelfTestFailure);
-    }
+    let answer = verify_internal(&KAT_PUBLIC_KEY, KAT_MSG, &KAT_SIGNATURE);
+    #[cfg(any(test, feature = "fault-injection"))]
+    let answer = crate::seam::self_test_answer(crate::seam::SelfTestSignature::Stored, answer);
+    answer.map_err(|_| SelfTestFailure)?;
 
+    // The altered `r` is still in range, so the arithmetic refuses it.
     let mut tampered = KAT_SIGNATURE;
     tampered[0] ^= 0x01;
-    if verify_internal(&KAT_PUBLIC_KEY, KAT_MSG, &tampered).map_err(|_| SelfTestFailure)? {
-        return Err(SelfTestFailure);
+    let answer = verify_internal(&KAT_PUBLIC_KEY, KAT_MSG, &tampered);
+    #[cfg(any(test, feature = "fault-injection"))]
+    let answer = crate::seam::self_test_answer(crate::seam::SelfTestSignature::Altered, answer);
+    match answer {
+        Err(SignatureError::Mismatch) => Ok(()),
+        _ => Err(SelfTestFailure),
     }
-
-    Ok(())
 }
 
 // ------------------------------------------------------------------
@@ -625,29 +650,121 @@ mod tests {
     }
 
     #[test]
-    fn verify_accepts_valid_kat_signature() {
-        start_module();
-        assert!(verify_internal(&KAT_PUBLIC_KEY, KAT_MSG, &KAT_SIGNATURE).unwrap());
-    }
+    fn verify_answers() {
+        const N: [u8; 48] = [
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81,
+            0xf4, 0x37, 0x2d, 0xdf, 0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec,
+            0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73,
+        ];
+        let invalid = Err(SignatureError::Module(Error::InvalidInput));
+        let mismatch = Err(SignatureError::Mismatch);
+        let with_r = |r: &[u8; 48]| {
+            let mut sig = KAT_SIGNATURE;
+            sig[..48].copy_from_slice(r);
+            sig
+        };
+        let with_s = |s: &[u8; 48]| {
+            let mut sig = KAT_SIGNATURE;
+            sig[48..].copy_from_slice(s);
+            sig
+        };
+        let flipped = |at: usize| {
+            let mut sig = KAT_SIGNATURE;
+            sig[at] ^= 1;
+            sig
+        };
+        let key_flipped = |at: usize, bits: u8| {
+            let mut key = KAT_PUBLIC_KEY;
+            key[at] ^= bits;
+            key
+        };
 
-    #[test]
-    fn verify_rejects_tampered_signature() {
         start_module();
-        let mut tampered = KAT_SIGNATURE;
-        tampered[0] ^= 0x01;
-        assert!(!verify_internal(&KAT_PUBLIC_KEY, KAT_MSG, &tampered).unwrap());
-    }
+        // With Q = G, s = 1 and r = −e, u1·G + u2·Q = e·G − e·G, which is
+        // the identity.
+        let mut one = [0; 48];
+        one[47] = 1;
+        let generator = derive_public_key_internal(&one).unwrap();
+        let minus_e = hash_message_to_scalar(KAT_MSG).unwrap().neg().to_bytes();
+        let mut identity = with_r(&minus_e);
+        identity[48..].copy_from_slice(&one);
 
-    #[test]
-    fn verify_rejects_wrong_message() {
-        start_module();
-        assert!(!verify_internal(&KAT_PUBLIC_KEY, b"not sample", &KAT_SIGNATURE).unwrap());
+        // Several blocks of SHA-384 and part of one more.
+        let long = [0x5a; 300];
+        let mut changed = long;
+        changed[299] ^= 1;
+        let long_signature = sign_with_k_internal(&KAT_D, &long, &KAT_K).unwrap();
+
+        let key = KAT_PUBLIC_KEY;
+        let cases = [
+            ("valid", key, KAT_MSG, KAT_SIGNATURE, Ok(())),
+            (
+                "changed message",
+                key,
+                b"not sample",
+                KAT_SIGNATURE,
+                mismatch,
+            ),
+            ("changed r", key, KAT_MSG, flipped(47), mismatch),
+            ("changed s", key, KAT_MSG, flipped(95), mismatch),
+            ("another key", generator, KAT_MSG, KAT_SIGNATURE, mismatch),
+            ("identity result", generator, KAT_MSG, identity, mismatch),
+            ("long message", key, &long, long_signature, Ok(())),
+            ("long, altered", key, &changed, long_signature, mismatch),
+            ("long, cut", key, &long[..299], long_signature, mismatch),
+            ("r = 0", key, KAT_MSG, with_r(&[0; 48]), invalid),
+            ("s = 0", key, KAT_MSG, with_s(&[0; 48]), invalid),
+            ("r = n", key, KAT_MSG, with_r(&N), invalid),
+            ("s = n", key, KAT_MSG, with_s(&N), invalid),
+            ("r above n", key, KAT_MSG, with_r(&[0xff; 48]), invalid),
+            ("s above n", key, KAT_MSG, with_s(&[0xff; 48]), invalid),
+            (
+                "off-curve key",
+                key_flipped(96, 1),
+                KAT_MSG,
+                KAT_SIGNATURE,
+                invalid,
+            ),
+            (
+                "wrong first byte",
+                key_flipped(0, 6),
+                KAT_MSG,
+                KAT_SIGNATURE,
+                invalid,
+            ),
+        ];
+        assert_eq!(cases.len(), 17);
+        for (name, key, msg, sig, answer) in &cases {
+            assert_eq!(verify(key, msg, sig), *answer, "{name}");
+            assert_eq!(verify_internal(key, msg, sig), *answer, "{name}, internal");
+        }
     }
 
     #[test]
     fn self_test_passes() {
         start_module();
         self_test().unwrap();
+    }
+
+    /// The self-test fails when the stored signature is refused, and when the
+    /// altered one gets any answer but a mismatch.
+    #[test]
+    fn self_test_needs_both_answers() {
+        use crate::seam::{SelfTestSignature, answer_in_self_test};
+        start_module();
+        for (signature, answer) in [
+            (SelfTestSignature::Stored, Err(SignatureError::Mismatch)),
+            (SelfTestSignature::Altered, Ok(())),
+            (
+                SelfTestSignature::Altered,
+                Err(SignatureError::Module(Error::InvalidInput)),
+            ),
+        ] {
+            answer_in_self_test(signature, answer);
+            assert_eq!(self_test(), Err(SelfTestFailure), "{answer:?}");
+            assert_eq!(self_test(), Ok(()), "the switch is cleared");
+        }
     }
 
     #[test]
@@ -660,7 +777,7 @@ mod tests {
         assert_eq!(pk, KAT_PUBLIC_KEY);
         let sig = sign_with_k(&KAT_D, KAT_MSG, &KAT_K).expect("sign ok");
         assert_eq!(sig, KAT_SIGNATURE);
-        assert!(verify(&KAT_PUBLIC_KEY, KAT_MSG, &KAT_SIGNATURE).expect("verify ok"));
+        assert_eq!(verify(&KAT_PUBLIC_KEY, KAT_MSG, &KAT_SIGNATURE), Ok(()));
     }
 
     fn pct_drbg(personalization: &[u8]) -> oxicrypt_drbg::HmacDrbgSha256 {
@@ -680,7 +797,7 @@ mod tests {
         let sk = EcdsaP384PrivateKey::generate(&mut drbg).expect("generate ok");
         let msg = b"oxicrypt P-384: random-k sign and verify";
         let sig = sk.sign_sha384(&mut drbg, msg).expect("sign ok");
-        assert!(verify(&sk.public_key().unwrap(), msg, &sig).expect("verify ok"));
+        assert_eq!(verify(&sk.public_key().unwrap(), msg, &sig), Ok(()));
     }
 
     /// An [`Rbg`] reporting a strength the caller chooses; `fill` counts
@@ -801,6 +918,9 @@ mod tests {
         assert_eq!(drbg.strength_bits(), 256);
         let sk = EcdsaP384PrivateKey::generate(&mut drbg).expect("generate ok");
         let sig = sk.sign_sha384(&mut drbg, b"p384 ctr256").expect("sign ok");
-        assert!(verify(&sk.public_key().unwrap(), b"p384 ctr256", &sig).expect("verify ok"));
+        assert_eq!(
+            verify(&sk.public_key().unwrap(), b"p384 ctr256", &sig),
+            Ok(())
+        );
     }
 }

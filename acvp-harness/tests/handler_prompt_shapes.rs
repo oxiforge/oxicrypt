@@ -1,6 +1,6 @@
 //! Tests of ACVP handlers against the prompt shapes ACVTS sends. The
 //! `// ── … ──` banners map the file: ctrDRBG no-df additional input,
-//! KDA-HKDF VAL groups, ECDSA without field `d`, KMAC XOF dispatch,
+//! KDA-HKDF VAL groups, ECDSA without field `d` and its sigVer verdicts, KMAC XOF dispatch,
 //! SP 800-108 generative AFT, SLH-DSA keyGen seed fields, and LMS
 //! verification only.
 //!
@@ -412,9 +412,150 @@ fn ecdsa_siggen_p256_signature_self_verifies() {
         let mut sig = [0u8; 64];
         sig[..32].copy_from_slice(&r);
         sig[32..].copy_from_slice(&s);
-        assert!(
-            oxicrypt_ecdsa::p256_ecdsa::verify(&pk, &msg, &sig).unwrap(),
+        assert_eq!(
+            oxicrypt_ecdsa::p256_ecdsa::verify(&pk, &msg, &sig),
+            Ok(()),
             "sigGen-produced signature must verify against the reported public key"
+        );
+    }
+}
+
+/// A sigVer prompt gets `testPassed: true` for a valid signature, and
+/// `false` for one that does not verify, one whose `r` or `s` is out of
+/// range, one under an invalid public key and one with a field of the wrong
+/// length. The key and signature are those of a sigGen response.
+#[test]
+fn ecdsa_sigver_answers_each_case_on_both_curves() {
+    ensure_initialized().unwrap();
+    let field = |object: &JsonValue, name: &str| {
+        let value = object.get(name).and_then(JsonValue::as_str).unwrap();
+        value.to_owned()
+    };
+    for (curve, hash, order) in [
+        (
+            "P-256",
+            "SHA2-256",
+            "FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551",
+        ),
+        (
+            "P-384",
+            "SHA2-384",
+            "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\
+             C7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973",
+        ),
+    ] {
+        let signed = dispatch_ok(&ecdsa_siggen_prompt(curve, hash));
+        let group = &signed
+            .get("testGroups")
+            .and_then(JsonValue::as_array)
+            .unwrap()[0];
+        let (qx, qy) = (field(group, "qx"), field(group, "qy"));
+        let (r, s) = (field(first_test(group), "r"), field(first_test(group), "s"));
+        let mut other_y = hex::decode(&qy).unwrap();
+        *other_y.last_mut().unwrap() ^= 1;
+        let other_y = hex::encode_upper(&other_y);
+        let zero = "0".repeat(order.len());
+
+        // The first byte of a field left out makes its length wrong.
+        let short = |field: &str| field[2..].to_owned();
+        let (short_x, short_y) = (short(&qx), short(&qy));
+        let (short_r, short_s) = (short(&r), short(&s));
+        let (message, other) = ("DEADBEEFCAFE0001", "DEADBEEFCAFE0002");
+        assert_sigver_verdicts(
+            curve,
+            hash,
+            &[
+                ("valid", [message, &qx, &qy, &r, &s], true),
+                ("another message", [other, &qx, &qy, &r, &s], false),
+                ("r = n", [message, &qx, &qy, order, &s], false),
+                ("s = 0", [message, &qx, &qy, &r, &zero], false),
+                ("off-curve key", [message, &qx, &other_y, &r, &s], false),
+                ("short qx", [message, &short_x, &qy, &r, &s], false),
+                ("short qy", [message, &qx, &short_y, &r, &s], false),
+                ("short r", [message, &qx, &qy, &short_r, &s], false),
+                ("short s", [message, &qx, &qy, &r, &short_s], false),
+            ],
+        );
+    }
+}
+
+/// A sigVer case: its name, its `message`, `qx`, `qy`, `r` and `s`, and the
+/// `testPassed` it is due.
+type SigVerCase<'a> = (&'a str, [&'a str; 5], bool);
+
+/// Sends `cases` as one sigVer group and checks the verdict of each.
+fn assert_sigver_verdicts(curve: &str, hash: &str, cases: &[SigVerCase<'_>]) {
+    let tests: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .map(|(id, (_, [message, qx, qy, r, s], _))| {
+            format!(
+                r#"{{"tcId": {id}, "message": "{message}", "qx": "{qx}", "qy": "{qy}",
+                     "r": "{r}", "s": "{s}"}}"#
+            )
+        })
+        .collect();
+    let response = dispatch_ok(&parse(&format!(
+        r#"{{"algorithm": "ECDSA", "mode": "sigVer", "revision": "FIPS186-5",
+             "testGroups": [{{"tgId": 1, "testType": "AFT", "curve": "{curve}",
+                              "hashAlg": "{hash}", "tests": [{}]}}]}}"#,
+        tests.join(",")
+    )));
+    let group = &response
+        .get("testGroups")
+        .and_then(JsonValue::as_array)
+        .unwrap()[0];
+    let answered = group.get("tests").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(answered.len(), cases.len());
+    for (test, (name, _, due)) in answered.iter().zip(cases) {
+        let verdict = test.get("testPassed").and_then(JsonValue::as_bool);
+        assert_eq!(verdict, Some(*due), "{curve}: {name}");
+    }
+}
+
+/// `r + n` in place of `r`, or `s + n` in place of `s`, is a second encoding
+/// of the same signature modulo `n`, and is out of range. Both fit the field
+/// only for a small `r` and `s`, so each key is made for its signature: with
+/// `s = 1` and `R` the point whose x-coordinate is `r`, `Q = r⁻¹·(R − e·G)`.
+#[test]
+fn ecdsa_sigver_refuses_a_second_encoding() {
+    ensure_initialized().unwrap();
+    // The hash, r, qx, qy, r + n and s + n of each curve.
+    for (curve, hash, r, qx, qy, r_plus_n, s_plus_n) in [
+        (
+            "P-256",
+            "SHA2-256",
+            5,
+            "D175C55ECD67BB921EA918BAC73B59A4183E19861850BCF562A0F0A49A10D89A",
+            "FE16F0DF541E00169F18A39B68BFA5771AE115DAEC51C3C270A086E6E30175D4",
+            "FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632556",
+            "FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632552",
+        ),
+        (
+            "P-384",
+            "SHA2-384",
+            2,
+            "54D6C673363E3A2133C1AF6CB3BD04366C0C745BD8A4713C\
+             17752E8C922CCE534E12EBFF757A01FEDE8E975D0E2E48EF",
+            "A959E34ECF273D820B6F41178C0F56A7EF8703CB05F26368\
+             1B1335936B57203B0C700650905545D8F55FC2574FEE60A9",
+            "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\
+             C7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52975",
+            "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\
+             C7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52974",
+        ),
+    ] {
+        let message = "DEADBEEFCAFE0001";
+        let width = qx.len();
+        let (r, s) = (format!("{r:0width$X}"), format!("{:0width$X}", 1));
+        assert_sigver_verdicts(
+            curve,
+            hash,
+            &[
+                ("valid", [message, qx, qy, &r, &s], true),
+                ("r + n", [message, qx, qy, r_plus_n, &s], false),
+                ("s + n", [message, qx, qy, &r, s_plus_n], false),
+            ],
         );
     }
 }

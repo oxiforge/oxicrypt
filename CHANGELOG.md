@@ -84,6 +84,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** Removed `Copy` and `Clone` from `Fp`, `Fp384`, `Scalar`, `Scalar384`, `Point` and `Point384` in `oxicrypt-ecdsa`; code that copies or clones one must borrow or move it. Their `Debug` output is the type name alone.
 - Added zeroization of P-256 and P-384 field elements, scalars and points when they are dropped, and of the arrays their arithmetic works in. Values the compiler keeps in processor registers, or spills from them to the stack, are not zeroized.
 - Added the computation of `n·Q`, the last step of full public-key validation, to ECDH and ECDSA verification on P-256 and P-384. The accepted keys are the same, and each call takes longer.
+- **Breaking:** Changed `p256_ecdsa::verify` and `p384_ecdsa::verify` in `oxicrypt-ecdsa` to return `Result<(), SignatureError>`, where they returned `Result<bool, Error>`.
+- **Breaking:** Changed `p256_ecdsa::verify` and `p384_ecdsa::verify` in `oxicrypt-ecdsa` to return `Err(SignatureError::Mismatch)`, where they returned `Ok(false)`, for a signature that does not verify.
+- **Breaking:** Changed `p256_ecdsa::verify` and `p384_ecdsa::verify` in `oxicrypt-ecdsa` to return `Err(SignatureError::Module(Error::InvalidInput))`, where they returned `Ok(false)`, for an invalid public key or an `r` or `s` out of range.
+- **Breaking:** Changed `oxi_ecdsa_p256_verify` and `oxi_ecdsa_p384_verify` to return `InvalidInput = 5`, where they returned `TagMismatch = 22`, for an invalid public key or an `r` or `s` out of range.
+- **Breaking:** Changed `oxi_ecdsa_p256_verify` and `oxi_ecdsa_p384_verify` to return `InvalidInput = 5`, where they returned `NullPointer = 10`, for a NULL message pointer with a non-zero length.
+- **Breaking:** Changed `oxi_ecdsa_p256_verify` and `oxi_ecdsa_p384_verify` to report a NULL public key or signature before any other error, so a NULL signature with a message length above `SIZE_MAX / 2` returns `NullPointer = 10`, where it returned `InvalidInput = 5`.
+- **Breaking:** Changed `oxi_ecdsa_p256_verify` and `oxi_ecdsa_p384_verify` to return `InvalidInput = 5` for a public key, message or signature that runs past the end of the address space.
+- Changed `p256_ecdsa::verify` and `p384_ecdsa::verify` in `oxicrypt-ecdsa`, and the C functions `oxi_ecdsa_p256_verify` and `oxi_ecdsa_p384_verify`, to return `NotOperational` in place of their answer when the module fails during the call.
 
 ### Fixed
 

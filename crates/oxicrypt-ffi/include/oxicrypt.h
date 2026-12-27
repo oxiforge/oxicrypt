@@ -163,10 +163,11 @@ typedef enum {
    `oxi_aes_xts_key_new` also returns it for a key whose two halves are equal. A TLS record
    function returns it for a key handle that another process built or that was built for the
    other direction, for a content type of 0 to seal under TLS 1.3, and for a TLS 1.3 record
-   that verifies and holds no content type, which closes the key. The AES functions, the DRBG
-   functions for their optional inputs, and the digest, HMAC and SHAKE functions for the
-   message return it for a NULL pointer with a non-zero length where the pointer may be NULL
-   with a length of 0.
+   that verifies and holds no content type, which closes the key. The ECDSA `_verify`
+   functions return it for a public key that fails validation and for an `r` or `s` out of
+   range. The AES functions, the DRBG functions for their optional inputs, and the digest,
+   HMAC, SHAKE and ECDSA `_verify` functions for the message return it for a NULL pointer
+   with a non-zero length where the pointer may be NULL with a length of 0.
 
    The digest, HMAC and SHAKE functions also return it for:
 
@@ -205,7 +206,8 @@ typedef enum {
   /*
    Caller passed a NULL pointer where one is required, or a NULL pointer with a non-zero
    length. The AES functions, the DRBG functions for their optional inputs, and the digest,
-   HMAC and SHAKE functions for the message return `InvalidInput = 5` in the second case.
+   HMAC, SHAKE and ECDSA `_verify` functions for the message return `InvalidInput = 5` in the
+   second case.
    */
   OXI_RESULT_NULL_POINTER = 10,
   /*
@@ -258,8 +260,9 @@ typedef enum {
 
    Covers the tag of AES-GCM, AES-CCM and a TLS record, a CMAC, an HMAC,
    the integrity check value of AES-KW and AES-KWP, and signature
-   verification (ECDSA `Ok(false)` from FIPS 186-5 §6.4.2, and the other
-   signature `_verify` functions). The semantic is uniform: "the
+   verification by every signature `_verify` function. For ECDSA it means
+   only that the signature does not verify: an invalid public key or an
+   `r` or `s` out of range is `InvalidInput = 5`. The semantic is uniform: "the
    cryptographic verification primitive ran cleanly but the result
    disagrees with the claimed value." Distinct from
    [`OxiResult::InvalidInput`] (= 5), which signals input that failed
@@ -1261,17 +1264,27 @@ int oxi_ecdsa_p256_sign_with_k(const uint8_t *d_ptr,
  `public_key_ptr` must point to exactly 65 bytes (uncompressed SEC1)
  and `sig_ptr` to exactly 64 bytes (`r || s`).
 
- Returns `Ok = 0` for a valid signature, `TagMismatch = 22` for any
- verification failure (an invalid public key or a malformed signature
- included), `NullPointer = 10` if `public_key_ptr` or `sig_ptr` is NULL
- or `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput = 5` if
- `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational = 1` when the module is
- not operational, or `AlgorithmRestricted = 6` when the active profile
- does not admit the service.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `public_key_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the public key fails validation, `r` or `s` is
+   outside `[1, n-1]`, or the message is longer than 2^61 − 1 bytes
+   (unproven: no test hashes one of 2^61 bytes here).
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ `public_key_ptr` and `sig_ptr` must each be NULL or valid for reads of
+ the length above, and `msg_ptr` NULL or valid for reads of `msg_len`
+ bytes. No other thread may write any of the three during the call.
  */
 int oxi_ecdsa_p256_verify(const uint8_t *public_key_ptr,
                           const uint8_t *msg_ptr,
@@ -1337,17 +1350,26 @@ int oxi_ecdsa_p384_sign_with_k(const uint8_t *d_ptr,
  `public_key_ptr` must point to exactly 97 bytes (uncompressed SEC1)
  and `sig_ptr` to exactly 96 bytes (`r || s`).
 
- Returns `Ok = 0` for a valid signature, `TagMismatch = 22` for any
- verification failure (an invalid public key or a malformed signature
- included), `NullPointer = 10` if `public_key_ptr` or `sig_ptr` is NULL
- or `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput = 5` if
- `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational = 1` when the module is
- not operational, or `AlgorithmRestricted = 6` when the active profile
- does not admit the service.
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `public_key_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit the
+   service.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the public key fails validation, or `r` or `s` is
+   outside `[1, n-1]`.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
 
  # Safety
 
- All pointer/length pairs must be valid.
+ `public_key_ptr` and `sig_ptr` must each be NULL or valid for reads of
+ the length above, and `msg_ptr` NULL or valid for reads of `msg_len`
+ bytes. No other thread may write any of the three during the call.
  */
 int oxi_ecdsa_p384_verify(const uint8_t *public_key_ptr,
                           const uint8_t *msg_ptr,

@@ -41,8 +41,8 @@
 //! the length it supplies beside it. A null pointer with a non-zero
 //! length is refused with `NullPointer = 10`, except by the AES
 //! functions, where the pointer may be null with length 0, by the DRBG
-//! functions for an optional input, and by the digest, HMAC and SHAKE
-//! functions for the message: these refuse it with
+//! functions for an optional input, and by the digest, HMAC, SHAKE and
+//! ECDSA verification functions for the message: these refuse it with
 //! `InvalidInput = 5`; a null pointer with
 //! length 0 is an empty input where the function's documentation says
 //! so. A length outside the documented bounds is refused with the code
@@ -96,6 +96,8 @@
 mod abi_tests;
 mod aes;
 mod drbg;
+#[cfg(test)]
+mod ecc;
 mod error;
 mod handle;
 mod hash;
@@ -192,9 +194,9 @@ pub use test_api::{
     oxi_test_set_tls13_sequence,
 };
 
-use crate::error::{OxiResult as R, status_kdf, status_module};
+use crate::error::{OxiResult as R, status_kdf, status_module, status_signature};
 use crate::handle::OxiHandle;
-use crate::rbg::{DrbgKind, write_out};
+use crate::rbg::{DrbgKind, optional_input, out_of_range, write_out};
 use core::ffi::{c_char, c_int};
 #[cfg(test)]
 use kat_tests::initialize_with;
@@ -1035,17 +1037,27 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_sign_with_k(
 /// `public_key_ptr` must point to exactly 65 bytes (uncompressed SEC1)
 /// and `sig_ptr` to exactly 64 bytes (`r || s`).
 ///
-/// Returns `Ok = 0` for a valid signature, `TagMismatch = 22` for any
-/// verification failure (an invalid public key or a malformed signature
-/// included), `NullPointer = 10` if `public_key_ptr` or `sig_ptr` is NULL
-/// or `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput = 5` if
-/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational = 1` when the module is
-/// not operational, or `AlgorithmRestricted = 6` when the active profile
-/// does not admit the service.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: `public_key_ptr` or `sig_ptr` is NULL.
+/// - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+///   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+///   address space.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit the
+///   service.
+/// - `NotOperational = 1`: the module leaves the operational state during
+///   the verification, whichever answer it was.
+/// - `InvalidInput = 5`: the public key fails validation, `r` or `s` is
+///   outside `[1, n-1]`, or the message is longer than 2^61 − 1 bytes
+///   (unproven: no test hashes one of 2^61 bytes here).
+/// - `TagMismatch = 22`: the signature does not verify.
+/// - `Ok = 0`: the signature is valid.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// `public_key_ptr` and `sig_ptr` must each be NULL or valid for reads of
+/// the length above, and `msg_ptr` NULL or valid for reads of `msg_len`
+/// bytes. No other thread may write any of the three during the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdsa_p256_verify(
     public_key_ptr: *const u8,
@@ -1053,29 +1065,45 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_verify(
     msg_len: usize,
     sig_ptr: *const u8,
 ) -> c_int {
-    let pk = match unsafe { slice_from_raw(public_key_ptr, 65) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let msg = match unsafe { slice_from_raw(msg_ptr, msg_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let sig = match unsafe { slice_from_raw(sig_ptr, 64) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let Ok(pk_arr) = <&[u8; 65]>::try_from(pk) else {
-        return R::Internal as c_int;
-    };
-    let Ok(sig_arr) = <&[u8; 64]>::try_from(sig) else {
-        return R::Internal as c_int;
-    };
-    match oxicrypt_ecdsa::p256_ecdsa::verify(pk_arr, msg, sig_arr) {
-        Ok(true) => R::Ok as c_int,
-        Ok(false) => R::TagMismatch as c_int,
-        Err(e) => R::from(e) as c_int,
+    // SAFETY: the pointers are the caller's, valid by contract for the
+    // lengths this passes or infers.
+    match unsafe { signed_message(public_key_ptr, msg_ptr, msg_len, sig_ptr) } {
+        Ok((key, msg, sig)) => status_signature(oxicrypt_ecdsa::p256_ecdsa::verify(key, msg, sig)),
+        Err(e) => e as c_int,
     }
+}
+
+/// The public key, message and signature of an ECDSA verification.
+type SignedMessage<'a, const K: usize, const S: usize> = (&'a [u8; K], &'a [u8], &'a [u8; S]);
+
+/// The arguments of an ECDSA verification, borrowed from the caller once every
+/// pointer and length is checked: a NULL key or signature, then the ranges,
+/// of which the message may be NULL with length 0.
+///
+/// # Safety
+///
+/// `key` must be NULL or valid for reads of `K` bytes, `sig` NULL or valid
+/// for reads of `S`, and `msg` NULL or valid for reads of `msg_len`, all for
+/// `'a`.
+unsafe fn signed_message<'a, const K: usize, const S: usize>(
+    key: *const u8,
+    msg: *const u8,
+    msg_len: usize,
+    sig: *const u8,
+) -> Result<SignedMessage<'a, K, S>, R> {
+    if key.is_null() || sig.is_null() {
+        return Err(R::NullPointer);
+    }
+    if out_of_range(key, K) || out_of_range(sig, S) {
+        return Err(R::InvalidInput);
+    }
+    // SAFETY: `msg` is NULL or valid for reads of `msg_len` bytes for `'a`
+    // by contract.
+    let msg = unsafe { optional_input(msg, msg_len) }?;
+    // SAFETY: both are non-NULL after the first check, valid for reads of `K`
+    // and `S` bytes for `'a` by contract, and a byte array has alignment 1.
+    let (key, sig) = unsafe { (&*key.cast::<[u8; K]>(), &*sig.cast::<[u8; S]>()) };
+    Ok((key, msg, sig))
 }
 
 // ── ECDSA P-384 ──────────────────────────────────────────────────
@@ -1194,17 +1222,26 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_sign_with_k(
 /// `public_key_ptr` must point to exactly 97 bytes (uncompressed SEC1)
 /// and `sig_ptr` to exactly 96 bytes (`r || s`).
 ///
-/// Returns `Ok = 0` for a valid signature, `TagMismatch = 22` for any
-/// verification failure (an invalid public key or a malformed signature
-/// included), `NullPointer = 10` if `public_key_ptr` or `sig_ptr` is NULL
-/// or `msg_ptr` is NULL with a non-zero `msg_len`, `InvalidInput = 5` if
-/// `msg_len` exceeds `PTRDIFF_MAX`, `NotOperational = 1` when the module is
-/// not operational, or `AlgorithmRestricted = 6` when the active profile
-/// does not admit the service.
+/// Returns the first of, in this order:
+/// - `NullPointer = 10`: `public_key_ptr` or `sig_ptr` is NULL.
+/// - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+///   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+///   address space.
+/// - `NotOperational = 1`: the module is not operational.
+/// - `AlgorithmRestricted = 6`: the active profile does not admit the
+///   service.
+/// - `NotOperational = 1`: the module leaves the operational state during
+///   the verification, whichever answer it was.
+/// - `InvalidInput = 5`: the public key fails validation, or `r` or `s` is
+///   outside `[1, n-1]`.
+/// - `TagMismatch = 22`: the signature does not verify.
+/// - `Ok = 0`: the signature is valid.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// `public_key_ptr` and `sig_ptr` must each be NULL or valid for reads of
+/// the length above, and `msg_ptr` NULL or valid for reads of `msg_len`
+/// bytes. No other thread may write any of the three during the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdsa_p384_verify(
     public_key_ptr: *const u8,
@@ -1212,28 +1249,11 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_verify(
     msg_len: usize,
     sig_ptr: *const u8,
 ) -> c_int {
-    let pk = match unsafe { slice_from_raw(public_key_ptr, 97) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let msg = match unsafe { slice_from_raw(msg_ptr, msg_len) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let sig = match unsafe { slice_from_raw(sig_ptr, 96) } {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let Ok(pk_arr) = <&[u8; 97]>::try_from(pk) else {
-        return R::Internal as c_int;
-    };
-    let Ok(sig_arr) = <&[u8; 96]>::try_from(sig) else {
-        return R::Internal as c_int;
-    };
-    match oxicrypt_ecdsa::p384_ecdsa::verify(pk_arr, msg, sig_arr) {
-        Ok(true) => R::Ok as c_int,
-        Ok(false) => R::TagMismatch as c_int,
-        Err(e) => R::from(e) as c_int,
+    // SAFETY: the pointers are the caller's, valid by contract for the
+    // lengths this passes or infers.
+    match unsafe { signed_message(public_key_ptr, msg_ptr, msg_len, sig_ptr) } {
+        Ok((key, msg, sig)) => status_signature(oxicrypt_ecdsa::p384_ecdsa::verify(key, msg, sig)),
+        Err(e) => e as c_int,
     }
 }
 

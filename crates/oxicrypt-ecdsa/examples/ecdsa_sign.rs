@@ -33,11 +33,10 @@ fn main() {
         .expect("ecdsa sign");
     println!("Signature:  {}...", hex(&signature[..32]));
 
-    let result = oxicrypt_ecdsa::verify(&public_key, message, &signature);
-    println!(
-        "Verify:     {}",
-        if result.is_ok() { "valid" } else { "INVALID" }
-    );
+    match oxicrypt_ecdsa::verify(&public_key, message, &signature) {
+        Ok(()) => println!("Verify:     valid"),
+        Err(e) => println!("Verify:     INVALID: {e}"),
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {

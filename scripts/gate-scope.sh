@@ -142,6 +142,7 @@ aes              vendor/nist crates/oxicrypt-sha/tests/common docs/validation/va
 aes-accel        crates/oxicrypt-sha/tests/common docs/validation/validated-configuration.toml
 cmac             crates/oxicrypt-sha/tests/common docs/validation/validated-configuration.toml
 drbg             vendor/nist/cavp-drbg crates/oxicrypt-sha/tests/common docs/validation/validated-configuration.toml
+ecdsa            crates/oxicrypt-sha/tests/common
 cli              =docs/llm-api-manifest/llm-api.yaml examples/README.md
 esv-harness      =docs/llm-api-manifest/llm-api.yaml
 ffi              =docs/llm-api-manifest/llm-api.yaml crates/oxicrypt-sha/tests/common docs/validation/validated-configuration.toml

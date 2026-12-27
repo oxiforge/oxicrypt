@@ -6,7 +6,7 @@
 
 use oxicrypt_module::{Error, Rbg};
 
-use crate::p384_ecdsa;
+use crate::{SignatureError, p384_ecdsa};
 
 /// Sign a message with an ECDSA P-384 private key, returning the
 /// 96-byte `r || s` signature.
@@ -33,14 +33,12 @@ pub fn sign(
 ///
 /// # Errors
 ///
-/// Returns [`Error::InvalidInput`] when the public key fails
-/// SP 800-56Ar3 §5.6.2.3.3 validation or the signature does not
-/// verify.
+/// As [`p384_ecdsa::verify`].
 pub fn verify(
     public_key: &[u8; p384_ecdsa::PUBLIC_KEY_LEN],
     msg: &[u8],
     signature: &[u8; p384_ecdsa::SIGNATURE_LEN],
-) -> Result<bool, Error> {
+) -> Result<(), SignatureError> {
     p384_ecdsa::verify(public_key, msg, signature)
 }
 

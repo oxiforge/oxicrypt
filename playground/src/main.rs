@@ -141,7 +141,7 @@ fn main() {
         b"Sign this message please",
         &sig,
     );
-    println!("  Verify:     {}", if valid.is_ok() { "✓ valid" } else { "✗ INVALID" });
+    println!("  Verify:     {}", if valid == Ok(()) { "✓ valid" } else { "✗ INVALID" });
     println!();
 
     // ── 7. Ed25519 sign + verify ────────────────────────────────
@@ -157,7 +157,7 @@ fn main() {
     println!("              {}", hex(&ed_sig[32..]));
 
     let ed_valid = ed_verify(&ed_pubkey, b"Ed25519 is elegant", &ed_sig);
-    println!("  Verify:     {}", if ed_valid.is_ok() { "✓ valid" } else { "✗ INVALID" });
+    println!("  Verify:     {}", if ed_valid == Ok(true) { "✓ valid" } else { "✗ INVALID" });
     println!();
 
     // ── 8. ECDH P-256 key agreement ─────────────────────────────

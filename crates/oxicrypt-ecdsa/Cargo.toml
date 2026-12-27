@@ -17,9 +17,10 @@ workspace = true
 
 [features]
 default = []
-# The test seam `oxicrypt_ecdsa::seam`, which corrupts the next generated
-# public key before its pairwise consistency test, and the counters by which
-# the crate's tests observe zeroization. Default OFF, and enabled by no
+# The test seams `oxicrypt_ecdsa::seam`, which corrupt the next generated
+# public key before its pairwise consistency test, make a power-up self-test
+# fail, and fail the module during the next verification, and the counters by
+# which the crate's tests observe zeroization. Default OFF, and enabled by no
 # shipped build.
 fault-injection = []
 
@@ -33,6 +34,11 @@ oxicrypt-zeroize = { workspace = true }
 oxicrypt-drbg = { path = "../oxicrypt-drbg", features = ["fault-injection"] }
 
 [[test]]
+name = "kat_fault"
+path = "tests/kat_fault.rs"
+required-features = ["fault-injection"]
+
+[[test]]
 name = "pct_fault_p256"
 path = "tests/pct_fault_p256.rs"
 required-features = ["fault-injection"]
@@ -40,6 +46,11 @@ required-features = ["fault-injection"]
 [[test]]
 name = "pct_fault_p384"
 path = "tests/pct_fault_p384.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "verify_state_check"
+path = "tests/verify_state_check.rs"
 required-features = ["fault-injection"]
 
 [package.metadata.lama]

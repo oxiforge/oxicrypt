@@ -46,6 +46,7 @@ mod tests {
     mod acvp_evidence;
     mod byte_comparisons;
     mod comparison_sources;
+    mod ecdsa_sources;
     mod error_texts;
     mod gate_scope;
     mod hash_casts;

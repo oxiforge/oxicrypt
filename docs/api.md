@@ -608,7 +608,7 @@ and reseed return the module's `Error` directly.
 
 | Function | Description |
 |----------|-------------|
-| `verify(pk, msg, sig)` | Verify ECDSA-P256-SHA256 signature |
+| `verify(pk, msg, sig)` | Verify ECDSA-P256-SHA256 signature: `Ok(())`, `SignatureError::Mismatch`, or `SignatureError::Module` with the module's refusal, `InvalidInput` for an invalid key or signature encoding |
 | `derive_public_key(d)` | Compute Q = d * G |
 | `sign_with_k(d, msg, k)` | Sign with explicit k (KAT use) |
 

@@ -42,7 +42,10 @@ fn bench_ecdsa_p256_verify(c: &mut Criterion) {
 
     c.bench_function("ECDSA-P256 verify", |b| {
         b.iter(|| {
-            verify(black_box(&pk), black_box(msg), black_box(&sig)).expect("operational");
+            assert_eq!(
+                verify(black_box(&pk), black_box(msg), black_box(&sig)),
+                Ok(())
+            );
         });
     });
 }
@@ -84,8 +87,10 @@ fn bench_ecdsa_p384_verify(c: &mut Criterion) {
 
     c.bench_function("ECDSA-P384 verify", |b| {
         b.iter(|| {
-            p384_ecdsa::verify(black_box(&pk), black_box(msg), black_box(&sig))
-                .expect("operational");
+            assert_eq!(
+                p384_ecdsa::verify(black_box(&pk), black_box(msg), black_box(&sig)),
+                Ok(())
+            );
         });
     });
 }

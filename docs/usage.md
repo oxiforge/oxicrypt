@@ -531,9 +531,16 @@ let pk = key.public_key()?;  // [u8; 65] = 0x04 || X || Y
 ### Verification
 
 ```rust
-use oxicrypt_ecdsa::verify;
+use oxicrypt_ecdsa::{SignatureError, verify};
 
-let valid = verify(&public_key, b"message", &signature)?;
+match verify(&public_key, b"message", &signature) {
+    Ok(()) => { /* the signature is valid */ }
+    Err(SignatureError::Mismatch) => { /* reject the message */ }
+    // The module refused the call: InvalidInput for a public key that fails
+    // validation or an r or s out of range, NotOperational after a failure.
+    // Reject the message here too.
+    Err(e) => { /* reject the message and report e */ }
+}
 ```
 
 ## Ed25519
