@@ -595,6 +595,11 @@ signature that is not below the modulus, or a message longer than the hash
 accepts. CNSA 1.0 and Migration admit SHA-384
 at 3072 and 4096 bits and no other combination; CNSA 2.0 admits none.
 
+`pkcs1_v15_verify_2048_internal`, `pss_verify_2048_internal` and the same for
+`_3072_` and `_4096_` are these functions without the profile check. They
+compile only with the default-off `testing-interfaces` feature, for the ACVP
+tests. No shipped build enables it.
+
 ### OAEP encryption
 
 | Function | Standard |

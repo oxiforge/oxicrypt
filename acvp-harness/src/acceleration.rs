@@ -297,7 +297,7 @@ pub const REACHES: &[Reach] = &[
     all_reach("KTS-IFC", None, &[COMPRESSION]),
     all_reach("RSA", Some("keyGen"), &[COMPRESSION]),
     all_reach("RSA", Some("sigGen"), &[COMPRESSION]),
-    all_reach("RSA", Some("sigVer"), &[COMPRESSION]),
+    some_reach("RSA", Some("sigVer")),
     all_reach("XMSS", Some("sigVer"), &[COMPRESSION]),
     some_reach("SLH-DSA", Some("keyGen")),
     some_reach("SLH-DSA", Some("sigGen")),

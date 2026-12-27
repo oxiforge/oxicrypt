@@ -46,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `Debug` to `EcdsaP256PrivateKey` and `EcdsaP384PrivateKey` in `oxicrypt-ecdsa`, which prints the type name alone.
 - Added `EcdsaP384PrivateKey` to the root of `oxicrypt-ecdsa`.
 - Added RSA signature verification with SHA-384 and SHA-512 to `oxicrypt-rsa`, beside SHA-256, for PKCS #1 v1.5 and PSS at 2048, 3072 and 4096 bits. The functions are `pkcs1_v15_verify_2048`, `pss_verify_2048` and the same for `_3072` and `_4096`, and the new type `RsaHash` selects the hash.
+- Added three power-up self-tests to `oxicrypt-rsa`, one at each of 2048, 3072 and 4096 bits, which accept a known signature and refuse it with one bit changed. Every program that runs `oxicrypt_rsa::KATS`, the C library included, runs them each time it starts.
+- Added the cargo feature `testing-interfaces`, default off, to `oxicrypt-rsa`, for algorithm testing.
+- Added SHA2-384 and SHA2-512, beside SHA2-256, to the RSA signature verification that the ACVP harness registers and answers, at each modulus size.
 - The ACVP harness takes `--acceleration off|on`, default off. For each vector set it computes, it reports the setting and the accelerated implementations that served it; a demo-server session also records them in its transcript and in `run.json` in the vector set's directory.
 
 ### Changed
@@ -143,6 +146,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Corrected reuse of an `Hmac`: in every release through 0.28.0, a second `finalize` on one object, with or without another `update`, returned a value that is not the HMAC of the data. `finalize_into` consumes the object, so such a call no longer compiles.
 - Corrected the message length that SHA-384, SHA-512, SHA-512/224 and SHA-512/256 write into the padding: releases through 0.28.0 returned a wrong digest for a message of 2^61 bytes or more, and a wrong MAC for an HMAC message from 128 bytes less.
 - The ACVP harness hides every PIN in a hardware-token key address that it prints on standard error. In 0.28.0, when the address held a PIN and a PIN file was also given, the file's PIN was printed in clear.
+- Corrected the ACVP harness to refuse an RSA signature verification group that sets `conformance` (randomized messages), or a PSS group that asks for a salt length other than the hash's or a mask function other than MGF1. In 0.28.0 it ignored these fields and gave a verdict.
 - Corrected the texts of `InvalidPayloadLength` and `LengthMismatch`, in `oxicrypt-aes` and in the `oxicrypt` crate, which now name each cause with the action that fixes it. In 0.28.0 an empty CBC input gave a text about a payload that is too long, and a KW input under 16 bytes, an empty KWP plaintext or an XTS input of the wrong length gave one about buffer lengths. The text of `KeyExhausted`, in `oxicrypt-module` and in the `oxicrypt` crate, now also covers a TLS record key closed by an earlier failure, and in the `oxicrypt` crate it also says to establish a new key.
 
 ## [0.28.0] - 2026-12-20

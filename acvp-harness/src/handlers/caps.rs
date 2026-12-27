@@ -633,20 +633,25 @@ pub fn rsa_sigver_capability() -> JsonValue {
 ///   HTTP 400 `SaltLen may not be included within a HashPair for
 ///   the Pkcs1v15 signature type`.
 /// - `maskFunction` is REQUIRED for PSS (RFC 8017 §8.1 / §9.1
-///   mandates MGF; FIPS 186-5 §5.4.1 permits MGF1, SHAKE128 or SHAKE256) and SHALL NOT
-///   be present for PKCS#1 v1.5. ACVP advertises it as a per-modulo
+///   mandates MGF; FIPS 186-5 §5.4.1 permits MGF1, SHAKE128 or SHAKE256)
+///   and is "only valid for PSS". ACVP advertises it as a per-modulo
 ///   property field alongside `modulo` + `hashPair` (per the §7.7.3
-///   example registration on page 33). Valid values are a non-empty
-///   subset of `{"mgf1", "shake-128", "shake-256"}` per Table 11; only
+///   example registration on page 33). Valid values are "any subset of"
+///   `{"mgf1", "shake-128", "shake-256"}` per Table 11; only
 ///   `"mgf1"` is advertised.
+///
+/// The salt of each hash has the hash's length, the only one the module
+/// verifies.
 fn rsa_sigver_sigtype(sig_type: &str) -> JsonValue {
     let is_pss = sig_type == "pss";
-    let hash_pair = if is_pss {
-        obj(vec![("hashAlg", str_val("SHA2-256")), ("saltLen", num(32))])
-    } else {
-        obj(vec![("hashAlg", str_val("SHA2-256"))])
-    };
-    let hash_pairs = JsonValue::Array(vec![hash_pair]);
+    let hash_pairs = [("SHA2-256", 32), ("SHA2-384", 48), ("SHA2-512", 64)].map(|(hash, salt)| {
+        let mut fields = vec![("hashAlg", str_val(hash))];
+        if is_pss {
+            fields.push(("saltLen", num(salt)));
+        }
+        obj(fields)
+    });
+    let hash_pairs = JsonValue::Array(hash_pairs.to_vec());
     let property_for = |modulo_bits: i64| -> JsonValue {
         let mut fields: Vec<(&str, JsonValue)> = vec![("modulo", num(modulo_bits))];
         if is_pss {
@@ -1838,6 +1843,51 @@ mod tests {
     /// The `capabilities` entries of a nested-capability registration.
     fn capability_entries(cap: &JsonValue) -> &[JsonValue] {
         cap.get("capabilities").unwrap().as_array().unwrap()
+    }
+
+    /// Both schemes at the three sizes with the three hashes; a salt of the
+    /// hash's length and MGF1 for `pss`, and neither field for `pkcs1v1.5`,
+    /// for which the draft allows neither.
+    #[test]
+    fn rsa_sigver_registers_each_scheme_size_and_hash() {
+        let property = |modulo: u32, pss: bool| {
+            let pair = |hash: &str, salt: u32| {
+                if pss {
+                    format!(r#"{{"hashAlg":"{hash}","saltLen":{salt}}}"#)
+                } else {
+                    format!(r#"{{"hashAlg":"{hash}"}}"#)
+                }
+            };
+            let pairs = [
+                pair("SHA2-256", 32),
+                pair("SHA2-384", 48),
+                pair("SHA2-512", 64),
+            ];
+            let mgf = if pss {
+                r#""maskFunction":["mgf1"],"#
+            } else {
+                ""
+            };
+            let pairs = pairs.join(",");
+            format!(r#"{{"modulo":{modulo},{mgf}"hashPair":[{pairs}]}}"#)
+        };
+        let of_scheme = |scheme: &str, pss: bool| {
+            let properties = [2048, 3072, 4096].map(|modulo| property(modulo, pss));
+            let properties = properties.join(",");
+            format!(r#"{{"sigType":"{scheme}","properties":[{properties}]}}"#)
+        };
+        let expected = format!(
+            r#"{{"algorithm":"RSA","mode":"sigVer","revision":"FIPS186-5",
+                "pubExpMode":"fixed","fixedPubExp":"010001","capabilities":[{},{}]}}"#,
+            of_scheme("pkcs1v1.5", false),
+            of_scheme("pss", true)
+        );
+        let registry = crate::dispatch::with_default_handlers();
+        let handler = registry.find("RSA", Some("sigVer"), "FIPS186-5").unwrap();
+        assert_eq!(
+            handler.acvp_capabilities(),
+            Some(crate::json::parse(&expected).unwrap())
+        );
     }
 
     #[test]

@@ -47,17 +47,65 @@
 //!
 //! # Power-up self-tests
 //!
-//! [`self_test`] runs one pinned PKCS#1 v1.5 sign-and-verify KAT
-//! and one pinned PSS sign-and-verify KAT. Both use RSA-2048 with
-//! SHA-256, and their verifications do not run the code of the public
-//! verification functions. Both use hidden
-//! `*_internal` primitives that skip
-//! [`oxicrypt_module::require_operational`] so they can execute while
-//! the module is still in `SelfTest`; they call
+//! [`KATS`] has four entries. The first is [`self_test`], which runs one
+//! pinned PKCS#1 v1.5 sign-and-verify KAT and one pinned PSS
+//! sign-and-verify KAT. Both use RSA-2048 with SHA-256, and their
+//! verifications do not run the code of the public verification functions.
+//! The other three run that code, one at each modulus size: each accepts a
+//! signature that NIST publishes, by PKCS#1 v1.5 with SHA-256, and refuses
+//! it with one bit changed.
+//!
+//! All four skip [`oxicrypt_module::require_operational`] so they can
+//! execute while the module is still in `SelfTest`; what they run calls
 //! [`oxicrypt_module::require_self_test_started`] instead. Keygen is **not** on the
 //! power-up path — it is too slow in debug builds — but is
 //! regression-covered by a pinned-DRBG-seed KAT in
 //! [`keygen`]'s test module.
+//!
+//! # Testing interfaces
+//!
+//! `pkcs1_v15_verify_<bits>_internal` and `pss_verify_<bits>_internal`, for
+//! 2048, 3072 and 4096 bits, are the six verification functions without the
+//! profile gate. They exist only with the `testing-interfaces` feature, for
+//! ACVP. Without the feature no block below compiles, and each is a
+//! `compile_fail` test; with the feature on, as a workspace build that
+//! includes the ACVP harness has it, each is an ordinary doctest:
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let hash = oxicrypt_rsa::RsaHash::Sha256;
+//! let _ = oxicrypt_rsa::pkcs1_v15_verify_2048_internal(hash, &[1; 256], 65537, b"", &[0; 256]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let hash = oxicrypt_rsa::RsaHash::Sha256;
+//! let _ = oxicrypt_rsa::pkcs1_v15_verify_3072_internal(hash, &[1; 384], 65537, b"", &[0; 384]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let hash = oxicrypt_rsa::RsaHash::Sha256;
+//! let _ = oxicrypt_rsa::pkcs1_v15_verify_4096_internal(hash, &[1; 512], 65537, b"", &[0; 512]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let hash = oxicrypt_rsa::RsaHash::Sha256;
+//! let _ = oxicrypt_rsa::pss_verify_2048_internal(hash, &[1; 256], 65537, b"", &[0; 256]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let hash = oxicrypt_rsa::RsaHash::Sha256;
+//! let _ = oxicrypt_rsa::pss_verify_3072_internal(hash, &[1; 384], 65537, b"", &[0; 384]);
+//! ```
+//!
+#![cfg_attr(not(feature = "testing-interfaces"), doc = "```compile_fail,E0425")]
+#![cfg_attr(feature = "testing-interfaces", doc = "```")]
+//! let hash = oxicrypt_rsa::RsaHash::Sha256;
+//! let _ = oxicrypt_rsa::pss_verify_4096_internal(hash, &[1; 512], 65537, b"", &[0; 512]);
+//! ```
 //!
 //! # Conditional self-tests
 //!
@@ -83,13 +131,15 @@
 //!
 //! # The `fault-injection` feature (default OFF)
 //!
-//! Compiles the `seam` module, for the tests of three paths.
+//! Compiles the `seam` module, for the tests of four paths.
 //! `corrupt_next_pk` makes the next key generation's pairwise consistency
 //! test fail, `fail_after_verification` puts the module in its error state
-//! between the work of the next verification and its final state check, and
+//! between the work of the next verification and its final state check,
 //! `preset_message_len` makes the hash of the next verification count bytes
-//! that were never given. It links `std` and turns on the `fault-injection`
-//! feature of `oxicrypt-sha`. No shipped build enables it.
+//! that were never given, and `fail_self_test` makes the next power-up
+//! self-test of verification at one modulus size fail. It links `std` and
+//! turns on the `fault-injection` feature of `oxicrypt-sha`. No shipped build
+//! enables it.
 //!
 //! # Sensitive security parameters (SSPs)
 //!
@@ -157,7 +207,8 @@
 //! functions, for signing, encryption, decryption and RSA-2048 verification
 //! with SHA-256, skip that gate so
 //! [`self_test`] can run while the module is still in
-//! `SelfTest`, and return `NotOperational` unless the module is
+//! `SelfTest`. The testing interfaces skip it too. Both return
+//! `NotOperational` unless the module is
 //! `Operational`, or is in `SelfTest` on the thread running the power-up
 //! self-tests ([`oxicrypt_module::require_self_test_started`]). Callers in application code should never need to
 //! touch the `*_internal` surface; it is `#[doc(hidden)]`.
@@ -206,8 +257,9 @@ pub mod rsa3072;
 pub mod rsa4096;
 pub mod rsa_3072_4096_stub;
 mod rsa_wide_impl;
-/// The test seams for key generation and verification; available with the
-/// `fault-injection` feature or in the crate's own tests.
+/// The test seams for key generation, verification and the power-up
+/// self-tests; available with the `fault-injection` feature or in the
+/// crate's own tests.
 #[cfg(any(test, feature = "fault-injection"))]
 pub mod seam;
 mod verify;
@@ -215,6 +267,12 @@ mod verify;
 pub use verify::{
     RsaHash, SignatureError, pkcs1_v15_verify_2048, pkcs1_v15_verify_3072, pkcs1_v15_verify_4096,
     pss_verify_2048, pss_verify_3072, pss_verify_4096,
+};
+#[cfg(any(test, feature = "testing-interfaces"))]
+#[doc(hidden)]
+pub use verify::{
+    pkcs1_v15_verify_2048_internal, pkcs1_v15_verify_3072_internal, pkcs1_v15_verify_4096_internal,
+    pss_verify_2048_internal, pss_verify_3072_internal, pss_verify_4096_internal,
 };
 
 /// Marks the point of a verification at which its result is held and its
@@ -1968,11 +2026,26 @@ pub fn self_test() -> Result<(), SelfTestFailure> {
     Ok(())
 }
 
-/// Power-up KATs exported by this crate.
-pub const KATS: &[KatEntry] = &[KatEntry {
-    name: "RSA KAT (PKCS#1v1.5+PSS sign+verify+tamper+PCT, FIPS 186-5)",
-    run: self_test,
-}];
+/// Power-up KATs exported by this crate: [`self_test`], then a verification
+/// at each modulus size.
+pub const KATS: &[KatEntry] = &[
+    KatEntry {
+        name: "RSA KAT (PKCS#1v1.5+PSS sign+verify+tamper+PCT, FIPS 186-5)",
+        run: self_test,
+    },
+    KatEntry {
+        name: "RSA-2048 verify KAT (PKCS#1 v1.5, SHA-256; NIST ACVP RSA SigVer FIPS186-5, case 1)",
+        run: verify::known_answers::verify_2048,
+    },
+    KatEntry {
+        name: "RSA-3072 verify KAT (PKCS#1 v1.5, SHA-256; NIST ACVP RSA SigVer FIPS186-5, case 42)",
+        run: verify::known_answers::verify_3072,
+    },
+    KatEntry {
+        name: "RSA-4096 verify KAT (PKCS#1 v1.5, SHA-256; NIST ACVP RSA SigVer FIPS186-5, case 76)",
+        run: verify::known_answers::verify_4096,
+    },
+];
 
 // Re-exports the SHA-256 digest length, so a downstream user need not
 // depend on `oxicrypt-sha` directly for it.

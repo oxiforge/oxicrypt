@@ -19,10 +19,14 @@ workspace = true
 default = []
 # The test seams `oxicrypt_rsa::seam`, which corrupt the next generated
 # modulus before its pairwise consistency test, fail the module between the
-# work of a verification and its final state check, and set the message
-# length its hash starts from, by an entry point of the hash crate. Default
-# OFF, and enabled by no shipped build.
+# work of a verification and its final state check, set the message
+# length its hash starts from, by an entry point of the hash crate, and make a
+# power-up self-test of verification fail. Default OFF, and enabled by no
+# shipped build.
 fault-injection = ["oxicrypt-sha/fault-injection"]
+# For ACVP: signature verification without the profile gate. Default OFF, and
+# enabled by no shipped build.
+testing-interfaces = []
 
 [dependencies]
 oxicrypt-drbg = { workspace = true }
@@ -41,6 +45,11 @@ oxicrypt-sha = { path = "../oxicrypt-sha", features = ["fault-injection"] }
 [[test]]
 name = "pct_fault_rsa"
 path = "tests/pct_fault_rsa.rs"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "kat_fault_rsa_verify"
+path = "tests/kat_fault_rsa_verify.rs"
 required-features = ["fault-injection"]
 
 [package.metadata.lama]

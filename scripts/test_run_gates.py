@@ -455,7 +455,7 @@ class Choice(unittest.TestCase):
         matrix = {g: entry["crate"] for g, (_, entry) in GATES.items() if "crate" in entry}
         self.assertEqual({g.partition(":")[0] for g in matrix}, {"features"})
         for crate, families in (
-            ("oxicrypt-rsa", {"fault-injection"}),
+            ("oxicrypt-rsa", {"fault-injection", "testing-interfaces"}),
             ("oxicrypt-ml-kem", {"fault-injection", "testing-interfaces"}),
             ("oxicrypt-entropy", {"fault-injection", "testing-interfaces", "release-guard"}),
             ("oxicrypt-aes", {"fault-injection", "testing-interfaces", "release-guard", "i686"}),

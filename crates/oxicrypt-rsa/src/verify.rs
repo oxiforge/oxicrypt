@@ -3,14 +3,17 @@
 //! SHA-384 or SHA-512.
 //!
 //! The scheme, the size and the hash select the service a call is gated on.
-//! The six public functions share one body, which works on public values
-//! only and returns at the first check that fails.
+//! The six public functions share one body, which works on public values only
+//! and returns at the first check that fails. Their testing interfaces and the
+//! power-up self-tests run the same body behind
+//! [`require_self_test_started`], which admits the module state `SelfTest`
+//! on the thread of the self-tests, and without the profile gate.
 
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use oxicrypt_module::{
     Error, SelfTestStarted, Service, ct_eq, require_allowed, require_operational,
-    require_operational_for_output, require_self_test_started_token,
+    require_operational_for_output, require_self_test_started, require_self_test_started_token,
 };
 use oxicrypt_sha::sha256::Sha256;
 use oxicrypt_sha::sha384::Sha384;
@@ -25,6 +28,9 @@ use crate::mont4096::MontCtx4096;
 
 #[cfg(test)]
 mod encoding;
+#[cfg(test)]
+mod kats;
+pub(crate) mod known_answers;
 #[cfg(test)]
 mod profile;
 #[cfg(test)]
@@ -164,8 +170,9 @@ const fn service(scheme: Scheme, size: Size, hash: RsaHash) -> Service {
     }
 }
 
-/// The six services of one scheme and size are one body: the gate, the work
-/// with its result held, the final state check, the answer.
+/// The body of the six public functions: the gate of the service the
+/// arguments select, the work with its result held, the final state check,
+/// the answer.
 fn verify<const K: usize>(
     scheme: Scheme,
     modulus: &Modulus<K>,
@@ -179,6 +186,24 @@ fn verify<const K: usize>(
     let held = verify_unchecked(scheme, modulus, hash, (n, e), message, signature);
     crate::verification_held();
     require_operational_for_output()?;
+    held
+}
+
+/// The body of the testing interfaces and of the power-up self-tests: that of
+/// [`verify`], without its profile gate, and admitted in `SelfTest` on the
+/// thread running the self-tests.
+fn verify_guarded<const K: usize>(
+    scheme: Scheme,
+    modulus: &Modulus<K>,
+    hash: RsaHash,
+    (n, e): (&[u8; K], u64),
+    message: &[u8],
+    signature: &[u8; K],
+) -> Result<(), SignatureError> {
+    require_self_test_started()?;
+    let held = verify_unchecked(scheme, modulus, hash, (n, e), message, signature);
+    crate::verification_held();
+    require_self_test_started()?;
     held
 }
 
@@ -494,4 +519,145 @@ pub fn pss_verify_4096(
     signature: &[u8; 512],
 ) -> Result<(), SignatureError> {
     verify(Scheme::Pss, &RSA_4096, hash, (n, e), message, signature)
+}
+
+// ------------------------------------------------------------------
+// Testing interfaces
+// ------------------------------------------------------------------
+
+/// [`pkcs1_v15_verify_2048`] without its profile gate, for ACVP. Compiled
+/// with the `testing-interfaces` feature. It is not an approved service.
+///
+/// # Errors
+///
+/// Those of [`pkcs1_v15_verify_2048`] but [`Error::AlgorithmRestricted`]. It
+/// answers in `Operational`, and in `SelfTest` on the thread running the
+/// power-up self-tests.
+#[cfg(any(test, feature = "testing-interfaces"))]
+#[doc(hidden)]
+pub fn pkcs1_v15_verify_2048_internal(
+    hash: RsaHash,
+    n: &[u8; 256],
+    e: u64,
+    message: &[u8],
+    signature: &[u8; 256],
+) -> Result<(), SignatureError> {
+    require_self_test_started()?;
+    verify_guarded(
+        Scheme::Pkcs1V15,
+        &RSA_2048,
+        hash,
+        (n, e),
+        message,
+        signature,
+    )
+}
+
+/// [`pkcs1_v15_verify_3072`] without its profile gate, as
+/// [`pkcs1_v15_verify_2048_internal`] is under a key of 2048 bits.
+///
+/// # Errors
+///
+/// Those of [`pkcs1_v15_verify_2048_internal`].
+#[cfg(any(test, feature = "testing-interfaces"))]
+#[doc(hidden)]
+pub fn pkcs1_v15_verify_3072_internal(
+    hash: RsaHash,
+    n: &[u8; 384],
+    e: u64,
+    message: &[u8],
+    signature: &[u8; 384],
+) -> Result<(), SignatureError> {
+    require_self_test_started()?;
+    verify_guarded(
+        Scheme::Pkcs1V15,
+        &RSA_3072,
+        hash,
+        (n, e),
+        message,
+        signature,
+    )
+}
+
+/// [`pkcs1_v15_verify_4096`] without its profile gate, as
+/// [`pkcs1_v15_verify_2048_internal`] is under a key of 2048 bits.
+///
+/// # Errors
+///
+/// Those of [`pkcs1_v15_verify_2048_internal`].
+#[cfg(any(test, feature = "testing-interfaces"))]
+#[doc(hidden)]
+pub fn pkcs1_v15_verify_4096_internal(
+    hash: RsaHash,
+    n: &[u8; 512],
+    e: u64,
+    message: &[u8],
+    signature: &[u8; 512],
+) -> Result<(), SignatureError> {
+    require_self_test_started()?;
+    verify_guarded(
+        Scheme::Pkcs1V15,
+        &RSA_4096,
+        hash,
+        (n, e),
+        message,
+        signature,
+    )
+}
+
+/// [`pss_verify_2048`] without its profile gate, as
+/// [`pkcs1_v15_verify_2048_internal`] is for the other scheme.
+///
+/// # Errors
+///
+/// Those of [`pkcs1_v15_verify_2048_internal`].
+#[cfg(any(test, feature = "testing-interfaces"))]
+#[doc(hidden)]
+pub fn pss_verify_2048_internal(
+    hash: RsaHash,
+    n: &[u8; 256],
+    e: u64,
+    message: &[u8],
+    signature: &[u8; 256],
+) -> Result<(), SignatureError> {
+    require_self_test_started()?;
+    verify_guarded(Scheme::Pss, &RSA_2048, hash, (n, e), message, signature)
+}
+
+/// [`pss_verify_3072`] without its profile gate, as
+/// [`pkcs1_v15_verify_3072_internal`] is for the other scheme.
+///
+/// # Errors
+///
+/// Those of [`pkcs1_v15_verify_2048_internal`].
+#[cfg(any(test, feature = "testing-interfaces"))]
+#[doc(hidden)]
+pub fn pss_verify_3072_internal(
+    hash: RsaHash,
+    n: &[u8; 384],
+    e: u64,
+    message: &[u8],
+    signature: &[u8; 384],
+) -> Result<(), SignatureError> {
+    require_self_test_started()?;
+    verify_guarded(Scheme::Pss, &RSA_3072, hash, (n, e), message, signature)
+}
+
+/// [`pss_verify_4096`] without its profile gate, as
+/// [`pkcs1_v15_verify_4096_internal`] is for the other scheme.
+///
+/// # Errors
+///
+/// Those of [`pkcs1_v15_verify_2048_internal`].
+#[cfg(any(test, feature = "testing-interfaces"))]
+#[doc(hidden)]
+pub fn pss_verify_4096_internal(
+    hash: RsaHash,
+    n: &[u8; 512],
+    e: u64,
+    message: &[u8],
+    signature: &[u8; 512],
+) -> Result<(), SignatureError> {
+    require_self_test_started()?;
+    verify_guarded(Scheme::Pss, &RSA_4096, hash, (n, e), message, signature)
 }

@@ -362,3 +362,42 @@ fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     }
     diff == 0
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::super::os_entropy::build_seeded_drbg;
+    use super::super::rsa::isolated::isolated;
+    use super::*;
+    use crate::ensure_initialized;
+    use oxicrypt_module::{Error, State};
+
+    /// A refusal of key generation by the module ends the run as the module's
+    /// error, not as a failed computation. The DRBG is built before the module
+    /// fails, since none can be built after.
+    #[test]
+    fn a_refused_key_generation_is_a_module_error() {
+        fn check<T>(what: &str, answer: Result<T, DispatchError>) {
+            match answer {
+                Err(DispatchError::Module(Error::NotOperational {
+                    current: State::Error,
+                })) => {}
+                Err(other) => panic!("{what}: {other:?}"),
+                Ok(_) => panic!("{what}: a key was generated"),
+            }
+        }
+        let test = "a_refused_key_generation_is_a_module_error";
+        isolated(module_path!(), test, || {
+            ensure_initialized().unwrap();
+            let mut drbg = build_seeded_drbg().unwrap();
+            let (_, p256) = oxicrypt_ecdh::generate_keypair_p256(&mut drbg).unwrap();
+            let (_, p384) = oxicrypt_ecdh::generate_keypair_p384(&mut drbg).unwrap();
+            // In an operational module the same calls answer.
+            assert!(ephemeral_p256(&mut drbg, &p256).is_ok());
+            assert!(ephemeral_p384(&mut drbg, &p384).is_ok());
+            oxicrypt_module::enter_error_state("test");
+            check("P-256", ephemeral_p256(&mut drbg, &p256));
+            check("P-384", ephemeral_p384(&mut drbg, &p384));
+        });
+    }
+}

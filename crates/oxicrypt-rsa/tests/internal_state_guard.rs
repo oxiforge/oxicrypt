@@ -1,8 +1,10 @@
-//! A representative `*_internal` function of `oxicrypt-rsa` calls
+//! A representative `*_internal` function of `oxicrypt-rsa`, and with the
+//! `testing-interfaces` feature each function it compiles, calls
 //! `oxicrypt_module::require_self_test_started`, which admits a call in
 //! `Operational`, and in `SelfTest` only on the thread running the power-up
-//! self-tests. These tests show it refused in `PowerOff`, `Error` and
-//! `IntegrityUnverified`, and admitted on the thread running the self-tests.
+//! self-tests. These tests show them refused in `PowerOff`, `Error` and
+//! `IntegrityUnverified` and on another thread in `SelfTest`, and admitted on
+//! the thread running the self-tests.
 //!
 //! The module state is process-global and each transition is one-way, so
 //! every test here runs in a fresh process of its own (see [`isolated`]),
@@ -46,24 +48,75 @@ const UNSIGNED_TEST_BINARY: &[KatEntry] = &[KatEntry {
     run: || Ok(()),
 }];
 
-/// Calls a representative `*_internal` function. Any outcome other than a
-/// refusal, including the primitive rejecting its input, means the guard
-/// admitted the call.
-fn probe() -> Result<(), Error> {
-    match oxicrypt_rsa::rsa_pkcs1_v15_verify_2048_sha256_internal(
-        &[0u8; 256],
-        65537,
-        b"",
-        &[0u8; 256],
-    ) {
-        Err(e @ Error::NotOperational { .. }) => Err(e),
-        _ => Ok(()),
+/// Calls a representative `*_internal` function and, with the
+/// `testing-interfaces` feature, each function it compiles. In each result
+/// any outcome other than a refusal, including the primitive rejecting its
+/// input, means the guard admitted the call.
+fn probes() -> Vec<Result<(), Error>> {
+    #[allow(unused_mut, reason = "only the feature adds to it")]
+    let mut answers = vec![
+        match oxicrypt_rsa::rsa_pkcs1_v15_verify_2048_sha256_internal(
+            &[0u8; 256],
+            65537,
+            b"",
+            &[0u8; 256],
+        ) {
+            Err(e @ Error::NotOperational { .. }) => Err(e),
+            _ => Ok(()),
+        },
+    ];
+    #[cfg(feature = "testing-interfaces")]
+    {
+        use oxicrypt_rsa::{
+            RsaHash, SignatureError, pkcs1_v15_verify_2048_internal,
+            pkcs1_v15_verify_3072_internal, pkcs1_v15_verify_4096_internal,
+            pss_verify_2048_internal, pss_verify_3072_internal, pss_verify_4096_internal,
+        };
+        macro_rules! verify {
+            ($($function:ident $len:literal),*) => {
+                [$($function(RsaHash::Sha384, &[0xff; $len], 65537, b"", &[0; $len])),*]
+            };
+        }
+        let verified = verify!(
+            pkcs1_v15_verify_2048_internal 256,
+            pkcs1_v15_verify_3072_internal 384,
+            pkcs1_v15_verify_4096_internal 512,
+            pss_verify_2048_internal 256,
+            pss_verify_3072_internal 384,
+            pss_verify_4096_internal 512
+        );
+        answers.extend(verified.map(|answer| match answer {
+            Err(SignatureError::Module(e @ Error::NotOperational { .. })) => Err(e),
+            _ => Ok(()),
+        }));
     }
+    let expected = if cfg!(feature = "testing-interfaces") {
+        7
+    } else {
+        1
+    };
+    assert_eq!(answers.len(), expected);
+    answers
+}
+
+/// Exists only with the feature: a run that passes it had the six testing
+/// interfaces among its probes.
+#[cfg(feature = "testing-interfaces")]
+#[test]
+fn testing_interfaces_are_probed() {
+    isolated("testing_interfaces_are_probed", || {
+        let refused = Err(Error::NotOperational {
+            current: State::PowerOff,
+        });
+        assert_eq!(probes(), [refused; 7]);
+    });
 }
 
 fn assert_refused(expected: State) {
     assert_eq!(state(), expected);
-    assert_eq!(probe(), Err(Error::NotOperational { current: expected }));
+    for answer in probes() {
+        assert_eq!(answer, Err(Error::NotOperational { current: expected }));
+    }
 }
 
 #[test]
@@ -107,7 +160,15 @@ fn internal_admits_self_test_and_casts_run() {
                 if state() != State::SelfTest {
                     return Err(SelfTestFailure);
                 }
-                probe().map_err(|_| SelfTestFailure)
+                let elsewhere = std::thread::spawn(probes).join();
+                let refused = elsewhere.is_ok_and(|answers| answers.iter().all(Result::is_err));
+                if !refused {
+                    return Err(SelfTestFailure);
+                }
+                probes()
+                    .into_iter()
+                    .collect::<Result<(), Error>>()
+                    .map_err(|_| SelfTestFailure)
             },
         }];
         let mut inventory = probe_in_self_test.to_vec();

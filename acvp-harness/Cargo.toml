@@ -38,7 +38,8 @@ oxicrypt-ecdh = { workspace = true, features = ["testing-interfaces"] }
 oxicrypt-ecdsa = { workspace = true, features = ["testing-interfaces"] }
 oxicrypt-eddsa = { workspace = true }
 oxicrypt-module = { workspace = true }
-oxicrypt-rsa = { workspace = true }
+# Signature verification without the profile check.
+oxicrypt-rsa = { workspace = true, features = ["testing-interfaces"] }
 oxicrypt-sha = { workspace = true }
 oxicrypt-xof = { workspace = true }
 oxicrypt-hmac = { workspace = true }

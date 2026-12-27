@@ -1,4 +1,5 @@
-//! The answers of the six verification functions and their order.
+//! The answers of the six verification functions and their order, and those
+//! of their testing interfaces.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -14,8 +15,10 @@ use oxicrypt_module::{
 use super::encoding::{pss_encoding, sign_encoded};
 use super::vectors::{VECTORS, Vector};
 use super::{
-    RsaHash, Scheme, SignatureError, Size, pkcs1_v15_verify_2048, pkcs1_v15_verify_3072,
-    pkcs1_v15_verify_4096, pss_verify_2048, pss_verify_3072, pss_verify_4096, public_key_is_valid,
+    RsaHash, Scheme, SignatureError, Size, pkcs1_v15_verify_2048, pkcs1_v15_verify_2048_internal,
+    pkcs1_v15_verify_3072, pkcs1_v15_verify_3072_internal, pkcs1_v15_verify_4096,
+    pkcs1_v15_verify_4096_internal, pss_verify_2048, pss_verify_2048_internal, pss_verify_3072,
+    pss_verify_3072_internal, pss_verify_4096, pss_verify_4096_internal, public_key_is_valid,
     service,
 };
 use crate::seam;
@@ -80,31 +83,50 @@ pub(super) fn case_in_own_process(test: &str, cases: &[String]) -> Option<String
     None
 }
 
-/// Calls the function of `scheme` for the length of `n`.
-pub(super) fn call(
-    scheme: Scheme,
-    hash: RsaHash,
-    n: &[u8],
-    e: u64,
-    message: &[u8],
-    signature: &[u8],
-) -> Answer {
-    macro_rules! of_size {
-        ($pkcs1:ident, $pss:ident) => {{
-            let (n, signature) = (n.try_into().unwrap(), signature.try_into().unwrap());
-            match scheme {
-                Scheme::Pkcs1V15 => $pkcs1(hash, n, e, message, signature),
-                Scheme::Pss => $pss(hash, n, e, message, signature),
+/// Defines a function that calls the one of `scheme` for the length of `n`.
+macro_rules! by_scheme_and_length {
+    ($(#[$doc:meta])* $name:ident, $($len:literal: $pkcs1:ident, $pss:ident;)*) => {
+        $(#[$doc])*
+        pub(super) fn $name(
+            scheme: Scheme,
+            hash: RsaHash,
+            n: &[u8],
+            e: u64,
+            message: &[u8],
+            signature: &[u8],
+        ) -> Answer {
+            match n.len() {
+                $($len => {
+                    let (n, signature) = (n.try_into().unwrap(), signature.try_into().unwrap());
+                    match scheme {
+                        Scheme::Pkcs1V15 => $pkcs1(hash, n, e, message, signature),
+                        Scheme::Pss => $pss(hash, n, e, message, signature),
+                    }
+                })*
+                other => panic!("{other}"),
             }
-        }};
-    }
-    match n.len() {
-        256 => of_size!(pkcs1_v15_verify_2048, pss_verify_2048),
-        384 => of_size!(pkcs1_v15_verify_3072, pss_verify_3072),
-        512 => of_size!(pkcs1_v15_verify_4096, pss_verify_4096),
-        other => panic!("{other}"),
-    }
+        }
+    };
 }
+
+by_scheme_and_length! {
+    /// Calls a service.
+    call,
+    256: pkcs1_v15_verify_2048, pss_verify_2048;
+    384: pkcs1_v15_verify_3072, pss_verify_3072;
+    512: pkcs1_v15_verify_4096, pss_verify_4096;
+}
+
+by_scheme_and_length! {
+    /// Calls the testing interface of a service.
+    call_internal,
+    256: pkcs1_v15_verify_2048_internal, pss_verify_2048_internal;
+    384: pkcs1_v15_verify_3072_internal, pss_verify_3072_internal;
+    512: pkcs1_v15_verify_4096_internal, pss_verify_4096_internal;
+}
+
+/// [`call`] or [`call_internal`].
+type Call = fn(Scheme, RsaHash, &[u8], u64, &[u8], &[u8]) -> Answer;
 
 /// A signature that verifies, with what it verifies against.
 pub(super) struct Valid {
@@ -408,6 +430,23 @@ fn verify_refuses_message_longer_than_the_hash_accepts() {
 /// it has failed after the work.
 #[test]
 fn verify_state_check_precedes_the_verdict() {
+    state_check_precedes_the_verdict(
+        "verify::tests::verify_state_check_precedes_the_verdict",
+        call,
+    );
+}
+
+/// As [`verify_state_check_precedes_the_verdict`], for the testing
+/// interfaces.
+#[test]
+fn internal_state_check_precedes_the_verdict() {
+    state_check_precedes_the_verdict(
+        "verify::tests::internal_state_check_precedes_the_verdict",
+        call_internal,
+    );
+}
+
+fn state_check_precedes_the_verdict(test: &str, call: Call) {
     let inputs = [
         ("valid", Ok(())),
         ("failing", MISMATCH),
@@ -422,7 +461,6 @@ fn verify_state_check_precedes_the_verdict() {
         }
     }
     assert_eq!(cases.len(), 18);
-    let test = "verify::tests::verify_state_check_precedes_the_verdict";
     let Some(case) = case_in_own_process(test, &cases) else {
         return;
     };
@@ -451,6 +489,23 @@ fn verify_state_check_precedes_the_verdict() {
 /// hash, here for a signature that does not verify.
 #[test]
 fn verify_state_check_holds_for_every_hash() {
+    state_check_holds_for_every_hash(
+        "verify::tests::verify_state_check_holds_for_every_hash",
+        call,
+    );
+}
+
+/// As [`verify_state_check_holds_for_every_hash`], for the testing
+/// interfaces.
+#[test]
+fn internal_state_check_holds_for_every_hash() {
+    state_check_holds_for_every_hash(
+        "verify::tests::internal_state_check_holds_for_every_hash",
+        call_internal,
+    );
+}
+
+fn state_check_holds_for_every_hash(test: &str, call: Call) {
     let mut functions = Vec::new();
     for scheme in SCHEMES {
         for len in LENGTHS {
@@ -461,7 +516,6 @@ fn verify_state_check_holds_for_every_hash() {
     }
     assert_eq!(functions.len(), 18);
     let cases: Vec<String> = functions.iter().map(|(name, ..)| name.clone()).collect();
-    let test = "verify::tests::verify_state_check_holds_for_every_hash";
     let Some(case) = case_in_own_process(test, &cases) else {
         return;
     };
@@ -536,6 +590,68 @@ fn verify_gate_precedes_the_inputs() {
     });
     enter_error_state("test");
     all(&|_, _, _| not_operational(State::Error));
+}
+
+/// For each scheme, size and hash, a testing interface answers as its service
+/// does, for every kind of answer about the signature.
+#[test]
+fn internal_functions_answer_as_the_services() {
+    start_module();
+    for v in valid() {
+        let another = altered(&v.message, 0);
+        let even = altered(&v.n, v.n.len() - 1);
+        for scheme in SCHEMES {
+            for hash in HASHES {
+                for (what, n, e, message, signature) in [
+                    ("valid", &v.n, v.e, &v.message, &v.signature),
+                    ("another message", &v.n, v.e, &another, &v.signature),
+                    ("a small e", &v.n, 3, &v.message, &v.signature),
+                    ("an even n", &even, v.e, &v.message, &v.signature),
+                    ("the signature n", &v.n, v.e, &v.message, &v.n),
+                ] {
+                    let service = call(scheme, hash, n, e, message, signature);
+                    let got = call_internal(scheme, hash, n, e, message, signature);
+                    let name = v.name();
+                    assert_eq!(got, service, "{name} as {scheme:?} {hash:?}: {what}");
+                }
+            }
+        }
+        let got = call_internal(v.scheme, v.hash, &v.n, v.e, &v.message, &v.signature);
+        assert_eq!(got, Ok(()), "{}", v.name());
+    }
+}
+
+/// Before the module has started and after it has failed, a testing interface
+/// refuses. Under CNSA 2.0, which admits no RSA, it answers where the service
+/// refuses.
+#[test]
+fn internal_functions_have_the_state_gate_alone() {
+    let test = "verify::tests::internal_functions_have_the_state_gate_alone";
+    let once = [String::from("once")];
+    if case_in_own_process(test, &once).is_none() {
+        return;
+    }
+    let all = |expected: Answer| {
+        for scheme in SCHEMES {
+            for len in LENGTHS {
+                for hash in HASHES {
+                    let (n, signature) = ([0xff].repeat(len), [0].repeat(len));
+                    let got = call_internal(scheme, hash, &n, 65537, b"message", &signature);
+                    assert_eq!(got, expected, "{scheme:?} {len} {hash:?}");
+                    let restricted = matches!(
+                        call(scheme, hash, &n, 65537, b"message", &signature),
+                        Err(SignatureError::Module(Error::AlgorithmRestricted { .. }))
+                    );
+                    assert_eq!(restricted, expected == MISMATCH);
+                }
+            }
+        }
+    };
+    all(not_operational(State::PowerOff));
+    initialise(AlgorithmProfile::Cnsa2);
+    all(MISMATCH);
+    enter_error_state("test");
+    all(not_operational(State::Error));
 }
 
 /// The service whose name states `scheme`, the bits of `len` and `hash`.

@@ -182,7 +182,7 @@ features         entropy ml-dsa ml-kem slh-dsa
 i686             aes
 release-guard    entropy
 release-scripts  built:cli built:ffi built:integrity-sign built:oxicrypt examples keys CHANGELOG.md README.md LICENSE-APACHE LICENSE-MIT lama.yaml docs/llm-api-manifest/llm-api.yaml acvp-harness/llm-api-draft.yaml esv-harness/llm-api-draft.yaml esv-harness/Cargo.toml scripts/android-device-check.sh scripts/attach-draft.sh scripts/bump-version.sh scripts/check-example-inputs.sh scripts/check-release-tag.sh scripts/library-file-name.sh scripts/list-caller-entropy-sites.sh scripts/release-archive-check.sh scripts/release-load-check.sh scripts/release-sign.sh scripts/release-signing-key.sh scripts/test-release-scripts.sh .github/probes/extent-tamper-offset.py .github/probes/ffi-operational.c .github/probes/flip-byte.py .github/probes/oxi-startup.sh
-testing-interfaces  acvp-harness aes cli cmac ecdh ecdsa ffi ml-dsa ml-kem slh-dsa
+testing-interfaces  acvp-harness aes cli cmac ecdh ecdsa ffi ml-dsa ml-kem rsa slh-dsa
 '
 
 # The packages the slices of the `test` job leave out: oxicrypt-maxwell has a

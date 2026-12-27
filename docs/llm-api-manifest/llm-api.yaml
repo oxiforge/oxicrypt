@@ -140,7 +140,7 @@ modules:
       - oxicrypt-hmac
 
   - name: oxicrypt-rsa
-    description: RSA-2048/3072/4096 PKCS#1 v1.5 and PSS sign/verify, OAEP encrypt/decrypt, and keygen, with CRT-path Bellcore verify-after-sign.
+    description: RSA-2048/3072/4096 PKCS#1 v1.5 and PSS sign/verify, OAEP encrypt/decrypt, and keygen, with CRT-path Bellcore verify-after-sign; a default-off testing-interfaces feature compiles six verification functions without the profile check.
     no_std: true
     depends_on:
       - oxicrypt-module
@@ -12072,6 +12072,19 @@ functions:
     module: oxicrypt-rsa
     description: "Makes the message hash of the next RSA signature verification on this thread count as if it had already read the given number of bytes, so a test can pass the length bound of the hash; available with the fault-injection feature or in the crate's own tests."
     signature: "pub fn preset_message_len(bytes: u64)"
+    returns:
+      type: "()"
+      description: "Nothing."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "seam::fail_self_test"
+    module: oxicrypt-rsa
+    description: "Makes the next power-up self-test of RSA signature verification on this thread with a modulus of the given number of bytes (256, 384 or 512) fail, by one changed bit of its stored signature; available with the fault-injection feature or in the crate's own tests."
+    signature: "pub fn fail_self_test(modulus_bytes: usize)"
     returns:
       type: "()"
       description: "Nothing."
@@ -37232,8 +37245,8 @@ constants:
   - name: KATS
     module: oxicrypt-rsa
     type: "&[KatEntry]"
-    value: "1 entry"
-    description: Power-up KAT slice for this crate, one test covering PKCS#1 v1.5 and PSS sign and verify, tamper rejection and the pairwise consistency test, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
+    value: "4 entries"
+    description: Power-up KAT slice for this crate, one test at 2048 bits covering PKCS#1 v1.5 and PSS sign and verify, tamper rejection and the pairwise consistency test, then one PKCS#1 v1.5 SHA-256 verification of a NIST signature with tamper rejection at each of 2048, 3072 and 4096 bits, passed in the tests argument of oxicrypt_module::initialize_with_tests or initialize_with_profile.
 
   - name: KATS
     module: oxicrypt-ecdh

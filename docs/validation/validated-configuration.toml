@@ -99,6 +99,7 @@ features = [
   { crate = "oxicrypt-module", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-platform", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-rsa", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
+  { crate = "oxicrypt-rsa", feature = "testing-interfaces", on = [], reason = "Interfaces for algorithm testing, not services of the module." },
   { crate = "oxicrypt-sha", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
   { crate = "oxicrypt-sha-accel", feature = "fault-injection", on = [], reason = "The counter of served calls that tests read." },
   { crate = "oxicrypt-slh-dsa", feature = "fault-injection", on = [], reason = "Test code that makes a check fail." },
