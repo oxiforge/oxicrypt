@@ -137,8 +137,18 @@ fn inventory_lines(n: i32) -> Vec<String> {
         .collect()
 }
 
+/// The recorded lines of `abi/v<n>.txt`, which holds none of them twice.
 fn inventory(n: i32) -> BTreeSet<String> {
-    inventory_lines(n).into_iter().collect()
+    let mut lines = BTreeSet::new();
+    let repeated: Vec<String> = inventory_lines(n)
+        .into_iter()
+        .filter(|line| !lines.insert(line.clone()))
+        .collect();
+    assert!(
+        repeated.is_empty(),
+        "more than once in abi/v{n}.txt: {repeated:#?}"
+    );
+    lines
 }
 
 /// Whether the first lines of `lines` are the frozen ones of ABI `abi`.

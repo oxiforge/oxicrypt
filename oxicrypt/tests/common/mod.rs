@@ -233,31 +233,48 @@ pub(crate) fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
 /// The hex field `field` of test case `tc_id` in a vendored ACVP slice,
 /// `vendor/nist/acvp-server/gen-val/json-files/<dir>/<file>`.
 pub(crate) fn acvp(dir: &str, file: &str, tc_id: u32, field: &str) -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../vendor/nist/acvp-server/gen-val/json-files")
-        .join(dir)
-        .join(file);
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
-        panic!(
-            "read {}: {e} (this test runs in the workspace)",
-            path.display()
-        )
-    });
+    let text = acvp_text(dir, file);
     let groups = text.find("\"testGroups\"").expect("testGroups");
     let text = &text[groups..];
     let case = format!("\"tcId\": {tc_id},");
     let start = text
         .find(&case)
-        .unwrap_or_else(|| panic!("tcId {tc_id} not in {}", path.display()));
+        .unwrap_or_else(|| panic!("tcId {tc_id} not in {file}"));
     let rest = &text[start + case.len()..];
     let end = rest.find("\"tcId\"").unwrap_or(rest.len());
     let rest = &rest[..end];
     let key = format!("\"{field}\": \"");
     let at = rest
         .find(&key)
-        .unwrap_or_else(|| panic!("{field} not in tcId {tc_id} of {}", path.display()));
+        .unwrap_or_else(|| panic!("{field} not in tcId {tc_id} of {file}"));
     let value = &rest[at + key.len()..];
     unhex(&value[..value.find('"').unwrap()])
+}
+
+/// The hex field `field` of the test group that holds case `tc_id`, in a
+/// file as for [`acvp`] in which a group's fields stand before its cases.
+pub(crate) fn acvp_group(dir: &str, file: &str, tc_id: u32, field: &str) -> Vec<u8> {
+    let text = acvp_text(dir, file);
+    let (value, _) = text
+        .split_once(&format!("\"tcId\": {tc_id},"))
+        .and_then(|(before, _)| before.rsplit_once(&format!("\"{field}\": \"")))
+        .and_then(|(_, after)| after.split_once('"'))
+        .unwrap_or_else(|| panic!("no {field} before tcId {tc_id} of {file}"));
+    unhex(value)
+}
+
+/// The text of a vendored ACVP slice, named as for [`acvp`].
+fn acvp_text(dir: &str, file: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../vendor/nist/acvp-server/gen-val/json-files")
+        .join(dir)
+        .join(file);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "read {}: {e} (this test runs in the workspace)",
+            path.display()
+        )
+    })
 }
 
 /// The text of the vector named `name` in

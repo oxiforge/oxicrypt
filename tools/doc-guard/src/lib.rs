@@ -57,6 +57,7 @@ mod tests {
     mod package_scope;
     mod profile_tables;
     mod record_keys;
+    mod rsa_sources;
     mod rsa_vectors;
     mod security_policy;
     mod validated_configuration;

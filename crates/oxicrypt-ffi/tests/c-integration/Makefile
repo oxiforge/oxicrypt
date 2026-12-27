@@ -79,7 +79,8 @@ TESTS := test_init test_aes_gcm test_aes_modes test_handles \
          test_hkdf_legacy_codes test_implementation_info \
          test_hash_known_answers test_hash_handle_states test_shake_handle_squeeze \
          test_secret_eq_codes test_hmac_verify_codes test_hmac_verify_handle \
-         test_tls_record_codes test_ecdh_handles_p256 test_ecdh_handles_p384
+         test_tls_record_codes test_ecdh_handles_p256 test_ecdh_handles_p384 \
+         test_rsa_verify
 
 # Compiled against the oxicrypt.h of $(PREVIOUS_RELEASE), the last release
 # without the SLH-DSA _keygen_rbg functions, read from git, and run in
@@ -216,6 +217,32 @@ SLH_CONTRACT_CHECK = if [ $$t = $(SLH_CONTRACT_TEST) ]; then \
 	      failed=$$((failed + 1)); \
 	    else \
 	      echo "$$t: $$(wc -l < "$$cmp_dir/want") rows match the SLH-DSA _keygen_rbg functions oxicrypt.h declares"; \
+	    fi; \
+	    rm -f "$$cmp_dir/got" "$$cmp_dir/want"; \
+	    rmdir "$$cmp_dir"; \
+	  fi
+
+# Prints one row=<name> line per RSA verification function it drives; the
+# sorted row names are compared, as a list, with the RSA verification
+# functions oxicrypt.h declares, in test-cdylib and test-staticlib. A
+# missing, extra or duplicated row, or a header with no such function, fails
+# the run and prints the difference.
+RSA_CONTRACT_TEST := test_rsa_verify
+RSA_SYMBOL_NAME_PATTERN := '^int oxi_rsa_[a-z0-9_]*verify[a-z0-9_]*\('
+# Run inside a test loop after $$t passed, with its output in $$out.
+RSA_CONTRACT_CHECK = if [ $$t = $(RSA_CONTRACT_TEST) ]; then \
+	    cmp_dir=$$(mktemp -d); \
+	    echo "$$out" | sed -n 's/^row=\(oxi_rsa_[a-z0-9_]*\)$$/\1/p' | sort > "$$cmp_dir/got"; \
+	    grep -oE $(RSA_SYMBOL_NAME_PATTERN) $(INCLUDE_DIR)/oxicrypt.h | sed 's/^int //; s/($$//' | sort > "$$cmp_dir/want"; \
+	    if [ ! -s "$$cmp_dir/want" ]; then \
+	      echo "FAILED: $$t: oxicrypt.h declares no RSA verification function"; \
+	      failed=$$((failed + 1)); \
+	    elif ! cmp -s "$$cmp_dir/got" "$$cmp_dir/want"; then \
+	      echo "FAILED: $$t: its rows differ from the RSA verification functions in oxicrypt.h (< rows, > header):"; \
+	      diff "$$cmp_dir/got" "$$cmp_dir/want" | grep '^[<>]'; \
+	      failed=$$((failed + 1)); \
+	    else \
+	      echo "$$t: $$(wc -l < "$$cmp_dir/want") rows match the RSA verification functions oxicrypt.h declares"; \
 	    fi; \
 	    rm -f "$$cmp_dir/got" "$$cmp_dir/want"; \
 	    rmdir "$$cmp_dir"; \
@@ -375,10 +402,10 @@ all: test-cdylib test-staticlib test-unsigned test-fault
 # Runs every test even after a failure, so one run reports all of them.
 # Both link modes also fail when the row names of AES_CONTRACT_TESTS,
 # HASH_CONTRACT_TESTS, KIND_TEST, PQ_CONTRACT_TEST, SLH_CONTRACT_TEST,
-# TLS12_CONTRACT_TEST or TLS13_CONTRACT_TEST differ from the oxicrypt.h
-# functions each covers, and when a TLS12_CONTRACT_TEST vector differs from
-# its slot. test-cdylib also fails when a TLS test did not report the library
-# it loaded.
+# RSA_CONTRACT_TEST, TLS12_CONTRACT_TEST or TLS13_CONTRACT_TEST differ from
+# the oxicrypt.h functions each covers, and when a TLS12_CONTRACT_TEST vector
+# differs from its slot. test-cdylib also fails when a TLS test did not
+# report the library it loaded.
 test-cdylib: $(addprefix $(OUT_DIR)/cdylib/,$(TESTS) $(OLD_HEADER_TEST)) $(SIGNED_SO)
 	@failed=0; \
 	for t in $(TESTS) $(OLD_HEADER_TEST); do \
@@ -391,6 +418,7 @@ test-cdylib: $(addprefix $(OUT_DIR)/cdylib/,$(TESTS) $(OLD_HEADER_TEST)) $(SIGNE
 	  $(KIND_CHECK); \
 	  $(PQ_CONTRACT_CHECK); \
 	  $(SLH_CONTRACT_CHECK); \
+	  $(RSA_CONTRACT_CHECK); \
 	  $(call TLS_CONTRACT_CHECK,$(TLS12_CONTRACT_TEST),oxi_tls12_); \
 	  $(call TLS_CONTRACT_CHECK,$(TLS13_CONTRACT_TEST),oxi_tls13_); \
 	  $(TLS12_VECTOR_CHECK); \
@@ -414,6 +442,7 @@ test-staticlib: $(STATICLIB_BINS)
 	  $(KIND_CHECK); \
 	  $(PQ_CONTRACT_CHECK); \
 	  $(SLH_CONTRACT_CHECK); \
+	  $(RSA_CONTRACT_CHECK); \
 	  $(call TLS_CONTRACT_CHECK,$(TLS12_CONTRACT_TEST),oxi_tls12_); \
 	  $(call TLS_CONTRACT_CHECK,$(TLS13_CONTRACT_TEST),oxi_tls13_); \
 	  $(TLS12_VECTOR_CHECK); \
@@ -523,6 +552,15 @@ $(HASH_VECTORS): hash-vectors.py
 	mv $@.tmp $@
 $(OUT_DIR)/cdylib/test_hash_known_answers $(OUT_DIR)/staticlib/test_hash_known_answers: $(HASH_VECTORS)
 $(OUT_DIR)/cdylib/test_hash_known_answers $(OUT_DIR)/staticlib/test_hash_known_answers: CFLAGS += -I$(OUT_DIR)/include
+
+# The vectors of test_rsa_verify, the same way.
+RSA_VECTORS := $(OUT_DIR)/include/rsa_vectors.h
+$(RSA_VECTORS): rsa-vectors.py
+	@mkdir -p $(dir $@)
+	python3 rsa-vectors.py $(VENDOR_DIR) > $@.tmp
+	mv $@.tmp $@
+$(OUT_DIR)/cdylib/$(RSA_CONTRACT_TEST) $(OUT_DIR)/staticlib/$(RSA_CONTRACT_TEST): $(RSA_VECTORS)
+$(OUT_DIR)/cdylib/$(RSA_CONTRACT_TEST) $(OUT_DIR)/staticlib/$(RSA_CONTRACT_TEST): CFLAGS += -I$(OUT_DIR)/include
 
 $(PREVIOUS_HEADER):
 	@mkdir -p $(dir $@)

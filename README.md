@@ -70,9 +70,10 @@ every approved algorithm, because its first result is a SHA-256 digest.
 
 The crate wraps part of the C functions, among them SHA-384, HKDF, PBKDF2, the
 SP 800-108 KDFs, AES-256-GCM, HMAC-DRBG, ECDH and ECDSA verification on P-256
-and P-384, ML-KEM-1024, ML-DSA-87, and the key derivations and records of
-TLS 1.2 and 1.3. [`oxicrypt/README.md`](oxicrypt/README.md) gives the
-run-time search path and the build variables, and
+and P-384, RSA signature verification, ML-KEM-1024, ML-DSA-87, and the key
+derivations and records of TLS 1.2 and 1.3.
+[`oxicrypt/README.md`](oxicrypt/README.md) gives the run-time search path and
+the build variables, and
 [Building and signing your own module](docs/integrity-signing.md#from-rust-through-the-shared-library)
 how to build and sign a library of your own for it.
 
@@ -830,7 +831,7 @@ The `oxicrypt-ffi` crate currently exposes:
 | EdDSA | Ed25519 sign / verify, and the deprecated seed-taking `oxi_ed25519_keygen` | RFC 8032, FIPS 186-5 §7.4, §7.6 and §7.7 |
 | ECDH (opaque key handle) | P-256 / P-384 DRBG-driven keygen (`new_generate_rbg`) + `shared_secret`, which destroys the key, + `free`; the four functions on raw private keys refuse every call | SP 800-56Ar3, IG 10.3.A |
 | DH | DH-3072 shared secret + DRBG-driven keygen | RFC 3526 Group 15, SP 800-56Ar3 |
-| RSA (opaque key handle) | 2048/3072/4096 verify (PKCS#1 v1.5, PSS) + DRBG-driven keygen + sign + OAEP encrypt/decrypt + `n`/`e` accessors | FIPS 186-5, RFC 8017 |
+| RSA (opaque key handle) | 2048/3072/4096 verify (PKCS#1 v1.5, PSS; SHA-256, SHA-384, SHA-512) + DRBG-driven keygen + sign + OAEP encrypt/decrypt + `n`/`e` accessors | FIPS 186-5, RFC 8017 |
 | ML-KEM | ML-KEM-512/-768/-1024 keygen / encaps / decaps | FIPS 203 |
 | ML-DSA | ML-DSA-44/-65/-87 keygen / sign / verify | FIPS 204 |
 | SLH-DSA | SLH-DSA-{SHA2,SHAKE}-{128,192,256}{s,f} DRBG-driven keygen (`_keygen_rbg`; the seed-taking `_keygen` is deprecated) / sign / verify | FIPS 205, IG 10.3.A |

@@ -41,9 +41,9 @@
 //! the length it supplies beside it. A null pointer with a non-zero
 //! length is refused with `NullPointer = 10`, except by the AES
 //! functions, where the pointer may be null with length 0, by the DRBG
-//! functions for an optional input, and by the digest, HMAC, SHAKE and
-//! ECDSA verification functions for the message: these refuse it with
-//! `InvalidInput = 5`; a null pointer with
+//! functions for an optional input, and by the digest, HMAC, SHAKE, ECDSA
+//! verification and RSA verification functions for the message: these refuse
+//! it with `InvalidInput = 5`; a null pointer with
 //! length 0 is an empty input where the function's documentation says
 //! so. A length outside the documented bounds is refused with the code
 //! the function's own documentation names.
@@ -185,6 +185,13 @@ pub use rbg::{
     oxi_drbg_strength_bits, oxi_entropy_on_demand_test, oxi_hash_drbg_sha256_new_rbg,
     oxi_hash_drbg_sha384_new_rbg, oxi_hash_drbg_sha512_new_rbg, oxi_hmac_drbg_sha256_new_rbg,
     oxi_hmac_drbg_sha384_new_rbg, oxi_hmac_drbg_sha512_new_rbg,
+};
+pub use rsa::{
+    oxi_rsa_pkcs1_v15_verify_2048_sha384, oxi_rsa_pkcs1_v15_verify_2048_sha512,
+    oxi_rsa_pkcs1_v15_verify_3072_sha384, oxi_rsa_pkcs1_v15_verify_3072_sha512,
+    oxi_rsa_pkcs1_v15_verify_4096_sha384, oxi_rsa_pkcs1_v15_verify_4096_sha512,
+    oxi_rsa_pss_verify_2048_sha384, oxi_rsa_pss_verify_2048_sha512, oxi_rsa_pss_verify_3072_sha384,
+    oxi_rsa_pss_verify_3072_sha512, oxi_rsa_pss_verify_4096_sha384, oxi_rsa_pss_verify_4096_sha512,
 };
 pub use secret_eq::oxi_secret_eq;
 #[cfg(feature = "fault-injection")]
@@ -3810,9 +3817,9 @@ pub unsafe extern "C" fn oxi_rsa_pkcs1_v15_verify_2048_sha256(
 /// SHA-256 as both message hash and MGF1 hash, salt length 32 bytes
 /// (FIPS 186-5 §5.4 / RFC 8017 §8.1).
 ///
-/// Reads exactly 256 bytes from `n_ptr`, takes `e` as `uint64_t`,
-/// reads `msg_len` bytes from `msg_ptr`, and reads exactly 256 bytes
-/// from `sig_ptr`.
+/// Reads exactly 256 bytes from `n_ptr` (modulus, big-endian), takes the
+/// public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+/// `msg_ptr`, and reads exactly 256 bytes from `sig_ptr`.
 ///
 /// Returns the first of, in this order:
 /// - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
@@ -3902,8 +3909,8 @@ pub unsafe extern "C" fn oxi_rsa_pkcs1_v15_verify_3072_sha256(
 // ── RSA-3072 PSS verify ──────────────────────────────────────────
 
 /// Verify an RSASSA-PSS signature with a 3072-bit RSA public key,
-/// SHA-256 as both message hash and MGF1 hash (FIPS 186-5 §5.4 /
-/// RFC 8017 §8.1).
+/// SHA-256 as both message hash and MGF1 hash, salt length 32 bytes
+/// (FIPS 186-5 §5.4 / RFC 8017 §8.1).
 ///
 /// Reads exactly 384 bytes from `n_ptr` (modulus, big-endian), takes the
 /// public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
@@ -3998,8 +4005,8 @@ pub unsafe extern "C" fn oxi_rsa_pkcs1_v15_verify_4096_sha256(
 // ── RSA-4096 PSS verify ──────────────────────────────────────────
 
 /// Verify an RSASSA-PSS signature with a 4096-bit RSA public key,
-/// SHA-256 as both message hash and MGF1 hash (FIPS 186-5 §5.4 /
-/// RFC 8017 §8.1).
+/// SHA-256 as both message hash and MGF1 hash, salt length 32 bytes
+/// (FIPS 186-5 §5.4 / RFC 8017 §8.1).
 ///
 /// Reads exactly 512 bytes from `n_ptr` (modulus, big-endian), takes the
 /// public exponent `e` as a `uint64_t`, reads `msg_len` bytes from

@@ -468,7 +468,7 @@ Three DRBG families are available: `CtrDrbgAes128` / `CtrDrbgAes192` /
 `CtrDrbgAes256`, `HashDrbgSha256` / `HashDrbgSha384` / `HashDrbgSha512`,
 and `HmacDrbgSha256` / `HmacDrbgSha384` / `HmacDrbgSha512`.
 
-## RSA-2048
+## RSA
 
 ### Sign and verify
 
@@ -489,6 +489,24 @@ match pkcs1_v15_verify_2048(RsaHash::Sha256, n, e, b"message to sign", &signatur
     // The module refused the call: InvalidInput for an invalid modulus or
     // exponent or a signature not below the modulus, NotOperational after a
     // failure. Reject the message here too.
+    Err(e) => { /* reject the message and report e */ }
+}
+```
+
+### Verification with the `oxicrypt` crate
+
+A program that uses the signed library verifies through the `oxicrypt` crate:
+
+```rust
+use oxicrypt::{Error, RsaHash};
+
+// `module` is what `Module::init` returned, `n` the modulus as 384 big-endian
+// bytes and `signature` its 384 bytes.
+match module.rsa_pss_verify_3072(RsaHash::Sha384, &n, 65537, message, &signature) {
+    Ok(()) => { /* the signature is valid */ }
+    Err(Error::SignatureInvalid) => { /* reject the message */ }
+    // The library refused the call: InvalidInput for an invalid modulus or
+    // exponent or a signature not below the modulus. Reject the message here too.
     Err(e) => { /* reject the message and report e */ }
 }
 ```

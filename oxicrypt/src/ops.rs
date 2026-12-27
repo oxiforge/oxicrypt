@@ -108,7 +108,12 @@ type KwpFn = unsafe extern "C" fn(
 
 /// One call of the KW function `f`, whose output for `data` is `out_len`
 /// bytes, `None` when no length fits. `out` is zeroed on every error.
-fn kw_call(
+///
+/// # Safety
+///
+/// `f` must be a KW function of `sys` that writes at most `out_len` bytes for
+/// an input as long as `data`.
+unsafe fn kw_call(
     f: KwFn,
     key: &AesKwKey,
     data: &[u8],
@@ -128,7 +133,12 @@ fn kw_call(
 
 /// One call of the KWP function `f` with `out`'s length as its capacity;
 /// the length written. `out` is zeroed on every error.
-fn kwp_call(f: KwpFn, key: &AesKwKey, data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+///
+/// # Safety
+///
+/// `f` must be a KWP function of `sys`, which writes at most the capacity it
+/// is given.
+unsafe fn kwp_call(f: KwpFn, key: &AesKwKey, data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
     let mut written = 0usize;
     // SAFETY: U1, `f` is a KWP function of `sys`; U4 for `key`; U2 for
     // `data`; U9, `out` has `out.len()` writable bytes, the capacity passed;
@@ -1925,13 +1935,17 @@ impl Module {
         plaintext: &[u8],
         out: &mut [u8],
     ) -> Result<(), Error> {
-        kw_call(
-            sys::oxi_aes_kw_wrap,
-            key,
-            plaintext,
-            out,
-            plaintext.len().checked_add(8),
-        )
+        // SAFETY: U9, `oxi_aes_kw_wrap` is a KW function of `sys` and writes 8
+        // bytes more than it reads, the length passed.
+        unsafe {
+            kw_call(
+                sys::oxi_aes_kw_wrap,
+                key,
+                plaintext,
+                out,
+                plaintext.len().checked_add(8),
+            )
+        }
     }
 
     /// AES-KW unwrap (SP 800-38F §6.2, KW-AD) of `ciphertext` into `out`,
@@ -1954,13 +1968,17 @@ impl Module {
         ciphertext: &[u8],
         out: &mut [u8],
     ) -> Result<(), Error> {
-        kw_call(
-            sys::oxi_aes_kw_unwrap,
-            key,
-            ciphertext,
-            out,
-            ciphertext.len().checked_sub(8),
-        )
+        // SAFETY: U9, `oxi_aes_kw_unwrap` is a KW function of `sys` and writes
+        // 8 bytes fewer than it reads, the length passed.
+        unsafe {
+            kw_call(
+                sys::oxi_aes_kw_unwrap,
+                key,
+                ciphertext,
+                out,
+                ciphertext.len().checked_sub(8),
+            )
+        }
     }
 
     /// AES-KW wrap with the inverse cipher (SP 800-38F §5.1 and §6.2), with
@@ -1979,13 +1997,17 @@ impl Module {
         plaintext: &[u8],
         out: &mut [u8],
     ) -> Result<(), Error> {
-        kw_call(
-            sys::oxi_aes_kw_wrap_inverse,
-            key,
-            plaintext,
-            out,
-            plaintext.len().checked_add(8),
-        )
+        // SAFETY: U9, `oxi_aes_kw_wrap_inverse` is a KW function of `sys` and
+        // writes 8 bytes more than it reads, the length passed.
+        unsafe {
+            kw_call(
+                sys::oxi_aes_kw_wrap_inverse,
+                key,
+                plaintext,
+                out,
+                plaintext.len().checked_add(8),
+            )
+        }
     }
 
     /// AES-KW unwrap with the forward cipher, the inverse of
@@ -2005,13 +2027,17 @@ impl Module {
         ciphertext: &[u8],
         out: &mut [u8],
     ) -> Result<(), Error> {
-        kw_call(
-            sys::oxi_aes_kw_unwrap_inverse,
-            key,
-            ciphertext,
-            out,
-            ciphertext.len().checked_sub(8),
-        )
+        // SAFETY: U9, `oxi_aes_kw_unwrap_inverse` is a KW function of `sys`
+        // and writes 8 bytes fewer than it reads, the length passed.
+        unsafe {
+            kw_call(
+                sys::oxi_aes_kw_unwrap_inverse,
+                key,
+                ciphertext,
+                out,
+                ciphertext.len().checked_sub(8),
+            )
+        }
     }
 
     /// AES-KWP wrap (SP 800-38F §6.3, KWP-AE) of `plaintext`, 1 to 2^32 − 8
@@ -2035,7 +2061,9 @@ impl Module {
         plaintext: &[u8],
         out: &mut [u8],
     ) -> Result<usize, Error> {
-        kwp_call(sys::oxi_aes_kwp_wrap, key, plaintext, out)
+        // SAFETY: U9, `oxi_aes_kwp_wrap` is a KWP function of `sys` and writes
+        // at most its capacity, which is the length of `out`.
+        unsafe { kwp_call(sys::oxi_aes_kwp_wrap, key, plaintext, out) }
     }
 
     /// AES-KWP unwrap (SP 800-38F §6.3, KWP-AD) of `ciphertext` into the
@@ -2061,7 +2089,9 @@ impl Module {
         ciphertext: &[u8],
         out: &mut [u8],
     ) -> Result<usize, Error> {
-        kwp_call(sys::oxi_aes_kwp_unwrap, key, ciphertext, out)
+        // SAFETY: U9, `oxi_aes_kwp_unwrap` is a KWP function of `sys` and
+        // writes at most its capacity, which is the length of `out`.
+        unsafe { kwp_call(sys::oxi_aes_kwp_unwrap, key, ciphertext, out) }
     }
 
     /// AES-KWP wrap with the inverse cipher (SP 800-38F §5.1 and §6.3), with
@@ -2081,7 +2111,9 @@ impl Module {
         plaintext: &[u8],
         out: &mut [u8],
     ) -> Result<usize, Error> {
-        kwp_call(sys::oxi_aes_kwp_wrap_inverse, key, plaintext, out)
+        // SAFETY: U9, `oxi_aes_kwp_wrap_inverse` is a KWP function of `sys` and
+        // writes at most its capacity, which is the length of `out`.
+        unsafe { kwp_call(sys::oxi_aes_kwp_wrap_inverse, key, plaintext, out) }
     }
 
     /// AES-KWP unwrap with the forward cipher, the inverse of
@@ -2102,7 +2134,9 @@ impl Module {
         ciphertext: &[u8],
         out: &mut [u8],
     ) -> Result<usize, Error> {
-        kwp_call(sys::oxi_aes_kwp_unwrap_inverse, key, ciphertext, out)
+        // SAFETY: U9, `oxi_aes_kwp_unwrap_inverse` is a KWP function of `sys`
+        // and writes at most its capacity, which is the length of `out`.
+        unsafe { kwp_call(sys::oxi_aes_kwp_unwrap_inverse, key, ciphertext, out) }
     }
 
     /// A CMAC key handle (SP 800-38B) for a key of 16, 24 or 32 bytes with a
@@ -3234,6 +3268,209 @@ impl Module {
             )
         };
         status(code, Site::SignatureVerify)
+    }
+}
+
+/// The hash of an RSA signature. For PSS it is the hash of MGF1 too, and its
+/// length is the length of the salt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RsaHash {
+    /// SHA-256.
+    Sha256,
+    /// SHA-384.
+    Sha384,
+    /// SHA-512.
+    Sha512,
+}
+
+/// The signature the eighteen RSA verification functions share.
+type RsaVerifyFn = unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int;
+
+/// One call of the RSA verification function `f`.
+///
+/// # Safety
+///
+/// `f` must be an RSA verification function of `sys` for a modulus of `K`
+/// bytes.
+unsafe fn rsa_verify<const K: usize>(
+    f: RsaVerifyFn,
+    n: &[u8; K],
+    e: u64,
+    message: &[u8],
+    signature: &[u8; K],
+) -> Result<(), Error> {
+    // SAFETY: U1, `f` is an RSA verification function of `sys`; U3, it reads
+    // `K` bytes from each of `n` and `signature`; U2 for `message`.
+    let code = unsafe {
+        f(
+            n.as_ptr(),
+            e,
+            input(message),
+            message.len(),
+            signature.as_ptr(),
+        )
+    };
+    status(code, Site::SignatureVerify)
+}
+
+/// RSA signature verification (FIPS 186-5 §5.4, RFC 8017 §8) with a modulus
+/// of 2048, 3072 or 4096 bits. The modulus `n` and the signature are
+/// big-endian.
+impl Module {
+    /// Verifies an RSASSA-PKCS1-v1_5 signature of `message` under a 2048-bit
+    /// modulus (RFC 8017 §8.2.2).
+    ///
+    /// # Errors
+    ///
+    /// In the order they are checked: [`Error::NotOperational`] unless the
+    /// module is operational; [`Error::AlgorithmRestricted`] when the active
+    /// profile does not admit the scheme at this size with `hash`;
+    /// [`Error::NotOperational`] when the module failed during the call;
+    /// [`Error::InvalidInput`] for an `n` that is even or whose top bit is
+    /// clear, an `e` that is even or below 65537, a signature not below `n`,
+    /// or with SHA-256 a message longer than 2^61 − 1 bytes;
+    /// [`Error::SignatureInvalid`] for a signature that does not verify, and
+    /// for nothing else. The length bound of SHA-384 and SHA-512 is out of a
+    /// slice's reach.
+    pub fn rsa_pkcs1_v15_verify_2048(
+        &self,
+        hash: RsaHash,
+        n: &[u8; 256],
+        e: u64,
+        message: &[u8],
+        signature: &[u8; 256],
+    ) -> Result<(), Error> {
+        let f = match hash {
+            RsaHash::Sha256 => sys::oxi_rsa_pkcs1_v15_verify_2048_sha256,
+            RsaHash::Sha384 => sys::oxi_rsa_pkcs1_v15_verify_2048_sha384,
+            RsaHash::Sha512 => sys::oxi_rsa_pkcs1_v15_verify_2048_sha512,
+        };
+        // SAFETY: U3, each `f` above is for a 2048-bit modulus and reads 256
+        // bytes from each of `n` and `signature`, the length of their type.
+        unsafe { rsa_verify(f, n, e, message, signature) }
+    }
+
+    /// Verifies an RSASSA-PSS signature of `message` under a 2048-bit modulus
+    /// (RFC 8017 §8.1.2), with MGF1 over `hash` and a salt as long as the
+    /// hash.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::rsa_pkcs1_v15_verify_2048`] in the same order.
+    pub fn rsa_pss_verify_2048(
+        &self,
+        hash: RsaHash,
+        n: &[u8; 256],
+        e: u64,
+        message: &[u8],
+        signature: &[u8; 256],
+    ) -> Result<(), Error> {
+        let f = match hash {
+            RsaHash::Sha256 => sys::oxi_rsa_pss_verify_2048_sha256,
+            RsaHash::Sha384 => sys::oxi_rsa_pss_verify_2048_sha384,
+            RsaHash::Sha512 => sys::oxi_rsa_pss_verify_2048_sha512,
+        };
+        // SAFETY: U3, each `f` above is for a 2048-bit modulus and reads 256
+        // bytes from each of `n` and `signature`, the length of their type.
+        unsafe { rsa_verify(f, n, e, message, signature) }
+    }
+
+    /// Verifies an RSASSA-PKCS1-v1_5 signature of `message` under a 3072-bit
+    /// modulus (RFC 8017 §8.2.2).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::rsa_pkcs1_v15_verify_2048`] in the same order.
+    pub fn rsa_pkcs1_v15_verify_3072(
+        &self,
+        hash: RsaHash,
+        n: &[u8; 384],
+        e: u64,
+        message: &[u8],
+        signature: &[u8; 384],
+    ) -> Result<(), Error> {
+        let f = match hash {
+            RsaHash::Sha256 => sys::oxi_rsa_pkcs1_v15_verify_3072_sha256,
+            RsaHash::Sha384 => sys::oxi_rsa_pkcs1_v15_verify_3072_sha384,
+            RsaHash::Sha512 => sys::oxi_rsa_pkcs1_v15_verify_3072_sha512,
+        };
+        // SAFETY: U3, each `f` above is for a 3072-bit modulus and reads 384
+        // bytes from each of `n` and `signature`, the length of their type.
+        unsafe { rsa_verify(f, n, e, message, signature) }
+    }
+
+    /// Verifies an RSASSA-PSS signature of `message` under a 3072-bit modulus
+    /// (RFC 8017 §8.1.2), with MGF1 over `hash` and a salt as long as the
+    /// hash.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::rsa_pkcs1_v15_verify_2048`] in the same order.
+    pub fn rsa_pss_verify_3072(
+        &self,
+        hash: RsaHash,
+        n: &[u8; 384],
+        e: u64,
+        message: &[u8],
+        signature: &[u8; 384],
+    ) -> Result<(), Error> {
+        let f = match hash {
+            RsaHash::Sha256 => sys::oxi_rsa_pss_verify_3072_sha256,
+            RsaHash::Sha384 => sys::oxi_rsa_pss_verify_3072_sha384,
+            RsaHash::Sha512 => sys::oxi_rsa_pss_verify_3072_sha512,
+        };
+        // SAFETY: U3, each `f` above is for a 3072-bit modulus and reads 384
+        // bytes from each of `n` and `signature`, the length of their type.
+        unsafe { rsa_verify(f, n, e, message, signature) }
+    }
+
+    /// Verifies an RSASSA-PKCS1-v1_5 signature of `message` under a 4096-bit
+    /// modulus (RFC 8017 §8.2.2).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::rsa_pkcs1_v15_verify_2048`] in the same order.
+    pub fn rsa_pkcs1_v15_verify_4096(
+        &self,
+        hash: RsaHash,
+        n: &[u8; 512],
+        e: u64,
+        message: &[u8],
+        signature: &[u8; 512],
+    ) -> Result<(), Error> {
+        let f = match hash {
+            RsaHash::Sha256 => sys::oxi_rsa_pkcs1_v15_verify_4096_sha256,
+            RsaHash::Sha384 => sys::oxi_rsa_pkcs1_v15_verify_4096_sha384,
+            RsaHash::Sha512 => sys::oxi_rsa_pkcs1_v15_verify_4096_sha512,
+        };
+        // SAFETY: U3, each `f` above is for a 4096-bit modulus and reads 512
+        // bytes from each of `n` and `signature`, the length of their type.
+        unsafe { rsa_verify(f, n, e, message, signature) }
+    }
+
+    /// Verifies an RSASSA-PSS signature of `message` under a 4096-bit modulus
+    /// (RFC 8017 §8.1.2), with MGF1 over `hash` and a salt as long as the
+    /// hash.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Module::rsa_pkcs1_v15_verify_2048`] in the same order.
+    pub fn rsa_pss_verify_4096(
+        &self,
+        hash: RsaHash,
+        n: &[u8; 512],
+        e: u64,
+        message: &[u8],
+        signature: &[u8; 512],
+    ) -> Result<(), Error> {
+        let f = match hash {
+            RsaHash::Sha256 => sys::oxi_rsa_pss_verify_4096_sha256,
+            RsaHash::Sha384 => sys::oxi_rsa_pss_verify_4096_sha384,
+            RsaHash::Sha512 => sys::oxi_rsa_pss_verify_4096_sha512,
+        };
+        // SAFETY: U3, each `f` above is for a 4096-bit modulus and reads 512
+        // bytes from each of `n` and `signature`, the length of their type.
+        unsafe { rsa_verify(f, n, e, message, signature) }
     }
 }
 

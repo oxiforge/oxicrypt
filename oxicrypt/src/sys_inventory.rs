@@ -281,6 +281,30 @@ pub(crate) struct Inventory {
         unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
     pub(crate) oxi_rsa_pss_verify_4096_sha256:
         unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_rsa_pkcs1_v15_verify_2048_sha384:
+        unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_rsa_pkcs1_v15_verify_2048_sha512:
+        unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_rsa_pss_verify_2048_sha384:
+        unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_rsa_pss_verify_2048_sha512:
+        unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_rsa_pkcs1_v15_verify_3072_sha384:
+        unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_rsa_pkcs1_v15_verify_3072_sha512:
+        unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_rsa_pss_verify_3072_sha384:
+        unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_rsa_pss_verify_3072_sha512:
+        unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_rsa_pkcs1_v15_verify_4096_sha384:
+        unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_rsa_pkcs1_v15_verify_4096_sha512:
+        unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_rsa_pss_verify_4096_sha384:
+        unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
+    pub(crate) oxi_rsa_pss_verify_4096_sha512:
+        unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int,
     pub(crate) oxi_ml_dsa_87_keygen_rbg:
         unsafe extern "C" fn(*mut OxiDrbg, *mut u8, *mut u8, *mut u8) -> c_int,
     pub(crate) oxi_ml_dsa_87_expand_key: unsafe extern "C" fn(*const u8, *mut u8, *mut u8) -> c_int,
@@ -1134,6 +1158,18 @@ pub(crate) static INVENTORY: Inventory = Inventory {
     oxi_rsa_pss_verify_3072_sha256,
     oxi_rsa_pkcs1_v15_verify_4096_sha256,
     oxi_rsa_pss_verify_4096_sha256,
+    oxi_rsa_pkcs1_v15_verify_2048_sha384,
+    oxi_rsa_pkcs1_v15_verify_2048_sha512,
+    oxi_rsa_pss_verify_2048_sha384,
+    oxi_rsa_pss_verify_2048_sha512,
+    oxi_rsa_pkcs1_v15_verify_3072_sha384,
+    oxi_rsa_pkcs1_v15_verify_3072_sha512,
+    oxi_rsa_pss_verify_3072_sha384,
+    oxi_rsa_pss_verify_3072_sha512,
+    oxi_rsa_pkcs1_v15_verify_4096_sha384,
+    oxi_rsa_pkcs1_v15_verify_4096_sha512,
+    oxi_rsa_pss_verify_4096_sha384,
+    oxi_rsa_pss_verify_4096_sha512,
     oxi_ml_dsa_87_keygen_rbg,
     oxi_ml_dsa_87_expand_key,
     oxi_ml_dsa_87_sign,
@@ -1479,8 +1515,8 @@ pub(crate) static INVENTORY: Inventory = Inventory {
 };
 
 impl Inventory {
-    /// The addresses of the table's 423 functions, none of them null.
-    pub(crate) fn addresses(&self) -> [usize; 423] {
+    /// The addresses of the table's 435 functions, none of them null.
+    pub(crate) fn addresses(&self) -> [usize; 435] {
         [
             self.lama_manifest as usize,
             self.oxi_abi_version as usize,
@@ -1563,6 +1599,18 @@ impl Inventory {
             self.oxi_rsa_pss_verify_3072_sha256 as usize,
             self.oxi_rsa_pkcs1_v15_verify_4096_sha256 as usize,
             self.oxi_rsa_pss_verify_4096_sha256 as usize,
+            self.oxi_rsa_pkcs1_v15_verify_2048_sha384 as usize,
+            self.oxi_rsa_pkcs1_v15_verify_2048_sha512 as usize,
+            self.oxi_rsa_pss_verify_2048_sha384 as usize,
+            self.oxi_rsa_pss_verify_2048_sha512 as usize,
+            self.oxi_rsa_pkcs1_v15_verify_3072_sha384 as usize,
+            self.oxi_rsa_pkcs1_v15_verify_3072_sha512 as usize,
+            self.oxi_rsa_pss_verify_3072_sha384 as usize,
+            self.oxi_rsa_pss_verify_3072_sha512 as usize,
+            self.oxi_rsa_pkcs1_v15_verify_4096_sha384 as usize,
+            self.oxi_rsa_pkcs1_v15_verify_4096_sha512 as usize,
+            self.oxi_rsa_pss_verify_4096_sha384 as usize,
+            self.oxi_rsa_pss_verify_4096_sha512 as usize,
             self.oxi_ml_dsa_87_keygen_rbg as usize,
             self.oxi_ml_dsa_87_expand_key as usize,
             self.oxi_ml_dsa_87_sign as usize,

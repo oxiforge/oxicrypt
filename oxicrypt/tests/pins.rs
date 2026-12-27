@@ -5,8 +5,8 @@
 //! ones present and no caller-seeded one; the AES functions: the per-mode
 //! key handle ones present and none of the `oxi_aes256_` family; the functions
 //! of the TLS record keys, each one named by the safe layer and in the
-//! crate's list of wrapped functions; the ECDH and ECDSA functions, each one
-//! wrapped or on a list of those that are not; the ML-DSA and ML-KEM functions, each
+//! crate's list of wrapped functions; the ECDH, ECDSA and RSA functions, each
+//! one wrapped or on a list of those that are not; the ML-DSA and ML-KEM functions, each
 //! one named by the safe layer; and the ABI number the crate is built
 //! against.
 
@@ -317,7 +317,7 @@ const HASH_SYMBOLS: [&str; 55] = [
     "oxi_hmac_verify",
 ];
 
-const HEADER_OXI_FUNCTIONS: usize = 422;
+const HEADER_OXI_FUNCTIONS: usize = 434;
 
 const PQ_SYMBOLS: [&str; 24] = [
     "oxi_ml_dsa_44_keygen_rbg",
@@ -360,17 +360,24 @@ fn ops_source() -> String {
 }
 
 /// The functions that `keep` selects of the list of wrapped functions in the
-/// crate's documentation.
+/// crate's documentation, which names none of them twice.
 fn documented_wrapped(keep: impl Fn(&String) -> bool) -> BTreeSet<String> {
     let lib = crate_source("lib.rs");
     let begin = lib.find("<!-- wrapped:begin -->").unwrap();
     let end = lib.find("<!-- wrapped:end -->").unwrap();
-    lib[begin..end]
+    let mut names = BTreeSet::new();
+    let repeated: Vec<String> = lib[begin..end]
         .lines()
         .filter_map(|l| l.strip_prefix("//! - `")?.strip_suffix('`'))
         .map(str::to_owned)
         .filter(keep)
-        .collect()
+        .filter(|name| !names.insert(name.clone()))
+        .collect();
+    assert!(
+        repeated.is_empty(),
+        "more than once in the list of wrapped functions: {repeated:?}"
+    );
+    names
 }
 
 /// `src` with every line comment and every block comment, nested or not,
@@ -559,6 +566,59 @@ fn the_ecc_functions_are_wrapped() {
     assert_eq!(named, wrapped, "the functions `oxicrypt::ops` names differ");
     assert_eq!(
         documented_wrapped(is_ecc),
+        wrapped,
+        "the wrapped list differs"
+    );
+}
+
+/// The RSA functions that have no wrapper, per size, with `NNN` for the size
+/// of the modulus: those of the private key and encryption.
+const RSA_NOT_WRAPPED: [&str; 8] = [
+    "oxi_rsa_NNN_private_key_new_generate",
+    "oxi_rsa_NNN_private_key_free",
+    "oxi_rsa_NNN_modulus",
+    "oxi_rsa_NNN_public_exponent",
+    "oxi_rsa_NNN_sign_pkcs1_v15_sha256",
+    "oxi_rsa_NNN_sign_pss_sha256",
+    "oxi_rsa_NNN_oaep_encrypt_sha256",
+    "oxi_rsa_NNN_oaep_decrypt_sha256",
+];
+
+/// Of the RSA functions the header declares, `ops.rs` names the verification
+/// of each scheme, size and hash outside a comment, and the list of wrapped
+/// functions has the same. Every other one is in [`RSA_NOT_WRAPPED`], so a
+/// function the header gains is noticed.
+#[test]
+fn the_rsa_functions_are_wrapped() {
+    let is_rsa = |n: &String| n.starts_with("oxi_rsa_");
+    let per_size = |names: &[&str]| -> BTreeSet<String> {
+        ["2048", "3072", "4096"]
+            .iter()
+            .flat_map(|size| names.iter().map(|n| n.replace("NNN", size)))
+            .collect()
+    };
+    let wrapped = per_size(&[
+        "oxi_rsa_pkcs1_v15_verify_NNN_sha256",
+        "oxi_rsa_pkcs1_v15_verify_NNN_sha384",
+        "oxi_rsa_pkcs1_v15_verify_NNN_sha512",
+        "oxi_rsa_pss_verify_NNN_sha256",
+        "oxi_rsa_pss_verify_NNN_sha384",
+        "oxi_rsa_pss_verify_NNN_sha512",
+    ]);
+    let not_wrapped = per_size(&RSA_NOT_WRAPPED);
+    assert_eq!((wrapped.len(), not_wrapped.len()), (18, 24));
+
+    let declared: BTreeSet<String> = header_function_names().into_iter().filter(is_rsa).collect();
+    let known: BTreeSet<String> = wrapped.union(&not_wrapped).cloned().collect();
+    assert_eq!(declared, known, "the header's functions differ");
+
+    let named: BTreeSet<String> = named_functions(&ops_source())
+        .into_iter()
+        .filter(is_rsa)
+        .collect();
+    assert_eq!(named, wrapped, "the functions `oxicrypt::ops` names differ");
+    assert_eq!(
+        documented_wrapped(is_rsa),
         wrapped,
         "the wrapped list differs"
     );

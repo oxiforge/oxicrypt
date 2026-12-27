@@ -462,3 +462,15 @@ oxi_ecdh_p256_private_key_shared_secret(OxiEcdhP256PrivateKey **, const uint8_t 
 oxi_ecdh_p384_private_key_free(OxiEcdhP384PrivateKey *) -> void
 oxi_ecdh_p384_private_key_new_generate_rbg(OxiDrbg *, uint8_t *, OxiEcdhP384PrivateKey **) -> int
 oxi_ecdh_p384_private_key_shared_secret(OxiEcdhP384PrivateKey **, const uint8_t *, uint8_t *) -> int
+oxi_rsa_pkcs1_v15_verify_2048_sha384(const uint8_t *, uint64_t, const uint8_t *, uintptr_t, const uint8_t *) -> int
+oxi_rsa_pkcs1_v15_verify_2048_sha512(const uint8_t *, uint64_t, const uint8_t *, uintptr_t, const uint8_t *) -> int
+oxi_rsa_pkcs1_v15_verify_3072_sha384(const uint8_t *, uint64_t, const uint8_t *, uintptr_t, const uint8_t *) -> int
+oxi_rsa_pkcs1_v15_verify_3072_sha512(const uint8_t *, uint64_t, const uint8_t *, uintptr_t, const uint8_t *) -> int
+oxi_rsa_pkcs1_v15_verify_4096_sha384(const uint8_t *, uint64_t, const uint8_t *, uintptr_t, const uint8_t *) -> int
+oxi_rsa_pkcs1_v15_verify_4096_sha512(const uint8_t *, uint64_t, const uint8_t *, uintptr_t, const uint8_t *) -> int
+oxi_rsa_pss_verify_2048_sha384(const uint8_t *, uint64_t, const uint8_t *, uintptr_t, const uint8_t *) -> int
+oxi_rsa_pss_verify_2048_sha512(const uint8_t *, uint64_t, const uint8_t *, uintptr_t, const uint8_t *) -> int
+oxi_rsa_pss_verify_3072_sha384(const uint8_t *, uint64_t, const uint8_t *, uintptr_t, const uint8_t *) -> int
+oxi_rsa_pss_verify_3072_sha512(const uint8_t *, uint64_t, const uint8_t *, uintptr_t, const uint8_t *) -> int
+oxi_rsa_pss_verify_4096_sha384(const uint8_t *, uint64_t, const uint8_t *, uintptr_t, const uint8_t *) -> int
+oxi_rsa_pss_verify_4096_sha512(const uint8_t *, uint64_t, const uint8_t *, uintptr_t, const uint8_t *) -> int

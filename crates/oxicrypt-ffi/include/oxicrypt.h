@@ -3133,9 +3133,9 @@ int oxi_rsa_pkcs1_v15_verify_2048_sha256(const uint8_t *n_ptr,
  SHA-256 as both message hash and MGF1 hash, salt length 32 bytes
  (FIPS 186-5 §5.4 / RFC 8017 §8.1).
 
- Reads exactly 256 bytes from `n_ptr`, takes `e` as `uint64_t`,
- reads `msg_len` bytes from `msg_ptr`, and reads exactly 256 bytes
- from `sig_ptr`.
+ Reads exactly 256 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 256 bytes from `sig_ptr`.
 
  Returns the first of, in this order:
  - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
@@ -3203,8 +3203,8 @@ int oxi_rsa_pkcs1_v15_verify_3072_sha256(const uint8_t *n_ptr,
 
 /*
  Verify an RSASSA-PSS signature with a 3072-bit RSA public key,
- SHA-256 as both message hash and MGF1 hash (FIPS 186-5 §5.4 /
- RFC 8017 §8.1).
+ SHA-256 as both message hash and MGF1 hash, salt length 32 bytes
+ (FIPS 186-5 §5.4 / RFC 8017 §8.1).
 
  Reads exactly 384 bytes from `n_ptr` (modulus, big-endian), takes the
  public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
@@ -3277,8 +3277,8 @@ int oxi_rsa_pkcs1_v15_verify_4096_sha256(const uint8_t *n_ptr,
 
 /*
  Verify an RSASSA-PSS signature with a 4096-bit RSA public key,
- SHA-256 as both message hash and MGF1 hash (FIPS 186-5 §5.4 /
- RFC 8017 §8.1).
+ SHA-256 as both message hash and MGF1 hash, salt length 32 bytes
+ (FIPS 186-5 §5.4 / RFC 8017 §8.1).
 
  Reads exactly 512 bytes from `n_ptr` (modulus, big-endian), takes the
  public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
@@ -13066,6 +13066,432 @@ void oxi_drbg_free(OxiDrbg *h);
  `label_out` must be NULL or valid for a write of one pointer.
  */
 int oxi_entropy_on_demand_test(const char **label_out);
+
+/*
+ Verify an RSASSA-PKCS#1-v1.5 signature with a 2048-bit RSA public
+ key, SHA-384 hash (FIPS 186-5 §5.4 / RFC 8017 §8.2).
+
+ Reads exactly 256 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 256 bytes from `sig_ptr`.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-2048
+   PKCS#1 v1.5 verification with SHA-384.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, or the signature is not below the modulus.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
+
+ # Safety
+
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
+ */
+int oxi_rsa_pkcs1_v15_verify_2048_sha384(const uint8_t *n_ptr,
+                                         uint64_t e,
+                                         const uint8_t *msg_ptr,
+                                         uintptr_t msg_len,
+                                         const uint8_t *sig_ptr);
+
+/*
+ Verify an RSASSA-PKCS#1-v1.5 signature with a 2048-bit RSA public
+ key, SHA-512 hash (FIPS 186-5 §5.4 / RFC 8017 §8.2).
+
+ Reads exactly 256 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 256 bytes from `sig_ptr`.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-2048
+   PKCS#1 v1.5 verification with SHA-512.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, or the signature is not below the modulus.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
+
+ # Safety
+
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
+ */
+int oxi_rsa_pkcs1_v15_verify_2048_sha512(const uint8_t *n_ptr,
+                                         uint64_t e,
+                                         const uint8_t *msg_ptr,
+                                         uintptr_t msg_len,
+                                         const uint8_t *sig_ptr);
+
+/*
+ Verify an RSASSA-PSS signature with a 2048-bit RSA public key,
+ SHA-384 as both message hash and MGF1 hash, salt length 48 bytes
+ (FIPS 186-5 §5.4 / RFC 8017 §8.1).
+
+ Reads exactly 256 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 256 bytes from `sig_ptr`.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-2048
+   PSS verification with SHA-384.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, or the signature is not below the modulus.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
+
+ # Safety
+
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
+ */
+int oxi_rsa_pss_verify_2048_sha384(const uint8_t *n_ptr,
+                                   uint64_t e,
+                                   const uint8_t *msg_ptr,
+                                   uintptr_t msg_len,
+                                   const uint8_t *sig_ptr);
+
+/*
+ Verify an RSASSA-PSS signature with a 2048-bit RSA public key,
+ SHA-512 as both message hash and MGF1 hash, salt length 64 bytes
+ (FIPS 186-5 §5.4 / RFC 8017 §8.1).
+
+ Reads exactly 256 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 256 bytes from `sig_ptr`.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-2048
+   PSS verification with SHA-512.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, or the signature is not below the modulus.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
+
+ # Safety
+
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
+ */
+int oxi_rsa_pss_verify_2048_sha512(const uint8_t *n_ptr,
+                                   uint64_t e,
+                                   const uint8_t *msg_ptr,
+                                   uintptr_t msg_len,
+                                   const uint8_t *sig_ptr);
+
+/*
+ Verify an RSASSA-PKCS#1-v1.5 signature with a 3072-bit RSA public
+ key, SHA-384 hash (FIPS 186-5 §5.4 / RFC 8017 §8.2).
+
+ Reads exactly 384 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 384 bytes from `sig_ptr`.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-3072
+   PKCS#1 v1.5 verification with SHA-384.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, or the signature is not below the modulus.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
+
+ # Safety
+
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
+ */
+int oxi_rsa_pkcs1_v15_verify_3072_sha384(const uint8_t *n_ptr,
+                                         uint64_t e,
+                                         const uint8_t *msg_ptr,
+                                         uintptr_t msg_len,
+                                         const uint8_t *sig_ptr);
+
+/*
+ Verify an RSASSA-PKCS#1-v1.5 signature with a 3072-bit RSA public
+ key, SHA-512 hash (FIPS 186-5 §5.4 / RFC 8017 §8.2).
+
+ Reads exactly 384 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 384 bytes from `sig_ptr`.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-3072
+   PKCS#1 v1.5 verification with SHA-512.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, or the signature is not below the modulus.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
+
+ # Safety
+
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
+ */
+int oxi_rsa_pkcs1_v15_verify_3072_sha512(const uint8_t *n_ptr,
+                                         uint64_t e,
+                                         const uint8_t *msg_ptr,
+                                         uintptr_t msg_len,
+                                         const uint8_t *sig_ptr);
+
+/*
+ Verify an RSASSA-PSS signature with a 3072-bit RSA public key,
+ SHA-384 as both message hash and MGF1 hash, salt length 48 bytes
+ (FIPS 186-5 §5.4 / RFC 8017 §8.1).
+
+ Reads exactly 384 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 384 bytes from `sig_ptr`.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-3072
+   PSS verification with SHA-384.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, or the signature is not below the modulus.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
+
+ # Safety
+
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
+ */
+int oxi_rsa_pss_verify_3072_sha384(const uint8_t *n_ptr,
+                                   uint64_t e,
+                                   const uint8_t *msg_ptr,
+                                   uintptr_t msg_len,
+                                   const uint8_t *sig_ptr);
+
+/*
+ Verify an RSASSA-PSS signature with a 3072-bit RSA public key,
+ SHA-512 as both message hash and MGF1 hash, salt length 64 bytes
+ (FIPS 186-5 §5.4 / RFC 8017 §8.1).
+
+ Reads exactly 384 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 384 bytes from `sig_ptr`.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-3072
+   PSS verification with SHA-512.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, or the signature is not below the modulus.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
+
+ # Safety
+
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
+ */
+int oxi_rsa_pss_verify_3072_sha512(const uint8_t *n_ptr,
+                                   uint64_t e,
+                                   const uint8_t *msg_ptr,
+                                   uintptr_t msg_len,
+                                   const uint8_t *sig_ptr);
+
+/*
+ Verify an RSASSA-PKCS#1-v1.5 signature with a 4096-bit RSA public
+ key, SHA-384 hash (FIPS 186-5 §5.4 / RFC 8017 §8.2).
+
+ Reads exactly 512 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 512 bytes from `sig_ptr`.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-4096
+   PKCS#1 v1.5 verification with SHA-384.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, or the signature is not below the modulus.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
+
+ # Safety
+
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
+ */
+int oxi_rsa_pkcs1_v15_verify_4096_sha384(const uint8_t *n_ptr,
+                                         uint64_t e,
+                                         const uint8_t *msg_ptr,
+                                         uintptr_t msg_len,
+                                         const uint8_t *sig_ptr);
+
+/*
+ Verify an RSASSA-PKCS#1-v1.5 signature with a 4096-bit RSA public
+ key, SHA-512 hash (FIPS 186-5 §5.4 / RFC 8017 §8.2).
+
+ Reads exactly 512 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 512 bytes from `sig_ptr`.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-4096
+   PKCS#1 v1.5 verification with SHA-512.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, or the signature is not below the modulus.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
+
+ # Safety
+
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
+ */
+int oxi_rsa_pkcs1_v15_verify_4096_sha512(const uint8_t *n_ptr,
+                                         uint64_t e,
+                                         const uint8_t *msg_ptr,
+                                         uintptr_t msg_len,
+                                         const uint8_t *sig_ptr);
+
+/*
+ Verify an RSASSA-PSS signature with a 4096-bit RSA public key,
+ SHA-384 as both message hash and MGF1 hash, salt length 48 bytes
+ (FIPS 186-5 §5.4 / RFC 8017 §8.1).
+
+ Reads exactly 512 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 512 bytes from `sig_ptr`.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-4096
+   PSS verification with SHA-384.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, or the signature is not below the modulus.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
+
+ # Safety
+
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
+ */
+int oxi_rsa_pss_verify_4096_sha384(const uint8_t *n_ptr,
+                                   uint64_t e,
+                                   const uint8_t *msg_ptr,
+                                   uintptr_t msg_len,
+                                   const uint8_t *sig_ptr);
+
+/*
+ Verify an RSASSA-PSS signature with a 4096-bit RSA public key,
+ SHA-512 as both message hash and MGF1 hash, salt length 64 bytes
+ (FIPS 186-5 §5.4 / RFC 8017 §8.1).
+
+ Reads exactly 512 bytes from `n_ptr` (modulus, big-endian), takes the
+ public exponent `e` as a `uint64_t`, reads `msg_len` bytes from
+ `msg_ptr`, and reads exactly 512 bytes from `sig_ptr`.
+
+ Returns the first of, in this order:
+ - `NullPointer = 10`: `n_ptr` or `sig_ptr` is NULL.
+ - `InvalidInput = 5`: `msg_ptr` is NULL with a non-zero `msg_len`,
+   `msg_len` exceeds `SIZE_MAX / 2`, or a range runs past the end of the
+   address space.
+ - `NotOperational = 1`: the module is not operational.
+ - `AlgorithmRestricted = 6`: the active profile does not admit RSA-4096
+   PSS verification with SHA-512.
+ - `NotOperational = 1`: the module leaves the operational state during
+   the verification, whichever answer it was.
+ - `InvalidInput = 5`: the modulus is even or its top bit is clear, `e` is
+   even or below 65537, or the signature is not below the modulus.
+ - `TagMismatch = 22`: the signature does not verify.
+ - `Ok = 0`: the signature is valid.
+
+ # Safety
+
+ `n_ptr` and `sig_ptr` must each be NULL or valid for reads of the length
+ above, and `msg_ptr` NULL or valid for reads of `msg_len` bytes. No other
+ thread may write any of the three during the call.
+ */
+int oxi_rsa_pss_verify_4096_sha512(const uint8_t *n_ptr,
+                                   uint64_t e,
+                                   const uint8_t *msg_ptr,
+                                   uintptr_t msg_len,
+                                   const uint8_t *sig_ptr);
 
 /*
  Compare two secret byte strings of `len` bytes each, such as a received

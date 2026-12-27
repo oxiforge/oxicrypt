@@ -333,7 +333,7 @@ fn sys_functions() -> BTreeMap<String, Signature> {
 fn sys_declares_exactly_the_header() {
     let header = header_functions();
     let sys = sys_functions();
-    assert_eq!(header.len(), 423, "the header's export count changed");
+    assert_eq!(header.len(), 435, "the header's export count changed");
     assert!(header.contains_key("lama_manifest"));
     assert_eq!(
         header["oxi_aes_gcm_key_new"],
@@ -372,11 +372,17 @@ fn documented_wrapped_list_is_what_the_safe_layer_calls() {
     let lib = crate_file("src/lib.rs");
     let begin = lib.find("<!-- wrapped:begin -->").unwrap();
     let end = lib.find("<!-- wrapped:end -->").unwrap();
-    let documented: BTreeSet<String> = lib[begin..end]
+    let mut documented = BTreeSet::new();
+    let repeated: Vec<String> = lib[begin..end]
         .lines()
         .filter_map(|l| l.trim_start_matches("//!").trim().strip_prefix("- `"))
         .map(|l| l.trim_end_matches('`').to_owned())
+        .filter(|name| !documented.insert(name.clone()))
         .collect();
+    assert!(
+        repeated.is_empty(),
+        "more than once in the list of wrapped functions: {repeated:?}"
+    );
     let mut called = BTreeSet::new();
     for file in [
         "error.rs",

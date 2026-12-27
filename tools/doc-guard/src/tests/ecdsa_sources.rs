@@ -4,17 +4,22 @@
 use super::hash_sources::{changed, collapsed};
 use super::{FFI_HEADER, header_contract, read_source, returns_bullets};
 
-/// Each function with the bullet of the inputs it refuses. A message too long
-/// for SHA-384 does not fit in `msg_len`, so the P-384 bullet names none.
-const FUNCTIONS: [(&str, &str); 2] = [
+/// Each function with the sentence of the lengths it reads and the bullet of
+/// the inputs it refuses. A message too long for SHA-384 does not fit in
+/// `msg_len`, so the P-384 bullet names none.
+const FUNCTIONS: [(&str, &str, &str); 2] = [
     (
         "oxi_ecdsa_p256_verify",
+        "`public_key_ptr` must point to exactly 65 bytes (uncompressed SEC1) and `sig_ptr` to \
+         exactly 64 bytes (`r || s`).",
         "`InvalidInput = 5`: the public key fails validation, `r` or `s` is outside \
          `[1, n-1]`, or the message is longer than 2^61 − 1 bytes (unproven: no test hashes \
          one of 2^61 bytes here).",
     ),
     (
         "oxi_ecdsa_p384_verify",
+        "`public_key_ptr` must point to exactly 97 bytes (uncompressed SEC1) and `sig_ptr` to \
+         exactly 96 bytes (`r || s`).",
         "`InvalidInput = 5`: the public key fails validation, or `r` or `s` is outside \
          `[1, n-1]`.",
     ),
@@ -42,11 +47,17 @@ const fn codes(inputs: &str) -> [&str; 8] {
 
 const ORDER: &str = "Returns the first of, in this order:";
 
-/// What keeps the comment of each function in `header` from being its
-/// [`codes`] under [`ORDER`].
+const SAFETY: &str = "# Safety `public_key_ptr` and `sig_ptr` must each be NULL or valid for \
+                      reads of the length above, and `msg_ptr` NULL or valid for reads of \
+                      `msg_len` bytes. No other thread may write any of the three during the \
+                      call.";
+
+/// What keeps the comment of each function in `header` from being the lengths
+/// it reads, its [`codes`] under [`ORDER`] and then [`SAFETY`], without a
+/// deprecation.
 fn header_faults(header: &str) -> Vec<String> {
     let mut faults = Vec::new();
-    for (name, inputs) in FUNCTIONS {
+    for (name, lengths, inputs) in FUNCTIONS {
         let Some((comment, params)) = header_contract(header, name) else {
             faults.push(format!("{name}: no one declaration with a comment"));
             continue;
@@ -54,8 +65,17 @@ fn header_faults(header: &str) -> Vec<String> {
         if collapsed(params) != PARAMS {
             faults.push(format!("{name}: takes ({params})"));
         }
-        if !collapsed(comment).contains(ORDER) {
-            faults.push(format!("{name}: does not say `{ORDER}`"));
+        let text = collapsed(comment);
+        for phrase in [lengths, ORDER] {
+            if !text.contains(phrase) {
+                faults.push(format!("{name}: does not say `{phrase}`"));
+            }
+        }
+        if !text.ends_with(SAFETY) {
+            faults.push(format!("{name}: does not end with `{SAFETY}`"));
+        }
+        if text.contains("Deprecated") {
+            faults.push(format!("{name}: is deprecated"));
         }
         let stated = returns_bullets(comment);
         if stated != codes(inputs) {
@@ -96,8 +116,33 @@ fn ecdsa_verify_header_contracts() {
             "Returns one of:".to_owned(),
             "does not say",
         ),
+        (
+            "`public_key_ptr` must point to exactly".to_owned(),
+            "`public_key_ptr` must point to at least".to_owned(),
+            "does not say",
+        ),
+        (
+            "`sig_ptr` to exactly".to_owned(),
+            "`sig_ptr` to at least".to_owned(),
+            "does not say",
+        ),
+        (
+            "NULL or valid for reads of `msg_len`\n bytes.".to_owned(),
+            "NULL or valid.".to_owned(),
+            "does not end with",
+        ),
+        (
+            " No other thread may write any of the three during the call.".to_owned(),
+            String::new(),
+            "does not end with",
+        ),
+        (
+            "\n # Safety\n".to_owned(),
+            "\n Deprecated. Use another function.\n\n # Safety\n".to_owned(),
+            "is deprecated",
+        ),
     ];
-    for (name, _) in FUNCTIONS {
+    for (name, _, _) in FUNCTIONS {
         let (comment, _) = header_contract(&header, name).unwrap();
         for (from, to, expected) in &changes {
             let faults = header_faults(&changed(&header, comment, &changed(comment, from, to)));

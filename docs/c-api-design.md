@@ -404,7 +404,8 @@ void oxi_rsa_2048_private_key_free(OxiRsaPrivateKey2048 *key);
  * modulus included. An argument error, NotOperational = 1 or
  * AlgorithmRestricted = 6 comes before any answer about the signature, and
  * NotOperational = 1 replaces that answer if the module fails during the
- * call.
+ * call. The header declares the same function with SHA-384 and SHA-512, its
+ * name ending in _sha384 or _sha512, for both schemes at each size.
  */
 int  oxi_rsa_pkcs1_v15_verify_2048_sha256(const uint8_t *n_ptr,
                                           uint64_t e,

@@ -2757,6 +2757,18 @@ types:
       - name: Sha3_512
         description: "SHA3-512."
 
+  - name: RsaHash
+    module: oxicrypt
+    kind: enum
+    description: "The hash of an RSA signature, which is the hash of MGF1 as well for PSS."
+    variants:
+      - name: Sha256
+        description: "SHA-256."
+      - name: Sha384
+        description: "SHA-384."
+      - name: Sha512
+        description: "SHA-512."
+
   - name: HmacKind
     module: oxicrypt
     kind: enum
@@ -22527,7 +22539,7 @@ functions:
       handles_secrets: true
       fips_approved: true
 
-  # RSA verify (FIPS 186-5 §5.4 / RFC 8017 §8) — stateless entry points across {2048, 3072, 4096} × {PKCS#1 v1.5, PSS}, hash-locked to SHA-256.
+  # RSA verify (FIPS 186-5 §5.4 / RFC 8017 §8) — stateless entry points across {2048, 3072, 4096} × {PKCS#1 v1.5, PSS} × {SHA-256, SHA-384, SHA-512}.
 
   - name: oxi_rsa_pkcs1_v15_verify_2048_sha256
     module: oxicrypt-ffi
@@ -22783,6 +22795,546 @@ functions:
           condition: n_ptr or sig_ptr is NULL; checked before every other error.
         - name: InvalidInput
           condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, the signature is not below the modulus, or the message is longer than 2^61 - 1 bytes."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_rsa_pkcs1_v15_verify_2048_sha384
+    module: oxicrypt-ffi
+    description: Verify an RSASSA-PKCS#1-v1.5 signature with a 2048-bit RSA public key and SHA-384 (FIPS 186-5 §5.4 / RFC 8017 §8.2); reads 256 bytes from n_ptr and sig_ptr.
+    signature: >-
+      int oxi_rsa_pkcs1_v15_verify_2048_sha384(const uint8_t *n_ptr,
+      uint64_t e, const uint8_t *msg_ptr, size_t msg_len,
+      const uint8_t *sig_ptr)
+    parameters:
+      - name: n_ptr
+        type: const uint8_t *
+        direction: in
+        description: 256-byte RSA-2048 public modulus, big-endian
+      - name: e
+        type: uint64_t
+        direction: in
+        description: Public exponent, odd and at least 65537
+      - name: msg_ptr
+        type: const uint8_t *
+        direction: in
+      - name: msg_len
+        type: size_t
+        direction: in
+      - name: sig_ptr
+        type: const uint8_t *
+        direction: in
+        description: 256-byte signature, big-endian
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, or the signature is not below the modulus."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_rsa_pkcs1_v15_verify_2048_sha512
+    module: oxicrypt-ffi
+    description: Verify an RSASSA-PKCS#1-v1.5 signature with a 2048-bit RSA public key and SHA-512 (FIPS 186-5 §5.4 / RFC 8017 §8.2); reads 256 bytes from n_ptr and sig_ptr.
+    signature: >-
+      int oxi_rsa_pkcs1_v15_verify_2048_sha512(const uint8_t *n_ptr,
+      uint64_t e, const uint8_t *msg_ptr, size_t msg_len,
+      const uint8_t *sig_ptr)
+    parameters:
+      - name: n_ptr
+        type: const uint8_t *
+        direction: in
+        description: 256-byte RSA-2048 public modulus, big-endian
+      - name: e
+        type: uint64_t
+        direction: in
+        description: Public exponent, odd and at least 65537
+      - name: msg_ptr
+        type: const uint8_t *
+        direction: in
+      - name: msg_len
+        type: size_t
+        direction: in
+      - name: sig_ptr
+        type: const uint8_t *
+        direction: in
+        description: 256-byte signature, big-endian
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, or the signature is not below the modulus."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_rsa_pss_verify_2048_sha384
+    module: oxicrypt-ffi
+    description: Verify an RSASSA-PSS signature with a 2048-bit RSA public key, SHA-384 hash and MGF1, salt length 48 (FIPS 186-5 §5.4 / RFC 8017 §8.1); reads 256 bytes from n_ptr and sig_ptr.
+    signature: >-
+      int oxi_rsa_pss_verify_2048_sha384(const uint8_t *n_ptr,
+      uint64_t e, const uint8_t *msg_ptr, size_t msg_len,
+      const uint8_t *sig_ptr)
+    parameters:
+      - name: n_ptr
+        type: const uint8_t *
+        direction: in
+        description: 256-byte RSA-2048 public modulus, big-endian
+      - name: e
+        type: uint64_t
+        direction: in
+        description: Public exponent, odd and at least 65537
+      - name: msg_ptr
+        type: const uint8_t *
+        direction: in
+      - name: msg_len
+        type: size_t
+        direction: in
+      - name: sig_ptr
+        type: const uint8_t *
+        direction: in
+        description: 256-byte signature, big-endian
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, or the signature is not below the modulus."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_rsa_pss_verify_2048_sha512
+    module: oxicrypt-ffi
+    description: Verify an RSASSA-PSS signature with a 2048-bit RSA public key, SHA-512 hash and MGF1, salt length 64 (FIPS 186-5 §5.4 / RFC 8017 §8.1); reads 256 bytes from n_ptr and sig_ptr.
+    signature: >-
+      int oxi_rsa_pss_verify_2048_sha512(const uint8_t *n_ptr,
+      uint64_t e, const uint8_t *msg_ptr, size_t msg_len,
+      const uint8_t *sig_ptr)
+    parameters:
+      - name: n_ptr
+        type: const uint8_t *
+        direction: in
+        description: 256-byte RSA-2048 public modulus, big-endian
+      - name: e
+        type: uint64_t
+        direction: in
+        description: Public exponent, odd and at least 65537
+      - name: msg_ptr
+        type: const uint8_t *
+        direction: in
+      - name: msg_len
+        type: size_t
+        direction: in
+      - name: sig_ptr
+        type: const uint8_t *
+        direction: in
+        description: 256-byte signature, big-endian
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, or the signature is not below the modulus."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_rsa_pkcs1_v15_verify_3072_sha384
+    module: oxicrypt-ffi
+    description: Verify an RSASSA-PKCS#1-v1.5 signature with a 3072-bit RSA public key and SHA-384 (FIPS 186-5 §5.4 / RFC 8017 §8.2); reads 384 bytes from n_ptr and sig_ptr.
+    signature: >-
+      int oxi_rsa_pkcs1_v15_verify_3072_sha384(const uint8_t *n_ptr,
+      uint64_t e, const uint8_t *msg_ptr, size_t msg_len,
+      const uint8_t *sig_ptr)
+    parameters:
+      - name: n_ptr
+        type: const uint8_t *
+        direction: in
+        description: 384-byte RSA-3072 public modulus, big-endian
+      - name: e
+        type: uint64_t
+        direction: in
+        description: Public exponent, odd and at least 65537
+      - name: msg_ptr
+        type: const uint8_t *
+        direction: in
+      - name: msg_len
+        type: size_t
+        direction: in
+      - name: sig_ptr
+        type: const uint8_t *
+        direction: in
+        description: 384-byte signature, big-endian
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, or the signature is not below the modulus."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_rsa_pkcs1_v15_verify_3072_sha512
+    module: oxicrypt-ffi
+    description: Verify an RSASSA-PKCS#1-v1.5 signature with a 3072-bit RSA public key and SHA-512 (FIPS 186-5 §5.4 / RFC 8017 §8.2); reads 384 bytes from n_ptr and sig_ptr.
+    signature: >-
+      int oxi_rsa_pkcs1_v15_verify_3072_sha512(const uint8_t *n_ptr,
+      uint64_t e, const uint8_t *msg_ptr, size_t msg_len,
+      const uint8_t *sig_ptr)
+    parameters:
+      - name: n_ptr
+        type: const uint8_t *
+        direction: in
+        description: 384-byte RSA-3072 public modulus, big-endian
+      - name: e
+        type: uint64_t
+        direction: in
+        description: Public exponent, odd and at least 65537
+      - name: msg_ptr
+        type: const uint8_t *
+        direction: in
+      - name: msg_len
+        type: size_t
+        direction: in
+      - name: sig_ptr
+        type: const uint8_t *
+        direction: in
+        description: 384-byte signature, big-endian
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, or the signature is not below the modulus."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_rsa_pss_verify_3072_sha384
+    module: oxicrypt-ffi
+    description: Verify an RSASSA-PSS signature with a 3072-bit RSA public key, SHA-384 hash and MGF1, salt length 48 (FIPS 186-5 §5.4 / RFC 8017 §8.1); reads 384 bytes from n_ptr and sig_ptr.
+    signature: >-
+      int oxi_rsa_pss_verify_3072_sha384(const uint8_t *n_ptr,
+      uint64_t e, const uint8_t *msg_ptr, size_t msg_len,
+      const uint8_t *sig_ptr)
+    parameters:
+      - name: n_ptr
+        type: const uint8_t *
+        direction: in
+        description: 384-byte RSA-3072 public modulus, big-endian
+      - name: e
+        type: uint64_t
+        direction: in
+        description: Public exponent, odd and at least 65537
+      - name: msg_ptr
+        type: const uint8_t *
+        direction: in
+      - name: msg_len
+        type: size_t
+        direction: in
+      - name: sig_ptr
+        type: const uint8_t *
+        direction: in
+        description: 384-byte signature, big-endian
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, or the signature is not below the modulus."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_rsa_pss_verify_3072_sha512
+    module: oxicrypt-ffi
+    description: Verify an RSASSA-PSS signature with a 3072-bit RSA public key, SHA-512 hash and MGF1, salt length 64 (FIPS 186-5 §5.4 / RFC 8017 §8.1); reads 384 bytes from n_ptr and sig_ptr.
+    signature: >-
+      int oxi_rsa_pss_verify_3072_sha512(const uint8_t *n_ptr,
+      uint64_t e, const uint8_t *msg_ptr, size_t msg_len,
+      const uint8_t *sig_ptr)
+    parameters:
+      - name: n_ptr
+        type: const uint8_t *
+        direction: in
+        description: 384-byte RSA-3072 public modulus, big-endian
+      - name: e
+        type: uint64_t
+        direction: in
+        description: Public exponent, odd and at least 65537
+      - name: msg_ptr
+        type: const uint8_t *
+        direction: in
+      - name: msg_len
+        type: size_t
+        direction: in
+      - name: sig_ptr
+        type: const uint8_t *
+        direction: in
+        description: 384-byte signature, big-endian
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, or the signature is not below the modulus."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_rsa_pkcs1_v15_verify_4096_sha384
+    module: oxicrypt-ffi
+    description: Verify an RSASSA-PKCS#1-v1.5 signature with a 4096-bit RSA public key and SHA-384 (FIPS 186-5 §5.4 / RFC 8017 §8.2); reads 512 bytes from n_ptr and sig_ptr.
+    signature: >-
+      int oxi_rsa_pkcs1_v15_verify_4096_sha384(const uint8_t *n_ptr,
+      uint64_t e, const uint8_t *msg_ptr, size_t msg_len,
+      const uint8_t *sig_ptr)
+    parameters:
+      - name: n_ptr
+        type: const uint8_t *
+        direction: in
+        description: 512-byte RSA-4096 public modulus, big-endian
+      - name: e
+        type: uint64_t
+        direction: in
+        description: Public exponent, odd and at least 65537
+      - name: msg_ptr
+        type: const uint8_t *
+        direction: in
+      - name: msg_len
+        type: size_t
+        direction: in
+      - name: sig_ptr
+        type: const uint8_t *
+        direction: in
+        description: 512-byte signature, big-endian
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, or the signature is not below the modulus."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_rsa_pkcs1_v15_verify_4096_sha512
+    module: oxicrypt-ffi
+    description: Verify an RSASSA-PKCS#1-v1.5 signature with a 4096-bit RSA public key and SHA-512 (FIPS 186-5 §5.4 / RFC 8017 §8.2); reads 512 bytes from n_ptr and sig_ptr.
+    signature: >-
+      int oxi_rsa_pkcs1_v15_verify_4096_sha512(const uint8_t *n_ptr,
+      uint64_t e, const uint8_t *msg_ptr, size_t msg_len,
+      const uint8_t *sig_ptr)
+    parameters:
+      - name: n_ptr
+        type: const uint8_t *
+        direction: in
+        description: 512-byte RSA-4096 public modulus, big-endian
+      - name: e
+        type: uint64_t
+        direction: in
+        description: Public exponent, odd and at least 65537
+      - name: msg_ptr
+        type: const uint8_t *
+        direction: in
+      - name: msg_len
+        type: size_t
+        direction: in
+      - name: sig_ptr
+        type: const uint8_t *
+        direction: in
+        description: 512-byte signature, big-endian
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, or the signature is not below the modulus."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_rsa_pss_verify_4096_sha384
+    module: oxicrypt-ffi
+    description: Verify an RSASSA-PSS signature with a 4096-bit RSA public key, SHA-384 hash and MGF1, salt length 48 (FIPS 186-5 §5.4 / RFC 8017 §8.1); reads 512 bytes from n_ptr and sig_ptr.
+    signature: >-
+      int oxi_rsa_pss_verify_4096_sha384(const uint8_t *n_ptr,
+      uint64_t e, const uint8_t *msg_ptr, size_t msg_len,
+      const uint8_t *sig_ptr)
+    parameters:
+      - name: n_ptr
+        type: const uint8_t *
+        direction: in
+        description: 512-byte RSA-4096 public modulus, big-endian
+      - name: e
+        type: uint64_t
+        direction: in
+        description: Public exponent, odd and at least 65537
+      - name: msg_ptr
+        type: const uint8_t *
+        direction: in
+      - name: msg_len
+        type: size_t
+        direction: in
+      - name: sig_ptr
+        type: const uint8_t *
+        direction: in
+        description: 512-byte signature, big-endian
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, or the signature is not below the modulus."
+        - name: NotOperational
+          condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
+        - name: AlgorithmRestricted
+          condition: The active algorithm profile does not permit this service.
+        - name: TagMismatch
+          condition: The signature does not verify.
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: true
+
+  - name: oxi_rsa_pss_verify_4096_sha512
+    module: oxicrypt-ffi
+    description: Verify an RSASSA-PSS signature with a 4096-bit RSA public key, SHA-512 hash and MGF1, salt length 64 (FIPS 186-5 §5.4 / RFC 8017 §8.1); reads 512 bytes from n_ptr and sig_ptr.
+    signature: >-
+      int oxi_rsa_pss_verify_4096_sha512(const uint8_t *n_ptr,
+      uint64_t e, const uint8_t *msg_ptr, size_t msg_len,
+      const uint8_t *sig_ptr)
+    parameters:
+      - name: n_ptr
+        type: const uint8_t *
+        direction: in
+        description: 512-byte RSA-4096 public modulus, big-endian
+      - name: e
+        type: uint64_t
+        direction: in
+        description: Public exponent, odd and at least 65537
+      - name: msg_ptr
+        type: const uint8_t *
+        direction: in
+      - name: msg_len
+        type: size_t
+        direction: in
+      - name: sig_ptr
+        type: const uint8_t *
+        direction: in
+        description: 512-byte signature, big-endian
+    returns:
+      type: int
+      description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
+      error_variants:
+        - name: NullPointer
+          condition: n_ptr or sig_ptr is NULL; checked before every other error.
+        - name: InvalidInput
+          condition: "msg_ptr is NULL with a non-zero msg_len, msg_len exceeds SIZE_MAX / 2, or a range runs past the end of the address space, all checked before the module state; or the modulus is even or its top bit is clear, e is even or below 65537, or the signature is not below the modulus."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state, during the call included, whatever the answer was.
         - name: AlgorithmRestricted
@@ -34685,6 +35237,138 @@ functions:
           condition: "The active profile does not admit ECDSA verification on P-384."
         - name: InvalidInput
           condition: "The public key fails validation, or r or s is outside [1, n - 1]."
+        - name: SignatureInvalid
+          condition: "The signature does not verify."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::rsa_pkcs1_v15_verify_2048"
+    module: oxicrypt
+    description: "Verify an RSASSA-PKCS1-v1_5 signature of message under a 2048-bit modulus and hash (FIPS 186-5 §5.4 / RFC 8017 §8.2); calls oxi_rsa_pkcs1_v15_verify_2048_sha256, _sha384 or _sha512."
+    signature: "pub fn Module::rsa_pkcs1_v15_verify_2048(&self, hash: RsaHash, n: &[u8; 256], e: u64, message: &[u8], signature: &[u8; 256]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the signature verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational, or failed during the call."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit RSA PKCS #1 v1.5 verification at 2048 bits with the hash."
+        - name: InvalidInput
+          condition: "The modulus is even or its top bit is clear, e is even or below 65537, the signature is not below the modulus, or a SHA-256 message is longer than 2^61 - 1 bytes."
+        - name: SignatureInvalid
+          condition: "The signature does not verify."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::rsa_pkcs1_v15_verify_3072"
+    module: oxicrypt
+    description: "Verify an RSASSA-PKCS1-v1_5 signature of message under a 3072-bit modulus and hash (FIPS 186-5 §5.4 / RFC 8017 §8.2); calls oxi_rsa_pkcs1_v15_verify_3072_sha256, _sha384 or _sha512."
+    signature: "pub fn Module::rsa_pkcs1_v15_verify_3072(&self, hash: RsaHash, n: &[u8; 384], e: u64, message: &[u8], signature: &[u8; 384]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the signature verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational, or failed during the call."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit RSA PKCS #1 v1.5 verification at 3072 bits with the hash."
+        - name: InvalidInput
+          condition: "The modulus is even or its top bit is clear, e is even or below 65537, the signature is not below the modulus, or a SHA-256 message is longer than 2^61 - 1 bytes."
+        - name: SignatureInvalid
+          condition: "The signature does not verify."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::rsa_pkcs1_v15_verify_4096"
+    module: oxicrypt
+    description: "Verify an RSASSA-PKCS1-v1_5 signature of message under a 4096-bit modulus and hash (FIPS 186-5 §5.4 / RFC 8017 §8.2); calls oxi_rsa_pkcs1_v15_verify_4096_sha256, _sha384 or _sha512."
+    signature: "pub fn Module::rsa_pkcs1_v15_verify_4096(&self, hash: RsaHash, n: &[u8; 512], e: u64, message: &[u8], signature: &[u8; 512]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the signature verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational, or failed during the call."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit RSA PKCS #1 v1.5 verification at 4096 bits with the hash."
+        - name: InvalidInput
+          condition: "The modulus is even or its top bit is clear, e is even or below 65537, the signature is not below the modulus, or a SHA-256 message is longer than 2^61 - 1 bytes."
+        - name: SignatureInvalid
+          condition: "The signature does not verify."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::rsa_pss_verify_2048"
+    module: oxicrypt
+    description: "Verify an RSASSA-PSS signature of message under a 2048-bit modulus, with MGF1 over hash and a salt of the hash's length (FIPS 186-5 §5.4 / RFC 8017 §8.1); calls oxi_rsa_pss_verify_2048_sha256, _sha384 or _sha512."
+    signature: "pub fn Module::rsa_pss_verify_2048(&self, hash: RsaHash, n: &[u8; 256], e: u64, message: &[u8], signature: &[u8; 256]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the signature verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational, or failed during the call."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit RSA PSS verification at 2048 bits with the hash."
+        - name: InvalidInput
+          condition: "The modulus is even or its top bit is clear, e is even or below 65537, the signature is not below the modulus, or a SHA-256 message is longer than 2^61 - 1 bytes."
+        - name: SignatureInvalid
+          condition: "The signature does not verify."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::rsa_pss_verify_3072"
+    module: oxicrypt
+    description: "Verify an RSASSA-PSS signature of message under a 3072-bit modulus, with MGF1 over hash and a salt of the hash's length (FIPS 186-5 §5.4 / RFC 8017 §8.1); calls oxi_rsa_pss_verify_3072_sha256, _sha384 or _sha512."
+    signature: "pub fn Module::rsa_pss_verify_3072(&self, hash: RsaHash, n: &[u8; 384], e: u64, message: &[u8], signature: &[u8; 384]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the signature verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational, or failed during the call."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit RSA PSS verification at 3072 bits with the hash."
+        - name: InvalidInput
+          condition: "The modulus is even or its top bit is clear, e is even or below 65537, the signature is not below the modulus, or a SHA-256 message is longer than 2^61 - 1 bytes."
+        - name: SignatureInvalid
+          condition: "The signature does not verify."
+    thread_safety: thread-safe
+    security:
+      constant_time: false
+      handles_secrets: false
+      fips_approved: false
+
+  - name: "Module::rsa_pss_verify_4096"
+    module: oxicrypt
+    description: "Verify an RSASSA-PSS signature of message under a 4096-bit modulus, with MGF1 over hash and a salt of the hash's length (FIPS 186-5 §5.4 / RFC 8017 §8.1); calls oxi_rsa_pss_verify_4096_sha256, _sha384 or _sha512."
+    signature: "pub fn Module::rsa_pss_verify_4096(&self, hash: RsaHash, n: &[u8; 512], e: u64, message: &[u8], signature: &[u8; 512]) -> Result<(), Error>"
+    returns:
+      type: "Result<(), Error>"
+      description: "Ok when the signature verified."
+      error_variants:
+        - name: NotOperational
+          condition: "The module is not operational, or failed during the call."
+        - name: AlgorithmRestricted
+          condition: "The active profile does not admit RSA PSS verification at 4096 bits with the hash."
+        - name: InvalidInput
+          condition: "The modulus is even or its top bit is clear, e is even or below 65537, the signature is not below the modulus, or a SHA-256 message is longer than 2^61 - 1 bytes."
         - name: SignatureInvalid
           condition: "The signature does not verify."
     thread_safety: thread-safe

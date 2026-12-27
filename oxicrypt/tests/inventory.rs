@@ -30,6 +30,18 @@ fn declared() -> BTreeSet<String> {
         .collect()
 }
 
+/// The names in the list of `Inventory::addresses`, read from its text. The
+/// addresses do not show a wrong entry: functions of one body can share one.
+fn listed() -> BTreeSet<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sys_inventory.rs");
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("self.")?.strip_suffix(" as usize,"))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Spawned by the tests below with the loader pointed elsewhere.
 #[test]
 fn child_does_nothing() {}
@@ -38,8 +50,17 @@ fn child_does_nothing() {}
 fn the_table_holds_every_declaration() {
     let addresses = sys_inventory::INVENTORY.addresses();
     assert_eq!(addresses.len(), declared().len());
-    assert_eq!(addresses.len(), 423);
+    assert_eq!(addresses.len(), 435);
     assert!(addresses.iter().all(|a| *a != 0));
+    let listed = listed();
+    let missing: Vec<_> = declared()
+        .into_iter()
+        .filter(|name| !listed.contains(name))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "not in the list of `Inventory::addresses`: {missing:?}"
+    );
 }
 
 #[test]
@@ -64,7 +85,7 @@ fn this_binary_imports_every_export() {
         missing.is_empty(),
         "not imported by the final link: {missing:?}"
     );
-    assert_eq!(imported.len(), 423);
+    assert_eq!(imported.len(), 435);
 }
 
 fn spawn_with_library(dir: &Path) -> std::process::Output {

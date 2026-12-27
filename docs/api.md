@@ -600,6 +600,19 @@ at 3072 and 4096 bits and no other combination; CNSA 2.0 admits none.
 compile only with the default-off `testing-interfaces` feature, for the ACVP
 tests. No shipped build enables it.
 
+### Verification with the `oxicrypt` crate
+
+| Function | Description |
+|----------|-------------|
+| `Module::rsa_pkcs1_v15_verify_2048(hash, n, e, message, signature)`, and the same for `_3072` and `_4096` | RSASSA-PKCS1-v1_5, by the signed library |
+| `Module::rsa_pss_verify_2048(hash, n, e, message, signature)`, and the same for `_3072` and `_4096` | RSASSA-PSS, by the signed library |
+
+`hash` is the crate's own `RsaHash`, with the same three values. Each method
+returns `Ok(())`, `Error::SignatureInvalid` for a signature that does not
+verify, `Error::InvalidInput` for the key, signature and message that the free
+functions above refuse with it, or another `Error` for the library's refusal,
+such as `Error::AlgorithmRestricted`.
+
 ### OAEP encryption
 
 | Function | Standard |

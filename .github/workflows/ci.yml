@@ -489,8 +489,8 @@ jobs:
             cargo test -p oxicrypt --color never 2>&1 | tee "$unpinned"
           # Fail closed on a run in which a test of the comparison, of the HMAC
           # verification, of the TLS record keys, of ECDH, of ECDSA
-          # verification, of the DER signatures or of the error texts did not
-          # pass.
+          # verification, of the DER signatures, of RSA verification or of the
+          # error texts did not pass.
           for log in "$pinned" "$unpinned"; do
             for t in answers_on_an_operational_module refuses_on_a_module_not_operational \
                      each_code_has_its_result verifies_the_mac_and_no_changed_byte \
@@ -524,6 +524,13 @@ jobs:
                      tests::der_element_reads_no_long_form \
                      tests::der_accepts_one_encoding_of_a_signature \
                      tests::der_short_inputs \
+                     rsa_signatures_verify_by_their_scheme_and_hash \
+                     a_changed_rsa_signature_is_signature_invalid \
+                     an_invalid_rsa_key_or_range_is_invalid_input \
+                     profiles_admit_their_rsa_verifications \
+                     rsa_on_a_module_not_operational_is_refused \
+                     each_rsa_code_has_its_result the_library_decides_every_rsa_refusal \
+                     the_rsa_functions_are_wrapped \
                      length_error_texts key_exhausted_text; do
               grep -Eq "^test ${t} \.\.\. ok\$" "$log" \
                 || { echo "the oxicrypt run in $log did not pass $t" >&2; exit 1; }
@@ -756,7 +763,7 @@ jobs:
             test_key_handle_kind_checked test_hash_known_answers test_hash_handle_states \
             test_shake_handle_squeeze test_secret_eq_codes test_hmac_verify_codes \
             test_hmac_verify_handle test_tls_record_codes test_ecdh_handles_p256 \
-            test_ecdh_handles_p384
+            test_ecdh_handles_p384 test_rsa_verify
       - name: C tests as signed static-linked executables
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -765,7 +772,7 @@ jobs:
             test_key_handle_kind_checked test_hash_known_answers test_hash_handle_states \
             test_shake_handle_squeeze test_secret_eq_codes test_hmac_verify_codes \
             test_hmac_verify_handle test_tls_record_codes test_ecdh_handles_p256 \
-            test_ecdh_handles_p384
+            test_ecdh_handles_p384 test_rsa_verify
       - name: Refusal test against unsigned artifacts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -C crates/oxicrypt-ffi/tests/c-integration SIGNING_KEY="$INTEGRITY_SIGNING_KEY" test-unsigned
@@ -866,11 +873,13 @@ jobs:
                    ecc::ecdh_tests::faults::ecdh_shared_secret_refused_after_error_state \
                    ecc::ecdh_tests::faults::ecdh_every_end_of_a_handle_wipes_the_key \
                    rsa::verify_tests::verify_codes \
+                   rsa::verify_tests::verify_needs_the_scheme_and_the_hash \
                    rsa::verify_tests::verify_reads_all_of_e \
+                   rsa::verify_tests::verify_reads_the_whole_message \
                    rsa::verify_tests::verify_codes_in_the_error_state \
                    rsa::verify_tests::verify_codes_under_a_refusing_profile \
                    rsa::verify_tests::c_verify_gives_no_verdict_after_error_state \
-                   rsa::verify_tests::c_verify_refuses_message_longer_than_sha256_accepts \
+                   rsa::verify_tests::c_verify_refuses_message_longer_than_the_hash_accepts \
                    hash::fault_tests::hash_final_state_check \
                    hash::fault_tests::hash_handle_new \
                    hash::fault_tests::hash_handle_finalize_wipes \

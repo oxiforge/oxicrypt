@@ -541,6 +541,90 @@ unsafe extern "C" {
         msg_len: usize,
         sig_ptr: *const u8,
     ) -> c_int;
+    pub(crate) fn oxi_rsa_pkcs1_v15_verify_2048_sha384(
+        n_ptr: *const u8,
+        e: u64,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        sig_ptr: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_rsa_pkcs1_v15_verify_2048_sha512(
+        n_ptr: *const u8,
+        e: u64,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        sig_ptr: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_rsa_pss_verify_2048_sha384(
+        n_ptr: *const u8,
+        e: u64,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        sig_ptr: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_rsa_pss_verify_2048_sha512(
+        n_ptr: *const u8,
+        e: u64,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        sig_ptr: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_rsa_pkcs1_v15_verify_3072_sha384(
+        n_ptr: *const u8,
+        e: u64,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        sig_ptr: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_rsa_pkcs1_v15_verify_3072_sha512(
+        n_ptr: *const u8,
+        e: u64,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        sig_ptr: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_rsa_pss_verify_3072_sha384(
+        n_ptr: *const u8,
+        e: u64,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        sig_ptr: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_rsa_pss_verify_3072_sha512(
+        n_ptr: *const u8,
+        e: u64,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        sig_ptr: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_rsa_pkcs1_v15_verify_4096_sha384(
+        n_ptr: *const u8,
+        e: u64,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        sig_ptr: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_rsa_pkcs1_v15_verify_4096_sha512(
+        n_ptr: *const u8,
+        e: u64,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        sig_ptr: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_rsa_pss_verify_4096_sha384(
+        n_ptr: *const u8,
+        e: u64,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        sig_ptr: *const u8,
+    ) -> c_int;
+    pub(crate) fn oxi_rsa_pss_verify_4096_sha512(
+        n_ptr: *const u8,
+        e: u64,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        sig_ptr: *const u8,
+    ) -> c_int;
     pub(crate) fn oxi_ml_dsa_87_keygen_rbg(
         rbg: *mut OxiDrbg,
         pk_out: *mut u8,

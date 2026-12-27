@@ -22,7 +22,8 @@ pub enum Site {
     AeadDecrypt,
     /// A signature verification (`oxi_ml_dsa_44_verify`, `oxi_ml_dsa_65_verify`,
     /// `oxi_ml_dsa_87_verify`, `oxi_ecdsa_p256_verify`,
-    /// `oxi_ecdsa_p384_verify`).
+    /// `oxi_ecdsa_p384_verify`, `oxi_rsa_pkcs1_v15_verify_*`,
+    /// `oxi_rsa_pss_verify_*`).
     SignatureVerify,
     /// Any other function.
     Other,
@@ -78,6 +79,13 @@ pub enum Error {
     ///   library, any input but the shortest encoding of a sequence of two
     ///   non-negative integers of at most 32 bytes each on P-256, or 48 on
     ///   P-384.
+    ///
+    /// From RSA signature verification:
+    ///
+    /// - a modulus that is even or whose top bit is clear;
+    /// - a public exponent that is even or below 65537;
+    /// - a signature that is not below the modulus;
+    /// - a message longer than 2^61 − 1 bytes, with SHA-256.
     ///
     /// The library also returns it for cases the types of this crate rule
     /// out: a hash, HMAC or SHAKE handle of another type or kind, a finalized
@@ -214,7 +222,8 @@ pub enum Error {
     /// ML-DSA verification also returns it for a signature or key that does
     /// not decode and a context over 255 bytes. ECDSA verification returns
     /// [`Error::InvalidInput`] for an invalid key and for an `r` or `s` out of
-    /// range.
+    /// range, and RSA verification for an invalid key and for a signature that
+    /// is not below the modulus.
     SignatureInvalid,
     /// Any other code: negative, or not assigned by this version of the C ABI.
     Unknown(i32),

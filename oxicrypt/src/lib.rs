@@ -156,6 +156,13 @@
 //! their P-384 forms convert it from and to the DER encoding TLS and
 //! certificates carry.
 //!
+//! RSA signature verification is by PKCS #1 v1.5
+//! ([`Module::rsa_pkcs1_v15_verify_2048`]) and PSS
+//! ([`Module::rsa_pss_verify_2048`]), each also at 3072 and 4096 bits, with
+//! the hash a [`RsaHash`] names. It takes the modulus and the public exponent,
+//! not an encoded key. [`Profile::Cnsa1`] and [`Profile::Migration`] admit
+//! SHA-384 at 3072 and 4096 bits alone, and [`Profile::Cnsa2`] no RSA.
+//!
 //! The TLS key derivations are methods named for their TLS version and hash:
 //! the TLS 1.2 extended master secret (RFC 7627), returned as
 //! [`Tls12MasterSecret`], and the TLS 1.2 key block, with HMAC-SHA-256,
@@ -514,6 +521,24 @@
 //! - `oxi_ecdh_p384_private_key_free`
 //! - `oxi_ecdsa_p256_verify`
 //! - `oxi_ecdsa_p384_verify`
+//! - `oxi_rsa_pkcs1_v15_verify_2048_sha256`
+//! - `oxi_rsa_pkcs1_v15_verify_2048_sha384`
+//! - `oxi_rsa_pkcs1_v15_verify_2048_sha512`
+//! - `oxi_rsa_pss_verify_2048_sha256`
+//! - `oxi_rsa_pss_verify_2048_sha384`
+//! - `oxi_rsa_pss_verify_2048_sha512`
+//! - `oxi_rsa_pkcs1_v15_verify_3072_sha256`
+//! - `oxi_rsa_pkcs1_v15_verify_3072_sha384`
+//! - `oxi_rsa_pkcs1_v15_verify_3072_sha512`
+//! - `oxi_rsa_pss_verify_3072_sha256`
+//! - `oxi_rsa_pss_verify_3072_sha384`
+//! - `oxi_rsa_pss_verify_3072_sha512`
+//! - `oxi_rsa_pkcs1_v15_verify_4096_sha256`
+//! - `oxi_rsa_pkcs1_v15_verify_4096_sha384`
+//! - `oxi_rsa_pkcs1_v15_verify_4096_sha512`
+//! - `oxi_rsa_pss_verify_4096_sha256`
+//! - `oxi_rsa_pss_verify_4096_sha384`
+//! - `oxi_rsa_pss_verify_4096_sha512`
 //! <!-- wrapped:end -->
 //!
 //! # Versions
@@ -541,6 +566,7 @@
 //! (`liboxicrypt_ffi.so`, `liboxicrypt_ffi.dylib`) as a link to it for the
 //! linker, which `OXICRYPT_LIB_DIR` must hold. On Android the `SONAME` is the
 //! plain `liboxicrypt_ffi.so`, the only form an application packages.
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 mod error;
 mod hash;
@@ -562,7 +588,7 @@ pub use module::{
 };
 pub use ops::{
     AesCbcKey, AesCcmKey, AesCmacKey, AesCtrKey, AesGcmKey, AesKwKey, AesXtsKey, Drbg, DrbgKind,
-    EcdhP256PrivateKey, EcdhP384PrivateKey, GcmSealed, ecdsa_p256_signature_from_der,
+    EcdhP256PrivateKey, EcdhP384PrivateKey, GcmSealed, RsaHash, ecdsa_p256_signature_from_der,
     ecdsa_p256_signature_to_der, ecdsa_p384_signature_from_der, ecdsa_p384_signature_to_der,
 };
 pub use secret::{
