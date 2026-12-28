@@ -21,11 +21,11 @@ beside each figure, not only the figure.
 
 | | |
 |---|---|
-| CPU | AMD Ryzen 7 4800H, 8 vCPU exposed to the guest, reporting 2899.518 MHz |
+| CPU | AMD Ryzen 7 4800H, 8 vCPU exposed to the guest, reporting 2899.532 MHz |
 | Virtualization | **KVM guest**, clocksource `kvm-clock`; `tsc_known_freq` and `tsc_scale` present |
 | Frequency control | **Not recorded.** The guest exposes no `cpufreq` interface, so governor and boost state are unknown, and host-side frequency and load are not visible from the guest at all. |
-| Machine state | Not controlled; no other benchmark or build ran during the measurements |
-| OS | Ubuntu 26.04.1 LTS, kernel 7.0.0-38-generic |
+| Machine state | Not controlled; no other benchmark or build ran during the measurements, and each was held on one processor with `taskset -c 3` |
+| OS | Ubuntu 26.04.1 LTS, kernel 7.0.0-56-generic |
 | Toolchain | rustc 1.97.1 (2026-07-14), criterion 0.5.1, hyperfine 2.0.0, release profile |
 | Build | default features; no `parallel` |
 
@@ -47,31 +47,30 @@ confidence interval, 10 samples each:
 
 | Entry point | Algorithm self-tests |
 |---|---|
-| `oxi_init` (C library) | **181.80 ms** (180.68–183.00) |
-| ACVP harness | **181.55 ms** (180.69–182.53) |
-| `oxi` | **4.2747 ms** (4.2347–4.3113) |
+| `oxi_init` (C library) | **219.73 ms** (215.63–225.35) |
+| ACVP harness | **218.86 ms** (216.37–222.24) |
+| `oxi` | **8.2931 ms** (8.1781–8.3910) |
 
 `oxi_init` and the harness link every approved algorithm crate. `oxi` links
 only what its subcommands use: SHA, HMAC, AES, the DRBG, SHAKE, ML-DSA and
-ML-KEM. The `oxi` row above excludes the ML-KEM group; add 0.43 ms for it,
-as the note under [Integrity group](#integrity-group) explains.
+ML-KEM.
 
 Per crate, in the order the harness runs them:
 
 | Crate | Time | Crate | Time |
 |---|---|---|---|
-| `sha` | 3.8516 µs (3.8342–3.8786) | `rsa` | 15.507 ms (15.396–15.631) |
-| `xof` | 17.787 µs (17.668–17.994) | `ecdh` | 1.7565 ms (1.7504–1.7622) |
-| `hmac` | 18.327 µs (18.199–18.437) | `tls-kdf` | 7.7813 µs (7.7394–7.8211) |
-| `kdf` | 1.1159 ms (1.0944–1.1370) | `dh` | 31.743 ms (31.610–31.890) |
-| `aes` | 128.33 µs (127.62–129.95) | `ml-kem` | 410.87 µs (407.79–414.82) |
-| `cmac` | 5.2314 µs (5.1805–5.2908) | `ml-dsa` | 3.7821 ms (3.7415–3.8216) |
-| `drbg` | 358.72 µs (347.24–371.56) | `slh-dsa` | **117.19 ms** (116.51–117.77) |
-| `ecdsa` | 5.5033 ms (5.4842–5.5485) | `lms` | 628.71 µs (624.69–633.76) |
-| `eddsa` | 1.1248 ms (1.1057–1.1441) | `xmss` | 2.1197 ms (2.1046–2.1413) |
+| `sha` | 34.841 µs (34.729–35.038) | `rsa` | 18.947 ms (18.817–19.162) |
+| `xof` | 25.819 µs (25.779–25.860) | `ecdh` | 2.7395 ms (2.7118–2.7667) |
+| `hmac` | 19.212 µs (19.126–19.300) | `tls-kdf` | 13.685 µs (13.592–13.805) |
+| `kdf` | 1.1369 ms (1.1272–1.1532) | `dh` | 30.819 ms (30.698–30.956) |
+| `aes` | 1.7601 ms (1.7527–1.7681) | `ml-kem` | 474.57 µs (467.62–485.11) |
+| `cmac` | 26.097 µs (25.934–26.277) | `ml-dsa` | 4.1740 ms (4.1115–4.2344) |
+| `drbg` | 1.6864 ms (1.6753–1.6974) | `slh-dsa` | **145.84 ms** (144.03–148.26) |
+| `ecdsa` | 6.6820 ms (6.6084–6.7767) | `lms` | 743.32 µs (739.71–749.00) |
+| `eddsa` | 1.0597 ms (1.0536–1.0702) | `xmss` | 2.2890 ms (2.2742–2.3018) |
 
 **SLH-DSA is about two thirds of the full set**, then finite-field DH and RSA.
-The full set is about 180 ms; without those three it would be under 20 ms.
+The full set is about 220 ms; without those three it would be under 25 ms.
 
 **These are warm, back-to-back figures.** Each iteration re-runs a set whose
 code and tables are already in cache. An entry point runs its set once, cold,
@@ -86,49 +85,45 @@ Wall clock as hyperfine reports it, 500 runs each:
 
 | Command | What it runs | Median | Mean ± σ |
 |---|---|---|---|
-| `oxi` (no arguments) | process start, usage message, exit; no module initialisation | 1.973 ms | 2.179 ± 0.808 ms |
-| `oxi --integrity` | full power-up: integrity group, then algorithm self-tests | 19.241 ms | 19.836 ± 2.015 ms |
-| `oxi selftest --quiet` | full power-up, then every power-up self-test again except the image check | 24.401 ms | 25.068 ± 2.323 ms |
+| `oxi` (no arguments) | process start, usage message, exit; no module initialisation | 1.754 ms | 1.782 ± 0.131 ms |
+| `oxi --integrity` | full power-up: integrity group, then algorithm self-tests | 35.456 ms | 35.677 ± 1.038 ms |
+| `oxi selftest --quiet` | full power-up, then every power-up self-test again except the image check, and the entropy source's on-demand test | 51.053 ms | 51.855 ± 4.105 ms |
 
 `oxi selftest` re-runs the whole power-up list, the two integrity CASTs
 included, and reports the image check's verdict from process start rather than
-running it again. The differences of the medians:
+running it again. It also runs the entropy source's on-demand health test,
+which is no part of power-up. The differences of the medians:
 
-- **Power-up in total: 17.268 ms**, `oxi --integrity` less the
+- **Power-up in total: 33.702 ms**, `oxi --integrity` less the
   no-initialisation baseline.
-- **Algorithm self-tests plus the two integrity CASTs, re-run warm in the same
-  process: 5.160 ms**, `oxi selftest --quiet` less `oxi --integrity`.
-- **Image check alone: about 12.1 ms**, the total less that re-run.
-- **Integrity group (the two CASTs and the image check): about 13.0 ms**, the
-  total less the criterion figure for `oxi`'s algorithm self-tests (4.27 ms).
+- **Algorithm self-tests, the two integrity CASTs and the entropy source's
+  on-demand test, in the same process: 15.597 ms**, `oxi selftest --quiet` less
+  `oxi --integrity`.
+- **Integrity group (the two CASTs and the image check): about 25.4 ms**, the
+  total less the criterion figure for `oxi`'s algorithm self-tests (8.29 ms).
+- **Image check alone: between 18.1 ms and 25.4 ms.** The lower figure is the
+  total less the whole of the re-run, which includes the entropy source's test
+  and so takes too much away. The upper figure is the group, which includes the
+  two CASTs.
 
-**The `oxi` figures in this section and in the criterion table above exclude
-the ML-KEM group** of four ML-KEM-1024 self-tests in `oxi`'s power-up; add
-0.43 ms for it. Including that group moves the `power-up total/oxi CLI`
-criterion point estimate from 6.0463 ms to 6.4790 ms, +0.43 ms, in two runs
-on the same machine; the
-`ml-kem` group's own estimate in the first run was 414.85 µs. Those runs were
-made under different conditions from the table, so only their difference
-carries over. Re-measure with `cargo bench -p oxicrypt-bench --bench power_up`.
-
-**The extent it was measured on: 1,646,288 bytes in 486 entries**, 96.17% of
-the 1,711,824 bytes the loader maps, from a 5,777,552-byte release `oxi`.
+**The extent it was measured on: 3,432,292 bytes in 940 entries**, 98.12% of
+the 3,497,828 bytes the loader maps, from a 7,601,400-byte release `oxi`.
 `oxicrypt-integrity-sign --show` prints the same breakdown for any signed
 artifact. The integrity test reads every byte of the extent, and the ML-DSA-87
 verification hashes all of it as part of the signed message, so its time grows
 with the extent. The C library and the ACVP harness have extents of their own
 and are not covered by this figure.
 
-Both subtractions are estimates, not direct measurements. They assume the rest
+These subtractions are estimates, not direct measurements. They assume the rest
 of `oxi --integrity` (reading the slot to print the extent, four lines of
-output) is negligible against 17 ms, and the group estimate mixes a
+output) is negligible against 34 ms, and the group estimate mixes a
 whole-process figure with a warm in-process one.
 
-**Run-to-run variation is several percent.** A second
-500-run measurement on the same guest gave a total of 16.621 ms (3.7% lower)
-and a re-run of 5.611 ms (8.7% higher). Taken from that run, the image check
-is 11.0 ms and the group 12.3 ms, so read the two estimates as about 11–12 ms
-and about 12–13 ms.
+**Run-to-run variation is a few percent.** A second
+500-run measurement on the same guest gave a total of 33.352 ms (1.0% lower)
+and a re-run of 15.224 ms (2.4% lower). Taken from that run, the group is
+25.1 ms and the lower figure for the image check 18.1 ms, so read the group as
+about 25 ms.
 
 ### Reproducing the integrity figures
 
@@ -164,9 +159,9 @@ the other two exited 0.
 
 | Entry point | Algorithm self-tests (warm) | Integrity group | Measured end to end |
 |---|---|---|---|
-| `oxi` | 4.27 ms | about 12–13 ms, on a 1.6 MB extent | **17.27 ms** |
-| `oxi_init` (C library) | 181.80 ms | not measured; depends on the library's extent | no |
-| ACVP harness | 181.55 ms | not measured; depends on the harness's extent | no |
+| `oxi` | 8.29 ms | about 25 ms, on a 3.4 MB extent | **33.70 ms** |
+| `oxi_init` (C library) | 219.73 ms | not measured; depends on the library's extent | no |
+| ACVP harness | 218.86 ms | not measured; depends on the harness's extent | no |
 
 ## What these figures do not cover
 
@@ -175,22 +170,19 @@ the other two exited 0.
   extents differ from `oxi`'s.
 - **The cold, first-in-process cost of the algorithm self-tests** for
   `oxi_init` and the harness. Only `oxi` has a whole-process measurement.
-- **Part of the AES group.** The `aes` figure, and every total it is part of,
-  covers 23 self-tests: ECB, CBC, CTR, GCM and CCM once at each key size, six
-  of KW and two of KWP. It does not cover the second answers of CTR, GCM and
-  CCM, the three rejections, the inverse-cipher forms of KW and KWP, the two of
-  XTS, or the four of the TLS record keys, which seal and open one record of at
-  most 50 bytes of content for each TLS version.
-- **The self-tests of the implementations.** No figure here includes their time.
-  Accelerated SHA-256, four-way Keccak, AES and GHASH code is compiled into every
+- **A processor without the accelerated instructions.** Accelerated SHA-256,
+  four-way Keccak, AES and GHASH code is compiled into every
   build and is part of the validated configuration. The module's acceleration
   setting, off by default, selects it with `Acceleration::On` or `oxi_init_accel(profile, 1)`.
   An implementation serves only after its own self-test has passed at power-up,
   and that self-test runs whatever the setting is: over four SHAKE128
   computations, one SHA-256 message of three blocks, or an AES-256-GCM
   encryption and decryption of 64 bytes, with one AES-256 block in each
-  direction for the AES block function. The setting changes no
-  other self-test: all run with it off.
+  direction for the AES block function. The `sha` and `aes` figures, and every
+  total they are part of, include these self-tests, portable and accelerated:
+  the processor measured has SHA-NI, AVX2, AES-NI and PCLMULQDQ. Where one is
+  absent, the self-test of its implementation does not run that code. The
+  setting changes no other self-test: all run with it off.
 - **Non-default builds.** The feature `parallel` is off, matching the
   validation-target configuration. It affects algorithms these self-tests
   exercise, SLH-DSA among them, and is not measured here.
