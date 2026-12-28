@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use core::mem::discriminant;
 use std::format;
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -58,10 +59,15 @@ pub(super) fn initialise(profile: AlgorithmProfile) {
 /// Returns the case in a child and `None` in the parent.
 ///
 /// Panics when [`CHILD`] was left in the environment, as
-/// [`isolated::case_from_parent`] says.
+/// [`isolated::case_from_parent`] says. Miri starts no process: there
+/// `scripts/run-miri.sh` sets the variable to the case to run in place.
 pub(super) fn case_in_own_process(test: &str, cases: &[String]) -> Option<String> {
     if let Ok(value) = std::env::var(CHILD) {
-        let case = String::from(isolated::case_from_parent(CHILD, &value));
+        let case = if cfg!(miri) {
+            value
+        } else {
+            String::from(isolated::case_from_parent(CHILD, &value))
+        };
         assert!(cases.contains(&case), "{test}: {case}");
         return Some(case);
     }
@@ -161,9 +167,16 @@ impl Valid {
 }
 
 /// At least one signature for each scheme and size, each with `s + n` in the
-/// length of the signature.
+/// length of the signature. Under Miri one of each scheme, the ones with the
+/// least `e`, for the cost of a verification and of the signature made here.
 pub(super) fn valid() -> Vec<Valid> {
     let mut all: Vec<Valid> = VECTORS.iter().map(Valid::of).collect();
+    if cfg!(miri) {
+        all.retain(|v| v.e == crate::KAT_E);
+        let schemes: Vec<_> = all.iter().map(|v| v.scheme).collect();
+        assert!(matches!(schemes[..], [Scheme::Pkcs1V15, Scheme::Pss]));
+        return all;
+    }
     let n = crate::KAT_N_BYTES.to_vec();
     let (message, signature) = (0u8..=255)
         .map(|i| {
@@ -254,6 +267,12 @@ fn verify_accepts_a_signature_of_the_message_only() {
         let name = v.name();
         assert_eq!(v.with(&v.n, v.e, &v.signature), Ok(()), "{name}");
         let message = altered(&v.message, v.message.len() - 1);
+        // One mismatch under Miri, for the cost of each.
+        if cfg!(miri) {
+            let answer = call(v.scheme, v.hash, &v.n, v.e, &message, &v.signature);
+            assert_eq!(answer, MISMATCH, "{name}: another message");
+            continue;
+        }
         for message in [&message, &v.message[1..], b""] {
             let answer = call(v.scheme, v.hash, &v.n, v.e, message, &v.signature);
             assert_eq!(answer, MISMATCH, "{name}: another message");
@@ -281,6 +300,10 @@ fn verify_accepts_e_from_65537() {
     start_module();
     for v in valid() {
         for e in [65537, 65539, (1 << 32) + 1, u64::MAX] {
+            // The third alone under Miri, for the cost of each.
+            if cfg!(miri) && e != (1 << 32) + 1 {
+                continue;
+            }
             let expected = if e == v.e { Ok(()) } else { MISMATCH };
             assert_eq!(v.with(&v.n, e, &v.signature), expected, "{}: {e}", v.name());
         }
@@ -347,6 +370,10 @@ fn verify_refuses_short_modulus() {
             ("the least of its length", ends(&zero, 0x80, 1), MISMATCH),
             ("the greatest", ones, MISMATCH),
         ] {
+            // One accepted modulus under Miri, for the cost of each.
+            if cfg!(miri) && what == "the greatest" {
+                continue;
+            }
             assert_eq!(v.with(&n, v.e, &zero), answer, "{name}: {what}");
         }
     }
@@ -394,6 +421,10 @@ fn verify_refuses_signature_not_below_n() {
             ("s + n", sum(&v.signature, &v.n).unwrap(), INVALID),
             ("the greatest", [0xff].repeat(len), INVALID),
         ] {
+            // One value in range under Miri, for the cost of each.
+            if cfg!(miri) && matches!(what, "0" | "1") {
+                continue;
+            }
             assert_eq!(v.with(&v.n, v.e, &signature), answer, "{name}: {what}");
         }
     }
@@ -416,6 +447,11 @@ fn verify_refuses_message_longer_than_the_hash_accepts() {
         for hash in HASHES {
             let up_to_limit = longest(hash) - 7;
             for (before, answer) in [(up_to_limit, MISMATCH), (up_to_limit + 1, INVALID)] {
+                // Under Miri the hash of the signature alone gets as far as a
+                // mismatch, for the cost of each.
+                if cfg!(miri) && answer == MISMATCH && hash != v.hash {
+                    continue;
+                }
                 seam::preset_message_len(before);
                 let got = call(v.scheme, hash, &v.n, v.e, b"message", &v.signature);
                 assert_eq!(got, answer, "{}: {hash:?} after {before}", v.name());
@@ -602,6 +638,11 @@ fn internal_functions_answer_as_the_services() {
         let even = altered(&v.n, v.n.len() - 1);
         for scheme in SCHEMES {
             for hash in HASHES {
+                // The signature's own alone under Miri, for the cost of each.
+                let own = discriminant(&scheme) == discriminant(&v.scheme) && hash == v.hash;
+                if cfg!(miri) && !own {
+                    continue;
+                }
                 for (what, n, e, message, signature) in [
                     ("valid", &v.n, v.e, &v.message, &v.signature),
                     ("another message", &v.n, v.e, &another, &v.signature),
@@ -636,6 +677,12 @@ fn internal_functions_have_the_state_gate_alone() {
             for len in LENGTHS {
                 for hash in HASHES {
                     let (n, signature) = ([0xff].repeat(len), [0].repeat(len));
+                    // Under Miri one hash at 2048 bits gets as far as a
+                    // mismatch, for the cost of each.
+                    let computed = (len, hash) == (256, RsaHash::Sha256);
+                    if cfg!(miri) && expected == MISMATCH && !computed {
+                        continue;
+                    }
                     let got = call_internal(scheme, hash, &n, 65537, b"message", &signature);
                     assert_eq!(got, expected, "{scheme:?} {len} {hash:?}");
                     let restricted = matches!(

@@ -4,21 +4,18 @@
 //! ECDSA signing computes `k · G` with it, and ECDH computes `d · Q` with the
 //! same routine on another point.
 //!
-//! Fixed class = one fixed scalar, same every call.
+//! Fixed class = `short_scalar`, same every call.
 //! Random class = fresh 32-byte scalar per call.
 //!
 //! The function reduces its input mod `n` and refuses none, so every timed
 //! call does the same work.
 
+use super::short_scalar;
 use crate::measure::{RunConfig, run_target};
 use crate::stats::VerdictReport;
 use oxicrypt_ecdsa::p256_ecdsa::{PRIVATE_KEY_LEN, scalar_mul};
 
-/// Fixed scalar. Any non-zero canonical scalar works.
-const FIXED_SCALAR: [u8; PRIVATE_KEY_LEN] = [
-    0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10,
-    0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96, 0xa5, 0xb4, 0xc3, 0xd2, 0xe1, 0xf0,
-];
+const FIXED_SCALAR: [u8; PRIVATE_KEY_LEN] = short_scalar();
 
 /// Measure [`scalar_mul`] under the paired-class protocol and return the
 /// cropped t-test report.

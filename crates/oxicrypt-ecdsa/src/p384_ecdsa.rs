@@ -778,7 +778,24 @@ mod tests {
         run: || Ok(()),
     }];
 
+    /// A key for a test of another step than key generation: a generated one,
+    /// or the known-answer pair under Miri, for the cost of a generation
+    /// under interpretation.
+    fn any_key<R: Rbg>(rbg: &mut R) -> EcdsaP384PrivateKey {
+        if cfg!(miri) {
+            return EcdsaP384PrivateKey {
+                d: KAT_D,
+                q: KAT_PUBLIC_KEY,
+            };
+        }
+        EcdsaP384PrivateKey::generate(rbg).expect("generate ok")
+    }
+
+    /// Under Miri `tests` do not run, for their cost under interpretation.
     fn init_with_tests(tests: &[KatEntry]) -> Result<(), oxicrypt_module::Error> {
+        #[cfg(miri)]
+        crate::p256_keygen::tests::replace_the_seed_draw();
+        let tests = if cfg!(miri) { &[] } else { tests };
         oxicrypt_module::initialize_with_tests(UNSIGNED_TEST_BINARY, tests)
     }
 
@@ -827,7 +844,8 @@ mod tests {
         }
         let mut last = N;
         last[47] -= 1;
-        assert!(derive_public_key(&last).is_ok());
+        // Not under Miri, where the test of the known public key computes one.
+        assert!(cfg!(miri) || derive_public_key(&last).is_ok());
     }
 
     #[test]
@@ -859,6 +877,10 @@ mod tests {
             ("off the curve by x", flipped(48, 1), invalid),
             ("off the curve by y", flipped(96, 1), invalid),
         ] {
+            // One valid key under Miri, for the cost of each.
+            if cfg!(miri) && name == "valid" {
+                continue;
+            }
             assert_eq!(validate_public_key(&key), answer, "{name}");
         }
         for bits in 1..=u8::MAX {
@@ -908,12 +930,18 @@ mod tests {
             LAST_INVERSE.get()
         };
         let one: [u8; 48] = small(1);
-        let generator = derive_public_key(&one).unwrap();
-        assert_eq!(product(&KAT_D), Some(KAT_PUBLIC_KEY));
-        assert_eq!(product(&one), Some(generator));
-        assert_eq!(product(&above_n(1)), Some(generator));
+        let largest = Scalar384::from_bytes_reduced(&[0xff; 48]).to_bytes();
+        // One multiplication under Miri, for the cost of each.
+        assert_eq!(product(&N), None);
+        if !cfg!(miri) {
+            let generator = derive_public_key(&one).unwrap();
+            assert_eq!(product(&KAT_D), Some(KAT_PUBLIC_KEY));
+            assert_eq!(product(&one), Some(generator));
+            assert_eq!(product(&above_n(1)), Some(generator));
+            assert_eq!(product(&[0; 48]), None);
+            assert_eq!(product(&[0xff; 48]), derive_public_key(&largest).ok());
+        }
         for zero in [[0; 48], N] {
-            assert_eq!(product(&zero), None);
             assert_eq!(inverted(&zero), [0; 48]);
         }
         let two: [u8; 48] = small(2);
@@ -922,8 +950,6 @@ mod tests {
             let a = Scalar384::from_bytes(&reduced).unwrap();
             assert_eq!(a.mul(&inverse).to_bytes(), one);
         }
-        let largest = Scalar384::from_bytes_reduced(&[0xff; 48]).to_bytes();
-        assert_eq!(product(&[0xff; 48]), derive_public_key(&largest).ok());
         assert_eq!(inverted(&[0xff; 48]), inverted(&largest));
     }
 
@@ -984,7 +1010,12 @@ mod tests {
         // the identity.
         let mut one = [0; 48];
         one[47] = 1;
-        let generator = derive_public_key_guarded(&one).unwrap();
+        // Under Miri the cases that compute do not run, so neither does this.
+        let generator = if cfg!(miri) {
+            KAT_PUBLIC_KEY
+        } else {
+            derive_public_key_guarded(&one).unwrap()
+        };
         let minus_e = hash_message_to_scalar(KAT_MSG).unwrap().neg().to_bytes();
         let mut identity = with_r(&minus_e);
         identity[48..].copy_from_slice(&one);
@@ -993,7 +1024,11 @@ mod tests {
         let long = [0x5a; 300];
         let mut changed = long;
         changed[299] ^= 1;
-        let long_signature = sign_guarded(&KAT_D, &long, &KAT_K).unwrap();
+        let long_signature = if cfg!(miri) {
+            KAT_SIGNATURE
+        } else {
+            sign_guarded(&KAT_D, &long, &KAT_K).unwrap()
+        };
 
         let key = KAT_PUBLIC_KEY;
         let cases = [
@@ -1035,6 +1070,14 @@ mod tests {
         ];
         assert_eq!(cases.len(), 17);
         for (name, key, msg, sig, answer) in &cases {
+            // The refusals of 0 and of a key alone under Miri, by the service,
+            // for the cost of the arithmetic and of the key's validation.
+            if cfg!(miri) {
+                if *answer == invalid && !name.ends_with('n') {
+                    assert_eq!(verify(key, msg, sig), *answer, "{name}");
+                }
+                continue;
+            }
             assert_eq!(verify(key, msg, sig), *answer, "{name}");
             assert_eq!(verify_internal(key, msg, sig), *answer, "{name}, internal");
         }
@@ -1150,7 +1193,7 @@ mod tests {
             name: "ecdsa-p384-sha384",
             run: self_test,
         }]);
-        let sk = EcdsaP384PrivateKey::generate(&mut pct_drbg(b"p384-strong")).expect("generate ok");
+        let sk = any_key(&mut pct_drbg(b"p384-strong"));
         let drew = Error::Rbg(oxicrypt_module::RbgError::Uninstantiated);
         for (bits, expected, calls) in [(191, Error::RbgTooWeak, 0), (192, drew, 1)] {
             let mut rbg = ReportsStrength { bits, calls: 0 };
@@ -1160,12 +1203,15 @@ mod tests {
             );
             assert_eq!(rbg.calls, calls, "generate at {bits} bits");
 
-            let mut rbg = ReportsStrength { bits, calls: 0 };
-            assert_eq!(
-                EcdsaP384PrivateKey::from_bytes(&mut rbg, &KAT_D).err(),
-                Some(expected)
-            );
-            assert_eq!(rbg.calls, calls, "from_bytes at {bits} bits");
+            // Not under Miri, for the cost of a public key.
+            if !cfg!(miri) {
+                let mut rbg = ReportsStrength { bits, calls: 0 };
+                assert_eq!(
+                    EcdsaP384PrivateKey::from_bytes(&mut rbg, &KAT_D).err(),
+                    Some(expected)
+                );
+                assert_eq!(rbg.calls, calls, "from_bytes at {bits} bits");
+            }
 
             let mut rbg = ReportsStrength { bits, calls: 0 };
             assert_eq!(sk.sign_sha384(&mut rbg, b"p384 refusal"), Err(expected));
@@ -1195,7 +1241,7 @@ mod tests {
         assert!(oxicrypt_module::is_operational());
 
         let mut drbg = pct_drbg(b"p384-rejected-nonce");
-        let sk = EcdsaP384PrivateKey::generate(&mut drbg).expect("generate ok");
+        let sk = any_key(&mut drbg);
         let mut rbg = Draws {
             draws: &[[0xff; PRIVATE_KEY_LEN]],
             calls: 0,
@@ -1215,8 +1261,12 @@ mod tests {
         drbg.instantiate_from_module(b"p384-ctr256")
             .expect("drbg instantiates");
         assert_eq!(drbg.strength_bits(), 256);
-        let sk = EcdsaP384PrivateKey::generate(&mut drbg).expect("generate ok");
+        let sk = any_key(&mut drbg);
         let sig = sk.sign_sha384(&mut drbg, b"p384 ctr256").expect("sign ok");
+        // Not verified under Miri, for the cost of it.
+        if cfg!(miri) {
+            return;
+        }
         assert_eq!(
             verify(&sk.public_key().unwrap(), b"p384 ctr256", &sig),
             Ok(())

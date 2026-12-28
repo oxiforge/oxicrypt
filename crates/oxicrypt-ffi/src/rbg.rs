@@ -323,17 +323,24 @@ pub(crate) fn overlaps_handle<T>(ptr: *const u8, len: usize, handle: *const T) -
     shares_byte((ptr.addr(), len), (handle.addr(), size_of::<T>()))
 }
 
-/// Borrows an optional caller input, which may be NULL only with length 0.
-/// A NULL pointer with a non-zero length, or a range [`out_of_range`]
-/// refuses, returns `InvalidInput`.
+/// Checks the range of an optional caller input, which may be NULL only with
+/// length 0. A NULL pointer with a non-zero length, or a range
+/// [`out_of_range`] refuses, returns `InvalidInput`.
+pub(crate) fn optional_range(ptr: *const u8, len: usize) -> Result<(), R> {
+    if out_of_range(ptr, len) || (ptr.is_null() && len > 0) {
+        return Err(R::InvalidInput);
+    }
+    Ok(())
+}
+
+/// Borrows an optional caller input whose range [`optional_range`] accepts,
+/// and returns its error for any other.
 ///
 /// # Safety
 ///
 /// A non-NULL `ptr` must be valid for reads of `len` bytes for `'a`.
 pub(crate) unsafe fn optional_input<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], R> {
-    if out_of_range(ptr, len) || (ptr.is_null() && len > 0) {
-        return Err(R::InvalidInput);
-    }
+    optional_range(ptr, len)?;
     if len == 0 {
         return Ok(&[]);
     }

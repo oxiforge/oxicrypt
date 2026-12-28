@@ -34,6 +34,10 @@ fn verification_entries_cover_each_size() {
     for (entry, _) in entries {
         passes(entry);
     }
+    // Not under Miri, for the cost of each verification.
+    if cfg!(miri) {
+        return;
+    }
     for (_, faulted) in entries {
         for (entry, bytes) in entries {
             seam::fail_self_test(faulted);
@@ -56,7 +60,8 @@ fn each_stored_signature_verifies() {
             core::mem::discriminant(&size)
         );
         assert_eq!(known.verify(&known.signature), Ok(()), "{K}");
-        for bit in 0..8 {
+        // One bit under Miri, for the cost of each verification.
+        for bit in 0..if cfg!(miri) { 1 } else { 8 } {
             let mut altered = known.signature;
             altered[K - 1] ^= 1 << bit;
             assert_eq!(known.verify(&altered), MISMATCH, "{K}: bit {bit}");

@@ -96,7 +96,7 @@ skip_exact() {
   for name in "$@"; do filter="$filter and not test(=$name)"; done
   echo "$filter"
 }
-every=(base sha hmac xof aes records cmac ffi)
+every=(base sha hmac xof aes records cmac ffi ecc rsa)
 [ $# -gt 0 ] || { echo "usage: $me <part>... | all" >&2; exit 2; }
 parts=("$@")
 if [ "$*" = all ]; then parts=("${every[@]}"); fi
@@ -153,6 +153,145 @@ const FFI: &str = r#"  local skipped='^(rbg::tests::(drbg_header_statements|no_r
     'secret_eq::tests::secret_eq_refuses_before_the_module_is_operational$' \
     'secret_eq::tests::secret_eq_refuses_in_the_error_state$'"#;
 
+/// The part `ecc`, with the names it skips and the cases it runs in place.
+const ECC: &str = r#"  OXICRYPT_STATE_GUARD_CHILD=1 MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \
+    run -p oxicrypt-ecdsa -p oxicrypt-ecdh -p oxicrypt-ffi --features fault-injection --lib \
+    --run-ignored all -E "(not package(oxicrypt-ffi) or test(/^ecc::/)) and $(skip_exact \
+    ecdh::key_is_wiped_on_every_return \
+    ecdh::tests::a_failed_known_answer_test_fails_initialization \
+    ecdh::tests::a_generated_pair_is_d_and_its_public_key \
+    ecdh::tests::the_gate_comes_first_and_is_the_curves_own \
+    ecdh::tests::the_pairwise_test_compares_the_two_secrets \
+    ecdh::tests::the_testing_interface_answers_during_the_self_tests \
+    ecdh::tests::counted::a_failed_conditional_test_wipes_the_pair_and_stops_the_module \
+    ecdh::tests::counted::a_pair_is_refused_and_wiped_after_the_module_fails \
+    ecdh::tests::counted::an_error_of_key_generation_precedes_the_final_state_check \
+    ecdh::tests::counted::shared_secret_refused_after_error_state \
+    p256_ecdsa::tests::each_known_answer_test_is_of_its_own_curve \
+    p256_ecdsa::tests::from_bytes_of_the_kat_scalar_derives_its_public_key_and_signs \
+    p256_ecdsa::tests::generate_then_sign_and_verify_roundtrips \
+    p256_ecdsa::tests::pairwise_consistency_rejects_a_foreign_public_key \
+    p256_ecdsa::tests::self_test_needs_both_answers \
+    p256_ecdsa::tests::self_test_passes \
+    p256_point::tests::scalar_mul_by_n_minus_one_is_minus_g \
+    p256_point::tests::scalar_mul_by_one_is_point \
+    p256_point::tests::scalar_mul_by_zero_is_identity \
+    p384_ecdsa::tests::generate_then_sign_and_verify_roundtrips \
+    p384_ecdsa::tests::pairwise_consistency_rejects_a_foreign_public_key \
+    p384_ecdsa::tests::public_api_gated_on_operational \
+    p384_ecdsa::tests::self_test_needs_both_answers \
+    p384_ecdsa::tests::self_test_passes \
+    p384_point::tests::scalar_mul_by_n_minus_one_is_minus_g \
+    p384_point::tests::scalar_mul_by_one_is_point \
+    p384_point::tests::scalar_mul_by_zero_is_identity \
+    tests::rfc5903 \
+    tests::shared_secret_wipes_on_drop \
+    ecc::deprecated_functions_refuse \
+    ecc::tests::c_verify_gives_no_verdict_after_error_state \
+    ecc::tests::verify_reads_the_whole_message \
+    ecc::ecdh_tests::ecdh_handle_is_consumed \
+    ecc::ecdh_tests::ecdh_handle_of_another_kind_is_left_alone \
+    ecc::ecdh_tests::ecdh_generate_walks_the_order_of_checks \
+    ecc::ecdh_tests::faults::ecdh_generate_failures \
+    ecc::ecdh_tests::faults::ecdh_generate_without_memory \
+    ecc::ecdh_tests::faults::ecdh_shared_secret_refused_after_error_state)"
+  require p{256,384}_{ecdsa,field,keygen,point,scalar}::tests:: ecdh::tests:: \
+    signed_digits::tests:: wipe::tests:: tests:: \
+    'ecc::verify_codes$' ecc::tests:: ecc::ecdh_tests::ecdh_ \
+    'ecc::ecdh_tests::faults::ecdh_every_end_of_a_handle_wipes_the_key$'
+  local name case
+  while IFS='|' read -r name case; do
+    OXICRYPT_ECDH_CASE="$case" MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_ECDH_CASE \
+      run -p oxicrypt-ecdsa --features fault-injection --lib -E "test(=$name)" </dev/null
+    require_count 1
+  done <<'RUNS'
+ecdh::key_is_wiped_on_every_return|a valid and an invalid peer key
+ecdh::key_is_wiped_on_every_return|a refusing profile
+ecdh::key_is_wiped_on_every_return|the error state
+ecdh::tests::counted::an_error_of_key_generation_precedes_the_final_state_check|p256 generator
+ecdh::tests::counted::an_error_of_key_generation_precedes_the_final_state_check|p384 generator
+ecdh::tests::counted::shared_secret_refused_after_error_state|p256 invalid
+ecdh::tests::counted::shared_secret_refused_after_error_state|p384 invalid
+ecdh::tests::counted::shared_secret_refused_after_error_state|p256 internal invalid
+ecdh::tests::counted::shared_secret_refused_after_error_state|p384 internal invalid
+ecdh::tests::the_gate_comes_first_and_is_the_curves_own|cnsa 1.0
+ecdh::tests::the_gate_comes_first_and_is_the_curves_own|cnsa 2.0
+ecdh::tests::the_gate_comes_first_and_is_the_curves_own|cnsa 2.0 in the error state
+ecdh::tests::the_testing_interface_answers_during_the_self_tests|both curves
+RUNS
+  while IFS='|' read -r name case; do
+    OXICRYPT_STATE_GUARD_CHILD="$case" MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \
+      run -p oxicrypt-ffi --features fault-injection --lib -E "test(=$name)" </dev/null
+    require_count 1
+  done <<'RUNS'
+ecc::deprecated_functions_refuse|Unrestricted
+ecc::deprecated_functions_refuse|Cnsa1
+ecc::deprecated_functions_refuse|Cnsa2
+ecc::deprecated_functions_refuse|Migration
+ecc::ecdh_tests::ecdh_handle_is_consumed|unrestricted
+ecc::ecdh_tests::ecdh_handle_is_consumed|refusing profile
+ecc::ecdh_tests::ecdh_handle_of_another_kind_is_left_alone|unrestricted
+ecc::ecdh_tests::ecdh_generate_walks_the_order_of_checks|unrestricted
+ecc::ecdh_tests::ecdh_generate_walks_the_order_of_checks|cnsa1
+ecc::ecdh_tests::faults::ecdh_generate_failures|P-256: rejected draws
+ecc::ecdh_tests::faults::ecdh_generate_failures|P-256: reseed busy
+ecc::ecdh_tests::faults::ecdh_generate_failures|P-384: rejected draws
+ecc::ecdh_tests::faults::ecdh_generate_failures|P-384: reseed busy
+ecc::ecdh_tests::faults::ecdh_generate_without_memory|unrestricted
+ecc::ecdh_tests::faults::ecdh_generate_without_memory|cnsa1
+RUNS"#;
+
+/// The part `rsa`, with the names it skips and the cases it runs in place.
+const RSA: &str = r#"  run -p oxicrypt-rsa --features fault-injection --lib --run-ignored all -E "test(verify) and $(skip_exact \
+    rsa3072::tests::pkcs1_v15_sign_verify_roundtrip \
+    rsa3072::tests::pkcs1_v15_verify_rejects_tampered_sig \
+    rsa3072::tests::pss_sign_verify_roundtrip \
+    rsa3072::tests::pss_verify_rejects_wrong_msg \
+    rsa4096::tests::pkcs1_v15_sign_verify_roundtrip \
+    rsa4096::tests::pkcs1_v15_verify_rejects_tampered_sig \
+    rsa4096::tests::pss_sign_verify_roundtrip \
+    rsa4096::tests::pss_verify_rejects_wrong_msg \
+    tests::generate_then_pss_sign_and_verify \
+    tests::private_key_sign_pss_then_public_verify \
+    tests::pss_sign_verify_roundtrips_across_salts_and_messages \
+    tests::sign_then_verify_roundtrips_for_multiple_messages \
+    verify::profile::each_profile_admits_its_services \
+    verify::profile::sha384_verifies_under_cnsa1 \
+    verify::tests::internal_functions_have_the_state_gate_alone \
+    verify::tests::internal_state_check_holds_for_every_hash \
+    verify::tests::internal_state_check_precedes_the_verdict \
+    verify::tests::verify_gate_precedes_the_inputs \
+    verify::tests::verify_state_check_holds_for_every_hash \
+    verify::tests::verify_state_check_precedes_the_verdict)"
+  require verify::encoding:: verify::kats:: verify::tests::
+  OXICRYPT_STATE_GUARD_CHILD=1 MIRIFLAGS=-Zmiri-disable-isolation \
+    run -p oxicrypt-ffi --features fault-injection --lib --run-ignored all \
+    -E "test(/^rsa::verify_tests::/) and $(skip_exact \
+    rsa::verify_tests::c_verify_gives_no_verdict_after_error_state \
+    rsa::verify_tests::verify_codes_under_a_refusing_profile \
+    rsa::verify_tests::verify_reads_the_whole_message)"
+  require 'rsa::verify_tests::verify_codes$'
+  local name case
+  while IFS='|' read -r name case; do
+    OXICRYPT_RSA_VERIFY_CASE="$case" MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_RSA_VERIFY_CASE \
+      run -p oxicrypt-rsa --features fault-injection --lib -E "test(=verify::$name)" </dev/null
+    require_count 1
+  done <<'RUNS'
+profile::each_profile_admits_its_services|Unrestricted
+profile::each_profile_admits_its_services|CNSA 1.0
+profile::each_profile_admits_its_services|CNSA 2.0
+profile::each_profile_admits_its_services|Migration
+profile::sha384_verifies_under_cnsa1|CNSA 1.0
+tests::internal_functions_have_the_state_gate_alone|once
+tests::verify_gate_precedes_the_inputs|once
+RUNS
+  for case in Cnsa1 Cnsa2 Migration; do
+    OXICRYPT_STATE_GUARD_CHILD="$case" MIRIFLAGS=-Zmiri-disable-isolation \
+      run -p oxicrypt-ffi --features fault-injection --lib \
+      -E 'test(=rsa::verify_tests::verify_codes_under_a_refusing_profile)'
+    require_count 1
+  done"#;
+
 /// The lines of `lines` outside the bodies of the parts.
 fn frame(lines: &[String]) -> Vec<String> {
     let mut out = Vec::new();
@@ -203,6 +342,8 @@ fn script_faults(text: &str) -> Vec<String> {
             "base" => BASE_END,
             "records" => RECORDS,
             "ffi" => FFI,
+            "ecc" => ECC,
+            "rsa" => RSA,
             _ => "",
         });
         let Some(plain) = body.strip_suffix(&form[..]) else {
@@ -278,7 +419,25 @@ fn miri_script_runs_the_named_tests() {
             "",
             form("ffi"),
         ),
-        ("  OXICRYPT_STATE_GUARD_CHILD=1 ", "  ", form("ffi")),
+        (
+            "  OXICRYPT_STATE_GUARD_CHILD=1 MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \\\n    run -p oxicrypt-ffi --features fault-injection --lib --run-ignored all \\\n    -E \"test(/$modules/)",
+            "  MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \\\n    run -p oxicrypt-ffi --features fault-injection --lib --run-ignored all \\\n    -E \"test(/$modules/)",
+            form("ffi"),
+        ),
+        (
+            "    p256_ecdsa::tests::self_test_passes \\\n",
+            "    p256_ecdsa::tests::self_test_passes \\\n    ecdh::tests::rfc5903_in_both_directions \\\n",
+            form("ecc"),
+        ),
+        ("    'ecc::verify_codes$' ", "    ", form("ecc")),
+        ("ecc::deprecated_functions_refuse|Cnsa1\n", "", form("ecc")),
+        (
+            "    verify::tests::verify_gate_precedes_the_inputs \\\n",
+            "    verify::tests::verify_gate_precedes_the_inputs \\\n    verify::tests::verify_refuses_even_e \\\n",
+            form("rsa"),
+        ),
+        (" verify::kats:: ", " ", form("rsa")),
+        ("  for case in Cnsa1 Cnsa2 ", "  for case in ", form("rsa")),
         (
             "\npart_sha() {\n",
             "\npart_sha() {\n  set +e\n",
@@ -313,7 +472,7 @@ fn miri_job(parts: &[&str]) -> String {
         "name: \"Miri: ${{{{ matrix.part }}}}\" runs-on: ubuntu-latest needs: scope \
          if: ${{{{ !cancelled() && (needs.scope.outputs.jobs == '' || \
          contains(needs.scope.outputs.jobs, ',miri,')) }}}} \
-         timeout-minutes: 90 strategy: fail-fast: false matrix: part: [{}] steps: - uses: actions/checkout@v4 \
+         timeout-minutes: 180 strategy: fail-fast: false matrix: part: [{}] steps: - uses: actions/checkout@v4 \
          - id: part env: PARTS: ${{{{ needs.scope.outputs.miri }}}} run: | if [ \"${{{{ needs.scope.result }}}}\" = success ] \\ \
          && [[ \" $PARTS \" != *\" ${{{{ matrix.part }}}} \"* ]]; then \
          echo \"nothing this part is built from changed — skipping (scripts/gate-scope.sh)\" \
@@ -497,6 +656,69 @@ fn tested_by_miri(scope: &str) -> BTreeMap<String, Crates> {
     scope_list(&lines.join("\n"), "miri_scope")
 }
 
+/// The faults of the list `miri_readers` of the scope script `scope`: a part of
+/// the Miri script `miri` that turns Miri's isolation off and is not in the
+/// list, or the reverse, and a path that the C interface's verification tests,
+/// `source`, do not name.
+fn reader_faults(scope: &str, miri: &str, source: &str) -> Vec<String> {
+    let listed = scope_list(scope, "miri_readers");
+    let open: Crates = miri
+        .split("\npart_")
+        .skip(1)
+        .filter(|part| part.contains("-Zmiri-disable-isolation"))
+        .filter_map(|part| Some(part.split_once("()")?.0.to_owned()))
+        .collect();
+    let names: Crates = listed.keys().cloned().collect();
+    let mut faults: Vec<String> = open
+        .symmetric_difference(&names)
+        .map(|part| format!("{part} is not in both"))
+        .collect();
+    faults.extend(
+        listed
+            .values()
+            .flatten()
+            .filter(|path| !source.contains(&format!("/{path}/")))
+            .map(|path| format!("no test names {path}")),
+    );
+    faults
+}
+
+/// The parts of the Miri script that open files are those `miri_readers` lists,
+/// each with a path that their tests name.
+#[test]
+fn miri_readers_are_listed() {
+    let read = |path: &str| std::fs::read_to_string(repo_root().join(path)).expect(path);
+    let scope = read("scripts/gate-scope.sh");
+    let miri = read("scripts/run-miri.sh");
+    let source = read("crates/oxicrypt-ffi/src/rsa/verify_tests.rs");
+    assert_eq!(reader_faults(&scope, &miri, &source), [""; 0]);
+    let line = "\nrsa      vendor/nist/";
+    for (scope, miri, expected) in [
+        (
+            changed(&scope, line, "\nrsa      vendor/other/"),
+            miri.clone(),
+            "no test names",
+        ),
+        (
+            changed(&scope, line, "\necc      vendor/nist/"),
+            miri.clone(),
+            "ecc is not in both",
+        ),
+        (
+            scope.clone(),
+            changed(
+                &miri,
+                "\npart_xof() {\n",
+                "\npart_xof() {\n  # -Zmiri-disable-isolation\n",
+            ),
+            "xof is not in both",
+        ),
+    ] {
+        let faults = reader_faults(&scope, &miri, &source);
+        assert!(faults.iter().any(|f| f.starts_with(expected)), "{faults:?}");
+    }
+}
+
 /// The workspace crates that `package` is built from, itself among them, with
 /// every feature, target and kind of dependency.
 ///
@@ -532,16 +754,18 @@ fn built_from(package: &str) -> Crates {
 
 /// The files of `oxicrypt-ffi` that hold the functions its Miri tests and its
 /// Kani proofs call, and those tests.
-const FFI_FILES: [&str; 7] = [
+const FFI_FILES: [&str; 9] = [
     "aes.rs",
     "drbg.rs",
+    "ecc.rs",
     "handle.rs",
     "hash.rs",
     "rbg.rs",
+    "rsa.rs",
     "secret_eq.rs",
     "settings_tests.rs",
 ];
-const FFI_DIRS: [&str; 2] = ["aes", "hash"];
+const FFI_DIRS: [&str; 4] = ["aes", "ecc", "hash", "rsa"];
 
 const FFI_SOURCES: &str = "crates/oxicrypt-ffi/src";
 

@@ -581,6 +581,24 @@ pub unsafe extern "C" fn oxi_rsa_pss_verify_4096_sha512(
     unsafe { verify(pss_verify_4096, Sha512, n_ptr, e, msg_ptr, msg_len, sig_ptr) }
 }
 
+#[cfg(kani)]
+mod proofs {
+    use crate::proofs::signed_message_ranges_are_the_contract;
+
+    /// The pointer and length checks of the eighteen functions, which all go
+    /// through [`super::verify`], accept exactly the arguments the contract
+    /// states, at each of the three sizes.
+    ///
+    /// Bound: none. Every address and the length of the message are any
+    /// `usize` of the 64-bit target the proof runs on.
+    #[kani::proof]
+    fn rsa_verify_arguments_are_checked() {
+        signed_message_ranges_are_the_contract::<256, 256>();
+        signed_message_ranges_are_the_contract::<384, 384>();
+        signed_message_ranges_are_the_contract::<512, 512>();
+    }
+}
+
 #[cfg(test)]
 mod signatures;
 /// The tests of the eighteen functions.

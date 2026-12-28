@@ -29,8 +29,10 @@ set -euo pipefail
 targets='
 aes_handles      oxicrypt-ffi      3600  2048
 drbg_handles     oxicrypt-ffi      3600  2048
+ecc_handles      oxicrypt-ffi      3600  1024
 hash_handles     oxicrypt-ffi      3600  2048
 module_settings  oxicrypt-ffi      3600  2048
+rsa_handles      oxicrypt-ffi      3600  1024
 estimators       oxicrypt-maxwell  45    4096
 '
 

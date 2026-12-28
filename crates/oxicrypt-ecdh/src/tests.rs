@@ -143,10 +143,15 @@ fn self_test_vectors_are_in_range() {
     }
     assert!(!in_range(&one(), &n_less_1));
     assert!(!in_range(&n_less_1, &n_less_1));
+    // No public key under Miri, for the cost of each.
+    let keys = if cfg!(miri) { 0 } else { 2 };
     for q in [
         vectors::P256_INITIATOR_PUBLIC,
         vectors::P256_RESPONDER_PUBLIC,
-    ] {
+    ]
+    .into_iter()
+    .take(keys)
+    {
         assert!(compute_shared_secret_p256_internal(&one(), &q).is_ok());
         let mut off_curve = q;
         off_curve[1] ^= 1;
@@ -165,7 +170,10 @@ fn self_test_vectors_are_in_range() {
     for q in [
         vectors::P384_INITIATOR_PUBLIC,
         vectors::P384_RESPONDER_PUBLIC,
-    ] {
+    ]
+    .into_iter()
+    .take(keys)
+    {
         assert!(compute_shared_secret_p384_internal(&one(), &q).is_ok());
         let mut off_curve = q;
         off_curve[1] ^= 1;
@@ -181,8 +189,9 @@ fn generator_error_wipes_and_stays_operational() {
     start_module();
     let error = Some(Error::Rbg(RbgError::ReseedRequired));
 
+    // Under Miri the failing generator alone, for the cost of a generation.
     let d = &vectors::P256_INITIATOR_PRIVATE;
-    assert!(generate_keypair_p256(&mut Gives { d, fails: false }).is_ok());
+    assert!(cfg!(miri) || generate_keypair_p256(&mut Gives { d, fails: false }).is_ok());
     let (answer, wiped) = wiped_by(|| generate_keypair_p256(&mut Gives { d, fails: true }));
     assert_eq!(answer.err(), error);
     let expected = WipedBytes {
@@ -195,7 +204,7 @@ fn generator_error_wipes_and_stays_operational() {
     assert!(is_operational());
 
     let d = &vectors::P384_INITIATOR_PRIVATE;
-    assert!(generate_keypair_p384(&mut Gives { d, fails: false }).is_ok());
+    assert!(cfg!(miri) || generate_keypair_p384(&mut Gives { d, fails: false }).is_ok());
     let (answer, wiped) = wiped_by(|| generate_keypair_p384(&mut Gives { d, fails: true }));
     assert_eq!(answer.err(), error);
     let expected = WipedBytes {

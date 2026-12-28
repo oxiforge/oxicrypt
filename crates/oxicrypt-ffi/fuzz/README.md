@@ -1,6 +1,6 @@
 # oxicrypt-ffi fuzz targets
 
-A cargo-fuzz crate, outside the main workspace, that fuzzes the C interface through the static library `liboxicrypt_ffi.a`. Its targets are `drbg_handles`, `aes_handles`, `hash_handles` and `module_settings`. `fuzz_targets/shared.rs` holds what they share.
+A cargo-fuzz crate, outside the main workspace, that fuzzes the C interface through the static library `liboxicrypt_ffi.a`. Its targets are `drbg_handles`, `aes_handles`, `hash_handles`, `ecc_handles`, `rsa_handles` and `module_settings`. `fuzz_targets/shared.rs` holds what they share.
 
 ## Running a target
 
@@ -19,6 +19,14 @@ crates/oxicrypt-ffi/fuzz/run-hash-handles.sh <dir> [libFuzzer argument ...]
 crates/oxicrypt-ffi/fuzz/run-hash-handles.sh <dir> -max_total_time=3600
 crates/oxicrypt-ffi/fuzz/run-hash-handles.sh --coverage <dir>
 
+crates/oxicrypt-ffi/fuzz/run-ecc-handles.sh <dir> [libFuzzer argument ...]
+crates/oxicrypt-ffi/fuzz/run-ecc-handles.sh <dir> -max_total_time=3600
+crates/oxicrypt-ffi/fuzz/run-ecc-handles.sh --coverage <dir>
+
+crates/oxicrypt-ffi/fuzz/run-rsa-handles.sh <dir> [libFuzzer argument ...]
+crates/oxicrypt-ffi/fuzz/run-rsa-handles.sh <dir> -max_total_time=3600
+crates/oxicrypt-ffi/fuzz/run-rsa-handles.sh --coverage <dir>
+
 crates/oxicrypt-ffi/fuzz/run-module-settings.sh <dir> [libFuzzer argument ...]
 crates/oxicrypt-ffi/fuzz/run-module-settings.sh <dir> -max_total_time=3600
 crates/oxicrypt-ffi/fuzz/run-module-settings.sh --coverage <dir>
@@ -26,7 +34,7 @@ crates/oxicrypt-ffi/fuzz/run-module-settings.sh --coverage <dir>
 
 `scripts/run-gates.py` runs each target that a change can reach once, before the change is complete, through `scripts/run-fuzz.sh <target>`. That script takes a fresh directory, lets the target run for 3,600 seconds, checks how the run ended, runs `--coverage` on the corpus it made, and deletes the directory. It calls the target's script with `--build`, which builds and signs both copies and runs neither, and then with `--built`, which runs one without a build.
 
-`<dir>` must lie outside the source tree, and each target needs its own. It holds the key pair (`keys/`), the signed targets (`bin/`), the corpus (`corpus/`, which `run-aes-handles.sh`, `run-hash-handles.sh` and `run-module-settings.sh` start with 256 random inputs when it is empty), crash inputs (`artifacts/`) and, after `--coverage`, the per-function call counts of the corpus (`coverage/functions.txt`). `--coverage` exits non-zero, and names them, when the corpus never enters a function of the target's family that `include/oxicrypt.h` declares. Delete `<dir>` when the run is over: it holds a private key.
+`<dir>` must lie outside the source tree, and each target needs its own. It holds the key pair (`keys/`), the signed targets (`bin/`), the corpus (`corpus/`, which every script but `run-drbg-handles.sh` starts with 256 random inputs when it is empty), crash inputs (`artifacts/`) and, after `--coverage`, the per-function call counts of the corpus (`coverage/functions.txt`). `--coverage` exits non-zero, and names them, when the corpus never enters a function of the target's family that `include/oxicrypt.h` declares. Delete `<dir>` when the run is over: it holds a private key.
 
 Requires a nightly toolchain and `cargo-fuzz`, and for `--coverage` the `llvm-tools` component and `python3`.
 
@@ -89,6 +97,45 @@ Not covered:
 - `Internal = 255`: AddressSanitizer stops the run when an allocation fails.
 - Handles used by two threads, or inherited across a fork.
 - `InvalidInput = 5` for a message past its length bound, of at least 2^61 − 65 bytes.
+
+## ecc_handles
+
+Drives the ten `oxi_ecdh_*` functions of `include/oxicrypt.h`, the four retired ones included, and the two ECDSA verification functions over sequences of calls decoded from the input. Key handles are live, NULL or of the other curve. DRBG handles are live, held, NULL, never instantiated or, for P-384, too weak. Pointers are NULL, ranges pass the end of the address space, a message is longer than `PTRDIFF_MAX`, and buffers overlap each other or a handle, up to its last byte. A public key is one of several points of the curve, the same with a byte changed, zeros, ones, or any bytes. A signature `(r, s)` is one of the two known of each curve, or `(r, n - s)` for it, with the same changes.
+
+The target predicts the code of every call from the header's order of checks, and fails when the call returns any other. It decides from the equation of the curve whether a public key is valid. It takes a signature for a mismatch when it is none of the known ones, on the assumption that an input never holds another key, message and signature that verify. It also fails when:
+
+- a failed call writes to an output, or any call writes to an input or outside its outputs;
+- a shared-secret call on a key of its curve leaves the handle live, its pointer other than NULL, or a byte of the handle not zeroized;
+- a call or a free on a key of the other curve, a refused key generation on a DRBG handle, or a retired function changes a byte of the handle;
+- a shared-secret call succeeds and writes no secret, or two keys do not agree on their shared secret, each computed from the other's public key;
+- a verification accepts anything but the known signatures.
+
+An input ends once at least four of its calls have generated a key, computed a shared secret or verified a signature, which bounds its time.
+
+Not covered:
+
+- `AlgorithmRestricted = 6` from a function that is not retired, and `NotOperational = 1`: the target runs under profile 0, Unrestricted, on an operational module.
+- `RbgOutputRejected = 35`, `ConditionalTestFailed = 3` and `EntropyUnavailable = 33`, and a DRBG whose reseed is due: the DRBG draws from a fixed seed stream and is not used long enough to need a reseed.
+- `Internal = 255`: AddressSanitizer stops the run when an allocation fails.
+- Handles used by two threads, or inherited across a fork.
+- `InvalidInput = 5` for a message past the hash function's length bound.
+- An error common to both sides of a key agreement. The known-answer tests of `oxicrypt-ecdh` cover it.
+
+The tests in `crates/oxicrypt-ffi/src/ecc/` reach the codes of the first three.
+
+## rsa_handles
+
+Drives the eighteen RSA verification functions of `include/oxicrypt.h`, `oxi_rsa_pkcs1_v15_verify_*` and `oxi_rsa_pss_verify_*`, over sequences of calls decoded from the input. The modulus, the public exponent, the message and the signature are those of a valid signature, changed, replaced, or, for the signature, the same number plus the modulus. Pointers are NULL, ranges pass the end of the address space, a message is longer than `PTRDIFF_MAX`, and buffers overlap each other.
+
+The target predicts the code of every call from the header's order of checks, and fails when the call returns any other, so a verification that accepts anything but the known signature fails it. The assumption is that an input never holds another valid signature, which takes the private key to make. It also fails when a call writes to an input.
+
+The valid signatures are those of the empty message in `crates/oxicrypt-ffi/src/rsa/signatures.rs`, one for each function, made with OpenSSL under the exponent 2^64 − 1.
+
+Not covered:
+
+- `AlgorithmRestricted = 6` and `NotOperational = 1`: the target runs under profile 0, Unrestricted, on an operational module.
+- `InvalidInput = 5` for a message past the hash function's length bound.
+- A valid signature of a message that is not empty. The tests in `crates/oxicrypt-ffi/src/rsa/` verify some.
 
 ## module_settings
 

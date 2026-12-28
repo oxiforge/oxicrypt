@@ -3161,21 +3161,21 @@ mod tests;
 /// Kani proofs of the pointer and header checks, run by
 /// `cargo kani -p oxicrypt-ffi`.
 #[cfg(kani)]
-mod proofs {
+pub(crate) mod proofs {
     use super::*;
     use core::ptr::{without_provenance, without_provenance_mut};
 
     /// One caller range as the contract states it.
     #[derive(Clone, Copy)]
-    struct Range {
-        addr: usize,
-        len: usize,
-        writable: bool,
-        required: bool,
+    pub(crate) struct Range {
+        pub(crate) addr: usize,
+        pub(crate) len: usize,
+        pub(crate) writable: bool,
+        pub(crate) required: bool,
     }
 
     impl Range {
-        fn any(writable: bool, required: bool) -> Self {
+        pub(crate) fn any(writable: bool, required: bool) -> Self {
             Self {
                 addr: kani::any(),
                 len: kani::any(),
@@ -3202,7 +3202,7 @@ mod proofs {
     /// `result` is `Ok` exactly when every range is valid and no writable one
     /// meets another, `NullPointer` exactly when a required one is NULL, and
     /// `InvalidInput` otherwise.
-    fn is_the_contract(result: Result<(), R>, ranges: &[Range]) {
+    pub(crate) fn is_the_contract(result: Result<(), R>, ranges: &[Range]) {
         let mut valid = true;
         let mut null = false;
         for (i, a) in ranges.iter().enumerate() {

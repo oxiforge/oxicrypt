@@ -672,7 +672,7 @@ type InFamily = fn(&str) -> bool;
 
 /// The families of C functions that a fuzz target drives whole, by the name
 /// of the target's runner, each with the test of a name for the family.
-const FUZZED: [(&str, InFamily); 4] = [
+const FUZZED: [(&str, InFamily); 6] = [
     ("run-aes-handles.sh", |name| name.starts_with("oxi_aes_")),
     ("run-drbg-handles.sh", |name| {
         [
@@ -683,6 +683,9 @@ const FUZZED: [(&str, InFamily); 4] = [
         ]
         .iter()
         .any(|family| name.starts_with(family))
+    }),
+    ("run-ecc-handles.sh", |name| {
+        name.starts_with("oxi_ecdh_") || name.starts_with("oxi_ecdsa_") && name.ends_with("_verify")
     }),
     ("run-hash-handles.sh", is_family_name),
     ("run-module-settings.sh", |name| {
@@ -696,6 +699,9 @@ const FUZZED: [(&str, InFamily); 4] = [
             "oxi_secret_eq",
         ]
         .contains(&name)
+    }),
+    ("run-rsa-handles.sh", |name| {
+        name.starts_with("oxi_rsa_") && name.contains("_verify_")
     }),
 ];
 

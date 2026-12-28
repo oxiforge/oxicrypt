@@ -208,6 +208,23 @@ pub(crate) mod tests {
         assert!(oxicrypt_module::is_operational());
     }
 
+    /// Replaces the seed path's draw for Miri, which cannot run the entropy
+    /// source's counter reads: each draw gives another byte pattern.
+    #[cfg(miri)]
+    pub(crate) fn replace_the_seed_draw() {
+        use core::sync::atomic::{AtomicU8, Ordering};
+        fn draw(out: &mut [u8]) -> Result<(), RbgError> {
+            static DRAWS: AtomicU8 = AtomicU8::new(0);
+            let mut x = DRAWS.fetch_add(1, Ordering::SeqCst);
+            for byte in out {
+                x = x.wrapping_mul(29).wrapping_add(113);
+                *byte = x;
+            }
+            Ok(())
+        }
+        oxicrypt_drbg::seam::set_get_entropy(draw);
+    }
+
     /// `N` bytes from the hexadecimal string `hex`.
     pub(crate) fn bytes<const N: usize>(hex: &str) -> [u8; N] {
         assert_eq!(hex.len(), 2 * N);

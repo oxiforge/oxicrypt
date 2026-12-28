@@ -403,18 +403,22 @@ were discovered and fixed by this harness. For the comparison of secret values,
 
 Kani proofs, run by hand, cover single functions of AES (XTS and the TLS
 records included), CMAC, the hash functions and `oxicrypt-module`, and the C
-interface's address-range checks, not the whole module;
+interface's checks of address ranges and of handles, not the whole module;
 [`prd/aes.md`](prd/aes.md#memory-safety-and-verification),
-[`prd/hash-and-hmac.md`](prd/hash-and-hmac.md#memory-safety-and-verification)
-and [`prd/module.md`](prd/module.md#memory-safety-and-verification)
-have the lists and the limits. Under Miri, CI runs tests of AES and its TLS
-records, CMAC, DRBG, hash, SHAKE and HMAC, of the accelerated implementations,
-of the module's acceleration setting and comparison of secret values, and of
-the zeroization and platform crates. The C interface has
+[`prd/hash-and-hmac.md`](prd/hash-and-hmac.md#memory-safety-and-verification),
+[`prd/module.md`](prd/module.md#memory-safety-and-verification),
+[`prd/ecdh-ecdsa.md`](prd/ecdh-ecdsa.md#memory-safety-and-verification)
+and [`prd/rsa.md`](prd/rsa.md#memory-safety-and-verification)
+say what each covers and its limits. Under Miri, CI runs tests of AES and its TLS
+records, CMAC, DRBG, hash, SHAKE and HMAC, of ECDSA, ECDH and RSA signature
+verification, of the accelerated implementations, of the module's acceleration
+setting and comparison of secret values, and of the zeroization and platform
+crates. The C interface has
 [fuzz targets](crates/oxicrypt-ffi/fuzz/) for its AES functions, those of the
 TLS records included, its DRBG functions, its hash, HMAC and SHAKE functions,
-and its functions that initialise the module, read its settings and compare
-secret values. The entropy estimators of `oxicrypt-maxwell` have
+its ECDH functions, its ECDSA and RSA verification functions, and its functions
+that initialise the module, read its settings and compare secret values. The
+entropy estimators of `oxicrypt-maxwell` have
 [one](crates/oxicrypt-maxwell/fuzz/) too.
 
 ### Performance

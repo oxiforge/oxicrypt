@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks that every `unsafe` block in the DRBG's, the AES, the digest, HMAC
-# and SHAKE, and the comparison C interface, the platform crate, the
-# accelerated crates and the shared pointer helpers carries a `SAFETY`
-# comment, by running
+# and SHAKE, the comparison, the ECDH key and the RSA verification C
+# interface, the platform crate, the accelerated crates and the functions of
+# `watched_helpers` carries a `SAFETY` comment, by running
 #
 #   cargo clippy -p oxicrypt-ffi -p oxicrypt-platform -p <accelerated crate>... \
 #     --all-targets [--target <triple>] [--features <list>] \
@@ -27,7 +27,7 @@
 # (`rustup target add`); clippy type-checks without linking. Each target is
 # checked twice: with default features, and with the `fault-injection`
 # features CI's test jobs build these crates with, since blocks in the DRBG,
-# AES, hash and comparison tests compile only with them.
+# AES, hash, comparison, ECDH and ECDSA tests compile only with them.
 #
 # When the host is Linux on x86_64, as CI's runner is, those targets
 # between them compile every platform arm of `oxicrypt-platform` that holds
@@ -125,10 +125,14 @@ watched_files=(
   crates/oxicrypt-ffi/src/aes.rs
   crates/oxicrypt-ffi/src/hash.rs
   crates/oxicrypt-ffi/src/secret_eq.rs
+  crates/oxicrypt-ffi/src/ecc.rs
+  crates/oxicrypt-ffi/src/rsa.rs
 )
 watched_dirs=(
   crates/oxicrypt-ffi/src/aes/
   crates/oxicrypt-ffi/src/hash/
+  crates/oxicrypt-ffi/src/ecc/
+  crates/oxicrypt-ffi/src/rsa/
   crates/oxicrypt-platform/
 )
 while IFS= read -r name; do
@@ -136,13 +140,44 @@ while IFS= read -r name; do
   watched_dirs+=("crates/$name/")
 done <<<"$accelerated"
 
-# The shared pointer helpers outside the watched files, as `file:function`.
-# `prd/drbg.md` lists the helpers under "Memory safety and verification"; the
-# others it names are in `crates/oxicrypt-ffi/src/aes.rs`. The same section of
-# `prd/hash-and-hmac.md` adds `zero_out`.
+# Functions outside the watched files, as `file:function`: the shared pointer
+# helpers, then functions of the C interface for ECDH, ECDSA and RSA
+# verification. `prd/drbg.md` lists the helpers under "Memory safety and
+# verification"; the others it names are in `crates/oxicrypt-ffi/src/aes.rs`.
+# The same section of `prd/hash-and-hmac.md` adds `zero_out`.
 watched_helpers=(
   crates/oxicrypt-ffi/src/lib.rs:slice_from_raw
   crates/oxicrypt-ffi/src/lib.rs:zero_out
+  crates/oxicrypt-ffi/src/lib.rs:signed_message_ranges
+  crates/oxicrypt-ffi/src/lib.rs:signed_message
+  crates/oxicrypt-ffi/src/lib.rs:retired
+  crates/oxicrypt-ffi/src/lib.rs:retired_sign_with_k
+  crates/oxicrypt-ffi/src/lib.rs:retired_shared_secret
+  crates/oxicrypt-ffi/src/lib.rs:retired_generate_keypair
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p256_derive_public_key
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p256_sign_with_k
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p256_verify
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p256_private_key_new_generate
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p256_private_key_free
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p256_private_key_public_key
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p256_private_key_sign_sha256
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p384_derive_public_key
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p384_sign_with_k
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p384_verify
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p384_private_key_new_generate
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p384_private_key_free
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p384_private_key_public_key
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdsa_p384_private_key_sign_sha384
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdh_p256_compute_shared_secret
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdh_p256_generate_keypair
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdh_p384_compute_shared_secret
+  crates/oxicrypt-ffi/src/lib.rs:oxi_ecdh_p384_generate_keypair
+  crates/oxicrypt-ffi/src/lib.rs:oxi_rsa_pkcs1_v15_verify_2048_sha256
+  crates/oxicrypt-ffi/src/lib.rs:oxi_rsa_pkcs1_v15_verify_3072_sha256
+  crates/oxicrypt-ffi/src/lib.rs:oxi_rsa_pkcs1_v15_verify_4096_sha256
+  crates/oxicrypt-ffi/src/lib.rs:oxi_rsa_pss_verify_2048_sha256
+  crates/oxicrypt-ffi/src/lib.rs:oxi_rsa_pss_verify_3072_sha256
+  crates/oxicrypt-ffi/src/lib.rs:oxi_rsa_pss_verify_4096_sha256
 )
 
 for f in "${watched_files[@]}" "${watched_dirs[@]}"; do

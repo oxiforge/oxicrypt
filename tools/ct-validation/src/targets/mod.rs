@@ -46,6 +46,22 @@ pub mod xts_tweak_leaky;
 use crate::measure::RunConfig;
 use crate::stats::VerdictReport;
 
+/// The fixed scalar of the ECDSA and ECDH targets: 64 bits, big-endian in
+/// `N` bytes, with every bit above them 0.
+///
+/// A random scalar has one leading zero bit on average, so this one shows
+/// work that differs with their number.
+pub(crate) const fn short_scalar<const N: usize>() -> [u8; N] {
+    let low = 0x9d3c_71e8_a5f2_460b_u64.to_be_bytes();
+    let mut scalar = [0; N];
+    let mut i = 0;
+    while i < low.len() {
+        scalar[N - low.len() + i] = low[i];
+        i += 1;
+    }
+    scalar
+}
+
 /// Canonically-ordered list of every target this harness knows
 /// how to measure. Useful for `--help` output and for iterating
 /// over all targets in the default binary run.
@@ -135,6 +151,19 @@ fn fixture_targets_are_known_only_with_the_feature() {
         assert_eq!(is_known_target(name), cfg!(feature = "fixture"));
         assert!(!all_target_names().contains(name));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn the_short_scalar_has_64_bits() {
+    fn check<const N: usize>() {
+        let scalar = short_scalar::<N>();
+        let (high, low) = scalar.split_at(N - 8);
+        assert!(high.iter().all(|&byte| byte == 0));
+        assert_eq!(low[0] >> 7, 1);
+    }
+    check::<32>();
+    check::<48>();
 }
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs the Kani proofs of the AES modes and the TLS records, of CMAC, of the C
-# interface, of the module's acceleration setting and its comparison of byte
-# strings, and of the hash functions, by
+# interface with its ECDH, ECDSA and RSA verification functions, of the
+# module's acceleration setting and its comparison of byte strings, and of the
+# hash functions, by
 #
 #   cargo kani -p <crate> --output-format terse
 #
@@ -22,6 +23,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# Kani's compiler calls a function used only by `#[kani::stub]` unused, so a
+# caller's `-D warnings` would stop the build.
+unset RUSTFLAGS
 
 # One "<crate> <harness>" per line.
 expected='
@@ -48,11 +52,15 @@ oxicrypt-cmac cmac::proofs::doubling_is_its_definition
 oxicrypt-ffi aes::proofs::shares_byte_is_exactly_a_common_byte
 oxicrypt-ffi aes::proofs::span_accepts_no_range_that_wraps
 oxicrypt-ffi aes::proofs::write_all_refused_leaves_zero_or_untouched
+oxicrypt-ffi ecc::proofs::ecc_span_checks_admit_only_valid_disjoint_ranges
+oxicrypt-ffi ecc::proofs::ecdh_handle_check_refuses_every_other_header
 oxicrypt-ffi hash::proofs::hash_header_refuses_every_other_header
 oxicrypt-ffi hash::proofs::hash_span_checks_admit_only_valid_disjoint_ranges
+oxicrypt-ffi proofs::ecdsa_verify_arguments_are_checked
 oxicrypt-ffi proofs::implementation_info_writes_only_on_success
 oxicrypt-ffi rbg::proofs::out_of_range_is_exactly_too_long_or_wrapping
 oxicrypt-ffi rbg::proofs::write_out_writes_only_the_bytes_given
+oxicrypt-ffi rsa::proofs::rsa_verify_arguments_are_checked
 oxicrypt-module proofs::acceleration_decodes_every_byte
 oxicrypt-module proofs::ct_eq_equals_slice_equality
 oxicrypt-sha keccak::proofs::sponge_offsets_stay_in_rate

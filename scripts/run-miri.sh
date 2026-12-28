@@ -4,9 +4,9 @@
 #   run-miri.sh <part>...
 #   run-miri.sh all
 #
-# The parts are base, sha, hmac, xof, aes, records, cmac and ffi. The `miri`
-# job of `.github/workflows/ci.yml` runs each in a job of its own, and
-# `scripts/gate-scope.sh` prints the parts a change needs as `miri=`. No
+# The parts are base, sha, hmac, xof, aes, records, cmac, ffi, ecc and rsa.
+# The `miri` job of `.github/workflows/ci.yml` runs each in a job of its own,
+# and `scripts/gate-scope.sh` prints the parts a change needs as `miri=`. No
 # argument is a usage error, so an empty list from it never means every part.
 #
 # nextest starts a Miri process for each test and runs as many at once as
@@ -313,6 +313,7 @@ part_ffi() {
   #   each refusal, the calls `hash::tests::` makes under Miri.
   # - `secret_eq::fault_tests::secret_eq_release_check` is not selected. It
   #   needs an operational module.
+  # - `ecc::` and `rsa::verify_tests::` run in the parts `ecc` and `rsa`.
   # `hash::tests::hmac_key_bounds` runs here with a 65,536-byte key for
   # one of the seven HMACs, for its cost under interpretation.
   # Each module must have a test that passed, and so must each test required
@@ -333,7 +334,303 @@ part_ffi() {
     'secret_eq::tests::secret_eq_refuses_in_the_error_state$'
 }
 
-every=(base sha hmac xof aes records cmac ffi)
+part_ecc() {
+  # The unit tests of oxicrypt-ecdsa, which holds ECDSA and the ECDH
+  # primitive, those of oxicrypt-ecdh, and `ecc::` of oxicrypt-ffi, the C
+  # functions of both.
+  #
+  # Skipped by name in oxicrypt-ecdsa:
+  # - Eight tests that run their cases in child processes. The loop below
+  #   runs in place the cases that need no multiplication. Of the others, one,
+  #   `no fault`, runs both known-answer tests, and the rest put the module in
+  #   its error state after a key generation or a multiplication.
+  # - Nineteen tests, for the cost of their multiplications under
+  #   interpretation:
+  #   - the two `self_test_passes`, the two `self_test_needs_both_answers` and
+  #     `p256_ecdsa::tests::each_known_answer_test_is_of_its_own_curve`, whose
+  #     every self-test makes up to eight multiplications with those by the
+  #     group order, and
+  #     `p384_ecdsa::tests::public_api_gated_on_operational`: the `kat_` tests
+  #     sign and derive, `p256_ecdsa::tests::public_api_gated_on_operational`
+  #     and `ecc::tests::verify_codes_under_cnsa1` verify;
+  #   - `p256_ecdsa::tests::from_bytes_of_the_kat_scalar_derives_its_public_key_and_signs`,
+  #     and `generate_then_sign_and_verify_roundtrips` and
+  #     `pairwise_consistency_rejects_a_foreign_public_key` of both curves:
+  #     `keygen_output_is_pinned_for_a_fixed_stream` makes and tests a P-256
+  #     pair, `sign_sha256_randomizes_across_calls` signs, and no ECDSA key of
+  #     P-384 is generated;
+  #   - `scalar_mul_by_zero_is_identity`, `scalar_mul_by_one_is_point` and
+  #     `scalar_mul_by_n_minus_one_is_minus_g` of both `point` modules: other
+  #     tests there multiply by other scalars;
+  #   - `ecdh::tests::a_generated_pair_is_d_and_its_public_key` and
+  #     `ecdh::tests::the_pairwise_test_compares_the_two_secrets`: the C
+  #     functions generate and test a pair of each curve.
+  # Skipped by name in oxicrypt-ecdh, for the same cost: `tests::rfc5903` and
+  # `tests::shared_secret_wipes_on_drop`. The C functions call its services.
+  # Skipped by name in oxicrypt-ffi:
+  # - `ecc::tests::c_verify_gives_no_verdict_after_error_state` and
+  #   `ecc::ecdh_tests::faults::ecdh_shared_secret_refused_after_error_state`,
+  #   whose cases all end in the error state.
+  # - `ecc::tests::verify_reads_the_whole_message`, for its cost under
+  #   interpretation: it hashes 16 MB eight times.
+  # - The tests with named cases, which the second loop runs, but for those
+  #   that end in the error state.
+  # The test job runs every test and case of the first two crates, and the
+  # `c-integration` job those of the third.
+  #
+  # No test here calls the C functions that generate an ECDSA key, sign with
+  # one, copy out its public key or free it, `oxi_ecdsa_*_private_key_*`. The
+  # reason is the cost under interpretation of the key generation that every
+  # handle of theirs comes from.
+  #
+  # A multiplication takes about two minutes on P-256 under interpretation
+  # and five on P-384. So these tests make fewer of them under Miri, each
+  # as its body says:
+  # - `p256_ecdsa::tests` and `p384_ecdsa::tests`: the module starts without
+  #   the known-answer test. `derive_public_key_refuses_zero_n_and_above`,
+  #   `verify_answers`: refusals. `validate_public_key_answers`: one
+  #   valid key. `timed_operations_compute_on_the_reduced_input`: one
+  #   product, every inversion. `public_api_gated_on_operational`: the
+  #   verification. `a_rejected_nonce_sampler_leaves_the_module_operational`
+  #   and the four tests of an `rbg_` strength: the known-answer pair in
+  #   place of a generated one, and no `from_bytes` on it.
+  #   `sign_sha256_randomizes_across_calls` and
+  #   `keygen_output_is_pinned_for_a_fixed_stream`: up to the first
+  #   verification or second derivation.
+  # - `p256_point::tests` and `p384_point::tests`:
+  #   `mul_by_order_is_the_identity`, `decoder_refusals` and
+  #   `scalar_mul_matches_small_multiples`: one accepted point or multiple.
+  #   `results_written_to_a_used_place`: a doubled point for the first one.
+  # - `wipe::tests::counted::scalar_copy_of_a_multiplication_is_wiped`: P-256.
+  # - `ecdh::tests`: `rfc5903_in_both_directions`,
+  #   `the_primitive_takes_private_keys_from_1_to_n_less_1`,
+  #   `a_known_answer_test_reads_every_vector`,
+  #   `counted::each_known_answer_test_is_of_its_own_curve` and
+  #   `counted::shared_secret_wipes_on_drop`: one shared secret or one
+  #   self-test, on P-256.
+  #   `a_switch_of_the_seam_does_not_stay_armed`: the refusal, on both curves.
+  #   `self_test_vectors_are_in_range`: the ranges.
+  #   `counted::sixty_four_rejected_draws_are_wiped_and_returned_as_an_error`:
+  #   no generation after it. Of the cases that the loop runs, those of an
+  #   admitted curve, of the self-test state and of
+  #   `key_is_wiped_on_every_return`: invalid peer keys.
+  # - `oxicrypt-ecdh`: `self_test_vectors_are_in_range`: the ranges.
+  #   `generator_error_wipes_and_stays_operational`: the error.
+  # - `ecc::tests` of oxicrypt-ffi: a constant key and constant signatures.
+  #   `ecc::verify_codes`: the refusals of a key, a pointer or a length, and on
+  #   P-256 one failed signature and the empty message.
+  #   `verify_codes_under_cnsa1`: one verification.
+  # - `ecc::ecdh_tests`: handles with no key where the call does not read
+  #   it. `ecdh_handles_agree`: one P-384 key, agreed with its own public key
+  #   from one handle and freed in another.
+  #   `ecdh_generate_refuses_pointers_and_ranges_first`,
+  #   `ecdh_generate_refused_at_a_copy` and
+  #   `faults::ecdh_every_end_of_a_handle_wipes_the_key`: P-256.
+  #   `ecdh_handle_is_consumed`,
+  #   `ecdh_generate_walks_the_order_of_checks`, `ecdh_p384_under_cnsa1`,
+  #   `ecdh_p384_under_migration` and `faults::ecdh_generate_failures`: the
+  #   refusals.
+  #
+  # Each test runs in a Miri process of its own, with the variable that
+  # marks a child process set where a test asks for one, as in the part
+  # `ffi`. The seam of `fault-injection` replaces the seed path's draw,
+  # because Miri cannot execute the entropy source's counter reads.
+  # One run holds the three crates, so that the last of its slow tests run
+  # beside each other.
+  OXICRYPT_STATE_GUARD_CHILD=1 MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \
+    run -p oxicrypt-ecdsa -p oxicrypt-ecdh -p oxicrypt-ffi --features fault-injection --lib \
+    --run-ignored all -E "(not package(oxicrypt-ffi) or test(/^ecc::/)) and $(skip_exact \
+    ecdh::key_is_wiped_on_every_return \
+    ecdh::tests::a_failed_known_answer_test_fails_initialization \
+    ecdh::tests::a_generated_pair_is_d_and_its_public_key \
+    ecdh::tests::the_gate_comes_first_and_is_the_curves_own \
+    ecdh::tests::the_pairwise_test_compares_the_two_secrets \
+    ecdh::tests::the_testing_interface_answers_during_the_self_tests \
+    ecdh::tests::counted::a_failed_conditional_test_wipes_the_pair_and_stops_the_module \
+    ecdh::tests::counted::a_pair_is_refused_and_wiped_after_the_module_fails \
+    ecdh::tests::counted::an_error_of_key_generation_precedes_the_final_state_check \
+    ecdh::tests::counted::shared_secret_refused_after_error_state \
+    p256_ecdsa::tests::each_known_answer_test_is_of_its_own_curve \
+    p256_ecdsa::tests::from_bytes_of_the_kat_scalar_derives_its_public_key_and_signs \
+    p256_ecdsa::tests::generate_then_sign_and_verify_roundtrips \
+    p256_ecdsa::tests::pairwise_consistency_rejects_a_foreign_public_key \
+    p256_ecdsa::tests::self_test_needs_both_answers \
+    p256_ecdsa::tests::self_test_passes \
+    p256_point::tests::scalar_mul_by_n_minus_one_is_minus_g \
+    p256_point::tests::scalar_mul_by_one_is_point \
+    p256_point::tests::scalar_mul_by_zero_is_identity \
+    p384_ecdsa::tests::generate_then_sign_and_verify_roundtrips \
+    p384_ecdsa::tests::pairwise_consistency_rejects_a_foreign_public_key \
+    p384_ecdsa::tests::public_api_gated_on_operational \
+    p384_ecdsa::tests::self_test_needs_both_answers \
+    p384_ecdsa::tests::self_test_passes \
+    p384_point::tests::scalar_mul_by_n_minus_one_is_minus_g \
+    p384_point::tests::scalar_mul_by_one_is_point \
+    p384_point::tests::scalar_mul_by_zero_is_identity \
+    tests::rfc5903 \
+    tests::shared_secret_wipes_on_drop \
+    ecc::deprecated_functions_refuse \
+    ecc::tests::c_verify_gives_no_verdict_after_error_state \
+    ecc::tests::verify_reads_the_whole_message \
+    ecc::ecdh_tests::ecdh_handle_is_consumed \
+    ecc::ecdh_tests::ecdh_handle_of_another_kind_is_left_alone \
+    ecc::ecdh_tests::ecdh_generate_walks_the_order_of_checks \
+    ecc::ecdh_tests::faults::ecdh_generate_failures \
+    ecc::ecdh_tests::faults::ecdh_generate_without_memory \
+    ecc::ecdh_tests::faults::ecdh_shared_secret_refused_after_error_state)"
+  require p{256,384}_{ecdsa,field,keygen,point,scalar}::tests:: ecdh::tests:: \
+    signed_digits::tests:: wipe::tests:: tests:: \
+    'ecc::verify_codes$' ecc::tests:: ecc::ecdh_tests::ecdh_ \
+    'ecc::ecdh_tests::faults::ecdh_every_end_of_a_handle_wipes_the_key$'
+  # A line below names a test and the case it runs in place.
+  local name case
+  while IFS='|' read -r name case; do
+    OXICRYPT_ECDH_CASE="$case" MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_ECDH_CASE \
+      run -p oxicrypt-ecdsa --features fault-injection --lib -E "test(=$name)" </dev/null
+    require_count 1
+  done <<'RUNS'
+ecdh::key_is_wiped_on_every_return|a valid and an invalid peer key
+ecdh::key_is_wiped_on_every_return|a refusing profile
+ecdh::key_is_wiped_on_every_return|the error state
+ecdh::tests::counted::an_error_of_key_generation_precedes_the_final_state_check|p256 generator
+ecdh::tests::counted::an_error_of_key_generation_precedes_the_final_state_check|p384 generator
+ecdh::tests::counted::shared_secret_refused_after_error_state|p256 invalid
+ecdh::tests::counted::shared_secret_refused_after_error_state|p384 invalid
+ecdh::tests::counted::shared_secret_refused_after_error_state|p256 internal invalid
+ecdh::tests::counted::shared_secret_refused_after_error_state|p384 internal invalid
+ecdh::tests::the_gate_comes_first_and_is_the_curves_own|cnsa 1.0
+ecdh::tests::the_gate_comes_first_and_is_the_curves_own|cnsa 2.0
+ecdh::tests::the_gate_comes_first_and_is_the_curves_own|cnsa 2.0 in the error state
+ecdh::tests::the_testing_interface_answers_during_the_self_tests|both curves
+RUNS
+  while IFS='|' read -r name case; do
+    OXICRYPT_STATE_GUARD_CHILD="$case" MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \
+      run -p oxicrypt-ffi --features fault-injection --lib -E "test(=$name)" </dev/null
+    require_count 1
+  done <<'RUNS'
+ecc::deprecated_functions_refuse|Unrestricted
+ecc::deprecated_functions_refuse|Cnsa1
+ecc::deprecated_functions_refuse|Cnsa2
+ecc::deprecated_functions_refuse|Migration
+ecc::ecdh_tests::ecdh_handle_is_consumed|unrestricted
+ecc::ecdh_tests::ecdh_handle_is_consumed|refusing profile
+ecc::ecdh_tests::ecdh_handle_of_another_kind_is_left_alone|unrestricted
+ecc::ecdh_tests::ecdh_generate_walks_the_order_of_checks|unrestricted
+ecc::ecdh_tests::ecdh_generate_walks_the_order_of_checks|cnsa1
+ecc::ecdh_tests::faults::ecdh_generate_failures|P-256: rejected draws
+ecc::ecdh_tests::faults::ecdh_generate_failures|P-256: reseed busy
+ecc::ecdh_tests::faults::ecdh_generate_failures|P-384: rejected draws
+ecc::ecdh_tests::faults::ecdh_generate_failures|P-384: reseed busy
+ecc::ecdh_tests::faults::ecdh_generate_without_memory|unrestricted
+ecc::ecdh_tests::faults::ecdh_generate_without_memory|cnsa1
+RUNS
+}
+
+part_rsa() {
+  # The tests of oxicrypt-rsa whose path holds `verify`, and
+  # `rsa::verify_tests::` of oxicrypt-ffi, the C verification functions.
+  #
+  # Skipped by name in oxicrypt-rsa:
+  # - Nine tests that generate a key: the four of `rsa3072::tests` and the
+  #   four of `rsa4096::tests`, and `tests::generate_then_pss_sign_and_verify`.
+  # - `tests::sign_then_verify_roundtrips_for_multiple_messages`,
+  #   `tests::pss_sign_verify_roundtrips_across_salts_and_messages` and
+  #   `tests::private_key_sign_pss_then_public_verify`, for the cost of a
+  #   private-key operation under interpretation.
+  # - The four `state_check` tests, whose cases run in child processes and
+  #   all end in the error state.
+  # - The four other tests that run their cases in child processes. The loop
+  #   below runs every case of theirs in place.
+  # Skipped by name in oxicrypt-ffi:
+  # - `c_verify_gives_no_verdict_after_error_state`, whose cases all end in
+  #   the error state.
+  # - `verify_reads_the_whole_message`, for its cost under interpretation: it
+  #   hashes 16 MB 54 times.
+  # - `verify_codes_under_a_refusing_profile`, whose cases the second loop
+  #   runs.
+  # The test job runs every test and case of the first crate, and the
+  # `c-integration` job those of the second.
+  #
+  # A verification takes a minute or more under interpretation. So these
+  # tests make fewer of them under Miri, each as its body says:
+  # - `verify::tests`: one signature of each scheme, at 3072 bits.
+  #   `verify_accepts_a_signature_of_the_message_only`: it and another
+  #   message. `verify_accepts_e_from_65537`, `verify_refuses_short_modulus`,
+  #   `verify_refuses_signature_not_below_n`: every refusal, and one input
+  #   that is computed. `verify_refuses_message_longer_than_the_hash_accepts`
+  #   and `internal_functions_have_the_state_gate_alone`: one hash for the
+  #   inputs that are computed. `internal_functions_answer_as_the_services`:
+  #   the scheme and the hash of each signature alone.
+  # - `verify::kats`: each self-test once, and one changed bit.
+  # - `verify::encoding`: the encodings are read directly in place of a
+  #   signature. `whole_messages_are_hashed`: up to 257 bytes.
+  #   `every_byte_of_the_encoding_counts` and
+  #   `every_bit_of_the_pss_padding_counts`: bytes at a distance.
+  # - `verify::profile`: an exponent the module refuses in place of a
+  #   mismatch, and the signatures of 3072 bits.
+  # - `rsa::verify_tests` of oxicrypt-ffi: every refusal. Of the calls that
+  #   are computed, `verify_codes`: the valid signatures and an empty message
+  #   at 2048 bits. `verify_needs_the_scheme_and_the_hash`: SHA-384 at 3072
+  #   and 4096 bits. `verify_reads_all_of_e`: one.
+  #   `verify_codes_under_a_refusing_profile` and
+  #   `c_verify_refuses_message_longer_than_the_hash_accepts`: none.
+  #
+  # The tests of oxicrypt-ffi take their signatures from the vendored NIST
+  # files, which Miri's isolation refuses, so those runs turn it off. That
+  # also passes the variables on.
+  run -p oxicrypt-rsa --features fault-injection --lib --run-ignored all -E "test(verify) and $(skip_exact \
+    rsa3072::tests::pkcs1_v15_sign_verify_roundtrip \
+    rsa3072::tests::pkcs1_v15_verify_rejects_tampered_sig \
+    rsa3072::tests::pss_sign_verify_roundtrip \
+    rsa3072::tests::pss_verify_rejects_wrong_msg \
+    rsa4096::tests::pkcs1_v15_sign_verify_roundtrip \
+    rsa4096::tests::pkcs1_v15_verify_rejects_tampered_sig \
+    rsa4096::tests::pss_sign_verify_roundtrip \
+    rsa4096::tests::pss_verify_rejects_wrong_msg \
+    tests::generate_then_pss_sign_and_verify \
+    tests::private_key_sign_pss_then_public_verify \
+    tests::pss_sign_verify_roundtrips_across_salts_and_messages \
+    tests::sign_then_verify_roundtrips_for_multiple_messages \
+    verify::profile::each_profile_admits_its_services \
+    verify::profile::sha384_verifies_under_cnsa1 \
+    verify::tests::internal_functions_have_the_state_gate_alone \
+    verify::tests::internal_state_check_holds_for_every_hash \
+    verify::tests::internal_state_check_precedes_the_verdict \
+    verify::tests::verify_gate_precedes_the_inputs \
+    verify::tests::verify_state_check_holds_for_every_hash \
+    verify::tests::verify_state_check_precedes_the_verdict)"
+  require verify::encoding:: verify::kats:: verify::tests::
+  OXICRYPT_STATE_GUARD_CHILD=1 MIRIFLAGS=-Zmiri-disable-isolation \
+    run -p oxicrypt-ffi --features fault-injection --lib --run-ignored all \
+    -E "test(/^rsa::verify_tests::/) and $(skip_exact \
+    rsa::verify_tests::c_verify_gives_no_verdict_after_error_state \
+    rsa::verify_tests::verify_codes_under_a_refusing_profile \
+    rsa::verify_tests::verify_reads_the_whole_message)"
+  require 'rsa::verify_tests::verify_codes$'
+  # A line below names a test and the case it runs in place.
+  local name case
+  while IFS='|' read -r name case; do
+    OXICRYPT_RSA_VERIFY_CASE="$case" MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_RSA_VERIFY_CASE \
+      run -p oxicrypt-rsa --features fault-injection --lib -E "test(=verify::$name)" </dev/null
+    require_count 1
+  done <<'RUNS'
+profile::each_profile_admits_its_services|Unrestricted
+profile::each_profile_admits_its_services|CNSA 1.0
+profile::each_profile_admits_its_services|CNSA 2.0
+profile::each_profile_admits_its_services|Migration
+profile::sha384_verifies_under_cnsa1|CNSA 1.0
+tests::internal_functions_have_the_state_gate_alone|once
+tests::verify_gate_precedes_the_inputs|once
+RUNS
+  for case in Cnsa1 Cnsa2 Migration; do
+    OXICRYPT_STATE_GUARD_CHILD="$case" MIRIFLAGS=-Zmiri-disable-isolation \
+      run -p oxicrypt-ffi --features fault-injection --lib \
+      -E 'test(=rsa::verify_tests::verify_codes_under_a_refusing_profile)'
+    require_count 1
+  done
+}
+
+every=(base sha hmac xof aes records cmac ffi ecc rsa)
 [ $# -gt 0 ] || { echo "usage: $me <part>... | all" >&2; exit 2; }
 parts=("$@")
 if [ "$*" = all ]; then parts=("${every[@]}"); fi

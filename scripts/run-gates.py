@@ -320,8 +320,8 @@ COMMIT = {
     "cast-vectors": 0.1,
 }
 FINAL = {
-    "fuzz": 240.8,  # the times its targets are given, which pass beside each other
-    "miri": 60.2,
+    "fuzz": 360.8,  # the times its targets are given, which pass beside each other
+    "miri": 163.2,  # 103 of them estimated for `ecc` and `rsa`, from their processor time
     "kani": None,  # not a job of continuous integration
     "maxwell": None,  # one of its tests alone takes over 20
     "features": 7.8,

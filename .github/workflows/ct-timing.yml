@@ -1,9 +1,19 @@
-# Times the comparisons of secret values on every release target that has a
-# hosted runner, with a control for each that must be reported as a leak:
+# Times the comparisons of secret values and the arithmetic on secret P-256 and
+# P-384 scalars on every release target that has a hosted runner:
 #
-#   secret_eq    `oxicrypt_module::secret_eq` on two 64-byte strings
-#   hmac_verify  the whole of HMAC-SHA-256 verification
-#   cmac_verify  the whole of AES-CMAC verification
+#   secret_eq                    `oxicrypt_module::secret_eq` on two 64-byte
+#                                strings
+#   hmac_verify                  the whole of HMAC-SHA-256 verification
+#   cmac_verify                  the whole of AES-CMAC verification
+#   ecdsa_<curve>_scalar_mul     multiplication of the base point
+#   ecdsa_<curve>_scalar_invert  inversion modulo the group order
+#   ecdh_<curve>_cdh             the ECDH shared secret
+#
+# where <curve> is p256 or p384. Each comparison has a control that must be
+# reported as a leak. The curve targets have none: the controls show that the
+# tool reports a leak on this runner, not that it would find one in the curve
+# arithmetic. `tools/ct-validation/src/lib.rs` says what the curve targets can
+# and cannot find.
 #
 # The two Android targets have no hosted runner that is a device, and an
 # emulator's timing says nothing about one, so they are not measured here.
@@ -16,7 +26,7 @@
 # Started by hand. A pull request that changes this file runs it too, because
 # a workflow can be started by hand only once it is on the default branch.
 
-name: comparison timing
+name: comparison and curve timing
 
 on:
   workflow_dispatch:
@@ -87,7 +97,9 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for target in secret_eq hmac_verify cmac_verify; do
+          for target in secret_eq hmac_verify cmac_verify \
+              ecdsa_p256_scalar_mul ecdsa_p256_scalar_invert ecdh_p256_cdh \
+              ecdsa_p384_scalar_mul ecdsa_p384_scalar_invert ecdh_p384_cdh; do
             cargo run --quiet --release -p ct-validation --features fixture -- --strict "$target" \
               || { echo "$target: exit $?" >&2; failed=1; }
           done

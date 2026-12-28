@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds, signs and runs one fuzz target against the static library. Run it
 # through a target's own script, run-drbg-handles.sh, run-aes-handles.sh,
-# run-hash-handles.sh or run-module-settings.sh, which sets these and passes
-# its arguments on:
+# run-hash-handles.sh, run-ecc-handles.sh, run-rsa-handles.sh or
+# run-module-settings.sh, which sets these and passes its arguments on:
 #
 #   OXI_FUZZ_SCRIPT     the script's name, for messages
 #   OXI_FUZZ_TARGET     the target's name in Cargo.toml
@@ -51,7 +51,7 @@
 # python3.
 set -euo pipefail
 
-script="${OXI_FUZZ_SCRIPT:?run run-drbg-handles.sh, run-aes-handles.sh, run-hash-handles.sh or run-module-settings.sh}"
+script="${OXI_FUZZ_SCRIPT:?run run-drbg-handles.sh, run-aes-handles.sh, run-hash-handles.sh, run-ecc-handles.sh, run-rsa-handles.sh or run-module-settings.sh}"
 target="${OXI_FUZZ_TARGET:?}"
 build="${OXI_FUZZ_BUILD:?}"
 family="${OXI_FUZZ_FAMILY:?}"

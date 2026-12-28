@@ -400,7 +400,9 @@ class Choice(unittest.TestCase):
         self.assertEqual(gates & {"build", "bindings", "doctests", "clippy"}, {"clippy"})
 
     def test_a_fuzz_crate_selects_its_targets_and_no_test(self):
-        ffi = {"aes_handles", "drbg_handles", "hash_handles", "module_settings"}
+        ffi = {
+            "aes_handles", "drbg_handles", "ecc_handles", "hash_handles", "module_settings", "rsa_handles",
+        }
         folder = "crates/oxicrypt-ffi/fuzz/"
         for path, targets in (
             (folder + "fuzz_targets/aes_handles.rs", {"aes_handles"}),
@@ -414,11 +416,12 @@ class Choice(unittest.TestCase):
         ):
             self.assertEqual(chosen(path), ALWAYS | {f"fuzz:{t}" for t in targets}, path)
         self.assertEqual(parts(chosen("crates/oxicrypt-cmac/src/lib.rs"), "fuzz"), {"aes_handles", "hash_handles"})
-        self.assertEqual(parts(chosen("crates/oxicrypt-rsa/src/lib.rs"), "fuzz"), set())
+        self.assertEqual(parts(chosen("crates/oxicrypt-rsa/src/lib.rs"), "fuzz"), {"rsa_handles"})
+        self.assertEqual(parts(chosen("crates/oxicrypt-dh/src/lib.rs"), "fuzz"), set())
 
     def test_a_crate_chooses_what_is_built_from_it(self):
         gates = chosen("crates/oxicrypt-aes/src/ccm.rs")
-        self.assertEqual(parts(gates, "miri"), {"aes", "records", "cmac", "ffi"})
+        self.assertEqual(parts(gates, "miri"), {"aes", "records", "cmac", "ffi", "ecc", "rsa"})
         self.assertEqual(
             parts(gates, "kani"), {"oxicrypt-aes", "oxicrypt-cmac", "oxicrypt-ffi"}
         )
@@ -428,10 +431,33 @@ class Choice(unittest.TestCase):
         self.assertLessEqual({"bindings", "release-scripts"}, chosen("crates/oxicrypt-cmac/src/lib.rs"))
 
         gates = chosen("crates/oxicrypt-rsa/src/lib.rs")
+        self.assertEqual(parts(gates, "miri"), {"rsa", "ffi", "ecc"})
+        self.assertEqual(parts(gates, "kani"), {"oxicrypt-ffi"})
+        self.assertIn("test", gates)
+
+        gates = chosen("crates/oxicrypt-dh/src/lib.rs")
         self.assertEqual(parts(gates, "miri") | parts(gates, "kani"), set())
         self.assertIn("test", gates)
 
         self.assertIn("maxwell", chosen("crates/oxicrypt-maxwell/src/lib.rs"))
+
+    def test_a_vendored_file_selects_the_miri_part_that_opens_it(self):
+        folder = "vendor/nist/acvp-server/gen-val/json-files/"
+        vectors = folder + "RSA-sigVer-FIPS186-5/new.json"
+        for paths, miri in (
+            ([vectors], {"rsa"}),
+            ([vectors, "crates/oxicrypt-dh/src/lib.rs"], {"rsa"}),
+            ([vectors, "crates/oxicrypt-xof/tests/new.rs"], {"rsa", "xof"}),
+            ([folder + "RSA-sigVer-FIPS186-5-new/new.json"], set()),
+            ([folder + "LMS-sigVer-1.0/new.json"], set()),
+        ):
+            gates = chosen(*paths)
+            self.assertEqual(parts(gates, "miri"), miri, paths)
+            self.assertEqual(parts(gates, "kani") | parts(gates, "fuzz"), set(), paths)
+            self.assertEqual(",miri," in rg.scope_of(paths)["jobs"], bool(miri), paths)
+        # A part that the package selects too is listed once.
+        listed = rg.scope_of([vectors, "crates/oxicrypt-rsa/src/lib.rs"])["miri"].split()
+        self.assertEqual(sorted(listed), ["ecc", "ffi", "rsa"])
 
     def test_the_slices_leave_out_what_another_job_tests(self):
         for path, package in (

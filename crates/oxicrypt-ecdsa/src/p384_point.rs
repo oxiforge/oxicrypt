@@ -625,10 +625,20 @@ mod tests {
         assert_affine_eq(&one_g, G1_X, G1_Y);
     }
 
+    /// `5 · g`, or `2 · g` by doubling under Miri, for the cost of a
+    /// multiplication under interpretation.
+    fn fresh_multiple(g: &Point384) -> Point384 {
+        if cfg!(miri) {
+            g.double()
+        } else {
+            g.mul(&small(5))
+        }
+    }
+
     #[test]
     fn results_written_to_a_used_place() {
         let g = Point384::generator();
-        let mut out = g.mul(&small(5));
+        let mut out = fresh_multiple(&g);
         g.mul_into(&small(2), &mut out);
         assert_affine_eq(&out, G2_X, G2_Y);
         Point384::identity().mul_into(&small(2), &mut out);
@@ -648,6 +658,11 @@ mod tests {
     #[test]
     fn scalar_mul_matches_small_multiples() {
         let g = Point384::generator();
+        // One multiple under Miri, for the cost of each.
+        if cfg!(miri) {
+            assert_affine_eq(&g.mul(&small(10)), G10_X, G10_Y);
+            return;
+        }
         assert_affine_eq(&g.mul(&small(1)), G1_X, G1_Y);
         assert_affine_eq(&g.mul(&small(2)), G2_X, G2_Y);
         assert_affine_eq(&g.mul(&small(3)), G3_X, G3_Y);
@@ -703,6 +718,12 @@ mod tests {
     #[test]
     fn mul_by_order_is_the_identity() {
         let g = Point384::generator();
+        if cfg!(miri) {
+            // One point by the order alone, for the cost of each.
+            let (x, y) = g.to_affine().unwrap();
+            assert_eq!(Point384::mul_by_order(&x, &y).is_identity(), 1);
+            return;
+        }
         // G, 2G, ..., 17G.
         let points: [(Fp384, Fp384); 17] =
             core::array::from_fn(|i| g.mul(&small(i as u64 + 1)).to_affine().unwrap());
@@ -796,11 +817,16 @@ mod tests {
             assert_eq!(order_check::calls(), before, "{name}");
         }
 
+        // The last alone under Miri, for the cost of each.
+        let left_out = if cfg!(miri) { 2 } else { 0 };
         for accepted in [
             valid,
             encode(0x04, &[0; 48], &y_of_x_0),
             encode(0x04, &x_of_y_1, &one),
-        ] {
+        ]
+        .into_iter()
+        .skip(left_out)
+        {
             let before = order_check::calls();
             let (point, steps) =
                 order_check::steps(|| Point384::from_sec1_uncompressed_validated(&accepted));

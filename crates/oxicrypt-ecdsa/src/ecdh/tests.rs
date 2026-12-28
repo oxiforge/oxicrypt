@@ -224,6 +224,15 @@ fn invalid_peers<C: Curve>() -> Vec<(&'static str, Vec<u8>)> {
 #[test]
 fn rfc5903_in_both_directions() {
     fn check<C: Curve>() {
+        // Under Miri the service of P-256 once, for the cost of a
+        // multiplication. `each_known_answer_test_is_of_its_own_curve`
+        // computes both of its directions.
+        if cfg!(miri) {
+            if C::N == 32 {
+                assert_eq!(C::shared(C::INITIATOR.0, C::RESPONDER.1).unwrap(), C::Z);
+            }
+            return;
+        }
         for (d, peer) in [
             (C::INITIATOR.0, C::RESPONDER.1),
             (C::RESPONDER.0, C::INITIATOR.1),
@@ -255,12 +264,20 @@ fn the_primitive_takes_private_keys_from_1_to_n_less_1() {
         let x = &peer[1..=C::N];
         let mut one = vec![0; C::N];
         one[C::N - 1] = 1;
-        assert_eq!(C::internal(&one, peer).unwrap(), x);
-        assert_eq!(C::internal(n_less_1, peer).unwrap(), x);
+        // Under Miri `n − 1` on P-256 alone, for the cost of a multiplication.
+        if !cfg!(miri) {
+            assert_eq!(C::internal(&one, peer).unwrap(), x);
+        }
+        if !cfg!(miri) || C::N == 32 {
+            assert_eq!(C::internal(n_less_1, peer).unwrap(), x);
+        }
 
         let mut n = n_less_1.to_vec();
         n[C::N - 1] += 1;
-        for d in [vec![0; C::N], n, vec![0xff; C::N]] {
+        // `n` alone under Miri, for the cost of the peer key's validation.
+        let left_out = if cfg!(miri) { 2 } else { 0 };
+        let refused = [vec![0; C::N], vec![0xff; C::N], n];
+        for d in refused.into_iter().skip(left_out) {
             assert_eq!(C::internal(&d, peer), Err(Error::InvalidInput), "{d:x?}");
         }
     }
@@ -390,6 +407,13 @@ fn a_known_answer_test_reads_every_vector() {
         assert_eq!(C::known_answer(), Ok(()));
     }
     start_module();
+    // Under Miri one altered vector of P-256, for the cost of each test.
+    if cfg!(miri) {
+        let mut altered = P256_VECTORS;
+        *altered.shared_secret.last_mut().unwrap() ^= 1;
+        assert_eq!(known_answer_p256(&altered), Err(SelfTestFailure));
+        return;
+    }
     check!(known_answer_p256, P256_VECTORS);
     check!(known_answer_p384, P384_VECTORS);
     refuses_the_altered_key::<P256>();
@@ -410,16 +434,19 @@ fn self_test_vectors_are_in_range() {
     assert!(in_range(&v.responder_private, &n_less_1));
     assert!(!in_range(&small(1), &n_less_1));
     assert!(!in_range(&n_less_1, &n_less_1));
-    for q in [&v.initiator_public, &v.responder_public] {
-        assert!(Point::from_sec1_uncompressed_validated(q).is_some());
+    // Not under Miri, for the cost of each validation, which every shared
+    // secret makes as well.
+    let public = |keys| if cfg!(miri) { Vec::new() } else { keys };
+    for q in public(vec![&v.initiator_public[..], &v.responder_public[..]]) {
+        assert!(Point::from_sec1_uncompressed_validated(q.try_into().unwrap()).is_some());
     }
 
     let n_less_1 = bytes(P384::N_LESS_1);
     let v = &P384_VECTORS;
     assert!(in_range(&v.initiator_private, &n_less_1));
     assert!(in_range(&v.responder_private, &n_less_1));
-    for q in [&v.initiator_public, &v.responder_public] {
-        assert!(Point384::from_sec1_uncompressed_validated(q).is_some());
+    for q in public(vec![&v.initiator_public[..], &v.responder_public[..]]) {
+        assert!(Point384::from_sec1_uncompressed_validated(q.try_into().unwrap()).is_some());
     }
 }
 
@@ -437,6 +464,10 @@ fn a_switch_of_the_seam_does_not_stay_armed() {
             C::generate(&mut Generator::weak::<C>()),
             Err(Error::RbgTooWeak)
         );
+        // The refusal alone under Miri, for the cost of each generation.
+        if cfg!(miri) {
+            return;
+        }
         assert!(C::generate(&mut rbg).is_ok());
 
         for arm in [
@@ -474,10 +505,15 @@ const CHILD: &str = "OXICRYPT_ECDH_CASE";
 /// name, alone.
 ///
 /// Panics when [`CHILD`] was left in the environment, as
-/// [`isolated::case_from_parent`] says.
+/// [`isolated::case_from_parent`] says. Miri starts no process: there
+/// `scripts/run-miri.sh` sets the variable to the case to run in place.
 fn in_own_process(test: &str, cases: &[(&str, fn())]) {
     if let Ok(value) = std::env::var(CHILD) {
-        let only = isolated::case_from_parent(CHILD, &value);
+        let only = if cfg!(miri) {
+            &value
+        } else {
+            isolated::case_from_parent(CHILD, &value)
+        };
         let (_, case) = cases.iter().find(|(name, _)| *name == only).unwrap();
         case();
         return;
@@ -537,6 +573,15 @@ fn restricted<C: Curve>() -> Error {
 #[test]
 fn the_gate_comes_first_and_is_the_curves_own() {
     fn admitted<C: Curve>() {
+        // Under Miri the answer to an invalid peer key shows that the curve
+        // is admitted, for the cost of a generation.
+        if cfg!(miri) {
+            for (what, peer) in invalid_peers::<C>() {
+                let answer = C::shared(C::INITIATOR.0, &peer);
+                assert_eq!(answer, Err(Error::InvalidInput), "{what}");
+            }
+            return;
+        }
         let mut rbg = Generator::new::<C>(Draw::Initiator);
         let (d, _) = C::generate(&mut rbg).unwrap();
         assert_eq!(C::shared(&d, C::RESPONDER.1).unwrap(), C::Z);
@@ -607,7 +652,15 @@ fn the_testing_interface_answers_during_the_self_tests() {
     fn check<C: Curve>() {
         assert_eq!(state(), State::SelfTest);
         let (d, peer) = (C::INITIATOR.0, C::RESPONDER.1);
-        assert_eq!(C::internal(d, peer).unwrap(), C::Z);
+        // Under Miri the answer is that to an invalid peer key, for the cost
+        // of a multiplication.
+        if cfg!(miri) {
+            for (what, peer) in invalid_peers::<C>() {
+                assert_eq!(C::internal(d, &peer), Err(Error::InvalidInput), "{what}");
+            }
+        } else {
+            assert_eq!(C::internal(d, peer).unwrap(), C::Z);
+        }
         let refusal = Error::NotOperational {
             current: State::SelfTest,
         };
@@ -710,7 +763,10 @@ mod counted {
                 secret: 2 * C::N,
                 ..Wiped::default()
             };
-            assert_eq!(shared::<C>(true), (Ok(C::Z.to_vec()), both));
+            // Not under Miri, for the cost of a multiplication.
+            if !cfg!(miri) {
+                assert_eq!(shared::<C>(true), (Ok(C::Z.to_vec()), both));
+            }
             let (answer, wiped) = shared::<C>(false);
             assert_eq!(answer, Err(Error::InvalidInput));
             assert_eq!((wiped.key, wiped.secret), (C::N, C::N));
@@ -917,7 +973,8 @@ mod counted {
             assert_eq!(of::<C>(wiped), expected);
             assert_eq!(rbg.calls, 0);
             assert!(is_operational());
-            assert!(C::generate(&mut rbg).is_ok());
+            // Not under Miri, for the cost of a generation.
+            assert!(cfg!(miri) || C::generate(&mut rbg).is_ok());
         }
         start_module();
         check::<P256>();
@@ -1033,6 +1090,10 @@ mod counted {
             (1, "ECDH-P384 KAT (RFC 5903 §8.2 ", [false, true]),
         ] {
             assert!(KATS[entry].name.starts_with(curve), "entry {entry}");
+            // Under Miri that of P-256 runs, for the cost of each.
+            if cfg!(miri) && entry == 1 {
+                continue;
+            }
             // The counters are the thread's.
             let on_new_thread = std::thread::spawn(move || {
                 start_module();
@@ -1057,6 +1118,10 @@ mod counted {
             ..WipedBytes::default()
         };
         assert_eq!(wiped, expected);
+        // Under Miri P-256 alone, for the cost of a multiplication.
+        if cfg!(miri) {
+            return;
+        }
 
         let vectors = &P384_VECTORS;
         let key = key_p384(vectors.initiator_private);

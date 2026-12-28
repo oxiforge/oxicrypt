@@ -251,20 +251,31 @@ xof      xof + imageread keccak-accel module sha sha-accel test-vectors zeroize
 aes      aes + aes-accel imageread module platform zeroize
 records  aes + aes-accel imageread module platform zeroize
 cmac     cmac + aes aes-accel imageread module platform zeroize
-ffi      ffi + aes aes-accel cmac drbg entropy hmac imageread integrity keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
+ffi      ffi + aes aes-accel cmac drbg ecdh ecdsa entropy hmac imageread integrity keccak-accel ml-dsa module platform rsa sha sha-accel test-vectors timer xof zeroize
+ecc      ecdh ecdsa ffi + aes aes-accel cmac drbg entropy hmac imageread integrity keccak-accel ml-dsa module platform rsa sha sha-accel test-vectors timer xof zeroize
+rsa      ffi rsa + aes aes-accel cmac drbg ecdh ecdsa entropy hmac imageread integrity keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
+'
+# The files outside every package that a part of `scripts/run-miri.sh` opens: the
+# part, then each file or folder. Only a part that turns Miri's isolation off can
+# open one. The `tools/doc-guard` test `miri_readers_are_listed` compares this
+# list with that script and with the sources of the tests.
+miri_readers='
+rsa      vendor/nist/acvp-server/gen-val/json-files/RSA-sigVer-FIPS186-5
 '
 kani_scope='
 oxicrypt-aes     aes aes-accel imageread module platform zeroize
 oxicrypt-cmac    aes aes-accel cmac imageread module platform zeroize
-oxicrypt-ffi     aes aes-accel cmac drbg entropy ffi hmac imageread integrity keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
+oxicrypt-ffi     aes aes-accel cmac drbg ecdh ecdsa entropy ffi hmac imageread integrity keccak-accel ml-dsa module platform rsa sha sha-accel test-vectors timer xof zeroize
 oxicrypt-module  imageread keccak-accel module sha sha-accel test-vectors zeroize
 oxicrypt-sha     imageread keccak-accel module sha sha-accel test-vectors zeroize
 '
 fuzz_scope='
 aes_handles      aes aes-accel cmac drbg entropy ffi hmac imageread integrity integrity-sign keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
 drbg_handles     aes aes-accel drbg entropy ffi hmac imageread integrity integrity-sign keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
+ecc_handles      aes aes-accel drbg ecdh ecdsa entropy ffi hmac imageread integrity integrity-sign keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
 hash_handles     aes aes-accel cmac drbg entropy ffi hmac imageread integrity integrity-sign keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
 module_settings  aes aes-accel drbg entropy ffi hmac imageread integrity integrity-sign keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
+rsa_handles      aes aes-accel drbg entropy ffi hmac imageread integrity integrity-sign keccak-accel ml-dsa module platform rsa sha sha-accel test-vectors timer xof zeroize
 estimators       hmac imageread integrity keccak-accel maxwell ml-dsa module sha sha-accel test-vectors xof zeroize
 '
 
@@ -456,7 +467,7 @@ lock_head=""
 # Print the decision, with the reason $1, and stop.
 emit() {
     # A selection that failed is no decision, so nothing is printed.
-    local embedding built readers packages words package jobs miri kani fuzz
+    local embedding built readers packages words package jobs miri kani fuzz opening part
     embedding="$(naming "$changed" "$package_readers" "" marked)" || exit 1
     built="$(built_from "$changed_packages $embedding")" || exit 1
     readers="$(naming "$changed" "$package_readers")" || exit 1
@@ -478,10 +489,11 @@ emit() {
     fi
     if [ "$every_package" = true ]; then packages=all; fi
 
-    # A file outside every package reaches no Miri part, no proof and no fuzz
-    # target: under Miri a test cannot open a file, and no test there looks at one
-    # compiled in.
+    # A file outside every package reaches no proof, no fuzz target and no Miri
+    # part but those of `miri_readers`: under Miri's isolation a test cannot open
+    # a file, and no test there looks at one compiled in.
     readers="$(naming "$changed_inside" "$package_readers")" || exit 1
+    opening="$(naming "$changed" "$miri_readers")" || exit 1
     miri="$changed_packages"
     kani="$changed_packages"
     fuzz="$changed_packages $changed_fuzz"
@@ -491,6 +503,9 @@ emit() {
     miri="$(select_lines "$miri_scope" "$miri" "$changed_tests $readers")" || exit 1
     kani="$(select_lines "$kani_scope" "$kani")" || exit 1
     fuzz="$(select_lines "$fuzz_scope" "$fuzz")" || exit 1
+    for part in $opening; do
+        if [[ " $miri " != *" $part "* ]]; then miri="${miri:+$miri }$part"; fi
+    done
     if [ -n "$miri" ]; then jobs="${jobs}miri "; fi
 
     echo "miri=$miri"

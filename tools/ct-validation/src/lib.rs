@@ -13,11 +13,10 @@
 //! names) holds ISO/IEC 19790:2012 §7.8 non-applicable until SP 800-140F
 //! defines them, places such mechanisms under §7.12 Mitigation of other
 //! attacks meanwhile, and mandates no constant-time validation methodology.
-//! oxicrypt's security policy nevertheless **voluntarily** claims
-//! constant-time secret-dependent operations on the RSA and P-256
-//! private-key paths, and names the comparison of secret values as a
-//! mitigation under §7.12. Claims that aren't tested drift over time; this harness turns the claims into
-//! something we can re-run after every refactor.
+//! oxicrypt's security policy claims one mitigation under §7.12, for the
+//! comparison of secret values, and discloses the timing posture of the
+//! other secret-dependent operations without a claim. This harness measures
+//! both, and can be run again after every change.
 //!
 //! ## Methodology (dudect, Reparaz/Balasch/Verbauwhede 2017)
 //!
@@ -183,17 +182,26 @@
 //!
 //! ## Invariants this harness exists to defend
 //!
-//! Two properties of the P-256 code are load-bearing for its timing
-//! and are the kind this harness detects the loss of. The Montgomery
+//! Two properties of the P-256 and P-384 code are load-bearing for its
+//! timing and are the kind this harness detects the loss of. The Montgomery
 //! tail-carry loops of the field and scalar multiplications
-//! (`crates/oxicrypt-ecdsa/src/p256_field.rs` and `p256_scalar.rs`)
-//! iterate to a fixed
-//! bound with no carry-dependent early exit, so the iteration count
-//! does not depend on the operands. `Point::add_mixed_ct` runs the
-//! full EFD `madd-2007-bl` formula unconditionally and CT-selects the
-//! identity case with `Point::conditional_select_into`, so the scalar-mul
-//! ladder's per-iteration cost does not depend on the leading zero
-//! bits of the secret scalar. Both are disclosed in §12.1.
+//! (`p256_field.rs`, `p256_scalar.rs`, `p384_field.rs` and `p384_scalar.rs`
+//! in `crates/oxicrypt-ecdsa/src`) iterate to a fixed bound with no
+//! carry-dependent early exit, so the iteration count does not depend on the
+//! operands. `add_mixed_ct` of the two point types runs the full EFD
+//! `madd-2007-bl` formula unconditionally and selects the identity case by
+//! mask, so the scalar-mul ladder's per-iteration cost does not depend on
+//! the leading zero bits of the secret scalar. Both are disclosed in §12.1.
+//!
+//! The fixed scalar of the six ECDSA and ECDH targets has 64 bits, and so
+//! 192 leading zero bits on P-256 and 320 on P-384, where a random one has
+//! one on average. A path that depends on their number is then a difference
+//! between the classes. The masks of the selections go through
+//! `core::hint::black_box` in `select_mask` of `oxicrypt-ecdsa`, which is
+//! best effort. A compiler that turns a selection into a choice between two
+//! addresses may leave no difference in time that these targets find, so a
+//! clean verdict does not show that the compiled code has no branch or index
+//! on the scalar.
 
 #![allow(
     // Test-only statistical crate. Clippy's crypto-hardened lints

@@ -31,6 +31,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ecc_handles"
+path = "fuzz_targets/ecc_handles.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "hash_handles"
 path = "fuzz_targets/hash_handles.rs"
 test = false
@@ -40,6 +47,13 @@ bench = false
 [[bin]]
 name = "module_settings"
 path = "fuzz_targets/module_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rsa_handles"
+path = "fuzz_targets/rsa_handles.rs"
 test = false
 doc = false
 bench = false

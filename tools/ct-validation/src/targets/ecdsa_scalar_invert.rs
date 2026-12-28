@@ -10,11 +10,12 @@
 //! The function reduces its input mod `n` and refuses none, so every timed
 //! call does the same work.
 
+use super::short_scalar;
 use crate::measure::{RunConfig, run_target};
 use crate::stats::VerdictReport;
 use oxicrypt_ecdsa::p256_ecdsa::{PRIVATE_KEY_LEN, scalar_invert};
 
-const FIXED_SCALAR: [u8; PRIVATE_KEY_LEN] = [0x7e; PRIVATE_KEY_LEN];
+const FIXED_SCALAR: [u8; PRIVATE_KEY_LEN] = short_scalar();
 
 /// Measure [`scalar_invert`] under the paired-class protocol and return the
 /// cropped t-test report.

@@ -249,6 +249,37 @@ impl<K: EcdhKey> Drop for Owned<K> {
     }
 }
 
+/// The ranges of key generation: the DRBG handle, the public key, the
+/// pointer to the new handle. The call writes all three.
+fn generate_spans<K: EcdhKey>(
+    drbg: *mut OxiDrbg,
+    public_key_out: *mut u8,
+    out: *mut *mut K::Handle,
+) -> [Result<Span, R>; 3] {
+    [
+        span(drbg, size_of::<OxiDrbg>(), true, Null::Required),
+        span(public_key_out, K::PUBLIC_KEY_LEN, true, Null::Required),
+        span(out, size_of::<*mut K::Handle>(), true, Null::Required),
+    ]
+}
+
+/// The ranges of a shared-secret call: the pointer to the handle, the
+/// handle, the peer's public key, `Z`. The call writes all but the public
+/// key.
+fn shared_secret_spans<K: EcdhKey>(
+    key: *mut *mut K::Handle,
+    owned: &Owned<K>,
+    peer: *const u8,
+    shared_secret_out: *mut u8,
+) -> [Result<Span, R>; 4] {
+    [
+        span(key, size_of::<*mut K::Handle>(), true, Null::Required),
+        owned.span(),
+        span(peer, K::PUBLIC_KEY_LEN, false, Null::Required),
+        span(shared_secret_out, K::SECRET_LEN, true, Null::Required),
+    ]
+}
+
 /// Generates a key pair from the caller's DRBG handle: the public key goes
 /// to `public_key_out` and the handle to `out`.
 ///
@@ -262,14 +293,7 @@ unsafe fn generate<K: EcdhKey>(
     public_key_out: *mut u8,
     out: *mut *mut K::Handle,
 ) -> Result<(), R> {
-    accepted(
-        Ok(()),
-        [
-            span(drbg, size_of::<OxiDrbg>(), true, Null::Required),
-            span(public_key_out, K::PUBLIC_KEY_LEN, true, Null::Required),
-            span(out, size_of::<*mut K::Handle>(), true, Null::Required),
-        ],
-    )?;
+    accepted(Ok(()), generate_spans::<K>(drbg, public_key_out, out))?;
     require_operational().map_err(R::from)?;
     let mut owned = Owned::<K>::new()?;
     require_allowed(K::SERVICE).map_err(R::from)?;
@@ -333,12 +357,7 @@ unsafe fn shared_secret<K: EcdhKey>(
     let mut owned = unsafe { Owned::<K>::take(key) }?;
     accepted(
         Ok(()),
-        [
-            span(key, size_of::<*mut K::Handle>(), true, Null::Required),
-            owned.span(),
-            span(peer, K::PUBLIC_KEY_LEN, false, Null::Required),
-            span(shared_secret_out, K::SECRET_LEN, true, Null::Required),
-        ],
+        shared_secret_spans(key, &owned, peer, shared_secret_out),
     )?;
     admit(K::SERVICE)?;
     // SAFETY: `accepted` found `peer` non-NULL and disjoint from every range
@@ -569,6 +588,106 @@ pub unsafe extern "C" fn oxi_ecdh_p384_private_key_shared_secret(
 pub unsafe extern "C" fn oxi_ecdh_p384_private_key_free(key: *mut OxiEcdhP384PrivateKey) {
     // SAFETY: the contract is this function's own.
     unsafe { free::<EcdhP384PrivateKey>(key) };
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+    use crate::hash::proofs::{Range, is_the_contract};
+    use core::ptr::{null_mut, without_provenance, without_provenance_mut};
+
+    fn spans_are_the_contract<K: EcdhKey>(public_key_len: usize, secret_len: usize) {
+        let any = |len, writable| Range {
+            len,
+            ..Range::any(writable, true)
+        };
+        let public_key = any(public_key_len, true);
+        let slot = any(8, true);
+        let slot_ptr = without_provenance_mut::<*mut K::Handle>(slot.addr);
+
+        let drbg = any(size_of::<OxiDrbg>(), true);
+        let generated = generate_spans::<K>(
+            without_provenance_mut(drbg.addr),
+            without_provenance_mut(public_key.addr),
+            slot_ptr,
+        );
+        is_the_contract(accepted(Ok(()), generated), &[drbg, public_key, slot]);
+
+        let handle = any(size_of::<KeyHandle<K>>(), true);
+        kani::assume(handle.addr != 0);
+        let owned = Owned::<K>(NonNull::new(without_provenance_mut(handle.addr)).unwrap());
+        let (peer, secret) = (any(public_key_len, false), any(secret_len, true));
+        let shared = shared_secret_spans(
+            slot_ptr,
+            &owned,
+            without_provenance(peer.addr),
+            without_provenance_mut(secret.addr),
+        );
+        is_the_contract(accepted(Ok(()), shared), &[slot, handle, peer, secret]);
+        // It owns no allocation.
+        core::mem::forget(owned);
+    }
+
+    /// The pointer checks of key generation and of the shared-secret call
+    /// accept exactly the ranges the contract states, on both curves.
+    ///
+    /// Bound: none on the addresses, which are any `usize` of the 64-bit
+    /// target the proof runs on. The lengths are those of the types and of
+    /// the curve. The address of a handle is not 0: `Owned::take` refuses
+    /// that one before, as `ecdh_handle_check_refuses_every_other_header`
+    /// shows.
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn ecc_span_checks_admit_only_valid_disjoint_ranges() {
+        spans_are_the_contract::<EcdhP256PrivateKey>(65, 32);
+        spans_are_the_contract::<EcdhP384PrivateKey>(97, 48);
+    }
+
+    fn takes_its_own_header_alone<K: EcdhKey>(kind: u32) {
+        // SAFETY: `take` refuses a NULL `key`.
+        let refused = unsafe { Owned::<K>::take(null_mut()) };
+        assert!(matches!(refused, Err(R::NullPointer)));
+        core::mem::forget(refused);
+        let mut key = null_mut();
+        // SAFETY: `key` is a live local that holds NULL.
+        let refused = unsafe { Owned::<K>::take(&raw mut key) };
+        assert!(matches!(refused, Err(R::NullPointer)));
+        core::mem::forget(refused);
+
+        let mut header = OxiKeyHeader {
+            kind: kani::any(),
+            magic: kani::any(),
+        };
+        let own = header.kind == kind && header.magic == 0x4F58_4543;
+        let before = (header.kind, header.magic);
+        let handle = (&raw mut header).cast::<K::Handle>();
+        key = handle;
+        // SAFETY: `key` is a live local and points to a live header, which
+        // is all that `take` reads of a handle.
+        let taken = unsafe { Owned::<K>::take(&raw mut key) };
+        match &taken {
+            Ok(owned) => {
+                assert!(own && key.is_null());
+                assert!(owned.0.as_ptr().cast() == handle);
+            }
+            Err(e) => assert!(!own && *e == R::InvalidInput && key == handle),
+        }
+        // It owns no allocation.
+        core::mem::forget(taken);
+        assert!(own || (header.kind, header.magic) == before);
+    }
+
+    /// `Owned::take` accepts a handle exactly when its header has the magic
+    /// of the ECDH keys and the kind of the curve, and then leaves NULL in
+    /// the caller's pointer. A refusal leaves the pointer and the header as
+    /// they were.
+    ///
+    /// Bound: none. The header is any 8-byte value.
+    #[kani::proof]
+    fn ecdh_handle_check_refuses_every_other_header() {
+        takes_its_own_header_alone::<EcdhP256PrivateKey>(1);
+        takes_its_own_header_alone::<EcdhP384PrivateKey>(2);
+    }
 }
 
 #[cfg(test)]

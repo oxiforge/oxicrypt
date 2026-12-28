@@ -310,8 +310,16 @@ fn verify_codes() {
     for f in &functions {
         let last = f.n.len() - 1;
         let (n, e, sig) = (&f.n, f.e, &f.signature);
-        let message = altered(&f.message, 0, 1);
-        assert_eq!(f.call(n, e, &message, sig), MISMATCH, "{}", f.name);
+        // Under Miri the refusals, and at 2048 bits the valid signature and
+        // the empty message at NULL, for the cost of a verification.
+        let left_out = |what: &str, code: c_int| {
+            let computed = n.len() == 256 && matches!(what, "valid" | "not signed");
+            cfg!(miri) && code != INVALID && !computed
+        };
+        if !cfg!(miri) {
+            let message = altered(&f.message, 0, 1);
+            assert_eq!(f.call(n, e, &message, sig), MISMATCH, "{}", f.name);
+        }
 
         let zero = vec![0; f.n.len()];
         let ones = vec![0xff; f.n.len()];
@@ -344,6 +352,9 @@ fn verify_codes() {
             ("the greatest even e", n, u64::MAX - 1, sig, INVALID),
         ];
         for (what, n, e, signature, code) in cases {
+            if left_out(what, code) {
+                continue;
+            }
             let got = f.call(n, e, &f.message, signature);
             assert_eq!(got, code, "{}: {what}", f.name);
         }
@@ -358,6 +369,9 @@ fn verify_codes() {
                 // `s + n` is the valid `s` modulo `n`.
                 ("signed, s + n", n, u64::MAX, &s_and_n, INVALID),
             ] {
+                if left_out(what, code) || cfg!(miri) && !empty.is_null() {
+                    continue;
+                }
                 let got = f.call_raw(n.as_ptr(), e, empty, 0, s.as_ptr());
                 assert_eq!(got, code, "{}: the empty message, {what}", f.name);
             }
@@ -380,6 +394,12 @@ fn verify_needs_the_scheme_and_the_hash() {
         for g in functions.iter().filter(|g| g.n.len() == f.n.len()) {
             let own = f.name == g.name;
             others += usize::from(!own);
+            // Under Miri the own function of each scheme with SHA-384 from
+            // 3072 bits, for the cost of a verification.
+            let computed = own && f.name.ends_with("SHA-384") && f.n.len() != 256;
+            if cfg!(miri) && !computed {
+                continue;
+            }
             let code = if own { OK } else { MISMATCH };
             let got = g.call(&f.n, f.e, &f.message, &f.signature);
             assert_eq!(got, code, "a signature of {} to {}", f.name, g.name);
@@ -404,6 +424,10 @@ fn verify_reads_all_of_e() {
         ] {
             let got = f.call(&f.wide_e_n, e, b"", &f.empty);
             assert_eq!(got, code, "{}, e = {e}", f.name);
+            // One verification under Miri, for the cost of each.
+            if cfg!(miri) {
+                return;
+            }
         }
     }
 }
@@ -492,6 +516,11 @@ fn verify_codes_under_a_refusing_profile() {
             (f.e, &f.n, INVALID),
             (3, &f.signature, INVALID),
         ] {
+            // Under Miri the inputs the module refuses show that the service
+            // is admitted, for the cost of a verification.
+            if cfg!(miri) && code != INVALID {
+                continue;
+            }
             let got = f.call(&f.n, e, &f.message, signature);
             assert_eq!(got, code, "{}, e = {e}", f.name);
         }
@@ -553,6 +582,10 @@ fn c_verify_refuses_message_longer_than_the_hash_accepts() {
             u64::MAX
         };
         for (before, code) in [(longest - 7, MISMATCH), (longest - 6, INVALID)] {
+            // The refusal alone under Miri, for the cost of a verification.
+            if cfg!(miri) && code == MISMATCH {
+                continue;
+            }
             oxicrypt_rsa::seam::preset_message_len(before);
             let got = f.call(&f.n, f.e, b"message", &f.signature);
             assert_eq!(got, code, "{} after {before} bytes", f.name);

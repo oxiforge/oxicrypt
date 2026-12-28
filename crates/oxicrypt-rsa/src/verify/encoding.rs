@@ -30,7 +30,17 @@ pub(super) fn sign_encoded(encoded: &[u8]) -> [u8; K] {
 }
 
 /// The answer for `message` and a signature of `encoded`.
+///
+/// Under Miri the encoded message is read directly, for the cost of a
+/// private-key operation under interpretation.
 fn answer(scheme: Scheme, hash: RsaHash, message: &[u8], encoded: &[u8]) -> Answer {
+    if cfg!(miri) {
+        let started = require_self_test_started_token().unwrap();
+        let message_hash = Digest::new(&hashed(hash, message));
+        let encoded: &[u8; K] = encoded.try_into().unwrap();
+        let matches = encoding_matches(scheme, hash, &started, &message_hash, encoded);
+        return if matches.unwrap() { Ok(()) } else { MISMATCH };
+    }
     let signature = sign_encoded(encoded);
     call(
         scheme,
@@ -130,10 +140,25 @@ fn encoding(k: usize, scheme: Scheme, hash: RsaHash, message: &[u8]) -> Vec<u8> 
 }
 
 /// Messages up to more than 2^24 bytes, each beside one that differs in its
-/// last byte or its length.
+/// last byte or its length. Under Miri up to 257 bytes, for the cost of the
+/// hash.
 #[test]
 fn whole_messages_are_hashed() {
     start_module();
+    if cfg!(miri) {
+        for scheme in SCHEMES {
+            for hash in HASHES {
+                for length in [0, 1, 257] {
+                    let message = [0x5a].repeat(length);
+                    let encoded = encoding(K, scheme, hash, &message);
+                    assert_eq!(answer(scheme, hash, &message, &encoded), Ok(()));
+                    let longer = [0x5a].repeat(length + 1);
+                    assert_eq!(answer(scheme, hash, &longer, &encoded), MISMATCH);
+                }
+            }
+        }
+        return;
+    }
     for scheme in SCHEMES {
         for hash in HASHES {
             for length in [0, 1, 257, 65_537, 16_777_217] {
@@ -160,7 +185,9 @@ fn whole_messages_are_hashed() {
 /// with its lowest or highest bit changed it is no encoding of the message.
 /// The PSS hash value is also changed before the mask is made from it, so that
 /// its comparison alone can refuse it. The test reads the encoded message
-/// directly, since there is a key to sign one with at 2048 bits only.
+/// directly, since there is a key to sign one with at 2048 bits only. Under
+/// Miri every 64th byte, and every 16th of the hash value, for the cost of
+/// each.
 #[test]
 fn every_byte_of_the_encoding_counts() {
     start_module();
@@ -179,7 +206,7 @@ fn walk<const SIZE: usize>() {
                 encoding_matches(scheme, hash, &started, &message_hash, &encoded).unwrap()
             };
             assert!(matches(encoded), "{scheme:?} {hash:?} {SIZE}");
-            for at in 0..SIZE {
+            for at in (0..SIZE).step_by(if cfg!(miri) { 64 } else { 1 }) {
                 for bit in [1, 0x80] {
                     let mut changed = encoded;
                     *changed.get_mut(at).unwrap() ^= bit;
@@ -192,7 +219,7 @@ fn walk<const SIZE: usize>() {
             if matches!(scheme, Scheme::Pss) {
                 let h_len = len(hash);
                 let h_at = SIZE - 1 - h_len;
-                for at in 0..h_len {
+                for at in (0..h_len).step_by(if cfg!(miri) { 16 } else { 1 }) {
                     let mut h = encoded.get(h_at..SIZE - 1).unwrap().to_vec();
                     *h.get_mut(at).unwrap() ^= 1;
                     let changed = pss_encoding_of(SIZE, hash, &salt(h_len), h);
@@ -305,7 +332,8 @@ fn salt_lengths<const SIZE: usize>() {
 }
 
 /// Every bit of the zeros before the salt and of the byte 1 after them is
-/// checked, at 2048 bits.
+/// checked, at 2048 bits. Under Miri those of every 32nd byte, for the cost of
+/// each.
 #[test]
 fn every_bit_of_the_pss_padding_counts() {
     start_module();
@@ -321,7 +349,7 @@ fn every_bit_of_the_pss_padding_counts() {
         assert!(matches(&encoded), "{hash:?}");
         // The salt, the hash value and the last byte follow the byte 1.
         let one_at = K - 2 - 2 * len(hash);
-        for at in 0..=one_at {
+        for at in (0..=one_at).step_by(if cfg!(miri) { 32 } else { 1 }) {
             for bit in 0..8 {
                 let mut changed = encoded;
                 *changed.get_mut(at).unwrap() ^= 1 << bit;

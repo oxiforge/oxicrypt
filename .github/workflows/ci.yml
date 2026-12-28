@@ -1303,7 +1303,8 @@ jobs:
   # The lock-protected static cell behind the DRBG seed path, zeroization,
   # the acceleration setting, the accelerated implementations, the hash
   # functions, SHAKE, HMAC, the AES modes, CMAC, the comparison of byte strings,
-  # and the AES, DRBG, hash, comparison and module-setting functions of the C
+  # ECDSA and ECDH, RSA verification, and the AES, DRBG, hash, comparison,
+  # module-setting, ECDH, ECDSA and RSA verification functions of the C
   # interface are checked for undefined behaviour under Miri; the SpinCell
   # tests build the cell with a reduced spin bound.
   #
@@ -1315,11 +1316,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: scope
     if: ${{ !cancelled() && (needs.scope.outputs.jobs == '' || contains(needs.scope.outputs.jobs, ',miri,')) }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        part: [base, sha, hmac, xof, aes, records, cmac, ffi]
+        part: [base, sha, hmac, xof, aes, records, cmac, ffi, ecc, rsa]
     steps:
       - uses: actions/checkout@v4
       - id: part

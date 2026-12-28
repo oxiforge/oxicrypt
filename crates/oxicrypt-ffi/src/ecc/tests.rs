@@ -95,15 +95,64 @@ fn initialise(profile: AlgorithmProfile) {
     assert_eq!(state(), State::Operational);
 }
 
-/// Both curves, with keys and signatures the module makes.
+/// Both curves with the base point for a key, whose private key is 1, and
+/// signatures of the nonce 1: `r` is the x-coordinate of the base point, and
+/// `s` the digest plus `r`, reduced. For Miri, where a key generation takes
+/// minutes.
+fn known_curves() -> [Curve; 2] {
+    let known = |c: &Retired, verify: Verify, order, s: [&str; 2]| {
+        let key = hex(c.base);
+        let [sig, sig_of_empty] = s.map(|s| [&key[1..=c.scalar], &hex(s)].concat());
+        Curve {
+            name: c.name,
+            verify,
+            order: hex(order),
+            key,
+            sig,
+            sig_of_empty,
+        }
+    };
+    [
+        known(
+            &RETIRED[0],
+            oxi_ecdsa_p256_verify,
+            P256_ORDER,
+            [
+                "166adc07c58556df2436e09d479fea8789ee76cea9cab2061be35eae22420a62",
+                "4ec896367a285e5b93b8dbadfd13fa16e1cac4b7eb6f2868a57d079e5488559a",
+            ],
+        ),
+        known(
+            &RETIRED[1],
+            oxi_ecdsa_p384_verify,
+            P384_ORDER,
+            [
+                "dfc6817428b2f4ca781ee1508a3385bffe4be5e513c180d2\
+                 e500f150aa6464d1cdbd824920b70ca8706e2412bebc715c",
+                "e3382aca10379b6fdb8af99da4d290de901af273a065a2db\
+                 a604099fe64b0c127c51d11da6c48f680f6f3129bb0ec412",
+            ],
+        ),
+    ]
+}
+
+const P256_ORDER: &str = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551";
+const P384_ORDER: &str = "ffffffffffffffffffffffffffffffffffffffffffffffff\
+                          c7634d81f4372ddf581a0db248b0a77aecec196accc52973";
+
+/// Both curves, with keys and signatures the module makes, or under Miri
+/// those of [`known_curves`].
 fn curves() -> [Curve; 2] {
+    if cfg!(miri) {
+        return known_curves();
+    }
     let mut drbg = drbg();
     let p256 = EcdsaP256PrivateKey::generate(&mut drbg).unwrap();
     [
         Curve {
             name: "P-256",
             verify: oxi_ecdsa_p256_verify,
-            order: hex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"),
+            order: hex(P256_ORDER),
             key: p256.public_key().unwrap().to_vec(),
             sig: p256.sign_sha256(&mut drbg, MESSAGE).unwrap().to_vec(),
             sig_of_empty: p256.sign_sha256(&mut drbg, b"").unwrap().to_vec(),
@@ -112,20 +161,42 @@ fn curves() -> [Curve; 2] {
     ]
 }
 
+/// Under Miri, which cannot run the entropy source's counter reads, replaces
+/// the seed path's draw: each draw gives another byte pattern. Nothing
+/// otherwise.
+pub(super) fn replace_the_seed_draw() {
+    #[cfg(all(miri, feature = "fault-injection"))]
+    oxicrypt_drbg::seam::set_get_entropy(|out| {
+        use core::sync::atomic::{AtomicU8, Ordering};
+        static DRAWS: AtomicU8 = AtomicU8::new(0);
+        let mut x = DRAWS.fetch_add(1, Ordering::SeqCst);
+        for byte in out {
+            x = x.wrapping_mul(29).wrapping_add(113);
+            *byte = x;
+        }
+        Ok(())
+    });
+}
+
 fn drbg() -> HmacDrbgSha384 {
+    replace_the_seed_draw();
     let mut drbg = HmacDrbgSha384::new();
     drbg.instantiate_from_module(b"ecc").unwrap();
     drbg
 }
 
-/// P-384 alone, with a key and signatures the module makes.
+/// P-384 alone, with a key and signatures the module makes, or under Miri
+/// those of [`known_curves`].
 fn p384(drbg: &mut HmacDrbgSha384) -> Curve {
+    if cfg!(miri) {
+        let [_, known] = known_curves();
+        return known;
+    }
     let p384 = EcdsaP384PrivateKey::generate(drbg).unwrap();
     Curve {
         name: "P-384",
         verify: oxi_ecdsa_p384_verify,
-        order: hex("ffffffffffffffffffffffffffffffffffffffffffffffff\
-             c7634d81f4372ddf581a0db248b0a77aecec196accc52973"),
+        order: hex(P384_ORDER),
         key: p384.public_key().unwrap().to_vec(),
         sig: p384.sign_sha384(drbg, MESSAGE).unwrap().to_vec(),
         sig_of_empty: p384.sign_sha384(drbg, b"").unwrap().to_vec(),
@@ -265,10 +336,20 @@ pub(super) fn verify_codes() {
         ];
         assert_eq!(cases.len(), 12);
         for (what, key, msg, sig, code) in &cases {
+            // Under Miri the refusals of a changed key, and of P-256 one failed
+            // signature and the empty message below, for the cost of each
+            // validation and verification of the unchanged key.
+            let changed_key = matches!(*what, "off-curve key" | "wrong first byte");
+            let computed = (c.name, *what) == ("P-256", "changed message");
+            if cfg!(miri) && !changed_key && !computed {
+                continue;
+            }
             assert_eq!(c.call(key, msg, sig), *code, "{}: {what}", c.name);
         }
-        let empty = c.call_raw(key.as_ptr(), null(), 0, c.sig_of_empty.as_ptr());
-        assert_eq!(empty, OK, "{}: NULL message of length 0", c.name);
+        if !cfg!(miri) || c.name == "P-256" {
+            let empty = c.call_raw(key.as_ptr(), null(), 0, c.sig_of_empty.as_ptr());
+            assert_eq!(empty, OK, "{}: NULL message of length 0", c.name);
+        }
         assert_eq!(check_ranges(c), 12);
     }
 }
@@ -323,6 +404,10 @@ fn verify_codes_under_cnsa1() {
     assert_eq!(p256.call(&p256.key, MESSAGE, &p256.sig), RESTRICTED);
     let p384 = p384(&mut drbg());
     assert_eq!(p384.call(&p384.key, MESSAGE, &p384.sig), OK);
+    // One verification under Miri, for the cost of each.
+    if cfg!(miri) {
+        return;
+    }
     assert_eq!(p384.call(&p384.key, b"massage", &p384.sig), MISMATCH);
 }
 
@@ -436,6 +521,7 @@ pub(super) fn deprecated_functions_refuse() {
         .sum();
     assert_eq!(refusals, 6);
     if profile == AlgorithmProfile::Unrestricted {
+        replace_the_seed_draw();
         for c in &RETIRED {
             // A DRBG that could serve changes nothing.
             // SAFETY: `drbg` is live and the personalization string is empty.

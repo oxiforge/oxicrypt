@@ -65,8 +65,7 @@ struct Curve {
     new: fn(*mut OxiDrbg, *mut u8, *mut Handle) -> c_int,
     shared_secret: fn(*mut Handle, *const u8, *mut u8) -> c_int,
     free: fn(Handle),
-    /// A handle with no key, which a profile that refuses the curve does not
-    /// let a caller make.
+    /// A handle with no key, which no caller can make.
     empty: fn() -> Handle,
     /// `Z` from the Rust service, for a key pair of its own and the peer
     /// key, with the public key of that pair.
@@ -173,6 +172,17 @@ impl Curve {
         (made.key, made.public)
     }
 
+    /// A handle for a call that refuses it, or frees it, before it reads the
+    /// key: a generated one, or one with no key under Miri, where a
+    /// generation takes minutes.
+    fn unread_key(&self, drbg: *mut OxiDrbg) -> Handle {
+        if cfg!(miri) {
+            (self.empty)()
+        } else {
+            self.key(drbg).0
+        }
+    }
+
     /// Calls the shared-secret function and returns its code and output,
     /// after checking that it left `key` NULL and freed one handle.
     fn consume(&self, mut key: Handle, peer: &[u8]) -> (c_int, Vec<u8>) {
@@ -226,6 +236,7 @@ fn uninstantiated(new: NewDrbg) -> *mut OxiDrbg {
 }
 
 fn drbg_of(new: NewDrbg) -> *mut OxiDrbg {
+    super::tests::replace_the_seed_draw();
     let h = uninstantiated(new);
     // SAFETY: `h` is live and the personalization string is empty.
     assert_eq!(unsafe { oxi_drbg_instantiate(h, null(), 0) }, OK);
@@ -265,11 +276,43 @@ fn end_of_space(len: usize) -> (usize, usize) {
     (last, last.checked_add(1).unwrap())
 }
 
+/// A second handle with the key of the live P-384 handle `first`, which costs
+/// no key generation.
+fn second_p384_handle(first: Handle) -> Handle {
+    let mut second = Owned::<EcdhP384PrivateKey>::new().unwrap();
+    // SAFETY: `first` is a live `KeyHandle<EcdhP384PrivateKey>`. Its key owns
+    // nothing but its bytes, so a copy of it is a key with a drop of its own.
+    let key = unsafe {
+        let first = &*first.cast::<KeyHandle<EcdhP384PrivateKey>>();
+        first.key.as_ref().map(|key| core::ptr::read(key))
+    };
+    assert!(key.is_some());
+    *second.key() = key;
+    let handle = second.0.as_ptr().cast();
+    core::mem::forget(second);
+    handle
+}
+
 /// Two handles agree on `Z`, and a handle agrees with a key of the Rust
 /// service.
 #[test]
 fn ecdh_handles_agree() {
     shared();
+    // Under Miri one P-384 key agrees with its own public key, for the cost
+    // of a generation.
+    if cfg!(miri) {
+        let (c, drbg) = (&CURVES[1], drbg());
+        let (key, public) = c.key(drbg);
+        // The free of a handle with a key, on a second handle.
+        let (second, freed) = (second_p384_handle(key), WIPED_AND_FREED.get());
+        (c.free)(second);
+        c.check_consumed(null_mut(), freed);
+        let (code, z) = c.consume(key, &public);
+        assert_eq!(code, OK);
+        assert_ne!(z, c.untouched());
+        free_drbg(drbg);
+        return;
+    }
     for c in &CURVES {
         for new in [
             oxi_hmac_drbg_sha384_new_rbg as NewDrbg,
@@ -314,6 +357,22 @@ fn ecdh_handle_is_consumed() {
     }
     alone_under(AlgorithmProfile::Unrestricted);
     let drbg = drbg();
+    // Under Miri the calls refused before they read the key, for the cost of
+    // a generation. `ecdh_handles_agree` has a P-384 key there, and
+    // `faults::ecdh_every_end_of_a_handle_wipes_the_key` a P-256 one.
+    if cfg!(miri) {
+        for c in &CURVES {
+            let mut made = 0;
+            let mut next = || {
+                made += 1;
+                c.unread_key(drbg)
+            };
+            check_argument_refusals(c, &mut next, &vec![0; c.public_len]);
+            assert_eq!(made, 13);
+        }
+        free_drbg(drbg);
+        return;
+    }
     let keys: Vec<_> = CURVES
         .iter()
         .map(|c| {
@@ -460,7 +519,7 @@ fn foreign_to(c: &Curve, drbg: *mut OxiDrbg) -> [Foreign; 3] {
     [
         Foreign {
             name: "other curve",
-            handle: other.key(drbg).0,
+            handle: other.unread_key(drbg),
             free: other.free,
         },
         Foreign {
@@ -478,8 +537,46 @@ fn foreign_to(c: &Curve, drbg: *mut OxiDrbg) -> [Foreign; 3] {
     ]
 }
 
+/// Both functions of `c` that take a key refuse an allocation that starts with
+/// the header of another type, and change no byte of it. A real handle has
+/// padding, which a test cannot read, so this one is filled by the test.
+fn check_no_byte_changes(c: &Curve, peer: *const u8) {
+    #[repr(C, align(16))]
+    struct StandIn([u8; 512]);
+    assert!(c.handle_size < size_of::<StandIn>());
+    let (own, other) = if c.name == "P-256" { (1, 2) } else { (2, 1) };
+    for (kind, magic) in [
+        (other, super::ECDH_MAGIC),
+        (own, crate::aes::KEY_MAGIC),
+        (own, 0),
+    ] {
+        let mut filled = StandIn(core::array::from_fn(|i| u8::try_from(i % 251).unwrap()));
+        let handle: Handle = (&raw mut filled).cast();
+        // SAFETY: the allocation is live, longer than a header and aligned for
+        // one.
+        unsafe {
+            handle
+                .cast::<super::OxiKeyHeader>()
+                .write(super::OxiKeyHeader { kind, magic });
+        }
+        let before = filled.0;
+        let handle: Handle = (&raw mut filled).cast();
+        let (mut key, mut z) = (handle, c.untouched());
+        let freed = WIPED_AND_FREED.get();
+        let code = (c.shared_secret)(&raw mut key, peer, z.as_mut_ptr());
+        assert_eq!((code, key), (INVALID, handle), "{}", c.name);
+        assert_eq!(z, c.untouched(), "{}", c.name);
+        assert!(filled.0 == before, "{}: a call changed it", c.name);
+        let handle: Handle = (&raw mut filled).cast();
+        (c.free)(handle);
+        assert!(filled.0 == before, "{}: a free changed it", c.name);
+        assert_eq!(WIPED_AND_FREED.get(), freed, "{}", c.name);
+    }
+}
+
 /// A handle of another type is refused before every other argument is
-/// looked at, stays where it is, and is still the one its own free accepts.
+/// looked at, stays where it is with every byte as it was, and is still the
+/// one its own free accepts.
 #[test]
 fn ecdh_handle_of_another_kind_is_left_alone() {
     let name = "ecc::ecdh_tests::ecdh_handle_of_another_kind_is_left_alone";
@@ -491,12 +588,21 @@ fn ecdh_handle_of_another_kind_is_left_alone() {
     let drbg = drbg();
     let held: Vec<_> = CURVES
         .iter()
-        .map(|c| (c, foreign_to(c, drbg), c.key(drbg)))
+        .map(|c| {
+            // No call here reads the peer key under Miri either.
+            let own = if cfg!(miri) {
+                ((c.empty)(), vec![0; c.public_len])
+            } else {
+                c.key(drbg)
+            };
+            (c, foreign_to(c, drbg), own)
+        })
         .collect();
     if case == "error state" {
         oxicrypt_module::enter_error_state("test");
     }
     for (c, foreign, (own, peer)) in held {
+        check_no_byte_changes(c, peer.as_ptr());
         let mut z = c.untouched();
         for f in foreign {
             let freed = WIPED_AND_FREED.get();
@@ -589,6 +695,10 @@ fn ecdh_generate_refuses_pointers_and_ranges_first() {
     let drbg = drbg();
     for c in &CURVES {
         assert_eq!(check_generate_ranges(c, drbg), 10);
+        // Under Miri P-256 alone, for the cost of a generation.
+        if cfg!(miri) && c.name != "P-256" {
+            continue;
+        }
         // Buffers that touch and do not overlap are accepted.
         let mut cells = vec![not_written(); 16];
         let start = cells.as_mut_ptr();
@@ -671,8 +781,11 @@ fn ecdh_generate_walks_the_order_of_checks() {
             set_held(h, false);
         }
         refuses(c, never, UNINSTANTIATED);
-        // The refusals changed nothing: the handle still serves.
-        (c.free)(c.key(strong).0);
+        // The refusals changed nothing: the handle still serves. Not under
+        // Miri, for the cost of a generation.
+        if !cfg!(miri) {
+            (c.free)(c.key(strong).0);
+        }
     }
     // P-384 needs 192 bits and P-256 no more than every DRBG has. The
     // strength comes before the instantiation.
@@ -680,7 +793,9 @@ fn ecdh_generate_walks_the_order_of_checks() {
     // SAFETY: `weak` is live and the personalization string is empty.
     assert_eq!(unsafe { oxi_drbg_instantiate(weak, null(), 0) }, OK);
     refuses(p384, weak, TOO_WEAK);
-    (p256.free)(p256.key(weak).0);
+    if !cfg!(miri) {
+        (p256.free)(p256.key(weak).0);
+    }
     // The module state before the hold, the strength and the instantiation.
     oxicrypt_module::enter_error_state("test");
     set_held(strong, true);
@@ -727,7 +842,15 @@ fn ecdh_generate_refused_at_a_copy() {
     shared();
     let drbg = drbg();
     for c in &CURVES {
+        // Under Miri P-256 alone at the second copy, for the cost of a
+        // generation.
+        if cfg!(miri) && c.name != "P-256" {
+            continue;
+        }
         for (at, public) in [(0, SENTINEL), (1, 0)] {
+            if cfg!(miri) && at == 0 {
+                continue;
+            }
             let freed = WIPED_AND_FREED.get();
             WRITES_BEFORE_REFUSAL.set(Some(at));
             let made = c.generate(drbg);
@@ -738,6 +861,9 @@ fn ecdh_generate_refused_at_a_copy() {
             };
             assert_eq!(made, expected, "{}: copy {at}", c.name);
             assert_eq!(WIPED_AND_FREED.get() - freed, 1, "{}: copy {at}", c.name);
+        }
+        if cfg!(miri) {
+            continue;
         }
         let (key, peer) = c.key(drbg);
         WRITES_BEFORE_REFUSAL.set(Some(0));
@@ -755,13 +881,16 @@ fn restricted_profile(profile: AlgorithmProfile) {
     alone_under(profile);
     let [p256, p384] = &CURVES;
     let drbg = drbg();
-    let (a, public_a) = p384.key(drbg);
-    let (b, public_b) = p384.key(drbg);
-    let (code_a, z_a) = p384.consume(a, &public_b);
-    let (code_b, z_b) = p384.consume(b, &public_a);
-    assert_eq!((code_a, code_b), (OK, OK));
-    assert_eq!(z_a, z_b);
-    assert_ne!(z_a, p384.untouched());
+    // Under Miri the refusals alone, for the cost of a generation.
+    if !cfg!(miri) {
+        let (a, public_a) = p384.key(drbg);
+        let (b, public_b) = p384.key(drbg);
+        let (code_a, z_a) = p384.consume(a, &public_b);
+        let (code_b, z_b) = p384.consume(b, &public_a);
+        assert_eq!((code_a, code_b), (OK, OK));
+        assert_eq!(z_a, z_b);
+        assert_ne!(z_a, p384.untouched());
+    }
 
     assert_eq!(p256.generate(drbg), p256.refused(RESTRICTED));
     let refused = (RESTRICTED, p256.untouched());
@@ -795,6 +924,7 @@ mod faults {
     use oxicrypt_ecdh::seam::{self, WipedBytes};
 
     use super::*;
+    use crate::rbg::oxi_drbg_generate;
 
     const TEST_FAILED: c_int = R::ConditionalTestFailed as c_int;
     const NO_ENTROPY: c_int = R::EntropyUnavailable as c_int;
@@ -851,7 +981,16 @@ mod faults {
         alone_under(AlgorithmProfile::Unrestricted);
         let drbg = drbg();
         // Unarmed, the same call answers: the refusal below is the fault's.
-        (c.free)(c.key(drbg).0);
+        // Under Miri a draw stands in for it, for the cost of a generation:
+        // a reseed is due only after an output.
+        if cfg!(miri) {
+            let mut drawn = [0; 32];
+            // SAFETY: `drbg` is live and `drawn` is valid for its length.
+            let code = unsafe { oxi_drbg_generate(drbg, null(), 0, drawn.as_mut_ptr(), 32) };
+            assert_eq!(code, OK);
+        } else {
+            (c.free)(c.key(drbg).0);
+        }
         let _ = crate::rbg::last_freed_bytes_zero();
         let (code, after) = match what {
             "pairwise test" => {
@@ -885,6 +1024,10 @@ mod faults {
         c.check_consumed(null_mut(), freed);
         if code == TEST_FAILED {
             assert!(private_key_bytes(c, wiped) >= c.secret_len, "{case}");
+        }
+        if cfg!(miri) {
+            free_drbg(drbg);
+            return;
         }
         let next = c.generate(drbg);
         let expected = if after == State::Error {
@@ -987,8 +1130,13 @@ mod faults {
         }
         alone_under(AlgorithmProfile::Unrestricted);
         let drbg = drbg();
-        for c in &CURVES {
-            let ((_, peer), wiped) = seam::wiped_by(|| c.key(drbg));
+        // Under Miri P-256 alone, freed in the error state or consumed with
+        // an answer, for the cost of a generation.
+        let curves = if cfg!(miri) { &CURVES[..1] } else { &CURVES };
+        let mut keys = Vec::new();
+        for c in curves {
+            let ((key, peer), wiped) = seam::wiped_by(|| c.key(drbg));
+            keys.push((key, c));
             // Once in the Rust service, and once where its answer was.
             assert_eq!(private_key_bytes(c, wiped), 2 * c.secret_len);
             let wiped_once = |what: &str, secret: usize, end: &dyn Fn(Handle)| {
@@ -1003,17 +1151,20 @@ mod faults {
                 assert_eq!(shared_secret_bytes(c, wiped), secret, "{what}");
                 c.check_consumed(null_mut(), freed);
             };
-            wiped_once("free", 0, &|key| (c.free)(key));
-            wiped_once("NULL output", 0, &|mut key| {
-                let code = (c.shared_secret)(&raw mut key, peer.as_ptr(), null_mut());
-                assert_eq!(code, NULL);
-            });
             let answer = |mut key: Handle, peer: &[u8]| {
                 let mut z = c.untouched();
                 (c.shared_secret)(&raw mut key, peer.as_ptr(), z.as_mut_ptr())
             };
             let twice = 2 * c.secret_len;
             wiped_once("success", twice, &|key| assert_eq!(answer(key, &peer), OK));
+            if cfg!(miri) {
+                continue;
+            }
+            wiped_once("free", 0, &|key| (c.free)(key));
+            wiped_once("NULL output", 0, &|mut key| {
+                let code = (c.shared_secret)(&raw mut key, peer.as_ptr(), null_mut());
+                assert_eq!(code, NULL);
+            });
             wiped_once("refused copy", twice, &|key| {
                 WRITES_BEFORE_REFUSAL.set(Some(0));
                 assert_eq!(answer(key, &peer), NOT_OPERATIONAL);
@@ -1025,12 +1176,11 @@ mod faults {
             });
         }
         // In the error state the free does the same.
-        let keys = CURVES.map(|c| (c.key(drbg).0, c));
         oxicrypt_module::enter_error_state("test");
         for (key, c) in keys {
             let freed = WIPED_AND_FREED.get();
             let ((), wiped) = seam::wiped_by(|| (c.free)(key));
-            assert_eq!(private_key_bytes(&c, wiped), c.secret_len);
+            assert_eq!(private_key_bytes(c, wiped), c.secret_len);
             c.check_consumed(null_mut(), freed);
         }
         free_drbg(drbg);

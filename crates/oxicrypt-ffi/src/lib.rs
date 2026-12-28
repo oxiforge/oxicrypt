@@ -209,7 +209,7 @@ pub use test_api::{
 
 use crate::error::{OxiResult as R, status_kdf, status_module, status_signature};
 use crate::handle::OxiHandle;
-use crate::rbg::{DrbgKind, optional_input, out_of_range, write_out};
+use crate::rbg::{DrbgKind, optional_input, optional_range, out_of_range, write_out};
 use core::ffi::{c_char, c_int};
 #[cfg(test)]
 use kat_tests::initialize_with;
@@ -680,10 +680,11 @@ unsafe fn implementation_info_in(
     R::Ok as c_int
 }
 
-/// `cargo kani -p oxicrypt-ffi`.
+/// Kani proofs of `oxi_implementation_info` and of the argument checks of the
+/// ECDSA and RSA verifications, run by `cargo kani -p oxicrypt-ffi`.
 #[cfg(kani)]
-mod proofs {
-    use super::{R, oxi_implementation_info};
+pub(crate) mod proofs {
+    use super::{R, oxi_implementation_info, signed_message_ranges};
     use core::ffi::{CStr, c_char, c_int};
     use core::ptr::{null_mut, without_provenance};
     use oxicrypt_module::{Error, Implementation, State};
@@ -770,6 +771,48 @@ mod proofs {
         } else {
             assert!((algorithm, name, status) == before);
         }
+    }
+
+    /// [`signed_message_ranges`] is `NullPointer` exactly for a NULL key or
+    /// signature, and otherwise `Ok` exactly when no range is longer than
+    /// `isize::MAX` or passes the top of the address space and the message
+    /// is not NULL with a length. A message of `isize::MAX` bytes is
+    /// accepted, and one a byte longer is not.
+    pub(crate) fn signed_message_ranges_are_the_contract<const K: usize, const S: usize>() {
+        let check = |key, msg, msg_len, sig| {
+            signed_message_ranges::<K, S>(
+                without_provenance(key),
+                without_provenance(msg),
+                msg_len,
+                without_provenance(sig),
+            )
+        };
+        let longest = isize::MAX.unsigned_abs();
+        let fits = |addr: usize, len: usize| {
+            len <= longest && addr as u128 + len as u128 <= usize::MAX as u128
+        };
+        let (key, msg, msg_len, sig): (usize, usize, usize, usize) = kani::any();
+        let expected = if key == 0 || sig == 0 {
+            Err(R::NullPointer)
+        } else if fits(key, K) && fits(sig, S) && fits(msg, msg_len) && (msg != 0 || msg_len == 0) {
+            Ok(())
+        } else {
+            Err(R::InvalidInput)
+        };
+        assert!(check(key, msg, msg_len, sig) == expected);
+        assert!(check(1, 1, longest, 1) == Ok(()));
+        assert!(check(1, 1, longest + 1, 1) == Err(R::InvalidInput));
+    }
+
+    /// The pointer and length checks of the two ECDSA verifications accept
+    /// exactly the arguments the contract states.
+    ///
+    /// Bound: none. Every address and the length of the message are any
+    /// `usize` of the 64-bit target the proof runs on.
+    #[kani::proof]
+    fn ecdsa_verify_arguments_are_checked() {
+        signed_message_ranges_are_the_contract::<65, 64>();
+        signed_message_ranges_are_the_contract::<97, 96>();
     }
 }
 
@@ -965,6 +1008,8 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_derive_public_key(
     d_ptr: *const u8,
     public_key_out: *mut u8,
 ) -> c_int {
+    // SAFETY: `d_ptr` is valid for reads of 32 bytes by contract, and the
+    // slice is not used after this call.
     let d = match unsafe { slice_from_raw(d_ptr, 32) } {
         Ok(s) => s,
         Err(e) => return e,
@@ -1100,9 +1145,26 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_verify(
 /// key or the RSA modulus.
 type SignedMessage<'a, const K: usize, const S: usize> = (&'a [u8; K], &'a [u8], &'a [u8; S]);
 
+/// Checks the pointers and lengths of an ECDSA or RSA verification: a NULL
+/// key or signature, then the ranges, of which the message may be NULL with
+/// length 0.
+fn signed_message_ranges<const K: usize, const S: usize>(
+    key: *const u8,
+    msg: *const u8,
+    msg_len: usize,
+    sig: *const u8,
+) -> Result<(), R> {
+    if key.is_null() || sig.is_null() {
+        return Err(R::NullPointer);
+    }
+    if out_of_range(key, K) || out_of_range(sig, S) {
+        return Err(R::InvalidInput);
+    }
+    optional_range(msg, msg_len)
+}
+
 /// The arguments of an ECDSA or RSA verification, borrowed from the caller
-/// once every pointer and length is checked: a NULL key or signature, then
-/// the ranges, of which the message may be NULL with length 0.
+/// once [`signed_message_ranges`] accepts them.
 ///
 /// # Safety
 ///
@@ -1115,16 +1177,11 @@ unsafe fn signed_message<'a, const K: usize, const S: usize>(
     msg_len: usize,
     sig: *const u8,
 ) -> Result<SignedMessage<'a, K, S>, R> {
-    if key.is_null() || sig.is_null() {
-        return Err(R::NullPointer);
-    }
-    if out_of_range(key, K) || out_of_range(sig, S) {
-        return Err(R::InvalidInput);
-    }
+    signed_message_ranges::<K, S>(key, msg, msg_len, sig)?;
     // SAFETY: `msg` is NULL or valid for reads of `msg_len` bytes for `'a`
     // by contract.
     let msg = unsafe { optional_input(msg, msg_len) }?;
-    // SAFETY: both are non-NULL after the first check, valid for reads of `K`
+    // SAFETY: both are non-NULL after the first line, valid for reads of `K`
     // and `S` bytes for `'a` by contract, and a byte array has alignment 1.
     let (key, sig) = unsafe { (&*key.cast::<[u8; K]>(), &*sig.cast::<[u8; S]>()) };
     Ok((key, msg, sig))
@@ -1157,6 +1214,8 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_derive_public_key(
     d_ptr: *const u8,
     public_key_out: *mut u8,
 ) -> c_int {
+    // SAFETY: `d_ptr` is valid for reads of 48 bytes by contract, and the
+    // slice is not used after this call.
     let d = match unsafe { slice_from_raw(d_ptr, 48) } {
         Ok(s) => s,
         Err(e) => return e,
@@ -12810,6 +12869,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_new_generate(
     let boxed = Box::new(OxiEcdsaP256PrivateKey {
         inner: OxiHandle::new(key),
     });
+    // SAFETY: `out_key` is non-NULL here and valid for the write by contract.
     unsafe { *out_key = Box::into_raw(boxed) };
     R::Ok as c_int
 }
@@ -12829,6 +12889,8 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_free(key: *mut OxiEcdsaP256P
     if key.is_null() {
         return;
     }
+    // SAFETY: `key` is non-NULL here and by contract the `Box` that the
+    // constructor made into a pointer, released once.
     drop(unsafe { Box::from_raw(key) });
 }
 
@@ -12856,6 +12918,8 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_public_key(
     if key.is_null() || public_key_out.is_null() {
         return R::NullPointer as c_int;
     }
+    // SAFETY: `key` is non-NULL here and a live handle by contract, and this
+    // function only reads it.
     let Some(key_ref) = (unsafe { (*key).inner_ref() }) else {
         return R::NotOperational as c_int;
     };
@@ -12923,10 +12987,14 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_sign_sha256(
     if key.is_null() || drbg.is_null() || sig_out.is_null() {
         return R::NullPointer as c_int;
     }
+    // SAFETY: `msg_ptr` is valid for reads of `msg_len` bytes by contract,
+    // and the slice is not used after this call.
     let msg = match unsafe { slice_from_raw(msg_ptr, msg_len) } {
         Ok(s) => s,
         Err(e) => return e,
     };
+    // SAFETY: `key` is non-NULL here and a live handle by contract, and
+    // signing only reads it.
     let Some(key_ref) = (unsafe { (*key).inner_ref() }) else {
         return R::NotOperational as c_int;
     };
@@ -12998,6 +13066,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_new_generate(
     let boxed = Box::new(OxiEcdsaP384PrivateKey {
         inner: OxiHandle::new(key),
     });
+    // SAFETY: `out_key` is non-NULL here and valid for the write by contract.
     unsafe { *out_key = Box::into_raw(boxed) };
     R::Ok as c_int
 }
@@ -13017,6 +13086,8 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_free(key: *mut OxiEcdsaP384P
     if key.is_null() {
         return;
     }
+    // SAFETY: `key` is non-NULL here and by contract the `Box` that the
+    // constructor made into a pointer, released once.
     drop(unsafe { Box::from_raw(key) });
 }
 
@@ -13044,6 +13115,8 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_public_key(
     if key.is_null() || public_key_out.is_null() {
         return R::NullPointer as c_int;
     }
+    // SAFETY: `key` is non-NULL here and a live handle by contract, and this
+    // function only reads it.
     let Some(key_ref) = (unsafe { (*key).inner_ref() }) else {
         return R::NotOperational as c_int;
     };
@@ -13108,10 +13181,14 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_sign_sha384(
     if key.is_null() || drbg.is_null() || sig_out.is_null() {
         return R::NullPointer as c_int;
     }
+    // SAFETY: `msg_ptr` is valid for reads of `msg_len` bytes by contract,
+    // and the slice is not used after this call.
     let msg = match unsafe { slice_from_raw(msg_ptr, msg_len) } {
         Ok(s) => s,
         Err(e) => return e,
     };
+    // SAFETY: `key` is non-NULL here and a live handle by contract, and
+    // signing only reads it.
     let Some(key_ref) = (unsafe { (*key).inner_ref() }) else {
         return R::NotOperational as c_int;
     };

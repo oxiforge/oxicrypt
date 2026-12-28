@@ -330,6 +330,10 @@ mod tests {
             let (g, k) = (Point::generator(), Scalar::ONE);
             let counts = moved(|| drop(g.mul(&k)));
             assert_eq!(counts.get(Canonical as usize), Some(&4));
+            // Under Miri P-256 alone, for the cost of a multiplication.
+            if cfg!(miri) {
+                return;
+            }
             let (g, k) = (Point384::generator(), Scalar384::ONE);
             let counts = moved(|| drop(g.mul(&k)));
             assert_eq!(counts.get(Canonical as usize), Some(&6));
